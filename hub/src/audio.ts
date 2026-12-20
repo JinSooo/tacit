@@ -5,7 +5,7 @@ import { ulid } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { saveLineRoles, saveLines, type LineRole } from "./conversations.ts";
-import { AUDIO_SOURCES, audioEquivalentDevices, audioIdentity, sourceList } from "./record-sources.ts";
+import { AUDIO_SOURCES, audioEquivalentDevices, audioIdentity, DESKTOP_AUDIO_SOURCES, sourceList } from "./record-sources.ts";
 
 export const MATCH_THRESHOLD = 0.5;
 export const DEFAULT_ME_THRESHOLD = 0.49;
@@ -500,7 +500,7 @@ export class AudioStore {
       if (new Set(lines.map(l => l.line_index)).size !== lines.length) throw new InputError("line_index 不能重复");
       return changedBatch(this.sql, () => {
         this.assertDeviceConversation(ref, caller ?? device, true);
-        const record = this.sql.prepare("SELECT device,body FROM records WHERE id=? AND source='mac.audio' AND source_ref=?")
+        const record = this.sql.prepare(`SELECT device,body FROM records WHERE id=? AND source IN (${sourceList(DESKTOP_AUDIO_SOURCES)}) AND source_ref=?`)
           .get(recordId, ref) as { device: string; body: string } | undefined;
         if (!record || audioIdentity(this.hub, record.device) !== audioIdentity(this.hub, device)) throw new InputError("对话或原文不存在");
         const raw = record.body.split("\n");

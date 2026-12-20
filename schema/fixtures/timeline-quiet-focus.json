@@ -1,5 +1,5 @@
 {
-  "description": "Timeline display rows for quiet segments (model reported no concrete action, result or decision; code could not verify an omission) and focus blocks (rule-built, no model). Shared by hub, Mac and Android tests. Windows is frozen and intentionally does not implement this group.",
+  "description": "Timeline display rows for quiet segments (model reported no concrete action, result or decision; code could not verify an omission) and focus blocks (rule-built, no model). Shared by hub, Mac, Windows and Android tests.",
   "rules": {
     "order": "Rows follow segment t_start ascending; ties keep input order.",
     "quiet_fold": "Two or more quiet segments that are adjacent in display order fold into one row. A focus row or a normal segment between them breaks the run.",

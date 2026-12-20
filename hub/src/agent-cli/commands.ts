@@ -1,21 +1,26 @@
 import { execFile } from "node:child_process";
-import { randomInt, randomUUID } from "node:crypto";
+import { randomInt } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { version } from "../../../package.json";
-import { AGENT_TOOLS } from "../../../packages/record/agent-tools.ts";
 import type { AgentAction } from "../agent-operations.ts";
 import { dataDirOf, resolvePort } from "../hub-json.ts";
 import { localDateString, localDayStart } from "../local-date.ts";
-import { AppUnreachable, appStatus, askApp, type AppAction } from "./app-command.ts";
+import { AppUnreachable, WindowsAppNotRunning, appStatus, askApp, hasQuit, startWindowsApp, type AppAction } from "./app-command.ts";
 import { AgentError, readHub } from "./client.ts";
-import type { AgentClientOptions } from "./identity.ts";
+import { callerTool, sessionID, type AgentClientOptions } from "./identity.ts";
+export { callerTool, sessionID } from "./identity.ts";
 import { gitOrigin } from "./context-cache.ts";
-import { shellWord, tacitCommand } from "./launcher.ts";
+import { gitBashLauncher, powershellWord, shellWord, tacitCommand } from "./launcher.ts";
 import { callTool, type AgentSession } from "./mcp.ts";
+import { windowsEnvValue } from "../windows-env.ts";
 
-const help = `tacit ${version}: look things up in Tacit, the user's activity history on this Mac, and act in it for them.
+const windows = process.platform === "win32";
+const computer = windows ? "computer" : "Mac";
+const captureIcon = windows ? "tray icon" : "menu bar icon";
+
+const help = `tacit ${version}: look things up in Tacit, the user's activity history on this ${computer}, and act in it for them.
 
 Look up (same privacy rules as the Tacit MCP tools)
   tacit project                        This directory's project: its ID, current tasks and open questions
@@ -79,38 +84,18 @@ function changeable(id: string, kind: "task" | "project") {
   return id;
 }
 
-/** What each AI tool puts in the environment of the commands it runs, then the one that names its session. Not every tool does. */
-const callers: [id: string, marks: string[], session?: string][] = [
-  ["claude-code", ["CLAUDECODE"], "CLAUDE_CODE_SESSION_ID"],
-  ["codex", ["CODEX_THREAD_ID", "CODEX_SANDBOX"], "CODEX_THREAD_ID"],
-  ["antigravity", ["ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"], "ANTIGRAVITY_CONVERSATION_ID"],
-  ["qwen-code", ["QWEN_CODE"]],
-  ["kimi-cli", ["KIMI_CODE_SESSION_ID"], "KIMI_CODE_SESSION_ID"],
-  ["codebuddy", ["CODEBUDDY_SESSION_ID"], "CODEBUDDY_SESSION_ID"],
-];
-/** The label written to the audit row. "cli" when nothing in the environment says which tool is calling. */
-export function callerTool(env: NodeJS.ProcessEnv): string {
-  const named = env.AI_AGENT?.trim().toLowerCase() ?? "";
-  const known = AGENT_TOOLS.find(({ id }) => named === id || named.startsWith(id) && !/[a-z0-9-]/.test(named[id.length]!));
-  return known?.id ?? callers.find(([, marks]) => marks.some(mark => env[mark]))?.[0] ?? "cli";
-}
-export function sessionID(env: NodeJS.ProcessEnv, tool = callerTool(env)) {
-  const mark = callers.find(([id]) => id === tool)?.[2], id = mark && env[mark];
-  return id && /^[\w-]{1,128}$/.test(id) ? id : randomUUID();
-}
-
 /** The form of this command the caller can run again: the short name when the shell would find this very file. */
 function commandName(env: NodeJS.ProcessEnv) {
   const file = tacitCommand(), found = file && Bun.which("tacit", { PATH: env.PATH });
   try { if (!file || found && realpathSync(found) === realpathSync(file)) return "tacit"; } catch { /* A dangling link falls through to the full path. */ }
-  return shellWord(file!);
+  return windows ? windowsEnvValue(env, "MSYSTEM") ? gitBashLauncher(file!) : `& ${powershellWord(file!)}` : shellWord(file!);
 }
 
 /** Settings decides which AI tools may use Tacit. One the user left disconnected does not get in through the shell. */
 async function disconnected(tool: string, env: NodeJS.ProcessEnv) {
   const { AGENT_TOOLS: managed, agentStatus } = await import("../agents-install.ts");
   if (!managed.some(id => id === tool)) return null;
-  const state = agentStatus({ home: env.HOME, variables: env }).find(({ id }) => id === tool);
+  const state = agentStatus({ home: windows ? windowsEnvValue(env, "USERPROFILE") : env.HOME, variables: env }).find(({ id }) => id === tool);
   return state?.connected ? null : state?.label ?? tool;
 }
 
@@ -122,20 +107,15 @@ interface Recording {
   reason?: string;
   [detail: string]: unknown;
 }
-/** The app leaves its last status behind when it quits. */
-function hasQuit(pid: unknown) {
-  try { return typeof pid === "number" && !process.kill(pid, 0); }
-  catch (error) { return (error as { code?: unknown }).code === "ESRCH"; }
-}
 /**
  * Read from the app, so it still answers when the background service is down. `answered` is the status it just wrote on
  * request. Without one, the last status only shows how things were. Saying "not recording" then takes proof that the
  * app is gone, because someone told that nothing is recorded speaks freely (2026-12-17).
  */
-export function recordingState(answered: Record<string, any> | null, last = answered): Recording {
+export function recordingState(answered: Record<string, any> | null, last = answered, checkPid = true): Recording {
   const status = answered ?? last;
   if (!status || !Number.isFinite(Date.parse(status.time))) return { state: "unknown" };
-  if (!answered && hasQuit(status.pid)) return { state: "not_running", last_seen_at: status.time };
+  if (!answered && checkPid && hasQuit(status.pid)) return { state: "not_running", last_seen_at: status.time };
   const sources = Object.entries(status.sources ?? {});
   const audio = Object.entries({ microphone: status.audioCapture?.mic?.state, system_audio: status.audioCapture?.sys?.state })
     .filter(([, state]) => interrupted.has(state));
@@ -157,7 +137,7 @@ export function deletionSteps(minutes: number[]) {
   return `The user picks the last ${ranges.slice(0, -1).join(", ")} or ${ranges.at(-1)} in Tacit, then confirms. No other range is offered. Nothing is deleted until then.`;
 }
 
-const unanswered = "Could not confirm whether Tacit is recording. Ask the user to check the Tacit menu bar icon. Nothing was changed.";
+const unanswered = `Could not confirm whether Tacit is recording. Ask the user to check the Tacit ${captureIcon}. Nothing was changed.`;
 const blocked = "The sandbox blocked this command from reaching Tacit, which may be running normally. Ask the user to approve running the same command outside the sandbox. Nothing was changed.";
 /** Codex and similar tools run commands where this Mac's own services are out of reach. The system refuses that connection with EPERM, unlike a service that is down. */
 async function sandboxed(env: NodeJS.ProcessEnv) {
@@ -173,9 +153,9 @@ const refusals: Record<string, string> = {
   private: "This item includes private records. Tacit does not let AI tools read or change it. The user can do this in Tacit.",
 };
 const appRefusals: Record<string, string> = {
-  refused: "The user paused recording themselves, so only they can resume it, from the Tacit menu bar icon. Nothing was changed.",
+  refused: `The user paused recording themselves, so only they can resume it, from the Tacit ${captureIcon}. Nothing was changed.`,
   not_ready: "Tacit is not set up yet. Ask the user to open it and finish the first step. Nothing was changed.",
-  unavailable: "Tacit could not open it. Either this Mac is not allowed to delete records from the library it is connected to, or Tacit's background service is not running. Nothing was deleted.",
+  unavailable: `Tacit could not open it. Either this ${computer} is not allowed to delete records from the library it is connected to, or Tacit's background service is not running. Nothing was deleted.`,
 };
 const verbs: Record<string, string> = { active: "reopen", paused: "reopen", archived: "reopen", done: "done", abandoned: "abandon" };
 
@@ -248,6 +228,10 @@ class Commands {
     return value;
   }
 
+  private shellArgument(value: string) {
+    return windows && !windowsEnvValue(this.env, "MSYSTEM") ? powershellWord(value) : shellWord(value);
+  }
+
   private undo(value: Record<string, unknown>, command: string | null) {
     return JSON.stringify(value.result === "changed" && command ? { ...value, undo: `${commandName(this.env)} ${command}` } : value);
   }
@@ -302,7 +286,7 @@ class Commands {
         const title = rest.join(" ").trim();
         if (!title || Array.from(title).length > 60 || /\p{Cc}/u.test(title)) throw new UsageError("A project name is 1 to 60 characters on one line");
         const value = await this.change("project_rename", { id: changeable(id!, "project"), name: title });
-        return this.undo(value, `rename ${value.project.id} -- ${shellWord(value.before)}`); // The old name may start with a dash.
+        return this.undo(value, `rename ${value.project.id} -- ${this.shellArgument(value.before)}`); // The old name may start with a dash.
       }
       case "summarize": {
         words(parse(args, {}).positionals, 0, 0, "summarize");
@@ -346,7 +330,7 @@ class Commands {
         if (target === "forget") {
           await this.running();
           const { lastCommand } = await this.ask("forget");
-          await open(null); // An app asked through a notification may not put itself in front of the program in use.
+          if (!windows) await open(null); // A macOS notification cannot bring the app forward on its own.
           return JSON.stringify({ result: "opened", waiting_for: deletionSteps(lastCommand.minutes) });
         }
         if (!target || /^\d{4}-\d{2}-\d{2}$/.test(target)) {
@@ -367,6 +351,16 @@ class Commands {
   /** The user may have paused a second ago, and the app writes its status every 30, so it is asked for a new one. */
   private async recording(): Promise<Recording> {
     const last = appStatus(this.env);
+    if (windows) {
+      try { return recordingState(await askApp("report", this.env, 3_000), last, false); }
+      catch (error) {
+        if (error instanceof WindowsAppNotRunning) {
+          return { state: "not_running", ...(last?.time && { last_seen_at: last.time }) };
+        }
+        const seen = recordingState(null, last, false);
+        return error instanceof AppUnreachable ? { ...seen, reason: blocked } : seen;
+      }
+    }
     try { return recordingState(await askApp("report", this.env, hasQuit(last?.pid) ? 1_000 : 3_000), last); }
     catch {
       const seen = recordingState(null, last);
@@ -379,12 +373,17 @@ class Commands {
     await this.allowed();
     const recording = await this.recording();
     if (recording.state === "unknown") throw new AgentError(recording.reason ?? unanswered);
-    if (recording.state === "not_running") throw new AgentError("Tacit is not open on this Mac, so it is not recording. Nothing was changed." + hint);
+    if (recording.state === "not_running") throw new AgentError(`Tacit is not open on this ${computer}, so it is not recording. Nothing was changed.` + hint);
     return recording;
   }
 
   private async ask(action: AppAction) {
-    const status = await askApp(action, this.env, 10_000);
+    let status;
+    try { status = await askApp(action, this.env, 10_000); }
+    catch (error) {
+      if (error instanceof WindowsAppNotRunning) throw new AgentError("Tacit is not open on this computer. Nothing was changed.");
+      throw error;
+    }
     if (!status) throw new AgentError("Tacit did not answer in time. Run tacit status to see whether it is recording.");
     const refusal = appRefusals[status.lastCommand.result];
     if (refusal) throw new AgentError(refusal);
@@ -398,6 +397,11 @@ class Commands {
 
   private async show(link: string) {
     await this.allowed();
+    if (windows) {
+      try { if (await startWindowsApp(`--agent-open=${link}`, this.env) === 0) return; }
+      catch { /* Report startup failures the same way as a missing installation. */ }
+      throw new AgentError("Could not open the Tacit window. Ask the user to open Tacit.");
+    }
     const running = await askApp("report", this.env, 1_000);
     await open(link);
     if (running) return;

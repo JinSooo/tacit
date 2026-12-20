@@ -17,12 +17,13 @@ struct ExportIcons {
   }
 
   @discardableResult
-  static func png(_ path: String, size: Int, height: Int? = nil, draw: (CGRect) -> Void) throws -> Data {
+  static func png(_ path: String?, size: Int, height: Int? = nil, draw: (CGRect) -> Void) throws -> Data {
+    let label = path ?? "ICO \(size)px"
     let height = height ?? size
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: height,
       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
       colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-      let context = NSGraphicsContext(bitmapImageRep: rep) else { throw failure("无法创建位图: \(path)") }
+      let context = NSGraphicsContext(bitmapImageRep: rep) else { throw failure("无法创建位图: \(label)") }
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = context
     context.cgContext.clear(CGRect(x: 0, y: 0, width: size, height: height))
@@ -30,9 +31,11 @@ struct ExportIcons {
     NSGraphicsContext.restoreGraphicsState()
     guard let data = rep.representation(using: .png, properties: [:]),
       let decoded = NSBitmapImageRep(data: data), decoded.pixelsWide == size,
-      decoded.pixelsHigh == height else { throw failure("PNG 编码验证失败: \(path)") }
-    try write(data, path)
-    pngCount += 1
+      decoded.pixelsHigh == height else { throw failure("PNG 编码验证失败: \(label)") }
+    if let path {
+      try write(data, path)
+      pngCount += 1
+    }
     return data
   }
 
@@ -123,6 +126,17 @@ struct ExportIcons {
     return data
   }
 
+  // Windows doesn't tint template icons. Keep the ring legible on both taskbar themes.
+  static func trayIcon(_ image: NSImage, in rect: CGRect) {
+    let tile = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
+    AppIconArt.rgb(0xF7F5F1).setFill()
+    tile.fill()
+    AppIconArt.rgb(0x5A5550).setStroke()
+    tile.lineWidth = 1
+    tile.stroke()
+    image.draw(in: rect.insetBy(dx: 3, dy: 3), from: .zero, operation: .sourceOver, fraction: 1)
+  }
+
   static func main() throws {
     guard CommandLine.arguments.count == 2 else { throw failure("需要输出根目录") }
     root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -136,9 +150,31 @@ struct ExportIcons {
         }
       }
     }
+    let windows = "windows/src-tauri/icons"
+    let traySize = 32
+    var appIcons: [(Int, Data)] = []
+    for size in [16, 24, 32, 48, 64, 96, 128, 256, 512] {
+      let name = [32: "32x32", 128: "128x128", 256: "128x128@2x", 512: "icon"][size]
+      let data = try png(name.map { "\(windows)/\($0).png" }, size: size) { rect in
+        AppIconArt.draw(in: rect, compact: size <= 32)
+      }
+      if size <= 256 { appIcons.append((size, data)) }
+    }
+    try write(ico(appIcons), "\(windows)/icon.ico")
     for (name, state) in [("recording", StatusIconArt.State.recording), ("paused", .paused), ("warning", .warning)] {
       for size in [18, 36, 54] {
         try png("\(base)/menubar/\(name)-\(size).png", size: size) { status(state, in: $0) }
+      }
+      try png("\(windows)/tray-\(name).png", size: traySize) { trayIcon(StatusIconArt.image(state), in: $0) }
+    }
+
+    // One strip keeps the common ring compressed across the 30 Windows tray frames.
+    try png("\(windows)/tray-summary.png", size: traySize, height: traySize * 30) { _ in
+      for frame in 0..<30 {
+        let lines = frame < 21 ? CGFloat(frame + 1) / 7 : 3
+        let opacity = frame < 21 ? 1 : 1 - CGFloat(frame - 20) / 10
+        let rect = CGRect(x: 0, y: (29 - frame) * traySize, width: traySize, height: traySize)
+        trayIcon(StatusIconArt.summaryImage(lines: lines, opacity: opacity), in: rect)
       }
     }
 

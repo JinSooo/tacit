@@ -4,7 +4,7 @@ English | [简体中文](zh/sources-and-recording.md)
 
 Check the supported AI tools and transcription conditions below. If a source is missing, [check its status and permissions](troubleshooting.md#records-or-a-source-are-missing).
 
-Tacit collects from multiple built-in sources on Mac, Windows, and Android. Each source can be enabled or disabled independently under **Settings › Sources** (on Mac, Screen activity, Screen text, and Browser are grouped under **Screen and web**)—when a source is off, Tacit does not read it or request its permissions.
+Tacit collects from multiple built-in sources on Mac, Windows, and Android. Each source can be enabled or disabled independently under **Settings › Sources** (Screen activity, Screen text, and Browser are grouped under **Screen and web**)—when a source is off, Tacit does not read it or request its permissions.
 
 ## Source roles
 
@@ -23,14 +23,14 @@ On Mac, **Settings › Sources › AI sessions** lists all 16 tools, including t
 
 Turning off a tool keeps existing records. When you turn it back on, Tacit can finish saving earlier messages. It skips messages from the time the tool was off, even during a manual reimport.
 
-Mac reads the local sessions listed below. Windows supports the ten entries without a Mac label.
+Mac and Windows can read the local sessions listed below.
 
 | Tool | Source ID | Notes |
 | --- | --- | --- |
 | **Claude Code** | `claude_code.session` | Local session logs |
 | **Codex** | `codex.session` | Local session logs |
 | **Antigravity** | `antigravity.session` | Standalone local sessions (externally managed directories such as T3-managed Antigravity are skipped) |
-| **T3 Code** (Mac) | `t3_code.session` | Claude Code and Codex use their own switches. This switch covers top-level sessions with other providers. |
+| **T3 Code** | `t3_code.session` | Claude Code and Codex use their own switches. This switch covers top-level sessions with other providers. |
 | **OpenCode** | `opencode.session` | Local session logs |
 | **CodeBuddy** | `codebuddy.session` | Local CodeBuddy Code logs. Coverage of IDE integrations is unverified. |
 | **WorkBuddy** | `workbuddy.session` | Default Mac location is `~/.workbuddy/projects/` |
@@ -38,11 +38,11 @@ Mac reads the local sessions listed below. Windows supports the ten entries with
 | **Droid** | `droid.session` | Local session logs |
 | **Qwen Code** | `qwen_code.session` | Local session logs |
 | **Gemini CLI** | `gemini_cli.session` | Local session logs |
-| **千问办公 (QwenWork)** (Mac) | `qwenwork.session` | Local desktop sessions, separate from Qwen Code |
-| **豆包工作 (Doubao Work)** (Mac) | `doubaowork.session` | Only dated messages in the local conversation cache. Some versions cache titles only. |
-| **TRAE** (Mac) | `trae.session` | Local chat history with readable message text. Encrypted agent sessions are unavailable. |
-| **Cursor** (Mac) | `cursor.session` | Dated messages on the active conversation branch |
-| **VS Code Copilot Chat** (Mac) | `vscode_copilot.session` | Local Copilot chats in workspaces and empty windows, separate from Copilot CLI |
+| **千问办公 (QwenWork)** | `qwenwork.session` | Local desktop sessions, separate from Qwen Code |
+| **豆包工作 (Doubao Work)** | `doubaowork.session` | Only dated messages in the local conversation cache. Some versions cache titles only. |
+| **TRAE** | `trae.session` | Local chat history with readable message text. Encrypted agent sessions are unavailable. |
+| **Cursor** | `cursor.session` | Dated messages on the active conversation branch |
+| **VS Code Copilot Chat** | `vscode_copilot.session` | Local Copilot chats in workspaces and empty windows, separate from Copilot CLI |
 
 > [!NOTE]
 > Tacit only saves messages with a known speaker and time. **No readable local transcript** means the app may keep only a title, an encrypted database or a partial local cache. Tacit leaves encrypted chats alone. Recording a session is independent of letting an [AI tool query your history](ai-tools-and-models.md).
@@ -105,7 +105,7 @@ On Mac, Tacit downloads the basic local speech models for voice activity detecti
 
 On Android, [download the speech models from the home screen](android-and-sync.md#3-download-the-speech-models). The download is about 280 MB.
 
-Choose local transcription in **Settings › Sources › Recording › Transcription** on Mac or **Settings › Speech transcription › Transcription** on Android to pick a quality level.
+Choose local transcription in **Settings › Sources › Recording › Transcription** on Mac and Windows or **Settings › Speech transcription › Transcription** on Android to pick a quality level.
 
 - **Fast** uses SenseVoice from the basic download. This is the default for everyday recording.
 - **Precise** uses Qwen3-ASR 0.6B for Mandarin and mixed Chinese and English. The first download is about 1.88 GB.
@@ -115,20 +115,20 @@ Confirm the download to start using a new model. The choice applies to future lo
 
 For one conversation, open it on the device that recorded it and choose **Transcribe again**. Only unedited parts with retained audio and reliable sentence timings are eligible. This updates the reading view. You can still switch back to the original transcript.
 
-By default, transcription runs on the device that recorded the audio. To use a cloud service instead, open **Settings › Sources › Recording › Transcription** on Mac or **Settings › Speech transcription › Transcription** on Android, choose **Cloud**, then pick Alibaba Cloud Model Studio, SiliconFlow, or an OpenAI-compatible service and enter its API key. Click **Test connection** to check it. Only the speech clips that need transcribing are uploaded to that provider; recognizing your voice and telling speakers apart still happen on the device, and the computer's background service never receives audio. If the provider can't be reached or returns an error, that clip is transcribed with the local model.
+By default, transcription runs on the device that recorded the audio. To use a cloud service instead, open **Settings › Sources › Recording › Transcription** on Mac and Windows or **Settings › Speech transcription › Transcription** on Android, choose **Cloud**, then pick Alibaba Cloud Model Studio, SiliconFlow, or an OpenAI-compatible service and enter its API key. Click **Test connection** to check it. Only the speech clips that need transcribing are uploaded to that provider; recognizing your voice and telling speakers apart still happen on the device, and the computer's background service never receives audio. If the provider can't be reached or returns an error, that clip is transcribed with the local model.
 
 When a few lines in a conversation come out in another language (say, a stray English or Japanese word in Mandarin), Tacit listens to those lines again in the conversation's main language after it ends. Lines it now hears clearly are replaced in the readable view, lines that still don't make a sentence are collapsed, and the original transcript stays as first written. Mac and Android both do this.
 
 ## WeChat conversations (Mac & Windows, optional)
 
-**WeChat conversations** is an optional source on Mac and Windows. It starts off by default. On Mac, open **Settings › Sources › Source plugins** and select **Add and enable** next to **WeChat conversations**. On Windows, open **Settings › Sources › Add data source › WeChat conversations**.
+**WeChat conversations** is an optional source on Mac and Windows. It starts off by default. Open **Settings › Sources › Source plugins** and click **Add and enable** next to **WeChat conversations**.
 
 - Adding **WeChat conversations** enables it immediately and places it in your Sources list. If you turn it off later, it stays in the list so you can re-enable it anytime.
 - Existing installs that already had WeChat enabled stay active after upgrading and keep their existing record source identifier and history.
-- On Mac, Tacit reads the conversation that is open in WeChat, including most messages that arrive while you use other apps. If WeChat is on another desktop, some messages wait until you return to it. On Windows, Tacit reads the open conversation while WeChat is active. It never decrypts WeChat's local database.
+- Tacit reads the conversation that is open in WeChat, including most messages that arrive while you use other apps. If WeChat is on another desktop, or minimized or closed to the tray on Windows, some messages wait until you return to it. It never decrypts WeChat's local database.
 - Group messages appear on your timeline when you take part in the conversation or when they belong to one of your tasks. Other group messages stay searchable.
 - When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
-- Unopened chats, conversation lists and previews, unsent drafts, and media/file preview windows are excluded. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
+- Unopened chats, conversation lists and previews, unsent drafts, text inside images, and media/file preview windows are excluded. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
 
 ## Save WeChat chats you forward to Tacit
 
@@ -136,6 +136,8 @@ WeChat 8.0.78 or later on your phone and WeChat for Mac can forward chat history
 
 - **Android**: Choose to forward to another app, then pick **Tacit** in the share list. Your phone must be connected to Tacit on your computer. If it isn't, Tacit asks you to connect first.
 - **Mac**: In the forward window, click **Other apps** and pick **Tacit** from the share menu. A small Tacit window opens. If Tacit isn't in the menu, turn on Tacit's sharing extension in System Settings.
+
+- **Windows**: If you have the forwarded chat as a `.zip`, use **Open with › Tacit** in File Explorer or drop the file onto the Tacit window.
 
 After that:
 
@@ -145,12 +147,12 @@ After that:
 
 ## Local file plugins
 
-On Mac, new local plugin installs are temporarily unavailable in Settings. Existing plugins continue to run on schedule when enabled. Manage them under **Settings › Sources › Source plugins**. On Windows, choose a plugin folder under **Settings › Sources › Add data source**, review the requested files, then install and enable the plugin. Windows supports local drives and the file APIs used by the two official examples. [Installation and examples](plugins.md)
+On Mac and Windows, new local plugin installs are temporarily unavailable in Settings. Existing plugins continue to run on schedule when enabled. Manage them under **Settings › Sources › Source plugins**. Windows supports local drives and the file APIs used by the two official examples. [Installation and examples](plugins.md)
 
 ## Screen, Screen text & Browser
 
-- **Screen**: Records the active app, window title, and duration. Brief switches to another window lasting under 15 seconds stay merged into the original activity.
-- **Screen text**: Extracts readable text from the active window so you can search for things you saw later. Screenshots stay in memory only and are never written to disk. On Windows, recognizing Chinese from screenshots requires Windows' Simplified Chinese text-recognition language pack (open **Settings › Sources › Screen text › Open language settings**), and Tacit also downloads a small local model in the background to improve lines containing Latin letters.
+- **Screen**: Records the active app, window title, web page address, and duration. Brief switches to another window lasting under 15 seconds stay merged into the original activity.
+- **Screen text**: Extracts readable text from the active window so you can search for things you saw later. Screenshots stay in memory only and are never written to disk. On Windows, recognizing Chinese from screenshots requires Windows' Simplified Chinese text-recognition language pack (open **Settings › Sources › Screen and web › Screen text › Open language settings**), and Tacit also downloads a small local model in the background to improve lines containing Latin letters.
 - **Browser**: Records visited pages and titles, merging consecutive visits to the same site into one record. On Mac, reading Safari history requires optional **Full Disk Access** (macOS prompts you to reopen Tacit when granted); if you don't need Safari history, you can skip Full Disk Access or disable the Browser source. On Windows, Tacit reads local browsing history from Chrome, Edge, Brave, and Firefox.
 
 For password manager exclusions and privacy controls, see [Privacy & data](privacy-and-data.md).

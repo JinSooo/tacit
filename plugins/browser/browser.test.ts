@@ -59,11 +59,11 @@ function fixture(browser: Browser, profile = "Default", home?: string, wal = pro
   return { home, file, db, add };
 }
 
-async function collect(home: string, browsers: readonly Browser[], state?: BrowserState, since?: Date, now = NOW + 120_000) {
+async function collect(home: string, browsers: readonly Browser[], state?: BrowserState, since?: Date, now = NOW + 120_000, platform: NodeJS.Platform = "darwin") {
   const records: RecordV1[] = [];
   const logs: string[] = [];
   const result = await collectBrowserHistory({
-    platform: "darwin", home, browsers, device: "test-mac", state, since, now,
+    platform, home, browsers, device: platform === "win32" ? "test-win" : "test-mac", state, since, now,
     onRecord: (record) => { expect(validateRecord(record)).toEqual({ ok: true }); records.push(record); },
     log: (message) => logs.push(message),
   });
@@ -334,7 +334,7 @@ test("空闲 WAL 数据库没有旁文件时读取成功且不新建旁文件", 
   f.db.close();
   expect(readdirSync(dirname(f.file))).toEqual(["History"]);
   const before = readFileSync(f.file);
-  const result = await collect(f.home, [chrome]);
+  const result = await collect(f.home, [chrome], undefined, undefined, undefined, process.platform);
   expect(result.records.map(record => record.source_ref)).toEqual(["Chrome:Default:1"]);
   expect(readdirSync(dirname(f.file))).toEqual(["History"]);
   expect(readFileSync(f.file)).toEqual(before);
@@ -504,17 +504,17 @@ test.skipIf(process.platform !== "darwin")("系统沙箱拒绝 Safari，允许 C
 });
 
 test("损坏的 Safari 库给出库错误而不是权限提示", async () => {
-  const safari = BROWSERS[4]!, f = fixture(safari);
+  const safari = BROWSERS[4]!, f = fixture(safari, "Default", undefined, false);
   writeFileSync(f.file, "fictional corrupt database");
   const result = await collect(f.home, [safari]);
   expect(result).toMatchObject({ failed: true, records: [], logs: ["Safari：历史库错误或无法输出记录，已跳过。"] });
 });
 
 test("其他浏览器损坏时保留原游标，继续处理其余浏览器", async () => {
-  const f = fixture(BROWSERS[0]!);
+  const f = fixture(BROWSERS[0]!, "Default", undefined, false);
   writeFileSync(f.file, "合成损坏数据库");
   fixture(BROWSERS[3]!, "test-profile", f.home).add(1, NOW);
-  const result = await collect(f.home, [BROWSERS[0]!, BROWSERS[3]!]);
+  const result = await collect(f.home, [BROWSERS[0]!, BROWSERS[3]!], undefined, undefined, undefined, process.platform);
   expect(result.failed).toBe(true);
   expect(result.records).toHaveLength(1);
   expect(result.state.profiles["Chrome:Default"]).toBeUndefined();
@@ -1364,4 +1364,46 @@ test.skipIf(process.platform === "win32")("CLI 接受旧版不带时间的回执
   expect(upgraded.seen).toEqual([currentReceipt]);
   expect(upgraded.anchors).toBe(profile.database!.anchors);
   expect(upgraded.anchorRows).toEqual([[2, expect.any(String)], [1, expect.any(String)]]);
+});
+
+test("Windows exclusions hide browser history in polling and imports, including after a rule is removed", async () => {
+  const [chrome, edge] = WINDOWS_BROWSERS;
+  const f = fixture(chrome);
+  const other = fixture(edge, "Default", f.home);
+  const exclusionsFile = join(f.home, "windows-collector.json");
+  const records: RecordV1[] = [];
+  const options = {
+    platform: "win32" as const, home: f.home, env: { LOCALAPPDATA: f.home }, browsers: [chrome, edge], device: "win-sample",
+    exclusionsFile, now: NOW + 120_000, onRecord: (record: RecordV1) => records.push(record),
+  };
+  f.add(1, NOW + 2_000, "https://sub.private.example/hidden", "Secret site");
+  f.add(2, NOW + 3_000, "https://also-private.example/visible", "Visible site");
+  other.add(1, NOW + 4_000, "https://public.example/hidden", "Secret app");
+  const active = [
+    { kind: "site", value: "private.example", since: NOW },
+    { kind: "app", value: "msedge.exe", since: NOW },
+  ];
+  writeFileSync(exclusionsFile, JSON.stringify({ screen_exclusions: { active, closed: [] }, browser: true }));
+  const first = await collectBrowserHistory(options);
+  expect(first.failed).toBe(false);
+  expect(records.map(r => r.title)).toEqual(["Visible site"]);
+  expect(JSON.stringify(first.state)).not.toMatch(/Secret site|Secret app|\/hidden/);
+
+  const closed = active.map(rule => ({
+    digest: new Bun.CryptoHasher("sha256").update(`${rule.kind}:${rule.value}`).digest("hex"), since: rule.since, until: NOW + 5_000,
+  }));
+  writeFileSync(exclusionsFile, JSON.stringify({ screen_exclusions: { active: [], closed } }));
+  records.length = 0;
+  f.add(3, NOW + 6_000, "https://private.example/restored", "Resumed site");
+  const imported = await collectBrowserHistory({ ...options, since: new Date(NOW) });
+  expect(imported.failed).toBe(false);
+  expect(records.map(r => r.title)).toEqual(["Visible site", "Resumed site"]);
+
+  for (const broken of ['{"screen_exclusions":null}', "{invalid"]) {
+    writeFileSync(exclusionsFile, broken);
+    records.length = 0;
+    const failed = await collectBrowserHistory({ ...options, since: new Date(NOW) });
+    expect(failed.failed).toBe(true);
+    expect(records).toEqual([]);
+  }
 });

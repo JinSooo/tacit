@@ -21,7 +21,7 @@
 |---|---|
 | `mac.screen` | Mac 采集端（AX / OCR） |
 | `mac.app` | 保留，v1 不用：应用使用记录并入 `mac.screen` 时段（读不到正文时也照样记应用、窗口标题和时长） |
-| `windows.screen` | Windows 采集端：形状同 `mac.screen`，正文来自 UIA（`capture.method = "ax"`）或截图识字（`"ocr"`、置信度 0.7）；Claude、ChatGPT / Codex、微信只留应用、标题、时长，不带正文 |
+| `windows.screen` | Windows 采集端：形状同 `mac.screen`（浏览器窗口带 `context.url`），正文来自 UIA（`capture.method = "ax"`）或截图识字（`"ocr"`、置信度 0.7）；Claude、ChatGPT / Codex、微信只留应用、标题、时长，不带正文 |
 | `mac.clipboard`、`mac.file`、`mac.calendar`、`mac.shell`、`mac.git` | 已撤下（2026-11-22），只剩旧记录 |
 | `mac.wechat` | Mac 采集端"微信对话"数据源（默认关闭）：读微信窗口聊天区，一条消息一条记录，格式见下 |
 | `mac.browser` | plugins/browser |
@@ -45,7 +45,7 @@ Mac 的微信读窗口来源使用 `mac.wechat`。文字取自微信提供给读
 - Mac 读当前打开的聊天，微信不在最前面时也读（2026-12-04）。会话列表只取当前聊天那一行，其他聊天和输入框从不读取。界面文字不含发送人，有分不清的消息时截一次消息列表，按头像在左还是右判断；微信被挡住或在别的桌面时截图会停在旧画面，和文字对不上就先不记，等看得见时再补。
 - "微信对话"开着时，屏幕记录（`mac.screen`）只留微信的使用时段，不带微信窗口的文字；任何时候都不读微信输入框（草稿）。
 - 读窗口和导入插件的同一条消息暂不跨来源去重（时间精度不同），后续按会话、发送人、内容、时间就近匹配。
-- Windows（2026-11-29）：读窗口的来源是 `windows.wechat`，形状和上面完全相同，`context.app` 也写 `com.tencent.xinWeChat`（不写程序名），这样两台电脑读到的同一个聊天在中枢是一个聊天；中枢的聊天名合并、时间线分段和重复消息折叠对两个来源一视同仁。
+- Windows（2026-11-29）：读窗口的来源是 `windows.wechat`，形状和上面完全相同，`context.app` 也写 `com.tencent.xinWeChat`（不写程序名），这样两台电脑读到的同一个聊天在中枢是一个聊天；全部由截图识字得来，微信被别的应用挡住时也读（2026-12-18），最小化、关到托盘或在别的虚拟桌面时不读；中枢的聊天名合并、时间线分段和重复消息折叠对两个来源一视同仁。
 
 #### 微信导入去重
 
@@ -107,7 +107,7 @@ ZIP 里取 `聊天记录.txt`、`Chat History.txt` 或 `聊天記錄.txt`，优�
 
 ## 2. 插件协议
 
-第三方数据源的清单、安装、更新和卸载规范见 [plugins.md](plugins.md)。内置插件保留原来的来源名；扩展插件使用 `ext-…` id 和 `plugin.ext_…` source 命名空间。Mac 设置页暂时收起新插件安装入口。Mac 已安装插件和 Windows 插件都从清单生成配置表单（`access.readFiles` / `access.readDirectories` 对应原生文件/文件夹选择器），安装和更新确认后均停用，由用户开启。
+第三方数据源的清单、安装、更新和卸载规范见 [plugins.md](plugins.md)。内置插件保留原来的来源名；扩展插件使用 `ext-…` id 和 `plugin.ext_…` source 命名空间。Mac 和 Windows 的设置页暂时收起新插件安装入口。已安装的插件都从清单生成配置表单（`access.readFiles` / `access.readDirectories` 对应原生文件/文件夹选择器），安装和更新确认后均停用，由用户开启。
 
 `source` 以 `plugin.ext_` 开头且 `context.extra.ai_session` 为数字 `1` 的记录按 AI 会话处理，写入时须提供稳定的 `source_ref`，来源名由运行器从插件清单的 `name` 写入 `context.extra.plugin_name`。
 
@@ -601,8 +601,8 @@ Android 另有一个可选的音乐识别模型（ced-tiny，AudioSet 527 类）
   - 段文件是 16 kHz 单声道 16 位 FLAC（纯 Rust 编解码），整段 AES-256-GCM，`nonce(12) ‖ 密文 ‖ tag(16)`；
   - `meta.json` 和 Mac 一样整份加密（`RAAE1` 头加 GCM，AAD 为 `meta.json`），读取时也认明文；
   - 音频密钥 32 字节随机，DPAPI（当前用户）封在 `<数据目录>/audio-key.dpapi`；
-  - `meeting_apps` 存小写程序名（如 `zoom.exe`、`ms-teams.exe`），依据是系统的麦克风使用记录（`CapabilityAccessManager\ConsentStore\microphone`，`LastUsedTimeStop == 0` 且进程在跑）；
-  - 采集用 WASAPI：麦克风一路默认“自动”（见 `docs/rules/windows.md`），系统声音一路是默认输出设备的 loopback；
+  - `meeting_apps` 存小写程序名（如 `zoom.exe`、`ms-teams.exe`）。通话从系统的声音会话认：会议应用有正在使用的麦克风会话，并且在放声音（Zoom、腾讯会议、Webex 没出声时也算）。读不到声音会话时改看麦克风使用记录（`CapabilityAccessManager\ConsentStore\microphone`，`LastUsedTimeStop == 0` 且进程在跑）。日常说话和每场会议各存一段录音，规则同 Mac；
+  - 采集用 WASAPI。麦克风一路默认“自动”（见 `docs/rules/windows.md`）。系统声音一路在通话时只收会议应用那套进程的声音（process loopback）；这套进程不能单独采集，或一场通话分在几套进程里时，收默认输出设备的声音，只留会议时段的。其余时间默认输出只用来消回声，不写进录音；
   - 麦克风权限还要看系统隐私设置“允许桌面应用访问麦克风”，被关时顶部提示行给出打开系统设置的按钮。
 
 ### 5.4 hub 接口（都要 Bearer token 和 Host 校验）
@@ -687,14 +687,15 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 
 规则同 5.6，参数和纯逻辑从 Mac 的 `AudioWorkerLogic` 逐条移植（`windows/src-tauri/src/transcribe/logic.rs`，共用 `schema/fixtures/speaker-consolidation.json`）。和 Mac 不同的几处：
 
-- 转写进程是 `Tacit.exe audio-worker --data-dir … --device … --hub http://127.0.0.1:<端口>`，不另出可执行文件（安装、更新、签名保持一个文件，sherpa-onnx 的 DLL 已在 Tacit.exe 旁边）。`main` 在启动 Tauri 之前按第一个参数分流。参数只认这三个；`--hub` 只接受本机地址；管理令牌由进程自己从数据目录读。启动时用 `BELOW_NORMAL_PRIORITY_CLASS`、无窗口，标准输出丢弃，标准错误按行写进 `logs/audio-worker.log`（对话 ID、状态、段数、耗时、峰值内存和固定的错误类别，不含文字）。
-- 启动时机见 `transcribe/launcher.rs`：有 `closed` 对话马上启动（转写进程崩溃后 10 分钟内不再因此启动）；新的“我”的声纹马上启动；失败重试、未完成的样本请求、有声纹时仍 `waiting_me` 的对话，距上次运行满 10 分钟才启动；暂停记录、模型没下完、已有一个在跑时都不启动；转写进程以 1 退出或启动失败后 60 秒内不再启动。同一时刻只跑一个。
+- 转写进程是 `Tacit.exe audio-worker --data-dir … --device … --transport stdio`，不另出可执行文件（安装、更新、签名保持一个文件，sherpa-onnx 的 DLL 已在 Tacit.exe 旁边）。`main` 在启动 Tauri 之前按第一个参数分流。进程拿不到管理令牌和设备私钥，发给后台的请求经标准输入输出交给 Tacit 代发，只放行录音用到的操作和 `windows.audio` 记录。连着另一台电脑的后台时另带 `--remote-delivery yes`。启动时用 `BELOW_NORMAL_PRIORITY_CLASS`、无窗口，写完新录音去整理旧录音时自己降到最低优先级和省电档。标准错误按行写进 `logs/audio-worker.log`（对话 ID、状态、段数、耗时、峰值内存和固定的错误类别，不含文字）。
+- 启动时机见 `transcribe/launcher.rs`，规则同 Mac：有 `closed` 对话马上启动（转写进程崩溃后 10 分钟内不再因此启动）；新的“我”的声纹马上启动；失败重试、未完成的样本请求、到点的重听、没登记的原始转写，以及有声纹时仍 `waiting_me` 的对话和确认声纹前存下的会议，距上次运行满 10 分钟才启动；模型没下完、已有一个在跑时不启动；转写进程以 1 退出或启动失败后 60 秒内不再启动。同一时刻只跑一个。暂停只停记录，录好的照常转写。
+- 连着另一台电脑的后台时，还没转写的录音不按保留天数清掉，等连上再写；“清除全部原始音频”照清。
 - 本机保留期清理和后台下发的删除在转写进程运行期间等待（它读 `closed` 对话），退出后立刻再同步一次并 ack；转写读到一半目录消失（人工删除）不算失败，也不会把目录写回来。服务暂时不可用（连不上或 5xx）时对话保持原状态、不扣重试次数，进程退出，之后再启动；4xx 才算这场对话自己的失败。
 - 说话人缓存 `speakers.json`（窗口位置、声纹、hub 说话人 ID，无文字无音频）放在对话目录里，格式和 `meta.json` 相同（`RAAE1 ‖ nonce ‖ 密文 ‖ tag`，AAD 为文件名）；首次上传前落盘，重跑和样本请求沿用同一套 `S<n>` 编号；版本号 4（Mac 同一套规则版本），规则变了就重建。
 - 音频是 FLAC，没有 AAC 的编码填充，不需要裁掉开头的 2112 个采样。
-- 记录的 `id` 就是对话 ID（同时是 `source_ref`）：响应丢失后重发是重复而不是第二条记录。`context.app` 写第一个会议软件的小写程序名（如 `zoom.exe`）；说话人标签仍是 `我`、`对方`。写入前按外壳的 `redaction.rs` 脱敏，回执按“Mac 待发送记录”一节的规则校验（接受 + 重复 + 拒收等于批大小）。
+- 记录的 `id` 就是对话 ID（同时是 `source_ref`）：响应丢失后重发是重复而不是第二条记录。`context.app` 写第一个会议软件的小写程序名（如 `zoom.exe`）；说话人标签同 5.6。写入前按外壳的 `redaction.rs` 脱敏，回执按“Mac 待发送记录”一节的规则校验（接受 + 重复 + 拒收等于批大小）。
 - 第一次上传声纹之后，同一次运行再取一次 `/v1/audio/sync` 处理刚排出的试听样本请求，让“这是你的声音吗”出现时就带着可听的样本（Mac 要等下一轮）。
-- 不做 Mac 的旧记录重认（`/v1/audio/lines`）：Windows 没有按旧规则写下的记录。
+- 确认声纹前存下的会议，拿到声纹后按真实声纹重标麦克风那一路的句子（`/v1/audio/lines`，同 Mac）。哪几句待定先写进 `speakers.json` 再上传原文；400、404、409 算最终答复，其余下次再试。Windows 没有按旧规则写下的记录，不重认旧版本的。
 - 查看窗口取样本用受限命令 `audio_voice_sample(id)`：只请求 `/v1/audio/samples/<id>`，只放行 `audio/*`，最多 2 MiB，字节以 base64 交给页面；用户回答后 `audio_voice_resolved()` 让同步任务立刻再跑一轮。
 
 ### 2026-11-13 维护契约补充
@@ -702,7 +703,7 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 - 候选活动 `frames.status=candidate`，过期后 `candidate_expired`；模型明确忽略仍为 `ignored`，不改变候选成熟、过期、日记规则。旧库尚在候选列表中的帧按列表恢复状态；早已过期且被旧实现丢失分类依据的 `ignored` 不猜测、不重分类。
 - Mac、中枢与 Android 的同路声纹归并共用 `schema/fixtures/speaker-consolidation.json` 测试向量（6 秒长说话人门槛、0.5 长段合并、0.3 短段附着）；中枢仍额外保护已确认的“我”和跨对话的 0.55 阈值。
 - 音频目录扫描和保留期清理由独立串行队列执行，合并重复扫描请求；转写启动与维护互斥，维护结果回到音频状态队列，较旧的扫描不能覆盖刚结束的对话。状态发布只读内存快照。音频片段编码及加密写盘仍顺序执行并受现有背压保护。
-- 日志每 30 秒检查：活动文件达到 5 MiB 时保留最近 5 MiB 到 `.1`，旧 `.1` 变 `.2`；超过两份移除。采用 copy-truncate 以保持 launchd 的打开句柄，轮转瞬间少量并发日志可能丢失；不用于审计持久化。单次突发可短暂超过上限，旧大文件也只读取上限长度到内存。文件权限 0600，拒绝链接。
+- 日志每 30 秒检查：活动文件达到 5 MiB 时保留最近 5 MiB 到 `.1`，旧 `.1` 变 `.2`；超过两份移除。采用 copy-truncate 以保持 launchd 的打开句柄，轮转瞬间少量并发日志可能丢失；不用于审计持久化。单次突发可短暂超过上限，旧大文件也只读取上限长度到内存。文件权限 0600，拒绝链接。Windows 没有 launchd 代写，后台和整理进程自己把 JSON 行追加进 `hub.log`、`distill.log`，应用自己的事件写进 `collector.log`（名称同 Mac 的 `DiagnosticLog`，另有 `setup_finished`），轮转由后台统一做。
 
 ### Mac 待发送记录（2026-11-13）
 
@@ -710,6 +711,14 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 - 使用现有设备音频密钥，经 `/usr/bin/security` 获取；无需新的密钥配置。恢复以 5000 条为内存窗口，其余密文继续保留、随发送补入。
 - 只有有效入库回执的 accepted + duplicates + rejected 等于批大小、计数非负、拒收索引有效且唯一，才删除对应密文；响应丢失时重发由 record id 去重。音频转写共用此回执校验。
 - 损坏密文、错误密钥和链接不静默删除；显示保存/恢复错误。存储不可用时只有原有有界内存退路。`queue` 统计总待发（包括磁盘和待写入），`queuePeak` 仍只统计内存窗口峰值。
+
+### Windows 待发送记录（2026-12-18）
+
+脱敏、回执校验、磁盘上限和丢最旧的规则同 Mac，不同的是：
+
+- 一次收到的记录按批写成 `outbox-windows/<毫秒时间戳>-<序号>-<条数>.bin`，用 DPAPI（当前用户）加密，落盘后才发送。保存和发送是两个任务，后台没响应时新记录照样落盘。0.5.0 之前的文件名没有条数，照常读取。
+- 每个文件最多 200 条、约 576 KiB，正好装进一条信箱消息；更大的单条独占一个文件。发送时把攒下的小文件合成一个请求，本机和直连最多 200 条、4 MiB。单条超过 4 MiB 的任何后台都不收，直接记为拒收。
+- 解不开的文件移进 `quarantine`，不删除。磁盘写不进去时留在内存里重试，最多 5000 条。
 
 ### 运行记录与原文读取（2026-11-13）
 
@@ -723,7 +732,7 @@ audio_settings(k TEXT PRIMARY KEY, v TEXT)  -- retention_days、purge_before、m
 
 ### 操作回溯与诊断包
 
-Mac「设置 › 数据与维护 › 诊断信息 › 报告问题」与 Windows「设置 › 维护 › 诊断信息 › 报告问题」使用同一套管理接口。操作账本位于用户自己的加密库。事件字段以 `packages/diagnostics/operation-event.schema.json` 为准。每条因果链有一个 32 位十六进制 `trace_id`，每步有 16 位 `span_id` 和可空的 `parent_span_id`。`sequence` 是 Hub 接收序号，`event_at` 是发生时刻，`received_at` 是入库时刻。查询按进程内序号和步骤之间的父子关系还原顺序，互不依赖的事件再按接收序号排列。即使设备时钟回拨或结果先于开始事件入库，也能看出实际的操作顺序。
+Mac 和 Windows 的「设置 › 数据与维护 › 诊断信息 › 报告问题」使用同一套管理接口。操作账本位于用户自己的加密库。事件字段以 `packages/diagnostics/operation-event.schema.json` 为准。每条因果链有一个 32 位十六进制 `trace_id`，每步有 16 位 `span_id` 和可空的 `parent_span_id`。`sequence` 是 Hub 接收序号，`event_at` 是发生时刻，`received_at` 是入库时刻。查询按进程内序号和步骤之间的父子关系还原顺序，互不依赖的事件再按接收序号排列。即使设备时钟回拨或结果先于开始事件入库，也能看出实际的操作顺序。
 
 | 接口 | 输入 | 返回 |
 | --- | --- | --- |
@@ -782,9 +791,9 @@ Mac 时间线的加载、整理和录音转写故障行另有公开报告入口�
 
 ## 6. 设备配对与同步（v3，2026-11-19）
 
-Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己采集的记录、它们的删除和修正，以及这些录音的对话总结（手机自写后上传，见 6.5）；2026-11-24 起手机可升为查看，额外按 6.9 接收中枢整理的各来源时间线（见 6.9 末尾的 Android 查看端说明）。
+Mac 或 Windows 中枢与 Android 之间唯一的通道。采集权限下只传手机自己采集的记录、它们的删除和修正，以及这些录音的对话总结（手机自写后上传，见 6.5）；2026-11-24 起手机可升为查看，额外按 6.9 接收中枢整理的各来源时间线（见 6.9 末尾的 Android 查看端说明）。
 
-从 Mac 0.30.0 和 Android 0.28.0 起，手机在加密信封内给本节的操作名加 `phone/1/` 前缀（包括首次配对），外层信封、密钥和回执格式不变。电脑之间沿用原操作名。样例见 `schema/fixtures/phone-sync-version.json`。
+从 Mac 0.30.0、Windows 0.5.0 和 Android 0.28.0 起，手机在加密信封内给本节的操作名加 `phone/1/` 前缀（包括首次配对），外层信封、密钥和回执格式不变。电脑之间沿用原操作名。样例见 `schema/fixtures/phone-sync-version.json`。
 
 - 新中枢在解密后、消费邀请或写入记录前拒绝旧手机请求，加密回复 426 和 `phone_update_required`。旧中枢不认识带前缀的操作，手机把已认证的“设备操作无效”或“配对信封只允许 pair”识别为需要升级。新中枢的同名操作错误带 `phone_sync: 1`，不会误报成升级提示。手机不再因 400 去掉音频、总结或回听字段重试。
 - 信箱在确认手机支持新协议前只发唤醒或撤回通知。新手机只应用带 `phone_sync: 1` 的主动增量，旧的增量改由升级后拉取。旧请求收到 426 不算送达，手机保留原记录并重新发送。断开时托付给信箱的 `delete` 和 `leave` 保留原操作名，仍受身份、权限、归属和防重放检查约束。
@@ -826,6 +835,7 @@ Mac 中枢和 Android 之间唯一的通道。采集权限下只传手机自己�
 | GET | `/v1/settings/devices` | `{ hub_id, current_device_id, lan: { open, port, addrs: ["192.168.1.5:47824"] }, pairing: { expires_at, role } \| null, devices: [{ id, name, platform, role, paired_at, last_seen, records, pending_changes }] }` |
 | POST | `/v1/settings/devices/pairing` | 创建邀请（作废旧邀请），接收 `{ role? }`，普通邀请 10 分钟、管理邀请 5 分钟，均只可使用一次，重启后作废 → `{ uri, expires_at }`；打开局域网监听，端口绑定失败返回 409 |
 | DELETE | `/v1/settings/devices/pairing` | 作废邀请 |
+| PUT | `/v1/settings/devices/:id/name` | `{ name }` → `{ id, name }`，修改 Tacit 显示名，详见 6.11.2 |
 | PUT | `/v1/settings/devices/:id/role` | `{ role }` → `{ id, role }`，详见 6.11.2 |
 | DELETE | `/v1/settings/devices/:id` | 移除设备：删公钥和待下发变更；**已入库的记录保留**；最后一台管理设备返回 409；监听仍开着时，该设备的请求一律 401；关闭监听后连接失败 |
 
@@ -1014,13 +1024,13 @@ Android 可选发送 `sync.participant_aliases: 1`（即 `op:"sync"` 的请求�
 
 ### 6.9 中枢下推整理结果（中枢与 Mac 查看端读路径已接入）
 
-中枢按星形同步将整理结果下推给有查看权限的设备，第一个使用方是 Mac 查看窗口；查看窗口不再直接调用中枢的本机管理读接口，离线时也能浏览已同步的整理结果与小组件，Mac 查看端在点开时按需向中枢取原始记录，Android 可按 6.9.6 补齐授权文字。本节复用 6.2 加密信封与 6.8 中转信箱。
+中枢按星形同步将整理结果下推给有查看权限的设备，第一个使用方是 Mac 查看窗口；查看窗口不再直接调用中枢的本机管理读接口，离线时也能浏览已同步的整理结果与小组件，完整详情按需取，远端管理电脑按 6.12.6、Android 按 6.9.6 直连补齐授权文字。本节复用 6.2 加密信封与 6.8 中转信箱。
 
 #### 6.9.1 下推范围与私密过滤
 
 本机管理接口 `POST /v1/settings/devices/pairing` 可签发 `{ "role": "view" }` 或 `{ "role": "admin" }` 的 Mac 邀请。中枢只给 `devices.role IN ('view','admin')` 的设备推送整理结果。查看和管理设备仍可采集自己的记录。权限矩阵、旧邀请入参的兼容和降权重置见 6.11。
 
-中枢只下推整理层产出，不下推原始记录正文；所有下推对象均由中枢单一写入，设备端只读缓存。
+以下五类投影只含整理结果，由中枢写入，设备端只读缓存。授权历史用独立字段和游标。
 
 | 实体 `kind` | 标识 `id` | 下推字段 | 用途 |
 |---|---|---|---|
@@ -1165,7 +1175,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
   - `day`：默认保留最近 **90 天**；超过 90 天的日期按需通过 `timeline.query` 读取，只留内存。
   - `project`、`project_context`、`now`：保留全部未删除项；`thread` 保留全部 `active` / `paused` 及近 30 天更新的 `archived` 项。
   - 按需取回的原始记录（`records.get` 等）：**仅存内存 LRU**（上限 50 MiB 或 200 条、闲置 10 分钟过期），**不落盘**；窗口关闭、锁屏或收到 `record_gone` 立即清空。
-  - 磁盘硬上限 **128 MiB**：超出时优先清理早于 30 天的 `day` 缓存，随后执行 `PRAGMA incremental_vacuum`。
+  - Mac 缓存文件超过 **128 MiB** 时优先清理早于 30 天的 `day`，随后执行 `PRAGMA incremental_vacuum`。保留有权查看的离线历史，文件可能超过该值。
 - **整库清空条件**：收到 `projection.reset`、中枢返回 401（设备被移除）、切换绑定中枢（`hub_id` 变化）或权限被降为 `collect` 时，立即删除 `viewer-cache.db` 及桌面小组件快照。
 
 #### Android 查看端（2026-11-24）
@@ -1201,7 +1211,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 | `segment.delete` | `date, id, t_start, record_ids, version_ids, expected_description` |
 
 - 写入时在同一事务核对权限、当前原文版本、完整段成员及原描述。版本 ID 和记录 ID 顺序逐条对应。权限不符返回 403，无法访问的记录返回 404，版本过期返回 409。跨设备删除沿用远程限额，删除范围含私密版本时拒绝。手机加密保存尚未确认的操作，冲突保留改写草稿，由用户对照后决定，删除不自动改投新版本。撤权或换配对时取消旧授权下的操作。
-- 支持冲突校验的 Mac 管理设备从 `projection.pull` 收到 `write_guard: true`。单条修正和删除可带 `expected_version_id`（HTTP 用查询参数），段改写和删除可带 `expected_description`。过期时返回 409。旧设备仍沿用原请求。
+- Mac 和 Windows 管理设备用 `projection.pull` 确认 `write_guard: true`。远端单条改写或删除必须带看到的 `expected_version_id`，段改写或删除必须带原 `t_start`、`record_ids` 和 `expected_description`。缺失返回 428，过期返回 409。新桌面不向未声明支持的旧中枢降级发送。逐句纠错、普通采集、本机和手机各沿用自己的校验。
 
 #### 6.9.7 实现说明与边界
 
@@ -1319,6 +1329,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 | `devices.pairing.create` | POST `/v1/settings/devices/pairing` | `{ role?, viewer? }`（6.11.2） | `{ uri, expires_at }` |
 | `devices.pairing.cancel` | DELETE `/v1/settings/devices/pairing` | — | `{ ok: true }` |
 | `devices.remove` | DELETE `/v1/settings/devices/:id` | `{ id }` | `{ deleted: true }` |
+| `devices.rename` | PUT `/v1/settings/devices/:id/name` | `{ id, name }` | `{ id, name }` |
 | `devices.role.update` | PUT `/v1/settings/devices/:id/role` | `{ id, role, manage_shared? }`（6.11.2，手机独立授权见 6.9.6） | `{ id, role }` |
 
 段改写和删除在本机 HTTP、直连设备和中转信箱共用同一套事务内确认。远程设备沿用其共享日页可见范围，按原文实时切出的往日基本草稿限最近 29 个往日。收到 `409` 时重新读当前段。新的请求重放已删除的段返回 `404`。同一加密信封的回执处理沿用设备协议。
@@ -1347,15 +1358,17 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 
 #### 6.10.6 本机登记与迁移期间老版本共存
 
-两个接口只在本机监听接受 `127.0.0.1` Host 和管理 Bearer token。公钥是 32 字节 X25519 公钥的无填充 base64url，客户端应在请求前生成密钥并保存私钥。
+三个接口只在本机监听接受 `127.0.0.1` Host 和管理 Bearer token。公钥是 32 字节 X25519 公钥的无填充 base64url，客户端应在请求前生成密钥并保存私钥。
 
 | 方法 | 路径 | 请求体 | 成功返回（HTTP 200） |
 |---|---|---|---|
 | POST | `/v1/settings/devices/local-bootstrap` | `{ mac_pk, agent_pk }`（两把不同公钥） | `{ mac_device_id, agent_device_id, hub_id, hub_pk, endpoint }` |
 | POST | `/v1/settings/devices/local-agent` | `{ agent_pk }` | `{ agent_device_id, hub_id, hub_pk, endpoint }` |
+| POST | `/v1/settings/devices/local-windows` | `{ device_id, windows_pk }` | `{ windows_device_id, hub_id, hub_pk, endpoint }` |
 
 - `hub_pk` 同为 X25519 公钥的无填充 base64url，`endpoint` 为完整的 `http://127.0.0.1:<port>/v1/device`。
 - `local-bootstrap` 同一事务创建 `mac-<id>`（`admin`）和 `agent-<id>`（`agent`）。两行均为 `local_only=1`。若 `agent_pk` 已属于一台本机 Agent（`platform=agent`、`role=agent`、`local_only=1`），且没有 Mac 的 `bootstrap_agent_id` 指向它，新的 `mac_pk` 可创建 Mac 并与该 Agent 关联。同一对公钥重试时返回已登记的两台设备 ID。其余单边匹配、不同登记或公钥已由其他设备占用返回 409。
+- `local-windows` 把 Windows 采集端已有的设备号 `win-<8 位 base32>` 登记为本机 `admin`（`platform=windows`、`local_only=1`），这样升级前的记录仍归在同一台电脑下。Windows 在本机后台可用后登记，后台换了端口再登记一次；同一设备号和公钥重试返回原 ID；设备号或公钥已被其他设备占用、或设备号曾经发给别的设备时返回 409，Windows 不再重试，直到后台换了端口。
 - `local-agent` 单独创建本机 Agent，供 `agents install --yes` 在 Tacit.app 尚未登记时使用。已登记的本机 Agent 公钥（包括双登记里的 Agent）返回原 ID，其他设备的公钥返回 409。写入 `security_audit` 的事件为 `device.local_register`，包含创建和冲突结果。
 - 无效 JSON、公钥编码错误或不可用的 X25519 公钥返回 400，缺失或无效令牌返回 401，受限令牌或本机监听上用 `localhost` Host 返回 403，其他 Host 返回 421。局域网监听上的登记路径返回 404。中枢忙时返回 503。
 - agent-cli 在数据目录中读取 `agent-link.json`，JSON 为 `{ hub_id, hub_pk, device_id, address }`，`address` 是 `endpoint` 的 origin，不含路径。Agent 私钥是 32 字节十六进制值。macOS 经系统 `/usr/bin/security -i` 从标准输入写入服务 `tacit`、账户 `agent-device-key`（兼容读取旧 `record-anything`），其他系统写数据目录下同名 `0600` 文件。文件中没有管理令牌。正式安装 Claude Code 或 Codex 接入时，如果没有连接文件，先登记再写工具配置。预览和卸载只处理工具配置。
@@ -1403,6 +1416,7 @@ Android 查看设备对共享段的 `segment.correct/delete` 返回 `403`。该�
 #### 6.11.2 权限授予与变更流程
 
 - 本机管理接口 `POST /v1/settings/devices/pairing` 接收 `{ role: "collect" | "view" | "admin" }`，缺省为 `collect`。兼容一版旧入参，未传 `role` 时 `viewer: true` 等同于 `role: "view"`，显式 `role` 优先。邀请 JSON 与成功配对回复都带 `role`。采集与查看邀请 10 分钟有效，管理邀请 5 分钟有效。中枢只采用邀请锁定的角色，忽略配对请求自报权限。Android 使用管理邀请返回 403。管理设备也可用 `devices.pairing.create` 签发邀请。Mac 设置里添加手机申请查看权限（2026-11-24 起，此前为采集），添加另一台 Mac 可选择查看或管理，生成管理邀请前需二次确认。
+- `devices.rename` 仅供管理设备修改本机、其他电脑或手机的显示名。名称去掉首尾空白后须为单行可见文字，沿用配对时的 200 个 UTF-16 代码单元上限。两端从 `devices.list` 读取同一个名称。设备编号、权限、密钥及记录归属不变，AI 工具身份不能改名。
 - `devices.role.update { id, role }` 和 `devices.remove { id }` 仅允许管理设备调用。管理设备可以降权，或把 Mac 从 `collect` 升为 `view`。直接授予 `admin` 仅能通过本机的 `PUT /v1/settings/devices/:id/role` 或 CLI 完成。独立部署时使用 `bun hub/src/cli.ts pair --role admin` 签发首台管理邀请。
 - 降为 `collect` 时，同事务清除该设备的投影视窗、游标和待投递回执，持久排入仅该设备可取的重置。已有订阅收到紧急提示后断开；随后直连 `projection.pull` 只返回 `{ kind: "projection.reset", reset: true, changes: [], cursor: 0, more: false, epoch, server_time }`，无须确认。经信箱先撤掉旧推送及原文回执，再投递加密 `projection.reset`。此角色不能读取原文或确认投影。新的 `collect` 设备没有待清缓存，拉取照常返回 403。
 - 设备 op 和本机 HTTP 都拒绝移除或降级最后一台 `admin`，返回 409「不能移除最后一台管理设备」。本机 CLI 直接操作数据库，提供 `devices list`、`devices set-role <device_id> <role> [--force]`、`devices remove <device_id> [--force]`。仅本机 CLI 的 `--force` 可绕过最后一台保护。6.1 的中枢密钥更换仍会撤销旧身份。
@@ -1465,7 +1479,7 @@ Android 查看设备对共享段的 `segment.correct/delete` 返回 `403`。该�
 
 Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一台电脑签发的邀请链接。切换后，新记录发往远端，本机既有记录按下述范围做一次可续传的导入，同时保留切换前的本机加密库以便切回。远端电脑可经 6.8 的信箱上传，同机模式继续走本机快路。Windows 端复用同一 `hub-binding.json` v1、`remote-<hub_id>/collector-link.json`、`remote-<hub_id>/agent-link.json` 和设备协议 v1（设备 ID 为 `win-<8 位 base32>`，来源含 `windows.screen`、`windows.browser`、`windows.audio`、`windows.wechat`，设备私钥和信箱令牌经当前用户 DPAPI 加密存放在 `remote-<hub_id>/`，查看投影缓存以 `viewer-cache.enc` 加密落盘，插件与音频转写子进程走 `--transport stdio`）。本节接在 6.9–6.11 后；`server-deployment.md` 第 6 节的整库搬迁仍适合需要保留既有整理结果的场景。
 
-**本轮边界**。设备独立录音、认声、保留期和单场写作的改动覆盖 Android 与后台。远端后台模式的 Mac 仍有以下桌面依赖，无法保证断网后完整工作，也没有远端录音单场写作的接替者；Windows 客户端维持冻结。手机断开时原后台尚未签收的待删不保证最终送达。
+**本轮边界**。远端桌面断网时按 6.12.6 工作。跨来源整理、完整详情和共享改删依赖中枢。手机断开时原后台尚未签收的待删不保证最终送达。
 
 #### 6.12.1 设置向导
 
@@ -1485,7 +1499,7 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 - **本机服务**：停止 `top.jinso.tacit.distill`，再停止 `top.jinso.tacit.hub`，等退出并确认旧库可安全关闭；冻结原加密库，检查 WAL/checkpoint 或使用一致性快照机制。发现库仍有外部写入或快照校验失败时，停在本机连接并恢复原任务。保存两个任务的定义、登录启动和整理启用状态，远端模式从登录启动目录撤出这两个定义并 `bootout`，保留采集任务。停掉本机 Bonjour 广播；远端模式禁止把服务器地址发布成这台 Mac 的地址。安装升级与登录启动入口识别活动绑定，升级或重登时不会恢复本机后台，也不初始化或升级封存库。
 - **连接文件**：保留原本机 `collector-link.json` 和 `agent-link.json` 的连接定义以及凭据引用，分别准备远端版本。两份文件通过同一活动绑定选择，避免读到一半切换；公开元数据含 `mode`、`hub_id`、`hub_pk`、`device_id` 和地址，文件不含令牌。旧格式继续视为本机；远端凭据缺失、被移除、钥匙串锁住或服务离线时保留待发并提示，禁止用本机 HTTP 或本机管理令牌回退。远端改地址以同一公钥重新验证，身份变更必须重新配对。
 - **钥匙串**：现有本机 `db-key`、`device-key`、Mac 与 Agent 私钥、模型密钥留给本机模式。每个远端绑定使用独立 Mac 和 Agent 私钥，按后台及身份命名空间存钥匙串；信箱令牌同样存钥匙串，参考 `relay-device-<device_id>`。音频原件、音频密钥和本机转写模型留在设备；换后台不重置采集权限。本版不跨后台搬运声纹、试听样本和未处理的旧录音状态，远端缺声纹时明确引导「确认我的声音」，保留本机音频及原保留期；远端的试听、补转写或清理命令只处理它有权关联的本机素材。
-- **查看窗口**：停旧 `ProjectionSync` 和事件订阅，清除 `viewer-cache.db`、内存原文/页面状态与小组件快照，再按新身份拉取。暂无数据时显示「正在同步时间线…」，信箱可用时走 6.9 的下推；离线只显示该后台已经确认的缓存。私密原文仍只允许管理设备直连且仅留内存，经信箱禁止读取私密。
+- **查看窗口**：停旧 `ProjectionSync` 和事件订阅，清除 `viewer-cache.db`、内存原文/页面状态与小组件快照，再按新身份拉取。暂无数据时显示「正在同步时间线…」，信箱可用时走 6.9 的下推；离线可读已同步的授权文字和本机待发记录。私密原文仍只允许管理设备直连且仅留内存，经信箱禁止读取私密。
 - **Claude Code / Codex**：沿用现有 MCP 配置。由当前已验证的管理 Mac 调用 `agent.enroll { agent_pk }`，按父 Mac 和公钥幂等创建一个 `local_only=0, role=agent` 身份，禁止通过普通邀请取得或获得管理权限；父设备移除或降权时撤销此身份并审计。允许管理 Mac 经已绑定的信箱做登记，Agent 自己仍只直连。
 - **远端模型和状态**：设置读写调用远端 `settings.models.*`、`settings.keys.*` 和 `status.get`。只显示 Anthropic、OpenAI 兼容 API，模型地址按服务器能否访问判断，`localhost` 指服务器。API Key 经加密操作写入服务器的 `sealed-file`；保留本机原配置和密钥，不复制 CLI 凭据。显示服务端时区告警，本机网页和端口编辑只在同机模式提供。
 - **身份被撤销后重新配对**：远端绑定因设备被移除或凭据失效而冻结时，「后台服务」提供「重新配对」，只接受同一 `hub_id` 签发的 5 分钟管理邀请（换到别的后台须先切回）。新配对生成新的 Mac 私钥和设备 ID，替换 `remote-<hub_id>/` 下的连接文件与钥匙串条目，并重新 `agent.enroll`；绑定 generation 加 1、仍为 remote+committed。旧代次队列中的记录（含已提交、结果未知的）全部转入新代次重发，中枢按记录 ID 去重；旧身份的信箱 journal 无法再收回执，计为“结局未知”后清掉。历史导入以新身份开新会话，已导入的批次重放记为已存在。本机备份不受影响。
@@ -1511,6 +1525,7 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 - **发送与回执**：每批进入上传前持久化目标后台/设备、空间与信箱、nonce、操作、记录 ID 顺序、创建时间及原封包。PUT 成功状态为「已投递」，并不确认入库；下行验证 HPKE 和 nonce、以 `DeliveryReceipt` 核对完整批次后再确认本机队列并删信。24 小时无确认或收到可重试 5xx 时，对可安全重试的操作使用新 nonce 重发。
 - **唯一的下行消费者**：共享信箱泵先识别当前和退役信箱的请求回执，再分流 `projection.*` 和 `relay.moved`；配对临时信箱只处理配对回执。轮询沿用 6.9 前台 30 秒、后台 5 分钟，遇 429/507 按 6.8 退避。
 - **分批与容量**：本机实时采集待发上限 1 GiB 独立于信箱 100 MiB 空间限额。直连每批最多 200 条、明文 4 MiB；经信箱每批明文不超过 640 KiB 且封包小于 `hello` 返回的 `message_bytes`。单条过大时保留原 ID 隔离等待直连，不阻塞后续队列。
+- **Windows**（2026-12-18）：上传批次的投递凭据和回执以 DPAPI 加密保存。信箱里最多放 8 批，24 小时内等待原回执，期间重启或恢复直连都不重复投。加密待发记录收到完整回执后才删。后台拒收后隔 30 秒再投，每次加倍，最长 1 小时。后台类请求（`sync`、`records.get`、`audio.*`、`projection.*`、`operations.*` 等）内容相同的只投一次，后来的等同一份答复，晚到的答复留 5 分钟；`sync`、`audio.sync`、`collector.status`、`operations.publish`、`operations.capabilities` 各自同时只放一个，总共最多 16 个没答复的。
 
 #### 6.12.5 端口变更行为边界
 
@@ -1518,6 +1533,14 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 
 - **修改本机 `port`**：Mac 设置「保存并重启」写入 `hub.json.port` 后重启后台（`RA_PORT` 锁定时不可改）。默认未固定 `--port` / `collector.json.port` 时，Mac 采集端、查看窗口新会话与本机 Claude Code / Codex CLI 会随 `hub.json` 切到新端口；已配对 Android 不受本机 `port` 影响。
 - **修改设备 `lan_port` 或外部端口**：同网段同 `hub_id` 下 Mac 刷新 Bonjour 广播，已配对 Android 探测失败后按 `hub_id` 发现新端口并经 `hello` 校验；跨网段或独立服务器手填地址变更时需更新为同身份的新地址或改走中转信箱。
+
+#### 6.12.6 远端桌面离线记录与中枢交接
+
+- 远端桌面在发送前加密保留新记录。队列满时保护已经落盘的待发项，新内容进入有界重试，容量耗尽时仍可能丢失新内容。签收按原 ID 核对。离线转写预览仅供本机查看，重连先获取删除指令和当前认声条件，再按原 ID 处理。无可靠声纹或本机模型时继续等待。
+- 直连的远端 Mac / Windows 管理设备在 `projection.pull` 附带 `desktop_history: { since, cursor?, limit? }`。中枢先给投影和撤回。仅非重置的最后一页可附 `desktop_history: { through, records, next_cursor }`。按入库序号倒序翻页，首轮 `since=0`，每轮冻结上界。和本页数据一起保存续页游标，最后一页才把 `since` 推到 `through`，补录旧日期也能追上。信箱不传该字段中的正文。
+- 每条只含根 ID、有效版本 ID、来源、设备、时间、类型、标题和可见正文。排除私密链、旧版本、上下文、文件定位和音频，屏幕、浏览器及过期正文只留骨架。Mac 用查看缓存密钥逐条加密，Windows 用当前用户 DPAPI 保护缓存。只供人离线搜索、查看，结果标为 `offline`，翻页用本机游标。不能把未补齐的空页当作中枢没有记录。权限拒绝和密钥失败不触发网络降级。
+- `record_gone` 按根或版本撤回，落盘后才确认投影。离线设备要等下一次连上才知道撤回。重置、移除、失权或换绑定时清理旧查看副本。共享改删校验见 6.9，冲突不自动用最新版本覆盖。
+- 更换中枢用 `hub-move`，操作步骤见 [部署指南](zh/server-deployment.md#6-从旧-mac-后台迁移到服务器)。旧端冻结并校验备份，新端在空目录验证并出具唯一接收凭据。旧端先封存再签发该接收端的激活凭据。放行前可取消，之后只能在同一接收目录续办。旧版程序不认识封存标记，两端都要升级并停用旧版自启。迁移不合并两个活动数据库。
 
 ### 6.13 单段删除的后台存储
 
@@ -1551,6 +1574,8 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 
 预览、提交和状态（含取消收据）里的 `devices` 是 `{"<设备 id>":"<显示名>"}`。只查本次响应中 `targets[].owner`、`copies[].target`、`delivery[].target` 涉及的设备，只返回设备表里有非空显示名的项，没有则返回空对象。名称不参与计划签名和进度匹配，进度仍按设备编号和角色对应。两端缺名时显示“另一台设备”。
 
+Windows 自带后台时，本机管理令牌可 POST `/v1/audio/cut/{pull,progress}`，只接受 `role="recorder"`，目标固定为后台启动时从本机安装配置读取的录制者编号。使用远端后台的 Windows 录制者和查看者走设备信封，由后台从信封确定设备身份。Windows 录制端在替换前落盘封锁，确认 `cleaned` 后才开放保留片段。查看端撤下加密投影缓存及窗口内容后再报 `switched`。
+
 `cut_prepare` 留存分配给录制端的无正文任务和准备证明，`cut_private` 记不可走信箱的操作号。设备 pull 领取准备任务，无单独的 prepare 操作。投递凭据绑定后台、目标、角色、序号和不可变映射。普通同步确认不能推进专用序号。除 6.13 的错误，失效身份返回 401，能力缺失、非法游标、跨页、跳阶段分别返回 409 `upgrade_required`、`invalid_cursor`、`gap`、`invalid_phase`。适配器 409 带 `repreview:true`，录制端仍须先查原操作决定，不能据冲突自行解锁。
 
 `restoreSegmentSnapshot` 仅供隔离恢复测试。在同身份、可信在线账本、独立最新水位与校验密钥齐备时，于临时目录重建整库、增量或可写冻结库。核对历史映射与水位、替换旧版本并复扫，末次核对后原子发布。水位、身份、密钥或版本不符则不发布。整库、增量恢复和可写冻结库切回的水位要求见 6.15。外部已复制的包不在可撤回范围内。
@@ -1574,6 +1599,7 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 - `span`、`lines[].span` 与锚点时间都是相对 `start` 的整数微秒，左闭右开。`lines` 按零基 LF 行号覆盖原始正文每一个非空行，空行不出现。各行起点按行号不递减，同一音轨内顺序排列且不重叠，麦克风与系统声等不同音轨的行可以重叠。`anchors` 为 `[场内微秒, 有效采样序号]`，两项都严格递增；Mac 每个物理块各自给出，Android 给出连续轨。
 - Mac 的 `manifest` 由解密后的录音编号、原始根、状态、起止时间、按登记顺序排列的文件与轨道、块时钟、密文摘要、代次和行定位计算。重听进度和元数据加密随机数不参与。同根换清单仍拒绝。预览准备冲突只在本机记固定类别，不发送提交后的错误回执。
 - 保留片段沿用原根起止时间的时区偏移，保留微秒精度。预览只显示到十分之一秒，提交仍用原始整数微秒。
+- 后台保留 Windows 片段对应的原块采样锚点，片段按新根编号和当前代次再次定位。保留片段由后台登记，录制端不重复注册。后台把本机录音的采集凭证随保留片段一起安装，以便本机再次转写。备份恢复随删除账本同步已登记的锚点，并对 Windows 音频执行相同的重放检查。
 - Mac 原始录音的 `t_end` 保持整秒。登记的 `span[1]` 取它和所有块最晚结束时刻（向上取整到微秒）中较晚者，再减去 `start`。登记和生成删除计划时，后台只允许 Mac 第 0 代整秒记录由最后一个块的结束锚点补足尾秒，最多 1,000,000 微秒（向上取整可能恰好到下一秒）。其他记录仍须精确相等。
 - Mac 在登记前按原始音轨核对行区间。`lines` 不带轨道编号，后台逐时段核对同时发言的行数不超过覆盖该时段的轨道数。句间静音可以没有块。每行只用与它相交的块，在交集内换算采样，跨相接块时按 6.13 扩到整行、逐块取帧。行内任何一段缺少覆盖都返回 `needs_review`，不跨空隙外推。
 - 后台核对：设备拥有该根；行号、行数与原始正文一致；所有区间落在 `span` 内；同一 `(owner, origin, root)` 重复登记且内容相同返回 200，内容不同返回 409 `changed`；根已被单段删除替换或整条删除返回 409 `stale_generation` / 404。成功写入 `cut_origins` / `cut_roots`（及轨道锚点），返回 `{"registered":true}`。

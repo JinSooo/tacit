@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE, SecretError, SECRETS_FILE, defaultSecretStore, openSecretStore, relayAccount as relaySecretAccount, runSystemSecurity, secretBackendOf, type SecretStore } from "./secrets/index.ts";
 import { verifyDbKey } from "./db.ts";
 import { dataDirOf } from "./hub-json.ts";
-import { DPAPI_FILE, dpapiStoreForVerifiedDbRecovery, readDpapiRoot, restoreDpapiRoot, type DpapiRun } from "./secrets/dpapi.ts";
+import { AUDIO_DPAPI_FILE, DPAPI_FILE, dpapiStoreForVerifiedDbRecovery, readDpapiAudioKey, readDpapiRoot, restoreDpapiRoot, type DpapiRun } from "./secrets/dpapi.ts";
+import { readWindowsBackup, windowsBackupLines } from "./secrets/windows-backup.ts";
 import { sealedFileStore } from "./secrets/sealed-file.ts";
 
 /** 备份数据库、音频和已创建的中枢设备身份。 */
@@ -13,17 +14,15 @@ export const KEY_ACCOUNTS = [
   { account: "audio-key-hex", label: "音频" },
   { account: DEVICE_KEY_ACCOUNT, label: "设备" },
 ] as const;
-const WINDOWS_BACKUP_HEADER = "# Tacit Windows 密钥备份。把下一行存进密码管理器，与数据备份分开保存。";
 const DB_KEY_FORMAT = /^[0-9a-f]{32,128}$/i;
 
 /** Extract the selected backup key without executing a command or opening the current secret store. */
 export function parseHistoryBackupKey(input: string, format: "database" | "sealed"): string | null {
   const text = input.trim();
   if (format === "sealed") {
-    const key = text.startsWith(WINDOWS_BACKUP_HEADER)
-      ? /^\s*([0-9a-f]{64})(?=\s*#|\s*$)/i.exec(text.slice(WINDOWS_BACKUP_HEADER.length))?.[1]
-      : text;
-    return key && /^[0-9a-f]{64}$/i.test(key) ? key : null;
+    const backup = readWindowsBackup(text);
+    backup?.audio?.fill(0);
+    return backup?.root ?? null;
   }
   if (DB_KEY_FORMAT.test(text)) return text;
   const keys = [...text.matchAll(/(?:^|\s)(?:\/usr\/bin\/)?security\s+add-generic-password\s+-U\s+-s\s+(?:tacit|record-anything)\s+-a\s+db-key\s+-w\s+'([0-9a-f]{32,128})'(?=\s|$)/gi)];
@@ -155,6 +154,21 @@ export function exportSealedFileGuide(env: NodeJS.ProcessEnv = process.env, toda
   return { text: lines.join("\n"), missing };
 }
 
+// Never report a root-only backup as complete if recordings exist but the recorder key is gone.
+function windowsHasRecordings(directory: string): boolean {
+  const entries = (path: string) => readdirSync(path, { withFileTypes: true });
+  const hasDays = (folder: string) => entries(folder).some(day => day.isDirectory() && /^\d{4}-\d{2}-\d{2}$/.test(day.name));
+  try {
+    return entries(directory).some(entry => {
+      if (!entry.isDirectory()) return false;
+      const path = join(directory, entry.name);
+      if (entry.name === "audio") return hasDays(path);
+      return entry.name.startsWith("remote-") && entries(path).some(child =>
+        child.isDirectory() && /^audio-generation-\d+$/.test(child.name) && hasDays(join(path, child.name)));
+    });
+  } catch { throw new SecretError("master_key_unreadable"); }
+}
+
 /** 按当前后端导出：keychain 给恢复命令，sealed-file 给备份指引。 */
 export function exportKeysForBackend(env: NodeJS.ProcessEnv = process.env, platform = process.platform, run?: DpapiRun): { text: string; missing: string[] } {
   const backend = secretBackendOf(env, platform);
@@ -163,33 +177,36 @@ export function exportKeysForBackend(env: NodeJS.ProcessEnv = process.env, platf
   const dataDir = dataDirOf(env, platform);
   const root = readDpapiRoot(dataDir, run, env);
   if (!root) throw new SecretError("dpapi_backup_required");
+  let audio: Buffer | null = null;
   try {
     const store = sealedFileStore({ dataDir }, root);
+    audio = readDpapiAudioKey(dataDir, run, env);
+    if (!audio && windowsHasRecordings(dataDir)) throw new SecretError("dpapi_backup_required");
     return {
       text: [
-        WINDOWS_BACKUP_HEADER,
-        root.toString("hex"),
-        `# 恢复：拷回数据目录（含 history.db 和 ${SECRETS_FILE}）。将旧的 ${DPAPI_FILE} 移到备份目录外另行保留。`,
-        "# 运行 bun hub/src/cli.ts keys import-master-key，粘贴上面的密钥并结束标准输入，再启动 Tacit。",
+        ...windowsBackupLines(root, audio),
+        audio ? "# 原始录音文件需另行备份。" : "# 本次只备份根密钥。开始录音后，请重新导出含录音密钥的备份。",
+        `# 恢复：拷回数据目录（含 history.db 和 ${SECRETS_FILE}）。将副本中旧的 ${DPAPI_FILE}${audio ? " 和 " + AUDIO_DPAPI_FILE : ""} 移到目录外另行保留。`,
+        "# 运行 bun hub/src/cli.ts keys import-master-key，粘贴上面的整行密钥并结束标准输入，再启动 Tacit。",
       ].join("\n"),
       missing: store.has("db-key") ? [] : ["数据库"],
     };
-  } finally { root.fill(0); }
+  } finally { audio?.fill(0); root.fill(0); }
 }
 
 /** Validate the encrypted backup before binding its root key to the current Windows user. */
 export function importDpapiMasterKey(raw: string, dataDir: string, run?: DpapiRun): void {
-  const key = raw.trim();
-  if (!/^[0-9a-fA-F]{64}$/.test(key)) throw new SecretError("master_key_format");
-  const root = Buffer.from(key, "hex");
+  const backup = readWindowsBackup(raw);
+  if (!backup) throw new SecretError("windows_backup_invalid");
+  const root = Buffer.from(backup.root, "hex");
   try {
     const store = sealedFileStore({ dataDir }, root);
     const dbKey = store.read("db-key");
     if (!dbKey) throw new SecretError("dpapi_backup_required");
     const file = join(dataDir, "history.db");
     if (existsSync(file) && !verifyDbKey(file, dbKey)) throw new SecretError("secrets_undecryptable");
-    restoreDpapiRoot(dataDir, root, run);
-  } finally { root.fill(0); }
+    restoreDpapiRoot(dataDir, root, run, backup.audio);
+  } finally { backup.audio?.fill(0); root.fill(0); }
 }
 
 /** 从外部迁移时把原 db-key 导入当前密钥后端；绝不回显密钥，也不覆盖已有不同的密钥。 */

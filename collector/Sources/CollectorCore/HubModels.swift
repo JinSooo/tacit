@@ -44,6 +44,9 @@ public struct FlexBool: Decodable, Hashable, Sendable {
 public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public struct Capture: Decodable, Hashable, Sendable { public let method: String; public let confidence: Double? }
   public let id: String
+  /// A compact offline row keeps the original ID but can display a newer text.
+  public let versionId: String?
+  public var displayedVersion: String { versionId ?? id }
   public let device: String
   public let source: String
   public let sourceRef: String?
@@ -64,11 +67,12 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let start: Date
   public let end: Date?
 
-  enum CodingKeys: String, CodingKey { case id, device, source, sourceRef, kind, tStart, tEnd, title, body, bodyExpired, searchSnippet, participantMatch, context, capture, sensitivity, redactions, corrects, people }
+  enum CodingKeys: String, CodingKey { case id, versionId, device, source, sourceRef, kind, tStart, tEnd, title, body, bodyExpired, searchSnippet, participantMatch, context, capture, sensitivity, redactions, corrects, people }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(String.self, forKey: .id)
+    versionId = try c.decodeIfPresent(String.self, forKey: .versionId)
     device = try c.decodeIfPresent(String.self, forKey: .device) ?? ""
     source = try c.decode(String.self, forKey: .source)
     sourceRef = try c.decodeIfPresent(String.self, forKey: .sourceRef)
@@ -120,10 +124,11 @@ public struct RecordDetail: Decodable, Equatable, Sendable {
 }
 
 public struct RecordPage: Decodable, Sendable {
+  public let offline: Bool?
   public let records: [HistoryRecord]
   public let nextCursor: String?
   public init(records: [HistoryRecord], nextCursor: String?) {
-    self.records = records; self.nextCursor = nextCursor
+    self.records = records; self.nextCursor = nextCursor; self.offline = nil
   }
 }
 

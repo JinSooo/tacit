@@ -399,7 +399,7 @@ struct RecordInspector: View {
   }
 
   private func fromAnotherDevice(_ r: HistoryRecord) -> Bool {
-    HistoryDeviceFilter.group(r.device) != HistoryDeviceFilter.group(store.device)
+    !store.isOwnDevice(r.device)
   }
 
   func contextRows(_ r: HistoryRecord) -> [(key: String, label: String, value: String)] {
@@ -584,7 +584,7 @@ struct RecordInspector: View {
   func delete(_ d: RecordDetail, on binding: HubBinding.Route) async {
     busy = true; actionError = nil; defer { busy = false }
     do {
-      try await store.api.deleteRecord(d.record.id, version: d.current.id, on: binding)
+      try await store.api.deleteRecord(d.record.id, version: d.current.displayedVersion, on: binding)
       onDelete([d.record.id] + d.corrections.map(\.id))
       store.revision += 1
     } catch let failure as HubError where failure.status == 409 {
@@ -801,7 +801,7 @@ struct CorrectionSheet: View {
       "t_start": LocalTime.iso(Date()), "title": original.title, "body": text, "corrects": originalID,
       "capture": ["method": "manual"], "sensitivity": original.sensitivity ?? "normal",
     ]
-    do { try await store.api.saveManual(record, version: original.id, on: binding); onSaved(); dismiss() }
+    do { try await store.api.saveManual(record, version: original.displayedVersion, on: binding); onSaved(); dismiss() }
     catch let failure as HubError where failure.status == 409 {
       error = L10n.recordChanged
       store.refreshContentSoon()

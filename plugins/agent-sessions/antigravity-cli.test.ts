@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
@@ -76,9 +77,10 @@ test("Antigravity CLI 读实际的二进制步骤结构，过滤工具、过程�
     main.reply(7, 8, message(field(1, "第二页已核对"), field(3, "虚构思考")));
     const child = f.conversation("child");
     child.user(0, 1, "虚构子会话");
+    const cwd = f.file("synthetic/cli workspace");
     const index = f.summaries(true);
     index.run("INSERT INTO conversation_summaries VALUES ('shared', ?, '', 0), ('child', '', 'shared', 1)",
-      [JSON.stringify(["file:///synthetic/cli%20workspace"])]);
+      [JSON.stringify([pathToFileURL(cwd).href])]);
 
     const legacy = (id: string, content: string) => f.write(f.file(`antigravity/antigravity/brain/${id}/.system_generated/logs/transcript_full.jsonl`),
       [{ type: "USER_INPUT", source: "USER_EXPLICIT", created_at: at(1), content }]);
@@ -87,7 +89,7 @@ test("Antigravity CLI 读实际的二进制步骤结构，过滤工具、过程�
     const first = await f.run({});
     expect(first.records.map(r => [r.source, r.source_ref, r.context?.cwd, r.body])).toEqual([
       ["antigravity.session", "legacy-only#2026-11-27T02:00:00.000Z", null, "[我] 单独的旧虚构会话"],
-      ["antigravity.session", "shared#2026-11-27T02:00:00.000Z", "/synthetic/cli workspace",
+      ["antigravity.session", "shared#2026-11-27T02:00:00.000Z", cwd,
         "[我] 核对虚构演示\n\n[AI] 虚构演示已核对\n\n[我] 再核对一页\n\n[AI] 第二页已核对"],
     ]);
     expect(Date.parse(first.records[1]!.t_start)).toBe(Date.parse(at(1)));

@@ -1,8 +1,9 @@
+import { displayParticipantLine, numberedParticipant } from "../../packages/record/conversation-participant.ts";
+export { displayParticipantLine, numberedParticipant, normalizeParticipantName } from "../../packages/record/conversation-participant.ts";
 import { object } from "./devices/envelope.ts";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { AUDIO_SOURCES } from "./record-sources.ts";
-import { redactString } from "./redact.ts";
 import { foldSearchText } from "../../packages/record/search-snippet.ts";
 
 export const participantAliasSchema = `
@@ -30,24 +31,6 @@ export type ParticipantAlias = { participant: string; name: string | null; alias
 export type AliasRow = ParticipantAlias & { scope: string; private: number };
 type ScopeRoot = { id: string; device: string; source: string; body: string; private: boolean; revision: string };
 const scenePattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const prefix = /^([ \t\u3000]*(?:\[\d\d:\d\d:\d\d\][ \t\u3000]*)?)对方[ \t\u3000]*([0-9]+)([：:])/u;
-
-export function numberedParticipant(line: string): string | undefined {
-  return prefix.exec(line)?.[2]?.replace(/^0+/, "") || undefined;
-}
-
-export function displayParticipantLine(line: string, name: string): string {
-  return line.replace(prefix, (_, before: string, _number: string, colon: string) => before + name + colon);
-}
-
-export function normalizeParticipantName(input: string): string | undefined {
-  if (/[\p{Cc}\p{Cs}\u2028\u2029：[\]:]/u.test(input)) return undefined;
-  const name = input.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-  if ([...name].length > 32 || /^(?:我|对方(?:\p{White_Space}*[0-9]+)?|me|speaker\p{White_Space}*[0-9]+)$/iu.test(name) ||
-      redactString(name).text !== name) return undefined;
-  return name;
-}
-
 export const hasParticipantAliases = (hub: HubDB) => !hub.frozen || !!hub.db.prepare(
   "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_participant_aliases'").get();
 

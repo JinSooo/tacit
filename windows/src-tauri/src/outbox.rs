@@ -1,10 +1,11 @@
 use crate::config::atomic_write;
 use crate::record::Record;
 use crate::redaction::redact_record;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use thiserror::Error;
 
 pub const DEFAULT_OUTBOX_MAX_BYTES: u64 = 1024 * 1024 * 1024; // 1 GiB
@@ -150,8 +151,9 @@ pub fn default_cipher() -> PlatformCipher {
 pub struct OutboxStats {
     pub bytes: u64,
     pub files: usize,
-    pub dropped_files: u64,
-    pub corrupted_files: u64,
+    /// Records in those files, without the skipped batches. `None` while a batch cannot be opened.
+    pub records: Option<usize>,
+    pub dropped_records: u64,
     pub quarantined_files: u64,
 }
 
@@ -162,28 +164,50 @@ pub struct OutboxBatchFile {
     pub records: Vec<Record>,
 }
 
+// Capture and WeChat import open the same queue independently. Count an import's
+// evictions in the uploader and keep reservations serialized through the write.
+#[derive(Default)]
+struct SpaceBudget {
+    writes: Mutex<()>,
+    dropped_records: AtomicU64,
+}
+
+static SPACE_BUDGETS: LazyLock<Mutex<HashMap<PathBuf, Weak<SpaceBudget>>>> =
+    LazyLock::new(Mutex::default);
+
+const STAGE_SUFFIX: &str = ".bin.wechat-pending";
+
 pub struct DiskOutbox<C: OutboxCipher> {
     dir: PathBuf,
     max_bytes: u64,
     cipher: C,
     seq: AtomicU64,
-    dropped_files: AtomicU64,
-    corrupted_files: AtomicU64,
+    budget: Arc<SpaceBudget>,
+    /// Records per batch file, where the name does not say it: written by an earlier version, or rewritten since.
+    counts: Mutex<HashMap<PathBuf, usize>>,
     #[cfg(test)]
-    blocked_removals: std::sync::Mutex<HashSet<PathBuf>>,
+    blocked_removals: Mutex<HashSet<PathBuf>>,
 }
 
 impl<C: OutboxCipher> DiskOutbox<C> {
     pub fn new(dir: PathBuf, max_bytes: u64, cipher: C) -> Self {
+        let mut budgets = SPACE_BUDGETS.lock().unwrap();
+        budgets.retain(|_, budget| budget.strong_count() > 0);
+        let entry = budgets.entry(dir.clone()).or_default();
+        let budget = entry.upgrade().unwrap_or_else(|| {
+            let budget = Arc::new(SpaceBudget::default());
+            *entry = Arc::downgrade(&budget);
+            budget
+        });
         Self {
             dir,
             max_bytes,
             cipher,
             seq: AtomicU64::new(0),
-            dropped_files: AtomicU64::new(0),
-            corrupted_files: AtomicU64::new(0),
+            budget,
+            counts: Mutex::default(),
             #[cfg(test)]
-            blocked_removals: std::sync::Mutex::new(HashSet::new()),
+            blocked_removals: Mutex::new(HashSet::new()),
         }
     }
 
@@ -198,6 +222,38 @@ impl<C: OutboxCipher> DiskOutbox<C> {
     #[cfg(test)]
     pub(crate) fn unblock_removal(&self, path: &Path) {
         self.blocked_removals.lock().unwrap().remove(path);
+    }
+
+    pub(crate) fn batch_path(&self, id: &str) -> Option<PathBuf> {
+        (Path::new(id).file_name().and_then(|name| name.to_str()) == Some(id)
+            && id.ends_with(".bin") && !id.starts_with('.')).then(|| self.dir.join(id))
+    }
+
+    // Publish the receipt before trying to remove the batch. A failed deletion must survive restart.
+    pub(crate) fn acknowledge(&self, path: &Path) -> Result<(), OutboxError> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let marker = Self::receipt_marker(path);
+        atomic_write(&marker, b"")?;
+        self.remove(path)?;
+        let _ = fs::remove_file(marker);
+        Ok(())
+    }
+
+    pub(crate) fn receipt_marker(path: &Path) -> PathBuf {
+        path.with_file_name(format!(".received-{}", path.file_name().unwrap_or_default().to_string_lossy()))
+    }
+
+    fn acknowledged(&self, path: &Path) -> bool {
+        let marker = Self::receipt_marker(path);
+        if !marker.is_file() {
+            return false;
+        }
+        if self.remove(path).is_ok() {
+            let _ = fs::remove_file(marker);
+        }
+        true
     }
 
     pub fn dir(&self) -> &Path {
@@ -221,36 +277,102 @@ impl<C: OutboxCipher> DiskOutbox<C> {
         fs::remove_file(path)
     }
 
+    fn evict(&self, path: &Path) -> bool {
+        let mut counts = self.counts.lock().unwrap();
+        let count = self.batch_record_count(path, &mut counts);
+        match self.try_remove_file(path) {
+            Ok(()) => {
+                counts.remove(path);
+                self.budget.dropped_records.fetch_add(count.unwrap_or(0) as u64, Ordering::Relaxed);
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                counts.remove(path);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Rewrites one batch without its oldest records so that it takes at most `limit` bytes, in place, so it keeps its
+    /// queue position (like `withdraw_versions`). None when the batch cannot be read or would keep no record.
+    fn trim_oldest_records(&self, path: &Path, limit: u64) -> Option<u64> {
+        let records = self.read_batch(&fs::read(path).ok()?).ok()?;
+        let sizes = records.iter().map(|record| serde_json::to_vec(record).map(|bytes| bytes.len() as u64))
+            .collect::<Result<Vec<_>, _>>().ok()?;
+        let plain = |from: usize| 2 + sizes[from..].iter().sum::<u64>() + (sizes.len() - from).saturating_sub(1) as u64;
+        // DPAPI pads to whole blocks, so the estimate can be one record off either way: confirm by sealing.
+        let overhead = self.cipher.encrypt(b"").ok()?.len() as u64;
+        let estimate = (1..records.len()).find(|&from| plain(from) + overhead <= limit).unwrap_or(records.len());
+        let mut from = estimate.saturating_sub(1).max(1);
+        while from < records.len() {
+            let sealed = self.cipher.encrypt(&serde_json::to_vec(&records[from..]).ok()?).ok()?;
+            if sealed.len() as u64 <= limit {
+                atomic_write(path, &sealed).ok()?;
+                self.counts.lock().unwrap().insert(path.to_owned(), records.len() - from);
+                self.budget.dropped_records.fetch_add(from as u64, Ordering::Relaxed);
+                return Some(sealed.len() as u64);
+            }
+            from += 1;
+        }
+        None
+    }
+
+    fn batch_record_count(&self, path: &Path, counts: &mut HashMap<PathBuf, usize>) -> Option<usize> {
+        if let Some(count) = counts.get(path) {
+            return Some(*count);
+        }
+        if let Some(count) = named_count(path) {
+            return Some(count);
+        }
+        let count = self.read_batch(&fs::read(path).ok()?).map_or(0, |records| records.len());
+        counts.insert(path.to_owned(), count);
+        Some(count)
+    }
+
     /// Evict oldest deletable files until `existing + needed_bytes <= max_bytes`.
     /// Returns `Err(OutboxError::Full)` if sufficient space cannot be freed.
-    fn make_space_for(&self, needed_bytes: u64) -> Result<u64, OutboxError> {
+    fn make_space_for(&self, needed_bytes: u64, preserve: bool) -> Result<(), OutboxError> {
         if needed_bytes > self.max_bytes {
             return Err(OutboxError::Full);
         }
-        let files = self.list_bin_files()?;
-        let mut total: u64 = files.iter().map(|(_, len)| *len).sum();
-        let mut dropped = 0u64;
+        let (files, staged) = self.list_files(true)?;
+        if staged.saturating_add(needed_bytes) > self.max_bytes {
+            return Err(OutboxError::Full);
+        }
+        let mut total = files.iter().map(|(_, len)| *len).sum::<u64>().saturating_add(staged);
+        if preserve && total.saturating_add(needed_bytes) > self.max_bytes {
+            return Err(OutboxError::Full);
+        }
         for (path, len) in files {
-            if total.saturating_add(needed_bytes) <= self.max_bytes {
+            let excess = total.saturating_add(needed_bytes).saturating_sub(self.max_bytes);
+            if excess == 0 {
                 break;
             }
-            if self.try_remove_file(&path).is_ok() {
-                total = total.saturating_sub(len);
-                dropped += 1;
+            // As on the Mac, the last batch needed gives up only its oldest records, not all of them.
+            if len > excess {
+                if let Some(kept) = self.trim_oldest_records(&path, len - excess) {
+                    total = total.saturating_sub(len).saturating_add(kept);
+                    continue;
+                }
             }
-        }
-        if dropped > 0 {
-            self.dropped_files.fetch_add(dropped, Ordering::Relaxed);
+            if self.evict(&path) {
+                total = total.saturating_sub(len);
+            }
         }
         if total.saturating_add(needed_bytes) > self.max_bytes {
             return Err(OutboxError::Full);
         }
-        Ok(dropped)
+        Ok(())
     }
 
     /// Redact, encrypt, make space BEFORE writing, and persist a batch of records to
-    /// `<dir>/<ts>-<seq>.bin`. Refuses to write with `OutboxError::Full` if space cannot be freed.
+    /// `<dir>/<ts>-<seq>-<records>.bin`. Refuses to write with `OutboxError::Full` if space cannot be freed.
     pub fn save_batch(&self, records: &[Record]) -> Result<PathBuf, OutboxError> {
+        self.save_routed(records, false)
+    }
+
+    pub(crate) fn save_routed(&self, records: &[Record], preserve: bool) -> Result<PathBuf, OutboxError> {
         if records.is_empty() {
             return Err(OutboxError::Crypto("cannot save empty batch".to_string()));
         }
@@ -259,56 +381,182 @@ impl<C: OutboxCipher> DiskOutbox<C> {
         let plain = serde_json::to_vec(&clean)?;
         let cipher = self.cipher.encrypt(&plain)?;
 
-        self.make_space_for(cipher.len() as u64)?;
+        let _writes = self.budget.writes.lock().unwrap();
+        self.make_space_for(cipher.len() as u64, preserve)?;
 
         let ts = chrono::Utc::now().timestamp_millis().max(0) as u64;
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        let file = self.dir.join(format!("{ts:016}-{seq:08}.bin"));
+        let file = loop {
+            let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+            let path = self.dir.join(format!("{ts:016}-{seq:08}-{}.bin", clean.len()));
+            if !path.try_exists()? { break path; }
+        };
         atomic_write(&file, &cipher)?;
         Ok(file)
     }
 
-    /// Return the oldest readable batch file without deleting it.
-    pub fn peek_oldest(&self) -> Result<Option<OutboxBatchFile>, OutboxError> {
-        self.peek_oldest_skipping(&HashSet::new())
+    /// A staged import takes space immediately, but is visible to the uploader only after its receipt is saved.
+    pub(crate) fn save_staged(&self, name: &str, sealed: &[u8]) -> Result<PathBuf, OutboxError> {
+        let _writes = self.budget.writes.lock().unwrap();
+        fs::create_dir_all(&self.dir)?;
+        self.make_space_for(sealed.len() as u64, true)?;
+        let path = self.dir.join(stage_name(name));
+        atomic_write(&path, sealed)?;
+        Ok(path)
     }
 
-    /// Return the oldest readable batch file whose batch ID is not in `skip_ids`.
-    /// Files that fail decryption or JSON parsing are moved to `<dir>/quarantine/` rather than deleted.
-    pub fn peek_oldest_skipping(
-        &self,
-        skip_ids: &HashSet<String>,
-    ) -> Result<Option<OutboxBatchFile>, OutboxError> {
-        let files = self.list_bin_files()?;
-        for (path, _) in files {
-            let Some(id) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(str::to_string)
-            else {
-                continue;
-            };
-            if skip_ids.contains(&id) {
-                continue;
+    pub(crate) fn publish_staged(&self, name: &str) -> std::io::Result<bool> {
+        let _writes = self.budget.writes.lock().unwrap();
+        match fs::rename(self.dir.join(stage_name(name)), self.dir.join(name)) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn withdraw_versions(&self, versions: &HashSet<&str>) -> Result<(), OutboxError> {
+        // A rewrite must not recreate a batch evicted by an import while it was being edited.
+        let _writes = self.budget.writes.lock().unwrap();
+        for (path, _) in self.list_bin_files()? {
+            let bytes = fs::read(&path)?;
+            let mut records = self.read_batch(&bytes)?;
+            let before = records.len();
+            records.retain(|record| !versions.contains(record.id.as_str()));
+            if records.len() == before { continue; }
+            if records.is_empty() {
+                self.remove(&path)?;
+            } else {
+                // Keep the same queue position and publish the retained records atomically.
+                let encrypted = self.cipher.encrypt(&serde_json::to_vec(&records)?)?;
+                atomic_write(&path, &encrypted)?;
+                if let Ok(mut counts) = self.counts.lock() { counts.insert(path, records.len()); }
             }
-            let bytes = match fs::read(&path) {
-                Ok(b) => b,
-                Err(_) => continue,
+        }
+        Ok(())
+    }
+
+    /// The waiting batches in queue order with their records, without those whose receipt is in. Leaves the queue as
+    /// it is: a batch that cannot be read is skipped here and moved aside by the sender.
+    pub(crate) fn waiting_batches(&self) -> Result<Vec<OutboxBatchFile>, OutboxError> {
+        let mut batches = Vec::new();
+        for (path, _) in self.list_bin_files()? {
+            let Some(id) = file_id(&path).filter(|_| !Self::receipt_marker(&path).is_file()) else { continue };
+            if let Ok(records) = fs::read(&path).map_err(OutboxError::from).and_then(|raw| self.read_batch(&raw)) {
+                batches.push(OutboxBatchFile { id, path, records });
+            }
+        }
+        Ok(batches)
+    }
+
+    /// Takes over the records `moving` accepts from a batch of another queue (both seal with the same key), keeping
+    /// its queue position. The name stays the same apart from the record count, so repeating this after an
+    /// interruption adds nothing.
+    pub(crate) fn adopt(&self, source: &Self, batch: &OutboxBatchFile, moving: impl Fn(&Record) -> bool) -> Result<(), OutboxError> {
+        let (taken, kept): (Vec<Record>, Vec<Record>) = batch.records.iter().cloned().partition(|record| moving(record));
+        if taken.is_empty() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.dir)?;
+        {
+            let _writes = self.budget.writes.lock().unwrap();
+            let name = if kept.is_empty() { batch.id.clone() } else { counted_name(&batch.id, taken.len()) };
+            let target = self.dir.join(&name);
+            let existing = match fs::read(&target) {
+                Ok(raw) => Some(self.read_batch(&raw).ok()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
             };
-            match self
-                .cipher
-                .decrypt(&bytes)
-                .and_then(|plain| Ok(serde_json::from_slice::<Vec<Record>>(&plain)?))
-            {
-                Ok(records) if !records.is_empty() => {
-                    return Ok(Some(OutboxBatchFile { id, path, records }));
+            match existing {
+                None if kept.is_empty() => fs::rename(&batch.path, &target)?,
+                None => {
+                    atomic_write(&target, &self.cipher.encrypt(&serde_json::to_vec(&taken)?)?)?;
+                    self.counts.lock().unwrap().insert(target, taken.len());
                 }
-                _ => {
-                    self.quarantine_file(&path);
+                // Written before an interruption.
+                Some(Some(records)) if records == taken => {}
+                // Another batch has the name.
+                Some(_) => {
+                    let sealed = self.cipher.encrypt(&serde_json::to_vec(&taken)?)?;
+                    let seq = self.seq.fetch_add(1, Ordering::Relaxed);
+                    let ts = chrono::Utc::now().timestamp_millis().max(0) as u64;
+                    atomic_write(&self.dir.join(format!("{ts:016}-{seq:08}-{}.bin", taken.len())), &sealed)?;
                 }
             }
         }
-        Ok(None)
+        if kept.is_empty() {
+            return source.remove(&batch.path);
+        }
+        let _writes = source.budget.writes.lock().unwrap();
+        atomic_write(&batch.path, &source.cipher.encrypt(&serde_json::to_vec(&kept)?)?)?;
+        source.counts.lock().unwrap().insert(batch.path.clone(), kept.len());
+        Ok(())
+    }
+
+    /// Saves one batch as two. A crash in between leaves records twice; the backend knows each by its ID.
+    pub fn split(&self, path: &Path) -> Result<(), OutboxError> {
+        let records = self.read_batch(&fs::read(path)?)?;
+        let (first, second) = records.split_at(records.len() / 2);
+        self.save_batch(first)?;
+        self.save_batch(second)?;
+        self.remove(path)
+    }
+
+    fn read_batch(&self, bytes: &[u8]) -> Result<Vec<Record>, OutboxError> {
+        Ok(serde_json::from_slice(&self.cipher.decrypt(bytes)?)?)
+    }
+
+    /// Return the oldest readable batch file without deleting it.
+    pub fn peek_oldest(&self) -> Result<Option<OutboxBatchFile>, OutboxError> {
+        Ok(self.oldest(&HashSet::new(), 1, 0)?.pop())
+    }
+
+    /// The oldest readable batches, as many as fit into one request (at least one), without those in `skip_ids`.
+    /// Files that fail decryption or JSON parsing are moved to `<dir>/quarantine/` rather than deleted.
+    pub fn oldest(
+        &self,
+        skip_ids: &HashSet<String>,
+        max_records: usize,
+        max_bytes: u64,
+    ) -> Result<Vec<OutboxBatchFile>, OutboxError> {
+        let mut batches: Vec<OutboxBatchFile> = Vec::new();
+        let (mut records, mut bytes) = (0, 0);
+        for (path, len) in self.list_bin_files()? {
+            let Some(id) = file_id(&path).filter(|id| !skip_ids.contains(id) && !self.acknowledged(&path)) else {
+                continue;
+            };
+            if !batches.is_empty() && bytes + len > max_bytes {
+                break;
+            }
+            let Ok(raw) = fs::read(&path) else {
+                continue;
+            };
+            match self.read_batch(&raw) {
+                Ok(batch) if !batch.is_empty() => {
+                    if !batches.is_empty() && records + batch.len() > max_records {
+                        break;
+                    }
+                    records += batch.len();
+                    bytes += len;
+                    batches.push(OutboxBatchFile { id, path, records: batch });
+                    if records >= max_records || bytes >= max_bytes {
+                        break;
+                    }
+                }
+                _ => self.quarantine_file(&path),
+            }
+        }
+        Ok(batches)
+    }
+
+    /// The newest batch saved so far.
+    pub fn newest_id(&self) -> Option<String> {
+        file_id(&self.list_bin_files().ok()?.pop()?.0)
+    }
+
+    /// Whether a batch up to and including `last` is still here, apart from those in `skip_ids`.
+    pub fn holds_until(&self, last: &str, skip_ids: &HashSet<String>) -> bool {
+        self.list_bin_files().map_or(true, |files| {
+            files.iter().filter(|(path, _)| !self.acknowledged(path)).filter_map(|(path, _)| file_id(path)).any(|id| id.as_str() <= last && !skip_ids.contains(&id))
+        })
     }
 
     fn quarantine_file(&self, path: &Path) {
@@ -325,16 +573,8 @@ impl<C: OutboxCipher> DiskOutbox<C> {
             let suffix: u32 = rand::random();
             dest = qdir.join(format!("{suffix:08x}-{base_name}"));
         }
-        let moved = if fs::rename(path, &dest).is_ok() {
-            true
-        } else if fs::copy(path, &dest).is_ok() {
+        if fs::rename(path, &dest).is_err() && fs::copy(path, &dest).is_ok() {
             let _ = self.try_remove_file(path);
-            true
-        } else {
-            false
-        };
-        if moved {
-            self.corrupted_files.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -346,37 +586,31 @@ impl<C: OutboxCipher> DiskOutbox<C> {
         Ok(())
     }
 
-    /// Enforce total disk size cap by deleting the oldest deletable files first.
-    pub fn enforce_cap(&self) -> Result<u64, OutboxError> {
-        let files = self.list_bin_files()?;
-        let mut total: u64 = files.iter().map(|(_, len)| *len).sum();
-        let mut dropped = 0u64;
-        for (path, len) in files {
-            if total <= self.max_bytes {
-                break;
-            }
-            if self.try_remove_file(&path).is_ok() {
-                total = total.saturating_sub(len);
-                dropped += 1;
-            }
-        }
-        if dropped > 0 {
-            self.dropped_files.fetch_add(dropped, Ordering::Relaxed);
-        }
-        Ok(dropped)
+    pub fn bytes(&self) -> u64 {
+        self.list_bin_files().map_or(0, |files| files.iter().map(|(_, len)| *len).sum())
     }
 
-    pub fn stats(&self) -> OutboxStats {
-        let files = self.list_bin_files().unwrap_or_default();
-        let bytes = files.iter().map(|(_, len)| *len).sum();
-        let quarantined = self.count_quarantine_files();
-        let corrupted = self.corrupted_files.load(Ordering::Relaxed).max(quarantined);
+    pub fn dropped_records(&self) -> u64 {
+        self.budget.dropped_records.load(Ordering::Relaxed)
+    }
+
+    pub fn stats(&self, skip_ids: &HashSet<String>) -> OutboxStats {
+        let files = self.list_bin_files();
+        let records = files.as_ref().ok().and_then(|files| {
+            let mut known = self.counts.lock().ok()?;
+            known.retain(|path, _| files.iter().any(|(file, _)| file == path));
+            files
+                .iter()
+                .filter(|(path, _)| file_id(path).is_some_and(|id| !skip_ids.contains(&id) && !Self::receipt_marker(path).is_file()))
+                .try_fold(0, |total, (path, _)| Some(total + self.batch_record_count(path, &mut known)?))
+        });
+        let files = files.unwrap_or_default();
         OutboxStats {
-            bytes,
+            bytes: files.iter().map(|(_, len)| *len).sum(),
             files: files.len(),
-            dropped_files: self.dropped_files.load(Ordering::Relaxed),
-            corrupted_files: corrupted,
-            quarantined_files: quarantined,
+            records,
+            dropped_records: self.dropped_records(),
+            quarantined_files: self.count_quarantine_files(),
         }
     }
 
@@ -395,17 +629,32 @@ impl<C: OutboxCipher> DiskOutbox<C> {
     }
 
     fn list_bin_files(&self) -> Result<Vec<(PathBuf, u64)>, OutboxError> {
+        self.list_files(false).map(|(files, _)| files)
+    }
+
+    fn list_files(&self, include_staged: bool) -> Result<(Vec<(PathBuf, u64)>, u64), OutboxError> {
         if !self.dir.exists() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
         let mut entries: Vec<(String, PathBuf, u64)> = Vec::new();
+        let mut staged = 0u64;
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if !name.ends_with(".bin") || name.starts_with('.') {
+            if name.starts_with('.') {
+                if include_staged && name.ends_with(STAGE_SUFFIX) {
+                    if let Ok(meta) = entry.metadata() {
+                        if meta.is_file() {
+                            staged = staged.saturating_add(meta.len());
+                        }
+                    }
+                }
+                continue;
+            }
+            if !name.ends_with(".bin") {
                 continue;
             }
             if let Ok(meta) = entry.metadata() {
@@ -415,11 +664,31 @@ impl<C: OutboxCipher> DiskOutbox<C> {
             }
         }
         entries.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(entries
-            .into_iter()
-            .map(|(_, path, len)| (path, len))
-            .collect())
+        let batches = entries.into_iter().map(|(_, path, len)| (path, len)).collect();
+        Ok((batches, staged))
     }
+}
+
+pub(crate) fn stage_name(name: &str) -> String {
+    format!(".{name}.wechat-pending")
+}
+
+/// The same batch name with another record count, for the part of a batch that moves to another queue.
+fn counted_name(name: &str, count: usize) -> String {
+    let stem = name.strip_suffix(".bin").unwrap_or(name);
+    let saved = stem.rsplit_once('-').filter(|_| named_count(Path::new(name)).is_some()).map_or(stem, |(saved, _)| saved);
+    format!("{saved}-{count}.bin")
+}
+
+fn file_id(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_str()?.to_owned())
+}
+
+/// The record count in the name `save_batch` gives. Versions before 0.5.0 left it out, and so does the WeChat import.
+fn named_count(path: &Path) -> Option<usize> {
+    let mut parts = path.file_stem()?.to_str()?.split('-');
+    let saved = parts.nth(1)?;
+    (saved.len() == 8 && saved.bytes().all(|byte| byte.is_ascii_digit())).then(|| parts.next()?.parse().ok())?
 }
 
 #[cfg(test)]
@@ -495,13 +764,49 @@ mod tests {
         outbox.save_batch(&[sample_record("third")]).unwrap();
         outbox.save_batch(&[sample_record("fourth")]).unwrap();
 
-        let stats = outbox.stats();
+        let stats = outbox.stats(&HashSet::new());
         assert!(stats.bytes <= 650, "bytes {} exceeded cap", stats.bytes);
-        assert!(stats.dropped_files >= 2, "expected oldest files dropped");
+        assert!(stats.dropped_records >= 2, "expected oldest files dropped");
 
         let oldest = outbox.peek_oldest().unwrap().unwrap();
         assert_ne!(oldest.records[0].title, "first");
         assert_ne!(oldest.records[0].title, "second");
+    }
+
+    #[test]
+    fn a_full_queue_gives_up_only_as_many_old_records_as_the_new_batch_needs() {
+        let dir = tempdir().unwrap();
+        let window = |batch: &OutboxBatchFile, i: usize| batch.records[i].context.as_ref().unwrap().window.clone().unwrap();
+        let old: Vec<Record> = (0..10).map(|i| sample_record(&format!("old {i}"))).collect();
+        let probe = DiskOutbox::new(dir.path().join("probe"), 1 << 20, XorCipher(0x21));
+        let full = fs::metadata(probe.save_batch(&old).unwrap()).unwrap().len();
+        let one = fs::metadata(probe.save_batch(&[sample_record("new")]).unwrap()).unwrap().len();
+        let cap = full + one - 1;
+        let outbox = DiskOutbox::new(dir.path().join("queue"), cap, XorCipher(0x21));
+        outbox.save_batch(&old).unwrap();
+        outbox.save_batch(&[sample_record("new")]).unwrap();
+
+        let kept = outbox.oldest(&HashSet::new(), 100, u64::MAX).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].records.len(), 9, "only the oldest record made room");
+        assert_eq!(window(&kept[0], 0), "old 1");
+        assert_eq!(window(&kept[1], 0), "new");
+        let stats = outbox.stats(&HashSet::new());
+        assert_eq!(stats.dropped_records, 1);
+        assert!(stats.bytes <= cap, "bytes {} exceeded cap {cap}", stats.bytes);
+    }
+
+    #[test]
+    fn counts_records_evicted_from_batches_written_before_restart() {
+        let dir = tempdir().unwrap();
+        let original = DiskOutbox::new(dir.path().to_path_buf(), 4096, XorCipher(0x33));
+        original.save_batch(&[sample_record("first"), sample_record("second")]).unwrap();
+        let restart = DiskOutbox::new(dir.path().to_path_buf(), 400, XorCipher(0x33));
+        restart.save_batch(&[sample_record("latest")]).unwrap();
+        let stats = restart.stats(&HashSet::new());
+        assert_eq!(stats.files, 1);
+        assert_eq!(stats.dropped_records, 2);
+        assert_eq!(stats.records, Some(1));
     }
 
     #[test]
@@ -523,7 +828,7 @@ mod tests {
         assert!(quarantined.exists(), "corrupt file must be preserved in quarantine/");
         assert_eq!(fs::read(&quarantined).unwrap(), b"corrupted-not-valid-json");
 
-        let stats = outbox.stats();
+        let stats = outbox.stats(&HashSet::new());
         assert_eq!(stats.quarantined_files, 1);
     }
 
@@ -540,11 +845,57 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, OutboxError::Full), "expected OutboxError::Full, got {err:?}");
 
-        let stats = outbox.stats();
+        let stats = outbox.stats(&HashSet::new());
         assert_eq!(stats.files, 1);
         assert!(stats.bytes <= 400, "bytes {} exceeded cap 400", stats.bytes);
 
         outbox.unblock_removal(&first);
+    }
+
+    #[test]
+    fn withdrawing_a_replaced_version_rewrites_a_mixed_batch_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let outbox = DiskOutbox::new(dir.path().join("outbox"), DEFAULT_OUTBOX_MAX_BYTES, default_cipher());
+        let mut deleted = sample_record("removed");
+        deleted.id = "01J00000000000000000000001".into();
+        let mut retained = sample_record("kept");
+        retained.id = "01J00000000000000000000002".into();
+        let path = outbox.save_batch(&[deleted.clone(), retained.clone()]).unwrap();
+        outbox.withdraw_versions(&HashSet::from([deleted.id.as_str()])).unwrap();
+        let batch = outbox.peek_oldest().unwrap().unwrap();
+        assert_eq!(batch.path, path);
+        assert_eq!(batch.records.len(), 1);
+        assert_eq!(batch.records[0].id, retained.id);
+        assert_eq!(outbox.stats(&HashSet::new()).records, Some(1));
+        outbox.withdraw_versions(&HashSet::from([retained.id.as_str()])).unwrap();
+        assert!(outbox.peek_oldest().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_batch_moved_again_after_an_interruption_is_not_duplicated() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = DiskOutbox::new(dir.path().join("remote"), DEFAULT_OUTBOX_MAX_BYTES, default_cipher());
+        let target = DiskOutbox::new(dir.path().join("local"), DEFAULT_OUTBOX_MAX_BYTES, default_cipher());
+        let moving = sample_record("moving");
+        let staying = Record { source: "manual.correction".into(), ..sample_record("staying") };
+        let whole = sample_record("whole");
+        let mixed = source.save_batch(&[moving.clone(), staying.clone()]).unwrap();
+        source.save_batch(std::slice::from_ref(&whole)).unwrap();
+        let before = fs::read(&mixed).unwrap();
+        let movable = |record: &Record| record.source != "manual.correction";
+        let ids = |queue: &DiskOutbox<PlatformCipher>| queue.waiting_batches().unwrap().into_iter()
+            .map(|batch| batch.records.into_iter().map(|record| record.id).collect::<Vec<_>>()).collect::<Vec<_>>();
+        for batch in source.waiting_batches().unwrap() {
+            target.adopt(&source, &batch, movable).unwrap();
+        }
+        // Cut off after writing the moved part and before the rest was rewritten.
+        fs::write(&mixed, before).unwrap();
+        for batch in source.waiting_batches().unwrap() {
+            target.adopt(&source, &batch, movable).unwrap();
+        }
+        assert_eq!(ids(&target), [vec![moving.id], vec![whole.id]], "queue order kept, nothing twice");
+        assert_eq!(ids(&source), [vec![staying.id]]);
+        assert_eq!((target.stats(&HashSet::new()).records, source.stats(&HashSet::new()).records), (Some(2), Some(1)));
     }
 
     #[cfg(windows)]
@@ -556,5 +907,18 @@ mod tests {
         assert_ne!(encrypted.as_slice(), plain.as_slice());
         let decrypted = cipher.decrypt(&encrypted).unwrap();
         assert_eq!(decrypted.as_slice(), plain.as_slice());
+    }
+
+    #[test]
+    fn remote_batch_cannot_displace_an_unacknowledged_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = DiskOutbox::new(dir.path().to_owned(), 2048, XorCipher(0x33));
+        let path = disk.save_routed(&[sample_record("first")], true).unwrap();
+        let next = DiskOutbox::new(dir.path().to_owned(), disk.bytes(), XorCipher(0x33));
+        assert!(matches!(next.save_routed(&[sample_record("second")], true), Err(OutboxError::Full)));
+        assert_eq!(next.waiting_batches().unwrap().len(), 1);
+        assert_eq!(next.waiting_batches().unwrap()[0].records[0].title, "first");
+        next.remove(&path).unwrap();
+        assert!(next.waiting_batches().unwrap().is_empty());
     }
 }

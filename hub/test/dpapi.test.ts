@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DPAPI_FILE, type DpapiRun } from "../src/secrets/dpapi.ts";
 import { openSecretStore, secretBackendOf, SECRETS_FILE } from "../src/secrets/index.ts";
-import { exportKeysForBackend, importDbKey, importDpapiMasterKey } from "../src/keys.ts";
+import { exportKeysForBackend, importDbKey, importDpapiMasterKey, parseHistoryBackupKey } from "../src/keys.ts";
 import { loadConfig } from "../src/config.ts";
 import { HubDB } from "../src/db.ts";
+import { redactString } from "../../packages/record/redaction.ts";
 
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "tacit-dpapi-")); });
@@ -22,7 +24,7 @@ function dpapiRunner(user: string, systemRoot?: string): DpapiRun {
     expect(args[3]).toContain("::CurrentUser");
     expect(args[3]).not.toContain(input);
     const bytes = Buffer.from(input, "base64");
-    const prefix = Buffer.from(user);
+    const prefix = Buffer.from(user + (args[3]?.includes("tacit-windows-outbox-v1") ? "/recordings/" : ""));
     if (args[3]?.includes("::Protect(")) {
       expect(bytes.length).toBe(32);
       return { status: 0, stdout: Buffer.concat([prefix, Buffer.from(bytes).reverse()]).toString("base64") };
@@ -124,14 +126,65 @@ test("the exported root restores the sealed store and database under a different
   const backup = exportKeysForBackend(env, "win32", run);
   expect(backup.missing).toEqual([]);
   const root = backup.text.split("\n")[1]!;
+  expect(parseHistoryBackupKey(backup.text, "sealed") === root).toBe(true);
   expect(root).toMatch(/^[0-9a-f]{64}$/);
   for (const name of [SECRETS_FILE, "history.db"]) copyFileSync(join(dir, name), join(destination, name));
   const restore = dpapiRunner("new-user");
   expect(() => importDpapiMasterKey("01".repeat(32), destination, restore)).toThrow();
   expect(existsSync(join(destination, DPAPI_FILE))).toBe(false);
   importDpapiMasterKey(root, destination, restore);
-  importDpapiMasterKey(root, destination, restore);
+  importDpapiMasterKey(backup.text, destination, restore);
+  expect(existsSync(join(destination, "audio-key.dpapi"))).toBe(false);
   const recovered = openSecretStore({ env, dataDir: destination, platform: "win32", runDpapi: restore });
   expect(recovered.read("db-key")).toBe(config.dbKey);
   expect(recovered.read("device-key")).toBe("03".repeat(32));
+});
+
+test("a Windows backup carries the original audio key across accounts and rejects incomplete or conflicting imports", () => {
+  const env = { RA_DATA_DIR: dir, RA_PORT: "0" };
+  const run = dpapiRunner("source"), restore = dpapiRunner("target");
+  const config = loadConfig(env, openSecretStore({ env, platform: "win32", runDpapi: run }));
+  new HubDB(join(dir, "history.db"), config.dbKey).close();
+  const destination = join(dir, "target");
+  mkdirSync(destination);
+  for (const name of [SECRETS_FILE, "history.db"]) copyFileSync(join(dir, name), join(destination, name));
+  const audio = randomBytes(32);
+  const protectedBy = (user: string, value: Buffer) => Buffer.concat([Buffer.from(user + "/recordings/"), Buffer.from(value).reverse()]);
+  const original = join(dir, "audio-key.dpapi"), target = join(destination, "audio-key.dpapi");
+  const root = exportKeysForBackend(env, "win32", run).text.split("\n")[1]!;
+  writeFileSync(original, protectedBy("source", audio));
+  const backup = exportKeysForBackend(env, "win32", run).text;
+  const line = backup.split("\n")[1]!;
+  expect(line !== root && !backup.includes(audio.toString("hex"))).toBe(true);
+  expect(redactString(backup).text.includes(root)).toBe(false);
+  for (const text of [line, backup, backup.replaceAll("\n", " "), backup.replaceAll("\n", "\r\n")]) {
+    expect(parseHistoryBackupKey(text, "sealed") === root).toBe(true);
+  }
+  for (const damaged of [line.slice(0, -1), line.slice(0, -1) + (line.endsWith("a") ? "b" : "a"), line.replace(root, randomBytes(32).toString("hex"))]) {
+    expect(() => importDpapiMasterKey(damaged, destination, restore)).toThrow();
+    expect(existsSync(target) || existsSync(join(destination, DPAPI_FILE))).toBe(false);
+  }
+  const other = protectedBy("target", randomBytes(32));
+  writeFileSync(target, other);
+  expect(() => importDpapiMasterKey(backup, destination, restore)).toThrow();
+  expect(readFileSync(target).equals(other)).toBe(true);
+  expect(existsSync(join(destination, DPAPI_FILE))).toBe(false);
+  rmSync(target);
+  writeFileSync(join(destination, DPAPI_FILE), Buffer.concat([Buffer.from("target"), randomBytes(32)]));
+  expect(() => importDpapiMasterKey(line, destination, restore)).toThrow();
+  expect(existsSync(target)).toBe(false);
+  rmSync(join(destination, DPAPI_FILE));
+  const rejectRoot: DpapiRun = (command, args, input) => args[3]?.includes("::Protect($bytes, $null")
+    ? { status: 1, stdout: "" } : restore(command, args, input);
+  expect(() => importDpapiMasterKey(line, destination, rejectRoot)).toThrow();
+  expect(existsSync(target) || existsSync(join(destination, DPAPI_FILE))).toBe(false);
+  importDpapiMasterKey(backup, destination, restore);
+  importDpapiMasterKey(line, destination, restore);
+  expect(readFileSync(target).equals(protectedBy("target", audio))).toBe(true);
+  expect(openSecretStore({ env, dataDir: destination, platform: "win32", runDpapi: restore }).read("db-key") === config.dbKey).toBe(true);
+  writeFileSync(original, protectedBy("other-user", audio));
+  expect(() => exportKeysForBackend(env, "win32", run)).toThrow();
+  rmSync(original);
+  mkdirSync(join(dir, "remote-sample", "audio-generation-2", "2026-03-08"), { recursive: true });
+  expect(() => exportKeysForBackend(env, "win32", run)).toThrow();
 });

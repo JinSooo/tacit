@@ -1,6 +1,6 @@
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
-import { dataDirOf, repositoryPath, windowsPathContains } from "../../packages/platform/paths.ts";
+import { dataDirOf, repositoryPath, windowsPathContains, workspacePath } from "../../packages/platform/paths.ts";
 import { capturePrefix } from "../../packages/record/capture-prefix.ts";
 import { PENDING_BYTES, PENDING_MESSAGES, receiptHash } from "../../packages/record/session-delivery.ts";
 import { sessionPaused, sessionPauses, type SessionPauses, type SessionScan } from "../../packages/record/session-capture.ts";
@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { readEvents } from "./json-lines.ts";
 import { clampTitle, parsePluginArgs, toLocalIso, ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { messageBuffer, type BufferedMessage, type Message, type Position } from "./message-buffer.ts";
+import { cleanWindowsSqliteSnapshots } from "./adapters/sqlite.ts";
 import { adapters, adaptersByCheckpointKey } from "./adapters/index.ts";
 import type { DatabaseProgress, SessionAdapter, SessionDirectories } from "./adapters/types.ts";
 
@@ -132,8 +133,8 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
   const { id: app, label: name, source } = adaptersByCheckpointKey.get(session.provider)!.tool;
   const windows = (options.platform ?? process.platform) === "win32";
   const paths = windows ? path.win32 : path;
-  const cwd = session.cwd && windows && /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(session.cwd)
-    ? repositoryPath(session.cwd, "win32") : session.cwd;
+  const cwd = session.cwd && windows
+    ? workspacePath(session.cwd, "win32") ?? session.cwd : session.cwd;
   const repo = repoRoot(cwd, paths, options.pathExists ?? fs.existsSync);
   // Leave room within source_ref's 512 characters for the recovery hash, hour and part.
   const replay = bucket.legacyRecoveryNamespace;
@@ -386,7 +387,12 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   for (const adapter of active) if ("databases" in adapter) for (const database of adapter.databases(options)) {
     const { path: file, session: metadata, deferred } = database;
     const source = adapter.tool.source;
-    if (!fs.existsSync(file)) continue;
+    try {
+      if (!fs.statSync(file, { throwIfNoEntry: false })) continue;
+    } catch {
+      scanStatus[source] = "unavailable";
+      continue;
+    }
     const provider = adapter.checkpointKey;
     const sessionKey = metadata && `${provider}:${metadata.id}`;
     if (metadata?.subagent && sessionKey) {
@@ -576,6 +582,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
 
 if (import.meta.main) {
   try {
+    if (process.platform === "win32") cleanWindowsSqliteSnapshots();
     const args = parsePluginArgs();
     if (args.since && !Number.isFinite(args.since.getTime())) throw new Error("--since 必须是有效的 RFC3339 时间");
     // The trusted runner sends decrypted state on a private pipe. Standalone reads

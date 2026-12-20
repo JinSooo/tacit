@@ -1,6 +1,6 @@
 [package]
 name = "tacit"
-version = "0.4.1"
+version = "0.5.3"
 description = "Tacit Windows tray collector and hub supervisor"
 edition = "2021"
 
@@ -26,10 +26,16 @@ aes-gcm = "0.10"
 base64 = "0.22"
 chrono = { version = "0.4", features = ["clock", "serde"] }
 claxon = "0.4.3"
+crc32fast = "1"
+encoding_rs = "0.8"
 fancy-regex = "0.14"
+flate2 = "1"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 flacenc = { version = "0.5.1", default-features = false }
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 libloading = "0.9.1"
 rand = "0.8"
+regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -40,6 +46,7 @@ tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "=2.14.1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "process", "fs", "io-util", "net"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -50,6 +57,7 @@ ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "
 windows-sys = { version = "0.59", features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Security",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_Threading",
   "Win32_System_Registry",
@@ -64,10 +72,12 @@ png = "0.18"
 windows-core = "0.58"
 windows = { version = "0.58", features = [
   "implement",
+  "ApplicationModel_DataTransfer",
   "Foundation",
   "Foundation_Collections",
   "Globalization",
   "Graphics_Imaging",
+  "Management_Deployment",
   "Media_Ocr",
   "Security_Authorization_AppCapabilityAccess",
   "Storage_Streams",
@@ -77,14 +87,18 @@ windows = { version = "0.58", features = [
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
+  "Win32_NetworkManagement_Dns",
+  "Win32_NetworkManagement_WindowsFirewall",
   "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_Storage_FileSystem",
   "Win32_Storage_Xps",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
+  "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
   "Win32_System_Memory",
+  "Win32_System_Ole",
   "Win32_System_Performance",
   "Win32_System_Power",
   "Win32_System_ProcessStatus",
@@ -92,13 +106,18 @@ windows = { version = "0.58", features = [
   "Win32_System_StationsAndDesktops",
   "Win32_System_SystemInformation",
   "Win32_System_Threading",
+  "Win32_System_Time",
+  "Win32_System_Variant",
   "Win32_System_WinRT",
   "Win32_UI_Accessibility",
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
   "Win32_UI_Shell_PropertiesSystem",
   "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
+chrono-tz = "0.10"
 tempfile = "3"

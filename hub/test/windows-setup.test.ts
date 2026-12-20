@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_PORT } from "../src/hub-json.ts";
@@ -7,6 +9,7 @@ import { parseWindowsSetupArgs, setupWindows, windowsDistillEnabled, type Window
 import { readWindowsDevice } from "../src/windows-device.ts";
 import { HubDB, openHistoryReadOnly, verifyDbKey } from "../src/db.ts";
 import { loadConfig } from "../src/config.ts";
+import { base32 } from "../src/devices/envelope.ts";
 import { fixture } from "./helpers.ts";
 
 let root: string, data: string, options: WindowsSetupOptions;
@@ -128,4 +131,33 @@ test("Windows setup chooses a fallback for the default port and preserves an occ
   writeFileSync(join(data, "hub.json"), JSON.stringify({ port: DEFAULT_PORT, timezone: "UTC" }));
   await expect(setupWindows({ ...options, env: { RA_DATA_DIR: data }, probePort, install: true })).rejects.toMatchObject({ reason: "port_in_use" });
   expect(readJSON("hub.json")).toEqual({ port: DEFAULT_PORT, timezone: "UTC" });
+});
+
+test("Windows setup leaves the frozen local library closed while this computer uses another backend", async () => {
+  await setupWindows(options);
+  const hubKey = Buffer.alloc(32, 7), id = base32(createHash("sha256").update(hubKey).digest().subarray(0, 16));
+  writeFileSync(join(data, "hub-binding.json"), JSON.stringify({ version: 1, generation: 1, target: "remote", phase: "committed",
+    remote: { hub_id: id, hub_pk: hubKey.toString("base64url"), dir: `remote-${id}` } }), { mode: 0o600 });
+  const library = readFileSync(join(data, "history.db"));
+  const probes: number[] = [];
+  const updated = { ...options, version: "0.2.0", env: { ...options.env, RA_PORT: "47823" },
+    probePort: async (port: number) => { probes.push(port); return null; } };
+  expect(await setupWindows(updated)).toEqual({ full: true, restarted: false });
+  expect(probes).toEqual([]);
+  expect(readFileSync(join(data, "history.db")).equals(library)).toBe(true);
+  expect(readJSON("app-setup.json").version).toBe("0.2.0");
+});
+
+test("Windows setup says the disk is full instead of blaming the database, and keeps the library", async () => {
+  await setupWindows(options);
+  const { dbKey } = loadConfig(options.env, undefined, { platform: "win32", runDpapi: options.runDpapi });
+  const file = join(data, "history.db"), old = new HubDB(file, dbKey);
+  old.db.exec("PRAGMA user_version=18"); // Any library that needs an upgrade.
+  old.close();
+  const library = readFileSync(file);
+  const copy = spyOn(fs, "copyFileSync").mockImplementation(() => { throw Object.assign(new Error("synthetic"), { code: "ENOSPC" }); });
+  try {
+    await expect(setupWindows({ ...options, version: "0.2.0" })).rejects.toMatchObject({ reason: "disk_full" });
+  } finally { copy.mockRestore(); }
+  expect(readFileSync(file).equals(library)).toBe(true);
 });

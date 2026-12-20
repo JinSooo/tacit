@@ -244,10 +244,11 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     const original = readReleaseVersions(repoRoot);
     const mac = "https://mirror.example.com/Tacit.dmg?x=$&y=2";
     const android = "https://mirror.example.com/Tacit.apk";
+    const windows = "https://mirror.example.com/Tacit-1.2.3-setup.exe";
     const feed = {
       mac: { version: original.mac.version, url: original.mac.url, mirrors: [mac, "https://example.com/unused.dmg"] },
       android: { version: original.android.version, mirrors: [android] },
-      windows: { version: original.windows.version },
+      windows: { version: original.windows.version, mirrors: [windows] },
     };
     const feedPath = join(root, "site/src/latest.json");
     writeFileSync(feedPath, JSON.stringify(feed));
@@ -256,12 +257,14 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       const html = applyDownloadTokens(template, readReleaseVersions(root), locale);
       expect(html).toContain(`<a class="link" href="${mac.replace("&", "&amp;")}">${label}</a>`);
       expect(html).toContain(`<a class="link" href="${android}">${label}</a>`);
+      expect(html).toContain(`<a class="link" href="${windows}">${label}</a>`);
       expect(html).not.toContain("unused.dmg");
     }
     writeFileSync(feedPath, JSON.stringify({
       ...feed, mac: { ...feed.mac, mirrors: [] }, android: { ...feed.android, version: "0.0.1" },
+      windows: { version: original.windows.version },
     }));
-    const html = applyDownloadTokens("{{MAC_MIRROR_LINK}}{{ANDROID_MIRROR_LINK}}", readReleaseVersions(root), "zh");
+    const html = applyDownloadTokens("{{MAC_MIRROR_LINK}}{{ANDROID_MIRROR_LINK}}{{WINDOWS_MIRROR_LINK}}", readReleaseVersions(root), "zh");
     expect(html).toBe("");
   });
 

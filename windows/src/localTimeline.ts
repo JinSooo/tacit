@@ -139,6 +139,7 @@ function overviewLines(items: LocatedItem[]) {
 
 export async function readLocalTimeline(day: string, options: DayReadOptions) {
   const { readDay, signal, canonicalDay } = options;
+  const now = options.now ?? Date.now();
   const [start, end] = localDayBounds(day);
   const primary = await readDay(day);
   signal?.throwIfAborted();
@@ -146,7 +147,6 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
     const at = Date.parse(item.t_start);
     return start <= at && at < end;
   };
-  const baseItems = primary ? publishedItems(primary) : [];
   const candidates = candidateDates(start, end).filter(date => date !== day);
   if (canonicalDay && canonicalDay !== day && !candidates.includes(canonicalDay)) candidates.push(canonicalDay);
   const neighbors = (await Promise.all(candidates.map(date => readDay(date, true)))).filter((page): page is DayView => !!page);
@@ -154,7 +154,7 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
   const pages = [...(primary ? [primary] : []), ...neighbors].sort((a, b) => a.date.localeCompare(b.date));
   if (!pages.length) return null;
 
-  const drafts = await draftReader(pages, options.now ?? Date.now(), options);
+  const drafts = await draftReader(pages, now, options);
   signal?.throwIfAborted();
   const rows = new Map<string, { item: LocatedItem; draft: boolean }>();
   const freshDraftDays = new Set<string>();
@@ -186,23 +186,23 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
     const interval = bounds(page);
     return selectedDates.has(page.date) || (interval ? interval[0] < end && interval[1] > start : page.date === day);
   });
-  const cutoffs = relevant.flatMap(page => {
-    const value = page.detail?.cutoff;
-    return value && Number.isFinite(Date.parse(value)) ? [value] : [];
-  });
+  const cutoff = wholeDay?.detail?.cutoff;
+  const live = pages.find(page => freshDraftDays.has(page.date));
   const absoluteChapters = polished.filter(item => Date.parse(item.t_end) > Date.parse(item.t_start))
     .map(item => ({ t_start: item.t_start, t_end: item.t_end, text: item.title }));
+  const overviewVisible = now >= end || wholeDay?.detail?.overview_closed === true;
   return {
     rows: ordered.reverse(),
-    overview: wholeDay?.detail?.summary,
-    overviewLines: wholeDay ? [] : overviewLines(polished),
-    cutoff: cutoffs.sort((a, b) => Date.parse(b) - Date.parse(a))[0],
+    overview: overviewVisible ? wholeDay?.detail?.summary : undefined,
+    overviewLines: overviewVisible && !wholeDay ? overviewLines(polished) : [],
+    cutoff: cutoff && Number.isFinite(Date.parse(cutoff)) ? cutoff : undefined,
     chapters: absoluteChapters.length ? absoluteChapters : wholeDay?.detail?.timeline,
     omitted: [...new Set(relevant.flatMap(page => page.detail?.omitted_record_ids ?? []))],
-    failed: relevant.some(page => page.failed),
+    failed: (wholeDay ?? live)?.failed === true,
+    /** Some of it was organized, even if the last attempt failed. */
+    reviewed: polished.length > 0 || wholeDay?.detail?.items?.every(item => Array.isArray(item.record_ids)) === true,
     canonicalDays: relevant.map(page => page.date),
     catchUpDay: [...freshDraftDays][0],
-    legacyFold: !!primary && primary.drafts === undefined && baseItems.every(belongs),
   };
 }
 

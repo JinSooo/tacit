@@ -11,7 +11,8 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TME_NONCLIENT,
+    TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -53,7 +54,7 @@ unsafe fn caption_bounds(hwnd: HWND) -> RECT {
 }
 
 // WebView2 is a child HWND. The caption buttons live in the top-level window so the
-// system itself receives their non-client mouse messages, including the maximize hover.
+// top-level window receives their non-client mouse messages, including the maximize hover.
 unsafe fn reserve_caption_buttons(hwnd: HWND, webview: HWND) {
     let mut bounds: RECT = zeroed();
     if IsChild(hwnd, webview) == 0
@@ -77,7 +78,9 @@ unsafe fn reserve_caption_buttons(hwnd: HWND, webview: HWND) {
 }
 
 unsafe fn caption_hit(hwnd: HWND, mut point: POINT) -> Option<u32> {
-    ScreenToClient(hwnd, &mut point);
+    if ScreenToClient(hwnd, &mut point) == 0 {
+        return None;
+    }
     let bounds = caption_bounds(hwnd);
     if PtInRect(&bounds, point) == 0 {
         return None;
@@ -133,9 +136,9 @@ unsafe fn draw_buttons(hwnd: HWND, dc: HDC, bounds: RECT) {
             GetSysColor(COLOR_WINDOWTEXT),
         )
     } else if dark != 0 {
-        (0x1d1f21, 0x393c40, 0xeaeff2)
+        (0x161718, 0x2f3132, 0xeaeff2)
     } else {
-        (0xecf1f3, 0xdcdfe3, 0x1a1b1c)
+        (0xf7fafb, 0xe1e4e5, 0x1a1b1c)
     };
     let width = scale(hwnd, BUTTON_WIDTH);
     let half = scale(hwnd, 5);
@@ -191,6 +194,72 @@ unsafe fn draw_buttons(hwnd: HWND, dc: HDC, bounds: RECT) {
     SelectObject(dc, original_pen);
 }
 
+fn mouse_point(lparam: LPARAM) -> POINT {
+    POINT {
+        x: lparam as i16 as i32,
+        y: (lparam >> 16) as i16 as i32,
+    }
+}
+
+fn release_command(pressed: u32, released: Option<u32>, maximized: bool) -> Option<u32> {
+    if released != Some(pressed) {
+        return None;
+    }
+    match pressed {
+        HTMINBUTTON => Some(SC_MINIMIZE),
+        HTMAXBUTTON if maximized => Some(SC_RESTORE),
+        HTMAXBUTTON => Some(SC_MAXIMIZE),
+        HTCLOSE => Some(SC_CLOSE),
+        _ => None,
+    }
+}
+
+// The default caption handler checks Windows' own button rectangles. Track a press
+// against the painted ones instead. This subclass only lives for one mouse gesture.
+unsafe extern "system" fn pressed_button_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    pressed: usize,
+) -> LRESULT {
+    match message {
+        WM_LBUTTONUP | WM_NCLBUTTONUP => {
+            RemoveWindowSubclass(hwnd, Some(pressed_button_proc), id);
+            if GetCapture() == hwnd {
+                let mut point = mouse_point(lparam);
+                // With capture the release normally arrives in client coordinates.
+                let released = if message == WM_NCLBUTTONUP || ClientToScreen(hwnd, &mut point) != 0
+                {
+                    caption_hit(hwnd, point)
+                } else {
+                    None
+                };
+                let command = release_command(pressed as u32, released, IsZoomed(hwnd) != 0);
+                ReleaseCapture();
+                if let Some(command) = command {
+                    // Follow the same close request and frame-saving path as Alt+F4.
+                    PostMessageW(hwnd, WM_SYSCOMMAND, command as WPARAM, 0);
+                }
+            }
+            return 0;
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE | WM_NCDESTROY => {
+            RemoveWindowSubclass(hwnd, Some(pressed_button_proc), id);
+            if message != WM_CAPTURECHANGED && GetCapture() == hwnd {
+                ReleaseCapture();
+            }
+        }
+        WM_MOUSEMOVE => {
+            InvalidateRect(hwnd, &caption_bounds(hwnd), 0);
+            return 0;
+        }
+        _ => {}
+    }
+    DefSubclassProc(hwnd, message, wparam, lparam)
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     message: u32,
@@ -220,12 +289,19 @@ unsafe extern "system" fn window_proc(
             if normal != HTCLIENT as LRESULT {
                 return normal;
             }
-            let point = POINT {
-                x: lparam as i16 as i32,
-                y: (lparam >> 16) as i16 as i32,
-            };
+            let point = mouse_point(lparam);
             // Windows 11 uses HTMAXBUTTON to show Snap Layouts above the maximize control.
             caption_hit(hwnd, point).map_or(normal, |button| button as LRESULT)
+        }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if BUTTONS.contains(&(wparam as u32)) => {
+            if SetWindowSubclass(hwnd, Some(pressed_button_proc), 1, wparam) != 0 {
+                SetCapture(hwnd);
+                if GetCapture() == hwnd {
+                    return 0;
+                }
+                RemoveWindowSubclass(hwnd, Some(pressed_button_proc), 1);
+            }
+            DefSubclassProc(hwnd, message, wparam, lparam)
         }
         WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_THEMECHANGED | WM_SETTINGCHANGE
         | WM_SYSCOLORCHANGE | WM_ACTIVATE => {
@@ -265,5 +341,104 @@ unsafe extern "system" fn window_proc(
             DefSubclassProc(hwnd, message, wparam, lparam)
         }
         _ => DefSubclassProc(hwnd, message, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maximize_toggles_to_restore_only_on_a_matching_release() {
+        assert_eq!(
+            release_command(HTMAXBUTTON, Some(HTMAXBUTTON), true),
+            Some(SC_RESTORE)
+        );
+        assert_eq!(release_command(HTMAXBUTTON, Some(HTCLOSE), true), None);
+        assert_eq!(release_command(HTCLOSE, None, false), None);
+    }
+
+    #[test]
+    fn painted_buttons_send_one_window_command_or_cancel_without_closing() {
+        // Exercise the installed window procedure on a hidden fixture. Inspect the
+        // queue without executing the system commands or touching a user's window.
+        unsafe {
+            let make = |parent: HWND, style| {
+                let window = CreateWindowExW(
+                    0,
+                    windows_sys::core::w!("STATIC"),
+                    null(),
+                    style,
+                    0,
+                    0,
+                    960,
+                    540,
+                    parent,
+                    null_mut(),
+                    null_mut(),
+                    null(),
+                );
+                assert!(!window.is_null());
+                window
+            };
+            let hwnd = make(null_mut(), WS_OVERLAPPEDWINDOW);
+            let child = make(hwnd, WS_CHILD);
+            extend(hwnd, child);
+            let pack = |p: POINT| ((p.y << 16) | (p.x & 0xffff)) as LPARAM;
+            let bounds = caption_bounds(hwnd);
+            let point = |i| POINT {
+                x: bounds.left + (2 * i + 1) * scale(hwnd, BUTTON_WIDTH) / 2,
+                y: bounds.bottom / 2,
+            };
+            let press = |i| {
+                let mut screen = point(i);
+                assert_ne!(ClientToScreen(hwnd, &mut screen), 0);
+                let hit = caption_hit(hwnd, screen).unwrap();
+                SendMessageW(hwnd, WM_NCLBUTTONDOWN, hit as WPARAM, pack(screen));
+            };
+            let take_command = || {
+                let mut msg: MSG = zeroed();
+                (PeekMessageW(&mut msg, hwnd, WM_SYSCOMMAND, WM_SYSCOMMAND, PM_REMOVE) != 0)
+                    .then_some(msg.wParam as u32)
+            };
+
+            for (i, command) in [(0, SC_MINIMIZE), (1, SC_MAXIMIZE), (2, SC_CLOSE)] {
+                press(i);
+                assert_eq!(take_command(), None);
+                SendMessageW(hwnd, WM_LBUTTONUP, 0, pack(point(i)));
+                assert_eq!(take_command(), Some(command));
+                assert_eq!(take_command(), None);
+                assert_ne!(GetCapture(), hwnd);
+            }
+
+            // Some native mouse paths keep the release in screen coordinates.
+            let mut screen = point(1);
+            assert_ne!(ClientToScreen(hwnd, &mut screen), 0);
+            SendMessageW(
+                hwnd,
+                WM_NCLBUTTONDBLCLK,
+                HTMAXBUTTON as WPARAM,
+                pack(screen),
+            );
+            SendMessageW(hwnd, WM_NCLBUTTONUP, HTMAXBUTTON as WPARAM, pack(screen));
+            assert_eq!(take_command(), Some(SC_MAXIMIZE));
+            assert_eq!(take_command(), None);
+
+            press(2);
+            SendMessageW(hwnd, WM_LBUTTONUP, 0, pack(point(1)));
+            assert_eq!(take_command(), None);
+            press(2);
+            SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
+            assert_ne!(GetCapture(), hwnd);
+            SendMessageW(hwnd, WM_LBUTTONUP, 0, pack(point(2)));
+            assert_eq!(take_command(), None);
+            press(2);
+            SetCapture(child);
+            SendMessageW(hwnd, WM_LBUTTONUP, 0, pack(point(2)));
+            assert_eq!(take_command(), None);
+            assert_eq!(GetCapture(), child);
+            ReleaseCapture();
+            DestroyWindow(hwnd);
+        }
     }
 }

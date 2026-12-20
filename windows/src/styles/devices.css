@@ -1,0 +1,14 @@
+.device-here { margin-inline-start: 8px; color: var(--muted); font-size: var(--caption); }
+.device-mailbox { display: block; }
+.device-firewall { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.card > .device-firewall { position: relative; padding: 10px var(--row-inset); }
+.settings-actions input.backend-port:not([type]) { width: 7ch; box-sizing: content-box; text-align: end; font-variant-numeric: tabular-nums; }
+
+.add-device { --row-inset: 12px; display: grid; gap: 12px; margin-top: 16px; }
+.add-device > p { margin: 0; }
+.add-device .row { padding-block: 12px; }
+.add-device-again { justify-self: start; }
+.qr-wrap { display: flex; justify-content: center; }
+.qr-code { border: 1px solid var(--line); border-radius: var(--control); }
+.invite-link { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.invite-link .row-sub { margin: 0; }

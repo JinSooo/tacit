@@ -1,4 +1,4 @@
-use super::{names, time, ChatView, Message};
+use super::{names, picture::Picture, time, ChatView, Message};
 use crate::redaction::{read_has_private_key, PRIVATE_KEY_PLACEHOLDER};
 use crate::screen_text::{logic::ScreenRect, rec_logic::mask_ocr_versions};
 
@@ -59,6 +59,15 @@ mod platform {
     // Measured: Windows 4.1.15 at 144 DPI UIA ChatInputField left (327.33 pt) is 4.0 pt right of
     // the chat title (323.33 pt), while sidebar right edge / '+' icon ends at 290.0 pt.
     pub(super) const COMPOSER_TO_SIDEBAR_SLACK: f64 = 20.0;
+
+    /// Where an outgoing bubble ends, in whole logical points. Estimated: text in these bubbles ends 12 pt further
+    /// from the window edge than on the Mac, so the bubble is moved by the same distance.
+    pub(in crate::wechat) mod bubble {
+        pub(in crate::wechat) const TOP: i32 = 65;
+        pub(in crate::wechat) const STRIP: i32 = 200;
+        pub(in crate::wechat) const PADDING_FROM_RIGHT: i32 = 94;
+        pub(in crate::wechat) const RIGHT_MARGIN: std::ops::RangeInclusive<i32> = 77..=92;
+    }
 }
 
 // Mac WeChat 4.x measurements in logical points.
@@ -87,8 +96,17 @@ mod platform {
     pub(super) const NICKNAME_TO_TEXT_GAP: f64 = 45.0;
     pub(super) const BUBBLE_LINE_GAP: f64 = 32.0;
     pub(super) const COMPOSER_TO_SIDEBAR_SLACK: f64 = 20.0;
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(in crate::wechat) mod bubble {
+        pub(in crate::wechat) const TOP: i32 = 45;
+        pub(in crate::wechat) const STRIP: i32 = 200;
+        pub(in crate::wechat) const PADDING_FROM_RIGHT: i32 = 82;
+        pub(in crate::wechat) const RIGHT_MARGIN: std::ops::RangeInclusive<i32> = 65..=80;
+    }
 }
 
+pub(super) use platform::bubble;
 use platform::*;
 
 /// Lower ranks win. Drop image viewers and file previews before picking the best window.
@@ -175,6 +193,42 @@ impl Layout {
             .filter(|&right| self.title(lines, right).is_some())
     }
 
+    /// Cross-check the title against the name on the highlighted timestamp's own row.
+    fn selected_name(&self, lines: &[ReadLine<'_>], title: &str, left: f64, picture: &Picture<'_>) -> Option<String> {
+        let scale = self.scale;
+        let right = self.sidebar_right(lines, false);
+        let mid_y = |top, bottom| (f64::from(top) + f64::from(bottom)) / 2.0;
+        let mut times = lines.iter().filter(|&&(text, (_, top, end, bottom), _)| {
+            let end = f64::from(end);
+            f64::from(top) > TITLE_MAX_Y * scale
+                && end < left - 10.0 * scale
+                && time::looks_like_time(text)
+                && right.is_none_or(|right| (right - end).abs() <= SIDEBAR_TIME_RIGHT_TOLERANCE * scale)
+                && picture.is_selected_row(right.unwrap_or(end) + 3.0 * scale, mid_y(top, bottom))
+        });
+        let &(_, (time_left, top, _, bottom), _) = times.next()?;
+        if times.next().is_some() {
+            return None;
+        }
+
+        let title_key = names::key(title);
+        let y = mid_y(top, bottom);
+        let mut names = lines.iter().filter_map(|&(text, (_, top, end, bottom), _)| {
+            (f64::from(bottom - top) >= TITLE_MIN_HEIGHT * scale
+                && end < time_left
+                && (mid_y(top, bottom) - y).abs() < 6.0 * scale)
+                .then(|| names::normalize(text))
+                .filter(|name| {
+                    names::is_valid(name)
+                        && !name.ends_with('…')
+                        && !name.ends_with("...")
+                        && names::near(&names::key(name), &title_key)
+                })
+        });
+        let name = names.next()?;
+        names.next().is_none().then_some(name)
+    }
+
     fn title<'a>(&self, lines: &[ReadLine<'a>], sidebar_right: f64) -> Option<ReadLine<'a>> {
         lines
             .iter()
@@ -259,6 +313,12 @@ enum Kind {
     Unknown,
 }
 
+/// Pixels from the top of the window to below the chat's title.
+#[cfg(windows)]
+pub(super) fn title_bottom(scale: f64) -> i32 {
+    (TITLE_MAX_Y * scale) as i32
+}
+
 pub(super) fn composer_sidebar_edge(composer_left_px: i32, scale: f64) -> Option<f64> {
     let right = f64::from(composer_left_px) - COMPOSER_TO_SIDEBAR_SLACK * scale;
     (right > 0.0).then_some(right)
@@ -273,15 +333,16 @@ pub fn parse(
     height_px: i32,
     pixels_per_point: f64,
 ) -> Option<ChatView> {
-    parse_with_sidebar_hint(&with_pass1(lines), width_px, height_px, pixels_per_point, None)
+    let frame = (width_px, height_px, pixels_per_point);
+    parse_with_sidebar_hint(&with_pass1(lines), frame, None, None)
 }
 
+/// `picture` is the screenshot the lines were read from. Text inside an image someone sent is left out with it.
 pub(super) fn parse_with_sidebar_hint(
     lines: &[ReadLine<'_>],
-    width_px: i32,
-    height_px: i32,
-    pixels_per_point: f64,
+    (width_px, height_px, pixels_per_point): (i32, i32, f64),
     composer_left_px: Option<i32>,
+    picture: Option<&Picture<'_>>,
 ) -> Option<ChatView> {
     let layout = Layout::new(width_px, pixels_per_point)?;
     if height_px <= 0 {
@@ -303,6 +364,18 @@ pub(super) fn parse_with_sidebar_hint(
     } else {
         lines
     };
+    let chat_lines;
+    let lines = match picture {
+        Some(picture) => {
+            chat_lines = lines
+                .iter()
+                .copied()
+                .filter(|&(_, bounds, _)| !picture.is_image_text(bounds))
+                .collect::<Vec<_>>();
+            &chat_lines
+        }
+        None => lines,
+    };
     let scale = layout.scale;
     let hint_right = composer_left_px.and_then(|x| composer_sidebar_edge(x, scale));
     // Short incoming bubbles also form a left-aligned column, so the alignment fallback only runs
@@ -313,9 +386,13 @@ pub(super) fn parse_with_sidebar_hint(
         (a, b) => a.or(b),
     };
     let (title, (left, _, _, title_bottom), _) = layout.title(lines, sidebar.unwrap_or(0.0))?;
-    let (chat, is_group) = names::chat_title(title)?;
+    let (mut chat, is_group) = names::chat_title(title)?;
+    let left = f64::from(left);
     let key = names::key(&chat);
-    if names::grapheme_count(&key) == 1
+    if let Some(picture) = picture {
+        // Windows UI Automation exposes the composer bounds but no reliable chat name.
+        chat = layout.selected_name(lines, &chat, left, picture)?;
+    } else if names::grapheme_count(&key) == 1
         && !sidebar.is_some_and(|right| {
             lines.iter().any(|&(text, (_, top, end, _), _)| {
                 f64::from(end) <= right + SIDEBAR_TIME_RIGHT_TOLERANCE * scale
@@ -327,7 +404,6 @@ pub(super) fn parse_with_sidebar_hint(
         return None;
     }
 
-    let left = f64::from(left);
     // A one-pixel shift in the recognized title can push a wide outgoing bubble
     // across the center-based cutoff. UI Automation gives us a stable pane edge.
     let chat_edge = hint_right.unwrap_or(left - TITLE_TO_CHAT_EDGE * scale);
@@ -356,6 +432,17 @@ pub(super) fn parse_with_sidebar_hint(
         })
         .collect();
     body.sort_by_key(|&(_, (_, y, _, _), _)| y);
+    let times = split_times(&body, center, scale);
+    for (date, clock, time) in &times {
+        let (left, ..) = body[*date].1;
+        let (_, top, right, bottom) = body[*clock].1;
+        body[*clock] = (time.as_str(), (left, top, right, bottom), time.as_str());
+    }
+    let mut index = 0;
+    body.retain(|_| {
+        index += 1;
+        times.iter().all(|&(date, ..)| date != index - 1)
+    });
 
     let mut messages = Vec::new();
     let mut shown_time = String::new();
@@ -420,8 +507,38 @@ pub(super) fn parse_with_sidebar_hint(
     Some(ChatView {
         chat,
         is_group,
+        sidebar_name: picture.is_some(),
         messages,
     })
+}
+
+/// A recognizer can return the day and the clock of one separator as two lines. Returns the positions of both and the
+/// joined text.
+fn split_times(body: &[ReadLine<'_>], center: f64, scale: f64) -> Vec<(usize, usize, String)> {
+    let times: Vec<_> = body
+        .iter()
+        .enumerate()
+        .filter(|(_, (text, ..))| time::looks_like_time(text))
+        .map(|(index, &(text, bounds, _))| (index, time::clean(text), bounds))
+        .collect();
+    times
+        .iter()
+        .filter(|(_, text, _)| text.chars().all(|c| c.is_ascii_digit() || c == ':'))
+        .filter_map(|(clock, text, (left, top, right, bottom))| {
+            let mut before = times.iter().filter(|(_, day, date)| {
+                let middle = |top: i32, bottom: i32| f64::from(top + bottom) / 2.0;
+                let gap = f64::from(left - date.2);
+                !day.contains(':')
+                    && (middle(date.1, date.3) - middle(*top, *bottom)).abs() <= 4.0 * scale
+                    && (-2.0 * scale..=12.0 * scale).contains(&gap)
+                    && (middle(date.0, *right) - center).abs() < TIME_CENTER_TOLERANCE * scale
+            });
+            match (before.next(), before.next()) {
+                (Some((date, day, _)), None) => Some((*date, *clock, format!("{day} {text}"))),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 fn append_message_line(message: &mut String, line: &str) {

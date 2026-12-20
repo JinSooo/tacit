@@ -19,7 +19,9 @@ const CREDENTIAL_HELPER = '!' + `f() {
 }; f`;
 
 type Run = (cmd: string[], cwd?: string, env?: Record<string, string>) => Promise<{ code: number; stdout: string }>;
-type Platform = "mac" | "android";
+const ARTIFACT_SUFFIX = { mac: ".dmg", android: ".apk", windows: "-setup.exe" };
+type Platform = keyof typeof ARTIFACT_SUFFIX;
+const VERSION = /^\d+\.\d+\.\d+$/;
 
 async function run(cmd: string[], cwd?: string, env?: Record<string, string>) {
   const child = Bun.spawn(cmd, { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "ignore" });
@@ -46,10 +48,10 @@ export async function publishReleaseMirror(
   { execute = run, download = fetch }: { execute?: Run; download?: (url: string, init: RequestInit) => Promise<Response> } = {},
 ): Promise<string> {
   releaseMirrorRepo([], repo);
-  const extension = platform === "mac" ? "dmg" : "apk";
-  const filePattern = platform === "mac" ? /^mac\/Tacit-(\d+\.\d+\.\d+)\.dmg$/ : /^android\/Tacit-(\d+\.\d+\.\d+)\.apk$/;
-  const path = `${platform}/Tacit-${version}.${extension}`;
-  if (!filePattern.test(path)) throw new Error("魔搭安装包版本号须为 x.y.z。");
+  if (!VERSION.test(version)) throw new Error("魔搭安装包版本号须为 x.y.z。");
+  const suffix = ARTIFACT_SUFFIX[platform];
+  const prefix = `${platform}/Tacit-`;
+  const path = `${prefix}${version}${suffix}`;
   const expectedSha = await sha256(Bun.file(artifact).stream());
 
   const credentials = await execute(["security", "find-generic-password", "-s", CREDENTIAL_SERVICE, "-w"])
@@ -85,13 +87,14 @@ export async function publishReleaseMirror(
   try {
     await git("克隆仓库", ["clone", "--depth", "1", "--branch", "master", `${ORIGIN}/${repo}.git`, checkout], temp);
     await git("初始化 Git LFS", ["lfs", "install", "--local"]);
-    await git("配置安装包使用 Git LFS", ["lfs", "track", `${platform}/*.${extension}`]);
+    await git("配置安装包使用 Git LFS", ["lfs", "track", `${platform}/*${suffix}`]);
 
     const files = new Set((await git("列出安装包", ["ls-files", "-z", "--", `${platform}/`])).split("\0"));
     files.add(path);
     const oldFiles = [...files].flatMap(file => {
-      const match = filePattern.exec(file);
-      return match ? [{ file, version: match[1]! }] : [];
+      const filedVersion = file.slice(prefix.length, -suffix.length);
+      return file.startsWith(prefix) && file.endsWith(suffix) && VERSION.test(filedVersion)
+        ? [{ file, version: filedVersion }] : [];
     }).sort((a, b) => Bun.semver.order(b.version, a.version)).slice(3).map(entry => entry.file);
     if (oldFiles.includes(path)) throw new Error("魔搭只保留最新三个版本，该安装包版本过旧。");
 

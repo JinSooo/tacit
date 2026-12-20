@@ -5,7 +5,8 @@ import { object, WireError } from "./devices/envelope.ts";
 import { projectionWithdrawal, touchProjectionDay, withdrawProjectionRecord } from "./devices/projection-store.ts";
 import { InputError } from "./input-error.ts";
 import { localDateString } from "./local-date.ts";
-import { audioIdentity, isLocalMacAudio } from "./record-sources.ts";
+import { MAC_AUDIO_SOURCE, WINDOWS_AUDIO_SOURCE } from "../../packages/record/desktop-sources.ts";
+import { audioIdentity, isLocalAudio } from "./record-sources.ts";
 import { redactString } from "./redact.ts";
 
 export const conversationRelistenSchema = `
@@ -37,9 +38,10 @@ const oneLine = (value: unknown): value is string => typeof value === "string" &
 export function ownsRelistenAudio(hub: HubDB, root: NonNullable<ReturnType<HubDB["stored"]>>, actor: Actor) {
   if (root.capture.method !== "asr" || root.corrects) return false;
   if (actor.platform === "android") return root.source === "android.audio" && root.device === actor.device;
-  return actor.platform === "mac" && root.source === "mac.audio" &&
+  const source = actor.platform === "mac" ? MAC_AUDIO_SOURCE : actor.platform === "windows" ? WINDOWS_AUDIO_SOURCE : null;
+  return root.source === source &&
     audioIdentity(hub, root.device) === audioIdentity(hub, actor.device) &&
-    (!actor.legacy || isLocalMacAudio(hub, [root.id]));
+    (!actor.legacy || isLocalAudio(hub, [root.id]));
 }
 
 export function relistenRoot(hub: HubDB, recordID: string, actor: Actor) {

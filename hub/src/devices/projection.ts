@@ -10,7 +10,7 @@ import { flushAgentAudit } from "../agent-audit.ts";
 import { conversationDetail } from "../conversations.ts";
 import { conversationRelistenReading, relistenReadRevision, type RelistenLine } from "../conversation-relisten.ts";
 import { recordListCursor, type HubDB, type StoredRecord } from "../db.ts";
-import { SCREEN_SOURCES, sourceList } from "../record-sources.ts";
+import { DESKTOP_AUDIO_SOURCES, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "../record-sources.ts";
 import { InputError } from "../input-error.ts";
 import type { DraftItem, ReviewDetail, ReviewItem } from "../distill/day-review.ts";
 import { decisionHistory, readDecisionHistory } from "../distill/decision-history.ts";
@@ -434,7 +434,7 @@ export class Projection {
 
   // Ingest sequence, not record time: an import from last year must appear on the next delta.
   // Freeze the high-water mark until the page chain has been durably consumed on the phone.
-  private sharedHeaders(body: Record<string, unknown>) {
+  private historyBatch(body: Record<string, unknown>) {
     const since = integer(body.since ?? 0, 0, Number.MAX_SAFE_INTEGER, "since");
     const limit = integer(body.limit ?? 200, 1, 500, "limit");
     const high = this.sql.prepare<[], { seq: number }>(
@@ -455,9 +455,42 @@ export class Projection {
       CROSS JOIN records root ON root.id=(${recordRoot("r")})
       WHERE s.seq>? AND s.seq<=? AND r.id=coalesce(${newestCorrection("root.id")},root.id) AND ${publicRecord}
       ORDER BY s.seq DESC LIMIT ?`).all(since, before, limit + 1);
+    return { batch, since, through, limit };
+  }
+
+  private sharedHeaders(body: Record<string, unknown>) {
+    const { batch, since, through, limit } = this.historyBatch(body);
     const visible = batch.slice(0, limit);
     const records = visible.map(({ seq, t_start_ms, ...header }) => ({ ...header, date: localDateString(t_start_ms) }));
     return { records, through, next_cursor: batch.length > limit ? encode([since, through, visible.at(-1)!.seq - 1]) : null };
+  }
+
+  // Only inside the authenticated pull. Never serialize context, source references,
+  // earlier revisions, private lineage, screenshots or any recording locators.
+  desktopHistory(request: Record<string, unknown>, page: ProjectionPage, max: number) {
+    if (page.more || page.reset) return;
+    const { batch, since, through, limit } = this.historyBatch(request);
+    const records: object[] = [];
+    let used = bytes(page) + 2048;
+    for (const row of batch.slice(0, limit)) {
+      const root = this.hub.stored(row.id)!;
+      const current = row.version_id === row.id ? root : this.hub.stored(row.version_id)!;
+      const skeleton = SKELETON_SOURCES.has(root.source);
+      const record = { id: root.id, device: root.device, source: root.source, kind: root.kind,
+        t_start: root.t_start, t_end: root.t_end, title: root.title, sensitivity: "normal",
+        version_id: row.version_id, ...(skeleton || current.body_expired ? { body_expired: true } : { body: current.body }) };
+      const size = bytes(record) + 1;
+      if (used + size > max) {
+        if (records.length) break;
+        // Give withdrawals priority. The client repeats with the updated projection cursor.
+        if (page.changes.length) return;
+        throw new WireError(413, "单条记录超过离线同步上限");
+      }
+      used += size;
+      records.push(record);
+    }
+    return { records, through, next_cursor: batch.length > records.length
+      ? encode([since, through, batch[records.length - 1]!.seq - 1]) : null };
   }
 
   private nowData() {
@@ -763,7 +796,7 @@ export class Projection {
       const versions = (includePrivate || this.public(id)) && corrections
         ? [record, ...record.corrections.filter(entry => !publicCorrectionsOnly || this.public(entry.id))]
         : [record];
-      const effective = !publicCorrectionsOnly && record.source === "mac.audio" && (includePrivate || this.public(id))
+      const effective = !publicCorrectionsOnly && DESKTOP_AUDIO_SOURCES.has(record.source) && (includePrivate || this.public(id))
         ? record.corrections.at(-1) ?? record : undefined;
       const relisten = effective && conversationRelistenReading(this.hub, id, effective, record.body);
       if (part >= versions.length) throw new InputError("cursor 无效");

@@ -1,0 +1,24 @@
+{
+  "logs": {
+    "hub.log": [
+      "this is not JSON",
+      "{\"at\":\"2026-01-01T10:00:00Z\",\"location\":\"ingest\",\"code\":\"storage_busy\",\"count\":4,\"ok\":false,\"title\":\"Fictional private title\",\"searchQuery\":\"Fictional search words\",\"apiKey\":123456,\"error\":\"D:/Example/PrivateProject/record.db\"}",
+      "{\"at\":\"2026-01-01T11:00:00+01:00\",\"component\":\"ingest\",\"code\":\"storage_busy\",\"count\":4,\"ok\":false,\"record\":{\"body\":\"Fictional record text\"},\"projectName\":56789,\"times\":99}",
+      "{\"at\":\"2026-01-01T10:01:00Z\",\"component\":\"hub\",\"message\":\"Fictional error with no category\"}"
+    ],
+    "distill.log": [
+      "{\"at\":\"2026-01-01T10:02:00Z\",\"step\":\"assign\",\"code\":\"invalid label\",\"category\":\"timeout\",\"name\":\"round\",\"failed\":1,\"message\":\"Fictional error text\"}"
+    ],
+    "collector.log": [
+      "{\"at\":\"Fictional date and private text\",\"component\":\"audio\",\"code\":\"audio_worker_exit\",\"ok\":true}"
+    ],
+    "private.log": [
+      "{\"component\":\"example\",\"code\":\"ignored_log\"}"
+    ]
+  },
+  "events": [
+    {"code":"audio_worker_exit","component":"audio","ok":true},
+    {"at":"2026-01-01T11:00:00+01:00","code":"storage_busy","component":"ingest","count":4,"ok":false,"times":2},
+    {"at":"2026-01-01T10:02:00Z","code":"timeout","component":"assign","failed":1,"name":"round"}
+  ]
+}

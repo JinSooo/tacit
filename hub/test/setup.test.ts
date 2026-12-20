@@ -1,5 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import * as net from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -309,6 +311,14 @@ test("startup detects a bound random port and allocates a free port with the OS"
   } finally { await server.stop(true); }
 });
 
+test("a port the system reserved counts as taken", async () => {
+  const listener = Object.assign(new EventEmitter(), {
+    listen() { queueMicrotask(() => listener.emit("error", Object.assign(new Error("reserved"), { code: "EACCES" }))); },
+  });
+  const create = spyOn(net, "createServer").mockReturnValue(listener as never);
+  try { expect(await probePort(50_001, "127.0.0.1")).toBeNull(); } finally { create.mockRestore(); }
+});
+
 test.skipIf(process.platform === "win32")("setup moves occupied default ports before loading hub and leaves fixed ports alone", async () => {
   const f = fixture();
   try {
@@ -325,7 +335,10 @@ test.skipIf(process.platform === "win32")("setup moves occupied default ports be
     } });
     const saved = readFileSync(file, "utf8");
     expect(JSON.parse(saved)).toEqual({ timezone: "Asia/Taipei", port: 52631, lan_port: 52632 });
-    await expect(f.run({ retry: true, probePort: probe })).rejects.toMatchObject({ reason: "port_in_use" });
+    await expect(f.run({ retry: true, probePort: probe, lang: "en" })).rejects.toMatchObject({
+      reason: "port_in_use",
+      message: expect.stringContaining("Data & Maintenance → Background service"),
+    });
     await expect(f.run({ retry: true, probePort: probe, env: { RA_DATA_DIR: f.data, RA_PORT: String(DEFAULT_PORT) } }))
       .rejects.toMatchObject({ reason: "port_in_use" });
     expect(readFileSync(file, "utf8")).toBe(saved);

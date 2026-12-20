@@ -1,0 +1,24 @@
+/* Shared by the timeline, projects, search, tasks and records: one centered column whose left edge never moves. */
+.reading-column {
+  /* Time, axis and text share one set of columns in every list, also when a row is opened. */
+  --time-column: round(calc(48px * var(--reading-scale)), 1px);
+  --axis-gutter: round(calc(40px * var(--reading-scale)), 1px);
+  --reading-inset: calc(var(--time-column) + var(--axis-gutter));
+  --row-edge: 8px;
+  width: min(100% - clamp(40px, 7vw, 88px), 720px);
+  margin: 0 auto;
+  padding-block: 20px 64px;
+  font-size: var(--text-reading);
+  overflow-wrap: anywhere;
+}
+.reading-column:lang(en) { --time-column: round(calc(68px * var(--reading-scale)), 1px); }
+.overview { max-width: 39em; color: var(--ink); font: 400 var(--text-title)/1.7 var(--serif); font-variant-numeric: lining-nums; text-wrap: pretty; }
+.section-title { color: var(--muted); font: 600 var(--text-meta)/1.5 var(--sans); }
+.page-title { font: 600 var(--text-heading)/1.4 var(--sans); }
+.empty-page { display: grid; place-items: center; min-height: 46vh; color: var(--muted); font: 400 var(--text-title)/1.6 var(--serif); text-align: center; }
+.empty-note { color: var(--muted); font-size: var(--text-reading); }
+.load-failed { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; color: var(--attention); font-size: var(--text-reading); }
+
+@media (max-width: 660px) {
+  .reading-column { --axis-gutter: 28px; width: calc(100% - 40px); }
+}

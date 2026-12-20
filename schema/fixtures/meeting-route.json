@@ -1,0 +1,23 @@
+[
+  [
+    {"name": "voice message and unrelated playback", "processes": [{"id": 10, "app": "messenger", "input": true, "output": false}, {"id": 22, "app": "player", "input": false, "output": true}, {"id": 33, "app": "browser", "input": true, "output": true}], "route": null},
+    {"name": "fresh messenger playback", "processes": [{"id": 11, "app": "messenger", "input": false, "output": true}], "route": null},
+    {"name": "messenger with separate input and playback", "processes": [{"id": 10, "app": "messenger", "input": true, "output": false}, {"id": 11, "app": "messenger", "input": false, "output": true}, {"id": 22, "app": "player", "input": false, "output": true}, {"id": 33, "app": "browser", "input": true, "output": true}], "route": ["messenger", [11]]},
+    {"name": "muted with the same playback", "processes": [{"id": 11, "app": "messenger", "input": false, "output": true}, {"id": 22, "app": "player", "input": false, "output": true}, {"id": 33, "app": "browser", "input": true, "output": true}], "route": ["messenger", [11]]},
+    {"name": "new playback overlaps original playback", "processes": [{"id": 55, "app": "messenger", "input": false, "output": true}, {"id": 11, "app": "messenger", "input": false, "output": true}], "route": ["messenger", [11]]},
+    {"name": "original playback ends", "processes": [{"id": 55, "app": "messenger", "input": false, "output": true}], "route": null}
+  ],
+  [
+    {"name": "dedicated app opens its microphone", "processes": [{"id": 44, "app": "meeting", "input": true, "output": false}], "route": ["meeting", [44]]},
+    {"name": "output-only cannot continue an input-only route", "processes": [{"id": 44, "app": "meeting", "input": false, "output": true}], "route": null}
+  ],
+  [
+    {"name": "simultaneous candidates", "processes": [{"id": 10, "app": "messenger", "input": true, "output": false}, {"id": 11, "app": "messenger", "input": false, "output": true}, {"id": 44, "app": "meeting", "input": true, "output": true}], "route": null},
+    {"name": "one recognized app alongside unrelated playback", "processes": [{"id": 22, "app": "player", "input": false, "output": true}, {"id": 33, "app": "browser", "input": true, "output": true}, {"id": 44, "app": "meeting", "input": true, "output": true}], "route": ["meeting", [44]]},
+    {"name": "both streams stop", "processes": [{"id": 22, "app": "player", "input": false, "output": true}, {"id": 33, "app": "browser", "input": true, "output": true}], "route": null}
+  ],
+  [
+    {"name": "output process identifiers are sorted", "processes": [{"id": 55, "app": "messenger", "input": false, "output": true}, {"id": 11, "app": "messenger", "input": false, "output": true}, {"id": 10, "app": "messenger", "input": true, "output": false}], "route": ["messenger", [11, 55]]},
+    {"name": "muted with only a replacement for the input process", "processes": [{"id": 10, "app": "messenger", "input": false, "output": true}], "route": null}
+  ]
+]

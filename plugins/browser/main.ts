@@ -189,7 +189,11 @@ type ScreenRules = {
   closed: { digest: string; since: number; until: number }[];
 };
 
-function loadExclusions(file?: string) {
+function validDomain(value: string) {
+  return value.length <= 253 && value.split(".").every(label => label.length <= 63 && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label));
+}
+
+function loadExclusions(file: string | undefined, platform: string) {
   if (!file) return null;
   let data: string;
   try { data = readFileSync(file, "utf8"); }
@@ -197,10 +201,14 @@ function loadExclusions(file?: string) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
-  const rules = JSON.parse(data) as ScreenRules;
-  if (!Array.isArray(rules.active) || !Array.isArray(rules.closed)
+  const stored: unknown = JSON.parse(data);
+  if (!stored || typeof stored !== "object" || Array.isArray(stored)) throw new Error("Invalid local screen exclusions");
+  if (platform === "win32" && !("screen_exclusions" in stored)) return { data, blocked: () => false };
+  const rules = (platform === "win32" ? (stored as { screen_exclusions: unknown }).screen_exclusions : stored) as ScreenRules;
+  if (!rules || !Array.isArray(rules.active) || !Array.isArray(rules.closed)
     || !rules.active.every(r => (r.kind === "site" || r.kind === "app")
-      && typeof r.value === "string" && !!r.value && r.value === r.value.toLowerCase() && Number.isSafeInteger(r.since))
+      && typeof r.value === "string" && !!r.value.trim() && r.value === r.value.toLowerCase() && Number.isSafeInteger(r.since)
+      && (r.kind === "app" ? !/[\\/]/.test(r.value) : validDomain(r.value)))
     || !rules.closed.every(r => /^[0-9a-f]{64}$/.test(r.digest)
       && Number.isSafeInteger(r.since) && Number.isSafeInteger(r.until) && r.until >= r.since)) {
     throw new Error("Invalid local screen exclusions");
@@ -240,7 +248,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
   const platform = options.platform ?? process.platform;
   const windows = platform === "win32";
   const source = browserSource(platform);
-  const exclusionsFile = platform === "darwin" ? options.exclusionsFile : undefined;
+  const exclusionsFile = options.exclusionsFile;
   const state: BrowserState = structuredClone(options.state ?? { version: 1, profiles: {} });
   const log = options.log ?? ((message: string) => console.error(message));
   const t = (zh: string, en: string) => cliText(zh, en, options.lang ?? "zh");
@@ -269,7 +277,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
       const key = `${browser.name}:${profile}`;
       const saved = state.profiles[key];
       try {
-        const exclusions = loadExclusions(exclusionsFile);
+        const exclusions = loadExclusions(exclusionsFile, platform);
         const { next, records } = withHistoryDatabase(join(root, relativePath), (db, fileId) => {
           const engine = ENGINES[browser.engine];
           const visitIdentity = `SELECT v.id, ${engine.time} AS time, ${engine.url} AS url FROM ${engine.from}`;
@@ -549,7 +557,7 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
         }, platform, options.copyFile);
         // A rule changed mid-read. Retry this profile next poll before emitting
         // anything or advancing its checkpoint.
-        if (loadExclusions(exclusionsFile)?.data !== exclusions?.data) throw new Error("Exclusions changed");
+        if (loadExclusions(exclusionsFile, platform)?.data !== exclusions?.data) throw new Error("Exclusions changed");
         for (const record of records) options.onRecord(record);
         state.profiles[key] = next;
       } catch (error) {
@@ -643,8 +651,11 @@ if (import.meta.main) {
         console.error(cliText("无法启用浏览器历史写入保护，将继续只读采集。", "Could not enable browser history write protection. Continuing with read-only collection.", lang));
       }
     }
-    const exclusionsFile = args.stateFile && basename(dirname(args.stateFile)) === "browser"
-      ? join(dirname(args.stateFile), "..", "..", "screen-exclusions.json") : undefined;
+    const exclusionsFile = process.platform === "win32" && process.env.RA_DATA_DIR
+      ? join(process.env.RA_DATA_DIR, "windows-collector.json")
+      : args.stateFile && basename(dirname(args.stateFile)) === "browser"
+        ? join(dirname(args.stateFile), "..", "..", process.platform === "win32" ? "windows-collector.json" : "screen-exclusions.json")
+        : undefined;
     const result = await collectBrowserHistory({ device: args.device, state: loadState(args.stateFile),
       since: args.since, onRecord: emitRecord, lang, exclusionsFile });
     if (result.failed) process.exitCode = 1;

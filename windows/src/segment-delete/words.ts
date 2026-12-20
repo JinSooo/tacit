@@ -1,0 +1,41 @@
+import type { Lang } from "../i18n";
+
+export function cutWords(lang: Lang) {
+  const pick = (zh: string, en: string) => lang === "zh" ? zh : en;
+  return {
+    otherDevice: pick("另一台设备", "Another device"),
+    menu: pick("删除这一段…", "Delete this part…"),
+    upgrade: pick("需要升级", "Needs update"),
+    review: pick("待核对", "Unverified"),
+    failed: pick("清理失败", "Cleanup failed"),
+    cleaned: pick("已清理", "Cleaned"),
+    waiting: pick("等待连接", "Waiting to connect"),
+    limit: pick("已达到删除上限，请稍后再试", "Deletion limit reached. Try again later."),
+    unknown: pick("无法确认删除结果", "Couldn't confirm the result"),
+    withdrawn: pick("已从后台撤下", "Removed from the backend"),
+    offline: pick("离线设备上可能仍能看到这些话。", "Offline devices may still show these lines."),
+    irreversible: pick("无法撤回", "Can't be withdrawn"),
+    irreversibleItems: pick("已解除配对的设备、导出文件、独立备份和已分享内容", "Unpaired devices, exports, separate backups and shared content"),
+    rereading: pick("正在重新读取原文…", "Reading the transcript again…"),
+    changed: pick("预览已更新，请重新确认", "The preview changed. Check it again."),
+    check: pick("核对要删除的原文", "Check the lines to delete"),
+    overlap: pick("重叠发言", "Overlapping"),
+    rowChanged: pick("已变化", "Changed"),
+    cacheOnly: pick("仅有缓存", "Cache only"),
+    backup: pick("备份", "Backup"),
+    expired: pick("原声已清理", "Audio already removed"),
+    permanent: pick("这些话和对应录音将永久删除，后面的话仍在原时间。",
+      "These lines and their audio will be permanently deleted. Later lines keep their times."),
+    confirming: pick("正在确认…", "Confirming…"),
+    delete: (count: number) => pick(`永久删除这 ${count} 句`, count === 1 ? "Permanently delete 1 line" : `Permanently delete ${count} lines`),
+    close: pick("关闭", "Close"),
+    cancel: pick("取消", "Cancel"),
+    timing: pick("这场录音缺少每句话的准确位置，无法单独删除这一段。",
+      "This recording lacks precise line timings, so you can’t delete just this part."),
+    organizing: pick("这一段还在整理，请稍后再试。", "This part is still being organized. Try again later."),
+    unsupported: pick("这台电脑上的 Tacit 不支持删除部分录音。", "Tacit on this computer doesn’t support deleting part of a recording."),
+    whole: pick("选中的内容覆盖了整场录音，请少选几句。", "Your selection covers the entire recording. Select fewer lines."),
+    selectAgain: pick("原文已更新，请重新选择。", "The transcript changed. Select the lines again."),
+    unavailable: pick("无法核对要删除的内容，请稍后再试。", "Couldn’t verify the selected lines. Try again later."),
+  };
+}

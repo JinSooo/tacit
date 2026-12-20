@@ -1,7 +1,7 @@
 import { existsSync, linkSync, lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { copyPrivate, inspectDatabase } from "./backup.ts";
-import { replaceFile, syncDirectory } from "./file-operations.ts";
+import { hasOpenJournal, replaceFile, syncDirectory } from "./file-operations.ts";
 import { materializePoint } from "./incremental-backup.ts";
 import { finishFrozen, reconcileFile, type Authority, type Snapshot } from "./segment-cut-ledger-mirror.ts";
 import { check } from "./segment-cut-range.ts";
@@ -17,7 +17,7 @@ export function restoreSegmentSnapshot(source:Snapshot,destination:string,secret
   try {
     const stat = inPlace ? lstatSync(source.path,{bigint:true}) : null;
     if (source.kind === "frozen") {
-      check(lstatSync(source.path).isFile() && !["-wal","-shm","-journal"].some(s=>existsSync(source.path+s)));
+      check(lstatSync(source.path).isFile() && !hasOpenJournal(source.path));
       copyPrivate(source.path,file);
     } else materializePoint(source.path,source.kind === "incremental" ? source.point : undefined,scratch,secret,"database");
     return authority.live.db.transaction(() => {
@@ -27,7 +27,7 @@ export function restoreSegmentSnapshot(source:Snapshot,destination:string,secret
       if (source.kind === "frozen" && inPlace && stat) {
         const current = lstatSync(destination,{bigint:true});
         check(current.ino === stat.ino && current.dev === stat.dev && current.ctimeNs === stat.ctimeNs &&
-          current.nlink === 1n && !["-wal","-shm","-journal"].some(s=>existsSync(destination+s)),"snapshot_changed");
+          current.nlink === 1n && !hasOpenJournal(destination),"snapshot_changed");
         replaceFile(file,destination);
         syncDirectory(dirname(destination));
         finishFrozen(authority.live,source.session);

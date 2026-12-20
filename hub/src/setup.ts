@@ -173,17 +173,20 @@ export interface SetupOptions {
 interface Stamp { app: string; version: string; distill: boolean; antigravitySkill?: boolean }
 /** 只装入写给用户的固定文案，系统异常交给 CLI 按错误码处理。 */
 export class SetupError extends Error {
-  constructor(readonly reason: "bundle_incomplete" | "database" | "background_blocked" | "service_unhealthy" | "port_in_use" | "bun_too_old", message: string) {
+  constructor(readonly reason: "bundle_incomplete" | "database" | "disk_full" | "background_blocked" | "service_unhealthy" | "port_in_use" | "bun_too_old", message: string) {
     super(message);
   }
 }
 
-/** Bind briefly to distinguish an occupied port from one the system can allocate. */
+/**
+ * Bind briefly to distinguish an occupied port from one the system can allocate.
+ * Windows reserves ranges of ports for Hyper-V, WSL and Docker and answers EACCES for them.
+ */
 export function probePort(port: number, host: string): Promise<number | null> {
   return new Promise((resolve, reject) => {
     const server = createServer();
     server.once("error", (error: NodeJS.ErrnoException) => {
-      if (error.code === "EADDRINUSE") resolve(null);
+      if (error.code === "EADDRINUSE" || error.code === "EACCES") resolve(null);
       else reject(error);
     });
     server.listen(port, host, () => {
@@ -214,14 +217,7 @@ function readJSON(file: string): any {
   try { return JSON.parse(readFileSync(file, "utf8")); } catch { return null; }
 }
 
-// Mac 的端口在“数据与维护 › 后台服务”，Windows 设置没改版，仍在“设备与连接”。
-const portInUse = (lang: Lang) => new SetupError("port_in_use", process.platform === "win32"
-  ? cliText(
-    "后台服务的端口被占用了。请在设置 › 设备与连接里更换端口。",
-    "The background service port is in use. Change it in Settings → Devices & connections.",
-    lang,
-  )
-  : cliText(
+const portInUse = (lang: Lang) => new SetupError("port_in_use", cliText(
     "后台服务的端口被占用了。请在设置 › 数据与维护 › 后台服务里更换端口。",
     "The background service port is in use. Change it in Settings → Data & Maintenance → Background service.",
     lang,
@@ -292,6 +288,13 @@ export function windowsDistillEnabled(data: string): boolean {
   return readJSON(join(data, "app-setup.json"))?.distill !== false;
 }
 
+function outOfSpace(error: unknown): boolean {
+  for (let cause = error as { code?: unknown; cause?: unknown } | undefined; cause; cause = cause.cause as typeof cause) {
+    if (cause.code === "ENOSPC" || cause.code === "SQLITE_FULL") return true;
+  }
+  return false;
+}
+
 /** Prepare the bundled runtime. Tacit.exe owns when to start and stop it. */
 export async function setupWindows(o: WindowsSetupOptions): Promise<{ full: boolean; restarted: false }> {
   const platform = o.platform ?? process.platform, env = o.env ?? process.env, home = o.home ?? homedir();
@@ -325,20 +328,30 @@ export async function setupWindows(o: WindowsSetupOptions): Promise<{ full: bool
   mkdirSync(join(data, "logs"), { recursive: true });
   closeSync(openSync(join(data, "logs", "setup.log"), "a", 0o600));
 
+  // A computer that uses another backend keeps its frozen local library closed until it switches back.
+  const remote = readHubBinding(data).remote;
   if (full) {
-    const probe = o.probePort ?? probePort;
-    const binding = resolvePort(env, data);
-    await prepareLocalPorts(data, env, lang, probe, binding.port !== 0 && await probe(binding.port, "127.0.0.1") === null, binding);
-    try {
-      const [{ loadConfig }, { HubDB }] = await Promise.all([import("./config.ts"), import("./db.ts")]);
-      const config = loadConfig({ ...env, RA_DATA_DIR: data }, undefined, { platform, runDpapi: o.runDpapi });
-      new HubDB(join(data, "history.db"), config.dbKey).close();
-    } catch (error) {
-      const code = (error as { code?: string }).code;
-      const message = code === "db_key_missing" || code === "master_key_unreadable"
-        ? t("无法读取数据库密钥。请用之前导出的密钥备份恢复。", "The database key could not be read. Restore the key from your backup.")
-        : t("无法打开加密数据库。请检查数据库和密钥。", "Could not open the encrypted database. Check the database and its key.");
-      throw new SetupError("database", message);
+    if (!remote) {
+      const probe = o.probePort ?? probePort;
+      const binding = resolvePort(env, data);
+      await prepareLocalPorts(data, env, lang, probe, binding.port !== 0 && await probe(binding.port, "127.0.0.1") === null, binding);
+      try {
+        const [{ loadConfig }, { HubDB }] = await Promise.all([import("./config.ts"), import("./db.ts")]);
+        const config = loadConfig({ ...env, RA_DATA_DIR: data }, undefined, { platform, runDpapi: o.runDpapi });
+        new HubDB(join(data, "history.db"), config.dbKey).close();
+      } catch (error) {
+        if (outOfSpace(error)) {
+          throw new SetupError("disk_full", t(
+            "磁盘空间不够，记录库没有升级，原来的记录都在。腾出空间后 Tacit 会自动继续。",
+            "Not enough disk space to upgrade the database. Your records are unchanged. Free up space and Tacit will continue.",
+          ));
+        }
+        const code = (error as { code?: string }).code;
+        const message = code === "db_key_missing" || code === "master_key_unreadable"
+          ? t("无法读取数据库密钥。请用之前导出的密钥备份恢复。", "The database key could not be read. Restore the key from your backup.")
+          : t("无法打开加密数据库。请检查数据库和密钥。", "Could not open the encrypted database. Check the database and its key.");
+        throw new SetupError("database", message);
+      }
     }
     if (!existsSync(join(data, "models.json")) && !findWindowsCommand("claude", env, o.isCliFile)
       && findWindowsCommand("codex", env, o.isCliFile)) await initializeCodexConfig(data);

@@ -200,7 +200,8 @@ struct CutBlock: Codable, Equatable {
   }
 
   func read(on disk: CutDisk) throws -> [Float] {
-    let folder = try disk.folder(generation)
+    // A block that is silent throughout has no files, and the next cut's purge removes its emptied folder.
+    var folder: URL?
     guard timing.input > 0, file.hasPrefix(track.rawValue + "-") else { throw SegmentCutError.damaged }
     var samples: [Float] = []
     for part in parts {
@@ -212,7 +213,9 @@ struct CutBlock: Codable, Equatable {
         samples.append(contentsOf: repeatElement(Float.zero, count: part.count))
       case .f32le:
         guard let id = part.fileID else { throw SegmentCutError.damaged }
-        let bytes = try disk.bytes(folder.appendingPathComponent(id.uuidString))
+        let dir = try folder ?? disk.folder(generation)
+        folder = dir
+        let bytes = try disk.bytes(dir.appendingPathComponent(id.uuidString))
         guard CutDisk.digest(bytes) == part.ciphertext else { throw SegmentCutError.damaged }
         let purpose = Self.purpose(file, track, generation, part.startFrame, part.count, id)
         let data = try disk.openBox(bytes, purpose)

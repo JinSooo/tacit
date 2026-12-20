@@ -8,14 +8,20 @@ mod input_bounds;
 mod poll;
 pub use collector::WeChatRun;
 
+pub(crate) mod forward;
+mod forward_archive;
+mod forward_format;
 mod layout;
 mod names;
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+mod picture;
 mod records;
 mod time;
 mod times;
 
 pub use layout::{chat_area_lines, parse, window_rank, OcrLine};
-pub use records::{fingerprint, RecordBuilder};
+pub use forward::ObservedRecordBuilder as RecordBuilder;
+pub use records::fingerprint;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
@@ -31,6 +37,7 @@ pub struct Message {
 pub struct ChatView {
     pub chat: String,
     pub is_group: bool,
+    pub sidebar_name: bool,
     pub messages: Vec<Message>,
 }
 

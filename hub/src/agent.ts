@@ -28,8 +28,7 @@ import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
 import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow, type AgentAuditVersion } from "./agent-audit.ts";
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { OperationLog, httpError } from "./operation-log.ts";
-import { agentSessionSql, AUDIO_SOURCES, isAgentSessionRecord, pluginSessionName, recordDeviceFamily, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
-import { ANDROID_WECHAT_SOURCE, MAC_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
+import { agentSessionSql, AUDIO_SOURCES, isAgentSessionRecord, pluginSessionName, recordDeviceFamily, SKELETON_SOURCES, sourceList, WECHAT_SOURCES } from "./record-sources.ts";
 import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
@@ -40,7 +39,7 @@ const PAUSED_CONTEXT_MS = 3 * 86_400_000;
 const PROJECT_EVIDENCE_LIMIT = 3;
 /** Agent 按用户要求代写的记录。修正沿用 manual.correction，网页、客户端、删除联动和提炼都不用另做分支。 */
 export const AGENT_SOURCE = "manual.agent";
-const projectEvidenceSources = sourceList([...AUDIO_SOURCES, MAC_WECHAT_SOURCE, ANDROID_WECHAT_SOURCE, "manual.note", AGENT_SOURCE]);
+const projectEvidenceSources = sourceList([...AUDIO_SOURCES, ...WECHAT_SOURCES, "manual.note", AGENT_SOURCE]);
 // 旧令牌接口仍用历史 Mac 身份。
 const LEGACY_AGENT_DEVICE = "mac";
 const PROJECT_SCOPE = "Only records already assigned to this project are included. Recent changes may still be missing. Verify decisions and completion against source records.";

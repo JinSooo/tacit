@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants, lstatSync } from "node:fs";
 import { link, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -9,6 +9,31 @@ import { DeviceClient } from "../devices/client.ts";
 import { createKeychainAsync, readKeychainAsync } from "../secrets/keychain.ts";
 import { openSecretStore, secretBackendOf, type SecretStore } from "../secrets/index.ts";
 import { isSafeWindowsChild, publishPrivateFile, removeFile, replaceFile } from "../file-operations.ts";
+
+import { AGENT_TOOLS } from "../../../packages/record/agent-tools.ts";
+import { windowsEnvValue } from "../windows-env.ts";
+
+/** What each AI tool puts in the environment of the commands it runs, then the one that names its session. Not every tool does. */
+const callers: [id: string, marks: string[], session?: string][] = [
+  ["claude-code", ["CLAUDECODE"], "CLAUDE_CODE_SESSION_ID"],
+  ["codex", ["CODEX_THREAD_ID", "CODEX_SANDBOX"], "CODEX_THREAD_ID"],
+  ["antigravity", ["ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"], "ANTIGRAVITY_CONVERSATION_ID"],
+  ["qwen-code", ["QWEN_CODE"]],
+  ["kimi-cli", ["KIMI_CODE_SESSION_ID"], "KIMI_CODE_SESSION_ID"],
+  ["codebuddy", ["CODEBUDDY_SESSION_ID"], "CODEBUDDY_SESSION_ID"],
+];
+/** The label written to the audit row. "cli" when nothing in the environment says which tool is calling. */
+export function callerTool(env: NodeJS.ProcessEnv, platform = process.platform): string {
+  const value = (name: string) => platform === "win32" ? windowsEnvValue(env, name) : env[name];
+  const named = value("AI_AGENT")?.trim().toLowerCase() ?? "";
+  const known = AGENT_TOOLS.find(({ id }) => named === id || named.startsWith(id) && !/[a-z0-9-]/.test(named[id.length]!));
+  return known?.id ?? callers.find(([, marks]) => marks.some(mark => value(mark)))?.[0] ?? "cli";
+}
+export function sessionID(env: NodeJS.ProcessEnv, tool?: string, platform = process.platform) {
+  const mark = callers.find(([id]) => id === (tool ?? callerTool(env, platform)))?.[2];
+  const id = mark && (platform === "win32" ? windowsEnvValue(env, mark) : env[mark]);
+  return id && /^[\w-]{1,128}$/.test(id) ? id : randomUUID();
+}
 
 export const deviceAccount = "agent-device-key";
 export const contextAccount = "agent-context-cache-key";

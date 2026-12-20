@@ -9,6 +9,8 @@ import { sealedFileStore, SECRETS_FILE, type SealedFileOptions } from "./sealed-
 import type { SecretStore } from "./store.ts";
 
 export const DPAPI_FILE = "master-key.dpapi";
+export const AUDIO_DPAPI_FILE = "audio-key.dpapi";
+type KeyFile = typeof DPAPI_FILE | typeof AUDIO_DPAPI_FILE;
 export type DpapiRun = (command: string, args: string[], input: string) => { status: number | null; stdout: string; error?: unknown };
 
 const runPowerShell: DpapiRun = (command, args, input) => {
@@ -16,12 +18,14 @@ const runPowerShell: DpapiRun = (command, args, input) => {
   return { status: r.status, stdout: r.stdout ?? "", error: r.error };
 };
 
-function transform(run: DpapiRun, operation: "Protect" | "Unprotect", bytes: Buffer, env: NodeJS.ProcessEnv): Buffer {
+function transform(run: DpapiRun, operation: "Protect" | "Unprotect", bytes: Buffer, env: NodeJS.ProcessEnv, file: KeyFile): Buffer {
+  // The Windows recorder uses the same CurrentUser DPAPI wrapper as the native outbox.
+  const entropy = file === AUDIO_DPAPI_FILE ? "[Text.Encoding]::UTF8.GetBytes('tacit-windows-outbox-v1')" : "$null";
   const script = [
     "$ErrorActionPreference = 'Stop'",
     "Add-Type -AssemblyName System.Security",
     "$bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())",
-    `$result = [System.Security.Cryptography.ProtectedData]::${operation}($bytes, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)`,
+    `$result = [System.Security.Cryptography.ProtectedData]::${operation}($bytes, ${entropy}, [System.Security.Cryptography.DataProtectionScope]::CurrentUser)`,
     "[Console]::Out.Write([Convert]::ToBase64String($result))",
   ].join("; ");
   const command = windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe", env);
@@ -38,18 +42,29 @@ function transform(run: DpapiRun, operation: "Protect" | "Unprotect", bytes: Buf
 }
 
 export function readDpapiRoot(dataDir: string, run: DpapiRun = runPowerShell, env = process.env): Buffer | null {
+  return readKey(dataDir, DPAPI_FILE, run, env);
+}
+
+export function readDpapiAudioKey(dataDir: string, run: DpapiRun = runPowerShell, env = process.env): Buffer | null {
+  return readKey(dataDir, AUDIO_DPAPI_FILE, run, env);
+}
+
+function readKey(dataDir: string, file: KeyFile, run: DpapiRun, env: NodeJS.ProcessEnv): Buffer | null {
   let blob: Buffer;
-  try { blob = readFileSync(join(dataDir, DPAPI_FILE)); }
+  try { blob = readFileSync(join(dataDir, file)); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw new SecretError("master_key_unreadable");
   }
-  return transform(run, "Unprotect", blob, env);
+  return transform(run, "Unprotect", blob, env, file);
 }
 
 function publishRoot(dataDir: string, root: Buffer, run: DpapiRun, env: NodeJS.ProcessEnv): boolean {
-  const blob = transform(run, "Protect", root, env);
-  try { return publishPrivateFile(join(dataDir, DPAPI_FILE), blob); }
+  return publishKey(dataDir, DPAPI_FILE, transform(run, "Protect", root, env, DPAPI_FILE));
+}
+
+function publishKey(dataDir: string, file: KeyFile, blob: Buffer): boolean {
+  try { return publishPrivateFile(join(dataDir, file), blob); }
   catch { throw new SecretError("master_key_write"); }
 }
 
@@ -82,12 +97,25 @@ function openDpapiStore(o: SealedFileOptions, verifiedRecovery: boolean, run: Dp
   finally { root.fill(0); }
 }
 
-/** Restore the portable root after the caller validates it against the backed-up database and secrets. */
-export function restoreDpapiRoot(dataDir: string, root: Buffer, run: DpapiRun = runPowerShell): void {
-  if (publishRoot(dataDir, root, run, process.env)) return;
-  const existing = readDpapiRoot(dataDir, run);
+function alreadyRestored(dataDir: string, file: KeyFile, key: Buffer, run: DpapiRun): boolean {
+  const existing = readKey(dataDir, file, run, process.env);
+  if (!existing) return false;
   try {
-    if (existing && timingSafeEqual(existing, root)) return;
-    throw new SecretError("master_key_exists");
-  } finally { existing?.fill(0); }
+    if (timingSafeEqual(existing, key)) return true;
+    throw new SecretError(file === AUDIO_DPAPI_FILE ? "audio_key_exists" : "master_key_exists");
+  } finally { existing.fill(0); }
+}
+
+/** Preflight both keys and protect them before writing. The root is published last so an
+ * interrupted restore can't open the Hub with a freshly generated, unrelated audio key.
+ * Publishing is exclusive and a retry accepts only matching keys. */
+export function restoreDpapiRoot(dataDir: string, root: Buffer, run: DpapiRun = runPowerShell, audio?: Buffer): void {
+  const keys: [KeyFile, Buffer][] = [];
+  if (audio) keys.push([AUDIO_DPAPI_FILE, audio]);
+  keys.push([DPAPI_FILE, root]);
+  const pending = keys.filter(([file, key]) => !alreadyRestored(dataDir, file, key, run))
+    .map(([file, key]) => ({ file, key, blob: transform(run, "Protect", key, process.env, file) }));
+  for (const { file, key, blob } of pending) {
+    if (!publishKey(dataDir, file, blob) && !alreadyRestored(dataDir, file, key, run)) throw new SecretError("master_key_write");
+  }
 }

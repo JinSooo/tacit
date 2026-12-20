@@ -11,10 +11,24 @@ const darkQuery = "(prefers-color-scheme: dark)";
 export type Appearance = typeof appearances[number];
 export type Accent = typeof accents[number];
 
+let existingInstallation = true;
+
+export function initialAppearance(saved: string | null, existing: boolean): Appearance {
+  if (saved !== null) return appearances.find(option => option === saved) ?? "system";
+  return existing ? "system" : "light";
+}
+
+export function setInstallationAppearance(existing: boolean) {
+  if (existingInstallation === existing) return;
+  existingInstallation = existing;
+  applyAppearance();
+  updateWindowTheme(readAppearance().appearance);
+}
+
 export function readAppearance(): { appearance: Appearance; accent: Accent } {
   const savedAppearance = localStorage.getItem(appearanceKey);
   const savedAccent = localStorage.getItem(accentKey);
-  const appearance = appearances.find(option => option === savedAppearance) ?? "system";
+  const appearance = initialAppearance(savedAppearance, existingInstallation);
   const accent = accents.find(option => option === savedAccent) ?? "jade";
   return { appearance, accent };
 }

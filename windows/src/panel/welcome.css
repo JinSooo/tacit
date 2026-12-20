@@ -1,0 +1,13 @@
+.restore-welcome { width: min(460px, 100% - 48px); }
+.restore-welcome[open] { animation: none; }
+.restore-welcome > .enso { display: block; margin-bottom: 16px; }
+@media (prefers-reduced-motion: no-preference) {
+  .restore-welcome > :is(h2, p.muted, .dialog-actions) { animation: welcome-reveal 360ms var(--ease) both; }
+  .restore-welcome > h2 { animation-delay: 760ms; }
+  .restore-welcome > p.muted { animation-delay: 880ms; }
+  .restore-welcome > .dialog-actions { animation-delay: 1s; }
+}
+@keyframes welcome-reveal {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}

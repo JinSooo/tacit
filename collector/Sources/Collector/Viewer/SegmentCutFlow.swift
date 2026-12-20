@@ -26,7 +26,8 @@ struct CutStatusReply: Decodable {
   let devices: [String: String]?
 
   var deliveries: [CutDelivery] {
-    (delivery ?? []).map { CutDelivery(device: CutDevice(target: $0.target, role: $0.role, names: devices), phase: $0.phase, error: $0.error_code) }
+    let names = HistoryDeviceFilter.distinctNames((devices ?? [:]).compactMapValues(DeviceSettings.normalizedName))
+    return (delivery ?? []).map { CutDelivery(device: CutDevice(target: $0.target, role: $0.role, names: names), phase: $0.phase, error: $0.error_code) }
   }
 }
 
@@ -40,6 +41,7 @@ extension CutSnapshot {
   /// Builds the preview from the signed reply. Lines this window cannot show stay out
   /// of `lines`, which keeps the confirmation disabled.
   init(_ reply: CutPreviewReply, request: CutRequest, rows: [ConversationTranscript.RawLine]) {
+    let names = HistoryDeviceFilter.distinctNames((reply.devices ?? [:]).compactMapValues(DeviceSettings.normalizedName))
     let recordings = reply.targets.map { target -> Recording in
       let removed = Dictionary(target.removed.map { ($0.line, $0.span) }, uniquingKeysWith: { first, _ in first })
       let lines = rows.filter { row in
@@ -52,11 +54,11 @@ extension CutSnapshot {
                     text: ConversationLine(row.text).text, span: span)
       }
       let points = Set(target.removed.map { CutPoint(root: target.root, revision: target.revision, line: $0.line) })
-      return Recording(device: CutDevice(target: target.owner, role: "recorder", names: reply.devices), lines: lines, removed: points,
+      return Recording(device: CutDevice(target: target.owner, role: "recorder", names: names), lines: lines, removed: points,
                        expired: target.audio == "expired")
     }
     self.init(commit: CutCommit(request: request, planMac: reply.planMac, cut: reply.cut), recordings: recordings,
-              copies: reply.copies.map { CutDevice(target: $0.target, role: $0.role, names: reply.devices) }, review: [],
+              copies: reply.copies.map { CutDevice(target: $0.target, role: $0.role, names: names) }, review: [],
               ready: reply.ready == true)
   }
 }

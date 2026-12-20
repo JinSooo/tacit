@@ -26,13 +26,13 @@ export function iso(us: bigint, original = "Z") {
   return new Date(Number((us-rem)/1000n)).toISOString().replace("Z",String(rem).padStart(3,"0")+zone[1]);
 }
 
-// Mac originals store whole seconds. Only the last clock can prove the missing
+// Desktop originals store whole seconds. Only the last clock can prove the missing
 // fraction. A boundary rounded up to microseconds can reach the next second.
 export function recordingEndMatches(record: StoredRecord, epoch: bigint, end: number, tracks: Track[], generation: number) {
   if (!record.t_end) return false;
   const delta = epoch + BigInt(end) - absolute(record.t_end);
   if (delta === 0n) return true;
-  return record.source === "mac.audio" && generation === 0 && !record.t_end.includes(".") &&
+  return (record.source === "mac.audio" || record.source === "windows.audio") && generation === 0 && !record.t_end.includes(".") &&
     delta > 0n && delta <= 1_000_000n &&
     tracks.reduce((latest,t) => Math.max(latest,t.anchors.at(-1)?.[0] ?? -1),-1) === end;
 }

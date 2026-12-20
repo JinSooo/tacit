@@ -43,7 +43,8 @@ import { DiagnosticCases } from "./diagnostic-cases.ts";
 import { acceptsOperationContext, journalPublisher, publishOperations, takeOperationContext } from "./devices/operation-publisher.ts";
 import { activeDaysInMonth, correctTimelineSegment, deleteTimelineSegment, timelineDays, timelineRecord } from "./timeline.ts";
 import { excludeTimelineSegment } from "./distill/segment-exclusion.ts";
-import { ingestLocalMacAudio } from "./record-sources.ts";
+import { ingestLocalAudio } from "./record-sources.ts";
+import { localRecorderDevice } from "./windows-device.ts";
 import { ingestStatus } from "./db.ts";
 import { hasLineCorrection } from "./conversation-line-correction.ts";
 
@@ -102,6 +103,9 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
   const mode = options.mode ?? options.settings?.mode ?? hubModeOf(env);
   const settingsDataDir = options.settings?.dataDir ?? dataDirOf(env);
   const settings = createSettings({ ...(options.settings ?? { dataDir: settingsDataDir }), mode, env });
+  // The admin token proves the caller runs on this computer. Only its own recorder id owns local audio.
+  const ownDevice = mode === "mac" ? localRecorderDevice(settingsDataDir) : null;
+  const recorder = ownDevice && { device: ownDevice, platform: ownDevice === "mac" ? "mac" : "windows" };
   const busy = new BusyResponses();
   const port = options.port ?? DEFAULT_PORT;
   const statusSnapshot = (sourceDevice?: string) => hubStatus(db, {
@@ -148,9 +152,15 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
                              hasBody: boolean, loopbackEndpoint?: string, actor?: ViewerActor,
                              acceptLanguage?: string | null): Promise<Response> => {
     try {
-      const cut = !actor && method === "POST" && /^\/v1\/audio\/cut\/(register|preview|status|commit|cancel)$/.exec(url.pathname);
-      if (cut && options.devices?.segmentDelete?.supports("audio.cut." + cut[1])) {
-        const reply = options.devices.segmentDelete.execute("local", "audio.cut." + cut[1], object(await readJSON()) ?? {}, false);
+      const cut = !actor && method === "POST" && /^\/v1\/audio\/cut\/(register|preview|status|commit|cancel|pull|progress)$/.exec(url.pathname);
+      const cutSync = options.devices?.segmentDelete;
+      if (cut && cutSync?.supports("audio.cut." + cut[1])) {
+        const body = object(await readJSON()) ?? {};
+        const delivery = cut[1] === "pull" ? "audio.cut.pull" : cut[1] === "progress" ? "audio.cut.progress" : null;
+        if (delivery && (!recorder || recorder.platform !== "windows")) return Response.json({error:"forbidden"},{status:403});
+        const reply = delivery && recorder
+          ? cutSync.executeLocalRecorder(recorder.device, delivery, body)
+          : cutSync.execute("local", "audio.cut." + cut[1], body, false);
         return Response.json(reply.body, { status: reply.status, headers: {"Cache-Control":"no-store"} });
       }
       if (method === "GET" && url.pathname.startsWith("/v1/agent/")) return await new AgentReads(db).handle(url.pathname.slice("/v1/agent/".length),url.searchParams);
@@ -200,18 +210,18 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       const audio = new AudioStore(db);
       if (method === "GET" && url.pathname === "/v1/audio/sync") return Response.json({
         ...audio.sync(url.searchParams.get("device")),
-        ...(!actor && mode === "mac" && !db.frozen && url.searchParams.get("device") === "mac" &&
+        ...(!actor && recorder && !db.frozen && url.searchParams.get("device") === recorder.device &&
           url.searchParams.get("local_terms") === "1" ? { transcription_terms: localTranscriptionTerms(db, Date.now()) } : {}),
-        ...(mode === "mac" && !db.frozen && url.searchParams.get("device") === "mac" &&
+        ...(recorder && !db.frozen && url.searchParams.get("device") === recorder.device &&
           url.searchParams.get("conversation_relisten") === "1" ? relistenCapability : {}),
       });
-      if (method === "POST" && !actor && mode === "mac" && url.pathname === "/v1/audio/conversation-relisten/members") {
+      if (method === "POST" && !actor && recorder && url.pathname === "/v1/audio/conversation-relisten/members") {
         const args = object(await readJSON());
-        return Response.json(conversationRelistenMembers(db, args?.record_id, { device: "mac", platform: "mac", privateRead: true, legacy: true }),
+        return Response.json(conversationRelistenMembers(db, args?.record_id, { ...recorder, privateRead: true, legacy: true }),
           { headers: { "Cache-Control": "no-store" } });
       }
-      if (method === "POST" && !actor && mode === "mac" && url.pathname === "/v1/audio/conversation-relisten") {
-        const result = setConversationRelisten(db, await readJSON(), { device: "mac", platform: "mac", privateRead: true, legacy: true });
+      if (method === "POST" && !actor && recorder && url.pathname === "/v1/audio/conversation-relisten") {
+        const result = setConversationRelisten(db, await readJSON(), { ...recorder, privateRead: true, legacy: true });
         return Response.json(result.body, { status: result.status, headers: { "Cache-Control": "no-store" } });
       }
       if (method === "POST" && url.pathname === "/v1/audio/sync/ack") return Response.json(audio.ack(await readJSON()));
@@ -360,7 +370,7 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         }
         const request = body as { device: string; records: unknown[]; verify_audio_duplicate?: boolean };
         const ingest = () => db.ingest(request.records, undefined, undefined, {verifyAudioDuplicate:request.verify_audio_duplicate === true});
-        const result = mode === "mac" && !actor && request.device === "mac" ? ingestLocalMacAudio(db, "mac", ingest) : ingest();
+        const result = !actor && recorder && request.device === recorder.device ? ingestLocalAudio(db, request.device, ingest) : ingest();
         const status = ingestStatus(result, request.records.length);
         currentOperation(db.db)?.finishResponse(status,result);
         return Response.json(result, { status });

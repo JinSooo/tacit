@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, win32 } from "node:path";
 import { callerTool, deletionSteps, itemLink, openArguments, recordingState, sessionID } from "../src/agent-cli/commands.ts";
+import { askWindowsApp, WindowsAppNotRunning } from "../src/agent-cli/app-command.ts";
+import { tacitCommand } from "../src/agent-cli/launcher.ts";
 import { commandGuide } from "../src/agent-cli/prompts.ts";
-import { runAgents, type InstallEnvironment } from "../src/agents-install.ts";
-import { commandLink } from "../src/command-link.ts";
+import { agentSkillPath, antigravityConfig, mcpEntry, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
+import { commandLink, linkCommand, unlinkCommand } from "../src/command-link.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { macNotification } from "../src/mac-notify.ts";
 import { relocateInstall } from "../src/relocate-install.ts";
@@ -439,3 +441,102 @@ test.skipIf(!mac)("MCP points at the command where every tool shows it to the mo
   // Claude Code keeps 2,048 characters of the instructions.
   expect(`${source!.instructions} ${commandGuide("/Applications/Tacit.app/Contents/Resources/bin/tacit")}`.length).toBeLessThanOrEqual(2048);
 }, 30_000);
+
+test("Windows uses the installed command path and recognizes tool marks case-insensitively", () => {
+  const runtime = "C:/Users/Demo Person/Tacit/runtime";
+  const path = String.raw`C:\Users\Demo Person\Tacit\bin\tacit.exe`;
+  expect(tacitCommand(runtime, "win32", file => file === path)).toBe(path);
+  expect(commandGuide(path)).toContain(`& '${path}' --help in PowerShell`);
+  expect(commandGuide(path)).toContain("'C:/Users/Demo Person/Tacit/bin/tacit.exe' --help in Git Bash");
+  const env = { Codex_Thread_Id: "demo-thread", Ai_Agent: "codex" };
+  expect(callerTool(env, "win32")).toBe("codex");
+  expect(sessionID(env, undefined, "win32")).toBe("demo-thread");
+});
+
+test("Windows waits for the matching app receipt, separating refusal and silence", async () => {
+  const dir = temp(), status = join(dir, "collector-status.json");
+  const env = { RA_DATA_DIR: dir }, nonce = "a".repeat(32);
+  const old = { time: new Date().toISOString(), commandNonce: nonce, paused: true, lastCommand: { id: -1, result: "done" } };
+  writeFileSync(status, JSON.stringify(old));
+  for (const [number, action, result] of [[1, "report", "done"], [2, "hour", "done"], [3, "tomorrow", "done"],
+    [4, "resume", "refused"], [5, "forget", "unavailable"], [5, "forget", "not_ready"]] as const) {
+    const response = await askWindowsApp(action, env, 500, async flag => {
+      const [type, id, token] = flag.split(":");
+      expect(type).toBe(`--agent-command=${number}`);
+      expect(token).toBe(nonce);
+      await Bun.sleep(40);
+      writeFileSync(status, JSON.stringify({ ...old, lastCommand: { id: Number(id), result } }));
+      return 0;
+    });
+    expect(response?.lastCommand.result).toBe(result);
+  }
+  await expect(askWindowsApp("report", env, 80, async () => 0)).resolves.toBeNull();
+  expect(recordingState(null, old, false).state).toBe("unknown");
+});
+
+test("a Windows command outside the desktop session cannot claim that a live app quit", async () => {
+  const dir = temp(), env = { RA_DATA_DIR: dir };
+  const status = join(dir, "collector-status.json");
+  const noInstanceInSession = async () => 3;
+  const writeStatus = (pid?: number) => writeFileSync(status, JSON.stringify({ pid, time: new Date().toISOString() }));
+  writeStatus(process.pid);
+  for (const action of ["report", "hour", "tomorrow", "resume", "forget"] as const) {
+    await expect(askWindowsApp(action, env, 500, noInstanceInSession)).resolves.toBeNull();
+  }
+  writeStatus();
+  await expect(askWindowsApp("report", env, 500, noInstanceInSession)).resolves.toBeNull();
+  writeStatus(Bun.spawnSync([process.execPath, "--version"]).pid);
+  await expect(askWindowsApp("report", env, 500, noInstanceInSession)).rejects.toBeInstanceOf(WindowsAppNotRunning);
+});
+
+test("Windows short name follows real connections and never removes a lookalike", () => {
+  const home = temp(), runtime = join(home, "Tacit", "runtime"), command = join(runtime, "..", "bin", "tacit.exe");
+  const env = { RA_DATA_DIR: home, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, PATH: "" };
+  const options = { platform: "win32" as const, env }, short = commandLink(home, true);
+  mkdirSync(join(command, ".."), { recursive: true });
+  writeFileSync(command, "bundled launcher");
+  const install: InstallEnvironment = { platform: "win32", home, repo: runtime, bun: join(runtime, "bun.exe"),
+    variables: env, which: () => "C:/Fixture/fake.exe", print: () => {} };
+  const connect = (tool: string, yes: boolean) => runAgents([yes ? "install" : "uninstall", "--tool", tool, "--yes"], install);
+  connect("qwen-code", true);
+  expect(existsSync(short)).toBe(false);
+  mkdirSync(join(short, ".."), { recursive: true });
+  relocateInstall(runtime, install.bun!, home, () => {}, { windows: true, env });
+  expect(readFileSync(short, "utf8")).toBe("bundled launcher");
+  writeFileSync(command, "newer launcher"); // An update brings the short name along.
+  relocateInstall(runtime, install.bun!, home, () => {}, { windows: true, env });
+  expect(readFileSync(short, "utf8")).toBe("newer launcher");
+  connect("codebuddy", true);
+  connect("qwen-code", false);
+  expect(existsSync(short)).toBe(true);
+  connect("codebuddy", false);
+  expect(existsSync(short)).toBe(false);
+  writeFileSync(join(short, "..", "Tacit.cmd"), "user command");
+  linkCommand(home, command, options);
+  expect(existsSync(short)).toBe(false);
+  rmSync(join(short, "..", "Tacit.cmd"));
+  linkCommand(home, command, options);
+  renameSync(short, short + ".old");
+  writeFileSync(short, "newer launcher");
+  unlinkCommand(home, options);
+  expect(readFileSync(short, "utf8")).toBe("newer launcher");
+});
+
+test("Windows offers the command to already-connected Antigravity once without restoring a removed skill", () => {
+  const home = temp(), runtime = join(home, "Program Files", "Tacit", "runtime");
+  const bun = join(runtime, "bun.exe"), cli = win32.resolve(runtime, "hub/src/cli.ts");
+  const command = join(runtime, "..", "bin", "tacit.exe");
+  const config = join(home, antigravityConfig);
+  const env = { RA_DATA_DIR: home, HOME: home, USERPROFILE: home, APPDATA: home, LOCALAPPDATA: home, PATH: "" };
+  mkdirSync(join(command, ".."), { recursive: true });
+  mkdirSync(join(config, ".."), { recursive: true });
+  writeFileSync(command, "bundled launcher");
+  writeFileSync(config, JSON.stringify({ mcpServers: { tacit: mcpEntry(cli, win32.resolve(bun), "antigravity", true) } }));
+  const skill = agentSkillPath("antigravity", home, { platform: "win32", variables: env });
+  const relocate = () => relocateInstall(runtime, bun, home, () => {}, { windows: true, env });
+  relocate();
+  expect(readFileSync(skill, "utf8")).toContain("--help in PowerShell");
+  rmSync(skill);
+  relocate();
+  expect(existsSync(skill)).toBe(false);
+});

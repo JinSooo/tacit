@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -14,6 +15,8 @@ pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[serde(default)]
 pub struct CollectorSettings {
     pub agent_sessions: bool,
+    #[serde(deserialize_with = "deserialize_session_pauses")]
+    pub session_pauses: SessionPauses,
     pub browser: bool,
     pub screen: bool,
     /// Screenshot text: read windows UI Automation cannot read from a screenshot. Needs `screen`.
@@ -29,6 +32,7 @@ impl Default for CollectorSettings {
     fn default() -> Self {
         Self {
             agent_sessions: true,
+            session_pauses: SessionPauses::new(),
             browser: true,
             screen: true,
             ocr: true,
@@ -37,6 +41,43 @@ impl Default for CollectorSettings {
             wechat_added: false,
             autostart_initialized: false,
         }
+    }
+}
+
+/// Pairs are [off, on) in Unix milliseconds. A trailing off keeps the reader stopped.
+pub type SessionPauses = BTreeMap<String, Vec<u64>>;
+
+fn deserialize_session_pauses<'de, D>(deserializer: D) -> Result<SessionPauses, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    if let Ok(mut pauses) = serde_json::from_value::<SessionPauses>(value) {
+        // Another version may know other tools. The plugin refuses names it does not know.
+        pauses.retain(|source, _| crate::session_tools::SOURCES.contains(&source.as_str()));
+        if pauses.values().all(|times| {
+            times.last().is_none_or(|time| *time <= 9_007_199_254_740_991)
+                && times.windows(2).all(|pair| pair[0] <= pair[1])
+        }) {
+            return Ok(pauses);
+        }
+    }
+    // Invalid preferences must never resume readers or reset settings for other sources.
+    Ok(crate::session_tools::SOURCES.iter().map(|source| (source.to_string(), vec![0])).collect())
+}
+
+impl CollectorSettings {
+    pub fn session_enabled(&self, source: &str) -> bool {
+        self.session_pauses.get(source).is_none_or(|times| times.len() % 2 == 0)
+    }
+
+    pub fn set_session_enabled(&mut self, source: &str, enabled: bool, now: u64) -> bool {
+        if self.session_enabled(source) == enabled {
+            return false;
+        }
+        let times = self.session_pauses.entry(source.to_owned()).or_default();
+        times.push(now.max(times.last().copied().unwrap_or(0)));
+        true
     }
 }
 
@@ -85,6 +126,10 @@ impl AppPaths {
         self.runtime_dir.join("hub").join("src").join("cli.ts")
     }
 
+    pub(crate) fn runtime_components_available(&self) -> bool {
+        self.bun_exe.is_file() && self.hub_cli().is_file()
+    }
+
     pub fn plugin_entry(&self, name: &str) -> PathBuf {
         self.runtime_dir.join("plugins").join(name).join("main.ts")
     }
@@ -102,7 +147,7 @@ impl AppPaths {
     }
 
     pub fn collector_settings_file(&self) -> PathBuf {
-        self.data_dir.join("windows-collector.json")
+        self.data_dir.join(COLLECTOR_FILE)
     }
 
     pub fn setup_state_file(&self) -> PathBuf {
@@ -296,8 +341,82 @@ pub fn read_device_id(data_dir: &Path) -> Option<String> {
     None
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct WindowFrame {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl WindowFrame {
+    pub(crate) fn load(data_dir: &Path) -> Option<Self> {
+        let frame: Self = serde_json::from_slice(&fs::read(data_dir.join("windows-frame.json")).ok()?).ok()?;
+        (frame.width > 0 && frame.height > 0).then_some(frame)
+    }
+
+    pub(crate) fn save(self, data_dir: &Path) -> std::io::Result<()> {
+        let json = serde_json::to_vec(&self)?;
+        atomic_write(&data_dir.join("windows-frame.json"), &json)
+    }
+
+    pub(crate) fn fit(self, area: Self) -> Self {
+        let width = self.width.min(area.width);
+        let height = self.height.min(area.height);
+        let clamp = |start: i32, min: i32, room: u32| {
+            i64::from(start).clamp(i64::from(min), i64::from(min) + i64::from(room)) as i32
+        };
+        Self {
+            x: clamp(self.x, area.x, area.width - width),
+            y: clamp(self.y, area.y, area.height - height),
+            width,
+            height,
+        }
+    }
+}
+
+pub(crate) const COLLECTOR_FILE: &str = "windows-collector.json";
+
+pub(crate) fn established_install(data_dir: &Path) -> bool {
+    [COLLECTOR_FILE, "windows-device.json", "windows-setup-state.json", "history.db", "app-setup.json", "token", "hub.json"]
+        .iter().any(|name| data_dir.join(name).exists())
+}
+
+/// Claim the fresh-install appearance before other startup work writes settings.
+pub(crate) fn claim_first_start(data_dir: &Path) -> bool {
+    if established_install(data_dir) || data_dir.join(".initial-history-choice").exists() {
+        return false;
+    }
+    OpenOptions::new().write(true).create_new(true).open(data_dir.join(".windows-first-start")).is_ok()
+}
+
+pub(crate) fn uses_new_appearance(data_dir: &Path) -> bool {
+    data_dir.join(".windows-first-start").is_file()
+}
+
+fn collector_document(data_dir: &Path) -> std::io::Result<serde_json::Map<String, serde_json::Value>> {
+    match fs::read(data_dir.join(COLLECTOR_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(serde_json::Map::new()),
+        Err(err) => Err(err),
+    }
+}
+
+pub(crate) fn load_exclusions(data_dir: &Path) -> Option<crate::exclusions::Exclusions> {
+    let mut document = collector_document(data_dir).ok()?;
+    let Some(raw) = document.remove("screen_exclusions") else { return Some(Default::default()) };
+    let rules: crate::exclusions::Exclusions = serde_json::from_value(raw).ok()?;
+    rules.valid().then_some(rules)
+}
+
+pub(crate) fn save_exclusions(data_dir: &Path, rules: &crate::exclusions::Exclusions) -> std::io::Result<()> {
+    let mut document = collector_document(data_dir)?;
+    document.insert("screen_exclusions".into(), serde_json::to_value(rules)?);
+    atomic_write(&data_dir.join(COLLECTOR_FILE), &serde_json::to_vec_pretty(&document)?)
+}
+
 pub fn load_collector_settings(data_dir: &Path) -> CollectorSettings {
-    let path = data_dir.join("windows-collector.json");
+    let path = data_dir.join(COLLECTOR_FILE);
     let mut settings: CollectorSettings = fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -308,9 +427,11 @@ pub fn load_collector_settings(data_dir: &Path) -> CollectorSettings {
 }
 
 pub fn save_collector_settings(data_dir: &Path, settings: &CollectorSettings) -> std::io::Result<()> {
-    let json = serde_json::to_string_pretty(settings)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    atomic_write(&data_dir.join("windows-collector.json"), json.as_bytes())
+    // Keep exclusions (even an invalid value) and preferences this version does not own.
+    let mut document = collector_document(data_dir)?;
+    let fields = serde_json::to_value(settings)?;
+    document.extend(fields.as_object().expect("collector settings are an object").clone());
+    atomic_write(&data_dir.join(COLLECTOR_FILE), &serde_json::to_vec_pretty(&document)?)
 }
 
 pub fn load_setup_state(data_dir: &Path) -> Option<SetupState> {
@@ -454,6 +575,69 @@ pub(crate) fn is_redirected(meta: &fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_requires_both_the_bundled_executable_and_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            data_dir: dir.path().join("data"),
+            runtime_dir: dir.path().join("runtime"),
+            bun_exe: dir.path().join("bun.exe"),
+        };
+        assert!(!paths.runtime_components_available());
+        fs::write(&paths.bun_exe, []).unwrap();
+        assert!(!paths.runtime_components_available());
+        let cli = paths.hub_cli();
+        fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        fs::write(&cli, []).unwrap();
+        assert!(paths.runtime_components_available());
+        fs::remove_file(&paths.bun_exe).unwrap();
+        assert!(!paths.runtime_components_available());
+    }
+
+    #[test]
+    fn window_frame_round_trips_and_fits_a_smaller_work_area() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(WindowFrame::load(dir.path()), None);
+        let saved = WindowFrame { x: 900, y: 700, width: 1200, height: 800 };
+        saved.save(dir.path()).unwrap();
+        assert_eq!(WindowFrame::load(dir.path()), Some(saved));
+        let area = WindowFrame { x: -1024, y: 0, width: 1024, height: 728 };
+        assert_eq!(saved.fit(area), area);
+        let small = WindowFrame { width: 800, height: 600, ..saved };
+        assert_eq!(small.fit(area), WindowFrame { x: -800, y: 128, ..small });
+    }
+
+    #[test]
+    fn first_start_is_claimed_only_once_and_existing_installations_are_preserved() {
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(claim_first_start(fresh.path()));
+        assert!(uses_new_appearance(fresh.path()));
+        assert!(!claim_first_start(fresh.path()));
+
+        let existing = tempfile::tempdir().unwrap();
+        fs::write(existing.path().join(COLLECTOR_FILE), "{}").unwrap();
+        assert!(!claim_first_start(existing.path()));
+        assert!(!uses_new_appearance(existing.path()));
+    }
+
+    #[test]
+    fn malformed_exclusions_do_not_reset_source_settings_or_resume_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(COLLECTOR_FILE);
+        fs::write(&path, r#"{"audio":false,"screen_exclusions":{"active":"invalid","closed":[]}}"#).unwrap();
+        let mut settings = load_collector_settings(dir.path());
+        assert!(!settings.audio);
+        assert!(load_exclusions(dir.path()).is_none());
+        settings.ocr = false;
+        save_collector_settings(dir.path(), &settings).unwrap();
+        assert!(load_exclusions(dir.path()).is_none());
+        assert_eq!(load_collector_settings(dir.path()), settings);
+        fs::write(&path, "{broken").unwrap();
+        assert!(save_collector_settings(dir.path(), &settings).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "{broken");
+    }
+
     use std::sync::Arc;
     use tempfile::tempdir;
 
@@ -487,11 +671,50 @@ mod tests {
     }
 
     #[test]
+    fn malformed_session_pauses_preserve_other_preferences_and_disable_every_reader() {
+        for invalid in [
+            serde_json::json!(null),
+            serde_json::json!({"codex.session": [100, 10]}),
+            serde_json::json!({"claude_code.session": [9_007_199_254_740_992u64]}),
+        ] {
+            let settings: CollectorSettings = serde_json::from_value(serde_json::json!({
+                "session_pauses": invalid, "browser": false, "wechat": true
+            })).unwrap();
+            assert!(!settings.browser);
+            assert!(settings.wechat);
+            assert!(crate::session_tools::SOURCES.iter().all(|source| !settings.session_enabled(source)));
+        }
+    }
+
+    #[test]
+    fn a_tool_this_version_does_not_know_leaves_the_other_switches_alone() {
+        let settings: CollectorSettings =
+            serde_json::from_value(serde_json::json!({"session_pauses": {"later.session": [5], "codex.session": [7]}})).unwrap();
+        assert_eq!(settings.session_pauses, SessionPauses::from([("codex.session".into(), vec![7])]));
+    }
+
+    #[test]
+    fn session_pauses_survive_restart_with_monotonic_times() {
+        let dir = tempdir().unwrap();
+        let mut settings = CollectorSettings::default();
+        assert!(settings.set_session_enabled("codex.session", false, 90));
+        assert!(!settings.set_session_enabled("codex.session", false, 91));
+        assert!(settings.set_session_enabled("codex.session", true, 80));
+        assert!(settings.set_session_enabled("claude_code.session", false, 100));
+        save_collector_settings(dir.path(), &settings).unwrap();
+        let saved = load_collector_settings(dir.path());
+        assert_eq!(saved.session_pauses["codex.session"], vec![90, 90]);
+        assert!(saved.session_enabled("codex.session"));
+        assert!(!saved.session_enabled("claude_code.session"));
+    }
+
+    #[test]
     fn collector_settings_roundtrip() {
         let dir = tempdir().unwrap();
         let def = load_collector_settings(dir.path());
         assert_eq!(def, CollectorSettings::default());
         let updated = CollectorSettings {
+            session_pauses: SessionPauses::new(),
             agent_sessions: false,
             browser: true,
             screen: false,
@@ -576,6 +799,7 @@ mod tests {
         assert!(r1.is_ok() && r2.is_ok() && r3.is_ok());
 
         let expected = CollectorSettings {
+            session_pauses: SessionPauses::new(),
             agent_sessions: false,
             browser: false,
             screen: false,

@@ -7,7 +7,6 @@ public extension L10n {
     public static var general: String { L10n.text(zh: "通用", en: "General") }
     public static var sources: String { L10n.text(zh: "数据源", en: "Sources") }
     public static var aiTools: String { L10n.text(zh: "AI 工具", en: "AI tools") }
-    public static var backendAndConnection: String { L10n.text(zh: "设备与连接", en: "Devices & connections") }
     public static var privacy: String { L10n.text(zh: "隐私", en: "Privacy") }
     public static var spaceCleanup: String { L10n.text(zh: "清理本机空间", en: "Free up space on this Mac") }
     public static var viewerCache: String { L10n.text(zh: "时间线与项目缓存", en: "Timeline and project cache") }
@@ -119,7 +118,7 @@ public extension L10n {
     }
     public static var inProgress: String { L10n.text(zh: "进行中…", en: "In progress…") }
     public static var reinstallTacit: String { L10n.text(zh: "安装不完整，请重新安装 Tacit 再试。", en: "Reinstall Tacit and try again.") }
-    public static var keyBackupFailed: String { L10n.text(zh: "有密钥没读到，备份不完整，所以没有复制；可以复制下面的诊断信息排查。", en: "Some keys couldn't be read, so the backup was cancelled. Copy diagnostics below to investigate.") }
+    public static var keyBackupFailed: String { L10n.text(zh: "有密钥没读到，备份不完整，所以没有复制。可以到“数据与维护”复制诊断信息排查。", en: "Some keys couldn't be read, so nothing was copied. Copy diagnostics from Data & Maintenance to investigate.") }
 
     // MARK: - Sources and recording
 
@@ -410,7 +409,7 @@ public extension L10n {
     public static var removeDeviceFailed: String { L10n.text(zh: "无法移除设备，请重试。", en: "Couldn't remove the device. Try again.") }
     public static var removeDeviceNote: String { L10n.text(zh: "已保存的记录会保留，这台设备要重新配对才能再连接。", en: "Saved records are kept. This device will need to pair again to connect.") }
     public static var useInviteLink: String { L10n.text(zh: "使用邀请链接", en: "Use invite link") }
-    public static var computerInviteNote: String { L10n.text(zh: "复制邀请链接，在另一台电脑的 Tacit 设置里粘贴。Mac 选「设备 › 使用邀请链接」，Windows 选「设备与连接」。", en: "Copy the invite link and paste it in Tacit settings on the other computer. Choose Devices › Use invite link on Mac or Devices & connections on Windows.") }
+    public static var computerInviteNote: String { L10n.text(zh: "复制邀请链接，在另一台电脑的 Tacit 里打开「设置 › 设备 › 使用邀请链接」，粘贴进去。", en: "Copy the invite link. On the other computer, paste it in Tacit under Settings › Devices › Use invite link.") }
     public static var scanQRCode: String { L10n.text(zh: "在手机的 Tacit 里打开「设置 › 连接电脑」，扫这个二维码。", en: "In Tacit on your phone, open Settings › Connect to a computer and scan this code.") }
     public static var qrCodeUnavailable: String { L10n.text(zh: "二维码无法显示，请复制邀请链接。", en: "The QR code couldn't be displayed. Copy the invite link to continue.") }
     public static var inviteLink: String { L10n.text(zh: "邀请链接", en: "Invite link") }
@@ -421,6 +420,10 @@ public extension L10n {
     public static var invalidInviteExpiry: String { L10n.text(zh: "邀请有效期格式错误", en: "The invitation has an invalid expiration time") }
     public static var createInviteFailed: String { L10n.text(zh: "无法生成邀请，请重试。", en: "Couldn't create the invite. Try again.") }
     public static var cancelInviteFailed: String { L10n.text(zh: "无法取消邀请，请重试。", en: "Couldn't cancel the invite. Try again.") }
+    public static var renameDevice: String { L10n.text(zh: "设备改名", en: "Rename device") }
+    public static var deviceDisplayName: String { L10n.text(zh: "设备名称", en: "Device name") }
+    public static var invalidDeviceName: String { L10n.text(zh: "请输入一行简短的设备名称。", en: "Enter a short, single-line device name.") }
+    public static var renameDeviceFailed: String { L10n.text(zh: "无法保存设备名称，请重试。", en: "Couldn’t save the device name. Try again.") }
     public static var changeDeviceRoleFailed: String { L10n.text(zh: "无法修改设备权限，请重试。", en: "Couldn't change device permissions. Try again.") }
     public static var noRecentConnection: String { L10n.text(zh: "暂无连接", en: "No connection yet") }
     public static func lastConnection(_ time: String) -> String { L10n.text(zh: "上次连接 \(time)", en: "Last connected \(time)") }

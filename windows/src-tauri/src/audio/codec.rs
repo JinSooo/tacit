@@ -47,10 +47,18 @@ pub fn encode(samples: &[f32]) -> Result<Vec<u8>, CodecError> {
         .iter()
         .map(|&s| (f64::from(s).clamp(-1.0, 1.0) * 32767.0).round() as i32)
         .collect();
+    encode_pcm(&pcm)
+}
+
+/// Re-encode a previously decoded stream without passing through capture quantization.
+pub(crate) fn encode_pcm(pcm: &[i32]) -> Result<Vec<u8>, CodecError> {
+    if pcm.len() < MIN_SAMPLES || pcm.iter().any(|&sample| i16::try_from(sample).is_err()) {
+        return Err(CodecError::Invalid);
+    }
     let mut config = flacenc::config::Encoder::default();
     config.multithread = false;
     let config = config.into_verified().map_err(|_| CodecError::Encode)?;
-    let source = MemSource::from_samples(&pcm, 1, 16, SAMPLE_RATE);
+    let source = MemSource::from_samples(pcm, 1, 16, SAMPLE_RATE);
     let stream = flacenc::encode_with_fixed_block_size(&config, source, BLOCK_SIZE).map_err(|_| CodecError::Encode)?;
     let mut sink = ByteSink::new();
     stream.write(&mut sink).map_err(|_| CodecError::Encode)?;
@@ -60,6 +68,10 @@ pub fn encode(samples: &[f32]) -> Result<Vec<u8>, CodecError> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Vec<f32>, CodecError> {
+    Ok(decode_pcm(bytes)?.into_iter().map(|sample| sample as f32 / 32768.0).collect())
+}
+
+pub(crate) fn decode_pcm(bytes: &[u8]) -> Result<Vec<i32>, CodecError> {
     if !bytes.starts_with(MAGIC) {
         return Err(CodecError::Invalid);
     }
@@ -68,11 +80,7 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<f32>, CodecError> {
     if info.channels != 1 || info.bits_per_sample != 16 || info.sample_rate as usize != SAMPLE_RATE {
         return Err(CodecError::Invalid);
     }
-    let mut out = Vec::with_capacity(info.samples.unwrap_or(0) as usize);
-    for sample in reader.samples() {
-        out.push(sample.map_err(|_| CodecError::Decode)? as f32 / 32768.0);
-    }
-    Ok(out)
+    reader.samples().collect::<Result<_, _>>().map_err(|_| CodecError::Decode)
 }
 
 #[cfg(test)]
@@ -94,6 +102,12 @@ mod tests {
             let worst = samples.iter().zip(&back).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
             assert!(worst <= 1.0 / 32768.0 + 1e-6, "worst error {worst} for {n}");
         }
+    }
+
+    #[test]
+    fn reencoding_preserves_every_representable_pcm_value() {
+        let samples: Vec<i32> = (i16::MIN as i32..=i16::MAX as i32).collect();
+        assert_eq!(decode_pcm(&encode_pcm(&samples).unwrap()).unwrap(), samples);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -55,6 +55,40 @@ withSnapshot("更新保留配置和游标；取消不改变已安装版本；权
   expect(changedType.values.directory).toBe("/synthetic");
   await manager.dispatch({ action: "discard", ticket: changedType.ticket });
 }, 30_000);
+
+withSnapshot("更新不沿用新增或变更范围的授权，也不恢复清空的默认值", async () => {
+  const input = join(source, "fixture.txt");
+  writeFileSync(input, "Synthetic input");
+  const config = [
+    { key: "path", type: "string", label: "Input", default: input },
+    { key: "limit", type: "number", label: "Limit", default: 10 },
+  ] satisfies PluginManifest["config"];
+  saveManifest({ ...manifest, config });
+  const first = await manager.prepare(source);
+  manager.install(first.ticket, { path: input, limit: "" });
+  expect(manager.configure(manifest.id, { path: input, limit: "" }).values.limit).toBeUndefined();
+
+  saveManifest({ ...manifest, config, version: "2.0", access: { readFiles: ["path"] } });
+  const file = await manager.prepare(source, manifest.id);
+  expect(file.values).toEqual({});
+  const stale = await manager.prepare(source, manifest.id);
+  const savedPreview = join(manager.stage(stale.ticket), "preview.json");
+  const staged = JSON.parse(readFileSync(savedPreview, "utf8"));
+  writeFileSync(savedPreview, JSON.stringify({ ...staged, values: { path: input } }));
+  expect(() => manager.install(stale.ticket, { path: input })).toThrow("请重新预览");
+  await manager.dispatch({ action: "discard", ticket: stale.ticket });
+  expect(manager.install(file.ticket, {}).values).toEqual({});
+
+  expect(manager.configure(manifest.id, { path: input, limit: "" }).values.path).toBe(realpathSync(input));
+  const unchanged = await manager.prepare(source, manifest.id);
+  expect(unchanged.values.path).toBe(realpathSync(input));
+  await manager.dispatch({ action: "discard", ticket: unchanged.ticket });
+
+  saveManifest({ ...manifest, version: "3.0", config: [{ ...config[0], default: source }, config[1]], access: { readDirectories: ["path"] } });
+  const folder = await manager.prepare(source, manifest.id);
+  expect(folder.values).toEqual({});
+  expect(manager.install(folder.ticket, {}).values).toEqual({});
+});
 
 test.skipIf(process.platform === "win32")("拒绝路径逃逸、链接、内置 id、非法配置和预览被篡改", async () => {
   for (const m of [{ ...manifest, id: "browser" }, { ...manifest, entry: "../source/main.ts" }]) {

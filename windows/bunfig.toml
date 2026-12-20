@@ -1,0 +1,2 @@
+[test]
+preload = ["../scripts/windows-test-setup.ts"]

@@ -1,83 +1,132 @@
+import { WeChatImport } from "./wechat-import/WeChatImport";
+import "./styles/index.css";
+import { setInstallationAppearance } from "./appearance";
+import { pairingExpired } from "./captureStatus";
 import { Activity, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import type { WindowTarget } from "./panel/target";
+import { canDeleteRecentRecords } from "./panel/access";
+import { TrayUpdateCheck, type TrayCheck } from "./panel/update";
 import { CaretLeftIcon } from "@phosphor-icons/react";
 import { api, native } from "./api";
 import type { Project, StatusSnapshot, TimelineFocus } from "./backendTypes";
-import { ConfirmDialog } from "./ConfirmDialog";
+import { CaptureFooter, type CaptureActions } from "./CaptureFooter";
 import { detectLang } from "./i18n";
-import { ProjectMissing, ProjectPage } from "./ProjectPage";
-import { SearchPage } from "./SearchPage";
-import { rememberSettingsPanel, settingsPanel, type Panel } from "./SettingsLayout";
-import { ReaderState } from "./ReaderState";
-import { RestoreBackupDialog } from "./SettingsIncrementalBackup";
-import { SettingsPage } from "./SettingsPage";
+import { useProjectActions } from "./projects/ProjectActions";
+import { ProjectMissing, ProjectPage } from "./projects/ProjectPage";
+import { useProjectList } from "./projects/projectList";
+import { SearchPage } from "./search/SearchPage";
+import { RecordOpenedFromSearch } from "./search/focus";
+import { rememberSettingsPanel, settingsPanel, useSettingsMemory, type Panel, type SettingsScope, type Subpage } from "./settings/pages";
+import { ReadingScope, ReaderState } from "./ReaderState";
+import { RestoreBackupDialog } from "./settings/AutomaticBackup";
+import { SettingsPage, settingsTitle } from "./settings/SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
-import { TaskDetailPage, TaskStory } from "./TaskPage";
-import { RecordInspector } from "./RecordInspector";
-import type { QuoteMarkLink } from "./quoteMarks";
-import { RecordLiveAccess } from "./RecordLiveActions";
-import "./detail-navigation.css";
-import { Timeline } from "./Timeline";
-import { toDayKey } from "./dates";
+import { TaskDetailPage, TaskStory } from "./projects/TaskPage";
+import { RecordInspector } from "./record/RecordInspector";
+import { SegmentCutProvider } from "./segment-delete/SegmentCutSheet";
+import type { QuoteMarkLink } from "./search/quoteMarks";
+import { RecordLiveAccess } from "./record/RecordLiveActions";
+import { IssueReportProvider } from "./report/IssueReport";
+import { RecentDeletionDialog } from "./RecentDeletionDialog";
+import { SegmentActionsProvider } from "./timeline/SegmentActions";
+import { NoteDialog } from "./timeline/NoteDialog";
+import { Timeline } from "./timeline/Timeline";
+import { WeekReview } from "./timeline/WeekReview";
+import { CalendarWeekStart } from "./timeline/Calendar";
+import { shiftDay, toDayKey } from "./dates";
 import { recordTimelineFocus } from "./localTimeline";
-import { useResource } from "./useResource";
+import { changeReadingSize } from "./ui/readingSize";
+import { FrontPage, ToolbarContext, type ToolbarSlots } from "./ui/Toolbar";
+import { setResourceWindowVisible, useResource } from "./useResource";
 import type { LanguagePreference } from "./settingsTypes";
+import { WindowToolbar } from "./WindowToolbar";
 import { words } from "./words";
+import { noteDiagnosticButton } from "./report/actions";
+import { noteReload } from "./report/pageReloads";
 
 const parameters = new URLSearchParams(location.search);
 const mockScenario = !native ? parameters.get("mock") : null;
 const directSettings = parameters.has("settings") || mockScenario?.startsWith("settings");
-const directPanel = parameters.get("settings") || (mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "models"
-  : mockScenario === "settings-offline" ? "background" : undefined);
+const directPanel = parameters.get("settings") || (mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "ai"
+  : mockScenario === "settings-offline" ? "devices" : undefined);
+const directPage = parameters.get("page") as Subpage["page"] | null;
+
+type ReadingRoute = Exclude<Route, { page: "settings" }>;
+const routeKey = (route: ReadingRoute) => route.page === "project" || route.page === "task" ? route.page + ":" + route.id : route.page;
+const parkedLimit = 6;
+const initialReaderPages = (): { route: ReadingRoute; mounted: boolean }[] => [{ route: { page: "timeline" }, mounted: true }];
+
+interface OpenSettings { panel: Panel; path: Subpage[]; readerDepth: number }
 
 type DetailEntry = {
-  kind: "record" | "story" | "taskDetail";
+  kind: "record" | "story" | "taskDetail" | "searchDay";
   id: string;
   changed: () => void;
   key: number;
   trigger?: HTMLElement;
   evidence?: { project: string; hubGeneration: number };
   marked?: QuoteMarkLink;
+  location?: TimelineFocus;
 };
 
 export default function App() {
   const [snapshot, setSnapshot] = useState<StatusSnapshot>();
   const [initialHistoryChosen, setInitialHistoryChosen] = useState(false);
   const status = useResource("status", api.status, 5_000);
-  const [route, setRoute] = useState<Route>({ page: "timeline" });
-  const [settings, setSettings] = useState<{ panel: Panel; readerDepth: number } | undefined>(
-    () => directSettings ? { panel: settingsPanel(directPanel), readerDepth: 0 } : undefined,
-  );
+  const [route, setRoute] = useState<ReadingRoute>({ page: "timeline" });
+  const [visited, setVisited] = useState(initialReaderPages);
+  const pageKey = routeKey(route);
+  const savedPaths = useRef(new Map<string, DetailEntry[]>());
+  const savedScrolls = useRef(new Map<string, Map<string, number>>());
+  const [settings, setSettings] = useState<OpenSettings | undefined>(() => directSettings ? {
+    panel: settingsPanel(directPanel), path: directPage ? [{ page: directPage, id: parameters.get("id") ?? undefined }] : [], readerDepth: 0,
+  } : undefined);
+  const settingsNow = useRef(settings);
+  settingsNow.current = settings;
   const [readerRevision, setReaderRevision] = useState(0);
+  const [withdrawal, setWithdrawal] = useState(0);
   const [readerEpoch, setReaderEpoch] = useState(0);
   const activeReaderEpoch = useRef(0);
   const bindingGeneration = useRef<number>(undefined);
   const projectionGeneration = useRef(0);
   const workspace = useRef<HTMLElement>(null);
-  const settingsLayer = useRef<HTMLDivElement>(null);
-  const settingsOrigin = useRef<{ trigger?: HTMLElement; scrolls: Map<string, number> }>(undefined);
+  const settingsOrigin = useRef<HTMLElement>(undefined);
   const returningProject = useRef<Project>(undefined);
   const [day, setDay] = useState(toDayKey);
   const [focus, setFocus] = useState<TimelineFocus>();
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchContentRevision, setSearchContentRevision] = useState(0);
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
+  const [searchVisit, setSearchVisit] = useState(0);
+  const refreshSearchContent = useCallback(() => setSearchContentRevision(value => value + 1), []);
+  const [recentSearches, setRecentSearches] = useState<string[]>([]);
+  const rememberSearch = useCallback((query: string) => setRecentSearches(previous =>
+    [query, ...previous.filter((item, index) => item !== query && (index !== 0 || !query.startsWith(item)))].slice(0, 6)), []);
   const [navigation, setNavigation] = useState<{ entries: DetailEntry[]; restoreFocus?: HTMLElement }>({ entries: [] });
   const detailKey = useRef(0);
   const { entries, restoreFocus } = navigation;
 
   const [today, setToday] = useState(toDayKey);
   const [collapsed, setCollapsed] = usePreference("tacit.sidebarCollapsed", false);
-  const [storedDetailed, setStoredDetailed] = usePreference("tacit.detailedTimeline", false);
-  const [initialDetailed, setInitialDetailed] = useState(mockScenario === "detailed" || mockScenario === "detailed-multiple-devices");
-  const detailed = initialDetailed || storedDetailed;
-  function setDetailed(next: boolean) {
-    setInitialDetailed(false);
-    setStoredDetailed(next);
-  }
+  // A look at the whole day, not a setting: the next start begins with the simple timeline again.
+  const [detailed, setDetailed] = useState(mockScenario === "detailed" || mockScenario === "detailed-multiple-devices");
   const [projectRevision, setProjectRevision] = useState(0);
   const [removed, setRemoved] = useState<Set<string>>(new Set());
-  const [projectToRemove, setProjectToRemove] = useState<Project>();
-  const [isRemoving, setIsRemoving] = useState(false);
   const [error, setError] = useState(false);
-  const [removeError, setRemoveError] = useState(false);
+  const [toolbar, setToolbar] = useState<ToolbarSlots>({ leading: null, trailing: null, settings: null });
+  const [deletingRecent, setDeletingRecent] = useState(false);
+  const openRecentDeletion = () => {
+    if (!canDeleteRecent) return;
+    noteDiagnosticButton("recent_delete.open");
+    setDeletingRecent(true);
+  };
+  const [noteDay, setNoteDay] = useState<string>();
+  const [week, setWeek] = useState<string>();
+  const [deletionNotice, setDeletionNotice] = useState<{ page: string; day: string; count: number }>();
+  const deletedRecords = deletionNotice?.page === pageKey && deletionNotice.day === day ? deletionNotice.count : undefined;
+  if (deletionNotice && deletedRecords === undefined) setDeletionNotice(undefined);
   const local = useResource("local-settings", api.localSettings);
   const [language, setLanguage] = useState<LanguagePreference>();
   const preference = language ?? local.data?.language ?? "auto";
@@ -85,17 +134,27 @@ export default function App() {
   const t = words(lang);
   const hubReady = snapshot?.hub.state === "running";
   const remoteGen = snapshot?.remote?.generation ?? 0;
-  const projectResource = useResource(`projects:${remoteGen}:${readerEpoch}:${projectRevision}:${readerRevision}`, api.projects, 15_000, hubReady && !settings);
+  const settingsMemory = useSettingsMemory(remoteGen);
+  const projectResource = useProjectList(`projects:${remoteGen}:${readerEpoch}`, route.page === "project" ? route.id : undefined, hubReady && !settings, projectRevision + readerRevision);
   const projectList = projectResource.data;
+  const service = useResource(`reads:${remoteGen}`, api.serviceStatus, 60_000, hubReady);
+  const reads = service.data?.agent_reads_today;
   const evidenceReady = hubReady && (snapshot?.remote?.mode !== "remote" ||
     (!!snapshot.remote.channel && snapshot.remote.channel.kind !== "offline" && !snapshot.remote.frozen && snapshot.remote.role !== "collect"));
-  const admin = snapshot?.remote?.mode !== "remote" || snapshot.remote.role === "admin";
+  const remote = snapshot?.remote, admin = remote?.mode !== "remote" || remote.role === "admin";
+  const canManage = hubReady && admin && !remote?.binding_error && !remote?.frozen;
+  const canDeleteRecent = canDeleteRecentRecords(snapshot);
+  useEffect(() => { if (!canDeleteRecent) setDeletingRecent(false); }, [canDeleteRecent]);
+  // Rewriting and deleting are confirmed against what is on screen, which needs a live connection.
+  const canEdit = canManage && (remote?.mode !== "remote" || remote.channel?.kind === "direct");
   const recordAccess = {
     generation: remoteGen,
     revision: readerRevision,
     quote: evidenceReady && !snapshot?.remote?.binding_error,
     audit: evidenceReady && !snapshot?.remote?.binding_error && admin,
     mark: evidenceReady && !snapshot?.remote?.binding_error && admin,
+    edit: canEdit,
+    device: snapshot?.sourceDevice ?? undefined,
   };
   const projects = projectList ?? [];
   const visibleProjects = projects.filter(project => !removed.has(project.id));
@@ -109,7 +168,19 @@ export default function App() {
   const settingsEntries = entries.slice(readerDepth);
   const currentDetail = (settings ? settingsEntries : readerEntries).at(-1);
 
-  const resetReader = useCallback(() => {
+  const originTitle = route.page === "project" ? pageProject?.name ?? t.projects : route.page === "search" ? t.search : t.timeline;
+  const pageTitle = (entry?: DetailEntry) => entry?.kind === "record" ? t.raw
+    : entry?.kind === "story" ? t.taskHistory : entry?.kind === "taskDetail" ? (lang === "zh" ? "事项" : "Task")
+    : entry?.kind === "searchDay" ? t.timeline : originTitle;
+  const title = settings ? t.settings : pageTitle(currentDetail);
+  const returnLabel = t.returnToPage(pageTitle(readerEntries.at(-1)));
+  useEffect(() => {
+    document.title = title;
+    if (native) void invoke("set_reader_title", { title }).catch(console.error);
+  }, [title]);
+
+  const resetReader = useCallback((reason: "clear.backend" | "clear.sync_reset" = "clear.sync_reset") => {
+    noteReload(reason);
     // A new scope forgets IDs and navigation, as well as the content read with those IDs.
     setReaderEpoch(++activeReaderEpoch.current);
     settingsOrigin.current = undefined;
@@ -118,14 +189,19 @@ export default function App() {
     setToday(nextDay);
     setDay(nextDay);
     setRoute({ page: "timeline" });
+    setVisited(initialReaderPages());
+    savedPaths.current.clear();
+    savedScrolls.current.clear();
     setFocus(undefined);
     setSearchQuery("");
+    setRecentSearches([]);
     setNavigation({ entries: [] });
     setSettings(previous => previous && { ...previous, readerDepth: 0 });
     setRemoved(new Set());
-    setProjectToRemove(undefined);
-    setIsRemoving(false);
-    setRemoveError(false);
+    setDeletingRecent(false);
+    setNoteDay(undefined);
+    setWeek(undefined);
+    setDeletionNotice(undefined);
   }, []);
 
   const applySnapshot = useCallback((value: StatusSnapshot) => {
@@ -133,17 +209,38 @@ export default function App() {
     const previous = bindingGeneration.current;
     // Polls and command replies can complete after a newer status event.
     if (previous !== undefined && next < previous) return;
-    if (previous !== undefined && next !== previous) resetReader();
+    if (previous !== undefined && next !== previous) resetReader("clear.backend");
     const projection = value.remote?.projection_generation ?? 0;
-    if (next === previous && projection > projectionGeneration.current) setReaderRevision(revision => revision + 1);
+    if (next === previous && projection > projectionGeneration.current) {
+      const removed = value.remote?.projection_withdrawal;
+      if (removed && removed.generation > projectionGeneration.current) {
+        noteReload(removed.reset ? "clear.sync_reset" : "clear.sync_removed");
+        // Drop stale bodies, retaining navigation and reading choices outside Activity.
+        setWithdrawal(n => n + 1);
+      } else noteReload("refresh.sync");
+      setReaderRevision(revision => revision + 1);
+    }
     if (next !== previous || projection > projectionGeneration.current) projectionGeneration.current = projection;
     bindingGeneration.current = next;
+    if (native) setInstallationAppearance(!value.newAppearanceDefault);
     setSnapshot(value);
   }, [resetReader]);
+
+  const displayedRevision = useRef(readerRevision);
+  useEffect(() => {
+    if (displayedRevision.current !== readerRevision) noteReload("refresh.content");
+    displayedRevision.current = readerRevision;
+  }, [readerRevision]);
 
   useEffect(() => {
     if (projectList) returningProject.current = undefined;
   }, [projectList]);
+
+  useLayoutEffect(() => {
+    const retained = new Set(visited.map(page => routeKey(page.route)));
+    for (const key of savedPaths.current.keys()) if (!retained.has(key)) savedPaths.current.delete(key);
+    for (const key of savedScrolls.current.keys()) if (!retained.has(key)) savedScrolls.current.delete(key);
+  }, [visited]);
 
   useLayoutEffect(() => {
     if (!settingsOpen) return;
@@ -153,18 +250,24 @@ export default function App() {
 
   useLayoutEffect(() => {
     const root = workspace.current;
-    if (settingsOpen || !root || !settingsOrigin.current) return;
-    const { trigger, scrolls } = settingsOrigin.current;
+    if (settingsOpen || !root) return;
+    const trigger = settingsOrigin.current;
+    const scrolls = savedScrolls.current.get(pageKey);
     settingsOrigin.current = undefined;
     if (trigger?.isConnected) trigger.focus({ preventScroll: true });
-    else document.querySelector<HTMLElement>(".settings-entry")?.focus({ preventScroll: true });
+    else if (trigger) document.querySelector<HTMLElement>(".settings-entry")?.focus({ preventScroll: true });
+    if (!scrolls) return;
     const observers: ResizeObserver[] = [];
-    for (const layer of root.querySelectorAll<HTMLElement>("[data-reader-layer]")) {
+    for (const layer of root.querySelectorAll<HTMLElement>("[data-reader-active] [data-reader-layer]")) {
       const top = scrolls.get(layer.dataset.readerLayer!);
       if (!top) continue;
-      const restore = () => { layer.scrollTop = top; };
+      const restore = () => {
+        const previous = layer.scrollTop;
+        layer.scrollTop = top;
+        if (layer.scrollTop !== previous) noteReload("position.restore");
+      };
       restore();
-      if (layer.scrollTop >= top) continue;
+      if (layer.scrollTop >= top || typeof ResizeObserver === "undefined") continue;
       const observer = new ResizeObserver(() => {
         restore();
         if (layer.scrollTop >= top) observer.disconnect();
@@ -183,27 +286,11 @@ export default function App() {
       window.removeEventListener("wheel", stop);
       window.removeEventListener("keydown", stop);
     };
-  }, [readerRevision, route, settingsOpen]);
+  }, [pageKey, settingsOpen]);
 
   useLayoutEffect(() => {
     if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true });
   }, [restoreFocus]);
-
-  useEffect(() => {
-    if (!native || !hubReady || !local.data) return;
-    let active = true;
-    let retry: number | undefined;
-    function apply() {
-      void api.saveGeneral({ language: lang }).catch(() => {
-        if (active) retry = window.setTimeout(apply, 5_000);
-      });
-    }
-    apply();
-    return () => {
-      active = false;
-      window.clearTimeout(retry);
-    };
-  }, [lang, hubReady, local.data]);
 
   useEffect(() => {
     document.documentElement.lang = lang === "zh" ? "zh-CN" : (navigator.language.startsWith("en") ? navigator.language : "en");
@@ -224,17 +311,6 @@ export default function App() {
   }, [applySnapshot]);
 
   useEffect(() => {
-    const keydown = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.shiftKey && !event.altKey && event.code === "KeyS" && !event.repeat) {
-        event.preventDefault();
-        setCollapsed(!collapsed);
-      }
-    };
-    window.addEventListener("keydown", keydown);
-    return () => window.removeEventListener("keydown", keydown);
-  }, [collapsed, setCollapsed]);
-
-  useEffect(() => {
     const id = window.setInterval(() => {
       const next = toDayKey();
       if (next !== today) {
@@ -245,47 +321,42 @@ export default function App() {
     return () => window.clearInterval(id);
   }, [today]);
 
-  async function removeProject() {
-    if (!projectToRemove || isRemoving) return;
-    const id = projectToRemove.id;
-    const epoch = activeReaderEpoch.current;
-    setIsRemoving(true);
-    setRemoveError(false);
-    try {
-      await api.removeProject(id);
-      if (epoch !== activeReaderEpoch.current) return;
-      setRemoved(previous => new Set([...previous, id]));
-      if (route.page === "project" && route.id === id) go({ page: "timeline" });
-      setProjectToRemove(undefined);
-    } catch {
-      if (epoch === activeReaderEpoch.current) setRemoveError(true);
-    } finally {
-      if (epoch === activeReaderEpoch.current) setIsRemoving(false);
-    }
+  function openSearchLocation(location: TimelineFocus) {
+    openDetail("searchDay", location.day, () => {}, undefined, undefined, location);
   }
 
   function openLocation(location: TimelineFocus) {
     setDay(location.day);
     setFocus(location);
     setDetailed(Boolean(location.record));
-    go({ page: "timeline" });
+    go({ page: "timeline" }, true);
   }
 
-  function go(next: Route) {
+  function saveScrolls() {
+    const scrolls = new Map<string, number>();
+    for (const layer of workspace.current?.querySelectorAll<HTMLElement>("[data-reader-active] [data-reader-layer]") ?? []) {
+      scrolls.set(layer.dataset.readerLayer!, layer.scrollTop);
+    }
+    savedScrolls.current.set(pageKey, scrolls);
+  }
+
+  function go(next: Route, resetPath = false) {
     if (next.page === "settings") {
+      let page = next.open;
+      if (page?.page === "backup" && page.id === "started") {
+        settingsMemory.setBackupKeyHint(true);
+        page = { page: "backup" };
+      }
       const panel = next.panel ?? settingsPanel();
       if (settings) {
-        selectSettings(panel);
+        selectSettings(panel, page);
         return;
       }
-      const scrolls = new Map<string, number>();
-      for (const layer of workspace.current?.querySelectorAll<HTMLElement>("[data-reader-layer]") ?? []) {
-        scrolls.set(layer.dataset.readerLayer!, layer.scrollTop);
-      }
+      saveScrolls();
       const trigger = document.activeElement;
-      settingsOrigin.current = { trigger: trigger instanceof HTMLElement ? trigger : undefined, scrolls };
+      settingsOrigin.current = trigger instanceof HTMLElement ? trigger : undefined;
       returningProject.current = project && { id: project.id, name: project.name };
-      setSettings({ panel, readerDepth: entries.length });
+      setSettings({ panel, path: page ? [page] : [], readerDepth: entries.length });
       return;
     }
     if (settings) {
@@ -294,14 +365,28 @@ export default function App() {
       setSettings(undefined);
       setReaderRevision(value => value + 1);
     }
-    setNavigation({ entries: [] });
+    const key = routeKey(next);
+    if (key === pageKey && !resetPath) {
+      if (settings) setNavigation({ entries: readerEntries });
+      return;
+    }
+    if (!settings) saveScrolls();
+    // The page stays mounted but hidden, where effects do not run: a new visit is how a question still waiting is dropped.
+    if (route.page === "search" && key !== pageKey) setSearchVisit(visit => visit + 1);
+    savedPaths.current.set(pageKey, readerEntries);
+    if (resetPath) {
+      savedPaths.current.delete(key);
+      savedScrolls.current.delete(key);
+    }
+    setNavigation({ entries: savedPaths.current.get(key) ?? [] });
+    setVisited(previous => [...previous.filter(page => routeKey(page.route) !== key), { route: next, mounted: true }].slice(-(parkedLimit + 1)));
     setRoute(next);
   }
 
-  function selectSettings(panel: Panel) {
+  function selectSettings(panel: Panel, page?: Subpage) {
     rememberSettingsPanel(panel);
     if (settingsEntries.length) setNavigation({ entries: readerEntries });
-    setSettings(previous => previous && { ...previous, panel });
+    setSettings(previous => previous && { ...previous, panel, path: page ? [page] : [] });
   }
 
   function closeSettings() {
@@ -310,9 +395,9 @@ export default function App() {
     setSettings(undefined);
   }
 
-  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void, evidence?: DetailEntry["evidence"], marked?: QuoteMarkLink) {
+  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void, evidence?: DetailEntry["evidence"], marked?: QuoteMarkLink, location?: TimelineFocus) {
     const trigger = document.activeElement;
-    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined, evidence, marked };
+    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined, evidence, marked, location };
     setNavigation(previous => ({ entries: [...previous.entries, entry] }));
   }
 
@@ -328,96 +413,344 @@ export default function App() {
   const openTask = (id: string, changed: () => void) => openDetail("story", id, changed);
   const openTaskDetail = (id: string, changed: () => void) => openDetail("taskDetail", id, changed);
 
-  function confirmRemove(project: Project) {
-    setRemoveError(false);
-    setProjectToRemove(project);
+  type AgentLink =
+    | { page: "day"; date: string; record: string | null }
+    | { page: "task" | "project" | "record"; id: string };
+  const fromCommand = useRef<(target: AgentLink) => void>(undefined);
+  fromCommand.current = target => {
+    if (target.page === "project") {
+      go({ page: "project", id: target.id });
+    } else if (target.page === "day" && target.record) {
+      openLocation({ day: target.date, record: target.record });
+    } else if (target.page === "day") {
+      setDay(target.date);
+      setFocus(undefined);
+      setDetailed(false);
+      go({ page: "timeline" }, true);
+    } else if (target.page === "task") {
+      fromTray.current?.({ page: "timeline" });
+      openTask(target.id, () => setReaderRevision(n => n + 1));
+    } else {
+      fromTray.current?.({ page: "timeline" });
+      openRecord(target.id, () => setReaderRevision(n => n + 1));
+    }
+  };
+
+  const [trayUpdateCheck, setTrayUpdateCheck] = useState<TrayCheck>();
+  const fromTray = useRef<(target: WindowTarget) => void>(undefined);
+  fromTray.current = target => {
+    if (target.page === "backend") {
+      go({ page: "settings", panel: "devices", open: { page: "backend" } });
+      return;
+    }
+    if (target.page === "settings" || target.page === "update") {
+      if (target.page === "update") {
+        noteDiagnosticButton("update.check");
+        setTrayUpdateCheck({ result: api.checkUpdate().catch(() => ({ status: "unreachable" })) });
+      }
+      go({ page: "settings", ...(target.page === "update" && { panel: "general" }) });
+      return;
+    }
+    if (target.page === "source") {
+      go({ page: "settings", panel: "sources", ...(target.id && { open: { page: "source", id: target.id } }) });
+      return;
+    }
+    if (target.page === "agentReads") {
+      go({ page: "settings", panel: "privacy", open: { page: "audit" } });
+      return;
+    }
+    if (target.page === "record") {
+      openLocation({ day: target.date, record: target.id });
+      return;
+    }
+    if (target.page === "recentDeletion") {
+      void api.status().then(next => {
+        if ((next.remote?.generation ?? 0) !== target.generation || !canDeleteRecentRecords(next)
+          || (bindingGeneration.current ?? 0) > target.generation) return;
+        applySnapshot(next);
+        noteDiagnosticButton("recent_delete.open");
+        setDeletingRecent(true);
+      }).catch(console.error);
+      return;
+    }
+    setDay(toDayKey());
+    setFocus(undefined);
+    setDetailed(false);
+    go({ page: "timeline" }, true);
+    if (target.page === "pending") setPendingFromTray(n => n + 1);
+  };
+  useEffect(() => {
+    if (!native) return;
+    let active = true;
+    const read = async () => {
+      const [target, link] = await Promise.all([
+        invoke<WindowTarget | null>("take_window_target"),
+        invoke<AgentLink | null>("take_agent_link"),
+      ]);
+      if (!active) return;
+      if (target) fromTray.current?.(target);
+      if (link) fromCommand.current?.(link);
+    };
+    const subscription = listen("window-target", () => void read().catch(console.error));
+    void subscription.then(() => { if (active) return read(); }).catch(console.error);
+    return () => { active = false; void subscription.then(stop => stop()).catch(() => {}); };
+  }, []);
+  useEffect(() => {
+    if (!native) return;
+    let locked = false;
+    const stop = listen<{ visible: boolean; sessionLocked: boolean }>("reader-visibility", ({ payload }) => {
+      if (payload.sessionLocked && !locked) {
+        const changed = () => {
+          setReaderRevision(value => value + 1);
+          refreshSearchContent();
+        };
+        // Detached triggers and callbacks can keep entire hidden views alive.
+        for (const [key, path] of savedPaths.current) {
+          savedPaths.current.set(key, path.map(entry => ({ ...entry, trigger: undefined, changed })));
+        }
+        setVisited(previous => previous.map((page, index) => index === previous.length - 1 ? page : { ...page, mounted: false }));
+      }
+      locked = payload.sessionLocked;
+      setResourceWindowVisible(payload.visible);
+    });
+    return () => { void stop.then(end => end()).catch(() => {}); };
+  }, [refreshSearchContent]);
+  const [pendingFromTray, setPendingFromTray] = useState(0);
+  useEffect(() => {
+    const element = workspace.current;
+    if (!pendingFromTray || !element) return;
+    const reveal = () => {
+      const button = element.querySelector<HTMLButtonElement>("[data-reader-active] .reader-layer:not([inert]) .pending .notice-toggle");
+      if (!button) return false;
+      if (button.getAttribute("aria-expanded") === "false") button.click();
+      button.focus();
+      button.scrollIntoView({ block: "nearest" });
+      setPendingFromTray(0);
+      return true;
+    };
+    if (reveal()) return;
+    const observer = new MutationObserver(() => { if (reveal()) observer.disconnect(); });
+    observer.observe(element, { childList: true, subtree: true });
+    const timer = window.setTimeout(() => setPendingFromTray(0), 5_000);
+    return () => { observer.disconnect(); clearTimeout(timer); };
+  }, [pendingFromTray]);
+
+  const projectActions = useProjectActions({
+    lang, projects: visibleProjects, enabled: canManage, changed: () => setProjectRevision(n => n + 1),
+    gone: (id, into) => {
+      setRemoved(previous => new Set([...previous, id]));
+      if (route.page === "project" && route.id === id) go(into ? { page: "project", id: into } : { page: "timeline" });
+      const key = routeKey({ page: "project", id });
+      savedPaths.current.delete(key);
+      savedScrolls.current.delete(key);
+      setVisited(previous => previous.filter(page => routeKey(page.route) !== key));
+    },
+  });
+  const capture: CaptureActions = {
+    snapshot,
+    connectionInterrupted: Boolean(status.error || service.error),
+    pause: action => {
+      setError(false);
+      void api.setRecordingPause(action).then(applySnapshot).catch(() => setError(true));
+    },
+    ...(canDeleteRecent && { deleteRecent: openRecentDeletion }),
+  };
+  const leaveSubpage = settings?.path.length ? () => setSettings(previous => previous && { ...previous, path: previous.path.slice(0, -1) }) : undefined;
+  // Notes written from the timeline are about the day on screen, all others about today.
+  const noteTarget = readerEntries.findLast(entry => entry.location)?.location?.day ?? (route.page === "timeline" ? day : today);
+  const addNote = canManage && !settings ? () => setNoteDay(noteTarget) : undefined;
+  function findRecords() {
+    setSearchFocusRequest(value => value + 1);
+    go({ page: "search" }, true);
   }
+  const back = currentDetail ? () => closeDetail(currentDetail) : settings ? leaveSubpage ?? closeSettings
+    : route.page === "timeline" && detailed ? () => { setFocus(undefined); setDetailed(false); } : undefined;
+
+  const shortcuts = useRef<(event: KeyboardEvent) => boolean>(() => false);
+  shortcuts.current = event => {
+    const { key, code } = event;
+    if (event.altKey && !event.ctrlKey && !event.shiftKey && !event.metaKey && key === "ArrowLeft") {
+      back?.();
+      return !!back;
+    }
+    if (!event.ctrlKey || event.altKey || event.metaKey) return false;
+    if (!event.shiftKey && code === "BracketLeft" && back) {
+      back();
+      return true;
+    }
+    if (!event.shiftKey && (code === "BracketLeft" || code === "BracketRight" || code === "KeyT")) {
+      if (settings || currentDetail || route.page !== "timeline" || code !== "BracketLeft" && day === today) return false;
+      setFocus(undefined);
+      setDay(code === "KeyT" ? today : shiftDay(day, code === "BracketLeft" ? -1 : 1));
+      return true;
+    }
+    if (event.shiftKey && code === "KeyS") setCollapsed(!collapsed);
+    else if (key === "+" || key === "=" || code === "NumpadAdd") changeReadingSize(1);
+    else if (event.shiftKey) return false;
+    else if (key === "-" || code === "NumpadSubtract") changeReadingSize(-1);
+    else if (key === "0" || code === "Numpad0") changeReadingSize(0);
+    else if (code === "Digit1") {
+      setDay(today);
+      setFocus(undefined);
+      setDetailed(false);
+      go({ page: "timeline" }, true);
+    }
+    else if (code === "KeyF") findRecords();
+    else if (code === "Digit2") go({ page: "search" });
+    else if (code === "KeyN" && addNote) addNote();
+    else if (key === ",") go({ page: "settings" });
+    else return false;
+    return true;
+  };
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing) return;
+      if (native && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && ["KeyW", "KeyQ"].includes(event.code)) {
+        event.preventDefault();
+        void invoke("close_reader_window").catch(console.error);
+        return;
+      }
+      if (document.querySelector('dialog[open], [role="dialog"]')) return;
+      if (shortcuts.current(event)) event.preventDefault();
+    };
+    window.addEventListener("keydown", keydown);
+    return () => window.removeEventListener("keydown", keydown);
+  }, []);
 
   function detailLayer(entry: DetailEntry, covered: boolean) {
-    return <div className="reader-layer" key={entry.key} data-reader-layer={entry.key} inert={covered}>
+    if (entry.location) return <FrontPage.Provider key={entry.key} value={!covered}>
+      <ReadingScope id={entry.key}>
+      <RecordOpenedFromSearch.Provider value={refreshSearchContent}>
+      <div className="reader-layer search-opened-day" data-reader-layer={entry.key} inert={covered}><div className="reader-content">
+        <Timeline day={entry.location.day} today={today} focus={entry.location} detailed={!!entry.location.record}
+          setDay={next => { setFocus(undefined); setDay(next); setDetailed(Boolean(entry.location?.record)); go({ page: "timeline" }, true); }}
+          setDetailed={next => { setFocus(undefined); setDay(entry.location!.day); setDetailed(next); go({ page: "timeline" }, true); }}
+          lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} openRecord={openRecord}
+          onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} canManage={canManage}
+          place="search-day" addNote={addNote} deletedRecords={deletedRecords} />
+      </div></div>
+      </RecordOpenedFromSearch.Provider>
+      </ReadingScope>
+    </FrontPage.Provider>;
+    return <FrontPage.Provider key={entry.key} value={!covered}><div className="reader-layer" data-reader-layer={entry.key} inert={covered}>
       <section className={`reading-column ${entry.kind === "record" ? "record-page" : entry.kind === "story" ? "task-page" : "task-detail-page"}`} lang={lang}>
         {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang}
           key={entry.evidence ? String(evidenceReady && entry.evidence.hubGeneration === remoteGen && !covered) : undefined}
-          pendingProject={entry.evidence?.project} marked={entry.marked}
+          pendingProject={entry.evidence?.project} marked={entry.marked} openRecord={id => openRecord(id, entry.changed)}
+          openTask={id => openTask(id, entry.changed)} openTaskDetail={id => openTaskDetail(id, entry.changed)}
           evidenceReady={evidenceReady && (entry.evidence?.hubGeneration ?? entry.marked?.generation) === remoteGen && !covered} deleted={() => {
           entry.changed();
           closeDetail(entry);
         }} />}
-        {entry.kind === "story" && <TaskStory id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord} openTaskDetail={openTaskDetail} />}
+        {entry.kind === "story" && <TaskStory id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord} />}
         {entry.kind === "taskDetail" && <TaskDetailPage id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord}
-          projects={visibleProjects} openProject={id => go({ page: "project", id })} historyReady={evidenceReady && !covered} />}
+          projects={visibleProjects} currentProject={projectId} canManage={canManage} openProject={id => go({ page: "project", id })} historyReady={evidenceReady && !covered} />}
       </section>
-    </div>;
+    </div></FrontPage.Provider>;
   }
 
-  return <RecordLiveAccess.Provider value={recordAccess}><div className="shell">
-    <Sidebar key={readerEpoch} route={route} go={go} projects={visibleProjects} lang={lang} snapshot={snapshot}
-      settings={settings && { panel: settings.panel, select: selectSettings, back: closeSettings }}
-      backButton={currentDetail && <button key={currentDetail.key} type="button" className="icon-button"
-        autoFocus aria-label={t.back} title={t.back} onClick={() => closeDetail(currentDetail)}>
+  const settingsScope: SettingsScope = {
+    ...settingsMemory,
+    lang, snapshot, update: applySnapshot, local: local.data, preference,
+    setPreference: async next => { await api.setLanguage(next); setLanguage(next); },
+    ready: hubReady, remote: remote?.mode === "remote", canManage: canEdit, generation: remoteGen,
+    open: page => setSettings(previous => previous && { ...previous, path: [...previous.path, page] }),
+    back: () => leaveSubpage?.(),
+    show: selectSettings,
+    openAuditTarget: async (kind, id) => {
+      if (readerEpoch !== activeReaderEpoch.current) return;
+      if (kind === "task") openTask(id, () => {});
+      else if (kind === "project") go({ page: "project", id });
+      else {
+        const origin = settingsNow.current;
+        const location = await recordTimelineFocus(id, api);
+        if (readerEpoch === activeReaderEpoch.current && origin && settingsNow.current === origin) openLocation(location);
+      }
+    },
+    resetReader: () => { if (readerEpoch === activeReaderEpoch.current) resetReader(); },
+    deleteRecent: capture.deleteRecent,
+  };
+  const settingsNavigation = settings && {
+    panel: settings.panel, select: selectSettings, back: closeSettings, returnLabel,
+    title: settingsEntries.length ? undefined : settingsTitle(settings.panel, settings.path.at(-1), settingsScope),
+  };
+  const originFront = !settings && !readerDepth;
+  const showPairing = originFront && pairingExpired(remote);
+  return <CalendarWeekStart.Provider value={local.data?.firstWeekday ?? 0}><IssueReportProvider lang={lang}><RecordLiveAccess.Provider value={recordAccess}><ToolbarContext.Provider value={toolbar}>
+  <SegmentCutProvider generation={remoteGen} allowed={canEdit} lang={lang} refresh={refreshSearchContent}>
+  <SegmentActionsProvider generation={remoteGen} allowed={canEdit} lang={lang} changed={() => setReaderRevision(n => n + 1)}>
+  <div className="shell" data-sidebar={collapsed ? "collapsed" : undefined}>
+    <div className="toolbar-backdrop" aria-hidden />
+    {!collapsed && <Sidebar key={readerEpoch} route={route} go={go} projects={visibleProjects} lang={lang} settings={settingsNavigation} projectMenu={projectActions.menu}
+      footer={<CaptureFooter {...capture} lang={lang} returnLabel={settingsOpen ? returnLabel : undefined} openSettings={() => settings ? closeSettings() : go({ page: "settings" })}
+        readsToday={reads} readsScope={String(remoteGen)} openReads={() => go({ page: "settings", panel: "privacy", open: { page: "audit" } })} />} />}
+    <WindowToolbar lang={lang} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} go={go} findRecords={findRecords} projects={visibleProjects} capture={capture}
+      settings={settingsNavigation} slots={setToolbar}
+      back={(currentDetail || leaveSubpage) && <button key={currentDetail?.key ?? `settings:${settings?.path.length}`} type="button" className="icon-button back-button"
+        autoFocus aria-label={t.back} title={t.back + " (Ctrl+[)"} onClick={back}>
         <CaretLeftIcon size={18} aria-hidden />
-      </button>} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} remove={confirmRemove}
-      pause={action => {
-        setError(false);
-        void api.setRecordingPause(action).then(applySnapshot).catch(() => setError(true));
-      }} />
+      </button>} />
     <main className="workspace reader-workspace" ref={workspace} aria-label={!settings && !entries.length && route.page === "search" ? t.search : undefined}>
-      <ReaderState key={`${readerEpoch}:${route.page}:${projectId ?? ""}`} version={`${remoteGen}:${readerRevision}`}>
-        <Activity mode={settings ? "hidden" : "visible"}>
-          <div className="reader-layer" data-reader-layer="origin" inert={Boolean(settings || readerDepth)}>
-            <div className="reader-content">
-              {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
-              {route.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus} detailed={detailed} setDetailed={next => { setFocus(undefined); setDetailed(next); }}
-                lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} openRecord={openRecord} onProjectChange={() => setProjectRevision(n => n + 1)}
-                onRecordsDeleted={() => setReaderRevision(n => n + 1)} statusError={Boolean(status.error)} />}
-              {route.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady} marksActive={!settings && !readerDepth}
-                query={searchQuery} setQuery={setSearchQuery} open={openLocation} openTask={openTask} openRecord={openRecord}
-                openMarked={(record, mark) => openDetail("record", record, () => {}, undefined, mark)} />}
-              {route.page === "project" && (pageProject ? <ProjectPage project={pageProject} lang={lang} openEvidence={openEvidence} evidenceReady={evidenceReady && !settings && !readerDepth}
-                collapsed={collapsed} ready={Boolean(project)} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
-                : <ProjectMissing lang={lang} ready={hubReady && !projectResource.error} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
+      {showPairing && <div className="reader-layer"><section className="reading-column">
+        <p className="timeline-message attention" role="status">{t.pairingExpired}</p>
+        <button className="button" type="button" onClick={() => go({ page: "settings", panel: "devices", open: { page: "backend" } })}>{t.openBackend}</button>
+      </section></div>}
+      {visited.toSorted((a, b) => routeKey(a.route).localeCompare(routeKey(b.route))).map(({ route: page, mounted }) => {
+        const key = routeKey(page), active = key === pageKey;
+        const shownProject = page.page === "project"
+          ? visibleProjects.find(project => project.id === page.id) ?? (active ? waitingProject : undefined) : undefined;
+        const front = active && originFront;
+        const stack = active ? readerEntries : savedPaths.current.get(key) ?? [];
+        return <ReaderState key={`${readerEpoch}:${key}`} version={`${remoteGen}:${readerRevision}`} extensions={snapshot?.extensionSources?.items}>
+          {mounted && <Activity key={withdrawal} mode={active && !settings && !showPairing ? "visible" : "hidden"}>
+            <div className="reader-place" data-reader-active={active && !settings ? "" : undefined}>
+              <FrontPage.Provider value={front}><div className="reader-layer" data-reader-layer={active ? "origin" : undefined} inert={!front}>
+                <div className="reader-content">
+                  {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
+                  {page.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus}
+                    detailed={detailed} setDetailed={next => { setFocus(undefined); setDetailed(next); }} lang={lang} projects={visibleProjects} snapshot={snapshot} go={go}
+                    openTask={openTask} openRecord={openRecord} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)}
+                    canManage={canManage} addNote={addNote} openWeek={hubReady ? setWeek : undefined} deletedRecords={deletedRecords} />}
+                  {page.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady} marksActive={front} sectionActive={active} focusRequest={searchFocusRequest} askEpoch={searchVisit}
+                    query={searchQuery} setQuery={setSearchQuery} open={openSearchLocation} openTask={openTask} openRecord={openRecord}
+                    contentVersion={`${snapshot?.remote?.projection_generation ?? 0}:${searchContentRevision}`}
+                    recent={{ entries: recentSearches, remember: rememberSearch, clear: () => setRecentSearches([]) }}
+                    openMarked={(record, mark) => openDetail("record", record, () => {}, undefined, mark)} />}
+                  {page.page === "project" && (shownProject ? <ProjectPage project={shownProject} lang={lang} openEvidence={openEvidence} evidenceReady={evidenceReady && front}
+                    collapsed={collapsed} ready={visibleProjects.some(project => project.id === shownProject.id)} canManage={canManage} menu={projectActions.menu?.(shownProject)} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
+                    : <ProjectMissing lang={lang} ready={hubReady && !projectResource.error} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}
+                </div>
+              </div></FrontPage.Provider>
+              {stack.map(entry => detailLayer(entry, Boolean(settings) || entry !== currentDetail))}
             </div>
-          </div>
-          {readerEntries.map(entry => detailLayer(entry, Boolean(settings) || entry !== currentDetail))}
-        </Activity>
-      </ReaderState>
+          </Activity>}
+        </ReaderState>;
+      })}
       {settings && <>
-        <div className="reader-layer" key={settings.panel === "maintenance" ? `maintenance:${remoteGen}` : settings.panel} ref={settingsLayer} inert={settingsEntries.length > 0}>
-          <SettingsPage snapshot={snapshot} lang={lang} local={local.data} preference={preference}
-            panel={settings.panel} select={selectSettings} viewerEpoch={readerEpoch}
-            onViewerCacheCleared={() => {
-              if (readerEpoch === activeReaderEpoch.current) resetReader();
-            }}
-            setPreference={async next => { await api.setLanguage(next); setLanguage(next); }} update={applySnapshot}
-            openAuditTarget={async (kind, id) => {
-              if (readerEpoch !== activeReaderEpoch.current) return;
-              if (kind === "task") openTask(id, () => {});
-              else if (kind === "project") go({ page: "project", id });
-              else {
-                const origin = settingsLayer.current;
-                const location = await recordTimelineFocus(id, api);
-                if (readerEpoch === activeReaderEpoch.current && origin?.isConnected) openLocation(location);
-              }
-            }} />
-        </div>
+        <TrayUpdateCheck.Provider value={trayUpdateCheck}>
+          <SettingsPage key={settings.panel} panel={settings.panel} path={settings.path} covered={settingsEntries.length > 0} scope={settingsScope} />
+        </TrayUpdateCheck.Provider>
         {settingsEntries.map(entry => detailLayer(entry, entry !== currentDetail))}
       </>}
     </main>
-    {native && snapshot?.initialHistoryChoice && !initialHistoryChosen && <RestoreBackupDialog lang={lang} close={restored => {
+    {(native || mockScenario === "welcome") && snapshot?.initialHistoryChoice && !initialHistoryChosen && <RestoreBackupDialog lang={lang} close={restored => {
       if (restored) resetReader();
-    }} initial={{ ready: hubReady, finish: async () => {
+    }} initial={{ ready: hubReady, speechDownload: snapshot.firstSpeechModelDownload, finish: async () => {
       const next = await api.finishInitialHistoryChoice();
       setInitialHistoryChosen(true);
       applySnapshot(next);
     } }} />}
-    {projectToRemove && <ConfirmDialog title={t.removeProject} close={() => { if (!isRemoving) setProjectToRemove(undefined); }}>
-      <p><strong>{projectToRemove.name}</strong></p>
-      <p>{t.removeExplanation}</p>
-      {removeError && <p role="alert" className="attention">{t.couldNotFinish}</p>}
-      <div className="dialog-actions">
-        <button className="text-button neutral" autoFocus disabled={isRemoving} onClick={() => setProjectToRemove(undefined)}>{t.cancel}</button>
-        <button className="text-button attention" disabled={isRemoving} onClick={() => void removeProject()}>{t.removeProject}</button>
-      </div>
-    </ConfirmDialog>}
-  </div></RecordLiveAccess.Provider>;
+    {projectActions.dialog}
+    <WeChatImport lang={lang} />
+    {noteDay && canManage && <NoteDialog day={noteDay} lang={lang} close={() => setNoteDay(undefined)} saved={() => setReaderRevision(n => n + 1)} />}
+    {week && <WeekReview day={week} today={today} lang={lang} remote={remote?.mode === "remote"} offline={remote?.mode === "remote" && (!remote.channel || remote.channel.kind === "offline")}
+      close={() => setWeek(undefined)} pick={next => { setFocus(undefined); setDay(next); }} />}
+    {deletingRecent && canDeleteRecent && <RecentDeletionDialog generation={remoteGen} lang={lang} close={() => setDeletingRecent(false)} changed={count => {
+      noteReload("clear.own_edit");
+      setWithdrawal(n => n + 1);
+      setDeletionNotice({ page: pageKey, day, count });
+      setRecentSearches([]);
+      setReaderRevision(n => n + 1);
+    }} />}
+  </div></SegmentActionsProvider></SegmentCutProvider></ToolbarContext.Provider></RecordLiveAccess.Provider></IssueReportProvider></CalendarWeekStart.Provider>;
 }

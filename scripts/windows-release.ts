@@ -9,8 +9,8 @@ export const releasePage = (version: string) => `https://github.com/${REPO}/rele
 /** `e2e` 是端到端测试专用构建（可以改更新源），文件名带 `-e2e`，不会和正式安装包混淆。 */
 export const installerName = (version: string, e2e = false) => `Tacit-${version}${e2e ? "-e2e" : ""}-setup.exe`;
 export const installerUrl = (version: string) => `https://github.com/${REPO}/releases/download/${windowsTag(version)}/${installerName(version)}`;
-/** Tauri 的 NSIS 默认产物名。 */
-export const tauriInstallerName = (version: string) => `Tacit_${version}_x64-setup.exe`;
+/** Tauri 的 NSIS 默认产物名。端到端构建用自己的应用名，能和装好的 Tacit 并存。 */
+export const tauriInstallerName = (version: string, e2e = false) => `Tacit${e2e ? "E2E" : ""}_${version}_x64-setup.exe`;
 
 export const isVersion = (value: string) => /^\d+\.\d+\.\d+$/.test(value);
 
@@ -30,6 +30,13 @@ export function checkVersions(requested: string, sources: VersionSources): strin
   }
   return problems;
 }
+
+export const windowsCommandResource = "bin/tacit.exe";
+export const windowsCommandStage = `../../dist/windows/stage/${windowsCommandResource}`;
+
+export const windowsCommandBuildArgs = (targetDir: string, e2e: boolean) =>
+  ["build", "--locked", "--release", "--manifest-path", "windows/src-tauri/command/Cargo.toml", "--target-dir", targetDir,
+    ...(e2e ? ["--features", "e2e"] : [])];
 
 /** `tauri build` 的参数。只有显式要求端到端构建才带 test-update-base 和允许 http 更新源的配置；正式构建绝不带。 */
 export function tauriBuildArgs(options: { e2e: boolean }): string[] {

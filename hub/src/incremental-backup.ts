@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { backupError, copyPrivate, inspectDatabase, readManifest, readSecretFile, readStdinSecret, resolveBackupDbKey, verifyBackup } from "./backup.ts";
 import { loadConfig } from "./config.ts";
 import { HubDB, openExistingHistory, openHistoryReadOnly, rekeyHistory } from "./db.ts";
-import { copyLockedHistory, removeFile, replaceFile, fullSync, syncDirectory } from "./file-operations.ts";
+import { copyLockedHistory, hasOpenJournal, removeFile, replaceFile, fullSync, syncDirectory } from "./file-operations.ts";
 import { acquireBackupWork, acquireHistoryAccess, finishHistoryRestore, makeBackupWork, reapBackupWork, restoreDirectory } from "./history-access.ts";
 import { isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { readHubBinding } from "./hub-binding.ts";
@@ -45,7 +45,6 @@ const fail = (code: AdditionalFailure) => Object.assign(new Error(code), { code 
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const hmac = (key: string, context: string) => createHmac("sha256", key).update(context).digest();
 const exists = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
-const sidecars = (path: string) => ["-wal", "-shm", "-journal"].some(suffix => exists(path + suffix));
 const asJson = (data: unknown) => JSON.stringify(data) + "\n";
 
 function readRegular(path: string, limit: number): Buffer {
@@ -228,11 +227,11 @@ function stableSnapshot(dataDir: string, target: string, key: string): void {
     const db = openExistingHistory(path, key, false);
     try {
       db.pragma("busy_timeout=3000");
-      if (db.pragma("journal_mode", { simple: true }) !== "delete") throw backupError("backup_source_sidecar");
+      if (db.pragma("journal_mode", { simple: true }) === "wal") throw backupError("backup_source_sidecar");
       // Reserve the writer slot only for the local encrypted clone/copy.
       db.transaction(() => {
         db.pragma("user_version");
-        if (sidecars(path)) throw backupError("backup_source_sidecar");
+        if (hasOpenJournal(path)) throw backupError("backup_source_sidecar");
         copyLockedHistory(path, target, constants.COPYFILE_FICLONE);
       }).immediate();
     } finally { db.close(); }
@@ -480,23 +479,29 @@ function installDesktopBackup(path: string, dataDir: string, id: string | undefi
   try {
     const { key, metadata } = materializePoint(path, id, scratch, secret, keyFormat);
     const release = acquireHistoryAccess(dataDir, true);
+    const pending = join(dataDir, restoreDirectory);
+    let staged = false;
     try {
       requireLocal(dataDir);
       finishHistoryRestore(dataDir);
       const destination = join(dataDir, "history.db");
-      if (sidecars(destination) || readdirSync(dataDir).some(name => /^history\.db\.(migration-|restore-)/i.test(name))) {
+      if (hasOpenJournal(destination) || readdirSync(dataDir).some(name => /^history\.db\.(migration-|restore-)/i.test(name))) {
         throw backupError("backup_target_not_empty");
       }
-      if (exists(destination)) {
-        const stat = lstatSync(destination);
-        if (!stat.isFile() || stat.nlink !== 1) throw backupError("backup_target_not_empty");
-      }
-      const destinationKey = exists(destination) ? readSecretFile(dataDir) : loadConfig({ ...process.env, RA_DATA_DIR: dataDir }).dbKey;
+      const target = lstatSync(destination, { throwIfNoEntry: false, bigint: true });
+      if (target && (!target.isFile() || target.nlink !== 1n)) throw backupError("backup_target_not_empty");
+      const destinationKey = target ? readSecretFile(dataDir) : loadConfig({ ...process.env, RA_DATA_DIR: dataDir }).dbKey;
       const file = join(scratch, "history.db");
-      return withCutRestore({ file, key, keyDir: dataDir, directory: id ? path : dirname(path),
-        original: id ? undefined : join(path, "history.db") }, {
-        liveDir: process.env.RA_DATA_DIR ?? dataDir, ...options,
-      }, ({ recheck, warning, reconciled }) => {
+      const context = { liveDir: process.env.RA_DATA_DIR ?? dataDir, ...options };
+      // Windows cannot replace a file still open in the deletion verifier. Only
+      // the destination is protected by our exclusive history lock, so keep a
+      // separate live library's writer reservation through the rename.
+      const live = process.platform === "win32" && target && context.liveDir
+        ? lstatSync(join(context.liveDir, "history.db"), { throwIfNoEntry: false, bigint: true }) : undefined;
+      const closeBeforeRename = live && target && live.dev === target.dev && live.ino === target.ino;
+      const publish = () => replaceFile(join(pending, "history.db"), destination);
+      const result = withCutRestore({ file, key, keyDir: dataDir, directory: id ? path : dirname(path),
+        original: id ? undefined : join(path, "history.db") }, context, ({ recheck, warning, reconciled }) => {
         if (reconciled) metadata.database = inspectDatabase(file, key);
         prepareDesktopHistory(file, key, destination, destinationKey);
         const install = join(scratch, "install");
@@ -515,18 +520,24 @@ function installDesktopBackup(path: string, dataDir: string, id: string | undefi
         }
         replaceFile(file, join(install, "history.db"));
         syncDirectory(install);
-        const pending = join(dataDir, restoreDirectory);
         replaceFile(install, pending);
+        staged = true;
         syncDirectory(dataDir);
-        try { recheck(); replaceFile(join(pending, "history.db"), destination); }
-        finally {
+        recheck();
+        if (!closeBeforeRename) publish();
+        return warning ? { ...metadata.database, warning } : metadata.database;
+      });
+      if (closeBeforeRename) publish();
+      return result;
+    } finally {
+      try {
+        if (staged) {
           syncDirectory(dataDir);
           syncDirectory(pending);
           finishHistoryRestore(dataDir);
         }
-        return warning ? { ...metadata.database, warning } : metadata.database;
-      });
-    } finally { release(); }
+      } finally { release(); }
+    }
   } finally { close(); }
 }
 

@@ -23,8 +23,8 @@ const env = {
 };
 const cli = [process.execPath, "hub/src/cli.ts"];
 let child: ReturnType<typeof startHub> | undefined;
-function startHub() {
-  return Bun.spawn([...cli, "serve"], { env, stdout: "pipe", stderr: "inherit" });
+function startHub(overrides: Record<string, string> = {}) {
+  return Bun.spawn([...cli, "serve"], { env: { ...env, ...overrides }, stdout: "pipe", stderr: "inherit" });
 }
 
 async function originOf(hub: ReturnType<typeof startHub>) {
@@ -56,7 +56,7 @@ try {
     method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  async function pair(role: PairingRole, platform: "android" | "mac") {
+  async function pair(role: PairingRole, platform: "android" | "mac" | "windows") {
     const response = await adminHTTP("/v1/settings/devices/pairing", "POST", { role });
     assert.equal(response.status, 200);
     const invite = decodePairing((await response.json() as { uri: string }).uri);
@@ -77,7 +77,8 @@ try {
     assert.equal(ingest.status, 200);
     assert.equal(ingest.body.accepted, records.length);
   }
-  const remove = (items: typeof rows) => admin.send("delete", { ids: items.map(row => row.id) });
+  const remove = (items: typeof rows) => admin.send("delete", { ids: items.map(row => row.id),
+    ...(items.length === 1 ? { expected_version_id: items[0]!.id } : {}) });
   for (const items of [rows.slice(0, 100), rows.slice(100, 200)]) {
     const result = await remove(items);
     assert.deepEqual(result, { status: 200, body: { deleted: 100 } });
@@ -173,7 +174,7 @@ try {
   assert.ok(JSON.stringify(pull.day).includes(description));
   console.log(`本机 admin segment.correct：200，projection.pull 200，描述=「${description}」`);
 
-  const deniedDelete = await remoteAdmin.send("segment.delete", { ...args, record_ids });
+  const deniedDelete = await remoteAdmin.send("segment.delete", { ...args, record_ids, t_start: at, expected_description: description });
   assert.deepEqual(deniedDelete, { status: 429, body: { error: limitError } });
   console.log(`远程 admin segment.delete（300 条）：${deniedDelete.status} ${limitError}`);
   const localDelete = await local.send("segment.delete", { ...args, record_ids });
@@ -187,6 +188,45 @@ try {
   const settingsDenied = await viewer.send("settings.models.put", { tiers: {} });
   assert.deepEqual(settingsDenied, { status: 403, body: { error: "当前设备权限不足" } });
   console.log("view settings.models.put：403 当前设备权限不足");
+
+  // Run the actual CLI in separate processes. Both clients stay paired through the move.
+  const windows = await pair("admin", "windows");
+  const note = fixture({ device: windows.device!, source: "manual.note", body: "离线写下的试种计划" });
+  assert.equal((await windows.send("ingest", { records: [note] })).body.accepted, 1);
+  const page = await windows.send<ProjectionPage>("projection.pull", { cursor: 0, desktop_history: {} });
+  assert.equal(page.status, 200);
+  child.kill("SIGTERM");
+  assert.equal(await child.exited, 0);
+  const transfer = join(tmp, "move"), key = join(tmp, "transport-key");
+  const receiver = join(tmp, "receiver"), fresh = join(tmp, "other-master");
+  writeFileSync(fresh, randomBytes(32), { mode: 0o600 });
+  const target = { RA_DATA_DIR: receiver, RA_MASTER_KEY_FILE: fresh, RA_LAN_PORT: String(lanPort) };
+  const move = (action: string, other = false) => {
+    const e = other ? { ...env, ...target } : env;
+    const reply = Bun.spawnSync([...cli, "hub-move", action, "--data-dir", e.RA_DATA_DIR, "--bundle", transfer,
+      "--key-file", key], { env: e });
+    assert.equal(reply.exitCode, 0, action + " " + reply.stderr.toString().slice(0, 160));
+    return JSON.parse(reply.stdout.toString()).phase;
+  };
+  assert.equal(move("prepare"), "prepared");
+  assert.equal(move("stage", true), "staged");
+  assert.equal(move("release"), "released");
+  assert.equal(move("activate", true), "active");
+  assert.equal(move("status"), "released");
+  assert.equal(move("status", true), "active");
+  const retired = Bun.spawnSync([...cli, "serve"], { env, timeout: 4000 });
+  assert.equal(retired.exitCode, 1);
+  child = startHub(target);
+  await originOf(child);
+  assert.equal((await windows.send("projection.pull", { epoch: page.body.epoch, cursor: page.body.cursor })).body.reset, true);
+  assert.equal((await windows.send("ingest", { records: [note] })).body.duplicates, 1);
+  const found = await remoteAdmin.send<{ records: {id: string}[] }>("records.list", { q: note.body });
+  assert.deepEqual(found.body.records.map(r => r.id), [note.id]);
+  const removed = await remoteAdmin.send<{ missing: string[] }>("records.get", { ids: [record_ids[0]] });
+  assert.deepEqual(removed.body.missing, [record_ids[0]]);
+  assert.equal((await phone.send("projection.pull", { cursor: 0 })).status, 403);
+  console.log("交接后旧机拒绝启动，Windows 补传去重，Mac 找到新记录，已删除内容和手机权限未变");
+
 } finally {
   if (child && child.exitCode === null) {
     child.kill("SIGTERM");

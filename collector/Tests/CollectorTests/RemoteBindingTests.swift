@@ -1498,6 +1498,9 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
   let state = TestState()
   try state.keys.create(RemoteDeviceLink.Keys.account(.mac, hubID: remote.hub_id), mac.rawRepresentation)
   let access = RemoteDeviceAccess(dataDirectory: dir, keys: state.keys)
+  let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/desktop-sync.json").standardizedFileURL
+  let pages = try JSONDecoder().decode([String: DeviceJSON].self, from: Data(contentsOf: fixtures))
   let now = try #require(ViewerTime.parse("2026-12-01T00:30:00+14:00"))
   var east = Calendar(identifier: .gregorian)
   east.timeZone = try #require(TimeZone(secondsFromGMT: 14 * 3600))
@@ -1512,21 +1515,15 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
     }
     if state.trace.contains("back online") {
       if op == "projection.pull" {
-        var page: [String: DeviceJSON] = [
-          "epoch": .int(1), "reset": .bool(false), "cursor": .int(4), "more": .bool(false),
-          "changes": .array([]), "server_time": .string("2026-11-30T10:30:00Z"),
-        ]
-        if state.trace.contains("upgraded") { page["write_guard"] = .bool(true) }
+        var page = try #require(pages[state.trace.contains("upgraded") ? "protected" : "legacy"]?.objectValue)
+        page["cursor"] = .int(4)
         return try reply(sealed, hub: hub, client: mac.publicKey, body: page)
       }
       if op == "projection.ack" { return try reply(sealed, hub: hub, client: mac.publicKey, body: ["ok": .bool(true)]) }
     }
     if op == "segment.correct" {
-      if state.trace.contains("upgraded") {
-        #expect(body?["expected_description"] == .string("Sent the harbor report."))
-      } else {
-        #expect(body?["expected_description"] == nil)
-      }
+      #expect(state.trace.contains("upgraded"))
+      #expect(body?["expected_description"] == .string("Sent the harbor report."))
       #expect(body?["date"] == .string("2026-11-29"))
       #expect(body?["id"] == .string("repeat"))
       #expect(body?["t_start"] == .string("2026-11-29T22:05:00-12:00"))
@@ -1619,7 +1616,8 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
   await #expect(throws: HubError.self) { try await actions.correctSegment(target, description: "Updated harbor report.") }
   #expect(!state.trace.contains("segment.correct"))
   state.note("back online")
-  #expect(try await actions.correctSegment(target, description: "Updated harbor report.") == "Updated harbor report.")
+  await #expect(throws: HubError.self) { try await actions.correctSegment(target, description: "Updated harbor report.") }
+  #expect(!state.trace.contains("segment.correct"))
   state.note("upgraded")
   #expect(try await actions.correctSegment(target, description: "Updated harbor report.") == "Updated harbor report.")
   #expect(!state.trace.contains("unexpected HTTP"))
@@ -1629,4 +1627,115 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
   #expect(!FileManager.default.fileExists(atPath: widgetFile.path))
   #expect(try sync.cache.get(kind: .day, id: "2026-11-29") == nil)
   #expect(try await source.diary(now)?.detail?.items?.map(\.canonicalDate) == ["2026-11-30"])
+}
+
+
+@Test func desktopOfflineHistoryRestartsResumesAndWithdraws() throws {
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/desktop-sync.json").standardizedFileURL
+  let data = try JSONDecoder().decode([String: DeviceJSON].self, from: Data(contentsOf: fixtures))
+  func page(_ key: String) throws -> ProjectionPage {
+    try JSONDecoder().decode(ProjectionPage.self, from: JSONEncoder().encode(data[key]))
+  }
+  let key = InMemoryProjectionCacheKeyProvider()
+  func open() throws -> ProjectionCache {
+    try ProjectionCache(dataDirectory: dir, widgetSnapshotURL: nil, keyProvider: key)
+  }
+  do {
+    let cache = try open()
+    _ = try cache.applyPage(page("first"), hubID: "fiction")
+    #expect(try cache.historyRequest()["cursor"] == .string("pending"))
+    #expect(try cache.historyRequest()["since"] == .int(0))
+  }
+  let cache = try open()
+  #expect(try cache.historyRequest()["cursor"] == .string("pending"))
+  _ = try cache.applyPage(page("last"), hubID: "fiction")
+  #expect(try cache.historyRequest()["since"] == .int(2))
+  let rows = try DesktopHistory.merged(cache.historyRecords(), pending: [data["pending"]!.objectValue!, data["private"]!.objectValue!])
+  #expect(rows.count == 3)
+  let corrected = try #require(rows.values.first(where: { $0["version_id"] != nil }))
+  let detail = try HubJSON.decoder().decode(RecordDetail.self, from: JSONEncoder().encode(corrected))
+  #expect(detail.current.displayedVersion != detail.record.id)
+  #expect(detail.current.displayedVersion == corrected["version_id"]?.stringValue)
+  let matches = try DesktopHistory.query(rows, op: "records.list", params: ["q": .string("标牌")])
+  #expect(matches["records"]?.arrayValue?.count == 2)
+  for url in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+    if let bytes = try? Data(contentsOf: url) { #expect(bytes.range(of: Data("标牌".utf8)) == nil) }
+  }
+  _ = try cache.applyPage(page("withdrawn"), hubID: "fiction")
+  #expect(try cache.historyRecords().count == 1)
+  let unacknowledged = data["last"]!["desktop_history"]!["records"]!.arrayValue![0].objectValue!
+  #expect(try open().historyRecords(pending: [unacknowledged]).count == 1)
+  _ = try cache.applyPage(page("legacy"), hubID: "fiction")
+  #expect(try cache.historyRecords().isEmpty)
+  #expect(try cache.historyRequest()["since"] == .int(0))
+}
+
+@Test func desktopOfflineViewerReadsQueueWhenNoEndpointButRefusesDenial() async throws {
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let key = InMemoryProjectionCacheKeyProvider()
+  let cache = try ProjectionCache(dataDirectory: dir, widgetSnapshotURL: nil, keyProvider: key)
+  let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/desktop-sync.json").standardizedFileURL
+  let data = try JSONDecoder().decode([String: DeviceJSON].self, from: Data(contentsOf: fixtures))
+  let row = try #require(data["pending"]?.objectValue), id = try #require(row["id"]?.stringValue)
+  let hub = Curve25519.KeyAgreement.PrivateKey()
+  let state = TestState()
+  let client = try DeviceClient(hubPublicKey: hub.publicKey, deviceID: "mac-abcdefgh",
+    keyStore: InMemoryDeviceKeyStore(privateKey: .init()), transport: FakeTransport { request in
+      if state.trace.contains("denied") {
+        throw DeviceClientError.operationError(op: request.operation ?? "", status: 403, message: nil)
+      }
+      if state.trace.contains("transport") { throw DeviceClientError.transportError("offline") }
+      throw RemoteDeviceSession.Failure.unavailable
+    })
+  let sync = ProjectionSync(client: client, cache: cache, pendingRecords: { [row] })
+  let list = try await sync.recordPage(["q": .string("标牌")], useCache: false)
+  #expect(list.offline == true)
+  #expect(list.records.map(\.id) == [id])
+  let detail = try await sync.getRecords(ids: [id])
+  #expect(detail.records[id]?["body"] == row["body"])
+  state.note("transport")
+  #expect(try await sync.recordPage([:], useCache: false).records.count == 1)
+  state.note("denied")
+  await #expect(throws: DeviceClientError.self) { try await sync.recordPage([:], useCache: false) }
+  await #expect(throws: DeviceClientError.self) { try await sync.getRecords(ids: [id]) }
+}
+
+@Test func desktopOfflineHistoryCatchesUpWithAnIdleEventStream() async throws {
+  // A late import can advance the record sequence without changing any timeline item.
+  struct QuietStream: ProjectionEventStream {
+    let stream: AsyncThrowingStream<ProjectionEvent, Error>
+    func subscribe(authEnvelope: Data) async throws -> AsyncThrowingStream<ProjectionEvent, Error> { stream }
+  }
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let cache = try ProjectionCache(dataDirectory: dir, keyProvider: InMemoryProjectionCacheKeyProvider())
+  let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/desktop-sync.json").standardizedFileURL
+  let pages = try JSONDecoder().decode([String: DeviceJSON].self, from: Data(contentsOf: fixtures))
+  let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
+  let client = try DeviceClient(hubPublicKey: hub.publicKey, deviceID: "mac-abcdefgh",
+    keyStore: InMemoryDeviceKeyStore(privateKey: mac), transport: FakeTransport { sealed in
+      let payload = try request(sealed, hub: hub, client: mac.publicKey)
+      let history = payload["body"]?["desktop_history"]
+      let page = history?["cursor"] == .string("pending") ? "last" : "first"
+      let body = payload["op"] == .string("projection.pull") ? try #require(pages[page]?.objectValue) : ["ok": .bool(true)]
+      return try reply(sealed, hub: hub, client: mac.publicKey, body: body)
+    })
+  let (stream, continuation) = AsyncThrowingStream<ProjectionEvent, Error>.makeStream()
+  defer { continuation.finish() }
+  let sync = ProjectionSync(client: client, cache: cache, eventStream: QuietStream(stream: stream),
+                            pendingRecords: { [] }, foregroundPollInterval: 0.05, backgroundPollInterval: 0.05)
+  await sync.start()
+  let deadline = ContinuousClock.now + .seconds(3)
+  while try cache.historyRequest()["since"] != .int(2), ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(20))
+  }
+  await sync.stop()
+  #expect(try cache.historyRequest()["since"] == .int(2))
+  #expect(try cache.historyRecords().count == 2)
 }

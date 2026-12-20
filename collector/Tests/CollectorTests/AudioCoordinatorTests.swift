@@ -406,3 +406,46 @@ private func recorderKeepsLateMeetingCoverageWhenClosingOrRecovering(_ ending: M
   #expect(MeetingRoute.resolve([mic, playback, anotherMeeting], continuing: nil) == nil)
   #expect(MeetingRoute.resolve([anotherMeeting, other], continuing: nil)?.processes == [44])
 }
+
+@Test func sharedMeetingRouteCases() throws {
+  struct Process: Decodable {
+    let id: UInt32
+    let app: String
+    let input: Bool
+    let output: Bool
+  }
+  struct Route: Decodable {
+    let app: String
+    let ids: [UInt32]
+
+    init(from decoder: Decoder) throws {
+      var values = try decoder.unkeyedContainer()
+      app = try values.decode(String.self)
+      ids = try values.decode([UInt32].self)
+    }
+  }
+  struct Step: Decodable {
+    let name: String
+    let processes: [Process]
+    let route: Route?
+  }
+  let apps = [
+    "messenger": "com.alibaba.DingTalkMac", "meeting": "us.zoom.xos",
+    "browser": "com.apple.Safari", "player": "example.player"
+  ]
+  let root = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+  let data = try Data(contentsOf: root.appendingPathComponent("schema/fixtures/meeting-route.json"))
+  for steps in try JSONDecoder().decode([[Step]].self, from: data) {
+    var previous: MeetingRoute?
+    for step in steps {
+      let processes = try step.processes.map { process in
+        MeetingProcess(id: process.id, bundle: try #require(apps[process.app]), input: process.input, output: process.output)
+      }
+      let route = MeetingRoute.resolve(processes, continuing: previous)
+      #expect(route?.app == step.route.flatMap { apps[$0.app] }, "\(step.name)")
+      #expect(route?.processes == step.route?.ids, "\(step.name)")
+      previous = route
+    }
+  }
+}

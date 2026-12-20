@@ -1,0 +1,21 @@
+/* Order matters: later files refine earlier ones. Each area keeps its own rules, including its narrow-window ones. */
+@import "./tokens.css";
+@import "./base.css";
+@import "./controls.css";
+@import "./shell.css";
+@import "./reading.css";
+@import "./timeline.css";
+@import "./detailed.css";
+@import "./records.css";
+@import "./conversation.css";
+@import "../record/records.css";
+@import "../record/conversation.css";
+@import "../projects/projects.css";
+@import "../projects/tasks.css";
+@import "./search.css";
+@import "./settings.css";
+@import "./devices.css";
+@import "./ai.css";
+@import "./sources.css";
+@import "./report.css";
+@import "../wechat-import/style.css";

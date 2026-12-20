@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from "react";
 import { ArrowsOutIcon, MagnifyingGlassPlusIcon } from "@phosphor-icons/react";
 import type { DayChapter, RecordSummary } from "./backendTypes";
 import { formatTime, type Lang } from "./i18n";
-import { isSkeleton } from "./SourceIcons";
+import { isWeChatSource } from "../../packages/record/desktop-sources";
+import { chartSource, clock, recordRange, recordTitle, timeRange } from "./day/model";
+import { dayWords } from "./day/words";
 import { words } from "./words";
 
 import type { TimeRange } from "./timeRanges";
 export type { TimeRange } from "./timeRanges";
 const colors = {
-  screen: ["#65599b", "#a79acc"], browser: ["#3b718d", "#83afc9"], agent: ["#965c45", "#cf947a"],
-  terminal: ["#836a31", "#c6ab6a"], voice: ["#8e5574", "#c791b0"], other: [],
+  screen: ["#88837c", "#918d87"], browser: ["#78736d", "#a29d96"], agent: [],
+  terminal: [], voice: ["#55514c", "#bebab4"], other: [],
 };
 export type Lane = keyof typeof colors;
 const laneOrder = Object.keys(colors) as Lane[];
@@ -17,16 +19,16 @@ const hour = 3_600_000;
 const minSpan = 3 * 60_000;
 const axisHeight = 18;
 const rowHeight = 16;
-const rowPitch = 21;
+const rowPitch = 20;
 const tickSteps = [1, 2, 5, 10, 15, 30, 60, 120, 180].map(minutes => minutes * 60_000);
 const descendingTickSteps = [...tickSteps].reverse();
 
 function laneFor(source: string): Lane {
-  if (source.endsWith(".browser")) return "browser";
-  if (isSkeleton(source)) return "screen";
+  if (["mac.browser", "windows.browser"].includes(source)) return "browser";
+  if (["mac.screen", "windows.screen", "mac.app", "android.usage"].includes(source)) return "screen";
   if (source.endsWith(".session") || source === "claude.desktop") return "agent";
-  if (source.endsWith(".shell") || source.endsWith(".git")) return "terminal";
-  if (source.endsWith(".audio") || source.includes("wechat") || source === "android.notification" || source === "mac.calendar") return "voice";
+  if (source === "mac.shell" || source === "mac.git") return "terminal";
+  if (source.endsWith(".audio") || isWeChatSource(source) || source === "android.notification" || source === "mac.calendar") return "voice";
   return "other";
 }
 
@@ -49,11 +51,6 @@ function chapterRanges(chapters: DayChapter[] | undefined, day: string, [dayStar
   });
 }
 
-export function recordRange(record: RecordSummary): TimeRange {
-  const start = Date.parse(record.t_start);
-  return [start, Math.max(start, Date.parse(record.t_end ?? "") || start)];
-}
-
 export function overlaps([start, end]: TimeRange, [from, to]: TimeRange) {
   return start < to && end >= from;
 }
@@ -70,23 +67,32 @@ function tickIntervals(span: number, width: number) {
   return { major, minor: minor ?? major };
 }
 
+/** A title cut down to two or three characters doesn't tell which activity it is. A bar says as much, and pointing at it shows the title. */
+function labelFits(title: string, width: number) {
+  const room = width - 12;
+  const needed = [...title].reduce((sum, character) => sum + (character > "\u2e7f" ? 12 : 6.5), 0);
+  return room >= 28 && (room >= 54 || needed <= room);
+}
+
 function roundedBar(ctx: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius = 6) {
   ctx.beginPath();
   ctx.roundRect(x, y, width, height, Math.min(radius, width / 2, height / 2));
 }
 
-export function DayLanes({ records, chapters, day, domain, lang, source, setSource, brush, setBrush, selected, reveal }: {
+export function DayLanes({ records, chapters, day, domain, lang, source, setSource, brush, setBrush, selected, reveal, conversationTitles }: {
   records: RecordSummary[]; chapters?: DayChapter[]; day: string; domain: TimeRange; lang: Lang;
   source?: Lane; setSource: (source?: Lane) => void;
+  conversationTitles?: ReadonlyMap<string, string>;
   brush?: TimeRange; setBrush: (range?: TimeRange) => void; selected?: string; reveal: (id: string) => void;
 }) {
-  const t = words(lang);
+  const t = words(lang), copy = dayWords(lang);
   const [windowRange, setWindowRange] = useState<TimeRange>();
   const [drag, setDrag] = useState<TimeRange>();
   const [now, setNow] = useState(Date.now);
   const [plotWidth, setPlotWidth] = useState(0);
   const origin = useRef<number | undefined>(undefined);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const tooltip = useRef<LaneTipHandle>(null);
   const parsedChapters = chapterRanges(chapters, day, domain);
   const lanes = useMemo(() => {
     const result = new Map<Lane, { record: RecordSummary; range: TimeRange }[]>();
@@ -186,7 +192,7 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
           const rect = [left, y + inset, width, rowHeight - 2 * inset] as const;
           const dim = (source && source !== name) || (filter && !overlaps(range, filter));
           ctx.globalAlpha = dim ? .25 : .9;
-          ctx.fillStyle = record.id === selected ? accent : contrast.matches ? ink : colors[name][dark ? 1 : 0] || style.getPropertyValue("--muted");
+          ctx.fillStyle = record.id === selected ? accent : contrast.matches ? ink : colors[name][dark ? 1 : 0] || style.getPropertyValue(name === "agent" ? "--reading-ink" : "--muted").trim() || ink;
           roundedBar(ctx, ...rect);
           ctx.fill();
           if (record.id === selected) selectedBar = [...rect];
@@ -297,13 +303,14 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
   return <div className="day-lanes">
     <div className="lane-labels" style={{ paddingTop: lanesTop }}>
       {sources.map(name => <button key={name} type="button" aria-pressed={source === name}
-        data-dimmed={source !== undefined && source !== name} title={t.lanes[name]}
-        onClick={() => setSource(source === name ? undefined : name)}>{t.lanes[name]}</button>)}
+        data-dimmed={source !== undefined && source !== name}
+        onClick={() => setSource(source === name ? undefined : name)}>{name === "browser" ? copy.browsing : t.lanes[name]}</button>)}
     </div>
-    <div className="lane-plot" tabIndex={0} onKeyDown={onPlotKey} role="group" aria-label={t.lanePlot}
-      aria-keyshortcuts="+ - ArrowLeft ArrowRight Home" aria-description={t.lanePlotKeys} title={t.lanePlotKeys}>
+    <div className="lane-plot day-lane-plot" tabIndex={0} onKeyDown={onPlotKey} role="group" aria-label={t.lanePlot}
+      aria-keyshortcuts="+ - ArrowLeft ArrowRight Home" aria-description={t.lanePlotKeys}>
       <canvas ref={canvas} style={{ height }} aria-hidden="true"
         onPointerDown={event => {
+          tooltip.current?.hide();
           if (event.button !== 0) return;
           origin.current = locate(event).time;
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -311,10 +318,19 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
         onPointerMove={event => {
           const { time, hit } = locate(event);
           event.currentTarget.parentElement?.style.setProperty("--lane-hover", `${fraction(time) * 100}%`);
-          event.currentTarget.title = hit?.title || t.lanePlotKeys;
-          if (origin.current !== undefined) setDrag([Math.min(origin.current, time), Math.max(origin.current, time)]);
+          if (origin.current !== undefined) {
+            setDrag([Math.min(origin.current, time), Math.max(origin.current, time)]);
+            return;
+          }
+          tooltip.current?.show(fraction(time), hit
+            ? [{ meta: chartSource(hit.source, lang) + "  " + timeRange(...recordRange(hit), lang),
+                title: conversationTitles?.get(hit.id) ?? recordTitle(hit, lang) }]
+            : [{ meta: format(time) }]);
         }}
-        onPointerLeave={event => event.currentTarget.parentElement?.style.removeProperty("--lane-hover")}
+        onPointerLeave={event => {
+          event.currentTarget.parentElement?.style.removeProperty("--lane-hover");
+          tooltip.current?.hide();
+        }}
         onLostPointerCapture={() => { origin.current = undefined; setDrag(undefined); }}
         onPointerUp={event => {
           const { time, hit, tolerance } = locate(event);
@@ -323,8 +339,10 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
           setDrag(undefined);
           if (start === undefined) return;
           if (Math.abs(start - time) > tolerance) setBrush([Math.min(start, time), Math.max(start, time)]);
-          else if (hit) reveal(hit.id);
-          else setBrush(undefined);
+          else if (hit) {
+            event.currentTarget.parentElement?.focus({ preventScroll: true });
+            reveal(hit.id);
+          } else setBrush(undefined);
         }} />
       <div className="lane-ticks mono-numbers" aria-hidden="true">
         {plotWidth > 0 && ticks.map(tick => <span key={tick} style={{ left: `min(${fraction(tick) * 100}%, calc(100% - var(--tick-half)))` }}>
@@ -337,8 +355,18 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
           const right = Math.min(1, fraction(end), fraction(visibleChapters[index + 1]?.start ?? to));
           const width = Math.max(0, right - left);
           const active = brush?.[0] === start && brush?.[1] === end;
-          return <button type="button" key={id} aria-pressed={active} title={title}
-            data-compact={width * plotWidth < 40} style={{ left: `${left * 100}%`, width: `${width * 100}%` }}
+          if (width <= 0 || plotWidth > 0 && width * plotWidth < 1) return null;
+          const chapter = { id, title, start, end };
+          return <button type="button" key={id} aria-pressed={active} aria-label={title}
+            data-compact={!labelFits(title, width * plotWidth)} style={{ left: `${left * 100}%`, width: `${width * 100}%` }}
+            onPointerMove={event => {
+              const rect = canvas.current!.getBoundingClientRect();
+              const position = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+              tooltip.current?.show(position, chapterTooltip(chapter, parsedChapters, from + position * span, lang));
+            }}
+            onPointerLeave={() => tooltip.current?.hide()}
+            onFocus={() => tooltip.current?.show(left, chapterTooltip(chapter, parsedChapters, Math.max(start, from), lang))}
+            onBlur={() => tooltip.current?.hide()}
             onClick={() => setBrush(active ? undefined : [start, end])}><span>{title}</span></button>;
         })}
       </div>}
@@ -354,10 +382,35 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
           setWindowRange(undefined);
         }}><ArrowsOutIcon size={14} /></button>}
       </div>}
+      <LaneTip ref={tooltip} />
     </div>
   </div>;
 }
 
 export function matchesLane(record: RecordSummary, lane: Lane | undefined) {
   return !lane || laneFor(record.source) === lane;
+}
+
+type Chapter = ReturnType<typeof chapterRanges>[number];
+interface TipLine { meta: string; title?: string }
+
+export function chapterTooltip(chapter: Chapter, chapters: Chapter[], time: number, lang: Lang): TipLine[] {
+  return [chapter, ...chapters.filter(other => other.id !== chapter.id && other.start <= time && time <= other.end).slice(0, 2)]
+    .map(item => ({ meta: clock(item.start, lang) + "–" + clock(item.end, lang), title: item.title }));
+}
+
+interface LaneTipHandle { show: (position: number, lines: TipLine[]) => void; hide: () => void }
+
+/** Keep pointer motion local to the tooltip so it does not repaint the canvas. */
+function LaneTip({ ref }: { ref: Ref<LaneTipHandle> }) {
+  const [tip, setTip] = useState<{ position: number; lines: TipLine[] }>();
+  useImperativeHandle(ref, () => ({ show: (position, lines) => setTip({ position, lines }), hide: () => setTip(undefined) }), []);
+  if (!tip) return null;
+  return <div className="day-lane-tip" role="tooltip" style={{ insetInlineStart: `clamp(0px, ${tip.position * 100}% - 24px, 100% - var(--tip-width))` }}
+    data-time-only={tip.lines.length === 1 && !tip.lines[0].title}>
+    {tip.lines.map(({ meta, title }, index) => <div key={index}>
+      <small className="mono-numbers muted">{meta}</small>
+      {title && <span>{title}</span>}
+    </div>)}
+  </div>;
 }

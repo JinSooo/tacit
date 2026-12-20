@@ -34,11 +34,12 @@ function boundaryViolations(imports: Map<string, string[]>) {
     visited.add(file);
     for (const dependency of imports.get(file) ?? []) {
       if (isBuiltin(dependency)) violations.add(file + " -> " + dependency + " (browser)");
+      else if (dependency.startsWith("hub/src/")) violations.add(file + " -> " + dependency + " (browser)");
       else checkBrowser(dependency);
     }
   }
   for (const file of imports.keys()) {
-    if (file.startsWith("web/src/") || file.startsWith("site/src/scripts/")) checkBrowser(file);
+    if (file.startsWith("windows/src/") || file.startsWith("web/src/") || file.startsWith("site/src/scripts/")) checkBrowser(file);
   }
   return [...violations].sort();
 }
@@ -57,6 +58,8 @@ test("a CommonJS entry cannot load test fixtures or transitively load server cod
       "relay/src/version.ts": 'import "../../package.json";',
       "web/src/main.cts": '#!/usr/bin/env bun\nrequire("../../packages/shared/client.ts"); require("../test/mock.ts");',
       "web/test/mock.ts": "",
+      "windows/src/view.ts": 'import "../../packages/shared/windows.ts"; import "../../hub/src/version.ts";',
+      "packages/shared/windows.ts": 'import "node:path";',
       "packages/shared/client.ts": 'import "./cli.ts"; import "./internal.test.ts"; import type { T } from "./types.ts";',
       "packages/shared/cli.ts": 'import "node:fs";',
       "packages/shared/internal.test.ts": "",
@@ -68,8 +71,11 @@ test("a CommonJS entry cannot load test fixtures or transitively load server cod
     expect(boundaryViolations(runtimeImports(root))).toEqual([
       "packages/shared/cli.ts -> node:fs (browser)",
       "packages/shared/client.ts -> packages/shared/internal.test.ts",
+      "packages/shared/windows.ts -> node:path (browser)",
       "relay/src/version.ts -> package.json",
       "web/src/main.cts -> web/test/mock.ts",
+      "windows/src/view.ts -> hub/src/version.ts",
+      "windows/src/view.ts -> hub/src/version.ts (browser)",
     ]);
   } finally {
     rmSync(root, { recursive: true, force: true });

@@ -196,12 +196,12 @@ struct QuoteMarkSearchResults: View {
     var bounds = HubAPI.RecordQuery()
     filter.apply(to: &bounds)
     do {
-      var page = try await store.api.quoteMarks(query: query, bounds: bounds, cursor: nil, binding: binding)
+      var page = try await filteredPage(bounds: bounds, cursor: nil)
       var marks = page.marks
       var seen = Set(marks.map(\.id))
       for _ in 1..<count {
         guard let cursor = page.nextCursor else { break }
-        page = try await store.api.quoteMarks(query: query, bounds: bounds, cursor: cursor, binding: binding)
+        page = try await filteredPage(bounds: bounds, cursor: cursor)
         marks += page.marks.filter { seen.insert($0.id).inserted }
       }
       try Task.checkCancellation()
@@ -214,6 +214,12 @@ struct QuoteMarkSearchResults: View {
       guard !Task.isCancelled else { return }
       result = nil
       failed = true
+    }
+  }
+
+  private func filteredPage(bounds: HubAPI.RecordQuery, cursor: String?) async throws -> QuoteMarkPage {
+    try await TimelineSearchBatch.quoteMarkPage(project: filter.project, cursor: cursor, using: store.dataSource) { cursor in
+      try await store.api.quoteMarks(query: query, bounds: bounds, cursor: cursor, binding: binding)
     }
   }
 }

@@ -74,7 +74,7 @@ export interface ReleaseVersions {
     download: string;
     mirror?: string;
   };
-  windows: { version: string; download: string };
+  windows: { version: string; download: string; mirror?: string };
   hub: {
     version: string;
   };
@@ -153,7 +153,7 @@ export function readReleaseVersions(baseRepoRoot: string): ReleaseVersions {
   const latest = JSON.parse(readFileSync(latestPath, "utf8")) as {
     mac?: { version?: string; url?: string; mirrors?: unknown };
     android?: { version?: string; mirrors?: unknown };
-    windows?: { version?: string };
+    windows?: { version?: string; mirrors?: unknown };
   };
   if (!latest?.mac?.version || !latest?.mac?.url) {
     throw new Error("site/src/latest.json 缺少 mac.version 或 mac.url");
@@ -187,7 +187,7 @@ export function readReleaseVersions(baseRepoRoot: string): ReleaseVersions {
       mirror: firstMirror(latest.mac.mirrors) },
     android: { version: androidVersion, tag: androidTag, url: androidUrl, download: `${RELEASE_DOWNLOAD_BASE}/${androidTag}/Tacit-${androidVersion}.apk`,
       mirror: latest.android?.version === androidVersion ? firstMirror(latest.android.mirrors) : undefined },
-    windows: { version: windowsVersion, download: installerUrl(windowsVersion) },
+    windows: { version: windowsVersion, download: installerUrl(windowsVersion), mirror: firstMirror(latest.windows?.mirrors) },
     hub: { version: hubVersion },
     summary,
   };
@@ -198,7 +198,8 @@ export function applyDownloadTokens(html: string, versions: ReleaseVersions, loc
   const link = (url?: string) => url ? `<a class="link" href="${escapeHtml(url)}">${label}</a>` : "";
   return applyReleaseTokens(html, versions)
     .replace("{{MAC_MIRROR_LINK}}", () => link(versions.mac.mirror))
-    .replace("{{ANDROID_MIRROR_LINK}}", () => link(versions.android.mirror));
+    .replace("{{ANDROID_MIRROR_LINK}}", () => link(versions.android.mirror))
+    .replace("{{WINDOWS_MIRROR_LINK}}", () => link(versions.windows.mirror));
 }
 
 export function applyReleaseTokens(html: string, versions: ReleaseVersions): string {

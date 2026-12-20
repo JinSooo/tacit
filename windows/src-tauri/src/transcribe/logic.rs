@@ -7,7 +7,7 @@ use crate::audio::logic::{parse_time, AudioMetadata, AudioSegment, AudioStatus, 
 use crate::record::{clamp_title, Capture, MediaItem, Record, RecordContext};
 use chrono::{DateTime, FixedOffset, SecondsFormat};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub const SAMPLE_RATE: usize = 16_000;
@@ -55,20 +55,21 @@ pub struct TranscriptLine {
     pub confidence: Option<f64>,
     pub language: Option<String>,
     pub clip_seconds: Option<f64>,
+    pub first_frame: usize,
 }
 
 impl TranscriptLine {
     pub fn new(segment: AudioSegment, local: &str, text: &str) -> Self {
-        Self { segment, local: local.into(), text: text.into(), confidence: None, language: None, clip_seconds: None }
+        Self { segment, local: local.into(), text: text.into(), confidence: None, language: None, clip_seconds: None, first_frame: 0 }
     }
 }
 
 fn start_of(segment: &AudioSegment) -> f64 {
-    parse_time(&segment.t_start).unwrap_or(0.0)
+    segment.sample_start().unwrap_or(0.0)
 }
 
 fn end_of(segment: &AudioSegment) -> f64 {
-    parse_time(&segment.t_end).unwrap_or(0.0)
+    segment.coverage_end().unwrap_or(0.0)
 }
 
 /// Windows of one segment: 3 s each, the tail only when it is at least 1.5 s.
@@ -121,7 +122,9 @@ pub fn assign(vector: &[f32], track: Track, seconds: f64, speakers: &mut Vec<Loc
             return speaker.local.clone();
         }
     }
-    let local = format!("S{}", speakers.len() + 1);
+    // Consolidated speakers leave gaps in the numbering: a count would name two voices the same.
+    let taken = speakers.iter().filter_map(|s| s.local.strip_prefix('S')?.parse::<usize>().ok()).max().unwrap_or(0);
+    let local = format!("S{}", taken + 1);
     speakers.push(LocalSpeaker {
         local: local.clone(),
         track,
@@ -285,34 +288,15 @@ pub fn is_bleed(mic: &[f32], sys: &[Vec<f32>]) -> bool {
     sys.iter().any(|s| cosine(mic, s) >= BLEED_THRESHOLD)
 }
 
-/// Inside a meeting a similar voiceprint may still contain the user's own speech: only hide a mic segment
-/// when the nearby system transcript (3 s either side) covers it. Outside meetings the voiceprint decides.
-pub fn confirmed_bleed(
-    candidates: &std::collections::BTreeSet<usize>,
-    segments: &[AudioSegment],
-    lines: &[TranscriptLine],
-    meeting: bool,
-) -> std::collections::BTreeSet<usize> {
-    if !meeting {
-        return candidates.clone();
-    }
-    let mut system: Vec<&TranscriptLine> = lines.iter().filter(|l| l.segment.track == Track::Sys).collect();
-    system.sort_by(|a, b| start_of(&a.segment).partial_cmp(&start_of(&b.segment)).unwrap_or(std::cmp::Ordering::Equal));
-    candidates
-        .iter()
-        .copied()
-        .filter(|i| {
-            let Some(mic) = lines.iter().find(|l| l.segment.file == segments[*i].file) else { return false };
-            let start = start_of(&mic.segment) - 3.0;
-            let end = end_of(&mic.segment) + 3.0;
-            let nearby: String = system
-                .iter()
-                .filter(|s| start < end_of(&s.segment) && start_of(&s.segment) < end)
-                .map(|s| s.text.as_str())
-                .collect();
-            coverage(&mic.text, &nearby) >= 0.6
-        })
-        .collect()
+/// A similar voiceprint is not enough during a meeting. Confirm the echo
+/// with nearby system text, within the same meeting when the clock is known.
+pub fn confirmed_bleed_line<'a>(mic: &TranscriptLine, system: impl Iterator<Item = &'a TranscriptLine>) -> bool {
+    let start = start_of(&mic.segment) - 3.0;
+    let end = end_of(&mic.segment) + 3.0;
+    let mut nearby = system.filter(|line| start < end_of(&line.segment) && start_of(&line.segment) < end).collect::<Vec<_>>();
+    nearby.sort_by(|a, b| start_of(&a.segment).total_cmp(&start_of(&b.segment)));
+    let text: String = nearby.iter().map(|line| line.text.as_str()).collect();
+    coverage(&mic.text, &text) >= 0.6
 }
 
 /// Continuous windows of one segment merged into ranges (for picking a listening sample).
@@ -405,10 +389,38 @@ pub fn is_self(speaker: &LocalSpeaker, voiceprint: &[f32], threshold: f64) -> bo
     speaker.track == Track::Mic && cosine(&speaker.centroid, voiceprint) >= threshold
 }
 
-/// No voiceprint of "me" yet → wait; a meeting is always transcribed; otherwise the microphone track must hold "me".
+/// A meeting is always transcribed; otherwise the microphone track must hold "me", and as long as nobody knows who
+/// that is the conversation waits.
 pub fn decision(speakers: &[LocalSpeaker], voiceprint: Option<&[f32]>, threshold: f64, meeting: bool) -> Decision {
+    if meeting {
+        return Decision::Done;
+    }
     let Some(voiceprint) = voiceprint else { return Decision::WaitingMe };
-    if meeting || speakers.iter().any(|s| is_self(s, voiceprint, threshold)) { Decision::Done } else { Decision::Skipped }
+    if speakers.iter().any(|s| is_self(s, voiceprint, threshold)) { Decision::Done } else { Decision::Skipped }
+}
+
+/// What everyone in one conversation is called: the confirmed voice is 我, the others are 对方 1, 对方 2 … in the order
+/// they first speak, and a short phrase nobody can be matched to is 对方. The voices of others are not kept across
+/// conversations, so a number means something inside this one only. A voice of under six seconds that joined nobody is
+/// mostly someone's first words or noise: numbering those once counted a single conversation up to 对方 22.
+/// `lines` are in the order they are written.
+pub fn speaker_labels(speakers: &[LocalSpeaker], lines: &[TranscriptLine], voiceprint: Option<(&[f32], f64)>) -> HashMap<String, String> {
+    let mut labels = HashMap::from([(String::new(), OTHERS.to_string())]);
+    for speaker in speakers {
+        if voiceprint.is_some_and(|(vector, threshold)| is_self(speaker, vector, threshold)) {
+            labels.insert(speaker.local.clone(), ME.into());
+        } else if speaker.seconds < 6.0 {
+            labels.insert(speaker.local.clone(), OTHERS.into());
+        }
+    }
+    let mut next = 1;
+    for line in lines {
+        if !labels.contains_key(&line.local) {
+            labels.insert(line.local.clone(), format!("{OTHERS} {next}"));
+            next += 1;
+        }
+    }
+    labels
 }
 
 fn letters_and_digits(text: &str) -> String {
@@ -420,6 +432,11 @@ fn letters_and_digits(text: &str) -> String {
 /// Drops symbol-only results, and — when one language clearly dominates — very short foreign fragments
 /// (under 2 s and one or two characters, or a short English word).
 pub fn clean_transcript(lines: Vec<TranscriptLine>) -> Vec<TranscriptLine> {
+    let (speech, fragments) = transcript_fragments(lines);
+    speech.into_iter().enumerate().filter_map(|(index, line)| (!fragments.contains(&index)).then_some(line)).collect()
+}
+
+pub(super) fn transcript_fragments(lines: Vec<TranscriptLine>) -> (Vec<TranscriptLine>, BTreeSet<usize>) {
     struct Entry {
         line: TranscriptLine,
         words: String,
@@ -449,26 +466,20 @@ pub fn clean_transcript(lines: Vec<TranscriptLine>) -> Vec<TranscriptLine> {
         _ => Some((k, *v)),
     });
     let Some((main_language, main_seconds)) = main else {
-        return speech.into_iter().map(|e| e.line).collect();
+        return (speech.into_iter().map(|e| e.line).collect(), BTreeSet::new());
     };
     if main_seconds < (5.0f64).max(total * 0.75) {
-        return speech.into_iter().map(|e| e.line).collect();
+        return (speech.into_iter().map(|e| e.line).collect(), BTreeSet::new());
     }
     let main_language = main_language.clone();
-    speech
-        .into_iter()
-        .filter_map(|entry| {
-            let keep = |entry: Entry| Some(entry.line);
-            let (Some(language), Some(duration)) = (entry.language.clone(), entry.line.clip_seconds) else { return keep(entry) };
-            if language == main_language || duration >= 2.0 {
-                return keep(entry);
-            }
-            // Only very short foreign fragments go: short answers and real foreign sentences stay.
-            let length = entry.words.graphemes(true).count();
-            let short_word = (1..=5).contains(&length) && entry.words.bytes().all(|c| c.is_ascii_alphabetic());
-            if length <= 2 || short_word { None } else { keep(entry) }
-        })
-        .collect()
+    let fragments = speech.iter().enumerate().filter_map(|(i, entry)| {
+        let (Some(language), Some(duration)) = (&entry.language, entry.line.clip_seconds) else { return None };
+        if language == &main_language || duration >= 2.0 { return None; }
+        let length = entry.words.graphemes(true).count();
+        let short_word = (1..=5).contains(&length) && entry.words.bytes().all(|c| c.is_ascii_alphabetic());
+        (length <= 2 || short_word).then_some(i)
+    }).collect();
+    (speech.into_iter().map(|e| e.line).collect(), fragments)
 }
 
 /// Edit-distance similarity of two strings, 0–1 (0 when either is empty).
@@ -518,12 +529,17 @@ pub fn coverage(mic: &str, sys: &str) -> f64 {
 /// Loudspeaker sound the microphone picked up (video, music, the other side): it says the same thing as the system
 /// track at the same time. The system segments overlapping a mic sentence are joined and compared; a mic sentence
 /// whose letters mostly appear in them is an echo. Sentences under 4 characters only count by whole-line similarity.
-pub fn remove_echo(lines: Vec<TranscriptLine>) -> Vec<TranscriptLine> {
+#[cfg(test)]
+fn remove_echo(lines: Vec<TranscriptLine>) -> Vec<TranscriptLine> {
+    remove_echo_excluding(lines, |_| false)
+}
+
+pub(super) fn remove_echo_excluding(lines: Vec<TranscriptLine>, in_meeting: impl Fn(&AudioSegment) -> bool) -> Vec<TranscriptLine> {
     let all = lines.clone();
     let mut kept: Vec<TranscriptLine> = lines
         .into_iter()
         .filter(|mic| {
-            if mic.segment.track != Track::Mic {
+            if mic.segment.track != Track::Mic || in_meeting(&mic.segment) {
                 return true;
             }
             let (a, b) = (start_of(&mic.segment), end_of(&mic.segment));
@@ -567,12 +583,18 @@ impl Clock {
     }
 }
 
+pub const ME: &str = "我";
+pub const OTHERS: &str = "对方";
 pub const UNKNOWN_SPEAKER: &str = "未知说话人";
 pub const MAX_BODY_SCALARS: usize = 200_000;
 
 /// The History record of a transcribed conversation: one line per spoken segment, `[HH:MM:SS] label：text`.
-/// Labels are the storage protocol (`我`, `对方`) in every UI language.
-pub fn record(meta: &AudioMetadata, device: &str, lines: &[TranscriptLine], labels: &HashMap<String, String>, retention_days: u32) -> Record {
+/// Labels are the storage protocol (`我`, `对方`, `对方 1`) in every UI language. `display` replaces the label of single
+/// lines, by their position in time; the title keeps naming the speakers.
+pub fn record(
+    meta: &AudioMetadata, device: &str, lines: &[TranscriptLine], labels: &HashMap<String, String>,
+    display: &BTreeMap<usize, String>, retention_days: u32,
+) -> Record {
     let clock = Clock::of(meta);
     let mut lines: Vec<&TranscriptLine> = lines.iter().collect();
     lines.sort_by(|a, b| {
@@ -590,7 +612,10 @@ pub fn record(meta: &AudioMetadata, device: &str, lines: &[TranscriptLine], labe
     let names: Vec<String> = used.iter().map(|u| label(u)).filter(|n| seen.insert(n.clone())).collect();
     let t_end = meta.t_end.clone().unwrap_or_else(|| meta.t_start.clone());
     let title = format!("对话 · {}–{} · {}", clock.text(&meta.t_start, false), clock.text(&t_end, false), names.join("、"));
-    let body = lines.iter().map(|l| format!("[{}] {}：{}", clock.text(&l.segment.t_start, true), label(&l.local), l.text)).collect::<Vec<_>>().join("\n");
+    let body = lines.iter().enumerate().map(|(index, line)| {
+        let label = display.get(&index).cloned().unwrap_or_else(|| label(&line.local));
+        format!("[{}] {label}：{}", clock.text(&line.segment.t_start, true), line.text)
+    }).collect::<Vec<_>>().join("\n");
     let average = |track: Track| -> serde_json::Value {
         let values: Vec<f64> = meta.segments.iter().filter(|s| s.track == track).map(|s| s.dbfs).collect();
         if values.is_empty() { serde_json::Value::Null } else { serde_json::json!(values.iter().sum::<f64>() / values.len() as f64) }
@@ -616,7 +641,7 @@ pub fn record(meta: &AudioMetadata, device: &str, lines: &[TranscriptLine], labe
         (start * 1000.0) as i64,
         Some((end * 1000.0) as i64),
         Some(RecordContext {
-            app: meta.meeting_apps.first().cloned(),
+            app: meta.has_meeting_context().then(|| meta.meeting_apps.first().cloned()).flatten(),
             window: None,
             url: None,
             repo: None,
@@ -640,6 +665,10 @@ pub fn record(meta: &AudioMetadata, device: &str, lines: &[TranscriptLine], labe
 
 /// 16 kHz mono 16-bit PCM WAV.
 pub fn wav(samples: &[f32]) -> Vec<u8> {
+    wav_pcm16(samples.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0).round() as i16))
+}
+
+pub(super) fn wav_pcm16(samples: impl ExactSizeIterator<Item = i16>) -> Vec<u8> {
     let mut out = Vec::with_capacity(44 + samples.len() * 2);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + samples.len() as u32 * 2).to_le_bytes());
@@ -654,7 +683,7 @@ pub fn wav(samples: &[f32]) -> Vec<u8> {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&(samples.len() as u32 * 2).to_le_bytes());
     for s in samples {
-        out.extend_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+        out.extend_from_slice(&s.to_le_bytes());
     }
     out
 }
@@ -737,21 +766,16 @@ mod tests {
         let echo = timed(Track::Mic, "16:34:30", "16:34:34", "有些标签可能需要在平板上重新打印。");
         // The system segment was cut early and ends a second before the mic one: still inside 3 s either side.
         let echo_sys = timed(Track::Sys, "16:34:21", "16:34:29", "还有，有些标签可能需要在平板上重新打印。");
-        let candidates: BTreeSet<usize> = BTreeSet::from([0]);
         assert!(is_bleed(&[1.0, 0.1], &[vec![1.0, 0.0]]));
         for (mic, sys, hidden) in [(&question, &question_sys, false), (&analysis, &analysis_sys, false), (&echo, &echo_sys, true)] {
-            let segments = vec![mic.segment.clone(), sys.segment.clone()];
-            assert_eq!(confirmed_bleed(&candidates, &segments, &[mic.clone(), sys.clone()], true).contains(&0), hidden);
-            assert_eq!(confirmed_bleed(&candidates, &segments, &[], false), candidates);
-            // A meeting never falls back to the voiceprint alone when the system text is missing, nor hides on text alone.
-            assert!(confirmed_bleed(&candidates, &segments, std::slice::from_ref(mic), true).is_empty());
-            assert!(confirmed_bleed(&BTreeSet::new(), &segments, &[mic.clone(), sys.clone()], true).is_empty());
+            assert_eq!(confirmed_bleed_line(mic, std::iter::once(sys)), hidden);
+            assert!(!confirmed_bleed_line(mic, std::iter::empty()));
         }
         let before = timed(Track::Sys, "16:34:20", "16:34:28", "有些标签可能需要");
         let after = timed(Track::Sys, "16:34:36", "16:34:40", "在平板上重新打印。");
-        assert_eq!(confirmed_bleed(&candidates, std::slice::from_ref(&echo.segment), &[after, echo.clone(), before], true), candidates);
+        assert!(confirmed_bleed_line(&echo, [&after, &before].into_iter()));
         let distant = timed(Track::Sys, "16:33:00", "16:33:10", &echo.text);
-        assert!(confirmed_bleed(&candidates, std::slice::from_ref(&echo.segment), &[echo.clone(), distant], true).is_empty());
+        assert!(!confirmed_bleed_line(&echo, std::iter::once(&distant)));
     }
 
     #[test]
@@ -808,6 +832,8 @@ mod tests {
         assert!(cosine(&speakers[0].centroid, &expected) > 0.99999);
         assert_eq!(assign(&[-1.0, 0.0], Track::Mic, 3.0, &mut speakers), "S2");
         assert_eq!(assign(&[1.0, 0.0], Track::Sys, 3.0, &mut speakers), "S3");
+        speakers.remove(0);
+        assert_eq!(assign(&[0.0, 1.0], Track::Sys, 3.0, &mut speakers), "S4", "S3 is somebody else already");
         let votes: Vec<VoiceWindow> = ["S2", "S1", "S2"].iter().map(|l| VoiceWindow { segment: 0, offset: 0, count: 48_000, local: (*l).into() }).collect();
         assert_eq!(majority(&votes.iter().collect::<Vec<_>>()), "S2");
         assert_eq!(majority(&votes.iter().take(2).collect::<Vec<_>>()), "S1");
@@ -815,15 +841,41 @@ mod tests {
     }
 
     #[test]
-    fn gating_does_not_transcribe_without_me_even_in_meetings() {
+    fn a_meeting_is_transcribed_and_everything_else_needs_me() {
         let mut speakers = Vec::new();
         assign(&[1.0, 0.0], Track::Mic, 3.0, &mut speakers);
-        assert_eq!(decision(&speakers, None, 0.49, true), Decision::WaitingMe);
+        assert_eq!(decision(&speakers, None, 0.49, true), Decision::Done);
+        assert_eq!(decision(&speakers, None, 0.49, false), Decision::WaitingMe);
         assert_eq!(decision(&speakers, Some(&[1.0, 0.0]), 0.49, false), Decision::Done);
         assert_eq!(decision(&speakers, Some(&[0.0, 1.0]), 0.49, true), Decision::Done);
         assert_eq!(decision(&speakers, Some(&[0.0, 1.0]), 0.49, false), Decision::Skipped);
         speakers[0].track = Track::Sys;
         assert_eq!(decision(&speakers, Some(&[1.0, 0.0]), 0.49, false), Decision::Skipped);
+    }
+
+    /// The Mac's `speakerLabels`: numbers follow the first words, short unmatched voices get none.
+    #[test]
+    fn others_are_numbered_in_the_order_they_first_speak() {
+        let speakers = [
+            speaker("S1", &[1.0, 0.0, 0.0], 30.0, Track::Mic),
+            speaker("S2", &[0.0, 1.0, 0.0], 20.0, Track::Sys),
+            speaker("S3", &[0.0, 0.0, 1.0], 12.0, Track::Sys),
+            speaker("S4", &[0.0, 1.0, 1.0], 5.9, Track::Sys),
+            speaker("S5", &[1.0, 1.0, 1.0], 40.0, Track::Sys),
+        ];
+        let spoken = |local: &str, offset: f64| {
+            let mut spoken = line(Track::Sys, offset, 2.0, "合成");
+            spoken.local = local.into();
+            spoken
+        };
+        let lines = [spoken("S3", 0.0), spoken("S4", 3.0), spoken("", 6.0), spoken("S1", 9.0), spoken("S2", 12.0), spoken("S3", 15.0)];
+        let named = |me: Option<(&[f32], f64)>| {
+            let labels = speaker_labels(&speakers, &lines, me);
+            assert!(!labels.contains_key("S5"), "who says nothing uses up no number");
+            ["S1", "S2", "S3", "S4", ""].map(|local| labels[local].clone())
+        };
+        assert_eq!(named(Some((&[1.0, 0.0, 0.0], 0.49))), ["我", "对方 2", "对方 1", "对方", "对方"]);
+        assert_eq!(named(None), ["对方 2", "对方 3", "对方 1", "对方", "对方"]);
     }
 
     #[test]
@@ -860,7 +912,7 @@ mod tests {
         let mut one = TranscriptLine::new(seg.clone(), "S1", "合成测试");
         one.confidence = Some(0.75);
         let labels: HashMap<String, String> = [("S1".to_string(), "我".repeat(300))].into();
-        let record = record(&meta, "win-test0001", &[one], &labels, 7);
+        let record = record(&meta, "win-test0001", &[one], &labels, &BTreeMap::new(), 7);
         assert!(record.title.chars().count() <= 200);
         assert!(record.body.contains("：合成测试"));
         assert_eq!(record.capture.confidence, Some(0.75));
@@ -877,10 +929,11 @@ mod tests {
             "win-test0001",
             &["S1", "S2", "S3"].map(|l| TranscriptLine::new(seg.clone(), l, "合成")),
             &[("S1", "我"), ("S2", "同事"), ("S3", "我")].map(|(a, b)| (a.to_string(), b.to_string())).into(),
+            &BTreeMap::new(),
             7,
         );
         assert!(split.title.ends_with(" · 我、同事"), "{}", split.title);
-        let unlimited = self::record(&meta, "win-test0001", &[TranscriptLine::new(seg, "S1", "合成")], &HashMap::new(), 0);
+        let unlimited = self::record(&meta, "win-test0001", &[TranscriptLine::new(seg, "S1", "合成")], &HashMap::new(), &BTreeMap::new(), 0);
         assert_eq!(unlimited.media.unwrap()[0].expires, Some(None));
         let data = wav(&[0.0, 1.0, -1.0]);
         assert_eq!(data.len(), 50);
@@ -894,11 +947,16 @@ mod tests {
         let mut meta = AudioMetadata::with_id("01J00000000000000000000009".into(), start);
         meta.t_start = "2026-11-29T14:00:00+08:00".into();
         meta.t_end = Some("2026-11-29T14:01:00+08:00".into());
-        let later = AudioSegment { file: "mic-0002.enc".into(), track: Track::Mic, t_start: "2026-11-29T14:00:40+08:00".into(), t_end: "2026-11-29T14:00:44+08:00".into(), dbfs: -20.0 };
-        let first = AudioSegment { file: "mic-0001.enc".into(), track: Track::Mic, t_start: "2026-11-29T14:00:05+08:00".into(), t_end: "2026-11-29T14:00:09+08:00".into(), dbfs: -20.0 };
+        let later = AudioSegment { file: "mic-0002.enc".into(), track: Track::Mic, t_start: "2026-11-29T14:00:40+08:00".into(), t_end: "2026-11-29T14:00:44+08:00".into(), dbfs: -20.0, sample_start_us: None };
+        let first = AudioSegment { file: "mic-0001.enc".into(), track: Track::Mic, t_start: "2026-11-29T14:00:05+08:00".into(), t_end: "2026-11-29T14:00:09+08:00".into(), dbfs: -20.0, sample_start_us: None };
         let labels: HashMap<String, String> = [("S1".to_string(), "我".to_string()), ("S2".to_string(), "对方".to_string())].into();
-        let record = record(&meta, "win-x", &[TranscriptLine::new(later, "S2", "收到"), TranscriptLine::new(first, "S1", "你好")], &labels, 7);
-        assert_eq!(record.body, "[14:00:05] 我：你好\n[14:00:40] 对方：收到");
+        let lines = [TranscriptLine::new(later, "S2", "收到"), TranscriptLine::new(first, "S1", "你好")];
+        let plain = self::record(&meta, "win-x", &lines, &labels, &BTreeMap::new(), 7);
+        assert_eq!(plain.body, "[14:00:05] 我：你好\n[14:00:40] 对方：收到");
+        // A label of one line counts from the first spoken line and leaves the title alone.
+        let record = record(&meta, "win-x", &lines, &labels, &BTreeMap::from([(1, "对方 2".to_string())]), 7);
+        assert_eq!(record.body, "[14:00:05] 我：你好\n[14:00:40] 对方 2：收到");
+        assert_eq!(record.title, plain.title);
         assert!(record.title.starts_with("对话 · 14:00–14:01 · "));
     }
 

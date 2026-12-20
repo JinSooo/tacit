@@ -485,8 +485,8 @@ test.skipIf(process.platform !== "darwin")("a running unpinned Mac process follo
     const module = new URL("../src/hub-json.ts", import.meta.url).href;
     const script = `
       import { renameSync, symlinkSync } from "node:fs";
-      import { followMacSystemTimezone, timezoneStatus } from ${JSON.stringify(module)};
-      const stop = followMacSystemTimezone(${JSON.stringify(dir)}, ${JSON.stringify(link)}, 40);
+      import { followSystemTimezone, timezoneStatus } from ${JSON.stringify(module)};
+      const stop = followSystemTimezone(${JSON.stringify(dir)}, ${JSON.stringify(link)}, 40);
       const at = new Date("2026-12-03T15:30:00Z");
       const dateBefore = at.getDate();
       symlinkSync(${JSON.stringify(join(zones, "Tokyo"))}, ${JSON.stringify(link + ".next")});
@@ -508,6 +508,33 @@ test.skipIf(process.platform !== "darwin")("a running unpinned Mac process follo
       expect(JSON.parse(proc.stdout.toString())).toEqual(pinned
         ? [3, 3, "Asia/Taipei", "env"] : [3, 4, "Asia/Tokyo", "unset"]);
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a running Windows process follows the zone the app writes down, and ignores a damaged file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tacit-zone-"));
+  try {
+    const module = new URL("../src/hub-json.ts", import.meta.url).href;
+    const script = `
+      import { renameSync, writeFileSync } from "node:fs";
+      import { followSystemTimezone, timezoneStatus, WINDOWS_ZONE_FILE } from ${JSON.stringify(module)};
+      const file = ${JSON.stringify(dir)} + "/" + WINDOWS_ZONE_FILE;
+      const write = zone => { writeFileSync(file + ".next", zone); renameSync(file + ".next", file); };
+      const until = async done => { const end = Date.now() + 1600; while (!done() && Date.now() < end) await Bun.sleep(25); };
+      write("Asia/Taipei");
+      const stop = followSystemTimezone(${JSON.stringify(dir)}, undefined, 40, "win32");
+      const at = new Date("2026-12-03T15:30:00Z"), days = [at.getDate()];
+      write("Asia/Tokyo"); await until(() => at.getDate() === 4); days.push(at.getDate());
+      write("../../synthetic"); await Bun.sleep(120); days.push(at.getDate());
+      const status = timezoneStatus({ dataDir: ${JSON.stringify(dir)} });
+      console.log(JSON.stringify([...days, status.current, status.source]));
+      stop();
+    `;
+    const env: NodeJS.ProcessEnv = { ...process.env, RA_HUB_MODE: "mac" };
+    Reflect.deleteProperty(env, "TZ");
+    const proc = Bun.spawnSync([process.execPath, "-e", script], { env });
+    expect(proc.exitCode, proc.stderr.toString()).toBe(0);
+    expect(JSON.parse(proc.stdout.toString())).toEqual([3, 4, 4, "Asia/Tokyo", "unset"]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

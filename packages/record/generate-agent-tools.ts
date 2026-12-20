@@ -20,6 +20,13 @@ ${AGENT_SESSIONS.map(({ source, label }) => `    <string name="${stringName(sour
 `;
 
 export const nativeAgentTools = {
+  "windows/src-tauri/src/agent_session_tools.generated.rs": `// ${stamp}
+
+pub(super) const SOURCES: &[&str] = &[
+${AGENT_SESSIONS.map(({ source }) => `    ${JSON.stringify(source)},`).join("\n")}
+];
+`,
+
   "collector/Sources/CollectorCore/TimelineAppCatalog.generated.swift": `// Generated from packages/record/timeline-apps.json. Regenerate with ${command}.
 
 extension TimelineAppCatalog {

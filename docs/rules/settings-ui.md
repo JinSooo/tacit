@@ -14,7 +14,7 @@ paths:
   - "collector/Widget/**"
   - "collector/Sources/CollectorCore/Widget*.swift"
   - "collector/Sources/Collector/WidgetSnapshotPublisher.swift"
-  - "windows/src/Settings*.tsx"
+  - "windows/src/settings/**"
   - "windows/src/appearance.ts"
   - "assets/icons/**"
   - "scripts/export-icons.*"

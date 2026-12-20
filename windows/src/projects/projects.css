@@ -1,0 +1,58 @@
+.project-view, .task-page, .task-detail-page { overflow-wrap: anywhere; }
+.project-view { display: grid; gap: 40px; }
+.project-heading + .overview { margin-block-start: -28px; }
+.project-heading h1, .task-page h1, .task-detail-header h1 { font: 600 var(--text-heading)/1.35 var(--sans); }
+.project-section > h2, .fact-group h2, .task-detail-body h2 {
+  color: var(--muted);
+  font: 600 var(--text-meta)/1.5 var(--sans);
+  margin-block-end: 8px;
+}
+.project-evidence-link + .project-evidence-link { margin-block-start: 8px; }
+.project-section > .grouped-activities + .grouped-activities { margin-block-start: 28px; }
+
+/* Text starts at the edge of the column. What lights up under the pointer reaches a little beyond it, as in every list. */
+.project-task { margin-inline: calc(-1 * var(--row-edge)); }
+.project-task > .load-failed { margin-inline: var(--row-edge); }
+.project-task-row { position: relative; border-radius: var(--group); }
+.project-task-row:hover, .project-task-row:focus-within { background: var(--fill); }
+.project-task-button {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  text-align: start;
+  padding: 16px calc(var(--row-edge) + 24px) 16px var(--row-edge);
+  border-radius: var(--group);
+}
+.project-task-button .record-caret { flex: none; margin-top: calc(.5 * (1.5 * var(--text-title) - 12px)); opacity: 0; }
+.project-task-row:hover .record-caret, .project-task-row:focus-within .record-caret,
+.project-task-button[aria-expanded="true"] .record-caret { opacity: 1; }
+.project-task-button[aria-expanded="true"] .record-caret { color: var(--accent); }
+.project-task-menu { position: absolute; inset-block-start: 14px; inset-inline-end: var(--row-edge); opacity: 0; }
+.project-task-row:hover .project-task-menu, .project-task-row:focus-within .project-task-menu { opacity: 1; }
+.project-task-summary { display: grid; gap: 8px; color: var(--reading-ink); font-size: var(--text-reading); }
+.project-task-summary strong, .project-task-closed strong { color: var(--ink); font-size: var(--text-title); font-weight: 550; }
+.project-task-date, .project-open-questions, .project-context-note, .project-evidence-link, .project-earlier { font-size: var(--text-meta); }
+.project-open-questions { display: grid; gap: 8px; margin-block-start: 4px; color: var(--muted); }
+.project-open-question { display: flex; align-items: baseline; gap: 8px; }
+.project-open-question svg { flex: none; }
+.project-task-closed { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; padding: 16px var(--row-edge); font-size: var(--text-meta); }
+.project-task-closed strong { flex: 1 1 auto; }
+.project-task-story { padding: 0 var(--row-edge) 16px; margin-inline-start: 16px; }
+.project-task-story > .link { font-size: var(--text-meta); margin-block-start: 12px; }
+.project-context-note { margin-block-start: 8px; }
+.project-earlier { margin-block-start: 12px; }
+.project-dialog-back { margin-inline-end: auto; }
+
+.grouped-activities { margin-block: 16px 24px; }
+.day-heading { font: 400 var(--text-title)/1.5 var(--serif); color: var(--ink); margin-block-end: 4px; }
+.day-heading span { margin-inline-start: 4px; color: var(--muted); font: 400 var(--text-meta)/1.5 var(--sans); }
+.project-section > .grouped-activities, .story-updates .grouped-activities { margin-block: 0; }
+.story-updates .grouped-activities + .grouped-activities { margin-block-start: 28px; }
+@media (hover: none), (forced-colors: active) {
+  .project-task-menu { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .project-task-button .record-caret { transition: none; }
+}

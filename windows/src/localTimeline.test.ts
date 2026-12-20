@@ -3,7 +3,7 @@ import drafts from "../../schema/fixtures/day-drafts.json";
 import type { DayView, TimelineItem } from "./backendTypes";
 import { localDayBounds, toDayKey } from "./dates";
 import { activityKey, canonicalRange, groupTimelineDays, readLocalActiveDays, readLocalTimeline, recordTimelineFocus } from "./localTimeline";
-import { withoutShown } from "./projectPaging";
+import { withoutShown } from "./projects/projectPaging";
 
 const previousZone = process.env.TZ;
 afterEach(() => {
@@ -72,6 +72,26 @@ test("a whole-day overview follows the same midnight across the international da
     activeDays: async month => ({ dates: month === "2026-11" ? [saved.date] : [] }),
     latestRecordDay: async () => null, signal: new AbortController().signal,
   })).toEqual(["2026-12-01"]);
+});
+
+test("only the exact local diary or a contributing live draft can supply failure metadata", async () => {
+  process.env.TZ = "Asia/Taipei";
+  const date = "2026-12-03", next = "2026-12-04";
+  const foreign = page(next, "2026-12-05", "+09:00", []);
+  foreign.failed = true;
+  foreign.detail!.cutoff = "2026-12-04T00:05:00+09:00";
+  const read = (pages: DayView[]) => readLocalTimeline(date, {
+    ...backend(pages), now: Date.parse("2026-12-04T00:10:00+09:00"),
+  });
+  expect(await read([foreign])).toMatchObject({ rows: [], failed: false, reviewed: false, cutoff: undefined });
+  foreign.drafts = [item("draft", "2026-12-04T00:05:00+09:00")];
+  expect(await read([foreign])).toMatchObject({ failed: true, reviewed: false, cutoff: undefined });
+
+  const exact = page(date, next, "+08:00", []);
+  exact.failed = true;
+  exact.detail!.cutoff = "2026-12-03T21:00:00+08:00";
+  foreign.drafts = [];
+  expect(await read([exact, foreign])).toMatchObject({ rows: [], failed: true, reviewed: true, cutoff: exact.detail!.cutoff });
 });
 
 test("the Hub's current draft can be on the viewer's yesterday and expires in the offline cache", async () => {

@@ -88,12 +88,12 @@ struct TimelineSearchPage: View {
       VStack(alignment: .leading, spacing: 12) {
         VStack(alignment: .leading, spacing: 4) {
           searchField
-          if showsAsk {
-            SearchAskRow(query: query, armed: askArmed(result), busy: asking.busy) { askQuestion() }
+          if showsAsk(scope) {
+            SearchAskRow(query: query, armed: askArmed(result, scope: scope), busy: asking.busy, allowsAsk: scope.allowsAsk) { askQuestion() }
               .transition(.opacity)
           }
         }
-        .animation(Motion.quick, value: showsAsk)
+        .animation(Motion.quick, value: showsAsk(scope))
         filterBar(result)
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
@@ -195,6 +195,7 @@ struct TimelineSearchPage: View {
         }
         .pickerStyle(.inline).labelsHidden()
       } label: { FilterChipLabel(title: options.first { $0.source == filter.source }?.name ?? L10n.source, active: filter.source != nil) }
+      SearchProjectChip(projects: store.projects, project: $reading.filter.project)
       // 有了重点才出现；开着时一直在，否则删掉最后一个重点后筛选还在、开关却没了，结果一直是空的。
       if reading.hasMarks || reading.markedOnly {
         Button { reading.markedOnly.toggle() } label: {
@@ -203,10 +204,7 @@ struct TimelineSearchPage: View {
         .accessibilityAddTraits(reading.markedOnly ? .isSelected : [])
       }
       if filter.isActive || reading.markedOnly {
-        Button(L10n.text(zh: "清除筛选", en: "Clear filters")) {
-          reading.filter = .init()
-          reading.markedOnly = false
-        }
+        Button(L10n.text(zh: "清除筛选", en: "Clear filters"), action: reading.clearFilters)
         .foregroundStyle(Palette.muted).font(.system(size: TextSize.meta)).padding(.leading, 4)
       }
     }
@@ -360,7 +358,7 @@ struct TimelineSearchPage: View {
     case .return:
       // 一条都没搜到时“问一问”那一行是选中的，回车就问。
       guard let at else {
-        guard askArmed(result) else { return .ignored }
+        guard askArmed(result, scope: askScope) else { return .ignored }
         askQuestion()
         return .handled
       }
@@ -468,10 +466,11 @@ struct TimelineSearchPage: View {
     loading = true
     loadError = nil
     defer { if id == request { loading = false } }
+    let dataSource = store.dataSource
     do {
       let batch = try await TimelineSearchBatch.read(previous: previous, hasText: !text.isEmpty,
-        timeline: { try await segmentPage(text, filter: filter, cursor: $0) },
-        records: { try await recordPage(text, filter: filter, cursor: $0) })
+        timeline: { try await TimelineSearchBatch.segmentPage(text, filter: filter, cursor: $0, using: dataSource) },
+        records: { try await TimelineSearchBatch.recordPage(text, filter: filter, cursor: $0, using: dataSource) })
       guard current() else { return }
       // 每天要不要标项目名，要看那一整天的段，得把那几天的时间线都读一遍；后台一次只处理一个请求，结果跨十几天时要多等好几秒
       // （2026-12-07 实测 4 秒）。所以先用搜到的段判断、马上给结果，没把握的那几天读完再补上项目名。
@@ -488,7 +487,6 @@ struct TimelineSearchPage: View {
       // 新命中到达时直接读，追加结果仍在原位淡入。
       withAnimation(previous == nil ? nil : Motion.standard) { reading.result = next }
       guard !unsure.isEmpty else { return }
-      let dataSource = store.dataSource
       labeling = Task {
         var more = Set<String>()
         // 只认结果本身：切到“只看重点”再切回来，结果原样留着，项目名接着补。
@@ -509,45 +507,23 @@ struct TimelineSearchPage: View {
     }
   }
 
-  private func segmentPage(_ text: String, filter: TimelineSearchReading.Filter, cursor: String?) async throws -> HubAPI.TimelineResult {
-    let calendar = Calendar.current
-    // 后台按使用日翻页，和本机日期最多差一天，所以两头各多取一天，再按本机日期筛。
-    let newest = filter.days.flatMap { calendar.date(byAdding: .day, value: 2, to: $0.upperBound) }.map { TimelineDay.key($0) }
-    let oldest = filter.days.flatMap { calendar.date(byAdding: .day, value: -1, to: $0.lowerBound) }.map { TimelineDay.key($0) }
-    var page = try await store.dataSource.timeline(query: text, before: cursor ?? newest)
-    guard filter.isActive else { return page }
-    while true {
-      let days = page.days.map { HubAPI.TimelineResult.Day(date: $0.date, items: $0.items.filter { filter.matches($0) }) }.filter { !$0.items.isEmpty }
-      let next = oldest.flatMap { oldest in page.days.last.map { $0.date < oldest } } == true ? nil : page.nextCursor
-      guard days.isEmpty, let next else { return .init(days: days, nextCursor: next) }
-      try Task.checkCancellation()
-      page = try await store.dataSource.timeline(query: text, before: next)
-    }
-  }
-
-  private func recordPage(_ text: String, filter: TimelineSearchReading.Filter, cursor: String?) async throws -> RecordPage {
-    var q = HubAPI.RecordQuery()
-    filter.apply(to: &q)
-    q.q = text.isEmpty ? nil : text
-    q.limit = 50
-    q.body = true
-    return try await store.dataSource.records(q, cursor: cursor)
-  }
-
   /// 搜索框下面的“问一问”：有词就出现；这一句已经问过、回答就在下面时不再重复。
-  private var showsAsk: Bool { !query.isEmpty && asking.turns.first?.question != query }
+  private func showsAsk(_ scope: AskScope) -> Bool {
+    !query.isEmpty && (asking.scope != scope || asking.turns.first?.question != query)
+  }
 
   /// 这一句搜完一条都没有：“问一问”选中，回车就问（2026-12-11 用户确认）。有结果时它不抢回车。
-  private func askArmed(_ result: Results?) -> Bool {
-    guard showsAsk, !reading.markedOnly, !loading, loadError == nil, picked == nil,
+  private func askArmed(_ result: Results?, scope: AskScope) -> Bool {
+    guard showsAsk(scope), !loading, loadError == nil, picked == nil,
           let result, result.query == query, result.filter == reading.filter else { return false }
-    return result.noMatches
+    return scope.armsAsk(hasNoMatches: result.noMatches)
   }
 
   private func askQuestion() {
-    guard !query.isEmpty, !asking.busy else { return }
+    let scope = askScope
+    guard scope.allowsAsk, !query.isEmpty, !asking.busy else { return }
     picked = nil
-    asking.ask(query, followUp: false, scope: askScope, api: store.api)
+    asking.ask(query, followUp: false, scope: scope, api: store.api)
   }
 
   /// 和点搜索结果一样：切到那天的详细档，展开并定位那条记录的那一版。
@@ -619,12 +595,13 @@ enum SearchDays {
   }
 }
 
-/// 搜索框下面的一整行：把整句交给 AI 查原话作答。问问不受日期和来源筛选影响，所以排在筛选上面。
+/// 搜索框下面的一整行：把整句交给 AI 查原话作答。
 /// 选中（一条都没搜到，回车就是问）时和其他选中行一样铺主题色浅底、提示回车；平时提示 ⌘↩。
 struct SearchAskRow: View {
   let query: String
   let armed: Bool
   let busy: Bool
+  let allowsAsk: Bool
   let action: () -> Void
   @Environment(\.viewerAccent) private var accent
   @State private var hovering = false
@@ -636,21 +613,43 @@ struct SearchAskRow: View {
         (Text(AskText.askPrefix).foregroundStyle(Palette.muted) + Text(query).foregroundStyle(Palette.ink))
           .font(.system(size: TextSize.reading)).lineLimit(1).truncationMode(.tail)
         Spacer(minLength: 12)
-        Text(armed ? "↩" : "⌘↩").font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
-          .accessibilityHidden(true)
+        if allowsAsk {
+          Text(armed ? "↩" : "⌘↩").font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
+            .accessibilityHidden(true)
+        }
       }
       .padding(.horizontal, 12).frame(minHeight: 32)
-      .background(armed ? accent.opacity(0.13) : hovering ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+      .background(armed ? accent.opacity(0.13) : hovering && allowsAsk ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .keyboardShortcut(.return, modifiers: .command)
-    .disabled(busy)
+    .disabled(busy || !allowsAsk)
     .hoverState($hovering)
-    .help(L10n.text(zh: "整句提问，回答附原话出处", en: "Ask in a full sentence; answers cite original records"))
+    .help(allowsAsk ? L10n.text(zh: "整句提问，回答附原话出处", en: "Ask in a full sentence; answers cite original records") : AskText.scopeProject)
     .accessibilityLabel(AskText.askPrefix + query)
     .accessibilityAddTraits(armed ? .isSelected : [])
     .animation(Motion.quick, value: armed)
+  }
+}
+
+struct SearchProjectChip: View {
+  let projects: [Project]
+  @Binding var project: String?
+
+  var body: some View {
+    if !projects.isEmpty {
+      let (recent, older) = Project.byRecency(projects, now: .now)
+      Menu {
+        Picker(L10n.project, selection: $project) {
+          Text(L10n.text(zh: "全部项目", en: "All projects")).tag(String?.none)
+          ForEach(recent + older) { Text($0.name).tag(String?.some($0.id)) }
+        }
+        .pickerStyle(.inline).labelsHidden()
+      } label: {
+        FilterChipLabel(title: projects.first { $0.id == project }?.name ?? L10n.project, active: project != nil)
+      }
+    }
   }
 }
 

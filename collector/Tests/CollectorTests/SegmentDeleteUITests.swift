@@ -84,6 +84,22 @@ private struct Example: Decodable {
 }
 
 @Suite @MainActor struct SegmentDeleteUITests {
+  @Test func previewAndReceiptDistinguishNamesakesWithoutChangingTargets() throws {
+    let request = try Example.read().preview().commit.request
+    let names = ["win-aaaa2222": "会议室", "win-bbbb2222": "会议室"]
+    let targets = names.keys.sorted().reversed()
+    let preview = CutPreviewReply(op: request.op, state: "preview", planMac: "test", cut: [1, 2],
+      copies: targets.map { .init(target: $0, role: "viewer") }, targets: [], ready: true, devices: names)
+    let plan = CutSnapshot(preview, request: request, rows: [])
+    let receipt = CutStatusReply(op: request.op, state: "committed",
+      delivery: targets.map { .init(target: $0, role: "viewer", phase: "cleaned", error_code: nil) },
+      ready: true, devices: names)
+    #expect(plan.commit.request == request)
+    #expect(plan.copies.map(\.name) == ["2 · 会议室", "1 · 会议室"])
+    #expect(receipt.deliveries.map(\.device) == plan.copies)
+    #expect(plan.copies.map(\.target) == Array(targets))
+  }
+
   private func render(_ host: CutHost, _ state: String) throws {
     let folder = rootURL.appendingPathComponent(".t3-dispatch/u-shots")
     guard FileManager.default.fileExists(atPath: folder.path) else { return }

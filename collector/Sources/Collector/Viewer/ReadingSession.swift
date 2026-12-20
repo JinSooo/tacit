@@ -391,7 +391,8 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
     /// 两端各是当天的起点，都算在内；nil 是不限日期。
     var days: ClosedRange<Date>?
     var source: String?
-    var isActive: Bool { days != nil || source != nil }
+    var project: String?
+    var isActive: Bool { days != nil || source != nil || project != nil }
 
     func apply(to query: inout HubAPI.RecordQuery) {
       query.from = days.map { ViewerTime.dayQuery($0.lowerBound).from }
@@ -399,9 +400,10 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
       query.source = source
     }
 
-    /// 活动段按开始的那天和引用到的来源筛。
+    /// 活动段按开始的那天、引用到的来源和所属项目筛。
     func matches(_ item: DayDiary.Item, calendar: Calendar = .current) -> Bool {
       if let source, !item.sources.contains(source) { return false }
+      if let project, item.projectId != project { return false }
       guard let days else { return true }
       return item.start.map { days.contains(calendar.startOfDay(for: $0)) } ?? false
     }
@@ -409,6 +411,10 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
 
   var filter = Filter()
   var markedOnly = false
+  func clearFilters() {
+    filter = .init()
+    markedOnly = false
+  }
   /// 有没有标过重点原话，只用来决定“只看重点”出不出现，不留内容。
   var hasMarks = false
   struct Results {

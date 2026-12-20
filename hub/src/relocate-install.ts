@@ -1,10 +1,13 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { tacitCommand } from "./agent-cli/launcher.ts";
 import { agentStatus, antigravityConfig, antigravityHooks, cliConfigFile, codexApprovals, FILE_TOOLS, fileToolTargets, isLegacySessionStartHook, LEGACY_SERVER, mcpEntry, SERVER, ownsMcpEntry, refreshAgentSkill, SKILL_TOOLS, saveConnectionPlan, startsLike, upgradeDshFile, type AgentTool } from "./agents-install.ts";
-import { linkCommand } from "./command-link.ts";
+import { linkCommand, unlinkCommand } from "./command-link.ts";
+import { patchJsonConfig, withoutBom } from "./windows-agents.ts";
 import { windowsEnvValue } from "./windows-env.ts";
+import { dataDirOf } from "./hub-json.ts";
+import { publishPrivateFile } from "./file-operations.ts";
 
 const tomlKey = (key: string) => /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key);
 /** 把 Codex 配置里 [mcp_servers.record-anything…] 各段的表头改成 tacit，其余文本原样保留；多行字符串里的同形文字不动。 */
@@ -42,9 +45,11 @@ type MigrationCategory = "agent_config_read_failed" | "agent_config_invalid_json
   | "agent_config_migration_failed" | "agent_config_write_failed" | "agent_config_no_tacit_entry" | "agent_skill_refresh_failed"
   | "agent_command_link_failed";
 
+// Windows editors may leave a byte order mark, which the parsers refuse.
 function parseToml(text: string) {
-  return Bun.TOML.parse(text) as any;
+  return Bun.TOML.parse(withoutBom(text)) as any;
 }
+const parseJson = (text: string) => JSON.parse(withoutBom(text));
 
 /**
  * 仅迁移本应用已有的 AI 连接。同一工具的几份配置要么全部迁移、要么都不动（避免半迁移，例如权限规则已改名而 MCP 登记还是旧名）；工具之间互不影响。
@@ -55,6 +60,7 @@ export function relocateInstall(
   options: { windows?: boolean; env?: NodeJS.ProcessEnv; antigravitySkill?: boolean } = {},
 ) {
   const windows = options.windows ?? false;
+  if (windows) bun = win32.resolve(bun);
   const cli = windows ? win32.resolve(runtime, "hub/src/cli.ts") : join(resolve(runtime), "hub/src/cli.ts");
   const updated: string[] = [];
   const toolEnv = {
@@ -94,13 +100,14 @@ export function relocateInstall(
     ...cliFiles("claude-code").map((file): [string, AgentTool, boolean] => [file, "claude-code", true]),
     [antigravityConfig, "antigravity", true], [desktop, "claude-desktop", true],
   ];
-  // Windows 上没有这几个工具的自动连接。
-  if (!windows) for (const tool of FILE_TOOLS) for (const { file, yaml } of fileToolTargets(tool, home, toolEnv, true)) {
-    if (yaml) migrate(tool, file, text => text, (_, before) => upgradeDshFile(file, before, cli, bun));
+  for (const tool of FILE_TOOLS) for (const { file, yaml } of fileToolTargets(tool, home, toolEnv, true)) {
+    if (yaml) migrate(tool, file, text => text, (_, before) => upgradeDshFile(file, before, cli, bun, windows));
     else files.push([file, tool, true]);
   }
+  // On Windows only the changed values are rewritten, so the byte order mark, line endings and spacing stay.
+  const saved = (data: any, before: string) => windows ? patchJsonConfig(before, parseJson(before), data) : JSON.stringify(data, null, 2) + "\n";
   for (const [relative, tool, mcp] of files) {
-    migrate(tool, relative, JSON.parse, (data, before) => {
+    migrate(tool, relative, parseJson, (data, before) => {
       let changed = false;
       if (mcp) {
         // 旧服务名 record-anything 改成 tacit，保留在原来的位置。
@@ -134,10 +141,10 @@ export function relocateInstall(
           changed = true;
         }
       }
-      return changed ? JSON.stringify(data, null, 2) + "\n" : before;
+      return changed ? saved(data, before) : before;
     });
   }
-  migrate("antigravity", antigravityHooks, JSON.parse, (data, before) => {
+  migrate("antigravity", antigravityHooks, parseJson, (data, before) => {
     const group = data?.[SERVER], hooks = group?.SessionStart;
     if (!Array.isArray(hooks) || !hooks.some(oldHook)) return before;
     const kept = hooks.filter((hook: any) => !oldHook(hook));
@@ -146,7 +153,7 @@ export function relocateInstall(
       delete group.SessionStart;
       if (!Object.keys(group).some(key => key !== "enabled")) delete data[SERVER];
     }
-    return JSON.stringify(data, null, 2) + "\n";
+    return saved(data, before);
   });
   // 2026-11-27 新加的 project 补上免确认规则；其余工具的规则用户可能特意删过，不动。
   const withApprovals = (file: string, text: string) => owns(parseToml(text).mcp_servers?.[SERVER], "codex")
@@ -184,16 +191,25 @@ export function relocateInstall(
     }
   }
   const env = { ...toolEnv, repo: runtime, bun };
-  const connected = windows ? [] : agentStatus(env).filter(tool => tool.connected).map(tool => tool.id);
+  const connected = agentStatus(env).filter(tool => tool.connected).map(tool => tool.id);
+  const command = tacitCommand(runtime, env.platform);
+  const upgradeMarker = windows && command ? join(dataDirOf(toolEnv.variables, "win32", home), "agent-command-skill-v1") : null;
   for (const tool of SKILL_TOOLS) {
     try {
-      const file = refreshAgentSkill(tool, home, env, tool === "antigravity" && !!options.antigravitySkill && connected.includes(tool));
+      const firstUpgrade = tool === "antigravity" && upgradeMarker && !existsSync(upgradeMarker);
+      const upgrade = tool === "antigravity" && connected.includes(tool)
+        && (windows ? !!firstUpgrade : !!options.antigravitySkill);
+      const file = refreshAgentSkill(tool, home, env, upgrade);
       if (file) updated.push(file);
+      if (firstUpgrade) publishPrivateFile(upgradeMarker, "1\n");
     } catch { log("agent_skill_refresh_failed"); }
   }
   // Anyone who connected a tool before the command existed gets the short name on this upgrade.
-  try { if (connected.length) linkCommand(home, tacitCommand(runtime)); }
-  catch { log("agent_command_link_failed"); }
+  try {
+    const link = { platform: env.platform, env: env.variables };
+    if (connected.length) linkCommand(home, command, link);
+    else if (windows && command) unlinkCommand(home, link);
+  } catch { log("agent_command_link_failed"); }
   return updated;
 }
 if (import.meta.main) {

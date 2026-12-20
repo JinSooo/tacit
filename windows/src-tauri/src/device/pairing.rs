@@ -293,13 +293,25 @@ pub fn computer_name() -> String {
 }
 
 /// Execute pairing against a remote Hub (`admin` invite required for whole-machine switch).
-/// Tries direct candidates first (`manual_addr`, then `invitation.addrs`); falls back to
+/// Tries direct candidates first, then falls back to
 /// temporary `invitation.relay` mailbox when no direct address is reachable.
 pub async fn pair_with_invitation(
     invitation: &ParsedInvitation,
     manual_addr: Option<&str>,
     expected_hub_id: Option<&str>,
     device_name: &str,
+) -> Result<PairedTarget, PairingError> {
+    pair_with_key(invitation, manual_addr, None, expected_hub_id, device_name, DeviceKeyPair::generate(), || {}).await
+}
+
+pub(super) async fn pair_with_key(
+    invitation: &ParsedInvitation,
+    manual_addr: Option<&str>,
+    last_origin: Option<&str>,
+    expected_hub_id: Option<&str>,
+    device_name: &str,
+    device_keys: DeviceKeyPair,
+    mailbox_delivered: impl FnOnce(),
 ) -> Result<PairedTarget, PairingError> {
     if invitation.role != "admin" {
         return Err(PairingError::RequiresAdminInvite);
@@ -314,7 +326,6 @@ pub async fn pair_with_invitation(
         None => None,
     };
 
-    let device_keys = DeviceKeyPair::generate();
     let nonce = random_nonce_base64url();
     let plaintext = RequestPlaintext {
         op: "pair".into(),
@@ -331,17 +342,17 @@ pub async fn pair_with_invitation(
         .map_err(|_| PairingError::TransportFailed)?;
 
     let mut candidates = Vec::new();
-    if let Some(ref manual) = normalized_manual {
-        candidates.push(manual.clone());
-    }
-    for addr in &invitation.addrs {
-        if !candidates.contains(addr) {
-            candidates.push(addr.clone());
+    let discovered = super::discovery::browse(&invitation.hub_id).await;
+    let addresses = last_origin.into_iter().chain(invitation.addrs.iter().map(String::as_str))
+        .chain(discovered.iter().map(String::as_str)).chain(normalized_manual.as_deref());
+    for address in addresses {
+        if !candidates.contains(&address) {
+            candidates.push(address);
         }
     }
 
     // 1. Direct candidates first.
-    for origin in &candidates {
+    for origin in candidates {
         if !probe_hello(origin, &invitation.hub_id).await {
             continue;
         }
@@ -369,7 +380,7 @@ pub async fn pair_with_invitation(
             &opened.body,
             invitation,
             PairedChannel::Direct {
-                origin: origin.clone(),
+                origin: origin.to_owned(),
             },
             normalized_manual,
             device_keys,
@@ -396,6 +407,7 @@ pub async fn pair_with_invitation(
         return Err(PairingError::Unreachable);
     }
 
+    mailbox_delivered();
     // Poll pair-down for the encrypted reply matching `nonce`.
     let down_url = format!(
         "{}/v1/spaces/{}/boxes/{}/messages/{}",
@@ -417,11 +429,10 @@ pub async fn pair_with_invitation(
                     .json::<ResponseEnvelope>()
                     .await
                     .map_err(|_| PairingError::InvalidReceipt)?;
-                // Best-effort delete reply from temporary pair-down mailbox.
-                let _ = client.delete(&down_url).bearer_auth(&relay.token).send().await;
                 let opened =
                     open_response(&resp_env, &device_keys, &invitation.hub_pk_bytes, &nonce)
                         .map_err(|_| PairingError::InvalidReceipt)?;
+                let _ = client.delete(&down_url).bearer_auth(&relay.token).send().await;
                 return parse_pair_receipt(
                     opened.status,
                     &opened.body,

@@ -128,6 +128,7 @@ struct RootView: View {
     .task {
       while !Task.isCancelled {
         await store.refreshShared()
+        await store.refreshDeviceNamesIfNeeded()
         await WindowVisibility.pause(.seconds(60))
       }
     }

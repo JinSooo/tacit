@@ -10,7 +10,7 @@ public enum TimelineDisplayRow<Element> {
 
 extension TimelineDisplayRow: Equatable where Element: Equatable {}
 
-/// 零碎段折叠和专注块的显示规则，两端共用样例 schema/fixtures/timeline-quiet-focus.json（Windows 已冻结，不实现）。
+/// 零碎段折叠和专注块的显示规则，Mac、Windows 和 Android 共用样例 schema/fixtures/timeline-quiet-focus.json。
 public enum TimelineFold {
   /// 按开始时刻从早到晚排，同一时刻保持输入顺序；相邻两段及以上的零碎段折成一行，
   /// 中间夹着专注块或普通段就断开；单独一段零碎内容照常显示但淡显；专注块独占一行、不折叠。

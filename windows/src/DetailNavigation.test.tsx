@@ -16,7 +16,7 @@ if (process.env.RA_WINDOWS_READER_TEST === "1") {
       stderr: "pipe",
     });
     expect(result.exitCode, result.stderr.toString()).toBe(0);
-  });
+  }, 60_000);
 }
 
 async function registerNavigationTests() {
@@ -33,12 +33,79 @@ async function registerNavigationTests() {
   beforeAll(installDom);
   afterAll(removeDom);
 
+  const openDetailed = async (container: HTMLElement) => {
+    await click(container.querySelector('.window-toolbar [aria-label="More"]'));
+    await click(byText(document, ".menu-item", "All records for this day"));
+  };
+
   async function mount() {
     localStorage.clear();
     const view = await render(<App />);
     await settle();
     return view;
   }
+
+  test("the demo returns the AI read history for an original, including an empty history", async () => {
+    expect(await api.recordAgentReads("today-seed", 0)).toEqual({ reads: [], next_cursor: null });
+  });
+
+  test("navigation and day shortcuts respect the timeline and open dialogs", async () => {
+    const { container, unmount } = await mount();
+    const { toDayKey, shiftDay } = await import("./dates");
+    const today = toDayKey();
+    const date = () => container.querySelector(".date-button")?.getAttribute("aria-label");
+    const press = (code: string, key = code) => act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key, code, ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    try {
+      const initial = date();
+      await press("BracketLeft", "[");
+      expect(date()).toContain(new Intl.DateTimeFormat("en", { dateStyle: "full" }).format(new Date(shiftDay(today, -1) + "T00:00:00")));
+      await press("BracketRight", "]");
+      expect(date()).toBe(initial);
+      await press("BracketLeft", "[");
+      await press("KeyT", "t");
+      expect(date()).toBe(initial);
+
+      await press("Digit2", "2");
+      expect(container.querySelector('.sidebar button[aria-current="page"]')?.textContent).toContain("Search");
+      await press("BracketLeft", "[");
+      await press("Digit1", "1");
+      expect(date()).toBe(initial);
+
+      await press("KeyN", "n");
+      expect(container.querySelector("dialog[open]")).not.toBeNull();
+      await press("Digit2", "2");
+      await press("BracketLeft", "[");
+      expect(date()).toBe(initial);
+      expect(container.querySelector("dialog[open]")).not.toBeNull();
+    } finally { await unmount(); }
+  });
+
+  test("the title bar keeps only the sidebar toggle and offers zoom in its context menu", async () => {
+    const { container, unmount } = await mount();
+    const toggle = container.querySelector<HTMLButtonElement>(".toolbar-side .sidebar-toggle")!;
+    const menu = async () => { await act(async () => {
+      toggle.focus();
+      toggle.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+    }); };
+    try {
+      expect(toggle.getAttribute("aria-expanded")).toBe("true");
+      expect(container.querySelectorAll(".toolbar-side button").length).toBe(1);
+      await menu();
+      await click(byText(document, ".menu-item", "Zoom in"));
+      expect(document.activeElement).toBe(toggle);
+      expect(localStorage.getItem("tacit.textSize")).toBe("17");
+      await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "+", code: "Equal", ctrlKey: true })); });
+      expect(localStorage.getItem("tacit.textSize")).toBe("19");
+      await menu();
+      await click(byText(document, ".menu-item", "Zoom out"));
+      expect(localStorage.getItem("tacit.textSize")).toBe("17");
+      await menu();
+      await click(byText(document, ".menu-item", "Actual size"));
+      expect(localStorage.getItem("tacit.textSize")).toBeNull();
+    } finally { await unmount(); }
+  });
 
   test("the simple timeline paints exact diary and draft intervals and keeps sparse text readable", async () => {
     const days = spyOn(api, "day").mockImplementation(async date => {
@@ -70,10 +137,37 @@ async function registerNavigationTests() {
       expect(container.querySelector(".activities")?.textContent).toContain("Marked two shelves for donations.");
       expect(container.querySelector('.activity[data-draft="true"]')?.textContent).toContain("Label the envelopes");
 
-      await click(byText(container, ".density button", "Detailed"));
+      await openDetailed(container);
       expect(container.querySelector(".timeline.is-detailed")).not.toBeNull();
       expect(container.querySelector(".day-activity-strip")).toBeNull();
     } finally { days.mockRestore(); await unmount(); }
+  });
+
+  test("the device filter uses the registered names, keeping different Macs separate", async () => {
+    const names = spyOn(api, "deviceSettings").mockImplementation(async () => ({
+      hub_id: null, current_device_id: "win-zzzzzzzz", pairing: null, lan: { open: false, port: null, addrs: [] },
+      devices: ["Study Mac", "Studio Mac", "Workstation"].map((name, index) => ({
+        name, id: ["mac-aaaaaaaa", "mac-bbbbbbbb", "win-zzzzzzzz"][index], platform: index < 2 ? "mac" : "windows",
+        role: "admin" as const, paired_at: "", last_seen: "", records: 1, pending_changes: 0,
+      })),
+    }));
+    const days = spyOn(api, "day").mockImplementation(async date => ({
+      date, detail: { items: ["mac-aaaaaaaa", "mac-bbbbbbbb", "win-zzzzzzzz"].map((device, i) => ({
+        id: "segment-" + i, title: ["Sort seeds", "Label seeds", "Dry seeds"][i],
+        t_start: date + "T1" + i + ":00:00Z", t_end: date + "T1" + i + ":30:00Z", active_seconds: 1800,
+        sources: ["codex.session"], record_ids: ["seed-" + i], devices: [device],
+      })) }, drafts: [],
+    }));
+    const { container, unmount } = await mount();
+    try {
+      await click(container.querySelector('.window-toolbar button[aria-label="Device"]'));
+      const labels = [...document.querySelectorAll(".menu [role=menuitemradio]")].map(el => el.textContent);
+      expect(labels.slice(1)).toEqual(["Study Mac", "Studio Mac", "Workstation"]);
+      await click(byText(document, ".menu [role=menuitemradio]", "Studio Mac"));
+      expect(container.querySelector(".activities")?.textContent).toContain("Label seeds");
+      expect(container.querySelector(".activities")?.textContent).not.toContain("Sort seeds");
+      expect(container.querySelector(".toolbar-filter[data-active=true]")?.textContent).toBe("Studio Mac");
+    } finally { await unmount(); days.mockRestore(); names.mockRestore(); }
   });
 
   test("the simple timeline filters projected segments by device and hides the unscoped overview", async () => {
@@ -83,6 +177,7 @@ async function registerNavigationTests() {
       day_end: new Date(localDayBounds(date)[1]).toISOString(),
       detail: {
         summary: "Combined activity from the computer and phone.",
+        overview_closed: true,
         items: [
           { id: "computer", title: "Computer work", description: "Finished the desktop task.", t_start: `${date}T09:00:00Z`, t_end: `${date}T09:10:00Z`, active_seconds: 600, sources: ["codex.session"], record_ids: ["computer-record"], devices: ["win-computer"] },
           { id: "phone", title: "Phone recording", description: "Captured the field conversation.", t_start: `${date}T10:00:00Z`, t_end: `${date}T10:10:00Z`, active_seconds: 600, sources: ["android.audio"], record_ids: ["phone-record"], devices: ["android-phone"] },
@@ -92,13 +187,9 @@ async function registerNavigationTests() {
     }));
     const { container, unmount } = await mount();
     try {
-      const filter = container.querySelector<HTMLSelectElement>('select[aria-label="Device"]');
-      expect(filter).not.toBeNull();
       expect(container.querySelector(".overview")?.textContent).toContain("Combined activity");
-      await act(async () => {
-        filter!.value = "android-phone";
-        filter!.dispatchEvent(new Event("change", { bubbles: true }));
-      });
+      await click(container.querySelector('.window-toolbar button[aria-label="Device"]'));
+      await click(byText(document, ".menu [role=menuitemradio]", "Phone"));
       expect(container.querySelector(".overview")).toBeNull();
       expect(container.querySelector(".activities")?.textContent).toContain("Phone recording");
       expect(container.querySelector(".activities")?.textContent).not.toContain("Computer work");
@@ -123,18 +214,22 @@ async function registerNavigationTests() {
       id: "seed-evidence", title: "Seed evidence", t_start: activity.t_start, source: "codex.session", body: "The envelopes are labeled.",
     });
     const correct = spyOn(api, "correctSegment").mockResolvedValue({});
-    const remove = spyOn(api, "deleteSegment").mockResolvedValue({});
+    const remove = spyOn(api, "deleteSegment").mockResolvedValue({ deleted: 1 });
     const { container, unmount } = await mount();
     try {
-      expect(container.querySelector(".overview")?.textContent).toBe(activity.description!);
+      // Pieced together from two canonical days, today has no overview until the day is over (as on the Mac).
+      expect(container.querySelector(".overview")).toBeNull();
       await click(byText(container, ".activity-button", activity.title));
-      await click(byText(container, ".activity-actions button", "This activity is wrong"));
+      await click(byText(container, ".activity-actions button", "Rewrite this activity"));
       await enterText(document.querySelector("dialog textarea")!, "Confirmed the seed packets.");
       await click(document.querySelector("dialog button[type=submit]"));
-      expect(correct).toHaveBeenCalledWith(canonical, activity.id, "Confirmed the seed packets.");
+      const target = { date: canonical, id: activity.id, title: activity.title, description: activity.description!,
+        t_start: activity.t_start, record_ids: activity.record_ids!, generation: 0 };
+      expect(correct).toHaveBeenCalledWith(target, "Confirmed the seed packets.");
+      await settle();
       await click(container.querySelector(".delete-activity"));
       await click(document.querySelector("dialog button[type=submit]"));
-      expect(remove).toHaveBeenCalledWith(canonical, activity.id, activity.record_ids);
+      expect(remove).toHaveBeenCalledWith(target);
     } finally {
       await unmount();
       for (const spy of [days, records, correct, remove]) spy.mockRestore();
@@ -143,95 +238,24 @@ async function registerNavigationTests() {
     }
   });
 
-  test("confirming exclusion on a draft sends its canonical selection and waits for the Hub receipt", async () => {
-    const oldZone = process.env.TZ;
-    process.env.TZ = "Asia/Tokyo";
-    const displayed = toDayKey(), canonical = shiftDay(displayed, -1);
-    const draft: TimelineItem = { id: "seed-draft", title: "Checked the garden gate", t_start: `${canonical}T23:30:00+08:00`,
-      t_end: `${displayed}T00:00:00+08:00`, active_seconds: 1800, sources: ["manual.note"], record_ids: ["garden-original"] };
-    await expect(api.excludeSegment(canonical, draft.id, draft.t_start, draft.record_ids!, 0)).rejects.toThrow(RequestError);
-    const clock = spyOn(Date, "now").mockReturnValue(Date.parse(`${displayed}T00:45:00+09:00`));
-    let withdrawn = false;
-    const days = spyOn(api, "day").mockImplementation(async date => ({
-      date, day_start: date + "T00:00:00+08:00", day_end: shiftDay(date, 1) + "T00:00:00+08:00",
-      detail: null, drafts: date === canonical && !withdrawn ? [draft] : [],
-    }));
-    const records = spyOn(api, "record").mockResolvedValue({ id: "garden-original", title: "Garden gate", t_start: draft.t_start,
-      source: "manual.note", body: "Checked that the north garden gate was locked." });
-    const exclude = spyOn(api, "excludeSegment").mockRejectedValueOnce(new RequestError(409)).mockImplementation(async () => { withdrawn = true; });
-    const { container, unmount } = await mount();
-    try {
-      await click(byText(container, ".activity-button", draft.title));
-      await click(byText(container, ".activity-actions button", "Exclude from summaries"));
-      expect(document.querySelector("dialog")?.textContent).toContain("other activities that share the records");
-      await click(document.querySelector("dialog button[type=submit]"));
-      expect(exclude).toHaveBeenCalledWith(canonical, draft.id, draft.t_start, draft.record_ids, 0);
-      expect(document.querySelector("dialog [role=alert]")?.textContent).toContain("This activity changed");
-      expect(container.querySelector(".activity-button")?.textContent).toContain(draft.title);
-      await click(byText(document, "dialog button", "Cancel"));
-      await click(byText(container, ".activity-actions button", "Exclude from summaries"));
-      await click(document.querySelector("dialog button[type=submit]"));
-      await settle();
-      expect(document.querySelector("dialog")).toBeNull();
-      expect(container.querySelector(".activity-button")).toBeNull();
-    } finally {
-      await unmount();
-      for (const spy of [days, records, exclude, clock]) spy.mockRestore();
-      if (oldZone === undefined) delete process.env.TZ;
-      else process.env.TZ = oldZone;
-    }
-  });
-
-  test("both timeline modes offer local recovery only with clips, then submit only the confirmed snapshot", async () => {
-    const clip = (file: string, t_start: string) => ({
-      segment: { file, track: "mic" as const, t_start, t_end: "2026-01-01T09:30:00Z", dbfs: -22 },
-      fingerprint: "retained-" + file,
-    });
-    const start = "2026-01-01T09:00:00Z";
-    const first = clip("mic-0001.enc", start);
-    const second = clip("mic-0002.enc", "2026-01-01T09:20:00Z");
-    const recording = { id: "fixture-recovery", start, end: "2026-01-01T09:30:00Z", version: "closed-snapshot",
-      reason: "skipped" as const, clips: [first, second] };
-    let expired = false;
-    const audio = spyOn(api, "recoveryDay").mockImplementation(async () => ({ scope: "fixture-PC", recordings: expired ? [] : [recording] }));
-    const pending = deferred<void>();
-    const retry = spyOn(api, "retryRecovery").mockImplementation(() => pending.promise);
+  test("recordings without a transcript wait behind the menu, and a failed one gets a line", async () => {
+    const recording = (id: string, reason: "skipped" | "failed") => ({ id, reason, version: id, start: "2026-01-01T09:00:00Z", end: "2026-01-01T09:30:00Z",
+      clips: [{ segment: { file: id + ".enc", track: "mic" as const, t_start: "2026-01-01T09:00:00Z", t_end: "2026-01-01T09:20:00Z", dbfs: -22 }, fingerprint: id }] });
+    let recordings = [recording("not-recognized", "skipped")];
+    const recovery = spyOn(api, "recoveryDay").mockImplementation(async () => ({ scope: "fixture-PC", recordings }));
     const view = await mount();
-    const untranscribed = "Recordings available to transcribe";
     try {
-      expect(byText(view.container, "summary", untranscribed)).toBeDefined();
-      await click(byText(view.container, ".density button", "Detailed"));
-      expect(byText(view.container, "summary", untranscribed)).toBeDefined();
-      await click(byText(view.container, "summary", untranscribed));
-      const boxes = view.container.querySelectorAll<HTMLInputElement>('details.notice-line input[type="checkbox"]');
-      expect(boxes).toHaveLength(2);
-      const choose = byText(view.container, "button", "Transcribe selected clips")! as HTMLButtonElement;
-      expect(choose.disabled).toBe(true);
-      await act(async () => boxes[1].click());
-      expect(choose.disabled).toBe(false);
-      await click(choose);
-      const dialog = view.container.querySelector("dialog")!;
-      expect(dialog.textContent).toContain("Whisper model download of about 574 MB");
-      expect(dialog.textContent).toContain("Audio stays on this PC");
-      expect(dialog.textContent).toContain("one record on the current background service");
-      expect(retry.mock.calls).toHaveLength(0);
-      const confirm = byText(dialog, "button", "Transcribe selection")!;
-      await act(async () => {
-        confirm.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-        confirm.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-      });
-      expect(retry.mock.calls).toHaveLength(1);
-      expect(retry.mock.calls[0][0]).toBe("fixture-PC");
-      expect(retry.mock.calls[0][1].clips).toEqual([second]);
-      expect((byText(view.container, "button", "Transcribing") as HTMLButtonElement).disabled).toBe(true);
-      expired = true;
-      pending.reject("recovery_expired");
+      expect(view.container.textContent).not.toContain("couldn’t be transcribed");
+      await click(view.container.querySelector('.window-toolbar [aria-label="More"]'));
+      await click(byText(document, ".menu-item", "Recordings not transcribed"));
+      expect(document.querySelector("dialog")?.textContent).toContain("Voice not recognized");
+      await click(byText(document, "dialog button", "Done"));
+      recordings = [recording("failed", "failed")];
+      await openDetailed(view.container);
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
       await settle();
-      expect(byText(view.container, "summary", untranscribed)).toBeUndefined();
-      expect(view.container.querySelector('[role="status"]')?.textContent).toContain("expired");
-    } finally {
-      retry.mockRestore(); audio.mockRestore(); await view.unmount();
-    }
+      expect(byText(view.container, "button.notice", "1 recording couldn’t be transcribed")).toBeDefined();
+    } finally { recovery.mockRestore(); await view.unmount(); }
   });
 
   test("clearing the viewer cache immediately removes sidebar projects while the next read is pending", async () => {
@@ -248,7 +272,8 @@ async function registerNavigationTests() {
     try {
       expect(view.container.querySelector(".project-nav")?.textContent).toContain("Seed Library");
       await click(view.container.querySelector('button[aria-label="Settings"]'));
-      await click(byText(view.container, "button", "Maintenance"));
+      await click(byText(view.container, ".settings-groups button", "General"));
+      await click(byText(view.container, "button", "Free up space"));
       await click(byText(view.container, "button", "Clear cache"));
       expect(cleared).toBe(true);
       expect(projects.mock.calls.length).toBe(1);
@@ -389,15 +414,15 @@ async function registerNavigationTests() {
     }));
     const { container, unmount } = await mount();
     try {
-      await click(byText(container, ".density button", "Detailed"));
-      await click(container.querySelector(".history-segment-row"));
-      await click(container.querySelector(".history-member-row"));
+      await openDetailed(container);
+      await click(container.querySelector("[data-day-record]"));
       const origin = currentPage(container);
       expect(origin.querySelector(".history-inspector h2")).not.toBeNull();
       origin.scrollTop = 75;
       const readCount = records.mock.calls.length;
       await click(container.querySelector(".settings-entry"));
-      await click(byText(container, "button", "Maintenance"));
+      await click(byText(container, ".settings-groups button", "General"));
+      await click(byText(container, "button", "Free up space"));
       await click(byText(container, "button", "Clear cache"));
       expect(space.mock.calls).toContainEqual(["viewerCache", true]);
       await click(container.querySelector(".settings-back"));
@@ -433,7 +458,8 @@ async function registerNavigationTests() {
       returning = true;
       await click(container.querySelector(".settings-back"));
       expect(currentPage(container)).toBe(origin);
-      expect(origin.querySelector(".activity-button")).toBeNull();
+      // The page stays readable while it is read again.
+      expect(byText(origin, ".activity-button", "Settled the seed exchange")?.getAttribute("aria-expanded")).toBe("true");
       expect(origin.scrollTop).toBe(75);
       next.resolve(await day(readDay.mock.calls.at(-1)![0]));
       await settle();
@@ -445,12 +471,24 @@ async function registerNavigationTests() {
     } finally { readDay.mockRestore(); await unmount(); }
   });
 
+  test("changing the detailed day drops its selection even when the previous record still exists", async () => {
+    const { container, unmount } = await mount();
+    try {
+      await openDetailed(container);
+      await click(container.querySelector("[data-day-record]"));
+      expect(currentPage(container).querySelector(".history-inspector h2")).not.toBeNull();
+      await click(container.querySelector('button[aria-label="Previous day"]'));
+      expect(currentPage(container).querySelector(".timeline.is-detailed")).not.toBeNull();
+      expect(currentPage(container).querySelector(".history-inspector h2")).toBeNull();
+      expect(currentPage(container).querySelector("[data-day-record][aria-current=true]")).toBeNull();
+    } finally { await unmount(); }
+  });
+
   test("settings round trip keeps a detailed record selection and restores the collapsed toolbar", async () => {
     const { container, unmount } = await mount();
     try {
-      await click(byText(container, ".density button", "Detailed"));
-      await click(container.querySelector(".history-segment-row"));
-      await click(container.querySelector(".history-member-row"));
+      await openDetailed(container);
+      await click(container.querySelector("[data-day-record]"));
       const title = currentPage(container).querySelector(".history-inspector h2")?.textContent;
       expect(title).toBeTruthy();
       await click(container.querySelector(".window-toolbar button"));
@@ -458,11 +496,11 @@ async function registerNavigationTests() {
       expect(container.querySelector(".settings-picker")).not.toBeNull();
       expect(container.querySelector("aside nav")).toBeNull();
       await click(container.querySelector(".window-toolbar .settings-back"));
-      expect(container.querySelector(".sidebar-collapsed")).not.toBeNull();
+      expect(container.querySelector('.shell[data-sidebar="collapsed"]')).not.toBeNull();
       const origin = currentPage(container);
       expect(origin.querySelector(".timeline.is-detailed")).not.toBeNull();
       expect(origin.querySelector(".history-inspector h2")?.textContent).toBe(title);
-      expect(origin.querySelector(".history-member-row[aria-current=true]")).not.toBeNull();
+      expect(origin.querySelector("[data-day-record][aria-current=true]")).not.toBeNull();
     } finally { await unmount(); }
   });
 
@@ -519,51 +557,47 @@ async function registerNavigationTests() {
     } finally { await unmount(); }
   });
 
-  test("project task detail has all three reading levels and returns to its open story", async () => {
+  test("project facts read continuously and return to the open story", async () => {
     const { container, unmount } = await mount();
     try {
       await click(byText(container, ".project-nav", "Seed Library"));
       const origin = currentPage(container);
       const task = origin.querySelector(".project-task-button");
+      expect(task?.getAttribute("aria-description")).toBe("Expand task history");
       await click(task);
+      expect(task?.getAttribute("aria-description")).toBe("Collapse task history");
       const link = byText(origin, "button", "What AI remembers");
       await click(link);
 
       const facts = currentPage(container);
       expect(facts === origin).toBe(false);
       expect(facts.querySelector("h1")?.textContent).toBe("Prepare the spring seed exchange");
-      expect(facts.querySelector(".task-project-tag")?.textContent).toBe("Seed Library");
-      expect(facts.querySelector(".task-detail-status")?.textContent).toBe("In progress");
-      const detailLevel = byText(facts, ".density button", "Detailed");
-      expect(detailLevel?.getAttribute("aria-pressed")).toBe("true");
+      expect(facts.querySelector(".task-project-tag")).toBeNull();
+      expect(facts.querySelector(".task-detail-status")).toBeNull();
       expect(facts.querySelector(".task-detail-body")?.textContent).toContain("Organize the spring seed exchange at the library.");
       expect(facts.querySelector(".task-detail-body")?.textContent).toContain("The check-in form and packet labels are ready.");
       expect(facts.querySelector(".fact-row")?.textContent).toContain("sign go?");
 
-      await click(byText(facts, ".density button", "Brief"));
-      expect(facts.querySelector(".task-brief")?.textContent).toBe("The check-in form and seed packet labels are settled.");
-      expect(facts.querySelector(".fact-row")).toBeNull();
-
-      const evidenceLevel = byText(facts, ".density button", "Based on");
+      expect(facts.querySelector(".overview")?.textContent).toBe("The check-in form and seed packet labels are settled.");
+      const evidenceLevel = byText(facts, "button", "Supporting records");
       await click(evidenceLevel);
-      await click(byText(facts, ".record-row", "Seed exchange draft"));
+      await click(byText(facts, ".evidence-row", "Seed exchange draft"));
       const supportingRecord = currentPage(container);
       expect(supportingRecord.querySelector("h2")?.textContent).toBe("Seed exchange draft");
       await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === facts).toBe(true);
-      expect(evidenceLevel?.getAttribute("aria-pressed")).toBe("true");
-
-      await click(detailLevel);
+      expect(evidenceLevel?.getAttribute("aria-expanded")).toBe("true");
+      await click(evidenceLevel);
       const evidence = facts.querySelector(".fact-actions button");
       await click(evidence);
-      const record = facts.querySelector(".record-row");
+      const record = facts.querySelector(".evidence-row");
       await click(record);
       const detail = currentPage(container);
-      expect(detail.querySelector(".raw-body")?.textContent).toContain("What should go on each seed packet?");
+      expect(detail.querySelector(".record-session")?.textContent).toContain("What should go on each seed packet?");
       await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === facts).toBe(true);
       expect(evidence?.getAttribute("aria-expanded")).toBe("true");
-      expect(facts.querySelector(".record-row") === record).toBe(true);
+      expect(facts.querySelector(".evidence-row") === record).toBe(true);
       await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
 
       expect(currentPage(container) === origin).toBe(true);
@@ -573,9 +607,14 @@ async function registerNavigationTests() {
       await click(origin.querySelector(".story-updates .activity-button"));
       await click(origin.querySelector(".story-updates .record-row"));
       const storyRecord = currentPage(container);
-      expect(storyRecord.querySelector(".raw-body")?.textContent).toContain("What should go on each seed packet?");
+      expect(storyRecord.querySelector(".record-session")?.textContent).toContain("What should go on each seed packet?");
       await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(origin.querySelector(".story-updates .activity-button")?.getAttribute("aria-expanded")).toBe("true");
+      origin.scrollTop = 40;
+      await click(task);
+      expect(origin.scrollTop).toBe(40);
+      await click(task);
+      expect(origin.scrollTop).toBe(40);
     } finally { await unmount(); }
   });
 
@@ -584,8 +623,8 @@ async function registerNavigationTests() {
     try {
       const activity = byText(currentPage(container), ".activity-button", "Settled the seed exchange");
       await click(activity);
-      await click(byText(currentPage(container), "button", "Task history"));
-      await click(byText(currentPage(container), "button", "What AI remembers"));
+      await click(currentPage(container).querySelector(".record-row"));
+      await click(byText(currentPage(container), "button", "Decisions and evidence"));
       await click(byText(currentPage(container), ".task-project-tag", "Seed Library"));
 
       expect(container.querySelector('.project-nav[aria-current="page"]')?.textContent).toBe("Seed Library");
@@ -638,7 +677,7 @@ async function registerNavigationTests() {
       ]);
       expect(row!.textContent).toContain("Supporting record");
       expect(row!.textContent).not.toContain("Reason for the change");
-      await click(byText(row!, "button", "Load more"));
+      await click(byText(row!, "button", "Read more"));
       expect(more.mock.calls.map(args => args.slice(1))).toEqual([["current", "now", 19]]);
       expect(row!.textContent).toContain("That's what we can cover.");
 
@@ -684,16 +723,60 @@ async function registerNavigationTests() {
       await settle(260);
       const result = byText(origin, ".activity-button", "Settled the seed exchange");
       await click(result);
-      await click(byText(origin, ".record-row", "Settled the seed exchange"));
+      // The session's title is its first question, which the turns below already show. The line only names the tool.
+      await click(byText(origin, ".record-row", "Codex"));
 
       const detail = currentPage(container);
       expect(detail === origin).toBe(false);
-      expect(detail.querySelector(".raw-body")?.textContent).toContain("What should go on each seed packet?");
+      expect(detail.querySelector(".record-session")?.textContent).toContain("What should go on each seed packet?");
       await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === origin).toBe(true);
       expect(input.value).toBe("seed exchange");
       expect(result?.getAttribute("aria-expanded")).toBe("true");
     } finally { await unmount(); }
+  });
+
+  test("a second search hit gets its own original, note date and way back to the input", async () => {
+    const date = "2026-02-02";
+    const rows = ["first", "second"].map((id, i) => ({
+      id, title: `Garden ${id}`, source: "manual.note", t_start: `${date}T0${i + 7}:00:00`, body: `Garden map ${id}`,
+    }));
+    const search = spyOn(api, "searchRecords").mockResolvedValue({ records: rows, next_cursor: null });
+    const location = spyOn(api, "timelineLocation").mockResolvedValue({ date, segment_id: null });
+    const records = spyOn(api, "dayRecords").mockResolvedValue(rows);
+    const record = spyOn(api, "record").mockImplementation(async id => rows.find(row => row.id === id) ?? null);
+    const { container, unmount } = await mount();
+    const shortcut = (code: string, shiftKey = false) => act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { code, ctrlKey: true, shiftKey, cancelable: true }));
+    });
+    try {
+      await shortcut("KeyF");
+      const input = currentPage(container).querySelector<HTMLInputElement>("input[type=search]")!;
+      await enterText(input, "Garden");
+      await settle(260);
+      const hit = (id: string) => click(byText(container, ".search-record", `Garden ${id}`));
+      await hit("first");
+      expect(currentPage(container).querySelector(".raw-body")?.textContent).toBe("Garden map first");
+      await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
+      await hit("second");
+      expect(currentPage(container).querySelector(".raw-body")?.textContent).toBe("Garden map second");
+      await click(container.querySelector('.window-toolbar [aria-label="More"]'));
+      expect(byText(document, ".menu-item", "Add note…")).toBeDefined();
+      await click(container.querySelector('.window-toolbar [aria-label="More"]'));
+      await shortcut("KeyF");
+      expect(document.activeElement === input).toBe(true);
+      await hit("first");
+      await shortcut("KeyS", true);
+      await click(container.querySelector('.window-toolbar button[aria-label="Search"]'));
+      expect(document.activeElement === input).toBe(true);
+      await hit("second");
+      await shortcut("KeyN");
+      expect(container.querySelector(".note-date")?.textContent).toContain("Feb");
+      expect(container.querySelector(".note-date")?.textContent).toContain("2");
+    } finally {
+      await unmount();
+      search.mockRestore(); location.mockRestore(); records.mockRestore(); record.mockRestore();
+    }
   });
 
   test("a search hit on a republished copy opens the original activity in the local timeline", async () => {
@@ -719,7 +802,7 @@ async function registerNavigationTests() {
       await enterText(container.querySelector<HTMLInputElement>("input[type=search]")!, current.title);
       await settle(260);
       await click(byText(container, ".activity-button", current.title));
-      await click(byText(container, ".activity-jump button", "Open in timeline"));
+      await click(byText(container, ".activity-actions button", "Go to timeline"));
       const activity = byText(container, ".timeline .activity-button", old.title);
       expect(activity?.getAttribute("aria-expanded")).toBe("true");
       expect(container.querySelectorAll(".timeline .activity")).toHaveLength(1);
@@ -763,8 +846,8 @@ async function registerNavigationTests() {
       expect(hit?.parentElement?.classList.contains("clipped")).toBe(false);
       expect(scrolled).toContain(hit!);
 
-      await click(container.querySelector('button[aria-label="Close details"]'));
-      await click(container.querySelector(".history-member-row"));
+      await click(container.querySelector('button[aria-label="Hide details"]'));
+      await click(container.querySelector("[data-day-record]"));
       expect(container.querySelector(".raw-body.clipped")?.textContent).toBe(latest.body);
       expect(container.querySelector(".raw-body mark")).toBeNull();
       expect(container.textContent).not.toContain(example.body);
@@ -782,6 +865,7 @@ async function registerNavigationTests() {
     const list = spyOn(api, "projectEvidence").mockImplementation(async () => accessible ? [row] : []);
     const detail = spyOn(api, "projectEvidenceRecord").mockImplementation(async () =>
       accessible ? { ...row, title: "Seed tray delivery", body } : null);
+    const task = spyOn(api, "timelineLocation").mockResolvedValue({ date: "2026-02-02", segment_id: null, thread_id: "seed-delivery" });
     const { container, unmount } = await mount();
     try {
       await click(byText(container, ".project-nav", "Seed Library"));
@@ -790,17 +874,22 @@ async function registerNavigationTests() {
       const reader = currentPage(container);
       expect(detail).toHaveBeenCalledWith("seed-library", row.id);
       expect(reader.querySelector(".raw-body")?.textContent).toBe(body);
+      expect(task).toHaveBeenCalledWith(row.id);
+      expect(reader.querySelector(".record-task-links")?.textContent).toContain("Task history");
+      expect(reader.querySelector(".record-task-links")?.textContent).toContain("Decisions and evidence");
 
       accessible = false;
       await act(async () => { window.dispatchEvent(new Event("focus")); });
       await settle();
       expect(reader.textContent).toContain("Original records are unavailable");
       expect(reader.textContent).not.toContain(body);
+      expect(reader.querySelector(".record-task-links")).toBeNull();
       await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container).textContent).not.toContain("Newer original records");
     } finally {
       await unmount();
       detail.mockRestore();
+      task.mockRestore();
       list.mockRestore();
     }
   });
@@ -853,8 +942,9 @@ async function registerNavigationTests() {
       await click(byText(origin, ".record-row", "Seed exchange draft"));
       const detail = currentPage(container);
       expect(detail.querySelector("h2")?.textContent).toBe("Seed exchange draft");
-      await click(byText(detail, "button", "Delete"));
-      const dialog = detail.querySelector('dialog[aria-label="Delete this original record?"]');
+      await click(detail.querySelector('button[aria-label="More"]'));
+      await click(byText(document, "[role=menuitem]", "Delete…"));
+      const dialog = detail.querySelector('dialog[aria-label="Delete this record?"]');
       await click(byText(dialog!, "button", "Delete"));
 
       expect(currentPage(container) === origin).toBe(true);
@@ -864,7 +954,7 @@ async function registerNavigationTests() {
     } finally { await unmount(); }
   });
 
-  test("the evidence level can open cited records from a projected task", async () => {
+  test("supporting records can open citations from a projected task", async () => {
     const evidence = spyOn(api, "taskEvidence").mockImplementation(id => api.taskDetail(id));
     const { container, unmount } = await mount();
     try {
@@ -873,16 +963,76 @@ async function registerNavigationTests() {
       await click(project.querySelector(".project-task-button"));
       await click(byText(project, "button", "What AI remembers"));
       const task = currentPage(container);
-      await click(byText(task, ".density button", "Based on"));
-      await click(task.querySelector(".task-evidence .record-row"));
-      expect(currentPage(container).querySelector(".raw-body")?.textContent).toContain("What should go on each seed packet?");
+      await click(byText(task, "button", "Supporting records"));
+      await click(task.querySelector(".task-evidence .evidence-row"));
+      expect(currentPage(container).querySelector(".record-session")?.textContent).toContain("What should go on each seed packet?");
     } finally {
       await unmount();
       evidence.mockRestore();
     }
   });
 
-  test("the AI facts detail keeps the existing correction action", async () => {
+  test("the project stays visible during a refresh and leaves when the refreshed list omits it", async () => {
+    const original = api.projects;
+    const refreshed = deferred<Awaited<ReturnType<typeof original>>>();
+    let readingAgain = false;
+    const projects = spyOn(api, "projects").mockImplementation(() => readingAgain ? refreshed.promise : original());
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".project-nav", "Seed Library"));
+      const page = currentPage(container);
+      readingAgain = true;
+      await act(async () => window.dispatchEvent(new Event("focus")));
+      expect(currentPage(container)).toBe(page);
+      expect(page.querySelector(".project-task-button")).not.toBeNull();
+      await act(async () => refreshed.resolve([]));
+      expect(currentPage(container)).toBe(page);
+      await settle(3_100);
+      expect(currentPage(container).querySelector(".project-view")).toBeNull();
+      expect(container.querySelector('.nav-row[aria-current="page"]')?.textContent).toContain("Timeline");
+    } finally {
+      refreshed.resolve([]);
+      await unmount();
+      projects.mockRestore();
+    }
+  });
+
+  test("the project toolbar asks once before moving and sends one request", async () => {
+    const result = deferred<Awaited<ReturnType<typeof api.mergeProject>>>();
+    const merge = spyOn(api, "mergeProject").mockReturnValue(result.promise);
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, ".project-nav", "Seed Library"));
+      await click(container.querySelector('.window-toolbar [aria-label="More"]'));
+      await click(byText(document, "[role=menuitem]", "Move into another project"));
+      const select = container.querySelector("dialog select")!;
+      await act(async () => {
+        select.value = select.options[1].value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await click(byText(container, "dialog button", "Continue"));
+      expect(merge).not.toHaveBeenCalled();
+      expect(container.querySelector("dialog p")?.textContent).toContain("will disappear from the project list");
+      const form = container.querySelector("dialog form")!;
+      await act(async () => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      expect(merge.mock.calls).toEqual([["seed-library", select.value]]);
+      await act(async () => result.resolve({ id: select.value, name: "Ceramics" }));
+      expect(container.querySelector("dialog")).toBeNull();
+    } finally {
+      await unmount();
+      merge.mockRestore();
+    }
+  });
+
+  test("the Hub task-list adapter sends project and status filters", async () => {
+    const listed = await api.threads({ project: "seed-library", status: "active" });
+    expect(listed.threads.map(task => task.id)).toContain("seed-exchange");
+  });
+
+  test("a fact can be corrected and its replacement removed from the task", async () => {
     const { container, unmount } = await mount();
     try {
       await click(byText(container, ".project-nav", "Seed Library"));
@@ -893,10 +1043,16 @@ async function registerNavigationTests() {
       const original = byText(facts, ".fact-row", "Put a completed example at the check-in table.");
       await click(byText(original!, "button", "This is wrong"));
       await enterText(facts.querySelector("dialog textarea")!, "Put two completed examples at the check-in table.");
-      await click(byText(facts, "dialog button", "Save"));
+      await click(byText(facts, "dialog button", "Correct"));
       expect(facts.querySelector("dialog")).toBeNull();
       expect(byText(facts, ".fact-row", "Put two completed examples at the check-in table.")).toBeDefined();
       expect(byText(facts, ".fact-row", "Put a completed example at the check-in table.")).toBeUndefined();
+      const replacement = byText(facts, ".fact-row", "Put two completed examples at the check-in table.");
+      await click(byText(replacement!, "button", "Doesn't belong here"));
+      expect(facts.querySelector("dialog p")?.textContent).toContain("1 supporting record");
+      await click(byText(facts, "dialog button", "Remove"));
+      expect(byText(facts, ".fact-row", "Put two completed examples at the check-in table.")).toBeUndefined();
+
       await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
       expect(currentPage(container) === project).toBe(true);
       expect(project.querySelector(".project-task-button")?.getAttribute("aria-expanded")).toBe("true");

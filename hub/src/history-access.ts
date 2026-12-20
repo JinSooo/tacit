@@ -16,8 +16,24 @@ const work = {
 };
 type Work = keyof typeof work;
 
+export const moveFence = ".hub-move.json";
+export function requireWritableHistory(directory: string) {
+  if (lstatSync(join(directory, moveFence), { throwIfNoEntry: false })) {
+    throw Object.assign(new Error("hub_move_locked"), { code: "hub_move_locked" });
+  }
+}
+
+/** Only the offline handoff may re-enter a fenced library. Check the fence AFTER locking. */
+export function acquireMoveAccess(directory: string) {
+  return lockHistory(directory, true, ".history-access", false, true);
+}
+
 /** A SQLite lock follows the process lifetime, including after an unclean exit. */
 export function acquireHistoryAccess(directory: string, exclusive = false, name = ".history-access", wait = true): () => void {
+  return lockHistory(directory, exclusive, name, wait, false);
+}
+
+function lockHistory(directory: string, exclusive: boolean, name: string, wait: boolean, moving: boolean): () => void {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, name);
   const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -29,6 +45,7 @@ export function acquireHistoryAccess(directory: string, exclusive = false, name 
     db.run(exclusive ? "BEGIN EXCLUSIVE" : "BEGIN");
     db.query("SELECT count(*) FROM sqlite_schema").get(); // Acquire the deferred read lock.
     if (db.query("PRAGMA journal_mode").values()[0]?.[0] !== "delete") throw new Error("unsafe history lock mode");
+    if (!moving && name === ".history-access") requireWritableHistory(directory);
     return () => db.close();
   } catch (error) {
     db.close();

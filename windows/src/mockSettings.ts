@@ -1,3 +1,5 @@
+import { DEFAULT_MODELS } from "../../packages/model-settings";
+import { OPENAI_PRESETS, recommendedModels } from "../../packages/model-settings/openai-presets";
 import type { AgentState, DistillRequest, SecurityEvent } from "./backendTypes";
 import type { DeviceSettings, GeneralSettings, LanguagePreference, ModelConfig, ModelSettings, ModelTiers, RelaySettings, ServiceStatus } from "./settingsTypes";
 
@@ -13,22 +15,25 @@ export function createMockSettings(scenario: string, now: string) {
     tiers: scenario === "settings-split"
       ? { minute: { provider: "claude-cli", model: "haiku" }, hour: model, day: { provider: "codex-cli", model: "gpt-5" } } : common,
     keys: { anthropic: true, "openai-compatible": true },
+    model_keys: [{ provider: "openai-compatible", base_url: model.base_url!, slot: "openai-compatible", set: true }],
+    revision: "example-revision",
+    openai_presets: OPENAI_PRESETS.map(({ request_rules: _rules, ...preset }) => ({ ...preset, alternate_models: [...preset.alternate_models] })),
     providers: [
-      { id: "claude-cli", label: "Claude Code", needs_key: false, base_url: false },
-      { id: "codex-cli", label: "Codex", needs_key: false, base_url: false },
-      { id: "anthropic", label: "Anthropic API", needs_key: true, base_url: true },
+      { id: "claude-cli", label: "Claude Code", models: DEFAULT_MODELS["claude-cli"], needs_key: false, base_url: false },
+      { id: "codex-cli", label: "Codex", models: DEFAULT_MODELS["codex-cli"], needs_key: false, base_url: false },
+      { id: "anthropic", label: "Anthropic API", models: DEFAULT_MODELS.anthropic, needs_key: true, base_url: true },
       { id: "openai-compatible", label: "OpenAI-compatible API", needs_key: true, base_url: true },
     ],
     config_error: null, last_failure_detail: invalidKey ? { day: "The fictional OpenAI-compatible service rejected the stored credential." } : {},
   };
   const general: GeneralSettings = {
-    timeline_polish: "after_segment", timeline_overview: "nightly", daily_token_limit: null, ranges: { daily_token_limit: [1, 1_000_000_000] },
+    timeline_polish: "after_segment", daily_token_limit: null, ranges: { daily_token_limit: [1, 1_000_000_000] },
     model_usage: { days_with_usage: 6, average_daily_tokens: 7_241, average_daily_timeline_tokens: 1_879, today_tokens: 5_306 },
   };
   const tools: AgentState[] = [
     { id: "claude-code", label: "Claude Code", installed: true, connected: false },
-    { id: "codex", label: "Codex", installed: true, connected: scenario !== "setup" },
-    { id: "claude-desktop", label: "Claude Desktop", installed: false, connected: false },
+    { id: "codex", label: "Codex", installed: true, connected: scenario !== "setup", latest_query: { at: now, ok: true, returned: true } },
+    { id: "claude-desktop", label: "Claude Desktop", installed: true, connected: false },
   ];
   const otherMcp = { command: "C:\\Example\\Tacit\\runtime\\bun.exe", args: ["--config=NUL", "--no-env-file", "C:\\Example\\Tacit\\runtime\\hub\\src\\cli.ts", "mcp", "--tool", "mcp"] };
   const status: ServiceStatus = {
@@ -94,6 +99,13 @@ export function createMockSettings(scenario: string, now: string) {
           return { ok: true };
         }
       }
+      if (path.startsWith("/v1/settings/devices/") && path.endsWith("/name") && method === "PUT") {
+        const device = devices.devices.find(d => d.id === path.split("/")[4]);
+        if (device && typeof body.name === "string") {
+          device.name = body.name;
+          return { id: device.id, name: device.name };
+        }
+      }
       if (path.startsWith("/v1/settings/devices/") && path.endsWith("/role") && method === "PUT") {
         const id = path.split("/")[4];
         const dev = devices.devices.find(d => d.id === id);
@@ -114,12 +126,30 @@ export function createMockSettings(scenario: string, now: string) {
         return status;
       }
       if (path === "/v1/settings/models") {
-        if (method === "PUT") models.tiers = body.tiers as ModelTiers;
-        return models;
+        if (method === "PUT") {
+          models.tiers = body.tiers as ModelTiers;
+          const credentials = (body.credentials ?? {}) as Partial<Record<keyof ModelTiers, string>>;
+          for (const tier of Object.keys(credentials) as (keyof ModelTiers)[]) {
+            const config = models.tiers[tier];
+            if (config.provider !== "openai-compatible" && config.provider !== "anthropic") continue;
+            const address = config.base_url ?? (config.provider === "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1");
+            const key = models.model_keys!.find(key => key.provider === config.provider && key.base_url === address);
+            if (key) key.set = true;
+            else models.model_keys!.push({ provider: config.provider, base_url: address, set: true, slot: `model-example-${tier}` });
+          }
+        }
+        return structuredClone(models);
       }
+      if (path === "/v1/settings/models/catalog") {
+        const preset = OPENAI_PRESETS.find(item => item.id === body.preset);
+        return { models: preset ? recommendedModels(preset) : [] };
+      }
+      if (path === "/v1/settings/models/local") return { models: ["example-local"] };
       if (path.startsWith("/v1/settings/keys/")) {
         const provider = path.split("/").at(-1) as keyof ModelSettings["keys"];
-        models.keys[provider] = method === "PUT";
+        if (provider in models.keys) models.keys[provider] = method === "PUT";
+        const key = models.model_keys!.find(key => key.slot === provider);
+        if (key) key.set = method === "PUT";
         if (method === "PUT" && provider === "openai-compatible") status.distill.last_error = null;
         return { provider, set: method === "PUT", deleted: method === "DELETE" };
       }
@@ -132,11 +162,11 @@ export function createMockSettings(scenario: string, now: string) {
         return { retention_days: audioRetention };
       }
       if (path === "/v1/audio/purge") return { purge_before: now };
-      if (path === "/v1/settings/agents") return { tools, other_mcp: otherMcp };
+      if (path === "/v1/settings/agents") return structuredClone({ tools, other_mcp: otherMcp });
       if (path.startsWith("/v1/settings/agents/") && method === "PUT") {
         const tool = tools.find(item => item.id === path.split("/").at(-1));
         if (tool) tool.connected = Boolean(body.connected);
-        return { tools };
+        return structuredClone({ tools });
       }
       if (path === "/v1/distill/requests") {
         if (method === "GET") return { requests };
@@ -172,6 +202,9 @@ export function createMockSettings(scenario: string, now: string) {
         };
         case "settings_export_keys": return "Fictional key backup for interface preview only.";
         case "settings_pick_backup_destination": return "C:\\Example\\Tacit backups";
+        case "settings_pick_folder": return { path: "C:\\Example\\Tacit export", option: false };
+        case "settings_export_records": return;
+        case "settings_import_records": return { imported: 1_284, skipped: 36, rejected: 2 };
         case "settings_create_backup": return { path: "C:\\Example\\Tacit backups\\tacit-backup-20261203-120000", records: 173, created_at: now };
         case "settings_import_history":
         case "settings_open_status": return;

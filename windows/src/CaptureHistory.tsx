@@ -1,3 +1,4 @@
+import { formatDateTimeSeconds } from "./dates";
 import { stringsFor, type Lang } from "./i18n";
 import { settingsWords } from "./words";
 
@@ -17,14 +18,18 @@ export function CaptureHistory({ history, lang, expanded }: { history: CaptureRe
     granted:l("已授权","Permission granted"), denied:l("未获授权","Permission denied"),
     undetermined:l("尚未决定授权","Permission undecided"), not_required:l("无需授权","No permission required"), unknown:l("状态未知","Unknown state"),
   };
-  const time = new Intl.DateTimeFormat(lang, {dateStyle:"medium", timeStyle:"medium"});
   function rows(readings: Reading[]) {
-    return <ul>{readings.map(item => <li key={item.trace_id}>
-      <time dateTime={new Date(item.at_ms).toISOString()}>{time.format(item.at_ms)}</time>
-      {" · "}{item.device} · {targets[item.target]}{item.source_ref && ` ${item.source_ref.slice(0,8)}`} · {item.control === "permission" && item.value === "unknown"
-        ? l("权限未知","Permission unknown") : values[item.value]}
-      {item.uncertain && <span className="attention"> · {l("证据不完整","Incomplete evidence")}</span>}
-    </li>)}</ul>;
+    return <ul>{readings.map(item => {
+      const target = item.target === "collector" ? targets.collector : item.source_ref
+        ? `${targets.extension} ${item.source_ref.slice(0, 8)}` : Object.hasOwn(targets, item.target) ? targets[item.target] : item.target;
+      const value = item.control === "permission" && item.value === "unknown" ? l("权限未知", "Permission unknown")
+        : Object.hasOwn(values, item.value) ? values[item.value] : values.unknown;
+      return <li key={item.trace_id}>
+        <time dateTime={new Date(item.at_ms).toISOString()}>{formatDateTimeSeconds(item.at_ms, lang)}</time>
+        {" · "}{item.device} · {target} · {value}
+        {item.uncertain && <span className="attention"> · {l("证据不完整", "Incomplete evidence")}</span>}
+      </li>;
+    })}</ul>;
   }
   return <details open={expanded}><summary>{l("采集状态","Capture state")}</summary>
     <div className="settings-preview">

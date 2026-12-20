@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { dataDirOf, legacyDataDirOf, repositoryPathKey } from "../../packages/platform/paths.ts";
 import { openHistoryReadOnly } from "./db.ts";
+import { hasOpenJournal } from "./file-operations.ts";
 import { parseHistoryBackupKey, readHistoryBackupDbKey } from "./keys.ts";
 import { SecretError } from "./secrets/errors.ts";
 import { SECRETS_FILE } from "./secrets/sealed-file.ts";
@@ -15,7 +16,6 @@ type Result = { status: "ok"; count: number; first: string | null; last: string 
 
 const fail = (status: Failure): Result => ({ status });
 const stat = (file: string) => lstatSync(file, { bigint: true, throwIfNoEntry: false });
-const sidecars = ["-journal", "-wal", "-shm"];
 // All Tacit history files use SQLCipher 4 defaults (4096-byte encrypted pages).
 const pageSize = 4096n;
 
@@ -99,7 +99,7 @@ function verifyHistoryBackup({ file, format, secret }: Request): Result {
   const before = stat(source);
   if (!before?.isFile()) return fail("not_history");
   if (livePath(source, before, "history.db")) return fail("live_database");
-  const hasSidecars = () => sidecars.some(suffix => stat(source + suffix) || stat(file + suffix));
+  const hasSidecars = () => hasOpenJournal(source) || hasOpenJournal(file);
   // A journal or any WAL sidecar calls for an offline copy made after closing the source.
   // Even a clean WAL-mode header without its sidecars cannot establish backup completeness.
   if (before.nlink > 1n || hasSidecars()) return fail("incomplete");

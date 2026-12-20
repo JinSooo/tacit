@@ -1,0 +1,26 @@
+{
+  "records": [
+    {"id": "late", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Seed calendar", "t_start": "2026-01-12T14:00:00Z"},
+    {"id": "middle", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Seed calendar", "t_start": "2026-01-12T13:50:00Z"},
+    {"id": "early", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Seed calendar", "t_start": "2026-01-12T13:40:00Z"},
+    {"id": "two-a", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Greenhouse rota", "t_start": "2026-01-12T12:05:00Z"},
+    {"id": "two-b", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Greenhouse rota", "t_start": "2026-01-12T12:00:00Z"},
+    {"id": "boundary", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Seed calendar", "t_start": "2026-01-12T11:50:00Z", "t_end": "2026-01-12T11:52:00Z"},
+    {"id": "task-new", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Seed calendar", "t_start": "2026-01-12T10:20:00Z"},
+    {"id": "task-copy", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Seed calendar", "t_start": "2026-01-12T10:15:00Z"},
+    {"id": "task-after-gap", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Seed calendar", "t_start": "2026-01-12T10:09:59Z"},
+    {"id": "task-different", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Tray counts", "t_start": "2026-01-12T10:09:00Z"},
+    {"id": "task-separated", "source": "windows.screen", "device": "win-abcd2345", "title": "Firefox · Seed calendar", "t_start": "2026-01-12T10:08:00Z"}
+  ],
+  "segments": [
+    {"id": "late", "kind": "app", "start_ms": 1768226400000, "end_ms": 1768226400000, "active_seconds": 0, "record_ids": ["late"], "apps": [], "private": 0},
+    {"id": "middle", "kind": "app", "start_ms": 1768225800000, "end_ms": 1768225800000, "active_seconds": 0, "record_ids": ["middle"], "apps": [], "private": 0},
+    {"id": "early", "kind": "app", "start_ms": 1768225200000, "end_ms": 1768225200000, "active_seconds": 0, "record_ids": ["early"], "apps": [], "private": 0},
+    {"id": "two-a", "kind": "app", "start_ms": 1768219500000, "end_ms": 1768219500000, "active_seconds": 0, "record_ids": ["two-a"], "apps": [], "private": 0},
+    {"id": "boundary", "kind": "app", "start_ms": 1768218600000, "end_ms": 1768218720000, "active_seconds": 120, "record_ids": ["boundary"], "apps": [], "private": 0},
+    {"id": "task", "kind": "thread", "start_ms": 1768212480000, "end_ms": 1768212480000, "active_seconds": 0, "record_ids": ["task-new", "task-copy", "task-after-gap", "task-different", "task-separated"], "apps": [], "private": 0, "thread": {"id": "garden", "title": "Prepare the greenhouse"}},
+    {"id": "two-b", "kind": "app", "start_ms": 1768219200000, "end_ms": 1768219200000, "active_seconds": 0, "record_ids": ["two-b"], "apps": [], "private": 0}
+  ],
+  "list": [["late", "middle", "early", "two-a", "two-b"], ["boundary"], ["task"]],
+  "runs": {"task": [["task-new", "task-copy"], ["task-after-gap"], ["task-different"], ["task-separated"]]}
+}

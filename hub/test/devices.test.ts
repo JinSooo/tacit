@@ -22,7 +22,9 @@ import { OperationLog } from "../src/operation-log.ts";
 import { startServer } from "../src/server.ts";
 import { toLocalIso, ulid, validateRecord } from "../../packages/record/index.ts";
 import { ANDROID_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
+import deviceNames from "../../schema/fixtures/device-names.json";
 import phoneHistory from "../../schema/fixtures/phone-shared-text.json";
+import desktop from "../../schema/fixtures/desktop-sync.json";
 import shared from "../../schema/fixtures/phone-shared-management.json";
 import phoneVersion from "../../schema/fixtures/phone-sync-version.json";
 import vectors from "../../schema/fixtures/device-envelope.json";
@@ -264,6 +266,21 @@ test("LAN 仅在邀请或设备存在时监听，hello 返回身份，本机管�
   } finally { await hub.dispose(); }
 });
 
+test("本机录音端先问 hello 时建立中枢身份，之后一直是同一个", async () => {
+  const hub = await runningHub();
+  try {
+    expect(await (await hub.settings()).json()).toMatchObject({ hub_id: null });
+    const hello = await (await hub.admin("/v1/device/hello")).json() as { hub_id: string; v: number };
+    expect(hello).toMatchObject({ hub_id: expect.stringMatching(/./), v: 1 });
+    expect(hub.writes).toBe(1);
+    expect(await (await hub.settings()).json()).toMatchObject({ hub_id: hello.hub_id });
+    expect(await (await hub.admin("/v1/device/hello")).json()).toEqual(hello);
+    expect(hub.writes).toBe(1);
+    // A hello from the network finds no listener until something is paired.
+    await expect(fetch(hub.lan + "/v1/device/hello")).rejects.toThrow();
+  } finally { await hub.dispose(); }
+});
+
 test("device ingest accounts for sentence schema and ownership errors in single and batch receipts", async () => {
   const hub = await runningHub();
   try {
@@ -339,7 +356,7 @@ test("remote deletion counts each dependent sentence version and tells the recor
     });
     const first = edit(root.id, "白纸", "彩纸"), second = edit(first.id, "彩纸", "色卡");
     for (const record of [first, second]) expect((await editor.send("records.create", record)).body).toMatchObject({ accepted: 1 });
-    expect(await remover.send("delete", { ids: [first.id] })).toEqual({ status: 200, body: { deleted: 2 } });
+    expect(await remover.send("delete", { ids: [first.id], expected_version_id: second.id })).toEqual({ status: 200, body: { deleted: 2 } });
     expect(hub.db.db.prepare("SELECT detail_code FROM security_audit WHERE action='remote.delete'").all())
       .toEqual([{ detail_code: "2" }]);
     const pull = await phone.send<{ changes: { kind: string; id: string }[] }>("sync", { cursor: 0 });
@@ -1949,7 +1966,7 @@ test("角色矩阵覆盖设备写入、投影、原文、AI、状态、编辑、
     [["records.create", "segment.correct", "facts.update", "pending.resolve", "distill.request"], ["admin"]],
     [["segment.delete", "project.remove", "privacy.forget.preview", "privacy.forget"], ["admin"]],
     [["history.import.begin", "history.import.batch", "history.import.status", "history.import.finish", "history.import.changes", "history.import.verify"], ["admin"]],
-    [["agent.enroll", "devices.role.update", "settings.models", "runtime.calls", "audit.list", "audio.settings.put"], ["admin"]],
+    [["agent.enroll", "devices.rename", "devices.role.update", "settings.models", "runtime.calls", "audit.list", "audio.settings.put"], ["admin"]],
   ];
   for (const [ops, allowed] of groups) for (const op of ops) for (const role of roles) {
     expect(operationAccess(role, op)).toBe(allowed.includes(role) ? "allow" : "deny");
@@ -2135,6 +2152,65 @@ test("管理共享记录只能按确认的原文纠错、标重点或删除，�
   } finally { await hub.dispose(); }
 });
 
+test.each(["windows", "mac"])("desktop %s receives only public text via a resumable authorized pull", async platform => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("admin", platform);
+    const root = fixture({ ...desktop.original, capture: { method: "manual" } });
+    const hidden = fixture({ id: desktop.private.id, sensitivity: "private", body: desktop.private.body });
+    const monitor = fixture({ body: "不离开屏幕", context: { url: "https://example.invalid/hidden" } });
+    const browser = fixture({ source: "windows.browser", source_ref: "browser:fiction", body: "不离开浏览器" });
+    const correction = fixture({ source: "manual.correction", corrects: root.id, body: desktop.correction });
+    expect(hub.db.ingest([root, hidden, monitor, browser, correction]).rejected).toEqual([]);
+    const read = async (request: object) => {
+      const page = await viewer.send("projection.pull", { cursor: 0, desktop_history: request });
+      expect(page.status).toBe(200);
+      return page.body.desktop_history as { records: typeof desktop.original[]; through: number; next_cursor: string | null };
+    };
+    const first = await read({ limit: 1 });
+    expect(first.records.length).toBe(1);
+    expect(first.next_cursor).toBeTruthy();
+    const lagged = fixture({ source: "manual.note", t_start: "2025-01-01T01:00:00Z" });
+    hub.db.ingest([lagged]);
+    const next = await read({ cursor: first.next_cursor });
+    const records = [...first.records, ...next.records];
+    expect(next.through).toBe(first.through);
+    expect(next.next_cursor).toBeNull();
+    expect(records.map(r => r.id).sort()).toEqual([root.id, monitor.id, browser.id].sort());
+    expect(records.find(r => r.id === root.id)).toMatchObject({ body: desktop.correction, version_id: correction.id });
+    for (const text of [desktop.private.body, monitor.body, browser.body, "example.invalid", root.body]) {
+      expect(JSON.stringify(records)).not.toContain(text);
+    }
+    expect((await read({ since: next.through })).records.map(r => r.id)).toEqual([lagged.id]);
+    expect((await viewer.send("projection.pull", { cursor: 0 })).body.desktop_history).toBeUndefined();
+    const phone = await hub.pair();
+    expect((await phone.send("projection.pull", { cursor: 0, desktop_history: {} })).body.desktop_history).toBeUndefined();
+  } finally { await hub.dispose(); }
+});
+
+test.each(["windows", "mac"])("desktop %s rejects a stale or missing edit and delete precondition", async platform => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("admin", platform);
+    const other = await hub.pair("admin", platform === "windows" ? "mac" : "windows");
+    const root = fixture({ ...desktop.original, capture: { method: "manual" } });
+    hub.db.ingest([root]);
+    expect((await viewer.send("projection.pull", { cursor: 0 })).body.write_guard).toBe(true);
+    const edit = (device: string, body: string) => fixture({
+      device, body, source: "manual.correction", corrects: root.id, capture: { method: "manual" },
+    });
+    const newer = edit(other.device!, desktop.correction);
+    expect((await other.send("records.create", { ...newer, expected_version_id: root.id })).body.accepted).toBe(1);
+    for (const [precondition, status] of [[{}, 428], [{ expected_version_id: root.id }, 409]] as const) {
+      expect((await viewer.send("records.create", { ...edit(viewer.device!, desktop.stale), ...precondition })).status).toBe(status);
+      expect((await viewer.send("delete", { ids: [root.id], ...precondition })).status).toBe(status);
+      expect(hub.db.effective(root.id)?.id).toBe(newer.id);
+    }
+    expect((await viewer.send("delete", { ids: [root.id], expected_version_id: newer.id })).body.deleted).toBe(2);
+    expect(hub.db.effective(root.id)).toBeNull();
+  } finally { await hub.dispose(); }
+});
+
 test("手机改完原文，Mac 仍开着的旧编辑框和删除确认不能覆盖它", async () => {
   const hub = await runningHub();
   try {
@@ -2249,6 +2325,51 @@ test("配对锁定角色、管理邀请正好 5 分钟过期，Android 查看邀
   } finally { await hub.dispose(); }
 });
 
+test("管理员改设备显示名后双端和本机一致，重启保留，设备归属与授权不变", async () => {
+  const hub = await runningHub();
+  try {
+    const mac = await hub.pair("admin"), win = await hub.pair("admin", "windows");
+    const phone = await hub.pair(), view = await hub.pair("view");
+    const id = win.device!;
+    const record = fixture({ device: id, source: "windows.screen", body: "虚构记录" });
+    expect((await win.send("ingest", { records: [record] })).status).toBe(200);
+    const authorization = () => hub.db.db.prepare("SELECT role, role_revision, public_key FROM devices WHERE id=?").get(id);
+    const identity = authorization();
+    const names = async (client: DeviceClient) => {
+      const reply = await client.send<{ devices: { id: string; name: string }[] }>("devices.list", {});
+      expect(reply.status).toBe(200);
+      return Object.fromEntries(reply.body.devices.map(d => [d.id, d.name]));
+    };
+    for (const { input, name } of deviceNames) {
+      const reply = await win.send("devices.rename", { id, name: input });
+      expect(reply.status).toBe(name ? 200 : 400);
+      if (name) expect((await names(mac))[id]).toBe(name);
+    }
+    for (const name of [null, 5, "x".repeat(201)]) {
+      expect((await hub.settings("/" + id + "/name", "PUT", { name })).status).toBe(400);
+    }
+    expect((await mac.send("devices.rename", { id, name: "工作站", role: "view" })).status).toBe(400);
+    expect((await win.send("devices.rename", { id: "win-aaaaaaaa", name: "失效" })).status).toBe(404);
+    for (const denied of [view, phone]) {
+      expect((await denied.send("devices.rename", { id, name: "越权" })).status).toBe(403);
+    }
+    const agent = await win.send<{ device_id: string }>("agent.enroll", {
+      agent_pk: (await identityFromRaw("11".repeat(32))).publicKey.toString("base64url"),
+    });
+    expect((await mac.send("devices.rename", { id: agent.body.device_id, name: "工具" })).status).toBe(403);
+    expect((await hub.settings("/" + id + "/name", "PUT", { name: " 工作站 " })).status).toBe(200);
+    expect((await win.send("devices.rename", { id: mac.device, name: "书房" })).status).toBe(200);
+    expect((await mac.send("devices.rename", { id: phone.device, name: "随身" })).status).toBe(200);
+    const expected = { [id]: "工作站", [mac.device!]: "书房", [phone.device!]: "随身" };
+    expect(await names(win)).toMatchObject(expected);
+    await hub.restart();
+    expect(await names(mac)).toMatchObject(expected);
+    expect(await names(win)).toMatchObject(expected);
+    expect(authorization()).toEqual(identity);
+    expect(hub.db.db.prepare("SELECT device FROM records WHERE id=?").get(record.id)).toEqual({ device: id });
+  } finally { await hub.dispose(); }
+});
+
 test("限制远程提权及最后管理员，降回 collect 只下发重置，管理令牌可授予 admin", async () => {
   const hub = await runningHub();
   try {
@@ -2323,14 +2444,15 @@ test("远程删除限额按库累计，包含修正、跨重启保留；远程�
     const ownPhone = fixture({ device: phone.device! });
     expect(hub.db.ingest([...rows, correction, nested, own, ownPhone]).accepted).toBe(1006);
     const remove = async (start: number, end: number, client = admin) =>
-      client.send("delete", { ids: rows.slice(start, end).map(row => row.id) }, { ts: new Date(hub.time()).toISOString() });
+      client.send("delete", { ids: rows.slice(start, end).map(row => row.id),
+        ...(end === start + 1 ? { expected_version_id: rows[start]!.id } : {}) }, { ts: new Date(hub.time()).toISOString() });
     expect(await remove(0, 100)).toMatchObject({ status: 200, body: { deleted: 102 } });
     expect(await remove(100, 198)).toMatchObject({ status: 200, body: { deleted: 98 } });
     await hub.restart();
     expect((await remove(198, 199, otherAdmin)).status).toBe(429);
     expect(hub.db.get(rows[198]!.id)).not.toBeNull();
     // 额度用完时，删自己采集的记录照样成功，且不占额度（手机删除不能被共享额度拦下）。
-    expect(await admin.send("delete", { ids: [own.id] })).toMatchObject({ status: 200, body: { deleted: 1 } });
+    expect(await admin.send("delete", { ids: [own.id], expected_version_id: own.id })).toMatchObject({ status: 200, body: { deleted: 1 } });
     expect(await phone.send("delete", { ids: [ownPhone.id] })).toMatchObject({ status: 200, body: { deleted: 1 } });
     for (let cursor = 198; cursor < 998; cursor += 200) {
       hub.advance(minute);
@@ -2531,16 +2653,17 @@ test("设备段删除校验成员并和普通删除共用限额", async () => {
     const correction = fixture({ source: "manual.correction", corrects: rows[0]!.id });
     expect(hub.db.ingest([...rows, correction]).accepted).toBe(502);
     const date = "2026-11-08";
-    const body = { date, id: "segment:trail", record_ids: rows.slice(0, 199).map(row => row.id) };
+    const body = { date, id: "segment:trail", t_start: rows[0]!.t_start, expected_description: "校对步道入口。", record_ids: rows.slice(0, 199).map(row => row.id) };
     new DistillStore(hub.db).upsertDay({ date, detail: { items: [{
-      ...body, title: "步道校对", description: "校对步道入口。", t_start: rows[0]!.t_start, t_end: rows[0]!.t_start,
-      active_seconds: 0, sources: ["mac.screen"], apps: [], project_id: null, evidence: [],
+      id: body.id, record_ids: body.record_ids, title: "步道校对", description: body.expected_description, t_start: body.t_start, t_end: body.t_start,
+      active_seconds: 0, sources: ["mac.screen"], apps: [], project_id: null,
+      evidence: [{ id: rows[1]!.id, at: body.t_start, source: rows[1]!.source, title: "步道入口" }],
     }] } });
     expect((await phone.send("segment.delete", body)).status).toBe(403);
     expect((await admin.send("segment.delete", { ...body, record_ids: body.record_ids.slice(1) })).status).toBe(409);
     expect(await admin.send("segment.delete", body)).toEqual({ status: 200, body: { deleted: 200 } });
     expect(hub.db.get(correction.id)).toBeNull();
-    expect((await admin.send("delete", { ids: [rows[199]!.id] })).status).toBe(429);
+    expect((await admin.send("delete", { ids: [rows[199]!.id], expected_version_id: rows[199]!.id })).status).toBe(429);
     const { admin: local } = await localClients(hub);
     const localBody = { date, id: "segment:local", record_ids: rows.slice(201).map(row => row.id) };
     new DistillStore(hub.db).upsertDay({ date, detail: { items: [{
@@ -2558,6 +2681,49 @@ async function bootstrapKeys() {
   const [mac, agent] = await Promise.all([identityFromRaw(randomBytes(32).toString("hex")), identityFromRaw(randomBytes(32).toString("hex"))]);
   return { mac, agent, body: { mac_pk: mac.publicKey.toString("base64url"), agent_pk: agent.publicKey.toString("base64url") } };
 }
+
+test("an upgraded Windows recorder keeps its history and can manage a paired administrator", async () => {
+  const hub = await runningHub();
+  try {
+    const id = "win-abcdefgh";
+    writeFileSync(join(hub.dir, "windows-device.json"), JSON.stringify({ device: id }));
+    const old = fixture({ device: id, source: "windows.screen", body: "Reviewed the trail map." });
+    hub.db.ingest([old]);
+    const other = await hub.pair("admin");
+    expect((await hub.settings("/" + other.device, "DELETE")).status).toBe(409);
+    await hub.restart();
+
+    const keys = await bootstrapKeys();
+    const path = "/v1/settings/devices/local-windows";
+    const body = { device_id: id, windows_pk: keys.body.mac_pk };
+    expect((await fetch(hub.origin + path, { method: "POST", body: JSON.stringify(body) })).status).toBe(401);
+    expect((await fetch(hub.lan + path, {
+      method: "POST", headers: { Authorization: `Bearer ${hub.config.token}` }, body: JSON.stringify(body),
+    })).status).toBe(404);
+    const first = await hub.settings("/local-windows", "POST", body);
+    expect(first.status).toBe(200);
+    const link = await first.json() as { windows_device_id: string; hub_pk: string; endpoint: string };
+    expect(link.windows_device_id).toBe(id);
+    expect(link.endpoint).toBe(hub.origin + "/v1/device");
+    expect(await (await hub.settings("/local-windows", "POST", body)).json()).toEqual(link);
+    expect((await hub.settings("/local-windows", "POST", { ...body, windows_pk: keys.body.agent_pk })).status).toBe(409);
+    expect((await hub.settings("/local-windows", "POST", { ...body, device_id: "win-hgfedcba" })).status).toBe(409);
+
+    const local = new DeviceClient(await suite.kem.deserializePublicKey(Buffer.from(link.hub_pk, "base64url")), keys.mac.keys, hub.origin);
+    local.device = id;
+    expect((await local.send("status.get", {})).status).toBe(200);
+    const { current_device_id, devices } = await (await hub.settings()).json() as { current_device_id: string; devices: object[] };
+    expect(current_device_id).toBe(id);
+    expect(devices).toContainEqual(expect.objectContaining({ id, platform: "windows", role: "admin", records: 1 }));
+    expect(hub.db.db.prepare("SELECT local_only FROM devices WHERE id=?").get(id)).toEqual({ local_only: 1 });
+    expect((await hub.settings("/" + other.device + "/role", "PUT", { role: "view" })).status).toBe(200);
+    expect((await hub.settings("/" + other.device, "DELETE")).status).toBe(200);
+    const next = fixture({ device: id, source: "windows.screen", body: "Updated the trail map." });
+    const saved = await hub.admin("/v1/ingest", "POST", { device: id, records: [next] });
+    expect(await saved.json()).toMatchObject({ accepted: 1, rejected: [] });
+    expect(hub.db.db.prepare("SELECT COUNT(*) AS total FROM records WHERE device=?").get(id)).toEqual({ total: 2 });
+  } finally { await hub.dispose(); }
+});
 
 test("本机登记可接续单独 Agent，同一对公钥幂等，其余冲突拒绝", async () => {
   const hub = await runningHub();
@@ -3462,7 +3628,7 @@ test("remote draft writes verify full membership and share the existing atomic d
     expect(hub.db.ingest([first]).accepted).toBe(1);
     const getDraft = async (): Promise<DraftItem> => (await (await hub.admin(`/v1/days/${date}`)).json()).drafts[0];
     const draft = await getDraft();
-    const body = { date, id: draft.id, t_start: draft.t_start, record_ids: draft.record_ids };
+    const body = { date, id: draft.id, t_start: draft.t_start, record_ids: draft.record_ids, expected_description: draft.excerpt };
     const description = "确认虚构步道东侧入口。";
     expect((await phone.send("segment.correct", { ...body, description })).status).toBe(403);
     expect((await phone.send("segment.delete", body)).status).toBe(403);
@@ -3470,7 +3636,7 @@ test("remote draft writes verify full membership and share the existing atomic d
     expect(hub.db.ingest([second]).accepted).toBe(1);
     expect((await admin.send("segment.correct", { ...body, description })).status).toBe(409);
     expect((await admin.send("segment.delete", body)).status).toBe(409);
-    const current = { ...body, record_ids: (await getDraft()).record_ids };
+    const current = { ...body, expected_description: description, record_ids: (await getDraft()).record_ids };
     expect(current.record_ids).toEqual([first.id, second.id]);
     auditSecurity(hub.db.db, "remote.delete", { actor: admin.device!, ok: true, code: "199", now: hub.time() });
     expect((await admin.send("segment.delete", current)).status).toBe(429);

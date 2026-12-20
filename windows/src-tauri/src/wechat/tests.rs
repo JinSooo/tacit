@@ -35,6 +35,18 @@ fn message(sender: Option<&str>, text: &str, shown_time: &str) -> Message {
     }
 }
 
+/// One recognized screen on its way to records, as the collector passes it on.
+fn read_screen(
+    poll: &mut super::poll::Poll,
+    lines: &[layout::ReadLine<'_>],
+    frame: (i32, i32, f64),
+    composer_left: Option<i32>,
+    now: &DateTime<FixedOffset>,
+) -> Vec<crate::record::Record> {
+    let view = layout::parse_with_sidebar_hint(lines, frame, composer_left, None);
+    poll.records(view, "win-fixture", now)
+}
+
 #[test]
 fn group_chat_splits_messages_and_skips_sidebar_quote_draft_and_image_text() {
     let mut lines = sidebar();
@@ -140,6 +152,10 @@ fn shown_time_resolves_to_dates() {
         ("11/03 09:57", Some(november(3, 9, 57))),
         ("2025/12/31 23:00", Some(at(2025, 12, 31, 23, 0))),
         ("17:30", None),
+        ("02/31 10:00", None),
+        ("2025/13/01 10:00", None),
+        ("2025/02/29 10:00", None),
+        ("2024/02/29 10:00", Some(at(2024, 2, 29, 10, 0))),
         ("11/03", None),
     ] {
         assert_eq!(time::resolve(shown, &now), expected, "{shown}");
@@ -310,6 +326,7 @@ fn direct_view(chat: &str, texts: &[&str], shown_time: &str) -> ChatView {
     ChatView {
         chat: chat.to_owned(),
         is_group: false,
+        sidebar_name: false,
         messages: texts
             .iter()
             .map(|text| message(Some(chat), text, shown_time))
@@ -439,6 +456,7 @@ fn records_follow_windows_contract_and_redact_secrets() {
         ChatView {
             chat: "合成项目群".into(),
             is_group: true,
+            sidebar_name: false,
             messages: vec![
                 message(None, "我发的消息", "17:00"),
                 message(Some("合成甲"), "密码: Abc123!xyz", "17:20"),
@@ -498,20 +516,18 @@ fn masks_wechat_ocr_before_layout_discards_a_short_footer() {
         line("17:00", 682, 722, 90, 14),
         line(key_line, 447, 510, 155, 16),
     ];
-    let first = poll.records(&with_pass1(&frame), (W, H, 1.0), None, "win-fixture", &now);
+    let first = read_screen(&mut poll, &with_pass1(&frame), (W, H, 1.0), None, &now);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].body, key_line);
 
     let mut frame = with_pass1(&frame);
     frame.push(("-----END PRIVATE KEY-----", (447, 176, 565, 184), "-----END PRIVATE KEY----"));
-    let masked = poll.records(&frame, (W, H, 1.0), None, "win-fixture", &now);
+    let masked = read_screen(&mut poll, &frame, (W, H, 1.0), None, &now);
     assert_eq!(masked.len(), 1);
     assert_eq!(masked[0].body, "[已脱敏:私钥]");
     assert_eq!(masked[0].redactions, Some(1));
     assert_ne!(masked[0].source_ref, first[0].source_ref);
-    assert!(poll
-        .records(&frame, (W, H, 1.0), None, "win-fixture", &now)
-        .is_empty());
+    assert!(read_screen(&mut poll, &frame, (W, H, 1.0), None, &now).is_empty());
 }
 
 #[test]
@@ -525,14 +541,14 @@ fn wechat_keeps_message_identity_when_model_improves_body_text() {
         ("Build AO", (447, 155, 510, 171), "Build AO"),
     ];
     let mut poll = Poll::default();
-    let first = poll.records(&frame, (W, H, 1.0), None, "win-fixture", &now);
+    let first = read_screen(&mut poll, &frame, (W, H, 1.0), None, &now);
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].body, "Build AO");
 
     frame[2].2 = "Build A0";
-    assert!(poll.records(&frame, (W, H, 1.0), None, "win-fixture", &now).is_empty());
+    assert!(read_screen(&mut poll, &frame, (W, H, 1.0), None, &now).is_empty());
 
-    let reread = Poll::default().records(&frame, (W, H, 1.0), None, "win-fixture", &now);
+    let reread = read_screen(&mut Poll::default(), &frame, (W, H, 1.0), None, &now);
     assert_eq!(reread.len(), 1);
     assert_eq!(reread[0].body, "Build A0");
     assert_eq!(first[0].source_ref, reread[0].source_ref);
@@ -565,12 +581,12 @@ fn enabled_ocr_poll_produces_redacted_history_records_once_and_skips_input() {
     let mut poll = Poll::default();
     let mut reads = 0;
     let mut read = |enabled, elapsed, lines: Vec<OcrLine<'_>>| {
-        if !poll.begin(enabled, start + Duration::from_secs(elapsed)) {
+        if !poll.begin(enabled, true, start + Duration::from_secs(elapsed)) {
             return Vec::new();
         }
         reads += 1;
         let lines = chat_lines(with_pass1(&lines).into_iter(), 560);
-        poll.records(&lines, (W, H, 1.0), None, "win-synthetic", &now)
+        read_screen(&mut poll, &lines, (W, H, 1.0), None, &now)
     };
     let mut direct = sidebar();
     direct.extend([
@@ -599,8 +615,7 @@ fn enabled_ocr_poll_produces_redacted_history_records_once_and_skips_input() {
         Some("com.tencent.xinWeChat")
     );
     assert_eq!(got[0].capture.method, "ocr");
-    assert!(read(true, 7, direct.clone()).is_empty());
-    assert!(read(true, 8, direct).is_empty());
+    assert!(read(true, 3, direct).is_empty());
 
     let mut group = sidebar();
     group.extend([
@@ -658,7 +673,7 @@ fn windows_direct_chat_keeps_wrapped_incoming_text_and_its_time() {
         line("我发出的回复", 707, 1407, 323, 22),
     ];
     let view =
-        super::layout::parse_with_sidebar_hint(&with_pass1(&lines), 1551, 1160, 1.5, Some(491))
+        super::layout::parse_with_sidebar_hint(&with_pass1(&lines), (1551, 1160, 1.5), Some(491), None)
             .unwrap();
     assert_eq!(view.chat, "合成联系人");
     assert!(!view.is_group);
@@ -715,7 +730,7 @@ fn windows_4_1_15_144_dpi_synthetic_probe_parses_chat_wrapped_own_bubble_and_spa
         ("这是一条不发送的草稿", (510, 965, 740, 987)),
     ];
     let lines = chat_lines(with_pass1(&raw_lines).into_iter(), 946);
-    let view = super::layout::parse_with_sidebar_hint(&lines, 1551, 1160, 1.5, None).unwrap();
+    let view = super::layout::parse_with_sidebar_hint(&lines, (1551, 1160, 1.5), None, None).unwrap();
     assert_eq!(view.chat, "文件传输助手");
     assert!(!view.is_group);
     assert_eq!(
@@ -750,7 +765,7 @@ fn windows_4_1_15_144_dpi_synthetic_probe_parses_chat_wrapped_own_bubble_and_spa
     ];
     let now = at(2026, 11, 29, 17, 50);
     let mut poll = Poll::default();
-    let records = poll.records(&with_pass1(&short_sidebar), (1551, 1160, 1.5), Some(491), "win-test", &now);
+    let records = read_screen(&mut poll, &with_pass1(&short_sidebar), (1551, 1160, 1.5), Some(491), &now);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].title, "微信 · 文件传输助手 · 我");
     assert_eq!(records[0].body, "明天下午三点开会");
@@ -764,7 +779,7 @@ fn windows_4_1_15_144_dpi_synthetic_probe_parses_chat_wrapped_own_bubble_and_spa
         ("合成对方三", (580, 860, 700, 878)),
     ]);
     let mut poll = Poll::default();
-    let records = poll.records(&with_pass1(&incoming), (1551, 1160, 1.5), Some(491), "win-test", &now);
+    let records = read_screen(&mut poll, &with_pass1(&incoming), (1551, 1160, 1.5), Some(491), &now);
     let bodies: Vec<&str> = records.iter().map(|r| r.body.as_str()).collect();
     assert_eq!(bodies, ["明天下午三点开会", "合成对方一", "合成对方二", "合成对方三"]);
 }
@@ -914,6 +929,7 @@ fn shared_wechat_times_fixture_fingerprints_and_cases() {
             let view = ChatView {
                 chat: chat.to_owned(),
                 is_group: false,
+                sidebar_name: false,
                 messages,
             };
             let records = builder.records(view, "win-fixture", &now);
@@ -988,6 +1004,7 @@ fn inherited_separator_keeps_original_shown_time_and_does_not_drive_name_merges(
         ChatView {
             chat: "C合成文科".into(),
             is_group: false,
+            sidebar_name: false,
             messages: vec![
                 message(Some("C合成文科"), "投影仪要自己带", ""),
                 message(None, "我带转接头", ""),
@@ -1009,6 +1026,7 @@ fn inherited_separator_keeps_original_shown_time_and_does_not_drive_name_merges(
         ChatView {
             chat: "C合戊文科".into(),
             is_group: false,
+            sidebar_name: false,
             messages: vec![
                 message(Some("C合戊文科"), "投影仪要自己带", ""),
                 message(Some("C合戊文科"), "电源线也一起带", ""),
@@ -1032,6 +1050,7 @@ fn adjacent_short_messages_and_ocr_jitter_can_connect_without_separator() {
         ChatView {
             chat: "示例同事".into(),
             is_group: false,
+            sidebar_name: false,
             messages: vec![
                 message(Some("示例同事"), "好的", "14:31"),
                 message(None, "收到了", "14:31"),
@@ -1048,6 +1067,7 @@ fn adjacent_short_messages_and_ocr_jitter_can_connect_without_separator() {
         ChatView {
             chat: "示例同事".into(),
             is_group: false,
+            sidebar_name: false,
             messages: vec![
                 message(Some("示例同事"), "好的", ""),
                 message(None, "收到了", ""),
@@ -1070,6 +1090,7 @@ fn adjacent_short_messages_and_ocr_jitter_can_connect_without_separator() {
         ChatView {
             chat: "示例同事".into(),
             is_group: false,
+            sidebar_name: false,
             messages: vec![jitter_msg, message(None, "路上小心", "")],
         },
         "win-test",
@@ -1102,6 +1123,7 @@ fn live_burst_and_below_separator_keep_strict_increasing_order() {
         ChatView {
             chat: "示例同事".into(),
             is_group: false,
+            sidebar_name: false,
             messages: vec![message(Some("示例同事"), "清单我发过去了", "14:31")],
         },
         "win-test",
@@ -1117,6 +1139,7 @@ fn live_burst_and_below_separator_keep_strict_increasing_order() {
         ChatView {
             chat: "示例同事".into(),
             is_group: false,
+            sidebar_name: false,
             messages: vec![
                 message(Some("示例同事"), "清单我发过去了", ""),
                 message(None, "第一条新消息", ""),
@@ -1141,6 +1164,7 @@ fn live_burst_and_below_separator_keep_strict_increasing_order() {
         ChatView {
             chat: "示例同事".into(),
             is_group: false,
+            sidebar_name: false,
             messages: vec![
                 message(None, "第二条新消息", ""),
                 message(None, "第三条新消息", ""),
@@ -1166,6 +1190,7 @@ fn remembered_history_is_bounded_per_chat() {
         ChatView {
             chat: "示例同事".into(),
             is_group: false,
+            sidebar_name: false,
             messages: msgs,
         },
         "win-test",
@@ -1203,6 +1228,7 @@ fn keeps_order_and_skips_cut_off_top_bubble_across_repeated_replies() {
             ChatView {
                 chat: "示例同事".into(),
                 is_group: false,
+                sidebar_name: false,
                 messages,
             },
             "win-test",
@@ -1312,6 +1338,7 @@ fn merged_chat_cluster_keeps_remembered_history_for_undated_follow_up() {
     let merge_view = ChatView {
         chat: "C合戊文科".into(),
         is_group: false,
+        sidebar_name: false,
         messages: vec![
             message(Some("C合戊文科"), "清单明天发你", "14:31"),
             message(Some("C合戊文科"), "稍等我看一下", "14:35"),
@@ -1335,4 +1362,175 @@ fn merged_chat_cluster_keeps_remembered_history_for_undated_follow_up() {
     assert!(follow_up.iter().all(|r| {
         r.context.as_ref().unwrap().extra.as_ref().unwrap()["shown_time"] == json!("14:31")
     }));
+}
+
+#[test]
+fn screenshot_requires_a_matching_name_on_only_the_highlighted_sidebar_row() {
+    use super::picture::tests::Canvas;
+
+    for scale in [1.0, 1.5] {
+        let mut canvas = Canvas::new(W, H, scale, [51, 51, 51]);
+        let green = [13, 166, 92];
+        canvas.fill((60, 124, 290, 183), green);
+        let mut rows = sidebar();
+        rows[4].0 = "合成海岛";
+        rows.extend([
+            line("合成海乌（8）", 304, 440, 19, 18),
+            line("合成海乌", 118, 210, 156, 15),
+            line("08:20", 652, 689, 88, 15),
+            line("样品已送达", W - 195, W - 88, 162, 15),
+        ]);
+        let read = |rows: &[OcrLine<'_>], canvas: &Canvas| {
+            let rows: Vec<_> = rows.iter().map(|&(text, rect)| (text, canvas.pixels(rect))).collect();
+            let (_, _, width, height) = canvas.pixels((0, 0, W, H));
+            layout::parse_with_sidebar_hint(&with_pass1(&rows), (width, height, scale), None, Some(&canvas.picture()))
+        };
+        let view = read(&rows, &canvas).unwrap();
+        assert_eq!(view.chat, "合成海岛");
+        assert!(view.sidebar_name && view.is_group);
+        assert_eq!(view.messages.len(), 1);
+        for invalid in ["完全不同的频道", "合成海…", "合成海..."] {
+            rows[4].0 = invalid;
+            assert!(read(&rows, &canvas).is_none());
+        }
+        rows[4].0 = "合成海岛";
+        canvas.fill((60, 124, 290, 183), [111, 166, 92]);
+        assert!(read(&rows, &canvas).is_none(), "green must exceed red by more than 55");
+        canvas.fill((60, 124, 290, 183), [13, 166, 136]);
+        assert!(read(&rows, &canvas).is_none(), "green must exceed blue by more than 30");
+        canvas.fill((60, 124, 290, 183), green);
+        rows.push(line("合成海鸟", 118, 214, 134, 15));
+        assert!(read(&rows, &canvas).is_none(), "ambiguous row name");
+    }
+}
+
+#[test]
+fn forwards_the_verified_chat_spelling_once_even_after_more_unverified_votes() {
+    let now = at(2026, 11, 10, 18, 0);
+    let mut builder = RecordBuilder::default();
+    let misread = direct_view("合成海乌", &["样品已送达"], "17:00");
+    let verified = ChatView {
+        sidebar_name: true,
+        ..direct_view("合成海岛", &["样品已送达"], "17:00")
+    };
+    let records = builder.records(misread.clone(), "win-fixture", &now);
+    assert_eq!(records[0].context.as_ref().unwrap().chat.as_deref(), Some("合成海乌"));
+    for _ in 0..3 {
+        assert!(builder.records(misread.clone(), "win-fixture", &now).is_empty());
+    }
+    let corrected = builder.records(verified.clone(), "win-fixture", &now);
+    assert_eq!(corrected.len(), 1);
+    let context = corrected[0].context.as_ref().unwrap();
+    assert_eq!(context.chat.as_deref(), Some("合成海岛"));
+    let extra = context.extra.as_ref().unwrap();
+    assert_eq!(extra["sender"], json!("合成海岛"));
+    assert_eq!(extra["chat_name_source"], json!("selected_row"));
+    assert!(builder.records(verified, "win-fixture", &now).is_empty());
+    assert!(builder.records(misread, "win-fixture", &now).is_empty());
+
+    let follow_up = direct_view("合成海乌", &["请放在桌上"], "17:05");
+    let records = builder.records(follow_up, "win-fixture", &now);
+    let context = records[0].context.as_ref().unwrap();
+    assert_eq!(context.chat.as_deref(), Some("合成海岛"));
+    assert!(!context.extra.as_ref().unwrap().contains_key("chat_name_source"));
+}
+
+#[test]
+fn a_photo_is_neither_a_message_nor_a_speaker() {
+    use super::picture::tests::Canvas;
+
+    let mut canvas = Canvas::new(W, H, 1.0, [237, 237, 237]);
+    canvas.photo((350, 204, 480, 235));
+    canvas.fill((60, 124, 290, 183), [13, 166, 92]);
+    let rows = sidebar().into_iter().chain([
+        line("合成会话乙（8）", 304, 440, 19, 18),
+        line("幻灯片署名", 357, 460, 211, 15),
+        line("没有看清发言人的正文", 370, 510, 249, 15),
+        line("合成成员", 357, 435, 300, 15),
+        line("正常的群聊消息", 370, 510, 331, 15),
+    ]).collect::<Vec<_>>();
+    for &(_, bounds) in &rows {
+        canvas.text(bounds, [0, 0, 0]);
+    }
+    let lines = with_pass1(&rows);
+    let view = layout::parse_with_sidebar_hint(&lines, (W, H, 1.0), None, Some(&canvas.picture()));
+    assert_eq!(
+        view.unwrap().messages,
+        [message(Some("合成成员"), "正常的群聊消息", "")]
+    );
+}
+
+#[test]
+fn joins_a_day_and_a_clock_read_as_two_lines() {
+    for (day, clock, shown) in [("Yesterday", "16:40", "Yesterday 16:40"), ("8 月 2 6 日", "0 9 ： 5 7", "8/26 09:57")] {
+        let rows = [
+            line("示例同事", 305, 365, 18, 15),
+            line(clock, 676, 710, 85, 15),
+            line(day, 623, 673, 86, 15),
+            line("样品已送达", 371, 460, 130, 15),
+        ];
+        let view = parse(&rows, W, H, 1.0).unwrap();
+        assert_eq!(view.messages, [message(Some("示例同事"), "样品已送达", shown)]);
+    }
+}
+
+#[test]
+fn sidebar_change_retries_only_a_page_that_failed_name_verification() {
+    use super::{picture::tests::Canvas, poll::{Look, Poll}};
+    use std::time::{Duration, Instant};
+
+    let mut canvas = Canvas::new(W, H, 1.0, [51, 51, 51]);
+    let page = |canvas: &Canvas| canvas.chat((300, 45, 560)).page();
+    let mut poll = Poll::default();
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let unverified = page(&canvas);
+    assert_eq!(poll.look(unverified, at(0)), Look::Read);
+    poll.said(unverified, None);
+    assert_eq!(poll.look(unverified, at(8)), Look::Same(None));
+
+    canvas.fill((60, 124, 290, 183), [13, 166, 92]);
+    let verified = page(&canvas);
+    assert_eq!(poll.look(verified, at(9)), Look::Read);
+    let view = Some(ChatView { sidebar_name: true, ..direct_view("合成海岛", &[], "") });
+    poll.said(verified, view.clone());
+
+    canvas.fill((60, 200, 290, 225), [220, 220, 220]);
+    assert_eq!(poll.look(page(&canvas), at(17)), Look::Same(view));
+}
+
+#[test]
+fn reads_another_chat_at_once_and_never_the_same_page_twice() {
+    use super::picture::tests::Canvas;
+    use super::poll::{Look, Poll};
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut poll = Poll::default();
+    assert!(!poll.begin(false, true, at(0)));
+    assert!(poll.begin(true, true, at(0)));
+    // Behind another app the window is looked at every 15 seconds. Coming to the front does not wait for that.
+    assert!(!poll.begin(true, false, at(14)));
+    assert!(poll.begin(true, false, at(15)));
+    assert!(poll.begin(true, true, at(16)));
+
+    let mut canvas = Canvas::new(W, H, 1.0, [255, 255, 255]);
+    let page = |canvas: &Canvas| canvas.chat((300, 45, 560)).page();
+    canvas.text((320, 18, 400, 34), [0, 0, 0]);
+    let first = page(&canvas);
+    let view = Some(direct_view("示例同事", &["样品已送达"], "14:31"));
+    assert_eq!(poll.look(first, at(20)), Look::Read);
+    poll.said(first, view.clone());
+    assert_eq!(poll.look(first, at(23)), Look::Same(view));
+
+    canvas.text((380, 200, 520, 216), [0, 0, 0]);
+    let reply = page(&canvas);
+    assert_eq!(poll.look(reply, at(26)), Look::Wait);
+    assert_eq!(poll.look(reply, at(28)), Look::Read);
+    // Nothing was recognized, so the page is still unread. It waits for the next turn.
+    assert_eq!(poll.look(reply, at(31)), Look::Wait);
+
+    canvas.text((320, 18, 440, 34), [0, 0, 0]);
+    assert_eq!(poll.look(page(&canvas), at(32)), Look::Read);
 }

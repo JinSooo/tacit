@@ -4,5 +4,15 @@
     { "name": "one millisecond before five minutes", "elapsed_ms": 299999, "same_device": true, "already_organizing": true },
     { "name": "five minutes have elapsed", "elapsed_ms": 300000, "same_device": true, "already_organizing": false },
     { "name": "another device after completion", "elapsed_ms": 30000, "same_device": false, "already_organizing": false }
-  ]
+  ],
+  "createdAt": "2026-02-07T17:35:00+08:00",
+  "cases": [
+    { "kind": "regen_days", "status": "queued",  "busy": false, "drafts": [false, false, true] },
+    { "kind": "regen_days", "status": "running", "busy": false, "drafts": [false, false, true] },
+    { "kind": "organize_now", "status": "queued",  "busy": true, "drafts": [true, true, false] },
+    { "kind": "organize_now", "status": "running", "busy": true, "drafts": [true, true, false] },
+    { "kind": "organize_now", "status": "done",   "busy": false, "drafts": [false, false, false] },
+    { "kind": "organize_now", "status": "failed", "busy": false, "drafts": [false, false, false] }
+  ],
+  "starts": ["2026-02-07T16:48:00+08:00", "2026-02-07T09:35:00Z", "2026-02-07T17:36:00+08:00"]
 }

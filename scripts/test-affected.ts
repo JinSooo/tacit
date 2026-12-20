@@ -7,7 +7,7 @@
 // Bun tests follow the import graph; Swift tests follow the declared names of each changed file;
 // Android scopes presentation and unit-test edits. Unknown and sensitive changes keep the full suite.
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { basename, dirname, join, normalize } from "node:path";
+import { basename, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runtimeRoot } from "./runtime-imports.ts";
 
@@ -37,14 +37,15 @@ const isAgentRule = (file: string) =>
 
 // ---------- Bun ----------
 // Frozen areas stay out of verify, so they stay out of here too.
-const frozen = /^(windows|web|experiments)\//;
-const typeScript = /\.tsx?$/;
+const frozen = /^(web|experiments)\//;
+const windowsUI = /^windows\/(?:src\/|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig.*\.json$)/;
+const typeScript = /\.[cm]?[jt]sx?$/;
 const bunScope = (file: string) => typeScript.test(file) && !frozen.test(file) && !file.includes("node_modules/");
 const tsFiles = tracked.filter(bunScope);
-const isBunTest = (file: string) => /\.test\.tsx?$/.test(file);
+const isBunTest = (file: string) => /\.test\.[cm]?[jt]sx?$/.test(file);
 // Changing any of these can change every test's behaviour.
 const bunGlobal = new Set(["package.json", "bun.lock", "tsconfig.json", "bunfig.toml"]);
-// Mirror the two trees scanned by architecture.test.ts, including the Android import boundary.
+// Mirror architecture.test.ts, including the Android import boundary.
 function affectsArchitecture(file: string): boolean {
   return (!frozen.test(file) && !!runtimeRoot(file) && /\.[cm]?[jt]sx?$/.test(file)) ||
     /^android\/app\/src\/main\/java\/top\/jinso\/tacit\/(audio|data)\/.*\.kt$/.test(file);
@@ -55,18 +56,26 @@ function affectsArchitecture(file: string): boolean {
 function references(file: string, text: string, changedPaths: ReadonlySet<string>): string[] {
   const runtime = text.replace(/^(?:import|export)\s+type\s+(?:\{[^{};]*\}|\*\s+as\s+\w+|\w+)\s+from\s*["'][^"'\n]+["']/gm, "");
   const found = new Set<string>();
-  for (const match of runtime.matchAll(/["'`]([^"'`\s${}]+\.(?:tsx?|json|jsonl|sql|md|txt|swift|kt|sh|py))["'`]/g)) {
+  for (const match of runtime.matchAll(/["'`]((?:\.\.?\/[^"'`\s${}]+)|(?:[^"'`\s${}]+\.(?:[cm]?[jt]sx?|json|jsonl|sql|md|txt|swift|kt|sh|py)))["'`]/g)) {
     const spec = match[1]!;
-    for (const candidate of [join(dirname(file), spec), spec.replace(/^\.?\//, "")]) {
-      const path = normalize(candidate);
-      if (!path.startsWith("..") && (changedPaths.has(path) || existsSync(join(root, path)))) found.add(path);
+    const known = (path: string) => changedPaths.has(path) || existsSync(join(root, path));
+    for (const candidate of [posix.join(posix.dirname(file), spec), spec.replace(/^\.?\//, "")]) {
+      const path = posix.normalize(candidate);
+      if (path.startsWith("..")) continue;
+      if (posix.extname(path)) {
+        if (known(path)) found.add(path);
+      } else if (spec.startsWith(".")) {
+        for (const extension of [".ts", ".tsx", ".js", ".jsx", ".mjs"]) {
+          for (const target of [path + extension, path + "/index" + extension]) if (known(target)) found.add(target);
+        }
+      }
     }
   }
   return [...found];
 }
 
 function bunTestsFor(files: string[]): string[] | "all" {
-  if (files.some(file => bunGlobal.has(file))) return "all";
+  if (files.some(file => bunGlobal.has(file) || (windowsUI.test(file) && !file.startsWith("windows/src/")))) return "all";
   const changedPaths = new Set(files);
   const dependents = new Map<string, Set<string>>();
   const seen = new Set<string>();
@@ -262,11 +271,32 @@ const steps: Step[] = [];
 if (rulesTouched) steps.push({ label: "agent rules", cmd: ["bun", "scripts/check-agent-rules.ts"] });
 if (typesTouched) steps.push({ label: "types", cmd: ["bun", "x", "tsc", "--noEmit"] });
 const bun = bunTestsFor(changed);
+if (changed.some(file => windowsUI.test(file)) || bun === "all" || bun.some(file => file.startsWith("windows/"))) {
+  steps.push({ label: "Windows UI types", cmd: ["bun", "run", "--cwd", "windows", "typecheck"] });
+}
+const nativeWindows = changed.some(file => file.startsWith("windows/src-tauri/"));
+if (nativeWindows && process.platform === "win32") {
+  steps.push({ label: "Windows frontend assets", cmd: ["bun", "run", "--cwd", "windows", "build"] });
+  steps.push({ label: "Windows Rust", cmd: ["cargo", "test", "--locked", "--lib"], cwd: "windows/src-tauri" });
+}
+const windowsNotice = nativeWindows && process.platform !== "win32";
 if (bun === "all") {
   steps.push({ label: "bun (all)", cmd: ["bun", "run", "test:all"] });
+  steps.push({ label: "Windows UI (all)", cwd: "windows", cmd: ["bun", "test", "--parallel=6", "src"] });
 } else if (bun.length) {
-  const parallel = bun.length > 6 ? ["--parallel=6"] : [];
-  steps.push({ label: `bun (${bun.length} files)`, cmd: ["bun", "test", ...parallel, "--timeout=20000", ...bun.map(file => `./${file}`)] });
+  const desktop = bun.filter(file => file.startsWith("windows/"));
+  const core = bun.filter(file => !file.startsWith("windows/"));
+  if (core.length) {
+    const parallel = core.length > 6 ? ["--parallel=6"] : [];
+    steps.push({ label: `bun (${core.length} files)`, cmd: ["bun", "test", ...parallel, "--timeout=20000", ...core.map(file => `./${file}`)] });
+  }
+  if (desktop.length) {
+    steps.push({ label: `Windows UI (${desktop.length} files)`, cwd: "windows",
+      cmd: ["bun", "test", "--parallel=6", ...desktop.map(file => "./" + file.slice("windows/".length))] });
+  }
+}
+if (changed.some(file => /^(?:collector\/(?:Sources\/Collector|Tests)|windows|schema\/fixtures|hub\/src\/devices|scripts\/windows-parity)[/.]/.test(file))) {
+  steps.push({ label: "Windows parity", cmd: ["bun", "scripts/windows-parity.ts", "--check"] });
 }
 if (docsTouched) steps.push({ label: "docs", cmd: ["bun", "scripts/check-i18n-docs.ts", "--strict"] });
 const swift = swiftTestsFor(changed);
@@ -296,7 +326,8 @@ if (android || deviceTests.length) {
 }
 
 console.log(`base ${base.slice(0, 10)}, ${changed.length} changed file(s)`);
-if (!steps.length) { console.log("nothing to check"); process.exit(0); }
+if (windowsNotice) console.log("- Windows Rust (run on Windows from the repository root): bun run --cwd windows build && cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib");
+if (!steps.length && !windowsNotice) { console.log("nothing to check"); process.exit(0); }
 for (const step of steps) {
   const shown = step.cmd.length > 12 ? [...step.cmd.slice(0, 12), `… ${step.cmd.length - 12} more`] : step.cmd;
   console.log(`- ${step.label}: ${step.cwd ? `(cd ${step.cwd}) ` : ""}${shown.join(" ")}`);

@@ -1,0 +1,261 @@
+diff --git a/qwen_asr.c b/qwen_asr.c
+index 3f1acff..a00e4d4 100644
+--- a/qwen_asr.c
++++ b/qwen_asr.c
+@@ -22,7 +22,9 @@
+ #include <ctype.h>
+ #include <math.h>
+ #include <limits.h>
++#ifndef _WIN32
+ #include <sys/time.h>
++#endif
+ 
+ /* Global verbose flag */
+ int qwen_verbose = 0;
+@@ -382,9 +384,13 @@ static void tok_embed_bf16_to_f32(float *dst, const uint16_t *tok_emb_bf16,
+ }
+ 
+ static double get_time_ms(void) {
++#ifdef _WIN32
++    return tacit_qwen_time_ms();
++#else
+     struct timeval tv;
+     gettimeofday(&tv, NULL);
+     return tv.tv_sec * 1000.0 + tv.tv_usec / 1000.0;
++#endif
+ }
+ 
+ static int cmp_float_asc(const void *a, const void *b) {
+diff --git a/qwen_asr_decoder.c b/qwen_asr_decoder.c
+index e9c2aaa..4a40c31 100644
+--- a/qwen_asr_decoder.c
++++ b/qwen_asr_decoder.c
+@@ -99,6 +99,7 @@ int qwen_decoder_load(qwen_decoder_t *dec, multi_safetensors_t *ms,
+             int hidden = cfg->dec_hidden;
+             size_t row_bytes = (size_t)hidden * sizeof(uint16_t);
+             l->gate_up_fused_bf16 = (uint16_t *)malloc(2 * (size_t)inter * row_bytes);
++            if (!l->gate_up_fused_bf16) return -1;
+             for (int r = 0; r < inter; r++) {
+                 memcpy(l->gate_up_fused_bf16 + (size_t)(2 * r) * hidden,
+                        l->gate_weight_bf16 + (size_t)r * hidden, row_bytes);
+diff --git a/qwen_asr_kernels.c b/qwen_asr_kernels.c
+index c0d9d70..a805da2 100644
+--- a/qwen_asr_kernels.c
++++ b/qwen_asr_kernels.c
+@@ -15,11 +15,11 @@
+ #endif
+ #ifdef __APPLE__
+ #include <sys/sysctl.h>
+-#else
++#elif !defined(_WIN32)
+ #include <unistd.h>
+ #endif
+ 
+-#ifdef USE_BLAS
++#if defined(USE_BLAS) && !defined(TACIT_QWEN_PORTABLE_GEMM)
+ #ifdef __APPLE__
+ #include <Accelerate/Accelerate.h>
+ #else
+@@ -110,7 +110,10 @@ void qwen_set_threads(int n) {
+ 
+     for (int i = 0; i < n - 1; i++) {
+         tp.tids[i] = i + 1;
+-        pthread_create(&tp.threads[i], NULL, worker_loop, &tp.tids[i]);
++        if (pthread_create(&tp.threads[i], NULL, worker_loop, &tp.tids[i]) != 0) {
++            tp.n_threads = n = i + 1;
++            break;
++        }
+     }
+ 
+     if (qwen_verbose >= 2)
+@@ -118,7 +121,10 @@ void qwen_set_threads(int n) {
+ }
+ 
+ int qwen_get_num_cpus(void) {
+-#ifdef __APPLE__
++#ifdef _WIN32
++    DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
++    return n > 0 ? (int)n : 1;
++#elif defined(__APPLE__)
+     int n = 0;
+     size_t len = sizeof(n);
+     sysctlbyname("hw.ncpu", &n, &len, NULL, 0);
+@@ -152,6 +158,10 @@ static void parallel_for(parallel_fn_t fn, void *arg) {
+     pthread_mutex_unlock(&tp.mutex);
+ }
+ 
++#ifdef TACIT_QWEN_PORTABLE_GEMM
++#include "sgemm.h"
++#endif
++
+ /* ========================================================================
+  * Basic Element-wise Operations
+  * ======================================================================== */
+@@ -913,7 +923,7 @@ static void swiglu_worker(int tid, int n_threads, void *arg) {
+         const float *gu = t->gate_up + (size_t)s * 2 * inter;
+         float *o = t->out + (size_t)s * inter;
+         if (!alias_inplace) {
+-#if defined(__APPLE__) && defined(USE_BLAS)
++#if defined(__APPLE__) && defined(USE_BLAS) && !defined(TACIT_QWEN_PORTABLE_GEMM)
+             /* Fast path for prefill: vectorized exp(-g) using Accelerate/vForce. */
+             for (int j = 0; j < inter; j++) o[j] = -gu[2 * j];
+             int n = inter;
+diff --git a/qwen_asr_kernels_impl.h b/qwen_asr_kernels_impl.h
+index 31b9cbb..2d1d14f 100644
+--- a/qwen_asr_kernels_impl.h
++++ b/qwen_asr_kernels_impl.h
+@@ -35,7 +35,7 @@ void qwen_vec_scale_add_neon(float *dst, const float *src, float correction, int
+ #define qwen_vec_axpy_inplace_impl qwen_vec_axpy_inplace_neon
+ #define qwen_vec_scale_add_impl qwen_vec_scale_add_neon
+ 
+-#elif defined(__AVX2__) && defined(__FMA__)
++#elif defined(TACIT_QWEN_RUNTIME_AVX2) || (defined(__AVX2__) && defined(__FMA__))
+ void qwen_bf16_matvec_fused_avx(float *y, const float *x, const uint16_t *W_bf16,
+                                  const float *bias, int in_dim, int out_dim);
+ void qwen_argmax_bf16_range_avx(const float *x, const uint16_t *W_bf16,
+@@ -46,12 +46,23 @@ void qwen_vec_scale_inplace_avx(float *dst, float scale, int n);
+ void qwen_vec_axpy_inplace_avx(float *dst, const float *src, float alpha, int n);
+ void qwen_vec_scale_add_avx(float *dst, const float *src, float correction, int n);
+ 
++#ifdef TACIT_QWEN_RUNTIME_AVX2
++extern int tacit_qwen_use_avx2;
++#define QWEN_DISPATCH(fn) (tacit_qwen_use_avx2 ? fn##_avx : fn##_generic)
++#define qwen_bf16_matvec_fused_impl QWEN_DISPATCH(qwen_bf16_matvec_fused)
++#define qwen_argmax_bf16_range_impl QWEN_DISPATCH(qwen_argmax_bf16_range)
++#define qwen_dot_f32_impl QWEN_DISPATCH(qwen_dot_f32)
++#define qwen_vec_scale_inplace_impl QWEN_DISPATCH(qwen_vec_scale_inplace)
++#define qwen_vec_axpy_inplace_impl QWEN_DISPATCH(qwen_vec_axpy_inplace)
++#define qwen_vec_scale_add_impl QWEN_DISPATCH(qwen_vec_scale_add)
++#else
+ #define qwen_bf16_matvec_fused_impl qwen_bf16_matvec_fused_avx
+ #define qwen_argmax_bf16_range_impl qwen_argmax_bf16_range_avx
+ #define qwen_dot_f32_impl qwen_dot_f32_avx
+ #define qwen_vec_scale_inplace_impl qwen_vec_scale_inplace_avx
+ #define qwen_vec_axpy_inplace_impl qwen_vec_axpy_inplace_avx
+ #define qwen_vec_scale_add_impl qwen_vec_scale_add_avx
++#endif
+ 
+ #else
+ #define qwen_bf16_matvec_fused_impl qwen_bf16_matvec_fused_generic
+diff --git a/qwen_asr_safetensors.c b/qwen_asr_safetensors.c
+index 0bdf272..1b4b935 100644
+--- a/qwen_asr_safetensors.c
++++ b/qwen_asr_safetensors.c
+@@ -7,11 +7,17 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#ifndef _WIN32
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <dirent.h>
++#endif
++
++#ifdef _WIN32
++#define munmap tacit_qwen_unmap
++#endif
+ 
+ /* ========================================================================
+  * Minimal JSON parser for safetensors header
+@@ -29,6 +35,7 @@ static int parse_string(const char **p, char *out, size_t max_len) {
+     while (**p && **p != '"' && i < max_len - 1) {
+         if (**p == '\\') {
+             (*p)++;
++            if (!**p) return -1;
+             if (**p == 'n') out[i++] = '\n';
+             else if (**p == 't') out[i++] = '\t';
+             else if (**p == '"') out[i++] = '"';
+@@ -51,7 +58,9 @@ static int64_t parse_int(const char **p) {
+     int neg = 0;
+     if (**p == '-') { neg = 1; (*p)++; }
+     while (**p >= '0' && **p <= '9') {
+-        val = val * 10 + (**p - '0');
++        int digit = **p - '0';
++        if (val > (INT64_MAX - digit) / 10) return -1;
++        val = val * 10 + digit;
+         (*p)++;
+     }
+     return neg ? -val : val;
+@@ -143,7 +152,8 @@ static int parse_tensor_entry(const char **p, safetensor_t *t) {
+             }
+         }
+     }
+-    if (**p == '}') (*p)++;
++    if (**p != '}') return -1;
++    (*p)++;
+     return 0;
+ }
+ 
+@@ -182,9 +192,18 @@ static int parse_header(safetensors_file_t *sf) {
+         safetensor_t *t = &sf->tensors[sf->num_tensors];
+         snprintf(t->name, sizeof(t->name), "%s", name);
+         if (parse_tensor_entry(&p, t) != 0) return -1;
++        const size_t dtype_size[] = {4, 2, 2, 4, 8, 1};
++        if (t->dtype < DTYPE_F32 || t->dtype > DTYPE_BOOL) return -1;
++        size_t bytes = dtype_size[t->dtype];
++        for (int i = 0; i < t->ndim; ++i) {
++            if (t->shape[i] <= 0 || (uint64_t)t->shape[i] > SIZE_MAX / bytes) return -1;
++            bytes *= (size_t)t->shape[i];
++        }
++        size_t data_bytes = sf->file_size - 8 - sf->header_size;
++        if (bytes != t->data_size || t->data_offset > data_bytes || bytes > data_bytes - t->data_offset) return -1;
+         sf->num_tensors++;
+     }
+-    return 0;
++    return *p == '}' && sf->num_tensors > 0 ? 0 : -1;
+ }
+ 
+ /* ========================================================================
+@@ -192,6 +211,11 @@ static int parse_header(safetensors_file_t *sf) {
+  * ======================================================================== */
+ 
+ safetensors_file_t *safetensors_open(const char *path) {
++#ifdef _WIN32
++    size_t file_size = 0;
++    void *data = tacit_qwen_map(path, &file_size);
++    if (!data) return NULL;
++#else
+     int fd = open(path, O_RDONLY);
+     if (fd < 0) return NULL;
+ 
+@@ -204,10 +228,11 @@ safetensors_file_t *safetensors_open(const char *path) {
+     void *data = mmap(NULL, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
+     close(fd);
+     if (data == MAP_FAILED) return NULL;
++#endif
+ 
+     uint64_t header_size = 0;
+     memcpy(&header_size, data, 8);
+-    if (header_size > file_size - 8) { munmap(data, file_size); return NULL; }
++    if (header_size > file_size - 8 || header_size > 100000000) { munmap(data, file_size); return NULL; }
+ 
+     safetensors_file_t *sf = calloc(1, sizeof(safetensors_file_t));
+     if (!sf) { munmap(data, file_size); return NULL; }
+@@ -365,8 +390,8 @@ multi_safetensors_t *multi_safetensors_open(const char *model_dir) {
+             multi_safetensors_close(ms);
+             return NULL;
+         }
++        ms->num_shards++;
+     }
+-    ms->num_shards = n_shards;
+     return ms;
+ }
+ 
+diff --git a/qwen_asr_tokenizer.c b/qwen_asr_tokenizer.c
+index 7bbc5db..2c762b0 100644
+--- a/qwen_asr_tokenizer.c
++++ b/qwen_asr_tokenizer.c
+@@ -504,9 +504,9 @@ qwen_tokenizer_t *qwen_tokenizer_load(const char *vocab_json_path) {
+         return NULL;
+     }
+ 
+-    fseek(f, 0, SEEK_END);
++    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+     long file_size = ftell(f);
+-    fseek(f, 0, SEEK_SET);
++    if (file_size <= 0 || fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+ 
+     char *json = (char *)malloc((size_t)file_size + 1);
+     if (!json || fread(json, 1, (size_t)file_size, f) != (size_t)file_size) {

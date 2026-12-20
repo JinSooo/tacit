@@ -146,6 +146,30 @@ Use a private network such as Tailscale or WireGuard, or sync through a [Relay m
 
 ## 6. Move an existing Mac database to the server
 
+### Move the shared hub between computers
+
+For a shared Mac, Windows or server hub, use the same version of Tacit with `hub-move` on both computers. Stop both apps, background services, automatic restarts and summarization jobs. Finish or cancel any pending partial deletion. Keep the old installation and its keys. The receiving computer needs an **empty** data directory and its own working secret storage. A Mac keychain containing a different database key will block this move. Never clear it to make room.
+
+Run one command at a time from the repository root on the indicated computer. Replace `OLD` and `NEW` with the respective data directories. Use fresh paths for `BUNDLE` and `KEY` in separate private locations outside both data directories. The bundle contains the encrypted library **including private records**. Anyone with both files can access it. Transfer the key separately and restrict access to the current user. For a server, also provide its own permanent `RA_MASTER_KEY_FILE`.
+
+```sh
+bun hub/src/cli.ts hub-move prepare  --data-dir OLD --bundle BUNDLE --key-file KEY
+bun hub/src/cli.ts hub-move stage    --data-dir NEW --bundle BUNDLE --key-file KEY
+bun hub/src/cli.ts hub-move release  --data-dir OLD --bundle BUNDLE --key-file KEY
+bun hub/src/cli.ts hub-move activate --data-dir NEW --bundle BUNDLE --key-file KEY
+```
+
+1. On the old computer, `prepare` creates and verifies a backup, generates the transfer key and locks the old writer. Copy the complete bundle to the receiver and transfer the key separately.
+2. On the receiver, `stage` verifies the backup and prepares a closed database. Compare the record count. Copy only `ready.json` from the receiver’s bundle back into the original bundle.
+3. On the old computer, `release` permanently retires the old writer. Copy `released.json` back to the receiver’s bundle. Keep the staged directory intact.
+4. On the receiver, `activate` installs the verified database. Start this hub only. Check the time zone, update device addresses if needed, verify search, deletions and permissions, and configure models again. Remote device registrations carry over. Local tool credentials, unused invitations, model keys and recordings stay behind.
+
+Use `bun hub/src/cli.ts hub-move status --data-dir OLD` or substitute `NEW`. While the old phase is `prepared`, `bun hub/src/cli.ts hub-move cancel --data-dir OLD --bundle BUNDLE` unlocks the original hub and invalidates the pending handoff. After `released`, retry the interrupted step with the same bundle, key and staged receiver. Never delete a lock, start an older build on the retired data or clone the staged directory. The protocol relies on both installations respecting the lock.
+
+### Restore a database separately
+
+Use this older procedure only to restore a standalone database without transferring the shared hub identity.
+
 To keep all existing records and summaries, perform these steps in order.
 
 1. Export the database key on the old Mac. Keep the 64-character hexadecimal `db-key` value from the output private.
@@ -220,7 +244,7 @@ Windows 10 and 11 can run the same Linux image in Docker Desktop with the WSL 2 
    docker run --rm -v tacit-key:/key:ro --entrypoint cat tacit-hub:local /key/master.key
    ```
 
-4. Use the Windows PC's local network or Tailscale IP to generate an Admin Invite link. Paste it on your Mac as in [section 4](#4-pair-the-first-admin-device).
+4. Use the Windows PC's local network or Tailscale IP to generate an Admin Invite link. Paste it in Tacit on your Mac or Windows computer as in [section 4](#4-pair-the-first-admin-device).
 
    ```powershell
    docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824

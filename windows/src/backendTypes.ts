@@ -1,3 +1,4 @@
+import type { PointSource, Turn } from "../../packages/record/conversation-transcript";
 // Wire projections from hub/src/distill/store.ts and hub/src/distill/day-review.ts.
 // Importing those .ts sources pulls the Bun/Node service into the standalone WebView type check.
 export interface ProjectEvidence {
@@ -14,11 +15,17 @@ export interface Project {
   last_ms?: number | null;
 }
 
+export type TaskStatus = "active" | "paused" | "done" | "abandoned" | "archived";
+
 export interface TaskSummary {
   id: string;
   title: string;
   brief?: string | null;
   open?: string[];
+  project_id?: string | null;
+  status?: TaskStatus | null;
+  last_ms?: number | null;
+  needs_regen?: boolean | 0 | 1 | null;
 }
 
 export interface Fact {
@@ -29,17 +36,18 @@ export interface Fact {
   thread_id?: string | null;
   project_id?: string | null;
   reason?: string | null;
+  confidence?: number | null;
   origin: "llm" | "user";
   invalid_at?: string | null;
   superseded_by?: string | null;
 }
 
 export interface TaskDetail extends TaskSummary {
-  project_id?: string | null;
-  status?: "active" | "paused" | "done" | "abandoned" | "archived" | null;
   detail?: {
     goal?: string | null;
     progress?: string | null;
+    people?: string[];
+    artifacts?: Record<string, unknown>;
     quotes?: { record_id: string; text: string }[];
   } | null;
   facts?: Fact[];
@@ -84,12 +92,25 @@ export interface ConversationDetail {
   end: string;
   app: string | null;
   /** `ready`: a summary was written; `short`, `waiting`, `private`: none (yet). */
-  state: "ready" | "waiting" | "short" | "private" | "excluded";
+  state: "ready" | "waiting" | "short" | "private" | "excluded" | "unavailable" | "writing" | "refused" | "failed" | "stale";
   title: string | null;
   summary: string | null;
   points: string[];
-  turns: { at: string; speaker: string; text: string }[];
-  records: { id: string; t_start: string; t_end: string | null; body: string }[];
+  point_sources?: PointSource[][];
+  turns: Turn[];
+  records: ConversationRaw[];
+}
+
+export interface ConversationRaw {
+  id: string;
+  segment_cut?: boolean;
+  revision_id?: string;
+  t_start: string;
+  t_end: string | null;
+  body: string;
+  line_corrections?: { line_index: number; original_text: string }[];
+  speaker_corrections?: { line_index: number; original_speaker: string }[];
+  participant_aliases?: { participant: string; name: string | null; alias_revision: string }[];
 }
 
 export interface SourceApp {
@@ -116,6 +137,10 @@ export interface TimelineItem {
   thread_id?: string | null;
   /** A draft added after its day ended. It stays until that day is organized again. */
   late?: boolean;
+  /** Organized, but without an action, result or decision worth a line of its own. */
+  quiet?: boolean;
+  /** `focus`: a longer stretch in one app, built from the records without a model. */
+  kind?: string;
 }
 
 export type DayChapter = { text: string } & (
@@ -128,6 +153,7 @@ export interface DayView {
   day_end?: string;
   detail: {
     summary?: string | null;
+    overview_closed?: boolean;
     cutoff?: string | null;
     items?: TimelineItem[];
     omitted_record_ids?: string[];
@@ -157,6 +183,7 @@ export interface RecordSummary {
 
 export interface HistoryRecord extends RecordSummary {
   body: string;
+  source_ref?: string | null;
   corrections?: HistoryRecord[];
 }
 
@@ -183,14 +210,17 @@ export interface RecordPage<T extends RecordSummary = RecordSummary> {
 export interface HistorySegment {
   id: string;
   start_ms: number;
-  thread: { id: string; title: string; brief: string | null; project_name?: string | null } | null;
-  apps: SourceApp[];
+  end_ms?: number;
+  active_seconds?: number;
+  private?: number;
+  thread: { id: string; title: string; brief: string | null; status?: string | null; project_name?: string | null; project_id?: string | null } | null;
+  apps: (SourceApp & { records?: number; seconds?: number })[];
   record_ids: string[];
 }
 
 export interface HistoryGroups {
   segments: HistorySegment[];
-  conversations: { title?: string | null; record_ids: string[] }[];
+  conversations: { title?: string | null; record_ids: string[]; start_ms?: number; end_ms?: number }[];
 }
 
 export interface TimelineDay {
@@ -204,6 +234,7 @@ export interface TimelinePage {
 }
 
 export interface RecordSearchFocus {
+  passage?: import("./search/focus").PassageFocus;
   version: string;
   query: string;
 }
@@ -222,9 +253,13 @@ export interface TimelineFocus {
 export interface DistillRequest {
   id: string;
   status: "queued" | "running" | "done" | "failed";
-  kind: "round" | "backfill" | "regen_days";
+  kind: "round" | "backfill" | "regen_days" | "organize_now";
   from?: string;
   to?: string;
+  error?: string | null;
+  unfinished_drafts?: number | null;
+  progress?: { done: number; total: number } | null;
+  created_at?: string;
 }
 
 export interface BackendStatus {
@@ -239,6 +274,8 @@ export interface AgentState {
   label: string;
   installed: boolean;
   connected: boolean;
+  partial?: boolean;
+  latest_query?: { at: string; ok: boolean; returned: boolean };
 }
 
 export type Source = "agent-sessions" | "browser" | "screen" | "ocr" | "audio" | "wechat";
@@ -251,42 +288,58 @@ export interface SourceRun {
   lastRunAt?: string | null;
   accepted?: number | null;
   warning?: string | null;
+  warnings?: string[];
+  elapsedSeconds?: number | null;
   error?: string | null;
 }
 
 export interface WeChatRun {
   lastRunAt?: string | null;
   added: number;
+  chat?: string | null;
   error?: "recognizer_unavailable" | "input_bounds_unavailable" | "read_failed" | "queue_unavailable" | "worker_unavailable" | null;
 }
 
 export interface ScreenRun {
   lastRunAt?: string | null;
   acceptedTotal: number;
-  outboxFiles: number;
-  lastError?: string | null;
   ocrLanguage: OcrLanguage;
 }
 
+/** Records no backend confirmed yet. `SaveIssue` in windows/src-tauri/src/uploader.rs. */
+export type SaveIssue = "encrypted_on_disk" | "refused_on_disk" | "retrying_in_memory" | "save_failed" | "unavailable";
+
 // Tauri get_status, windows/src-tauri/src/{lib,window}.rs.
+interface AudioInputReport {
+  phase: "off" | "idle" | "receiving" | "interrupted";
+  reason?: string | null;
+  interruptedAt?: string | null;
+  recoveredAt?: string | null;
+}
+
 export interface AudioRun {
   state: "off" | "paused" | "preparing" | "recording" | "failed";
   today: number;
   pending: number;
   micDevice?: string | null;
-  micNotice?: "disconnected" | "no_device" | null;
-  micIssue?: "blocked" | "silent" | null;
+  micNotice?: "disconnected_using_builtin" | "disconnected" | "no_device" | null;
+  /** `quiet` is a hint for the settings page. The other two stop the recording. */
+  micIssue?: "blocked" | "silent" | "quiet" | null;
+  micReport?: AudioInputReport;
+  sysReport?: AudioInputReport;
   micFailure?: string | null;
   sysFailure?: string | null;
   failure?: string | null;
   modelError?: string | null;
+  modelsReady?: boolean;
+  maintenanceFailures?: string[];
   lastSavedAt?: string | null;
   unreadable: number;
 }
 
 export interface MicrophoneChoices {
   setting: string;
-  devices: { id: string; name: string; bluetooth: boolean }[];
+  devices: { id: string; name: string; bluetooth: boolean; built_in: boolean }[];
   listed: boolean;
 }
 
@@ -312,12 +365,20 @@ export interface HistoryImportSnapshot {
   confirmed: number;
   counts: HistoryImportCounts;
   last_error: string | null;
+  issues?: { id: string; category: string }[];
+  retry_pending?: boolean;
 }
 
 export interface LocalBackupSnapshot {
   exists: boolean;
   path: string;
   can_delete: boolean;
+  frozen_at?: string | null;
+  bytes?: number | null;
+  private_count?: number | null;
+  unuploaded_count?: number | null;
+  last_reconciled_at?: string | null;
+  delete_block?: "returning" | "busy" | "import_in_progress" | "pending_receipt" | null;
 }
 
 export interface RetainedRemoteSnapshot {
@@ -331,6 +392,7 @@ export interface RemoteBackendSnapshot {
   mode: "local" | "remote";
   generation: number;
   projection_generation?: number;
+  projection_withdrawal?: { generation: number; reset: boolean } | null;
   binding_error: string | null;
   hub_id: string | null;
   hub_name: string | null;
@@ -340,9 +402,16 @@ export interface RemoteBackendSnapshot {
   frozen: boolean;
   has_relay: boolean;
   direct_origin: string | null;
+  agent_needs_direct?: boolean;
   import: HistoryImportSnapshot | null;
   local_backup: LocalBackupSnapshot | null;
   retained: RetainedRemoteSnapshot[];
+  recovery?: "switch" | "repair" | "return" | null;
+  prepared?: CheckedTarget | null;
+  can_cancel_repair?: boolean;
+  awaiting_pairing?: boolean;
+  switching?: boolean;
+  unfinished_pairing?: boolean;
 }
 
 export interface ParsedInvitation {
@@ -379,6 +448,17 @@ export interface SwitchPreview {
   paired_devices: PairedDeviceWarning[];
 }
 
+/** One entry of `GET /v1/audit`: a lookup or a change by an AI tool. */
+export interface AuditRead {
+  id: string;
+  at: string;
+  tool: string;
+  kind: string;
+  args: { q?: string; event?: string; level?: string; target_kind?: string; snapshot_state?: string; record_result_count?: number; approximate_result_ids?: string[] };
+  result_ids: string[];
+  ok: boolean | 0 | 1;
+}
+
 export interface SecurityEvent {
   id: string;
   at: string;
@@ -388,11 +468,17 @@ export interface SecurityEvent {
 export interface ExtensionSource extends SourceRun {
   id: string;
   name: string;
+  description?: string;
+  origin?: "local" | "git";
   enabled: boolean;
 }
 
 export interface StatusSnapshot {
   initialHistoryChoice?: boolean;
+  firstSpeechModelDownload?: boolean;
+  newAppearanceDefault?: boolean;
+  sourceDevice?: string | null;
+  screenExclusionsBlocked?: boolean;
   lang: string;
   paused: boolean;
   pausedUntil?: string | null;
@@ -402,6 +488,8 @@ export interface StatusSnapshot {
   agentSessions: SourceRun;
   browser: SourceRun;
   screen: ScreenRun;
+  delivery: { waiting: number; issue?: SaveIssue | null };
+  deliveryProblem?: string | null;
   audio: AudioRun;
   wechat: WeChatRun;
   extensionSources?: { available: boolean; items: ExtensionSource[] };
@@ -417,6 +505,7 @@ export type DecisionHistoryEvidence =
   | { kind: "quote" | "proposal" | "confirmation"; text: string };
 
 export interface DecisionHistorySide {
+  text?: string | null;
   at: string;
   evidence: DecisionHistoryEvidence[];
 }

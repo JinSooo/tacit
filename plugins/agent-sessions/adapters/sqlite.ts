@@ -21,6 +21,24 @@ export function sqliteSchemaChanged(error: unknown): boolean {
   return error instanceof Error && /^no such (?:table|column):/.test(error.message);
 }
 
+const snapshotRoot = () => path.join(os.tmpdir(), "tacit-session-sqlite");
+
+export function cleanWindowsSqliteSnapshots(root = snapshotRoot()) {
+  let dirs: fs.Dirent[];
+  try { dirs = fs.readdirSync(root, { withFileTypes: true }); }
+  catch { return; }
+  for (const dir of dirs) {
+    const match = dir.name.match(/^([1-9]\d*)-/);
+    if (!dir.isDirectory() || !match) continue;
+    try { process.kill(Number(match[1]), 0); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") continue;
+      try { fs.rmSync(path.join(root, dir.name), { recursive: true, force: true }); }
+      catch { /* Another reader may be cleaning the same folder. */ }
+    }
+  }
+}
+
 /**
  * Open a SQLite database read-only without creating WAL sidecars for cold WAL databases.
  * POSIX bun:sqlite is built with SQLITE_USE_URI so file:...?mode=ro(&immutable=1) works in-place.
@@ -41,7 +59,9 @@ export function withReadOnlySqlite<T>(
       uri.search = immutable ? "mode=ro&immutable=1" : "mode=ro";
       db = new Database(uri.href, { readonly: true });
     } else if (immutable) {
-      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ra-sqlite-ro-"));
+      const root = snapshotRoot();
+      fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+      tempDir = fs.mkdtempSync(path.join(root, `${process.pid}-`));
       const copy = path.join(tempDir, path.basename(file));
       fs.copyFileSync(file, copy);
       db = new Database(copy, { readonly: true });

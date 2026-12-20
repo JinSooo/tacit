@@ -1383,8 +1383,8 @@ test("mailbox verifies a draft again on delivery and withdraws its projected cop
     const pull = async (cursor: number, epoch?: number) => (await viewer.send<ProjectionPage>("projection.pull", { cursor, epoch })).body;
     const initial = await pull(0);
     const draft = (initial.changes.find(change => change.kind === "day" && change.id === date)?.data as
-      { drafts: { id: string; t_start: string; record_ids: string[] }[] }).drafts[0]!;
-    const old = { date, id: draft.id, t_start: draft.t_start, record_ids: draft.record_ids };
+      { drafts: { id: string; t_start: string; record_ids: string[]; excerpt: string }[] }).drafts[0]!;
+    const old = { date, id: draft.id, t_start: draft.t_start, record_ids: draft.record_ids, expected_description: draft.excerpt };
     const description = "虚构苗圃的入口已完成最终核对。";
     const via = async (op: string, body: object, device = admin, box = adminBox) =>
       reply(device, box, await submit(box, device, op, body, hub.time()));
@@ -1401,7 +1401,7 @@ test("mailbox verifies a draft again on delivery and withdraws its projected cop
     hub.start();
     expect((await reply(admin, adminBox, stale)).status).toBe(409);
     expect(hub.db.get(first.id)).not.toBeNull();
-    const current = { ...old, record_ids: [first.id, second.id] };
+    const current = { ...old, expected_description: description, record_ids: [first.id, second.id] };
     expect((await via("segment.delete", current, viewer, viewerBox)).status).toBe(403);
     expect(await via("segment.delete", current)).toEqual({ status: 200, body: { deleted: 2 } });
     expect((await via("segment.delete", current)).status).toBe(404);

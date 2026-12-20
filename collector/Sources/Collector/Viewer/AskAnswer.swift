@@ -43,6 +43,7 @@ struct AskScope: Hashable, Sendable {
   let from: String?
   let to: String?
   let source: String?
+  let project: String?
   let markedOnly: Bool
   let timeZone: String
   let revision: Int
@@ -55,10 +56,17 @@ struct AskScope: Hashable, Sendable {
     from = query.from
     to = query.to
     source = query.source
+    project = filter.project
     self.timeZone = TimeZone.current.identifier
     self.markedOnly = markedOnly
     self.revision = revision
     self.binding = binding
+  }
+
+  var allowsAsk: Bool { project == nil }
+
+  func armsAsk(hasNoMatches: Bool) -> Bool {
+    allowsAsk && !markedOnly && hasNoMatches
   }
 
   var parameters: [String: Any] {
@@ -92,6 +100,7 @@ enum AskText {
   static var asking: String { L10n.text(zh: "正在查…", en: "Looking…") }
   static var notFound: String { L10n.text(zh: "没找到相关记录", en: "No related records found") }
   static var searched: String { L10n.text(zh: "查过：", en: "Searched:") }
+  static var scopeProject: String { L10n.text(zh: "问一问暂不支持按项目限定范围。", en: "Ask can’t use the project filter.") }
 
   /// 冷却、用量上限按暂停到几点说；模型出错沿用整理错误的大白话。
   static func error(_ code: String, until: Date?) -> String {

@@ -729,6 +729,16 @@ final class AudioCoordinator: @unchecked Sendable {
         } catch DeviceClientError.deviceRemoved {
           // 401 已由 HostDeviceSession 撤下 collector-link.json，下面回落到旧 HTTP 接口。
         } catch {
+          if let self, let identity = route.remote,
+             let link = try? RemoteDeviceLink.read(from: self.config.dataDir, identity: identity) {
+            switch error {
+            case DeviceClientError.transportError, RemoteDeviceSession.Failure.unavailable,
+                 RemoteDeviceSession.Failure.awaitingReceipt:
+              reply(nil, link.device_id)
+              return
+            default: break
+            }
+          }
           reply(nil, nil)
           return
         }
@@ -768,7 +778,18 @@ final class AudioCoordinator: @unchecked Sendable {
       defer { writeGate?.end() }
       guard let self else { return }
       defer { self.syncing = false; self.publish() }
-      guard (try? self.config.hubRoute()) == route, self.audioRoute == route, let data, let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+      guard (try? self.config.hubRoute()) == route, self.audioRoute == route else { return }
+      if route.remote != nil, let deviceID, let store = self.store {
+        guard let data else {
+          if Date().timeIntervalSince(self.lastWorker) >= 60, self.shouldRunWorker(Date()),
+             (try? store.offlineVoice(device: deviceID)) != nil {
+            self.launchWorker(deviceID: deviceID, on: route)
+          }
+          return
+        }
+        try? store.saveOfflineVoice(data, device: deviceID)
+      }
+      guard let data, let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let days = reply["retention_days"] as? Int, (0...365).contains(days),
             let deleting = reply["delete_conversations"] as? [String] else { return }
       if self.diagnostics, let store = self.store {

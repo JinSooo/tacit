@@ -242,7 +242,7 @@ public enum AudioProxy {
     switch error {
     case is RemoteSwitchWriteGate.Paused:
       return (503, "remote_delivery_paused")
-    case RemoteDeviceSession.Failure.awaitingReceipt, RemoteDeviceSession.Failure.unavailable,
+    case DeviceClientError.transportError, RemoteDeviceSession.Failure.awaitingReceipt, RemoteDeviceSession.Failure.unavailable,
          RemoteDeviceSession.Failure.journalFull, RelayMailboxError.rateLimited:
       return (503, "remote_delivery_pending")
     default: break

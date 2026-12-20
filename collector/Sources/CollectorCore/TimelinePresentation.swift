@@ -91,7 +91,7 @@ public enum TimelineProjectLabels {
 
 public enum TimelineDeviceFilter {
   public static func devices(in items: [DayDiary.Item]) -> [String] {
-    Array(Set(items.compactMap(\.devices).flatMap { $0 }.map(HistoryDeviceFilter.group))).sorted()
+    Set(items.compactMap(\.devices).flatMap { $0 }).sorted()
   }
 
   public static func matches(_ item: DayDiary.Item, selection: String?) -> Bool {

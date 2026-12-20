@@ -1,0 +1,104 @@
+/* The sidebar and the page both reach the top edge of the window. The toolbar lies over them and has no background. */
+.native { background: transparent; }
+.shell {
+  --toolbar-height: 44px;
+  height: 100dvh;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: var(--toolbar-height) minmax(0, 1fr);
+  overflow: hidden;
+}
+.window-toolbar { grid-area: 1 / 1 / 2 / 3; z-index: 3; display: grid; grid-template-columns: subgrid; align-items: center; }
+.toolbar-side { display: flex; align-items: center; }
+.toolbar-main { grid-column: 2; position: relative; display: flex; align-self: stretch; align-items: center; gap: 8px; min-width: 0; padding-inline: 8px 12px; }
+/* Windows draws its own three buttons here. */
+.native .toolbar-main { padding-inline-end: 150px; }
+.toolbar-slot { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.toolbar-slot:empty { display: none; }
+.toolbar-space { flex: 1; align-self: stretch; }
+.toolbar-inline { display: flex; align-items: center; gap: 4px; }
+.window-toolbar .sidebar-toggle:hover { background: var(--fill); }
+.capture-notice { display: inline-flex; align-items: center; gap: 8px; min-height: 28px; padding: 2px 8px; color: var(--ink); font-size: var(--caption); white-space: nowrap; }
+.capture-notice:hover, .capture-notice[aria-expanded="true"] { background: var(--fill); }
+.capture-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.capture-dot[data-tone="attention"] { background: var(--attention); }
+
+.toolbar-backdrop { grid-area: 1 / 2; background: var(--paper); }
+.sidebar {
+  grid-area: 1 / 1 / 3 / 2;
+  width: clamp(176px, 17.8vw, 228px);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--toolbar-height) 8px 8px;
+  background: var(--sidebar);
+  border-right: 1px solid var(--line);
+}
+.native .sidebar { background: var(--sidebar-native); }
+.navigation { overflow: auto; flex: 1; padding: 8px 4px 4px; margin-inline: -4px; scrollbar-gutter: stable; }
+.nav-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  margin-bottom: 2px;
+  padding: 4px 10px;
+  text-align: start;
+  transition: background-color var(--quick);
+}
+.nav-row > svg { color: var(--muted); }
+.nav-row:hover { background: var(--fill); }
+.nav-row[aria-current] { background: var(--selected); }
+.project-group { margin-top: 14px; }
+.nav-row.sidebar-group { gap: 6px; min-height: 26px; color: var(--muted); font-size: var(--caption); font-weight: 600; }
+.nav-row.sidebar-group:hover { background: none; color: var(--ink); }
+.sidebar-group svg { opacity: 0; }
+.sidebar-group:is(:hover, :focus-visible, [aria-expanded="false"]) svg { opacity: 1; }
+.sidebar-earlier { color: var(--muted); }
+.sidebar :is(.sidebar-group, .sidebar-earlier) svg { transition: rotate var(--standard), opacity var(--quick); }
+.down { rotate: 90deg; }
+.project-nav span, .sidebar-earlier span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sidebar-footer { flex: none; padding: 8px 2px 4px 10px; }
+.capture-status { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; }
+.capture-status > span { font-weight: 600; }
+.capture-status > .icon-button { inline-size: 28px; block-size: 28px; margin-inline-start: -8px; }
+.capture-status > .settings-entry { grid-column: 4; }
+.capture-status .settings-entry[aria-pressed="true"], .capture-status .resume { color: var(--accent); }
+.capture-status small, .reads-today { grid-column: 2 / 5; justify-self: start; color: var(--muted); font-size: var(--caption); line-height: 1.4; text-align: start; }
+.capture-status small.attention { color: var(--attention); }
+.reads-today { padding: 0; border-radius: 4px; font-variant-numeric: tabular-nums; }
+.reads-today:hover { color: var(--ink); }
+.recording-dot { justify-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+.recording-dot.active { background: var(--attention); }
+
+/* Each page owns its scroll position. A visit to settings pauses the reading pages with React Activity. */
+.workspace { grid-area: 2 / 2; position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; overflow: hidden; background: var(--paper); }
+/* Text fades out under the toolbar instead of meeting a line. */
+.workspace::before {
+  content: "";
+  grid-area: 1 / 1;
+  align-self: start;
+  z-index: 2;
+  height: 16px;
+  margin-inline-end: 14px;
+  background: linear-gradient(var(--paper), transparent);
+  pointer-events: none;
+}
+.workspace-error { padding: 12px 24px 0; }
+.reader-place { display: contents; }
+.reader-layer { grid-area: 1 / 1; overflow: auto; scrollbar-gutter: stable; background: var(--paper); }
+/* Keep centered reading columns on the same axis when a page gains a scrollbar. */
+.reader-layer:has(> .reading-column, > .reader-content > .reading-column:not(.is-detailed)) { scrollbar-gutter: stable both-edges; }
+.reader-layer[inert] { visibility: hidden; }
+
+.shell[data-sidebar="collapsed"] .toolbar-main,
+.shell[data-sidebar="collapsed"] > .toolbar-backdrop { grid-column: 1 / 3; }
+.shell[data-sidebar="collapsed"] > .workspace { grid-column: 1 / 3; }
+
+@media (max-width: 820px) {
+  .sidebar { padding-inline: 6px; }
+}
+@media (max-width: 560px) {
+  .sidebar { width: 148px; }
+}

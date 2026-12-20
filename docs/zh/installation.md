@@ -1,10 +1,10 @@
-<!-- source: docs/installation.md @ 62f17b045892f722932b0a9b94eb3677b9461e1b -->
+<!-- source: docs/installation.md @ c6955e8ba25aefcd1e852ea68303cace57a1fdd1 -->
 
 [English](../installation.md) | 简体中文
 
 # 安装、后台服务与发布
 
-安装应用请看 [Mac 快速上手](trial-guide.md) 或 [Android 上手](android-and-sync.md)。已有旧版，先看[如何升级](changelog.md#如何升级)。下文面向从源码构建、排查安装问题和发布版本的维护者。
+安装应用请看 [Mac 快速上手](trial-guide.md)、[Windows 使用指南](windows.md)或 [Android 上手](android-and-sync.md)。已有旧版，先看[如何升级](changelog.md#如何升级)。下文面向从源码构建、排查安装问题和发布版本的维护者。
 
 ## 应用包里有什么
 
@@ -59,7 +59,7 @@
 
 ## 发布安装包
 
-Mac、Android 和 Windows 各自发版、各有自己的版本号，哪端有改动就只发哪端。Mac 安装包里带着后台服务（含服务端 Docker 形态），两者算一端。Mac 和 Android 靠设备协议（`docs/contracts.md` 第 6 节的 `v`）兼容，应用版本号不必对齐；协议有不兼容的改动时，在 Release 说明里写明需要的对端最低版本。
+Mac、Android 和 Windows 各自发版、各有自己的版本号，哪端有改动就只发哪端。Mac 安装包里带着后台服务（含服务端 Docker 形态），两者算一端。Mac、Windows 和 Android 靠设备协议（`docs/contracts.md` 第 6 节的 `v`）兼容，应用版本号不必对齐；协议有不兼容的改动时，在 Release 说明里写明需要的对端最低版本。
 
 每次发版更新对应版本源，再运行 `bun site/build.ts`。构建会按下表自动生成中英文官网首页和下载页的版本号及下载链接：
 
@@ -111,8 +111,8 @@ To upgrade from 1.2.2, run `Tacit-1.2.3-setup.exe` from this release.
 
 ### Windows 发版步骤
 
-1. 把 `windows/src-tauri/tauri.conf.json`、`windows/package.json` 和 `windows/src-tauri/Cargo.toml` 的 `[package]` 段改为同一个版本。提交并打 `windows-v<版本>` tag。
-2. 在 Windows x64 打包机上安装 Visual Studio 2022 生成工具，选中**使用 C++ 的桌面开发**并安装 Windows SDK，再准备 Rust MSVC 工具链、WebView2 和 Bun。从仓库根目录在 PowerShell 里运行下方命令，把尖括号里的占位符替换成版本号和更新私钥临时副本的路径。
+1. 把 `windows/src-tauri/tauri.conf.json`、`windows/package.json` 和 `windows/src-tauri/Cargo.toml` 的 `[package]` 段改为同一个版本，同步更新 `windows/src-tauri/Cargo.lock` 里的 `tacit` 版本。提交并打 `windows-v<版本>` tag。
+2. 在 Windows x64 打包机上安装 Visual Studio 2022 生成工具，选中**使用 C++ 的桌面开发**，安装 Windows SDK、CMake 和适用于 Windows 的 C++ Clang 工具（ClangCL）。再准备 Rust MSVC 工具链、Git、WebView2 和 Bun 1.4.5 或更高版本。从仓库根目录在 PowerShell 里运行下方命令，把尖括号里的占位符替换成版本号和更新私钥临时副本的路径。
 
    ```powershell
    bun scripts/release-windows.ts <版本> "<更新私钥路径>"

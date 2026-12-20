@@ -47,6 +47,11 @@ test("Windows 设备可用管理邀请配对、分配 win-* 编号、写入 wind
     expect(ingested.body.accepted).toBe(5);
     expect(ingested.body.rejected.map(r => r.index)).toEqual([5]);
 
+    // Windows admin edits send the expected version once the backend says it checks it.
+    const page = await client.send<{ write_guard?: boolean }>("projection.pull", { cursor: 0 });
+    expect(page.status).toBe(200);
+    expect(page.body.write_guard).toBe(true);
+
     // Windows admin can enroll a remote agent identity.
     const agentKeys = await identityFromRaw("11".repeat(32));
     const enrolled = await client.send<{ device_id: string; hub_id: string }>("agent.enroll", {

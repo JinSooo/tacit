@@ -463,7 +463,7 @@ struct ReviewDayContent: View {
     return Lane.allCases.filter(present.contains)
   }
   private var devices: [String] {
-    density == .compact ? compactDevices : Set(dayRecords.map { HistoryDeviceFilter.group($0.device) }).sorted()
+    density == .compact ? compactDevices : Set(dayRecords.map(\.device)).sorted()
   }
 
   // At the minimum width only two active filters compete with the scrolling date.
@@ -479,11 +479,12 @@ struct ReviewDayContent: View {
                          selection: $filter.lane, name: \.name) { filter.clearToolbarFilter(.source) }
     }
     if devices.count > 1 || (density == .detailed && filter.device != nil) {
+      let names = store.deviceFilterNames(devices)
       // 简约档只应用当天有的设备，保留从其他日期记住的选择。
       let selection = Binding(get: { density == .compact ? compactDevice : filter.device }, set: { filter.device = $0 })
       TimelineFilterMenu(icon: "devices", title: L10n.device, all: L10n.allDevices, options: devices,
                          labelWidth: wideToolbar ? 240 : (position.isPastTitle && compactToolbarDate ? 100 : 144),
-                         selection: selection, name: store.deviceName) { filter.clearToolbarFilter(.device) }
+                         selection: selection, name: { names[$0] ?? store.deviceName($0) }) { filter.clearToolbarFilter(.device) }
     }
   }
 

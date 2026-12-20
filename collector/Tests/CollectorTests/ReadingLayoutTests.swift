@@ -22,6 +22,29 @@ import Testing
   #expect(narrow >= wide + 26)
 }
 
+@MainActor @Test func searchProjectChipTakesNoSpaceWithoutProjects() throws {
+  _ = NSApplication.shared
+  let projects = try HubJSON.decoder().decode([Project].self, from: Data("""
+    [{"id":"garden","name":"Garden Lantern Workshop","confirmed":true}]
+    """.utf8))
+  func width(with projects: [Project], selection: String? = nil) -> CGFloat {
+    NSHostingView(rootView: FlowLayout(spacing: 8) {
+      FilterChipLabel(title: "Source", active: false)
+      SearchProjectChip(projects: projects, project: .constant(selection))
+      FilterChipLabel(title: "Marked quotes only", active: false, menu: false)
+    }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)).fittingSize.width
+  }
+  let withoutChip = NSHostingView(rootView: FlowLayout(spacing: 8) {
+    FilterChipLabel(title: "Source", active: false)
+    FilterChipLabel(title: "Marked quotes only", active: false, menu: false)
+  }).fittingSize.width
+  AppLanguage.$scopedLanguage.withValue(.en) {
+    #expect(width(with: []) == withoutChip)
+    #expect(width(with: projects) > withoutChip)
+    #expect(width(with: projects, selection: "garden") > width(with: projects))
+  }
+}
+
 @MainActor @Test func detailedActivityUsesEmptyRecordCountSpaceForItsTitleAndProject() throws {
   _ = NSApplication.shared
   let decoder = JSONDecoder()

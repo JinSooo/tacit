@@ -16,6 +16,8 @@ paths:
   - "collector/Sources/CollectorCore/AgentChange.swift"
   - "collector/Sources/CollectorCore/TacitLink.swift"
   - "collector/Tests/CollectorTests/TacitCommandTests.swift"
+  - "windows/src-tauri/command/**"
+  - "windows/src-tauri/src/agent_command.rs"
 ---
 
 # 给 AI 工具用的 `tacit` 命令

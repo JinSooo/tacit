@@ -127,12 +127,16 @@ test("export and restore all text with original fields while both libraries are 
     expect(details).toMatchObject({ format: "tacit-export", version: 1, record_count: 4, include_private: false,
       date_range: { from: day, to: day },
     });
-    for (const dir of [result.path, join(result.path, "days")]) expect(statSync(dir).mode & 0o777).toBe(0o700);
+    // Windows reports synthetic POSIX mode bits. Verify archive bytes on both platforms.
+    if (process.platform !== "win32") {
+      for (const dir of [result.path, join(result.path, "days")]) expect(statSync(dir).mode & 0o777).toBe(0o700);
+      for (const path of [...Object.keys(details.sha256), "manifest.json"]) {
+        expect(statSync(join(result.path, path)).mode & 0o777).toBe(0o600);
+      }
+    }
     for (const [path, digest] of Object.entries(details.sha256)) {
-      expect(statSync(join(result.path, path)).mode & 0o777).toBe(0o600);
       expect(sha256(read(join(result.path, path)))).toBe(digest);
     }
-    expect(statSync(join(result.path, "manifest.json")).mode & 0o777).toBe(0o600);
     expect(read(join(result.path, "days", day + ".md"))).toBe(markdown);
 
     const privateBundle = await cli(source, "export", "--out", target(source.dir, "restore"), "--include-private");

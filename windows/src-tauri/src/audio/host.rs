@@ -2,6 +2,7 @@
 //! tested without audio hardware. The Windows implementation is in `wasapi.rs`.
 
 use super::logic::{MicDevice, Track, UnixSeconds};
+use super::meeting::{MeetingProcess, ProcessId};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
@@ -13,8 +14,12 @@ pub enum Msg {
     CaptureFailed { track: Track, generation: u64, reason: CaptureFailure },
     /// The audio device list or the default devices changed.
     DevicesChanged,
+    MicrophoneActivityChanged,
+    MicrophoneWatchLost,
     /// Something outside changed (settings, pause, shutdown); re-evaluate now.
     Wake,
+    /// The computer goes to sleep, or is back.
+    Sleep(bool),
     Shutdown,
 }
 
@@ -69,6 +74,7 @@ pub enum Source {
     Microphone(String),
     /// Everything the default output device plays.
     Loopback,
+    ProcessLoopback(ProcessId),
 }
 
 pub trait CaptureHandle: Send {
@@ -84,6 +90,13 @@ pub trait CaptureHost: Send + Sync {
     /// Id of the default output device (the one loopback capture follows).
     fn default_output(&self) -> Option<String>;
     fn start(&self, source: Source, sink: FrameSink) -> Result<Box<dyn CaptureHandle>, String>;
+    /// Active sessions attributed to a recognized meeting program.
+    fn meeting_processes(&self) -> Result<Vec<MeetingProcess>, String> {
+        Err("audio sessions unavailable".into())
+    }
+    fn process_is_running(&self, _id: ProcessId) -> bool { true }
+    /// Whether sound is being played right now: by the default output device, or by one of these processes.
+    fn sounding(&self, _processes: Option<&[ProcessId]>) -> bool { false }
     /// Starts reporting device changes as `Msg::DevicesChanged`. The returned guard stops it on drop.
     fn watch_devices(&self, tx: Sender<Msg>) -> Result<Box<dyn Send>, String>;
 }

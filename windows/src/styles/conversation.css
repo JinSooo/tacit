@@ -1,0 +1,11 @@
+/* The waveform and play button of a voice sample. */
+.voice-sample { display: grid; gap: 2px; width: 100%; }
+.sample-player { display: flex; gap: 12px; align-items: center; }
+.play-button {
+  flex: none; width: 28px; height: 28px; border-radius: 50%; border: 0; padding: 0;
+  display: grid; place-items: center; cursor: pointer; background: var(--accent); color: var(--on-accent);
+}
+.play-button:disabled { opacity: .45; cursor: default; }
+.waveform { flex: 1; min-width: 0; height: 24px; display: flex; align-items: center; gap: 4px; }
+.waveform .bar { flex: 1; min-width: 1px; border-radius: 1px; background: var(--faint); }
+.waveform .bar.played { background: var(--accent); }

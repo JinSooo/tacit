@@ -98,7 +98,8 @@ public enum DiagnosticSummary {
         let active = until > now
         let state = active ? L10n.text(zh: "暂停重试至", en: "Retries paused until") : L10n.text(zh: "暂停重试已结束于", en: "Retry pause ended at")
         let category = modelError(cooldown["kind"])
-        add(L10n.text(zh: "模型重试", en: "Model retries"), "\(state) \(LocalTime.iso(until, timeZone: timeZone))（\(category)）")
+        let time = LocalTime.iso(until, timeZone: timeZone)
+        add(L10n.text(zh: "模型重试", en: "Model retries"), L10n.text(zh: "\(state) \(time)（\(category)）", en: "\(state) \(time) (\(category))"))
       }
       let usage = (status["llm_today"] as? Fields)?["total"] as? Fields
       add(L10n.text(zh: "今天模型调用", en: "Model calls today"), number(usage?["calls"]).map { L10n.text(zh: "\($0) 次", en: "\($0)") })
@@ -128,10 +129,10 @@ public enum DiagnosticSummary {
       for (key, label) in [("axTrusted", L10n.text(zh: "辅助功能权限", en: "Accessibility permission")), ("ocrGranted", L10n.text(zh: "录屏权限", en: "Screen Recording permission"))] {
         add(label, boolean(capture[key]).map { $0 ? L10n.text(zh: "已授权", en: "Granted") : L10n.text(zh: "未授权", en: "Not granted") })
       }
-      for (key, label, unit) in [("queue", L10n.text(zh: "等待保存", en: "Waiting to be saved"), "条"), ("sent", L10n.text(zh: "本次已保存", en: "Saved this session"), "条"),
-                                 ("rejected", L10n.text(zh: "拒收", en: "Rejected"), "条"), ("dropped", L10n.text(zh: "丢弃", en: "Discarded"), "条"),
-                                 ("outboxBytes", L10n.text(zh: "待发送文件大小", en: "Pending upload size"), "字节"), ("outboxDropped", L10n.text(zh: "待发送记录丢弃", en: "Pending records discarded"), "条")] {
-        add(label, number(capture[key]).map { "\($0) \(unit)" })
+      for (key, label, bytes) in [("queue", L10n.text(zh: "等待保存", en: "Waiting to be saved"), false), ("sent", L10n.text(zh: "本次已保存", en: "Saved this session"), false),
+                                  ("rejected", L10n.text(zh: "拒收", en: "Rejected"), false), ("dropped", L10n.text(zh: "丢弃", en: "Discarded"), false),
+                                  ("outboxBytes", L10n.text(zh: "待发送文件大小", en: "Pending upload size"), true), ("outboxDropped", L10n.text(zh: "待发送记录丢弃", en: "Pending records discarded"), false)] {
+        add(label, number(capture[key]).map { bytes ? L10n.text(zh: "\($0) 字节", en: "\($0) B") : L10n.text(zh: "\($0) 条", en: "\($0)") })
       }
       let uploadCategory = (capture["hubErrorCategory"] as? String).flatMap(UploadResponseFailure.Category.init(rawValue:))
       let deliveryCategory = uploadCategory?.diagnosticText ?? (capture["hubError"] as? String).map(deliveryError)
@@ -254,7 +255,7 @@ public enum DiagnosticSummary {
     ]
     guard let raw = value as? String, ModelErrorText.isCode(raw),
           let category = raw.split(separator: ":").first, let label = labels[String(category)] else { return L10n.text(zh: "未知错误", en: "Unknown error") }
-    return "\(label)（\(raw)）"
+    return L10n.text(zh: "\(label)（\(raw)）", en: "\(label) (\(raw))")
   }
 
   private static func deliveryError(_ raw: String) -> String {

@@ -6,18 +6,18 @@ English | [简体中文](zh/timeline-and-projects.md)
 
 ## Simple and Detailed views
 
-On Mac, the timeline opens in **Simple**. To see **Detailed**, click **All records for this day** at the bottom of the timeline or in the **…** menu at the top right; click the back arrow at the top left to return. On Windows, switch between **Simple** and **Detailed** next to the date, and Tacit remembers your choice.
+On Mac and Windows, the timeline opens in **Simple**. To see **Detailed**, click **All records for this day** at the bottom of the timeline or in the **…** menu at the top right; click the back arrow at the top left to return.
 
 ### Simple view
 
 Simple view is a chronological reading list of your day:
 
 - Click the date at the top to open a month calendar. Days with records have a dot underneath. Once a day is over and Tacit has written its **Day overview**, it appears below the date. It covers up to four main topics across work, chats, and conversations in two to four sentences.
-- **Activities along the timeline**: Each row represents one continuous activity with its start and end times (Windows shows the start), title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
-- **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first, and on Mac and Android a chat reads as one conversation; screen, screen text, and browser records fold into a single expandable row at the bottom.
-- **Add a note on Mac** by pressing `⌘N`. Click the time and type `0930`, `9:30` or `09:30`. Use the up and down arrows to adjust hours or minutes. Choose **Add end time** for an activity that lasted a while.
+- **Activities along the timeline**: Each row represents one continuous activity with its start and end times, title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
+- **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first, and on Mac, Windows, and Android a chat reads as one conversation; screen, screen text, and browser records fold into a single expandable row at the bottom.
+- **Add a note** by pressing `⌘N` on Mac or `Ctrl+N` on Windows. Click the time and type `0930`, `9:30` or `09:30`. Use the up and down arrows to adjust hours or minutes. Choose **Add end time** for an activity that lasted a while.
 - **Drafts vs. polished activities**: New records appear as draft activities immediately with a **hollow dot** and no model call, showing the most informative quote from the segment. Once an activity has been quiet for 30 minutes, Tacit can polish its title and summary in place on the next eligible pass and replaces the hollow dot with a solid dot.
-- **Filter by device**: When a day includes several devices, use the computer and phone icon on the left of the Mac toolbar or next to Search on Android. In Detailed on Mac, a filter icon lets you choose among multiple sources. Use the icon to change a filter or × next to the name to clear it. Windows shows the device filter below the date. The default is **All devices**. Choosing one device keeps only the activities that device took part in, and the Day overview and activity bar follow the filter. An activity with records from several devices stays under each of them. Older cached activities without device information still appear.
+- **Filter by device**: When a day includes several devices, use the computer and phone icon in the desktop timeline controls or next to Search on Android. In Detailed on Mac and Windows, a filter icon lets you choose among multiple sources. Use the icon to change a filter or × next to the name to clear it. The default is **All devices**. Choosing one device keeps only the activities that device took part in, and the Day overview and activity bar follow the filter. An activity with records from several devices stays under each of them. Older cached activities without device information still appear.
 
 #### Find the original words in an activity
 
@@ -29,7 +29,7 @@ Click the activity to read the records behind it. When a recording or AI session
 
 ### Detailed view
 
-Detailed view shows the full day’s records. On Mac, choose **All records for this day** in the toolbar’s **…** menu or at the bottom of Simple view. Use the top-left back button to return.
+Detailed view shows the full day’s records. Choose **All records for this day** in the toolbar’s **…** menu or at the bottom of Simple view. Use the top-left back button to return.
 
 - **Summary stats**: Activity count, active duration (calculated as the union of recorded intervals), and earliest start time.
 - **Source swimlanes**: An interactive timeline grouped by source with zoom, pan, and filtering by source, device, and time range.
@@ -53,7 +53,7 @@ In the current Mac development build, past days with records can show a basic ti
 
 ### Organize now
 
-To summarize today's drafts without waiting for each activity to go quiet for 30 minutes, open today's Timeline on a Mac with admin access and click **Organize now** in the toolbar. While filtering, the button reads **Organize all drafts** because it covers all of today’s drafts across devices. If there are no drafts, the command stays in **…**. On a paired Android phone with View permission, open today on the home screen and tap **Organize now** next to **N segments not organized yet**. When you select a device, Android also shows the draft count for the whole day and **Organize all drafts**.
+To summarize today's drafts without waiting for each activity to go quiet for 30 minutes, open today's Timeline on a Mac or Windows computer with admin access and click **Organize now** in the toolbar. While filtering, the button reads **Organize all drafts** because it covers all of today’s drafts across devices. If there are no drafts, the command stays in **…**. On a paired Android phone with View permission, open today on the home screen and tap **Organize now** next to **N segments not organized yet**. When you select a device, Android also shows the draft count for the whole day and **Organize all drafts**.
 
 Tacit accepts one request per device every five minutes. Model cooldowns and the daily usage limit still apply. The first time Tacit confirms the summary model works, it automatically requests one pass if today already has drafts and the library has never been summarized before.
 
@@ -77,7 +77,7 @@ Each project page answers "where does this project stand right now?":
 
 Click any task under **In progress**—or click **Task history** inside an expanded Timeline activity (works even for tasks without a project)—to read how that task progressed across days in chronological order.
 
-On Mac, right-click a task under **In progress** and choose **Done** or **Abandon**. Click **Undo** on the same row to put it back in progress.
+On Mac or Windows, right-click a task under **In progress** and choose **Done** or **Abandon**. Click **Undo** on the same row to put it back in progress.
 
 At the bottom of a task view, open **What AI remembers** to review extracted points and fix mistakes:
 
@@ -90,7 +90,7 @@ For a decision that replaced an earlier one in the same project, open **Previous
 
 - **Work vs. personal**: A repository directory only nominates a candidate project. The model decides whether a task actually belongs to that project or is personal life (learning and notes inside a repo count toward that project; unrelated reading stays personal and does not appear in project progress).
 - **Auto-archiving**: Tasks are not automatically marked complete. A task with no new activity for 7 active usage days archives automatically.
-- On Mac, right-click a project in the sidebar or open the project page's **…** menu. Choose **Rename…** to change its name. Choose **Move into another project…** to move its tasks and records into a project you select. After you confirm, the original project disappears from the list. The move is permanent.
+- On Mac or Windows, right-click a project in the sidebar or open the project page's **…** menu. Choose **Rename…** to change its name. Choose **Move into another project…** to move its tasks and records into a project you select. After you confirm, the original project disappears from the list. The move is permanent.
 - **Removing a project**: Right-click a project in the sidebar or open the `…` menu on the project page and choose **Remove project**. Original records are never deleted; tasks are unbound, the directory stops being auto-detected as a project, and AI tools no longer return it in project progress.
 
 ## Mac keyboard shortcuts
@@ -108,9 +108,9 @@ For a decision that replaced an earlier one in the same project, open **Previous
 Open **Search** in the sidebar to find past activities, tasks, projects, and raw records (including screen text and browser pages):
 
 - Keywords separated by spaces must all match; characters inside a single term match as a phrase.
-- Results are grouped by day, with matching activities first. On Mac, matching records appear under the activity they belong to.
+- Results are grouped by day, with matching activities first. Matching records appear under the activity they belong to.
 - If you remember when something happened, filter by date and source below the search box. Leave the search box empty to browse the original records. The source menu lists sources you can read for those dates. For example, choose a single Thursday and its recording source to find a conversation even if you have forgotten the wording.
-- On Mac, press `⌘F` to search from anywhere, use `↑` and `↓` to choose a result, and press Return to open it. An empty search box lists your recent searches, which are cleared when you quit Tacit.
+- Press `⌘F` on Mac or `Ctrl+F` on Windows to search from anywhere, use `↑` and `↓` to choose a result, and press Return to open it. An empty search box lists your recent searches, which are cleared when you quit Tacit.
 - Open a matching record to read the original in context. For a specific device, use the device filter on that day's Timeline.
 
 ![Search results for “photo” with the date filter set to December 2](../site/src/assets/product/mac-search-en-light.png)
@@ -123,9 +123,9 @@ In a public record, choose **Select a quote**, select the version and highlight 
 
 As an administrator, open **AI read history** in the record details to see when a tool received the record in search results or requested its original text. The history covers the audit entries still available on the current background service.
 
-### Ask about your records on Mac
+### Ask about your records on Mac and Windows
 
-To ask something like “What did we decide about the booklet cover?”, type the question in **Search** and click **Ask** below the search field or press `⌘↩`. When the search finds nothing, pressing Return asks too. For a keyword search, keep using the search box as usual.
+To ask something like “What did we decide about the booklet cover?”, type the question in **Search** and click **Ask** below the search field, or press `⌘↩` on Mac or `Ctrl+Enter` on Windows. On Windows, clear the project filter before asking. When the search finds nothing, pressing Return asks too. For a keyword search, keep using the search box as usual.
 
 Tacit looks for answers in records such as AI sessions, WeChat chats, conversations, and notes. It can use app and page titles and times to place activities, and it keeps screen and web text out of answers. Private records and records excluded from summaries stay out of answers too. Click a numbered citation to open the supporting record. If Tacit finds no answer it can support, it shows **No related records found** and lists what it searched when available.
 
@@ -135,5 +135,5 @@ Use **Ask a follow-up** below the answer to keep going. Tacit uses up to three p
 
 - **Mac menu bar left-click**: Opens a compact panel. At the top are capture status with quick pause and a note of how many times AI tools searched your records today (click it to open **What AI has read**), then **Now** (the latest activity on today's timeline, worded as in the main window), the last hour's activity bar, your five most recent activities, any pending confirmations, and a button to open the main window. The pause menu ends with **Delete recent records…**.
 - **Mac menu bar right-click**: Opens the full menu, including microphone selection and quitting Tacit.
-- **Windows notification area icon**: Click the Tacit icon in the Windows notification area to reopen the window, pause recording, or quit Tacit. Closing the main window leaves Tacit running in the background.
+- **Windows notification area icon**: Left-click the Tacit icon to [open the tray panel](windows.md#open-the-tray-panel). Right-click to open the menu. Closing the main window leaves Tacit running in the background.
 - **Desktop widgets (Mac)**: Right-click the macOS desktop, choose **Edit Widgets**, and search for **Tacit**. Both medium and large widgets display the date, today's activity bar, and recent activities, with a Day overview when available. Clicking a widget opens today's Timeline. Widgets read a same-day snapshot that excludes Private records and resets at midnight.

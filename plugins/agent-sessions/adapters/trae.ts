@@ -1,5 +1,5 @@
 import path from "node:path";
-import { appendText, macData, messageTime, sqliteSnapshot, workspace, type Rows } from "./desktop.ts";
+import { appendText, desktopData, messageTime, sqliteSnapshot, workspace, type Rows } from "./desktop.ts";
 import { directoriesIn, type DatabaseSessionAdapter } from "./types.ts";
 import type { Json } from "../session-events.ts";
 
@@ -24,7 +24,7 @@ export const trae: DatabaseSessionAdapter = {
   id: "trae",
   *databases({ traeDir }) {
     const override = traeDir ?? process.env.RA_TRAE_DIR;
-    for (const root of override ? [override] : [macData(undefined, "Trae CN"), macData(undefined, "Trae")]) {
+    for (const root of override ? [override] : [desktopData(undefined, "Trae CN"), desktopData(undefined, "Trae")]) {
       if (!root) continue;
       // Some installations only have a protected agent store. Detect its presence
       // without opening it. The local chat mementos below are a separate source.

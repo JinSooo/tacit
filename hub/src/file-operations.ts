@@ -94,6 +94,12 @@ export function isSafeWindowsChild(parent: string, child: string): boolean {
   }
 }
 
+/** True while the files SQLite keeps beside a library may still hold changes. An empty journal is a finished commit. */
+export const hasOpenJournal = (file: string): boolean => ["-journal", "-wal", "-shm"].some(suffix => {
+  const stat = lstatSync(file + suffix, { throwIfNoEntry: false });
+  return !!stat && !(suffix === "-journal" && stat.isFile() && stat.size === 0);
+});
+
 /** Publish a complete file without overwriting one created by another process. */
 export function publishPrivateFile(path: string, contents: Buffer | string): boolean {
   const temp = `${path}.${randomUUID()}.tmp`;

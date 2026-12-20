@@ -45,7 +45,7 @@ import enum CollectorCore.ViewerTime
   /// 从搜索框问是新的一问；从“接着问”问时带上之前最多 3 轮问答。
   func ask(_ question: String, followUp: Bool, scope: AskScope, api: HubAPI) {
     let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !question.isEmpty, let binding = api.currentBinding, binding == scope.binding,
+    guard scope.allowsAsk, !question.isEmpty, let binding = api.currentBinding, binding == scope.binding,
           !followUp || self.scope == scope else { return }
     task?.cancel()
     self.scope = scope

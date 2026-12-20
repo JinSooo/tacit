@@ -14,6 +14,8 @@ use super::ocr::{capture_window, OcrOutcome, OcrReader, Shot};
 use super::uia::{ComScope, Limits, Snapshot, UiaReader};
 use super::ScreenTextStats;
 use crate::capture::CaptureShared;
+use crate::config::load_exclusions;
+use crate::exclusions::{Exclusions, PageFilter};
 use crate::policy;
 use crate::segmenter::{METHOD_OCR, METHOD_UIA};
 use std::collections::HashMap;
@@ -29,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW,
 };
 
+const BROWSER_PAGES_BUDGET: Duration = Duration::from_millis(150);
 const UIA_HARD_TIMEOUT: Duration = Duration::from_millis(1000);
 const OCR_INIT_TIMEOUT: Duration = Duration::from_millis(3000);
 const PRINT_WINDOW_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -58,6 +61,8 @@ pub struct ReadResult {
     pub truncated: bool,
     /// How long the read took.
     pub ms: u64,
+    /// What was excluded while the window was read.
+    pub(crate) rules: Exclusions,
 }
 
 /// All preconditions that must hold before taking a screenshot for OCR.
@@ -71,11 +76,16 @@ pub struct OcrGate<'a> {
     pub web_tree_loaded: bool,
     pub has_password: bool,
     pub chars: usize,
+    /// Websites are excluded.
+    pub hides_sites: bool,
+    pub web_page: bool,
 }
 
 /// Screenshot OCR is ONLY allowed when:
 /// - OCR is enabled and scheduled for this request,
 /// - the app is not a remote desktop / VM viewer,
+/// - no websites are excluded or the window shows no web page (a screenshot can show a page that
+///   was opened a moment ago, and the titles of other tabs),
 /// - UIA initialised and walked the entire window cleanly (no failure, timeout, truncation, or
 ///   private/blocked window match),
 /// - for web browsers, the page's UIA `DOCUMENT` tree has loaded (so an unloaded login page cannot
@@ -90,6 +100,7 @@ pub fn may_run_ocr(gate: OcrGate<'_>) -> bool {
         && gate.uia_available
         && gate.uia_complete
         && browser_ready
+        && !(gate.hides_sites && (gate.web_page || policy::is_browser_app(gate.app)))
         && !gate.has_password
         && gate.chars < MIN_UIA_CHARS
 }
@@ -285,11 +296,13 @@ enum ExecJob {
     Uia {
         hwnd: isize,
         app: String,
+        filter: Option<PageFilter>,
     },
     EnsureOcr,
     Capture {
         hwnd: isize,
         max_side: i32,
+        rules: Exclusions,
     },
     Recognize {
         shot: Shot,
@@ -317,7 +330,7 @@ fn spawn_os_executor(
                 let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             }
             let _com = ComScope::multithreaded();
-            let uia = UiaReader::new(Limits::default());
+            let mut uia = UiaReader::new(Limits::default());
             let mut ocr: Option<OcrReader> = None;
             let mut ocr_looked: Option<Instant> = None;
 
@@ -333,12 +346,14 @@ fn spawn_os_executor(
                     Err(RecvTimeoutError::Disconnected) => break,
                 };
                 let out = match job {
-                    ExecJob::Uia { hwnd, app } => {
+                    ExecJob::Uia { hwnd, app, filter } => {
                         if let Some(reader) = ocr.as_ref() {
                             reader.release_if_idle();
                         }
+                        // A reader that did not start is tried again, so this thread does not stay without one.
+                        if uia.is_none() { uia = UiaReader::new(Limits::default()); }
                         let blocked = |title: &str| policy::should_skip(&app, title, &[]);
-                        ExecReply::Uia(uia.as_ref().map(|reader| reader.read(hwnd, &blocked)))
+                        ExecReply::Uia(uia.as_ref().map(|reader| reader.read_pages(hwnd, &blocked, filter.as_ref())))
                     }
                     ExecJob::EnsureOcr => {
                         let stale = ocr.as_ref().is_some_and(OcrReader::is_stale);
@@ -352,8 +367,12 @@ fn spawn_os_executor(
                         }
                         ExecReply::OcrMaxSide(ocr.as_ref().map(OcrReader::max_side))
                     }
-                    ExecJob::Capture { hwnd, max_side } => {
-                        ExecReply::Capture(capture_window(hwnd, max_side))
+                    ExecJob::Capture { hwnd, max_side, rules } => {
+                        ExecReply::Capture(if load_exclusions(&data_dir).as_ref() == Some(&rules) {
+                            capture_window(hwnd, max_side)
+                        } else {
+                            None
+                        })
                     }
                     ExecJob::Recognize {
                         shot,
@@ -397,6 +416,27 @@ fn still_current(request: &ReadRequest, foreground: &Foreground) -> bool {
     foreground() == request.hwnd && window_title(HWND(request.hwnd as *mut _)) == request.title
 }
 
+/// The addresses of the pages in the browser window in front, or `None` when one is unknown.
+pub(crate) fn foreground_browser_urls(hwnd: isize, title: &str) -> Option<Vec<String>> {
+    thread_local! {
+        static READER: std::cell::RefCell<ReplaceableExecutor<isize, Option<Vec<String>>>> =
+            std::cell::RefCell::new(ReplaceableExecutor::new(2, Arc::new(|rx, _guard| {
+                let _ = std::thread::Builder::new().name("tacit-browser-address".into()).spawn(move || {
+                    let _com = ComScope::multithreaded();
+                    let mut reader = None;
+                    while let Ok((hwnd, reply)) = rx.recv_timeout(EXECUTOR_IDLE_POLL) {
+                        // Started on first use and tried again after a failure.
+                        if reader.is_none() { reader = UiaReader::new(Limits { budget: BROWSER_PAGES_BUDGET, ..Limits::default() }); }
+                        let _ = reply.send(reader.as_ref().and_then(|reader| reader.page_addresses(hwnd)));
+                    }
+                });
+            })));
+    }
+    let urls = READER.with(|reader| reader.borrow_mut().call(hwnd, Duration::from_millis(180))).ok()??;
+    let window = HWND(hwnd as *mut _);
+    (unsafe { GetForegroundWindow() } == window && window_title(window) == title).then_some(urls)
+}
+
 fn recording(shared: &CaptureShared, active: &ActiveCheck) -> bool {
     !shared.paused.load(Ordering::SeqCst)
         && shared.screen_enabled.load(Ordering::SeqCst)
@@ -433,6 +473,10 @@ fn run(
     let mut hung_until: HashMap<isize, Instant> = HashMap::new();
 
     while let Some(request) = mailbox.take() {
+        let Some(rules) = load_exclusions(&shared.data_dir).filter(|rules| !rules.blocks_app(&request.app)) else {
+            continue;
+        };
+        let allowed = || load_exclusions(&shared.data_dir).as_ref() == Some(&rules);
         if !recording(&shared, &active) || !still_current(&request, &foreground) {
             continue;
         }
@@ -448,6 +492,7 @@ fn run(
             ExecJob::Uia {
                 hwnd: request.hwnd,
                 app: request.app.clone(),
+                filter: PageFilter::new(&rules, &request.app),
             },
             UIA_HARD_TIMEOUT,
         ) {
@@ -485,13 +530,13 @@ fn run(
             request.app
         ));
 
-        // Private/blocked window identified by UIA: end this round completely (no text, no OCR).
+        // A private window or an excluded page: end this round completely (no text, no OCR).
         if snapshot.blocked {
             continue;
         }
 
         // Re-check recording state (pause/idle/lock) and foreground before applying UIA text.
-        if !recording(&shared, &active) || !still_current(&request, &foreground) {
+        if !allowed() || !recording(&shared, &active) || !still_current(&request, &foreground) {
             continue;
         }
 
@@ -499,6 +544,7 @@ fn run(
         let web_tree_loaded = snapshot.web_tree_loaded;
         let has_password = snapshot.has_password;
         let chars = snapshot.chars;
+        let web_page = snapshot.web_page;
         let editable_rects = snapshot.editable_rects;
 
         sink(ReadResult {
@@ -509,6 +555,7 @@ fn run(
             text: snapshot.text,
             truncated: snapshot.truncated,
             ms: snapshot.ms,
+            rules: rules.clone(),
         });
 
         let wanted = may_run_ocr(OcrGate {
@@ -520,6 +567,8 @@ fn run(
             web_tree_loaded,
             has_password,
             chars,
+            hides_sites: rules.hides_sites(),
+            web_page,
         });
         if !wanted {
             continue;
@@ -535,7 +584,7 @@ fn run(
 
         // Re-check pause, lock, idle, OCR toggle, and foreground AFTER recognizer init and
         // immediately BEFORE taking a screenshot.
-        if !recording(&shared, &active)
+        if !allowed() || !recording(&shared, &active)
             || !shared.ocr_enabled.load(Ordering::SeqCst)
             || !still_current(&request, &foreground)
         {
@@ -546,6 +595,7 @@ fn run(
             ExecJob::Capture {
                 hwnd: request.hwnd,
                 max_side,
+                rules: rules.clone(),
             },
             PRINT_WINDOW_TIMEOUT,
         ) {
@@ -567,7 +617,7 @@ fn run(
             }
         };
 
-        if !recording(&shared, &active)
+        if !allowed() || !recording(&shared, &active)
             || !shared.ocr_enabled.load(Ordering::SeqCst)
             || !still_current(&request, &foreground)
         {
@@ -597,7 +647,7 @@ fn run(
                     if outcome.reread.session_loaded { "loaded" } else { "idle" },
                     request.app
                 ));
-                if !recording(&shared, &active)
+                if !allowed() || !recording(&shared, &active)
                     || !shared.ocr_enabled.load(Ordering::SeqCst)
                     || !still_current(&request, &foreground)
                 {
@@ -614,6 +664,7 @@ fn run(
                     },
                     truncated: false,
                     ms: outcome.ms,
+                    rules: rules.clone(),
                 });
             }
             _ => {
@@ -640,6 +691,8 @@ mod tests {
             web_tree_loaded: false,
             has_password: false,
             chars: 10,
+            hides_sites: false,
+            web_page: false,
         };
         assert!(may_run_ocr(base));
         // Browser window whose web accessibility tree has not loaded yet -> NO OCR.
@@ -666,6 +719,10 @@ mod tests {
             has_password: true,
             ..base
         }));
+        // Websites are excluded -> NO OCR of anything that shows a page.
+        assert!(may_run_ocr(OcrGate { hides_sites: true, ..base }));
+        assert!(!may_run_ocr(OcrGate { hides_sites: true, web_page: true, ..base }));
+        assert!(!may_run_ocr(OcrGate { app: "msedge.exe", hides_sites: true, web_tree_loaded: true, ..base }));
         // Enough UIA text -> NO OCR.
         assert!(!may_run_ocr(OcrGate {
             chars: MIN_UIA_CHARS,

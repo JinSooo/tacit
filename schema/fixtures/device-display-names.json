@@ -1,0 +1,8 @@
+[
+  { "id": "win-bbbb2222", "name": "会议室", "label": "2 · 会议室" },
+  { "id": "win-aaaa2222", "name": "会议室", "label": "1 · 会议室" },
+  { "id": "mac-cccc3333", "name": "1 · 书房", "label": "1 · 书房" },
+  { "id": "mac-bbbb2222", "name": "书房", "label": "3 · 书房" },
+  { "id": "mac-aaaa2222", "name": "书房", "label": "2 · 书房" },
+  { "id": "android-dddd4444", "name": "外出", "label": "外出" }
+]

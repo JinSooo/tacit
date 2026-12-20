@@ -16,8 +16,9 @@ use thiserror::Error;
 pub const BINDING_FILE: &str = "hub-binding.json";
 pub const COLLECTOR_LINK_FILE: &str = "collector-link.json";
 pub const AGENT_LINK_FILE: &str = "agent-link.json";
-const DEVICE_KEY_FILE: &str = "device-key.dpapi";
-const RELAY_TOKEN_FILE: &str = "relay-token.dpapi";
+pub(super) const DEVICE_KEY_FILE: &str = "device-key.dpapi";
+const LOCAL_DEVICE_KEY_FILE: &str = "local-device-key.dpapi";
+pub(super) const RELAY_TOKEN_FILE: &str = "relay-token.dpapi";
 const MAX_BINDING_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Error)]
@@ -303,6 +304,61 @@ pub fn write_agent_link(data_dir: &Path, link: &AgentLink) -> Result<(), Binding
     Ok(())
 }
 
+/// Reuse the recorder's device ID so upgrading keeps its history under the same row.
+pub(crate) async fn register_local_device(
+    client: &reqwest::Client,
+    data_dir: &Path,
+    port: u16,
+) -> Result<(), &'static str> {
+    let id = crate::config::read_device_id(data_dir).ok_or("device_id_missing")?;
+    let token = crate::config::read_token(data_dir).ok_or("token_missing")?;
+    let key = local_device_key(data_dir).map_err(|_| "device_key_unavailable")?;
+    let origin = format!("http://127.0.0.1:{port}");
+    let reply = client
+        .post(format!("{origin}/v1/settings/devices/local-windows"))
+        .timeout(std::time::Duration::from_secs(5))
+        .bearer_auth(token)
+        .json(&serde_json::json!({ "device_id": id, "windows_pk": key.public_key_base64url() }))
+        .send()
+        .await
+        .map_err(|_| "device_registration_unreachable")?;
+    if reply.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+        return Err("device_registration_busy");
+    }
+    if !reply.status().is_success() {
+        return Err("device_registration_rejected");
+    }
+    let reply: serde_json::Value = reply.json().await.map_err(|_| "device_registration_invalid")?;
+    let hub_key = reply["hub_pk"].as_str().and_then(|key| decode_base64url_exact::<32>(key).ok());
+    if reply["windows_device_id"].as_str() != Some(id.as_str())
+        || reply["endpoint"].as_str() != Some(&format!("{origin}/v1/device"))
+        || !hub_key.is_some_and(|pk| reply["hub_id"].as_str() == Some(&derive_hub_id(&pk)))
+    {
+        return Err("device_registration_invalid");
+    }
+    Ok(())
+}
+
+fn local_device_key(data_dir: &Path) -> Result<DeviceKeyPair, BindingError> {
+    let path = data_dir.join(LOCAL_DEVICE_KEY_FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && !crate::config::is_redirected(&meta) && meta.len() <= MAX_BINDING_BYTES => {
+            let raw = dpapi_unprotect(&fs::read(&path)?, DEVICE_KEY_ENTROPY)?;
+            let raw = raw.try_into().map_err(|_| BindingError::Secret("device_key_corrupt".into()))?;
+            Ok(DeviceKeyPair::from_raw_bytes(raw))
+        }
+        Ok(_) => Err(BindingError::InvalidLink),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let key = DeviceKeyPair::generate();
+            let sealed = dpapi_protect(&key.private_key_bytes(), DEVICE_KEY_ENTROPY)?;
+            // Save the key before registration so a lost reply can be retried with the same identity.
+            atomic_write(&path, &sealed)?;
+            Ok(key)
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
 pub fn list_retained_remotes(data_dir: &Path, exclude_hub_id: Option<&str>) -> Vec<RemoteDeviceLink> {
     let Ok(entries) = fs::read_dir(data_dir) else {
         return Vec::new();
@@ -457,7 +513,11 @@ pub fn save_relay_token(
             atomic_write(&path, &sealed)?;
         }
         _ => {
-            let _ = fs::remove_file(&path);
+            match fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
         }
     }
     Ok(())
@@ -475,9 +535,41 @@ pub fn load_relay_token(data_dir: &Path, hub_id: &str) -> Result<Option<String>,
     Ok(if token.is_empty() { None } else { Some(token) })
 }
 
+const SWITCH_ENTROPY: &[u8] = b"tacit-windows-remote-switch-v1";
+
+pub(super) fn read_switch_secret<T: serde::de::DeserializeOwned>(
+    path: &Path,
+) -> Result<Option<T>, BindingError> {
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let plain = dpapi_unprotect(&data, SWITCH_ENTROPY)?;
+    serde_json::from_slice(&plain).map(Some).map_err(|_| BindingError::InvalidBinding)
+}
+
+pub(super) fn write_switch_secret(path: &Path, value: &impl Serialize) -> Result<(), BindingError> {
+    let plain = serde_json::to_vec(value).map_err(|_| BindingError::InvalidBinding)?;
+    let sealed = dpapi_protect(&plain, SWITCH_ENTROPY)?;
+    atomic_write(path, &sealed)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_device_key_is_reused_and_corruption_does_not_make_a_new_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = local_device_key(dir.path()).unwrap().public_key_bytes();
+        assert_eq!(first, local_device_key(dir.path()).unwrap().public_key_bytes());
+        let path = dir.path().join(LOCAL_DEVICE_KEY_FILE);
+        fs::write(&path, b"invalid protected key").unwrap();
+        assert!(local_device_key(dir.path()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"invalid protected key");
+    }
     use tempfile::tempdir;
 
     #[test]

@@ -10,6 +10,7 @@ import { makePlan, type CutPlan, type CutRequest, type VerifiedScene } from "./s
 import { bindCutVerifier, type CutVerifier } from "./segment-cut-replay.ts";
 import { check, type Span } from "./segment-cut-range.ts";
 import { markCutMirrorPending } from "./segment-cut-ledger-mirror.ts";
+import { ingestLocalAudio, isLocalAudio } from "./record-sources.ts";
 
 export type CutHooks = {
   resolve?: CutVerifier["resolve"];
@@ -196,6 +197,7 @@ export class SegmentCut {
     const sql = this.db.db, signing = writingKey(this.db,this.hooks.keys);
     const historyHead = sql.prepare("SELECT coalesce(max(seq),0) FROM history_import_changes").pluck().get();
     const epoch = BigInt(plan.scene.epoch), hashes = new Map<string,string>();
+    const localWindows = new Set(plan.targets.filter(({root}) => root.source === "windows.audio" && isLocalAudio(this.db,[root.id])).map(({root}) => root.id));
     for (const {root,versions,removed,snapshot,r} of plan.targets) {
       markVersions(this.db,signing,epoch,root,versions,removed);
       for (const v of versions) hashes.set(v.id, mac(signing.key,["cut-version",signing.hub,v]).toString("hex"));
@@ -226,8 +228,14 @@ export class SegmentCut {
           sensitivity:versions.some(v => v.sensitivity === "private") ? "private" : versions.find(v => v.id === r.revision)!.sensitivity,
         };
         sql.prepare("INSERT INTO cut_fragments VALUES(?,?,?,?,?,?,?)").run(op,root.id,ordinal,record.id,record.source_ref,...part.span);
-        check(this.db.ingest([record]).accepted === 1 && this.db.stored(record.id)?.body === part.text,"replacement_failed");
+        const ingest = () => this.db.ingest([record]);
+        const inserted = localWindows.has(root.id) ? ingestLocalAudio(this.db,root.device,ingest) : ingest();
+        check(inserted.accepted === 1 && this.db.stored(record.id)?.body === part.text,"replacement_failed");
         sql.prepare("INSERT INTO cut_roots VALUES(?,?,?,?,?,?)").run(record.id,r.owner,r.origin,...part.span,JSON.stringify(part.lines));
+        // Windows keeps each block clock at its original position. The new
+        // root and generation scope the registration to this fragment.
+        if (root.source === "windows.audio") sql.prepare("INSERT INTO cut_tracks VALUES(?,?,?)")
+          .run(record.id,r.manifest,JSON.stringify(r.tracks));
         if (!snapshot.scope.startsWith("root:")) sql.prepare("UPDATE conversation_alias_roots SET scope=? WHERE record_id=?")
           .run(snapshot.scope,record.id);
         if (snapshot.excluded) excluded.add(record.id);

@@ -1,3 +1,5 @@
 {
+  "productName": "TacitE2E",
+  "identifier": "top.jinso.tacit.e2e",
   "plugins": { "updater": { "dangerousInsecureTransportProtocol": true } }
 }

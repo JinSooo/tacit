@@ -25,8 +25,8 @@ mock.module("./api", () => ({
     icon: async () => null,
   },
 }));
-const { SearchPage } = await import("./SearchPage");
-const { ProjectMissing } = await import("./ProjectPage");
+const { SearchPage } = await import("./search/SearchPage");
+const { ProjectMissing } = await import("./projects/ProjectPage");
 
 beforeAll(installDom);
 afterAll(removeDom);
@@ -168,8 +168,12 @@ test("date and source find a recording without remembering its words", async () 
     query="" setQuery={() => {}} ready />);
   try {
     expect(recordQueries).toHaveLength(0);
+    // Opening the date choice alone filters nothing; picking a day does.
     await click(view.container.querySelector(".record-search-filters button"));
-    const source = view.container.querySelector("select")!;
+    expect(recordQueries).toHaveLength(0);
+    const date = view.container.querySelector('select[aria-label="日期"]') as HTMLSelectElement;
+    await act(async () => { date.value = "今天"; date.dispatchEvent(new Event("change", { bubbles: true })); });
+    const source = view.container.querySelector('select[aria-label="来源"]') as HTMLSelectElement;
     await act(async () => { source.value = "mac.audio"; source.dispatchEvent(new Event("change", { bubbles: true })); });
     await settle();
     expect(recordQueries.at(-1)).toMatchObject({ q: "", filter: { source: "mac.audio" } });
@@ -177,7 +181,7 @@ test("date and source find a recording without remembering its words", async () 
     expect(view.container.textContent).toContain(row.body);
     expect(view.container.textContent).not.toContain("不同来源");
     expect(view.container.textContent).not.toContain("另一天");
-    await click(view.container.querySelector(".record-search-filters button"));
+    await click(view.container.querySelector(".search-reset"));
     expect(view.container.textContent).not.toContain(row.body);
   } finally { await view.unmount(); }
 });

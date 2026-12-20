@@ -21,3 +21,15 @@ export function beginMacSummary(dataDir: string): (() => void) | undefined {
     return;
   }
 }
+
+// The managed Windows supervisor inherits stderr from both children and clears their
+// state on exit. Reference counting keeps overlapping callers in one process visible.
+let windowsWriters = 0;
+export function beginWindowsSummary(): (() => void) | undefined {
+  const worker = process.argv[2];
+  if (process.env.RA_WINDOWS_SUMMARY_PIPE !== "1" || (worker !== "serve" && worker !== "distill")) return;
+  if (++windowsWriters === 1) process.stderr.write(`tacit-summary:${worker}:start\n`);
+  return () => {
+    if (--windowsWriters === 0) process.stderr.write(`tacit-summary:${worker}:end\n`);
+  };
+}

@@ -41,7 +41,7 @@ export const claudeCode: SessionAdapter = {
   additionalMessageFields: new Set(["stop_reason"]),
   messageId: event => messageId(event, event.uuid),
   *files({ claudeDir }) {
-    const root = path.join(claudeDir ?? process.env.RA_CLAUDE_DIR ?? path.join(os.homedir(), ".claude"), "projects");
+    const root = path.join(claudeDir ?? process.env.RA_CLAUDE_DIR ?? (process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude")), "projects");
     if (!root.split(path.sep).includes("subagents")) yield* walkJsonl(root, "subagents");
   },
   sessionId(event, file) { return event ? event.sessionId ?? path.basename(file.path, ".jsonl") : null; },

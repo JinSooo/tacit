@@ -1,0 +1,392 @@
+import { afterEach, expect, test } from "bun:test";
+import { act } from "react";
+import { emit, listen } from "@tauri-apps/api/event";
+import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
+import { byText, click, render, settle } from "../testing";
+import type { StatusSnapshot } from "../backendTypes";
+import type { WindowTarget } from "./target";
+import { localDay, shiftDay, toDayKey } from "../dates";
+
+const global = globalThis as typeof globalThis & { isTauri?: boolean };
+global.isTauri = true;
+const { default: App } = await import("../App");
+const { default: PanelApp } = await import("./PanelApp");
+const { mockCommand } = await import("../mock");
+const { SegmentCutProvider } = await import("../segment-delete/SegmentCutSheet");
+const { useResource } = await import("../useResource");
+const { api } = await import("../api");
+const { noteDiagnosticButton } = await import("../report/actions");
+
+function readerCommand(command: string, args: unknown) {
+  if (["take_window_target", "take_agent_link", "set_reader_title"].includes(command)) return null;
+  return mockCommand(command, args);
+}
+
+afterEach(() => clearMocks());
+
+test("the reader and the tray both lead to re-pairing when the remote rejects this computer", async () => {
+  const original = mockCommand("get_status", {}) as StatusSnapshot;
+  const revoked = { ...original, hub: { state: "failed", message: "Fixture authentication failed" },
+    remote: { ...original.remote, mode: "remote", role: "admin", generation: 3, frozen: true,
+      retained: [], channel: { kind: "offline" } } };
+  let fromTray = false;
+  mockIPC((command, args) => {
+    if (command === "get_status") return revoked;
+    if (command === "take_window_target" && fromTray) return { page: "backend" };
+    return readerCommand(command, args);
+  }, { shouldMockEvents: true });
+  for (fromTray of [false, true]) {
+    const view = await render(<App />);
+    try {
+      await settle();
+      if (!fromTray) {
+        expect(view.container.textContent).toContain("This computer’s pairing is no longer valid");
+        await click(byText(view.container, "button", "Open Background service"));
+      }
+      await click(byText(view.container, "button", "Pair again"));
+      expect(view.container.querySelector("input[type=password]")).toBeTruthy();
+    } finally { await view.unmount(); }
+  }
+});
+
+test("an unavailable backend fills both panel sections with the failure and its reason", async () => {
+  mockIPC((command, args) => command === "get_status"
+    ? { ...mockCommand(command, args) as StatusSnapshot, hub: { state: "failed", message: "Fixture backend stopped" } }
+    : mockCommand(command, args), { shouldMockEvents: true });
+  const view = await render(<PanelApp />);
+  try {
+    expect(view.container.querySelector(".panel-skeleton")).toBeNull();
+    expect(byText(view.container, ".panel-current small", "Couldn't load current activity.")?.getAttribute("title")).toBe("Fixture backend stopped");
+    expect(byText(view.container, ".panel-problem", "Couldn't load recent records")?.getAttribute("title")).toBe("Fixture backend stopped");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the panel confirms deletion only after cached records are off the screen", async () => {
+  const now = Date.now();
+  let data: object | null = {
+    day: toDayKey(), now, timeline: null, reads: 0, pending: 0,
+    recent: [{ id: "fixture-map", title: "Draw a map", source: "manual.note", t_start: new Date(now - 300_000).toISOString() }],
+  };
+  mockIPC((command, args) => {
+    if (command === "panel_cached_reads") return { epoch: 1, data };
+    if (command === "hub_request") return new Promise(() => {});
+    if (command === "panel_audio_level") return 0;
+    if (command === "panel_fit") return null;
+    return mockCommand(command, args);
+  }, { shouldMockEvents: true });
+  const view = await render(<PanelApp />);
+  const confirmations: string[] = [];
+  const stop = await listen<string>("segment-cut-withdrawn", ({ payload }) => {
+    expect(byText(view.container, ".panel-recent button", "Draw a map")).toBeUndefined();
+    confirmations.push(payload);
+  });
+  try {
+    expect(byText(view.container, ".panel-recent button", "Draw a map")).toBeDefined();
+    data = null;
+    await act(async () => emit("panel-cache-invalidated", { ticket: "fixture-withdrawal" }));
+    expect(byText(view.container, ".panel-recent button", "Draw a map")).toBeUndefined();
+    expect(view.container.querySelector(".panel-skeleton")).not.toBeNull();
+    expect(confirmations).toEqual(["fixture-withdrawal"]);
+  } finally {
+    stop();
+    await view.unmount();
+  }
+});
+
+test("the reader confirms deletion only after old content is off the screen", async () => {
+  mockIPC(() => undefined, { shouldMockEvents: true });
+  let kept = true;
+  const read = () => kept ? Promise.resolve("Draw a map") : new Promise<string>(() => {});
+  function Reader() {
+    const { data } = useResource("fixture", read);
+    return <div>{data}</div>;
+  }
+  const view = await render(
+    <SegmentCutProvider allowed={false} generation={0} lang="en" refresh={() => {}}>
+      <Reader />
+    </SegmentCutProvider>,
+  );
+  const confirmations: string[] = [];
+  const stop = await listen<string>("segment-cut-withdrawn", ({ payload }) => {
+    expect(view.container.textContent).not.toContain("Draw a map");
+    confirmations.push(payload);
+  });
+  try {
+    expect(view.container.textContent).toContain("Draw a map");
+    kept = false;
+    await act(async () => emit("segment-cut-withdraw", { all: true, roots: [], origins: [], ticket: "fixture-reader" }));
+    expect(confirmations).toEqual(["fixture-reader"]);
+  } finally {
+    stop();
+    await view.unmount();
+  }
+});
+
+test("tray actions open the selected date, check updates twice in General and close only the reader", async () => {
+  let target: WindowTarget | null = null;
+  let checks = 0, closes = 0, statusReads = 0;
+  mockIPC((command, args) => {
+    if (command === "take_window_target") {
+      const next = target;
+      target = null;
+      return next;
+    }
+    if (command === "take_agent_link" || command === "panel_fit" || command === "set_reader_title") return null;
+    if (command === "reads_shown") return null;
+    if (command === "check_update") { checks++; return mockCommand(command, args); }
+    if (command === "close_reader_window") { closes++; return null; }
+    if (command === "get_status") statusReads++;
+    return mockCommand(command, args);
+  }, { shouldMockEvents: true });
+  const view = await render(<App />);
+  const open = async (next: WindowTarget) => {
+    target = next;
+    await act(async () => emit("window-target"));
+    await settle();
+  };
+  try {
+    const today = toDayKey();
+    const date = shiftDay(today, -1);
+    await open({ page: "record", id: "fixture-record", date });
+    expect(view.container.querySelector(".date-button")?.getAttribute("aria-label"))
+      .toContain(new Intl.DateTimeFormat("en", { dateStyle: "full" }).format(localDay(date)));
+    expect(view.container.querySelector(".timeline.is-detailed")).not.toBeNull();
+    await open({ page: "update" });
+    expect(checks).toBe(1);
+    await open({ page: "update" });
+    expect(checks).toBe(2);
+    expect(view.container.textContent).toContain("Up to date");
+    await open({ page: "timeline" });
+    await open({ page: "settings" });
+    expect(byText(view.container, "button", "Check for updates")).toBeDefined();
+    expect(view.container.textContent).not.toContain("Up to date");
+    const beforeFocus = statusReads;
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(statusReads).toBeGreaterThan(beforeFocus);
+    await act(async () => emit("reader-visibility", { visible: false, sessionLocked: false }));
+    const whileMinimized = statusReads;
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(statusReads).toBe(whileMinimized);
+    await act(async () => emit("reader-visibility", { visible: true, sessionLocked: false }));
+    expect(statusReads).toBeGreaterThan(whileMinimized);
+    for (const code of ["KeyW", "KeyQ"]) {
+      const event = new KeyboardEvent("keydown", { code, ctrlKey: true, bubbles: true, cancelable: true });
+      await act(async () => { window.dispatchEvent(event); });
+      expect(event.defaultPrevented).toBe(true);
+    }
+    expect(closes).toBe(2);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("sync keeps an unchanged timeline in place but withdraws a deleted body once, including between polls", async () => {
+  localStorage.clear();
+  const snapshot = mockCommand("get_status", {}) as StatusSnapshot;
+  const reasons: string[] = [];
+  mockIPC((command, args) => {
+    if (command === "note_page_reload") {
+      expect(Object.keys(args as object)).toEqual(["reason"]);
+      reasons.push((args as { reason: string }).reason);
+      return;
+    }
+    return readerCommand(command, args);
+  }, { shouldMockEvents: true });
+  const view = await render(<App />);
+  const active = () => view.container.querySelector("[data-reader-active] .reader-layer")!;
+  const sync = (generation: number, removed?: number, reset = false) => act(async () => {
+    await emit("status-changed", { ...snapshot, remote: { ...snapshot.remote, projection_generation: generation,
+      projection_withdrawal: removed ? { generation: removed, reset } : undefined } });
+  });
+  try {
+    await settle();
+    const original = active();
+    expect(reasons).toContain("timeline.changed");
+    reasons.length = 0;
+    await sync(1);
+    expect(reasons).toContain("timeline.load");
+    expect(reasons).toContain("refresh.sync");
+    expect(reasons).toContain("refresh.content");
+    expect(reasons).not.toContain("timeline.changed");
+    expect(active() === original).toBe(true);
+    await sync(3, 2);
+    expect(original.isConnected).toBe(false);
+    const refreshed = active();
+    await sync(4, 2);
+    expect(active() === refreshed).toBe(true);
+    expect(reasons.filter(reason => reason === "clear.sync_removed")).toHaveLength(1);
+    await sync(5, 5, true);
+    expect(refreshed.isConnected).toBe(false);
+    expect(reasons).toContain("clear.sync_reset");
+  } finally { await view.unmount(); }
+});
+
+test("locking releases parked reading pages and keeps the current page, disclosure and scroll position", async () => {
+  localStorage.clear();
+  mockIPC(readerCommand, { shouldMockEvents: true });
+  const view = await render(<App />);
+  const nav = (text: string) => click(byText(view.container, ".navigation button", text));
+  const active = () => view.container.querySelector<HTMLElement>("[data-reader-active] .reader-layer")!;
+  const visibility = (visible: boolean, sessionLocked: boolean) => act(async () => emit("reader-visibility", { visible, sessionLocked }));
+  try {
+    const timeline = active();
+    const row = timeline.querySelector(".activity-button")!;
+    await click(row);
+    timeline.scrollTop = 95;
+    await nav("Search");
+    const search = active();
+    await visibility(false, false);
+    expect(timeline.isConnected).toBe(true);
+    await visibility(false, true);
+    expect(timeline.isConnected).toBe(false);
+    expect(active()).toBe(search);
+    await visibility(true, false);
+    await nav("Timeline");
+    expect(active()).not.toBe(timeline);
+    expect(active().scrollTop).toBe(95);
+    expect(active().querySelector(".activity-button")?.getAttribute("aria-expanded")).toBe("true");
+  } finally {
+    await visibility(true, false);
+    await view.unmount();
+  }
+});
+
+test("opening another reading page evicts the oldest of six parked pages", async () => {
+  localStorage.clear();
+  const projects = Array.from({ length: 7 }, (_, index) => ({
+    id: "fixture-" + index, name: "Garden " + index, last_ms: Date.now(),
+  }));
+  mockIPC((command, args) => command === "hub_request" && (args as { path: string }).path === "/v1/projects"
+    ? { status: 200, body: { projects } }
+    : readerCommand(command, args), { shouldMockEvents: true });
+  const view = await render(<App />);
+  try {
+    const timeline = view.container.querySelector("[data-reader-active] .reader-layer")!;
+    const nav = () => [...view.container.querySelectorAll(".project-nav")];
+    expect(nav()).toHaveLength(7);
+    for (let index = 0; index < 6; index++) await click(nav()[index]);
+    expect(timeline.isConnected).toBe(true);
+    await click(nav()[6]);
+    expect(timeline.isConnected).toBe(false);
+    expect(view.container.querySelectorAll(".reader-place")).toHaveLength(7);
+  } finally { await view.unmount(); }
+});
+
+test("an open record becomes read-only over relay and deletion sends the confirmed backend generation", async () => {
+  const original = mockCommand("get_status", {}) as StatusSnapshot;
+  const remote = { ...original.remote, mode: "remote" as const, role: "admin", generation: 4, frozen: false };
+  const direct = { ...original, remote: { ...remote, channel: { kind: "direct", origin: "https://fixture.invalid" } } };
+  let link: { page: "record"; id: string } | null = null;
+  const deletions: unknown[] = [];
+  mockIPC((command, args) => {
+    if (command === "get_status") return direct;
+    if (command === "take_agent_link") {
+      const target = link;
+      link = null;
+      return target;
+    }
+    if (command === "hub_request" && (args as { method: string }).method === "DELETE") {
+      deletions.push(args);
+      return { status: 200, body: {} };
+    }
+    return readerCommand(command, args);
+  }, { shouldMockEvents: true });
+  const view = await render(<App />);
+  try {
+    link = { page: "record", id: "today-seed" };
+    await act(async () => emit("window-target"));
+    const actions = () => view.container.querySelector('.record-page button[aria-label="More"]');
+    await click(actions());
+    await click(byText(document, "[role=menuitem]", "Correct…"));
+    expect(view.container.querySelector(".record-page dialog textarea")).not.toBeNull();
+    await act(async () => emit("status-changed", { ...direct, remote: { ...remote, channel: { kind: "relay" } } }));
+    expect(view.container.querySelector(".record-page dialog")).toBeNull();
+    await click(actions());
+    expect(byText(document, "[role=menuitem]", "Correct…")).toBeUndefined();
+    await act(async () => emit("status-changed", direct));
+    await click(byText(document, "[role=menuitem]", "Delete…"));
+    await click(byText(view.container, "dialog button", "Delete"));
+    expect(deletions).toEqual([expect.objectContaining({
+      path: "/v1/records/today-seed", query: { expected_version_id: "today-seed", backend_generation: "4" },
+    })]);
+  } finally { await view.unmount(); }
+});
+
+test("periodic reads start on visibility, pause while hidden and refresh on focus or reveal", async () => {
+  let hidden = true;
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+  let reads = 0;
+  const load = async () => ++reads;
+  function Resource() {
+    const resource = useResource("fixture", load, 15);
+    return <div>{resource.data}</div>;
+  }
+  const view = await render(<Resource />);
+  const change = (visible: boolean) => act(async () => {
+    hidden = !visible;
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  try {
+    await settle(30);
+    expect(reads).toBe(0);
+    await change(true);
+    expect(reads).toBeGreaterThan(0);
+    const visibleReads = reads;
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(reads).toBeGreaterThan(visibleReads);
+    await change(false);
+    const hiddenReads = reads;
+    await settle(40);
+    expect(reads).toBe(hiddenReads);
+    await change(true);
+    expect(reads).toBeGreaterThan(hiddenReads);
+  } finally {
+    await view.unmount();
+    Reflect.deleteProperty(document, "hidden");
+  }
+});
+
+test("diagnostic button events are recorded once per click, including multi-model tests and confirmed deletion", async () => {
+  const buttons: unknown[] = [];
+  const requests: string[] = [];
+  mockIPC((command, args) => {
+    const fields = args as Record<string, unknown> | undefined;
+    if (command === "diagnostic_button") buttons.push(fields?.button);
+    if (command === "settings_test_model" || command === "test_openrouter") {
+      requests.push(command);
+      return { ok: true };
+    }
+    if (command === "hub_request" && fields?.path === "/v1/privacy/forget") {
+      requests.push(command);
+      return { status: 200, body: { deleted: 2 } };
+    }
+    return null;
+  });
+  noteDiagnosticButton("model.test");
+  const config = { provider: "openai-compatible", model: "fixture-model" } as const;
+  await api.testModel("minute", config, "en");
+  await api.testOpenRouter("fixture-draft", "day", config, "en");
+  noteDiagnosticButton("recent_delete.confirm");
+  await api.forgetRecent({ minutes: 15, from: "2026-01-06T10:00:00Z", to: "2026-01-06T10:15:00Z", selection: "fixture", count: 2 }, 0);
+  expect(requests).toEqual(["settings_test_model", "test_openrouter", "hub_request"]);
+  expect(buttons).toEqual(["model.test", "recent_delete.confirm"]);
+});
+
+test("General displays an update that was skipped on the timeline", async () => {
+  mockIPC((command, args) => {
+    if (command === "take_window_target") return { page: "settings" };
+    if (command === "take_agent_link" || command === "set_reader_title") return null;
+    if (command === "update_notice") {
+      return (args as { includeSkipped?: boolean })?.includeSkipped ? { version: "8.7.6" } : null;
+    }
+    return mockCommand(command, args);
+  }, { shouldMockEvents: true });
+  localStorage.setItem("tacit.settings.group", "general");
+  const view = await render(<App />);
+  try {
+    await settle();
+    expect(byText(view.container, "button", "Update to 8.7.6")).toBeDefined();
+  } finally { await view.unmount(); }
+});

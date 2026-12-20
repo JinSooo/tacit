@@ -3,10 +3,11 @@ import { constants, copyFileSync, lstatSync, mkdtempSync, rmSync, statSync } fro
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
-import { decode, openHistoryReadOnly } from "./db.ts";
+import { decode, openExistingHistory, openHistoryReadOnly } from "./db.ts";
 import { historicalSource, type HistoricalIdentity } from "./devices/history-import.ts";
 import { deviceID } from "./devices/envelope.ts";
 import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
+import { hasOpenJournal } from "./file-operations.ts";
 import { openSecretStore } from "./secrets/index.ts";
 import { readWindowsDevice } from "./windows-device.ts";
 import { portableScreenDigest } from "./screen-text-retention.ts";
@@ -18,14 +19,30 @@ function exportError(code: string) {
 }
 
 function snapshotID(file: string): string {
-  // 中枢库固定 journal_mode=DELETE；出现任何 WAL 边车（含 0 字节）都说明不是冻结的中枢库。
-  for (const suffix of ["-wal", "-shm"]) {
-    if (statSync(file + suffix, { throwIfNoEntry: false })) throw exportError("snapshot_not_frozen");
-  }
-  if (statSync(file + "-journal", { throwIfNoEntry: false })?.size) throw exportError("snapshot_not_frozen");
+  // 中枢库不用 WAL；出现任何 WAL 边车（含 0 字节）都说明不是冻结的中枢库。
+  if (hasOpenJournal(file)) throw exportError("snapshot_not_frozen");
   const stat = statSync(file, { bigint: true });
   if (!stat.isFile()) throw exportError("snapshot_not_frozen");
   return createHash("sha256").update(["distill-exclusions-v1", stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":")).digest("hex");
+}
+
+/**
+ * A power cut while the backend wrote leaves a rollback journal beside the library, which only a writable connection may
+ * settle. The export reads a library whose backend has stopped, so it settles it the way the backend's next change would:
+ * reading rolls back what was half written, and writing the same version number empties a journal that was cut off before
+ * SQLite synced it (SQLite ignores such a journal but leaves it in place). A writer still at work keeps its lock, this
+ * backs off, and the snapshot check reports the library as not frozen.
+ */
+function settleJournal(file: string, key: string) {
+  const journal = lstatSync(file + "-journal", { throwIfNoEntry: false });
+  if (!journal?.isFile() || journal.size === 0 || lstatSync(file + "-wal", { throwIfNoEntry: false })) return;
+  let db: ReturnType<typeof openExistingHistory> | undefined;
+  try {
+    db = openExistingHistory(file, key, false, 0);
+    db.pragma(`user_version=${Number(db.pragma("user_version", { simple: true }))}`);
+  } catch {
+    // Still in use: nothing to settle yet.
+  } finally { db?.close(); }
 }
 
 function readCursor(encoded: string | undefined, snapshot: string): Cursor {
@@ -122,7 +139,7 @@ export function previewHistoryExport(file: string, key: string) {
   // Keep SQLite's WAL index and any recovery I/O inside a private directory.
   // Copy ciphertext only, and reject a concurrent change to either source file.
   const main = stat(""), wal = stat("-wal");
-  if (!main?.isFile() || wal && !wal.isFile() || stat("-journal")) throw exportError("snapshot_changed");
+  if (!main?.isFile() || wal && !wal.isFile() || stat("-journal")?.size) throw exportError("snapshot_changed");
   const unchanged = (before: ReturnType<typeof stat>, suffix: string) => {
     const after = stat(suffix);
     return !before ? !after : after?.isFile() && before.ino === after.ino && before.dev === after.dev &&
@@ -133,13 +150,15 @@ export function previewHistoryExport(file: string, key: string) {
     const copy = join(dir, "history.db");
     copyFileSync(file, copy, constants.COPYFILE_EXCL);
     if (wal) copyFileSync(file + "-wal", copy + "-wal", constants.COPYFILE_EXCL);
-    if (!unchanged(main, "") || !unchanged(wal, "-wal") || stat("-journal")) throw exportError("snapshot_changed");
+    if (!unchanged(main, "") || !unchanged(wal, "-wal") || stat("-journal")?.size) throw exportError("snapshot_changed");
     return preview(copy);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 export function exportHistory(file: string, key: string, after?: string, limit = 100) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw exportError("invalid_limit");
+  // Only the first page may settle it: a later page must find the very file the first one read.
+  if (after === undefined) settleJournal(file, key);
   const snapshot = snapshotID(file), cursor = readCursor(after, snapshot);
   const db = openHistoryReadOnly(file, key);
   try {
@@ -170,7 +189,7 @@ export function exportHistory(file: string, key: string, after?: string, limit =
     if (snapshotID(file) !== snapshot) throw exportError("snapshot_changed");
     return result;
   } finally {
-    // 中枢库固定 journal_mode=DELETE，且导出前 Mac 已停掉本机后台、冻结旧库。若遇到 WAL 模式的库，
+    // 中枢库不用 WAL，且导出前 Mac 已停掉本机后台、冻结旧库。若遇到 WAL 模式的库，
     // 只读打开可能建出 -wal/-shm，随后 snapshotID 报 snapshot_not_frozen；不按路径删边车，免得误删并发连接的文件。
     db.close();
   }

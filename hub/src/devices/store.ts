@@ -1,3 +1,4 @@
+import { normalizeDeviceName } from "../../../packages/record/device-name.ts";
 import { receiptTransaction, receiptWritten } from "../history-durability.ts";
 import { createPublicKey, diffieHellman, generateKeyPairSync, randomBytes } from "node:crypto";
 import type { HubDB } from "../db.ts";
@@ -78,6 +79,28 @@ export function allocateDeviceID(sql: SQL, platform: "mac" | "windows" | "androi
   let id: string;
   do { id = `${prefix}-${base32(randomBytes(5))}`; } while (!allocate.run(id).changes);
   return id;
+}
+
+export function registerLocalWindowsDevice(sql: SQL, id: string, key: Buffer, now: number) {
+  return receiptTransaction(sql, () => {
+    const existing = sql.prepare<[string, Buffer], { id: string; public_key: Buffer; platform: string; role: DeviceRole; local_only: number }>(
+      "SELECT id, public_key, platform, role, local_only FROM devices WHERE id=? OR public_key=? LIMIT 2",
+    ).all(id, key);
+    const [device] = existing;
+    if (existing.length === 1 && device?.id === id && device.platform === "windows" &&
+        device.role === "admin" && device.local_only === 1 && device.public_key.equals(key)) return { windows_device_id: id };
+    if (existing.length || !sql.prepare("INSERT OR IGNORE INTO issued_device_ids VALUES(?)").run(id).changes) {
+      auditSecurity(sql, "device.local_register", { ok: false, code: "key_conflict", now });
+      return null;
+    }
+    const at = new Date(now).toISOString();
+    sql.prepare(`INSERT INTO devices(id,name,platform,public_key,paired_at,last_seen,role,local_only)
+      VALUES(?, 'Tacit Windows', 'windows', ?, ?, ?, 'admin', 1)`).run(id, key, at, at);
+    receiptWritten(sql);
+    auditSecurity(sql, "device.local_register", { target: id, code: "admin", now });
+    touchProjectionDay(sql, localDateString(now));
+    return { windows_device_id: id };
+  });
 }
 
 export function registerLocalDevices(sql: SQL, agentKey: Buffer, macKey: Buffer | null, now: number) {
@@ -164,6 +187,18 @@ function clearDeviceReceipts(sql: SQL, id: string, activeOnly: boolean) {
   sql.prepare(`DELETE FROM relay_receipts WHERE EXISTS (
     SELECT 1 FROM relay_mailboxes WHERE space=relay_receipts.space AND up=relay_receipts.up AND device=? AND (NOT ? OR state IN ('active','pair_reply'))
   )`).run(id, Number(activeOnly));
+}
+
+export function renameDevice(sql: SQL, id: unknown, input: unknown) {
+  const name = normalizeDeviceName(input);
+  if (!name) throw new WireError(400, "设备名称无效");
+  return receiptTransaction(sql, () => {
+    const target = targetDevice(sql, id);
+    if (target.role === "agent" || !["mac", "windows", "android"].includes(target.platform))
+      throw new WireError(403, devicePermissionDenied);
+    if (sql.prepare("UPDATE devices SET name=? WHERE id=? AND name<>?").run(name, target.id, name).changes) receiptWritten(sql);
+    return { id: target.id, name };
+  });
 }
 
 export function updateDeviceRole(sql: SQL, id: unknown, role: unknown, options: Actor & { manageShared?: unknown } = {}) {

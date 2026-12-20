@@ -12,8 +12,13 @@
 //! the code-signing step stay at one file; the sherpa-onnx DLLs are already next to Tacit.exe; and a process that
 //! branches on its first argument before any Tauri or WebView2 code runs costs nothing the separate file would save.
 
+pub(crate) mod cloud;
 pub mod launcher;
 pub mod logic;
+pub(crate) mod music;
+pub(crate) mod quality;
+pub(crate) mod relisten;
+pub(crate) mod registration;
 pub mod sherpa;
 pub(crate) mod whisper;
 pub mod worker;
@@ -36,6 +41,9 @@ struct Arguments {
     device: String,
     transport: Transport,
     retry: Option<String>,
+    refinement: Option<String>,
+    /// The collector passes the requests on to a backend on another device.
+    remote: bool,
 }
 
 fn parse_arguments(args: &[String]) -> Result<Arguments, WorkerError> {
@@ -44,6 +52,8 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, WorkerError> {
     }
     let (mut data_dir, mut device, mut hub, mut transport_flag) = (None, None, None, None);
     let mut retry = None;
+    let mut refinement = None;
+    let mut delivery = None;
     for pair in args.chunks(2) {
         let slot = match pair[0].as_str() {
             "--data-dir" => &mut data_dir,
@@ -51,6 +61,8 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, WorkerError> {
             "--hub" => &mut hub,
             "--transport" => &mut transport_flag,
             "--retry" => &mut retry,
+            "--refine" => &mut refinement,
+            "--remote-delivery" => &mut delivery,
             _ => return Err(WorkerError::Arguments),
         };
         if slot.replace(pair[1].clone()).is_some() {
@@ -66,11 +78,19 @@ fn parse_arguments(args: &[String]) -> Result<Arguments, WorkerError> {
         (None, Some("stdio")) => Transport::Stdio,
         _ => return Err(WorkerError::Arguments),
     };
+    if retry.is_some() && refinement.is_some() { return Err(WorkerError::Arguments); }
+    let remote = match (delivery.as_deref(), &transport) {
+        (None, _) => false,
+        (Some("yes"), Transport::Stdio) => true,
+        _ => return Err(WorkerError::Arguments),
+    };
     Ok(Arguments {
         data_dir: PathBuf::from(data_dir.ok_or(WorkerError::Arguments)?),
         device,
         transport,
         retry,
+        refinement,
+        remote,
     })
 }
 
@@ -80,12 +100,23 @@ pub fn worker_main(args: &[String]) -> Option<i32> {
     if args.get(1).map(String::as_str) != Some(SUBCOMMAND) {
         return None;
     }
+    if let [_, _, flag, dir] = args {
+        if flag == music::SUBCOMMAND {
+            return Some(if music::serve(std::path::Path::new(dir)).is_ok() { 0 } else { 1 });
+        }
+    }
+    if let [_, _, flag, dir, level] = args {
+        if flag == quality::PROBE {
+            return Some(if quality::Qwen::open(std::path::Path::new(dir), quality::Quality::parse(level)).is_ok() { 0 } else { 1 });
+        }
+    }
     Some(match run_worker(&args[2..]) {
         Ok(0) => 0,
         Ok(_) => 1,
         Err(WorkerError::RecoveryExpired) => 10,
         Err(WorkerError::RecoveryNoSpeech) => 11,
         Err(WorkerError::RecoveryUnconfirmedSelection) => 14,
+        Err(WorkerError::RefinementPartial) => 15,
         Err(_) => {
             // Fixed words only: a lower-level error can carry request content.
             eprintln!("transcription worker failed (arguments, sync or local resources unavailable)");
@@ -113,6 +144,8 @@ fn run_worker(args: &[String]) -> Result<u32, WorkerError> {
 
 async fn run_with_hub(arguments: Arguments, store: AudioStore, hub: impl Hub) -> Result<u32, WorkerError> {
     let mut worker = Worker {
+        remote: arguments.remote,
+        new_recordings_done: worker::step_back,
         store,
         hub,
         inference: sherpa::SherpaInference::new(&arguments.data_dir.join("models")),
@@ -125,9 +158,29 @@ async fn run_with_hub(arguments: Arguments, store: AudioStore, hub: impl Hub) ->
         let mut whisper = whisper::Whisper::new(&arguments.data_dir);
         worker.recover(&locator, &mut |samples| whisper.transcribe(samples)).await?;
         Ok(0)
+    } else if let Some(selection) = arguments.refinement {
+        let mut fields = selection.split(',');
+        let quality = quality::Quality::parse(fields.next().unwrap_or_default());
+        let roots: Vec<_> = fields.map(str::to_owned).collect();
+        if quality == quality::Quality::Fast || !valid_refinement_roots(&roots) { return Err(WorkerError::Arguments); }
+        let mut decoder = quality::Decoder::default();
+        let models = arguments.data_dir.join("models");
+        let count = worker.refine(&roots, |samples, terms| {
+            decoder.get(|| quality::Qwen::open(&models, quality)).ok_or(worker::InferenceError::Models)?.recognize(samples, terms)
+        }).await?;
+        match count {
+            0 => Err(WorkerError::RecoveryNoSpeech),
+            count if count == roots.len() => Ok(0),
+            _ => Err(WorkerError::RefinementPartial),
+        }
     } else {
         worker.run().await
     }
+}
+
+pub(crate) fn valid_refinement_roots(roots: &[String]) -> bool {
+    !roots.is_empty() && roots.len() <= 200 && roots.iter().all(|id| crate::audio::logic::valid_id(id))
+        && roots.iter().collect::<std::collections::BTreeSet<_>>().len() == roots.len()
 }
 
 // ---------------------------------------------------------------------- commands
@@ -251,7 +304,12 @@ mod tests {
         let stdio = parse_arguments(&args(&["--data-dir", "C:\\d", "--device", "win-abcd2345", "--transport", "stdio"])).unwrap();
         assert_eq!(stdio.device, "win-abcd2345");
         assert!(matches!(stdio.transport, Transport::Stdio));
+        assert!(!stdio.remote);
+        let remote = args(&["--data-dir", "C:\\d", "--device", "win-abcd2345", "--transport", "stdio", "--remote-delivery", "yes"]);
+        assert!(parse_arguments(&remote).unwrap().remote);
         for bad in [
+            args(&["--data-dir", "C:\\d", "--device", "win-abcd2345", "--transport", "stdio", "--remote-delivery", "no"]),
+            args(&["--data-dir", "C:\\d", "--device", "win-abcd2345", "--hub", "http://127.0.0.1:1", "--remote-delivery", "yes"]),
             args(&["--data-dir", "C:\\d", "--device", "win-abcd2345"]),
             args(&["--data-dir", "a", "--data-dir", "b", "--device", "win-abcd2345", "--hub", "http://127.0.0.1:1"]),
             args(&["--data-dir", "C:\\d", "--device", "Bad Device", "--hub", "http://127.0.0.1:1"]),

@@ -624,7 +624,7 @@ private func locateBun() -> String? {
         switch req.op {
         case "projection.pull":
           let body = """
-            {"epoch":1,"reset":false,"cursor":1,"more":false,"server_time":"2026-11-23T10:00:00Z","changes":[
+            {"epoch":1,"reset":false,"cursor":1,"more":false,"write_guard":true,"server_time":"2026-11-23T10:00:00Z","changes":[
               {"seq":1,"op":"upsert","kind":"project","id":"01JAA000000000000000000001","rev":1,
                "data":{"id":"01JAA000000000000000000001","name":"缓存项目","confirmed":1,"brief":"来自缓存","last_ms":1763890000000,"thread_count":1,"needs_regen":0,"updated_at":"2026-11-23T10:00:00Z","facts":[]}}
             ]}
@@ -640,6 +640,8 @@ private func locateBun() -> String? {
           return (200, try sealReply(status: 403, bodyJSON: #"{"error":"当前设备权限不足"}"#,
                                      nonce: req.nonce, hubKey: hubKey, devicePublicKey: macKey.publicKey))
         case "segment.delete":
+          #expect(req.body["expected_description"] == .string(""))
+          #expect(req.body["record_ids"] == .array([.string("record-fixture")]))
           let body = #"{"error":"这段记录已更新，请刷新后再确认删除"}"#
           return (200, try sealReply(status: 409, bodyJSON: body, nonce: req.nonce, hubKey: hubKey, devicePublicKey: macKey.publicKey))
         case "delete":
@@ -1922,6 +1924,10 @@ private func locateBun() -> String? {
                                            deviceName: "合成手机", platform: .android)
     let paired = try #require(try await actions.deviceSettings()?.devices.first { $0.id == phone.deviceID })
     #expect(paired.displayRole == .view && paired.offeredRoles(isCurrent: false).contains(.manageShared))
+    try await actions.renameDevice(paired.id, name: "外出手机", on: .local)
+    #expect(try await api.deviceSettings()?.displayNames[paired.id] == "外出手机")
+    try await api.renameDevice(paired.id, name: "会议手机", on: .local)
+    #expect(try await actions.deviceSettings()?.displayNames[paired.id] == "会议手机")
     try await actions.updateDeviceRole(paired.id, change: paired.roleChange(.manageShared))
     let managed = try #require(try await api.deviceSettings()?.devices.first { $0.id == paired.id })
     #expect(managed.role == .view && managed.displayRole == .manageShared)

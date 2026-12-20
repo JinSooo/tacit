@@ -1,0 +1,10 @@
+dialog:has(.issue-report) { width: min(520px, calc(100% - 32px)); }
+dialog:has(.diagnostic-report) { width: min(540px, calc(100% - 32px)); }
+.issue-report, .diagnostic-report { display: grid; gap: 16px; }
+.issue-report p, .diagnostic-report pre { margin: 0; }
+.issue-report-body { min-height: 220px; max-height: min(300px, 48dvh); overflow: auto; overflow-wrap: anywhere; }
+.issue-report-body p { margin-top: 8px; white-space: pre-wrap; line-height: 1.6; }
+.diagnostic-report-body { height: 300px; max-height: 48dvh; padding: 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fill); border-radius: var(--control); font: inherit; }
+.issue-report .dialog-actions, .diagnostic-report .dialog-actions { margin-top: 0; flex-wrap: wrap; }
+.operation-report-events { max-height: 180px; overflow: auto; padding-inline-start: 12px; }
+.operation-report-json { height: 220px; }

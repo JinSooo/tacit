@@ -1,8 +1,29 @@
 import CryptoKit
 import Foundation
+import Testing
 import XCTest
 @testable import Collector
 @testable import CollectorCore
+
+@MainActor @Test func projectSearchDisablesAskAndDoesNotArmItWhenResultsAreEmpty() {
+  let question = "Where did the lantern go?"
+  let all = AskScope(search: question, filter: .init(), markedOnly: false, revision: 1, binding: .local)
+  let garden = AskScope(search: question, filter: .init(project: "garden"), markedOnly: false, revision: 1, binding: .local)
+  let shed = AskScope(search: question, filter: .init(project: "shed"), markedOnly: false, revision: 1, binding: .local)
+  let api = ViewerFixtureProtocol.api()
+  let session = AskSession()
+  #expect(all.armsAsk(hasNoMatches: true))
+  #expect(!garden.allowsAsk)
+  #expect(!garden.armsAsk(hasNoMatches: true))
+  #expect(garden != shed)
+  session.ask(question, followUp: false, scope: all, api: api)
+  #expect(session.busy)
+  session.clearIfChanged(garden)
+  #expect(session.turns.isEmpty)
+  session.ask(question, followUp: false, scope: garden, api: api)
+  #expect(!session.busy)
+  #expect(session.turns.isEmpty)
+}
 
 @MainActor final class AskScopeTests: XCTestCase {
   private func route() throws -> HubBinding.Route {

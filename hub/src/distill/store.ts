@@ -13,6 +13,7 @@ import { frameRecordsSchema, frameRejectionsSchema } from "./schema.ts";
 import type { HubDB, StoredRecord } from "../db.ts";
 import { InputError } from "../input-error.ts";
 import { ulid, type RecordContext } from "../../../packages/record/index.ts";
+import { normalizeProjectName } from "../../../packages/record/project-name.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { unionSeconds, unionSpans } from "../durations.ts";
 import { redactString } from "../redact.ts";
@@ -759,8 +760,8 @@ export class DistillStore {
   /** 并掉的线程的旧 id 指向现在的线程；不是并掉的原样返回。 */
   threadId(id: string): string { return this.thread(id) ? id : this.getState<string>(`thread_redirect:${id}`) ?? id; }
   renameProject(id: string, value: unknown) {
-    const name = typeof value === "string" ? value.trim() : "";
-    if (!name || Array.from(name).length > 60 || /\p{Cc}/u.test(name)) {
+    const name = normalizeProjectName(value);
+    if (!name) {
       throw new InputError("项目名须为 1–60 字，且不能包含控制字符");
     }
     return projectionWithdrawal(this.sql, () => {

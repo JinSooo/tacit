@@ -41,7 +41,7 @@ pub(super) fn looks_like_time(text: &str) -> bool {
     let time = TIME.get_or_init(|| {
         Regex::new(concat!(
             r"^(?:\d{1,2}[:：]\d{2}|",
-            r"\d{1,4}[/年-]\d{1,2}(?:[/月-]\d{1,2}日?)?(?: \d{1,2}:\d{2})?|",
+            r"\d{1,4}[/年-]\d{1,2}(?:[/月-]\d{1,2}日?)?(?: \d{1,2}:\d{2})?|\d{1,2}月\d{1,2}日|",
             r"(?:昨天|前天|今天|星期.|周.|Yesterday|Today|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)",
             r"(?: ?\d{1,2}:\d{2})?)$",
         ))
@@ -101,14 +101,7 @@ fn date(prefix: &str, current_year: i32) -> Option<NaiveDate> {
     } else {
         (current_year, first, second)
     };
-    // Calendar.date(from:) rolls over month and day overflow.
-    let month_index = month - 1;
-    NaiveDate::from_ymd_opt(
-        year + month_index.div_euclid(12),
-        month_index.rem_euclid(12) as u32 + 1,
-        1,
-    )?
-    .checked_add_signed(TimeDelta::days(i64::from(day - 1)))
+    NaiveDate::from_ymd_opt(year, month as u32, day as u32)
 }
 
 fn weekday(prefix: &str) -> Option<Weekday> {

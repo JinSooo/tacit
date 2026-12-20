@@ -3,72 +3,44 @@ import Testing
 import CollectorCore
 @testable import Collector
 
+/// “AI 第一次来查你的记录”：哪一次算第一次、怎么说它查了什么。用例和 Windows 共用。
 @Suite struct FirstAgentReadTests {
-  private var calendar: Calendar {
+  private let shared: [String: Any]
+
+  init() throws {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/timeline-top-notice.json").standardizedFileURL
+    let fixture = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    shared = try #require(fixture["first_read"] as? [String: Any])
+  }
+
+  @Test func picksTheFirstLookupOfTheLocalDay() throws {
+    let now = try #require((shared["now"] as? String).flatMap(ViewerTime.parse))
     var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = TimeZone(secondsFromGMT: 9 * 3600)!
-    return calendar
-  }
-
-  private var now: Date { ViewerTime.parse("2026-12-05T01:00:00Z")! }
-
-  @Test func anEarlierLocalDaySuppressesTheNotice() throws {
-    let today = try read("today", at: "2026-12-04T15:00:00Z")
-    let yesterday = try read("yesterday", at: "2026-12-04T14:59:59Z")
-    #expect(FirstAgentRead.select([today, yesterday], now: now, calendar: calendar) == .previousDay)
-  }
-
-  @Test func picksTheEarliestReadFromTodayOnly() throws {
-    let first = try read("first", at: "2026-12-04T15:00:00Z")
-    let later = try read("later", at: "2026-12-05T00:00:00Z")
-    let tomorrow = try read("tomorrow", at: "2026-12-05T15:00:00Z")
-    let invalid = try read("invalid", at: "invalid")
-    #expect(FirstAgentRead.select([tomorrow, later, invalid, first], now: now, calendar: calendar) == .today(first))
-    #expect(FirstAgentRead.select([tomorrow, invalid], now: now, calendar: calendar) == .none)
-  }
-
-  /// “AI 工具今天第一次来查你的记录”只算查记录，看状态和标完成不算。
-  @Test func commandsThatLookNothingUpAreNotTheFirstRead() throws {
-    let status = try read("status", at: "2026-12-04T15:00:00Z", kind: "status")
-    let finished = try read("finished", at: "2026-12-04T15:01:00Z", kind: "task_status", results: ["task-a"])
-    let search = try read("search", at: "2026-12-04T15:02:00Z", kind: "search")
-    #expect(FirstAgentRead.select([status, finished], now: now, calendar: calendar) == .none)
-    #expect(FirstAgentRead.select([status, finished, search], now: now, calendar: calendar) == .today(search))
+    let offset = try #require(shared["utc_offset_minutes"] as? Int)
+    calendar.timeZone = try #require(TimeZone(secondsFromGMT: offset * 60))
+    for item in try #require(shared["selections"] as? [[String: Any]]) {
+      let name = item["name"] as? String ?? ""
+      let reads = try #require(item["reads"] as? [[String]]).map { try read($0[0], at: $0[1], ["kind": $0.count > 2 ? $0[2] : "get"]) }
+      switch FirstAgentRead.select(reads, now: now, calendar: calendar) {
+      case .previousDay: #expect(item["previous_day"] as? Bool == true, "\(name)")
+      case .today(let read): #expect(item["selected"] as? String == read.id, "\(name)")
+      case .none: #expect(item["previous_day"] == nil && item["selected"] == nil, "\(name)")
+      }
+    }
   }
 
   /// 没找到时也写它搜了什么，用平和的话说“这次没找到”，不报“没有匹配”（2026-12-11 界面走查）。
-  @Test func searchUsesTheQueryUnlessItHasNoQuery() throws {
-    let query = "abcdefghijklmnopq"
-    let found = try read("search", kind: "search", query: query, results: ["record-a", "record-b"])
-    let empty = try read("empty", kind: "search", query: query)
-    let noQuery = try read("no-query", kind: "search", results: ["record-a"])
-    #expect(FirstAgentRead.detail(found, lang: .en) == "It searched “abcdefghijklmnop…” and found 2 results.")
-    #expect(FirstAgentRead.detail(found, lang: .zh) == "它搜了“abcdefghijklmnop…”，找到 2 个结果。")
-    #expect(FirstAgentRead.detail(empty, lang: .en) == "It searched “abcdefghijklmnop…” and found nothing related this time.")
-    #expect(FirstAgentRead.detail(empty, lang: .zh) == "它搜了“abcdefghijklmnop…”，这次没找到相关记录。")
-    #expect(FirstAgentRead.detail(noQuery, lang: .en) == "It found 1 result.")
+  @Test func saysWhatItLookedForAndFound() throws {
+    for item in try #require(shared["details"] as? [[String: Any]]) {
+      let read = try read("read", at: "2026-12-05T00:00:00Z", #require(item["read"] as? [String: Any]))
+      #expect(FirstAgentRead.detail(read, lang: .zh) == item["zh"] as? String)
+      #expect(FirstAgentRead.detail(read, lang: .en) == item["en"] as? String)
+    }
   }
 
-  @Test func onlyVerifiedOriginalRecordReadsUseReadLanguage() throws {
-    let project = try read("project", kind: "context", results: ["project-a"])
-    let brief = try read("brief", results: ["record-a"], args: ["target_kind": "record", "level": "brief"])
-    let full = try read("full", results: ["record-a", "version-a"], args: ["target_kind": "record", "level": "detail"])
-    let failed = try read("failed", kind: "search", ok: false)
-    #expect(FirstAgentRead.detail(project, lang: .en) == "It viewed the project’s progress.")
-    #expect(FirstAgentRead.detail(brief, lang: .en) == "It found 1 result.")
-    #expect(FirstAgentRead.detail(full, lang: .en) == "It read an original record.")
-    #expect(FirstAgentRead.detail(failed, lang: .en) == "This request couldn't be completed.")
-  }
-
-  private func read(_ id: String, at: String = "2026-12-05T00:00:00Z", kind: String = "get",
-                    query: String? = nil, results: [String] = [],
-                    args: [String: String] = [:], ok: Bool = true) throws -> AuditRead {
-    var args = args
-    if let query { args["q"] = query }
-    let data = try JSONSerialization.data(withJSONObject: [
-      "id": id, "at": at, "tool": "codex", "kind": kind,
-      "args": args, "result_ids": results, "bytes": 0, "ok": ok,
-    ])
-    return try HubJSON.decoder().decode(AuditRead.self, from: data)
+  private func read(_ id: String, at: String, _ fields: [String: Any]) throws -> AuditRead {
+    let base: [String: Any] = ["id": id, "at": at, "tool": "codex", "args": [String: String](), "result_ids": [String](), "bytes": 0, "ok": true]
+    return try HubJSON.decoder().decode(AuditRead.self, from: JSONSerialization.data(withJSONObject: base.merging(fields) { $1 }))
   }
 }

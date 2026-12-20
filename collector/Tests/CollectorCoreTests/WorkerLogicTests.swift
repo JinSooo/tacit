@@ -113,6 +113,17 @@ import Foundation
   #expect(WorkerLogic.majority(votes) == "S2")
   #expect(WorkerLogic.majority(Array(votes.prefix(2))) == "S1")
 }
+// 回归：归并后只剩 S1、S3 时，按人数会把新声音也叫 S3，本人的短答就算到对方头上（2026-12-18）。
+@Test func aNewVoiceAfterConsolidationGetsItsOwnName() {
+  var speakers: [LocalSpeaker] = [], windows: [VoiceWindow] = []
+  for (vector, track) in [([1, 0], .mic), ([0.8, 0.6], .mic), ([1, 0], .sys)] as [([Float], AudioTrack)] {
+    speakers.append(LocalSpeaker(local: "S\(speakers.count + 1)", track: track, seconds: 8, centroid: vector,
+                                 weightedSum: vector.map { Double($0) * 8 }))
+  }
+  WorkerLogic.apply(WorkerLogic.consolidate(speakers), windows: &windows, speakers: &speakers)
+  #expect(speakers.map(\.local) == ["S1", "S3"])
+  #expect(WorkerLogic.assign(vector: [-1, 0], track: .mic, seconds: 1, speakers: &speakers) == "S4")
+}
 @Test func gatingAllowsMeetingsWithoutAVoiceprint() {
   var speakers: [LocalSpeaker] = []
   _ = WorkerLogic.assign(vector: [1, 0], track: .mic, seconds: 3, speakers: &speakers)

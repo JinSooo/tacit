@@ -32,6 +32,7 @@ struct Known {
     text: String,
     key: String,
     key_len: usize,
+    marks: Vec<String>,
     group: Group,
     at: i64,
     seen: i64,
@@ -60,6 +61,7 @@ impl WeChatTimes {
         let mut known = self.chats.remove(&chat).unwrap_or_default();
         let keys: Vec<_> = rows.iter().map(|r| names::normalized(&r.pass1_text)).collect();
         let key_lens: Vec<_> = keys.iter().map(|k| names::grapheme_count(k)).collect();
+        let marks: Vec<_> = rows.iter().map(|r| names::message_marks(&r.pass1_text)).collect();
         let same: Vec<Vec<bool>> = rows
             .iter()
             .enumerate()
@@ -67,7 +69,7 @@ impl WeChatTimes {
                 let row_who = who(view.is_group, row);
                 known
                     .iter()
-                    .map(|k| k.who == row_who && same_message(k, &row.pass1_text, &keys[i], key_lens[i]))
+                    .map(|k| k.who == row_who && same_message(k, &row.pass1_text, &keys[i], key_lens[i], &marks[i]))
                     .collect()
             })
             .collect();
@@ -166,6 +168,7 @@ impl WeChatTimes {
                     text: message.pass1_text.clone(),
                     key: keys[i].clone(),
                     key_len: key_lens[i],
+                    marks: marks[i].clone(),
                     group: group.clone(),
                     at,
                     seen: now_sec,
@@ -194,7 +197,7 @@ impl WeChatTimes {
                 if !known.iter().any(|k| {
                     k.group.separator == item.group.separator
                         && k.who == item.who
-                        && same_message(k, &item.text, &item.key, item.key_len)
+                        && same_message(k, &item.text, &item.key, item.key_len, &item.marks)
                 }) {
                     insert_known(&mut known, item);
                 }
@@ -246,13 +249,14 @@ fn who(is_group: bool, message: &Message) -> &str {
     }
 }
 
-/// OCR jitter falls back to `names::same_text`. Emoji-only messages (empty normalized key)
-/// require exact equality so two different emojis do not match.
-fn same_message(known: &Known, text: &str, key: &str, key_len: usize) -> bool {
+/// The same letters and digits are the same message: OCR often loses punctuation. Text that is only similar must
+/// also agree on its numbers and signs. Emoji-only messages (empty normalized key) require exact equality so two
+/// different emojis do not match.
+fn same_message(known: &Known, text: &str, key: &str, key_len: usize, marks: &[String]) -> bool {
     if known.key == key {
         return !key.is_empty() || known.text == text;
     }
-    known.key_len.min(key_len) >= 20 && names::same_text(&known.key, key)
+    known.marks == marks && known.key_len.min(key_len) >= 20 && names::same_text(&known.key, key)
 }
 
 /// Find the remembered group that undated rows continue: the contiguous match with the most text.

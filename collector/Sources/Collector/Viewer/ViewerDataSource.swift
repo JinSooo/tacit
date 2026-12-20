@@ -1,5 +1,6 @@
 import Foundation
 import CollectorCore
+import AudioStore
 
 struct ActiveDaysResult: Equatable, Sendable {
   let dates: Set<String>
@@ -151,8 +152,7 @@ final class HTTPViewerDataSource: ViewerDataSource, @unchecked Sendable {
     }
     let diaries = try await activeCanonicalDiaries(in: local.canonicalRange)
     let markers = local.activeDates(in: diaries, now: clock())
-    let dates = try await local.recordDates(using: self, alreadyActive: markers)
-    return ActiveDaysResult(dates: dates, authoritative: true)
+    return try await local.recordDates(using: self, alreadyActive: markers)
   }
 }
 
@@ -530,7 +530,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
       let todayKeys = LocalTimelineDay(now, calendar: calendar).candidateKeys
       let recent = try cachedDiaries(in: todayKeys.first!...todayKeys.last!)
       if local.hasShiftedDays(diaries) == true || local.hasShiftedDays(recent) != false {
-        return ActiveDaysResult(dates: try await local.recordDates(using: self, alreadyActive: projected), authoritative: true)
+        return try await local.recordDates(using: self, alreadyActive: projected)
       }
       let payload = try await sync.activeDays(month: month, includePrivate: await privateReadAllowed(), useCache: useCache)
       let decoded = try HubJSON.decoder().decode(ActiveDaysResponse.self, from: payload.bodyData)
@@ -688,8 +688,29 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
       }
       let cache = try ProjectionCache(dataDirectory: dataDir, widgetSnapshotURL: widgetSnapshotURL,
                                       keyProvider: cacheKeyProvider, openImmediately: false, clock: clock, calendar: calendar)
+      let pending: (@Sendable () throws -> [[String: DeviceJSON]])?
+      if remote != nil {
+        let route = try access.route()
+        guard let identity = route.remote else { throw HubBinding.Failure.changed }
+        let id = try RemoteDeviceLink.read(from: dataDir, identity: identity).device_id
+        pending = {
+          guard try access.route() == route, try RemoteDeviceLink.read(from: dataDir, identity: identity).device_id == id
+          else { throw HubBinding.Failure.changed }
+          let directory = HubClient.outboxDirectory(in: dataDir, for: route)
+          var rows: [[String: DeviceJSON]] = []
+          if FileManager.default.fileExists(atPath: directory.appendingPathComponent("outbox").path) {
+            rows = try OutboxStore(dataDirectory: directory, snapshot: true).snapshot(device: id)
+          }
+          let audioDir = dataDir.appendingPathComponent(identity.dir).appendingPathComponent("audio-generation-\(route.generation)")
+          if let store = try? AudioStore.openExisting(dataDirectory: audioDir, allowLegacyKey: false),
+             let conversations = try? store.conversations(readOnly: true) {
+            rows += conversations.compactMap { try? store.pendingTranscript($0, device: id) }
+          }
+          return rows
+        }
+      } else { pending = nil }
       return ProjectionSync(client: client, cache: cache, eventStream: eventStream, deviceSession: remote,
-                            foregroundPollInterval: foregroundPollInterval, backgroundPollInterval: backgroundPollInterval,
+                            pendingRecords: pending, foregroundPollInterval: foregroundPollInterval, backgroundPollInterval: backgroundPollInterval,
                             clock: clock, retireOnAccessLoss: remote != nil, onWipe: wipe, onUpdate: update)
     }
     self.sessionFactory = sessionFactory ?? { link, origin, wipe, update in
@@ -1046,15 +1067,13 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
       if op == "records.quote" || op == "records.agent-reads" || op.hasPrefix("quote-marks.") && op != "quote-marks.set" {
         reply = try await session.sync.liveRecordRead(op, body: body, timeout: timeout)
       } else {
-        var request = body
         if body["expected_description"] != nil || body["expected_version_id"] != nil {
-          if try await !session.sync.supportsWriteGuard() {
-            // Older hubs cannot grant shared management and reject unknown operation fields.
-            request.removeValue(forKey: "expected_description")
-            request.removeValue(forKey: "expected_version_id")
+          guard try await session.sync.supportsWriteGuard() else {
+            throw HubError(message: L10n.text(zh: "请先更新远端后台，再改写或删除。",
+                                              en: "Update the remote service before editing or deleting."), status: 428)
           }
         }
-        reply = try await session.sync.client.send(op: op, body: request, timeout: timeout)
+        reply = try await session.sync.client.send(op: op, body: body, timeout: timeout)
       }
       if op == "records.create", body["source"] == .string("manual.note"),
          reply.body["accepted"] == .int(1) || reply.body["duplicates"] == .int(1),

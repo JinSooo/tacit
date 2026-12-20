@@ -2,7 +2,7 @@ English | [简体中文](zh/installation.md)
 
 # Installation, the Background service, and releases
 
-To install the app, follow the [Mac](trial-guide.md) or [Android](android-and-sync.md) guide. Already have Tacit? See [how to update](changelog.md#how-to-update). The rest of this page covers the app bundle, source builds and publishing releases.
+To install the app, follow the [Mac](trial-guide.md), [Windows](windows.md), or [Android](android-and-sync.md) guide. Already have Tacit? See [how to update](changelog.md#how-to-update). The rest of this page covers the app bundle, source builds and publishing releases.
 
 ## Inside the app bundle
 
@@ -57,7 +57,7 @@ To verify widgets on a fresh Mac with System Integrity Protection enabled, first
 
 ## Build and publish releases
 
-Mac, Android, and Windows have separate releases and version numbers. Release whichever platform changed. The Mac installer and the Docker image contain the same Background service and share a version. Compatibility between Mac and Android depends on the device protocol version `v` in section 6 of the [API contracts](contracts.md) (Chinese). If a protocol change breaks compatibility, give the minimum compatible version for the other platform in the release notes.
+Mac, Android, and Windows have separate releases and version numbers. Release whichever platform changed. The Mac installer and the Docker image contain the same Background service and share a version. Compatibility among Mac, Windows, and Android depends on the device protocol version `v` in section 6 of the [API contracts](contracts.md) (Chinese). If a protocol change breaks compatibility, give the minimum compatible version for the other platform in the release notes.
 
 Update the relevant version source and run `bun site/build.ts` for each release. The build fills in the versions and download links on both languages' homepages and download pages from these sources:
 
@@ -114,8 +114,8 @@ From 0.7.10 or earlier, the first upgrade to 0.8.0 or later requires the DMG. Qu
 
 ### Windows release steps
 
-1. Set the same version in `windows/src-tauri/tauri.conf.json`, `windows/package.json`, and the `[package]` section of `windows/src-tauri/Cargo.toml`. Commit and tag `windows-v<version>`.
-2. On a Windows x64 build machine, install Visual Studio 2022 Build Tools with **Desktop development with C++** and a Windows SDK, the Rust MSVC toolchain, WebView2, and Bun. From the repository root, run the following in PowerShell. Replace the angle-bracket placeholders with the version and the path to a temporary copy of the update signing key.
+1. Set the same version in `windows/src-tauri/tauri.conf.json`, `windows/package.json`, and the `[package]` section of `windows/src-tauri/Cargo.toml`. Update the `tacit` entry in `windows/src-tauri/Cargo.lock` to match. Commit and tag `windows-v<version>`.
+2. On a Windows x64 build machine, install Visual Studio 2022 Build Tools with **Desktop development with C++**, a Windows SDK, CMake and the C++ Clang tools for Windows (ClangCL). Install Rust with the MSVC toolchain, Git, WebView2 and Bun 1.4.5 or later. From the repository root, run the following in PowerShell. Replace the angle-bracket placeholders with the version and the path to a temporary copy of the update signing key.
 
    ```powershell
    bun scripts/release-windows.ts <version> "<update-private-key-path>"

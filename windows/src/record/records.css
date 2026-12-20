@@ -1,0 +1,66 @@
+/* One record on a page of its own, or beside the day it belongs to. */
+.reading-column.record-page { width: min(100% - 64px, 680px); padding-block: 24px 28px; }
+.history-inspector { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 28px; }
+.record-page .history-inspector, .reading-record .history-inspector {
+  position: static; width: min(100%, 620px); max-height: none; padding: 0; border: 0; overflow: visible;
+}
+.reading-record .history-inspector { width: min(100%, 680px); margin-inline: auto; }
+.history-inspector:has(> .conversation) { gap: 20px; }
+.inspector-back { justify-self: start; max-width: 100%; margin-block-end: -16px; padding-inline: 0; text-align: start; }
+.record-header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.inspector-title { min-width: 0; }
+.inspector-title h2 { margin: 0; font: 600 var(--text-title)/1.4 var(--sans); overflow-wrap: anywhere; }
+.record-page .inspector-title h2 { font-size: var(--text-heading); }
+.inspector-title .inspector-meta { margin-block-start: 8px; }
+.inspector-meta { display: flex; align-items: center; gap: 8px; font-size: var(--text-meta); overflow-wrap: anywhere; }
+.record-inspector-actions, .record-inspector-correction, .record-task-links { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; font-size: var(--text-meta); }
+.record-inspector-actions > :is(.quiet, .icon-button), .record-task-links > .link { margin-inline: 0; }
+.record-inspector-actions > .quiet, .record-task-links > .link { padding-inline: 0; }
+/* A conversation's buttons stand at the end of its heading, and below it when there is no room. */
+.record-header[data-beside="true"] { gap: 8px; }
+/* The dots, not the space around them, end where the text ends. */
+.record-header[data-beside="true"] .record-inspector-actions > .icon-button { margin-inline-end: -7px; }
+.record-inspector-actions > .inspector-title { flex: 1 1 min(20em, 100%); }
+.record-inspector-correction button { margin-inline-start: auto; padding-inline: 0; }
+
+/* Picking a quote, and which AI tools read this record. */
+.record-live-actions { display: grid; gap: 8px; }
+.record-quote-panel, .record-read-history { display: grid; justify-items: start; gap: 8px; }
+.record-action-panel-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; width: 100%; }
+.record-action-panel-heading h3 { margin: 0; }
+.record-action-panel-heading .link { padding-inline: 0; font-size: var(--text-meta); }
+.record-quote-panel textarea { min-height: 9rem; }
+.record-read-history ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+
+.record-page-note { margin: 0; color: var(--muted); font-size: var(--text-meta); }
+.history-inspector h3 { margin: 0 0 8px; color: var(--muted); font-size: var(--text-meta); font-weight: 600; }
+.history-inspector .raw-body { margin-block: 0; }
+.history-inspector .record-text { padding-bottom: 0; font-size: var(--text-reading); }
+.record-session { display: grid; justify-items: start; gap: 20px; }
+.record-session dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; width: 100%; margin: 0; }
+.record-session > .link { margin-inline: 0; padding-inline: 0; font-size: var(--body); }
+.record-session dt { color: var(--muted); font-size: var(--text-meta); font-weight: 600; }
+.record-session dd {
+  margin: 2px 0 0; color: var(--reading-ink); font-size: var(--text-reading); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* A message in the chat around it. The times start where the text starts. */
+.record-chat { --axis-gutter: 12px; margin-inline: calc(-1 * var(--row-edge)); }
+.record-chat .chat-line[aria-current] .chat-text { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* How it was recorded: folded, because few people look. */
+.record-inspector-context summary { width: fit-content; color: var(--muted); font-size: var(--text-meta); font-weight: 600; cursor: pointer; list-style: none; }
+.record-inspector-context summary:hover { color: var(--ink); }
+.record-inspector-context summary::after {
+  display: inline-block; width: .4em; height: .4em; margin-inline-start: .65em;
+  border-inline-end: 1px solid; border-block-end: 1px solid; content: ""; vertical-align: .17em; rotate: 45deg;
+}
+.record-inspector-context[open] summary::after { rotate: 225deg; vertical-align: -.04em; }
+.record-inspector-context dl { display: grid; grid-template-columns: fit-content(35%) minmax(0, 1fr); align-items: baseline; gap: 8px 12px; margin: 8px 0 0; }
+.record-inspector-context dt { color: var(--muted); font-size: var(--text-meta); overflow-wrap: anywhere; }
+.record-inspector-context dd { margin: 0; color: var(--reading-ink); font-size: var(--text-reading); overflow-wrap: anywhere; }
+.record-inspector-context a { color: var(--accent); }
+.record-inspector-context .record-context-path { padding: 0; max-width: 100%; text-align: start; overflow-wrap: anywhere; }
+
+dialog:has(.record-correction-editor) { width: min(560px, 100% - 48px); }
+.record-correction-editor textarea { min-height: 128px; }
+.record-current-version p { max-height: 7em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

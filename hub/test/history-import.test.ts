@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { versionReferences } from "../src/record-catalog.ts";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { toLocalIso, validateRecord } from "../../packages/record/index.ts";
 import { ANDROID_WECHAT_SOURCE, MAC_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import { AgentReads } from "../src/agent.ts";
@@ -247,8 +248,25 @@ test("冻结库只读分页，排除私密整链、孤儿修正和其它设备�
     const writer = new HubDB(ctx.file, ctx.config.dbKey);
     try { writer.ingest([fixture()]); } finally { writer.close(); }
     expect(() => exportHistory(ctx.file, ctx.config.dbKey, page.next_cursor!)).toThrow("snapshot_changed");
-    writeFileSync(ctx.file + "-journal", Buffer.from("pending"));
-    expect(() => exportHistory(ctx.file, ctx.config.dbKey)).toThrow("snapshot_not_frozen");
+    // A writer still in its transaction keeps the library unfrozen.
+    const live = new HubDB(ctx.file, ctx.config.dbKey);
+    const crashed = join(ctx.dir, "crashed.db");
+    try {
+      // Big enough to spill into the library file, so the journal is synced and really has to be rolled back.
+      live.db.exec(`PRAGMA cache_size=10; BEGIN IMMEDIATE; CREATE TABLE crash_probe(x);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000) INSERT INTO crash_probe SELECT randomblob(800) FROM n`);
+      expect(() => exportHistory(ctx.file, ctx.config.dbKey)).toThrow("snapshot_not_frozen");
+      // A power cut leaves the same two files with nobody holding them.
+      copyFileSync(ctx.file, crashed);
+      copyFileSync(ctx.file + "-journal", crashed + "-journal");
+    } finally { live.db.exec("ROLLBACK"); live.close(); }
+    expect(lstatSync(crashed + "-journal").size).toBeGreaterThan(0);
+    // The first page rolls the unfinished change back, as the backend's next start would have.
+    expect(exportHistory(crashed, ctx.config.dbKey, undefined, 1).total).toBe(page.total + 1);
+    expect(lstatSync(crashed + "-journal", { throwIfNoEntry: false })?.size ?? 0).toBe(0);
+    const settled = openHistoryReadOnly(crashed, ctx.config.dbKey);
+    try { expect(settled.prepare("SELECT 1 FROM sqlite_schema WHERE name='crash_probe'").get()).toBeUndefined(); }
+    finally { settled.close(); }
   } finally { ctx.cleanup(); }
 });
 

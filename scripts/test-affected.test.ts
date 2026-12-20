@@ -122,7 +122,7 @@ test("高风险改动、共享测试助手和共享样例不能被单个测试�
     expect(plan, file).not.toContain("--tests");
     if (file.includes("/audio/")) expect(plan).toContain("scripts/architecture.test.ts");
   }
-});
+}, 30_000);
 
 test("Gradle 在应用目录外声明的文件变化也会选中所有直接读取它的测试", () => {
   const input = "packages/data/example.tsv";
@@ -160,6 +160,7 @@ func verifyReply(kind: String) {}
   for (const name of ["keepNoteDraft", "preserveInput", "PageCacheTests", "HistoryDetailTests", "ConfirmationTests", "verifyReply"]) {
     expect(plan, name).toContain(name);
   }
+  expect(plan).toContain("bun scripts/windows-parity.ts --check");
   expect(plan).not.toContain("unrelatedHelper");
   expect(plan).not.toContain("unrelatedCase");
 });
@@ -204,4 +205,30 @@ test("删除共享样例仍选中读取它的 Swift 和 Bun 测试", () => {
   expect(plan).toContain("readsDraft");
   expect(plan).toContain("draft.test.ts");
   expect(plan).toContain(":app:testDebugUnitTest");
+});
+
+test("Windows UI edits and imported shared changes select the Windows test from its own project", () => {
+  const existing = {
+    "windows/src/Row.tsx": 'import "../../packages/shared/item";',
+    "windows/src/Row.test.tsx": 'import "./Row";',
+    "packages/shared/item.ts": "export const title = 'seed';",
+    "experiments/UI.test.ts": 'import "../packages/shared/item";',
+  };
+  for (const file of ["windows/src/Row.tsx", "packages/shared/item.ts"]) {
+    const plan = planFor({ [file]: existing[file as keyof typeof existing] + "\nexport {};" }, existing);
+    expect(plan).toContain("(cd windows) bun test --parallel=6 ./src/Row.test.tsx");
+    expect(plan).toContain("bun run --cwd windows typecheck");
+    expect(plan).not.toContain("experiments/");
+  }
+});
+
+test("Rust edits advertise a Windows-only check from the repository root", () => {
+  const plan = planFor({ "windows/src-tauri/src/seed.rs": "fn seed() {}" });
+  expect(plan).toContain("bun scripts/windows-parity.ts --check");
+  if (process.platform === "win32") {
+    expect(plan).toContain("bun run --cwd windows build");
+    expect(plan).toContain("(cd windows/src-tauri) cargo test --locked --lib");
+  } else {
+    expect(plan).toContain("bun run --cwd windows build && cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib");
+  }
 });

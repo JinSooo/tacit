@@ -162,7 +162,7 @@ final class HubClient: @unchecked Sendable {
          // 远端代次的待发目录给信箱 journal 预留空间，二者合计不超过 1 GiB。
          let reserve = $0.lastPathComponent.hasPrefix("outbox-") && !$0.lastPathComponent.hasSuffix("-local")
            && $0.lastPathComponent != "outbox-unassigned" ? Int64(RemoteRelayJournal.reservedBytes) : 0
-         return try OutboxStore(dataDirectory: $0, byteLimit: OutboxStore.defaultByteLimit - reserve)
+         return try OutboxStore(dataDirectory: $0, byteLimit: OutboxStore.defaultByteLimit - reserve, preservePending: reserve > 0)
        },
        onLinked: (@Sendable (LocalDeviceLink) -> Void)? = nil) {
     self.config = config

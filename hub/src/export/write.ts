@@ -113,6 +113,32 @@ async function retryRead<T>(read: () => T): Promise<T> {
   }
 }
 
+/** Never merges into a folder that already exists, whoever created it. */
+async function publishFolder(staging: string, output: string, owned: () => void) {
+  if (process.platform !== "win32") {
+    // Creating the folder first proves the name is ours. rename() then replaces the empty folder.
+    try { mkdirSync(output, { mode: 0o700 }); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw exportError("export_folder_exists");
+      throw error;
+    }
+    owned();
+    renameSync(staging, output);
+    return;
+  }
+  // Windows never renames onto an existing folder. It also refuses to move one while a scanner
+  // still holds a file we just wrote, so wait for that instead of failing the export.
+  for (let attempt = 0; ; attempt++) {
+    if (lstatSync(output, { throwIfNoEntry: false })) throw exportError("export_folder_exists");
+    try { renameSync(staging, output); return; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 60 || (code !== "EPERM" && code !== "EBUSY" && code !== "EACCES")) throw error;
+      await Bun.sleep(Math.min(50 * (attempt + 1), 500));
+    }
+  }
+}
+
 /** Each read locks a page or saved review at a time. No filesystem writes happen inside a read transaction. */
 export async function writeUserExport(db: HubDB["db"], parent: string, includePrivate: boolean, now = new Date()) {
   db.pragma("busy_timeout=150");
@@ -317,13 +343,7 @@ export async function writeUserExport(db: HubDB["db"], parent: string, includePr
         throw exportError("export_records_changed");
       }
     })());
-    try { mkdirSync(output, { mode: 0o700 }); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "EEXIST") throw exportError("export_folder_exists");
-      throw error;
-    }
-    ownsOutput = true;
-    renameSync(staging, output);
+    await publishFolder(staging, output, () => { ownsOutput = true; });
     complete = true;
     return { path: output, record_count: manifest.record_count };
   } finally {

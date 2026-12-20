@@ -155,7 +155,10 @@ test.skipIf(bindDenied)("serve 识别真实端口冲突，下次开始监听后�
     const target = join(ctx.dir, "hub-startup-error.json");
     const failed = spawnSync(process.execPath, [cli, "serve"], { env, timeout: 5_000 });
     expect(failed.status).toBe(1);
-    expect(JSON.parse(readFileSync(target, "utf8")).code).toBe("port_in_use");
+    expect(JSON.parse(readFileSync(target, "utf8"))).toMatchObject({
+      code: "port_in_use",
+      message: expect.stringContaining("数据与维护 › 后台服务"),
+    });
 
     const running = Bun.spawn([process.execPath, cli, "serve"], { env: { ...env, RA_PORT: "0" }, stdout: "pipe" });
     child = running;

@@ -108,11 +108,14 @@ pub(crate) fn read_exact(
     Ok(samples)
 }
 
+fn overlaps(clip: &AudioSegment, other: &AudioSegment) -> bool {
+    parse_time(&clip.t_start) < other.coverage_end() && parse_time(&other.t_start) < clip.coverage_end()
+}
+
 fn eligible<'a>(
     meta: &'a AudioMetadata,
     retained: &HashMap<String, String>,
 ) -> Vec<&'a AudioSegment> {
-    let meeting = !meta.meeting_apps.is_empty();
     let missing_system: Vec<_> = meta
         .segments
         .iter()
@@ -121,15 +124,12 @@ fn eligible<'a>(
     meta.segments
         .iter()
         .filter(|clip| {
-            if !retained.contains_key(&clip.file) || (!meeting && clip.track == Track::Sys) {
+            if !retained.contains_key(&clip.file) || (clip.track == Track::Sys && !meta.segment_in_meeting(clip)) {
                 return false;
             }
             // A missing overlapping system track would let its microphone echo pass as speech.
             clip.track != Track::Mic
-                || !missing_system.iter().any(|sys| {
-                    parse_time(&clip.t_start) < parse_time(&sys.t_end)
-                        && parse_time(&sys.t_start) < parse_time(&clip.t_end)
-                })
+                || !missing_system.iter().any(|sys| overlaps(clip, sys))
         })
         .collect()
 }
@@ -149,8 +149,8 @@ fn scan(
     }
     let mut recordings = Vec::new();
     for meta in store.conversations_in_range(from, to)?.conversations {
-        if !meta.can_recover_recording()
-            || should_delete(&meta, now(), days, None)
+        if store.cut_fenced(&meta) || !meta.can_recover_recording()
+            || should_delete(&meta, now(), days, None, false)
             || !parse_time(&meta.t_start).is_some_and(|ts| ts >= from && ts < to)
         {
             continue;
@@ -241,11 +241,12 @@ impl Request {
     }
 }
 
-pub(crate) fn resolve(store: &AudioStore, selection: &Selection) -> Result<Resolved, String> {
+fn selection_metadata(store: &AudioStore, selection: &Selection) -> Result<AudioMetadata, String> {
     let path = locate(&selection.id, &selection.start)?;
     let original = store
         .read_metadata(&store.directory(&path).map_err(|_| EXPIRED)?)
         .map_err(|_| EXPIRED)?;
+    if store.cut_fenced(&original) { return Err(BUSY.into()); }
     if !original.can_recover_recording()
         || fingerprint(&original.encoded().map_err(|_| EXPIRED)?) != selection.version
         || selection.clips.is_empty()
@@ -260,6 +261,25 @@ pub(crate) fn resolve(store: &AudioStore, selection: &Selection) -> Result<Resol
     if requested.len() != selection.clips.len() {
         return Err(EXPIRED.into());
     }
+    Ok(original)
+}
+
+fn resolve_playback(store: &AudioStore, selection: &Selection, policy: &Sync) -> Result<Vec<f32>, String> {
+    let [clip] = selection.clips.as_slice() else { return Err(EXPIRED.into()) };
+    let meta = selection_metadata(store, selection)?;
+    if !allowed_by_policy(policy, &meta) || !meta.segments.contains(&clip.segment)
+        || (clip.segment.track == Track::Sys && !meta.segment_in_meeting(&clip.segment))
+        || (clip.segment.track == Track::Mic && meta.segments.iter().any(|sys| {
+            sys.track == Track::Sys && overlaps(&clip.segment, sys) && !store.has_segment(&meta, &sys.file)
+        }))
+    {
+        return Err(EXPIRED.into());
+    }
+    read_exact(store, &meta, clip)
+}
+
+pub(crate) fn resolve(store: &AudioStore, selection: &Selection) -> Result<Resolved, String> {
+    let original = selection_metadata(store, selection)?;
     let present = retained(store, &original);
     let allowed = eligible(&original, &present);
     if selection.clips.iter().any(|clip| {
@@ -314,7 +334,7 @@ pub(crate) async fn audio_recovery_day(
             &store,
             from,
             to,
-            super::sync::load_retention(&directory).unwrap_or(7),
+            super::sync::load_retention(AudioStore::state_dir(&directory, store.root())).unwrap_or(7),
             &mut cache,
         )
     })
@@ -398,11 +418,7 @@ pub(crate) async fn audio_recovery_play(
         let _lease = transcribe
             .try_acquire_cleanup(Some(&directory))
             .ok_or(BUSY)?;
-        let resolved = resolve(&store, &selection)?;
-        if !allowed_by_policy(&policy, &resolved.original) {
-            return Err(EXPIRED.into());
-        }
-        let audio = read_exact(&store, &resolved.original, &selection.clips[0])?;
+        let audio = resolve_playback(&store, &selection, &policy)?;
         use base64::Engine;
         Ok(VoiceSample {
             mime: "audio/wav".into(),
@@ -432,7 +448,6 @@ pub(crate) async fn audio_recovery_retry(
     }
     let directory = &state.paths.data_dir;
     let policy = recovery_policy(state.inner(), route.device.as_deref().ok_or(UNAVAILABLE)?).await?;
-    drop(route_lock);
 
     let candidate = selection.clone();
     let local_data = directory.clone();
@@ -446,6 +461,7 @@ pub(crate) async fn audio_recovery_retry(
     })
     .await
     .map_err(|_| UNAVAILABLE)??;
+    drop(route_lock);
 
     if !whisper::library_path().is_some_and(|path| path.is_file()) {
         return Err("recovery_model_missing_install".into());
@@ -455,7 +471,8 @@ pub(crate) async fn audio_recovery_retry(
 
     let transcribe = &state.audio.transcribe;
     let _worker = transcribe.try_acquire_worker().ok_or(BUSY)?;
-    let (_route_lock, current) = state.remote.audio_cleanup_route().await.map_err(|_| UNAVAILABLE)?;
+    let (route_lock, current) = state.remote.audio_cleanup_route().await.map_err(|_| UNAVAILABLE)?;
+    let _audio_job = state.remote.try_audio_job().ok_or(BUSY)?;
     if current != route {
         return Err(EXPIRED.into());
     }
@@ -497,6 +514,7 @@ pub(crate) async fn audio_recovery_retry(
     })
     .await
     .map_err(|_| UNAVAILABLE)??;
+    drop(route_lock);
     // The worker rechecks the exact selection and fetches current retention before reading and saving it.
     let result = launcher::launch_recovery(
         directory,
@@ -505,6 +523,7 @@ pub(crate) async fn audio_recovery_retry(
         port,
         &mut shutdown,
         &locator,
+        &state.audio.shared.worker_launch_failed,
     )
     .await;
     let _ = std::fs::remove_file(request_file);
@@ -635,6 +654,8 @@ mod tests {
             report: Box::new(|_| {}),
             peak_memory: || 0,
             uploaded: false,
+            remote: false,
+            new_recordings_done: || {},
         }
     }
 
@@ -679,7 +700,11 @@ mod tests {
         let clip = &row.clips[0];
         let selection = select(row, vec![clip.clone()]);
         let original = resolve(&store, &selection).unwrap().original;
-        assert!(!read_exact(&store, &original, clip).unwrap().is_empty());
+        let policy = Sync { retention_days: 7, voiceprint: None, sample_requests: vec![], purge_before: None,
+            delete_conversations: vec![], relisten: false };
+        let before = RECOVERY_READS.get();
+        assert!(!resolve_playback(&store, &selection, &policy).unwrap().is_empty());
+        assert_eq!(RECOVERY_READS.get() - before, 1);
 
         let directory = store.directory(&original).unwrap();
         let path = directory.join(&clip.segment.file);
@@ -691,7 +716,7 @@ mod tests {
         file.set_times(std::fs::FileTimes::new().set_modified(old.modified().unwrap())).unwrap();
         assert_eq!(file.metadata().unwrap().len(), old.len());
         drop(file);
-        assert!(read_exact(&store, &original, clip).is_err());
+        assert!(resolve_playback(&store, &selection, &policy).is_err());
         assert!(resolve(&store, &selection).is_err());
         let replacement_scan_start = RECOVERY_READS.get();
         let updated = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
@@ -703,6 +728,9 @@ mod tests {
         // Removing the echo reference must hide the overlapping mic immediately and block ASR.
         std::fs::remove_file(directory.join(&overlapping.segments[1].file)).unwrap();
         assert!(resolve(&store, &updated_selection).is_err());
+        let before = RECOVERY_READS.get();
+        assert!(resolve_playback(&store, &updated_selection, &policy).is_err());
+        assert_eq!(RECOVERY_READS.get(), before);
         let remaining = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
         assert_eq!(remaining[0].clips.len(), 1);
         assert_eq!(remaining[0].clips[0].segment.file, overlapping.segments[2].file);

@@ -157,3 +157,37 @@ test("WorkBuddy 桌面版长时间在前台却没有问答时提示，收到同�
   ctx.db.ingest([fixture({ device: "mac", source: "workbuddy.session", source_ref: "fixture-workbuddy", t_start: toLocalIso(now - 20 * minute) })]);
   expect(sourceHealth(ctx.db, now + 5 * minute).issues).toEqual([]);
 });
+
+test.each([
+  ["workbuddy.exe", "workbuddy.session", "WorkBuddy"],
+  ["qwenwork.exe", "qwenwork.session", "千问办公"],
+  ["doubaowork.exe", "doubaowork.session", "豆包工作"],
+  ["codex.exe", "codex.session", "Codex"],
+] as const)("a quiet Windows %s is reported until sessions arrive from the same PC", (app, source, tool) => {
+  const device = "win-aaaaaaaa";
+  const record = { ...screen(app, now - 65 * minute, now - 10 * minute, device), source: "windows.screen" };
+  expect(ctx.db.ingest([record]).accepted).toBe(1);
+  expect(sourceHealth(ctx.db, now, device).issues).toEqual([
+    { kind: "quiet_source", source, tool, foreground_minutes: 55 },
+  ]);
+  ctx.db.ingest([fixture({ device, source, source_ref: "fixture-windows", t_start: toLocalIso(now - 20 * minute) })]);
+  expect(sourceHealth(ctx.db, now + 5 * minute, device).issues).toEqual([]);
+});
+
+test("Windows attention follows the device and skips executables shared with chat", () => {
+  const device = "win-aaaaaaaa";
+  const records = [
+    ...["t3 code.exe", "t3 code (nightly).exe", "claude.exe", "chatgpt.exe", "cursor.exe"].map(
+      app => ({ ...screen(app, now - 50 * minute, now - 20 * minute, device), source: "windows.screen" })),
+    { ...screen("t3 code (nightly).exe", now - 50 * minute, now - 20 * minute, "win-bbbbbbbb"), source: "windows.screen" },
+    fixture({ device: "win-bbbbbbbb", source: "codex.session", source_ref: "desktop-fixture", t_start: toLocalIso(now - 30 * minute) }),
+    ...wechat(20, now - minute, "ocr").map(record => ({ ...record, device, source: "windows.wechat" })),
+    ...wechat(3, now - 2 * day, "ax"),
+  ];
+  expect(ctx.db.ingest(records).accepted).toBe(records.length);
+  expect(sourceHealth(ctx.db, now, device)).toEqual({
+    issues: [{ kind: "quiet_source", source: "t3_code.session", tool: "T3 Code", foreground_minutes: 30 }],
+    wechat: { ax: 0, ocr: 20 },
+  });
+  expect(sourceHealth(ctx.db, now, "win-bbbbbbbb").issues).toEqual([]);
+});

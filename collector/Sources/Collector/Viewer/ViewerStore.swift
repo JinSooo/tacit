@@ -406,6 +406,9 @@ struct HistoryRecordFocus: Equatable {
   var capture = CaptureSnapshot()
   private(set) var extensions = ExtensionSettings()
   private var deviceNames: [String: String] = [:]
+  private var registeredDeviceID: String?
+  @ObservationIgnored private var retryDeviceNames = false
+  @ObservationIgnored private var deviceNameRequest = 0
 
   /// nil 时跟随今天，手动选中以往日期时保留选择。
   var reviewDay: Date?
@@ -612,6 +615,8 @@ struct HistoryRecordFocus: Equatable {
     pending = []
     speakers = []
     deviceNames = [:]
+    registeredDeviceID = nil
+    retryDeviceNames = false
     sharedError = nil
     extensions = ExtensionSettings()
     reviewDay = nil
@@ -996,11 +1001,48 @@ struct HistoryRecordFocus: Equatable {
 
   func deviceName(_ id: String) -> String { HistoryDeviceFilter.label(id, names: deviceNames) }
 
-  /// 出现没见过的设备时才去取名字。
+  func isOwnDevice(_ id: String) -> Bool { id == (registeredDeviceID ?? device) }
+
+  func deviceFilterNames(_ ids: [String]) -> [String: String] {
+    let missing = Set(ids).subtracting(deviceNames.keys)
+    guard !missing.isEmpty else { return deviceNames }
+    let fallback = Dictionary(uniqueKeysWithValues: missing.map { ($0, deviceName($0)) })
+    let labels = HistoryDeviceFilter.distinctNames(fallback, reserving: Set(deviceNames.values))
+    return deviceNames.merging(labels) { known, _ in known }
+  }
+
+  func adoptDeviceNames(_ settings: DeviceSettings) {
+    deviceNameRequest += 1
+    retryDeviceNames = false
+    registeredDeviceID = settings.currentDeviceId
+    let names = settings.displayNames
+    if deviceNames != names { deviceNames = names }
+  }
+
   func nameDevices(_ ids: [String]) async {
-    guard ids.contains(where: { $0 != "mac" && deviceNames[$0] == nil }),
-          let settings = try? await api.deviceSettings() else { return }
-    deviceNames = Dictionary(settings.devices.map { ($0.id, $0.name) }, uniquingKeysWith: { $1 })
+    guard ids.contains(where: { deviceNames[$0] == nil }) else { return }
+    await refreshDeviceNames()
+  }
+
+  // Pick up edits made on another computer on the visible window's existing refresh cycle.
+  func refreshDeviceNamesIfNeeded() async {
+    guard !deviceNames.isEmpty || retryDeviceNames, section != .settings else { return }
+    await refreshDeviceNames()
+  }
+
+  private func refreshDeviceNames() async {
+    guard canManageBackend else { return }
+    deviceNameRequest += 1
+    let request = deviceNameRequest, binding = bindingRevision
+    do {
+      let settings = try await api.deviceSettings()
+      guard !Task.isCancelled, request == deviceNameRequest, binding == bindingRevision, canManageBackend else { return }
+      retryDeviceNames = false
+      if let settings { adoptDeviceNames(settings) }
+    } catch {
+      guard !Task.isCancelled, request == deviceNameRequest, binding == bindingRevision, canManageBackend else { return }
+      retryDeviceNames = true
+    }
   }
 
   func speakerNames(_ ids: [String]) -> [String] {

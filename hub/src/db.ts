@@ -68,12 +68,23 @@ function setCipher(db: DatabaseTypes.Database, key: string): void {
   db.pragma(`key='${key.replaceAll("'", "''")}'`);
 }
 
+/**
+ * Keep a rollback journal: an encrypted WAL could retain old pages of deleted content.
+ * Windows cannot flush the removal of the journal, so after a power cut it may be back and undo the last commit.
+ * SQLite flushes a truncated journal itself. Every connection that writes has to agree on this, because Windows
+ * refuses to delete a journal that another connection holds open.
+ */
+const rollbackJournal = process.platform === "win32" ? "truncate" : "delete";
+
 /** 打开已有库，不触发迁移。仅离线明文副本可显式传 null。 */
-export function openExistingHistory(file: string, key: string | null, readonly: boolean) {
+export function openExistingHistory(file: string, key: string | null, readonly: boolean, timeout?: number) {
   if (key !== null && !key) throw new Error("数据库密钥不能为空");
-  const db = new Database(file, { readonly, fileMustExist: true });
-  try { if (key !== null) setCipher(db, key); else db.pragma("fullfsync=ON"); return db; }
-  catch (error) { db.close(); throw error; }
+  const db = new Database(file, { readonly, fileMustExist: true, ...(timeout === undefined ? {} : { timeout }) });
+  try {
+    if (key !== null) setCipher(db, key); else db.pragma("fullfsync=ON");
+    if (!readonly && db.pragma("journal_mode", { simple: true }) === "delete") db.pragma(`journal_mode=${rollbackJournal}`);
+    return db;
+  } catch (error) { db.close(); throw error; }
 }
 
 export const openHistoryReadOnly = (file: string, key: string) => openExistingHistory(file, key, true);
@@ -199,18 +210,19 @@ export class HubDB {
         if (version !== 19 || this.db.pragma("journal_mode", { simple: true }) !== "delete") {
           throw new Error("snapshot_schema_unsupported");
         }
+        this.db.pragma(`journal_mode=${rollbackJournal}`);
         this.db.pragma("secure_delete=ON");
         this.hasCutSchema = !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='cut_keys'").get();
         return;
       }
       this.db.pragma("secure_delete=ON");
-      // 保留回滚日志模式；加密 WAL 也可能保留已删除内容的旧加密页。
-      this.db.pragma("journal_mode=DELETE");
+      this.db.pragma(`journal_mode=${rollbackJournal}`);
       // 必须先拿写锁再读取版本，等待另一进程迁移完成后才能决定迁移步骤。
       this.db.transaction(() => {
         const version = this.db.pragma("user_version", { simple: true }) as number;
         if (version > 19) throw new Error("数据库版本比当前 hub 新");
-        migrating = version < 19;
+        // Tables, triggers and indexes added after v19 kept its number. A library from before segment cuts is upgraded too.
+        migrating = version < 19 || !this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='cut_keys'").get();
         if (version > 0 && migrating && file !== ":memory:") ensureMigrationBackup(file, key, version);
         if (version === 0) {
           this.db.exec(`
@@ -318,7 +330,7 @@ export class HubDB {
       this.recordHashStmt = this.db.prepare("UPDATE record_ingest_seq SET text_hash=? WHERE record_id=?");
       migrating = false;
       const backups = file === ":memory:" ? [] : readdirSync(dirname(file)).filter(name =>
-        name.startsWith(`${basename(file)}.migration-v`) && /^(?:[1-9]|1[0-8])\.bak$/.test(name.slice(`${basename(file)}.migration-v`.length)));
+        name.startsWith(`${basename(file)}.migration-v`) && /^(?:[1-9]|1[0-9])\.bak$/.test(name.slice(`${basename(file)}.migration-v`.length)));
       if (backups.length) {
         if (this.db.pragma("integrity_check", { simple: true }) !== "ok") throw new Error("迁移后完整性检查失败，已保留备份");
         for (const backup of backups) {

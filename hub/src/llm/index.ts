@@ -12,7 +12,7 @@ import { slotFor } from "./credentials.ts";
 import { claudeCLI } from "./claude-cli.ts";
 import { codexCLI } from "./codex-cli.ts";
 import { httpComplete } from "./http.ts";
-import { beginMacSummary, writesSummary } from "./mac-summary.ts";
+import { beginMacSummary, beginWindowsSummary, writesSummary } from "./mac-summary.ts";
 import { classifyModelError, modelErrorCategory, ModelError, type ModelErrorCode } from "./error-category.ts";
 import { TruncatedModelResponse } from "./process.ts";
 import conversationContract from "../distill/prompts/conversation-summary.json";
@@ -98,11 +98,13 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
       try { observer = options.journal?.begin(row.id,req,config); }
       catch (error) { throw error instanceof ModelError ? error : new ModelError("usage_record_failed"); }
       const ctx: BackendContext = { req, config, cwd, timeoutMs, metrics, observer, spawn: options.spawn ?? ((cmd, args, opts) => nodeSpawn(cmd, args, opts)) };
-      if (process.platform === "darwin" && mode() === "mac" && observer && writesSummary(req.task)) {
+      const beginSummary = process.platform === "darwin" ? () => beginMacSummary(options.dataDir)
+        : process.platform === "win32" ? beginWindowsSummary : undefined;
+      if (beginSummary && mode() === "mac" && observer && writesSummary(req.task)) {
         // Start at the first actual send. A retry belongs to the same summary.
         ctx.observer = { ...observer, request(transport, payload) {
           observer.request(transport, payload);
-          endSummary ??= beginMacSummary(options.dataDir);
+          endSummary ??= beginSummary();
         } };
       }
       const http = config.provider === "anthropic" || config.provider === "openai-compatible";

@@ -14,7 +14,7 @@ paths:
   - "scripts/performance-*"
   - "collector/Sources/Collector/Viewer/AuditPage.swift"
   - "collector/Sources/CollectorCore/AgentTools*.swift"
-  - "windows/src/SearchPage.tsx"
+  - "windows/src/search/**"
   - "hub/src/ask*"
   - "hub/src/now-status.ts"
   - "hub/test/ask*.ts"

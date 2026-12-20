@@ -52,6 +52,89 @@ struct TimelineSearchBatch {
     }
   }
 
+  static func segmentPage(_ text: String, filter: TimelineSearchReading.Filter, cursor: String?,
+                          using dataSource: any ViewerDataSource) async throws -> HubAPI.TimelineResult {
+    let calendar = Calendar.current
+    // 后台按使用日翻页，和本机日期最多差一天，所以两头各多取一天，再按本机日期筛。
+    let newest = filter.days.flatMap { calendar.date(byAdding: .day, value: 2, to: $0.upperBound) }.map { TimelineDay.key($0) }
+    let oldest = filter.days.flatMap { calendar.date(byAdding: .day, value: -1, to: $0.lowerBound) }.map { TimelineDay.key($0) }
+    var before = cursor ?? newest
+    while true {
+      let page = try await dataSource.timeline(query: text, before: before)
+      try Task.checkCancellation()
+      guard filter.isActive else { return page }
+      let days = page.days.compactMap { day -> HubAPI.TimelineResult.Day? in
+        let items = day.items.filter { filter.matches($0, calendar: calendar) }
+        return items.isEmpty ? nil : .init(date: day.date, items: items)
+      }
+      let reachedOldest = oldest.flatMap { oldest in page.days.last.map { $0.date < oldest } } == true
+      let next = reachedOldest || page.nextCursor == before ? nil : page.nextCursor
+      guard days.isEmpty, let next else { return .init(days: days, nextCursor: next) }
+      before = next
+    }
+  }
+
+  static func recordPage(_ text: String, filter: TimelineSearchReading.Filter, cursor: String?,
+                         using dataSource: any ViewerDataSource) async throws -> RecordPage {
+    var query = HubAPI.RecordQuery()
+    filter.apply(to: &query)
+    query.q = text.isEmpty ? nil : text
+    query.limit = 50
+    query.body = true
+    let page = try await projectPage(filter.project, cursor: cursor, using: dataSource,
+                                      record: { ($0.id, $0.start, $0.corrects) }) { cursor in
+      let page = try await dataSource.records(query, cursor: cursor)
+      return (page.records, page.nextCursor)
+    }
+    return RecordPage(records: page.rows, nextCursor: page.nextCursor)
+  }
+
+  static func quoteMarkPage(project: String?, cursor: String?, using dataSource: any ViewerDataSource,
+                            read: (String?) async throws -> QuoteMarkPage) async throws -> QuoteMarkPage {
+    let page = try await projectPage(project, cursor: cursor, using: dataSource,
+                                     record: { ($0.recordId, $0.record.start, nil) }) { cursor in
+      let page = try await read(cursor)
+      return (page.marks, page.nextCursor)
+    }
+    return QuoteMarkPage(marks: page.rows, nextCursor: page.nextCursor)
+  }
+
+  private static func projectPage<Row>(_ project: String?, cursor: String?, using dataSource: any ViewerDataSource,
+                                       record: (Row) -> (id: String, start: Date, corrects: String?),
+                                       read: (String?) async throws -> (rows: [Row], nextCursor: String?))
+    async throws -> (rows: [Row], nextCursor: String?) {
+    let calendar = Calendar.current
+    var before = cursor
+    var membersByDay: [Date: Set<String>] = [:]
+    var originalStarts: [String: Date] = [:]
+    while true {
+      let page = try await read(before)
+      try Task.checkCancellation()
+      guard let project else { return page }
+      var matches: [Row] = []
+      for row in page.rows {
+        let info = record(row)
+        let originalID = info.corrects ?? info.id
+        // 手写修正可能隔天才写，归属仍以原始记录那天为准。
+        if let corrects = info.corrects, originalStarts[corrects] == nil {
+          do { originalStarts[corrects] = try await dataSource.record(corrects).record.start }
+          catch let error as HubError where error.status == 404 {}
+          try Task.checkCancellation()
+        }
+        let day = calendar.startOfDay(for: originalStarts[originalID] ?? info.start)
+        if membersByDay[day] == nil {
+          let groups = try await dataSource.segments(day).segments
+          try Task.checkCancellation()
+          membersByDay[day] = Set(groups.lazy.filter { $0.thread?.projectId == project }.flatMap(\.recordIds))
+        }
+        if membersByDay[day]?.contains(originalID) == true { matches.append(row) }
+      }
+      let next = page.nextCursor == before ? nil : page.nextCursor
+      guard matches.isEmpty, let next else { return (matches, next) }
+      before = next
+    }
+  }
+
   func appending(to previous: TimelineSearchReading.Results?, query: String, filter: TimelineSearchReading.Filter,
                  revision: Int, refresh: Int, binding: HubBinding.Route, labeledDays: Set<String>) -> TimelineSearchReading.Results {
     let priorSegments = previous?.segments ?? []

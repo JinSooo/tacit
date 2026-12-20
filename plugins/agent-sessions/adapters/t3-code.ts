@@ -92,7 +92,7 @@ export const t3Code: DatabaseSessionAdapter = {
   id: "t3-code",
   *databases({ t3Dir }) {
     const root = t3Dir ?? process.env.RA_T3_DIR;
-    if (process.platform === "darwin" || root) {
+    if (process.platform === "darwin" || process.platform === "win32" || root) {
       yield { path: path.join(root ?? path.join(os.homedir(), ".t3", "userdata"), "statev2.sqlite") };
     }
   },

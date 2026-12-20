@@ -43,7 +43,7 @@ test("exact intervals are clipped to the selected local day and end at 24:00 in 
   try {
     const strip = view.container.querySelector(".day-activity-strip")!;
     expect([...strip.querySelectorAll("b")].map(bar => bar.title)).toEqual(["00:00–00:10", "23:50–24:00"]);
-    expect(strip.getAttribute("aria-label")).toContain("23:50–24:00");
+    expect(strip.getAttribute("aria-label")).toContain("23:50 至 24:00");
   } finally { await view.unmount(); }
 });
 

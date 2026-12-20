@@ -72,12 +72,13 @@ struct ViewerLocalMonth {
     return keys
   }
 
-  func recordDates(using source: any ViewerDataSource, alreadyActive: Set<String>) async throws -> Set<String> {
+  func recordDates(using source: any ViewerDataSource, alreadyActive: Set<String>) async throws -> ActiveDaysResult {
     let format = ISO8601DateFormatter()
     format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
     var query = HubAPI.RecordQuery()
     query.from = format.string(from: interval.start)
     query.limit = 64
+    var authoritative = true
     var dates = alreadyActive
     var end = interval.end
     while end > interval.start {
@@ -89,6 +90,7 @@ struct ViewerLocalMonth {
       }
       query.to = format.string(from: lastMillis)
       let page = try await source.records(query, cursor: nil)
+      if page.offline == true { authoritative = false }
       let starts = page.records.map(\.start).filter { $0 >= interval.start && $0 < end }
       dates.formUnion(starts.map { TimelineDay.key($0, calendar: calendar) })
       guard page.nextCursor != nil, let oldest = starts.min() else { break }
@@ -96,7 +98,7 @@ struct ViewerLocalMonth {
       // one record, the rest of that day cannot add a marker.
       end = calendar.startOfDay(for: oldest)
     }
-    return dates
+    return ActiveDaysResult(dates: dates, authoritative: authoritative)
   }
 }
 

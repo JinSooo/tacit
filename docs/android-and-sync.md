@@ -6,7 +6,7 @@ To record a conversation, [turn on recording](#2-turn-on-recording) and [confirm
 
 You can record, transcribe, search, and share conversations on your phone without a computer. Pair it with Tacit on a computer if you want a shared timeline. Original audio stays on the phone.
 
-**Sync requires Mac 0.30.0 and Android 0.28.0 or later.** Update the Mac first, then the phone. Each continues recording locally while sync is paused. Pending records sync after both updates without disconnecting or pairing again. Windows 0.4.1 is a security patch and cannot sync with Android 0.28.0.
+**Sync requires Android 0.28.0 or later. On your computer, use at least Mac 0.30.0 or Windows 0.5.0.** Windows 0.4.1 cannot sync with Android 0.28.0. Update the computer first, then the phone. Both keep recording locally while sync is paused. Once both are up to date, pending records sync automatically. You can keep the existing pairing.
 
 ## Use Android on its own
 
@@ -43,7 +43,7 @@ The home screen warns you when the first part of an important pending recording 
 
 Tap **Search** in the top bar and enter a word or phrase from the conversation. Results are grouped by day. Tap a result to jump to the matching line. Search covers local conversations and any computer timeline already saved on this phone.
 
-To ask a question such as “Which cover did we pick for the booklet?”, type it and tap **Ask** at the right of the search field. When the phone is connected to a computer, Tacit answers from all your records there, as on Mac. Otherwise it answers from this phone's conversations with the model set in [conversation summaries](#8-summarize-a-conversation-optional). Tap a number in the answer to open the line it came from. Private conversations are not used. Without a computer or a phone model, **Ask** doesn't appear.
+To ask a question such as “Which cover did we pick for the booklet?”, type it and tap **Ask** at the right of the search field. When the phone is connected to a computer, Tacit answers from all your records there, as on Mac and Windows. Otherwise it answers from this phone's conversations with the model set in [conversation summaries](#8-summarize-a-conversation-optional). Tap a number in the answer to open the line it came from. Private conversations are not used. Without a computer or a phone model, **Ask** doesn't appear.
 
 ### 7. Share or copy the conversation
 
@@ -123,7 +123,7 @@ With the default **View** permission, your paired phone can read timeline entrie
 
 ### Pair your phone
 
-1. On a Mac with admin access, open **Settings › Devices › Add device** (on a Windows PC, **Settings › Devices & connections › Devices › Add device**). Choose **Phone**. The single-use invite lasts 10 minutes.
+1. On a Mac or Windows PC with admin access, open **Settings › Devices › Add device**. Choose **Phone**. The single-use invite lasts 10 minutes.
 2. On Android, open **Settings › Connect to a computer**. Scan the code or paste the invite link.
 3. The connection page now shows the host name and last sync. With the default **View** permission, the phone also shows the host’s timeline alongside its own recordings.
 4. If the computer uses an OpenAI-compatible model for conversation summaries or cloud transcription, the phone asks once whether to use the computer's settings. Choosing **Use** copies them, API keys included, over the encrypted connection. Later you can do the same from **Use computer settings** on the conversation summary or speech transcription page. After copying, each device keeps its own settings.
@@ -144,7 +144,7 @@ When an already paired phone upgrades, it keeps the last retention period it use
 | --- | --- |
 | Both devices are on the same local network | Scan the invite. Leave **Direct address** blank for automatic discovery. |
 | The phone is on cellular or another Wi-Fi network | Join the same Tailscale network on the phone and the computer running the host. Allow the devices to reach each other. If needed, enter the host’s Tailscale address and device port under **Direct address**, for example `100.101.102.103:47824`. The host must be online. |
-| The host is asleep or unreachable | An admin can set up a **Relay mailbox** under **Settings › Devices** on Mac (shown once there is a second device) or **Settings › Devices & connections** on Windows. The phone leaves encrypted records there. The host picks them up when it reconnects, and the mailbox deletes delivered messages. |
+| The host is asleep or unreachable | An admin can set up a **Relay mailbox** under **Settings › Devices** on the computer (shown once there is a second device). The phone leaves encrypted records there. The host picks them up when it reconnects, and the mailbox deletes delivered messages. |
 
 On Android, **Settings › Connect to a computer** lists Tailscale and the relay mailbox even before pairing. Once paired, the row may show the computer’s name. **Configured** means the phone has mailbox settings. **Last sync** shows the last completed sync. If the phone needs a direct sync to refresh its settings, reconnect over LAN or Tailscale.
 
@@ -158,16 +158,16 @@ Admins can view mailbox usage, change the mailbox, or turn it off on the compute
 | **View** | Phone (default), Mac, Windows | Also read the shared timeline, day overview, projects and today’s drafts. Open a record to fetch its non-private text. |
 | **Admin** | Mac, Windows | Manage devices, models and settings. View private records temporarily in memory. Requires an admin invite from the host that expires in five minutes. |
 
-Change a phone’s permission or remove it in **Settings › Devices** on Mac or **Settings › Devices & connections › Devices** on Windows. To disconnect from the phone, open the connection page in Settings and tap **Disconnect**. Disconnecting removes the shared timeline and access to records on the computer. Your phone keeps its settings, voice confirmations, recordings, transcripts, and the summaries it wrote. Records already delivered stay on the computer.
+Change a phone’s permission or remove it in **Settings › Devices** on the computer. To disconnect from the phone, open the connection page in Settings and tap **Disconnect**. Disconnecting removes the shared timeline and access to records on the computer. Your phone keeps its settings, voice confirmations, recordings, transcripts, and the summaries it wrote. Records already delivered stay on the computer.
 
 Pairing the same phone with the same host again uses the permissions on the new invite. If the phone and host can verify the earlier pairing, the phone still receives deletion and summary-exclusion notices for its earlier transcripts.
 
-### Connecting Mac to a standalone server
+### Connecting a computer to a standalone server
 
-If you want a 24/7 background service on a Linux server or Windows PC with Docker instead of running it on your Mac:
+If you want a 24/7 background service on a Linux server or Windows PC with Docker instead of running it on your main computer:
 
 1. Deploy the server following [Server deployment](server-deployment.md) and generate a 5-minute **Admin** invite link.
-2. On Mac, open **Settings › Devices › Use invite link**, paste the invite link and follow the prompts to confirm the switch.
-3. Tacit imports your Mac's non-Private raw records, notes, and corrections to the remote server while keeping your previous local database intact as a local backup until you choose to delete it.
+2. On Mac or Windows, open **Settings › Devices › Use invite link**, paste the invite link and follow the prompts to confirm the switch.
+3. Tacit imports this computer’s non-Private raw records, notes, and corrections to the remote server while keeping your previous local database intact as a local backup until you choose to delete it.
 
 You can switch back to local mode or reconnect to the saved remote service from the same page. Before reopening local history, Tacit checks the remote service for imported records you deleted, made Private, or excluded from summaries. If the remote service is too old to confirm exclusions, update it first, then retry the import or switch back.

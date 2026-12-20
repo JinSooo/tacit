@@ -42,6 +42,35 @@ test("Windows upgrade migrates MCP registrations and removes backslash-path hook
   expect(upgrade()).toEqual([]);
 });
 
+// Windows connects these tools by editing their files since 0.5.0, so a later upgrade has to move them too.
+test("Windows upgrade moves the file-based connections and keeps byte order marks, line endings and spacing", () => {
+  const home = temp(), runtime = "D:\\Tacit Runtime", bun = runtime + "\\bun.exe", cli = runtime + "\\hub\\src\\cli.ts";
+  const oldBun = "C:\\Old Install\\bun.exe", oldCLI = "C:\\Old Install\\hub\\src\\cli.ts";
+  const qwen = join(home, ".qwen", "settings.json"), antigravity = join(home, ".gemini", "config", "mcp_config.json");
+  const dsh = join(home, ".dsh", "cordis.patch.yml"), quoted = (value: unknown) => JSON.stringify(value);
+  const entry = (command: string, args: string[], tool: string) => `{ "command": ${quoted(command)}, "args": ${quoted([...args, "mcp", "--tool", tool])} }`;
+  const json = (tool: string, command: string, args: string[]) =>
+    `\uFEFF{\r\n    "theme" : "synthetic",\r\n    "mcpServers": {\r\n        "other":  { "command": "other-mcp" },\r\n        "tacit": ${entry(command, args, tool)}\r\n    }\r\n}\r\n`;
+  write(qwen, json("qwen-code", oldBun, [oldCLI]));
+  write(antigravity, json("antigravity", oldBun, [oldCLI]));
+  const yaml = (command: string, args: string[]) => ["\uFEFF- remove: synthetic-first", "# >>> tacit: managed by Tacit, edits inside these markers are replaced",
+    "- insert:", "    - id: tacit", '      name: "@deepseek-ai/dsh-mcp-client"', "      config:", "        serverName: tacit", "        transport: stdio",
+    `        command: ${quoted(command)}`, `        args: [${[...args, "mcp", "--tool", "deepseek-harness"].map(quoted).join(", ")}]`,
+    "# <<< tacit", "- remove: synthetic-last", ""].join("\r\n");
+  write(dsh, yaml(oldBun, [oldCLI]));
+  const upgrade = () => relocateInstall(runtime, bun, home, () => {}, { windows: true, env: {} });
+  expect(new Set(upgrade())).toEqual(new Set([qwen, antigravity, dsh]));
+  const next = (file: string, tool: string) => {
+    const text = readFileSync(file, "utf8");
+    expect(text).toStartWith('\uFEFF{\r\n    "theme" : "synthetic",\r\n    "mcpServers": {\r\n        "other":  { "command": "other-mcp" },');
+    expect(text).toEndWith("\r\n    }\r\n}\r\n");
+    expect(JSON.parse(text.slice(1)).mcpServers.tacit).toEqual({ command: bun, args: [...windowsStart, cli, "mcp", "--tool", tool] });
+  };
+  next(qwen, "qwen-code"); next(antigravity, "antigravity");
+  expect(readFileSync(dsh, "utf8")).toBe(yaml(bun, [...windowsStart, cli]));
+  expect(upgrade()).toEqual([]);
+});
+
 test("Upgrade refreshes only existing Tacit-managed skills and keeps the previous version", () => {
   const home = temp(), claude = join(home, "claude-profile"), codex = join(home, "codex-profile");
   const managed = join(claude, "skills", "tacit", "SKILL.md"), user = join(codex, "skills", "tacit", "SKILL.md");

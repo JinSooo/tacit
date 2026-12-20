@@ -209,7 +209,12 @@ final class Worker {
   }
   func syncAudio(terms: Bool = false) async throws -> Sync {
     let suffix = terms ? "&local_terms=1" : ""
-    let sync = try JSONDecoder().decode(Sync.self, from: await hub.request("/v1/audio/sync?device=\(device)&conversation_relisten=1\(suffix)", body: nil))
+    let data = try await hub.request("/v1/audio/sync?device=\(device)&conversation_relisten=1\(suffix)", body: nil)
+    return try validatedSync(data)
+  }
+
+  private func validatedSync(_ data: Data) throws -> Sync {
+    let sync = try JSONDecoder().decode(Sync.self, from: data)
     guard (0...365).contains(sync.retention_days), sync.voiceprint.map({ $0.vector.count == 512 && $0.vector.allSatisfy(\.isFinite) && WorkerLogic.unit($0.vector).count == 512 && $0.threshold.isFinite && (0...1).contains($0.threshold) }) ?? true else { throw WorkerError.response }
     return sync
   }
@@ -279,9 +284,19 @@ final class Worker {
     if !store.allowsRelisten {
       do { try store.clearRelistenIndices() } catch { fputs("relisten_index_clear_failed\n", stderr) }
     }
-    let sync = try await syncAudio(terms: !remoteDelivery && (cloud?.localQuality ?? .fast) != .fast)
+    let sync: Sync
+    let offline: Bool
+    do {
+      sync = try await syncAudio(terms: !remoteDelivery && (cloud?.localQuality ?? .fast) != .fast)
+      offline = false
+    } catch WorkerError.pendingDelivery where remoteDelivery {
+      guard let saved = try store.offlineVoice(device: device) else { return 0 }
+      sync = try validatedSync(saved)
+      guard sync.voiceprint != nil else { return 0 }
+      offline = true
+    }
     let supportsRelisten = sync.conversation_relisten == 1
-    let transcription = cloud.map { cloud in
+    let transcription = (offline ? nil : cloud).map { cloud in
       CloudRecordingTranscription(cloud: cloud, terms: sync.transcription_terms ?? [], local: analyzer.localTranscription) { [modelsDirectory] quality in
         guard let modelsDirectory else { throw WorkerError.models }
         return try Qwen(models: modelsDirectory, quality: quality)
@@ -295,7 +310,10 @@ final class Worker {
       (meta.status == .waiting_me && (sync.voiceprint != nil || meta.hasMeetingContext)) {
       // 删除同步由采集端执行；尚未 ack 的删除或清理不得重新上传。
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days,
-        purgeBefore: AudioPolicy.date(sync.purge_before), preservingPending: remoteDelivery) { continue }
+        purgeBefore: AudioPolicy.date(sync.purge_before), preservingPending: remoteDelivery) {
+        if remoteDelivery { try store.clearPendingTranscript(meta) }
+        continue
+      }
       let start = Date()
       let trace = recorder?.trace(.transcription, subject: meta.id)
       trace?.queued(at: AudioPolicy.date(meta.t_end ?? "") ?? start)
@@ -303,6 +321,10 @@ final class Worker {
       do {
         trace?.record(.state, .running, .init(status: .processing))
         meta.segments = analyzer.ordered(meta.segments)
+        if remoteDelivery {
+          if offline, try store.pendingTranscript(meta, device: device) != nil { continue }
+          if !offline { try store.clearPendingTranscript(meta) }
+        }
         var cache = try clustered(meta, refreshMusic: true, voiceprint: sync.voiceprint)
         let meeting = meta.hasMeetingContext
         // 还需要建立本人声纹时沿用待确认入口。已有本人声纹后，新对话只在本机划分角色。
@@ -377,6 +399,10 @@ final class Worker {
               meta.relisten = nil
               persistRelistenIndex(meta)
             }
+            if remoteDelivery {
+              try store.savePendingTranscript(record, for: meta)
+              if offline { continue }
+            }
             let response = try await post("/v1/ingest", ["device": device, "records": [record]], trace: trace)
             guard let receipt = DeliveryReceipt.decode(response, batchCount: 1), receipt.rejected.isEmpty else { throw WorkerError.response }
             if let recordID = record["id"] as? String {
@@ -386,12 +412,14 @@ final class Worker {
           }
         }
         guard try conversationExists(meta) else { continue }
+        if offline { continue }
         if next == .skipped { _ = try await post("/v1/audio/conversations/\(meta.id)/skipped", [:], trace: trace) }
         var completed = meta
         try completed.transition(to: next, at: Date())
         if let saved {
           completed.confirmSavedTranscript(saved.recordID, receipt: saved.receipt, hasSpeech: saved.hasSpeech)
         }
+        if remoteDelivery { try store.clearPendingTranscript(meta) }
         try store.updateMetadata(completed)
         if completed.status == .done, saved?.receipt.accepted == 1 { await registerSegmentCut(completed) }
         if completed.status == .done, let index = transientIndex ?? completed.relisten, !index.initiallyCollapsed.isEmpty {
@@ -437,6 +465,7 @@ final class Worker {
       fputs("\(meta.id) \(meta.status.rawValue) segments=\(meta.segments.count) seconds=\(String(format: "%.3f", Date().timeIntervalSince(start))) peak_rss_bytes=\(usage.ru_maxrss)\n", stderr)
     }
     newRecordingsDone()
+    if offline { return failures }
     await registerPendingSegmentCuts()
     // 旧版写进历史的对话按新规则重认，每次最多花 5 分钟，剩下的下次接着做。
     let relabelUntil = Date().addingTimeInterval(300)

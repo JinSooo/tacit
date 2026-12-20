@@ -116,20 +116,25 @@ export function applyTimezone(env: NodeJS.ProcessEnv = process.env, dataDir = da
   return resolved;
 }
 
-/** Both long-lived Mac workers see a replaced /etc/localtime without interrupting in-flight uploads or model calls. */
-export function followMacSystemTimezone(dataDir: string, link = "/etc/localtime", interval = 5000): () => void {
-  if (process.platform !== "darwin" || hubModeOf() !== "mac" || resolveTimezone(process.env, dataDir).source !== "unset") return () => {};
+/** The Windows app keeps the IANA name of the system zone here (system_timezone.rs), as Windows has no file to watch. */
+export const WINDOWS_ZONE_FILE = "system-timezone";
+
+/** Both long-lived workers see a changed system zone without interrupting in-flight uploads or model calls. */
+export function followSystemTimezone(dataDir: string, link?: string, interval = 5000, platform: string = process.platform): () => void {
+  const windows = platform === "win32";
+  if (!windows && platform !== "darwin" || hubModeOf() !== "mac" || resolveTimezone(process.env, dataDir).source !== "unset") return () => {};
+  link ??= windows ? join(dataDir, WINDOWS_ZONE_FILE) : "/etc/localtime";
+  const file = link;
   const refresh = () => {
-    let target: string;
-    try { target = readlinkSync(link); } catch { return; }
-    const zone = /(?:^|\/)zoneinfo\/(.+)$/.exec(target)?.[1];
+    let zone: string | undefined;
+    try { zone = windows ? readFileSync(file, "utf8").trim() : /(?:^|\/)zoneinfo\/(.+)$/.exec(readlinkSync(file))?.[1]; } catch { return; }
     if (!isValidTimeZone(zone) || zone === Intl.DateTimeFormat().resolvedOptions().timeZone) return;
     process.env.TZ = systemZoneOverride = zone;
   };
-  watchFile(link, { interval, persistent: false }, refresh);
+  watchFile(file, { interval, persistent: false }, refresh);
   refresh();
   return () => {
-    unwatchFile(link, refresh);
+    unwatchFile(file, refresh);
     if (systemZoneOverride && process.env.TZ === systemZoneOverride) delete process.env.TZ;
     systemZoneOverride = undefined;
   };

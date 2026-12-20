@@ -93,6 +93,8 @@ struct Patterns {
     account_pair: Regex,
     short_password: Regex,
     login_line: Regex,
+    wrapped_login_url: Regex,
+    list_marker: Regex,
     single_line: Regex,
     login_context: Regex,
     clip_exclusions: Vec<Regex>,
@@ -133,8 +135,10 @@ fn patterns() -> &'static Patterns {
                 r#"(?i)((?:(?<!(?-i:[A-Za-z0-9_]))(?:password|passwd|pwd)(?!(?-i:[A-Za-z0-9_]))|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})(?=([㐀-鿿]?))\3"#,
             ),
             login_line: re(
-                r"(?i)(https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})",
+                r#"(?i)([(<"']?https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})"#,
             ),
+            wrapped_login_url: re(r#"^(?:\([\s\S]+\)|<[\s\S]+>|"[\s\S]+"|'[\s\S]+')[ \t\r\n]+$"#),
+            list_marker: re(r"^(?:[-*+•]|[0-9]{1,9}[.)])$"),
             single_line: re(r"(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)"),
             login_context: re(r"(?i)账号|帐号|用户名|密码|口令|(?<!(?-i:[A-Za-z0-9_]))(?:password|login|sign in)(?!(?-i:[A-Za-z0-9_]))"),
             clip_exclusions: vec![
@@ -473,17 +477,16 @@ fn redact_with_screen_bytes(
     count += c;
 
     let (next, c) = replace_with(&text, &p.login_line, screen_bytes, |caps, _, _| {
+        let url = caps.get(1)?.as_str();
+        let user = caps.get(2)?.as_str();
         let value = caps.get(4)?.as_str();
-        if char_classes(value) >= 3 {
-            Some(format!(
-                "{}{}{}[已脱敏:密码]",
-                caps.get(1)?.as_str(),
-                caps.get(2)?.as_str(),
-                caps.get(3)?.as_str()
-            ))
-        } else {
-            None
+        if p.wrapped_login_url.is_match(url).unwrap_or(false)
+            || p.list_marker.is_match(user).unwrap_or(false)
+            || char_classes(value) < 3
+        {
+            return None;
         }
+        Some(format!("{url}{user}{}[已脱敏:密码]", caps.get(3)?.as_str()))
     });
     text = next;
     count += c;
@@ -643,11 +646,10 @@ mod tests {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Fixture {
-        // urlAdjacentPasswords covers the hub, macOS, and Android heuristic change.
-        // Windows still uses the previous URL-adjacent password heuristic.
         strings: Vec<Example>,
         proxy_credentials: Vec<Example>,
         ascii_boundaries: Vec<Example>,
+        url_adjacent_passwords: Vec<Example>,
         clipboard: Vec<Example>,
         screen_reads: Vec<ScreenRead>,
     }
@@ -665,6 +667,7 @@ mod tests {
             .iter()
             .chain(&fixture.proxy_credentials)
             .chain(&fixture.ascii_boundaries)
+            .chain(&fixture.url_adjacent_passwords)
         {
             let (text, count) = redact_string(&ex.input);
             assert_eq!(text, ex.text, "text mismatch for input: {:?}", ex.input);

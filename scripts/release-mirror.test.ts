@@ -29,7 +29,8 @@ test("rejects a pending mirror before reading the artifact or invoking Git, with
   expect(commands).toBe(0);
 });
 
-test("passes the token through Git's environment and suppresses raw credential diagnostics", async () => {
+// This subprocess test exercises the macOS Keychain lookup and a POSIX credential helper.
+test.skipIf(process.platform === "win32")("passes the token through Git's environment and suppresses raw credential diagnostics", async () => {
   const temp = mkdtempSync(join(tmpdir(), "tacit-mirror-test-"));
   const token = "fake-tacit-secret:_+=/0123";
   try {
@@ -70,11 +71,13 @@ exit 42
   }
 });
 
-test("publishes the same bytes, prunes old packages for its platform and verifies the public download", async () => {
+test.each([["android", ".apk"], ["windows", "-setup.exe"]] as const)("publishes and verifies the %s installer and keeps three versions", async (platform, suffix) => {
   const temp = mkdtempSync(join(tmpdir(), "tacit-mirror-test-"));
   try {
-    const artifact = join(temp, "Tacit-0.10.0.apk");
-    writeFileSync(artifact, "example APK");
+    const packagePath = (version: string) => `${platform}/Tacit-${version}${suffix}`;
+    const artifact = join(temp, `Tacit-0.10.0${suffix}`);
+    const contents = "example installer";
+    writeFileSync(artifact, contents);
     const operations: string[] = [];
     const execute: NonNullable<NonNullable<Parameters<typeof publishReleaseMirror>[4]>["execute"]> = async (cmd, cwd) => {
       if (cmd[0] === "security") return { code: 0, stdout: "fake-token" };
@@ -82,30 +85,31 @@ test("publishes the same bytes, prunes old packages for its platform and verifie
       operations.push(operation.join(" "));
       let stdout = "";
       if (operation[0] === "ls-files") {
-        stdout = ["android/Tacit-0.9.0.apk", "android/Tacit-0.8.0.apk", "android/Tacit-0.7.0.apk",
-          "android/Tacit-0.6.0.apk", "mac/Tacit-0.6.0.dmg"].join("\0") + "\0";
+        stdout = [...["0.9.0", "0.8.0", "0.7.0", "0.6.0"].map(packagePath),
+          `${platform}/Tacit-0.6.0-e2e${suffix}`, "mac/Tacit-0.6.0.dmg"].join("\0") + "\0";
       } else if (operation[0] === "add") {
-        expect(readFileSync(join(cwd!, "android/Tacit-0.10.0.apk"), "utf8")).toBe("example APK");
+        expect(readFileSync(join(cwd!, packagePath("0.10.0")), "utf8")).toBe(contents);
       } else if (operation[0] === "diff") {
-        stdout = "android/Tacit-0.10.0.apk";
+        stdout = packagePath("0.10.0");
       }
       return { code: 0, stdout };
     };
-    const mirrorURL = "https://www.modelscope.cn/models/example/releases/resolve/master/android/Tacit-0.10.0.apk";
-    const verified = await publishReleaseMirror("android", "0.10.0", artifact, "example/releases", {
+    const mirrorURL = `https://www.modelscope.cn/models/example/releases/resolve/master/${packagePath("0.10.0")}`;
+    const verified = await publishReleaseMirror(platform, "0.10.0", artifact, "example/releases", {
       execute,
       download: async url => {
         expect(url).toBe(mirrorURL);
         expect(operations.at(-1)).toBe("push origin HEAD:master");
-        return new Response("example APK");
+        return new Response(contents);
       },
     });
     expect(verified).toBe(mirrorURL);
+    expect(operations).toContain(`lfs track ${platform}/*${suffix}`);
     expect(operations.slice(-4)).toEqual([
-      "rm -- android/Tacit-0.7.0.apk android/Tacit-0.6.0.apk", "diff --cached --name-only",
-      "commit -m Release Tacit android 0.10.0", "push origin HEAD:master",
+      `rm -- ${packagePath("0.7.0")} ${packagePath("0.6.0")}`, "diff --cached --name-only",
+      `commit -m Release Tacit ${platform} 0.10.0`, "push origin HEAD:master",
     ]);
-    await expect(publishReleaseMirror("android", "0.10.0", artifact, "example/releases", {
+    await expect(publishReleaseMirror(platform, "0.10.0", artifact, "example/releases", {
       execute, download: async () => new Response("different bytes"),
     })).rejects.toThrow("SHA-256");
   } finally {

@@ -4,11 +4,24 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include "compat.h"
+#define PUBLIC __declspec(dllexport)
+int tacit_qwen_use_avx2;
+#else
 #define PUBLIC __attribute__((visibility("default")))
+#endif
 
 PUBLIC qwen_ctx_t *tacit_qwen_open(const char *directory, const char *prompt) {
     qwen_verbose = 0;
+#ifdef _WIN32
+    if (!directory || !prompt || strlen(directory) >= sizeof(((qwen_ctx_t *)0)->model_dir)) return NULL;
+    tacit_qwen_use_avx2 = tacit_qwen_has_avx2();
+    int threads = qwen_get_num_cpus() / 2;
+    qwen_set_threads(threads < 4 ? threads : 4);
+#else
     qwen_set_threads(4);
+#endif
     qwen_ctx_t *ctx = qwen_load(directory);
     if (ctx && qwen_set_prompt(ctx, prompt) != 0) {
         qwen_free(ctx);
@@ -34,6 +47,13 @@ PUBLIC void tacit_qwen_close(qwen_ctx_t *ctx) {
     qwen_free(ctx);
     qwen_set_threads(1); // join native workers before Swift unloads the library
 }
+
+#ifdef _WIN32
+// The DLL owns its static CRT heap. Release strings in the allocator that made them.
+PUBLIC void tacit_qwen_free_text(char *text) {
+    free(text);
+}
+#endif
 
 #ifdef __ANDROID__
 #include <jni.h>

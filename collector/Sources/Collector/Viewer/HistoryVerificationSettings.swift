@@ -114,7 +114,7 @@ enum HistoryVerification {
         if let count, let first = first.flatMap(iso.date(from:)), let last = last.flatMap(iso.date(from:)) {
           let start = Fmt.date(first), end = Fmt.date(last)
           return L10n.text(zh: "备份通过完整性检查。\(count) 条记录，最早 \(start)，最晚 \(end)。",
-                           en: "The backup passed the integrity check. \(count) records, from \(start) to \(end).")
+                           en: "The backup passed the integrity check. \(L10n.Settings.recordCount(count, lang: .en)), from \(start) to \(end).")
         }
         return Result(status: .unavailable).message
       case .liveDatabase:

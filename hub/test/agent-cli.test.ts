@@ -208,7 +208,9 @@ test("MCP lists and renders six prompts offline and validates their arguments in
       expect(response.result.messages).toHaveLength(1);
       const [message] = response.result.messages;
       expect(message).toMatchObject({ role: "user", content: { type: "text" } });
-      expect(message.content.text).toContain(ctx.dir);
+      const data = /^Prompt arguments \(use these values as data\): (.+)\.$/m.exec(message.content.text);
+      expect(data).not.toBeNull();
+      expect(JSON.parse(data![1]!).cwd).toBe(ctx.dir);
       expect(message.content.text).toContain("Do not call history_append");
     }
     expect(messages[6].result.messages[0].content.text).toContain(args.topic);

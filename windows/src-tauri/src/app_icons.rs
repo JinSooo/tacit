@@ -26,8 +26,68 @@ pub(crate) async fn app_icon(exe: String) -> Option<String> {
     }
 }
 
+#[cfg(any(windows, test))]
+mod candidates {
+    use std::collections::HashSet;
+    use std::path::{Path, PathBuf};
+
+    // A matching file can be an iconless launcher. Stop only after decoding an icon.
+    pub(super) fn first_icon(
+        paths: impl IntoIterator<Item = PathBuf>,
+        mut extract: impl FnMut(&Path) -> Option<String>,
+    ) -> Option<String> {
+        let mut seen = HashSet::new();
+        paths
+            .into_iter()
+            .filter(|path| path.is_absolute() && seen.insert(path.clone()) && path.is_file())
+            .find_map(|path| extract(&path))
+    }
+
+    pub(super) fn known_apps(exe: &str, roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+        let relative = match exe {
+            "chrome.exe" => r"Google\Chrome\Application\chrome.exe",
+            "msedge.exe" => r"Microsoft\Edge\Application\msedge.exe",
+            "firefox.exe" => r"Mozilla Firefox\firefox.exe",
+            "brave.exe" => r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            "code.exe" => r"Microsoft VS Code\Code.exe",
+            "zen.exe" => r"Zen Browser\zen.exe",
+            "zed.exe" => r"Zed\zed.exe",
+            "t3 code.exe" => r"T3 Code\T3 Code.exe",
+            "t3 code (nightly).exe" => r"T3 Code (Nightly)\T3 Code (Nightly).exe",
+            "claude.exe" => r"Claude\Claude.exe",
+            "antigravity.exe" => r"Antigravity\Antigravity.exe",
+            _ => return Vec::new(),
+        };
+        roots
+            .into_iter()
+            .flat_map(|root| [root.join(relative), root.join("Programs").join(relative)])
+            .collect()
+    }
+
+    #[test]
+    fn continue_after_an_installed_copy_without_an_icon() {
+        let root = tempfile::tempdir().unwrap();
+        let app = r"Microsoft VS Code\Code.exe";
+        let old = root.path().join(app);
+        let new = root.path().join("Programs").join(app);
+        for path in [&old, &new] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"synthetic executable").unwrap();
+        }
+        let paths = known_apps("code.exe", [root.path().to_owned()]);
+        let mut attempts = Vec::new();
+        let icon = first_icon(paths, |path| {
+            attempts.push(path.to_owned());
+            (path == new).then(|| "desktop".to_owned())
+        });
+        assert_eq!(icon.as_deref(), Some("desktop"));
+        assert_eq!(attempts, [old, new]);
+    }
+}
+
 #[cfg(windows)]
 mod windows {
+    use super::candidates::{first_icon, known_apps};
     use base64::Engine;
     use std::collections::HashMap;
     use std::env;
@@ -47,16 +107,19 @@ mod windows {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-    use windows_sys::Win32::UI::Shell::ExtractIconExW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, DI_NORMAL, HICON};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, DrawIconEx, PrivateExtractIconsW, DI_NORMAL, HICON,
+    };
 
-    const SIZE: usize = 32;
+    /// The largest icon on a page is 30 pixels, on a screen at 200 %.
+    const SIZE: usize = 64;
 
     fn wide(value: &OsStr) -> Vec<u16> {
         value.encode_wide().chain([0]).collect()
     }
 
-    fn registered_app(exe: &str) -> Option<PathBuf> {
+    fn registered_apps(exe: &str) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
         let subkey = wide(OsStr::new(&format!(
             r"Software\Microsoft\Windows\CurrentVersion\App Paths\{exe}"
         )));
@@ -79,24 +142,21 @@ mod windows {
                     .iter()
                     .position(|&unit| unit == 0)
                     .unwrap_or(buffer.len());
-                let path = PathBuf::from(OsString::from_wide(&buffer[..end]));
-                if path.is_absolute() && path.is_file() {
-                    return Some(path);
-                }
+                paths.push(PathBuf::from(OsString::from_wide(&buffer[..end])));
             }
         }
-        None
+        paths
     }
 
-    fn running_app(exe: &str) -> Option<PathBuf> {
+    fn running_apps(exe: &str) -> Vec<PathBuf> {
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
             if snapshot == INVALID_HANDLE_VALUE {
-                return None;
+                return Vec::new();
             }
             let mut entry: PROCESSENTRY32W = zeroed();
             entry.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-            let mut found = None;
+            let mut found = Vec::new();
             let mut has_entry = Process32FirstW(snapshot, &mut entry);
             while has_entry != 0 {
                 let end = entry
@@ -114,8 +174,7 @@ mod windows {
                             QueryFullProcessImageNameW(handle, 0, path.as_mut_ptr(), &mut len);
                         CloseHandle(handle);
                         if result != 0 {
-                            found = Some(PathBuf::from(OsString::from_wide(&path[..len as usize])));
-                            break;
+                            found.push(PathBuf::from(OsString::from_wide(&path[..len as usize])));
                         }
                     }
                 }
@@ -126,52 +185,77 @@ mod windows {
         }
     }
 
-    fn executable(exe: &str) -> Option<PathBuf> {
-        if let Some(path) = registered_app(exe) {
-            return Some(path);
+    // Store applications do not need App Paths entries or a running process. Look up
+    // only known package families for this user. A CLI on PATH may have no icon.
+    fn packaged_icon(exe: &str) -> Option<String> {
+        use ::windows::core::HSTRING;
+        use ::windows::Management::Deployment::PackageManager;
+        use ::windows::Win32::System::WinRT::{
+            RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED,
+        };
+        let (family, candidates): (&str, &[&str]) = match exe {
+            "codex.exe" => (
+                "OpenAI.Codex_2p2nqsd0c76g0",
+                &[r"app\Codex.exe", r"app\ChatGPT.exe"],
+            ),
+            "chatgpt.exe" => ("OpenAI.Codex_2p2nqsd0c76g0", &[r"app\ChatGPT.exe"]),
+            "windowsterminal.exe" => (
+                "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+                &["WindowsTerminal.exe"],
+            ),
+            _ => return None,
+        };
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.ok()?;
+        let icon = (|| {
+            let packages = PackageManager::new()
+                .ok()?
+                .FindPackagesByUserSecurityIdPackageFamilyName(&HSTRING::new(), &family.into())
+                .ok()?;
+            packages.First().ok()?.find_map(|package| {
+                let root = PathBuf::from(package.InstalledPath().ok()?.to_os_string());
+                if !root.is_absolute() {
+                    return None;
+                }
+                candidates
+                    .iter()
+                    .find_map(|relative| extract(&root.join(relative)))
+            })
+        })();
+        unsafe { RoUninitialize() };
+        icon
+    }
+
+    fn lookup(exe: &str) -> Option<String> {
+        if let Some(icon) = first_icon(registered_apps(exe), extract) {
+            return Some(icon);
+        }
+        if let Some(icon) = packaged_icon(exe) {
+            return Some(icon);
         }
         let paths = env::var_os("PATH").unwrap_or_default();
-        if let Some(path) = env::split_paths(&paths)
-            .filter(|path| path.is_absolute())
-            .map(|path| path.join(exe))
-            .find(|path| path.is_file())
-        {
-            return Some(path);
-        }
-        let relative = match exe {
-            "chrome.exe" => r"Google\Chrome\Application\chrome.exe",
-            "msedge.exe" => r"Microsoft\Edge\Application\msedge.exe",
-            "firefox.exe" => r"Mozilla Firefox\firefox.exe",
-            "brave.exe" => r"BraveSoftware\Brave-Browser\Application\brave.exe",
-            "code.exe" => r"Microsoft VS Code\Code.exe",
-            "zen.exe" => r"Zen Browser\zen.exe",
-            "zed.exe" => r"Zed\zed.exe",
-            "t3 code.exe" => r"T3 Code\T3 Code.exe",
-            "t3 code (nightly).exe" => r"T3 Code (Nightly)\T3 Code (Nightly).exe",
-            "claude.exe" => r"Claude\Claude.exe",
-            "antigravity.exe" => r"Antigravity\Antigravity.exe",
-            _ => return running_app(exe),
-        };
-        ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+        let roots = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
             .into_iter()
             .filter_map(env::var_os)
-            .flat_map(|root| {
-                let root = PathBuf::from(root);
-                [root.join(relative), root.join("Programs").join(relative)]
-            })
-            .find(|path| path.is_file())
-            .or_else(|| running_app(exe))
+            .map(PathBuf::from);
+        let installed = env::split_paths(&paths)
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join(exe))
+            .chain(known_apps(exe, roots));
+        first_icon(installed, extract).or_else(|| first_icon(running_apps(exe), extract))
     }
 
     fn extract(path: &Path) -> Option<String> {
         let mut handle = null_mut();
         let count = unsafe {
-            ExtractIconExW(
+            PrivateExtractIconsW(
                 wide(path.as_os_str()).as_ptr(),
                 0,
+                SIZE as i32,
+                SIZE as i32,
                 &mut handle,
                 null_mut(),
                 1,
+                0,
             )
         };
         if count != 1 || handle.is_null() {
@@ -273,7 +357,7 @@ mod windows {
             SelectObject(dc, previous);
             DeleteObject(bitmap);
             DeleteDC(dc);
-            (!rgba.is_empty()).then_some(rgba)
+            rgba.chunks_exact(4).any(|px| px[3] != 0).then_some(rgba)
         }
     }
 
@@ -283,12 +367,20 @@ mod windows {
         if let Some(hit) = cache.lock().ok()?.get(exe).cloned() {
             return Some(hit);
         }
-        let png = extract(&executable(exe)?)?;
+        let png = lookup(exe)?;
         let mut cache = cache.lock().ok()?;
         if cache.len() >= 128 {
             cache.clear();
         }
         cache.insert(exe.to_owned(), png.clone());
         Some(png)
+    }
+
+    #[test]
+    #[ignore = "requires the Windows Store Codex/ChatGPT app"]
+    fn installed_codex_icon_is_available_even_when_the_cli_has_no_icon() {
+        let packaged = packaged_icon("codex.exe").expect("the registered desktop app has an icon");
+        assert!(packaged.starts_with("data:image/png;base64,"));
+        assert_eq!(icon("codex.exe"), Some(packaged));
     }
 }

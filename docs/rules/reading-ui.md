@@ -14,18 +14,15 @@ paths:
   - "collector/Sources/Collector/Viewer/Strata*.swift"
   - "collector/Sources/CollectorCore/Timeline*.swift"
   - "collector/Sources/CollectorCore/SourcePresentation.swift"
-  - "windows/src/Timeline*.tsx"
+  - "windows/src/timeline/**"
   - "windows/src/Day*.tsx"
   - "windows/src/DetailedDay*.tsx"
-  - "windows/src/Project*.tsx"
-  - "windows/src/TaskPage.tsx"
-  - "windows/src/Record*.tsx"
+  - "windows/src/projects/**"
+  - "windows/src/record/**"
   - "windows/src/Activity*.tsx"
-  - "windows/src/SearchPage.tsx"
+  - "windows/src/search/**"
   - "windows/src/Sidebar.tsx"
-  - "windows/src/Story*.tsx"
   - "windows/src/SourceIcons.tsx"
-  - "windows/src/ConversationDetail.tsx"
   - "android/app/src/main/java/top/jinso/tacit/ui/Timeline*.kt"
   - "android/app/src/main/java/top/jinso/tacit/ui/components/SourceIcon.kt"
   - "collector/Sources/Collector/Viewer/EmptyDayNextSteps.swift"
@@ -62,6 +59,7 @@ paths:
 - 读到哪就留在哪（2026-12-05 Claude 决定，起因是修正一段、从搜索看完原文、手机从详情返回后，页面都回到开头）：两端的阅读页都要记住滚动位置、展开的段和筛选。删除和转私密仍立即撤下内容，只保留位置。
 - Mac 搜索遇到单路临时服务故障，保留同一次搜索中仍可读的命中，说明哪部分没查完，重试只补缺的那部分。没查完不能当作零命中，也不能让回车自动发问。权限、后台身份或内容版本失效时撤下旧结果。（2026-12-16 用户确认）
 - 从搜索核对原话，先按当前权限和修正版本打开单条原文，等当天列表排好再对齐同一条。读者已经滚动、改选或关闭详情时不再抢回位置。（2026-12-16 用户确认）
+- 两端搜索有项目时按侧栏顺序供筛选。选中后禁用“问一问”并写明原因。手写修正归原记录当天的项目。（2026-12-18 用户确认）
 - 展开一段或点开手机上的段，看到的是人说的话，不是一列来源名（2026-12-05 Claude 决定）：聊天按时间连着排，AI 会话和录音按发言人分段。Mac 时间线里展开一段只列开头 6 段话，读完整场去记录页；录音用后台整理过的对话（和记录页同一个接口），只取落在这一段时间里的话，私密的不列。
 - Mac 时间线展开录音和 AI 会话时，说话人排在原话左侧。如果一段只有一场录音，标题和起止相同，可共用时间列，把来源和时长放到标题右侧，点摘录能打开完整录音记录。另有标题、不同起止、多个来源或隐私提示时，保留原始记录行，从该行打开详情。AI 回复里的链接仍能直接点开。（2026-12-13 用户选定保留版，Codex 落实）
 - 宋体只留给日期、一句话概述和整页空着时的那一句，其他标题用系统字体（2026-12-05 Claude 决定，起因是同一个标题在列表是宋体、点开变黑体，手机又相反；空着的那一句同日随阅读排版加入，手机原本就这样写）。

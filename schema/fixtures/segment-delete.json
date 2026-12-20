@@ -101,5 +101,15 @@
     { "id": "unknownOwner", "events": ["rePair","noProof"], "expected": "needs_review" },
     { "id": "oldBackup", "events": ["stage","getNewLedger","apply","verify","publish"], "expected": "sanitized" },
     { "id": "orphanBackup", "events": ["stage","noTrustedHead"], "expected": "quarantined" }
-  ]
+  ],
+  "windowsRegistration": {
+    "transcript": "[08:00:00] 我：纸板放在木架上。\n[08:00:00] 对方：尺子在上面。",
+    "body": {
+      "v": 1, "capability": "audio_cut_v1", "origin": "01JC0000000000000000000001", "root": "01JC0000000000000000000001",
+      "generation": 0, "manifest": "ABCDEFGHIJK_0123456789_abcdefghijklmnopqrst", "start": "1800000000000000",
+      "span": [0,3375063],
+      "lines": [{ "line": 0, "span": [187500,2187500] }, { "line": 1, "span": [375000,3375063] }],
+      "tracks": [{ "id": "mic-0", "anchors": [[125000,0],[2875000,44000]] }, { "id": "sys-1", "anchors": [[375000,0],[3375063,48001]] }]
+    }
+  }
 }

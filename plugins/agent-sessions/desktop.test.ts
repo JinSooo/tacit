@@ -1,3 +1,9 @@
+import path from "node:path";
+import { repositoryPathKey, workspacePath } from "../../packages/platform/paths.ts";
+import { desktopData } from "./adapters/desktop.ts";
+import { cleanWindowsSqliteSnapshots } from "./adapters/sqlite.ts";
+
+import { pathToFileURL } from "node:url";
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import fs from "node:fs";
@@ -25,7 +31,8 @@ test("Cursor 只记当前分支的人和最终答复，不重放工具、孤立�
     add("composerData:child", { ...thread, composerId: "child", parentComposerId: "main" });
     const bubble = (bubbleId: string, minute: number, type: number, text: string, other = {}) =>
       add(`bubbleId:main:${bubbleId}`, { bubbleId, type, createdAt: at(minute), text, ...other });
-    bubble("q", 1, 1, "问题", { workspaceUris: ["file:///synthetic/project"] });
+    const cwd = s.file("synthetic/project");
+    bubble("q", 1, 1, "问题", { workspaceUris: [pathToFileURL(cwd).href] });
     bubble("progress", 2, 2, "正在调查");
     bubble("call", 3, 2, "工具细节", { toolFormerData: {} });
     bubble("a", 4, 2, "最终答复");
@@ -35,7 +42,7 @@ test("Cursor 只记当前分支的人和最终答复，不重放工具、孤立�
     add("bubbleId:child:q", { bubbleId: "q", type: 1, createdAt: at(1), text: "委派任务" });
     db.exec("CREATE TABLE composerHeaders(composerId TEXT); UPDATE cursorDiskKV SET value=CAST(value AS BLOB)");
     const first = await s.run({ since: base });
-    expect(first.records).toMatchObject([{ source: "cursor.session", context: { cwd: "/synthetic/project" },
+    expect(first.records).toMatchObject([{ source: "cursor.session", context: { cwd },
       body: "[我] 问题\n\n[AI] 最终答复\n\n[我] 再问" }]);
     expect((await s.run({}, first.state)).records).toEqual([]);
     add("composerData:main", { ...thread, status: "completed" });
@@ -201,3 +208,87 @@ test("豆包工作只收当前有效消息，读压缩表和日志时跳过删�
     expect(bad.state.databases).toBeUndefined();
   } finally { s.close(); }
 });
+
+test("Windows desktop app data honors case-insensitive paths and profile fallbacks", () => {
+  const env = { UserProfile: "C:\\Users\\Example", AppData: "D:\\Roaming", LocalAppData: "E:\\Local" };
+  expect(desktopData(undefined, "Cursor", env, "win32")).toBe("D:\\Roaming\\Cursor");
+  expect(desktopData(undefined, "DoubaoWork", env, "win32")).toBe("E:\\Local\\DoubaoWork\\User Data");
+  expect(desktopData(undefined, "QwenWorkCN", { UserProfile: env.UserProfile }, "win32"))
+    .toBe("C:\\Users\\Example\\AppData\\Roaming\\QwenWorkCN");
+});
+
+test.each(["file:///c%3A/Users/Example", "/c:/Users/Example", "/C:/Users/Example"])(
+  "Windows workspace %s resolves to the same repository path", value => {
+    const cwd = workspacePath(value, "win32");
+    expect(cwd).toBe("C:\\Users\\Example");
+    expect(repositoryPathKey(cwd!, "win32")).toBe("c:\\users\\example");
+  });
+
+test("SQLite startup cleans abandoned snapshots without removing live copies", () => {
+  const s = sessionFixture();
+  const child = Bun.spawnSync([process.execPath, "-e", "console.log(process.pid)"]);
+  const orphan = s.file(`snapshots/${child.stdout.toString().trim()}-orphan/data.db`);
+  const live = s.file(`snapshots/${process.pid}-live/data.db`);
+  try {
+    fs.writeFileSync(orphan, "synthetic");
+    fs.writeFileSync(live, "synthetic");
+    cleanWindowsSqliteSnapshots(path.dirname(path.dirname(live)));
+    expect(fs.existsSync(orphan)).toBe(false);
+    expect(fs.existsSync(live)).toBe(true);
+  } finally { s.close(); }
+});
+
+test.skipIf(process.platform !== "win32")("Windows reads around Chromium LOCK and defers an exclusively held log", async () => {
+  const s = sessionFixture();
+  type Held = { child: Bun.Subprocess<"pipe", "ignore", "pipe">; ready: string };
+  const handles: Held[] = [];
+  function hold(file: string, mode: "Read" | "None"): Held {
+    const ready = file + ".ready";
+    fs.rmSync(ready, { force: true });
+
+    const command = [
+      '$ErrorActionPreference = "Stop"',
+      `$file = [IO.File]::Open($env:RA_TEST_FILE, "Open", "ReadWrite", "${mode}")`,
+      '[IO.File]::WriteAllText($env:RA_TEST_FILE + ".ready", "ready")',
+      '[Console]::ReadLine() | Out-Null',
+      '$file.Dispose()',
+    ].join("; ");
+    const child = Bun.spawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command], {
+      env: { ...process.env, RA_TEST_FILE: file }, stdin: "pipe", stdout: "ignore", stderr: "pipe",
+    });
+    handles.push({ child, ready });
+    return { child, ready };
+  }
+  async function ready({ child, ready }: ReturnType<typeof hold>) {
+    for (let i = 0; i < 100; i++) {
+      if (fs.existsSync(ready)) return;
+      if (child.exitCode !== null) throw new Error(await new Response(child.stderr).text());
+      await Bun.sleep(30);
+    }
+    throw new Error("Fixture writer did not open the file");
+  }
+  try {
+    for (const [file, data] of Object.entries(cache)) fs.writeFileSync(s.file(origin + file), Buffer.from(data, "base64"));
+    const lock = s.file(origin + "LOCK");
+    fs.writeFileSync(lock, "");
+    const log = s.file(origin + Object.keys(cache).find(name => name.endsWith(".log"))!);
+    await ready(hold(lock, "None"));
+    const writer = hold(log, "Read");
+    await ready(writer);
+    expect((await s.run({ since: base })).records.map(record => record.source)).toContain("doubaowork.session");
+    writer.child.stdin.end();
+    expect(await writer.child.exited).toBe(0);
+
+    await ready(hold(log, "None"));
+    s.appendLegacy();
+    const result = await s.run({ since: base, onScan: scan => expect(scan["doubaowork.session"]).toBe("unavailable") });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.records.map(record => record.source)).toEqual(["claude_code.session"]);
+  } finally {
+    for (const { child } of handles) {
+      child.stdin.end();
+      await child.exited;
+    }
+    s.close();
+  }
+}, 20_000);

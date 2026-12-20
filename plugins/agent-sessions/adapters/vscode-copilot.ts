@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { appendText, macData, messageTime, revision, snapshot, workspace, type Rows } from "./desktop.ts";
+import { appendText, desktopData, messageTime, revision, snapshot, workspace, type Rows } from "./desktop.ts";
 import { directoriesIn, directoryEntries, type DatabaseSessionAdapter } from "./types.ts";
 import type { Json } from "../session-events.ts";
 
@@ -81,7 +81,7 @@ export const vscodeCopilot: DatabaseSessionAdapter = {
   id: "vscode-copilot",
   *databases({ vscodeDir }) {
     const override = vscodeDir ?? process.env.RA_VSCODE_DIR;
-    for (const root of override ? [override] : [macData(undefined, "Code"), macData(undefined, "Code - Insiders")]) {
+    for (const root of override ? [override] : [desktopData(undefined, "Code"), desktopData(undefined, "Code - Insiders")]) {
       if (!root) continue;
       for (const dir of directoriesIn(path.join(root, "User", "workspaceStorage"))) yield* files(path.join(dir, "chatSessions"));
       yield* files(path.join(root, "User", "globalStorage", "emptyWindowChatSessions"));

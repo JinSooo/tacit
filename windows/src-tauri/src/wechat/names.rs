@@ -116,6 +116,40 @@ pub(super) fn same_text(a: &str, b: &str) -> bool {
     within_edit_distance(&x, &y, (x.len().max(y.len()) / 20).max(1))
 }
 
+/// Consecutive screenshots of one long message can misread two characters, even below 40 characters.
+pub(super) fn same_recent_text(a: &str, b: &str) -> bool {
+    let (x, y) = (normalized(a), normalized(b));
+    let (x, y) = (
+        x.graphemes(true).collect::<Vec<_>>(),
+        y.graphemes(true).collect::<Vec<_>>(),
+    );
+    x.len().min(y.len()) >= 20
+        && message_marks(a) == message_marks(b)
+        && within_edit_distance(&x, &y, (x.len().max(y.len()) / 20).max(2))
+}
+
+/// Every number with its sign, currency and arithmetic, then every `?` and `!`: what `normalized` drops although it
+/// changes the meaning. Each number stays apart, so "1 23" and "12 3" differ. Same rule as `messageMarks` on the Mac.
+pub(super) fn message_marks(text: &str) -> Vec<String> {
+    static AMOUNTS: OnceLock<Regex> = OnceLock::new();
+    let amounts = AMOUNTS.get_or_init(|| {
+        let amount = r"[+-]?\s*[$¥€£]?\s*[+-]?\s*(?:\d+(?:[.,:]\d+)*|\.\d+)\s*%?(?:\s*[$¥€£])?";
+        Regex::new(&format!(r"{amount}(?:\s*[-+*/×÷]\s*{amount})*")).unwrap()
+    });
+    let text = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc()
+        .normalize(text)
+        .replace(['−', '–', '—'], "-");
+    amounts
+        .find_iter(&text)
+        .filter_map(Result::ok)
+        .map(|found| {
+            let found = found.as_str().chars();
+            found.filter(|&c| !foundation_whitespace(c)).collect()
+        })
+        .chain(text.matches(['?', '!']).map(str::to_owned))
+        .collect()
+}
+
 pub(super) fn near(a: &str, b: &str) -> bool {
     static DIGITS: OnceLock<Regex> = OnceLock::new();
     let (x, y) = (
@@ -168,6 +202,7 @@ const OWNER_EVICT_COUNT: usize = 1000;
 /// Merge near spellings only when a time-stamped message supports the merge.
 #[derive(Default)]
 pub(super) struct ChatNameResolver {
+    sidebar_votes: HashMap<String, usize>,
     cluster_of_name: HashMap<String, usize>,
     // Preserve first-seen order to break ties between spellings.
     votes: Vec<Vec<(String, usize)>>,
@@ -235,10 +270,15 @@ impl ChatNameResolver {
                 self.owner.remove(&old);
             }
         }
+        if view.sidebar_name {
+            *self.sidebar_votes.entry(view.chat.clone()).or_default() += 1;
+        }
         let best = self.votes[id]
             .iter()
             .enumerate()
-            .max_by_key(|&(index, (_, votes))| (*votes, Reverse(index)))
+            .max_by_key(|&(index, (name, votes))| {
+                (self.sidebar_votes.get(name).copied().unwrap_or(0), *votes, Reverse(index))
+            })
             .map_or(&view.chat, |(_, (name, _))| name);
         (best.clone(), id)
     }

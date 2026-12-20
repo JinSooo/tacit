@@ -17,6 +17,7 @@ import { cliText } from "../../packages/i18n/cli.ts";
 import { openSecretStore } from "./secrets/index.ts";
 import { exportHistory } from "./history-export.ts";
 import { readHubBinding } from "./hub-binding.ts";
+import { AUDIO_SOURCES } from "./record-sources.ts";
 
 type SQL = HubDB["db"];
 type Watermark = { hub: string; seq: number; ops: string[]; versions: number[] };
@@ -108,7 +109,7 @@ export type Authority = {
 export type Snapshot = {kind:"full";path:string} | {kind:"incremental";path:string;point:string} |
   {kind:"frozen";path:string;session:string;snapshot:string;withdrawalHead:number};
 const ledger = ["cut_keys","cut_refs","cut_marks","cut_origins","cut_ops","cut_targets","cut_fragments",
-  "cut_roots","cut_delivery","cut_history","cut_prepare","cut_private"];
+  "cut_roots","cut_tracks","cut_delivery","cut_history","cut_prepare","cut_private"];
 const present = (db:HubDB,name:string) => !!db.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
 const hubID = (db:HubDB) => db.db.prepare("SELECT json_extract(v,'$') FROM distill_state WHERE k='device_hub_id'").pluck().get();
 
@@ -198,7 +199,7 @@ function reconcile(stage:HubDB, {live,keys}:Authority, session?:string) {
     for (const name of ledger) {
       if (!present(live,name)) continue;
       if (!present(stage,name)) {
-        check(name === "cut_prepare" || name === "cut_private");
+        check(name === "cut_prepare" || name === "cut_private" || name === "cut_tracks");
         stage.db.exec(live.db.prepare("SELECT sql FROM sqlite_schema WHERE name=?").pluck().get(name) as string);
       }
       stage.db.exec("DELETE FROM "+name);
@@ -216,7 +217,7 @@ function checkReplay(stage: HubDB, live?: HubDB) {
   for (const {id} of stage.db.prepare<[],{id:string}>("SELECT id FROM records").all()) {
     const row = stage.stored(id)!;
     check(!(live ?? stage).db.prepare("SELECT 1 FROM tombstones WHERE id=?").get(id));
-    if (["mac.audio","android.audio"].includes(row.source)) {
+    if (AUDIO_SOURCES.has(row.source)) {
       const decision = replayDecision(stage,row,"upload");
       check(decision === "accept" || (decision === "needs_review" && live && live.stored(id)?.body === row.body &&
         live.stored(id)?.source_ref === row.source_ref),"replay");
@@ -329,7 +330,12 @@ type RestoreSource = {
   file: string; key: string; directory: string; keyDir: string;
   original?: string; frozen?: boolean;
 };
-type Publication = { file: string; recheck: () => void; reconciled?: boolean; warning?: string };
+type Checked = { file: string; recheck: () => void; reconciled?: boolean; warning?: string };
+type Publication = Checked & {
+  /** Windows cannot replace a file that is still open. A caller that holds exclusive history access
+   * ends the reservation here, after its last recheck and right before replacing the live library. */
+  releaseLive: () => void;
+};
 
 /** Keep the live writer reservation through the actual publication, including desktop rekeying.
  * A mirror proves a matching snapshot only. It has no retained text to repair an older one. */
@@ -337,10 +343,14 @@ export function withCutRestore<T>(source: RestoreSource, options: CutRestore,
   publish: (ready: Publication) => T): T {
   const { file, key, directory, keyDir, frozen } = source;
   const live = trusted(() => liveLibrary(options.liveDir, file, source.original));
+  const releaseLive = () => {
+    if (live?.db.inTransaction) live.db.exec("ROLLBACK");
+    live?.close();
+  };
   let scratch: string | undefined;
   try {
     const run = () => {
-      const ready = trusted(() => {
+      const ready = trusted<Checked & { history?: Frozen }>(() => {
         const db = openHistoryReadOnly(file, key);
         let saved, hub;
         try {
@@ -377,11 +387,17 @@ export function withCutRestore<T>(source: RestoreSource, options: CutRestore,
         verifyMirrored(stage, key, keys);
         return { file: stage, recheck: () => check(JSON.stringify(readCutMirror(directory,key)) === JSON.stringify(mirror)) };
       });
-      const result = publish({ ...ready, recheck: () => trusted<void>(ready.recheck) });
+      const result = publish({ ...ready, recheck: () => trusted<void>(ready.recheck), releaseLive });
       if (ready.history && live) finishFrozen(live, ready.history.session);
       return result;
     };
-    return live ? live.db.transaction(run).immediate() : run();
+    if (!live) return run();
+    live.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = run();
+      if (live.db.inTransaction) live.db.exec("COMMIT");
+      return result;
+    } finally { if (live.db.inTransaction) live.db.exec("ROLLBACK"); }
   } finally {
     live?.close();
     if (scratch) rmSync(scratch,{recursive:true,force:true});

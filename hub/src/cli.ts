@@ -7,7 +7,7 @@ import { replaceFile, removeFile } from "./file-operations.ts";
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { applyTimezone, dataDirOf, followMacSystemTimezone, hubModeOf, timezoneStatus } from "./hub-json.ts";
+import { applyTimezone, dataDirOf, followSystemTimezone, hubModeOf, timezoneStatus } from "./hub-json.ts";
 import { httpOrigin } from "./devices/http-origin.ts";
 import { SUPERVISED_STDIN_ENV, killWindowsTree, watchStdin } from "./supervisor.ts";
 import { acquireHistoryAccess, recoverHistoryRestore } from "./history-access.ts";
@@ -25,15 +25,14 @@ export function cliErrorDetail(error: unknown): string {
 }
 
 const startupMessages = {
+  hub_move_locked: cliText("这台电脑的中枢正在迁移或已交接，不能继续写入。请检查迁移状态。", "This hub is locked for migration. Check the handoff status before starting it."),
   db_key_missing: cliText(process.platform === "win32" ? "已有记录库，但找不到数据库密钥。请用之前导出的密钥备份恢复。" : "钥匙串里找不到数据库密钥，但已有记录库。请用之前导出的密钥备份恢复，不要重装。", "An existing database is missing its key. Restore the key from your backup."),
   db_key_unreadable: process.platform === "win32"
     ? cliText("无法读取或保存数据库密钥。请使用原 Windows 账号，或用之前导出的密钥备份恢复。", "The database key could not be read or saved. Use the original Windows account or restore the key from your backup.")
     : cliText("无法读取或保存钥匙串里的数据库密钥。请检查钥匙串是否解锁。", "The database key could not be read or saved. Check that the Keychain is unlocked."),
   db_open_failed: cliText("无法打开记录库，或记录库完整性检查失败。请确认数据库密钥与记录库匹配。", "The database could not be opened or failed its integrity check. Check that the key matches the database."),
   db_migration_failed: cliText("记录库升级失败。请保留现有记录库和迁移备份。", "The database upgrade failed. Keep the current database and its migration backup."),
-  port_in_use: process.platform === "win32"
-    ? cliText("后台服务的端口已被占用。请在设置 › 设备与连接里更换端口。", "The background service port is in use. Change it in Settings → Devices & connections.")
-    : cliText("后台服务的端口已被占用。请在设置 › 数据与维护 › 后台服务里更换端口。", "The background service port is in use. Change it in Settings → Data & Maintenance → Background service."),
+  port_in_use: cliText("后台服务的端口已被占用。请在设置 › 数据与维护 › 后台服务里更换端口。", "The background service port is in use. Change it in Settings → Data & Maintenance → Background service."),
   unknown: cliText("后台服务没能启动。点「重新准备」再试。仍然失败时，可在设置里复制诊断信息。", "The background service could not start. Click Prepare again. If it still fails, copy diagnostics from Settings."),
 };
 type StartupCode = keyof typeof startupMessages;
@@ -114,6 +113,11 @@ function startScheduledBackup(dataDir: string, configuredTZ: string | undefined)
   return () => { clearTimeout(first); clearInterval(timer); worker?.unref(); };
 }
 
+async function stampLogs(dataDir: string, name: "hub" | "distill"): Promise<void> {
+  const [{ stampConsole }, { appendLog }] = await Promise.all([import("./log-stamp.ts"), import("./log-retention.ts")]);
+  stampConsole(process.platform === "win32" ? line => appendLog(dataDir, name, line) : undefined);
+}
+
 async function serve(args: string[] = []): Promise<void> {
   const dataDir = dataDirOf();
   const configuredTZ = process.env.TZ;
@@ -123,13 +127,13 @@ async function serve(args: string[] = []): Promise<void> {
   let failure: StartupCode = "unknown";
   try {
     const localStatusPort = parseLocalStatusPort(args);
-    (await import("./log-stamp.ts")).stampConsole();
+    await stampLogs(dataDir, "hub");
     const [{ loadConfig }, { HubDB }, { startServer }, { startLogRetention }] = await Promise.all([
       import("./config.ts"), import("./db.ts"), import("./server.ts"), import("./log-retention.ts"),
     ]);
     const { config, database } = withHistoryStartup(dataDir, () => {
       const config = loadConfig();
-      stopTimezone = followMacSystemTimezone(config.dataDir);
+      stopTimezone = followSystemTimezone(config.dataDir);
       const tz = timezoneStatus({ mode: config.mode, dataDir: config.dataDir });
       if (tz.warning) process.stderr.write(`[warn] ${tz.warning}\n`);
       failure = "db_open_failed";
@@ -176,7 +180,7 @@ async function serve(args: string[] = []): Promise<void> {
     if (supervisedWindows()) watchStdin(process.stdin, () => { void stop(); });
   } catch (error) {
     const code = errorCode(error);
-    if (code === "db_key_missing" || code === "db_key_unreadable" || code === "db_migration_failed") failure = code;
+    if (code === "hub_move_locked" || code === "db_key_missing" || code === "db_key_unreadable" || code === "db_migration_failed") failure = code;
     // 服务端 sealed-file：根密钥或 secrets.enc 不可用，沿用“密钥读不出来”这一类启动诊断（Mac 端诊断的类别表是固定的）。
     else if (code === "master_key_unreadable") failure = "db_key_unreadable";
     else if (code === "EADDRINUSE") failure = "port_in_use";
@@ -188,12 +192,13 @@ async function serve(args: string[] = []): Promise<void> {
   }
 }
 
-const usage = () => cliText("用法：bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | backup create|verify|restore|save|scheduled|status|points|restore-local | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <插件命令...>", "Usage: bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | backup create|verify|restore|save|scheduled|status|points|restore-local | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <plugin command...>");
+const usage = () => cliText("用法：bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|restore-local | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <插件命令...>", "Usage: bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|restore-local | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <plugin command...>");
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const [command, name] = argv;
   if (command === "--help" || command === "-h") { console.log(usage()); return; }
   if (command === "export" || command === "import") return (await import("./user-export.ts")).runUserExportCommand(command, argv.slice(1));
+  if (command === "hub-move") return (await import("./hub-move.ts")).runHubMove(argv.slice(1));
   if (command === "history-export") return (await import("./history-export.ts")).runHistoryExport(argv.slice(1));
   if (command === "history-verify") {
     try { return await (await import("./history-verify.ts")).runHistoryVerify(argv.slice(1)); }
@@ -594,7 +599,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return;
     }
     // 常驻整理进程的错误行（如 {"step":"day","category":…}）也带上时间，诊断信息才能按时间挑出来。
-    if (!flags.includes("--once")) (await import("./log-stamp.ts")).stampConsole();
+    if (!flags.includes("--once")) await stampLogs(config.dataDir, "distill");
     const store = new DistillStore(db);
     const children = new Set<ChildProcess>();
     const controlled = supervisedWindows();
@@ -615,7 +620,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       }
       exitAfterClosing(() => db.close());
     }) : undefined;
-    const stopTimezone = followMacSystemTimezone(config.dataDir);
+    const stopTimezone = followSystemTimezone(config.dataDir);
     try { await runDistill({ db, llm, once: flags.includes("--once"), backfill: flags.includes("--backfill"), range, dataDir: config.dataDir, mode: config.mode }); }
     finally { stopTimezone(); unwatch?.(); db.close(); }
     return;

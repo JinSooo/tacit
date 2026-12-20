@@ -42,15 +42,27 @@ export function manifestAt(directory: string): PluginManifest {
   if (redactString(JSON.stringify(m)).count) fail("插件清单里含有疑似密钥，请先移除");
   return m;
 }
-function valuesFor(m: PluginManifest, input: unknown, required: boolean): InstalledPlugin["values"] {
+function readScope(m: PluginManifest, key: string) {
+  if (m.access?.readFiles?.includes(key)) return "file";
+  if (m.access?.readDirectories?.includes(key)) return "directory";
+}
+
+function updateOmissions(m: PluginManifest, old: InstalledPlugin) {
+  return new Set(m.config.filter(f => {
+    const scope = readScope(m, f.key);
+    if (scope && (scope !== readScope(old.manifest, f.key) || old.values[f.key] === undefined)) return true;
+    return old.values[f.key] === undefined && old.manifest.config.some(previous => previous.key === f.key && previous.type === f.type);
+  }).map(f => f.key));
+}
+
+function valuesFor(m: PluginManifest, input: unknown, required: boolean, omitDefaults?: ReadonlySet<string>): InstalledPlugin["values"] {
   if (!object(input)) fail("配置必须是对象");
   const data = input as Record<string, unknown>;
   const result: InstalledPlugin["values"] = {};
   for (const key of Object.keys(data)) if (!m.config.some(f => f.key === key)) fail("配置中有未声明的项");
   for (const f of m.config) {
-    const windowsGrant = process.platform === "win32" &&
-      (m.access?.readFiles?.includes(f.key) || m.access?.readDirectories?.includes(f.key));
-    const v = data[f.key] ?? (windowsGrant ? undefined : f.default) ?? (f.type === "boolean" ? false : undefined);
+    const omit = omitDefaults?.has(f.key) || process.platform === "win32" && readScope(m, f.key);
+    const v = data[f.key] ?? (omit ? undefined : f.default ?? (f.type === "boolean" ? false : undefined));
     if (v === undefined || v === "") { if (required && f.required) fail(`请填写${f.label}`); continue; }
     if (typeof v !== f.type || typeof v === "number" && !Number.isFinite(v) || typeof v === "string" && v.length > 4000) fail(`${f.label}的值不正确`);
     result[f.key] = v as string | boolean | number;
@@ -124,8 +136,10 @@ export class PluginManager {
       if (id && manifest.id !== id) fail("更新清单的 id 与原插件不同");
       if (!id && existsSync(this.path(manifest.id))) fail("这个插件已安装，请从它的详情页更新");
       const old = id ? this.installed(id) : undefined;
-      const candidates = Object.fromEntries(manifest.config.filter(f => old?.values[f.key] !== undefined && typeof old.values[f.key] === f.type).map(f => [f.key, old!.values[f.key]]));
-      const values = valuesFor(manifest, candidates, false);
+      const omissions = old && updateOmissions(manifest, old);
+      const candidates = old ? Object.fromEntries(manifest.config.filter(f =>
+        !omissions?.has(f.key) && typeof old.values[f.key] === f.type).map(f => [f.key, old.values[f.key]])) : {};
+      const values = valuesFor(manifest, candidates, false, omissions);
       const preview = { ticket, manifest, origin: source, values, updating: !!id, revision, contentHash: hash, previousRevision: old?.revision };
       atomic(join(stage, "preview.json"), { ...preview, hash });
       return preview;
@@ -135,9 +149,13 @@ export class PluginManager {
   install(ticket: string, input: unknown, id?: string): InstalledPlugin {
     const stage = this.stage(ticket), p = JSON.parse(readFileSync(join(stage, "preview.json"), "utf8")) as PluginPreview & { hash: string };
     if (snapshotHash(join(stage, "code")) !== p.hash) fail("预览后的插件文件发生变化，请重新预览");
-    const m = manifestAt(join(stage, "code")), values = valuesFor(m, input, true), target = this.path(m.id);
+    const m = manifestAt(join(stage, "code")), target = this.path(m.id);
     if (id && m.id !== id) fail("插件清单与安装预览不符");
     if (existsSync(target) !== p.updating) fail("安装状态已变化，请重新预览");
+    const omissions = p.updating ? updateOmissions(m, this.installed(m.id)) : undefined;
+    // A preview opened before permissions changed must not submit a path it prefilled.
+    if (omissions && Object.keys(p.values).some(key => omissions.has(key))) fail("插件配置或读取范围已变化，请重新预览");
+    const values = valuesFor(m, input, true, omissions);
     approvePaths(m, values, this.dataDir);
     const installed = { manifest: m, origin: p.origin, values, revision: p.revision, contentHash: p.hash,
       ...(process.platform === "win32" ? { enabled: false } : {}) };

@@ -43,6 +43,7 @@ struct DeviceSettingsSection: View {
 
   @Environment(ViewerStore.self) private var store
   @State private var settings: DeviceSettings?
+  @State private var readRevision = 0
   @State private var needsUpdate = false
   @State private var busy = false
   @State private var error: String?
@@ -51,6 +52,12 @@ struct DeviceSettingsSection: View {
   @State private var sheetOpen = false
   @State private var connectedDevice: String?
   @State private var copied = false
+  @State private var renaming: RenameTarget?
+  private struct RenameTarget: Identifiable {
+    let device: DeviceSettings.Device
+    let binding: HubBinding.Route
+    var id: String { device.id }
+  }
   @State private var deviceToRemove: DeviceSettings.Device?
   @State private var demotion: Demotion?
   private struct Demotion { let device: DeviceSettings.Device; let role: DeviceSettings.Role }
@@ -64,17 +71,21 @@ struct DeviceSettingsSection: View {
 
   var body: some View {
     let activeSession = session
+    let names = settings?.displayNames ?? [:]
     Section {
       if needsUpdate {
         SettingsMessage(text: L10n.Settings.updateBackendForDevices, warning: false)
       } else {
         if let settings {
           ForEach(settings.displayedDevices) { device in
-            DeviceSettingsRow(device: device, isCurrent: device.id == settings.currentDeviceId,
+            DeviceSettingsRow(device: device, label: names[device.id] ?? device.name, isCurrent: device.id == settings.currentDeviceId,
                               relayPending: relayPending(for: device.id)) { role in
               // 远程不能升回管理：取消管理权限前先确认，其他改动直接生效。
               if device.role == .admin && role != .admin { demotion = Demotion(device: device, role: role) }
               else { changeRole(device, role) }
+            } rename: {
+              guard let binding = store.api.currentBinding else { error = L10n.Settings.devicesUnavailable; return }
+              renaming = RenameTarget(device: device, binding: binding)
             } remove: {
               deviceToRemove = device
             }
@@ -102,18 +113,18 @@ struct DeviceSettingsSection: View {
     }
     // 换后台时整页根视图也会重建（resetForBindingChange）；这里再把本组状态清干净，免得旧后台的弹窗或配对留下来。
     .task(id: store.remoteBackend?.context.binding.route) {
-      settings = nil; error = nil; needsUpdate = false; deviceToRemove = nil; demotion = nil
+      settings = nil; error = nil; needsUpdate = false; deviceToRemove = nil; demotion = nil; renaming = nil
       copied = false; step = .type
       closeSheet()
       await reload()
       while !Task.isCancelled {
         await WindowVisibility.pause(.seconds(5))
-        guard !Task.isCancelled, !busy, !sheetOpen else { continue }
+        guard !Task.isCancelled, !busy, !sheetOpen, renaming == nil else { continue }
         await loadSettings(preserveExistingOnFailure: true)
       }
     }
     // 用 presenting：点按钮时 isPresented 先置 false 清掉 demotion，按钮里再读 @State 就是 nil。
-    .alert(demotion.map { L10n.Settings.removeAdminQuestion($0.device.name) } ?? "", isPresented: Binding(
+    .alert(demotion.map { L10n.Settings.removeAdminQuestion(names[$0.device.id] ?? $0.device.name) } ?? "", isPresented: Binding(
       get: { demotion != nil },
       set: { if !$0 { demotion = nil } }
     ), presenting: demotion) { pending in
@@ -122,7 +133,7 @@ struct DeviceSettingsSection: View {
     } message: { _ in
       Text(L10n.Settings.demoteDeviceNote)
     }
-    .alert(deviceToRemove.map { L10n.Settings.removeDeviceQuestion($0.name) } ?? "", isPresented: Binding(
+    .alert(deviceToRemove.map { L10n.Settings.removeDeviceQuestion(names[$0.id] ?? $0.name) } ?? "", isPresented: Binding(
       get: { deviceToRemove != nil },
       set: { if !$0 { deviceToRemove = nil } }
     ), presenting: deviceToRemove) { device in
@@ -133,6 +144,13 @@ struct DeviceSettingsSection: View {
       }
     } message: { _ in
       Text(L10n.Settings.removeDeviceNote)
+    }
+    .sheet(item: $renaming) { target in
+      RenameDeviceSheet(device: target.device) { name in
+        guard store.canManageBackend else { throw HubError.invalidBinding }
+        try await store.api.renameDevice(target.id, name: name, on: target.binding)
+        await reload()
+      }
     }
     .sheet(isPresented: $sheetOpen, onDismiss: closeSheet) {
       if let activeSession {
@@ -245,16 +263,21 @@ struct DeviceSettingsSection: View {
 
   private func loadSettings(preserveExistingOnFailure: Bool = false) async {
     guard store.canManageBackend, !Task.isCancelled else { return }
+    // A poll started before a save must not overwrite the subsequent read.
+    readRevision += 1
+    let revision = readRevision
     do {
       let result = try await store.api.deviceSettings()
-      try Task.checkCancellation()
+      guard !Task.isCancelled, revision == readRevision, store.canManageBackend else { return }
       settings = result
       needsUpdate = result == nil
       error = nil
+      if let result { store.adoptDeviceNames(result) }
       onLoad(result)
       store.onDeviceSettingsUpdate?(result, nil)
     } catch is CancellationError {
     } catch {
+      guard !Task.isCancelled, revision == readRevision, store.canManageBackend else { return }
       if !preserveExistingOnFailure { settings = nil }
       self.error = settingsReadFailure(error, fallback: L10n.Settings.devicesUnavailable, section: .devices)
     }
@@ -326,7 +349,7 @@ struct DeviceSettingsSection: View {
                 (ViewerTime.parse($0.pairedAt) ?? .distantPast) >= issuedAt
             }) {
               store.onDeviceSettingsUpdate?(result, nil)
-              connectedDevice = device.name
+              connectedDevice = result.displayNames[device.id] ?? device.name
               try await Task.sleep(for: .milliseconds(1500))
               if session?.id == active.id { closeSheet() }
               return
@@ -407,9 +430,11 @@ struct DeviceSettingsSection: View {
 
 struct DeviceSettingsRow: View {
   let device: DeviceSettings.Device
+  let label: String
   let isCurrent: Bool
   var relayPending: Int = 0
   let changeRole: (DeviceSettings.Role) -> Void
+  let rename: () -> Void
   let remove: () -> Void
 
   private var roles: [DeviceSettings.Role] { device.offeredRoles(isCurrent: isCurrent) }
@@ -424,7 +449,7 @@ struct DeviceSettingsRow: View {
         .frame(width: 20).foregroundStyle(Palette.muted).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 8) {
-          Text(device.name).lineLimit(1).help(device.name)
+          Text(label).lineLimit(1).help(label)
           if isCurrent {
             Text(L10n.Settings.thisDevice).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
           }
@@ -453,22 +478,20 @@ struct DeviceSettingsRow: View {
           }
           .fixedSize()
           .help(currentRole.summary)
-          .accessibilityLabel(L10n.Settings.devicePermissions)
+          .accessibilityLabel("\(label) · \(L10n.Settings.devicePermissions)")
           .accessibilityValue(currentRole.title)
         }
       }
-      if canRemove {
-        Menu {
-          Button(L10n.Settings.remove, role: .destructive, action: remove)
-        } label: {
-          Image(systemName: "ellipsis")
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .foregroundStyle(Palette.muted)
-        .accessibilityLabel(L10n.Settings.deviceActions(device.name))
+      Menu {
+        nameAndRemovalActions
+      } label: {
+        Image(systemName: "ellipsis")
       }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      .foregroundStyle(Palette.muted)
+      .accessibilityLabel(L10n.Settings.deviceActions(label))
     }
     .font(.system(size: TextSize.body))
     .contentShape(Rectangle())
@@ -496,9 +519,68 @@ struct DeviceSettingsRow: View {
         if !role.summary.isEmpty { Text(role.summary) }
       }
     }
+    if !roles.isEmpty { Divider() }
+    nameAndRemovalActions
+  }
+
+  @ViewBuilder private var nameAndRemovalActions: some View {
+    Button(L10n.rename, action: rename)
     if canRemove {
-      if !roles.isEmpty { Divider() }
+      Divider()
       Button(L10n.Settings.remove, role: .destructive, action: remove)
+    }
+  }
+}
+
+struct RenameDeviceSheet: View {
+  @Environment(\.dismiss) private var dismiss
+  @FocusState private var focused: Bool
+  @State private var name: String
+  @State private var saving = false
+  @State private var error: String?
+  private let original: String
+  private let save: (String) async throws -> Void
+
+  init(device: DeviceSettings.Device, save: @escaping (String) async throws -> Void) {
+    _name = State(initialValue: device.name)
+    original = device.name
+    self.save = save
+  }
+
+  var body: some View {
+    let value = DeviceSettings.normalizedName(name)
+    VStack(alignment: .leading, spacing: 12) {
+      Text(L10n.Settings.renameDevice).font(.system(size: TextSize.title, weight: .semibold))
+      TextField(L10n.Settings.deviceDisplayName, text: $name)
+        .accessibilityLabel(L10n.Settings.deviceDisplayName).focused($focused)
+        .onSubmit { submit(value) }
+      if value == nil { Text(L10n.Settings.invalidDeviceName).foregroundStyle(Palette.muted) }
+      if let error { Text(error).foregroundStyle(Palette.attention) }
+      HStack {
+        Spacer()
+        Button(L10n.Settings.cancel) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
+        Button(L10n.Settings.save) { submit(value) }
+          .buttonStyle(.accent).keyboardShortcut(.defaultAction)
+          .disabled(value == nil || value == original).disabledWhileComposing()
+      }
+    }
+    .font(.system(size: TextSize.body)).padding(24).frame(width: 400)
+    .awaitingSave(saving)
+    .onAppear { focused = true }
+    .onChange(of: name) { _, _ in error = nil }
+  }
+
+  private func submit(_ value: String?) {
+    guard !saving, let value, value != original else { return }
+    saving = true
+    Task {
+      defer { saving = false }
+      do {
+        try await save(value)
+        dismiss()
+      } catch {
+        self.error = deviceMessage(error, fallback: L10n.Settings.renameDeviceFailed)
+      }
     }
   }
 }

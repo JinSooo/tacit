@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 import { agentBinDirectories } from "./agent-path.ts";
-import { findWindowsCommand, windowsCommand } from "./llm/windows-command.ts";
+import { windowsCommand } from "./llm/windows-command.ts";
 import { decodeWindowsOutput } from "./llm/windows-output.ts";
 import { capturedCLIEnv } from "./net/system-proxy.ts";
 import { windowsEnvValue } from "./windows-env.ts";
@@ -17,6 +17,8 @@ import { redactString } from "./redact.ts";
 import { shellWord, tacitCommand } from "./agent-cli/launcher.ts";
 import { tools as mcpTools } from "./agent-cli/mcp.ts";
 import { tacitSkill, TACIT_SKILL_MARKER } from "./agent-cli/prompts.ts";
+import { configEol, patchJsonConfig, patchWindowsYaml, tomlSections, windowsAgentExecutable,
+  windowsAntigravityInstalled, withoutBom } from "./windows-agents.ts";
 
 export const AGENT_TOOLS = ["claude-code", "codex", "claude-desktop", "antigravity", "qwen-code", "kimi-cli", "codebuddy", "qoder", "deepseek-harness"] as const;
 /** 在 Claude Code、Codex 里登记的服务名。旧版用 record-anything，连接、断开和升级时一并清理或迁移。 */
@@ -92,7 +94,7 @@ function configOverride(tool: SkillTool, env: InstallEnvironment) {
 
 function agentPath(home: string, env: InstallEnvironment) {
   // Windows fixtures can exercise the installer with a native temporary home on another OS.
-  return isWindows(env) && (!posix.isAbsolute(home) || process.platform === "win32") ? win32 : posix;
+  return !posix.isAbsolute(home) && (isWindows(env) || process.platform === "win32") ? win32 : posix;
 }
 
 function configHome(tool: CliTool, home: string, env: InstallEnvironment) {
@@ -124,7 +126,7 @@ function appInstalled(app: string, home: string, env: InstallEnvironment): boole
 }
 function findAgentExecutable(command: string, home: string, env: InstallEnvironment): string | null {
   if (env.which) return env.which(command);
-  if (isWindows(env)) return command === "claude" || command === "codex" ? findWindowsCommand(command, variables(env), env.isFile) : null;
+  if (isWindows(env)) return windowsAgentExecutable(command, home, variables(env), env.isFile);
   const path = variables(env).PATH;
   return Bun.which(command, { PATH: path }) ?? Bun.which(command, { PATH: agentBinDirectories(home).join(":") });
 }
@@ -135,9 +137,11 @@ function desktopInstalled(home: string, env: InstallEnvironment): boolean {
   return !!config && (env.appExists ?? (path => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true))(dirname(config));
 }
 const antigravityInstalled = (home: string, env: InstallEnvironment) =>
-  !!findAgentExecutable("agy", home, env) || appInstalled("Antigravity", home, env);
+  !!findAgentExecutable("agy", home, env) || (isWindows(env)
+    ? windowsAntigravityInstalled(home, variables(env), env.isFile ?? env.appExists)
+    : appInstalled("Antigravity", home, env));
 
-const envDirectory = (env: InstallEnvironment, name: string) => variables(env)[name]?.trim() || undefined;
+const envDirectory = (env: InstallEnvironment, name: string) => (isWindows(env) ? windowsEnvValue(variables(env), name) : variables(env)[name])?.trim() || undefined;
 const toolHome = (home: string, env: InstallEnvironment, name: string, fallback: string) => resolve(home, envDirectory(env, name) ?? fallback);
 const QODER_BRANDS = [{ command: "qodercli", dir: ".qoder" }, { command: "qoderclicn", dir: ".qoder-cn" }] as const;
 
@@ -165,7 +169,6 @@ export function fileToolTargets(tool: FileTool, home: string, env: InstallEnviro
 }
 
 function fileToolInstalled(tool: FileTool, home: string, env: InstallEnvironment): boolean {
-  if (isWindows(env)) return false;
   const has = (command: string) => !!findAgentExecutable(command, home, env);
   switch (tool) {
     case "qwen-code": return has("qwen");
@@ -190,8 +193,10 @@ export const startsLike = (entry: Json, next: ReturnType<typeof mcpEntry>) =>
 
 function agentRuntime(env: InstallEnvironment) {
   const resolvePath = isWindows(env) ? win32.resolve : env.platform ? posix.resolve : resolve;
-  const repo = resolvePath(env.repo ?? fileURLToPath(new URL("../../", import.meta.url)));
-  return { bun: resolvePath(env.bun ?? process.execPath), cli: resolvePath(repo, "hub/src/cli.ts"), command: isWindows(env) ? null : tacitCommand(repo) };
+  const runtime = env.repo ?? fileURLToPath(new URL("../../", import.meta.url));
+  const repo = resolvePath(runtime);
+  return { bun: resolvePath(env.bun ?? process.execPath), cli: resolvePath(repo, "hub/src/cli.ts"),
+    command: isWindows(env) ? tacitCommand(runtime, "win32", env.isFile) : tacitCommand(repo) };
 }
 
 export function otherMcpConfig(env: InstallEnvironment = {}) {
@@ -229,18 +234,19 @@ export function isLegacySessionStartHook(hook: unknown, windows: boolean): boole
   return !!tokens && !!tokens[1]?.endsWith("/hub/src/cli.ts") && tokens[2] === "hook" && tokens[3] === "session-start";
 }
 
-function jsonFile(file: string, lang: Lang) {
+function jsonFile(file: string, lang: Lang, windows = false) {
   const existed = existsSync(file), before = existed ? readFileSync(file, "utf8") : "";
   let data: unknown;
-  try { data = existed ? JSON.parse(before) : {}; }
+  try { data = existed ? JSON.parse(windows ? withoutBom(before) : before) : {}; }
   catch { throw new AgentConfigError(cliText(`${file} 不是合法 JSON，未写入配置`, `${file} contains invalid JSON. The configuration was not saved.`, lang), "agent_config_invalid_json"); }
   if (!object(data)) throw new AgentConfigError(cliText(`${file} 的配置结构无效，未写入配置`, `The configuration in ${file} has an invalid structure and was not saved.`, lang), "agent_config_invalid_schema");
   return { file, existed, before, data };
 }
 
 function mcpFile(file: string, tool: Exclude<AgentTool, CliTool>, install: boolean, cli: string, bun: string, lang: Lang, windows = false) {
-  const { data, ...plan } = jsonFile(file, lang);
+  const { data, ...plan } = jsonFile(file, lang, windows);
   if (data.mcpServers !== undefined && !object(data.mcpServers)) throw new AgentConfigError(cliText(`${file} 的 mcpServers 结构无效，未写入配置`, `The mcpServers section in ${file} is invalid. The configuration was not saved.`, lang), "agent_config_invalid_schema");
+  const original = windows ? structuredClone(data) : data;
   const current = data.mcpServers?.[SERVER];
   if (Object.hasOwn(data.mcpServers ?? {}, SERVER) && !ownsMcpEntry(current, tool, windows)) {
     const name = LABELS[tool];
@@ -263,7 +269,7 @@ function mcpFile(file: string, tool: Exclude<AgentTool, CliTool>, install: boole
     delete data.mcpServers[SERVER];
     if (!Object.keys(data.mcpServers).length) delete data.mcpServers;
   }
-  return { ...plan, after: JSON.stringify(data, null, 2) + "\n" };
+  return { ...plan, after: windows ? patchJsonConfig(plan.before, original, data) : JSON.stringify(data, null, 2) + "\n" };
 }
 
 /** DeepSeek Harness merges `$DSH_HOME/cordis.patch.yml` over every profile; Tacit owns one marked insert there. */
@@ -276,53 +282,57 @@ const dshEntries = (data: unknown): Json[] => Array.isArray(data)
 const dshStartsLike = (entry: Json, next: ReturnType<typeof mcpEntry>) =>
   object(entry.config) && Array.isArray(entry.config.args) && startsLike(entry.config, next);
 
-function dshFile(file: string, install: boolean, cli: string, bun: string, lang: Lang) {
+function dshFile(file: string, install: boolean, cli: string, bun: string, lang: Lang, windows = false) {
   const existed = existsSync(file), before = existed ? readFileSync(file, "utf8") : "";
   const invalid = () => new AgentConfigError(cliText(`${file} 的配置结构无效，未写入配置`, `The configuration in ${file} has an invalid structure and was not saved.`, lang), "agent_config_invalid_schema");
   const lines = before.split("\n");
-  const start = lines.findIndex(line => line.trim() === DSH_BEGIN);
+  const start = lines.findIndex(line => withoutBom(line).trim() === DSH_BEGIN);
   const end = start === -1 ? -1 : lines.findIndex((line, index) => index > start && line.trim() === DSH_END);
   if (start !== -1 && end === -1) throw invalid();
-  const rest = start === -1 ? before : [...lines.slice(0, start), ...lines.slice(end + 1)].join("\n");
+  const rest = start === -1 ? before : windows ? patchWindowsYaml(before, DSH_BEGIN, DSH_END)
+    : [...lines.slice(0, start), ...lines.slice(end + 1)].join("\n");
   let data: unknown;
-  try { data = Bun.YAML.parse(rest); }
+  try { data = Bun.YAML.parse(withoutBom(rest)); }
   catch { throw new AgentConfigError(cliText(`${file} 不是合法 YAML，未写入配置`, `${file} contains invalid YAML. The configuration was not saved.`, lang), "agent_config_invalid_json"); }
   if (data != null && !Array.isArray(data)) throw invalid();
   if (dshEntries(data).length) throw new AgentConfigError(cliText(`DeepSeek Harness 中的 ${SERVER} 名称已被其他配置占用，请先检查 ${file}`, `Another DeepSeek Harness entry already uses the name ${SERVER}. Check ${file} first.`, lang), "agent_config_conflict");
   if (!install) return { file, existed, before, after: rest };
-  const base = Array.isArray(data) && !data.length ? rest.replace(/^\s*\[\]\s*$/m, "") : rest;
+  const base = Array.isArray(data) && !data.length
+    ? (windows ? rest.replace(/^(\uFEFF?[ \t]*|[ \t]*)\[\](?=[ \t]*(?:#|\r?$))/m, "$1")
+      : rest.replace(/^\s*\[\]\s*$/m, "")) : rest;
   const quoted = (value: string) => JSON.stringify(value);
-  const { command, args } = mcpEntry(cli, bun, "deepseek-harness");
+  const { command, args } = mcpEntry(cli, bun, "deepseek-harness", windows);
   const block = [DSH_BEGIN, "- insert:", `    - id: ${SERVER}`, `      name: ${quoted(DSH_MCP_PLUGIN)}`, "      config:",
     `        serverName: ${SERVER}`, "        transport: stdio", `        command: ${quoted(command)}`,
     `        args: [${args.map(quoted).join(", ")}]`, DSH_END];
   // An existing block keeps its place: later patches in the file may refer to it.
-  const after = start === -1 ? (base.trim() ? base.replace(/\n*$/, "\n") : "") + block.join("\n") + "\n"
+  const after = windows ? patchWindowsYaml(start === -1 ? base : before, DSH_BEGIN, DSH_END, block.join("\n") + "\n")
+    : start === -1 ? (base.trim() ? base.replace(/\n*$/, "\n") : "") + block.join("\n") + "\n"
     : [...lines.slice(0, start), ...block, ...lines.slice(end + 1)].join("\n");
-  if (dshEntries(Bun.YAML.parse(after)).length !== 1) throw invalid();
+  if (dshEntries(Bun.YAML.parse(withoutBom(after))).length !== 1) throw invalid();
   return { file, existed, before, after };
 }
 
 /** The file after an upgrade. Nothing changes when Tacit is not connected here or the user turned it off. */
-export function upgradeDshFile(file: string, before: string, cli: string, bun: string): string {
-  const entry = dshEntries(Bun.YAML.parse(before))[0];
-  if (!entry || entry.disabled === true || dshStartsLike(entry, mcpEntry(cli, bun, "deepseek-harness"))) return before;
-  return dshFile(file, true, cli, bun, "zh").after;
+export function upgradeDshFile(file: string, before: string, cli: string, bun: string, windows = false): string {
+  const entry = dshEntries(Bun.YAML.parse(withoutBom(before)))[0];
+  if (!entry || entry.disabled === true || dshStartsLike(entry, mcpEntry(cli, bun, "deepseek-harness", windows))) return before;
+  return dshFile(file, true, cli, bun, "zh", windows).after;
 }
 
-function dshState(file: string, cli: string, bun: string) {
+function dshState(file: string, cli: string, bun: string, windows: boolean) {
   try {
-    const entries = dshEntries(Bun.YAML.parse(readFileSync(file, "utf8")));
+    const entries = dshEntries(Bun.YAML.parse(withoutBom(readFileSync(file, "utf8"))));
     const entry = entries[0];
     const connected = entries.length === 1 && entry?.name === DSH_MCP_PLUGIN && entry.disabled !== true
-      && dshStartsLike(entry, mcpEntry(cli, bun, "deepseek-harness"));
+      && dshStartsLike(entry, mcpEntry(cli, bun, "deepseek-harness", windows));
     return { connected, configured: entries.length > 0 };
   } catch (error) { return { connected: false, configured: (error as NodeJS.ErrnoException).code !== "ENOENT" }; }
 }
 
 function jsonState(file: string, tool: AgentTool, cli: string, bun: string, windows: boolean) {
   try {
-    const data = JSON.parse(readFileSync(file, "utf8"));
+    const data = JSON.parse(withoutBom(readFileSync(file, "utf8")));
     const entry = data?.mcpServers?.[SERVER];
     const connected = ownsMcpEntry(entry, tool, windows) && startsLike(entry, mcpEntry(cli, bun, tool, windows)) && entry.disabled !== true && entry.enabled !== false;
     return { connected, configured: Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], tool, windows) };
@@ -331,13 +341,14 @@ function jsonState(file: string, tool: AgentTool, cli: string, bun: string, wind
 
 function planFileTool(tool: FileTool, install: boolean, home: string, env: InstallEnvironment, cli: string, bun: string, lang: Lang) {
   return fileToolTargets(tool, home, env, !install).map(target => target.yaml
-    ? dshFile(target.file, install, cli, bun, lang) : mcpFile(target.file, tool, install, cli, bun, lang));
+    ? dshFile(target.file, install, cli, bun, lang, isWindows(env)) : mcpFile(target.file, tool, install, cli, bun, lang, isWindows(env)));
 }
 
-function antigravityHookFile(file: string, lang: Lang) {
-  const { data, ...plan } = jsonFile(file, lang);
+function antigravityHookFile(file: string, lang: Lang, windows = false) {
+  const { data, ...plan } = jsonFile(file, lang, windows);
+  const original = windows ? structuredClone(data) : data;
   const group = data[SERVER];
-  const ours = (hook: unknown) => object(hook) && sessionStartCommandPaths(hook.command, "antigravity") !== null;
+  const ours = (hook: unknown) => windows ? isLegacySessionStartHook(hook, true) : object(hook) && sessionStartCommandPaths(hook.command, "antigravity") !== null;
   // 同名但不是本应用写的钩子组不归我们管，原样留着。
   if (!object(group) || !Array.isArray(group.SessionStart) || !group.SessionStart.some(ours)) return { ...plan, after: plan.before };
   const before = group.SessionStart;
@@ -348,13 +359,13 @@ function antigravityHookFile(file: string, lang: Lang) {
     delete group.SessionStart;
     if (!Object.keys(group).some(key => key !== "enabled")) delete data[SERVER];
   }
-  return { ...plan, after: JSON.stringify(data, null, 2) + "\n" };
+  return { ...plan, after: windows ? patchJsonConfig(plan.before, original, data) : JSON.stringify(data, null, 2) + "\n" };
 }
 
 // 预览只展示 Tacit 管理的字段，其他服务器与钩子可能含凭据。
-function antigravityDiff(plan: ReturnType<typeof antigravityHookFile>, isHook: boolean) {
+function antigravityDiff(plan: ReturnType<typeof antigravityHookFile>, isHook: boolean, windows = false) {
   const selection = (text: string) => {
-    const data = text ? JSON.parse(text) : {};
+    const data = text ? JSON.parse(withoutBom(text)) : {};
     if (isHook) {
       const hooks = (data[SERVER]?.SessionStart ?? []).flatMap((hook: Json) => {
         const command = sessionStartCommandPaths(hook?.command, "antigravity");
@@ -364,7 +375,7 @@ function antigravityDiff(plan: ReturnType<typeof antigravityHookFile>, isHook: b
     }
     const servers = Object.fromEntries([SERVER, LEGACY_SERVER].flatMap(name => {
       const entry = data.mcpServers?.[name];
-      return ownsMcpEntry(entry, "antigravity") ? [[name, { command: entry.command, args: entry.args }]] : [];
+      return ownsMcpEntry(entry, "antigravity", windows) ? [[name, { command: entry.command, args: entry.args }]] : [];
     }));
     return Object.keys(servers).length ? JSON.stringify({ mcpServers: servers }, null, 2) : "";
   };
@@ -382,8 +393,9 @@ function diff(file: string, before: string, after: string, existed: boolean, del
 function hookFile(file: string, lang: Lang = "zh", windows = false) {
   const existed = existsSync(file), before = existed ? readFileSync(file, "utf8") : "";
   let data: Json;
-  try { data = existed ? JSON.parse(before) : {}; } catch { throw new AgentConfigError(cliText("配置文件不是合法 JSON，未写入配置。", "The configuration contains invalid JSON and was not saved.", lang), "agent_config_invalid_json"); }
+  try { data = existed ? JSON.parse(windows ? withoutBom(before) : before) : {}; } catch { throw new AgentConfigError(cliText("配置文件不是合法 JSON，未写入配置。", "The configuration contains invalid JSON and was not saved.", lang), "agent_config_invalid_json"); }
   if (!object(data) || data.hooks !== undefined && !object(data.hooks) || data.hooks?.SessionStart !== undefined && !Array.isArray(data.hooks.SessionStart)) throw new AgentConfigError(cliText("配置文件结构无效，未写入配置。", "The configuration has an invalid structure and was not saved.", lang), "agent_config_invalid_schema");
+  const original = windows ? structuredClone(data) : data;
   const ours = (hook: unknown) => isLegacySessionStartHook(hook, windows);
   if (!(data.hooks?.SessionStart ?? []).some((row: any) => object(row) && Array.isArray(row.hooks) && row.hooks.some(ours))) return { file, existed, before, after: before };
   const rows: any[] = [];
@@ -394,7 +406,7 @@ function hookFile(file: string, lang: Lang = "zh", windows = false) {
   }
   if (rows.length) data.hooks.SessionStart = rows;
   else { delete data.hooks.SessionStart; if (!Object.keys(data.hooks).length) delete data.hooks; }
-  return { file, existed, before, after: JSON.stringify(data, null, 2) + "\n" };
+  return { file, existed, before, after: windows ? patchJsonConfig(before, original, data) : JSON.stringify(data, null, 2) + "\n" };
 }
 /** 每个配置只留最近一份；只清理本应用命名的普通文件。 */
 export function pruneConnectionBackups(file: string): number {
@@ -495,34 +507,10 @@ function approvalDiff(plan: ReturnType<typeof codexApprovals>) {
 /** `only` 限定只补这些工具的规则（升级时只补新加的工具，不把用户删掉的规则加回来）。 */
 export function codexApprovals(file: string, install: boolean, preserved: string[] = [], server: string = SERVER, text?: string, only?: string[]) {
   const existed = text !== undefined || existsSync(file), before = text ?? (existed ? readFileSync(file, "utf8") : "");
-  const data = Bun.TOML.parse(before) as Json;
+  const data = Bun.TOML.parse(withoutBom(before)) as Json;
   const target = data.mcp_servers?.[server]?.tools ?? {};
   const names = new Set(mcpTools.map(tool => tool.name));
-  const sections: { start: number; end: number; path: string[] }[] = [];
-  let offset = 0, multiline = "";
-  for (const line of before.split(/(?<=\n)/)) {
-    const header = !multiline && line.match(/^\s*(\[(?!\[).*?\])\s*(?:#.*)?(?:\r?\n)?$/);
-    if (!multiline && /^\s*\[\[/.test(line)) {
-      if (sections.length) sections[sections.length - 1]!.end = offset;
-      sections.push({ start: offset, end: before.length, path: [] });
-    }
-    if (header) {
-      const parsed = Bun.TOML.parse(`${header[1]}\n__ra_marker = true`);
-      const keys: string[] = [];
-      let node = parsed as Json;
-      while (!("__ra_marker" in node)) { const key = Object.keys(node)[0]!; keys.push(key); node = node[key]; }
-      if (sections.length) sections[sections.length - 1]!.end = offset;
-      sections.push({ start: offset, end: before.length, path: keys });
-    }
-    // 多行字符串里的表头是用户数据，不能作为配置段处理。
-    const tokens = line.match(/"""|'''|"(?:\\.|[^"\\])*"|'[^']*'|#.*$/g) ?? [];
-    for (const token of tokens) {
-      if (multiline) { if (token === multiline) multiline = ""; }
-      else if (token.startsWith("#")) break;
-      else if (token === "'''" || token === '"""') multiline = token;
-    }
-    offset += line.length;
-  }
+  const sections = tomlSections(before);
   const ours = (keys: string[]) => keys.length === 4 && keys[0] === "mcp_servers" && keys[1] === server && keys[2] === "tools" && names.has(keys[3]!);
   let after = before;
   if (install) {
@@ -537,12 +525,14 @@ export function codexApprovals(file: string, install: boolean, preserved: string
     if (additions) {
       const parent = sections.find(section => section.path.join(".") === `mcp_servers.${server}`);
       const at = parent?.end ?? before.length;
-      after = before.slice(0, at) + (at && before[at - 1] !== "\n" ? "\n" : "") + "\n" + additions + "\n" + before.slice(at);
+      const eol = configEol(before);
+      const prefix = at && before[at - 1] !== "\n" && before.slice(0, at) !== "\uFEFF" ? eol : "";
+      after = before.slice(0, at) + prefix + eol + additions.replace(/\r?\n/g, eol) + eol + before.slice(at);
     }
   } else {
     for (const section of sections.filter(section => ours(section.path)).reverse()) after = after.slice(0, section.start) + after.slice(section.end);
   }
-  Bun.TOML.parse(after);
+  Bun.TOML.parse(withoutBom(after));
   return { file, existed, before, after, preserved: sections.filter(section => ours(section.path)).map(section => before.slice(section.start, section.end)) };
 }
 
@@ -587,14 +577,13 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
     throw new Error(t(`这台 ${windows ? "Windows 电脑" : "Mac "}上没找到 Claude Desktop，安装后再连接。`,
       `Claude Desktop was not found on this ${windows ? "Windows PC" : "Mac"}. Install it before connecting.`));
   }
-  if (windows && selected === "antigravity") throw new Error(t("Windows 暂未提供 Antigravity 自动连接。", "Automatic Antigravity setup is unavailable on Windows."));
-  if (!windows && !selected && action === "uninstall" && [antigravityConfig, antigravityHooks].some(file => existsSync(resolve(home, file)))) tools.push("antigravity");
-  if (action === "install" && tools.includes("antigravity") && !antigravityInstalled(home, env)) throw new Error(t("这台 Mac 上没找到 Antigravity，安装后再连接。", "Antigravity was not found on this Mac. Install it before connecting."));
+  if (!selected && action === "uninstall" && [antigravityConfig, antigravityHooks].some(file => existsSync(resolve(home, file)))) tools.push("antigravity");
+  if (action === "install" && tools.includes("antigravity") && !antigravityInstalled(home, env)) throw new Error(t("这台电脑上没找到 Antigravity，安装后再连接。", "Antigravity was not found on this computer. Install it before connecting."));
   // 先预检配置；显式断开 Antigravity 时两份文件都必须能安全更新。
   const desktopPlan = tools.includes("claude-desktop") && desktopFile ? mcpFile(desktopFile, "claude-desktop", action === "install", cli, bun, lang, windows) : undefined;
   const planAntigravity = () => [
-    mcpFile(resolve(home, antigravityConfig), "antigravity", action === "install", cli, bun, lang),
-    antigravityHookFile(resolve(home, antigravityHooks), lang),
+    mcpFile(resolve(home, antigravityConfig), "antigravity", action === "install", cli, bun, lang, windows),
+    antigravityHookFile(resolve(home, antigravityHooks), lang, windows),
   ];
   let antigravityPlans: ReturnType<typeof planAntigravity> = [];
   if (tools.includes("antigravity")) {
@@ -611,10 +600,9 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   }
   let filePlans: ReturnType<typeof planFileTool> = [];
   if (selected && isFileTool(selected)) {
-    if (windows) throw new Error(t(`Windows 暂未提供 ${LABELS[selected]} 自动连接。`, `Automatic ${LABELS[selected]} setup is unavailable on Windows.`));
-    if (action === "install" && !fileToolInstalled(selected, home, env)) throw new Error(t(`这台 Mac 上没找到 ${LABELS[selected]}，安装后再连接。`, `${LABELS[selected]} was not found on this Mac. Install it before connecting.`));
+    if (action === "install" && !fileToolInstalled(selected, home, env)) throw new Error(t(`这台电脑上没找到 ${LABELS[selected]}，安装后再连接。`, `${LABELS[selected]} was not found on this computer. Install it before connecting.`));
     filePlans = planFileTool(selected, action === "install", home, env, cli, bun, lang);
-  } else if (!selected && !windows && action === "uninstall") {
+  } else if (!selected && action === "uninstall") {
     for (const tool of FILE_TOOLS) {
       try {
         const plans = planFileTool(tool, false, home, env, cli, bun, lang);
@@ -630,7 +618,7 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
   const commands = cliTools.map(tool => ({ tool, command: findAgentExecutable(tool === "codex" ? "codex" : "claude", home, env) }));
   const installing = action === "install";
   const skillTools: SkillTool[] = [...commands.filter(({ command }) => !installing || command).map(({ tool }) => tool),
-    ...(selected === "antigravity" || !selected && !installing && !windows ? ["antigravity" as const] : [])];
+    ...(selected === "antigravity" || !selected && !installing ? ["antigravity" as const] : [])];
   const skillPaths = new Set(skillTools.map(tool => agentSkillPath(tool, home, env)));
   const skillPlans = [...skillPaths].map(file => ({ file, plan: planSkill(file, installing, shellCommand) }));
   const codexFile = cliConfigFile("codex", home, env);
@@ -658,7 +646,7 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
     print(t(`${desktopPlan.file}：${zh}`, `${desktopPlan.file}: ${en}`));
   }
   for (const [index, plan] of antigravityPlans.entries()) {
-    print(plan.before === plan.after ? t(`${plan.file}：无需改动`, `${plan.file}: No changes needed`) : antigravityDiff(plan, index === 1));
+    print(plan.before === plan.after ? t(`${plan.file}：无需改动`, `${plan.file}: No changes needed`) : antigravityDiff(plan, index === 1, windows));
   }
   // These files can hold other servers' keys and model credentials, so the preview names the change only.
   for (const plan of filePlans) {
@@ -717,7 +705,7 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
     if (yes) for (const plan of filePlans) {
       if (plan.before === plan.after) continue;
       // A patch file that held only Tacit's block goes away instead of staying as an empty YAML document.
-      if (plan.file.endsWith(".yml") && !plan.after.trim()) saveConnectionPlan(plan, { deleting: true });
+      if (plan.file.endsWith(".yml") && (windows ? !plan.after : !plan.after.trim())) saveConnectionPlan(plan, { deleting: true });
       else saveConnectionPlan(plan);
     }
     if (desktopPlan) print(t("完全退出并重新打开 Claude Desktop 后生效；连接后可让它查询历史记录。", "Quit and reopen Claude Desktop to apply the change."));
@@ -733,9 +721,12 @@ export function runAgents(argv: string[], env: InstallEnvironment = {}, register
     // The short name follows the connections: there while any AI tool is connected, gone after the last one leaves.
     if (yes && shellCommand) {
       try {
-        if (installing) linkCommand(home, shellCommand);
-        else if (!agentStatus(env).some(tool => tool.connected)) unlinkCommand(home);
-      } catch { print(t(`${commandLink(home)}：没能更新，AI 工具仍可用完整路径。`, `${commandLink(home)} could not be updated. AI tools can still use the full path.`)); }
+        const link = { platform: env.platform ?? process.platform, env: variables(env) };
+        const connected = !windows && installing || agentStatus(env).some(tool => tool.connected);
+        if (installing && connected) linkCommand(home, shellCommand, link);
+        else if (!connected) unlinkCommand(home, link);
+      } catch { print(t(`${commandLink(home, windows)}：没能更新，AI 工具仍可用完整路径。`,
+        `${commandLink(home, windows)} could not be updated. AI tools can still use the full path.`)); }
     }
     return skipped ? skillConflict : null;
   };
@@ -771,12 +762,11 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
   const windows = isWindows(env);
   const desktopFile = desktopConfig(home, env);
   const { bun, cli } = agentRuntime(env);
-  const read = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return null; } };
+  const read = (file: string) => { try { return withoutBom(readFileSync(file, "utf8")); } catch { return null; } };
   return AGENT_TOOLS.map(id => {
     if (isFileTool(id)) {
-      if (windows) return { id, label: LABELS[id], installed: false, connected: false, partial: false };
       const states = fileToolTargets(id, home, env).map(target => target.yaml
-        ? dshState(target.file, cli, bun) : jsonState(target.file, id, cli, bun, windows));
+        ? dshState(target.file, cli, bun, windows) : jsonState(target.file, id, cli, bun, windows));
       const connected = states.length > 0 && states.every(state => state.connected);
       const partial = !connected && states.some(state => state.connected || state.configured);
       return { id, label: LABELS[id], installed: fileToolInstalled(id, home, env), connected, partial };
@@ -793,13 +783,12 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
       return { id, label: LABELS[id], installed: desktopInstalled(home, env), connected, partial };
     }
     if (id === "antigravity") {
-      if (windows) return { id, label: LABELS[id], installed: false, connected: false, partial: false };
       let mcp = false, configured = false;
       try {
         const data = JSON.parse(read(resolve(home, antigravityConfig)) ?? "{}");
         const entry = data?.mcpServers?.[SERVER];
         mcp = ownsMcpEntry(entry, id, windows) && startsLike(entry, mcpEntry(cli, bun, id, windows)) && entry.disabled !== true;
-        configured = Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], id);
+        configured = Object.hasOwn(data?.mcpServers ?? {}, SERVER) || ownsMcpEntry(data?.mcpServers?.[LEGACY_SERVER], id, windows);
       } catch { configured = true; }
       return { id, label: LABELS[id], installed: antigravityInstalled(home, env), connected: mcp, partial: configured && !mcp };
     }
@@ -811,7 +800,7 @@ export function agentStatus(env: InstallEnvironment = {}): AgentState[] {
     // The upgrade adds the start options. If it could not, ask to reconnect instead of showing the old connection as fine.
     const partial = ownsMcpEntry(entry, id, windows) && !startsLike(entry, mcpEntry(entry.args.at(-4), entry.command, id, windows))
       || object(entry) && (entry.enabled === false || entry.disabled === true); // Turned off in the tool itself.
-    return { id, label: LABELS[id], installed: !!findAgentExecutable(id === "codex" ? "codex" : "claude", home, env), connected: object(entry) && !partial, partial };
+    return { id, label: LABELS[id], installed: !!findAgentExecutable(id === "codex" ? "codex" : "claude", home, env), connected: (windows ? ownsMcpEntry(entry, id, true) : object(entry)) && !partial, partial };
   });
 }
 

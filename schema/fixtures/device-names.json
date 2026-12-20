@@ -1,0 +1,19 @@
+[
+  { "input": "  书房 Mac  ", "name": "书房 Mac" },
+  { "input": "外出 📱", "name": "外出 📱" },
+  { "input": "工作室 👩‍💻", "name": "工作室 👩‍💻" },
+  { "input": "\ufeff工作室\ufeff", "name": "工作室" },
+  { "input": "\u0085工作室" },
+  { "input": "　 " },
+  { "input": "会议\n电脑" },
+  { "input": "a\u0000b" },
+  { "input": "a\u202eb" },
+  { "input": "\u200b" },
+  { "input": "\ufe0f" },
+  { "input": "\u034f" },
+  { "input": "\u3164" },
+  { "input": "\u2800" },
+  { "input": " \u200d\u2800\uffa0\u115f " },
+  { "input": "工作站 ✈️", "name": "工作站 ✈️" },
+  { "input": "한글", "name": "한글" }
+]

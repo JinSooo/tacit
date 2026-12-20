@@ -39,14 +39,30 @@ pub(crate) enum VerificationResult {
     Unavailable,
 }
 
-#[tauri::command]
-pub(crate) async fn settings_pick_history_backup(
+/// What the system's dialog says beyond the usual, in the language of the window.
+#[derive(Default, Deserialize)]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) struct PickText {
+    confirm: Option<String>,
+    note: Option<String>,
+    option: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Picked {
+    path: String,
+    option: bool,
+}
+
+pub(crate) async fn pick(
     #[allow(unused_variables)] window: WebviewWindow,
-) -> Result<Option<String>, &'static str> {
+    #[allow(unused_variables)] directory: bool,
+    #[allow(unused_variables)] text: PickText,
+) -> Result<Option<Picked>, &'static str> {
     #[cfg(windows)]
     {
         let owner = window.hwnd().map_err(|_| "unavailable")?.0 as usize;
-        tauri::async_runtime::spawn_blocking(move || pick_local_path(owner, false))
+        tauri::async_runtime::spawn_blocking(move || show_picker(owner, directory, &text))
             .await
             .map_err(|_| "unavailable")?
     }
@@ -55,35 +71,86 @@ pub(crate) async fn settings_pick_history_backup(
 }
 
 #[tauri::command]
-pub(crate) async fn settings_pick_backup_destination(
-    #[allow(unused_variables)] window: WebviewWindow,
-) -> Result<Option<String>, &'static str> {
-    #[cfg(windows)]
-    {
-        let owner = window.hwnd().map_err(|_| "unavailable")?.0 as usize;
-        tauri::async_runtime::spawn_blocking(move || pick_local_path(owner, true))
-            .await
-            .map_err(|_| "unavailable")?
-    }
-    #[cfg(not(windows))]
-    Err("unavailable")
+pub(crate) async fn settings_pick_history_backup(window: WebviewWindow) -> Result<Option<String>, &'static str> {
+    Ok(pick(window, false, PickText::default()).await?.map(|picked| picked.path))
+}
+
+#[tauri::command]
+pub(crate) async fn settings_pick_backup_destination(window: WebviewWindow) -> Result<Option<String>, &'static str> {
+    Ok(pick(window, true, PickText::default()).await?.map(|picked| picked.path))
 }
 
 const INITIAL_HISTORY_MARKER: &str = ".initial-history-choice";
 
-pub(crate) fn await_initial_history_choice(data: &Path) -> bool {
+pub(crate) fn await_initial_history_choice(data: &Path) -> Result<bool, ()> {
     use crate::device::binding::{read_hub_binding, BindingPhase};
-    if !read_hub_binding(data).is_ok_and(|binding| binding.phase == BindingPhase::Local) {
-        return false;
+    let established = crate::config::established_install(data);
+    match read_hub_binding(data) {
+        Ok(binding) if binding.phase != BindingPhase::Local => return Ok(false),
+        Ok(_) => {}
+        Err(_) if established => return Ok(false),
+        Err(_) => return Err(()),
     }
     let marker = data.join(INITIAL_HISTORY_MARKER);
-    if marker.is_file() {
-        return true;
+    match fs::metadata(&marker) {
+        Ok(meta) if meta.is_file() => return Ok(true),
+        Ok(_) => return Err(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(()),
     }
-    if ["history.db", "app-setup.json"].iter().any(|name| data.join(name).exists()) {
-        return false;
+    if established {
+        return Ok(false);
     }
-    crate::config::atomic_write(&marker, b"pending\n").is_ok()
+    crate::config::atomic_write(&marker, b"pending\n").map_err(|_| ())?;
+    Ok(true)
+}
+
+pub(crate) fn retry_initial_history_preparation(lang: crate::locale::Lang) -> bool {
+    #[cfg(windows)]
+    {
+        use std::ptr::null_mut;
+        use windows_core::HSTRING;
+        use windows_sys::Win32::UI::Controls::{
+            TaskDialogIndirect, TASKDIALOGCONFIG, TASKDIALOGCONFIG_0, TASKDIALOG_BUTTON,
+            TDF_ALLOW_DIALOG_CANCELLATION, TD_ERROR_ICON,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDCANCEL, IDRETRY, MB_ICONERROR, MB_RETRYCANCEL};
+        let title = HSTRING::from(lang.pick("无法准备本机记录", "Couldn't prepare local records"));
+        let detail = HSTRING::from(lang.pick(
+            "请确认 Tacit 可以写入数据文件夹，再重试。",
+            "Make sure Tacit can write to its data folder, then retry.",
+        ));
+        let retry = HSTRING::from(lang.pick("重试", "Retry"));
+        let quit = HSTRING::from(lang.pick("退出", "Quit"));
+        let buttons = [
+            TASKDIALOG_BUTTON { nButtonID: IDRETRY, pszButtonText: retry.as_ptr() },
+            TASKDIALOG_BUTTON { nButtonID: IDCANCEL, pszButtonText: quit.as_ptr() },
+        ];
+        let config = TASKDIALOGCONFIG {
+            cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
+            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION,
+            pszMainInstruction: title.as_ptr(),
+            pszContent: detail.as_ptr(),
+            Anonymous1: TASKDIALOGCONFIG_0 { pszMainIcon: TD_ERROR_ICON },
+            nDefaultButton: IDRETRY,
+            cButtons: buttons.len() as u32,
+            pButtons: buttons.as_ptr(),
+            // All unused Win32 options are null pointers or zero flags.
+            ..unsafe { std::mem::zeroed() }
+        };
+        let mut selected = IDCANCEL;
+        unsafe {
+            if TaskDialogIndirect(&config, &mut selected, null_mut(), null_mut()) < 0 {
+                selected = MessageBoxW(null_mut(), detail.as_ptr(), title.as_ptr(), MB_ICONERROR | MB_RETRYCANCEL);
+            }
+        }
+        selected == IDRETRY
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = lang;
+        false
+    }
 }
 
 #[tauri::command]
@@ -163,7 +230,13 @@ pub(crate) async fn settings_restore_local_backup(
         if let Some(point) = &request.point {
             args.extend(["--point", point.as_str()]);
         }
-        state.hub.stop_for_remote().await;
+        let _workers = state.remote.settle_local_workers().await.map_err(|_| "backup_source_unsafe")?;
+        let _delivery = state.uploader.settle_for_maintenance().await.map_err(|_| "backup_source_unsafe")?;
+        if state.hub.stop_for_remote().await.is_err() {
+            secret.fill(0);
+            state.hub.resume_local().await;
+            return Err("backup_database_in_use");
+        }
         let response = backup_command(&state.paths, "restore-local", &args, Some(secret)).await;
         let mut ready = state.hub.ready_port_rx();
         state.hub.resume_local().await;
@@ -275,6 +348,13 @@ pub(crate) async fn settings_create_backup(
 
 #[cfg(windows)]
 pub(crate) fn pick_local_path(owner: usize, directory: bool) -> Result<Option<String>, &'static str> {
+    Ok(show_picker(owner, directory, &PickText::default())?.map(|picked| picked.path))
+}
+
+#[cfg(windows)]
+fn show_picker(owner: usize, directory: bool, text: &PickText) -> Result<Option<Picked>, &'static str> {
+    const OPTION: u32 = 1;
+    use windows_core::{Interface, HSTRING};
     use windows::Win32::{
         Foundation::{ERROR_CANCELLED, HWND},
         System::Com::{
@@ -282,7 +362,7 @@ pub(crate) fn pick_local_path(owner: usize, directory: bool) -> Result<Option<St
             COINIT_APARTMENTTHREADED,
         },
         UI::Shell::{
-            FileOpenDialog, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST,
+            FileOpenDialog, IFileDialogCustomize, IFileOpenDialog, FOS_DONTADDTORECENT, FOS_FILEMUSTEXIST,
             FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
         },
     };
@@ -309,6 +389,16 @@ pub(crate) fn pick_local_path(owner: usize, directory: bool) -> Result<Option<St
                     | FOS_NOCHANGEDIR,
             )
             .map_err(|_| "unavailable")?;
+        let extras: IFileDialogCustomize = dialog.cast().map_err(|_| "unavailable")?;
+        if let Some(confirm) = &text.confirm {
+            let _ = dialog.SetOkButtonLabel(&HSTRING::from(confirm));
+        }
+        if let Some(note) = &text.note {
+            let _ = extras.AddText(OPTION + 1, &HSTRING::from(note));
+        }
+        if let Some(option) = &text.option {
+            extras.AddCheckButton(OPTION, &HSTRING::from(option), false).map_err(|_| "unavailable")?;
+        }
         if let Err(error) = dialog.Show(HWND(owner as *mut _)) {
             return if error.code() == windows_core::HRESULT::from_win32(ERROR_CANCELLED.0) {
                 Ok(None)
@@ -322,7 +412,8 @@ pub(crate) fn pick_local_path(owner: usize, directory: bool) -> Result<Option<St
             .map_err(|_| "unavailable")?;
         let path = name.to_string();
         CoTaskMemFree(Some(name.0.cast()));
-        path.map(Some).map_err(|_| "unavailable")
+        let option = text.option.is_some() && extras.GetCheckButtonState(OPTION).is_ok_and(|on| on.as_bool());
+        path.map(|path| Some(Picked { path, option })).map_err(|_| "unavailable")
     }
 }
 
@@ -371,26 +462,33 @@ async fn verify(
     serde_json::from_slice(&output.stdout).map_err(|_| "unavailable")
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::{env, fs, path::PathBuf};
+    #[cfg(windows)]
+    use std::env;
 
     #[test]
     fn first_history_choice_survives_preparation_and_skips_an_upgrade() {
         let root = tempfile::tempdir().unwrap();
         let fresh = root.path().join("fresh");
-        assert!(await_initial_history_choice(&fresh));
+        assert_eq!(await_initial_history_choice(&fresh), Ok(true));
         fs::write(fresh.join("history.db"), b"").unwrap();
-        assert!(await_initial_history_choice(&fresh));
+        assert_eq!(await_initial_history_choice(&fresh), Ok(true));
         fs::remove_file(fresh.join(INITIAL_HISTORY_MARKER)).unwrap();
-        assert!(!await_initial_history_choice(&fresh));
+        assert_eq!(await_initial_history_choice(&fresh), Ok(false));
         let upgraded = root.path().join("upgraded");
         fs::create_dir(&upgraded).unwrap();
         fs::write(upgraded.join("app-setup.json"), b"{}").unwrap();
-        assert!(!await_initial_history_choice(&upgraded));
+        assert_eq!(await_initial_history_choice(&upgraded), Ok(false));
+        fs::write(upgraded.join("hub-binding.json"), b"broken").unwrap();
+        assert_eq!(await_initial_history_choice(&upgraded), Ok(false));
+        let blocked = root.path().join("blocked");
+        fs::write(&blocked, b"").unwrap();
+        assert_eq!(await_initial_history_choice(&blocked), Err(()));
     }
 
+    #[cfg(windows)]
     #[tokio::test]
     async fn history_verification_through_windows_process_bridge() {
         let Some(bun) = env::var_os("TACIT_TEST_BUN") else {

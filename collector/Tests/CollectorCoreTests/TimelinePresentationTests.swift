@@ -34,6 +34,16 @@ private func segment(_ id: String, project: String?, devices: [String]? = nil) t
   #expect(TimelineDeviceFilter.matches(legacy, selection: "android-phone"))
 }
 
+@Test func retiredAndUnidentifiedMacRecordsNeverFollowTheRemainingMac() throws {
+  let old = try segment("old", project: nil, devices: ["mac-bcde3456"])
+  let current = try segment("new", project: nil, devices: ["mac-abcd2345"])
+  let legacy = try segment("legacy", project: nil, devices: ["mac"])
+  let all = [current, old, legacy]
+  #expect(TimelineDeviceFilter.devices(in: all) == ["mac", "mac-abcd2345", "mac-bcde3456"])
+  #expect(all.filter { TimelineDeviceFilter.matches($0, selection: "mac-abcd2345") }.map(\.id) == ["new"])
+  #expect(all.filter { TimelineDeviceFilter.matches($0, selection: "mac") }.map(\.id) == ["legacy"])
+}
+
 @Test func dedicatedSourcesResolveInstalledAppIdentityWithoutOverridingExplicitApps() {
   #expect(SourceApplication.bundle(app: nil, source: "codex.session") == "com.openai.codex")
   #expect(SourceApplication.bundle(app: "Claude", source: "claude_code.session") == "com.anthropic.claudefordesktop")

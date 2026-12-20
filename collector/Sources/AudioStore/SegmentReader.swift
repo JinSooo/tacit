@@ -45,8 +45,9 @@ extension AudioStore {
     var files = Set<String>()
     for segment in meta.segments {
       if let block = active?.blocks[segment.file] {
-        _ = try disk.folder(block.generation)
-        for id in block.parts.compactMap(\.fileID) { files.insert(".cut-\(block.generation)/\(id.uuidString)") }
+        let ids = block.parts.compactMap(\.fileID)
+        if !ids.isEmpty { _ = try disk.folder(block.generation) }
+        for id in ids { files.insert(".cut-\(block.generation)/\(id.uuidString)") }
       } else {
         files.insert(segment.file)
       }

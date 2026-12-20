@@ -2,15 +2,11 @@ English | [简体中文](zh/plugins.md)
 
 # Source plugins
 
-On Mac, Settings temporarily hides the option to install new local plugins. You can still manage existing plugins under **Settings › Sources › Source plugins**. Your saved records and reading progress are unchanged. When you edit a path, the current grant remains visible until you confirm and save the change. To build a plugin, start with the [minimal manifest](#minimal-manifest).
+On Mac and Windows, Settings temporarily hides the option to install new local plugins. You can still manage existing plugins under **Settings › Sources › Source plugins**. Your saved records and reading progress are unchanged. When you edit a path, the current grant remains visible until you confirm and save the change. To build a plugin, start with the [minimal manifest](#minimal-manifest).
 
-## Install and run a plugin
+## Run an installed plugin
 
-1. On Windows, open **Settings › Sources › Add data source** and select **Choose plugin folder…**.
-2. Choose a local folder containing `plugin.json`. Tacit reads the manifest and takes a code snapshot without running the plugin.
-3. Check the stated purpose and choose which files or folders the plugin can read. A folder grant includes its subfolders.
-4. Confirm permissions and install. Installed plugins start **disabled**.
-5. Open the plugin's source details, verify its settings, turn it on, and click **Run** to test immediately (or let Tacit run it on its normal schedule).
+Open its details under **Settings › Sources › Source plugins**. Check its settings, turn it on, and click **Run** to try it now. Enabled plugins also run on their normal schedule.
 
 - Pausing all capture or disabling the source stops a running plugin.
 - **Updates.** Open the plugin’s source details and click **Check for updates…** to review its permissions and file selections. The new version starts disabled and keeps your reading position and compatible settings. On Windows, an expired preview or an invalid file selection leaves the old version’s on/off setting and reading position intact. Existing Git installs still show their pinned commit and update from their original repository. Updating Tacit keeps your installed plugins.

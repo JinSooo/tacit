@@ -26,7 +26,7 @@ export interface Strings {
   screenText: string;
   audio: string;
   wechat: string;
-  syncing: string;
+  sourceRunning: string;
   notRunYet: string;
   disabled: string;
   notRecording: string;
@@ -47,12 +47,12 @@ const zh: Strings = {
   sources: "数据源",
   aiSessions: "AI 会话",
   browser: "浏览器",
-  screen: "前台应用与窗口",
+  screen: "屏幕文字",
   screenText: "截图识字",
   audio: "录音",
   wechat: "微信对话",
-  syncing: "正在同步…",
-  notRunYet: "尚未运行",
+  sourceRunning: "正在运行…",
+  notRunYet: "还没运行过",
   disabled: "已关闭",
   notRecording: "未在记录",
   recording: "正在记录",
@@ -73,12 +73,12 @@ const en: Strings = {
   sources: "Sources",
   aiSessions: "AI sessions",
   browser: "Browser",
-  screen: "Active apps and windows",
+  screen: "Screen activity",
   screenText: "Screen text",
   audio: "Recording",
   wechat: "WeChat conversations",
-  syncing: "Syncing…",
-  notRunYet: "Not run yet",
+  sourceRunning: "Running…",
+  notRunYet: "Never run",
   disabled: "Off",
   notRecording: "Not recording",
   recording: "Recording",
@@ -96,14 +96,18 @@ export function stringsFor(lang: Lang): Strings {
   return lang === "zh" ? zh : en;
 }
 
+export function regionalLocale(lang: Lang) {
+  const region = new Intl.Locale(navigator.language || "en").region;
+  return region ? `${lang}-${region}` : lang;
+}
+
 export function formatTime(iso: string | null | undefined, lang: Lang): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  const locale = lang === "zh" ? "zh-CN" : navigator.language.startsWith("en") ? navigator.language : "en";
-  return new Intl.DateTimeFormat(locale, {
+  return new Intl.DateTimeFormat(regionalLocale(lang), {
     hour: "2-digit",
     minute: "2-digit",
-    hour12: lang === "zh" ? false : undefined,
+    hourCycle: lang === "zh" ? "h23" : undefined,
   }).format(date);
 }

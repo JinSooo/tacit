@@ -14,7 +14,7 @@ use crate::segmenter::{Observation, Segmenter};
 #[cfg(any(windows, test))]
 use crate::segmenter::SegmenterConfig;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(windows)]
 use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
@@ -28,9 +28,13 @@ pub struct CaptureShared {
     /// Session is locked or suspended; mirrored from `SessionState` so the text worker can check
     /// it before taking a screenshot or returning a result.
     pub session_inactive: AtomicBool,
+    /// Counts every pause, lock, sleep and WeChat switch-off. A WeChat read that began before one is dropped, even
+    /// when recording is on again by the time it ends.
+    pub(crate) breaks: AtomicU64,
     pub data_dir: PathBuf,
     pub on_records: UnboundedSender<Vec<Record>>,
     pub text_stats: ScreenTextStats,
+    recent_apps: std::sync::Mutex<std::collections::VecDeque<String>>,
     pub ocr_models: Option<Arc<OcrModelDownloader>>,
     #[cfg(windows)]
     pub(crate) wechat_thread: std::sync::OnceLock<std::thread::Thread>,
@@ -48,12 +52,30 @@ impl CaptureShared {
             screen_enabled: AtomicBool::new(screen_enabled),
             ocr_enabled: AtomicBool::new(ocr_enabled),
             session_inactive: AtomicBool::new(false),
+            breaks: AtomicU64::new(0),
             data_dir,
             on_records,
             text_stats: ScreenTextStats::default(),
+            recent_apps: Default::default(),
             ocr_models: None,
             #[cfg(windows)]
             wechat_thread: std::sync::OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn recent_apps(&self) -> Vec<String> {
+        self.recent_apps.lock().map(|apps| apps.iter().cloned().collect()).unwrap_or_default()
+    }
+
+    #[cfg(any(windows, test))]
+    fn remember_app(&self, app: &str) {
+        if let Ok(mut apps) = self.recent_apps.lock() {
+            if apps.front().is_some_and(|previous| previous == app) {
+                return;
+            }
+            apps.retain(|previous| previous != app);
+            apps.push_front(app.to_owned());
+            apps.truncate(24);
         }
     }
 
@@ -187,6 +209,9 @@ impl Drop for CaptureHandle {
 fn emit_records(emitted: Vec<Record>, has_device: bool, shared: &CaptureShared) {
     if !emitted.is_empty() && has_device {
         let redacted: Vec<Record> = emitted.iter().map(redact_record).collect();
+        for app in redacted.iter().filter_map(|record| record.context.as_ref()?.app.as_deref()) {
+            shared.remember_app(app);
+        }
         let _ = shared.on_records.send(redacted);
     }
 }
@@ -215,6 +240,7 @@ pub(crate) fn apply_session_event(
     match event {
         SessionEvent::Locked => {
             session.locked = true;
+            shared.breaks.fetch_add(1, Ordering::SeqCst);
             shared
                 .session_inactive
                 .store(session.is_inactive(), Ordering::SeqCst);
@@ -229,6 +255,7 @@ pub(crate) fn apply_session_event(
         }
         SessionEvent::Suspended => {
             session.suspended = true;
+            shared.breaks.fetch_add(1, Ordering::SeqCst);
             shared
                 .session_inactive
                 .store(session.is_inactive(), Ordering::SeqCst);
@@ -247,7 +274,7 @@ pub(crate) fn apply_session_event(
 /// Sample foreground activity only when recording is active (not paused, screen enabled,
 /// session unlocked/awake, and user not idle). Never invokes `read_window` when paused,
 /// disabled, locked, suspended, or idle. Returns the window to read text from when there is one.
-#[cfg(any(windows, test))]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sample_tick<FI, FW>(
     segmenter: &mut Segmenter,
@@ -263,12 +290,70 @@ where
     FI: FnOnce() -> i64,
     FW: FnOnce() -> Option<WindowSample>,
 {
+    sample_with_urls(segmenter, has_device, shared, session, now_ms, idle_limit_ms, read_idle, read_window, |_, _| None)
+}
+
+/// The addresses of the pages in the browser in front. Looking them up keeps the browser and the capture thread busy,
+/// so while the title stays the same they are only looked up again now and then.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct PageAddresses {
+    window: (isize, String),
+    urls: Option<Vec<String>>,
+    failures: i64,
+    looked_ms: i64,
+}
+
+#[cfg(any(windows, test))]
+impl PageAddresses {
+    const KEEP_MS: i64 = 10_000;
+
+    fn get(
+        &mut self,
+        window: &WindowSample,
+        fresh: bool,
+        now_ms: i64,
+        look: impl FnOnce() -> Option<Vec<String>>,
+    ) -> Option<Vec<String>> {
+        let window = (window.hwnd, window.title.clone());
+        if window != self.window {
+            *self = Self { window, ..Self::default() };
+        } else if !fresh {
+            // A page that is still opening has no address yet. Some browsers never tell it.
+            let keep = if self.urls.is_some() { Self::KEEP_MS } else { (1_500 * self.failures).min(30_000) };
+            if (0..keep).contains(&(now_ms - self.looked_ms)) {
+                return self.urls.clone();
+            }
+        }
+        self.urls = look();
+        self.failures = if self.urls.is_some() { 0 } else { self.failures + 1 };
+        self.looked_ms = now_ms;
+        self.urls.clone()
+    }
+}
+
+/// `browser_urls` is told whether the addresses must be looked up now: an excluded website is never recorded on the
+/// word of an earlier look.
+#[cfg(any(windows, test))]
+#[allow(clippy::too_many_arguments)]
+fn sample_with_urls(
+    segmenter: &mut Segmenter,
+    has_device: &mut bool,
+    shared: &CaptureShared,
+    session: &SessionState,
+    now_ms: i64,
+    idle_limit_ms: i64,
+    read_idle: impl FnOnce() -> i64,
+    read_window: impl FnOnce() -> Option<WindowSample>,
+    browser_urls: impl FnOnce(&WindowSample, bool) -> Option<Vec<String>>,
+) -> Option<ReadTarget> {
     ensure_device(segmenter, has_device, shared);
 
     let paused = shared.paused.load(Ordering::SeqCst);
     let enabled = shared.screen_enabled.load(Ordering::SeqCst);
 
-    if paused || !enabled || session.is_inactive() {
+    let rules = crate::config::load_exclusions(&shared.data_dir);
+    if paused || !enabled || session.is_inactive() || rules.is_none() {
         let emitted = segmenter.flush();
         emit_records(emitted, *has_device, shared);
         return None;
@@ -281,14 +366,24 @@ where
         return None;
     }
 
+    let rules = rules.expect("unreadable exclusions stop capture above");
     let mut target = None;
     let emitted = if let Some(window) = read_window() {
-        if policy::should_skip_with_cmdline(
+        // Leaving Tacit should resume the same activity without treating its window as a switch.
+        if window.pid == std::process::id() {
+            return None;
+        }
+        let skipped = rules.blocks_app(&window.app) || policy::should_skip_with_cmdline(
             &window.app,
             &window.title,
             window.cmdline.as_deref(),
             &[],
-        ) {
+        );
+        let browser = !skipped && policy::is_browser_app(&window.app);
+        let urls = browser.then(|| browser_urls(&window, rules.hides_sites())).flatten();
+        if skipped || (browser && rules.hides_sites() && urls.as_ref().is_none_or(|urls| {
+            urls.is_empty() || urls.iter().any(|url| rules.blocks_site(Some(url)))
+        })) || crate::config::load_exclusions(&shared.data_dir).as_ref() != Some(&rules) {
             segmenter.flush()
         } else {
             let observation = Observation::new(
@@ -297,8 +392,8 @@ where
                 window.app_name,
                 window.title.clone(),
             )
-            .with_hwnd(window.hwnd);
-            let key = observation.key();
+            .with_hwnd(window.hwnd)
+            .with_url(urls.and_then(|urls| urls.into_iter().next()));
             let emitted = segmenter.observe(observation);
             if keeps_text(&window.app) && !policy::is_remote_display_app(&window.app) {
                 if let Some(generation) = segmenter.current_generation() {
@@ -308,7 +403,7 @@ where
                         pid: window.pid,
                         app: window.app,
                         title: window.title,
-                        key,
+                        key: segmenter.current_key().unwrap_or_default().to_owned(),
                     });
                 }
             }
@@ -449,6 +544,7 @@ mod win_impl {
         segmenter: Segmenter,
         has_device: bool,
         friendly_cache: HashMap<String, String>,
+        pages: PageAddresses,
         text: TextReader,
     }
 
@@ -489,7 +585,8 @@ mod win_impl {
                     && !self.shared.session_inactive.load(Ordering::SeqCst)
                     && !locked_now
                     && idle_ms < IDLE_LIMIT_MS;
-                if !recording {
+                // Nothing that was read before a rule changed is kept.
+                if !recording || crate::config::load_exclusions(&self.shared.data_dir).as_ref() != Some(&result.rules) {
                     continue;
                 }
                 self.text
@@ -785,6 +882,7 @@ mod win_impl {
                 segmenter,
                 has_device,
                 friendly_cache: HashMap::new(),
+                pages: PageAddresses::default(),
                 text: TextReader {
                     worker,
                     planner: ReadPlanner::default(),
@@ -917,7 +1015,8 @@ mod win_impl {
             }
             let now_ms = chrono::Utc::now().timestamp_millis();
             let cache = &mut state.friendly_cache;
-            let target = sample_tick(
+            let pages = &mut state.pages;
+            let target = sample_with_urls(
                 &mut state.segmenter,
                 &mut state.has_device,
                 &state.shared,
@@ -926,6 +1025,9 @@ mod win_impl {
                 IDLE_LIMIT_MS,
                 current_idle_ms,
                 || foreground_window_info(cache),
+                |window, fresh| pages.get(window, fresh, now_ms, || {
+                    crate::screen_text::worker::foreground_browser_urls(window.hwnd, &window.title)
+                }),
             );
             if let Some(target) = target {
                 state.request_text(target, now_ms);
@@ -1122,7 +1224,7 @@ mod win_impl {
     fn extract_exe_name(exe_path: &str) -> Option<String> {
         Path::new(exe_path)
             .file_name()
-            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+            .map(|n| n.to_string_lossy().to_lowercase())
     }
 
     fn to_wide_null(s: &str) -> Vec<u16> {
@@ -1241,6 +1343,7 @@ mod win_impl {
                 segmenter: Segmenter::new("win-text0002", SegmenterConfig::default()),
                 has_device: true,
                 friendly_cache: HashMap::new(),
+                pages: PageAddresses::default(),
                 text: TextReader {
                     // The system foreground is never the test's fixed window, so requests are dropped.
                     worker: TextWorker::start(Arc::clone(shared), Arc::new(|_| {}), Arc::new(|| 0)),
@@ -1262,6 +1365,7 @@ mod win_impl {
                 },
                 truncated: false,
                 ms: 5,
+                rules: Default::default(),
             }
         }
 
@@ -1356,6 +1460,131 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use tempfile::tempdir;
+
+    #[test]
+    fn tacits_own_window_does_not_record_or_interrupt_current_activity() {
+        let dir = tempdir().unwrap();
+        let data = dir.path();
+        std::fs::write(data.join("windows-device.json"), r#"{"device":"win-cap00001"}"#).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let shared = CaptureShared::new(data.into(), tx, true, true);
+        let mut has_device = false;
+        let mut segmenter = Segmenter::new("win-cap00001", SegmenterConfig::default());
+        let session = SessionState::default();
+        let own_pid = std::process::id();
+        let mut tick = |now, app: &str, hwnd, pid| sample_with_urls(
+            &mut segmenter, &mut has_device, &shared, &session, now, 120_000, || 0,
+            || Some(WindowSample {
+                app: app.into(), app_name: app.into(), title: "Fictional example".into(),
+                cmdline: None, hwnd, pid,
+            }),
+            |_, _| None,
+        );
+        assert!(tick(1_000, "tacit.exe", 2, own_pid).is_none());
+        let first = tick(2_000, "notepad.exe", 1, own_pid + 1).unwrap();
+        assert!(tick(12_000, "tacit.exe", 2, own_pid).is_none());
+        assert!(tick(28_000, "tacit.exe", 2, own_pid).is_none());
+        let resumed = tick(32_000, "notepad.exe", 1, own_pid + 1).unwrap();
+
+        assert_eq!(first.generation, resumed.generation);
+        emit_records(segmenter.flush(), has_device, &shared);
+        let records = rx.try_recv().unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(rx.try_recv().is_err());
+        assert_eq!(shared.recent_apps(), ["notepad.exe"]);
+    }
+
+    #[test]
+    fn excluded_windows_never_open_segments_or_request_text_even_after_restart() {
+        use crate::config::{load_exclusions, save_exclusions};
+        use crate::exclusions::Kind;
+        let dir = tempdir().unwrap();
+        let data = dir.path();
+        std::fs::write(data.join("windows-device.json"), r#"{"device":"win-cap00001"}"#).unwrap();
+        let mut rules = load_exclusions(data).unwrap();
+        rules.set(Kind::App, "Drafts.exe", true, 1).unwrap();
+        rules.set(Kind::Site, "https://private.example/path", true, 1).unwrap();
+        save_exclusions(data, &rules).unwrap();
+
+        for broken in [false, true] {
+            if broken {
+                std::fs::write(data.join(crate::config::COLLECTOR_FILE), "{invalid").unwrap();
+            }
+            for (app, url) in [("drafts.exe", None), ("msedge.exe", Some("https://sub.private.example/")), ("msedge.exe", None)] {
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+                let shared = CaptureShared::new(data.into(), tx, true, true);
+                let mut has_device = false;
+                let mut segmenter = Segmenter::new("win-cap00001", SegmenterConfig::default());
+                let session = SessionState::default();
+                let window = || Some(WindowSample {
+                    app: app.into(), app_name: app.into(), title: "Confidential example".into(),
+                    cmdline: None, hwnd: 1, pid: 2,
+                });
+                for now in [1_000, 20_000] {
+                    let target = sample_with_urls(&mut segmenter, &mut has_device, &shared, &session, now, 120_000,
+                        || 0, window, |_, fresh| url.filter(|_| fresh).map(|url| vec![url.to_owned()]));
+                    assert!(target.is_none());
+                }
+                assert!(segmenter.flush().is_empty());
+                assert!(rx.try_recv().is_err());
+                assert!(shared.recent_apps().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn page_addresses_are_looked_up_again_only_when_needed() {
+        let sample = |title: &str| WindowSample {
+            app: "msedge.exe".into(), app_name: "Microsoft Edge".into(), title: title.into(),
+            cmdline: None, hwnd: 1, pid: 2,
+        };
+        let mut pages = PageAddresses::default();
+        let mut looks = Vec::new();
+        let mut get = |title: &str, fresh: bool, now: i64, found: Option<&str>| {
+            pages.get(&sample(title), fresh, now, || {
+                looks.push(now);
+                found.map(|url| vec![url.to_owned()])
+            })
+        };
+        let (page, other) = ("https://example.net/a", "https://example.net/b");
+        assert_eq!(get("A", false, 0, Some(page)), Some(vec![page.to_owned()]));
+        assert_eq!(get("A", false, 9_000, Some(other)), Some(vec![page.to_owned()]));
+        // While a website is excluded, only what the window shows now counts.
+        assert_eq!(get("A", true, 9_500, None), None);
+        assert_eq!(get("A", false, 10_000, Some(page)), None);
+        assert_eq!(get("A", false, 12_000, Some(page)), Some(vec![page.to_owned()]));
+        assert_eq!(get("A", false, 23_000, Some(other)), Some(vec![other.to_owned()]));
+        assert_eq!(get("B", false, 24_000, None), None);
+        for now in (26_000..=90_000).step_by(2_000) {
+            assert_eq!(get("B", false, now, None), None);
+        }
+        assert_eq!(looks[..6], [0, 9_500, 12_000, 23_000, 24_000, 26_000]);
+        assert!(looks.len() <= 14, "{looks:?}");
+    }
+
+    #[test]
+    fn other_pages_keep_their_text_while_a_website_is_excluded() {
+        use crate::config::{load_exclusions, save_exclusions};
+        let dir = tempdir().unwrap();
+        std::fs::write(dir.path().join("windows-device.json"), r#"{"device":"win-cap00002"}"#).unwrap();
+        let mut rules = load_exclusions(dir.path()).unwrap();
+        rules.set(crate::exclusions::Kind::Site, "private.example", true, 1).unwrap();
+        save_exclusions(dir.path(), &rules).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let shared = CaptureShared::new(dir.path().into(), tx, true, true);
+        let mut segmenter = Segmenter::new("win-cap00002", SegmenterConfig::default());
+        let mut read = |urls: &[&str]| sample_with_urls(
+            &mut segmenter, &mut false, &shared, &SessionState::default(), 1_000, 120_000, || 0,
+            || Some(WindowSample {
+                app: "msedge.exe".into(), app_name: "Microsoft Edge".into(), title: "Example page".into(),
+                cmdline: None, hwnd: 1, pid: 2,
+            }),
+            |_, _| Some(urls.iter().map(|url| url.to_string()).collect()),
+        );
+        assert!(read(&["https://example.net/"]).is_some());
+        // Two pages side by side: the window title may belong to either.
+        assert!(read(&["https://example.net/", "https://private.example/"]).is_none());
+    }
 
     #[test]
     fn paused_and_private_windows_flush_without_recording() {
@@ -1722,7 +1951,6 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn win32_metadata_record_uploads_over_http_ingest() {
-        use crate::locale::Lang;
         use crate::uploader::Uploader;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
@@ -1812,7 +2040,7 @@ mod tests {
         );
 
         let batch = rx.try_recv().expect("notepad segment emitted");
-        let uploader = Uploader::new(dir.path().to_path_buf(), Lang::En, prx);
+        let uploader = Uploader::new(dir.path().to_path_buf(), prx);
         uploader.enqueue(batch).await;
         uploader.flush().await;
 

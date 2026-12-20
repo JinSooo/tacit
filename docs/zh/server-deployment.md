@@ -1,10 +1,10 @@
-<!-- source: docs/server-deployment.md @ de4a0e61daaa28a0235704ed530aab5701722008 -->
+<!-- source: docs/server-deployment.md @ f7af020c9ccd620735d6446f1e940c8d1d9b3379 -->
 
 [English](../server-deployment.md) | 简体中文
 
 # Tacit 后台服务独立部署指南
 
-本文档说明如何把 Tacit 后台服务单独部署在自己的 Linux 服务器或装了 Docker 的电脑上（24 小时在线），再由 Mac、Windows 和 Android 设备经加密协议连接。在 Windows 电脑上用 Docker 运行服务端见[第 7 节](#7-windows-电脑docker-desktop)。要把 Windows 桌面客户端连到这台服务器，见 [Windows 配对指南](windows.md)。
+本文档说明如何把 Tacit 后台服务单独部署在自己的 Linux 服务器或装了 Docker 的电脑上（24 小时在线），再由 Mac、Windows 和 Android 设备经加密协议连接。在 Windows 电脑上用 Docker 运行服务端见[第 7 节](#7-windows-电脑docker-desktop)。要把 Windows 版 Tacit 连到这台服务器，见 [Windows 配对指南](windows.md)。
 
 独立部署模式下（`RA_HUB_MODE=server`，非 macOS 系统默认启用）：
 
@@ -133,7 +133,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts pair --role admin --address http://
 
 不加 `--address` 时，邀请里只有容器自己看到的地址（如 `172.17.0.3`），设备连不上。
 
-命令会输出一条一次性的 `tacit://pair?d=...` 配对链接（`admin` 邀请 **5 分钟**内有效；`collect` 和 `view` 邀请 10 分钟内有效）。在 Mac 上打开 Tacit，在 **设置 › 设备 › 使用邀请链接** 里粘贴这条链接，按向导完成切换，这台 Mac 即成为管理设备。
+命令会输出一条一次性的 `tacit://pair?d=...` 配对链接（`admin` 邀请 **5 分钟**内有效；`collect` 和 `view` 邀请 10 分钟内有效）。在 Mac 或 Windows 电脑上打开 Tacit，在 **设置 › 设备 › 使用邀请链接** 里粘贴这条链接，按向导完成切换，这台电脑即成为管理设备。
 
 如果希望配对时同时开通或附带中转信箱，可加 `--relay` 参数：
 
@@ -161,6 +161,30 @@ docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force
 ---
 
 ## 6. 从旧 Mac 后台迁移到服务器
+
+### 在两台电脑之间交接共享中枢
+
+Mac、Windows 或服务器上的共享中枢换机时，两端使用同一个带 `hub-move` 的版本。先停掉两端的应用、后台、自动重启和整理任务，完成或取消正在预览的单段删除。保留原安装和密钥。接收端要有**空的数据目录**和可用的独立密钥存储。Mac 钥匙串里已有不同的数据库密钥时会拒绝交接，保留原密钥。
+
+在对应电脑的仓库根目录逐步执行。把 `OLD` 和 `NEW` 换成各自的数据目录。为 `BUNDLE` 和 `KEY` 分别指定尚不存在的路径，父目录要已存在、互相独立且在两个数据目录之外。备份含**私密记录**，同时拿到包和密钥的人可以读库。分开传送，只给当前用户访问。服务器还需配置自己长期使用的 `RA_MASTER_KEY_FILE`。
+
+```sh
+bun hub/src/cli.ts hub-move prepare  --data-dir OLD --bundle BUNDLE --key-file KEY
+bun hub/src/cli.ts hub-move stage    --data-dir NEW --bundle BUNDLE --key-file KEY
+bun hub/src/cli.ts hub-move release  --data-dir OLD --bundle BUNDLE --key-file KEY
+bun hub/src/cli.ts hub-move activate --data-dir NEW --bundle BUNDLE --key-file KEY
+```
+
+1. 旧机执行 `prepare`，生成并校验备份，创建交接密钥，锁住旧库。把整个包复制到新机，另行传送密钥。
+2. 新机执行 `stage`，验证并暂存新库。核对返回的记录数，只把新机包里的 `ready.json` 复制回旧机原包。
+3. 旧机执行 `release`，**旧库从此封存**。把 `released.json` 复制回新机的包，保留新机暂存目录。
+4. 新机执行 `activate`，安装核验过的数据库。只启动新中枢，检查时区，按需更新设备地址，核对搜索、删除与权限，重新配置模型。远端设备登记保留。本机工具凭据、未用邀请、模型密钥和录音留在原地。
+
+用 `bun hub/src/cli.ts hub-move status --data-dir OLD` 查状态，新机换成 `NEW`。旧机仍是 `prepared` 时，可用 `bun hub/src/cli.ts hub-move cancel --data-dir OLD --bundle BUNDLE` 取消这次交接并解锁旧库。已经 `released` 时，用原包、原密钥和同一新机暂存目录重试中断的步骤。两端都必须遵守封存标记，切勿删锁、用旧版程序打开封存库或克隆暂存目录。
+
+### 单独恢复数据库
+
+下面的旧流程仅用于单独恢复数据库，不能迁移共享中枢身份。
 
 如果想保留原有 Mac 上的全部记录和整理结果，按以下顺序操作（顺序不可颠倒）：
 
@@ -236,7 +260,7 @@ Windows 10/11 可以用 Docker Desktop（WSL 2 后端）运行同一个镜像。
    docker run --rm -v tacit-key:/key:ro --entrypoint cat tacit-hub:local /key/master.key
    ```
 
-4. 用这台电脑的局域网或 Tailscale 地址生成管理邀请，到 Mac 上粘贴（同第 4 节）：
+4. 用这台电脑的局域网或 Tailscale 地址生成管理邀请，到 Mac 或 Windows 电脑上的 Tacit 粘贴（同第 4 节）：
 
    ```powershell
    docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824

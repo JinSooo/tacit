@@ -2,7 +2,7 @@ import type { Lang } from "../../../packages/i18n/language.ts";
 import { conversationsIn, groupSummaryLines, selfSummarizingDevices, speakerNamer, storedSummarySnapshot, summaryInputRevisions,
   summaryState, type ConversationGroup } from "../conversations.ts";
 import type { HubDB } from "../db.ts";
-import { AUDIO_SOURCES, isLocalMacAudio } from "../record-sources.ts";
+import { AUDIO_SOURCES, isLocalAudio } from "../record-sources.ts";
 import { redactString } from "../redact.ts";
 import { skeletonMaterial } from "./material.ts";
 import { daySchema, fitSentences } from "./prompts.ts";
@@ -32,9 +32,9 @@ export function conversationReview(hub: HubDB, start: number, end: number, now: 
         description: fitSentences(line(saved.summary.summary), lang, descriptionLimit, 2) ?? "" };
     }
     if (now - group.end_ms >= SUMMARY_WAIT_MS || !summaryInputRevisions(hub, group)) return;
-    // Only wait for a writer that exists: this Mac for its own recordings, a phone only while its summaries are on.
+    // Only wait for a writer that exists: this computer for its own recordings, a phone only while its summaries are on.
     phones ??= selfSummarizingDevices(hub);
-    if (source === "android.audio" ? !group.device || !phones.has(group.device) : !isLocalMacAudio(hub, group.record_ids)) return;
+    if (source === "android.audio" ? !group.device || !phones.has(group.device) : !isLocalAudio(hub, group.record_ids)) return;
     namer ??= speakerNamer(hub);
     const turns = groupSummaryLines(hub, group, namer());
     if (summaryState(group, turns, null) === "waiting" && !failed(group, turns)) return "waiting";

@@ -71,28 +71,36 @@ impl Resampler {
     /// Feeds input at the original rate and returns the 16 kHz samples that are now complete.
     pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
         self.buf.extend_from_slice(input);
-        let taps = 2 * self.half;
         let have_end = self.base + self.buf.len() as u64; // exclusive absolute index
         let mut out = Vec::with_capacity(input.len() * self.q as usize / self.p as usize + 1);
-        loop {
-            let center = self.next_out * self.p; // in 1/q input samples
-            let n0 = center / self.q;
-            let phase = (center % self.q) as usize;
-            // Needs inputs n0 - half + 1 ..= n0 + half
-            if n0 + self.half as u64 + 1 > have_end {
-                break;
+        if self.buf.iter().all(|&sample| sample == 0.0) {
+            // With no signal in the filter history, advance the clock without convolution.
+            let limit = have_end.saturating_sub(self.half as u64);
+            let next = (limit * self.q).div_ceil(self.p);
+            out.resize(next.saturating_sub(self.next_out) as usize, 0.0);
+            self.next_out = self.next_out.max(next);
+        } else {
+            let taps = 2 * self.half;
+            loop {
+                let center = self.next_out * self.p; // in 1/q input samples
+                let n0 = center / self.q;
+                let phase = (center % self.q) as usize;
+                // Needs inputs n0 - half + 1 ..= n0 + half
+                if n0 + self.half as u64 + 1 > have_end {
+                    break;
+                }
+                let first = n0 as i64 - self.half as i64 + 1;
+                let row = &self.table[phase * taps..(phase + 1) * taps];
+                let mut acc = 0.0f32;
+                for (j, &h) in row.iter().enumerate() {
+                    let idx = first + j as i64;
+                    if idx >= self.base as i64 {
+                        acc += h * self.buf[(idx - self.base as i64) as usize];
+                    } // before the stream start: zeros
+                }
+                out.push(acc);
+                self.next_out += 1;
             }
-            let first = n0 as i64 - self.half as i64 + 1;
-            let row = &self.table[phase * taps..(phase + 1) * taps];
-            let mut acc = 0.0f32;
-            for (j, &h) in row.iter().enumerate() {
-                let idx = first + j as i64;
-                if idx >= self.base as i64 {
-                    acc += h * self.buf[(idx - self.base as i64) as usize];
-                } // before the stream start: zeros
-            }
-            out.push(acc);
-            self.next_out += 1;
         }
         // Drop input no longer needed.
         let next_center = self.next_out * self.p / self.q;
@@ -156,6 +164,18 @@ mod tests {
         // 44.1 kHz (non-integer ratio)
         let t441 = run(44_100, &sine(44_100, 1_000.0, 1.0, 0.5), 441);
         assert!((rms(&t441[4000..12_000]) - 0.5 / 2f64.sqrt()).abs() < 0.01);
+    }
+
+    #[test]
+    fn zero_packets_leave_the_next_sound_on_the_same_clock() {
+        let rate = 44_100;
+        let mut signal = vec![0.0; 105_337];
+        signal.extend(sine(rate, 800.0, 0.25, 0.8));
+        let single_packet = run(rate, &signal, signal.len());
+        let small_packets = run(rate, &signal, 441);
+        assert_eq!(single_packet, small_packets);
+        assert!(small_packets[..38_200].iter().all(|&sample| sample == 0.0));
+        assert!(small_packets[38_200..].iter().any(|&sample| sample > 0.5));
     }
 
     #[test]

@@ -86,6 +86,7 @@ const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   ["devices.pairing.create", { method: "POST", path: "/v1/settings/devices/pairing", body: ["role", "viewer"], relayLock: true }],
   ["devices.pairing.cancel", { method: "DELETE", path: "/v1/settings/devices/pairing", relayLock: true }],
   ["devices.remove", { method: "DELETE", path: "/v1/settings/devices/:id", params: { id: device }, native: true, relayLock: true }],
+  ["devices.rename", { method: "PUT", path: "/v1/settings/devices/:id/name", params: { id: device }, body: ["name"], native: true, relayLock: true }],
   ["devices.role.update", { method: "PUT", path: "/v1/settings/devices/:id/role", params: { id: device }, body: ["role", "manage_shared"], native: true, relayLock: true }],
 ]);
 

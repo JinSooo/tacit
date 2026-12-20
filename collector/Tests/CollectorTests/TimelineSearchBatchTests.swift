@@ -145,4 +145,125 @@ struct TimelineSearchBatchTests {
         timeline: { _ in throw HubError(status: 503) }, records: { _ in throw CancellationError() })
     }
   }
+
+  @Test func projectTimelineAdvancesPastEmptyPagesAndKeepsOnlyMatchingSegments() async throws {
+    let source = ProjectSearchStub.dataSource()
+    let page = try await Batch.segmentPage("lantern", filter: .init(project: "garden"), cursor: nil, using: source)
+    #expect(page.days.map(\.date) == ["2026-05-08"])
+    #expect(page.days.flatMap(\.items).map(\.id) == ["garden-segment"])
+    #expect(page.nextCursor == "2026-05-08")
+    let last = try await Batch.segmentPage("lantern", filter: .init(project: "garden"), cursor: page.nextCursor, using: source)
+    #expect(last.days.isEmpty)
+    #expect(last.nextCursor == nil)
+  }
+
+  @Test func projectRecordsAdvanceAndUseTheDayOfACorrectionsOriginal() async throws {
+    let source = ProjectSearchStub.dataSource()
+    let filter = TimelineSearchReading.Filter(project: "garden")
+    let page = try await Batch.recordPage("", filter: filter, cursor: nil, using: source)
+    #expect(page.records.map(\.id) == ["lantern-correction", "bench"])
+    #expect(page.nextCursor == "end")
+    let last = try await Batch.recordPage("", filter: filter, cursor: page.nextCursor, using: source)
+    #expect(last.records.isEmpty)
+    #expect(last.nextCursor == nil)
+  }
+
+  @Test func projectMarkedQuotesUseTheOriginalRecordIDAndSkipEmptyPages() async throws {
+    let source = ProjectSearchStub.dataSource()
+    let page = try await Batch.quoteMarkPage(project: "garden", cursor: nil, using: source) { cursor in
+      try await source.api.quoteMarks(query: "", bounds: .init(), cursor: cursor, binding: .local)
+    }
+    #expect(page.marks.map(\.id) == ["garden-quote"])
+    #expect(page.nextCursor == nil)
+  }
+}
+
+private final class ProjectSearchStub: URLProtocol, @unchecked Sendable {
+  static func dataSource() -> HTTPViewerDataSource {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [Self.self]
+    return HTTPViewerDataSource(api: HubAPI(base: { URL(string: "http://project-search.invalid")! }, token: { "fixture" },
+                                            configuration: configuration, busyRetryDelays: []), calendar: .current)
+  }
+
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+
+  override func startLoading() {
+    guard let url = request.url else { return }
+    let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    func parameter(_ name: String) -> String? { query.first(where: { $0.name == name })?.value }
+    let body: String?
+    switch url.path {
+    case "/v1/timeline":
+      switch parameter("before") {
+      case nil:
+        body = Self.timeline(date: "2026-05-09", items: [Self.item("other-first", project: "shed")], next: "2026-05-09")
+      case "2026-05-09":
+        body = Self.timeline(date: "2026-05-08", items: [Self.item("garden-segment", project: "garden"),
+                                                        Self.item("other-segment", project: "shed")], next: "2026-05-08")
+      default:
+        body = #"{"days":[],"next_cursor":null}"#
+      }
+    case "/v1/records":
+      let cursor = parameter("cursor")
+      let outside = Self.record("shed-note", date: "2026-05-08")
+      if cursor == "older" {
+        let correction = Self.record("lantern-correction", date: "2026-05-12", corrects: "lantern")
+        let member = Self.record("bench", date: "2026-05-08")
+        body = #"{"records":[\#(correction),\#(member),\#(outside)],"next_cursor":"end"}"#
+      } else {
+        let next = cursor == "end" ? "end" : "older"
+        body = #"{"records":[\#(outside)],"next_cursor":"\#(next)"}"#
+      }
+    case "/v1/records/lantern":
+      body = Self.record("lantern", date: "2026-05-08")
+    case "/v1/history/segments":
+      let from = parameter("from").flatMap(ViewerTime.parse)
+      let day = from.map { TimelineDay.key($0) }
+      body = day == "2026-05-08" ? """
+        {"segments":[
+          {"id":"garden-group","kind":"thread","start_ms":0,"end_ms":0,"active_seconds":0,"apps":[],"private":0,
+           "thread":{"id":"garden-thread","title":"Garden notes","project_id":"garden"},"record_ids":["lantern","bench"]},
+          {"id":"shed-group","kind":"thread","start_ms":0,"end_ms":0,"active_seconds":0,"apps":[],"private":0,
+           "thread":{"id":"shed-thread","title":"Shed notes","project_id":"shed"},"record_ids":["shed-note"]}
+        ]}
+        """ : #"{"segments":[]}"#
+    case "/v1/quote-marks":
+      let start = Self.start("2026-05-08")
+      if parameter("cursor") == nil {
+        body = #"{"marks":[{"id":"shed-quote","record_id":"shed-note","version_id":"shed-note","source":"manual.note","t_start":"\#(start)","text":"shed","start":0,"end":4}],"next_cursor":"garden-mark"}"#
+      } else {
+        body = #"{"marks":[{"id":"garden-quote","record_id":"lantern","version_id":"lantern-correction","source":"manual.note","t_start":"\#(start)","text":"lamp","start":0,"end":4}],"next_cursor":null}"#
+      }
+    default: body = nil
+    }
+    let response = HTTPURLResponse(url: url, statusCode: body == nil ? 404 : 200, httpVersion: nil, headerFields: nil)!
+    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: Data((body ?? "{}").utf8))
+    client?.urlProtocolDidFinishLoading(self)
+  }
+
+  private static func item(_ id: String, project: String) -> String {
+    """
+    {"id":"\(id)","project_id":"\(project)","title":"Lantern","description":"",
+     "t_start":"2026-05-08T12:00:00Z","t_end":"2026-05-08T12:01:00Z",
+     "active_seconds":60,"sources":["manual.note"],"evidence":[],"record_ids":[]}
+    """
+  }
+
+  private static func timeline(date: String, items: [String], next: String) -> String {
+    #"{"days":[{"date":"\#(date)","items":[\#(items.joined(separator: ","))]}],"next_cursor":"\#(next)"}"#
+  }
+
+  private static func record(_ id: String, date: String, corrects: String? = nil) -> String {
+    let source = corrects == nil ? "manual.note" : "manual.correction"
+    let target = corrects.map { #""\#($0)""# } ?? "null"
+    return #"{"id":"\#(id)","source":"\#(source)","t_start":"\#(start(date))","corrects":\#(target),"body":"Check the garden lantern"}"#
+  }
+
+  private static func start(_ day: String) -> String {
+    DeviceProtocol.formatRFC3339(TimelineDay.date(day)!.addingTimeInterval(12 * 3600))
+  }
 }

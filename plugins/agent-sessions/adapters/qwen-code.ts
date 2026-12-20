@@ -11,14 +11,15 @@ const nonUserSubtypes = new Set([
 ]);
 
 function expandHome(value: string): string {
-  return value === "~" || value.startsWith("~/") ? path.join(os.homedir(), value.slice(1)) : value;
+  return value === "~" || /^~[\\/]/.test(value) ? path.join(os.homedir(), value.slice(1)) : value;
 }
 
 function qwenRoot(): string {
   if (process.env.QWEN_RUNTIME_DIR) return expandHome(process.env.QWEN_RUNTIME_DIR);
   const home = expandHome(process.env.QWEN_HOME || path.join(os.homedir(), ".qwen"));
   try {
-    const { runtimeOutputDir } = JSON.parse(fs.readFileSync(path.join(home, "settings.json"), "utf8"));
+    const settings = JSON.parse(fs.readFileSync(path.join(home, "settings.json"), "utf8").replace(/^\uFEFF/, ""));
+    const runtimeOutputDir = settings?.advanced?.runtimeOutputDir ?? settings?.runtimeOutputDir;
     if (typeof runtimeOutputDir === "string" && runtimeOutputDir) return expandHome(runtimeOutputDir);
   } catch {
     // A missing or invalid setting leaves the default runtime directory in effect.

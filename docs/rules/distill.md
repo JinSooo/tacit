@@ -8,7 +8,7 @@ paths:
   - "collector/Sources/Collector/Viewer/SettingsModels.swift"
   - "collector/Sources/Collector/Viewer/Distill*.swift"
   - "collector/Sources/CollectorCore/ModelUsage.swift"
-  - "windows/src/SettingsModels.tsx"
+  - "windows/src/settings/Models.tsx"
   - "windows/src/model*.ts"
   - "collector/Sources/CollectorCore/CloudTranscription*.swift"
   - "collector/Sources/Collector/Viewer/SettingsTranscription.swift"

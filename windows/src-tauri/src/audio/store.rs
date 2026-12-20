@@ -36,6 +36,8 @@ std::thread_local! {
 pub enum StoreError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("audio recording is busy")]
+    Busy,
     #[error("crypto error")]
     Crypto,
     #[error("metadata error: {0}")]
@@ -47,9 +49,13 @@ pub enum StoreError {
 pub type Key32 = [u8; 32];
 
 /// Private per-conversation files besides `meta.json`.
-pub const PRIVATE_FILES: [&str; 2] = ["speakers.json", super::recovery::REQUEST_FILE];
+const TRANSCRIPT: &str = "pending-transcript.enc";
+pub const PRIVATE_FILES: [&str; 4] = [TRANSCRIPT, "speakers.json", super::recovery::REQUEST_FILE, crate::transcribe::registration::LOCATORS];
 
 fn check_private_name(name: &str) -> Result<(), StoreError> {
+    if [crate::segment_cut::JOURNAL, crate::segment_cut::STATE].contains(&name) {
+        return Ok(());
+    }
     if PRIVATE_FILES.contains(&name) { Ok(()) } else { Err(AudioError::InvalidPath.into()) }
 }
 
@@ -94,7 +100,7 @@ fn seal(key: &Key32, plain: &[u8], aad: &[u8]) -> Result<Vec<u8>, StoreError> {
     Ok(out)
 }
 
-fn open(key: &Key32, combined: &[u8], aad: &[u8]) -> Result<Vec<u8>, StoreError> {
+pub(crate) fn open(key: &Key32, combined: &[u8], aad: &[u8]) -> Result<Vec<u8>, StoreError> {
     if combined.len() < NONCE + TAG {
         return Err(StoreError::Crypto);
     }
@@ -193,6 +199,14 @@ fn recovery_stamp(file: &fs::File) -> Option<RecoveryStamp> {
     })
 }
 
+/// Written once the folder shared by every backend before 0.5 has been assigned to the backend bound at upgrade.
+const ROUTED_AUDIO: &str = ".routed-audio";
+
+fn is_day(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 10 && bytes.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() })
+}
+
 pub struct AudioStore {
     root: PathBuf,
     key: Key32,
@@ -202,12 +216,12 @@ fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| is_redirected(&m))
 }
 
-fn reject_link(path: &Path) -> Result<(), StoreError> {
+pub(crate) fn reject_link(path: &Path) -> Result<(), StoreError> {
     if is_link(path) { Err(AudioError::InvalidPath.into()) } else { Ok(()) }
 }
 
 #[cfg(windows)]
-fn replace_existing_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_existing_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
     use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
@@ -236,7 +250,7 @@ fn replace_existing_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(windows))]
-fn replace_existing_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+pub(crate) fn replace_existing_atomic(tmp: &Path, dst: &Path) -> std::io::Result<()> {
     fs::rename(tmp, dst)
 }
 
@@ -267,9 +281,76 @@ fn atomic_write_in_existing_dir(path: &Path, data: &[u8]) -> std::io::Result<()>
 
 impl AudioStore {
     pub fn open(data_dir: &Path) -> Result<Self, StoreError> {
-        Self::with_key(data_dir, load_or_create_key(data_dir)?)
+        let root = Self::active_root(data_dir)?;
+        Self::open_at(data_dir, root)
     }
 
+    pub(crate) fn root_for(data_dir: &Path, binding: &crate::device::binding::HubBinding) -> PathBuf {
+        match binding.active_remote() {
+            Some(remote) => data_dir.join(&remote.dir).join(format!("audio-generation-{}", binding.generation)),
+            None => data_dir.join("audio"),
+        }
+    }
+
+    /// Before 0.5 every recording shared one folder, whichever backend it was sent to. Like the old send queue, that
+    /// folder belongs to the backend the binding named when this version first started: while that is another
+    /// computer, its recordings move to that computer's folder, so they are transcribed for it, kept for its
+    /// retention and played back while connected to it. A failure leaves them in place; the next start retries.
+    pub(crate) fn assign_legacy_audio(data_dir: &Path) -> std::io::Result<()> {
+        let marker = data_dir.join(ROUTED_AUDIO);
+        if marker.is_file() {
+            return Ok(());
+        }
+        let Ok(binding) = crate::device::binding::read_hub_binding(data_dir) else { return Ok(()) };
+        let legacy = data_dir.join("audio");
+        if binding.active_remote().is_some() && legacy.is_dir() && !is_link(&legacy) {
+            let target = Self::root_for(data_dir, &binding);
+            for day in fs::read_dir(&legacy)? {
+                let day = day?.path();
+                let Some(name) = day.file_name().and_then(std::ffi::OsStr::to_str).filter(|name| is_day(name)) else { continue };
+                if is_link(&day) || !day.is_dir() {
+                    continue;
+                }
+                let destination = target.join(name);
+                if !destination.exists() {
+                    fs::create_dir_all(&target)?;
+                    fs::rename(&day, &destination)?;
+                    continue;
+                }
+                for recording in fs::read_dir(&day)? {
+                    let recording = recording?.path();
+                    let to = destination.join(recording.file_name().ok_or(ErrorKind::InvalidInput)?);
+                    if fs::symlink_metadata(&to).is_ok() {
+                        return Err(ErrorKind::AlreadyExists.into());
+                    }
+                    fs::rename(&recording, to)?;
+                }
+                fs::remove_dir(&day)?;
+            }
+        }
+        atomic_write(&marker, b"")
+    }
+
+    /// The shared folder can no longer hold the active remote's recordings once they were assigned, or when it is gone.
+    pub(crate) fn legacy_audio_settled(data_dir: &Path) -> bool {
+        data_dir.join(ROUTED_AUDIO).is_file()
+            || fs::symlink_metadata(data_dir.join("audio")).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    }
+
+    pub(crate) fn active_root(data_dir: &Path) -> Result<PathBuf, StoreError> {
+        let binding = crate::device::binding::read_hub_binding(data_dir).map_err(|_| AudioError::InvalidPath)?;
+        Ok(Self::root_for(data_dir, &binding))
+    }
+
+    pub(crate) fn open_at(data_dir: &Path, root: PathBuf) -> Result<Self, StoreError> {
+        reject_link(root.parent().ok_or(AudioError::InvalidPath)?)?;
+        reject_link(&root)?;
+        let key = load_or_create_key(data_dir)?;
+        fs::create_dir_all(&root)?;
+        Ok(Self { root, key })
+    }
+
+    #[cfg(test)]
     pub fn with_key(data_dir: &Path, key: Key32) -> Result<Self, StoreError> {
         let root = data_dir.join("audio");
         fs::create_dir_all(&root)?;
@@ -280,22 +361,55 @@ impl AudioStore {
     /// Maintenance can inspect existing audio while recording is off. It must never
     /// create a new key, including when an existing store has lost its key.
     pub(crate) fn open_existing(data_dir: &Path) -> Result<Option<Self>, StoreError> {
-        let root = data_dir.join("audio");
+        let root = Self::active_root(data_dir)?;
+        Self::open_existing_at(data_dir, root)
+    }
+
+    pub(crate) fn open_existing_at(data_dir: &Path, root: PathBuf) -> Result<Option<Self>, StoreError> {
+        reject_link(root.parent().ok_or(AudioError::InvalidPath)?)?;
         match fs::symlink_metadata(&root) {
             Ok(meta) if meta.is_dir() && !is_redirected(&meta) => {}
             Ok(_) => return Err(AudioError::InvalidPath.into()),
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         }
-        if fs::read_dir(&root)?.next().is_none() {
-            return Ok(None);
+        let mut entries = fs::read_dir(&root)?;
+        while let Some(entry) = entries.next().transpose()? {
+            if entry.file_name() != super::sync::STATE_FILE {
+                let key = unseal(&default_cipher(), &fs::read(data_dir.join(KEY_FILE))?)?;
+                return Ok(Some(Self { root, key }));
+            }
         }
-        let key = unseal(&default_cipher(), &fs::read(data_dir.join(KEY_FILE))?)?;
-        Ok(Some(Self { root, key }))
+        Ok(None)
+    }
+
+    pub(crate) fn state_dir<'a>(data_dir: &'a Path, root: &'a Path) -> &'a Path {
+        if root == data_dir.join("audio") { data_dir } else { root }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(crate) fn allows_relisten(&self) -> bool {
+        fs::symlink_metadata(self.root.join(".relisten-disabled")).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    }
+
+    pub(crate) fn set_relisten_allowed(&self, allowed: bool) -> Result<(), StoreError> {
+        if allowed == self.allows_relisten() { return Ok(()); }
+        let path = self.root.join(".relisten-disabled");
+        if allowed { fs::remove_file(path)?; }
+        else { atomic_write_in_existing_dir(&path, b"")?; }
+        Ok(())
+    }
+
+    // The caller holds the worker lock, so a worker cannot restore one of these indices.
+    pub(crate) fn clear_relisten_indices(&self) -> Result<(), StoreError> {
+        for mut meta in self.conversations()?.conversations.into_iter().filter(|meta| meta.relisten.is_some()) {
+            meta.relisten = None;
+            self.update_metadata(&meta)?;
+        }
+        Ok(())
     }
 
     pub fn key(&self) -> &Key32 {
@@ -358,13 +472,13 @@ impl AudioStore {
     }
 
     pub fn conversations(&self) -> Result<Scan, StoreError> {
-        self.scan(None, |_| true)
+        self.scan(None, |_| true, |_| true)
     }
 
     /// Like `conversations`, but reuses the parsed metadata of files that did not change
     /// (same length and modification time), so a periodic inventory does not decrypt everything again.
     pub fn conversations_cached(&self, cache: &mut MetaCache) -> Result<Scan, StoreError> {
-        self.scan(Some(cache), |_| true)
+        self.scan(Some(cache), |_| true, |_| true)
     }
 
     pub(crate) fn conversations_in_range(&self, from: f64, to: f64) -> Result<Scan, StoreError> {
@@ -372,10 +486,23 @@ impl AudioStore {
         // Directory dates use the recorder's time zone. Check adjacent dates if it changed.
         let first = iso_in(from - 86_400.0, &chrono::Utc);
         let last = iso_in(to + 86_400.0, &chrono::Utc);
-        self.scan(None, |day| day >= &first[..10] && day <= &last[..10])
+        self.scan(None, |day| day >= &first[..10] && day <= &last[..10], |_| true)
     }
 
-    fn scan(&self, mut cache: Option<&mut MetaCache>, includes_day: impl Fn(&str) -> bool) -> Result<Scan, StoreError> {
+    pub(crate) fn cut_conversations(&self) -> Result<Scan, StoreError> {
+        self.scan(None, |_| true, |dir| !fs::symlink_metadata(dir.join(crate::segment_cut::STATE))
+            .is_err_and(|err| err.kind() == ErrorKind::NotFound))
+    }
+
+    pub(crate) fn cut_origin(&self, id: &str) -> Result<Option<AudioMetadata>, StoreError> {
+        let mut matches = self.scan(None, |_| true, |dir| dir.file_name().is_some_and(|name| name == id))?.conversations;
+        if matches.len() > 1 { return Err(AudioError::InvalidMetadata.into()); }
+        Ok(matches.pop())
+    }
+
+    fn scan(
+        &self, mut cache: Option<&mut MetaCache>, includes_day: impl Fn(&str) -> bool, includes_dir: impl Fn(&Path) -> bool,
+    ) -> Result<Scan, StoreError> {
         let mut scan = Scan::default();
         let mut seen = std::collections::HashSet::new();
         for day in fs::read_dir(&self.root)? {
@@ -386,7 +513,7 @@ impl AudioStore {
             }
             for dir in fs::read_dir(&day)? {
                 let dir = dir?.path();
-                if is_link(&dir) || !dir.is_dir() {
+                if !includes_dir(&dir) || is_link(&dir) || !dir.is_dir() {
                     continue;
                 }
                 let stamp = fs::metadata(dir.join("meta.json")).ok().map(|m| (m.len(), m.modified().ok()));
@@ -425,14 +552,33 @@ impl AudioStore {
         Ok(())
     }
 
+    pub(crate) fn cut_fenced(&self, meta: &AudioMetadata) -> bool {
+        self.directory(meta).map_or(true, |dir| crate::segment_cut::fenced(self, &dir))
+    }
+
     pub fn read_segment(&self, meta: &AudioMetadata, file: &str) -> Result<Vec<f32>, StoreError> {
+        if self.cut_fenced(meta) { return Err(StoreError::Busy); }
+        if meta.removing_original_audio == Some(true) { return Err(StoreError::Meta(AudioError::InvalidMetadata)); }
         self.validate_file(file)?;
         let path = self.directory(meta)?.join(file);
         reject_link(&path)?;
         decode_segment(&path, &self.key)
     }
 
+    /// Whether the file is there. Reading it can still fail.
+    pub(crate) fn has_segment(&self, meta: &AudioMetadata, file: &str) -> bool {
+        meta.removing_original_audio != Some(true) && !self.cut_fenced(meta) && self.validate_file(file).is_ok()
+            && self.directory(meta).is_ok_and(|dir| fs::symlink_metadata(dir.join(file))
+                .is_ok_and(|info| info.is_file() && !is_redirected(&info)))
+    }
+
     pub(crate) fn recovery_segment(&self, meta: &AudioMetadata, file: &str) -> Result<(String, Vec<f32>), StoreError> {
+        if self.cut_fenced(meta) { return Err(StoreError::Busy); }
+        if meta.removing_original_audio == Some(true) { return Err(StoreError::Meta(AudioError::InvalidMetadata)); }
+        self.cut_mapping_segment(meta, file)
+    }
+
+    pub(crate) fn cut_mapping_segment(&self, meta: &AudioMetadata, file: &str) -> Result<(String, Vec<f32>), StoreError> {
         self.validate_file(file)?;
         let path = self.directory(meta)?.join(file);
         reject_link(&path)?;
@@ -492,9 +638,61 @@ impl AudioStore {
         Ok(())
     }
 
+    pub(crate) fn save_voice(&self, device: &str, raw: &serde_json::Value) -> Result<(), StoreError> {
+        let path = self.root.join("offline-voice.enc");
+        reject_link(&path)?;
+        if !raw["voiceprint"].is_object() {
+            if path.try_exists()? { fs::remove_file(path)?; }
+            return Ok(());
+        }
+        let value = serde_json::json!({
+            "device": device, "voiceprint": { "vector": raw["voiceprint"]["vector"], "threshold": raw["voiceprint"]["threshold"] },
+            "retention_days": raw["retention_days"], "sample_requests": [], "delete_conversations": []
+        });
+        let data = serde_json::to_vec(&value).map_err(|_| StoreError::Crypto)?;
+        atomic_write_in_existing_dir(&path, &seal(&self.key, &data, device.as_bytes())?)?;
+        Ok(())
+    }
+
+    pub(crate) fn offline_voice(&self, device: &str) -> Option<serde_json::Value> {
+        let path = self.root.join("offline-voice.enc");
+        reject_link(&path).ok()?;
+        let data = open(&self.key, &fs::read(path).ok()?, device.as_bytes()).ok()?;
+        let row: serde_json::Value = serde_json::from_slice(&data).ok()?;
+        (row["device"] == device).then_some(row)
+    }
+
+    pub(crate) fn preview(&self, meta: &AudioMetadata, device: &str) -> Option<serde_json::Value> {
+        if self.cut_fenced(meta) || !matches!(meta.status, AudioStatus::Closed | AudioStatus::WaitingMe | AudioStatus::Failed) { return None; }
+        let bytes = self.read_private(meta, TRANSCRIPT).ok()??;
+        let row: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        (row["device"] == device && row["id"] == meta.id && row["source"] == "windows.audio" && row["t_start"] == meta.t_start).then_some(row)
+    }
+
+    pub(crate) fn save_preview(&self, meta: &AudioMetadata, record: &crate::record::Record) -> Result<(), StoreError> {
+        let safe = serde_json::json!({
+            "id": record.id, "device": record.device, "source": record.source, "kind": record.kind,
+            "title": record.title, "body": record.body, "t_start": record.t_start, "t_end": record.t_end,
+            "sensitivity": record.sensitivity
+        });
+        self.write_private(meta, TRANSCRIPT, &serde_json::to_vec(&safe).map_err(|_| StoreError::Crypto)?)
+    }
+
+    pub(crate) fn remove_preview(&self, meta: &AudioMetadata) -> Result<(), StoreError> {
+        let path = self.directory(meta)?.join(TRANSCRIPT);
+        reject_link(&path)?;
+        if path.try_exists()? { fs::remove_file(path)?; }
+        Ok(())
+    }
+
     pub fn read_private(&self, meta: &AudioMetadata, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
         check_private_name(name)?;
-        let path = self.directory(meta)?.join(name);
+        self.read_private_at(&self.directory(meta)?, name)
+    }
+
+    pub(crate) fn read_private_at(&self, dir: &Path, name: &str) -> Result<Option<Vec<u8>>, StoreError> {
+        check_private_name(name)?;
+        let path = dir.join(name);
         reject_link(&path)?;
         let data = match fs::read(&path) {
             Ok(data) => data,
@@ -537,11 +735,11 @@ impl AudioStore {
     pub fn cleanup(
         &self,
         now: UnixSeconds,
-        retention_days: u32,
+        retention: &super::sync::Retention,
         purge_before: Option<UnixSeconds>,
         deleting: &[String],
     ) -> Result<Vec<String>, StoreError> {
-        if retention_days > 365 || !deleting.iter().all(|id| logic::valid_id(id)) {
+        if !retention.is_valid() || !deleting.iter().all(|id| logic::valid_id(id)) {
             return Err(AudioError::InvalidMetadata.into());
         }
         match fs::symlink_metadata(&self.root) {
@@ -576,13 +774,18 @@ impl AudioStore {
                     continue;
                 }
                 let path = dir.path();
+                if crate::segment_cut::fenced(self, &path) {
+                    if let Some(id) = requested { still_open.insert(id.clone()); }
+                    if purge_before.is_some() { purge_error.get_or_insert(StoreError::Busy); }
+                    continue;
+                }
                 let id = match (requested, self.read_metadata(&path)) {
                     (_, Ok(meta)) if meta.status == AudioStatus::Open => {
                         still_open.insert(meta.id);
                         continue;
                     }
                     (Some(_), Ok(meta)) => meta.id,
-                    (None, Ok(meta)) if logic::should_delete(&meta, now, retention_days, purge_before) => meta.id,
+                    (None, Ok(meta)) if logic::should_delete(&meta, now, retention.days(&meta), purge_before, retention.keep_pending()) => meta.id,
                     (Some(_), Err(StoreError::Io(e))) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
                     // The requested id identifies the directory even if metadata is missing or corrupt.
                     (Some(id), Err(_)) => id.clone(),
@@ -640,6 +843,7 @@ impl AudioStore {
 mod tests {
     use super::*;
     use crate::audio::logic::{iso, AudioSegment};
+    use crate::audio::sync::Retention;
     use tempfile::tempdir;
 
     const KEY: Key32 = [7; 32];
@@ -665,6 +869,34 @@ mod tests {
     const B: &str = "01J00000000000000000000002";
     const NOW: f64 = 1_795_000_000.0;
 
+    #[cfg(windows)]
+    #[test]
+    fn native_audio_survives_windows_key_backup_and_cli_restore() {
+        let Some(bun) = std::env::var_os("TACIT_TEST_BUN") else { return };
+        let dir = tempdir().unwrap();
+        let source = dir.path().join("source");
+        let target = dir.path().join("target");
+        let store = AudioStore::open(&source).unwrap();
+        let meta = closed_meta(A, NOW - 2.0, NOW);
+        write_conversation(&store, &meta, &tone(32_000));
+        let original = store.read_segment(&meta, "sys-0001.enc").unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hub/test/fixtures/windows-audio-restore.ts");
+        let status = std::process::Command::new(bun)
+            .arg(fixture)
+            .arg(dir.path())
+            .env("RA_DATA_DIR", &source)
+            .env("RA_SECRET_BACKEND", "dpapi")
+            .env_remove("RA_DB_KEY")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        // Original recordings are copied separately. Never create a new key during verification.
+        fs::rename(source.join("audio"), target.join("audio")).unwrap();
+        let recovered = AudioStore::open_existing(&target).unwrap().unwrap();
+        let metadata = recovered.read_metadata(&recovered.directory(&meta).unwrap()).unwrap();
+        assert!(original == recovered.read_segment(&metadata, "sys-0001.enc").unwrap());
+    }
+
     #[test]
     fn segment_file_is_nonce_ciphertext_tag_and_decodes_to_the_same_length() {
         let dir = tempdir().unwrap();
@@ -687,6 +919,51 @@ mod tests {
         *tampered.last_mut().unwrap() ^= 1;
         fs::write(&path, tampered).unwrap();
         assert!(decode_segment(&path, &KEY).is_err(), "tag must be checked");
+    }
+
+    #[test]
+    fn recordings_from_before_0_5_move_once_to_the_computer_the_upgrade_found_connected() {
+        use crate::device::binding::{write_hub_binding, HubBinding};
+        let dir = tempdir().unwrap();
+        let old = AudioStore::with_key(dir.path(), KEY).unwrap();
+        write_conversation(&old, &closed_meta(A, NOW - 10.0, NOW), &tone(1600));
+        write_conversation(&old, &closed_meta(B, NOW + 86_400.0, NOW + 86_410.0), &tone(1600));
+        fs::write(old.root().join(".relisten-disabled"), b"").unwrap();
+        let key = crate::device::envelope::DeviceKeyPair::generate();
+        let binding = HubBinding::remote_committed(3, key.hub_id(), key.public_key_base64url());
+        write_hub_binding(dir.path(), &binding).unwrap();
+        let target = AudioStore::root_for(dir.path(), &binding);
+        // A day that already exists on the other side is merged recording by recording.
+        let day = closed_meta(A, NOW - 10.0, NOW).day().unwrap();
+        fs::create_dir_all(target.join(&day)).unwrap();
+        assert!(!AudioStore::legacy_audio_settled(dir.path()));
+
+        AudioStore::assign_legacy_audio(dir.path()).unwrap();
+        let remote = AudioStore { root: target, key: KEY };
+        let mut moved: Vec<_> = remote.conversations().unwrap().conversations.into_iter().map(|meta| meta.id).collect();
+        moved.sort();
+        assert_eq!(moved, [A, B]);
+        assert!(old.conversations().unwrap().conversations.is_empty());
+        assert!(old.root().join(".relisten-disabled").exists(), "only recordings move");
+        assert!(AudioStore::legacy_audio_settled(dir.path()));
+
+        // Once assigned, later recordings in this computer's folder stay where they are.
+        write_conversation(&old, &closed_meta(A, NOW - 10.0, NOW), &tone(1600));
+        AudioStore::assign_legacy_audio(dir.path()).unwrap();
+        assert_eq!(old.conversations().unwrap().conversations.len(), 1);
+    }
+
+    #[test]
+    fn an_upgrade_bound_to_this_computer_keeps_its_recordings_and_never_moves_them_later() {
+        use crate::device::binding::{write_hub_binding, HubBinding};
+        let dir = tempdir().unwrap();
+        AudioStore::assign_legacy_audio(dir.path()).unwrap();
+        let local = AudioStore::with_key(dir.path(), KEY).unwrap();
+        write_conversation(&local, &closed_meta(A, NOW - 10.0, NOW), &tone(1600));
+        let key = crate::device::envelope::DeviceKeyPair::generate();
+        write_hub_binding(dir.path(), &HubBinding::remote_committed(1, key.hub_id(), key.public_key_base64url())).unwrap();
+        AudioStore::assign_legacy_audio(dir.path()).unwrap();
+        assert_eq!(local.conversations().unwrap().conversations.len(), 1);
     }
 
     #[test]
@@ -751,20 +1028,20 @@ mod tests {
         store.write_metadata(&open).unwrap();
 
         // retention 0 = keep; nothing deleted
-        assert!(store.cleanup(NOW, 0, None, &[]).unwrap().is_empty());
+        assert!(store.cleanup(NOW, &Retention::keep(0), None, &[]).unwrap().is_empty());
         // 7 days: only the old one
-        assert_eq!(store.cleanup(NOW, 7, None, &[]).unwrap(), vec![A.to_string()]);
+        assert_eq!(store.cleanup(NOW, &Retention::keep(7), None, &[]).unwrap(), vec![A.to_string()]);
         assert!(!store.directory(&old).unwrap().exists());
         assert!(store.directory(&fresh).unwrap().exists());
         // purge "now": every closed conversation, never the open one
-        assert_eq!(store.cleanup(NOW, 0, Some(NOW), &[]).unwrap(), vec![B.to_string()]);
+        assert_eq!(store.cleanup(NOW, &Retention::keep(0), Some(NOW), &[]).unwrap(), vec![B.to_string()]);
         assert!(store.directory(&open).unwrap().exists());
         // asking to delete an open one must not ack it; asking for an unknown one acks it
-        let acked = store.cleanup(NOW, 0, None, &[open.id.clone(), "01J0000000000000000000000Z".into()]).unwrap();
+        let acked = store.cleanup(NOW, &Retention::keep(0), None, &[open.id.clone(), "01J0000000000000000000000Z".into()]).unwrap();
         assert_eq!(acked, vec!["01J0000000000000000000000Z".to_string()]);
         // invalid ids are refused outright
-        assert!(store.cleanup(NOW, 0, None, &["../x".into()]).is_err());
-        assert!(store.cleanup(NOW, 400, None, &[]).is_err());
+        assert!(store.cleanup(NOW, &Retention::keep(0), None, &["../x".into()]).is_err());
+        assert!(store.cleanup(NOW, &Retention::keep(400), None, &[]).is_err());
     }
 
     #[test]
@@ -774,7 +1051,7 @@ mod tests {
         let m = closed_meta(A, NOW - 120.0, NOW - 60.0);
         write_conversation(&store, &m, &tone(1600));
         let day = store.directory(&m).unwrap().parent().unwrap().to_path_buf();
-        assert_eq!(store.cleanup(NOW, 0, None, &[A.into()]).unwrap(), vec![A.to_string()]);
+        assert_eq!(store.cleanup(NOW, &Retention::keep(0), None, &[A.into()]).unwrap(), vec![A.to_string()]);
         assert!(!day.exists());
     }
 
@@ -787,10 +1064,10 @@ mod tests {
         let path = store.directory(&meta).unwrap();
         fs::write(path.join("meta.json"), "corrupt").unwrap();
         assert_eq!(store.conversations().unwrap().unreadable, 1);
-        assert!(store.cleanup(NOW, 0, Some(NOW), &[]).is_err(), "purge cannot verify the end time");
+        assert!(store.cleanup(NOW, &Retention::keep(0), Some(NOW), &[]).is_err(), "purge cannot verify the end time");
         assert!(path.is_dir());
 
-        assert_eq!(store.cleanup(NOW, 0, Some(NOW), &[A.into()]).unwrap(), vec![A.to_string()]);
+        assert_eq!(store.cleanup(NOW, &Retention::keep(0), Some(NOW), &[A.into()]).unwrap(), vec![A.to_string()]);
         assert!(!path.exists(), "an acknowledged deletion must remove the audio");
     }
 
@@ -799,8 +1076,13 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = AudioStore::with_key(dir.path(), KEY).unwrap();
         let mut with_audio = AudioMetadata::with_id(A.into(), NOW - 100.0);
-        with_audio.segments.push(AudioSegment::new("mic-0001.enc".into(), Track::Mic, NOW - 99.0, NOW - 90.0, -30.0));
+        // Version 0.4.0 can leave an open recording with only whole-second clocks.
+        with_audio.segments.push(AudioSegment {
+            file: "mic-0001.enc".into(), track: Track::Mic, t_start: iso(NOW - 99.0),
+            t_end: iso(NOW - 90.0), dbfs: -30.0, sample_start_us: None,
+        });
         store.write_metadata(&with_audio).unwrap();
+        store.write_segment(&with_audio, "mic-0001.enc", &codec::encode(&tone(16_000 * 9)).unwrap()).unwrap();
         let empty = AudioMetadata::with_id(B.into(), NOW - 50.0);
         store.write_metadata(&empty).unwrap();
 
@@ -809,6 +1091,9 @@ mod tests {
         assert_eq!(metas.len(), 1);
         assert_eq!(metas[0].status, AudioStatus::Closed);
         assert_eq!(metas[0].t_end.as_deref(), Some(iso(NOW - 90.0).as_str()));
+        assert!(metas[0].meeting_periods.is_none());
+        assert_eq!(store.read_segment(&metas[0], "mic-0001.enc").unwrap().len(), 16_000 * 9);
+        assert_eq!(store.cleanup(NOW, &Retention::keep(0), Some(NOW), &[]).unwrap(), vec![A.to_string()]);
     }
 
     #[test]
@@ -897,7 +1182,8 @@ mod tests {
             for segment in &meta.segments {
                 let samples = decode_segment(&store.directory(meta).unwrap().join(&segment.file), store.key()).unwrap();
                 let span = logic::parse_time(&segment.t_end).unwrap() - logic::parse_time(&segment.t_start).unwrap();
-                eprintln!("  {} {:?} decodes to {:.2} s, recorded span {:.2} s", segment.file, segment.track, samples.len() as f64 / 16_000.0, span);
+                eprintln!("  {} {:?} {}–{} starts at {:?} us, {} frames, recorded span {:.3} s",
+                    segment.file, segment.track, segment.t_start, segment.t_end, segment.sample_start_us, samples.len(), span);
             }
         }
     }

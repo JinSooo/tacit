@@ -332,7 +332,7 @@ test("HTTP 返回当天及无整理结果的历史草稿，已整理的往日和
   } finally { await server.stop(true); ctx.cleanup(); }
 });
 
-test("合成重日 3200 条记录，生成草稿的 dayView 低于 300 ms", () => {
+test("合成重日 3200 条记录，dayView 在时限内生成草稿", () => {
   const ctx = setup();
   try {
     const store = new DistillStore(ctx.db);
@@ -351,13 +351,15 @@ test("合成重日 3200 条记录，生成草稿的 dayView 低于 300 ms", () =
     const elapsed = performance.now() - started;
     console.info(`dayView 3200 synthetic records: ${elapsed.toFixed(1)} ms (${result.length} drafts)`);
     expect(result.length).toBeGreaterThan(1500);
-    expect(elapsed).toBeLessThan(300);
+    // The Windows runner also measures this path, with headroom for VM scheduling.
+    const budget = process.platform === "win32" ? 1000 : 300;
+    expect(elapsed).toBeLessThan(budget);
     const historicalStarted = performance.now();
     const historical = store.dayView(date, { now: localDayStartAt(now, 1), historicalDrafts: true })?.drafts;
     const historicalElapsed = performance.now() - historicalStarted;
     console.info(`historical dayView 3200 synthetic records: ${historicalElapsed.toFixed(1)} ms (${historical.length} drafts)`);
     expect(historical).toHaveLength(30);
-    expect(historicalElapsed).toBeLessThan(300);
+    expect(historicalElapsed).toBeLessThan(budget);
   } finally { ctx.cleanup(); }
 });
 

@@ -1,0 +1,172 @@
+/* Buttons (docs/ui.md, section 2): `button` is the everyday one, `button primary` the one to press now,
+   `link` takes people somewhere, `quiet` changes the thing in place. Deleting only colors the text. */
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  padding: 0;
+  color: var(--muted);
+  transition: background-color var(--quick), color var(--quick);
+}
+.icon-button:hover:not(:disabled), .icon-button[aria-haspopup][aria-expanded="true"] { background: var(--fill); color: var(--ink); }
+.icon-button[aria-current] { background: var(--selected); }
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 12px;
+  color: var(--ink);
+  background: var(--button);
+  white-space: nowrap;
+  transition: background-color var(--quick);
+}
+.button:hover:not(:disabled) { background: var(--button-hover); }
+.button:active:not(:disabled) { background: var(--pressed); }
+.button.primary { color: var(--on-accent); background: var(--accent); font-weight: 500; }
+.button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 90%, var(--ink)); }
+.button.primary:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 80%, transparent); }
+.button.attention { color: var(--attention); }
+.link, .quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  margin-inline: -6px;
+  text-align: start;
+  transition: color var(--quick), background-color var(--quick);
+}
+.link { color: var(--accent); }
+.quiet { color: var(--muted); }
+.quiet:hover:not(:disabled) { color: var(--ink); }
+:is(.link, .quiet):active:not(:disabled) { background: none; opacity: .7; }
+:is(.link, .quiet).attention, :is(.link, .quiet).attention:hover:not(:disabled) { color: var(--attention); }
+
+/* Older pages still say `text-button`. It reads as a link, and as an everyday button in settings and dialogs. */
+.text-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 8px;
+  color: var(--accent);
+  transition: background-color var(--quick);
+}
+.text-button:hover { background: var(--fill); }
+.text-button.neutral { color: var(--ink); }
+.text-button.attention { color: var(--attention); }
+
+.copy-button[data-copied="true"] { color: var(--accent); }
+.copy-mark { position: relative; display: inline-grid; width: 14px; height: 14px; }
+.copy-mark > svg { grid-area: 1 / 1; transition: opacity var(--quick), scale var(--quick); }
+.copy-mark path { stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; }
+[data-copied="true"] .copy-mark > svg:first-child { opacity: 0; scale: .7; }
+[data-copied="true"] .copy-mark path { stroke-dashoffset: 0; transition: stroke-dashoffset 200ms var(--ease) 60ms; }
+
+.segmented { display: inline-flex; gap: 2px; padding: 2px; background: var(--button); border-radius: var(--control); white-space: nowrap; }
+.segmented button { min-height: 24px; padding: 2px 10px; color: var(--muted); border-radius: 6px; transition: background-color var(--quick), color var(--quick); }
+.segmented button:hover:not([aria-pressed="true"]) { color: var(--ink); }
+.segmented button[aria-pressed="true"] { color: var(--on-selected, var(--ink)); background: var(--raised); box-shadow: 0 1px 2px rgb(0 0 0 / .12); }
+[data-theme="dark"] .segmented button[aria-pressed="true"] { background: var(--pressed); }
+
+.menu {
+  position: fixed;
+  z-index: 20;
+  overflow-y: auto;
+  min-width: 176px;
+  max-width: min(360px, 100vw - 16px);
+  padding: 4px;
+  color: var(--ink);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--group);
+  box-shadow: var(--shadow);
+  font: 400 var(--body)/1.5 var(--sans);
+  outline: 0;
+  animation: menu-in 120ms var(--ease);
+}
+@keyframes menu-in { from { opacity: 0; translate: 0 -2px; } }
+.menu-item { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; padding: 4px 10px; text-align: start; color: var(--ink); }
+.menu-item.attention { color: var(--attention); }
+.menu-item > svg { color: var(--muted); }
+.menu-item.attention > svg { color: inherit; }
+.menu-item:focus { background: var(--fill); outline: 0; }
+.menu-item:active:not(:disabled) { background: var(--selected); }
+.menu-mark { display: inline-grid; width: 14px; color: var(--accent); }
+.menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-hint { margin-inline-start: 24px; color: var(--muted); font-size: var(--caption); }
+.menu-separator { height: 1px; margin: 4px 6px; background: var(--line); }
+.menu-heading { padding: 6px 10px 2px; color: var(--muted); font-size: var(--caption); }
+
+dialog {
+  width: min(440px, 100% - 48px);
+  padding: 24px;
+  background: var(--raised);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: var(--floating);
+  box-shadow: var(--shadow);
+  overflow-wrap: anywhere;
+}
+dialog[open] { animation: menu-in 160ms var(--ease); }
+dialog::backdrop { background: rgb(0 0 0 / .2); }
+.dialog-heading { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.dialog-heading h2, dialog > h2 { line-height: 1.35; }
+dialog p, dialog textarea { margin-top: 12px; }
+.dialog-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+.dialog-actions .text-button { min-height: 28px; padding: 3px 12px; background: var(--button); }
+.dialog-actions .text-button:not(.attention) { color: var(--ink); }
+.dialog-actions .text-button:hover:not(:disabled) { background: var(--button-hover); }
+.dialog-actions .text-button:active:not(:disabled) { background: var(--pressed); }
+
+.dialog-field { width: 100%; margin-top: 12px; }
+/* News about something that already left the page, for example a deletion that the backend refused. */
+.toast {
+  position: fixed;
+  z-index: 10;
+  inset: auto 0 24px;
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  width: fit-content;
+  max-width: min(480px, 100vw - 48px);
+  margin-inline: auto;
+  padding: 10px 16px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--group);
+  box-shadow: var(--shadow);
+  animation: menu-in 160ms var(--ease);
+}
+
+input, textarea, select { background: var(--fill); border: 1px solid var(--line); border-radius: var(--control); padding: 6px 8px; }
+textarea { width: 100%; resize: vertical; }
+option { background: var(--raised); color: var(--ink); }
+:is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+
+.edit-hint { margin: 0; color: var(--muted); font-size: var(--text-meta); }
+.loading { display: flex; align-items: center; justify-content: center; padding: 12px; animation: appear var(--quick) ease-out; }
+.loading-page { min-height: 40vh; }
+.spinner { width: 16px; height: 16px; border: 1.5px solid var(--line); border-top-color: var(--muted); border-radius: 50%; animation: spin .8s linear infinite; }
+@keyframes spin { to { rotate: 360deg; } }
+@keyframes appear { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  /* A ring that does not turn still says that something is going on. */
+  .spinner { border-color: var(--muted); border-style: dotted; }
+}
+
+/* A logo in its own colors, or, where it has none, in the color of the text. */
+.service-icon { display: inline-grid; grid-template: 100% / 100%; flex: none; color: var(--ink); }
+.service-icon > * { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: contain; }
+.service-icon > span { visibility: hidden; mask: center / contain no-repeat; background: currentColor; }
+[data-theme="dark"] .service-icon:is([data-service="dashscope"], [data-service="qwen"], [data-service="qwen-code"]) { color: #7394ff; }
+.service-icon[data-monochrome="true"] > img,
+[data-theme="dark"] .service-icon:is([data-service="dashscope"], [data-service="qwen"], [data-service="qwen-code"]) > img { visibility: hidden; }
+.service-icon[data-monochrome="true"] > span,
+[data-theme="dark"] .service-icon:is([data-service="dashscope"], [data-service="qwen"], [data-service="qwen-code"]) > span { visibility: visible; }
+@media (forced-colors: active) {
+  .service-icon { color: CanvasText; }
+  .service-icon > span { forced-color-adjust: none; }
+}

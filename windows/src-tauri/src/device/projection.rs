@@ -7,31 +7,48 @@
 
 use crate::config::{atomic_write, is_redirected};
 use crate::device::binding::remote_dir;
-use crate::device::session::{DeviceError, DeviceReply, DeviceSession, ProjectionPush};
+use crate::device::session::{DeviceError, DeviceReply, DeviceSession, EventStream, ProjectionPush};
 use crate::outbox::{default_cipher, OutboxCipher};
-use chrono::{Duration as ChronoDuration, Local};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::{fs, io};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Mutex, Notify, RwLock};
+use tokio_tungstenite::tungstenite::Message;
 
 const CACHE_FILE: &str = "viewer-cache.enc";
 const DAY_RETENTION_DAYS: i64 = 90;
+const ARCHIVED_THREAD_RETENTION_DAYS: i64 = 30;
 const RECORD_LRU_LIMIT: usize = 200;
+const RECORD_LRU_BYTES: usize = 50 * 1024 * 1024;
 const RECORD_LRU_TTL: Duration = Duration::from_secs(600);
 const MAX_CACHE_BYTES: usize = 128 * 1024 * 1024;
+pub(crate) static PROJECTION_CHANGED: OnceLock<Arc<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+fn notify_projection_changed() {
+    if let Some(notify) = PROJECTION_CHANGED.get() { notify(); }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct CacheSnapshot {
     #[serde(skip)]
     generation: u64,
+    // Keep the withdrawal across subsequent upserts until every reader has seen it.
+    #[serde(skip)]
+    withdrawal: Option<Withdrawal>,
     #[serde(skip)]
     retired: bool,
+    #[serde(skip)]
+    pending_ack: Option<PendingAck>,
+    #[serde(skip)]
+    write_guard: Option<bool>,
     version: u32,
     epoch: u64,
     cursor: u64,
@@ -40,11 +57,111 @@ struct CacheSnapshot {
     project_contexts: HashMap<String, Value>,
     threads: HashMap<String, Value>,
     now: Option<Value>,
+    #[serde(default)]
+    history: OfflineHistory,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct OfflineHistory {
+    owner: String,
+    since: u64,
+    next: Option<String>,
+    rows: HashMap<String, Value>,
+    #[serde(default)]
+    withdrawn: HashSet<String>,
+}
+
+impl OfflineHistory {
+    fn request(&self) -> Value {
+        let mut body = json!({ "since": self.since });
+        if let Some(cursor) = &self.next { body["cursor"] = json!(cursor); }
+        body
+    }
+
+    fn visible(mut row: Value) -> Option<Value> {
+        if row["sensitivity"] != "normal" || row["redacted_private"] == true { return None; }
+        let source = row["source"].as_str()?;
+        let skeleton = source.ends_with(".screen") || source.ends_with(".browser") || row["body_expired"] == true;
+        row["id"].as_str()?;
+        row["t_start"].as_str()?;
+        row.as_object_mut()?.retain(|k, _| matches!(k.as_str(),
+            "id" | "version_id" | "device" | "source" | "kind" | "t_start" | "t_end" |
+            "title" | "body" | "body_expired" | "sensitivity"));
+        if skeleton {
+            row.as_object_mut()?.remove("body");
+            row["body_expired"] = json!(true);
+        }
+        Some(row)
+    }
+
+    fn apply(&mut self, page: &Value) -> Result<(), DeviceError> {
+        let through = page["through"].as_u64().filter(|&v| v >= self.since).ok_or(DeviceError::Protocol)?;
+        let rows = page["records"].as_array().ok_or(DeviceError::Protocol)?;
+        self.next = page["next_cursor"].as_str().map(str::to_owned);
+        if self.next.is_none() { self.since = through; }
+        for row in rows.iter().cloned().filter_map(Self::visible) {
+            self.rows.insert(row["id"].as_str().unwrap().to_owned(), row);
+        }
+        Ok(())
+    }
+
+    fn read(&self, op: &str, params: &Value, pending: Vec<Value>) -> Option<Value> {
+        use chrono::DateTime;
+        let instant = |v: &Value| DateTime::parse_from_rfc3339(v.as_str()?).ok().map(|t| t.timestamp_millis());
+        let mut rows = HashMap::new();
+        for row in pending.into_iter().filter_map(Self::visible) {
+            let id = row["id"].as_str()?;
+            if !self.withdrawn.contains(id) { rows.insert(id.to_owned(), row); }
+        }
+        if op == "records.get" {
+            let id = params["id"].as_str()?;
+            return self.rows.get(id).or_else(|| rows.get(id)).cloned();
+        }
+        let q = params["q"].as_str().unwrap_or("").to_lowercase();
+        let mut matches = Vec::new();
+        for (id, row) in self.rows.iter().chain(rows.iter().filter(|(id, _)| !self.rows.contains_key(*id))) {
+            let Some(t) = instant(&row["t_start"]) else { continue };
+            if ["device", "source"].iter().any(|&k| !params[k].is_null() && params[k] != row[k]) ||
+                instant(&params["from"]).is_some_and(|from| t < from) || instant(&params["to"]).is_some_and(|to| t > to) { continue; }
+            let text = format!("{}\n{}", row["title"].as_str().unwrap_or(""), row["body"].as_str().unwrap_or("")).to_lowercase();
+            if q.split_whitespace().all(|s| text.contains(s)) { matches.push((t, id, row)); }
+        }
+        if op == "records.sources" {
+            let sources: std::collections::BTreeSet<_> = matches.iter().filter_map(|(_, _, r)| r["source"].as_str()).collect();
+            return Some(json!({ "sources": sources }));
+        }
+        matches.sort_unstable_by(|a,b| (b.0,b.1).cmp(&(a.0,a.1)));
+        let start = match params["cursor"].as_str() {
+            None => 0,
+            Some(token) => {
+                let after = token.strip_prefix("offline.")?;
+                matches.iter().position(|(_, id, _)| *id == after)? + 1
+            }
+        };
+        let end = matches.len().min(start + params["limit"].as_u64().unwrap_or(200).clamp(1, 500) as usize);
+        let records: Vec<_> = matches[start..end].iter().map(|m| m.2).collect();
+        let next = (end < matches.len()).then(|| format!("offline.{}", matches[end - 1].1));
+        Some(json!({ "records": records, "next_cursor": next, "offline": true }))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Withdrawal {
+    generation: u64,
+    reset: bool,
 }
 
 struct MemoryRecord {
-    value: Value,
-    stored_at: Instant,
+    bytes: Vec<u8>,
+    correction_ids: Vec<String>,
+    complete_public_family: bool,
+    last_used: Instant,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum PendingAck {
+    NeedsSave,
+    Saved,
 }
 
 pub struct ProjectionCache {
@@ -53,6 +170,8 @@ pub struct ProjectionCache {
     state: RwLock<CacheSnapshot>,
     records_lru: Mutex<HashMap<String, MemoryRecord>>,
     synced_once: AtomicBool,
+    /// The file on disk is older than memory and may still hold something that was withdrawn.
+    unsaved: AtomicBool,
     sync_lock: Mutex<()>,
     wake: Notify,
 }
@@ -61,10 +180,14 @@ impl ProjectionCache {
     pub fn open(data_dir: &Path, hub_id: &str) -> Self {
         let cache_path = remote_dir(data_dir, hub_id).join(CACHE_FILE);
         let cipher: Arc<dyn OutboxCipher> = Arc::from(default_cipher());
-        let state = load_snapshot(&cache_path, cipher.as_ref()).unwrap_or_else(|| CacheSnapshot {
+        let mut state = load_snapshot(&cache_path, cipher.as_ref()).unwrap_or_else(|| CacheSnapshot {
             version: 1,
             ..Default::default()
         });
+        prune(&mut state);
+        if state.epoch > 0 {
+            state.pending_ack = Some(PendingAck::Saved);
+        }
         let has_data = state.epoch > 0 || state.cursor > 0 || !state.days.is_empty();
         Self {
             cache_path,
@@ -72,9 +195,24 @@ impl ProjectionCache {
             state: RwLock::new(state),
             records_lru: Mutex::new(HashMap::new()),
             synced_once: AtomicBool::new(has_data),
+            unsaved: AtomicBool::new(false),
             sync_lock: Mutex::new(()),
             wake: Notify::new(),
         }
+    }
+
+    pub(crate) async fn bind_history(&self, owner: &str) {
+        let mut state = self.state.write().await;
+        if state.history.owner != owner {
+            if !state.history.owner.is_empty() { self.reset_locked(&mut state).await; }
+            state.history.owner = owner.to_owned();
+        }
+    }
+
+    pub(crate) async fn offline_read(&self, owner: &str, op: &str, params: &Value, pending: Vec<Value>) -> Option<Value> {
+        let state = self.state.read().await;
+        if state.retired || state.history.owner != owner { return None; }
+        state.history.read(op, params, pending)
     }
 
     pub fn wake_sync(&self) {
@@ -94,11 +232,38 @@ impl ProjectionCache {
         self.reset_locked(&mut state).await;
     }
 
+    pub(crate) fn belongs_to(&self, data_dir: &Path, hub_id: &str) -> bool {
+        self.cache_path == remote_dir(data_dir, hub_id).join(CACHE_FILE)
+    }
+
+    pub(crate) async fn withdraw_for_cut(&self) -> io::Result<()> {
+        let mut state = self.state.write().await;
+        self.reset_locked(&mut state).await;
+        if self.unsaved.load(Ordering::SeqCst) {
+            return Err(io::Error::other("viewer cache withdrawal failed"));
+        }
+        self.wake_sync();
+        Ok(())
+    }
+
     async fn reset_locked(&self, state: &mut CacheSnapshot) {
         state.reset();
         self.records_lru.lock().await.clear();
         self.synced_once.store(false, Ordering::Relaxed);
-        let _ = fs::remove_file(&self.cache_path);
+        self.persist(state);
+        notify_projection_changed();
+    }
+
+    /// Bring the file in step with memory. When the new snapshot cannot be written, the old one goes instead:
+    /// a withdrawn summary must not come back after a restart without a connection. Acknowledging needs a saved file.
+    fn persist(&self, state: &mut CacheSnapshot) {
+        let has_data = state.epoch > 0 || state.cursor > 0;
+        let saved = has_data && save_snapshot(&self.cache_path, self.cipher.as_ref(), state).is_ok();
+        let done = saved || discard(&self.cache_path);
+        self.unsaved.store(!done, Ordering::SeqCst);
+        if state.pending_ack.is_some() {
+            state.pending_ack = Some(if saved { PendingAck::Saved } else { PendingAck::NeedsSave });
+        }
     }
 
     /// Discard in-flight writes from a runtime that no longer owns this cache file.
@@ -127,51 +292,84 @@ impl ProjectionCache {
         self.state.read().await.generation
     }
 
+    pub(super) async fn reader_revision(&self) -> (u64, Option<Withdrawal>) {
+        let state = self.state.read().await;
+        (state.generation, state.withdrawal)
+    }
+
     /// Reject responses started before a cache clear or route change, including private reads.
     pub async fn remember_record(&self, generation: u64, id: String, value: &Value) -> bool {
         let state = self.state.read().await;
         if state.retired || state.generation != generation { return false; }
-        // Never cache private records across reads.
-        if value.get("sensitivity").and_then(Value::as_str) == Some("private") {
+        let mut lru = self.records_lru.lock().await;
+        lru.remove(&id);
+        let corrections = value["corrections"].as_array().into_iter().flatten();
+        // An otherwise public original may have a private correction.
+        if value["sensitivity"] == "private" || corrections.clone()
+            .any(|entry| entry["sensitivity"] == "private" || entry["redacted_private"] == true)
+        {
             return true;
         }
-        let mut lru = self.records_lru.lock().await;
-        if lru.len() >= RECORD_LRU_LIMIT {
-            let now = Instant::now();
-            lru.retain(|_, v| now.duration_since(v.stored_at) < RECORD_LRU_TTL);
-            if lru.len() >= RECORD_LRU_LIMIT {
-                if let Some(oldest) = lru
-                    .iter()
-                    .min_by_key(|(_, v)| v.stored_at)
-                    .map(|(k, _)| k.clone())
-                {
-                    lru.remove(&oldest);
-                }
-            }
+        let Ok(bytes) = serde_json::to_vec(value) else { return true };
+        if bytes.len() > RECORD_LRU_BYTES { return true; }
+
+        let now = Instant::now();
+        lru.retain(|_, entry| now.duration_since(entry.last_used) < RECORD_LRU_TTL);
+        let mut total: usize = lru.values().map(|entry| entry.bytes.len()).sum();
+        while lru.len() >= RECORD_LRU_LIMIT || total + bytes.len() > RECORD_LRU_BYTES {
+            let oldest = lru.iter().min_by_key(|(_, entry)| entry.last_used).unwrap().0.clone();
+            total -= lru.remove(&oldest).unwrap().bytes.len();
         }
         lru.insert(
             id,
             MemoryRecord {
-                value: value.clone(),
-                stored_at: Instant::now(),
+                bytes,
+                correction_ids: corrections.filter_map(|entry| entry["id"].as_str().map(str::to_owned)).collect(),
+                complete_public_family: value["cacheable"] == true,
+                last_used: now,
             },
         );
         true
     }
 
-    pub async fn get_cached_record(&self, id: &str) -> Option<Value> {
+    pub async fn get_cached_record(&self, id: &str, include_private: bool) -> Option<Value> {
+        let state = self.state.read().await;
+        if state.retired { return None; }
         let mut lru = self.records_lru.lock().await;
-        if let Some(entry) = lru.get(id) {
-            if entry.stored_at.elapsed() < RECORD_LRU_TTL {
-                return Some(entry.value.clone());
+        lru.retain(|_, entry| entry.last_used.elapsed() < RECORD_LRU_TTL);
+        if let Some(entry) = lru.get_mut(id) {
+            // Older replies can omit versions. Only a certified public family can satisfy an admin read.
+            if !include_private || entry.complete_public_family {
+                entry.last_used = Instant::now();
+                return serde_json::from_slice(&entry.bytes).ok();
             }
-            lru.remove(id);
         }
         None
     }
 
     pub async fn get_day(&self, date: &str) -> Option<Value> {
         self.state.read().await.days.get(date).cloned()
+    }
+
+    pub(crate) async fn cached_timeline(
+        &self, field: &str, id: &str, before: Option<&str>, limit: usize,
+    ) -> (String, Vec<Value>, bool) {
+        let state = self.state.read().await;
+        let cutoff = retention_cutoff(&state);
+        let mut days = Vec::new();
+        for (date, day) in state.days.range(cutoff.clone()..).rev() {
+            if before.is_some_and(|before| date.as_str() >= before) { continue; }
+            let Some(items) = day["detail"]["items"].as_array() else { continue };
+            let mut items: Vec<_> = items.iter()
+                .filter(|item| item["record_ids"].is_array() && item[field] == id).collect();
+            if items.is_empty() { continue; }
+            if days.len() == limit { return (cutoff, days, true); }
+            let start = |item: &Value| item["t_start"].as_str()
+                .and_then(|stamp| DateTime::parse_from_rfc3339(stamp).ok()).map_or(0, |date| date.timestamp_millis());
+            items.sort_by(|a, b| start(b).cmp(&start(a)).then_with(|| a["id"].as_str().cmp(&b["id"].as_str())));
+            days.push(json!({ "date": date, "items": items }));
+        }
+        (cutoff, days, false)
     }
 
     pub async fn cached_active_days(&self, month: &str) -> Vec<String> {
@@ -224,6 +422,38 @@ impl ProjectionCache {
         self.state.read().await.threads.get(id).cloned()
     }
 
+    /// The HTTP task list uses a descending (last_ms, id) cursor.
+    pub(crate) async fn list_threads(&self, project: Option<&str>, status: Option<&str>, cursor: Option<&str>, limit: Option<&str>)
+        -> Result<Value, &'static str>
+    {
+        let limit = limit.unwrap_or("50").parse::<usize>().ok().filter(|n| (1..=500).contains(n))
+            .ok_or("limit 必须是 1–500 的整数")?;
+        let cursor: Option<(i64, String)> = cursor.map(|cursor| {
+            URL_SAFE_NO_PAD.decode(cursor).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).ok_or("cursor 无效")
+        }).transpose()?;
+        let state = self.state.read().await;
+        let mut rows: Vec<_> = state.threads.iter().filter_map(|(id, value)| {
+            let key = (value["last_ms"].as_i64().unwrap_or_default(), id.as_str());
+            (project.is_none_or(|p| value["project_id"] == p)
+                && status.is_none_or(|s| value["status"] == s)
+                && cursor.as_ref().is_none_or(|(ms, id)| key < (*ms, id.as_str()))).then_some((key, value))
+        }).collect();
+        rows.sort_unstable_by(|(a, _), (b, _)| b.cmp(a));
+        let more = rows.len() > limit;
+        rows.truncate(limit);
+        let next = rows.last().filter(|_| more)
+            .map(|(key, _)| URL_SAFE_NO_PAD.encode(json!(key).to_string()));
+        let threads: Vec<_> = rows.into_iter().map(|(_, row)| {
+            let mut brief = row.clone();
+            if let Some(fields) = brief.as_object_mut() {
+                fields.remove("detail");
+                fields.remove("facts");
+            }
+            brief
+        }).collect();
+        Ok(json!({ "threads": threads, "next_cursor": next }))
+    }
+
     pub async fn get_now(&self) -> Value {
         let now = self.state.read().await.now.clone();
         json!({ "now": now })
@@ -245,17 +475,24 @@ impl ProjectionCache {
                     let mut lru = self.records_lru.lock().await;
                     let already_pulled = payload["epoch"].as_u64() == Some(state.epoch)
                         && payload["to_seq"].as_u64().is_some_and(|seq| seq <= state.cursor);
+                    let mut withdrew = !already_pulled;
                     for item in items {
                         let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
                         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
                         if !already_pulled || kind == "record_gone" {
+                            withdrew = true;
                             remove_entity(&mut state, &mut lru, kind, id);
                         }
                     }
-                    if !already_pulled {
-                        state.generation = state.generation.wrapping_add(1);
+                    if withdrew {
+                        state.bump_generation();
+                        if items.iter().any(|item| item["kind"] == "record_gone") {
+                            state.mark_withdrawal(false);
+                        }
+                    }
+                    if withdrew {
                         if state.epoch != 0 {
-                            let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
+                            self.persist(&mut state);
                         }
                     }
                 }
@@ -281,9 +518,11 @@ impl ProjectionCache {
                         let mut lru = self.records_lru.lock().await;
                         apply_changes_locked(&mut state, &mut lru, &changes[fresh..]);
                         state.cursor = to_seq;
-                        prune_days(&mut state);
-                        let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
+                        prune(&mut state);
+                        state.pending_ack = Some(PendingAck::NeedsSave);
+                        self.persist(&mut state);
                         self.synced_once.store(true, Ordering::Relaxed);
+                        self.wake_sync();
                     }
                     more
                 };
@@ -300,12 +539,66 @@ impl ProjectionCache {
     /// Pull incremental projection updates from the remote Hub and acknowledge them after persisting.
     pub async fn sync_once(&self, session: &DeviceSession) -> Result<(), DeviceError> {
         if session.is_frozen().await {
+            self.clear_if_owned().await;
             return Err(DeviceError::Revoked);
         }
-        self.sync_with(|op, body, timeout| session.send(op, body, timeout)).await
+        if !session.is_direct().await && session.relay_retry_after().await > 0 {
+            return Err(DeviceError::RelayRateLimited);
+        }
+        let result = self.sync_with(|op, body, timeout| session.send(op, body, timeout)).await;
+        if matches!(result, Err(DeviceError::Revoked | DeviceError::PermissionDenied)) {
+            self.clear_if_owned().await;
+        }
+        result
     }
 
-    async fn sync_with<F>(
+    async fn clear_if_owned(&self) {
+        let mut state = self.state.write().await;
+        if !state.retired && (self.has_synced() || state.epoch > 0 || !self.records_lru.lock().await.is_empty()) {
+            self.reset_locked(&mut state).await;
+        }
+    }
+
+    pub(crate) async fn write_guard(&self) -> Option<bool> {
+        let state = self.state.read().await;
+        if state.retired { None } else { state.write_guard }
+    }
+
+    async fn flush_ack<F>(&self, send: &impl Fn(&'static str, Value, Duration) -> F) -> Result<(), DeviceError>
+    where
+        F: std::future::Future<Output = Result<DeviceReply, DeviceError>>,
+    {
+        let (epoch, cursor) = {
+            let mut state = self.state.write().await;
+            if state.retired || state.pending_ack.is_none() || state.epoch == 0 {
+                return Ok(());
+            }
+            if matches!(state.pending_ack, Some(PendingAck::NeedsSave)) {
+                self.persist(&mut state);
+            }
+            if !matches!(state.pending_ack, Some(PendingAck::Saved)) {
+                return Ok(());
+            }
+            (state.epoch, state.cursor)
+        };
+        let result = send("projection.ack", json!({ "epoch": epoch, "cursor": cursor }), Duration::from_secs(15)).await;
+        let mut state = self.state.write().await;
+        if state.retired || (state.epoch, state.cursor) != (epoch, cursor) { return Ok(()); }
+        match result {
+            Ok(reply) if reply.status == 403 => {
+                self.reset_locked(&mut state).await;
+                Err(DeviceError::PermissionDenied)
+            }
+            Ok(reply) if (200..300).contains(&reply.status) => {
+                state.pending_ack = None;
+                Ok(())
+            }
+            Err(DeviceError::Revoked) => Err(DeviceError::Revoked),
+            _ => Ok(()),
+        }
+    }
+
+    pub(crate) async fn sync_with<F>(
         &self,
         send: impl Fn(&'static str, Value, Duration) -> F,
     ) -> Result<(), DeviceError>
@@ -313,22 +606,29 @@ impl ProjectionCache {
         F: std::future::Future<Output = Result<DeviceReply, DeviceError>>,
     {
         let _guard = self.sync_lock.lock().await;
-        let mut generation = self.state.read().await.generation;
+        self.flush_ack(&send).await?;
+        let mut generation = {
+            let mut state = self.state.write().await;
+            if self.unsaved.load(Ordering::SeqCst) && !state.retired {
+                self.persist(&mut state);
+            }
+            state.generation
+        };
         for _page in 0..40 {
-            let (cursor, epoch) = {
+            let (cursor, epoch, history) = {
                 let s = self.state.read().await;
                 if s.retired || s.generation != generation {
                     return Ok(());
                 }
-                (s.cursor, s.epoch)
+                (s.cursor, s.epoch, s.history.request())
             };
             let mut body = json!({
                 "cursor": cursor,
                 "limit": 50,
+                "desktop_history": history,
             });
-            if cursor > 0 && epoch > 0 {
-                body["epoch"] = json!(epoch);
-            } else {
+            if epoch > 0 { body["epoch"] = json!(epoch); }
+            if cursor == 0 {
                 body["window_days"] = json!(DAY_RETENTION_DAYS);
             }
 
@@ -342,14 +642,17 @@ impl ProjectionCache {
                 return Ok(());
             }
             if reply.status == 403 {
-                // Demoted to `collect`: clear cached summaries.
-                self.reset_locked(&mut state).await;
+                // Demoted to `collect`: clear cached summaries, once.
+                if self.has_synced() || state.epoch > 0 || !self.records_lru.lock().await.is_empty() {
+                    self.reset_locked(&mut state).await;
+                }
                 return Err(DeviceError::PermissionDenied);
             }
             if reply.status != 200 {
                 return Err(DeviceError::Protocol);
             }
 
+            let write_guard = reply.body["write_guard"] == true;
             let reset = reply
                 .body
                 .get("reset")
@@ -371,18 +674,20 @@ impl ProjectionCache {
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
 
-            if reset {
+            if reset || (epoch > 0 && resp_epoch != epoch) {
                 self.reset_locked(&mut state).await;
                 generation = state.generation;
                 if reply.body.get("kind").and_then(Value::as_str) == Some("projection.reset") {
                     // Former viewer demoted to collect: withdrawal control message requires no ack.
                     return Ok(());
                 }
+                state.write_guard = Some(write_guard);
                 if more {
                     continue;
                 }
                 return Ok(());
             }
+            state.write_guard = Some(write_guard);
 
             let changes = reply
                 .body
@@ -391,34 +696,50 @@ impl ProjectionCache {
                 .cloned()
                 .unwrap_or_default();
 
+            let history = reply.body.get("desktop_history").filter(|_| !reply.via_relay);
+            let mut history_more = false;
             let advanced = {
                 let mut lru = self.records_lru.lock().await;
                 apply_changes_locked(&mut state, &mut lru, &changes);
-                generation = state.generation;
                 let changed = resp_epoch != state.epoch
                     || resp_cursor != state.cursor
                     || !changes.is_empty();
                 state.epoch = resp_epoch;
                 state.cursor = resp_cursor;
-                prune_days(&mut state);
-                if resp_cursor > 0 || !changes.is_empty() {
-                    let _ = save_snapshot(&self.cache_path, self.cipher.as_ref(), &state);
+                let mut pruned = prune(&mut state);
+                if !write_guard {
+                    pruned |= !state.history.rows.is_empty() || state.history.since > 0 || state.history.next.is_some();
+                    state.history = OfflineHistory { owner: std::mem::take(&mut state.history.owner), ..Default::default() };
+                } else if let Some(page) = history {
+                    pruned |= page["through"] != state.history.since || state.history.next.is_some();
+                    if let Err(error) = state.history.apply(page) {
+                        drop(lru);
+                        self.reset_locked(&mut state).await;
+                        return Err(error);
+                    }
+                    history_more = state.history.next.is_some();
                 }
+                if pruned && changes.is_empty() {
+                    state.bump_generation();
+                }
+                generation = state.generation;
                 self.synced_once.store(true, Ordering::Relaxed);
-                changed
+                let advanced = changed && resp_epoch > 0;
+                if advanced {
+                    state.pending_ack = Some(PendingAck::NeedsSave);
+                } else if pruned {
+                    self.persist(&mut state);
+                }
+                advanced
             };
             drop(state);
 
-            if advanced && resp_epoch > 0 {
-                let _ = send(
-                    "projection.ack",
-                    json!({ "epoch": resp_epoch, "cursor": resp_cursor }),
-                    Duration::from_secs(15),
-                )
-                .await;
+            if advanced {
+                self.flush_ack(&send).await?;
             }
 
-            if !more {
+            if !more && (!history_more || _page >= 3) {
+                if history_more { self.wake_sync(); }
                 break;
             }
         }
@@ -432,24 +753,51 @@ impl ProjectionCache {
         foreground: Arc<AtomicBool>,
         mut shutdown: watch::Receiver<bool>,
     ) {
+        tokio::select! {
+            _ = shutdown.wait_for(|stopped| *stopped) => {}
+            _ = self.sync_until_shutdown(&session, &foreground) => {}
+        }
+    }
+
+    async fn sync_until_shutdown(&self, session: &DeviceSession, foreground: &AtomicBool) {
         loop {
-            if *shutdown.borrow() {
-                return;
+            let _ = self.sync_once(session).await;
+            if let Some(origin) = session.event_origin().await {
+                if let Ok(stream) = session.subscribe_events(&origin).await {
+                    self.read_events(session, &origin, stream).await;
+                    // A closing stream may be the Hub's only warning before revocation.
+                    let _ = self.sync_once(session).await;
+                    if session.event_origin().await.is_some_and(|next| next != origin) { continue; }
+                }
             }
-            if !session.is_frozen().await {
-                let _ = self.sync_once(&session).await;
-            }
-            let interval = if foreground.load(Ordering::Relaxed) {
-                Duration::from_secs(30)
-            } else {
-                Duration::from_secs(300)
-            };
+            let interval = Duration::from_secs(if foreground.load(Ordering::Relaxed) { 30 } else { 300 });
             tokio::select! {
                 _ = tokio::time::sleep(interval) => {}
                 _ = self.wake.notified() => {}
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
-                        return;
+                _ = session.event_route_changed.notified() => {}
+            }
+        }
+    }
+
+    pub(crate) async fn read_events(&self, session: &DeviceSession, origin: &str, mut stream: EventStream) {
+        while session.event_origin().await.as_deref() == Some(origin) {
+            tokio::select! {
+                _ = session.event_route_changed.notified() => {}
+                _ = self.wake.notified() => { if self.sync_once(session).await.is_err() { return; } }
+                _ = tokio::time::sleep(Duration::from_secs(60)) => { if self.sync_once(session).await.is_err() { return; } }
+                message = stream.next() => {
+                    let Some(Ok(message)) = message else { return };
+                    let event = match message {
+                        Message::Text(text) => serde_json::from_str::<ProjectionEvent>(&text),
+                        Message::Binary(bytes) => serde_json::from_slice::<ProjectionEvent>(&bytes),
+                        Message::Close(_) => return,
+                        _ => continue,
+                    };
+                    if let Ok(event) = event {
+                        let state = self.state.read().await;
+                        let needs_pull = event.urgent || state.epoch != event.epoch || state.cursor < event.seq;
+                        drop(state);
+                        if needs_pull && self.sync_once(session).await.is_err() { return; }
                     }
                 }
             }
@@ -457,14 +805,33 @@ impl ProjectionCache {
     }
 }
 
+#[derive(Deserialize)]
+struct ProjectionEvent {
+    epoch: u64,
+    seq: u64,
+    #[serde(default)]
+    urgent: bool,
+}
+
 impl CacheSnapshot {
+    fn mark_withdrawal(&mut self, reset: bool) {
+        self.withdrawal = Some(Withdrawal { generation: self.generation, reset });
+    }
+
+    fn bump_generation(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        notify_projection_changed();
+    }
+
     fn reset(&mut self) {
         *self = Self {
             version: 1,
             generation: self.generation.wrapping_add(1),
             retired: self.retired,
+            history: OfflineHistory { owner: std::mem::take(&mut self.history.owner), ..Default::default() },
             ..Default::default()
         };
+        self.mark_withdrawal(true);
     }
 }
 
@@ -497,14 +864,15 @@ fn apply_changes_locked(
     lru: &mut HashMap<String, MemoryRecord>,
     changes: &[Value],
 ) {
-    if changes.iter().any(|change| change["kind"].as_str() == Some("record_gone")) {
-        state.generation = state.generation.wrapping_add(1);
+    if !changes.is_empty() {
+        state.bump_generation();
     }
     for change in changes {
         let op = change.get("op").and_then(Value::as_str).unwrap_or("");
         let kind = change.get("kind").and_then(Value::as_str).unwrap_or("");
         let id = change.get("id").and_then(Value::as_str).unwrap_or("");
         if op == "delete" || kind == "record_gone" {
+            if kind == "record_gone" { state.mark_withdrawal(false); }
             remove_entity(state, lru, kind, id);
             continue;
         }
@@ -557,17 +925,57 @@ fn remove_entity(
             state.now = None;
         }
         "record_gone" => {
-            lru.remove(id);
+            // An upload may still be queued locally when its receipt went missing.
+            state.history.withdrawn.insert(id.to_owned());
+            state.history.rows.remove(id);
+            state.history.rows.retain(|root, row| {
+                if row["version_id"] != id { return true; }
+                state.history.withdrawn.insert(root.clone());
+                false
+            });
+            lru.retain(|key, entry| key != id && !entry.correction_ids.iter().any(|version| version == id));
         }
         _ => {}
     }
 }
 
-fn prune_days(state: &mut CacheSnapshot) {
-    let cutoff = (Local::now().date_naive() - ChronoDuration::days(DAY_RETENTION_DAYS))
+fn retention_cutoff(state: &CacheSnapshot) -> String {
+    let now = Utc::now();
+    let day = state.days.iter().rev().filter(|(_, day)| {
+        let stamp = |field: &str| day[field].as_str().and_then(|value| DateTime::parse_from_rfc3339(value).ok());
+        stamp("day_start").is_some_and(|start| start <= now) && stamp("day_end").is_some_and(|end| end > now)
+    }).max_by(|(a, day_a), (b, day_b)| (!day_a["drafts"].is_null(), a).cmp(&(!day_b["drafts"].is_null(), b)))
+        .and_then(|(key, _)| chrono::NaiveDate::parse_from_str(key, "%Y-%m-%d").ok())
+        .unwrap_or_else(|| now.with_timezone(&Local).date_naive());
+    (day - ChronoDuration::days(DAY_RETENTION_DAYS - 1))
         .format("%Y-%m-%d")
-        .to_string();
+        .to_string()
+}
+
+fn prune(state: &mut CacheSnapshot) -> bool {
+    let before = (state.days.len(), state.threads.len());
+    let cutoff = retention_cutoff(state);
     state.days.retain(|date, _| date.as_str() >= cutoff.as_str());
+    let archived_cutoff = (Utc::now() - ChronoDuration::days(ARCHIVED_THREAD_RETENTION_DAYS)).timestamp_millis();
+    state.threads.retain(|_, thread| {
+        thread["status"] != "archived" || thread["updated_at"].as_str()
+            .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok()).map(|date| date.timestamp_millis())
+            .or_else(|| thread["last_ms"].as_i64()).is_none_or(|updated| updated >= archived_cutoff)
+    });
+    before != (state.days.len(), state.threads.len())
+}
+
+/// A scanner or backup tool can hold the file without sharing deletes. Emptying it withdraws the content just as well.
+fn discard(path: &Path) -> bool {
+    for attempt in 1..=5 {
+        match fs::remove_file(path) {
+            Ok(()) => return true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return true,
+            Err(_) if fs::OpenOptions::new().write(true).truncate(true).open(path).is_ok() => return true,
+            Err(_) => std::thread::sleep(Duration::from_millis(40 * attempt)),
+        }
+    }
+    false
 }
 
 fn load_snapshot(path: &Path, cipher: &dyn OutboxCipher) -> Option<CacheSnapshot> {
@@ -597,10 +1005,158 @@ fn save_snapshot(path: &Path, cipher: &dyn OutboxCipher, state: &CacheSnapshot) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::outbox::OutboxError;
     use tempfile::tempdir;
 
     fn reply(body: Value) -> Result<DeviceReply, DeviceError> {
         Ok(DeviceReply { status: 200, body, via_relay: false })
+    }
+
+    #[tokio::test]
+    async fn pushed_delta_is_acknowledged_from_disk_even_if_the_next_pull_fails() {
+        let dir = tempdir().unwrap();
+        let cache = ProjectionCache::open(dir.path(), "relay-hub");
+        cache.sync_with(|op, _, _| async move {
+            reply(if op == "projection.pull" { json!({ "epoch": 1, "cursor": 5 }) } else { json!({ "ok": true }) })
+        }).await.unwrap();
+        cache.handle_push(ProjectionPush::Delta(json!({
+            "epoch": 1, "from_seq": 5, "to_seq": 6, "changes": [
+                { "seq": 6, "kind": "project", "op": "upsert", "id": "garden", "data": { "name": "Garden" } }
+            ]
+        }))).await;
+
+        let calls = std::cell::RefCell::new(Vec::new());
+        assert_eq!(cache.sync_with(|op, body, _| {
+            calls.borrow_mut().push(op);
+            let dir = dir.path();
+            async move {
+                if op == "projection.pull" {
+                    assert_eq!(body["cursor"], 6);
+                    return Err(DeviceError::Offline);
+                }
+                assert_eq!(body, json!({ "epoch": 1, "cursor": 6 }));
+                let reopened = ProjectionCache::open(dir, "relay-hub");
+                assert_eq!(reopened.get_project("garden").await.unwrap()["name"], "Garden");
+                reply(json!({ "ok": true }))
+            }
+        }).await, Err(DeviceError::Offline));
+        assert_eq!(calls.into_inner(), vec!["projection.ack", "projection.pull"]);
+    }
+
+    #[tokio::test]
+    async fn reopening_a_saved_push_acknowledges_it_even_without_new_changes() {
+        let dir = tempdir().unwrap();
+        let cache = ProjectionCache::open(dir.path(), "relay-hub");
+        cache.sync_with(|op, _, _| async move {
+            reply(if op == "projection.pull" { json!({ "epoch": 1, "cursor": 5 }) } else { json!({ "ok": true }) })
+        }).await.unwrap();
+        cache.handle_push(ProjectionPush::Delta(json!({
+            "epoch": 1, "from_seq": 5, "to_seq": 6, "changes": [
+                { "seq": 6, "kind": "project", "op": "upsert", "id": "garden", "data": { "name": "Garden" } }
+            ]
+        }))).await;
+        drop(cache);
+
+        let reopened = ProjectionCache::open(dir.path(), "relay-hub");
+        let calls = std::cell::RefCell::new(Vec::new());
+        reopened.sync_with(|op, body, _| {
+            calls.borrow_mut().push(op);
+            async move {
+                assert_eq!(body["cursor"], 6);
+                assert_eq!(body["epoch"], 1);
+                reply(if op == "projection.pull" { json!({ "epoch": 1, "cursor": 6, "changes": [] }) } else { json!({ "ok": true }) })
+            }
+        }).await.unwrap();
+        assert_eq!(calls.into_inner(), ["projection.ack", "projection.pull"]);
+    }
+
+    #[tokio::test]
+    async fn read_memory_can_be_cleared_while_an_open_view_retains_its_projection() {
+        let dir = tempdir().unwrap();
+        let cache = ProjectionCache::open(dir.path(), "hub");
+        cache.sync_with(|op, _, _| async move {
+            reply(if op == "projection.pull" { json!({ "epoch": 1, "cursor": 1, "changes": [
+                { "seq": 1, "kind": "project", "op": "upsert", "id": "garden", "data": { "name": "Garden" } }
+            ] }) } else { json!({ "ok": true }) })
+        }).await.unwrap();
+        let record = json!({ "id": "seed", "body": "Water the seedlings", "cacheable": true });
+        cache.remember_record(cache.generation().await, "seed".into(), &record).await;
+        assert_eq!(cache.get_cached_record("seed", true).await, Some(record));
+        cache.clear_memory().await;
+        assert!(cache.get_cached_record("seed", true).await.is_none());
+        assert!(cache.get_project("garden").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn cached_archived_tasks_expire_but_active_and_recent_tasks_remain() {
+        let dir = tempdir().unwrap();
+        let cache = ProjectionCache::open(dir.path(), "archive-hub");
+        let fresh = Utc::now().timestamp_millis();
+        cache.sync_with(|op, _, _| async move {
+            reply(if op == "projection.pull" { json!({ "epoch": 1, "cursor": 4, "changes": [
+                { "seq": 1, "kind": "thread", "op": "upsert", "id": "old", "data":
+                    { "status": "archived", "updated_at": "2000-01-01T00:00:00Z", "last_ms": fresh } },
+                { "seq": 2, "kind": "thread", "op": "upsert", "id": "legacy", "data": { "status": "archived", "last_ms": 1 } },
+                { "seq": 3, "kind": "thread", "op": "upsert", "id": "recent", "data": { "status": "archived", "last_ms": fresh } },
+                { "seq": 4, "kind": "thread", "op": "upsert", "id": "active", "data": { "status": "active", "last_ms": 1 } }
+            ] }) } else { json!({ "ok": true }) })
+        }).await.unwrap();
+        let reopened = ProjectionCache::open(dir.path(), "archive-hub");
+        for cache in [&cache, &reopened] {
+            assert!(cache.get_thread("old").await.is_none());
+            assert!(cache.get_thread("legacy").await.is_none());
+            assert!(cache.get_thread("recent").await.is_some());
+            assert!(cache.get_thread("active").await.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn record_byte_limit_keeps_the_recently_read_entry_and_omits_private_families() {
+        let dir = tempdir().unwrap();
+        let cache = ProjectionCache::open(dir.path(), "record-cache");
+        let generation = cache.generation().await;
+        let large = json!({ "body": "苔".repeat(6_000_000), "cacheable": true });
+        for id in ["keep", "evict"] {
+            assert!(cache.remember_record(generation, id.into(), &large).await);
+        }
+        assert!(cache.get_cached_record("keep", true).await.is_some());
+        assert!(cache.remember_record(generation, "new".into(), &large).await);
+        assert!(cache.get_cached_record("evict", true).await.is_none());
+        assert!(cache.get_cached_record("keep", true).await.is_some());
+        assert!(cache.get_cached_record("new", true).await.is_some());
+
+        let private = json!({ "corrections": [{ "sensitivity": "private", "body": "private fixture" }] });
+        assert!(cache.remember_record(generation, "private".into(), &private).await);
+        assert!(cache.get_cached_record("private", false).await.is_none());
+        let legacy = json!({ "body": "old fixture" });
+        assert!(cache.remember_record(generation, "legacy".into(), &legacy).await);
+        assert!(cache.get_cached_record("legacy", true).await.is_none());
+        assert_eq!(cache.get_cached_record("legacy", false).await, Some(legacy));
+    }
+
+    #[tokio::test]
+    async fn task_list_pages_by_the_server_cursor_and_filters_before_paging() {
+        let dir = tempdir().unwrap();
+        let cache = ProjectionCache::open(dir.path(), "task-fixture");
+        cache.sync_with(|_, _, _| async {
+            reply(json!({ "epoch": 1, "cursor": 4, "changes": [
+                { "seq": 1, "op": "upsert", "kind": "thread", "id": "a",
+                  "data": { "id": "a", "project_id": "garden", "status": "active", "last_ms": 10, "detail": {} } },
+                { "seq": 2, "op": "upsert", "kind": "thread", "id": "b",
+                  "data": { "id": "b", "project_id": "garden", "status": "active", "last_ms": 10 } },
+                { "seq": 3, "op": "upsert", "kind": "thread", "id": "c",
+                  "data": { "id": "c", "project_id": "garden", "status": "done", "last_ms": 20 } },
+                { "seq": 4, "op": "upsert", "kind": "thread", "id": "d",
+                  "data": { "id": "d", "project_id": "other", "status": "active", "last_ms": 20 } }
+            ] }))
+        }).await.unwrap();
+        let page = cache.list_threads(Some("garden"), Some("active"), None, Some("1")).await.unwrap();
+        assert_eq!(page["threads"][0]["id"], "b");
+        let page = cache.list_threads(Some("garden"), Some("active"), page["next_cursor"].as_str(), Some("1")).await.unwrap();
+        assert_eq!(page["threads"][0]["id"], "a");
+        assert!(page["threads"][0].get("detail").is_none());
+        assert!(page["next_cursor"].is_null());
+        assert_eq!(cache.list_threads(None, None, Some("invalid"), None).await, Err("cursor 无效"));
     }
 
     #[tokio::test]
@@ -635,7 +1191,7 @@ mod tests {
 
         // Invalidate removes immediately.
         reloaded.remember_record(reloaded.generation().await, "rec1".into(), &json!({ "id": "rec1", "body": "hello" })).await;
-        assert!(reloaded.get_cached_record("rec1").await.is_some());
+        assert!(reloaded.get_cached_record("rec1", false).await.is_some());
         reloaded
             .handle_push(ProjectionPush::Invalidate(json!({
                 "kind": "projection.invalidate",
@@ -645,9 +1201,12 @@ mod tests {
             })))
             .await;
         assert!(reloaded.get_day(&day_key).await.is_none());
-        assert!(reloaded.get_cached_record("rec1").await.is_none());
+        assert!(reloaded.get_cached_record("rec1", false).await.is_none());
 
         let before_pull = reloaded.generation().await;
+        let removed = reloaded.reader_revision().await.1.unwrap();
+        assert!(!removed.reset);
+        assert_eq!(removed.generation, before_pull);
         reloaded.sync_with(|op, _, _| async move {
             if op == "projection.pull" {
                 reply(json!({ "epoch": 1, "cursor": 4, "changes": [
@@ -659,6 +1218,12 @@ mod tests {
         }).await.unwrap();
         assert!(reloaded.generation().await > before_pull);
         assert!(!reloaded.remember_record(before_pull, "rec1".into(), &json!({ "id": "rec1" })).await);
+        let (generation, withdrawal) = reloaded.reader_revision().await;
+        assert_eq!(withdrawal.unwrap().generation, generation);
+        reloaded.clear_all().await;
+        let (generation, withdrawal) = reloaded.reader_revision().await;
+        assert!(withdrawal.unwrap().reset);
+        assert_eq!(withdrawal.unwrap().generation, generation);
     }
 
     #[tokio::test]
@@ -681,7 +1246,7 @@ mod tests {
         let record = json!({ "id": "rec1", "body": "synthetic transcript" });
         assert!(cache.remember_record(previous, "rec1".into(), &record).await);
         let (before, _) = cache.file_space(false).await.unwrap();
-        assert_eq!(cache.get_cached_record("rec1").await.as_ref(), Some(&record));
+        assert_eq!(cache.get_cached_record("rec1", false).await.as_ref(), Some(&record));
         assert!(before > 0);
         assert!(cache.get_day(&day).await.is_some());
         #[cfg(windows)]
@@ -719,9 +1284,9 @@ mod tests {
         let clear = async {
             pull_started.notified().await;
             assert_eq!(cache.file_space(true).await.unwrap(), (0, before));
-            assert!(cache.get_cached_record("rec1").await.is_none());
+            assert!(cache.get_cached_record("rec1", false).await.is_none());
             assert!(!cache.remember_record(previous, "rec1".into(), &record).await);
-            assert!(cache.get_cached_record("rec1").await.is_none());
+            assert!(cache.get_cached_record("rec1", false).await.is_none());
             tokio::time::timeout(Duration::from_secs(1), cache.wake.notified()).await.expect("clearing wakes the sync loop");
             pull_released.notify_one();
         };
@@ -764,4 +1329,96 @@ mod tests {
         assert!(other.file_space(false).await.unwrap().0 > 0);
         println!("viewer cache: before={before} B, cleared=0 B, offline restart=0 B, online pull cursor=0, rebuilt={rebuilt} B; other hub cache and import state preserved");
     }
+
+    /// A file that cannot be replaced (full disk, locked by another program) must not bring a withdrawn day back.
+    #[tokio::test]
+    async fn a_cut_withdraws_the_encrypted_cache_and_rejects_an_in_flight_record() {
+        let dir = tempdir().unwrap();
+        let cache = ProjectionCache::open(dir.path(), "hub123");
+        cache.sync_with(|_, _, _| async { reply(json!({ "epoch": 1, "cursor": 3 })) }).await.unwrap();
+        assert!(cache.cache_path.is_file());
+        let generation = cache.generation().await;
+        let record = json!({"id":"fixture","body":"旧记录"});
+        assert!(cache.remember_record(generation, "fixture".into(), &record).await);
+        cache.withdraw_for_cut().await.unwrap();
+        assert!(!cache.cache_path.exists());
+        assert!(cache.get_cached_record("fixture", false).await.is_none());
+        assert!(!cache.remember_record(generation, "fixture".into(), &record).await);
+        assert!(!ProjectionCache::open(dir.path(), "hub123").has_synced());
+    }
+
+    #[tokio::test]
+    async fn a_withdrawn_day_stays_gone_when_the_cache_cannot_be_rewritten() {
+        struct Unwritable(Arc<dyn OutboxCipher>, AtomicBool);
+        impl OutboxCipher for Unwritable {
+            fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>, OutboxError> {
+                if self.1.load(Ordering::SeqCst) { return Err(OutboxError::Io(io::Error::other("disk full"))); }
+                self.0.encrypt(plain)
+            }
+            fn decrypt(&self, encrypted: &[u8]) -> Result<Vec<u8>, OutboxError> { self.0.decrypt(encrypted) }
+        }
+        let dir = tempdir().unwrap();
+        let mut cache = ProjectionCache::open(dir.path(), "hub123");
+        let cipher = Arc::new(Unwritable(cache.cipher.clone(), AtomicBool::new(false)));
+        cache.cipher = cipher.clone();
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        cache.sync_with(|op, _, _| {
+            let changes = json!([{ "seq": 1, "kind": "day", "id": day, "op": "upsert", "data": { "date": day, "detail": { "summary": "Fictional day" } } }]);
+            async move { reply(if op == "projection.pull" { json!({ "epoch": 1, "cursor": 1, "changes": changes }) } else { json!({ "ok": true }) }) }
+        }).await.unwrap();
+        assert!(ProjectionCache::open(dir.path(), "hub123").get_day(&day).await.is_some());
+
+        cipher.1.store(true, Ordering::SeqCst);
+        cache.handle_push(ProjectionPush::Invalidate(json!({
+            "epoch": 1, "to_seq": 2, "items": [{ "kind": "day", "id": day }],
+        }))).await;
+        assert!(cache.get_day(&day).await.is_none());
+        assert!(ProjectionCache::open(dir.path(), "hub123").get_day(&day).await.is_none());
+    }
+    #[tokio::test]
+    async fn desktop_history_survives_restart_then_retracts_before_ack() {
+        let f: Value = serde_json::from_str(include_str!("../../../../schema/fixtures/desktop-sync.json")).unwrap();
+        let tmp = tempdir().unwrap();
+        for page in ["first", "last", "withdrawn"] {
+            let cache = ProjectionCache::open(tmp.path(), "test");
+            cache.bind_history("fixture").await;
+            let result = cache.sync_with(|op, body, _| {
+                if op == "projection.ack" {
+                    let disk = load_snapshot(&cache.cache_path, cache.cipher.as_ref()).unwrap();
+                    if body["cursor"] == f["withdrawn"]["cursor"] { assert!(!disk.history.rows.contains_key(f["original"]["id"].as_str().unwrap())); }
+                    return std::future::ready(reply(json!({})));
+                }
+                if page == "first" && body["desktop_history"]["cursor"] == "pending" {
+                    return std::future::ready(Err(DeviceError::Offline));
+                }
+                if page == "last" { assert_eq!(body["desktop_history"]["cursor"], "pending"); }
+                if page == "withdrawn" { assert_eq!(body["desktop_history"]["since"], 2); }
+                std::future::ready(reply(f[page].clone()))
+            }).await;
+            assert_eq!(result.is_ok(), page != "first");
+            let mut pending = vec![f["pending"].clone(), f["private"].clone()];
+            if page == "withdrawn" { pending.push(f["last"]["desktop_history"]["records"][0].clone()); }
+            let rows = cache.offline_read("fixture", "records.list", &json!({ "q": "标牌" }), pending).await.unwrap();
+            assert_eq!(rows["offline"], true);
+            assert_eq!(rows["records"].as_array().unwrap().len(), if page == "last" { 2 } else { 1 });
+        }
+        let cache = ProjectionCache::open(tmp.path(), "test");
+        cache.bind_history("other").await;
+        assert!(cache.state.read().await.history.rows.is_empty());
+    }
+
+    #[tokio::test]
+    async fn server_upgrade_enables_protected_writes_without_trusting_disk_cache() {
+        let fixture: Value = serde_json::from_str(include_str!("../../../../schema/fixtures/desktop-sync.json")).unwrap();
+        let tmp = tempdir().unwrap();
+        let cache = ProjectionCache::open(tmp.path(), "test");
+        for (page, expected) in [("legacy", false), ("protected", true)] {
+            cache.sync_with(|op, _, _| std::future::ready(reply(if op == "projection.pull" {
+                fixture[page].clone()
+            } else { json!({ "ok": true }) }))).await.unwrap();
+            assert_eq!(cache.write_guard().await, Some(expected));
+        }
+        assert!(ProjectionCache::open(tmp.path(), "test").write_guard().await.is_none());
+    }
+
 }

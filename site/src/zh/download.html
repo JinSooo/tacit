@@ -81,11 +81,14 @@
           <h3 class="title">Windows</h3>
           <p class="caption num">Windows 10 或 11（x64）· WebView2</p>
           <p class="prose">这里提供现有的 Windows 版。当前开发重心在 Mac 和 Android。</p>
-          <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>下载 Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
+          <div class="download-actions">
+            <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>下载 Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
+            {{WINDOWS_MIRROR_LINK}}
+          </div>
           <p class="prose" id="download-windows-open">如果 SmartScreen 拦截安装，请确认文件来自 Tacit 发布页，再选「更多信息 › 仍要运行」。</p>
           <ul class="download-links" role="list">
             <li><a class="link" href="../docs/windows/">Windows 使用指南</a></li>
-            <li><a class="link" href="../docs/windows/#更新-tacit">更新 Windows 版</a></li>
+            <li><a class="link" href="../docs/windows/#更新找数据和卸载">更新 Windows 版</a></li>
           </ul>
         </article>
 

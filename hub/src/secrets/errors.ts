@@ -4,7 +4,7 @@ export type SecretReason =
   | "invalid_account" | "invalid_value" | "invalid_config" | "backend_unsupported"
   | "keychain_unavailable" | "keychain_read" | "keychain_write" | "keychain_delete"
   | "master_key_missing" | "master_key_path" | "master_key_in_data_dir" | "master_key_permissions" | "master_key_format" | "master_key_unreadable"
-  | "master_key_write" | "master_key_exists" | "dpapi_backup_required"
+  | "master_key_write" | "master_key_exists" | "dpapi_backup_required" | "audio_key_exists" | "windows_backup_invalid"
   | "secrets_undecryptable" | "secrets_corrupt" | "secrets_write" | "secrets_locked";
 
 export type SecretCode = "master_key_unreadable" | "secret_unreadable" | "secret_write_failed" | "secret_invalid";
@@ -26,6 +26,8 @@ const TABLE: Record<SecretReason, [SecretCode, string]> = {
   master_key_unreadable: ["master_key_unreadable", "无法读取根密钥文件"],
   master_key_write: ["secret_write_failed", "无法保存 Windows 根密钥"],
   master_key_exists: ["secret_write_failed", "已有不同的 Windows 根密钥，未覆盖"],
+  audio_key_exists: ["secret_write_failed", "已有不同的 Windows 录音密钥，未覆盖"],
+  windows_backup_invalid: ["master_key_unreadable", "Windows 密钥备份不完整或已损坏，请重新粘贴完整备份。"],
   dpapi_backup_required: ["master_key_unreadable", "Windows 根密钥缺失，但已有加密数据。请用之前导出的密钥备份恢复。"],
   secrets_undecryptable: ["master_key_unreadable", "secrets.enc 无法用当前根密钥解开"],
   secrets_corrupt: ["master_key_unreadable", "secrets.enc 内容损坏"],

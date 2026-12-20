@@ -30,6 +30,7 @@ final class FakeRecoveryTranscriber: Transcription {
   }
 }
 final class FakeHub: HubTransport {
+  var offline = false
   var voice = true
   var hit = true
   var voiceThreshold = Voiceprint.defaultThreshold
@@ -51,6 +52,7 @@ final class FakeHub: HubTransport {
   var relistenBatches: [[String: Any]] = []
   func request(_ path: String, body: Data?) async throws -> Data {
     paths.append(path)
+    if offline { throw WorkerError.pendingDelivery }
     let json = try body.map { try JSONSerialization.jsonObject(with: $0) as! [String: Any] } ?? [:]
     var reply: [String: Any] = [:]
     if path.hasPrefix("/v1/audio/sync?") {
@@ -1125,4 +1127,32 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   cache.version = SpeakerCache.current
   cache.meetingRelabel = .init(recordID: "01JTEST0000000000000000000", microphoneLines: [])
   #expect(try !settled(cache))
+}
+
+
+@Test func remoteOfflineAudioPreviewDoesNotAcknowledgeOrReplayDeletion() async throws {
+  let (root, store, meta) = try fixture([Array(repeating: 0.2, count: 32_000)], meetings: ["synthetic meeting"])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), device = "mac-fixture"
+  let policy = try await hub.request("/v1/audio/sync?device=mac-fixture", body: nil)
+  try store.saveOfflineVoice(policy, device: device)
+  #expect(try store.offlineVoice(device: "mac-other") == nil)
+  hub.offline = true
+  func worker() -> Worker { Worker(store: store, hub: hub, device: device, remoteDelivery: true) { FakeModels() } }
+  #expect(try await worker().run() == 0)
+  let row = try #require(try store.pendingTranscript(meta, device: device))
+  #expect(row["id"] == .string(meta.id))
+  #expect(row["body"]?.stringValue?.isEmpty == false)
+  #expect(try store.conversations().first?.status == .closed)
+  #expect(hub.records.isEmpty)
+  hub.offline = false
+  hub.deleted = [meta.id]
+  #expect(try await worker().run() == 0)
+  #expect(hub.records.isEmpty)
+  #expect(try store.pendingTranscript(meta, device: device) == nil)
+  hub.deleted = []
+  #expect(try await worker().run() == 0)
+  #expect(hub.records.count == 1)
+  #expect(try store.pendingTranscript(meta, device: device) == nil)
+  #expect(try store.conversations().first?.status == .done)
 }

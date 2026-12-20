@@ -1,8 +1,14 @@
+import { demoSegmentCut } from "./segment-delete/demo";
+import { demoImport } from "./wechat-import/demo";
+import type { ImportAction } from "./wechat-import/types";
+import { AGENT_SESSIONS } from "../../packages/record/agent-tools";
+import type { ScreenExclusions, SessionState } from "./settings/SourceTypes";
 import type { HubResponse, RecordCorrection } from "./api";
-import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelineItem } from "./backendTypes";
+import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, SaveIssue, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelineItem } from "./backendTypes";
 import { localDay, shiftDay, toDayKey } from "./dates";
 import { createMockSettings } from "./mockSettings";
 import { detectLang } from "./i18n";
+import type { DeviceSettings } from "./settingsTypes";
 
 const params = new URLSearchParams(window.location.search);
 const scenario = params.get("mock") ?? "timeline";
@@ -117,7 +123,7 @@ const conversationLines: [string, string, string, string][] = [
   ["10:02:44", "对方", "预算先按保守的方案走。", "Let’s keep the budget conservative for now."],
   ["10:03:05", "我", "好，那就这样定了，我来整理纪要。", "Agreed, I’ll write up the notes."],
 ];
-if (["conversation", "voice"].includes(scenario)) {
+if (["conversation", "voice", "segment-delete"].includes(scenario)) {
   const body = conversationLines.map(([time, who, zh, en]) => `[${time}] ${who}：${text(zh, en)}`).join("\n");
   const conversation = record(today, "conversation-1", "windows.audio", text("对话 · 10:02–10:04 · 我、对方", "Conversation · 10:02–10:04 · Me, Speaker"), body, "10:02", "10:04");
   const item = activity("activity-conversation", text("定下发布评审时间", "Settled the release review time"), text(
@@ -131,6 +137,11 @@ function conversationDetail(recordId: string) {
   const row = records.get(recordId);
   if (!row || row.source !== "windows.audio") return null;
   const names: Record<string, string> = { 我: text("我", "Me"), 对方: text("对方", "Speaker") };
+  if (scenario === "segment-delete" && row.id.endsWith("-remaining")) return {
+    id: row.id, record_ids: [row.id], start: row.t_start, end: row.t_end, app: null,
+    state: "short", title: null, summary: null, points: [], turns: [],
+    records: [{ id: row.id, t_start: row.t_start, t_end: row.t_end, body: row.body }],
+  };
   return {
     id: row.id, record_ids: [row.id], start: row.t_start, end: row.t_end ?? row.t_start, app: null, state: "ready" as const,
     title: text("发布评审安排", "Release review plan"),
@@ -144,7 +155,7 @@ function conversationDetail(recordId: string) {
       text("预算先按保守方案", "Budget stays conservative"),
     ],
     turns: conversationLines.map(([time, who, zh, en]) => ({ at: at(today, time.slice(0, 5)), speaker: names[who] ?? who, text: text(zh, en) })),
-    records: [{ id: row.id, t_start: row.t_start, t_end: row.t_end, body: row.body }],
+    records: [{ id: row.id, t_start: row.t_start, t_end: row.t_end, body: row.body, ...(scenario === "segment-delete" && { segment_cut: true }) }],
   };
 }
 const pottery = record(older, "old-ceramics", "manual.note", text("标好陶艺路线的入口", "Marked the entrance for the ceramics walk"),
@@ -160,9 +171,9 @@ if (scenario === "empty-views") {
 const taskId = "seed-exchange";
 const personalTaskId = "organize-recipe-notes";
 const tasks: TaskSummary[] = [
-  { id: taskId, title: text("筹备春季换种活动", "Prepare the spring seed exchange"),
+  { id: taskId, status: "active", project_id: "seed-library", title: text("筹备春季换种活动", "Prepare the spring seed exchange"),
     brief: text("登记表和种子包装的写法都已确定。", "The check-in form and seed packet labels are settled.") },
-  { id: personalTaskId, title: text("整理食谱卡", "Organize the recipe cards") },
+  { id: personalTaskId, status: "paused", title: text("整理食谱卡", "Organize the recipe cards") },
 ];
 const facts: Fact[] = [
   { id: "fixture-check-in", kind: "decision", text: text("登记台放一份填写示例。", "Put a completed example at the check-in table."),
@@ -245,7 +256,7 @@ function historyGroups(query: Record<string, string>): HistoryGroups {
       previous.start_ms = start;
       previous.record_ids.unshift(row.id);
     } else {
-      const segment = { id: row.id, start_ms: start, thread: task ? { ...task, brief: task.brief ?? null } : null,
+      const segment = { id: row.id, start_ms: start, thread: task ? { ...task, brief: task.brief ?? null, project_id: item?.project_id ?? null } : null,
         apps: [{ source: row.source, app: row.context?.app }], record_ids: [row.id] };
       open.set(key, segment);
       segments.push(segment);
@@ -267,7 +278,8 @@ function removeRecord(id: string) {
 }
 
 let snapshot: StatusSnapshot = {
-  lang, paused: false,
+  lang, paused: scenario === "welcome",
+  ...(scenario === "welcome" && { initialHistoryChoice: true, firstSpeechModelDownload: true }),
   hub: ["offline", "settings-offline"].includes(scenario) ? { state: "failed", message: text("后台服务未启动", "Background service isn’t running") } : { state: "running" },
   remote: {
     mode: "local", generation: 0, binding_error: null, hub_id: null, hub_name: null,
@@ -278,15 +290,74 @@ let snapshot: StatusSnapshot = {
   wechat: { added: 0 },
   agentSessions: { running: false, lastRunAt: at(today, "10:50"), accepted: 4 },
   browser: { running: false, lastRunAt: at(today, "10:45"), accepted: 2 },
-  screen: { acceptedTotal: 12, lastRunAt: at(today, "10:48"), outboxFiles: 0, ocrLanguage: scenario === "ocr-english" ? "english" : "chinese" },
+  screen: { acceptedTotal: 12, lastRunAt: at(today, "10:48"), ocrLanguage: scenario === "ocr-english" ? "english" : "chinese" },
+  delivery: scenario.startsWith("delivery-") ? { waiting: 12, issue: scenario.slice(9) as SaveIssue } : { waiting: 0 },
   audio: {
     state: "recording", today: 2, pending: 1, micDevice: "Array Microphone", lastSavedAt: at(today, "10:40"), unreadable: 0,
-    micIssue: scenario === "mic-blocked" ? "blocked" : scenario === "mic-silent" ? "silent" : null,
+    micIssue: scenario === "mic-blocked" ? "blocked" : scenario === "mic-silent" ? "silent" : scenario === "mic-quiet" ? "quiet" : null,
+    micReport: scenario === "audio-interrupted"
+      ? { phase: "interrupted", reason: "stream", interruptedAt: at(today, "10:42") } : undefined,
+    sysReport: scenario === "audio-interrupted" ? { phase: "receiving" } : undefined,
   },
 };
-let microphone = "auto";
+const remoteScenario = scenario.startsWith("rb-") && !["rb-local", "rb-retained"].includes(scenario);
+if (scenario === "rb-retained") {
+  snapshot.remote!.unfinished_pairing = true;
+  snapshot.remote!.retained = [{ hub_id: "hub-sample02", hub_name: text("书房电脑", "Study computer"), device_id: "win-sample09", frozen: false }];
+}
+if (scenario === "settings-linked" || remoteScenario) snapshot.remote = {
+  ...snapshot.remote!, mode: "remote", generation: 1, role: "admin", hub_id: "hub-example", hub_name: text("书房电脑", "Study computer"),
+  channel: { kind: "direct", origin: "http://192.168.0.20:47824" }, direct_origin: "http://192.168.0.20:47824",
+  local_backup: {
+    exists: scenario !== "rb-empty", path: "C:\\Example\\Tacit", can_delete: true,
+    frozen_at: at(earlier, "12:30"), bytes: 4_526_991, private_count: 3, unuploaded_count: 2, last_reconciled_at: at(today, "10:50"),
+  },
+};
+if (remoteScenario && snapshot.remote) {
+  const remote = snapshot.remote;
+  const syncing = scenario === "rb-upload" || scenario === "rb-paused";
+  remote.import = {
+    active: scenario === "rb-upload", paused: scenario === "rb-paused", finished: !syncing, total: 42, private_count: 3,
+    confirmed: syncing ? 12 : 40, counts: { added: 10, exists: 2, deleted: 0, conflict: 0, rejected: 0 }, last_error: null,
+    issues: scenario === "rb-issues" ? [
+      { id: "01ARZ3NDEKTSV4RRFFQ69G5FAV", category: "record_conflict" },
+      { id: "01ARZ3NDEKTSV4RRFFQ69G5FAW", category: "batch_too_large" },
+    ] : [],
+  };
+  if (syncing) remote.local_backup = { ...remote.local_backup!, can_delete: false, delete_block: "import_in_progress" };
+  if (scenario === "rb-mailbox") {
+    remote.channel = { kind: "relay" };
+    remote.has_relay = true;
+    remote.direct_origin = null;
+  }
+  if (scenario === "rb-frozen") {
+    remote.frozen = true;
+    remote.channel = { kind: "offline" };
+  }
+  if (scenario === "rb-interrupted") {
+    remote.recovery = "return";
+    remote.local_backup = { ...remote.local_backup!, can_delete: false, delete_block: "returning" };
+  }
+  if (scenario === "rb-repair") {
+    remote.recovery = "repair";
+    remote.can_cancel_repair = true;
+  }
+  if (scenario === "rb-recover") remote.recovery = "switch";
+}
+let microphone = "builtin";
+let demoHubPort = 47823;
+let refiningSince = 0;
+let demoFirewall = scenario === "settings-firewall" ? "blocked" : "allowed";
 
 const settingsMock = createMockSettings(scenario, at(today, "10:48"));
+if (scenario === "settings-devices" || scenario === "settings-firewall") {
+  const settings = settingsMock.request("/v1/settings/devices", "GET", {}) as DeviceSettings;
+  const paired = { paired_at: at(earlier, "12:00"), last_seen: at(today, "10:40"), records: 12, pending_changes: 0 };
+  settings.devices.push(
+    { ...paired, id: "android-example", platform: "android", name: text("外出用手机", "Travel phone"), role: "view", manage_shared: true },
+    { ...paired, id: "mac-example", platform: "mac", name: text("书房电脑", "Study computer"), role: "admin" },
+  );
+}
 
 const response = (body: unknown, status = 200): HubResponse => ({ status, body });
 
@@ -334,6 +405,11 @@ function request(args: Record<string, unknown>): HubResponse {
   const parts = path.split("/").map(decodeURIComponent);
   const id = parts[3];
 
+  if (scenario === "tray-empty" && (path === "/v1/records" || path === "/v1/pending" || /^\/v1\/days\/\d/.test(path))) {
+    return path === "/v1/records" ? response({ records: [], next_cursor: null })
+      : path === "/v1/pending" ? response({ pending: [] }) : response(null, 404);
+  }
+
   if (method === "POST" && (path === "/v1/privacy/forget/preview" || path === "/v1/privacy/forget")) {
     return recentDeletion(body, path.endsWith("/preview"));
   }
@@ -347,7 +423,7 @@ function request(args: Record<string, unknown>): HubResponse {
   if (parts[2] === "projects" && parts[4] === "context") {
     const matching = scenario !== "empty-views" && id === "seed-library" && projects.some(project => project.id === id);
     const open = facts.filter(fact => fact.kind === "open" && !fact.invalid_at && !fact.superseded_by).slice(-2).reverse().map(fact => fact.text);
-    return response({ threads: matching ? [{ ...tasks[0], open }] : [] });
+    return response({ threads: matching ? tasks.filter(task => task.project_id === id && task.status === "active").map(task => ({ ...task, open })) : [] });
   }
   if (parts[2] === "projects" && parts[4] === "pending-evidence") {
     return parts[5] ? response(null, 404) : response({ records: [] });
@@ -356,9 +432,20 @@ function request(args: Record<string, unknown>): HubResponse {
     const project = projects.find(project => project.id === id);
     return project ? response(project) : response(null, 404);
   }
+  if (path === "/v1/threads") {
+    const matching = tasks.filter(task => (!query.status || query.status === task.status) && (!query.project || query.project === task.project_id));
+    const start = query.cursor ? Number(query.cursor) : 0;
+    const limit = Number(query.limit ?? 50);
+    return response({ threads: matching.slice(start, start + limit), next_cursor: start + limit < matching.length ? String(start + limit) : null });
+  }
   if (parts[2] === "threads" && id) {
     const task = tasks.find(task => task.id === id);
     if (!task) return response(null, 404);
+    if (method === "PATCH") {
+      if (body.status !== "active" && body.status !== "done" && body.status !== "abandoned") return response(null, 400);
+      task.status = body.status;
+      return response(task);
+    }
     if (query.level !== "detail" && query.level !== "evidence") return response(task);
     const taskFacts = facts.filter(fact => fact.thread_id === id);
     const detail = id === taskId ? {
@@ -367,8 +454,7 @@ function request(args: Record<string, unknown>): HubResponse {
     } : null;
     const taskDetail: TaskDetail = {
       ...task, detail, facts: taskFacts,
-      project_id: id === taskId && projects.some(project => project.id === "seed-library") ? "seed-library" : null,
-      status: id === taskId ? "active" : "paused",
+      project_id: projects.some(project => project.id === task.project_id) ? task.project_id : null,
     };
     if (query.level !== "evidence") return response(taskDetail);
     const recordIds = new Set(taskFacts.flatMap(fact => fact.evidence));
@@ -415,9 +501,26 @@ function request(args: Record<string, unknown>): HubResponse {
     if (!row) return response(null, 404);
     const date = toDayKey(new Date(row.t_start));
     const segment = days.get(date)?.detail?.items?.find(item => item.record_ids?.includes(row.id));
-    return response({ date, segment_id: segment?.id ?? null });
+    return response({ date, segment_id: segment?.id ?? null, thread_id: segment?.thread_id ?? null });
   }
   if (path === "/v1/history/segments") return response(historyGroups(query));
+  if (parts[2] === "projects" && method === "PATCH") {
+    const project = projects.find(project => project.id === id);
+    if (!project) return response(null, 404);
+    project.name = String(body.name);
+    project.confirmed = true;
+    return response(project);
+  }
+  if (parts[2] === "projects" && parts[4] === "merge" && method === "POST") {
+    const target = projects.find(project => project.id === body.target && project.id !== id);
+    if (!target || !projects.some(project => project.id === id)) return response(null, 400);
+    for (const task of tasks) if (task.project_id === id) task.project_id = target.id;
+    for (const day of days.values()) for (const item of day.detail?.items ?? []) {
+      if (item.project_id === id) item.project_id = target.id;
+    }
+    removeProject(id);
+    return response(target);
+  }
   if (parts[2] === "projects" && method === "DELETE") {
     removeProject(id);
     return response({ removed: true });
@@ -465,6 +568,10 @@ function request(args: Record<string, unknown>): HubResponse {
   if (path === "/v1/records/sources") return response({ sources: [...new Set(listRecords(query).map(row => row.source))] });
   if (parts[2] === "records" && id) {
     if (!records.has(id)) return response(null, 404);
+    if (parts.length === 5 && parts[4] === "agent-reads" && method === "GET") {
+      return response({ reads: [], next_cursor: null });
+    }
+    if (parts.length !== 4) return response(null, 404);
     if (method === "DELETE") {
       removeRecord(id);
       return response({ deleted: true });
@@ -473,11 +580,14 @@ function request(args: Record<string, unknown>): HubResponse {
   }
   if (path === "/v1/records") {
     if (method === "POST" && body.source === "manual.correction") {
-      const draft = body as RecordCorrection;
+      const { expected_version_id, ...draft } = body as RecordCorrection;
       const original = records.get(draft.corrects);
       if (!original) return response({ accepted: 0, duplicates: 0, rejected: [{ index: 0 }] });
       if (original.corrections?.some(correction => correction.id === draft.id)) {
         return response({ accepted: 0, duplicates: 1, rejected: [] });
+      }
+      if (expected_version_id && (original.corrections?.at(-1)?.id ?? original.id) !== expected_version_id) {
+        return response({ error: "Record changed" }, 409);
       }
       const correction: HistoryRecord = { ...draft, source: "manual.correction", device: "win-mock", capture: { method: "manual" } };
       records.set(original.id, { ...original, corrections: [...(original.corrections ?? []), correction] });
@@ -492,6 +602,30 @@ function request(args: Record<string, unknown>): HubResponse {
     });
   }
   return response(null, 404);
+}
+
+async function demoAsk() {
+  const search = { q: "断点续传", source: "codex.session", body: "1", limit: "1" };
+  const reply = params.has("hub") ? await demoRequest({ path: "/v1/records", query: search }) : undefined;
+  const row = (reply?.body as { records?: HistoryRecord[] } | undefined)?.records?.[0];
+  if (!row) return response({ status: "not_found", queries: [{ keywords: "断点续传" }] });
+  const quote = row.body.split(/\n\n/).slice(0, 2).join(" ");
+  return response({ status: "answered", queries: [], sentences: [
+    { text: text("离线地图已经支持断点续传。", "Offline map downloads can now resume after a dropped connection."), cites: [1] },
+    { text: text(`原话是“${quote}”`, `The record says “${quote}”`), cites: [1] },
+  ], evidence: [{ n: 1, record_id: row.id, version_id: row.id, quote, title: row.title, source: row.source, t_start: row.t_start }] });
+}
+
+/** Reads a demo backend through the development server (see vite.config.ts), so Mac and Windows can be compared on the same records. */
+async function demoRequest({ method = "GET", path, query, body }: Record<string, unknown>): Promise<HubResponse> {
+  const search = new URLSearchParams(Object.entries((query ?? {}) as Record<string, string>).filter(([key]) => key !== "backend_generation"));
+  const response = await fetch(`${path}${search.size ? `?${search}` : ""}`, {
+    method: String(method), headers: { "Content-Type": "application/json", "Accept-Language": lang },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  try { return { status: response.status, body: text ? JSON.parse(text) : null }; }
+  catch { return { status: response.status, body: text }; }
 }
 
 /** A short synthetic clip (three tone bursts) as a 16 kHz mono WAV, base64. */
@@ -515,12 +649,49 @@ function sampleWav(id: string): string {
 
 const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-sessions": "agentSessions", browser: "browser", screen: "screen", ocr: "ocr", audio: "audio", wechat: "wechat" };
 
+const demoSessions: SessionState = { scanned: true, tools: AGENT_SESSIONS.map(tool => ({
+  source: tool.source, enabled: true,
+  scan: tool.id === "codex" ? "found" : tool.id === "trae" ? "no_transcript" : tool.id === "t3-code" ? "waiting" : null,
+})) };
+const demoExclusions: ScreenExclusions = {
+  active: [{ kind: "site", value: "private.example", since: 1 }], recentApps: ["notepad.exe", "msedge.exe"],
+};
+
 export function mockCommand(name: string, args: Record<string, unknown> = {}): unknown {
+  if (name === "wechat_import_next" || name === "wechat_import_action") {
+    return scenario === "wechat-import" ? demoImport(args.action as ImportAction | undefined) : null;
+  }
   switch (name) {
+    case "share_text": throw new Error("cannot_share_text");
+    case "reveal_task_path": return false;
+    case "calendar_week_start": return 1;
+    case "diagnostic_button": return;
+    case "note_page_reload": return;
+    case "diagnostic_report_context": return { version: "0.4.0", system: { platform: "Windows", build: 26100 }, buttons: ["retry"], incomplete: true };
+    case "session_tools": return structuredClone(demoSessions);
+    case "set_session_tool_enabled": {
+      const tool = demoSessions.tools.find(tool => tool.source === args.source);
+      if (tool) tool.enabled = Boolean(args.enabled);
+      return structuredClone(demoSessions);
+    }
+    case "screen_exclusions": return structuredClone(demoExclusions);
+    case "set_screen_exclusion": {
+      const kind = args.kind === "site" ? "site" : "app";
+      const value = String(args.value).trim().toLowerCase();
+      demoExclusions.active = demoExclusions.active?.filter(rule => rule.kind !== kind || rule.value !== value) ?? [];
+      if (args.excluded) demoExclusions.active.push({ kind, value, since: Date.now() });
+      return structuredClone(demoExclusions);
+    }
+    case "pick_exclusion_app": return "sketch.exe";
     case "get_status":
       if (snapshot.pausedUntil && Date.parse(snapshot.pausedUntil) <= Date.now()) {
         snapshot = { ...snapshot, paused: false, pausedUntil: null };
       }
+      return structuredClone({ ...snapshot,
+        ...(scenario === "tray-paused" && { paused: true, pausedUntil: new Date(Date.now() + 3_600_000).toISOString() }),
+        sourceDevice: params.has("hub") ? "mac" : undefined });
+    case "settings_finish_initial_history_choice":
+      snapshot = { ...snapshot, paused: false, initialHistoryChoice: false };
       return structuredClone(snapshot);
     case "set_recording_pause": {
       const now = new Date();
@@ -534,13 +705,14 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [key]: Boolean(args.enabled) } };
       if (key === "wechat" && args.enabled) {
         snapshot.settings.wechatAdded = true;
-        snapshot.wechat = { lastRunAt: at(today, "10:48"), added: 2 };
+        snapshot.wechat = { lastRunAt: at(today, "10:48"), added: 2, chat: "纸鸢样机小组" };
       }
       if (key === "audio") snapshot.audio = { ...snapshot.audio, state: args.enabled ? "recording" : "off" };
       return structuredClone(snapshot);
     }
     case "sync_plugins_now":
-    case "open_logs_folder": return undefined;
+    case "open_logs_folder":
+    case "open_data_folder": case "prepare_backend_again": return undefined;
     case "catch_up_today":
     case "app_icon": return null;
     case "update_notice": return scenario === "update" ? { version: "0.1.1" } : null;
@@ -551,21 +723,38 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       else if (key === "agentSessions" || key === "browser") snapshot[key] = { running: false, lastRunAt: time, accepted: 3 };
       return structuredClone(snapshot);
     }
-    case "settings_sync_all": return structuredClone(snapshot);
+    case "settings_sync_all": return { snapshot: structuredClone(snapshot), receipt: { accepted: 4, failed: [], finished_at: new Date().toISOString() } };
+    case "settings_import_history": return { accepted: 12, failed: ["browser"], finished_at: new Date().toISOString() };
     case "settings_local_space": return { bytes: 0, freedBytes: 0, incomplete: false };
     case "skip_update":
     case "install_update": return undefined;
     case "check_update": return { configured: true, currentVersion: "0.1.0", available: scenario === "update", version: scenario === "update" ? "0.1.1" : null };
     case "audio_microphones": return {
       setting: microphone, listed: true,
-      devices: [{ id: "mic-array", name: "Array Microphone", bluetooth: false }, { id: "headset", name: "Headset (Hands-Free)", bluetooth: true }],
+      devices: [
+        { id: "mic-array", name: "Array Microphone", bluetooth: false, built_in: true },
+        { id: "headset", name: "Headset (Hands-Free)", bluetooth: true, built_in: false },
+      ],
     };
     case "audio_set_microphone": microphone = String(args.setting); return undefined;
+    case "agent_open_installer":
     case "audio_open_microphone_settings":
     case "screen_text_open_language_settings": return undefined;
     case "audio_recovery_day": return { scope: "", recordings: [] };
+    case "audio_refinement_options": return {
+      scope: "local", availableRoots: scenario === "conversation" ? args.roots : [],
+      qualities: scenario === "conversation" ? [{ quality: "precise", installed: true }, { quality: "high", installed: false }] : [],
+    };
+    case "audio_refinement_start": refiningSince = Date.now(); return "demo";
+    case "audio_refinement_state": return { phase: Date.now() - refiningSince < 4000 ? "transcribing" : "partial", error: null };
     case "audio_voice_sample": return { mime: "audio/wav", data: sampleWav(String(args.id)) };
     case "audio_voice_resolved": return undefined;
+    case "refresh_device_discovery": return undefined;
+    case "device_firewall": return demoFirewall;
+    case "allow_device_port": demoFirewall = "allowed"; return demoFirewall;
+    case "waiting_records": return scenario === "settings-linked" || remoteScenario ? 3 : 0;
+    case "offline_hub_port": return { port: demoHubPort, locked: false };
+    case "set_offline_hub_port": demoHubPort = Number(args.port); return undefined;
     case "remote_state": return structuredClone(snapshot.remote);
     case "remote_parse_invite": return {
       hub_id: "hub-sample02", hub_name: "Example Mac", hub_pk: "mock-pk",
@@ -576,19 +765,67 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       hub_id: "hub-sample02", hub_name: "Example Mac", device_id: "win-sample09",
       role: "admin", channel: { direct: { origin: "http://192.168.1.50:47824" } }, repairing: Boolean(args.repairing),
     };
+    case "remote_reconnect_retained":
+      if (!args.manualAddr) throw "unreachable";
+      return {
+        hub_id: "hub-sample02", hub_name: text("书房电脑", "Study computer"), device_id: "win-sample09",
+        role: "admin", channel: { direct: { origin: args.manualAddr } }, repairing: false,
+      };
+    case "remote_dismiss_unfinished_pairing":
+      snapshot.remote!.unfinished_pairing = false;
+      return structuredClone(snapshot.remote);
     case "remote_cancel_pending": return undefined;
+    case "remote_return_preview": return { empty: scenario === "rb-empty", pending: 3 };
     case "remote_switch_preview": return {
-      total: 42, private_count: 3, backup_path: "C:\\Example\\Tacit\\data", paired_devices: [],
+      total: 42, private_count: 3, backup_path: "C:\\Example\\Tacit\\data",
+      paired_devices: ["rb-local", "rb-retained"].includes(scenario) ? [{ id: "android-example", name: text("外出用手机", "Travel phone"), platform: "android" }] : [],
     };
     case "remote_commit_switch":
-    case "remote_reconnect_retained":
     case "remote_reauthenticate":
     case "remote_pause_import":
     case "remote_resume_import":
+    case "remote_cancel_return":
+    case "remote_recover_switch":
+    case "remote_import_issue":
     case "remote_switch_back":
     case "remote_delete_backup":
       return structuredClone(snapshot.remote);
-    case "hub_request": return structuredClone(request(args));
+    case "hub_request":
+      if (scenario === "segment-delete" && String(args.path).startsWith("/v1/audio/cut/")) {
+        return demoSegmentCut(String(args.path), args.body, (id, removed) => {
+          const old = records.get(id)!;
+          const next = { ...old, id: id + "-remaining", body: old.body.split("\n").filter((_, line) => !removed.includes(line)).join("\n") };
+          records.delete(id);
+          records.set(next.id, next);
+          const item = days.get(today)?.detail?.items?.find(item => item.record_ids?.includes(id));
+          if (item) days.get(today)!.detail!.items = days.get(today)!.detail!.items!.map(row =>
+            row === item ? activity(item.id, next.title, "", [next]) : row);
+        });
+      }
+      if (remoteScenario && args.path === "/v1/status") return response({
+        records: { total: 120 }, timezone: { current: "Europe/London", warning: "fixture" },
+        distill: {
+          config_error: null, last_ok_at: scenario === "rb-waiting" ? null : at(today, "10:48"),
+          ...(scenario === "rb-failure" && { last_error: { at: at(today, "11:00"), tier: "minute", error: "quota", recovered: false } }),
+        },
+      });
+      if (!params.has("hub") && scenario === "settings-devices" && args.path === "/v1/settings/devices/pairing" && args.method === "POST") {
+        const body = args.body as { role: string };
+        const invite = settingsMock.request(String(args.path), "POST", body) as { uri: string; expires_at: string };
+        if (body.role === "view") {
+          const devices = settingsMock.request("/v1/settings/devices", "GET", {}) as DeviceSettings;
+          invite.expires_at = new Date(Date.now() + 600_000).toISOString();
+          devices.pairing = { role: "view", expires_at: invite.expires_at };
+        }
+        return response(invite);
+      }
+      if (args.path === "/v1/settings/hub" && !params.has("hub")) {
+        if (args.method === "PUT") { demoHubPort = Number((args.body as { port: number }).port); return response({ port: demoHubPort, restarting: true }); }
+        return response({ port: demoHubPort, locked: false });
+      }
+      if (scenario === "search-partial" && args.path === "/v1/timeline") return response(null, 503);
+      if (scenario === "search-answer" && args.path === "/v1/ask") return demoAsk();
+      return params.has("hub") ? demoRequest(args) : structuredClone(request(args));
     default: return structuredClone(settingsMock.command(name, args));
   }
 }

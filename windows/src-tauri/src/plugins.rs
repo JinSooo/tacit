@@ -7,6 +7,7 @@ use crate::operation_trace::{
     Status, Trace,
 };
 use crate::record::format_local_iso;
+use crate::session_tools::SessionScans;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -28,6 +29,8 @@ pub const BUILTIN_PLUGINS: [&str; 2] = ["agent-sessions", "browser"];
 pub struct PluginSummary {
     pub failure: Option<String>,
     pub warnings: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_tools: Option<SessionScans>,
     #[serde(default)]
     pub accepted: u64,
     #[serde(default)]
@@ -52,6 +55,7 @@ pub struct PluginSummary {
 pub struct PluginRunStatus {
     pub running: bool,
     pub last_run_at: Option<String>,
+    pub elapsed_seconds: Option<u64>,
     pub summary: Option<PluginSummary>,
     pub error: Option<String>,
 }
@@ -76,6 +80,21 @@ pub(crate) enum RunSkipReason {
     Busy,
 }
 
+type SourceRunResult = Result<(RunResult, u64), RunSkipReason>;
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct HistoryImportResult {
+    pub accepted: u64,
+    pub failed: Vec<String>,
+    pub finished_at: String,
+}
+
+impl HistoryImportResult {
+    pub(crate) fn finished(accepted: u64, failed: Vec<String>) -> Self {
+        Self { accepted, failed, finished_at: format_local_iso(chrono::Utc::now().timestamp_millis()) }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum PluginExecOutcome {
     Cancelled,
@@ -94,29 +113,28 @@ pub fn parse_plugin_summary(stdout: &str) -> Option<PluginSummary> {
 pub fn plugin_failure_message(failure: Option<&str>, lang: Lang) -> String {
     match failure {
         Some("sandbox") => lang.pick(
-            "无法开启第三方数据源隔离，插件未运行。",
-            "The third-party source sandbox is unavailable. The plugin did not run.",
+            "当前系统无法隔离此数据源，未执行",
+            "This source couldn't run because Windows couldn't isolate it",
         ),
         Some("disabled") => lang.pick("这个数据源已停用。", "This source is off."),
         Some("permission") => lang.pick(
-            "没有权限读取该数据源文件。",
-            "Permission denied while reading source files.",
+            "无权读取来源",
+            "Permission to read the source is missing",
         ),
         Some("missing_file") => lang.pick(
-            "找不到运行所需的插件或文件。",
-            "Required plugin or data file was not found.",
+            "来源文件或程序不存在",
+            "The source file or program is missing",
         ),
-        Some("network" | "storage") => lang.pick(
-            "暂时连不上后台服务，下次会重试。",
-            "Could not reach the background service. Will retry next run.",
-        ),
-        Some("timeout") => lang.pick(
-            "本次同步超时，下次会重试。",
-            "Sync timed out. Will retry next run.",
-        ),
+        Some("network") => lang.pick("连接失败", "Connection failed"),
+        Some("storage") => lang.pick("记录保存失败", "Couldn't save records"),
+        Some("interrupted") => lang.pick("已中断", "Interrupted"),
+        Some("protocol") => lang.pick("读取结果有问题", "Couldn't read the source results"),
+        Some("rejected") => lang.pick("部分记录格式不对，没有保存", "Some records had an invalid format and were skipped"),
+        Some("cleanup") => lang.pick("清理临时数据失败", "Couldn't clear temporary data"),
+        // A run cut off at its time limit reads like any other failed read, as on the Mac.
         _ => lang.pick(
-            "本次同步未完成，稍后会自动重试。",
-            "Sync did not finish. Will retry automatically.",
+            "读取失败",
+            "Couldn't read the source",
         ),
     }
     .to_string()
@@ -135,6 +153,7 @@ pub struct PluginRunner {
     journal: Arc<Journal>,
     shutdown: watch::Receiver<bool>,
     statuses: Arc<RwLock<HashMap<String, PluginRunStatus>>>,
+    session_scans: RwLock<Option<SessionScans>>,
     locks: HashMap<String, Arc<Mutex<()>>>,
     cancel_txs: HashMap<String, watch::Sender<u64>>,
     extensions: std::sync::Mutex<HashMap<String, RunControl>>,
@@ -170,6 +189,7 @@ impl PluginRunner {
             remote: None,
             shutdown,
             statuses: Arc::new(RwLock::new(statuses)),
+            session_scans: RwLock::new(None),
             locks,
             cancel_txs,
             extensions: std::sync::Mutex::new(HashMap::new()),
@@ -199,6 +219,37 @@ impl PluginRunner {
             .get(name)
             .cloned()
             .unwrap_or_default()
+    }
+
+    pub(crate) async fn session_scans(&self) -> Option<SessionScans> {
+        self.session_scans.read().await.clone()
+    }
+
+    pub(crate) async fn session_setting_changed(
+        self: &Arc<Self>,
+        source: &str,
+        enabled: bool,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        let name = "agent-sessions";
+        let was_running = self.locks[name].try_lock().is_err();
+        {
+            let mut scans = self.session_scans.write().await;
+            self.cancel_plugin(name);
+            if let Some(scans) = scans.as_mut() {
+                scans.remove(source);
+            }
+        }
+        if enabled || was_running {
+            let runner = Arc::clone(self);
+            let handle = tauri::async_runtime::spawn(async move {
+                runner.run_checked(name, None, true, &on_change).await;
+            });
+            if let Ok(mut tasks) = self.manual_tasks.lock() {
+                tasks.retain(|task| !task.inner().is_finished());
+                tasks.push(handle);
+            }
+        }
     }
 
     fn extension_control(&self, id: &str) -> RunControl {
@@ -301,6 +352,21 @@ impl PluginRunner {
         wait: bool,
         on_change: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<RunResult, RunSkipReason> {
+        self.run_with_receipt(name, since, wait, false, on_change).await.map(|(result, _)| result)
+    }
+
+    async fn run_with_receipt(
+        &self,
+        name: &str,
+        since: Option<&str>,
+        wait: bool,
+        allow_paused: bool,
+        on_change: &Arc<dyn Fn() + Send + Sync>,
+    ) -> SourceRunResult {
+        let _write = match &self.remote {
+            Some(remote) => Some(remote.try_plugin_job().ok_or(RunSkipReason::BackendUnavailable)?),
+            None => None,
+        };
         let (lock, cancel_tx) = if let (Some(lock), Some(cancel_tx)) = (self.locks.get(name), self.cancel_txs.get(name)) {
             (Arc::clone(lock), cancel_tx.clone())
         } else if extension_id(name) && self.is_source_enabled(name).await {
@@ -312,7 +378,7 @@ impl PluginRunner {
         let _guard = if wait {
             tokio::select! {
                 guard = lock.lock() => guard,
-                _ = wait_for_shutdown(&mut shutdown_rx) => return Ok(RunResult::Cancelled),
+                _ = wait_for_shutdown(&mut shutdown_rx) => return Ok((RunResult::Cancelled, 0)),
             }
         } else {
             match lock.try_lock() {
@@ -324,7 +390,7 @@ impl PluginRunner {
         let mut cancel_rx = cancel_tx.subscribe();
 
         if *self.shutdown.borrow()
-            || self.paused.load(Ordering::SeqCst)
+            || (!allow_paused && self.paused.load(Ordering::SeqCst))
             || !self.is_source_enabled(name).await
         {
             return Err(RunSkipReason::Inactive);
@@ -370,6 +436,7 @@ impl PluginRunner {
                     name,
                     destination,
                     since,
+                    allow_paused,
                     &mut cancel_rx,
                     &mut shutdown_rx,
                     trace.as_ref(),
@@ -383,12 +450,22 @@ impl PluginRunner {
             PluginExecOutcome::Finished(None, Some(plugin_failure_message(None, self.lang())))
         };
 
+        if name == "agent-sessions" {
+            if let PluginExecOutcome::Finished(Some(summary), None) = &outcome {
+                if let Some(scans) = &summary.session_tools {
+                    let mut last = self.session_scans.write().await;
+                    if !cancel_rx.has_changed().unwrap_or(false) {
+                        *last = Some(scans.clone());
+                    }
+                }
+            }
+        }
         let result = match outcome {
             PluginExecOutcome::Cancelled => {
                 let mut map = self.statuses.write().await;
                 let entry = map.entry(name.to_string()).or_default();
                 entry.running = false;
-                RunResult::Cancelled
+                (RunResult::Cancelled, 0)
             }
             PluginExecOutcome::Finished(summary, error) => {
                 let finished_at = format_local_iso(chrono::Utc::now().timestamp_millis());
@@ -396,10 +473,12 @@ impl PluginRunner {
                 let entry = map.entry(name.to_string()).or_default();
                 entry.running = false;
                 entry.last_run_at = Some(finished_at);
+                entry.elapsed_seconds = Some(started.elapsed().as_secs());
+                let accepted = summary.as_ref().map_or(0, |summary| summary.accepted);
                 entry.summary = summary;
                 let failed = error.is_some();
                 entry.error = error;
-                if failed { RunResult::Failed } else { RunResult::Done }
+                (if failed { RunResult::Failed } else { RunResult::Done }, accepted)
             }
         };
         on_change();
@@ -426,14 +505,35 @@ impl PluginRunner {
         }
     }
 
-    /// 维护入口：带 `--since` 重读所有已启用的来源。暂停、后台未就绪、没有已启用的来源时返回错误，不启动插件。
-    /// Waits for a run in progress, and fails if any source did not finish.
-    pub async fn import_enabled(
+    /// Settings history import reads enabled sources once, including during a global pause.
+    /// Returns each import's own counts, including records saved before a source failed.
+    pub(crate) async fn import_enabled(
         self: &Arc<Self>,
         since: &str,
         on_change: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<(), String> {
-        self.run_enabled(Some(since), true, on_change).await
+    ) -> Result<HistoryImportResult, String> {
+        self.read_enabled(Some(since), true, on_change).await
+    }
+
+    /// Reads every enabled source once. A source that fails is named in the receipt instead of failing the others.
+    pub(crate) async fn read_enabled(
+        self: &Arc<Self>,
+        since: Option<&str>,
+        require_any: bool,
+        on_change: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<HistoryImportResult, String> {
+        let results = self.run_group(since, require_any, on_change).await?;
+        let mut accepted = 0;
+        let mut failed = Vec::new();
+        for (name, result) in results {
+            if let Ok((_, count)) = result {
+                accepted += count;
+            }
+            if !matches!(result, Ok((RunResult::Done, _))) {
+                failed.push(name);
+            }
+        }
+        Ok(HistoryImportResult::finished(accepted, failed))
     }
 
     /// A manual read or history import waits its turn and reports what stopped it.
@@ -443,25 +543,29 @@ impl PluginRunner {
         since: Option<&str>,
         on_change: &Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(), String> {
-        match self.run_with_skip_reason(name, since, true, on_change).await {
-            Ok(RunResult::Done) => Ok(()),
+        Self::completion(self.run_with_receipt(name, since, true, false, on_change).await)
+    }
+
+    fn completion(result: SourceRunResult) -> Result<(), String> {
+        match result {
+            Ok((RunResult::Done, _)) => Ok(()),
             Err(RunSkipReason::BackendUnavailable) => Err("background_unavailable".into()),
-            Ok(RunResult::Cancelled | RunResult::Skipped) | Err(RunSkipReason::Inactive) => {
+            Ok((RunResult::Cancelled | RunResult::Skipped, _)) | Err(RunSkipReason::Inactive) => {
                 Err("source_inactive".into())
             }
-            Ok(RunResult::Failed) | Err(RunSkipReason::Busy) => Err("source_failed".into()),
+            Ok((RunResult::Failed, _)) | Err(RunSkipReason::Busy) => Err("source_failed".into()),
         }
     }
 
     /// Reads every enabled source now, waiting for a run already in progress, and reports whether
     /// all of them finished. `require_any` also fails when no source is enabled (nothing was read).
-    pub async fn run_enabled(
+    async fn run_group(
         self: &Arc<Self>,
         since: Option<&str>,
         require_any: bool,
         on_change: Arc<dyn Fn() + Send + Sync>,
-    ) -> Result<(), String> {
-        if *self.shutdown.borrow() || self.paused.load(Ordering::SeqCst) {
+    ) -> Result<Vec<(String, SourceRunResult)>, String> {
+        if *self.shutdown.borrow() {
             return Err("source_inactive".into());
         }
         if !self.has_backend().await {
@@ -472,20 +576,19 @@ impl PluginRunner {
             let runner = Arc::clone(self);
             let cb = Arc::clone(&on_change);
             let since = since.map(str::to_owned);
-            handles.push(tokio::spawn(async move {
-                runner.run_to_completion(&name, since.as_deref(), &cb).await
-            }));
+            let source = name.clone();
+            handles.push((name, tokio::spawn(async move {
+                runner.run_with_receipt(&source, since.as_deref(), true, true, &cb).await
+            })));
         }
         if handles.is_empty() && require_any {
             return Err("source_inactive".into());
         }
-        let mut outcome = Ok(());
-        for handle in handles {
-            if let Err(error) = handle.await.unwrap_or_else(|_| Err("source_failed".into())) {
-                outcome = Err(error);
-            }
+        let mut results = Vec::with_capacity(handles.len());
+        for (name, handle) in handles {
+            results.push((name, handle.await.unwrap_or(Ok((RunResult::Failed, 0)))));
         }
-        outcome
+        Ok(results)
     }
 
     /// Manual sync entry point (tray menu & UI button). Respects pause, source toggles,
@@ -563,6 +666,7 @@ impl PluginRunner {
         name: &str,
         destination: Destination,
         since: Option<&str>,
+        allow_paused: bool,
         cancel_rx: &mut watch::Receiver<u64>,
         shutdown_rx: &mut watch::Receiver<bool>,
         trace: Option<&Trace>,
@@ -600,6 +704,12 @@ impl PluginRunner {
         if let Some(since) = since {
             cmd.arg("--since").arg(since);
         }
+        if name == "agent-sessions" {
+            let settings = self.settings.read().await;
+            let pauses = serde_json::to_string(&settings.session_pauses)
+                .expect("session pauses contain only source names and integers");
+            cmd.env("RA_SESSION_PAUSES", pauses);
+        }
         cmd.env("RA_DATA_DIR", &self.paths.data_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -616,6 +726,7 @@ impl PluginRunner {
             name,
             destination,
             timeout,
+            allow_paused,
             cancel_rx,
             shutdown_rx,
             trace,
@@ -629,16 +740,28 @@ impl PluginRunner {
         name: &str,
         destination: Destination,
         timeout: Duration,
+        allow_paused: bool,
         cancel_rx: &mut watch::Receiver<u64>,
         shutdown_rx: &mut watch::Receiver<bool>,
         trace: Option<&Trace>,
     ) -> PluginExecOutcome {
         if *shutdown_rx.borrow()
-            || self.paused.load(Ordering::SeqCst)
+            || (!allow_paused && self.paused.load(Ordering::SeqCst))
             || cancel_rx.has_changed().unwrap_or(false)
         {
             return PluginExecOutcome::Cancelled;
         }
+        let browser_rules = if name == "browser" {
+            let Some(rules) = crate::config::load_exclusions(&self.paths.data_dir) else {
+                return PluginExecOutcome::Finished(None, Some(self.lang().pick(
+                    "排除列表无法读取，已暂停屏幕和网页记录。",
+                    "Screen and web recording is paused because exclusions couldn't be read.",
+                ).to_owned()));
+            };
+            Some(rules)
+        } else {
+            None
+        };
         let device_for_proxy = destination.device().await;
         let remote = matches!(destination, Destination::Remote(_));
         let mut child = match cmd.spawn() {
@@ -674,6 +797,7 @@ impl PluginRunner {
         });
 
         let plugin_name = name.to_string();
+        let data_dir = self.paths.data_dir.clone();
         let proxy_trace = trace.cloned();
         let stdout_task = child_stdout.map(|out| {
             tokio::spawn(async move {
@@ -689,14 +813,19 @@ impl PluginRunner {
                     };
                     if val.get("type").and_then(|v| v.as_str()) == Some("ingest") {
                         let id = val.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let reply = proxy_plugin_ingest(
-                            &plugin_name,
-                            &device_for_proxy,
-                            &destination,
-                            val.get("records"),
-                            proxy_trace.as_ref(),
-                        )
-                        .await;
+                        let reply = if browser_rules.as_ref().is_some_and(|rules| {
+                            crate::config::load_exclusions(&data_dir).as_ref() != Some(rules)
+                        }) {
+                            Err((409, "Screen exclusions changed"))
+                        } else {
+                            proxy_plugin_ingest(
+                                &plugin_name,
+                                &device_for_proxy,
+                                &destination,
+                                val.get("records"),
+                                proxy_trace.as_ref(),
+                            ).await
+                        };
                         let wire = match reply {
                             Ok(result) => serde_json::json!({
                                 "type": "ingest_result",
@@ -978,7 +1107,8 @@ mod tests {
         let summary = parse_plugin_summary(stdout).unwrap();
         assert_eq!(summary.failure.as_deref(), Some("network"));
         let msg = plugin_failure_message(summary.failure.as_deref(), Lang::En);
-        assert!(msg.contains("background service"));
+        assert_eq!(msg, "Connection failed");
+        assert_eq!(plugin_failure_message(Some("storage"), Lang::Zh), "记录保存失败");
     }
 
     fn mk_test_runner(
@@ -1071,6 +1201,7 @@ mod tests {
 
         // 3. Disabled source: run_one must skip it.
         let disabled = CollectorSettings {
+            session_pauses: Default::default(),
             agent_sessions: false,
             browser: false,
             screen: true,
@@ -1104,22 +1235,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn import_enabled_refuses_when_paused_or_backend_unready() {
+    async fn explicit_history_import_can_run_when_paused_but_needs_a_backend() {
         let dir = tempdir().unwrap();
         let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let (paused, _, _p1, _s1) =
             mk_test_runner(dir.path(), true, CollectorSettings::default(), Some(47921));
-        assert_eq!(
-            paused.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await,
-            Err("source_inactive".to_string())
-        );
+        paused.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await.unwrap();
         let (unready, _, _p2, _s2) =
             mk_test_runner(dir.path(), false, CollectorSettings::default(), None);
         assert_eq!(
             unready.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await,
             Err("background_unavailable".to_string())
         );
-        assert!(paused.status("browser").await.last_run_at.is_none());
+        assert!(paused.status("browser").await.last_run_at.is_some());
         assert!(unready.status("browser").await.last_run_at.is_none());
     }
 
@@ -1130,10 +1258,10 @@ mod tests {
         let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let (runner, _, _p, _s) =
             mk_test_runner(dir.path(), false, CollectorSettings::default(), Some(47921));
-        assert_eq!(
-            runner.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await,
-            Err("source_failed".to_string())
-        );
+        let receipt = runner.import_enabled("2026-01-01T00:00:00Z", Arc::clone(&on_change)).await.unwrap();
+        assert_eq!(receipt.accepted, 0);
+        assert!(receipt.failed.iter().any(|name| name == "browser"));
+        assert!(chrono::DateTime::parse_from_rfc3339(&receipt.finished_at).is_ok());
         assert!(runner.status("browser").await.error.is_some());
 
         // Nothing enabled: nothing was read, which is not a successful import either.
@@ -1150,7 +1278,8 @@ mod tests {
             Err("source_inactive".to_string())
         );
         // A sync that has nothing to read is fine.
-        assert_eq!(idle.run_enabled(None, false, on_change).await, Ok(()));
+        let nothing = idle.read_enabled(None, false, on_change).await.unwrap();
+        assert_eq!((nothing.accepted, nothing.failed.len()), (0, 0));
     }
 
     #[tokio::test]
@@ -1175,7 +1304,7 @@ mod tests {
         assert!(runner.status("browser").await.last_run_at.is_none());
         drop(running);
         // After the wait it really runs (and fails here, because there is no runtime).
-        assert_eq!(import.await.unwrap(), Err("source_failed".to_string()));
+        assert_eq!(import.await.unwrap().unwrap().failed, ["browser"]);
         assert!(runner.status("browser").await.last_run_at.is_some());
 
         // A scheduled run still skips when one is in progress.
@@ -1199,6 +1328,7 @@ mod tests {
         let fake_bun = runtime.join("fakebun.cmd");
         std::fs::write(&fake_bun, format!("@echo %* > \"{}\"\r\n", args_file.display())).unwrap();
         let only_browser = CollectorSettings {
+            session_pauses: Default::default(),
             agent_sessions: false,
             browser: true,
             screen: false,
@@ -1345,7 +1475,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn local_plugin_child_forwards_ingest_and_journals_its_result() {
+    async fn history_import_counts_successful_ingest_and_reports_other_failed_sources() {
         use crate::operation_trace::test_support::{assert_local, events, serve};
         use serde_json::json;
         use std::os::unix::fs::PermissionsExt;
@@ -1382,16 +1512,18 @@ esac
         )
         .unwrap();
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
-        assert_eq!(
-            runner.run_checked("browser", None, false, &notify).await,
-            RunResult::Done
-        );
+        let receipt = runner.import_enabled("2026-01-01T00:00:00Z", notify).await.unwrap();
+        assert_eq!(receipt.accepted, 1);
+        assert_eq!(receipt.failed, ["agent-sessions"]);
         server.await.unwrap();
         let events = events(&runner.journal, dir.path());
-        assert_eq!(events[2]["attrs"]["status"], "processing");
-        assert_eq!(events[4]["attrs"]["status"], "acknowledged");
-        assert_eq!(events[5]["outcome"], "succeeded");
-        assert_eq!(events[5]["attrs"]["accepted"], 1);
+        let rows = events.as_array().unwrap();
+        let result = rows.iter().find(|event| event["attrs"]["accepted"] == 1).unwrap();
+        let trace: Vec<_> = rows.iter().filter(|event| event["trace_key"] == result["trace_key"]).collect();
+        assert_eq!(trace[2]["attrs"]["status"], "processing");
+        assert_eq!(trace[4]["attrs"]["status"], "acknowledged");
+        assert_eq!(trace[5]["outcome"], "succeeded");
+        assert_eq!(trace[5]["attrs"]["accepted"], 1);
         assert!(!events.to_string().contains("synthetic"));
         assert!(!events.to_string().contains("browser"));
     }
@@ -1419,6 +1551,7 @@ esac
                 "agent-sessions",
                 Destination::local(dir.path(), 47921).unwrap(),
                 Duration::from_secs(30),
+                false,
                 &mut cancel_rx,
                 &mut shutdown_rx,
                 None,
@@ -1436,6 +1569,59 @@ esac
             !cursor_file.exists(),
             "terminated plugin must not commit its cursor"
         );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn changing_session_tool_cancels_import_and_refreshes_other_tools() {
+        let dir = tempdir().unwrap();
+        let (mut runner, _, _port, _shutdown) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), Some(47921));
+        let runtime = dir.path().join("runtime");
+        std::fs::create_dir_all(runtime.join("hub/src")).unwrap();
+        std::fs::create_dir_all(runtime.join("plugins/agent-sessions")).unwrap();
+        std::fs::write(runtime.join("hub/src/cli.ts"), "").unwrap();
+        std::fs::write(runtime.join("plugins/agent-sessions/main.ts"), "").unwrap();
+        let started = dir.path().join("started.txt");
+        let refreshed = dir.path().join("refreshed.txt");
+        let fake_bun = runtime.join("fakebun.cmd");
+        std::fs::write(&fake_bun, format!(concat!(
+            "@echo off\r\n",
+            "if exist \"{started}\" goto refresh\r\n",
+            "echo %RA_SESSION_PAUSES%> \"{started}\"\r\n",
+            "ping -n 20 127.0.0.1 >nul\r\n",
+            "exit /b 1\r\n",
+            ":refresh\r\n",
+            "echo %RA_SESSION_PAUSES%> \"{refreshed}\"\r\n",
+            "echo {{\"sessionTools\":{{\"claude_code.session\":\"waiting\"}}}}\r\n",
+        ), started = started.display(), refreshed = refreshed.display())).unwrap();
+        Arc::get_mut(&mut runner).unwrap().paths.bun_exe = fake_bun;
+        *runner.session_scans.write().await = Some(std::collections::BTreeMap::from([
+            ("codex.session".into(), crate::session_tools::SessionScan::Found),
+            ("claude_code.session".into(), crate::session_tools::SessionScan::Found),
+        ]));
+        let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let first = tokio::spawn({
+            let runner = Arc::clone(&runner);
+            let on_change = Arc::clone(&on_change);
+            async move { runner.run_checked("agent-sessions", Some("2026-01-01T00:00:00Z"), true, &on_change).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(std::fs::read_to_string(started).unwrap().trim(), "{}");
+        runner.settings.write().await.set_session_enabled("codex.session", false, 150);
+        runner.session_setting_changed("codex.session", false, on_change).await;
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), first).await.unwrap().unwrap(), RunResult::Cancelled);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while runner.session_scans().await.unwrap().get("claude_code.session") != Some(&crate::session_tools::SessionScan::Waiting) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert!(!runner.session_scans().await.unwrap().contains_key("codex.session"));
+        assert_eq!(std::fs::read_to_string(refreshed).unwrap().trim(), r#"{"codex.session":[150]}"#);
     }
 
     #[tokio::test]
@@ -1460,6 +1646,7 @@ esac
                 "browser",
                 Destination::local(dir.path(), 47921).unwrap(),
                 Duration::from_secs(30),
+                false,
                 &mut cancel_rx,
                 &mut shutdown_rx,
                 None,

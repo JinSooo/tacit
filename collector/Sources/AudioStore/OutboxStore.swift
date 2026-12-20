@@ -11,6 +11,7 @@ public final class OutboxStore {
   private let directory: Int32
   private var sizes: [String: Int64] = [:]
   private let byteLimit: Int64
+  private let preservePending: Bool
   public private(set) var bytes: Int64 = 0
   public private(set) var dropped = 0
   public static let defaultByteLimit: Int64 = 1 << 30
@@ -23,7 +24,9 @@ public final class OutboxStore {
   fileprivate var hasUnreadableFiles: Bool { !unreadable.isEmpty }
   public func contains(_ id: String) -> Bool { sizes[id] != nil }
 
-  public init(dataDirectory: URL, key: SymmetricKey? = nil, byteLimit: Int64 = OutboxStore.defaultByteLimit) throws {
+  public init(dataDirectory: URL, key: SymmetricKey? = nil, byteLimit: Int64 = OutboxStore.defaultByteLimit,
+              snapshot: Bool = false, preservePending: Bool = false) throws {
+    self.preservePending = preservePending
     self.byteLimit = max(0, byteLimit)
     self.key = try key ?? AudioStore.loadKey()
     let fm = FileManager.default
@@ -60,7 +63,7 @@ public final class OutboxStore {
           if regular { bytes += info.st_size }
         }
         // 原子替换前崩溃的临时文件里也只有密文；未提交的文件不作为记录恢复。
-        else if file.hasPrefix(".pending-") { _ = unlinkat(directory, file, 0) }
+        else if !snapshot && file.hasPrefix(".pending-") { _ = unlinkat(directory, file, 0) }
       }
     } catch { close(directory); throw error }
   }
@@ -92,6 +95,16 @@ public final class OutboxStore {
       guard record.id == id else { throw Failure.invalidFile }
       return record
     } catch { throw Failure.invalidFile }
+  }
+
+  /// Readers must not quarantine, trim or consume anything while a writer has a batch in flight.
+  public func snapshot(device: String) throws -> [[String: DeviceJSON]] {
+    let encoder = JSONEncoder(), decoder = JSONDecoder()
+    return try sizes.keys.compactMap { id in
+      guard var row = try? read(id) else { return nil }
+      row.device = device
+      return try decoder.decode([String: DeviceJSON].self, from: encoder.encode(row))
+    }
   }
 
   private func readOrQuarantine(_ id: String) throws -> Record? {
@@ -254,6 +267,7 @@ public final class OutboxStore {
   /// ULID 的字典序即记录时间序。只在超过预算时遍历旧项。
   func trim(reserving incoming: Int64 = 0) throws {
     guard bytes > byteLimit - incoming else { return }
+    if preservePending { throw Failure.storage }
     for id in sizes.keys.sorted() where (sizes[id] ?? 0) > 0 {
       if try readOrQuarantine(id) != nil {
         try remove(id)

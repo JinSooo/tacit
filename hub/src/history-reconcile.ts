@@ -7,7 +7,7 @@ import { excludedDistillRoot, markDistillExclusions } from "./distill/segment-ex
 import { HubDB } from "./db.ts";
 import type { HistoryChange } from "./devices/history-import.ts";
 import { projectionWithdrawal } from "./devices/projection-store.ts";
-import { replaceFile, syncDirectory } from "./file-operations.ts";
+import { hasOpenJournal, replaceFile, syncDirectory } from "./file-operations.ts";
 import { cutLedgerDirectory } from "./incremental-backup.ts";
 import { cutRestoreBlocked, withCutRestore, type CutRestore, type RestoreNotice } from "./segment-cut-ledger-mirror.ts";
 import { openSecretStore } from "./secrets/index.ts";
@@ -32,9 +32,7 @@ function page(input: string): HistoryChange[] {
 
 export function reconcileHistory(file: string, key: string, changes: HistoryChange[], options: CutRestore = { liveDir: process.env.RA_DATA_DIR }): { items: Item[] } & RestoreNotice {
   if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new ReconcileError("history_reconcile_missing");
-  for (const suffix of ["-wal", "-shm", "-journal"]) {
-    if (lstatSync(file + suffix, { throwIfNoEntry: false })) throw new ReconcileError("snapshot_not_frozen");
-  }
+  if (hasOpenJournal(file)) throw new ReconcileError("snapshot_not_frozen");
   const stat = lstatSync(file, { bigint: true });
   const keyDir = dirname(file);
   const directory = cutLedgerDirectory(keyDir, key) ?? keyDir;
@@ -43,7 +41,7 @@ export function reconcileHistory(file: string, key: string, changes: HistoryChan
     if (ready.file !== file) {
       const current = lstatSync(file, { bigint: true });
       if (current.dev !== stat.dev || current.ino !== stat.ino || current.ctimeNs !== stat.ctimeNs ||
-          current.nlink !== 1n || ["-wal", "-shm", "-journal"].some(s => lstatSync(file+s, {throwIfNoEntry:false}))) {
+          current.nlink !== 1n || hasOpenJournal(file)) {
         throw new ReconcileError("snapshot_not_frozen");
       }
       ready.recheck();

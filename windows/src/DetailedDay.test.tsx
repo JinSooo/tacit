@@ -1,38 +1,68 @@
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
-import { act } from "react";
-import { byText, click, installDom, removeDom, render, settle } from "./testing";
+import { act, useState } from "react";
+import type { HistoryGroups, HistoryRecord, StatusSnapshot } from "./backendTypes";
+import type { LocatedItem } from "./localTimeline";
+import { byText, click, installDom, readStyles, removeDom, render, settle } from "./testing";
 
-const overnight = {
-  id: "overnight", source: "codex.session", title: "Late seed list session", body: "body",
-  t_start: "2026-01-11T23:50:00", t_end: "2026-01-12T00:20:00", device: "win-sample01",
-};
-const morning = { id: "morning", source: "codex.session", title: "Morning check", body: "The seed jars have new labels.", t_start: "2026-01-12T09:00:00", t_end: "2026-01-12T09:10:00", device: "win-sample01" };
-const screen = { id: "screen", source: "windows.screen", title: "Firefox · Seed calendar", body: "",
-  t_start: "2026-01-12T14:30:00", device: "win-sample02", context: { app: "firefox.exe" } };
+const day = "2026-01-12";
+const computer = "win-example", phone = "android-example";
+const record = (id: string, time: string, overrides: Partial<HistoryRecord> = {}): HistoryRecord => ({
+  id, title: "Firefox · Seed calendar", source: "windows.screen", device: computer, body: "Seed schedule.",
+  t_start: day + "T" + time + ":00", context: { app: "firefox.exe" }, ...overrides,
+});
+const first = record("first", "10:00");
+const same = record("same", "10:01", { sensitivity: "private" });
+const separated = record("separated", "10:07");
+const morning = record("morning", "09:00", { source: "codex.session", title: "Morning check", context: null });
+const android = record("android", "10:06", { source: "android.audio", device: phone, title: "Phone", context: null });
+const noGroup = record("overnight", "00:00", { title: "Late seed list session", source: "codex.session", t_start: "2026-01-11T23:50:00" });
+const seedThread = { id: "task", title: "Label the seed jars", brief: "Unrelated task brief", project_name: "Seed library",
+  project_id: "seed", status: "done" };
+const mainGroup = { id: "labels", start_ms: Date.parse(first.t_start), thread: seedThread,
+  record_ids: [first.id, same.id, separated.id, android.id], apps: [{ source: first.source, app: first.context!.app, name: "Firefox",
+    records: 3, seconds: 120 }, { source: android.source, records: 1, seconds: 0 }] };
 
+const chat = Array.from({ length: 49 }, (_, i) => record(`chat-${String(i).padStart(2, "0")}`, `11:${String(i).padStart(2, "0")}`, {
+  source: "windows.wechat", title: "WeChat · Seed circle · Robin", body: `Seed message ${i}`, context: { chat: "Seed circle", extra: { sender: "Robin" } },
+}));
+const minor = ["07:00", "08:00", "10:12", "10:15", "10:20"].map((time, i) => record("minor-" + i, time));
+let fail = false;
+const fetched = mock(async (id: string) => [first, same, separated, android, morning, noGroup, ...chat, ...minor].find(record => record.id === id) ?? null);
 mock.module("./api", () => ({
   native: false,
   RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
   api: {
-    // The day list only holds records that start on that day.
-    dayRecords: async (day: string) => day === "2026-01-13" ? [
-      { ...morning, t_start: "2026-01-13T10:02:00", t_end: "2026-01-13T10:08:00" },
-      { ...screen, t_start: "2026-01-13T10:00:00", t_end: "2026-01-13T10:12:00" },
-    ] : [morning, screen],
-    historyGroups: async (day: string) => day === "2026-01-13" ? {
-      segments: [{ id: "mixed", thread: null, record_ids: ["screen", "morning"],
-        apps: [{ source: screen.source, app: screen.context.app, name: "Firefox" }, { source: morning.source }] }],
-      conversations: [],
-    } : ({
-      segments: [{ id: "labels", thread: { id: "task", title: "Label the seed jars", brief: "Labeled the spring seeds.", project_name: "Seed library" },
-        record_ids: ["morning"], apps: [{ source: "codex.session" }] }],
+    dayRecords: async (date: string) => {
+      if (fail) throw new Error("offline");
+      const list = date === "2026-01-13" ? chat : date === "2026-01-14" ? minor : [first, same, separated, android, morning];
+      return list.map(({ body, ...summary }) => ({ ...summary, t_start: summary.t_start.replace(day, date) }));
+    },
+    historyGroups: async (date: string): Promise<HistoryGroups> => ({
+      segments: date === "2026-01-13" ? [{ id: "chat", start_ms: Date.parse(date + "T11:00:00"), thread: null,
+        record_ids: chat.map(record => record.id), apps: [{ source: "windows.wechat" }] }]
+        : date === day ? [mainGroup] : [],
       conversations: [],
     }),
-    record: async (id: string) => ({ overnight, morning }[id as "overnight"] ?? null),
+    day: async (date: string) => ({
+      date, day_start: new Date(date + "T00:00:00").toISOString(), day_end: new Date(date + "T24:00:00").toISOString(),
+      detail: { summary: "The whole day from both devices.", items: [
+        { id: "desk", title: "Desktop activity", t_start: date + "T09:00:00", t_end: date + "T09:01:00",
+          active_seconds: 60, record_ids: [first.id], sources: [first.source], devices: [computer] },
+        { id: "mobile", title: "Mobile activity", t_start: date + "T10:00:00", t_end: date + "T10:02:00",
+          active_seconds: 120, record_ids: [android.id], sources: [android.source], devices: [phone] },
+        { id: "legacy", title: "Legacy activity", t_start: date + "T11:00:00", t_end: date + "T11:01:00",
+          active_seconds: 60, record_ids: ["legacy-record"], sources: [first.source] },
+      ] },
+    }),
+    deviceSettings: async () => ({ devices: [] }),
+    record: fetched,
     icon: async () => null,
+    recordQuote: async () => null,
+    quoteMarks: async () => [],
   },
 }));
 const { DetailedDay } = await import("./DetailedDay");
+const { SegmentActionsProvider } = await import("./timeline/SegmentActions");
 
 beforeAll(() => {
   installDom();
@@ -40,116 +70,277 @@ beforeAll(() => {
 });
 afterAll(removeDom);
 
-test("a record that started before midnight but belongs to this day's timeline can be found and opened", async () => {
-  const view = await render(<DetailedDay day="2026-01-12" lang="en" omitted={[]} focusRecord="overnight" changed={() => {}} />);
-  await settle(50);
-  const row = [...view.container.querySelectorAll(".history-members .record-row")].find(button => button.textContent?.includes("Late seed list session"));
-  expect(row).toBeDefined();
-  expect(row?.getAttribute("aria-current")).toBe("true");
-  expect(view.container.textContent).toContain("Label the seed jars");
-  await view.unmount();
+const noop = () => {};
+function Page(props: Partial<React.ComponentProps<typeof DetailedDay>>) {
+  const [device, setDevice] = useState<string>();
+  return <DetailedDay day={day} lang="en" omitted={[]} changed={noop} {...props} device={device} setDevice={setDevice} />;
+}
+const press = (element: EventTarget, key: string) => act(async () => {
+  element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
 });
 
-test("a detailed activity shows its summary before reading any of its original records", async () => {
-  const view = await render(<DetailedDay day="2026-01-12" lang="en" omitted={["morning"]}
-    changed={() => {}} header={<p>Overview of the seed library</p>} />);
-  await settle();
-  expect(view.container.querySelector(".day-contents")?.firstElementChild?.querySelector(".detail-stats")).not.toBeNull();
-  const activity = byText(view.container, ".history-segment-row", "Label the seed jars");
-  expect(activity?.querySelector(".history-project")?.textContent).toBe("Seed library");
-  expect(activity?.querySelector(".history-apps")?.textContent).toBe("Codex10 min");
-  expect(activity?.textContent).not.toContain("Labeled the spring seeds.");
-  const screenRow = byText(view.container, ".history-segment-row", "Firefox");
-  expect(screenRow?.querySelector("strong")?.textContent).toBe("Firefox");
-  expect(screenRow?.querySelector(".history-subtitle")?.textContent).toBe("Seed calendar");
-  await click(activity);
-  expect(activity?.getAttribute("aria-expanded")).toBe("true");
-  const inspector = view.container.querySelector(".history-inspector")!;
-  expect(inspector.querySelector("h2")?.textContent).toBe("Label the seed jars");
-  expect(inspector.textContent).toContain("Labeled the spring seeds.");
-  expect(inspector.textContent).not.toContain(morning.body);
-  const member = byText(view.container, ".history-members button", "Morning check");
-  expect(member?.textContent).toContain("Not on timeline");
-  await click(member);
-  await settle();
-  expect(member?.getAttribute("aria-current")).toBe("true");
-  expect(view.container.querySelector(".history-inspector .raw-body")?.textContent).toBe(morning.body);
-  await click(byText(view.container, ".inspector-back", "Label the seed jars"));
-  expect(activity?.getAttribute("aria-expanded")).toBe("true");
-  expect(view.container.querySelector(".history-inspector h2")?.textContent).toBe("Label the seed jars");
-  await view.unmount();
-});
-
-test("source, device and time filters work together with keyboard-accessible zoom and reset", async () => {
-  const view = await render(<DetailedDay day="2026-01-12" lang="en" omitted={[]} changed={() => {}} />);
-  const find = <T extends HTMLElement = HTMLElement,>(selector: string) => view.container.querySelector<T>(selector)!;
-  const rows = () => [...view.container.querySelectorAll(".history-segment-row strong")].map(row => row.textContent);
-  const change = (select: HTMLSelectElement, value: string) => act(async () => {
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
-  const press = (element: HTMLElement, key: string) => act(async () => {
-    element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
-  });
-  await settle();
-  expect(rows()).toEqual(["Firefox", "Label the seed jars"]);
-  await click(byText(view.container, ".lane-labels button", "AI tools"));
-  expect(rows()).toEqual(["Label the seed jars"]);
-  await click(find('button[aria-label="Clear filter: AI tools"]'));
-  expect(rows()).toHaveLength(2);
-
-  const menu = find<HTMLDetailsElement>(".history-filter-menu");
-  menu.open = true;
-  await change(find('select[aria-label="Device"]'), "win-sample02");
-  expect(rows()).toEqual(["Firefox"]);
-  const range = find<HTMLSelectElement>(".history-filters label:last-child select");
-  const start = Date.parse("2026-01-12T09:00:00");
-  await change(range, `${start},${start + 3_600_000}`);
-  expect(rows()).toEqual([]);
-  expect(view.container.textContent).toContain("No records match the filters");
-  await press(range, "Escape");
-  expect(menu.open).toBe(false);
-  expect(document.activeElement).toBe(find(".history-filter-toggle"));
-  await click(find(".history-filter-chip"));
-  expect(rows()).toEqual(["Firefox"]);
-
-  const plot = find(".lane-plot");
-  plot.focus();
-  await press(plot, "+");
-  expect(find('button[aria-label="Show whole day"]')).not.toBeNull();
-  await press(plot, "Home");
-  expect(find('button[aria-label="Show whole day"]')).toBeNull();
-  await view.unmount();
-});
-
-test("without a focus, records from the previous day do not appear in the list", async () => {
-  const view = await render(<DetailedDay day="2026-01-12" lang="en" omitted={[]} changed={() => {}} />);
-  await settle(50);
-  expect(view.container.textContent).not.toContain("Late seed list session");
-  await view.unmount();
-});
-
-test("the detailed row and its inspector show only apps from the selected device", async () => {
-  const view = await render(<DetailedDay day="2026-01-13" lang="en" omitted={[]} changed={() => {}} />);
+test("a mixed block explains that it includes private records", async () => {
+  const view = await render(<Page />);
   try {
     await settle();
-    const row = () => view.container.querySelector<HTMLButtonElement>(".history-segment-row")!;
-    const inspector = () => view.container.querySelector<HTMLElement>(".history-inspector")!;
-    await click(row());
-    expect(row().querySelector(".history-marker [role=img]")?.getAttribute("aria-label")).toBe("Firefox");
-    expect(inspector().querySelectorAll(".segment-inspector-apps li")).toHaveLength(2);
-    const device = view.container.querySelector<HTMLSelectElement>('select[aria-label="Device"]')!;
+    const badge = view.container.querySelector('.history-segment-row[data-day-segment="labels"] .record-badge[role="img"][title]');
+    expect(badge?.getAttribute("aria-label")).toBe("Includes private records");
+    expect(badge?.getAttribute("title")).toBe("Includes private records");
+  } finally { await view.unmount(); }
+});
+
+test("one click opens a single original, including a search hit across midnight", async () => {
+  const view = await render(<Page focusRecord="overnight" />);
+  try {
+    const hit = view.container.querySelector('[data-day-record="overnight"]')!;
+    expect(hit.getAttribute("aria-current")).toBe("true");
+    expect(hit.hasAttribute("aria-expanded")).toBe(false);
+    await click(byText(view.container, ".history-segment-row", "Codex"));
+    await settle();
+    expect(view.container.querySelector(".raw-body")?.textContent).toBe(morning.body);
+  } finally { await view.unmount(); }
+});
+
+test("the last hit leaves space for the full inspector and long subtitles stay in their own column", async () => {
+  const style = document.createElement("style");
+  style.textContent = await readStyles();
+  document.head.append(style);
+  const view = await render(<section className="reading-column timeline is-detailed"><Page focusRecord="overnight" /></section>);
+  try {
+    await settle();
+    const page = view.container.querySelector(".timeline")!;
+    const inspector = getComputedStyle(page.querySelector(".history-inspector")!);
+    // At maximum scroll, space below the sticky grid displaces its heading by the same amount.
+    const column = getComputedStyle(page);
+    const bottom = parseFloat(column.paddingBottom || column.paddingBlock.split(" ").at(-1)!);
+    expect(bottom).toBeLessThanOrEqual(parseFloat(inspector.top));
+    const subtitle = getComputedStyle(page.querySelector(".history-subtitle")!);
+    expect(subtitle.display).not.toBe("inline");
+    expect(subtitle.textOverflow).toBe("ellipsis");
+  } finally {
+    style.remove();
+    await view.unmount();
+  }
+});
+
+test("a search hit is centered again once if the hours drawn later leave it clipped, unless the reader moved on", async () => {
+  const original = { observer: globalThis.IntersectionObserver, scroll: Element.prototype.scrollIntoView };
+  const reports: ((ratio: number) => Promise<void>)[] = [];
+  const margins: (string | undefined)[] = [];
+  class Intersection {
+    connected = true;
+    constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      margins.push(options?.rootMargin);
+      reports.push(ratio => act(async () => {
+        if (this.connected) callback([{ intersectionRatio: ratio } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+      }));
+    }
+    observe() {}
+    disconnect() { this.connected = false; }
+  }
+  globalThis.IntersectionObserver = Intersection as unknown as typeof IntersectionObserver;
+  const centered: Element[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) { centered.push(this); };
+  try {
+    // Shift and a click on the page are not scrolling, so the one correction still comes, as on the Mac.
+    const kept = new Set(["none", "shift", "page click"]);
+    for (const interrupt of ["none", "shift", "page click", "wheel", "page down", "pick"] as const) {
+      centered.length = reports.length = 0;
+      const view = await render(<Page focusRecord="overnight" />);
+      try {
+        const hit = view.container.querySelector('[data-day-record="overnight"]')!;
+        expect(centered).toEqual([hit]);
+        // The bottom 8 px count as clipped, as the Mac's measurement does.
+        expect(margins.at(-1)).toBe("0px 0px -8px 0px");
+        await reports[0](1);
+        if (interrupt === "shift") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift", bubbles: true }));
+        if (interrupt === "page click") {
+          view.container.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+          view.container.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
+        }
+        if (interrupt === "wheel") window.dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+        if (interrupt === "page down") window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown", bubbles: true }));
+        if (interrupt === "pick") await click(byText(view.container, ".history-segment-row", "Codex"));
+        await reports[0](0.6);
+        await reports[0](0.4);
+        expect(centered.filter(element => element === hit)).toHaveLength(kept.has(interrupt) ? 2 : 1);
+      } finally { await view.unmount(); }
+    }
+  } finally {
+    globalThis.IntersectionObserver = original.observer;
+    Element.prototype.scrollIntoView = original.scroll;
+  }
+});
+
+test("inspector lists intersecting reviewed activities with existing controls and per-app usage", async () => {
+  const item: LocatedItem = { id: "review", title: "Review the spring labels", description: "Two boxes got fresh labels.",
+    canonicalDate: day, t_start: first.t_start, t_end: same.t_start, active_seconds: 60,
+    sources: [first.source], record_ids: [first.id], thread_id: "task" };
+  const task = mock(() => {}), project = mock(() => {});
+  const view = await render(<SegmentActionsProvider allowed generation={1} lang="en" changed={noop}>
+    <Page reviewed={[item, { ...item, id: "other", title: "Another activity", record_ids: ["unrelated"] }]} openTask={task} openProject={project} />
+  </SegmentActionsProvider>);
+  try {
+    await click(byText(view.container, ".history-segment-row", seedThread.title));
+    const inspector = view.container.querySelector(".history-inspector")!;
+    expect(inspector.querySelector("h2")?.textContent).toBe(item.title);
+    expect(inspector.textContent).toContain(item.description!);
+    expect(inspector.textContent).toContain("Done");
+    expect(inspector.textContent).not.toContain(seedThread.brief);
+    expect(inspector.textContent).not.toContain("Another activity");
+    expect([...inspector.querySelectorAll(".segment-inspector-apps li")].map(row => row.textContent)).toEqual(["Firefox2 min", "Phone recording1 record"]);
+    expect(inspector.textContent).toContain("Remove from summaries…");
+    expect(inspector.textContent).toContain("Delete this activity…");
+    await click(byText(inspector, "button", "Seed library"));
+    await click(byText(inspector, "button", "Task history"));
+    expect(project).toHaveBeenCalledWith("seed");
+    expect(task).toHaveBeenCalledWith("task");
+    await click(byText(inspector, "button", "Rewrite this activity…"));
+    expect(document.querySelector("dialog")?.textContent).toContain(item.title);
+  } finally { await view.unmount(); }
+});
+
+test("arrow keys follow the visible rows while Return and Space open the picked row", async () => {
+  const view = await render(<Page />);
+  try {
+    const main = byText(view.container, ".history-segment-row", seedThread.title) as HTMLButtonElement;
+    main.focus();
+    await press(main, "Enter");
+    expect(main.getAttribute("aria-expanded")).toBe("true");
+    const members = [...view.container.querySelectorAll<HTMLButtonElement>(".history-member-row")];
+    expect(members.map(row => row.dataset.dayRecord)).toEqual(["separated", "android", "same"]);
+    expect(members.at(-1)?.textContent).toContain("2 records");
+    await press(main, "ArrowDown");
+    expect(document.activeElement).toBe(members[0]);
+    expect(members[0].getAttribute("aria-current")).toBe("true");
+    expect(view.container.querySelector(".raw-body")?.textContent).toBe(separated.body);
+    await press(members[0], "ArrowUp");
+    expect(document.activeElement).toBe(main);
+    expect(view.container.querySelector(".history-inspector h2")?.textContent).toBe(seedThread.title);
+    await press(main, " ");
+    expect(view.container.querySelectorAll(".history-member-row")).toHaveLength(0);
+    await press(main, "Escape");
+    expect(view.container.querySelector(".history-inspector")).toBeNull();
+    expect(document.activeElement).toBe(main);
+  } finally { await view.unmount(); }
+});
+
+test("device and source filters remain independent and can be cleared together", async () => {
+  const view = await render(<Page />);
+  try {
+    const query = (selector: string) => view.container.querySelector<HTMLElement>(selector);
+    await click(byText(view.container, ".lane-labels button", "Conversation"));
+    await click(query('button[aria-label="Device"]'));
+    await click(byText(document, ".menu [role=menuitemradio]", "Windows PC"));
+    expect(view.container.textContent).toContain("No records match the filters");
+    expect(query(".lane-plot")).toBeTruthy();
+    await click(byText(view.container, "button", "Clear both"));
+    expect(query(".history-segment-row")).toBeTruthy();
+    expect(query(".history-filter-chips")).toBeNull();
+    const plot = query(".lane-plot")!;
+    plot.focus();
+    await press(plot, "+");
+    expect(query('button[aria-label="Show whole day"]')).toBeTruthy();
+    await press(plot, "Home");
+    expect(query('button[aria-label="Show whole day"]')).toBeNull();
+  } finally { await view.unmount(); }
+});
+
+test("a focused chat reads a 40-message excerpt around the hit, then expands on request", async () => {
+  const view = await render(<Page day="2026-01-13" focusRecord="chat-48" />);
+  try {
+    await settle();
+    const list = view.container.querySelector(".history-chat")!;
+    expect(list.querySelectorAll(".chat-line")).toHaveLength(40);
+    expect(list.querySelector(".chat-line")?.textContent).toContain("Seed message 9");
+    expect(list.querySelector(".chat-line[aria-current]")?.textContent).toContain("Seed message 48");
+    await click(byText(list, "button", "Show all 49 messages"));
+    expect(list.querySelectorAll(".chat-line")).toHaveLength(49);
+    await click(byText(list, "button", "Collapse"));
+    expect(list.querySelectorAll(".chat-line")).toHaveLength(40);
+    expect(list.querySelector(".chat-line[aria-current]")?.textContent).toContain("Seed message 48");
+  } finally { await view.unmount(); }
+});
+
+test("clicking the chart opens a minor group, highlights the exact record and keeps its source filter", async () => {
+  const view = await render(<Page day="2026-01-14" />);
+  try {
+    const fold = view.container.querySelector<HTMLButtonElement>(".history-minor-row")!;
+    expect(fold.getAttribute("aria-expanded")).toBe("false");
+    fold.focus();
+    await press(fold, "Enter");
+    expect(view.container.querySelectorAll(".history-segment-row")).toHaveLength(5);
+    await press(fold, " ");
+    await click(byText(view.container, ".lane-labels button", "Screen"));
+    const canvas = view.container.querySelector("canvas")!;
+    canvas.getBoundingClientRect = () => new DOMRect(0, 0, 600, 40);
+    canvas.setPointerCapture = () => {};
     await act(async () => {
-      device.value = morning.device;
-      device.dispatchEvent(new Event("change", { bubbles: true }));
+      canvas.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 0, clientY: 27 }));
     });
-    expect(row().querySelector("strong")?.textContent).toBe("Codex");
-    expect(row().querySelector(".history-marker [role=img]")?.getAttribute("aria-label")).toBe("Codex");
-    expect(row().textContent).not.toContain("Seed calendar");
-    expect(inspector().querySelector("h2")?.textContent).toBe("Codex");
-    expect(inspector().querySelector(".segment-inspector-apps")?.textContent).toBe("Codex");
-    expect(inspector().textContent).not.toContain("Firefox");
-    await click(byText(view.container, ".history-filter-chip", morning.device));
-    expect(inspector().querySelectorAll(".segment-inspector-apps li")).toHaveLength(2);
+    const tooltip = view.container.querySelector('[role="tooltip"]')!;
+    expect(tooltip.textContent).toContain("Screen");
+    expect(tooltip.textContent).toContain("07:00");
+    expect(tooltip.textContent).toContain("Seed calendar");
+    await act(async () => {
+      canvas.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: 290, clientY: 3 }));
+    });
+    expect(tooltip.textContent).toMatch(/^0?8:5\d AM$/);
+    await act(async () => {
+      for (const type of ["pointerdown", "pointerup"]) {
+        canvas.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: 0, clientY: 27, button: 0 }));
+      }
+    });
+    expect(fold.getAttribute("aria-expanded")).toBe("true");
+    expect(view.container.querySelector('[data-day-record="minor-0"]')?.getAttribute("aria-current")).toBe("true");
+    expect(document.activeElement?.getAttribute("data-day-record")).toBe("minor-0");
+    expect(view.container.querySelector(".lane-labels button")?.getAttribute("aria-pressed")).toBe("true");
+  } finally { await view.unmount(); }
+});
+
+test("a failed history read shows Retry and Report and reloads after recovery", async () => {
+  fail = true;
+  const view = await render(<Page />);
+  try {
+    const failure = view.container.querySelector('[role="alert"]')!;
+    expect(failure.textContent).toContain("Report");
+    expect(view.container.querySelector(".history-segment-row")).toBeNull();
+    fail = false;
+    await click(byText(failure, "button", "Retry"));
+    expect(view.container.querySelector(".history-segment-row")).not.toBeNull();
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+  } finally { fail = false; await view.unmount(); }
+});
+
+test("the compact and detailed timeline share the selected device when switching days", async () => {
+  const { Timeline } = await import("./timeline/Timeline");
+  function Reader() {
+    const [date, setDay] = useState(day), [detailed, setDetailed] = useState(false);
+    return <Timeline day={date} today="2026-01-15" setDay={setDay} detailed={detailed} setDetailed={setDetailed}
+      lang="en" projects={[]} snapshot={{ hub: { state: "running" } } as StatusSnapshot} go={noop}
+      statusError={false} onProjectChange={noop} canManage={false} openTask={noop} openRecord={noop} />;
+  }
+  const view = await render(<Reader />);
+  try {
+    const text = () => view.container.textContent ?? "";
+    const query = (selector: string) => view.container.querySelector(selector);
+    await click(query('button[aria-label="Device"]'));
+    await click(byText(document, ".menu [role=menuitemradio]", "Windows PC"));
+    expect(text()).toContain("Desktop activity");
+    expect(text()).toContain("Legacy activity");
+    expect(text()).not.toContain("Mobile activity");
+    expect(query(".overview")).toBeNull();
+    await click(byText(view.container, "button.link", "All records for this day"));
+    expect(query(".is-detailed")).toBeTruthy();
+    expect(query(".toolbar-filter[data-active=true]")?.textContent).toBe("Windows PC");
+    expect(query(".overview")).toBeNull();
+    await click(query('button[aria-label="Next day"]'));
+    expect(query(".history-segment-row strong")?.textContent).toBe("Seed circle");
+    expect(query(".toolbar-filter[data-active=true]")?.textContent).toBe("Windows PC");
+    await click(query('button[aria-label="Back to Simple"]'));
+    expect(text()).toContain("Desktop activity");
+    expect(text()).toContain("Legacy activity");
+    expect(text()).not.toContain("Mobile activity");
+    expect(query(".overview")).toBeNull();
   } finally { await view.unmount(); }
 });

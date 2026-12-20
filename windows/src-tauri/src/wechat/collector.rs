@@ -11,6 +11,8 @@ use tokio::sync::RwLock;
 pub struct WeChatRun {
     last_run_at: Option<String>,
     added: usize,
+    /// The chat the new messages came from, shown like the Mac's “<chat>”新增 N 条.
+    chat: Option<String>,
     error: Option<ReadError>,
 }
 
@@ -79,14 +81,17 @@ mod win {
     use crate::config::{read_device_id, CollectorSettings};
     use crate::screen_text::logic::ScreenRect;
     use crate::screen_text::{
-        ocr::{capture_window, OcrReader, RecognizedLine, Shot},
+        ocr::{capture_window, OcrOutcome, OcrReader, RecognizedLine, Shot},
         uia::ComScope,
         worker::window_title,
     };
+    #[cfg(debug_assertions)]
+    use crate::wechat::layout::ReadLine;
     use crate::wechat::{
         input_bounds::InputBounds,
-        layout::composer_sidebar_edge,
-        poll::{chat_lines, Poll},
+        layout::{composer_sidebar_edge, parse_with_sidebar_hint, title_bottom},
+        picture::Picture,
+        poll::{chat_lines, Look, Poll},
         window_rank,
     };
     use chrono::{Local, Utc};
@@ -119,6 +124,8 @@ mod win {
         quitting: Arc<AtomicBool>,
         on_change: Arc<dyn Fn() + Send + Sync>,
         poll: Poll,
+        /// `CaptureShared::breaks` when the current look began.
+        began: u64,
         reader: Option<OcrReader>,
         input: Option<InputBounds>,
         #[cfg(debug_assertions)]
@@ -141,6 +148,7 @@ mod win {
                 quitting,
                 on_change,
                 poll: Poll::default(),
+                began: 0,
                 reader: None,
                 input: None,
                 #[cfg(debug_assertions)]
@@ -170,9 +178,11 @@ mod win {
                     .is_ok_and(|settings| settings.wechat)
         }
 
-        fn current(&self, foreground: HWND, target: &Window) -> bool {
+        /// Whether the look may go on. Pausing, locking or switching the source off in the meantime ends it, even
+        /// when recording is on again.
+        fn current(&self, target: &Window) -> bool {
             self.enabled()
-                && unsafe { GetForegroundWindow() } == foreground
+                && self.shared.breaks.load(SeqCst) == self.began
                 && !is_session_locked()
                 && on_screen(target.hwnd)
                 && window_pid(target.hwnd) == target.pid
@@ -187,6 +197,7 @@ mod win {
             if self.probe.as_ref().is_some_and(|(_, written)| *written) {
                 return;
             }
+            self.began = self.shared.breaks.load(SeqCst);
             if !self.enabled() {
                 return;
             }
@@ -194,37 +205,30 @@ mod win {
                 downloader.ensure_background();
             }
             let foreground = unsafe { GetForegroundWindow() };
-            if foreground.is_invalid() || !on_screen(foreground) {
-                return;
-            }
-            let pid = window_pid(foreground);
-            let Some(exe) = process_exe(pid) else { return };
-            let Some(name) = Path::new(&exe).file_name().and_then(|name| name.to_str()) else {
-                return;
-            };
-            if !matches!(
-                name.to_ascii_lowercase().as_str(),
-                "weixin.exe" | "wechat.exe" | "wechatappex.exe"
-            ) || crate::policy::should_skip(name, "", &[])
-                || is_session_locked()
-            {
+            let front = (!foreground.is_invalid() && on_screen(foreground))
+                .then(|| window_pid(foreground))
+                .filter(|&pid| process_exe(pid).is_some_and(|exe| is_chat_app(&exe)));
+            if is_session_locked() || !self.poll.begin(true, front.is_some(), Instant::now()) {
                 return;
             }
             let Some(device) = read_device_id(&self.shared.data_dir) else {
                 return;
             };
-            if !self.poll.begin(self.enabled(), Instant::now()) {
-                return;
-            }
-            let Some(target) = best_window(pid) else {
+            // The open chat is also read while another app covers it: only WeChat's own window is captured.
+            let Some(target) = best_window(front) else {
                 return;
             };
-            let result = self.read(foreground, &target, &device);
-            if !self.current(foreground, &target) {
+            let result = self.read(&target, &device);
+            if !self.current(&target) {
                 return;
             }
-            let (added, error) =
-                result.map_or_else(|error| (0, Some(error)), |added| (added, None));
+            let (added, chat, error) = match result {
+                Ok(Some((added, chat))) => (added, chat, None),
+                // Nothing was due, or WeChat shows something else than a chat behind another app.
+                Ok(None) => return,
+                Err(_) if front.is_none() => return,
+                Err(error) => (0, None, Some(error)),
+            };
             *self
                 .collector
                 .status
@@ -232,17 +236,14 @@ mod win {
                 .unwrap_or_else(|e| e.into_inner()) = WeChatRun {
                 last_run_at: Some(Utc::now().to_rfc3339()),
                 added,
+                chat: chat.filter(|_| added > 0),
                 error,
             };
             (self.on_change)();
         }
 
-        fn read(
-            &mut self,
-            foreground: HWND,
-            target: &Window,
-            device: &str,
-        ) -> Result<usize, ReadError> {
+        /// The number of new messages and the chat they came from, or `None` when the chat was not read this time.
+        fn read(&mut self, target: &Window, device: &str) -> Result<Option<(usize, Option<String>)>, ReadError> {
             let started = Instant::now();
             if self.reader.as_ref().is_none_or(OcrReader::is_stale) {
                 self.reader = OcrReader::with_downloader(
@@ -264,8 +265,8 @@ mod win {
             let composer = input
                 .composer_bounds(target.hwnd, target.rect)
                 .ok_or(ReadError::InputBoundsUnavailable)?;
-            if !self.current(foreground, target) {
-                return Ok(0);
+            if !self.current(target) {
+                return Ok(None);
             }
             let dpi = target.dpi;
             let mut shot = capture_window(target.hwnd.0 as isize, reader.max_side())
@@ -276,94 +277,61 @@ mod win {
                 shot.left + shot.src_width,
                 shot.top + shot.src_height,
             );
-            if !self.current(foreground, target) {
-                return Ok(0);
-            }
-            if target.rect != bounds
-                || input.composer_bounds(target.hwnd, bounds) != Some(composer)
-                || dpi != unsafe { GetDpiForWindow(target.hwnd) }
-            {
-                return Err(ReadError::InputBoundsUnavailable);
-            }
             let resize_scale = f64::from(shot.width.max(shot.height))
                 / f64::from(shot.src_width.max(shot.src_height));
             let pixels_per_point = f64::from(dpi) / 96.0 * resize_scale;
             let input_left = (composer.left - shot.left) * shot.width / shot.src_width;
             let input_top = mask_composer(&mut shot, composer.top);
-            if !self.current(foreground, target) {
-                return Ok(0);
-            }
-            let mut outcome = reader
-                .recognize_shot(&shot, &[], started)
-                .ok_or(ReadError::ReadFailed)?;
-            if let Some((header, height)) = isolated_chat_header(
-                &shot,
-                input_left,
-                input_top,
-                pixels_per_point,
-                &outcome.lines,
-            ) {
-                outcome.lines.extend(
-                    reader
-                        .recognize(&header, shot.width, height, |_, _| false)
-                        .unwrap_or_default(),
-                );
-            }
-            #[cfg(debug_assertions)]
-            let (window_width, window_height) = (shot.src_width, shot.src_height);
-            drop(shot);
-            let lines = chat_lines(
-                outcome
-                    .lines
-                    .iter()
-                    .filter_map(|line| line.bounds.map(|bounds| (line.pass1_text.as_str(), bounds, line.text.as_str()))),
-                input_top,
-            );
-            if !self.current(foreground, target) {
-                return Ok(0);
-            }
-            #[cfg(debug_assertions)]
-            if let Some((dir, written)) = self.probe.as_mut() {
-                use crate::redaction::redact_string;
-                let raw = lines
-                    .iter()
-                    .map(|&(_, _, text)| text)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let redacted = lines
-                    .iter()
-                    .map(|&(_, _, text)| redact_string(text).0)
-                    .collect::<Vec<_>>();
-                // When a credential spans OCR lines, retain the geometry but omit the frame text.
-                let text_safe = redact_string(&raw).0 == redacted.join("\n");
-                let frame = serde_json::json!({
-                    "window_width": window_width, "window_height": window_height,
-                    "width": outcome.width, "height": outcome.height,
-                    "dpi": dpi, "pixels_per_point": pixels_per_point,
-                    "input_left": input_left, "input_top": input_top,
-                    "read_ms": outcome.ms,
-                    "lines": lines.iter().zip(&redacted)
-                        .map(|(&(_, bounds, _), text)| serde_json::json!({
-                            "text": if text_safe { text.as_str() } else { "" },
-                            "bounds": bounds,
-                        }))
-                        .collect::<Vec<_>>(),
-                });
-                match write_probe(dir, &frame) {
-                    Ok(()) => *written = true,
-                    Err(error) => {
-                        eprintln!("WeChat OCR probe could not be saved ({})", error.kind())
+            let left = composer_sidebar_edge(input_left, pixels_per_point).unwrap_or(0.0) as i32;
+            let pane = (left, title_bottom(pixels_per_point).min(input_top), input_top);
+            let picture = Picture::new(&shot.bgra, (shot.width, shot.height), pixels_per_point, pane);
+            let page = picture.page();
+            let view = match self.poll.look(page, started) {
+                Look::Wait => return Ok(None),
+                Look::Same(view) => view,
+                Look::Read => {
+                    if !self.current(target) {
+                        return Ok(None);
                     }
+                    if target.rect != bounds
+                        || input.composer_bounds(target.hwnd, bounds) != Some(composer)
+                        || dpi != unsafe { GetDpiForWindow(target.hwnd) }
+                    {
+                        return Err(ReadError::InputBoundsUnavailable);
+                    }
+                    let outcome = recognize(reader, &shot, &picture, (input_left, input_top), started)
+                        .ok_or(ReadError::ReadFailed)?;
+                    let lines = chat_lines(
+                        outcome.lines.iter().filter_map(|line| {
+                            let bounds = line.bounds?;
+                            Some((line.pass1_text.as_str(), bounds, line.text.as_str()))
+                        }),
+                        input_top,
+                    );
+                    if !self.current(target) {
+                        return Ok(None);
+                    }
+                    #[cfg(debug_assertions)]
+                    if let Some((dir, written)) = self.probe.as_mut() {
+                        match write_probe(dir, &shot, &outcome, &lines, (dpi, pixels_per_point), (input_left, input_top)) {
+                            Ok(()) => *written = true,
+                            Err(error) => {
+                                eprintln!("WeChat OCR probe could not be saved ({})", error.kind())
+                            }
+                        }
+                        return Ok(None);
+                    }
+                    let frame = (outcome.width, outcome.height, pixels_per_point);
+                    let view = parse_with_sidebar_hint(&lines, frame, Some(input_left), Some(&picture));
+                    self.poll.said(page, view.clone());
+                    view
                 }
-                return Ok(0);
+            };
+            if !self.current(target) {
+                return Ok(None);
             }
-            let records = self.poll.records(
-                &lines,
-                (outcome.width, outcome.height, pixels_per_point),
-                Some(input_left),
-                device,
-                &Local::now(),
-            );
+            let chat = view.as_ref().map(|view| view.chat.clone()).filter(|chat| !chat.is_empty());
+            let records = self.poll.records(view, device, &Local::now());
             let added = records.len();
             if added > 0 {
                 self.shared
@@ -371,8 +339,43 @@ mod win {
                     .send(records)
                     .map_err(|_| ReadError::QueueUnavailable)?;
             }
-            Ok(added)
+            Ok(Some((added, chat)))
         }
+    }
+
+    fn recognize(
+        reader: &OcrReader,
+        shot: &Shot,
+        picture: &Picture<'_>,
+        (input_left, input_top): (i32, i32),
+        started: Instant,
+    ) -> Option<OcrOutcome> {
+        let mut outcome = reader.recognize_shot(shot, &[], started)?;
+        if let Some((header, height)) =
+            isolated_chat_header(shot, input_left, input_top, picture.scale, &outcome.lines)
+        {
+            outcome.lines.extend(
+                reader
+                    .recognize(&header, shot.width, height, |_, _| false)
+                    .unwrap_or_default(),
+            );
+        }
+        let read: Vec<_> = outcome.lines.iter().filter_map(|line| line.bounds).collect();
+        for bubble in picture.missed_bubbles(&read) {
+            // The recognizer needs some room around a word or two.
+            let margin = (20.0 * picture.scale) as i32;
+            let (pixels, width, height) = picture.enlarged(bubble, margin);
+            let lines = reader.recognize(&pixels, width, height, |_, _| false).unwrap_or_default();
+            let Ok([mut line]) = <[RecognizedLine; 1]>::try_from(lines) else {
+                continue;
+            };
+            let (dx, dy) = (bubble.0 - margin, bubble.1 - margin);
+            line.bounds = line.bounds.map(|(left, top, right, bottom)| {
+                (left + dx, top + dy, right + dx, bottom + dy)
+            });
+            outcome.lines.push(line);
+        }
+        Some(outcome)
     }
 
     fn mask_composer(shot: &mut Shot, composer: i32) -> i32 {
@@ -443,14 +446,46 @@ mod win {
     }
 
     #[cfg(debug_assertions)]
-    fn write_probe(dir: &Path, frame: &serde_json::Value) -> std::io::Result<()> {
+    fn write_probe(
+        dir: &Path,
+        shot: &Shot,
+        outcome: &OcrOutcome,
+        lines: &[ReadLine<'_>],
+        (dpi, pixels_per_point): (u32, f64),
+        (input_left, input_top): (i32, i32),
+    ) -> std::io::Result<()> {
+        use crate::redaction::redact_string;
+        let raw = lines
+            .iter()
+            .map(|&(_, _, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        let redacted = lines
+            .iter()
+            .map(|&(_, _, text)| redact_string(text).0)
+            .collect::<Vec<_>>();
+        // When a credential spans OCR lines, retain the geometry but omit the frame text.
+        let text_safe = redact_string(&raw).0 == redacted.join("\n");
+        let frame = serde_json::json!({
+            "window_width": shot.src_width, "window_height": shot.src_height,
+            "width": outcome.width, "height": outcome.height,
+            "dpi": dpi, "pixels_per_point": pixels_per_point,
+            "input_left": input_left, "input_top": input_top,
+            "read_ms": outcome.ms,
+            "lines": lines.iter().zip(&redacted)
+                .map(|(&(_, bounds, _), text)| serde_json::json!({
+                    "text": if text_safe { text.as_str() } else { "" },
+                    "bounds": bounds,
+                }))
+                .collect::<Vec<_>>(),
+        });
         std::fs::create_dir_all(dir)?;
         let path = dir.join(format!(
             "wechat-{}-{}.json",
             std::process::id(),
             Utc::now().timestamp_millis()
         ));
-        crate::config::atomic_write(&path, &serde_json::to_vec_pretty(frame)?)
+        crate::config::atomic_write(&path, &serde_json::to_vec_pretty(&frame)?)
     }
 
     struct Window {
@@ -492,15 +527,36 @@ mod win {
         }
     }
 
-    fn best_window(pid: u32) -> Option<Window> {
+    /// A process that shows WeChat chats. Mini programs run in `WeChatAppEx.exe` and have no chat of their own.
+    fn is_chat_app(exe: &str) -> bool {
+        let name = Path::new(exe).file_name().and_then(|name| name.to_str());
+        name.is_some_and(|name| {
+            matches!(name.to_ascii_lowercase().as_str(), "weixin.exe" | "wechat.exe")
+                && !crate::policy::should_skip(name, "", &[])
+        })
+    }
+
+    /// The best chat window of the process in front or, behind another app, of any WeChat process.
+    fn best_window(front: Option<u32>) -> Option<Window> {
         struct Search {
-            pid: u32,
+            front: Option<u32>,
+            chat_apps: std::collections::HashMap<u32, bool>,
             best: Option<Window>,
         }
         unsafe extern "system" fn candidate(hwnd: HWND, param: LPARAM) -> BOOL {
             let search = unsafe { &mut *(param.0 as *mut Search) };
-            if window_pid(hwnd) != search.pid
-                || !on_screen(hwnd)
+            if !on_screen(hwnd) {
+                return BOOL(1);
+            }
+            let pid = window_pid(hwnd);
+            let wanted = match search.front {
+                Some(front) => pid == front,
+                None => *search
+                    .chat_apps
+                    .entry(pid)
+                    .or_insert_with(|| process_exe(pid).is_some_and(|exe| is_chat_app(&exe))),
+            };
+            if !wanted
                 || unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32 & WS_CHILD.0 != 0
             {
                 return BOOL(1);
@@ -518,7 +574,7 @@ mod win {
             }
             let window = Window {
                 hwnd,
-                pid: search.pid,
+                pid,
                 title,
                 rank,
                 dpi,
@@ -533,7 +589,11 @@ mod win {
             }
             BOOL(1)
         }
-        let mut search = Search { pid, best: None };
+        let mut search = Search {
+            front,
+            chat_apps: Default::default(),
+            best: None,
+        };
         unsafe {
             EnumWindows(
                 Some(candidate),

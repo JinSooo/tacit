@@ -719,15 +719,16 @@ private func placeRecord(_ id: String, _ source: String, _ title: String, second
   #expect(collapsed[0].conversation == conv)
 }
 
-@Test func historyDeviceFilterIncludesBothMacIdentities() {
-  #expect(HistoryDeviceFilter.group("mac") == "mac")
-  #expect(HistoryDeviceFilter.group("mac-abcd2345") == "mac")
-  #expect(HistoryDeviceFilter.matches("mac-abcd2345", selection: "mac"))
+@Test func historyDeviceFilterKeepsMacIdentitiesSeparate() {
+  #expect(HistoryDeviceFilter.matches("mac", selection: "mac"))
+  #expect(HistoryDeviceFilter.matches("mac-abcd2345", selection: "mac-abcd2345"))
+  #expect(!HistoryDeviceFilter.matches("mac-abcd2345", selection: "mac"))
   #expect(!HistoryDeviceFilter.matches("mac-abcd0123", selection: "mac"))
   #expect(!HistoryDeviceFilter.matches("android-abcd2345", selection: "mac"))
   #expect(!HistoryDeviceFilter.matches("mac-bcde3456", selection: "mac-abcd2345"))
   // 筛选和详情里不露出设备编号。
   #expect(HistoryDeviceFilter.label("android-abcd2345", names: ["android-abcd2345": "书房的手机"]) == "书房的手机")
+  #expect(HistoryDeviceFilter.label("unknown-demo", lang: .zh) == "其他设备")
   #expect(["mac", "android-abcd2345", "win-abcd2345"].map { HistoryDeviceFilter.label($0, lang: .zh) } == ["Mac", "手机", "Windows 电脑"])
 }
 

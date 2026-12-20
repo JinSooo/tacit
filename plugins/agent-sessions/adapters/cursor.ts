@@ -1,6 +1,6 @@
 import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { appendText, macData, messageTime, sqliteSnapshot, type Rows } from "./desktop.ts";
+import { workspacePath } from "../../../packages/platform/paths.ts";
+import { appendText, desktopData, messageTime, sqliteSnapshot, type Rows } from "./desktop.ts";
 import type { Json } from "../session-events.ts";
 import type { DatabaseSessionAdapter } from "./types.ts";
 
@@ -8,9 +8,9 @@ function folder(bubble: Json): string | null {
   const uris = bubble.workspaceUris;
   if (!Array.isArray(uris) || uris.length !== 1) return null;
   const uri = uris[0];
-  if (uri?.scheme === "file" && typeof uri.path === "string" && uri.path.startsWith("/")) return uri.path;
+  if (uri?.scheme === "file" && typeof uri.path === "string" && uri.path.startsWith("/")) return workspacePath(uri.path);
   if (typeof uri === "string" && uri.startsWith("file:///")) {
-    try { return fileURLToPath(uri); } catch {}
+    return workspacePath(uri);
   }
   return null;
 }
@@ -20,7 +20,7 @@ function folder(bubble: Json): string | null {
 export const cursor: DatabaseSessionAdapter = {
   id: "cursor",
   *databases({ cursorDir }) {
-    const root = macData(cursorDir ?? process.env.RA_CURSOR_DIR, "Cursor");
+    const root = desktopData(cursorDir ?? process.env.RA_CURSOR_DIR, "Cursor");
     if (root) yield { path: path.join(root, "User", "globalStorage", "state.vscdb") };
   },
   readDatabase({ path: file }, previous, floor, rescan) {

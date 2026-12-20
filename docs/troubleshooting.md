@@ -4,15 +4,15 @@ English | [简体中文](zh/troubleshooting.md)
 
 If you can’t open the app, [check the first launch steps](#tacit-wont-open-or-your-system-blocks-it). If the app opens, check [missing records](#records-or-a-source-are-missing), [summaries](#summaries-arent-updating) or [transcription](#a-recording-hasnt-been-transcribed).
 
-On Mac, click **Report** next to a Timeline, summary, or transcription error. Review the draft, then click **Open in GitHub** or **Copy**. The preview works offline. You submit the issue yourself.
+On Mac and Windows, click **Report** next to a Timeline, summary, or transcription error. Review the draft, then click **Open in GitHub** or **Copy**. The preview works offline. You submit the issue yourself.
 
-If the error has no **Report** button, include what happened and roughly when. For local diagnostics, open **Settings › Data & Maintenance › Diagnostics** on Mac or **Settings › Maintenance › Diagnostics** on Windows, click **Preview and copy…**, review the contents, and click **Copy**. If the app won't open, start with what happened and when.
+If the error has no **Report** button, include what happened and roughly when. For local diagnostics, open **Settings › Data & Maintenance › Diagnostics**, click **Preview and copy…**, review the contents, and click **Copy**. If the app won't open, start with what happened and when.
 
 Keep your data directory, key backup, and links with access tokens private.
 
 ## Trace an operation
 
-Open **Settings › Data & Maintenance › Diagnostics › Report a problem** on Mac or **Settings › Maintenance › Diagnostics › Report a problem** on Windows. Choose the time range and operation type, then generate the report. The preview lists failures the Hub could trace. Expand **Operation history** to follow the steps of an individual operation. If evidence is incomplete, include the time and the step you saw when you report the issue.
+Open **Settings › Data & Maintenance › Diagnostics › Report a problem**. Choose the time range and operation type, then generate the report. The preview lists failures the Hub could trace. Expand **Operation history** to follow the steps of an individual operation. If evidence is incomplete, include the time and the step you saw when you report the issue.
 
 If a device was offline, reconnect it to the same Hub and generate a fresh report for the original time range. The report can show the device queue, each delivery attempt and the Hub receipt. A successful retry remains visible alongside the earlier failure. Previously generated reports keep the evidence available at the time.
 
@@ -34,21 +34,27 @@ Check the **Setup checklist** at the top of the Timeline. While the service is s
 
 ## Records or a source are missing
 
-For a gap earlier in the day, open **Settings › Data & Maintenance › Diagnostics › Report a problem** on Mac (**Settings › Maintenance › Diagnostics › Report a problem** on Windows), choose **Capture state** and **Custom range**, and enter the local start and end times. Each device shows its last observed pause, source and permission states before the range, followed by observations inside it. For example, a microphone permission denial observed at 10:15 can explain missing recordings from that point. If a device was offline, generate a fresh report after it reconnects. An unobserved period or a marked gap leaves the cause uncertain.
+For a gap earlier in the day, open **Settings › Data & Maintenance › Diagnostics › Report a problem**, choose **Capture state** and **Custom range**, and enter the local start and end times. Each device shows its last observed pause, source and permission states before the range, followed by observations inside it. For example, a microphone permission denial observed at 10:15 can explain missing recordings from that point. If a device was offline, generate a fresh report after it reconnects. An unobserved period or a marked gap leaves the cause uncertain.
 
-Open **Settings › Sources** and select the missing source (on Mac, Screen activity, Screen text, and Browser are under **Screen and web**). Check whether it's on, what permissions it has, its status, and when it last ran. You can also open **All records for this day** on the Timeline and check whether there are records for that time. On Windows, Chinese screen text requires the Windows Simplified Chinese text-recognition language pack (see the [Windows guide](windows.md)). If you haven’t added **WeChat conversations**, choose **Add and enable** under **Source plugins** on Mac or **Add data source** on Windows. Include the source name and its status in your report.
+Open **Settings › Sources** and select the missing source (Screen activity, Screen text, and Browser are under **Screen and web**). Check whether it's on, what permissions it has, its status, and when it last ran. You can also open **All records for this day** on the Timeline and check whether there are records for that time. On Windows, Chinese screen text requires the Windows Simplified Chinese text-recognition language pack (see the [Windows guide](windows.md)). If you haven’t added **WeChat conversations**, open **Source plugins** and click **Add and enable** next to it. Include the source name and its status in your report.
+
+## My Mac and Windows computer show different records
+
+Check that both computers use the same hub. Offline search covers downloaded text and locally queued records. Private text, screen and browser bodies need a live connection. Reconnect directly to the same hub to finish downloading history. On Windows, let pending records finish uploading before switching to a different hub.
+
+If Tacit asks you to update before editing or deleting, update both the computer and its hub. If someone has already changed the record, open the latest version and compare it with your draft before trying again. To move the shared library to a new host, follow the [hub handoff steps](server-deployment.md#move-the-shared-hub-between-computers).
 
 ## An AI search missed a record
 
-In **Settings › Data & Maintenance › Run log** on Mac (**Settings › Maintenance › Run log** on Windows), open the search entry to see how many original records that page returned. A page can contain only tasks or projects. Check any later pages, then search for a shorter phrase within the same dates, source and device. If you find the intended record, check that the hub had already received it when the AI searched. Older log entries may lack the original-record count.
+In **Settings › Data & Maintenance › Run log**, open the search entry to see how many original records that page returned. A page can contain only tasks or projects. Check any later pages, then search for a shorter phrase within the same dates, source and device. If you find the intended record, check that the hub had already received it when the AI searched. Older log entries may lack the original-record count.
 
 ## Summaries aren't updating
 
 1. Check the **Setup checklist** at the top of the Timeline. It opens automatically on first launch and shows what needs attention, such as neither Claude Code nor Codex being installed, an invalid key, or a usage limit. You can click **Test connection** right from the checklist.
-2. On Mac, click the current service under **Settings › AI › Summarize records**. On Windows, open **Settings › AI models**. If an error appears, click **View reason** under the error message (shown only locally on this computer) to see the details. Click **Test connection** to verify your model; if you made changes and see **Connection successful. Save to apply.**, click **Save** so they take effect.
+2. Click the current service under **Settings › AI › Summarize records**. If an error appears, click **View reason** under the error message (shown only locally on this computer) to see the details. Click **Test connection** to verify your model; if you made changes and see **Connection successful. Save to apply.**, click **Save** so they take effect.
 3. On Mac, if you use a proxy, Tacit uses the macOS HTTP/HTTPS system proxy automatically. PAC auto-proxy isn't supported yet—switch your proxy app to System Proxy / Global or TUN mode and test again.
 
-On Mac, use **Report** beside a summary failure on the Timeline. If it’s unavailable, use the local diagnostics preview in **Settings › Data & Maintenance › Diagnostics**. On Windows, use **Settings › Maintenance › Diagnostics**. Keep the details from **View reason** on your computer.
+Use **Report** beside a summary failure on the Timeline. If it’s unavailable, use the local diagnostics preview in **Settings › Data & Maintenance › Diagnostics**. Keep the details from **View reason** on your computer.
 
 ## A recording hasn't been transcribed
 
@@ -68,4 +74,4 @@ Don't quit Tacit after it flickers. Open **Settings › Data & Maintenance › D
 
 On Mac, open **Console**, select **Crash Reports** in the sidebar, and find the Tacit `.ips` file by time. Describe what you did just before the crash. If you need to share the report, check it for personal paths and other private details first. [Apple's guide to crash reports](https://support.apple.com/guide/console/cnsl664be99a/mac)
 
-On Windows, describe what you did just before the crash and include your diagnostics from **Settings › Maintenance › Diagnostics** (or check `%LOCALAPPDATA%\tacit-data\logs\` for recent error lines, reviewing for personal paths before sharing).
+On Windows, describe what you did just before the crash and include your diagnostics from **Settings › Data & Maintenance › Diagnostics** (or check `%LOCALAPPDATA%\tacit-data\logs\` for recent error lines, reviewing for personal paths before sharing).

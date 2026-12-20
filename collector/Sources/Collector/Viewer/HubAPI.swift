@@ -863,6 +863,10 @@ extension HubAPI {
   func removeDevice(_ id: String) async throws {
     try await send("DELETE", "/v1/settings/devices/\(id)", device: .init("devices.remove", ["id": .string(id)]))
   }
+  func renameDevice(_ id: String, name: String, on binding: HubBinding.Route) async throws {
+    try await send("PUT", "/v1/settings/devices/\(id)/name", ["name": name],
+                   device: .init("devices.rename", ["id": .string(id)]), expectedBinding: binding)
+  }
   func updateDeviceRole(_ id: String, change: [String: Any]) async throws {
     try await send("PUT", "/v1/settings/devices/\(id)/role", change,
                    device: .init("devices.role.update", ["id": .string(id)]))

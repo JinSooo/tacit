@@ -1,12 +1,11 @@
 import type { RecordContext } from "../../../packages/record/index.ts";
+import { splitSession } from "../../../packages/record/session-dialogue.ts";
 import { isAgentSessionRecord } from "../record-sources.ts";
 import { parseAndroidTranscript } from "../conversations.ts";
 import { approvalReview } from "./session-purpose.ts";
 
 export function sessionDialogue(body: string) {
-  if (approvalReview(body)) return [];
-  const markers = [...body.matchAll(/(?:^|\n\n)\[(我|AI)\] /g)];
-  return markers.map((m, i) => ({ role: m[1], text: body.slice(m.index + m[0].length, markers[i + 1]?.index ?? body.length).trim() }));
+  return approvalReview(body) ? [] : splitSession(body).turns;
 }
 
 /** 只读取已有发言标记，null 表示没有可用的角色约定。 */

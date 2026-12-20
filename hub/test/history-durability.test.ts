@@ -1,24 +1,51 @@
 import { AgentReads } from "../src/agent.ts";
 import { agentOperation } from "../src/agent-device.ts";
 import { expect, spyOn, test } from "bun:test";
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { type HubDB, openExistingHistory } from "../src/db.ts";
 import * as files from "../src/file-operations.ts";
 import { receiptTransaction, receiptWritten } from "../src/history-durability.ts";
+import { exportHistory } from "../src/history-export.ts";
 import { reconcileHistory } from "../src/history-reconcile.ts";
 import { fixture, ingestMacCapture, setup } from "./helpers.ts";
 
-test("history writers enable fullfsync without changing DELETE journaling", () => {
+// Windows cannot flush a removed journal. SQLite flushes a truncated one itself.
+const rollbackJournal = process.platform === "win32" ? "truncate" : "delete";
+
+test("every history writer flushes its commits and ends them the same way", () => {
   const ctx = setup();
   try {
     const other = openExistingHistory(ctx.file, ctx.config.dbKey, false);
     try {
       for (const db of [ctx.db.db, other]) {
         expect(db.pragma("fullfsync", { simple: true })).toBe(1);
-        expect(db.pragma("journal_mode", { simple: true })).toBe("delete");
+        expect(db.pragma("journal_mode", { simple: true })).toBe(rollbackJournal);
       }
+      // Windows would refuse to delete a journal that the other connection keeps open.
+      for (const db of [ctx.db.db, other, ctx.db.db, other]) {
+        db.exec("INSERT INTO distill_state(k,v) VALUES('fixture','1') ON CONFLICT(k) DO UPDATE SET v=v+1");
+      }
+      expect(ctx.db.db.prepare("SELECT v FROM distill_state WHERE k='fixture'").pluck().get()).toBe("4");
     } finally { other.close(); }
+  } finally { ctx.cleanup(); }
+});
+
+test("an empty journal beside a closed library does not block exporting or checking it", () => {
+  const ctx = setup();
+  try {
+    ctx.db.ingest([fixture()]);
+    ctx.db.close();
+    closeSync(openSync(ctx.file + "-journal", "a"));
+    expect(files.hasOpenJournal(ctx.file)).toBe(false);
+    expect(exportHistory(ctx.file, ctx.config.dbKey, undefined, 1).records).toHaveLength(1);
+    for (const suffix of ["-wal", "-shm"]) {
+      closeSync(openSync(ctx.file + suffix, "a"));
+      expect(files.hasOpenJournal(ctx.file)).toBe(true);
+      files.removeFile(ctx.file + suffix);
+    }
+    writeFileSync(ctx.file + "-journal", "unfinished");
+    expect(files.hasOpenJournal(ctx.file)).toBe(true);
   } finally { ctx.cleanup(); }
 });
 

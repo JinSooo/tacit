@@ -5,7 +5,7 @@
 //! all needed, and each would have to be bypassed or re-done underneath cpal anyway.
 //!
 //! * Microphone track: `eCapture` endpoint (chosen by `logic::resolve_microphone`).
-//! * System track: the default `eRender` endpoint opened with `AUDCLNT_STREAMFLAGS_LOOPBACK`.
+//! * System track: the meeting process tree, or the default `eRender` endpoint outside calls.
 //!   A loopback stream delivers no packets (and no events) while nothing plays, so the loop waits with a
 //!   timeout; the recorder pipeline treats the resulting gap as silence.
 //!
@@ -13,22 +13,31 @@
 
 use super::host::{CaptureFailure, CaptureHandle, CaptureHost, FrameSink, Msg, Source};
 use super::logic::{MicDevice, UnixSeconds};
+use super::meeting::{MeetingProcess, ProcessId};
 use super::resample::{downmix, Resampler, TARGET_RATE};
+use super::sessions;
+use std::os::windows::io::OwnedHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
-use windows::core::{implement, Result as WinResult, GUID, PCWSTR};
+use windows::core::{implement, Interface, Result as WinResult, GUID, HRESULT, PCWSTR, PROPVARIANT};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
+    ActivateAudioInterfaceAsync, AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+    AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
+    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
     eCapture, eConsole, eRender, EDataFlow, ERole, IAudioCaptureClient, IAudioClient, IMMDevice, IMMDeviceEnumerator,
     IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY,
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE, DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_LOOPBACK, DEVICE_STATE, DEVICE_STATE_ACTIVE, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
 };
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToGUID;
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IAgileObject, IAgileObject_Impl, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
@@ -38,6 +47,9 @@ const PKEY_DEVICE_ENUMERATOR: PROPERTYKEY =
     PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 24 };
 const PKEY_DEVICE_FRIENDLY_NAME: PROPERTYKEY =
     PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+const PKEY_DEVICE_CONTAINER_ID: PROPERTYKEY =
+    PROPERTYKEY { fmtid: GUID::from_u128(0x8c7ed206_3f8a_4827_b3ab_ae9e1faefc6c), pid: 2 };
+const PC_CONTAINER_ID: GUID = GUID::from_u128(0x00000000_0000_0000_ffff_ffffffffffff);
 
 /// Frames are handed to the recorder in batches of about this many 16 kHz samples (100 ms).
 const BATCH: usize = 1600;
@@ -45,20 +57,19 @@ const BATCH: usize = 1600;
 const MAX_DRIFT: f64 = 0.15;
 
 /// Initialises COM for the current thread and releases it on drop.
-struct Com;
+struct Com(bool);
 
 impl Com {
     fn new() -> Self {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        Com
+        Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() })
     }
 }
 
 impl Drop for Com {
     fn drop(&mut self) {
-        unsafe { CoUninitialize() }
+        if self.0 {
+            unsafe { CoUninitialize() }
+        }
     }
 }
 
@@ -75,13 +86,20 @@ fn device_id(device: &IMMDevice) -> WinResult<String> {
     }
 }
 
-fn property_string(device: &IMMDevice, key: &PROPERTYKEY) -> Option<String> {
+fn property(device: &IMMDevice, key: &PROPERTYKEY) -> Option<PROPVARIANT> {
     unsafe {
         let store = device.OpenPropertyStore(STGM_READ).ok()?;
-        let value = store.GetValue(key).ok()?;
-        let text = value.to_string();
-        (!text.is_empty()).then_some(text)
+        store.GetValue(key).ok()
     }
+}
+
+fn property_string(device: &IMMDevice, key: &PROPERTYKEY) -> Option<String> {
+    let text = property(device, key)?.to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+fn is_pc_container(value: &PROPVARIANT) -> bool {
+    unsafe { PropVariantToGUID(value) }.is_ok_and(|id| id == PC_CONTAINER_ID)
 }
 
 fn describe(device: &IMMDevice) -> Option<MicDevice> {
@@ -90,7 +108,8 @@ fn describe(device: &IMMDevice) -> Option<MicDevice> {
     let enumerator = property_string(device, &PKEY_DEVICE_ENUMERATOR).unwrap_or_default().to_ascii_uppercase();
     // Bluetooth endpoints are enumerated by BTHENUM / BTHHFENUM / BTHLEENUM.
     let bluetooth = enumerator.starts_with("BTH") || name.to_ascii_lowercase().contains("hands-free");
-    Some(MicDevice { id, name, bluetooth })
+    let built_in = property(device, &PKEY_DEVICE_CONTAINER_ID).as_ref().is_some_and(is_pc_container);
+    Some(MicDevice { id, name, bluetooth, built_in })
 }
 
 #[derive(Default)]
@@ -145,7 +164,7 @@ impl CaptureHost for WasapiHost {
         let thread = std::thread::Builder::new()
             .name(match source {
                 Source::Microphone(_) => "tacit-audio-mic".into(),
-                Source::Loopback => "tacit-audio-sys".into(),
+                Source::Loopback | Source::ProcessLoopback(_) => "tacit-audio-sys".into(),
             })
             .spawn(move || capture_thread(source, sink, thread_stop, ready_tx))
             .map_err(|e| format!("spawn: {e}"))?;
@@ -160,6 +179,31 @@ impl CaptureHost for WasapiHost {
                 Err("capture start timed out".into())
             }
         }
+    }
+
+    fn meeting_processes(&self) -> Result<Vec<MeetingProcess>, String> {
+        let _com = Com::new();
+        let enumerator = enumerator().map_err(|e| format!("enumerator: {e}"))?;
+        sessions::read(&enumerator)
+    }
+
+    fn process_is_running(&self, id: ProcessId) -> bool {
+        sessions::open_target(id).is_some()
+    }
+
+    fn sounding(&self, processes: Option<&[ProcessId]>) -> bool {
+        let _com = Com::new();
+        let peak = || -> WinResult<f32> {
+            let enumerator = enumerator()?;
+            if let Some(processes) = processes {
+                return sessions::peak(&enumerator, processes);
+            }
+            unsafe {
+                let output = enumerator.GetDefaultAudioEndpoint(eRender, eConsole)?;
+                output.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)?.GetPeakValue()
+            }
+        };
+        peak().is_ok_and(|peak| peak > 1e-4)
     }
 
     fn watch_devices(&self, tx: Sender<Msg>) -> Result<Box<dyn Send>, String> {
@@ -379,6 +423,7 @@ fn open_device(enumerator: &IMMDeviceEnumerator, source: &Source) -> Result<IMMD
                 let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
                 enumerator.GetDevice(PCWSTR(wide.as_ptr())).map_err(|e| format!("device: {e}"))
             }
+            Source::ProcessLoopback(_) => Err("process loopback has no endpoint".into()),
             Source::Loopback => {
                 enumerator.GetDefaultAudioEndpoint(eRender, eConsole).map_err(|e| format!("no output device: {e}"))
             }
@@ -413,6 +458,7 @@ struct Stream {
     capture: IAudioCaptureClient,
     event: Option<EventHandle>,
     format: Format,
+    target: Option<OwnedHandle>,
 }
 
 impl Drop for Stream {
@@ -449,7 +495,80 @@ fn open_stream(device: &IMMDevice, loopback: bool, event_driven: bool) -> Result
         }
         let capture: IAudioCaptureClient = client.GetService().map_err(|e| format!("capture service: {e}"))?;
         client.Start().map_err(|e| format!("start: {e}"))?;
-        Ok(Stream { client, capture, event, format })
+        Ok(Stream { client, capture, event, format, target: None })
+    }
+}
+
+#[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
+struct ActivationDone(Sender<()>);
+
+impl IAgileObject_Impl for ActivationDone_Impl {}
+
+#[allow(non_snake_case)]
+impl IActivateAudioInterfaceCompletionHandler_Impl for ActivationDone_Impl {
+    fn ActivateCompleted(&self, _operation: Option<&IActivateAudioInterfaceAsyncOperation>) -> WinResult<()> {
+        let _ = self.0.send(());
+        Ok(())
+    }
+}
+
+fn activate_process_loopback(pid: u32) -> Result<IAudioClient, String> {
+    use windows_core::imp::{BLOB, PROPVARIANT as RawVariant, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0};
+    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
+        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 { ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+            TargetProcessId: pid, ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+        }},
+    };
+    // The blob borrows the activation parameters on the stack, so skip PropVariantClear.
+    let variant = std::mem::ManuallyDrop::new(unsafe { PROPVARIANT::from_raw(RawVariant {
+        Anonymous: PROPVARIANT_0 { Anonymous: PROPVARIANT_0_0 {
+            vt: windows::Win32::System::Variant::VT_BLOB.0,
+            wReserved1: 0, wReserved2: 0, wReserved3: 0,
+            Anonymous: PROPVARIANT_0_0_0 { blob: BLOB {
+                cbSize: std::mem::size_of_val(&params) as u32,
+                pBlobData: std::ptr::from_mut(&mut params).cast(),
+            }},
+        }},
+    }) });
+    let (tx, rx) = mpsc::channel();
+    let callback: IActivateAudioInterfaceCompletionHandler = ActivationDone(tx).into();
+    let operation = unsafe {
+        ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, &IAudioClient::IID, Some(&*variant), &callback)
+    }.map_err(|e| format!("activate process loopback: {e}"))?;
+    rx.recv_timeout(Duration::from_secs(3)).map_err(|e| format!("wait for process loopback: {e}"))?;
+    let mut status = HRESULT(0);
+    let mut interface = None;
+    unsafe { operation.GetActivateResult(&mut status, &mut interface) }.map_err(|e| format!("process loopback result: {e}"))?;
+    status.ok().map_err(|e| format!("process loopback activation: {e}"))?;
+    interface.ok_or("missing process loopback client")?.cast().map_err(|e| format!("process loopback client: {e}"))
+}
+
+fn open_process_stream(id: ProcessId) -> Result<Stream, String> {
+    let target = sessions::open_target(id).ok_or("meeting process ended")?;
+    let event = EventHandle::new()?;
+    let client = activate_process_loopback(id.pid)?;
+    if !sessions::running(&target) {
+        return Err("meeting process ended".into());
+    }
+    // The virtual process device does not implement GetMixFormat. Use the format from Microsoft's sample.
+    let wave = WAVEFORMATEX {
+        wFormatTag: 1,
+        nChannels: 2,
+        nSamplesPerSec: 44_100,
+        nAvgBytesPerSec: 176_400,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    unsafe {
+        let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM;
+        client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, &wave, None)
+            .map_err(|e| format!("initialize process loopback: {e}"))?;
+        client.SetEventHandle(event.raw()).map_err(|e| format!("set process loopback event: {e}"))?;
+        let capture = client.GetService().map_err(|e| format!("process loopback capture service: {e}"))?;
+        client.Start().map_err(|e| format!("start process loopback: {e}"))?;
+        Ok(Stream { client, capture, event: Some(event), format: Format { channels: 2, rate: 44_100, kind: SampleKind::Int16 }, target: Some(target) })
     }
 }
 
@@ -457,6 +576,9 @@ fn capture_thread(source: Source, sink: FrameSink, stop: Arc<AtomicBool>, ready:
     let _com = Com::new();
     let loopback = matches!(source, Source::Loopback);
     let opened = (|| -> Result<(Stream, String), String> {
+        if let Source::ProcessLoopback(id) = source {
+            return Ok((open_process_stream(id)?, "process loopback".into()));
+        }
         let enumerator = enumerator().map_err(|e| format!("enumerator: {e}"))?;
         let device = open_device(&enumerator, &source)?;
         let name = property_string(&device, &PKEY_DEVICE_FRIENDLY_NAME).unwrap_or_default();
@@ -535,8 +657,12 @@ fn run(stream: &Stream, sink: &FrameSink, stop: &AtomicBool) -> Result<(), Captu
             };
             unsafe { stream.capture.ReleaseBuffer(frames) }.map_err(|_| CaptureFailure::Stream)?;
 
-            let packet_time = if qpc != 0 { clock.at(qpc) } else { origin.map_or(clock.unix, |o| o + input_total as f64 / f64::from(format.rate)) };
             let expected = origin.map(|o| o + input_total as f64 / f64::from(format.rate));
+            let packet_time = if qpc != 0 && flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
+                clock.at(qpc)
+            } else {
+                expected.unwrap_or_else(|| clock.at(qpc_100ns() as u64) - f64::from(frames) / f64::from(format.rate))
+            };
             if resampler.is_none() || discontinuity || expected.is_some_and(|e| (packet_time - e).abs() > MAX_DRIFT) {
                 flush_batch!();
                 resampler = Some(Resampler::new(format.rate).ok_or(CaptureFailure::Format)?);
@@ -559,6 +685,10 @@ fn run(stream: &Stream, sink: &FrameSink, stop: &AtomicBool) -> Result<(), Captu
                 flush_batch!();
             }
         }
+        if stream.target.as_ref().is_some_and(|target| !sessions::running(target)) {
+            flush_batch!();
+            return Err(CaptureFailure::Stream);
+        }
         // A quiet loopback never fills a batch; do not hold audio back.
         if !batch.is_empty() && batch.len() >= BATCH / 4 {
             flush_batch!();
@@ -579,6 +709,16 @@ pub fn signal(event: HANDLE) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::System::Com::StructuredStorage::InitPropVariantFromCLSID;
+
+    #[test]
+    fn only_the_pc_container_marks_an_endpoint_built_in() {
+        let pc = GUID::from_u128(0x00000000_0000_0000_ffff_ffffffffffff);
+        let external = GUID::from_u128(0x12345678_9abc_def0_1234_56789abcdef0);
+        assert!(is_pc_container(&unsafe { InitPropVariantFromCLSID(&pc) }.unwrap()));
+        assert!(!is_pc_container(&unsafe { InitPropVariantFromCLSID(&external) }.unwrap()));
+        assert!(!is_pc_container(&PROPVARIANT::default()));
+    }
 
     #[test]
     fn lists_endpoints_without_failing() {
@@ -712,6 +852,109 @@ mod tests {
         handle.finish();
         eprintln!("loopback: {frames} frames, {:.1} s of audio, peak {peak:.3}, span {:.1} s", samples as f64 / 16_000.0, last - first.unwrap_or(last));
         assert!(frames > 0, "no audio was delivered");
+    }
+
+    #[test]
+    #[ignore = "reads current Windows audio sessions"]
+    fn print_meeting_audio_sessions() {
+        let _com = Com::new();
+        let enumerator = enumerator().unwrap();
+        eprintln!("active sessions (pid: input, output): {:?}", sessions::active_sessions(&enumerator).unwrap());
+        let processes = sessions::read(&enumerator).unwrap();
+        eprintln!("meeting processes: {processes:?}");
+        eprintln!("route from current activity: {:?}", super::super::meeting::MeetingRoute::resolve(&processes, None));
+    }
+
+    #[test]
+    #[ignore = "helper for process_loopback_smoke"]
+    fn play_process_loopback_test_tone() {
+        use std::io::Read;
+        let frequency: f32 = std::env::var("TACIT_TEST_TONE_HZ").unwrap().parse().unwrap();
+        std::io::stdin().read_exact(&mut [0]).unwrap();
+        let tone: Vec<f32> = (0..16_000 * 2)
+            .map(|i| 0.1 * (i as f32 * frequency * std::f32::consts::TAU / 16_000.0).sin())
+            .collect();
+        render(&tone, 16_000);
+    }
+
+    #[test]
+    #[ignore = "needs Windows process loopback and an active output device"]
+    fn process_loopback_smoke() {
+        use std::io::Write;
+        use std::process::{Child, Command, Stdio};
+        use std::time::Instant;
+
+        struct Tone(Child);
+        impl Tone {
+            fn new(frequency: u32) -> Self {
+                Self(Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "audio::wasapi::tests::play_process_loopback_test_tone", "--ignored"])
+                    .env("TACIT_TEST_TONE_HZ", frequency.to_string())
+                    .stdin(Stdio::piped())
+                    .spawn().unwrap())
+            }
+
+            fn play(&mut self) {
+                self.0.stdin.take().unwrap().write_all(&[1]).unwrap();
+            }
+        }
+        impl Drop for Tone {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+
+        let _com = Com::new();
+        let mut wanted = Tone::new(440);
+        let mut other = Tone::new(997);
+        let id = sessions::identity(wanted.0.id()).expect("playing process identity");
+        let stream = open_process_stream(id).expect("process-loopback stream");
+        let before_tones = qpc_100ns();
+        other.play();
+        wanted.play();
+        let deadline = Instant::now() + Duration::from_secs(4);
+        let mut samples = Vec::new();
+        let mut previous_stamp = 0;
+        while Instant::now() < deadline {
+            unsafe {
+                WaitForSingleObject(stream.event.as_ref().unwrap().raw(), 50);
+                while stream.capture.GetNextPacketSize().unwrap() > 0 {
+                    let (mut data, mut frames, mut flags, mut qpc) = (std::ptr::null_mut(), 0, 0, 0);
+                    stream.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut qpc)).unwrap();
+                    if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 == 0 && !data.is_null() {
+                        let pcm = std::slice::from_raw_parts(data, frames as usize * 4);
+                        let mono = downmix(&decode(pcm, SampleKind::Int16), 2);
+                        if mono.iter().any(|sample| sample.abs() > 0.01) {
+                            assert_eq!(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32, 0);
+                            assert!((before_tones - 2_500_000.0..=qpc_100ns() + 2_500_000.0).contains(&(qpc as f64)),
+                                "packet timestamp {qpc} does not match the performance counter");
+                            assert!(qpc > previous_stamp, "packet clock must advance");
+                            previous_stamp = qpc;
+                            samples.extend(mono);
+                        }
+                    }
+                    stream.capture.ReleaseBuffer(frames).unwrap();
+                }
+            }
+            // Once both fixtures have played, the last buffered packet has already been drained.
+            if wanted.0.try_wait().unwrap().is_some() && other.0.try_wait().unwrap().is_some() {
+                break;
+            }
+        }
+        assert!(wanted.0.try_wait().unwrap().is_some_and(|status| status.success()), "target tone did not finish");
+        assert!(other.0.try_wait().unwrap().is_some_and(|status| status.success()), "competing tone did not finish");
+        assert!(samples.len() >= 44_100, "captured fewer than 1 s of the target tone");
+        let strength = |frequency: f64| {
+            let (re, im) = samples.iter().enumerate().fold((0.0, 0.0), |(re, im), (index, sample)| {
+                let phase = index as f64 * std::f64::consts::TAU * frequency / 44_100.0;
+                (re + f64::from(*sample) * phase.cos(), im + f64::from(*sample) * phase.sin())
+            });
+            2.0 * re.hypot(im) / samples.len() as f64
+        };
+        let (target, competing) = (strength(440.0), strength(997.0));
+        assert!(target > 0.02 && competing < target / 20.0, "target {target}, competing {competing}");
+        eprintln!("process loopback: {} frames, target amplitude {target:.4}, competing amplitude {competing:.4}", samples.len());
     }
 
     /// The output device for hardware tests: `TACIT_OUT_ID` if set, otherwise the default.

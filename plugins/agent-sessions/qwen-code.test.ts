@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { collect, type State } from "./main.ts";
-import { sessionDirectories } from "./adapter-fixture.ts";
+import { sessionDirectories, sessionFixture } from "./adapter-fixture.ts";
 
 const base = Date.parse("2026-11-27T02:00:00Z");
 const date = (minute: number) => new Date(base + minute * 60_000).toISOString();
@@ -73,5 +73,31 @@ test("Qwen Code 只读有逐条时间的真实对话，沿用旧 checkpoint 和�
     expect((await run(second.state, 39)).records).toEqual([]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Qwen Code reads chats from the configured runtime directory", async () => {
+  const s = sessionFixture();
+  const saved = { QWEN_HOME: process.env.QWEN_HOME, QWEN_RUNTIME_DIR: process.env.QWEN_RUNTIME_DIR, RA_QWEN_DIR: process.env.RA_QWEN_DIR };
+  try {
+    const log = s.file("runtime/projects/synthetic/chats/session.jsonl");
+    const config = s.file("settings/settings.json");
+    const runtimeOutputDir = path.resolve(path.dirname(log), "../../..");
+    process.env.QWEN_HOME = path.dirname(config);
+    delete process.env.QWEN_RUNTIME_DIR;
+    delete process.env.RA_QWEN_DIR;
+    fs.writeFileSync(config, "\uFEFF" + JSON.stringify({ advanced: { runtimeOutputDir } }));
+    s.write(log, [{
+      type: "user", sessionId: "qwen-runtime", timestamp: date(1),
+      message: { role: "user", parts: [{ text: "合成会话" }] },
+    }]);
+    const result = await s.run({ qwenDir: undefined });
+    expect(result.records.map(record => [record.source, record.body])).toEqual([["qwen_code.session", "[我] 合成会话"]]);
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    s.close();
   }
 });

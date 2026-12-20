@@ -24,6 +24,98 @@ private func fixture() -> DeviceSettings {
   #expect(settings.displayedDevices.map(\.id) == ["mac-local", "android-demo", "mac-studio", "win-desktop"])
 }
 
+@Test func deviceNamesMatchSharedCasesAndExcludeAgents() throws {
+  struct Sample: Decodable { let input: String; let name: String? }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/device-names.json").standardizedFileURL
+  for sample in try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file)) {
+    #expect(DeviceSettings.normalizedName(sample.input) == sample.name)
+  }
+  #expect(DeviceSettings.normalizedName(String(repeating: "😀", count: 101)) == nil)
+  let settings = fixture()
+  #expect(settings.displayNames["mac"] == nil)
+  #expect(settings.displayNames["mac-local"] == "我的 Mac")
+  #expect(settings.displayNames["agent-demo"] == nil)
+}
+
+@MainActor @Test func aRemoteRenameRefreshesTimelineLabelsWithoutChangingTheSelection() async throws {
+  let refreshed = """
+    {"lan":{"open":true,"port":47824,"addrs":[]},"devices":[
+      {"id":"mac-local","platform":"mac","role":"admin","name":"书房","paired_at":"","records":0,"pending_changes":0},
+      {"id":"win-desktop","platform":"windows","role":"admin","name":"会议室","paired_at":"","records":0,"pending_changes":0}
+    ]}
+    """
+  let api = HubAPI(base: { URL(string: "http://unused.test")! }, token: { nil }, deviceAction: { op, _, _, _ in
+    #expect(op == "devices.list")
+    return .init(status: 200, body: [:], bodyData: Data(refreshed.utf8))
+  })
+  let store = ViewerStore(api: api, device: "mac-local", controls: nil)
+  store.adoptDeviceNames(fixture())
+  #expect(store.deviceName("win-desktop") == "台式机")
+  await store.refreshDeviceNamesIfNeeded()
+  #expect(store.deviceName("win-desktop") == "会议室")
+  #expect(store.deviceName("mac-local") == "书房")
+  #expect(store.deviceName("mac") == "Mac")
+  let history = store.deviceFilterNames(["mac", "mac-abcd2345", "mac-local", "win-desktop"])
+  #expect(history["mac-local"] == "书房")
+  #expect(history["mac"] == "1 · Mac")
+  #expect(history["mac-abcd2345"] == "2 · Mac")
+  #expect(!store.isOwnDevice("mac-abcd2345"))
+  #expect(store.device == "mac-local")
+  store.resetForBindingChange()
+  #expect(store.deviceName("win-desktop") != "会议室")
+}
+
+@MainActor @Test func displayLabelsDistinguishIdenticalNamesAcrossComputersWithoutEditingThem() throws {
+  struct Sample: Decodable { let id: String; let name: String; let label: String }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/device-display-names.json").standardizedFileURL
+  let fixtures = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: file))
+  let devices = fixtures.map { device($0.id, $0.name, $0.id.hasPrefix("win-") ? "windows" :
+    $0.id.hasPrefix("mac-") ? "mac" : "android", .view) }
+  for current in ["win-aaaa2222", "mac-bbbb2222"] {
+    let settings = DeviceSettings(hubId: nil, lan: fixture().lan, pairing: nil, devices: devices, currentDeviceId: current)
+    let store = ViewerStore(api: HubAPI(base: { URL(string: "http://unused.test")! }, token: { nil }), device: current, controls: nil)
+    store.adoptDeviceNames(settings)
+    for sample in fixtures {
+      #expect(settings.displayNames[sample.id] == sample.label)
+      #expect(store.deviceName(sample.id) == sample.label)
+      #expect(settings.displayedDevices.first { $0.id == sample.id }?.name == sample.name)
+    }
+  }
+}
+
+@MainActor @Test func namesRetryAfterFirstTimeoutAndStopOnBackendSwitch() async {
+  actor Requests {
+    var count = 0
+    func fetch() throws -> DeviceResponsePayload {
+      count += 1
+      if count == 1 { throw URLError(.timedOut) }
+      let response = """
+        {"lan":{"open":true,"port":47824,"addrs":[]},"devices":[
+          {"id":"win-abcd2345","platform":"windows","role":"admin","name":"会客室","paired_at":"","records":0,"pending_changes":0}
+        ]}
+        """
+      return .init(status: 200, body: [:], bodyData: Data(response.utf8))
+    }
+  }
+  let requests = Requests()
+  let api = HubAPI(base: { URL(string: "http://unused.test")! }, token: { nil }, deviceAction: { _, _, _, _ in
+    try await requests.fetch()
+  })
+  let store = ViewerStore(api: api, device: "mac", controls: nil)
+  await store.refreshDeviceNamesIfNeeded()
+  #expect(await requests.count == 0)
+  await store.nameDevices(["win-abcd2345"])
+  #expect(await requests.count == 1)
+  await store.refreshDeviceNamesIfNeeded()
+  #expect(store.deviceName("win-abcd2345") == "会客室")
+  store.resetForBindingChange()
+  await store.refreshDeviceNamesIfNeeded()
+  #expect(await requests.count == 2)
+  #expect(store.deviceName("win-abcd2345") != "会客室")
+}
+
 @Test func deviceActionsFollowPlatformAndRoleAndProtectCurrentMac() {
   let cases: [(String, DeviceSettings.Role, [DeviceSettings.Role], Bool)] = [
     ("mac", .admin, [.view, .collect], true),
@@ -104,7 +196,7 @@ private func fixture() -> DeviceSettings {
   #expect(state.events.isEmpty)
 }
 
-@MainActor @Test func renderDeviceSettingsSnapshots() throws {
+@MainActor @Test(ChineseUITrait()) func renderDeviceSettingsSnapshots() throws {
   let output = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent(".build/ui-snapshots")
@@ -113,25 +205,34 @@ private func fixture() -> DeviceSettings {
   for scheme: ColorScheme in [.light, .dark] {
     let variant = scheme == .light ? "light" : "dark"
     func render(_ name: String, _ content: some View) throws {
-      let renderer = ImageRenderer(content: content.environment(\.colorScheme, scheme))
-      renderer.scale = 2
+      // SwiftUI ImageRenderer replaces native menus and text fields with placeholders.
       let appearance = try #require(NSAppearance(named: scheme == .light ? .aqua : .darkAqua))
-      var image: CGImage?
-      appearance.performAsCurrentDrawingAppearance { image = renderer.cgImage }
-      let bitmap = NSBitmapImageRep(cgImage: try #require(image))
+      let host = NSHostingView(rootView: content.environment(\.colorScheme, scheme))
+      host.appearance = appearance
+      let size = host.fittingSize
+      host.frame = CGRect(origin: .zero, size: size)
+      let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+      window.appearance = appearance
+      window.contentView = host
+      host.layoutSubtreeIfNeeded()
+      let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+      appearance.performAsCurrentDrawingAppearance {
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+      }
+      window.contentView = nil
       let data = try #require(bitmap.representation(using: .png, properties: [:]))
       try data.write(to: output.appendingPathComponent("\(name)-\(variant).png"))
     }
 
-    func settingsList(withRelayPending: Bool) -> some View {
-      let settings = fixture()
+    func settingsList(withRelayPending: Bool, settings: DeviceSettings = fixture(), width: CGFloat = 520) -> some View {
+      let labels = settings.displayNames
       return VStack(alignment: .leading, spacing: 10) {
         Text("设备").font(.system(size: TextSize.title, weight: .semibold))
         VStack(spacing: 8) {
           ForEach(settings.displayedDevices) { row in
-            DeviceSettingsRow(device: row, isCurrent: row.id == settings.currentDeviceId,
+            DeviceSettingsRow(device: row, label: labels[row.id] ?? row.name, isCurrent: row.id == settings.currentDeviceId,
                               relayPending: withRelayPending && row.id == "android-demo" ? 2 : 0,
-                              changeRole: { _ in }, remove: {})
+                              changeRole: { _ in }, rename: {}, remove: {})
             Divider()
           }
           Button("添加设备") {}.frame(maxWidth: .infinity, alignment: .leading)
@@ -139,7 +240,7 @@ private func fixture() -> DeviceSettings {
         .padding(12).card()
       }
       .font(.system(size: TextSize.body))
-      .padding(20).frame(width: 520)
+      .padding(20).frame(width: width)
       .background(Palette.paper)
       .tint(Palette.accent)
     }
@@ -151,6 +252,13 @@ private func fixture() -> DeviceSettings {
     }
 
     try render("device-list", settingsList(withRelayPending: false))
+    let duplicate = DeviceSettings(hubId: nil, lan: fixture().lan, pairing: nil, devices: [
+      device("win-bbbb2222", "会议室", "windows", .admin),
+      device("win-aaaa2222", "会议室", "windows", .admin),
+      device("mac-aaaa2222", "设计组的电脑 · 长名称示例", "mac", .admin)
+    ], currentDeviceId: "mac-aaaa2222")
+    try render("device-duplicates", settingsList(withRelayPending: false, settings: duplicate, width: 380))
+    try render("device-rename", RenameDeviceSheet(device: fixture().displayedDevices[0], save: { _ in }).background(Palette.paperRaised))
     try render("device-actions", settingsList(withRelayPending: true))
     try render("add-device", invitation(.type))
     try render("confirm-admin", invitation(.confirmAdmin))
@@ -205,8 +313,7 @@ func deviceInvitationCountdown(_ seconds: Int, _ expected: String) {
   for language: AppLanguage in [.zh, .en] {
     AppLanguage.$scopedLanguage.withValue(language) {
       #expect(L10n.Settings.anotherComputer.contains("Windows"))
-      #expect(L10n.Settings.computerInviteNote.contains("Windows"))
-      #expect(L10n.Settings.computerInviteNote.contains(L10n.Settings.backendAndConnection))
+      #expect(L10n.Settings.computerInviteNote.contains(L10n.Settings.useInviteLink))
       #expect(L10n.Settings.devicesNote.contains("Windows"))
       #expect(L10n.Settings.inviteDirectNote.contains("Tailscale"))
       #expect(L10n.Settings.disableRelayNote.contains("Tailscale"))

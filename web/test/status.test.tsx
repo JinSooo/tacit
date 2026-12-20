@@ -5,10 +5,8 @@ import { StatusContent } from "../src/status-view.tsx";
 import type { HubStatus } from "../src/status.ts";
 
 test("a missing status token points to the actual local desktop menu in both languages", () => {
-  expect(statusPath("zh", "MacIntel")).toBe("设置 → 高级 → 后台服务 → 在浏览器中打开");
-  expect(statusPath("en", "MacIntel")).toContain("Advanced → Background service");
-  expect(statusPath("zh", "Win32")).toContain("设备与连接 → 打开网页版");
-  expect(statusPath("en", "Win32")).toContain("Devices & connections → Open web view");
+  expect(statusPath("zh")).toBe("设置 → 高级 → 后台服务 → 在浏览器中打开");
+  expect(statusPath("en")).toContain("Advanced → Background service");
 });
 
 const generated_at = "2026-11-12T02:03:00Z";

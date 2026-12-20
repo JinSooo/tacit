@@ -1,403 +1,318 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { CaretDownIcon, CaretRightIcon, ClockIcon, FolderIcon, FunnelSimpleIcon, XIcon } from "@phosphor-icons/react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ClockIcon, DevicesIcon, FunnelSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "./api";
-import { durationText } from "./ActivityRecords";
-import type { DayChapter, HistoryGroups, HistorySegment, RecordSearchFocus, RecordSummary } from "./backendTypes";
-import { availableLanes, DayLanes, matchesLane, overlaps, recordRange, type Lane, type TimeRange } from "./DayLanes";
+import { durationText, fetchRecords } from "./ActivityRecords";
+import type { DayChapter, RecordSearchFocus } from "./backendTypes";
+import { availableLanes, DayLanes, matchesLane, type Lane, type TimeRange } from "./DayLanes";
 import { localDayBounds } from "./dates";
-import { DelayedMessage } from "./DelayedMessage";
-import { formatTime, type Lang } from "./i18n";
-import { recordDisplayTitle, recordSourceApp, SourceIcon, sourceLabel, sourcePresentation } from "./SourceIcons";
+import { DayRows } from "./day/DayRows";
+import { activeSeconds, audio, chatName, clock, conversationOwners, foldBlocks, foldRecords, isChat, makeBlocks, recordRange, timeRange,
+  type Block, type Selection } from "./day/model";
+import { SegmentInspector } from "./day/SegmentInspector";
+import { dayWords } from "./day/words";
+import { useDeviceNames } from "./deviceNames";
+import type { Lang } from "./i18n";
+import type { LocatedItem } from "./localTimeline";
+import { RecordInspector } from "./record/RecordInspector";
+import { noteDiagnosticButton } from "./report/actions";
+import { FilterMenu } from "./timeline/DayHeader";
+import { listedText, matchesDevice } from "./timeline/rows";
+import { timelineWords } from "./timeline/words";
+import { EmptyPage, LoadFailed, Loading } from "./ui/States";
+import { FrontPage, ToolbarItems } from "./ui/Toolbar";
 import { useResource } from "./useResource";
-import { RecordInspector } from "./RecordInspector";
-import { unionRanges } from "./timeRanges";
-import { words } from "./words";
-import { isWeChatSource } from "../../packages/record/desktop-sources";
+import { useReadingPlace } from "./ReaderState";
+import { requestErrorMessage, words } from "./words";
 
-interface Block {
-  id: string;
-  title: string;
-  start: number;
-  subtitle?: string;
-  summary?: string | null;
-  thread?: HistorySegment["thread"];
-  records: RecordSummary[];
-  app: HistorySegment["apps"][number];
-  apps: (Block["app"] & { duration: number })[];
+interface Props {
+  day: string; lang: Lang; chapters?: DayChapter[]; omitted: string[];
+  focusRecord?: string; searchFocus?: RecordSearchFocus; changed: () => void; revision?: number;
+  header?: (stats?: ReactNode) => ReactNode;
+  onFilterChange?: (filtered: boolean) => void;
+  device?: string; setDevice: (device?: string) => void; namesAvailable?: boolean;
+  reviewed?: LocatedItem[]; drafts?: LocatedItem[]; openTask?: (id: string) => void; openProject?: (id: string) => void;
 }
 
-type Selection = { kind: "segment"; id: string } | { kind: "record"; id: string; search?: RecordSearchFocus };
+const none: LocatedItem[] = [];
+const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
-function recordTitle(record: RecordSummary, lang: Lang, appShown = false) {
-  const raw = recordDisplayTitle(record, lang);
-  const [head, ...parts] = raw.split(" · ").map(part => part.trim());
-  if (!parts.length) return raw || sourceLabel(recordSourceApp(record), lang);
-  const separator = lang === "zh" ? "，" : ", ";
-  const colon = lang === "zh" ? "：" : ": ";
-  if (["mac.screen", "windows.screen", "mac.app"].includes(record.source)) {
-    const window = parts.filter(part => part && ![head, "无标题", "（无标题）"].includes(part)).join(separator);
-    return window ? (appShown ? window : head + colon + window) : head;
-  }
-  if (isWeChatSource(record.source) && parts.length >= 2) {
-    return parts[0] + colon + parts.slice(1).join(separator);
-  }
-  if (record.source.endsWith(".audio")) return sourceLabel(record, lang);
-  return head + colon + parts.join(separator);
+/** Hours off screen keep an estimated height until drawn, so a jump can land short once they are. As on the Mac,
+ *  re-center once if the row ends up clipped or within 8 px of the bottom, unless the reader scrolled, picked
+ *  another row, closed it or left. Returns the function that stops watching. */
+function recenterIfClipped(row: HTMLElement): (() => void) | undefined {
+  if (typeof IntersectionObserver !== "function") return;
+  const root = row.closest<HTMLElement>(".reader-layer");
+  // A press on the scroll bar or with the middle button counts once it moves the list; a click on the page does not.
+  let pressed = false;
+  const scrolled = (event: Event) => {
+    if (event.type === "pointerdown") { pressed = event.target === root || (event as MouseEvent).button === 1; return; }
+    if (event.type === "pointerup") { pressed = false; return; }
+    if (event.type === "scroll" && !pressed) return;
+    if (event instanceof KeyboardEvent && !scrollKeys.has(event.key)) return;
+    stop();
+  };
+  const input = ["wheel", "touchmove", "keydown", "pointerdown", "pointerup", "scroll"] as const;
+  const stop = () => {
+    observer.disconnect();
+    for (const type of input) window.removeEventListener(type, scrolled, true);
+  };
+  const observer = new IntersectionObserver(([entry]) => {
+    if (!row.isConnected || !row.hasAttribute("aria-current")) return stop();
+    if (!entry || entry.intersectionRatio >= 1) return;
+    stop();
+    row.scrollIntoView({ block: "center" });
+  }, { root, rootMargin: "0px 0px -8px 0px", threshold: 1 });
+  for (const type of input) window.addEventListener(type, scrolled, { capture: true, passive: true });
+  observer.observe(row);
+  return stop;
 }
 
-function blockApps(records: RecordSummary[], declared: HistorySegment["apps"] | undefined, lang: Lang): Block["apps"] {
-  const sources = new Map<string, { app: Block["app"]; records: RecordSummary[] }>();
-  for (const record of records) {
-    const app = recordSourceApp(record);
-    const key = sourcePresentation(app, lang).key;
-    const entry = sources.get(key);
-    if (entry) {
-      entry.records.push(record);
-      if (!entry.app.name && app.name) entry.app = app;
-    } else {
-      sources.set(key, { app, records: [record] });
+export function DetailedDay({ onFilterChange, day, lang, chapters, omitted, focusRecord, searchFocus, changed, header, revision = 0,
+  device, setDevice, namesAvailable = false, reviewed = none, drafts = none, openTask, openProject }: Props) {
+  const t = words(lang), timeline = timelineWords(lang), copy = dayWords(lang);
+  const front = useContext(FrontPage);
+  const page = useRef<HTMLDivElement>(null);
+  const origin = useRef<HTMLElement>(null);
+  const consumedFocus = useRef<string>(undefined);
+  const stopRecenter = useRef<() => void>(undefined);
+  const focusKey = focusRecord ? JSON.stringify([focusRecord, searchFocus?.version, searchFocus?.query]) : undefined;
+  const [seenFocus, setSeenFocus] = useState(focusKey);
+  // As on the Mac, a page hidden while the screen was locked comes back with its filters, open rows and selection.
+  const [source, setSource] = useReadingPlace<Lane | undefined>("detailed:source", undefined);
+  const [brush, setBrush] = useReadingPlace<TimeRange | undefined>("detailed:brush", undefined);
+  const [expanded, setExpanded] = useReadingPlace<Set<string>>("detailed:expanded", () => new Set());
+  const [selection, setSelection] = useReadingPlace<Selection | undefined>("detailed:selection",
+    () => focusRecord ? { kind: "record", id: focusRecord, search: searchFocus } : undefined);
+  const [reading, setReading] = useReadingPlace("detailed:reading", false);
+  const [scrollTo, setScrollTo] = useState<string>();
+  const [deleted, setDeleted] = useState<Set<string>>(() => new Set());
+  const [retry, setRetry] = useState(0);
+  if (focusKey !== seenFocus) {
+    setSeenFocus(focusKey);
+    if (focusRecord) {
+      setSelection({ kind: "record", id: focusRecord, search: searchFocus });
+      setBrush(undefined);
+      setSource(undefined);
+      setReading(false);
     }
   }
-  const usage = new Map([...sources].map(([key, entry]) => [key, {
-    ...entry.app, records: entry.records.length, duration: unionDuration(entry.records, [-Infinity, Infinity]),
-  }]));
-  if (declared?.length) {
-    return declared.map(app => ({ ...app, duration: usage.get(sourcePresentation(app, lang).key)?.duration ?? 0 }));
-  }
-  return [...usage.values()].sort((a, b) => b.duration - a.duration || b.records - a.records ||
-    (a.app ?? a.source).localeCompare(b.app ?? b.source) || (a.name ?? "").localeCompare(b.name ?? ""));
-}
-
-function makeBlocks(records: RecordSummary[], groups: HistoryGroups, lang: Lang, filtered = false): Block[] {
-  const index = new Map(records.map(record => [record.id, record]));
-  const blocks: Block[] = [];
-  function add(id: string, ids: string[], group?: HistorySegment, conversation?: string | null) {
-    const members = ids.flatMap(id => {
-      const record = index.get(id);
-      if (!record) return [];
-      index.delete(id);
-      return [record];
-    }).sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start));
-    const first = members[0];
-    if (!first) return;
-    const apps = blockApps(members, filtered && members.length < ids.length ? undefined : group?.apps, lang);
-    const icon = apps[0];
-    const title = group?.thread?.title || conversation || sourceLabel(icon, lang);
-    const windows = members.filter(record => !record.source.endsWith(".audio"))
-      .map(record => record.context?.window || recordTitle(record, lang, true));
-    const subtitle = [...new Set(windows.filter(window => window && ![title, "无标题", "（无标题）"].includes(window)))]
-      .slice(0, 3).join(lang === "zh" ? "，" : ", ");
-    blocks.push({ id, title, start: Date.parse(members.at(-1)!.t_start), subtitle,
-      summary: group?.thread?.brief, thread: group?.thread, records: members, app: icon,
-      apps });
-  }
-  for (const conversation of groups.conversations) {
-    const first = conversation.record_ids[0];
-    if (first) add("conversation:" + first, conversation.record_ids, undefined, conversation.title);
-  }
-  for (const group of groups.segments) {
-    add(group.id, group.record_ids, group);
-  }
-  for (const record of index.values()) add(record.id, [record.id]);
-  return blocks.sort((a, b) => b.start - a.start || b.id.localeCompare(a.id));
-}
-
-function unionDuration(records: RecordSummary[], domain: TimeRange) {
-  return unionRanges(records.map(recordRange), domain).reduce((total, [start, end]) => total + end - start, 0);
-}
-
-export function DetailedDay({ day, lang, chapters, omitted, focusRecord, searchFocus, changed, header }: {
-  day: string; lang: Lang; chapters?: DayChapter[]; omitted: string[];
-  focusRecord?: string; searchFocus?: RecordSearchFocus; changed: () => void;
-  header?: ReactNode;
-}) {
-  const t = words(lang);
-  const [source, setSource] = useState<Lane>();
-  const [device, setDevice] = useState<string>();
-  const [brush, setBrush] = useState<TimeRange>();
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
-  const [selection, setSelection] = useState<Selection | undefined>(() => focusRecord ? { kind: "record", id: focusRecord, search: searchFocus } : undefined);
-  const [reading, setReading] = useState(false);
-  const [scrollTo, setScrollTo] = useState<string>();
-  const target = useRef<HTMLButtonElement>(null);
-  const consumedFocus = useRef<string>(undefined);
+  const wanted = [...new Set([...omitted, ...(focusRecord ? [focusRecord] : [])])].sort().join(",");
+  const domain = useMemo(() => localDayBounds(day), [day]);
   const load = useCallback(async (signal: AbortSignal) => {
     const [records, groups] = await Promise.all([api.dayRecords(day, signal), api.historyGroups(day)]);
-    return { records, groups };
-  }, [day]);
-  const { data, error } = useResource(day, load, 15_000);
-  const [deleted, setDeleted] = useState<Set<string>>(() => new Set());
-  // The day list holds records that start on this day. Two kinds of record can still belong here: the ones kept off the
-  // timeline, and the record being opened from a search, which may have started before midnight.
-  const wanted = useMemo(() => [...new Set([...omitted, ...(focusRecord ? [focusRecord] : [])])], [omitted, focusRecord]);
-  const loadMissing = useCallback(() => {
-    if (!data) return Promise.resolve([]);
-    const ids = new Set(data.records.map(record => record.id));
-    return Promise.all(wanted.filter(id => !ids.has(id)).map(api.record));
-  }, [data, wanted]);
-  const extras = useResource(day + wanted.join(","), loadMissing, 0, !!data && wanted.length > 0).data;
-  const records = useMemo(() => {
-    const [start, end] = localDayBounds(day);
-    const items = [...(data?.records ?? []), ...(extras ?? []).flatMap(record => {
-      if (!record) return [];
-      const [first, last] = recordRange(record);
-      return record.id === focusRecord || first < end && (first >= start || last > start) ? [record] : [];
-    })];
-    return [...new Map(items.filter(record => !deleted.has(record.id)).map(record => [record.id, record])).values()];
-  }, [day, data, extras, deleted, focusRecord]);
-  const blocks = useMemo(() => data ? makeBlocks(records, data.groups, lang) : [], [records, data, lang]);
-  const omittedSet = new Set(omitted);
-  const domain: TimeRange = localDayBounds(day);
-  const devices = useMemo(() => [...new Set(records.flatMap(record => record.device ? [record.device] : []))].sort(), [records]);
-  const visibleDevice = devices.length > 1 && device && devices.includes(device) ? device : undefined;
-  const deviceRecords = useMemo(() => visibleDevice ? records.filter(record => visibleDevice === record.device) : records, [records, visibleDevice]);
-  const lanes = availableLanes(deviceRecords);
+    const known = new Set(records.map(record => record.id));
+    const extras = await fetchRecords(wanted.split(",").filter(id => id && !known.has(id)).join(","), signal);
+    return { records: [...records, ...extras.filter(record => {
+      const [start, end] = recordRange(record);
+      return record.id === focusRecord || start < domain[1] && (start >= domain[0] || end > domain[0]);
+    })], groups };
+  }, [day, domain, wanted, focusRecord]);
+  const { data, error } = useResource(day, load, 15_000, true, revision + retry);
+  const records = useMemo(() => error ? [] : (data?.records ?? []).filter(record => !deleted.has(record.id)), [data, error, deleted]);
+  const ids = useMemo(() => [...new Set(records.flatMap(record => record.device ? [record.device] : []))], [records]);
+  const { devices, name: deviceName } = useDeviceNames(ids, lang, namesAvailable);
+  const visibleDevice = device && devices.includes(device) ? device : undefined;
+  const deviceRecords = useMemo(() => records.filter(record => matchesDevice(record.device, visibleDevice)), [records, visibleDevice]);
+  const lanes = useMemo(() => availableLanes(records), [records]);
   const filtered = !!(source || visibleDevice || brush);
-  const visible = useMemo(() => {
-    if (!filtered || !data) return blocks;
-    const matching = deviceRecords.filter(record => matchesLane(record, source) && (!brush || overlaps(recordRange(record), brush)));
-    return makeBlocks(matching, data.groups, lang, true);
-  }, [filtered, data, blocks, deviceRecords, source, brush, lang]);
-  const selected = selection?.kind === "record" ? selection.id : undefined;
-  const selectedBlock = selection?.kind === "segment"
-    ? visible.find(block => block.id === selection.id)
-    : visible.find(block => block.records.some(record => record.id === selected));
-  const showRecord = selection?.kind === "record" && (!filtered || !!selectedBlock);
-  const earliest = useMemo(() => records.reduce((first, record) => Math.min(first, Date.parse(record.t_start)), Infinity), [records]);
-  const duration = useMemo(() => unionDuration(records, localDayBounds(day)), [day, records]);
+  useEffect(() => { onFilterChange?.(filtered); }, [filtered, onFilterChange]);
+  const visible = useMemo(() => deviceRecords.filter(record => matchesLane(record, source) &&
+    (!brush || recordRange(record)[0] <= brush[1] && recordRange(record)[1] >= brush[0])), [deviceRecords, source, brush]);
+  const blocks = useMemo(() => data ? makeBlocks(records, data.groups, lang) : [], [data, records, lang]);
+  const filteredBlocks = useMemo(() => filtered && data ? makeBlocks(records, data.groups, lang, new Set(visible.map(record => record.id)))
+    : blocks, [filtered, data, records, visible, lang, blocks]);
+  const items = useMemo(() => foldBlocks(filteredBlocks), [filteredBlocks]);
+  const owners = useMemo(() => conversationOwners(data?.groups.conversations ?? []), [data]);
+  const titles = useMemo(() => new Map([...conversationOwners(data?.groups.conversations.filter(item => item.title != null) ?? [])]
+    .map(([id, { conversation }]) => [id, conversation.title!])), [data]);
+  const runs = useMemo(() => new Map(filteredBlocks.filter(block => expanded.has(block.id) && !isChat(block))
+    .map(block => [block.id, foldRecords(block.records, owners)])), [filteredBlocks, expanded, owners]);
 
-  function reveal(id: string) {
-    setSource(undefined);
-    setDevice(undefined);
-    setBrush(undefined);
-    setSelection({ kind: "record", id });
-    const block = blocks.find(block => block.records.some(record => record.id === id));
-    if (block) {
-      setExpanded(previous => new Set([...previous, block.id]));
-      setScrollTo(id);
-    }
-  }
+  const selected = selection?.kind === "record" ? selection.id : undefined;
+  const selectedBlock = selection?.kind === "segment" ? filteredBlocks.find(block => block.id === selection.id)
+    : filteredBlocks.find(block => block.records.some(record => record.id === selected));
+  const showRecord = selection?.kind === "record" && !error;
+  const hasInspector = !!(showRecord || selectedBlock);
+  const readingRecord = reading && showRecord;
+  const omittedSet = useMemo(() => new Set(omitted), [omitted]);
+
+  const revealRow = useCallback((id: string) => {
+    const item = items.find(item => item.blocks.some(block => block.records.some(record => record.id === id)));
+    const block = item?.blocks.find(block => block.records.some(record => record.id === id));
+    if (!item || !block) return;
+    setExpanded(previous => new Set([...previous, ...(item.folded ? [item.id] : []), ...(block.records.length > 1 ? [block.id] : [])]));
+    setScrollTo(id);
+  }, [items]);
 
   useEffect(() => {
     if (!focusRecord) {
       consumedFocus.current = undefined;
       return;
     }
-    if (consumedFocus.current === focusRecord) return;
-    const block = blocks.find(block => block.records.some(record => record.id === focusRecord));
-    if (block) {
-      consumedFocus.current = focusRecord;
-      setSelection({ kind: "record", id: focusRecord, search: searchFocus });
-      setReading(false);
-      setExpanded(previous => new Set([...previous, block.id]));
-      setScrollTo(focusRecord);
-    }
-  }, [focusRecord, searchFocus, blocks]);
+    if (consumedFocus.current === focusKey || !data || !records.some(record => record.id === focusRecord)) return;
+    consumedFocus.current = focusKey;
+    if (!filtered && selection?.kind === "record" && selection.id === focusRecord && selection.search === searchFocus) revealRow(focusRecord);
+  }, [data, filtered, focusKey, focusRecord, records, revealRow, searchFocus, selection]);
 
+  const previousFilters = useRef({ source, brush, device: visibleDevice });
   useEffect(() => {
-    if (!scrollTo || !target.current) return;
-    target.current.scrollIntoView({ block: "center" });
-    target.current.focus({ preventScroll: true });
+    const previous = previousFilters.current;
+    previousFilters.current = { source, brush, device: visibleDevice };
+    if (!data || error || previous.source === source && previous.brush === brush && previous.device === visibleDevice) return;
     setScrollTo(undefined);
-  }, [scrollTo, visible.length]);
+    if (selection && !selectedBlock) {
+      setSelection(undefined);
+      setReading(false);
+    }
+  }, [data, error, source, brush, visibleDevice, selection, selectedBlock]);
+
+  function choose(next: Selection, rememberOrigin = true) {
+    if (rememberOrigin && !hasInspector && document.activeElement instanceof HTMLElement) origin.current = document.activeElement;
+    setReading(false);
+    setSelection(next);
+  }
 
   function closeInspector() {
+    stopRecenter.current?.();
     setReading(false);
     setSelection(undefined);
+    setScrollTo(undefined);
+    if (origin.current?.isConnected) origin.current.focus({ preventScroll: true });
+    else page.current?.querySelector<HTMLButtonElement>("[data-day-row][aria-current], [data-day-record][aria-current]")?.focus({ preventScroll: true });
+    origin.current = null;
   }
 
-  function deletedRecord(id: string) {
-    setDeleted(ids => new Set([...ids, id]));
-    closeInspector();
-    changed();
+  function reveal(id: string) {
+    choose({ kind: "record", id });
+    revealRow(id);
   }
 
-  const hours = new Map<number, Block[]>();
-  for (const block of visible) {
-    const hour = Math.max(domain[0], domain[0] + Math.floor((block.start - domain[0]) / 3_600_000) * 3_600_000);
-    const list = hours.get(hour) ?? [];
-    list.push(block);
-    hours.set(hour, list);
+  function locateRow(ids: Iterable<string>) {
+    if (!scrollTo || !Array.from(ids).includes(scrollTo)) return;
+    return (row: HTMLButtonElement | null) => {
+      if (!row) return;
+      row.scrollIntoView({ block: "center" });
+      row.focus({ preventScroll: true });
+      setScrollTo(undefined);
+      stopRecenter.current?.();
+      stopRecenter.current = recenterIfClipped(row);
+    };
   }
-  const time = (ms: number) => formatTime(new Date(ms).toISOString(), lang);
-  const endOf = (block: Block) => block.records.reduce((end, record) => Math.max(end, recordRange(record)[1]), block.start);
-  const timeRange = (start: number, end: number) => time(start) === time(end) ? time(start) : time(start) + "–" + time(end);
-  const hasInspector = !!(showRecord || selectedBlock);
-  const readingRecord = reading && showRecord;
-  const separator = lang === "zh" ? "，" : ", ";
+  useEffect(() => () => stopRecenter.current?.(), []);
 
-  return <div className={readingRecord ? "detailed-day reading-record" : hasInspector ? "detailed-day has-inspector" : "detailed-day"} onKeyDown={event => {
-    if (event.key === "Escape" && !event.defaultPrevented) {
-      if (readingRecord) setReading(false);
-      else if (hasInspector) closeInspector();
-      else setBrush(undefined);
+  useEffect(() => {
+    if (!front) return;
+    function keydown(event: KeyboardEvent) {
+      if (event.defaultPrevented || document.querySelector("dialog[open], .menu, .day-calendar")) return;
+      if (event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey && event.code === "KeyI" && hasInspector) {
+        event.preventDefault();
+        closeInspector();
+        return;
+      }
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const active = document.activeElement;
+      const inList = active?.matches("[data-day-row], [data-day-record]") && page.current?.contains(active);
+      const noFocus = active === document.body;
+      const atPage = noFocus || page.current?.contains(active);
+      if (!atPage || active?.matches("input, textarea, select, [contenteditable]")) return;
+      if (event.key === "Escape") {
+        if (readingRecord) setReading(false);
+        else if (hasInspector) closeInspector();
+        else if (inList) (active as HTMLElement).blur();
+        else if (brush) setBrush(undefined);
+        else return;
+        event.preventDefault();
+        return;
+      }
+      if (readingRecord || (!inList && !noFocus)) return;
+      if (inList && (event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        (active as HTMLElement).click();
+        return;
+      }
+      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+      const rows = [...page.current!.querySelectorAll<HTMLButtonElement>("[data-day-row], [data-day-record]")];
+      if (!rows.length) return;
+      const at = rows.indexOf(active as HTMLButtonElement);
+      const next = rows[Math.min(rows.length - 1, Math.max(0, at + (event.key === "ArrowDown" ? 1 : -1)))];
+      event.preventDefault();
+      next.focus({ preventScroll: true });
+      next.scrollIntoView({ block: "nearest" });
+      if (!hasInspector || next === active) return;
+      if (next.dataset.dayRecord) choose({ kind: "record", id: next.dataset.dayRecord }, false);
+      else if (next.dataset.daySegment) choose({ kind: "segment", id: next.dataset.daySegment }, false);
     }
-  }}>
+    window.addEventListener("keydown", keydown);
+    return () => window.removeEventListener("keydown", keydown);
+  });
+
+  const stats = useMemo(() => {
+    if (!records.length) return;
+    const count = copy.activityCount(blocks.length);
+    const earliest = records.reduce((first, record) => Math.min(first, recordRange(record)[0]), Infinity);
+    return [filtered ? copy.fullDay(count) : count, copy.activeTime(durationText(activeSeconds(records) * 1000, lang)), copy.startTime(clock(earliest, lang))];
+  }, [blocks, records, filtered, lang]);
+
+  function note(block: Block) {
+    if (!block.records.some(record => audio(record) || chatName(record) !== undefined)) return;
+    const ids = new Set(block.records.map(record => record.id));
+    for (const items of [reviewed, drafts]) {
+      for (const item of items) {
+        if (!item.record_ids?.length || !item.record_ids.every(id => ids.has(id))) continue;
+        const { description, title } = listedText(item, items === drafts, lang);
+        const text = [description, title].find(text => text && text !== block.title);
+        if (text) return text;
+      }
+    }
+  }
+
+  return <div ref={page} className={readingRecord ? "detailed-day reading-record" : hasInspector ? "detailed-day has-inspector" : "detailed-day"}>
     <div className="day-contents" hidden={readingRecord}>
-      {records.length > 0 && <div className="history-controls">
-        <p className="detail-stats muted mono-numbers">{[
-          t.activityCount(blocks.length), t.activeTime(durationText(duration, lang)), t.firstStart(time(earliest)),
-        ].join(separator)}</p>
-        <details className="history-filter-menu" onBlur={event => {
-          if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
-        }} onKeyDown={event => {
-          if (event.key !== "Escape" || !event.currentTarget.open) return;
-          event.preventDefault();
-          event.currentTarget.open = false;
-          event.currentTarget.querySelector("summary")?.focus();
-        }}>
-          <summary className="history-filter-toggle" aria-label={t.filterHistory} title={t.filterHistory}
-            data-active={!!(source || visibleDevice || brush)}>
-            <FunnelSimpleIcon size={16} weight={source || visibleDevice || brush ? "fill" : "regular"} aria-hidden />
-            <CaretDownIcon size={10} aria-hidden />
-          </summary>
-          <div className="history-filters">
-            <label>{t.historySource}
-              <select value={source ?? ""} onChange={event => setSource(lanes.find(lane => lane === event.target.value))}>
-                <option value="">{t.allSources}</option>
-                {lanes.map(lane => <option key={lane} value={lane}>{t.lanes[lane]}</option>)}
-              </select>
-            </label>
-            {devices.length > 1 && <label>{t.device}<DeviceFilter lang={lang} devices={devices} value={visibleDevice} change={next => {
-              setDevice(next);
-              setSource(undefined);
-            }} /></label>}
-            <label>{t.timeRange}
-              <select value={brush?.join(",") ?? ""} onChange={event => {
-                const [start, end] = event.target.value.split(",").map(Number);
-                setBrush(event.target.value ? [start, end] : undefined);
-              }}>
-                <option value="">{t.allHours}</option>
-                {brush && (brush[1] !== Math.min(brush[0] + 3_600_000, domain[1]) ||
-                  (brush[0] - domain[0]) % 3_600_000 !== 0) &&
-                  <option value={brush.join(",")}>{timeRange(...brush)}</option>}
-                {Array.from({ length: Math.ceil((domain[1] - domain[0]) / 3_600_000) }, (_, i) => domain[0] + i * 3_600_000).map(start =>
-                  <option key={start} value={[start, Math.min(start + 3_600_000, domain[1])].join(",")}>{time(start)}</option>)}
-              </select>
-            </label>
+      {header?.(stats && <p className="detail-stats day-stats muted mono-numbers" title={copy.activeTimeHelp}>{stats.join(lang === "zh" ? "，" : ", ")}</p>)}
+      <ToolbarItems place="leading">
+        <FilterMenu icon={FunnelSimpleIcon} title={timeline.source} all={timeline.allSources} options={lanes} value={source} change={setSource}
+          name={lane => lane === "browser" ? copy.browsing : t.lanes[lane]} lang={lang} />
+        <FilterMenu icon={DevicesIcon} title={timeline.device} all={timeline.allDevices} options={devices} value={visibleDevice} change={setDevice}
+          name={deviceName} lang={lang} />
+      </ToolbarItems>
+      {error ? <LoadFailed lang={lang} report="timeline_load">{requestErrorMessage(error, lang)}
+        <button type="button" className="quiet" onClick={() => {
+          noteDiagnosticButton("retry");
+          setRetry(value => value + 1);
+          changed();
+        }}>{t.retry}</button>
+      </LoadFailed>
+        : !data ? <Loading page lang={lang} label={t.readingRecords} />
+        : !records.length ? <EmptyPage>{copy.empty}</EmptyPage> : <>
+          <div className="history-swimlanes day-swimlanes">
+            <DayLanes records={deviceRecords} chapters={chapters} day={day} domain={domain} lang={lang} source={source} setSource={setSource}
+              brush={brush} setBrush={setBrush} selected={selected} reveal={reveal} conversationTitles={titles} />
+            {filtered && <div className="history-filter-chips day-filter-chips mono-numbers">
+              {brush && <button type="button" className="history-filter-chip" aria-label={t.clearHistoryFilter(timeRange(...brush, lang))}
+                onClick={() => setBrush(undefined)}><ClockIcon size={12} aria-hidden />{timeRange(...brush, lang)}<XIcon size={10} aria-hidden /></button>}
+              <span className="muted" role="status">{copy.filtered(visible.length)}</span>
+              {source && visibleDevice && <button type="button" className="link" title={copy.clearBothHelp}
+                onClick={() => { setSource(undefined); setDevice(undefined); }}>{copy.clearBoth}</button>}
+            </div>}
           </div>
-        </details>
-      </div>}
-      {header}
-      {Boolean(error) && <p className="timeline-message attention" role="alert">{t.couldNotFinish}</p>}
-      {!error && !data && <DelayedMessage text={t.readingRecords} />}
-      {data && !records.length && <p className="timeline-message">{t.empty}</p>}
-      {records.length > 0 && <>
-        <div className="history-swimlanes">
-          <DayLanes records={deviceRecords} chapters={chapters} day={day} domain={domain} lang={lang} source={source} setSource={setSource}
-            brush={brush} setBrush={setBrush} selected={selected} reveal={reveal} />
-          {(source || brush || visibleDevice) && <div className="history-filter-chips mono-numbers">
-            {brush && <FilterChip label={timeRange(...brush)} lang={lang} clear={() => setBrush(undefined)}><ClockIcon size={12} aria-hidden /></FilterChip>}
-            {source && <FilterChip label={t.lanes[source]} lang={lang} clear={() => setSource(undefined)}><FunnelSimpleIcon size={12} aria-hidden /></FilterChip>}
-            {visibleDevice && <FilterChip label={visibleDevice} lang={lang} clear={() => setDevice(undefined)} />}
-            <span className="muted" role="status">{t.recordCount(visible.reduce((count, block) => count + block.records.length, 0))}</span>
-          </div>}
-        </div>
-        {!visible.length && <p className="timeline-message">{t.noMatchingRecords}</p>}
-        {[...hours].map(([start, list]) => <section className="history-hour" key={start} style={{ "--history-height": `${32 + list.length * 80}px` } as CSSProperties}>
-          <h2 className="mono-numbers"><span>{time(start)}</span></h2>
-          {list.map(block => {
-            const open = expanded.has(block.id);
-            const duration = unionDuration(block.records, [block.start, endOf(block)]);
-            return <div className="history-block" key={block.id}>
-              <button className="record-row history-segment-row" aria-expanded={open}
-                aria-current={selection?.kind === "segment" && selection.id === block.id ? "true" : undefined}
-                onClick={() => {
-                  setExpanded(previous => {
-                    const next = new Set(previous);
-                    if (next.has(block.id)) next.delete(block.id);
-                    else next.add(block.id);
-                    return next;
-                  });
-                  setSelection({ kind: "segment", id: block.id });
-                }}>
-                <span className="history-time mono-numbers">{timeRange(block.start, endOf(block))}</span>
-                <span className="history-marker"><SourceIcon size={22} app={block.app} lang={lang} /></span>
-                <span className="record-caption">
-                  <span className="history-row-title">
-                    <strong data-thread={!!block.thread}>{block.title}</strong>
-                    {block.thread?.project_name && <span className="history-project muted" title={block.thread.project_name}>
-                      <FolderIcon size={12} aria-hidden /><span>{block.thread.project_name}</span>
-                    </span>}
-                    {block.records.some(record => omittedSet.has(record.id)) && <span className="muted">{t.omitted}</span>}
-                  </span>
-                  {!block.thread && block.subtitle && <span className="muted history-subtitle" title={block.subtitle}>{block.subtitle}</span>}
-                  {(block.thread || block.apps.length > 1) && <span className="history-apps muted">
-                    {block.apps.slice(0, 4).map(app => {
-                      const key = sourcePresentation(app, lang).key;
-                      return <span key={app.source + ":" + key}>
-                        <SourceIcon size={12} app={app} lang={lang} />{sourceLabel(app, lang)}
-                        {app.duration >= 60_000 && <span className="mono-numbers">{durationText(app.duration, lang)}</span>}
-                      </span>;
-                    })}
-                  </span>}
-                </span>
-                <span className="history-row-meta mono-numbers">
-                  {duration >= 60_000 && <span>{durationText(duration, lang)}</span>}
-                  <span>{t.recordCount(block.records.length)} <CaretRightIcon size={10} className="history-caret" aria-hidden /></span>
-                </span>
-              </button>
-              {open && <ul className="history-members">{block.records.map(record => <li key={record.id}>
-                <button className="record-row history-member-row" ref={scrollTo === record.id ? target : undefined}
-                  aria-current={selected === record.id ? "true" : undefined} onClick={() => setSelection({ kind: "record", id: record.id })}>
-                  <span className="history-time mono-numbers">{timeRange(...recordRange(record))}</span>
-                  <span className="history-marker"><span className="nested-record-dot" aria-hidden /></span>
-                  <span className="record-caption"><strong>{recordTitle(record, lang)}</strong>
-                    {omittedSet.has(record.id) && <span className="muted">{t.omitted}</span>}
-                  </span>
-                </button>
-              </li>)}</ul>}
-            </div>;
-          })}
-        </section>)}
-      </>}
+          {!items.length ? <EmptyPage>{copy.noMatches}</EmptyPage> : <DayRows items={items} state={{
+            lang, omitted: omittedSet, expanded, selection, locate: scrollTo, revision: revision + retry, runs, note,
+            select: choose, locateRow, keepVisible: setScrollTo, toggle: id => setExpanded(previous => {
+              const next = new Set(previous);
+              if (!next.delete(id)) next.add(id);
+              return next;
+            }),
+          }} />}
+        </>}
     </div>
     {showRecord ? <RecordInspector key={selection.search?.version ? `search:${selected}:${selection.search.version}` : selected}
-      id={selection.id} lang={lang} close={closeInspector} deleted={deletedRecord} search={selection.search}
-      reading={reading} toggleReading={() => setReading(value => !value)} back={selectedBlock ? { title: selectedBlock.title, select: () => {
-        setReading(false);
-        setSelection({ kind: "segment", id: selectedBlock.id });
-      } } : undefined} />
-      : selectedBlock && <SegmentInspector block={selectedBlock} lang={lang} close={closeInspector}
-        time={timeRange(selectedBlock.start, endOf(selectedBlock))}
-        duration={unionDuration(selectedBlock.records, [selectedBlock.start, endOf(selectedBlock)])} />}
+      id={selection.id} lang={lang} close={closeInspector} deleted={id => {
+        setDeleted(ids => new Set([...ids, id]));
+        closeInspector();
+        changed();
+      }} search={selection.search}
+      reading={reading} toggleReading={() => setReading(value => !value)}
+      back={selectedBlock && selectedBlock.records.length > 1 ? { title: selectedBlock.title, select: () => choose({ kind: "segment", id: selectedBlock.id }) } : undefined} />
+      : selectedBlock && <SegmentInspector block={selectedBlock} reviewed={reviewed} lang={lang} close={closeInspector} openTask={openTask} openProject={openProject} />}
   </div>;
-}
-
-function SegmentInspector({ block, lang, close, time, duration }: {
-  block: Block; lang: Lang; close: () => void; time: string; duration: number;
-}) {
-  const t = words(lang);
-  return <aside className="history-inspector">
-    <div className="inspector-heading">
-      <h2>{block.title}</h2>
-      <button className="icon-button" title={t.closeDetails} aria-label={t.closeDetails} onClick={close}><XIcon size={16} /></button>
-    </div>
-    <div className="inspector-meta muted mono-numbers">
-      <SourceIcon app={block.app} lang={lang} size={30} />
-      <span>{time}{duration >= 60_000 && <> · {t.activeTime(durationText(duration, lang))}</>}</span>
-    </div>
-    {(block.summary || block.subtitle) && <p className="segment-inspector-summary">{block.summary || block.subtitle}</p>}
-    <h3>{t.app}</h3>
-    <ul className="segment-inspector-apps">{block.apps.map((app, index) =>
-      <li key={index}><SourceIcon app={app} lang={lang} size={16} />{sourceLabel(app, lang)}</li>)}</ul>
-  </aside>;
-}
-
-function FilterChip({ label, lang, children, clear }: { label: string; lang: Lang; children?: ReactNode; clear: () => void }) {
-  return <button type="button" className="history-filter-chip" aria-label={words(lang).clearHistoryFilter(label)} onClick={event => {
-    event.currentTarget.closest(".day-contents")?.querySelector<HTMLElement>(".history-filter-toggle")?.focus();
-    clear();
-  }}>{children}{label}<XIcon size={10} aria-hidden /></button>;
-}
-
-export function DeviceFilter({ lang, devices, value, change }: {
-  lang: Lang; devices: string[]; value?: string; change: (value?: string) => void;
-}) {
-  const t = words(lang);
-  if (devices.length < 2) return null;
-  return <select aria-label={t.device} value={value ?? ""} onChange={event => change(event.target.value || undefined)}>
-    <option value="">{t.allDevices}</option>
-    {devices.map(id => <option key={id}>{id}</option>)}
-  </select>;
 }

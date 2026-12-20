@@ -1,10 +1,11 @@
+import type { OpenAIPreset } from "../../packages/model-settings/openai-presets";
 import type { AgentState, BackendStatus } from "./backendTypes";
 import type { Lang } from "./i18n";
 
 export type RecordingPauseAction = "hour" | "tomorrow" | "resume";
 
 export type LanguagePreference = "auto" | Lang;
-export interface LocalSettings { version: string; port: number; language: LanguagePreference }
+export interface LocalSettings { version: string; port: number; language: LanguagePreference; updaterConfigured?: boolean }
 export type UpdateCheck = { status: "not_configured" | "current" | "available" | "unreachable"; version?: string };
 
 export const tiers = ["minute", "hour", "day"] as const;
@@ -18,9 +19,15 @@ export interface ModelConfig {
   reasoning_effort?: "none" | "low" | "medium" | "high";
 }
 export type ModelTiers = Record<Tier, ModelConfig>;
+export type ModelPreset = Omit<OpenAIPreset, "request_rules">;
+export interface SavedModelKey { provider: KeyProvider; base_url: string; slot: string; set: boolean | null }
 export interface ModelSettings {
   tiers: ModelTiers | null;
   config_error: string | null;
+  revision?: string | null;
+  model_keys?: SavedModelKey[];
+  openai_presets?: ModelPreset[];
+  tier_info?: Partial<Record<Tier, { label: string; description: string }>>;
   keys: Record<KeyProvider, boolean | null>;
   /** `models` is what to fill in when switching to this provider; older backends and compatible APIs have none. */
   providers: { id: Provider; label: string; needs_key: boolean; base_url: boolean; models?: Record<Tier, string> }[];
@@ -31,7 +38,6 @@ export interface ModelSettings {
 export interface ModelTest { ok: boolean; ms?: number; error: string | null; detail: string | null }
 export interface TimelineSettings {
   timeline_polish: "after_segment" | "hourly" | "nightly";
-  timeline_overview: "hourly" | "every_3h" | "nightly";
   daily_token_limit: number | null;
 }
 export interface ModelUsage {
@@ -54,8 +60,12 @@ export interface ServiceStatus extends BackendStatus {
   distill: BackendStatus["distill"] & {
     last_error?: { at: string; tier: Tier | null; error: string; recovered: boolean; tier_last_ok_at?: string | null } | null;
     enabled_at?: string | null;
+    cooldown?: { kind?: string | null; until: string } | null;
   };
+  agent_reads_today?: number;
 }
+/** Editors that add an MCP server from a link. */
+export type AgentInstaller = "trae" | "vscode";
 export interface AgentSettings { tools: AgentState[]; other_mcp: { command: string; args: string[] } }
 
 export interface RelayUsage {
@@ -99,6 +109,7 @@ export interface DeviceInfo {
   records: number;
   pending_changes: number;
   role: DeviceRole;
+  manage_shared?: boolean;
 }
 
 export interface DeviceSettings {

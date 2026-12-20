@@ -32,6 +32,14 @@ pub struct BunModels {
     bun_exe: PathBuf,
     hub_cli: PathBuf,
     state: Arc<Mutex<State>>,
+    music: Arc<Mutex<MusicDownload>>,
+}
+
+#[derive(Default)]
+struct MusicDownload {
+    ready: bool,
+    running: bool,
+    attempted: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -42,7 +50,37 @@ struct State {
 
 impl BunModels {
     pub fn new(data_dir: PathBuf, bun_exe: PathBuf, hub_cli: PathBuf) -> Self {
-        Self { data_dir, bun_exe, hub_cli, state: Arc::default() }
+        Self { data_dir, bun_exe, hub_cli, state: Arc::default(), music: Arc::default() }
+    }
+
+    pub(crate) fn prepare_music_if_needed(&self) {
+        let mut state = self.music.lock().unwrap();
+        if state.ready || state.running || state.attempted.is_some_and(|at| at.elapsed().as_secs() < 60) {
+            return;
+        }
+        let models = self.data_dir.join("models");
+        if !FILES.iter().all(|file| models.join(file).is_file()) { return; }
+        if crate::transcribe::music::installed(&models) {
+            state.ready = true;
+            return;
+        }
+        state.attempted = Some(std::time::Instant::now());
+        if !self.bun_exe.is_file() || !self.hub_cli.is_file() { return; }
+        let mut command = std::process::Command::new(&self.bun_exe);
+        command.arg(&self.hub_cli).arg("music-tagging-models").env("RA_DATA_DIR", &self.data_dir)
+            .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_4000);
+        }
+        let music = Arc::clone(&self.music);
+        state.running = std::thread::Builder::new().name("tacit-music-model".into()).spawn(move || {
+            let _ = command.status();
+            let mut state = music.lock().unwrap();
+            state.ready = crate::transcribe::music::installed(&models);
+            state.running = false;
+        }).is_ok();
     }
 }
 
@@ -95,6 +133,54 @@ pub(super) async fn prepare_recovery_model(
         "disk" => "recovery_model_disk",
         _ => "recovery_model_failed",
     })
+}
+
+pub(super) async fn prepare_transcription(
+    paths: &crate::config::AppPaths,
+    quality: crate::transcribe::quality::Quality,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<(), &'static str> {
+    use crate::transcribe::{quality as local, SUBCOMMAND};
+    const UNAVAILABLE: &str = "transcription_model_unavailable";
+    if !local::library_path().is_some_and(|path| path.is_file()) { return Err(UNAVAILABLE); }
+    let cli = paths.hub_cli();
+    if !paths.bun_exe.is_file() || !cli.is_file() { return Err(UNAVAILABLE); }
+    static PREPARATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _lease = tokio::select! {
+        biased;
+        _ = cancel.wait_for(|value| *value) => return Err("transcription_cancelled"),
+        _ = shutdown.wait_for(|value| *value) => return Err("transcription_cancelled"),
+        lease = PREPARATION.lock() => lease,
+    };
+
+    async fn run(
+        mut command: tokio::process::Command,
+        cancel: &mut tokio::sync::watch::Receiver<bool>,
+        shutdown: &mut tokio::sync::watch::Receiver<bool>,
+    ) -> Result<(), &'static str> {
+        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+        #[cfg(windows)]
+        command.creation_flags(0x0800_4000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+        if *cancel.borrow() || *shutdown.borrow() { return Err("transcription_cancelled"); }
+        let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
+        tokio::select! {
+            biased;
+            _ = cancel.wait_for(|value| *value) => {},
+            _ = shutdown.wait_for(|value| *value) => {},
+            result = child.wait() => return result.ok().filter(|status| status.success()).map(|_| ()).ok_or(UNAVAILABLE),
+        }
+        let _ = child.kill().await;
+        Err("transcription_cancelled")
+    }
+
+    let mut download = tokio::process::Command::new(&paths.bun_exe);
+    download.arg(cli).arg(format!("{}-models", quality.name())).env("RA_DATA_DIR", &paths.data_dir);
+    run(download, cancel, shutdown).await?;
+
+    let mut probe = tokio::process::Command::new(std::env::current_exe().map_err(|_| UNAVAILABLE)?);
+    probe.arg(SUBCOMMAND).arg(local::PROBE).arg(paths.data_dir.join("models")).arg(quality.name());
+    run(probe, cancel, shutdown).await
 }
 
 impl Models for BunModels {

@@ -3,7 +3,7 @@ import type { AskEvidence } from "./ask.ts";
 import type { HubDB } from "./db.ts";
 import { readDayEvidence } from "./distill/day-evidence.ts";
 import { recordingBundles, timedSpeechKey } from "./distill/day-review.ts";
-import { audioDeviceGroup } from "./record-sources.ts";
+import { audioDeviceGroup, AUDIO_SOURCES } from "./record-sources.ts";
 
 type Passage = { item: AskEvidence; start: number; line: string };
 type Shared = Passage & { numbers: string };
@@ -48,7 +48,7 @@ function recording(hub: HubDB, items: AskEvidence[], oneLine: (value: string) =>
 export function sceneQuotes(hub: HubDB, items: AskEvidence[], lang: Lang, oneLine: (value: string) => string) {
   const quotes = new Map<AskEvidence, string>();
   const audio = items.filter(item => !item.mark_id && item.record_id === item.version_id &&
-    (item.source === "mac.audio" || item.source === "android.audio"));
+    AUDIO_SOURCES.has(item.source));
   for (const item of audio) delete item.shared_utterances;
   if (new Set(audio.map(item => item.source)).size < 2) return quotes;
   const versions = new Set(audio.map(item => item.version_id));

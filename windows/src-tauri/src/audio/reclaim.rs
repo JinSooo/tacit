@@ -121,7 +121,7 @@ impl OriginalAudioCandidates {
         samples: Option<&PendingSamples>,
     ) -> OriginalAudioSpace {
         let mut result = OriginalAudioSpace::default();
-        for file in self.eligible(devices, confirmed, samples) {
+        for file in self.eligible(devices, confirmed, samples).flat_map(|c| c.files) {
             result.bytes += file.size;
             result.file_tokens.push(file.token);
         }
@@ -133,10 +133,10 @@ impl OriginalAudioCandidates {
         devices: &'a [String],
         confirmed: &'a HashMap<String, SavedTranscript>,
         samples: Option<&'a PendingSamples>,
-    ) -> impl Iterator<Item = OriginalFile> + 'a {
+    ) -> impl Iterator<Item = ConversationFiles> + 'a {
         self.0
             .into_iter()
-            .filter_map(move |c| {
+            .filter_map(move |mut c| {
                 let device = c.meta.transcript_device.as_deref().or_else(|| {
                     confirmed
                         .get(&c.meta.id)
@@ -144,14 +144,14 @@ impl OriginalAudioCandidates {
                         .map(|p| p.device.as_str())
                 })?;
                 let current = samples.filter(|s| s.device == device);
-                if current.is_some_and(|s| s.ids.contains(&c.meta.id))
-                    || (c.has_speaker_mapping && current.is_none())
+                if c.meta.removing_original_audio != Some(true) && (current.is_some_and(|s| s.ids.contains(&c.meta.id))
+                    || (c.has_speaker_mapping && current.is_none()))
                 {
                     return None;
                 }
-                Some(c.files)
+                c.meta.transcript_device = Some(device.to_owned());
+                Some(c)
             })
-            .flatten()
     }
 }
 
@@ -179,20 +179,41 @@ pub(super) fn reclaim(
     let _guard = transcribe
         .try_acquire_cleanup(Some(data_dir))
         .ok_or("local_space_busy")?;
+    let unavailable = |_| "local_space_unavailable".to_string();
+    let Some(store) = AudioStore::open_existing(data_dir).map_err(unavailable)? else {
+        return Ok(OriginalAudioSpace::default());
+    };
+    reclaim_selected(&store, devices, confirmed, samples, selected, |path| fs::remove_file(path)).map_err(unavailable)
+}
+
+fn reclaim_selected(
+    store: &AudioStore, devices: &[String], confirmed: &HashMap<String, SavedTranscript>, samples: Option<&PendingSamples>,
+    selected: &HashSet<String>, mut remove: impl FnMut(&Path) -> io::Result<()>,
+) -> Result<OriginalAudioSpace, StoreError> {
     let mut result = OriginalAudioSpace::default();
-    for file in scan(data_dir, devices)?.eligible(devices, confirmed, samples) {
-        if selected.contains(&file.token) {
-            match fs::remove_file(&file.path) {
-                Ok(()) => {
-                    result.freed_bytes += file.size;
-                    continue;
-                }
-                Err(error) if error.kind() == ErrorKind::NotFound => continue,
-                Err(_) => result.incomplete = true,
-            }
+    for mut recording in candidates(store, devices)?.eligible(devices, confirmed, samples) {
+        let requested = recording.files.iter().any(|file| selected.contains(&file.token));
+        if requested && recording.meta.removing_original_audio != Some(true) {
+            // A locked file can survive the first pass. Fence all original audio before unlinking any of it.
+            recording.meta.removing_original_audio = Some(true);
+            recording.meta.relisten = None;
+            recording.meta.cut_registration_pending = None;
+            store.update_metadata(&recording.meta)?;
         }
-        result.bytes += file.size;
-        result.file_tokens.push(file.token);
+        for file in recording.files {
+            if selected.contains(&file.token) {
+                match remove(&file.path) {
+                    Ok(()) => {
+                        result.freed_bytes += file.size;
+                        continue;
+                    }
+                    Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                    Err(_) => result.incomplete = true,
+                }
+            }
+            result.bytes += file.size;
+            result.file_tokens.push(file.token);
+        }
     }
     Ok(result)
 }
@@ -203,7 +224,7 @@ fn candidates(
 ) -> Result<OriginalAudioCandidates, StoreError> {
     let mut candidates = OriginalAudioCandidates::default();
     for meta in store.conversations()?.conversations {
-        if meta.status != AudioStatus::Done
+        if store.cut_fenced(&meta) || meta.status != AudioStatus::Done
             || meta.manually_recovered == Some(true)
             || meta
                 .transcript_device
@@ -220,10 +241,13 @@ fn candidates(
                 .and_then(|v| v["hub"].as_array().map(|rows| !rows.is_empty()))
             {
                 Some(mapped) => (mapped, Some(encode_base64url(&Sha256::digest(bytes)))),
+                None if meta.removing_original_audio == Some(true) => (false, None),
                 None => continue,
             },
+            Err(_) if meta.removing_original_audio == Some(true) => (false, None),
             Err(_) => continue,
         };
+        let has_speaker_mapping = has_speaker_mapping && meta.removing_original_audio != Some(true);
         let mut files = Vec::new();
         let mut seen = HashSet::new();
         for segment in &meta.segments {
@@ -446,6 +470,44 @@ mod tests {
     }
 
     #[test]
+    fn locked_original_stays_fenced_and_can_be_reclaimed_offline() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AudioStore::open(dir.path()).unwrap();
+        let devices = [LOCAL.to_owned()];
+        let mut original = clip(&store, 1, AudioStatus::Done, None);
+        original.relisten = Some(serde_json::from_value(json!({
+            "lines":[{"file":original.segments[1].file,"clock":"12:00:00","start_ms":1,"frames":16000}],
+            "body_digest":vec![0; 32],"pending":null,
+        })).unwrap());
+        store.update_metadata(&original).unwrap();
+        store.write_private(&original, "speakers.json", br#"{"hub":[{}]}"#).unwrap();
+        let history = HashMap::from([SavedTranscript::from_record(&transcript(&original, LOCAL, "Fictional minutes")).unwrap()]);
+        let pending = PendingSamples { device: LOCAL.into(), ids: HashSet::new() };
+        let preview = candidates(&store, &devices).unwrap().space(&devices, &history, Some(&pending));
+        let path = store.directory(&original).unwrap();
+        let locked = &original.segments[1].file;
+        let outcome = reclaim_selected(&store, &devices, &history, Some(&pending), &preview.file_tokens.into_iter().collect(), |file| {
+            assert_eq!(store.read_metadata(&path).unwrap().removing_original_audio, Some(true));
+            if file.ends_with(locked) { return Err(io::Error::from(ErrorKind::PermissionDenied)); }
+            fs::remove_file(file)
+        }).unwrap();
+        assert!(outcome.incomplete);
+        assert!(outcome.freed_bytes > 0);
+        assert!(path.join(locked).is_file());
+        let marked = store.read_metadata(&path).unwrap();
+        assert!(marked.relisten.is_none());
+        assert!(!store.has_segment(&marked, locked));
+        assert!(store.read_segment(&marked, locked).is_err());
+        let offline = candidates(&store, &devices).unwrap().space(&devices, &HashMap::new(), None);
+        assert_eq!(offline.bytes, outcome.bytes);
+        let retry = reclaim_selected(&store, &devices, &HashMap::new(), None, &offline.file_tokens.into_iter().collect(),
+            |file| fs::remove_file(file)).unwrap();
+        assert_eq!((retry.bytes, retry.freed_bytes, retry.incomplete), (0, offline.bytes, false));
+        assert!(!path.join(locked).exists());
+        assert!(store.read_private(&marked, "speakers.json").unwrap().is_some());
+    }
+
+    #[test]
     fn confirmation_only_removes_originals_listed_in_the_preview() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -523,7 +585,6 @@ mod tests {
         fs::write(root.join("history.db"), b"retained local history").unwrap();
         let store = AudioStore::open(root).unwrap();
         let old_clip = clip(&store, 1, AudioStatus::Done, Some(&old.device_id));
-        let active_clip = clip(&store, 2, AudioStatus::Done, Some(&active.device_id));
         let local_clip = clip(&store, 3, AudioStatus::Done, Some(local));
         let local_route = RemoteCoordinator::new(paths.clone())
             .audio_cleanup_route()
@@ -536,6 +597,8 @@ mod tests {
             &HubBinding::remote_committed(2, active.hub_id.clone(), active.hub_pk.clone()),
         )
         .unwrap();
+        let remote_store = AudioStore::open(root).unwrap();
+        let active_clip = clip(&remote_store, 2, AudioStatus::Done, Some(&active.device_id));
         let coordinator = RemoteCoordinator::new(paths.clone());
         let (lock, route) = coordinator.audio_cleanup_route().await.unwrap();
         assert_ne!(route.scope, local_route.scope);
@@ -553,7 +616,7 @@ mod tests {
         )
         .unwrap();
         assert!(result.freed_bytes > 0);
-        assert!(!store
+        assert!(!remote_store
             .directory(&active_clip)
             .unwrap()
             .join("mic-0001.enc")

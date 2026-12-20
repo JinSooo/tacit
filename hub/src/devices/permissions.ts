@@ -34,7 +34,7 @@ export const historyImportOps = new Set([
 const adminOps = new Set([
   "agent.enroll", quoteMarkWrite,
   ...historyImportOps,
-  "devices.role.update", "devices.remove", "devices.pairing.create", "devices.pairing.cancel", "devices.list",
+  "devices.rename", "devices.role.update", "devices.remove", "devices.pairing.create", "devices.pairing.cancel", "devices.list",
   "privacy.forget.preview", "privacy.forget",
   "records.create", "segment.correct", "segment.delete", "segment.exclude", "project.remove", "distill.request", "audit.list",
   "wechat.chat-link.get", "wechat.chat-link.undo",

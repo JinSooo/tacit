@@ -1,0 +1,16 @@
+.session-note { display: block; }
+.session-status { color: var(--muted); font-size: var(--caption); text-align: end; }
+.exclusion-controls { position: relative; display: grid; gap: 8px; padding: 10px var(--row-inset); }
+.exclusion-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.exclusion-line input {
+  min-width: 10rem;
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--body);
+}
+.exclusion-value { user-select: text; overflow-wrap: anywhere; }

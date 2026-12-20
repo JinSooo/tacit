@@ -7,15 +7,17 @@ use super::codec;
 use super::host::{CaptureFailure, CaptureHandle, CaptureHost, FrameSink, Msg, Source};
 use super::logic::{
     self, dbfs, iso, resolve_microphone, AudioMetadata, AudioSegment, AudioStatus, ConversationBoundary,
-    MeetingMicrophoneHistory, MicChoice, MicNotice, MicrophoneHealth, Track, UnixSeconds,
+    MeetingMicrophoneHistory, MeetingPeriod, MicChoice, MicNotice, MicrophoneHealth, Track, UnixSeconds,
 };
+use super::meeting::{MeetingRoute, ProcessId};
 use super::models::Models;
 use super::store::{AudioStore, MetaCache};
 use super::vad::{Pipeline, VoiceDetector};
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -56,6 +58,8 @@ pub type VadFactory = Arc<dyn Fn() -> Result<Box<dyn VoiceDetector>, &'static st
 pub trait SystemProbe: Send + Sync {
     /// Meeting apps (canonical names) that are using the microphone right now.
     fn meeting_apps(&self) -> Vec<String>;
+    fn external_mic_active(&self) -> bool { false }
+    fn watch_activity(&self, _tx: Sender<Msg>) -> Option<Box<dyn Send>> { None }
     /// Windows privacy settings block the microphone for desktop apps.
     fn microphone_blocked(&self) -> bool;
 }
@@ -94,6 +98,17 @@ impl SystemProbe for WindowsProbe {
         Vec::new()
     }
     #[cfg(windows)]
+    fn external_mic_active(&self) -> bool {
+        let executable = std::env::current_exe().ok().and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
+        super::consent::microphone_entries().iter().any(|entry| {
+            entry.in_use() && !executable.as_ref().is_some_and(|name| !entry.packaged && entry.program().eq_ignore_ascii_case(name))
+        })
+    }
+    #[cfg(windows)]
+    fn watch_activity(&self, tx: Sender<Msg>) -> Option<Box<dyn Send>> {
+        super::consent::watch_microphone(tx).ok()
+    }
+    #[cfg(windows)]
     fn microphone_blocked(&self) -> bool {
         super::consent::microphone_blocked()
     }
@@ -123,10 +138,16 @@ pub struct Shared {
     pub microphone: Mutex<String>,
     pub snapshot: Mutex<AudioSnapshot>,
     pub store: Mutex<Option<Arc<AudioStore>>>,
-    /// Hub retention (days, 0 = keep forever); -1 until known.
-    pub retention_days: AtomicI64,
+    pub(super) switching: AtomicBool,
+    pub(super) settle: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
+    live_level: Mutex<Option<(std::time::Instant, f64)>>,
+    pub(crate) mic_quiet_levels: Mutex<logic::MicrophoneLevelHistogram>,
     /// Set on an off-to-on user toggle: retry failed startup without waiting for its schedule.
     pub manual_retry: AtomicBool,
+    pub(crate) sync_cleanup_failed: AtomicBool,
+    /// The retention cleanup that runs while no backend answers. Shown like a failed folder check, as on the Mac.
+    pub(crate) local_cleanup_failed: AtomicBool,
+    pub(crate) worker_launch_failed: AtomicBool,
 }
 
 impl Shared {
@@ -137,10 +158,23 @@ impl Shared {
             microphone: Mutex::new(microphone),
             snapshot: Mutex::new(AudioSnapshot::default()),
             store: Mutex::new(None),
-            retention_days: AtomicI64::new(-1),
+            switching: AtomicBool::new(false),
+            settle: Mutex::new(None),
+            live_level: Mutex::new(None),
+            mic_quiet_levels: Mutex::new(logic::MicrophoneLevelHistogram::default()),
             manual_retry: AtomicBool::new(false),
+            sync_cleanup_failed: AtomicBool::new(false),
+            local_cleanup_failed: AtomicBool::new(false),
+            worker_launch_failed: AtomicBool::new(false),
         })
     }
+    pub(crate) fn live_level(&self) -> f64 {
+        if !self.enabled.load(Ordering::Relaxed) || self.paused.load(Ordering::Relaxed) {
+            return 0.0;
+        }
+        self.live_level.lock().unwrap().filter(|(at, _)| at.elapsed().as_millis() < 500).map_or(0.0, |(_, level)| level)
+    }
+
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -150,22 +184,76 @@ pub struct AudioSnapshot {
     pub state: String,
     /// Conversations that started today.
     pub today: usize,
-    /// Conversations waiting for transcription.
+    /// Conversations waiting for transcription, including those whose last attempt failed.
     pub pending: usize,
+    pub failed: usize,
     /// Display name of the microphone in use.
     pub mic_device: Option<String>,
-    /// `disconnected` (fell back to automatic) or `no_device`
+    /// `disconnected_using_builtin`, `disconnected` (fell back to automatic), or `no_device`
     pub mic_notice: Option<String>,
-    /// `blocked` (Windows privacy settings) or `silent` (nothing but silence for 10 minutes)
+    /// `blocked` (Windows privacy settings), `silent` (nothing but zeros, so muted or broken), or `quiet` (very low for
+    /// 10 minutes, which may just be a quiet room)
     pub mic_issue: Option<String>,
     pub mic_failure: Option<String>,
+    pub mic_report: InputReport,
+    pub sys_report: InputReport,
     pub sys_failure: Option<String>,
     /// `model_downloading`, `model_failed`, `library_missing`, `vad_failed`, `start_blocked`, `storage`
     pub failure: Option<String>,
     /// Category of the last model download failure.
     pub model_error: Option<String>,
+    pub models_ready: bool,
+    pub maintenance_failures: Vec<&'static str>,
     pub last_saved_at: Option<String>,
     pub unreadable: usize,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InputReport {
+    phase: &'static str,
+    reason: Option<String>,
+    interrupted_at: Option<String>,
+    recovered_at: Option<String>,
+}
+
+impl Default for InputReport {
+    fn default() -> Self {
+        Self { phase: "off", reason: None, interrupted_at: None, recovered_at: None }
+    }
+}
+
+impl InputReport {
+    /// `since`: when the trouble began, if it was noticed later.
+    fn update(&mut self, enabled: bool, flow: Flow, reason: Option<String>, since: Option<f64>, at: f64) {
+        if !enabled {
+            *self = Self::default();
+        } else if let Some(reason) = reason {
+            if self.interrupted_at.is_none() || self.recovered_at.is_some() {
+                self.interrupted_at = Some(iso(since.unwrap_or(at)));
+                self.recovered_at = None;
+            }
+            self.phase = "interrupted";
+            self.reason = Some(reason);
+        } else if flow != Flow::Waiting {
+            self.phase = if flow == Flow::Receiving { "receiving" } else { "idle" };
+            self.reason = None;
+            if self.interrupted_at.is_some() && self.recovered_at.is_none() {
+                self.recovered_at = Some(iso(at));
+            }
+        } else if self.phase != "interrupted" {
+            self.phase = "idle";
+        }
+    }
+}
+
+/// What an input did lately.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Waiting,
+    Receiving,
+    /// Open, and nothing on this computer makes a sound.
+    Quiet,
 }
 
 struct TrackRun {
@@ -174,35 +262,84 @@ struct TrackRun {
     device: String,
     /// For the system track: the output device being captured.
     output_id: Option<String>,
+    started: f64,
+    /// When the last samples arrived here.
+    received: Option<f64>,
 }
 
-#[derive(Default)]
-struct Retry {
-    next_at: f64,
-    backoff: f64,
+impl TrackRun {
+    fn new(handle: Box<dyn CaptureHandle>, generation: u64, device: String, output_id: Option<String>, now: f64) -> Self {
+        Self { handle, generation, device, output_id, started: now, received: None }
+    }
+    fn last_sign(&self) -> f64 {
+        self.received.unwrap_or(self.started)
+    }
 }
 
-/// Crash guard: a marker file exists while recording is being started. If the process dies in native
-/// code during that time, the next launch stays off until the user switches recording on again.
-pub struct StartGuard {
+/// A marker file exists while an input is being opened. When the app dies in native code during that time, the next launch
+/// tries once more by itself. After a second crash this input stays off until the user switches recording on again.
+/// The other input is not affected (`RecordingStartGuard` on the Mac).
+struct StartGuard {
     marker: PathBuf,
-    pub blocked: bool,
+    blocked: bool,
+    recovering: bool,
 }
 
 impl StartGuard {
-    pub fn new(data_dir: &Path) -> Self {
-        let marker = data_dir.join("audio-recording-starting");
-        Self { blocked: marker.exists(), marker }
+    const STARTING: &[u8] = b"starting\n";
+
+    fn new(data_dir: &Path, track: Track) -> Self {
+        let marker = data_dir.join(if track == Track::Mic { "audio-recording-starting" } else { "audio-system-starting" });
+        let recovering = std::fs::read(&marker).is_ok_and(|left| left == Self::STARTING);
+        Self { blocked: marker.exists() && !recovering, recovering, marker }
     }
-    pub fn allow_manual_retry(&mut self) {
-        let _ = std::fs::remove_file(&self.marker);
+    fn allow_manual_retry(&mut self) -> std::io::Result<()> {
+        self.clear()?;
         self.blocked = false;
+        Ok(())
     }
+    /// Reaches the disk before the device is touched: a faulty audio driver can take Windows down with it.
     fn begin(&self) {
-        let _ = std::fs::write(&self.marker, b"starting\n");
+        let note = if self.recovering { b"retrying\n" } else { Self::STARTING };
+        let _ = std::fs::File::create(&self.marker).and_then(|mut file| file.write_all(note).and_then(|()| file.sync_all()));
     }
-    fn clear(&self) {
-        let _ = std::fs::remove_file(&self.marker);
+    fn clear(&mut self) -> std::io::Result<()> {
+        match std::fs::remove_file(&self.marker) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        self.recovering = false;
+        Ok(())
+    }
+}
+
+/// One input beyond the capture running right now. Each has its own crash guard and retry clock.
+struct Input {
+    guard: StartGuard,
+    failure: Option<&'static str>,
+    /// When the failure began, if that was before it was noticed.
+    failed_since: Option<f64>,
+    retry_at: f64,
+    failures: u32,
+}
+
+impl Input {
+    fn new(data_dir: &Path, track: Track) -> Self {
+        Self { guard: StartGuard::new(data_dir, track), failure: None, failed_since: None, retry_at: f64::NEG_INFINITY, failures: 0 }
+    }
+    fn due(&self, now: f64) -> bool {
+        // A clock set back must not postpone the next try by hours.
+        !self.guard.blocked && (now >= self.retry_at || self.retry_at - now > RETRY_LIMIT)
+    }
+    /// Tries again after 1, 2, 4 … 60 seconds.
+    fn fail(&mut self, reason: &'static str, since: Option<f64>, now: f64) {
+        (self.failure, self.failed_since) = (Some(reason), since);
+        self.retry_at = now + f64::from(1u32 << self.failures).min(RETRY_LIMIT);
+        self.failures = (self.failures + 1).min(6);
+    }
+    fn reset(&mut self) {
+        (self.failure, self.failed_since, self.failures, self.retry_at) = (None, None, 0, f64::NEG_INFINITY);
     }
 }
 
@@ -218,28 +355,41 @@ pub struct Recorder {
     inventory: Vec<AudioMetadata>,
     unreadable: usize,
     last_inventory: f64,
-    guard: StartGuard,
     shutting_down: bool,
+    /// Ticks left until a missing wake-up notice is made up for.
+    asleep: Option<u32>,
     generation: u64,
     mic: Option<TrackRun>,
     sys: Option<TrackRun>,
     pipelines: HashMap<Track, Pipeline<Box<dyn VoiceDetector>>>,
     last_frame_end: HashMap<Track, f64>,
-    current: Option<AudioMetadata>,
-    boundary: ConversationBoundary,
+    open: BTreeMap<Scope, Conversation>,
     health: MicrophoneHealth,
     history: MeetingMicrophoneHistory,
-    mic_started_at: f64,
-    mic_failure: Option<&'static str>,
-    sys_failure: Option<&'static str>,
+    meeting: Option<MeetingRoute>,
+    legacy_meeting: Option<String>,
+    meeting_probe_at: Option<f64>,
+    activity_watch: Option<Box<dyn Send>>,
+    system_input: SystemInput,
+    process_loopback_failed: bool,
+    mic_input: Input,
+    sys_input: Input,
     failure: Option<&'static str>,
     mic_choice: Option<MicChoice>,
-    mic_retry: Retry,
-    sys_retry: Retry,
-    last_start_attempt: f64,
+    /// The microphone has sent nothing but zeros since then.
+    zeros_since: Option<f64>,
+    zeros_reopened_at: f64,
+    /// Sound has been playing since then without any of it arriving here.
+    sounding_since: Option<f64>,
+    /// When Windows may be asked about muting and playback again.
+    probe_at: f64,
     last_tick: f64,
     last_privacy_check: f64,
     privacy_blocked: bool,
+    relisten_allowed: Option<bool>,
+    guard_clear_failed: bool,
+    device_watch_failed: bool,
+    inventory_failed: bool,
     devices_dirty_at: Option<f64>,
     watch: Option<Box<dyn Send>>,
     last_saved_at: Option<f64>,
@@ -247,11 +397,38 @@ pub struct Recorder {
     model_retry_at: f64,
 }
 
-const RESTART_AFTER_FAILURE: f64 = 60.0;
+const RETRY_LIMIT: f64 = 60.0;
+/// An input that should send sound and has not for this long is opened again.
+const STALLED_AFTER: f64 = 5.0;
+const ZEROS_AFTER: f64 = 15.0;
+/// A wake-up notice that never comes must not keep recording off: these many ticks (seconds awake) end the sleep.
+const SLEEP_TICKS: u32 = 10;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum SystemInput {
+    #[default]
+    Echo,
+    Timed,
+    Meeting { app: String, target: ProcessId },
+}
+
+/// Daily talk and each meeting are separate recordings from the first write: a meeting is transcribed as a
+/// whole, daily talk only when the user speaks in it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Scope {
+    Daily,
+    Meeting(String),
+}
+
+#[derive(Clone)]
+struct Conversation {
+    meta: AudioMetadata,
+    boundary: ConversationBoundary,
+}
 
 impl Recorder {
     pub fn new(cfg: Config, shared: Arc<Shared>, tx: Sender<Msg>, rx: Receiver<Msg>, queued: Arc<AtomicUsize>) -> Self {
-        let guard = StartGuard::new(&cfg.data_dir);
+        let (mic_input, sys_input) = (Input::new(&cfg.data_dir, Track::Mic), Input::new(&cfg.data_dir, Track::Sys));
         let applied_setting = shared.microphone.lock().unwrap().clone();
         Self {
             cfg,
@@ -265,28 +442,37 @@ impl Recorder {
             inventory: Vec::new(),
             unreadable: 0,
             last_inventory: f64::NEG_INFINITY,
-            guard,
             shutting_down: false,
+            asleep: None,
             generation: 0,
             mic: None,
             sys: None,
             pipelines: HashMap::new(),
             last_frame_end: HashMap::new(),
-            current: None,
-            boundary: ConversationBoundary::default(),
+            open: BTreeMap::new(),
             health: MicrophoneHealth::default(),
             history: MeetingMicrophoneHistory::default(),
-            mic_started_at: 0.0,
-            mic_failure: None,
-            sys_failure: None,
+            meeting: None,
+            legacy_meeting: None,
+            meeting_probe_at: None,
+            activity_watch: None,
+            system_input: SystemInput::Echo,
+            process_loopback_failed: false,
+            mic_input,
+            sys_input,
             failure: None,
             mic_choice: None,
-            mic_retry: Retry::default(),
-            sys_retry: Retry::default(),
-            last_start_attempt: f64::NEG_INFINITY,
+            zeros_since: None,
+            zeros_reopened_at: f64::NEG_INFINITY,
+            sounding_since: None,
+            probe_at: f64::NEG_INFINITY,
             last_tick: f64::NEG_INFINITY,
             last_privacy_check: f64::NEG_INFINITY,
             privacy_blocked: false,
+            relisten_allowed: None,
+            guard_clear_failed: false,
+            device_watch_failed: false,
+            inventory_failed: false,
             devices_dirty_at: None,
             watch: None,
             last_saved_at: None,
@@ -324,7 +510,20 @@ impl Recorder {
             Msg::DevicesChanged => {
                 self.devices_dirty_at.get_or_insert((self.cfg.clock)());
             }
+            Msg::MicrophoneWatchLost => {
+                self.activity_watch = None;
+                self.activity_changed();
+            }
+            Msg::MicrophoneActivityChanged => self.activity_changed(),
             Msg::Wake => self.tick(),
+            // What was said until now is saved before the computer sleeps. Both inputs are opened anew afterwards.
+            Msg::Sleep(begins) => {
+                self.asleep = begins.then_some(SLEEP_TICKS);
+                if !begins && self.is_active() {
+                    self.stop_all();
+                }
+                self.tick();
+            }
             Msg::Shutdown => {}
         }
     }
@@ -332,7 +531,9 @@ impl Recorder {
     fn want_recording(&self) -> bool {
         self.shared.enabled.load(Ordering::SeqCst)
             && !self.shared.paused.load(Ordering::SeqCst)
+            && !self.shared.switching.load(Ordering::SeqCst)
             && !self.shutting_down
+            && self.asleep.is_none()
     }
 
     // ------------------------------------------------------------------ periodic work
@@ -340,44 +541,60 @@ impl Recorder {
     pub fn tick(&mut self) {
         let now = (self.cfg.clock)();
         self.last_tick = now;
+        let settle = self.shared.settle.lock().unwrap().take();
+        if let Some(settle) = settle {
+            let ok = self.settle_route();
+            self.publish(now);
+            let _ = settle.send(ok);
+        }
+        self.asleep = self.asleep.and_then(|left| left.checked_sub(1));
         if self.shared.manual_retry.swap(false, Ordering::SeqCst) {
-            if self.guard.blocked {
-                self.guard.allow_manual_retry();
+            self.guard_clear_failed = false;
+            self.last_privacy_check = f64::NEG_INFINITY;
+            for input in [&mut self.mic_input, &mut self.sys_input] {
+                self.guard_clear_failed |= input.guard.allow_manual_retry().is_err();
+                input.failures = 0;
+                input.retry_at = f64::NEG_INFINITY;
             }
             if !self.is_active() {
                 self.failure = None;
-                self.last_start_attempt = f64::NEG_INFINITY;
                 self.model_retry_at = f64::NEG_INFINITY;
             }
-            self.mic_retry = Retry::default();
-            self.sys_retry = Retry::default();
         }
+        let enabled = self.shared.enabled.load(Ordering::SeqCst);
+        // Observe privacy even when a track cannot start or recording is temporarily paused.
+        if enabled && now - self.last_privacy_check >= 30.0 {
+            self.last_privacy_check = now;
+            self.privacy_blocked = self.cfg.probe.microphone_blocked();
+        }
+        self.update_relisten(enabled && !self.privacy_blocked);
         if !self.want_recording() {
-            if self.is_active() {
+            if self.is_active() || self.watch.is_some() || self.activity_watch.is_some() {
                 self.stop_all();
             }
             self.publish(now);
             return;
         }
-        // Check Windows microphone privacy even when both tracks fail to start (e.g. mic blocked and no output device).
-        if now - self.last_privacy_check >= 30.0 {
-            self.last_privacy_check = now;
-            self.privacy_blocked = self.cfg.probe.microphone_blocked();
-        }
-        if self.guard.blocked {
-            self.failure = Some("start_blocked");
-            self.publish(now);
-            return;
-        }
-        if self.store.is_none() && !self.open_store() {
-            self.publish(now);
-            return;
+        if self.store.is_none() {
+            if !self.open_store() {
+                self.publish(now);
+                return;
+            }
+            self.relisten_allowed = None;
+            self.update_relisten(enabled && !self.privacy_blocked);
         }
 
         if !self.is_active() && !self.start_tracks(now) {
             self.publish(now);
             return;
         }
+        if self.meeting_probe_at.is_some_and(|at| now >= at) {
+            self.read_meeting(now, false);
+        } else if self.activity_watch.is_none() && self.meeting_probe_at.is_none() && self.cfg.probe.external_mic_active() {
+            self.read_meeting(now, true);
+        }
+        self.apply_system_input(now);
+        self.check_inputs(now);
         self.retry_tracks(now);
         self.apply_device_changes(now);
         self.apply_setting_change(now);
@@ -392,24 +609,43 @@ impl Recorder {
             }
         }
         let speaking = self.pipelines.values().any(|p| p.speech_active());
-        if self.current.is_some() && !speaking && self.boundary.should_close(now - 1.0) {
-            self.close_conversation();
+        if !speaking {
+            self.close_quiet(now - 1.0);
         }
-        let history = &mut self.history;
-        let probe = &self.cfg.probe;
-        history.sample(true, self.current.is_some(), speaking, now, || probe.meeting_apps());
 
-        // Never any frames from the microphone at all counts as silence too (permission denied without an error).
-        if self.mic.is_some() && now - self.mic_started_at >= MicrophoneHealth::QUIET_SECONDS {
-            let last = self.last_frame_end.get(&Track::Mic).copied().unwrap_or(self.mic_started_at);
-            if now - last >= MicrophoneHealth::QUIET_SECONDS {
-                self.health.observe(-160.0, last, now, true);
-            }
-        }
         if now - self.last_inventory >= 600.0 {
             self.refresh_inventory(now);
         }
         self.publish(now);
+    }
+
+    fn update_relisten(&mut self, allowed: bool) {
+        if self.relisten_allowed == Some(allowed) || self.shared.switching.load(Ordering::SeqCst) { return; }
+        let result: Result<_, super::store::StoreError> = (|| {
+            let existing;
+            let store = if let Some(store) = self.store.as_deref() { store } else {
+                existing = AudioStore::open_existing(&self.cfg.data_dir)?;
+                let Some(store) = existing.as_ref() else { return Ok(true) };
+                store
+            };
+            if !allowed { store.set_relisten_allowed(false)?; }
+            if !store.allows_relisten() {
+                let Some(_lease) = crate::transcribe::launcher::WorkerLock::try_acquire(&self.cfg.data_dir)? else {
+                    return Ok(false);
+                };
+                store.clear_relisten_indices()?;
+                store.set_relisten_allowed(allowed)?;
+            }
+            Ok(true)
+        })();
+        match result {
+            Ok(true) => {
+                self.relisten_allowed = Some(allowed);
+                if !allowed { (self.cfg.on_closed)(); }
+            }
+            Ok(false) => {}
+            Err(_) => self.inventory_failed = true,
+        }
     }
 
     fn is_active(&self) -> bool {
@@ -417,6 +653,9 @@ impl Recorder {
     }
 
     fn open_store(&mut self) -> bool {
+        if !crate::device::switch::RemoteCoordinator::audio_can_start(&self.cfg.data_dir) {
+            return false;
+        }
         match AudioStore::open(&self.cfg.data_dir) {
             Ok(store) => {
                 let store = Arc::new(store);
@@ -442,7 +681,7 @@ impl Recorder {
         if !self.cfg.models.ready() {
             if now >= self.model_retry_at {
                 // No-op while a download is running; after a failure it is retried once a minute.
-                self.model_retry_at = now + RESTART_AFTER_FAILURE;
+                self.model_retry_at = now + RETRY_LIMIT;
                 let tx = self.tx.clone();
                 self.cfg.models.start(Box::new(move |_ok| {
                     let _ = tx.send(Msg::Wake);
@@ -451,31 +690,59 @@ impl Recorder {
             self.failure = Some(if self.cfg.models.last_failure().is_some() { "model_failed" } else { "model_downloading" });
             return false;
         }
-        if now - self.last_start_attempt < RESTART_AFTER_FAILURE && self.failure.is_some() {
+        if self.failure.is_some() && !self.mic_input.due(now) && !self.sys_input.due(now) {
             return false;
         }
-        self.last_start_attempt = now;
-        self.guard.begin();
-        let started = self.start_tracks_inner(now);
-        self.guard.clear();
-        started
-    }
-
-    fn start_tracks_inner(&mut self, now: f64) -> bool {
         self.failure = None;
         if self.watch.is_none() {
             self.watch = self.cfg.host.watch_devices(self.tx.clone()).ok();
+            self.device_watch_failed = self.watch.is_none();
+        }
+        if self.activity_watch.is_none() {
+            self.activity_watch = self.cfg.probe.watch_activity(self.tx.clone());
+        }
+        if self.cfg.probe.external_mic_active() {
+            self.read_meeting(now, true);
         }
         self.start_system(now);
         self.start_microphone(now);
         if !self.is_active() {
-            // Nothing could be started: report once and wait before trying again.
-            if self.failure.is_none() {
-                self.failure = Some("start_failed");
-            }
+            let blocked = self.mic_input.guard.blocked && self.sys_input.guard.blocked;
+            self.failure.get_or_insert(if blocked { "start_blocked" } else { "start_failed" });
             return false;
         }
         true
+    }
+
+    fn input(&mut self, track: Track) -> &mut Input {
+        if track == Track::Mic { &mut self.mic_input } else { &mut self.sys_input }
+    }
+
+    fn run_of(&self, track: Track) -> Option<&TrackRun> {
+        if track == Track::Mic { self.mic.as_ref() } else { self.sys.as_ref() }
+    }
+
+    /// Opens an input behind its crash guard.
+    fn open(&mut self, track: Track, now: f64, open: fn(&mut Self) -> Result<(), &'static str>) {
+        if self.input(track).guard.blocked {
+            self.input(track).failure = Some("start_blocked");
+            return;
+        }
+        self.input(track).guard.begin();
+        let opened = open(self);
+        self.guard_clear_failed |= self.input(track).guard.clear().is_err();
+        match opened {
+            Ok(()) => {
+                (self.input(track).failure, self.input(track).failed_since) = (None, None);
+                if matches!(self.failure, Some("start_failed" | "vad_failed" | "library_missing")) {
+                    self.failure = None;
+                }
+            }
+            Err(reason) => {
+                self.pipelines.remove(&track);
+                self.input(track).fail(reason, None, now);
+            }
+        }
     }
 
     fn new_generation(&mut self) -> u64 {
@@ -487,101 +754,170 @@ impl Recorder {
         FrameSink::new(self.tx.clone(), track, generation, Arc::clone(&self.queued))
     }
 
-    fn make_pipeline(&mut self, track: Track) -> bool {
-        match (self.cfg.vad)() {
-            Ok(vad) => {
-                self.pipelines.insert(track, Pipeline::new(vad));
-                self.last_frame_end.remove(&track);
-                true
+    fn make_pipeline(&mut self, track: Track) -> Result<(), &'static str> {
+        let vad = (self.cfg.vad)().inspect_err(|code| self.failure = Some(code))?;
+        self.pipelines.insert(track, Pipeline::new(vad));
+        self.last_frame_end.remove(&track);
+        Ok(())
+    }
+
+    fn activity_changed(&mut self) {
+        if !self.want_recording() || !self.is_active() {
+            return;
+        }
+        let now = (self.cfg.clock)();
+        if self.meeting_probe_at.is_some() || self.cfg.probe.external_mic_active() {
+            self.read_meeting(now, true);
+            self.apply_system_input(now);
+        }
+    }
+
+    fn read_meeting(&mut self, now: f64, recheck: bool) {
+        let keep_checking = match self.cfg.host.meeting_processes() {
+            Ok(processes) => {
+                self.meeting = MeetingRoute::resolve(&processes, self.meeting.as_ref());
+                self.legacy_meeting = None;
+                self.meeting.is_some() || processes.iter().any(|process| process.input)
             }
-            Err(code) => {
-                self.failure = Some(code);
-                false
+            Err(_) => {
+                self.meeting = None;
+                let apps = self.cfg.probe.meeting_apps();
+                self.legacy_meeting = match apps.as_slice() {
+                    [app] => Some(app.clone()),
+                    _ => None,
+                };
+                self.legacy_meeting.is_some()
             }
+        };
+        // Consent can change just before WASAPI publishes the new capture session.
+        self.meeting_probe_at = (keep_checking || recheck).then_some(now + 1.0);
+        let app = self.meeting.as_ref().map(|route| &route.app).or(self.legacy_meeting.as_ref());
+        self.history.observe(app.cloned().into_iter().collect(), now, None);
+        self.persist_meeting_periods(now);
+    }
+
+    fn desired_system_input(&self) -> SystemInput {
+        if let Some(route) = &self.meeting {
+            return match route.target() {
+                Some(target) if !self.process_loopback_failed => SystemInput::Meeting { app: route.app.clone(), target },
+                // One tree at a time can be isolated. For a call spread over several, keep what plays during it.
+                _ => SystemInput::Timed,
+            };
+        }
+        if self.legacy_meeting.is_some() { SystemInput::Timed } else { SystemInput::Echo }
+    }
+
+    fn apply_system_input(&mut self, now: f64) {
+        if self.sys.is_some() && self.system_input != self.desired_system_input() {
+            self.stop_track(Track::Sys);
+            self.start_system(now);
         }
     }
 
     fn start_system(&mut self, now: f64) {
-        if self.sys.is_some() {
-            return;
+        if self.sys.is_none() {
+            self.open(Track::Sys, now, Self::open_system);
         }
-        if !self.make_pipeline(Track::Sys) {
-            self.sys_failure = self.failure;
-            self.schedule_retry(Track::Sys, now);
-            return;
-        }
+    }
+
+    fn open_system(&mut self) -> Result<(), &'static str> {
+        self.make_pipeline(Track::Sys)?;
         let generation = self.new_generation();
         let output_id = self.cfg.host.default_output();
-        match self.cfg.host.start(Source::Loopback, self.sink(Track::Sys, generation)) {
-            Ok(handle) => {
-                let device = handle.device_name();
-                self.sys = Some(TrackRun { handle, generation, device, output_id });
-                self.sys_failure = None;
-                self.sys_retry = Retry::default();
-            }
-            Err(_) => {
-                self.pipelines.remove(&Track::Sys);
-                self.sys_failure = Some("start_failed");
-                self.schedule_retry(Track::Sys, now);
-            }
+        self.system_input = self.desired_system_input();
+        let mut opened = match &self.system_input {
+            SystemInput::Meeting { target, .. } => self.cfg.host.start(Source::ProcessLoopback(*target), self.sink(Track::Sys, generation)),
+            _ => self.cfg.host.start(Source::Loopback, self.sink(Track::Sys, generation)),
+        };
+        let target_alive = match self.system_input {
+            SystemInput::Meeting { target, .. } if opened.is_err() => self.cfg.host.process_is_running(target),
+            _ => false,
+        };
+        // A process vanishing during activation says nothing about the OS's loopback support.
+        if target_alive {
+            self.process_loopback_failed = true;
+            self.system_input = SystemInput::Timed;
+            opened = self.cfg.host.start(Source::Loopback, self.sink(Track::Sys, generation));
         }
+        let handle = opened.map_err(|_| "start_failed")?;
+        let device = handle.device_name();
+        self.sys = Some(TrackRun::new(handle, generation, device, output_id, (self.cfg.clock)()));
+        self.sounding_since = None;
+        Ok(())
     }
 
     fn start_microphone(&mut self, now: f64) {
         self.stop_microphone();
-        self.mic_failure = None;
-        let setting = self.shared.microphone.lock().unwrap().clone();
-        self.applied_setting = setting.clone();
-        let (devices, default) = match self.cfg.host.microphones() {
-            Ok(v) => v,
-            Err(_) => {
-                self.mic_failure = Some("device_list");
-                self.schedule_retry(Track::Mic, now);
-                return;
-            }
-        };
-        let choice = resolve_microphone(&devices, default.as_deref(), &setting);
-        self.mic_choice = Some(choice.clone());
-        let Some(device) = choice.device else {
-            self.mic_failure = Some("no_device");
-            self.schedule_retry(Track::Mic, now);
-            return;
-        };
-        if !self.make_pipeline(Track::Mic) {
-            self.mic_failure = Some("start_failed");
-            self.schedule_retry(Track::Mic, now);
-            return;
-        }
-        let generation = self.new_generation();
-        match self.cfg.host.start(Source::Microphone(device.id.clone()), self.sink(Track::Mic, generation)) {
-            Ok(handle) => {
-                self.mic = Some(TrackRun { handle, generation, device: device.name.clone(), output_id: Some(device.id) });
-                self.mic_started_at = now;
-                self.mic_retry = Retry::default();
-                self.health.reset();
-            }
-            Err(_) => {
-                self.pipelines.remove(&Track::Mic);
-                self.mic_failure = Some("start_failed");
-                self.last_privacy_check = now;
-                self.privacy_blocked = self.cfg.probe.microphone_blocked();
-                self.schedule_retry(Track::Mic, now);
-            }
-        }
+        self.open(Track::Mic, now, Self::open_microphone);
     }
 
-    fn schedule_retry(&mut self, track: Track, now: f64) {
-        let retry = if track == Track::Mic { &mut self.mic_retry } else { &mut self.sys_retry };
-        retry.backoff = if retry.backoff == 0.0 { 5.0 } else { (retry.backoff * 2.0).min(RESTART_AFTER_FAILURE) };
-        retry.next_at = now + retry.backoff;
+    fn open_microphone(&mut self) -> Result<(), &'static str> {
+        let setting = self.shared.microphone.lock().unwrap().clone();
+        self.applied_setting = setting.clone();
+        let (devices, default) = self.cfg.host.microphones().map_err(|_| "device_list")?;
+        let choice = resolve_microphone(&devices, default.as_deref(), &setting);
+        self.mic_choice = Some(choice.clone());
+        let device = choice.device.ok_or("no_device")?;
+        self.make_pipeline(Track::Mic).map_err(|_| "start_failed")?;
+        let generation = self.new_generation();
+        let opened = self.cfg.host.start(Source::Microphone(device.id.clone()), self.sink(Track::Mic, generation));
+        let handle = opened.map_err(|_| {
+            self.last_privacy_check = (self.cfg.clock)();
+            self.privacy_blocked = self.cfg.probe.microphone_blocked();
+            if self.privacy_blocked { self.update_relisten(false); }
+            "start_failed"
+        })?;
+        self.mic = Some(TrackRun::new(handle, generation, device.name, Some(device.id), (self.cfg.clock)()));
+        self.health.reset();
+        Ok(())
     }
 
     fn retry_tracks(&mut self, now: f64) {
-        if self.sys.is_none() && self.sys_failure.is_some() && now >= self.sys_retry.next_at {
+        if self.sys.is_none() && self.sys_input.due(now) {
             self.start_system(now);
         }
-        if self.mic.is_none() && self.mic_failure.is_some() && now >= self.mic_retry.next_at {
+        if self.mic.is_none() && self.mic_input.due(now) {
             self.start_microphone(now);
+        }
+    }
+
+    fn fail(&mut self, track: Track, reason: &'static str, since: Option<f64>, now: f64) {
+        self.stop_track(track);
+        self.input(track).fail(reason, since, now);
+    }
+
+    /// Notices an input that is open but broken (`AudioInputSession.tick` on the Mac).
+    fn check_inputs(&mut self, now: f64) {
+        // Samples waiting in the queue say that this thread was busy, not that a device went quiet.
+        if self.queued.load(Ordering::Acquire) > 0 {
+            return;
+        }
+        // A microphone sends samples all the time, also in a silent room.
+        if let Some(last) = self.mic.as_ref().map(TrackRun::last_sign).filter(|last| now - last >= STALLED_AFTER) {
+            self.fail(Track::Mic, "stalled", Some(last), now);
+        }
+        let zeros = self.zeros_since.is_some_and(|since| self.mic.is_some() && now - since >= ZEROS_AFTER);
+        if zeros && self.zeros_since.is_some_and(|since| self.zeros_reopened_at < since) {
+            // As on the Mac: one new attempt per run of zeros helps a broken stream, never a loop while it is muted.
+            self.zeros_reopened_at = now;
+            self.start_microphone(now);
+        }
+        let heard = self.sys.as_ref().map(TrackRun::last_sign).filter(|last| now - last >= STALLED_AFTER);
+        if heard.is_none() {
+            self.sounding_since = None;
+        }
+        if now < self.probe_at && self.probe_at - now <= STALLED_AFTER || heard.is_none() {
+            return;
+        }
+        self.probe_at = now + STALLED_AFTER;
+        // Loopback sends nothing while nothing plays, so silence means trouble only while Windows reports sound.
+        let Some(last) = heard else { return };
+        let meeting = matches!(self.system_input, SystemInput::Meeting { .. })
+            .then(|| self.meeting.as_ref().map(MeetingRoute::process_ids).unwrap_or_default());
+        if !self.cfg.host.sounding(meeting.as_deref()) {
+            self.sounding_since = None;
+        } else if self.sounding_since.get_or_insert(now).max(last) + STALLED_AFTER <= now {
+            self.fail(Track::Sys, "stalled", self.sounding_since, now);
         }
     }
 
@@ -604,7 +940,7 @@ impl Recorder {
         }
         if let Some(run) = &self.sys {
             let output = self.cfg.host.default_output();
-            if output.is_some() && output != run.output_id {
+            if output != run.output_id {
                 self.stop_track(Track::Sys);
                 self.start_system(now);
             }
@@ -621,9 +957,24 @@ impl Recorder {
     // ------------------------------------------------------------------ audio in
 
     fn on_frames(&mut self, track: Track, generation: u64, start: UnixSeconds, samples: Vec<f32>) {
-        let run = if track == Track::Mic { &self.mic } else { &self.sys };
-        if run.as_ref().is_none_or(|r| r.generation != generation) {
+        if self.run_of(track).is_none_or(|run| run.generation != generation) {
             return; // from a capture that has been replaced or stopped
+        }
+        let now = (self.cfg.clock)();
+        let run = if track == Track::Mic { &mut self.mic } else { &mut self.sys };
+        let settled = run.as_mut().is_some_and(|run| {
+            run.received = Some(now);
+            now - run.started >= STALLED_AFTER
+        });
+        if settled {
+            self.input(track).failures = 0;
+        }
+        if track == Track::Mic {
+            if samples.iter().all(|sample| *sample == 0.0) {
+                self.zeros_since.get_or_insert(now);
+            } else {
+                self.zeros_since = None;
+            }
         }
         self.process_frames(track, start, samples);
     }
@@ -631,11 +982,27 @@ impl Recorder {
     fn process_frames(&mut self, track: Track, start: UnixSeconds, samples: Vec<f32>) {
         let end = start + samples.len() as f64 / 16_000.0;
         self.last_frame_end.insert(track, end);
-        if track == Track::Mic {
-            self.health.observe(dbfs(&samples), start, end, true);
-        }
         let Some(pipeline) = self.pipelines.get_mut(&track) else { return };
+        let mic_level = (track == Track::Mic).then(|| dbfs(&samples));
+        if let Some(level) = mic_level.filter(|_| !pipeline.speech_active()) {
+            self.shared.mic_quiet_levels.lock().unwrap().observe(level, end - start);
+        }
         let segments = pipeline.accept(&samples, start);
+        if let Some(level) = mic_level {
+            self.health.observe(level, start, end, true);
+            let current = pipeline.speech_active().then(|| {
+                (std::time::Instant::now(), ((level + 60.0) / 45.0).clamp(0.0, 1.0))
+            });
+            *self.shared.live_level.lock().unwrap() = current;
+        }
+        let awaiting_buffer = {
+            let snapshot = self.shared.snapshot.lock().unwrap();
+            let report = if track == Track::Mic { &snapshot.mic_report } else { &snapshot.sys_report };
+            report.phase != "receiving"
+        };
+        if awaiting_buffer && self.want_recording() {
+            self.publish((self.cfg.clock)());
+        }
         self.save_all(track, segments);
     }
 
@@ -663,8 +1030,7 @@ impl Recorder {
     }
 
     fn on_capture_failed(&mut self, track: Track, generation: u64, reason: CaptureFailure) {
-        let current = if track == Track::Mic { &self.mic } else { &self.sys };
-        if current.as_ref().is_none_or(|r| r.generation != generation) {
+        if self.run_of(track).is_none_or(|run| run.generation != generation) {
             return;
         }
         let now = (self.cfg.clock)();
@@ -673,13 +1039,7 @@ impl Recorder {
             CaptureFailure::Stream => "stream",
             CaptureFailure::Format => "format",
         };
-        self.stop_track(track);
-        if track == Track::Mic {
-            self.mic_failure = Some(code);
-        } else {
-            self.sys_failure = Some(code);
-        }
-        self.schedule_retry(track, now);
+        self.fail(track, code, None, now);
         self.publish(now);
     }
 
@@ -694,84 +1054,148 @@ impl Recorder {
     }
 
     fn save(&mut self, track: Track, segment: &super::vad::SpeechSegment) -> Result<(), super::store::StoreError> {
-        let Some(store) = self.store.clone() else { return Ok(()) };
-        if segment.samples.len() < codec::MIN_SAMPLES {
+        if self.store.is_none() || segment.samples.len() < codec::MIN_SAMPLES {
             return Ok(()); // a blip, not speech
         }
         let (start, end) = (segment.start, segment.end);
-        // Do not close the open conversation if another track still has unflushed speech that bridges the gap.
-        let should_close = {
-            let mut active_start: Option<Option<f64>> = None;
-            for (other_track, pipeline) in &self.pipelines {
-                if *other_track != track && pipeline.speech_active() {
-                    active_start = match (active_start, pipeline.active_speech_start()) {
-                        (Some(None), _) | (_, None) => Some(None),
-                        (None, Some(t)) => Some(Some(t)),
-                        (Some(Some(a)), Some(b)) => Some(Some(a.min(b))),
-                    };
-                }
-            }
-            match active_start {
-                None => self.boundary.should_close(start),
-                Some(None) => false,
-                Some(Some(other_start)) => self.boundary.should_close(start.min(other_start)),
-            }
-        };
-        if should_close {
-            self.close_conversation();
+        let now = (self.cfg.clock)();
+        // Do not close an open conversation if another track still has unflushed speech that bridges the gap.
+        let bridged = self
+            .pipelines
+            .iter()
+            .filter(|(other, pipeline)| **other != track && pipeline.speech_active())
+            .map(|(_, pipeline)| pipeline.active_speech_start())
+            .try_fold(start, |at, other| other.map(|other| at.min(other)));
+        if let Some(at) = bridged {
+            self.close_quiet(at);
         }
-        if self.current.is_none() {
-            let meta = AudioMetadata::new(start);
-            store.write_metadata(&meta)?;
-            self.current = Some(meta);
-        }
-        let mut meta = self.current.clone().expect("conversation was just created");
-        // The first segments of the two tracks can arrive out of order.
-        if logic::parse_time(&meta.t_start).is_some_and(|t| start < t) {
-            let old = meta.clone();
-            meta.t_start = iso(start);
-            store.move_open_conversation(&old, &meta)?;
-            self.current = Some(meta.clone());
-        }
-        let index = meta.segments.iter().filter(|s| s.track == track).count() + 1;
-        let file = format!("{}-{:04}.enc", track.prefix(), index);
-        store.write_segment(&meta, &file, &codec::encode(&segment.samples).map_err(super::store::StoreError::Codec)?)?;
-        meta.segments.push(AudioSegment::new(file, track, start, end, dbfs(&segment.samples)));
 
-        let since = self.boundary.last_speech_end().unwrap_or(start);
-        if !self.history.has_sample(since, end) {
-            let apps = self.cfg.probe.meeting_apps();
-            self.history.observe(apps, end);
-        }
-        for app in self.history.apps(since, end) {
-            if !meta.meeting_apps.contains(&app) {
-                meta.meeting_apps.push(app);
+        if track == Track::Sys {
+            // Keep the input's ownership through stop/flush, even if the meeting has already changed.
+            let scope = match &self.system_input {
+                SystemInput::Echo => Some(Scope::Daily),
+                SystemInput::Timed => None,
+                SystemInput::Meeting { app, .. } => Some(Scope::Meeting(app.clone())),
+            };
+            if let Some(scope) = scope {
+                self.append(track, scope, &segment.samples, start, end, now)?;
+                self.last_saved_at = Some(end);
+                return Ok(());
             }
         }
-        meta.meeting_apps.sort();
-        meta.updated_at = iso((self.cfg.clock)());
-        store.write_metadata(&meta)?;
-        self.current = Some(meta);
-        self.boundary.observe(start, end);
+
+        // One utterance can cross the edge of a meeting. Every sample goes to exactly one recording.
+        let periods = self.history.periods(start, end, &[]);
+        let mut cuts: Vec<f64> = periods.iter().flat_map(|p| [p.start.max(start), p.end.min(end)]).chain([start, end]).collect();
+        cuts.sort_by(f64::total_cmp);
+        let (total, mut offset) = (segment.samples.len(), 0);
+        for (lower, upper) in cuts.iter().zip(&cuts[1..]) {
+            let mut through = (((upper - start) * 16_000.0).round() as usize).min(total);
+            if *upper == end || total - through < codec::MIN_SAMPLES {
+                through = total;
+            }
+            if through < offset + codec::MIN_SAMPLES {
+                continue; // Too short to encode. The next part takes it.
+            }
+            let mut apps: Vec<_> = periods.iter().filter(|p| p.start < *upper && *lower < p.end).map(|p| &p.app).collect();
+            apps.dedup();
+            let scope = if let [app] = apps[..] { Scope::Meeting(app.clone()) } else { Scope::Daily };
+            let at = |frame: usize| if frame == total { end } else { start + frame as f64 / 16_000.0 };
+            self.append(track, scope, &segment.samples[offset..through], at(offset), at(through), now)?;
+            offset = through;
+        }
         self.last_saved_at = Some(end);
         Ok(())
     }
 
-    fn close_conversation(&mut self) {
-        let (Some(mut meta), Some(store)) = (self.current.take(), self.store.clone()) else { return };
-        let end = meta
-            .segments
-            .iter()
-            .filter_map(|s| logic::parse_time(&s.t_end))
-            .fold(None, |a: Option<f64>, b| Some(a.map_or(b, |a| a.max(b))))
-            .or_else(|| logic::parse_time(&meta.t_start))
-            .unwrap_or_default();
+    fn append(&mut self, track: Track, scope: Scope, samples: &[f32], start: f64, end: f64, now: f64) -> Result<(), super::store::StoreError> {
+        let Some(store) = self.store.clone() else { return Ok(()) };
+        // Talk before and after a meeting is two recordings, even when the meeting was short.
+        let before = self.open.get(&scope).filter(|_| scope == Scope::Daily).and_then(|open| open.boundary.last_speech_end());
+        if before.is_some_and(|at| at < start && !self.history.periods(at, start, &[]).is_empty()) {
+            self.close_conversation(&scope);
+        }
+        let mut conversation = match self.open.get(&scope) {
+            Some(open) => open.clone(),
+            None => {
+                let mut meta = AudioMetadata::new(start);
+                meta.meeting_periods = Some(Vec::new());
+                store.write_metadata(&meta)?;
+                Conversation { meta, boundary: ConversationBoundary::default() }
+            }
+        };
+        // The first segments of the two tracks can arrive out of order.
+        if logic::parse_time(&conversation.meta.t_start).is_some_and(|t| start < t) {
+            let old = conversation.meta.clone();
+            conversation.meta.t_start = iso(start);
+            store.move_open_conversation(&old, &conversation.meta)?;
+        }
+        self.open.insert(scope.clone(), conversation.clone());
+        let Conversation { meta, boundary } = &mut conversation;
+        let index = meta.segments.iter().filter(|s| s.track == track).count() + 1;
+        let file = format!("{}-{:04}.enc", track.prefix(), index);
+        store.write_segment(meta, &file, &codec::encode(samples).map_err(super::store::StoreError::Codec)?)?;
+        meta.segments.push(AudioSegment::new(file, track, start, end, dbfs(samples)));
+        boundary.observe(start, end);
+        if let (Track::Sys, Scope::Meeting(app), SystemInput::Meeting { .. }) = (track, &scope, &self.system_input) {
+            // A scoped system segment remains part of the call even if its packets were drained after a route change.
+            meta.meeting_periods.get_or_insert_with(Vec::new).push(MeetingPeriod { app: app.clone(), start, end });
+        }
+        self.update_meeting_periods(meta, &scope, boundary.last_speech_end().unwrap_or(end));
+        meta.updated_at = iso(now);
+        store.write_metadata(meta)?;
+        self.open.insert(scope, conversation);
+        Ok(())
+    }
+
+    fn update_meeting_periods(&self, meta: &mut AudioMetadata, scope: &Scope, speech_end: f64) {
+        let (Scope::Meeting(app), Some(start)) = (scope, logic::parse_time(&meta.t_start)) else { return };
+        let end = speech_end.floor() + 1.0;
+        let mut periods = self.history.periods(start, end, meta.meeting_periods.as_deref().unwrap_or_default());
+        periods.retain(|period| period.app == *app);
+        for period in &mut periods {
+            period.end = period.end.min(end);
+        }
+        meta.meeting_apps = if periods.is_empty() { Vec::new() } else { vec![app.clone()] };
+        meta.meeting_periods = Some(periods);
+    }
+
+    /// Saves late evidence of a meeting before a crash can lose it.
+    fn persist_meeting_periods(&mut self, now: f64) {
+        let Some(store) = self.store.clone() else { return };
+        for (scope, open) in self.open.clone() {
+            let Some(end) = open.boundary.last_speech_end() else { continue };
+            let mut meta = open.meta.clone();
+            self.update_meeting_periods(&mut meta, &scope, end);
+            if meta.meeting_periods == open.meta.meeting_periods {
+                continue;
+            }
+            meta.updated_at = iso(now);
+            if store.write_metadata(&meta).is_ok() {
+                self.open.insert(scope, Conversation { meta, ..open });
+            } else {
+                self.failure = Some("storage");
+            }
+        }
+    }
+
+    fn close_quiet(&mut self, at: f64) {
+        let quiet: Vec<_> = self.open.iter().filter(|(_, open)| open.boundary.should_close(at)).map(|(scope, _)| scope.clone()).collect();
+        for scope in quiet {
+            self.close_conversation(&scope);
+        }
+    }
+
+    fn close_conversation(&mut self, scope: &Scope) {
+        let Some(store) = self.store.clone() else { return };
+        let Some(Conversation { mut meta, boundary }) = self.open.remove(scope) else { return };
+        let end = boundary.last_speech_end().or_else(|| logic::parse_time(&meta.t_start)).unwrap_or_default();
+        self.update_meeting_periods(&mut meta, scope, end);
         meta.t_end = Some(iso(end));
         let result = meta
             .transition(AudioStatus::Closed, (self.cfg.clock)(), None)
             .map_err(super::store::StoreError::from)
             .and_then(|()| store.write_metadata(&meta));
-        self.boundary.reset();
         if result.is_err() {
             self.failure = Some("storage");
         } else {
@@ -795,6 +1219,9 @@ impl Recorder {
             self.save_all(track, segments);
         }
         self.last_frame_end.remove(&track);
+        if track == Track::Mic {
+            *self.shared.live_level.lock().unwrap() = None;
+        }
     }
 
     fn stop_microphone(&mut self) {
@@ -802,7 +1229,23 @@ impl Recorder {
         self.health.reset();
     }
 
-    fn stop_all(&mut self) {
+    fn settle_route(&mut self) -> bool {
+        let ok = self.stop_all();
+        self.store = None;
+        *self.shared.store.lock().unwrap() = None;
+        self.cache = MetaCache::default();
+        self.inventory.clear();
+        self.relisten_allowed = None;
+        self.inventory_failed = false;
+        self.unreadable = 0;
+        self.last_inventory = f64::NEG_INFINITY;
+        self.last_saved_at = None;
+        *self.shared.mic_quiet_levels.lock().unwrap() = Default::default();
+        ok
+    }
+
+    fn stop_all(&mut self) -> bool {
+        self.failure = None;
         let mut stopped = Vec::new();
         if let Some(run) = self.mic.take() {
             let generation = run.generation;
@@ -832,14 +1275,24 @@ impl Recorder {
             }
         }
         self.health.reset();
-        self.close_conversation();
-        self.mic_failure = None;
-        self.sys_failure = None;
+        *self.shared.live_level.lock().unwrap() = None;
+        for scope in self.open.keys().cloned().collect::<Vec<_>>() {
+            self.close_conversation(&scope);
+        }
+        self.history = Default::default();
+        self.meeting = None;
+        self.legacy_meeting = None;
+        self.meeting_probe_at = None;
+        self.activity_watch = None;
+        self.system_input = SystemInput::Echo;
+        self.process_loopback_failed = false;
+        let ok = self.failure != Some("storage");
         self.failure = None;
-        self.mic_retry = Retry::default();
-        self.sys_retry = Retry::default();
+        self.mic_input.reset();
+        self.sys_input.reset();
+        (self.zeros_since, self.zeros_reopened_at) = (None, f64::NEG_INFINITY);
         self.watch = None;
-        self.last_start_attempt = f64::NEG_INFINITY;
+        ok
     }
 
     pub fn shutdown(&mut self) {
@@ -854,9 +1307,13 @@ impl Recorder {
     fn refresh_inventory(&mut self, now: f64) {
         self.last_inventory = now;
         if let Some(store) = &self.store {
-            if let Ok(scan) = store.conversations_cached(&mut self.cache) {
-                self.inventory = scan.conversations;
-                self.unreadable = scan.unreadable;
+            match store.conversations_cached(&mut self.cache) {
+                Ok(scan) => {
+                    self.inventory = scan.conversations;
+                    self.unreadable = scan.unreadable;
+                    self.inventory_failed = false;
+                }
+                Err(_) => self.inventory_failed = true,
             }
         }
     }
@@ -872,24 +1329,29 @@ impl Recorder {
             "recording"
         } else if matches!(self.failure, Some("model_downloading")) {
             "preparing"
-        } else if self.failure.is_some() || self.mic_failure.is_some() || self.sys_failure.is_some() {
+        } else if self.failure.is_some() || self.mic_input.failure.is_some() || self.sys_input.failure.is_some() {
             "failed"
         } else {
             "preparing"
         };
         let live = state == "recording" || state == "preparing";
-        let today_prefix = logic::iso(now).get(..10).unwrap_or_default().to_string();
+        // The local calendar day it is now, also for recordings made in another time zone, as on the Mac.
+        let local_day = |at: f64| chrono::DateTime::from_timestamp(at.floor() as i64, 0)
+            .map(|at| at.with_timezone(&chrono::Local).date_naive());
+        let today_day = local_day(now);
         let all = self
             .inventory
             .iter()
-            .filter(|m| self.current.as_ref().is_none_or(|c| c.id != m.id))
-            .chain(self.current.iter());
-        let (mut today, mut pending) = (0, 0);
+            .filter(|m| !self.open.values().any(|open| open.meta.id == m.id))
+            .chain(self.open.values().map(|open| &open.meta));
+        let (mut today, mut pending, mut failed) = (0, 0, 0);
         for m in all {
-            today += usize::from(m.t_start.starts_with(&today_prefix));
+            today += usize::from(today_day.is_some() && logic::parse_time(&m.t_start).and_then(local_day) == today_day);
+            failed += usize::from(m.status == AudioStatus::Failed);
             pending += usize::from(matches!(m.status, AudioStatus::Closed | AudioStatus::WaitingMe | AudioStatus::Failed));
         }
         let mic_notice = self.mic_choice.as_ref().and_then(|c| c.notice.as_ref()).map(|n| match n {
+            MicNotice::DisconnectedUsingBuiltin => "disconnected_using_builtin".to_string(),
             MicNotice::Disconnected => "disconnected".to_string(),
             MicNotice::NoDevice => "no_device".to_string(),
         });
@@ -897,31 +1359,55 @@ impl Recorder {
             None
         } else if self.privacy_blocked {
             Some("blocked".to_string())
-        } else if live && self.health.warning {
+        } else if self.zeros_since.is_some_and(|since| now - since >= ZEROS_AFTER) {
             Some("silent".to_string())
+        } else if live && self.health.warning {
+            Some("quiet".to_string())
         } else {
             None
         };
+        let mut current = self.shared.snapshot.lock().unwrap();
+        let mut mic_report = current.mic_report.clone();
+        let mut sys_report = current.sys_report.clone();
+        let common = self.failure.filter(|issue| matches!(*issue, "start_blocked" | "storage" | "vad_failed" | "library_missing"));
+        let flow = |track| if self.last_frame_end.contains_key(&track) { Flow::Receiving } else { Flow::Waiting };
+        // Opened again and nothing plays: there is nothing left that could be missing.
+        let quiet = self.sys.as_ref().is_some_and(|run| now - run.started >= STALLED_AFTER) && self.sounding_since.is_none();
+        let sys_flow = if quiet && flow(Track::Sys) == Flow::Waiting { Flow::Quiet } else { flow(Track::Sys) };
+        let (mic_failure, sys_failure) = (self.mic_input.failure, self.sys_input.failure);
+        let silent = mic_issue.clone().filter(|issue| issue != "quiet");
+        let silent_since = (silent.as_deref() == Some("silent")).then_some(self.zeros_since).flatten();
+        mic_report.update(enabled && !paused, flow(Track::Mic), silent.or_else(|| mic_failure.or(common).map(str::to_string)),
+            silent_since.or(self.mic_input.failed_since), now);
+        sys_report.update(enabled && !paused, sys_flow, sys_failure.or(common).map(str::to_string), self.sys_input.failed_since, now);
         let snapshot = AudioSnapshot {
             state: state.into(),
             today,
             pending,
+            failed,
             mic_device: self.mic.as_ref().map(|m| m.device.clone()),
             mic_notice: if enabled && !paused { mic_notice } else { None },
             mic_issue,
-            mic_failure: self.mic_failure.map(Into::into).filter(|_| enabled && !paused),
-            sys_failure: self.sys_failure.map(Into::into).filter(|_| enabled && !paused),
+            mic_report,
+            sys_report,
+            mic_failure: mic_failure.map(Into::into).filter(|_| enabled && !paused),
+            sys_failure: sys_failure.map(Into::into).filter(|_| enabled && !paused),
             failure: self.failure.map(Into::into).filter(|_| enabled && !paused),
             model_error: self.cfg.models.last_failure(),
+            models_ready: self.cfg.models.ready(),
+            maintenance_failures: [
+                self.shared.worker_launch_failed.load(Ordering::Relaxed).then_some("worker_launch_failed"),
+                self.guard_clear_failed.then_some("guard_clear_failed"),
+                (enabled && !paused && self.device_watch_failed).then_some("device_watch_failed"),
+                self.shared.sync_cleanup_failed.load(Ordering::Relaxed).then_some("sync_cleanup_failed"),
+                (self.inventory_failed || self.shared.local_cleanup_failed.load(Ordering::Relaxed)).then_some("inventory_failed"),
+            ].into_iter().flatten().collect(),
             last_saved_at: self.last_saved_at.map(iso),
             unreadable: self.unreadable,
         };
-        let changed = {
-            let mut current = self.shared.snapshot.lock().unwrap();
-            let changed = *current != snapshot;
-            *current = snapshot;
-            changed
-        };
+        let changed = *current != snapshot;
+        *current = snapshot;
+        drop(current);
         if changed {
             (self.cfg.on_change)();
         }
@@ -934,7 +1420,8 @@ impl Recorder {
 
     #[cfg(test)]
     pub fn current(&self) -> Option<&AudioMetadata> {
-        self.current.as_ref()
+        assert!(self.open.len() <= 1, "more than one conversation is open");
+        self.open.values().next().map(|open| &open.meta)
     }
 
     #[cfg(test)]
@@ -945,25 +1432,11 @@ impl Recorder {
     }
 }
 
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
-
-    /// Manual: with a fake `zoom.exe` running and a matching consent-store entry (see the test notes in the
-    /// hand-over), the real probe must report it.
-    #[test]
-    #[ignore = "needs a prepared registry entry and a running zoom.exe"]
-    fn the_real_probe_sees_a_meeting_app_using_the_microphone() {
-        let apps = WindowsProbe.meeting_apps();
-        eprintln!("meeting apps: {apps:?}");
-        assert_eq!(apps, vec!["zoom.exe".to_string()]);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::audio::logic::MicDevice;
+    use crate::audio::meeting::MeetingProcess;
     use crate::audio::store::decode_segment;
     use crate::audio::vad::tests::FakeVad;
     use std::sync::atomic::AtomicU64;
@@ -1015,6 +1488,12 @@ mod tests {
         stopped: Arc<AtomicUsize>,
         fail_loopback: AtomicBool,
         fail_mic: AtomicBool,
+        fail_watch: AtomicBool,
+        sessions: Mutex<Option<Vec<MeetingProcess>>>,
+        session_reads: AtomicUsize,
+        process_starts: AtomicUsize,
+        fail_process: AtomicBool,
+        sounding: AtomicBool,
         on_stop: OnStopFactory,
     }
 
@@ -1048,6 +1527,12 @@ mod tests {
             if matches!(source, Source::Microphone(_)) && self.fail_mic.load(Ordering::SeqCst) {
                 return Err("mic denied".into());
             }
+            if matches!(source, Source::ProcessLoopback(_)) {
+                self.process_starts.fetch_add(1, Ordering::SeqCst);
+                if self.fail_process.load(Ordering::SeqCst) {
+                    return Err("process loopback unavailable".into());
+                }
+            }
             let on_stop = self
                 .on_stop
                 .lock()
@@ -1058,11 +1543,19 @@ mod tests {
             let name = match source {
                 Source::Microphone(id) => format!("mic:{id}"),
                 Source::Loopback => "loopback".into(),
+                Source::ProcessLoopback(_) => "process loopback".into(),
             };
             Ok(Box::new(FakeHandle { name, stopped: Arc::clone(&self.stopped), on_stop }))
         }
+        fn meeting_processes(&self) -> Result<Vec<MeetingProcess>, String> {
+            self.session_reads.fetch_add(1, Ordering::SeqCst);
+            self.sessions.lock().unwrap().clone().ok_or_else(|| "no session telemetry".into())
+        }
+        fn sounding(&self, _: Option<&[ProcessId]>) -> bool {
+            self.sounding.load(Ordering::SeqCst)
+        }
         fn watch_devices(&self, _: Sender<Msg>) -> Result<Box<dyn Send>, String> {
-            Ok(Box::new(()))
+            if self.fail_watch.load(Ordering::Relaxed) { Err("fixture watch failure".into()) } else { Ok(Box::new(())) }
         }
     }
 
@@ -1084,12 +1577,17 @@ mod tests {
     struct FakeProbe {
         apps: Mutex<Vec<String>>,
         blocked: AtomicBool,
+        watching: AtomicBool,
     }
 
     impl SystemProbe for FakeProbe {
         fn meeting_apps(&self) -> Vec<String> {
-            self.apps.lock().unwrap().clone()
+            self.apps.lock().unwrap().iter().filter(|app| logic::meeting_app_for_key(app, false).is_some()).cloned().collect()
         }
+        fn watch_activity(&self, _: Sender<Msg>) -> Option<Box<dyn Send>> {
+            self.watching.load(Ordering::SeqCst).then(|| Box::new(()) as Box<dyn Send>)
+        }
+        fn external_mic_active(&self) -> bool { !self.apps.lock().unwrap().is_empty() }
         fn microphone_blocked(&self) -> bool {
             self.blocked.load(Ordering::SeqCst)
         }
@@ -1109,20 +1607,20 @@ mod tests {
         closed_count: Arc<AtomicUsize>,
     }
 
-    fn mic(id: &str, name: &str, bluetooth: bool) -> MicDevice {
-        MicDevice { id: id.into(), name: name.into(), bluetooth }
+    fn mic(id: &str, name: &str, bluetooth: bool, built_in: bool) -> MicDevice {
+        MicDevice { id: id.into(), name: name.into(), bluetooth, built_in }
     }
 
     fn rig() -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let clock = Clock0::new(1_800_000_000.0);
         let host = Arc::new(FakeHost::default());
-        *host.devices.lock().unwrap() = (vec![mic("m1", "Array Microphone", false)], Some("m1".into()));
+        *host.devices.lock().unwrap() = (vec![mic("m1", "Array Microphone", false, true)], Some("m1".into()));
         *host.output.lock().unwrap() = Some("out1".into());
         let probe = Arc::new(FakeProbe::default());
         let models = Arc::new(FakeModels(AtomicBool::new(true)));
         let paused = Arc::new(AtomicBool::new(false));
-        let shared = Shared::new(true, Arc::clone(&paused), "auto".into());
+        let shared = Shared::new(true, Arc::clone(&paused), logic::MIC_BUILTIN.into());
         let (tx, rx) = channel();
         let changes = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&changes);
@@ -1155,7 +1653,8 @@ mod tests {
             self.pump();
             self.rec.tick();
         }
-        /// Plays `seconds` of audio on a track, one 100 ms batch at a time, with the clock following the audio.
+        /// Plays `seconds` of audio on a track, one 100 ms batch at a time, with the clock following the audio
+        /// and a tick every second, as in `run`.
         fn play(&mut self, mic: bool, from: f64, seconds: f64, loud: bool) -> f64 {
             let sink = self.host.sink(mic);
             let n = (seconds * 10.0).round() as usize;
@@ -1167,6 +1666,9 @@ mod tests {
                 assert!(sink.frames(start, samples));
                 self.clock.set(start + 0.1);
                 self.pump();
+                if (0.95..60.0).contains(&(self.clock.now() - self.rec.last_tick)) {
+                    self.rec.tick();
+                }
             }
             from + n as f64 * 0.1
         }
@@ -1224,7 +1726,7 @@ mod tests {
         let meta = &all[0];
         assert_eq!(meta.status, AudioStatus::Closed);
         let seg_end = logic::parse_time(&meta.segments[0].t_end).unwrap();
-        assert_eq!(meta.t_end.as_deref(), Some(meta.segments[0].t_end.as_str()), "t_end is the last segment end");
+        assert_eq!(meta.t_end.as_deref(), Some(iso(seg_end).as_str()), "t_end is the whole second of the last segment end");
         assert!((logic::parse_time(&meta.segments[0].t_start).unwrap() - speech_start).abs() <= 1.0);
         assert!(seg_end >= speech_start + 3.0);
         assert!(meta.meeting_apps.is_empty());
@@ -1279,7 +1781,7 @@ mod tests {
     #[test]
     fn both_tracks_share_one_conversation_with_per_track_file_numbers() {
         let mut r = rig();
-        let t0 = r.start();
+        let t0 = r.start() + 0.125;
         let t = r.play(false, t0, 2.0, true);
         r.play(true, t0 + 0.5, 2.0, true);
         r.play(false, t, 1.0, false);
@@ -1288,6 +1790,11 @@ mod tests {
         let files: Vec<&str> = open.segments.iter().map(|s| s.file.as_str()).collect();
         assert!(files.contains(&"sys-0001.enc") && files.contains(&"mic-0001.enc"), "{files:?}");
         assert_eq!(r.conversations().len(), 1);
+        let sys = open.segments.iter().find(|s| s.track == Track::Sys).unwrap();
+        let mic = open.segments.iter().find(|s| s.track == Track::Mic).unwrap();
+        assert_eq!(mic.sample_start_us.unwrap() - sys.sample_start_us.unwrap(), 500_000);
+        assert!(sys.t_start.contains(".125") && mic.t_start.contains(".625"));
+        assert!(!open.t_start.contains('.'));
     }
 
     #[test]
@@ -1318,6 +1825,48 @@ mod tests {
     }
 
     #[test]
+    fn switching_flushes_both_tracks_to_the_outgoing_store_and_starts_fresh() {
+        use crate::device::binding::{write_hub_binding, HubBinding};
+        let mut r = rig();
+        let t = r.start();
+        r.play(false, t, 2.0, true);
+        let end = r.play(true, t, 2.0, true);
+        let old_mic = r.host.sink(true);
+        let local = AudioStore::open(r.dir.path()).unwrap();
+
+        let (send, mut settled) = tokio::sync::oneshot::channel();
+        r.shared.switching.store(true, Ordering::SeqCst);
+        *r.shared.settle.lock().unwrap() = Some(send);
+        r.rec.handle(Msg::Wake);
+        assert!(settled.try_recv().unwrap());
+        assert_eq!(r.host.stopped.load(Ordering::SeqCst), 2);
+        let closed = local.conversations().unwrap().conversations;
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed[0].status, AudioStatus::Closed);
+        assert_eq!(closed[0].t_end.as_deref(), Some(iso(end).as_str()));
+        assert_eq!(closed[0].segments.len(), 2);
+
+        let key = crate::device::envelope::DeviceKeyPair::generate();
+        let remote = |generation| HubBinding::remote_committed(generation, key.hub_id(), key.public_key_base64url());
+        write_hub_binding(r.dir.path(), &remote(1)).unwrap();
+        r.shared.switching.store(false, Ordering::SeqCst);
+        r.tick_at(end + 1.0);
+        old_mic.frames(end + 1.0, vec![0.3; 1600]);
+        r.pump();
+        assert!(r.conversations().is_empty());
+        r.play(true, end + 1.0, 2.0, true);
+        assert!(r.rec.settle_route());
+        let recorded = r.conversations();
+        assert_eq!(recorded.len(), 1);
+        assert_ne!(recorded[0].id, closed[0].id);
+
+        write_hub_binding(r.dir.path(), &remote(2)).unwrap();
+        assert!(r.conversations().is_empty());
+        write_hub_binding(r.dir.path(), &HubBinding::local(3)).unwrap();
+        assert_eq!(r.conversations()[0].id, closed[0].id);
+    }
+
+    #[test]
     fn shutdown_closes_the_conversation_in_progress() {
         let mut r = rig();
         let t0 = r.start();
@@ -1338,6 +1887,7 @@ mod tests {
         let snap = r.rec.snapshot();
         assert_eq!((snap.state.as_str(), snap.failure.as_deref()), ("preparing", Some("model_downloading")));
         assert!(r.host.started().is_empty());
+        assert!(!snap.models_ready);
         r.models.0.store(true, Ordering::SeqCst);
         r.tick_at(r.clock.now() + 1.0);
         assert_eq!(r.rec.snapshot().state, "recording");
@@ -1371,6 +1921,156 @@ mod tests {
         assert_eq!(snap.mic_failure.as_deref(), Some("no_device"));
     }
 
+    fn session(app: &str, pid: u32, input: bool, output: bool) -> MeetingProcess {
+        let id = ProcessId { pid, created: u64::from(pid) };
+        MeetingProcess { id, root: id, app: app.into(), input, output }
+    }
+
+    fn session_rig() -> Rig {
+        let r = rig();
+        *r.host.sessions.lock().unwrap() = Some(Vec::new());
+        r.probe.watching.store(true, Ordering::SeqCst);
+        r
+    }
+
+    fn activity(r: &mut Rig, at: f64, processes: Vec<MeetingProcess>) {
+        *r.probe.apps.lock().unwrap() = processes.iter().filter(|p| p.input).map(|p| p.app.clone()).collect();
+        *r.host.sessions.lock().unwrap() = Some(processes);
+        r.clock.set(at);
+        r.rec.handle(Msg::MicrophoneActivityChanged);
+    }
+
+    fn tone(seconds: f64, amplitude: f32) -> Vec<f32> {
+        (0..(seconds * 16_000.0).round() as usize).map(|i| amplitude * (i as f32 * 0.25).sin()).collect()
+    }
+
+    #[test]
+    fn a_messenger_voice_message_keeps_system_sound_out_of_the_meeting_track() {
+        let mut r = session_rig();
+        let t0 = r.start();
+        activity(&mut r, t0, vec![session("wechat.exe", 9, true, false), session("player.exe", 12, false, true)]);
+        let end = r.play(false, t0, 2.0, true);
+        r.play(true, end, 2.0, true);
+        r.rec.shutdown();
+        let all = r.conversations();
+        assert_eq!(all.len(), 1);
+        assert!(!all[0].has_meeting_context());
+        assert_eq!(all[0].segments.iter().filter(|s| s.track == Track::Mic).count(), 1);
+        assert!(all[0].meeting_intervals(t0, end).is_empty());
+        assert_eq!(r.host.process_starts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn idle_recording_and_daily_speech_do_not_enumerate_audio_sessions() {
+        let mut r = session_rig();
+        let t0 = r.start();
+        r.tick_at(t0 + 30.0);
+        let end = r.play(true, t0 + 30.0, 2.0, true);
+        r.play(true, end, 2.0, false);
+        r.rec.handle(Msg::MicrophoneActivityChanged); // our own input or an unrelated registry update
+        r.tick_at(end + 30.0);
+        assert_eq!(r.host.session_reads.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_dedicated_call_keeps_first_words_and_the_same_capture_through_mute() {
+        let mut r = session_rig();
+        let t0 = r.start();
+        let mic = session("zoom.exe", 9, true, false);
+        activity(&mut r, t0, vec![mic.clone()]);
+        let system = r.host.sink(false);
+        assert_eq!(r.host.started().last(), Some(&Source::ProcessLoopback(mic.root)));
+        // The helper begins playback before the next session read. The process tree is already being captured.
+        assert!(system.frames(t0 + 0.1, tone(1.0, 0.3)));
+        let playback = MeetingProcess { id: ProcessId { pid: 10, created: 10 }, input: false, output: true, ..mic.clone() };
+        *r.host.sessions.lock().unwrap() = Some(vec![mic, playback.clone()]);
+        r.tick_at(t0 + 1.2);
+        activity(&mut r, t0 + 1.3, vec![playback.clone()]);
+        r.tick_at(t0 + 4.0);
+        assert!(system.frames(t0 + 4.0, tone(1.0, 0.4)));
+        r.tick_at(t0 + 5.5);
+        assert_eq!(r.host.process_starts.load(Ordering::SeqCst), 1);
+        r.rec.shutdown();
+        let all = r.conversations();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].meeting_apps, ["zoom.exe"]);
+        let tracks = &all[0].segments;
+        assert_eq!(tracks.len(), 2, "{tracks:?}");
+        assert!(tracks.iter().all(|s| s.track == Track::Sys && all[0].segment_in_meeting(s)));
+        assert!((tracks[0].sample_start().unwrap() - (t0 + 0.1)).abs() < 0.1);
+    }
+
+    #[test]
+    fn meeting_capture_does_not_promote_global_playback_or_bridge_two_daily_conversations() {
+        use super::super::vad::SpeechSegment;
+        let mut r = session_rig();
+        let t0 = r.start();
+        let global = r.host.sink(false);
+        let app = session("zoom.exe", 9, true, true);
+        let crossing = SpeechSegment {
+            start: t0,
+            end: t0 + 8.0,
+            samples: [tone(2.125, 0.1), tone(4.0, 0.3), tone(1.875, 0.6)].concat(),
+        };
+        // The final global packet is already queued when the capture changes.
+        assert!(global.frames(t0 + 3.0, tone(1.0, 0.08)));
+        activity(&mut r, t0 + 4.125, vec![app.clone(), session("player.exe", 12, false, true)]);
+        let isolated = r.host.sink(false);
+        assert_eq!(r.host.started().last(), Some(&Source::ProcessLoopback(app.root)));
+        // A late packet from the old capture cannot be reclassified as the meeting.
+        assert!(global.frames(t0 + 4.5, tone(1.0, 0.08)));
+        assert!(isolated.frames(t0 + 3.0, tone(2.0, 0.4)));
+        // The first observation supplies a 2.125 s edge. An empty next observation ends the call.
+        activity(&mut r, t0 + 7.0, Vec::new());
+        r.rec.save(Track::Mic, &crossing).unwrap();
+        r.rec.shutdown();
+        let all = r.conversations();
+        assert_eq!(all.iter().map(|m| m.meeting_apps.len()).collect::<Vec<_>>(), [0, 1, 0], "{all:?}");
+        let call = &all[1];
+        assert_eq!(call.segments.iter().filter(|s| s.track == Track::Sys).count(), 1);
+        let sys = call.segments.iter().find(|s| s.track == Track::Sys).unwrap();
+        let store = AudioStore::open(r.dir.path()).unwrap();
+        let signal = store.read_segment(call, &sys.file).unwrap();
+        assert!((dbfs(&signal) - dbfs(&tone(2.0, 0.4))).abs() < 1.5);
+        assert!(call.segments.iter().all(|s| call.segment_in_meeting(s)));
+        assert_eq!(all.iter().filter(|m| !m.has_meeting_context()).flat_map(|m| &m.segments).filter(|s| s.track == Track::Sys).count(), 1);
+    }
+
+    #[test]
+    fn a_call_spread_over_several_process_trees_still_records_the_other_side() {
+        let mut r = session_rig();
+        let t0 = r.start();
+        activity(&mut r, t0 + 3.0, vec![session("zoom.exe", 9, true, true), session("zoom.exe", 20, false, true)]);
+        assert_eq!(r.host.started().last(), Some(&Source::Loopback));
+        r.play(false, t0 + 3.0, 2.0, true);
+        r.rec.shutdown();
+        assert_eq!(r.host.process_starts.load(Ordering::SeqCst), 0);
+        let all = r.conversations();
+        assert_eq!(all.len(), 1);
+        assert!(all[0].has_timed_meeting());
+        assert!(all[0].segments.iter().any(|s| s.track == Track::Sys && all[0].segment_in_meeting(s)));
+    }
+
+    #[test]
+    fn failed_process_activation_falls_back_once_even_after_an_output_change() {
+        let mut r = session_rig();
+        let t0 = r.start();
+        r.host.fail_process.store(true, Ordering::SeqCst);
+        activity(&mut r, t0 + 3.0, vec![session("zoom.exe", 9, true, true)]);
+        assert_eq!(r.host.started().last(), Some(&Source::Loopback));
+        let end = r.play(false, t0 + 3.0, 2.0, true);
+        r.play(false, end, 1.0, false);
+        *r.host.output.lock().unwrap() = Some("out2".into());
+        r.rec.handle(Msg::DevicesChanged);
+        r.tick_at(end + 2.0);
+        r.rec.shutdown();
+        assert_eq!(r.host.process_starts.load(Ordering::SeqCst), 1);
+        let all = r.conversations();
+        assert_eq!(all.len(), 1);
+        assert!(all[0].has_timed_meeting());
+        assert!(all[0].segments.iter().any(|s| s.track == Track::Sys));
+    }
+
     #[test]
     fn meeting_apps_using_the_microphone_are_written_to_the_conversation() {
         let mut r = rig();
@@ -1395,7 +2095,40 @@ mod tests {
     }
 
     #[test]
-    fn privacy_block_and_ten_silent_minutes_are_reported_as_microphone_issues() {
+    fn talk_before_during_and_after_a_call_is_three_recordings_without_losing_a_sample() {
+        let mut r = rig();
+        let t0 = r.start();
+        // One sentence runs into the call: the part before it belongs to the daily recording.
+        let t = r.play(true, t0, 6.0, true);
+        *r.probe.apps.lock().unwrap() = vec!["zoom.exe".into()];
+        r.tick_at(t);
+        let t = r.play(true, t, 3.0, true);
+        let t = r.play(true, t, 1.0, false);
+        let t = r.play(false, t, 2.0, true);
+        let t = r.play(false, t, 1.0, false);
+        r.probe.apps.lock().unwrap().clear();
+        r.tick_at(t);
+        let t = r.play(true, t + 5.0, 2.0, true);
+        r.play(true, t, 1.0, false);
+        r.paused.store(true, Ordering::SeqCst);
+        r.rec.tick();
+
+        let all = r.conversations();
+        assert_eq!(all.iter().map(|m| m.meeting_apps.len()).collect::<Vec<_>>(), [0, 1, 0], "{all:?}");
+        assert!(all.iter().all(|m| m.status == AudioStatus::Closed && m.meeting_periods.is_some()));
+        let tracks = all[1].segments.iter().map(|s| s.track).collect::<Vec<_>>();
+        assert_eq!(tracks, [Track::Mic, Track::Sys]);
+        // The call starts two seconds before it was first seen, at the same sample where the daily part ends.
+        let (daily, call) = (&all[0].segments[0], &all[1].segments[0]);
+        let cut = (t0 + 4.0) * 1_000_000.0;
+        assert!((call.sample_start_us.unwrap() as f64 - cut).abs() <= 100_000.0, "{daily:?} {call:?}");
+        let store = AudioStore::open(r.dir.path()).unwrap();
+        let frames = store.read_segment(&all[0], &daily.file).unwrap().len() as i64;
+        assert!((daily.sample_start_us.unwrap() + frames * 125 / 2 - call.sample_start_us.unwrap()).abs() <= 1);
+    }
+
+    #[test]
+    fn a_privacy_block_is_an_interruption_and_ten_quiet_minutes_are_only_a_hint() {
         let mut r = rig();
         let t0 = r.start();
         assert!(r.rec.snapshot().mic_issue.is_none());
@@ -1419,7 +2152,8 @@ mod tests {
         }
         r.pump();
         r.rec.tick();
-        assert_eq!(r.rec.snapshot().mic_issue.as_deref(), Some("silent"));
+        assert_eq!(r.rec.snapshot().mic_issue.as_deref(), Some("quiet"));
+        assert_eq!(r.rec.snapshot().mic_report.phase, "receiving");
         // a normal-level sound clears it
         sink.frames(t, vec![0.05; 1600]);
         r.pump();
@@ -1427,48 +2161,182 @@ mod tests {
         assert!(r.rec.snapshot().mic_issue.is_none());
     }
 
-    #[test]
-    fn a_microphone_that_delivers_no_frames_at_all_counts_as_silent() {
-        let mut r = rig();
-        let t0 = r.start();
-        r.tick_at(t0 + 400.0);
-        assert!(r.rec.snapshot().mic_issue.is_none());
-        r.tick_at(t0 + 601.0);
-        assert_eq!(r.rec.snapshot().mic_issue.as_deref(), Some("silent"));
+    fn opened(r: &Rig, mic: bool) -> usize {
+        r.host.started().iter().filter(|source| matches!(source, Source::Microphone(_)) == mic).count()
     }
 
     #[test]
-    fn auto_microphone_avoids_bluetooth_and_follows_device_changes() {
+    fn a_microphone_that_stops_sending_is_opened_again_within_seconds() {
+        let mut r = rig();
+        let t0 = r.start();
+        let last = r.play(true, t0, 2.0, false);
+        r.tick_at(last + 4.0);
+        assert_eq!((opened(&r, true), r.rec.snapshot().mic_failure), (1, None));
+        r.tick_at(last + 5.0);
+        let snap = r.rec.snapshot();
+        assert_eq!((snap.mic_failure.as_deref(), snap.mic_report.interrupted_at), (Some("stalled"), Some(iso(last))));
+        assert_eq!(snap.state, "recording", "system sound goes on");
+        r.tick_at(last + 6.0);
+        assert_eq!(opened(&r, true), 2);
+        assert_eq!(r.rec.snapshot().mic_report.phase, "interrupted", "open, but nothing arrived yet");
+        // Still nothing: the next attempts come after 2, 4, 8 … seconds.
+        r.tick_at(last + 11.0);
+        r.tick_at(last + 12.0);
+        assert_eq!(opened(&r, true), 2);
+        r.tick_at(last + 13.0);
+        assert_eq!(opened(&r, true), 3);
+        r.play(true, last + 13.0, 0.5, false);
+        let report = r.rec.snapshot().mic_report;
+        assert_eq!((report.phase, report.interrupted_at), ("receiving", Some(iso(last))));
+        assert!(report.recovered_at.is_some());
+        // Samples that wait in the queue say that the recorder was busy, not that the microphone broke.
+        r.clock.set(last + 30.0);
+        r.host.sink(true).frames(last + 14.0, vec![0.0005; 1600]);
+        r.rec.tick();
+        assert_eq!(opened(&r, true), 3);
+    }
+
+    #[test]
+    fn missing_system_sound_matters_only_while_something_plays() {
+        let mut r = rig();
+        let t0 = r.start();
+        for second in 1..=60 {
+            r.host.sink(true).frames(t0 + f64::from(second) - 0.1, vec![0.0005; 1600]);
+            r.tick_at(t0 + f64::from(second));
+        }
+        assert_eq!((opened(&r, false), r.rec.snapshot().sys_report.phase), (1, "idle"));
+        r.host.sounding.store(true, Ordering::SeqCst);
+        let mut noticed = None;
+        for second in 61..=75 {
+            r.host.sink(true).frames(t0 + f64::from(second) - 0.1, vec![0.0005; 1600]);
+            r.tick_at(t0 + f64::from(second));
+            if r.rec.snapshot().sys_failure.as_deref() == Some("stalled") {
+                noticed.get_or_insert(second);
+            }
+        }
+        assert!(noticed.is_some_and(|second| second <= 70), "{noticed:?}");
+        assert!(opened(&r, false) > 1);
+        assert_eq!(r.rec.snapshot().sys_report.phase, "interrupted");
+        // The player stopped. With the loopback open again, nothing can be missing any more.
+        r.host.sounding.store(false, Ordering::SeqCst);
+        for second in 76..=100 {
+            r.host.sink(true).frames(t0 + f64::from(second) - 0.1, vec![0.0005; 1600]);
+            r.tick_at(t0 + f64::from(second));
+        }
+        let report = r.rec.snapshot().sys_report;
+        assert!(report.phase == "idle" && report.recovered_at.is_some(), "{report:?}");
+        assert_eq!(opened(&r, true), 1);
+    }
+
+    #[test]
+    fn pure_zeros_reopen_the_microphone_once_per_run_and_warn_after_fifteen_seconds_as_on_the_mac() {
+        let mut r = rig();
+        let mut t = r.start();
+        let mut zeros = |r: &mut Rig, seconds: u32| {
+            for _ in 0..seconds {
+                r.host.sink(true).frames(t, vec![0.0; 1600]);
+                t += 1.0;
+                r.tick_at(t);
+            }
+            t
+        };
+        zeros(&mut r, 14);
+        assert_eq!((opened(&r, true), r.rec.snapshot().mic_issue), (1, None), "a moment of zeros is no problem yet");
+        zeros(&mut r, 2);
+        let snap = r.rec.snapshot();
+        assert_eq!(opened(&r, true), 2);
+        assert_eq!((snap.mic_issue.as_deref(), snap.mic_report.reason.as_deref()), (Some("silent"), Some("silent")));
+        let at = zeros(&mut r, 120);
+        assert_eq!((opened(&r, true), r.rec.snapshot().mic_issue.as_deref()), (2, Some("silent")), "no retry loop while muted");
+        r.play(true, at, 1.0, false);
+        assert_eq!((r.rec.snapshot().mic_issue, r.rec.snapshot().mic_report.phase), (None, "receiving"));
+        let mut t = at + 1.0;
+        for _ in 0..16 {
+            r.host.sink(true).frames(t, vec![0.0; 1600]);
+            t += 1.0;
+            r.tick_at(t);
+        }
+        assert_eq!((opened(&r, true), r.rec.snapshot().mic_issue.as_deref()), (3, Some("silent")), "a new run of zeros gets its own attempt");
+    }
+
+    #[test]
+    fn sleep_saves_what_was_said_and_waking_up_opens_both_inputs_anew() {
+        let mut r = rig();
+        let t0 = r.start();
+        let end = r.play(true, t0, 3.0, true);
+        r.rec.handle(Msg::Sleep(true));
+        assert!(!r.rec.is_active());
+        let all = r.conversations();
+        assert_eq!((all.len(), all[0].status), (1, AudioStatus::Closed));
+        r.clock.set(end + 8.0 * 3600.0);
+        r.rec.handle(Msg::Sleep(false));
+        assert_eq!((opened(&r, true), opened(&r, false)), (2, 2));
+        assert_eq!(r.rec.snapshot().mic_report.interrupted_at, None);
+
+        // Without the notice before sleeping, both inputs may be dead afterwards.
+        r.play(true, r.clock.now(), 1.0, true);
+        r.clock.set(end + 10.0 * 3600.0);
+        r.rec.handle(Msg::Sleep(false));
+        assert_eq!((opened(&r, true), r.conversations().len()), (3, 2));
+        // Without the one afterwards, recording goes on by itself after a few seconds awake.
+        r.rec.handle(Msg::Sleep(true));
+        let awake = end + 20.0 * 3600.0;
+        for second in 0..5 {
+            r.tick_at(awake + f64::from(second));
+        }
+        assert!(!r.rec.is_active());
+        for second in 5..12 {
+            r.tick_at(awake + f64::from(second));
+        }
+        assert!(r.rec.is_active());
+    }
+
+    #[test]
+    fn desktop_default_avoids_bluetooth_and_follows_device_changes() {
         let mut r = rig();
         *r.host.devices.lock().unwrap() =
-            (vec![mic("bt", "Headset (Hands-Free)", true), mic("m1", "Array Microphone", false)], Some("bt".into()));
+            (vec![mic("bt", "Headset (Hands-Free)", true, false), mic("m1", "Wired Microphone", false, false)], Some("bt".into()));
         let t0 = r.start();
-        assert_eq!(r.rec.snapshot().mic_device.as_deref(), Some("Array Microphone"), "default is Bluetooth: use the other microphone");
+        assert_eq!(r.rec.snapshot().mic_device.as_deref(), Some("Wired Microphone"), "default is Bluetooth: use the other microphone");
 
         // the Bluetooth headset is unplugged and a USB microphone becomes the default
-        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array Microphone", false), mic("usb", "USB Mic", false)], Some("usb".into()));
+        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Wired Microphone", false, false), mic("usb", "USB Mic", false, false)], Some("usb".into()));
         r.rec.handle(Msg::DevicesChanged);
         r.tick_at(t0 + 0.2); // bursts are debounced
-        assert_eq!(r.rec.snapshot().mic_device.as_deref(), Some("Array Microphone"));
+        assert_eq!(r.rec.snapshot().mic_device.as_deref(), Some("Wired Microphone"));
         r.tick_at(t0 + 1.5);
         assert_eq!(r.rec.snapshot().mic_device.as_deref(), Some("USB Mic"));
         assert_eq!(r.host.stopped.load(Ordering::SeqCst), 1, "only the microphone track was rebuilt");
     }
 
     #[test]
+    fn builtin_microphone_keeps_recording_when_the_system_default_changes() {
+        let mut r = rig();
+        let t0 = r.start();
+        *r.host.devices.lock().unwrap() = (
+            vec![mic("m1", "Array Microphone", false, true), mic("usb", "USB Mic", false, false)],
+            Some("usb".into()),
+        );
+        r.rec.handle(Msg::DevicesChanged);
+        r.tick_at(t0 + 1.5);
+        assert_eq!(r.rec.snapshot().mic_device.as_deref(), Some("Array Microphone"));
+        assert_eq!(r.host.stopped.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn a_chosen_microphone_that_disappears_falls_back_and_comes_back() {
         let mut r = rig();
-        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false), mic("usb", "USB Mic", false)], Some("m1".into()));
+        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false, true), mic("usb", "USB Mic", false, false)], Some("m1".into()));
         *r.shared.microphone.lock().unwrap() = "usb".into();
         let t0 = r.start();
         assert_eq!(r.rec.snapshot().mic_device.as_deref(), Some("USB Mic"));
-        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false)], Some("m1".into()));
+        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false, true)], Some("m1".into()));
         r.rec.handle(Msg::DevicesChanged);
         r.tick_at(t0 + 2.0);
         let snap = r.rec.snapshot();
         assert_eq!(snap.mic_device.as_deref(), Some("Array"));
-        assert_eq!(snap.mic_notice.as_deref(), Some("disconnected"));
-        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false), mic("usb", "USB Mic", false)], Some("m1".into()));
+        assert_eq!(snap.mic_notice.as_deref(), Some("disconnected_using_builtin"));
+        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false, true), mic("usb", "USB Mic", false, false)], Some("m1".into()));
         r.rec.handle(Msg::DevicesChanged);
         r.tick_at(t0 + 4.0);
         r.tick_at(t0 + 6.0);
@@ -1479,7 +2347,7 @@ mod tests {
     #[test]
     fn changing_the_microphone_setting_rebuilds_only_that_track() {
         let mut r = rig();
-        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false), mic("usb", "USB Mic", false)], Some("m1".into()));
+        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false, true), mic("usb", "USB Mic", false, false)], Some("m1".into()));
         let t0 = r.start();
         *r.shared.microphone.lock().unwrap() = "usb".into();
         r.tick_at(t0 + 1.0);
@@ -1503,7 +2371,7 @@ mod tests {
     #[test]
     fn frames_of_a_replaced_capture_are_dropped() {
         let mut r = rig();
-        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false), mic("usb", "USB Mic", false)], Some("m1".into()));
+        *r.host.devices.lock().unwrap() = (vec![mic("m1", "Array", false, true), mic("usb", "USB Mic", false, false)], Some("m1".into()));
         let t0 = r.start();
         let old = r.host.sink(true);
         *r.shared.microphone.lock().unwrap() = "usb".into();
@@ -1539,37 +2407,94 @@ mod tests {
         r.pump();
         assert_eq!(r.rec.snapshot().sys_failure.as_deref(), Some("stream"));
         assert_eq!(r.rec.snapshot().state, "recording", "the microphone keeps running");
-        r.tick_at(t0 + 2.0);
+        r.tick_at(t0 + 0.5);
         assert_eq!(r.host.started().iter().filter(|s| **s == Source::Loopback).count(), 1);
-        r.tick_at(t0 + 6.0);
+        r.tick_at(t0 + 1.0);
         assert_eq!(r.host.started().iter().filter(|s| **s == Source::Loopback).count(), 2);
         assert!(r.rec.snapshot().sys_failure.is_none());
     }
 
     #[test]
-    fn a_crash_marker_keeps_recording_off_until_the_user_switches_it_on_again() {
+    fn microphone_interruption_ends_on_the_first_returned_buffer() {
         let mut r = rig();
-        std::fs::write(r.dir.path().join("audio-recording-starting"), b"starting\n").unwrap();
-        let (tx, rx) = channel();
-        let cfg = Config {
-            data_dir: r.dir.path().into(),
-            host: Arc::clone(&r.host) as Arc<dyn CaptureHost>,
-            vad: Arc::new(|| Ok(Box::new(FakeVad::new()) as Box<dyn VoiceDetector>)),
-            models: Arc::clone(&r.models) as Arc<dyn Models>,
-            probe: Arc::clone(&r.probe) as Arc<dyn SystemProbe>,
-            clock: r.clock.clock(),
-            on_change: Arc::new(|| {}),
-            on_closed: Arc::new(|| {}),
+        let at = r.start();
+        r.play(true, at, 0.6, true);
+        assert_eq!(r.rec.snapshot().mic_report.phase, "receiving");
+        assert!(r.rec.shared.live_level() > 0.0);
+        r.host.sink(true).failed(CaptureFailure::Stream);
+        r.pump();
+        let interrupted = r.rec.snapshot().mic_report;
+        assert_eq!(interrupted.phase, "interrupted");
+        assert_eq!(interrupted.reason.as_deref(), Some("stream"));
+        assert_eq!(r.rec.shared.live_level(), 0.0);
+        r.tick_at(at + 2.0);
+        assert_eq!(r.rec.snapshot().mic_report, interrupted);
+        r.play(true, at + 2.0, 0.6, false);
+        r.tick_at(at + 3.0);
+        let recovered = r.rec.snapshot().mic_report;
+        assert_eq!(recovered.phase, "receiving");
+        assert_eq!(recovered.interrupted_at, interrupted.interrupted_at);
+        assert!(recovered.recovered_at > interrupted.interrupted_at);
+        assert_eq!(r.rec.shared.live_level(), 0.0);
+        *r.rec.shared.live_level.lock().unwrap() = Some((std::time::Instant::now() - std::time::Duration::from_millis(500), 0.7));
+        assert_eq!(r.rec.shared.live_level(), 0.0);
+    }
+
+    #[test]
+    fn a_crash_while_one_input_opens_is_retried_once_and_never_stops_the_other() {
+        let mut r = rig();
+        let marker = r.dir.path().join("audio-recording-starting");
+        let restarted = |r: &mut Rig| {
+            let (tx, rx) = channel();
+            let cfg = Config {
+                data_dir: r.dir.path().into(),
+                host: Arc::clone(&r.host) as Arc<dyn CaptureHost>,
+                vad: Arc::new(|| Ok(Box::new(FakeVad::new()) as Box<dyn VoiceDetector>)),
+                models: Arc::clone(&r.models) as Arc<dyn Models>,
+                probe: Arc::clone(&r.probe) as Arc<dyn SystemProbe>,
+                clock: r.clock.clock(),
+                on_change: Arc::new(|| {}),
+                on_closed: Arc::new(|| {}),
+            };
+            r.rec = Recorder::new(cfg, Arc::clone(&r.shared), tx, rx, Arc::new(AtomicUsize::new(0)));
         };
-        r.rec = Recorder::new(cfg, Arc::clone(&r.shared), tx, rx, Arc::new(AtomicUsize::new(0)));
+        // What the marker says while the microphone opens decides what the next start may do.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (notes, path) = (Arc::clone(&seen), marker.clone());
+        *r.host.on_stop.lock().unwrap() = Some(Box::new(move |source, _| {
+            if matches!(source, Source::Microphone(_)) {
+                notes.lock().unwrap().push(std::fs::read_to_string(&path).unwrap());
+            }
+            None
+        }));
+        restarted(&mut r);
+        r.rec.tick();
+        std::fs::write(&marker, "starting\n").unwrap();
+        restarted(&mut r);
+        r.rec.tick();
+        assert_eq!(*seen.lock().unwrap(), ["starting\n", "retrying\n"]);
+        assert_eq!((opened(&r, true), opened(&r, false), marker.exists()), (2, 2, false));
+
+        // It crashed again.
+        std::fs::write(&marker, "retrying\n").unwrap();
+        restarted(&mut r);
+        let t0 = r.start();
+        for second in 1..=200 {
+            r.tick_at(t0 + f64::from(second));
+        }
+        let snap = r.rec.snapshot();
+        assert_eq!((snap.state.as_str(), opened(&r, true)), ("recording", 2));
+        assert_eq!((snap.mic_report.phase, snap.mic_report.reason.as_deref(), snap.sys_report.phase), ("interrupted", Some("start_blocked"), "idle"));
+        r.shared.manual_retry.store(true, Ordering::SeqCst);
+        r.tick_at(t0 + 201.0);
+        assert_eq!((opened(&r, true), marker.exists()), (3, false));
+
+        std::fs::write(&marker, "retrying\n").unwrap();
+        std::fs::write(r.dir.path().join("audio-system-starting"), "retrying\n").unwrap();
+        restarted(&mut r);
         r.rec.tick();
         let snap = r.rec.snapshot();
         assert_eq!((snap.state.as_str(), snap.failure.as_deref()), ("failed", Some("start_blocked")));
-        assert!(r.host.started().is_empty());
-        r.shared.manual_retry.store(true, Ordering::SeqCst);
-        r.tick_at(r.clock.now() + 1.0);
-        assert_eq!(r.rec.snapshot().state, "recording");
-        assert!(!r.dir.path().join("audio-recording-starting").exists());
     }
 
     #[test]
@@ -1585,11 +2510,11 @@ mod tests {
         let snap = r.rec.snapshot();
         assert_eq!((snap.state.as_str(), snap.failure.as_deref()), ("failed", Some("library_missing")));
         assert!(r.host.started().is_empty());
-        let after_first = attempts.load(Ordering::SeqCst);
-        r.tick_at(t0 + 10.0);
-        assert_eq!(attempts.load(Ordering::SeqCst), after_first, "no retry storm");
-        r.tick_at(t0 + 70.0);
-        assert!(attempts.load(Ordering::SeqCst) > after_first);
+        for second in 1..=600 {
+            r.tick_at(t0 + f64::from(second));
+        }
+        let tried = attempts.load(Ordering::SeqCst) / 2;
+        assert!((14..=17).contains(&tried), "after 1, 2, 4 … and then every 60 seconds, not {tried} times");
     }
 
     #[test]
@@ -1599,16 +2524,16 @@ mod tests {
         let start = r.start();
         assert_eq!(r.rec.snapshot().state, "failed");
         r.rec.cfg.vad = Arc::new(|| Ok(Box::new(FakeVad::new()) as Box<dyn VoiceDetector>));
-        r.tick_at(start + 1.0);
+        r.tick_at(start + 0.4);
         assert!(r.host.started().is_empty());
         r.shared.enabled.store(false, Ordering::SeqCst);
-        r.tick_at(start + 2.0);
+        r.tick_at(start + 0.5);
         r.shared.enabled.store(true, Ordering::SeqCst);
         r.shared.manual_retry.store(true, Ordering::SeqCst);
-        r.tick_at(start + 3.0);
+        r.tick_at(start + 0.6);
         assert_eq!(r.host.started().len(), 2);
         r.shared.manual_retry.store(true, Ordering::SeqCst);
-        r.tick_at(start + 4.0);
+        r.tick_at(start + 2.0);
         assert_eq!(r.host.started().len(), 2, "active tracks must not be started again");
     }
 
@@ -1621,13 +2546,13 @@ mod tests {
         assert_eq!(r.rec.snapshot().state, "failed");
         r.host.fail_loopback.store(false, Ordering::SeqCst);
         r.host.fail_mic.store(false, Ordering::SeqCst);
-        r.tick_at(start + 1.0);
+        r.tick_at(start + 0.4);
         assert_eq!(r.rec.snapshot().state, "failed");
         r.shared.enabled.store(false, Ordering::SeqCst);
-        r.tick_at(start + 2.0);
+        r.tick_at(start + 0.5);
         r.shared.enabled.store(true, Ordering::SeqCst);
         r.shared.manual_retry.store(true, Ordering::SeqCst);
-        r.tick_at(start + 3.0);
+        r.tick_at(start + 0.6);
         assert_eq!(r.rec.snapshot().state, "recording");
         assert_eq!(r.host.started().len(), 2);
     }
@@ -1771,7 +2696,7 @@ mod tests {
     fn tail_frames_are_saved_when_switching_microphones() {
         let mut r = rig();
         *r.host.devices.lock().unwrap() =
-            (vec![mic("m1", "Array", false), mic("usb", "USB Mic", false)], Some("m1".into()));
+            (vec![mic("m1", "Array", false, true), mic("usb", "USB Mic", false, false)], Some("m1".into()));
         let t0 = r.clock.now();
         *r.host.on_stop.lock().unwrap() = Some(Box::new(move |source, sink| {
             if matches!(source, Source::Microphone(id) if id == "m1") {
@@ -1806,6 +2731,8 @@ mod tests {
     fn interleaved_tracks_do_not_split_conversation_when_other_track_bridges_the_gap() {
         let mut r = rig();
         let t0 = r.start();
+        // The quiet samples a microphone sends all the time are left out here.
+        r.rec.mic.as_mut().unwrap().received = Some(f64::INFINITY);
         // Segment 1 ends around t0 + 3.0 (say reference t = 0).
         let t = r.play(false, t0, 2.0, true);
         let end1 = r.play(false, t, 1.0, false);
@@ -1837,7 +2764,7 @@ mod tests {
         let t0 = r.start();
         let t = r.play(false, t0, 2.0, true);
         r.play(false, t, 1.0, false);
-        let first_end = r.rec.boundary.last_speech_end().unwrap();
+        let first_end = r.rec.open[&Scope::Daily].boundary.last_speech_end().unwrap();
 
         // System VAD confirms just before +60.6 s, with an estimated segment start
         // just after +60.3 s. Its longer segment is still active when the mic is saved.
@@ -1881,6 +2808,44 @@ mod tests {
         assert_eq!(all[0].status, AudioStatus::Closed);
         assert_eq!(all[1].status, AudioStatus::Open);
         assert_eq!(all[1].segments.len(), 2);
+    }
+
+    #[test]
+    fn recording_and_microphone_permission_control_the_persistent_relisten_gate() {
+        let mut r = rig();
+        let now = r.start();
+        let store = AudioStore::open(r.dir.path()).unwrap();
+        assert!(store.allows_relisten());
+        r.shared.enabled.store(false, Ordering::SeqCst);
+        r.tick_at(now + 1.0);
+        assert!(!store.allows_relisten());
+        r.shared.enabled.store(true, Ordering::SeqCst);
+        r.probe.blocked.store(true, Ordering::SeqCst);
+        r.tick_at(now + 31.0);
+        assert!(!store.allows_relisten());
+        r.probe.blocked.store(false, Ordering::SeqCst);
+        r.tick_at(now + 62.0);
+        assert!(store.allows_relisten());
+    }
+
+    #[test]
+    fn maintenance_failures_remain_visible_even_while_audio_is_recording() {
+        let mut r = rig();
+        r.host.fail_watch.store(true, Ordering::Relaxed);
+        let now = r.start();
+        r.shared.sync_cleanup_failed.store(true, Ordering::Relaxed);
+        r.shared.worker_launch_failed.store(true, Ordering::Relaxed);
+        std::fs::create_dir(&r.rec.mic_input.guard.marker).unwrap();
+        r.shared.manual_retry.store(true, Ordering::SeqCst);
+        r.tick_at(now + 1.0);
+        assert_eq!(r.rec.snapshot().state, "recording");
+        assert_eq!(r.rec.snapshot().maintenance_failures, ["worker_launch_failed", "guard_clear_failed", "device_watch_failed", "sync_cleanup_failed"]);
+        let audio_root = r.rec.store.as_ref().unwrap().root().to_owned();
+        std::fs::rename(&audio_root, r.dir.path().join("fixture-offline")).unwrap();
+        std::fs::write(audio_root, b"not a directory").unwrap();
+        r.rec.refresh_inventory(now + 2.0);
+        r.rec.publish(now + 2.0);
+        assert!(r.rec.snapshot().maintenance_failures.contains(&"inventory_failed"));
     }
 
     #[test]
@@ -1987,7 +2952,7 @@ mod tests {
         let speech_seconds = speech.len() as f64 / 16_000.0;
         let kept = total as f64 / 16_000.0;
         assert!(kept > speech_seconds * 0.6 && kept < speech_seconds + 1.5, "kept {kept:.1} of {speech_seconds:.1} s");
-        assert_eq!(meta.t_end.as_deref().and_then(logic::parse_time), Some(last_end));
+        assert_eq!(meta.t_end.as_deref().and_then(logic::parse_time), Some(last_end.floor()));
         eprintln!("mic WAV: {} segments, {kept:.1} s kept of {speech_seconds:.1} s of speech, t_end ok", meta.segments.len());
     }
 }

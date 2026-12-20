@@ -1,5 +1,6 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { requireWritableHistory } from "./history-access.ts";
 import { randomBytes } from "node:crypto";
 import { SecretError, openSecretStore, type OpenSecretStoreOptions, type SecretStore } from "./secrets/index.ts";
 import { dataDirOf, hubModeOf, resolveLanPort, resolvePort, resolveTimezone, type HubMode } from "./hub-json.ts";
@@ -22,6 +23,7 @@ export function loadConfig(
   options?: Pick<OpenSecretStoreOptions, "platform" | "runDpapi">,
 ): HubConfig {
   const dataDir = dataDirOf(env, options?.platform);
+  requireWritableHistory(dataDir);
   const mode = hubModeOf(env, options?.platform);
   const { port } = resolvePort(env, dataDir);
   const lanPort = resolveLanPort(dataDir, env);

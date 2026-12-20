@@ -5,6 +5,7 @@
 use crate::audio::logic::AudioStatus;
 use crate::audio::recorder::Shared;
 use crate::audio::store::{AudioStore, MetaCache};
+use crate::diagnostic_log::{self, Event};
 use crate::operation_trace::{
     self, Attrs, Context, Destination, ErrorCode, Journal, Operation, Outcome as TraceOutcome,
     RequestError, Status, Trace,
@@ -158,6 +159,12 @@ impl TranscribeState {
         self.wake.notify_one();
     }
 
+    pub(crate) fn reset_route(&self) {
+        *self.voiceprint.lock().unwrap() = None;
+        self.voice_changed.store(false, Ordering::SeqCst);
+        self.samples_requested.store(false, Ordering::SeqCst);
+    }
+
     /// The user just answered "is this your voice?": look again now.
     pub fn nudge(&self) {
         self.wake.notify_one();
@@ -210,16 +217,26 @@ impl TranscribeState {
 /// What is on disk.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Inventory {
+    /// Transcribed without knowing the user's voice, or ready for it.
     pub closed: bool,
     pub waiting_me: bool,
     pub retryable_failed: bool,
+    pub relisten_due: bool,
+    pub registration_pending: bool,
+    /// Meetings saved before the user's voice was confirmed.
+    pub owner_pending: bool,
 }
 
-pub fn inventory_of(metas: &[crate::audio::logic::AudioMetadata]) -> Inventory {
+/// `device`: what this computer is called at the backend in use. What was transcribed for another one waits for it.
+pub fn inventory_of(metas: &[crate::audio::logic::AudioMetadata], device: Option<&str>, now: f64) -> Inventory {
+    let done = || metas.iter().filter(|m| m.status == AudioStatus::Done && m.transcript_device.as_deref().is_none_or(|own| Some(own) == device));
     Inventory {
-        closed: metas.iter().any(|m| m.status == AudioStatus::Closed),
+        closed: metas.iter().any(|m| m.status == AudioStatus::Closed || (m.status == AudioStatus::WaitingMe && m.has_meeting_context())),
         waiting_me: metas.iter().any(|m| m.status == AudioStatus::WaitingMe),
         retryable_failed: metas.iter().any(|m| m.status == AudioStatus::Failed && m.attempts.unwrap_or(0) < 3),
+        registration_pending: done().any(|m| m.removing_original_audio != Some(true) && m.cut_registration_pending == Some(true)),
+        relisten_due: done().any(|m| m.removing_original_audio != Some(true) && m.relisten.as_ref().is_some_and(|index| index.due(now))),
+        owner_pending: done().any(|m| m.owner_pending == Some(true)),
     }
 }
 
@@ -232,7 +249,6 @@ pub struct Timing {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Situation {
-    pub paused: bool,
     pub running: bool,
     pub models_ready: bool,
     pub voice_changed: bool,
@@ -244,9 +260,10 @@ pub struct Situation {
 /// The Mac's rules: a new voiceprint runs now; a closed conversation runs now (the Mac measured half an hour of
 /// audio at 40 s, so the old 10-minute wait only delayed things); the rest — failed retries, open sample requests —
 /// waits for 10 minutes since the last run. After a crash nothing runs for 10 minutes. Besides, a conversation that
-/// still waits for "me" while a voiceprint exists is retried on the slow clock.
+/// still waits for "me" while a voiceprint exists is retried on the slow clock. Pausing stops the recording only: what
+/// was said before is still written down.
 pub fn should_run(s: &Situation, t: &Timing, now: f64) -> bool {
-    if s.paused || s.running || !s.models_ready || t.failed_launch_at.is_some_and(|at| now - at < LAUNCH_PAUSE) {
+    if s.running || !s.models_ready || t.failed_launch_at.is_some_and(|at| now - at < LAUNCH_PAUSE) {
         return false;
     }
     if s.voice_changed {
@@ -258,7 +275,8 @@ pub fn should_run(s: &Situation, t: &Timing, now: f64) -> bool {
     if t.last_run.is_some_and(|at| now - at < MIN_INTERVAL) {
         return false;
     }
-    s.samples_requested || s.inventory.retryable_failed || (s.has_voiceprint && s.inventory.waiting_me)
+    s.samples_requested || s.inventory.retryable_failed || s.inventory.relisten_due || s.inventory.registration_pending
+        || (s.has_voiceprint && (s.inventory.waiting_me || s.inventory.owner_pending))
 }
 
 pub struct LauncherContext {
@@ -270,6 +288,7 @@ pub struct LauncherContext {
     /// Asks the sync task to run (it acts on deletions after the worker is gone).
     pub sync_wake: Arc<Notify>,
     pub(crate) journal: Arc<Journal>,
+    pub(crate) speech_models: Option<Arc<crate::audio::models::BunModels>>,
 }
 
 fn now() -> f64 {
@@ -282,15 +301,11 @@ pub fn models_ready(data_dir: &Path) -> bool {
 }
 
 fn open_store(ctx: &LauncherContext) -> Option<Arc<AudioStore>> {
-    if let Some(store) = ctx.shared.store.lock().unwrap().clone() {
-        return Some(store);
+    let root = AudioStore::active_root(&ctx.data_dir).ok()?;
+    if let Some(store) = ctx.shared.store.lock().unwrap().as_ref().filter(|store| store.root() == root) {
+        return Some(Arc::clone(store));
     }
-    if !ctx.data_dir.join("audio").is_dir() || !ctx.data_dir.join(crate::audio::store::KEY_FILE).is_file() {
-        return None;
-    }
-    let store = Arc::new(AudioStore::open(&ctx.data_dir).ok()?);
-    *ctx.shared.store.lock().unwrap() = Some(Arc::clone(&store));
-    Some(store)
+    AudioStore::open_existing_at(&ctx.data_dir, root).ok().flatten().map(Arc::new)
 }
 
 pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
@@ -298,14 +313,23 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
     let mut cache = MetaCache::default();
     let mut inventory = Inventory::default();
     let mut scanned_at = 0.0;
+    let mut previous_root = None;
     let mut was_external_running = false;
     let mut ready = ctx.ready_port.clone();
     loop {
         if *shutdown.borrow() {
             return;
         }
+        if ctx.shared.enabled.load(Ordering::SeqCst) && !ctx.shared.paused.load(Ordering::SeqCst) {
+            if let Some(models) = &ctx.speech_models {
+                models.prepare_music_if_needed();
+            }
+        }
+        let audio_job = ctx.remote.as_ref().and_then(|remote| remote.try_audio_job());
+        let route_ready = (ctx.remote.is_none() || audio_job.is_some())
+            && crate::device::switch::RemoteCoordinator::audio_can_start(&ctx.data_dir);
         let remote_session = if let Some(ref remote) = ctx.remote {
-            if remote.is_remote().await {
+            if route_ready && remote.is_remote().await {
                 match remote.session().await {
                     Some(s) if !s.is_frozen().await => Some(s),
                     _ => None,
@@ -321,9 +345,16 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
             None => false,
         };
         let port = if is_remote_mode { None } else { *ready.borrow() };
-        let has_backend = remote_session.is_some() || port.is_some();
+        let has_backend = route_ready && (remote_session.is_some() || port.is_some());
         if has_backend {
           if let Some(store) = open_store(&ctx) {
+            if previous_root.as_deref() != Some(store.root()) {
+                previous_root = Some(store.root().to_path_buf());
+                timing = Timing::default();
+                cache = MetaCache::default();
+                inventory = Inventory::default();
+                scanned_at = 0.0;
+            }
             let external_running = !ctx.state.cleanup_active.load(Ordering::SeqCst) && WorkerLock::is_locked(&ctx.data_dir);
             if was_external_running && !external_running {
                 // An orphaned worker from a previous collector exited: rescan and let cleanup run.
@@ -334,10 +365,24 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
 
             let force_scan = ctx.state.scan_needed.swap(false, Ordering::SeqCst);
             if force_scan || now() - scanned_at >= SCAN_EVERY || ctx.state.voice_changed.load(Ordering::SeqCst) {
+                let device = match &remote_session {
+                    Some(session) => Some(session.device_id().await),
+                    None => crate::config::read_device_id(&ctx.data_dir),
+                };
                 // The scan decrypts only metadata that changed; it runs off the async threads.
                 let job = Arc::clone(&store);
+                let state = Arc::clone(&ctx.state);
+                let data_dir = ctx.data_dir.clone();
                 let joined = tokio::task::spawn_blocking(move || {
-                    let result = job.conversations_cached(&mut cache).map(|scan| inventory_of(&scan.conversations));
+                    if !job.allows_relisten() {
+                        if let Some(_lease) = state.try_acquire_cleanup(Some(&data_dir)) {
+                            if job.clear_relisten_indices().is_err() { eprintln!("relisten_index_clear_failed"); }
+                        }
+                    }
+                    let result = job.conversations_cached(&mut cache).map(|mut scan| {
+                        scan.conversations.retain(|meta| !job.cut_fenced(meta));
+                        inventory_of(&scan.conversations, device.as_deref(), now())
+                    });
                     (cache, result)
                 })
                 .await;
@@ -353,13 +398,15 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
                 }
             }
             let situation = Situation {
-                paused: ctx.shared.paused.load(Ordering::SeqCst),
                 running: ctx.state.is_running() || external_running,
                 models_ready: models_ready(&ctx.data_dir),
                 voice_changed: ctx.state.voice_changed.load(Ordering::SeqCst),
                 has_voiceprint: ctx.state.voiceprint.lock().unwrap().is_some(),
                 samples_requested: ctx.state.samples_requested.load(Ordering::SeqCst),
-                inventory,
+                inventory: Inventory {
+                    relisten_due: inventory.relisten_due && ctx.shared.enabled.load(Ordering::SeqCst) && store.allows_relisten(),
+                    ..inventory
+                },
             };
             if should_run(&situation, &timing, now()) {
                 let run_guard = tokio::select! {
@@ -375,12 +422,14 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
                 } else {
                     ctx.state.voice_changed.store(false, Ordering::SeqCst);
                     timing.last_run = Some(now());
-                    let outcome = launch_for_destination(&ctx.data_dir, &ctx.journal, remote_session, port, &mut shutdown, None).await;
+                    let outcome = launch_for_destination(
+                        &ctx.data_dir, &ctx.journal, remote_session, port, &mut shutdown, None, &ctx.shared.worker_launch_failed,
+                    ).await;
                     drop(run_guard);
                     match outcome {
                         Outcome::Finished => {}
                         Outcome::Crashed | Outcome::TimedOut | Outcome::Cancelled => timing.crashed_at = Some(now()),
-                        Outcome::NotStarted | Outcome::RecoveryExpired | Outcome::RecoveryNoSpeech | Outcome::RecoveryUnconfirmedSelection => timing.failed_launch_at = Some(now()),
+                        Outcome::SpawnFailed | Outcome::NotStarted | Outcome::RecoveryExpired | Outcome::RecoveryNoSpeech | Outcome::RecoveryUnconfirmedSelection | Outcome::RefinementPartial => timing.failed_launch_at = Some(now()),
                     }
                     // What the run changed is on disk now: look again, and let the sync task delete what was waiting.
                     scanned_at = 0.0;
@@ -389,6 +438,7 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
             }
           }
         }
+        drop(audio_job);
         tokio::select! {
             _ = tokio::time::sleep(TICK) => {}
             _ = ctx.state.wake.notified() => {}
@@ -399,6 +449,7 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
 }
 
 enum Outcome {
+    SpawnFailed,
     Cancelled,
     TimedOut,
     Finished,
@@ -407,6 +458,7 @@ enum Outcome {
     RecoveryExpired,
     RecoveryNoSpeech,
     RecoveryUnconfirmedSelection,
+    RefinementPartial,
 }
 
 pub(crate) async fn launch_recovery(
@@ -416,17 +468,35 @@ pub(crate) async fn launch_recovery(
     port: Option<u16>,
     shutdown: &mut watch::Receiver<bool>,
     locator: &str,
+    launch_failed: &AtomicBool,
 ) -> Result<(), String> {
     if *shutdown.borrow() { return Err("recovery_unavailable".into()); }
-    let outcome = launch_for_destination(data_dir, journal, session, port, shutdown, Some(locator)).await;
+    let outcome = launch_for_destination(data_dir, journal, session, port, shutdown, Some(("--retry", locator)), launch_failed).await;
     match outcome {
         Outcome::Finished => Ok(()),
         Outcome::RecoveryExpired => Err("recovery_expired".into()),
         Outcome::RecoveryNoSpeech => Err("recovery_no_speech".into()),
         Outcome::RecoveryUnconfirmedSelection => Err("recovery_unconfirmed_selection".into()),
-        Outcome::Crashed | Outcome::NotStarted | Outcome::TimedOut | Outcome::Cancelled => {
+        Outcome::Crashed | Outcome::SpawnFailed | Outcome::NotStarted | Outcome::TimedOut | Outcome::Cancelled | Outcome::RefinementPartial => {
             Err("recovery_unavailable".into())
         }
+    }
+}
+
+pub(crate) async fn launch_refinement(
+    data_dir: &Path,
+    journal: &Arc<Journal>,
+    session: Option<Arc<crate::device::session::DeviceSession>>,
+    port: Option<u16>,
+    shutdown: &mut watch::Receiver<bool>,
+    selection: &str,
+    launch_failed: &AtomicBool,
+) -> Result<bool, &'static str> {
+    if *shutdown.borrow() { return Err("refinement_failed"); }
+    match launch_for_destination(data_dir, journal, session, port, shutdown, Some(("--refine", selection)), launch_failed).await {
+        Outcome::Finished => Ok(false),
+        Outcome::RefinementPartial => Ok(true),
+        _ => Err("refinement_failed"),
     }
 }
 
@@ -436,7 +506,8 @@ async fn launch_for_destination(
     session: Option<Arc<crate::device::session::DeviceSession>>,
     port: Option<u16>,
     shutdown: &mut watch::Receiver<bool>,
-    retry: Option<&str>,
+    request: Option<(&str, &str)>,
+    launch_failed: &AtomicBool,
 ) -> Outcome {
     let destination = match (session, port) {
         (Some(session), _) => Some(Destination::Remote(session)),
@@ -448,7 +519,7 @@ async fn launch_for_destination(
     };
     let trace = journal.start(destination.scope(data_dir).await, Operation::Transcribe);
     let started = std::time::Instant::now();
-    let outcome = launch_stdio(data_dir, destination, shutdown, retry, trace.as_ref()).await;
+    let outcome = launch_stdio(data_dir, destination, shutdown, request, trace.as_ref(), launch_failed).await;
     observe_worker(trace.as_ref(), &outcome, started);
     outcome
 }
@@ -461,10 +532,10 @@ fn observe_worker(trace: Option<&Trace>, outcome: &Outcome, started: std::time::
             Outcome::TimedOut => (TraceOutcome::Failed, Some(ErrorCode::Timeout)),
             Outcome::RecoveryExpired
             | Outcome::RecoveryNoSpeech
-            | Outcome::RecoveryUnconfirmedSelection => {
+            | Outcome::RecoveryUnconfirmedSelection | Outcome::RefinementPartial => {
                 (TraceOutcome::Failed, Some(ErrorCode::InvalidInput))
             }
-            Outcome::Crashed | Outcome::NotStarted => {
+            Outcome::Crashed | Outcome::SpawnFailed | Outcome::NotStarted => {
                 (TraceOutcome::Failed, Some(ErrorCode::Unknown))
             }
         };
@@ -485,10 +556,14 @@ async fn launch_stdio(
     data_dir: &Path,
     destination: Destination,
     shutdown: &mut watch::Receiver<bool>,
-    retry: Option<&str>,
+    request: Option<(&str, &str)>,
     trace: Option<&Trace>,
+    launch_failed: &AtomicBool,
 ) -> Outcome {
-    let Ok(exe) = std::env::current_exe() else { return Outcome::NotStarted };
+    let Ok(exe) = std::env::current_exe() else {
+        launch_failed.store(true, Ordering::Relaxed);
+        return Outcome::SpawnFailed;
+    };
     let device = destination.device().await;
     let mut command = tokio::process::Command::new(exe);
     command
@@ -499,18 +574,19 @@ async fn launch_stdio(
         .arg(&device)
         .arg("--transport")
         .arg("stdio")
+        .args(matches!(destination, Destination::Remote(_)).then_some(["--remote-delivery", "yes"]).into_iter().flatten())
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    if let Some(locator) = retry { command.args(["--retry", locator]); }
+    if let Some((flag, value)) = request { command.args([flag, value]); }
     #[cfg(windows)]
     {
         const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(BELOW_NORMAL_PRIORITY_CLASS | CREATE_NO_WINDOW);
     }
-    run_worker_process(command, data_dir, device, destination, shutdown, trace).await
+    run_worker_process(command, data_dir, device, destination, shutdown, trace, launch_failed).await
 }
 
 async fn run_worker_process(
@@ -520,9 +596,15 @@ async fn run_worker_process(
     destination: Destination,
     shutdown: &mut watch::Receiver<bool>,
     trace: Option<&Trace>,
+    launch_failed: &AtomicBool,
 ) -> Outcome {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let Ok(mut child) = command.spawn() else { return Outcome::NotStarted };
+    let started = command.spawn();
+    launch_failed.store(started.is_err(), Ordering::Relaxed);
+    let Ok(mut child) = started else {
+        diagnostic_log::record(data_dir, Event::AudioWorkerLaunchFailed);
+        return Outcome::SpawnFailed;
+    };
     if let Some(trace) = trace { trace.processing(); }
     let mut child_stdin = child.stdin.take();
     let child_stdout = child.stdout.take();
@@ -587,8 +669,11 @@ async fn run_worker_process(
         Some(10) => Outcome::RecoveryExpired,
         Some(11) => Outcome::RecoveryNoSpeech,
         Some(14) => Outcome::RecoveryUnconfirmedSelection,
-        Some(1) => Outcome::NotStarted,
-        _ => Outcome::Crashed,
+        Some(15) => Outcome::RefinementPartial,
+        code => {
+            diagnostic_log::record(data_dir, Event::AudioWorkerExit { status: code });
+            if code == Some(1) { Outcome::NotStarted } else { Outcome::Crashed }
+        }
     }
 }
 
@@ -603,7 +688,22 @@ async fn proxy_worker_request(
     object.remove("operation_context");
     let mut count = None;
     let path = match op {
-        "audio.sync" => "/v1/audio/sync".to_string(),
+        "audio.sync" => {
+            let mut path = "/v1/audio/sync".to_string();
+            let mut separator = '?';
+            for flag in ["conversation_relisten", "local_terms"] {
+                if object.get(flag).and_then(Value::as_i64) == Some(1) {
+                    path.push(separator);
+                    path.push_str(flag);
+                    path.push_str("=1");
+                    separator = '&';
+                } else { object.remove(flag); }
+            }
+            path
+        }
+        "conversation.relisten.members" => "/v1/audio/conversation-relisten/members".to_string(),
+        "conversation.relisten.set" => "/v1/audio/conversation-relisten".to_string(),
+        "audio.cut.register" => super::registration::PATH.to_string(),
         "audio.embeddings" => "/v1/audio/embeddings".to_string(),
         "audio.samples" => "/v1/audio/samples".to_string(),
         "audio.lines" => "/v1/audio/lines".to_string(),
@@ -631,7 +731,7 @@ async fn proxy_worker_request(
         }
         _ => return Err((403, "op_not_allowed")),
     };
-    let sending = op != "audio.sync";
+    let sending = !matches!(op, "audio.sync" | "conversation.relisten.members" | "audio.cut.register");
     if sending {
         Context::attach(trace.and_then(|trace| trace.sending(count)), &mut body);
     }
@@ -640,15 +740,24 @@ async fn proxy_worker_request(
     } else {
         60
     };
-    let (status, reply) = destination
-        .send(op, &path, body, Duration::from_secs(timeout))
-        .await
-        .map_err(|error| {
-            if let Some(trace) = trace {
-                trace.error(error.attrs());
-            }
-            (503, "network")
-        })?;
+    // The local transport normally adds a device field to audio operations.
+    // Registration takes the owner only from authenticated provenance.
+    let op = if op == "audio.cut.register" && matches!(destination, Destination::Local { .. }) { "cut.register" } else { op };
+    if let Destination::Remote(session) = destination {
+        if session.is_frozen().await { return Err((503, "remote_delivery_paused")); }
+    }
+    let (status, reply) = match destination.send(op, &path, body, Duration::from_secs(timeout)).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            if let Some(trace) = trace { trace.error(error.attrs()); }
+            let code = match destination {
+                Destination::Remote(session) if session.is_frozen().await => "remote_delivery_paused",
+                Destination::Remote(_) if matches!(error.error_code, ErrorCode::Network | ErrorCode::Timeout) => "remote_delivery_pending",
+                _ => "network",
+            };
+            return Err((503, code));
+        }
+    };
     if let Some(trace) = trace {
         if !(200..300).contains(&status) {
             trace.error(RequestError::http(status).attrs());
@@ -749,6 +858,12 @@ case "$reply" in *'"status":503'*) exit 1 ;; *) exit 2 ;; esac
         let (_shutdown, mut shutdown) = watch::channel(false);
         let started = std::time::Instant::now();
         let device = destination.device().await;
+        let launch_failed = AtomicBool::new(false);
+        let missing = tokio::process::Command::new(dir.path().join("missing-fixture-executable"));
+        let outcome = run_worker_process(missing, dir.path(), device.clone(), destination, &mut shutdown, None, &launch_failed).await;
+        assert!(matches!(outcome, Outcome::SpawnFailed));
+        assert!(launch_failed.load(Ordering::Relaxed));
+        let destination = Destination::local(dir.path(), port).unwrap();
         let outcome = run_worker_process(
             command,
             dir.path(),
@@ -756,8 +871,10 @@ case "$reply" in *'"status":503'*) exit 1 ;; *) exit 2 ;; esac
             destination,
             &mut shutdown,
             Some(&trace),
+            &launch_failed,
         )
         .await;
+        assert!(!launch_failed.load(Ordering::Relaxed));
         assert!(matches!(outcome, Outcome::NotStarted));
         observe_worker(Some(&trace), &outcome, started);
         server.await.unwrap();
@@ -772,7 +889,6 @@ case "$reply" in *'"status":503'*) exit 1 ;; *) exit 2 ;; esac
 
     fn idle() -> Situation {
         Situation {
-            paused: false,
             running: false,
             models_ready: true,
             voice_changed: false,
@@ -802,11 +918,10 @@ case "$reply" in *'"status":503'*) exit 1 ;; *) exit 2 ;; esac
     }
 
     #[test]
-    fn a_new_voiceprint_runs_now_but_never_while_paused_running_or_without_models() {
+    fn a_new_voiceprint_runs_now_but_never_while_running_or_without_models() {
         let s = Situation { voice_changed: true, has_voiceprint: true, ..idle() };
         let busy = Timing { last_run: Some(999.0), ..Default::default() };
         assert!(should_run(&s, &busy, 1000.0));
-        assert!(!should_run(&Situation { paused: true, ..s }, &busy, 1000.0));
         assert!(!should_run(&Situation { running: true, ..s }, &busy, 1000.0));
         assert!(!should_run(&Situation { models_ready: false, ..s }, &busy, 1000.0));
         assert!(!should_run(&s, &Timing { failed_launch_at: Some(980.0), ..Default::default() }, 1000.0));
@@ -818,13 +933,38 @@ case "$reply" in *'"status":503'*) exit 1 ;; *) exit 2 ;; esac
             Situation { samples_requested: true, ..idle() },
             Situation { inventory: Inventory { retryable_failed: true, ..Default::default() }, ..idle() },
             Situation { has_voiceprint: true, inventory: Inventory { waiting_me: true, ..Default::default() }, ..idle() },
+            Situation { has_voiceprint: true, inventory: Inventory { owner_pending: true, ..Default::default() }, ..idle() },
+            Situation { inventory: Inventory { relisten_due: true, ..Default::default() }, ..idle() },
         ] {
             assert!(!should_run(&s, &Timing { last_run: Some(900.0), ..Default::default() }, 1000.0));
             assert!(should_run(&s, &Timing { last_run: Some(900.0), ..Default::default() }, 1600.0));
             assert!(should_run(&s, &Timing::default(), 1000.0));
         }
         // Waiting for "me" while no voiceprint exists is not a reason: the question to the user comes first.
-        assert!(!should_run(&Situation { inventory: Inventory { waiting_me: true, ..Default::default() }, ..idle() }, &Timing::default(), 1000.0));
+        let unknown = Inventory { waiting_me: true, owner_pending: true, ..Default::default() };
+        assert!(!should_run(&Situation { inventory: unknown, ..idle() }, &Timing::default(), 1000.0));
+    }
+
+    #[test]
+    fn the_inventory_leaves_what_belongs_to_another_backend_alone() {
+        use crate::audio::logic::{AudioMetadata, AudioSegment, MeetingPeriod, Track};
+        let mut meeting = AudioMetadata::new(1_794_000_000.0);
+        meeting.status = AudioStatus::Done;
+        meeting.transcript_device = Some("win-home0001".into());
+        meeting.owner_pending = Some(true);
+        meeting.cut_registration_pending = Some(true);
+        let of = |metas: &[AudioMetadata], device| inventory_of(metas, device, 1_794_000_100.0);
+        let home = of(std::slice::from_ref(&meeting), Some("win-home0001"));
+        assert!(home.owner_pending && home.registration_pending);
+        assert_eq!(of(std::slice::from_ref(&meeting), Some("win-away0001")), Inventory::default());
+
+        // A meeting held back by an earlier version, which waited for the voice there too.
+        let mut waiting = AudioMetadata::new(1_794_000_000.0);
+        waiting.status = AudioStatus::WaitingMe;
+        assert!(!of(std::slice::from_ref(&waiting), None).closed);
+        waiting.segments.push(AudioSegment::new("mic-0001.enc".into(), Track::Mic, 1_794_000_000.0, 1_794_000_005.0, -20.0));
+        waiting.meeting_periods = Some(vec![MeetingPeriod { app: "zoom.exe".into(), start: 1_794_000_000.0, end: 1_794_000_009.0 }]);
+        assert!(of(std::slice::from_ref(&waiting), None).closed);
     }
 
     #[test]
@@ -966,6 +1106,7 @@ case "$reply" in *'"status":503'*) exit 1 ;; *) exit 2 ;; esac
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let ctx = LauncherContext {
+            speech_models: None,
             journal: Journal::new(dir.path().into()),
             data_dir: dir.path().to_path_buf(),
             ready_port,

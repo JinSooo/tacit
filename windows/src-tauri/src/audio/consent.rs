@@ -19,6 +19,10 @@ pub struct ConsentEntry {
 }
 
 impl ConsentEntry {
+    pub fn program(&self) -> &str {
+        self.leaf.rsplit(['#', '\\', '/']).next().unwrap_or(&self.leaf)
+    }
+
     pub fn in_use(&self) -> bool {
         self.start != 0 && self.stop == 0
     }
@@ -40,8 +44,7 @@ pub fn active_meeting_apps(
             let alive = if e.packaged {
                 is_package_running(&e.leaf.to_ascii_lowercase())
             } else {
-                let exe = e.leaf.to_ascii_lowercase();
-                is_program_running(exe.rsplit(['#', '\\', '/']).next().unwrap_or(&exe))
+                is_program_running(&e.program().to_ascii_lowercase())
             };
             alive.then(|| app.to_string())
         })
@@ -57,23 +60,27 @@ pub fn blocked_by(values: &[Option<String>], policy: Option<u32>) -> bool {
 }
 
 #[cfg(windows)]
-pub use platform::{microphone_blocked, microphone_entries, running_package_families, running_programs};
+pub use platform::{microphone_blocked, microphone_entries, running_package_families, running_programs, watch_microphone};
 
 #[cfg(windows)]
 mod platform {
     use super::ConsentEntry;
+    use crate::audio::host::Msg;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::{mpsc, Arc};
+    use std::thread::JoinHandle;
     use std::collections::HashSet;
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
-        KEY_READ, REG_DWORD, REG_QWORD, REG_SZ,
+        KEY_READ, REG_DWORD, REG_QWORD, REG_SZ, RegNotifyChangeKeyValue, REG_NOTIFY_CHANGE_NAME, REG_NOTIFY_CHANGE_LAST_SET,
     };
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::System::Threading::{CreateEventW, OpenProcess, SetEvent, WaitForMultipleObjects, INFINITE, PROCESS_QUERY_LIMITED_INFORMATION};
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -183,6 +190,63 @@ mod platform {
         let policy = Key::open(HKEY_LOCAL_MACHINE, r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy")
             .and_then(|k| k.dword("LetAppsAccessMicrophone"));
         super::blocked_by(&values, policy)
+    }
+
+    struct MicrophoneWatch {
+        stop: Arc<OwnedHandle>,
+        worker: Option<JoinHandle<()>>,
+    }
+
+    impl Drop for MicrophoneWatch {
+        fn drop(&mut self) {
+            unsafe { SetEvent(self.stop.as_raw_handle()) };
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+
+    fn event() -> std::io::Result<OwnedHandle> {
+        let handle = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    pub fn watch_microphone(tx: mpsc::Sender<Msg>) -> std::io::Result<Box<dyn Send>> {
+        let stop = Arc::new(event()?);
+        let changed = event()?;
+        let worker_stop = Arc::clone(&stop);
+        let (ready, started) = mpsc::channel();
+        let worker = std::thread::Builder::new().name("tacit-audio-activity".into()).spawn(move || {
+            let Some(key) = Key::open(HKEY_CURRENT_USER, CONSENT) else { return };
+            let arm = || unsafe {
+                RegNotifyChangeKeyValue(key.0, 1, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, changed.as_raw_handle(), 1)
+                    == ERROR_SUCCESS
+            };
+            if !arm() || ready.send(()).is_err() {
+                return;
+            }
+            let handles = [worker_stop.as_raw_handle(), changed.as_raw_handle()];
+            loop {
+                let wait = unsafe { WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, INFINITE) };
+                if wait == WAIT_OBJECT_0 {
+                    return;
+                }
+                // Rearm before waking the recorder, which reads the current state rather than individual changes.
+                if wait != WAIT_OBJECT_0 + 1 || !arm() {
+                    let _ = tx.send(Msg::MicrophoneWatchLost);
+                    return;
+                }
+                if tx.send(Msg::MicrophoneActivityChanged).is_err() {
+                    return;
+                }
+            }
+        })?;
+        let guard = MicrophoneWatch { stop, worker: Some(worker) };
+        started.recv().map_err(|_| std::io::Error::other("microphone activity watch unavailable"))?;
+        Ok(Box::new(guard))
     }
 
     /// Lower-case executable names of running processes.

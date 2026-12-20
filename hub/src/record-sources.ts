@@ -3,11 +3,11 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
-import { ANDROID_WECHAT_SOURCE, MAC_BROWSER_SOURCE, MAC_SCREEN_SOURCE, WINDOWS_AUDIO_SOURCE, WINDOWS_BROWSER_SOURCE, WINDOWS_SCREEN_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
+import { ANDROID_WECHAT_SOURCE, DESKTOP_AUDIO_SOURCES, MAC_BROWSER_SOURCE, MAC_SCREEN_SOURCE, WINDOWS_AUDIO_SOURCE, WINDOWS_BROWSER_SOURCE, WINDOWS_SCREEN_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import type { RecordContext } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 
-export { WECHAT_SOURCES, isWeChatSource } from "../../packages/record/desktop-sources.ts";
+export { DESKTOP_AUDIO_SOURCES, WECHAT_SOURCES, isWeChatSource } from "../../packages/record/desktop-sources.ts";
 
 const PLUGIN_SOURCE_PREFIX = "plugin.ext_";
 
@@ -46,7 +46,7 @@ export function deviceAllowsSource(platform: string, source: string): boolean {
   return platform === "mac" ? source.startsWith("mac.") : source === WINDOWS_SCREEN_SOURCE || source === WINDOWS_BROWSER_SOURCE || source === WINDOWS_AUDIO_SOURCE || source === WINDOWS_WECHAT_SOURCE;
 }
 
-export const AUDIO_SOURCES = new Set(["mac.audio", "android.audio", WINDOWS_AUDIO_SOURCE]);
+export const AUDIO_SOURCES = new Set([...DESKTOP_AUDIO_SOURCES, "android.audio"]);
 export const SKELETON_SOURCES = new Set([...SCREEN_SOURCES, ...BROWSER_SOURCES, "mac.app", "android.usage"]);
 
 // 模块内固定来源集合共用同一份 SQL 和 TypeScript 口径。
@@ -110,8 +110,8 @@ export function localAudioInstallation(hub: HubDB): Buffer | null {
   }
 }
 
-/** Only call from a verified same-host Mac ingest path. Existing rows and duplicates gain no provenance. */
-export function ingestLocalMacAudio<T>(hub: HubDB, device: string, ingest: () => T): T {
+/** Only call from a verified same-host ingest path. Existing rows and duplicates gain no provenance. */
+export function ingestLocalAudio<T>(hub: HubDB, device: string, ingest: () => T): T {
   const installation = localAudioInstallation(hub);
   if (!installation) return ingest();
   return receiptTransaction(hub.db, () => {
@@ -119,13 +119,14 @@ export function ingestLocalMacAudio<T>(hub: HubDB, device: string, ingest: () =>
     const result = ingest();
     hub.db.prepare(`INSERT INTO local_audio_capture(record_id,installation)
       SELECT r.id,? FROM record_ingest_seq i JOIN records r ON r.id=i.record_id
-      WHERE i.seq>? AND r.device=? AND r.source='mac.audio' AND r.corrects IS NULL
+      WHERE i.seq>? AND r.device=? AND r.source IN (${sourceList(DESKTOP_AUDIO_SOURCES)}) AND r.corrects IS NULL
         AND json_extract(r.capture,'$.method')='asr'`).run(installation, before, device);
     return result;
   });
 }
 
-export function isLocalMacAudio(hub: HubDB, roots: readonly string[]): boolean {
+/** True only when this installation recorded every root itself. */
+export function isLocalAudio(hub: HubDB, roots: readonly string[]): boolean {
   const installation = roots.length && localAudioInstallation(hub);
   return !!installation && !hub.db.prepare(`SELECT 1 FROM json_each(?) root
     LEFT JOIN local_audio_capture capture ON capture.record_id=root.value AND capture.installation=?

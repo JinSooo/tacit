@@ -1,7 +1,23 @@
-import { constants, openSync, closeSync, fstatSync, fchmodSync, readSync, writeFileSync, ftruncateSync, fsyncSync, lstatSync } from "node:fs";
+import { constants, openSync, closeSync, fstatSync, fchmodSync, readSync, writeFileSync, writeSync, ftruncateSync, fsyncSync, lstatSync, mkdirSync } from "node:fs";
 import { isSafeWindowsChild, replaceFile, unlinkFile } from "./file-operations.ts";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
+
+/**
+ * launchd writes the output of the Mac's background processes to their logs. On Windows nobody does, and the window
+ * that started them may close first, so each process keeps its own structured lines.
+ */
+export function appendLog(dataDir: string, name: "hub" | "distill", line: string): void {
+  const logs = join(dataDir, "logs"), path = join(logs, `${name}.log`);
+  try {
+    mkdirSync(logs, { recursive: true });
+    const fd = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+    try {
+      const own = process.platform !== "win32" || (isSafeWindowsChild(dataDir, logs) && isSafeWindowsChild(logs, path));
+      if (own && fstatSync(fd).isFile()) writeSync(fd, line + "\n");
+    } finally { closeSync(fd); }
+  } catch { /* A log that cannot be written must not stop the work it describes. */ }
+}
 
 /** launchd 持有活动日志 fd，因此采用 copy-truncate；不改名活动文件。 */
 export function rotateLog(path: string, limit = 5 * 1024 * 1024): boolean {

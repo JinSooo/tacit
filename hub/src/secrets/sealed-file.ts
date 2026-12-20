@@ -3,9 +3,10 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { replaceFile, removeFile, fullSync, syncDirectory } from "../file-operations.ts";
+import { windowsPathContains } from "../../../packages/platform/paths.ts";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { SecretError } from "./errors.ts";
-import { checkAccount, checkValue } from "./accounts.ts";
+import { checkAccount, checkValue, isKnownAccount } from "./accounts.ts";
 import type { SecretStore } from "./store.ts";
 
 export const SECRETS_FILE = "secrets.enc";
@@ -30,7 +31,8 @@ const canonical = (path: string): string => {
   try { return realpathSync.native(path); }
   catch { const parent = dirname(path); return parent === path ? path : join(canonical(parent), basename(path)); }
 };
-const inside = (parent: string, child: string) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
+const inside = (parent: string, child: string) => process.platform === "win32" ? windowsPathContains(parent, child)
+  : child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
 function parseRootKey(raw: Buffer): Buffer {
   const text = raw.toString("utf8").trim();
@@ -96,7 +98,8 @@ export function sealedFileStore(o: SealedFileOptions, rootKey?: Buffer): SecretS
       const map = new Map<string, string>();
       for (const [account, value] of Object.entries(parsed.entries)) {
         if (typeof value !== "string") throw 0;
-        checkAccount(account, backend);
+        // A newer release may have added entries. Keep them untouched, so going back does not lose every key.
+        if (isKnownAccount(account)) checkAccount(account, backend);
         map.set(account, value);
       }
       return map;
@@ -137,9 +140,14 @@ export function sealedFileStore(o: SealedFileOptions, rootKey?: Buffer): SecretS
     for (;;) {
       try { fd = openSync(lockFile, "wx", 0o600); break; }
       catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw new SecretError("secrets_write");
-        try { if (Date.now() - statSync(lockFile).mtimeMs > LOCK_STALE_MS) { removeFile(lockFile, { force: true }); continue; } } catch { continue; }
-        if (Date.now() >= deadline) throw new SecretError("secrets_locked");
+        const code = (error as NodeJS.ErrnoException).code ?? "";
+        // Windows reports a lock that its owner is deleting right now as a permission error.
+        const releasing = process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(code);
+        if (code !== "EEXIST" && !releasing) throw new SecretError("secrets_write");
+        try {
+          if (Date.now() - statSync(lockFile).mtimeMs > LOCK_STALE_MS) { removeFile(lockFile, { force: true }); continue; }
+        } catch { /* Released meanwhile, or a program still holds the stale file open. Both wait below. */ }
+        if (Date.now() >= deadline) throw new SecretError(releasing ? "secrets_write" : "secrets_locked");
         sleep(20);
       }
     }

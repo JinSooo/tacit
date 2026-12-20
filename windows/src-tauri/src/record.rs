@@ -255,6 +255,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_shared_record_keeps_every_field() {
+        let sample: serde_json::Value = serde_json::from_str(include_str!("../../../schema/fixtures/mac-record.json")).unwrap();
+        let record: Record = serde_json::from_value(sample.clone()).unwrap();
+        assert_eq!(serde_json::to_value(record).unwrap(), sample);
+    }
+
+    #[test]
     fn existing_media_without_an_expiry_still_omits_it() {
         let expected = serde_json::json!({ "path": "manual/picture.png", "kind": "image" });
         let mut with_null = expected.clone();

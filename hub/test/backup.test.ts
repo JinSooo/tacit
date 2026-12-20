@@ -163,5 +163,9 @@ test("rejects changed bundles and non-empty restore targets", () => {
     mkdirSync(target);
     writeFileSync(join(target, "existing"), "keep");
     expect(() => restoreBackup(bundle, target, key)).toThrow(expect.objectContaining({ code: "backup_target_not_empty" }));
+    // Windows opens the same folder under any letter case, so it must not be taken for another one.
+    if (process.platform === "win32") {
+      expect(() => restoreBackup(bundle, bundle.toUpperCase(), key)).toThrow(expect.objectContaining({ code: "backup_target_is_source" }));
+    }
   } finally { ctx.cleanup(); }
 });

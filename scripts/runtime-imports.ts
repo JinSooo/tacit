@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 const repo = resolve(import.meta.dir, "..");
 // Tests can exercise several applications together. The website is independently
 // built static HTML, so its browser scripts are a separate entry here.
-const roots = ["hub/src", "web/src", "plugins", "packages", "relay/src", "site/src/scripts"];
+const roots = ["hub/src", "web/src", "windows/src", "plugins", "packages", "relay/src", "site/src/scripts"];
 const loaders = {
   js: new Bun.Transpiler({ loader: "js" }),
   ts: new Bun.Transpiler({ loader: "ts" }),

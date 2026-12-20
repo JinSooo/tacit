@@ -19,8 +19,11 @@ const RULES: Rule[] = [
   { account: /^audio-key-hex$/, value: /^[0-9a-f]{32,128}$/, macOnly: true },
 ];
 
+const findRule = (account: string) => RULES.find(r => r.account.test(account));
+export const isKnownAccount = (account: string) => !!findRule(account);
+
 export function ruleOf(account: string): Rule {
-  const rule = typeof account === "string" ? RULES.find(r => r.account.test(account)) : undefined;
+  const rule = typeof account === "string" ? findRule(account) : undefined;
   if (!rule) throw new SecretError("invalid_account");
   return rule;
 }

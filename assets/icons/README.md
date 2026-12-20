@@ -18,6 +18,7 @@
 | `generated/master-1024.png` | 透明画布上的应用图标母版，1024px |
 | `generated/macos/` | ICNS 和完整的 1× / 2× iconset；应用构建也从同一 Swift 源生成 |
 | `generated/menubar/` | 记录中、暂停、缺权限的 18 / 36 / 54px 黑色 alpha 模板；Mac 运行时由系统着色 |
+| `../../windows/src-tauri/icons/` | Windows 程序、安装包与快捷方式共用的多尺寸 ICO、窗口 PNG，以及记录中、暂停、需处理和正在整理的托盘图标。托盘用暖白底，适配深浅两色任务栏 |
 | `generated/android/res/` | 五档密度的传统、圆形、自适应前景、单色主题和通知图标，以及 API 26 / 33 XML |
 | `generated/android/play-store-512.png` | 不透明商店图标 |
 | `../../../web/public/icons/` | PNG favicon、180px Apple touch、192 / 512px 普通和 maskable 图标 |

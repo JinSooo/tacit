@@ -12,6 +12,8 @@ const APP: &str = "com.tencent.xinWeChat";
 const SEEN_LIMIT: usize = 5000;
 const SEEN_EVICT_COUNT: usize = 1000;
 const RECENT_GROUP_LIMIT: usize = 2000;
+/// Screens are read every few seconds, so a misreading follows the previous read of the same message closely.
+const REPEAT_WINDOW_MS: i64 = 30_000;
 const OWN_SENDER_KEY: &str = "\u{1}me";
 
 fn sender_key(message: &Message) -> &str {
@@ -32,7 +34,9 @@ fn local_sender(is_group: bool, message: &Message) -> &str {
     }
 }
 
-fn digest(chat: &str, sender: &str, text: &str, separator: &str) -> [u8; 12] {
+type Hash = [u8; 12];
+
+fn digest(chat: &str, sender: &str, text: &str, separator: &str) -> Hash {
     // Match WeChatLayout.fingerprint on Mac: UTF-8 parts separated by single NUL bytes.
     let payload = [chat, sender, &names::normalized(text), separator].join("\0");
     Sha256::digest(payload.as_bytes())[..12].try_into().unwrap()
@@ -41,12 +45,15 @@ fn digest(chat: &str, sender: &str, text: &str, separator: &str) -> [u8; 12] {
 /// Source reference shared with the Mac record format, including the `fp:` prefix.
 /// `separator` is the message's resolved local separator in `yyyy-MM-dd HH:mm` form.
 pub fn fingerprint(chat: &str, message: &Message, separator: &str) -> String {
-    let hash = digest(
+    source_ref(digest(
         &names::key(chat),
         sender_key(message),
         &message.pass1_text,
         separator,
-    );
+    ))
+}
+
+fn source_ref(hash: Hash) -> String {
     let mut result = String::from("fp:");
     for byte in hash {
         write!(result, "{byte:02x}").unwrap();
@@ -54,16 +61,24 @@ pub fn fingerprint(chat: &str, message: &Message, separator: &str) -> String {
     result
 }
 
+/// Chat cluster, sender and owning separator.
 type RecentGroup = (usize, String, String);
+
+struct Recent {
+    chat: String,
+    local: Hash,
+    text: String,
+    last_seen: i64,
+}
 
 /// In-memory chat spelling votes, remembered separators, and deduplication for a single run.
 #[derive(Default)]
 pub struct RecordBuilder {
     names: names::ChatNameResolver,
     times: WeChatTimes,
-    seen: HashSet<[u8; 12]>,
-    seen_order: VecDeque<[u8; 12]>,
-    recent: HashMap<RecentGroup, Vec<String>>,
+    seen: HashSet<Hash>,
+    seen_order: VecDeque<Hash>,
+    recent: HashMap<RecentGroup, Vec<Recent>>,
 }
 
 impl RecordBuilder {
@@ -85,31 +100,71 @@ impl RecordBuilder {
             }
         }
         let is_group = view.is_group;
+        let selected = view.sidebar_name && chat == view.chat;
+        let seen_at = now.timestamp_millis();
+        let rows: Vec<_> = self
+            .times
+            .date(&view, cluster, now)
+            .into_iter()
+            .map(|dated| {
+                let sender = local_sender(is_group, &dated.message);
+                let text = &dated.message.pass1_text;
+                let local = digest(&cluster_key, sender, text, &dated.separator);
+                (dated, local)
+            })
+            .collect();
+        // While the original is still on screen, a similar bubble beside it is another message, and one earlier
+        // message explains at most one bubble of this screen.
+        let mut used: HashSet<Hash> = rows.iter().map(|&(_, local)| local).collect();
         let mut records = Vec::new();
-        for dated in self.times.date(&view, cluster, now) {
+        for (dated, local) in rows {
             let message = dated.message;
-            let sender = local_sender(is_group, &message);
-            let local = digest(&cluster_key, sender, &message.pass1_text, &dated.separator);
-            if !self.remember(local) {
+            let text = &message.pass1_text;
+            let written = digest(&names::key(&chat), sender_key(&message), text, &dated.separator);
+            let group = (
+                cluster,
+                local_sender(is_group, &message).to_owned(),
+                dated.separator.clone(),
+            );
+            let recent = self.recent.get_mut(&group);
+            // Send the first verified spelling even if the message was seen under an older spelling.
+            if self.seen.contains(&written) || (!selected && self.seen.contains(&local)) {
+                if let Some(same) = recent.and_then(|recent| {
+                    recent.iter_mut().rfind(|recent| recent.local == local)
+                }) {
+                    same.last_seen = seen_at;
+                }
                 continue;
             }
-            let group = (cluster, sender.to_owned(), dated.separator.clone());
+            let mut similar = recent.into_iter().flatten().filter(|recent| {
+                !used.contains(&recent.local)
+                    && (!selected || recent.chat == chat)
+                    && (0..=REPEAT_WINDOW_MS).contains(&(seen_at - recent.last_seen))
+                    && names::same_recent_text(&recent.text, text)
+            });
+            if let (Some(same), None) = (similar.next(), similar.next()) {
+                same.last_seen = seen_at;
+                used.insert(same.local);
+                continue;
+            }
+            self.remember(local);
+            self.remember(written);
             let recent = self.recent.entry(group).or_default();
-            if recent
-                .iter()
-                .any(|text| names::same_text(text, &message.pass1_text))
-            {
-                continue;
+            let next = Recent { chat: chat.clone(), local, text: text.clone(), last_seen: seen_at };
+            if let Some(previous) = recent.iter_mut().find(|previous| previous.local == local) {
+                *previous = next;
+            } else {
+                recent.push(next);
             }
-            recent.push(message.pass1_text.clone());
             if self.recent.len() > RECENT_GROUP_LIMIT {
                 self.recent.clear();
             }
             records.push(make_record(
                 &chat,
                 is_group,
+                selected,
                 message,
-                &dated.separator,
+                source_ref(written),
                 device,
                 dated.at * 1000,
             ));
@@ -117,9 +172,9 @@ impl RecordBuilder {
         records
     }
 
-    fn remember(&mut self, hash: [u8; 12]) -> bool {
+    fn remember(&mut self, hash: Hash) {
         if !self.seen.insert(hash) {
-            return false;
+            return;
         }
         self.seen_order.push_back(hash);
         if self.seen_order.len() > SEEN_LIMIT {
@@ -127,15 +182,15 @@ impl RecordBuilder {
                 self.seen.remove(&old);
             }
         }
-        true
     }
 }
 
 fn make_record(
     chat: &str,
     is_group: bool,
+    selected: bool,
     message: Message,
-    separator: &str,
+    source_ref: String,
     device: &str,
     start: i64,
 ) -> Record {
@@ -149,10 +204,12 @@ fn make_record(
         ("from_me".into(), json!(u8::from(message.from_me))),
         ("group".into(), json!(u8::from(is_group))),
     ]);
+    if selected {
+        extra.insert("chat_name_source".into(), json!("selected_row"));
+    }
     if !message.shown_time.is_empty() {
         extra.insert("shown_time".into(), json!(message.shown_time));
     }
-    let source_ref = fingerprint(chat, &message, separator);
     let redactions = message.text.matches(PRIVATE_KEY_PLACEHOLDER).count() as u64;
     let mut record = Record::new(
         device.to_owned(),

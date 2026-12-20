@@ -1,3 +1,4 @@
+@testable import CollectorCore
 import Foundation
 import Testing
 @testable import Collector
@@ -38,4 +39,14 @@ import Testing
   #expect(try [backup, live, store].map { try Data(contentsOf: $0) } == before)
   #expect(try FileManager.default.contentsOfDirectory(atPath: active.path) == ["history.db"])
   #expect(try FileManager.default.contentsOfDirectory(atPath: offline.path).sorted() == ["history.db", "secrets.enc", "truncated.db"])
+}
+
+@Test func englishBackupVerificationCountsRecordsLikeTheRestOfTheApp() {
+  AppLanguage.$scopedLanguage.withValue(.en) {
+    let day = "2026-02-03T09:00:00.000Z"
+    let one = HistoryVerification.Result(status: .ok, count: 1, first: day, last: day).message
+    let many = HistoryVerification.Result(status: .ok, count: 12345, first: day, last: day).message
+    #expect(one.contains("integrity check. 1 record, from"))
+    #expect(many.contains("integrity check. 12,345 records, from"))
+  }
 }

@@ -2,14 +2,22 @@ import type { Database } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { workspacePath } from "../../../packages/platform/paths.ts";
+import { windowsEnvValue } from "../../../packages/platform/windows-env.ts";
 import { capturePrefix } from "../../../packages/record/capture-prefix.ts";
 import { cleanUserText } from "../../../packages/record/session-text.ts";
 import { type DatabaseProgress, type DatabaseScan } from "./types.ts";
 import { readOnlyMode, sqliteSchemaChanged, withReadOnlySqlite } from "./sqlite.ts";
 
-export function macData(override: string | undefined, ...parts: string[]) {
-  return override ?? (process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support", ...parts) : undefined);
+export function desktopData(override: string | undefined, name: string, env = process.env, platform = process.platform) {
+  if (override !== undefined) return override;
+  if (platform === "darwin") return path.join(os.homedir(), "Library", "Application Support", name);
+  if (platform !== "win32") return;
+  const home = windowsEnvValue(env, "USERPROFILE") || os.homedir();
+  const local = name === "DoubaoWork";
+  const base = windowsEnvValue(env, local ? "LOCALAPPDATA" : "APPDATA") ||
+    path.win32.join(home, "AppData", local ? "Local" : "Roaming");
+  return local ? path.win32.join(base, name, "User Data") : path.win32.join(base, name);
 }
 
 export function workspace(dir: string): string | null {
@@ -18,7 +26,7 @@ export function workspace(dir: string): string | null {
     const stat = fs.lstatSync(file);
     if (stat.isFile() && stat.size <= 64 * 1024) {
       const { folder } = JSON.parse(fs.readFileSync(file, "utf8"));
-      if (typeof folder === "string" && folder.startsWith("file:///")) return fileURLToPath(folder);
+      if (typeof folder === "string" && folder.startsWith("file:///")) return workspacePath(folder);
     }
   } catch { /* Empty windows and multi-root workspaces have no single local folder. */ }
   return null;

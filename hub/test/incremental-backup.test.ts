@@ -65,6 +65,12 @@ function crashPreload(base: string) {
     }
     mock.module("node:fs", () => ({
       ...fs,
+      renameSync(from, to) {
+        if (phase === "publish" && basename(dirname(from)) === ".history-restore" && basename(from) === "history.db") {
+          pause(from);
+        }
+        return renameSync(from, to);
+      },
       copyFileSync(source, target, flags) {
         copyFileSync(source, target, flags);
         if (phase === "snapshot" && basename(dirname(target)).startsWith(".incremental-backup-")) pause(target);
@@ -337,6 +343,33 @@ test("desktop restoration supports v1 and preserves a target with tombstones onl
     finally { db.close(); }
   } finally { temp.close(); }
 }, 20_000);
+
+test("desktop restore excludes other readers through replacement and can retry after an interrupted publication", async () => {
+  const temp = temporary();
+  try {
+    const source = machine(temp.base, "source", sourceKey);
+    const target = machine(temp.base, "initialized", targetKey);
+    const note = fixture({ source: "manual.note", body: "Fictional garden inventory" });
+    const db = new HubDB(source.file, sourceKey);
+    try { expect(db.ingest([note]).accepted).toBe(1); }
+    finally { db.close(); }
+    const path = join(temp.base, "portable");
+    source.run("create", ["--output", path]);
+    const args = target.restore(path, undefined, "database");
+    const before = readFileSync(target.file);
+    await whileInterrupted(crashPreload(temp.base), "publish", target,
+      ["backup", "restore-local", "--data-dir", target.directory, ...args], () => {
+        expect(() => acquireHistoryAccess(target.directory, false, ".history-access", false)).toThrow("backup_database_in_use");
+      }, sourceKey);
+    recoverHistoryRestore(target.directory);
+    expect(readFileSync(target.file).equals(before)).toBe(true);
+    expect(existsSync(join(target.directory, restoreDirectory))).toBe(false);
+    expect(target.run("restore-local", args, sourceKey).database.records).toBe(1);
+    const restored = new HubDB(target.file, targetKey);
+    try { expect(restored.get(note.id)?.body).toBe(note.body); }
+    finally { restored.close(); }
+  } finally { temp.close(); }
+}, 60_000);
 
 test("startup recovery discards a pre-commit stage and finishes a committed restore", () => {
   const temp = temporary();

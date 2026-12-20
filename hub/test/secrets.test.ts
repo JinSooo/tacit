@@ -1,4 +1,5 @@
 import { checkAccount } from "../src/secrets/accounts.ts";
+import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,6 +62,30 @@ test("sealed-file：文件内容是密文，权限 0600，没有残留临时文�
   // 每次写入用新随机数：同样内容再写一遍，密文不同。
   s.write("db-key", DB_KEY);
   expect(readFileSync(file).equals(raw)).toBe(false);
+});
+
+test("sealed-file：新版本多写的条目看不懂就原样留着，不让整包密钥都读不出来", () => {
+  open().write("db-key", DB_KEY);
+  const file = join(data, "secrets.enc"), magic = Buffer.from("TSE1");
+  const key = Buffer.from(hkdfSync("sha256", Buffer.from(ROOT, "hex"), Buffer.alloc(0), "tacit-hub/secrets.enc/v1", 32));
+  const seal = (entries: object) => {
+    const nonce = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, nonce);
+    cipher.setAAD(magic);
+    const body = Buffer.concat([cipher.update(JSON.stringify({ v: 1, entries })), cipher.final()]);
+    writeFileSync(file, Buffer.concat([magic, nonce, body, cipher.getAuthTag()]));
+  };
+  const entries = () => {
+    const blob = readFileSync(file), decipher = createDecipheriv("aes-256-gcm", key, blob.subarray(4, 16));
+    decipher.setAAD(magic);
+    decipher.setAuthTag(blob.subarray(-16));
+    return JSON.parse(Buffer.concat([decipher.update(blob.subarray(16, -16)), decipher.final()]).toString()).entries;
+  };
+  seal({ "db-key": DB_KEY, "future-feature:v2": "only a newer release knows this" });
+  const store = open();
+  expect(store.read("db-key")).toBe(DB_KEY);
+  store.write("provider:anthropic", PROVIDER_KEY);
+  expect(entries()).toEqual({ "db-key": DB_KEY, "future-feature:v2": "only a newer release knows this", "provider:anthropic": PROVIDER_KEY });
+  expect(() => store.read("future-feature:v2")).toThrow();
 });
 
 test("sealed-file：另一个进程重启后能读到，也能看到别的进程写入的新值", () => {

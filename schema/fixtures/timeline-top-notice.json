@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "slots": [
+    { "name": "only the first summary is missing", "backend": "ready", "health": {}, "slot": "waiting" },
+    { "name": "summaries work", "backend": "ready", "health": { "last_ok_at": "2026-01-01T00:00:00Z" }, "slot": "none" },
+    { "name": "the backend was not looked at yet", "backend": "unknown", "health": {}, "slot": "none" },
+    { "name": "the backend is being prepared", "backend": "preparing", "slot": "needs_you" },
+    { "name": "the backend could not start", "backend": "failed", "slot": "needs_you" },
+    { "name": "a required permission is missing", "backend": "ready", "missing_permission": true, "health": {}, "slot": "needs_you" },
+    { "name": "the chosen command-line tool is not installed", "backend": "ready", "health": {}, "model_missing": true, "slot": "configure_model" },
+    { "name": "a first summary already failed because the tool is not installed", "backend": "ready",
+      "health": { "last_error": { "error": "cli_missing", "recovered": false } }, "model_missing": true, "slot": "configure_model" },
+    { "name": "a question comes before choosing a model", "backend": "ready", "health": {}, "model_missing": true, "pending": true, "slot": "pending" },
+    { "name": "a question comes before choosing a model after a failed summary", "backend": "ready",
+      "health": { "last_error": { "error": "cli_missing", "recovered": false } }, "model_missing": true, "pending": true, "slot": "pending" },
+    { "name": "a question comes before waiting for the first summary", "backend": "ready", "health": {}, "pending": true, "slot": "pending" },
+    { "name": "a missing permission comes before a question", "backend": "ready", "missing_permission": true, "health": {}, "model_missing": true,
+      "pending": true, "slot": "needs_you" },
+    { "name": "a backend that could not start comes before a question", "backend": "failed", "pending": true, "slot": "needs_you" },
+    { "name": "a failure the user can fix comes before a question", "backend": "ready",
+      "health": { "last_error": { "error": "auth", "recovered": false } }, "model_missing": true, "pending": true, "slot": "needs_you" }
+  ],
+  "first_read": {
+    "now": "2026-12-05T01:00:00Z",
+    "utc_offset_minutes": 540,
+    "selections": [
+      { "name": "an earlier local day means it is not the first time", "reads": [["today", "2026-12-04T15:00:00Z"], ["yesterday", "2026-12-04T14:59:59Z"]], "previous_day": true },
+      { "name": "the earliest one of today", "reads": [["tomorrow", "2026-12-05T15:00:00Z"], ["later", "2026-12-05T00:00:00Z"], ["invalid", "invalid"], ["first", "2026-12-04T15:00:00Z"]], "selected": "first" },
+      { "name": "nothing today", "reads": [["tomorrow", "2026-12-05T15:00:00Z"], ["invalid", "invalid"]] },
+      { "name": "checking the status and finishing a task look nothing up", "reads": [["status", "2026-12-04T15:00:00Z", "status"], ["finished", "2026-12-04T15:01:00Z", "task_status"]] },
+      { "name": "the first lookup after such commands", "reads": [["status", "2026-12-04T15:00:00Z", "status"], ["finished", "2026-12-04T15:01:00Z", "task_status"], ["search", "2026-12-04T15:02:00Z", "search"]], "selected": "search" }
+    ],
+    "details": [
+      { "read": { "kind": "search", "args": { "q": "abcdefghijklmnopq" }, "result_ids": ["record-a", "record-b"], "ok": true },
+        "zh": "它搜了“abcdefghijklmnop…”，找到 2 个结果。", "en": "It searched “abcdefghijklmnop…” and found 2 results." },
+      { "read": { "kind": "search", "args": { "q": "abcdefghijklmnopq" }, "result_ids": [], "ok": true },
+        "zh": "它搜了“abcdefghijklmnop…”，这次没找到相关记录。", "en": "It searched “abcdefghijklmnop…” and found nothing related this time." },
+      { "read": { "kind": "search", "args": {}, "result_ids": ["record-a"], "ok": true }, "zh": "找到 1 个结果。", "en": "It found 1 result." },
+      { "read": { "kind": "context", "args": {}, "result_ids": ["project-a"], "ok": true }, "zh": "它查看了项目进展。", "en": "It viewed the project’s progress." },
+      { "read": { "kind": "get", "args": { "target_kind": "record", "level": "brief" }, "result_ids": ["record-a"], "ok": true }, "zh": "找到 1 个结果。", "en": "It found 1 result." },
+      { "read": { "kind": "get", "args": { "target_kind": "record", "level": "detail" }, "result_ids": ["record-a", "version-a"], "ok": true },
+        "zh": "它读了一条原始记录。", "en": "It read an original record." },
+      { "read": { "kind": "append", "args": {}, "result_ids": ["record-a"], "ok": true }, "zh": "它提交了一条记录。", "en": "It submitted a record." },
+      { "read": { "kind": "search", "args": {}, "result_ids": [], "ok": false }, "zh": "这次请求未能完成。", "en": "This request couldn't be completed." }
+    ]
+  }
+}

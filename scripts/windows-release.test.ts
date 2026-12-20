@@ -3,15 +3,70 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { formatLatest } from "./latest-json.ts";
+import { publishWindowsUpdate } from "./publish-windows-update.ts";
+import { MODELSCOPE_REPO } from "./release-mirror.ts";
 import { BUN_WINDOWS, fetchBunWindows, stageRuntime, WINDOWS_PREBUILD } from "./stage-runtime.ts";
 import {
   buildUpdateManifest, checkVersions, installerName, installerUrl, PLATFORM_KEY, parseReleaseArgs, releasePage,
-  tauriBuildArgs, tauriInstallerName, windowsTag,
+  tauriBuildArgs, tauriInstallerName, windowsTag, windowsCommandBuildArgs, windowsCommandResource, windowsCommandStage,
 } from "./windows-release.ts";
 
 const root = join(import.meta.dir, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
 const tauriConf = JSON.parse(read("windows/src-tauri/tauri.conf.json"));
+
+test("Windows publishes only a verified mirror and --skip-mirror removes the previous link", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tacit-windows-update-"));
+  try {
+    for (const folder of ["windows/src-tauri", "dist/windows", "site/src"]) {
+      mkdirSync(join(dir, folder), { recursive: true });
+    }
+    const version = "1.2.3";
+    const installer = join(dir, "dist/windows", installerName(version));
+    writeFileSync(installer, "example installer");
+    writeFileSync(`${installer}.sig`, "example signature\n");
+    writeFileSync(join(dir, "windows/src-tauri/tauri.conf.json"), JSON.stringify({ version }));
+    const latestPath = join(dir, "site/src/latest.json");
+    const manifestPath = join(dir, "site/src/windows-update.json");
+    const existing = formatLatest({ mac: { version: "2.3.4", url: "https://example.org/mac" } });
+    writeFileSync(latestPath, existing);
+
+    const checkAsset = async (url: string, init: RequestInit) => {
+      expect(url).toBe(installerUrl(version));
+      expect(init.method).toBe("HEAD");
+      return new Response(null, { status: 200 });
+    };
+    const mirror = "https://example.org/Tacit-1.2.3-setup.exe";
+    let uploads = 0;
+    const publishMirror = async (platform: string, mirrorVersion: string, artifact: string, repo: string) => {
+      expect([platform, mirrorVersion, artifact, repo]).toEqual(["windows", version, installer, MODELSCOPE_REPO]);
+      expect(readFileSync(artifact, "utf8")).toBe("example installer");
+      if (++uploads === 1) throw new Error("fake SHA-256 mismatch");
+      return mirror;
+    };
+    await expect(publishWindowsUpdate(["1.2.2"], dir, { checkAsset, publishMirror })).rejects.toThrow("不是 1.2.2");
+    await expect(publishWindowsUpdate([version], dir, {
+      checkAsset: async () => new Response(null, { status: 404 }), publishMirror,
+    })).rejects.toThrow("HTTP 404");
+    expect(uploads).toBe(0);
+    await expect(publishWindowsUpdate([version], dir, { checkAsset, publishMirror })).rejects.toThrow("SHA-256");
+    expect(readFileSync(latestPath, "utf8")).toBe(existing);
+    expect(existsSync(manifestPath)).toBe(false);
+
+    await publishWindowsUpdate([version], dir, { checkAsset, publishMirror });
+    const entry = { version, url: releasePage(version) };
+    expect(JSON.parse(readFileSync(latestPath, "utf8"))).toEqual({ ...JSON.parse(existing), windows: { ...entry, mirrors: [mirror] } });
+    expect(JSON.parse(readFileSync(manifestPath, "utf8")).platforms[PLATFORM_KEY]).toEqual({
+      url: installerUrl(version), signature: "example signature",
+    });
+
+    await publishWindowsUpdate([version, "--skip-mirror"], dir, { checkAsset, publishMirror });
+    expect(uploads).toBe(2);
+    expect(JSON.parse(readFileSync(latestPath, "utf8")).windows).toEqual(entry);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("随包 Bun 的版本、下载地址和校验值写死", () => {
   expect(BUN_WINDOWS.version).toBe("1.4.5");
@@ -56,6 +111,7 @@ test("发版名字：tag、安装包、Release 地址", () => {
   expect(installerName("0.1.0")).toBe("Tacit-0.1.0-setup.exe");
   expect(installerName("0.1.0", true)).toBe("Tacit-0.1.0-e2e-setup.exe");
   expect(tauriInstallerName("0.1.0")).toBe("Tacit_0.1.0_x64-setup.exe");
+  expect(tauriInstallerName("0.1.0", true)).toBe("TacitE2E_0.1.0_x64-setup.exe");
   expect(releasePage("0.1.0")).toBe("https://github.com/JinSooo/tacit/releases/tag/windows-v0.1.0");
   expect(installerUrl("0.1.0")).toBe("https://github.com/JinSooo/tacit/releases/download/windows-v0.1.0/Tacit-0.1.0-setup.exe");
 });
@@ -116,12 +172,55 @@ test("更新公钥已写进配置，安装包按当前用户装、不要求管�
   expect(release.targets).toEqual(["nsis"]);
   expect(release.createUpdaterArtifacts).toBe(true);
   expect(release.windows.nsis.installMode).toBe("currentUser");
+  const appIcon = tauriConf.bundle.icon.find((path: string) => path.endsWith(".ico"));
+  expect(appIcon).toBeDefined();
+  expect(release.windows.nsis.installerIcon).toBe(appIcon);
   expect(release.resources).toMatchObject({
     "../../dist/windows/stage/runtime": "runtime",
     "../vendor/whisper/tacit_whisper.dll": "tacit_whisper.dll",
     "../vendor/whisper/tacit_whisper_avx2.dll": "tacit_whisper_avx2.dll",
+    "../vendor/qwen/tacit_qwen.dll": "tacit_qwen.dll",
+    "../vendor/qwen/qwen-asr-LICENSE.txt": "licenses/qwen-asr-LICENSE.txt",
+    "../vendor/qwen/qwen3-asr-model-LICENSE.txt": "licenses/qwen3-asr-model-LICENSE.txt",
   });
   expect(Object.values(release.resources).some(name => String(name).endsWith(".bin"))).toBe(false);
+});
+
+const qwenDll = join(root, "windows/vendor/qwen/tacit_qwen.dll");
+test.skipIf(process.platform !== "win32" || !existsSync(qwenDll))("Qwen DLL 可加载，坏模型静默失败并保留子进程", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tacit-qwen-"));
+  try {
+    const corrupt = join(dir, "虚构 模型");
+    mkdirSync(corrupt);
+    // A full header pointing past the end of the file must be rejected before reading weights.
+    const header = Buffer.from('{"thinker.audio_tower.conv2d1.weight":{"dtype":"BF16","shape":[1],"data_offsets":[100,102]}}');
+    const size = Buffer.alloc(8);
+    size.writeBigUInt64LE(BigInt(header.length));
+    writeFileSync(join(corrupt, "model.safetensors"), Buffer.concat([size, header]));
+    const smokeTest = `
+      import { dlopen } from "bun:ffi";
+      const [dll, missing, corrupt] = process.argv.slice(-3);
+      const lib = dlopen(dll, {
+        tacit_qwen_open: { args: ["ptr", "ptr"], returns: "ptr" },
+        tacit_qwen_set_prompt: { args: ["ptr", "ptr"], returns: "i32" },
+        tacit_qwen_decode: { args: ["ptr", "ptr", "i32"], returns: "ptr" },
+        tacit_qwen_close: { args: ["ptr"], returns: "void" },
+        tacit_qwen_free_text: { args: ["ptr"], returns: "void" },
+      });
+      for (const model of [missing, corrupt]) {
+        if (lib.symbols.tacit_qwen_open(Buffer.from(model + "\\0"), Buffer.alloc(1))) process.exitCode = 1;
+      }
+      lib.close();
+    `;
+    for (const fallback of ["", "1"]) {
+      const env = { ...process.env };
+      delete env.TACIT_QWEN_DISABLE_AVX2;
+      if (fallback) env.TACIT_QWEN_DISABLE_AVX2 = fallback;
+      const result = Bun.spawnSync([process.execPath, "-e", smokeTest, qwenDll, join(dir, "missing"), corrupt], { env });
+      expect({ code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() })
+        .toEqual({ code: 0, stdout: "", stderr: "" });
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("安装和卸载只结束安装目录里的 Tacit 与 bun，不碰数据目录", () => {
@@ -132,6 +231,8 @@ test("安装和卸载只结束安装目录里的 Tacit 与 bun，不碰数据目
   expect(hooks).not.toContain("record-anything");
   expect(hooks).not.toMatch(/LOCALAPPDATA|APPDATA/);
   expect(hooks).not.toContain("/IM");
+  // NSIS has no `$"` escape: it went into the registry as is and broke the .zip and tacit:// commands (2026-12-18 test install).
+  expect(hooks).not.toContain('$"');
 });
 
 test("官网 latest.json 的 windows 条目与更新清单一致，且不比正在发的版本新", () => {
@@ -162,4 +263,15 @@ test("latest.json 改一个平台的条目时，其余平台原样保留", () =>
   // Mac 发版脚本改 mac 条目后也不能丢掉 windows。
   const afterMac = JSON.parse(formatLatest({ ...JSON.parse(current), mac: { version: "9.9.9", url: "u" } }));
   expect(afterMac.windows).toEqual(JSON.parse(current).windows);
+});
+
+test("Windows bundles the console launcher in bin, leaving Tacit.exe at the root", () => {
+  const config = JSON.parse(read("windows/src-tauri/windows/release.conf.json"));
+  expect(config.bundle.resources[windowsCommandStage]).toBe(windowsCommandResource);
+  expect(tauriConf.mainBinaryName).toBe("Tacit");
+  expect(windowsCommandResource).toBe("bin/tacit.exe");
+  const build = windowsCommandBuildArgs("target", false);
+  expect(build).toContain("windows/src-tauri/command/Cargo.toml");
+  expect(windowsCommandBuildArgs("target", true)).toEqual([...build, "--features", "e2e"]);
+  expect(read("windows/src-tauri/command/Cargo.toml")).not.toContain("tauri =");
 });

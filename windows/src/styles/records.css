@@ -1,0 +1,99 @@
+/* An opened segment. Everything keeps to the columns of the line above it. */
+.activity-records { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-bottom: 16px; animation: day-change var(--standard) ease-out; }
+.activity-records > :is(.muted, .loading, .load-failed, .spoken-open, .activity-actions),
+.spoken-record > .spoken, .background-records > button, .chat-lines > :is(h4, .link) { margin-inline: calc(var(--row-edge) + var(--reading-inset)) var(--row-edge); }
+.activity-records > .loading { justify-content: start; padding-inline: 0; }
+.activity-records > .spoken-open { justify-self: start; padding-inline: 0; }
+.record-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: var(--time-column) var(--axis-gutter) minmax(0, 1fr) auto;
+  align-items: baseline;
+  width: 100%;
+  padding: 4px var(--row-edge);
+  color: var(--muted);
+  text-align: start;
+  transition: background-color var(--quick);
+}
+.record-row:hover { background: var(--fill); }
+.nested-record-time, .nested-record-duration { font-size: var(--text-meta); white-space: nowrap; }
+.nested-record-dot { justify-self: center; align-self: center; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }
+.nested-record-title { min-width: 0; font-size: var(--text-reading); overflow-wrap: anywhere; }
+.nested-record-duration { padding-inline-start: 12px; }
+.background-records { display: grid; gap: 2px; }
+.background-records > button { justify-self: start; padding-inline: 0; font-size: var(--text-meta); }
+.background-caret, .record-caret { transition: rotate var(--standard); }
+[aria-expanded="true"] > .background-caret { rotate: 90deg; }
+[aria-expanded="true"] > .record-caret { rotate: 180deg; }
+.activity-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-top: 4px; font-size: var(--text-meta); }
+.activity-actions > * { margin-inline: 0; padding-inline: 0; }
+.activity-actions > .delete-activity { margin-inline-start: auto; }
+
+/* What people said, with the name once per run of the same speaker. */
+.spoken-record { display: grid; gap: 8px; }
+.spoken { display: grid; justify-items: start; gap: 12px; padding: 4px 0 4px 16px; border-inline-start: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); }
+.spoken .link { margin-inline: 0; padding-inline: 0; font-size: var(--text-meta); }
+.spoken-turns { display: grid; align-items: baseline; gap: 12px; width: 100%; margin: 0; font-size: var(--text-reading); line-height: 1.75; }
+.spoken-turns[data-speakers="true"] { grid-template-columns: fit-content(calc(80px * var(--reading-scale))) minmax(0, 1fr); column-gap: 12px; }
+.spoken-turns[data-speakers="true"]:lang(en) { grid-template-columns: fit-content(calc(104px * var(--reading-scale))) minmax(0, 1fr); }
+.spoken-turns > div { display: contents; }
+.spoken-turns dt { color: var(--muted); font-size: var(--text-meta); line-height: 1.4; overflow-wrap: anywhere; }
+.spoken-turns:not([data-speakers="true"]) dt { display: none; }
+.spoken-turns dd { margin: 0; color: var(--ink); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; white-space: pre-line; }
+[data-me="true"] { color: var(--accent) !important; }
+.chat-lines { display: grid; }
+.chat-lines h4 { margin-block: 0 4px; color: var(--muted); font-size: var(--text-meta); font-weight: 500; }
+.chat-lines > .link { justify-self: start; padding-inline: 0; font-size: var(--text-meta); }
+.chat-line {
+  display: grid;
+  grid-template-columns: var(--time-column) minmax(0, 1fr) auto;
+  column-gap: var(--axis-gutter);
+  align-items: baseline;
+  width: 100%;
+  padding: 4px var(--row-edge);
+  color: var(--reading-ink);
+  text-align: start;
+}
+.chat-line:hover { background: var(--fill); }
+.chat-line[aria-current] { border-radius: var(--control); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.chat-line .nested-record-time { color: var(--muted); }
+.chat-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; font-size: var(--text-reading); line-height: 1.75; white-space: pre-line; }
+.chat-text b { margin-inline-end: 1em; color: var(--muted); font-weight: 400; }
+.private-mark { padding: 0 6px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; font-size: var(--text-meta); }
+
+/* Reading one record. */
+.record-text { padding-bottom: 12px; }
+.record-actions { display: flex; gap: 8px; }
+.raw-body { color: var(--reading-ink); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; margin: 8px 0; }
+.raw-body.clipped { max-height: calc(40 * 1.6em); overflow: hidden; }
+.history-inspector {
+  position: sticky; top: 12px; max-height: calc(100dvh - var(--toolbar-height) - 24px); overflow: auto; min-width: 0;
+  border-left: 1px solid var(--line); padding: 12px 0 16px 16px;
+}
+.inspector-heading { display: flex; align-items: start; justify-content: space-between; gap: 8px; }
+.inspector-heading h2 { font: 600 var(--title)/1.4 var(--serif); }
+.inspector-controls { margin-inline-start: auto; flex: none; display: flex; }
+.segment-inspector-summary { margin-block: 12px 20px; }
+.segment-inspector-apps { margin: 0; padding: 0; list-style: none; }
+.segment-inspector-apps li { display: flex; align-items: center; gap: 8px; padding-block: 4px; }
+.raw-disclosure { margin-top: 8px; }
+
+.history-chat .chat-line {
+  grid-template-columns: var(--time-column) minmax(0, 1fr);
+  column-gap: var(--axis-gutter);
+  padding-inline: var(--row-edge);
+}
+.history-chat .chat-text { font-size: var(--text-body); }
+.history-chat > :is(h4, .link, .loading) { margin-inline-start: calc(var(--row-edge) + var(--time-column) + var(--axis-gutter)); }
+.day-segment-inspector { display: grid; gap: 16px; }
+.day-segment-inspector .day-inspector-close { position: absolute; top: 8px; right: 8px; }
+.day-segment-inspector .inspector-meta { align-items: center; padding-inline-end: 24px; }
+.day-segment-inspector .day-inspector-icons > :not(:first-child) { margin-inline-start: -8px; }
+.day-inspector-context, .day-reviewed .activity-actions { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.day-inspector-context .link { padding: 0; }
+.day-reviewed { display: grid; gap: 8px; }
+.day-segment-inspector .segment-inspector-apps li > :last-child:not(:first-child) { margin-inline-start: auto; font-size: var(--text-meta); }
+.day-segment-inspector :is(h2, .segment-inspector-summary) { margin: 0; }
+@container detailed-timeline (max-width: 720px) {
+  .history-inspector.day-segment-inspector { border: 0; }
+}

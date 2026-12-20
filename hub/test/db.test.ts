@@ -82,6 +82,33 @@ test("迁移失败重试时，截断或等长但损坏的备份会被完整副�
   }
 });
 
+test("v19 之后没改版本号的升级也先留一份，成功后清掉，失败时留着并报升级失败", () => {
+  const record = fixture({ source: "manual.note", body: "展柜明天搬到二楼" });
+  ctx.db.ingest([record]);
+  const backup = `${ctx.file}.migration-v19.bak`;
+  // A 0.4.0 library for Windows: already v19, without the tables that segment deletion added later.
+  const age = (db: HubDB["db"]) => {
+    const names = (type: string, where: string) => db.prepare<[], { name: string }>(
+      `SELECT name FROM sqlite_schema WHERE type='${type}' AND ${where}`).all().map(row => row.name);
+    db.pragma("foreign_keys=OFF");
+    for (const name of names("trigger", "sql LIKE '%cut_%'")) db.exec(`DROP TRIGGER "${name}"`);
+    for (const name of names("table", "name GLOB 'cut_*'")) db.exec(`DROP TABLE "${name}"`);
+    expect(names("table", "name='cut_keys'")).toEqual([]);
+  };
+  age(ctx.db.db);
+  ctx.db.close();
+  const upgraded = new HubDB(ctx.file, ctx.config.dbKey);
+  expect(existsSync(backup)).toBe(false);
+  expect(upgraded.get(record.id)?.body).toBe(record.body);
+
+  age(upgraded.db);
+  upgraded.db.exec("CREATE INDEX cut_ops ON records(device)"); // Stops the upgrade halfway.
+  upgraded.close();
+  const source = readFileSync(ctx.file);
+  expect(() => new HubDB(ctx.file, ctx.config.dbKey)).toThrow(expect.objectContaining({ code: "db_migration_failed" }));
+  expect(readFileSync(backup)).toEqual(source);
+});
+
 test("SQLCipher 实际文件加密，错误密钥拒绝，正确密钥重开及迁移版本保留", () => {
   const record = fixture();
   ctx.db.ingest([record]);

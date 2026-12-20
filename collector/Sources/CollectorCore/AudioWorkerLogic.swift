@@ -66,7 +66,9 @@ public enum WorkerLogic {
       speakers[i].seconds += seconds
       return old.local
     }
-    let local = "S\(speakers.count + 1)"
+    // 归并后编号会有空缺，按人数编号会和留下来的人重名。
+    let taken = speakers.compactMap { $0.local.hasPrefix("S") ? Int($0.local.dropFirst()) : nil }.max() ?? 0
+    let local = "S\(taken + 1)"
     speakers.append(LocalSpeaker(local: local, track: track, seconds: seconds, centroid: v, weightedSum: v.map { Double($0) * seconds }))
     return local
   }

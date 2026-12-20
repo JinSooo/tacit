@@ -1,7 +1,8 @@
+import { workspacePath } from "../../../packages/platform/paths.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { cleanUserText } from "../../../packages/record/session-text.ts";
 import { ignored, unknown, type Json, type Parsed } from "../session-events.ts";
 import { cliReader, conversationDatabases } from "./antigravity-cli.ts";
@@ -62,10 +63,8 @@ function workspaceCwd(workspaceUris: string | null | undefined): string | null {
   for (const item of candidates) {
     if (typeof item !== "string") continue;
     const candidate = item.trim();
-    if (path.isAbsolute(candidate)) return candidate;
-    if (candidate.startsWith("file://")) {
-      try { return fileURLToPath(candidate); } catch { continue; }
-    }
+    const local = workspacePath(candidate);
+    if (local) return local;
   }
   return null;
 }

@@ -1,3 +1,4 @@
+import enum CollectorCore.HistoryDeviceFilter
 import enum CollectorCore.L10n
 import CoreImage
 import CoreImage.CIFilterBuiltins
@@ -41,6 +42,29 @@ struct DeviceSettings: Decodable {
   var displayedDevices: [Device] {
     let visible = devices.filter { $0.role != nil && $0.role != .agent && ["mac", "windows", "android"].contains($0.platform) }
     return visible.filter { $0.id == currentDeviceId } + visible.filter { $0.id != currentDeviceId }
+  }
+
+  var displayNames: [String: String] {
+    let names = Dictionary(displayedDevices.map { device in
+      (device.id, Self.normalizedName(device.name) ?? HistoryDeviceFilter.label(device.id))
+    }, uniquingKeysWith: { $1 })
+    return HistoryDeviceFilter.distinctNames(names)
+  }
+
+  static func normalizedName(_ input: String) -> String? {
+    // Use the same trim set as the hub and the Windows editor (ECMAScript String.trim).
+    let trim = CharacterSet.whitespacesAndNewlines.subtracting(CharacterSet(charactersIn: "\u{85}\u{200b}"))
+      .union(CharacterSet(charactersIn: "\u{feff}"))
+    let name = input.trimmingCharacters(in: trim)
+    guard name.utf16.count <= 200,
+          name.unicodeScalars.contains(where: {
+            !$0.properties.isWhitespace && !$0.properties.isDefaultIgnorableCodePoint &&
+              $0.properties.generalCategory != .format && $0 != "\u{2800}"
+          }),
+          !name.unicodeScalars.contains(where: {
+            $0.properties.isBidiControl || [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+          }) else { return nil }
+    return name
   }
 
   struct Device: Decodable, Identifiable {

@@ -1,5 +1,5 @@
 import { AGENT_SESSIONS, AGENT_TOOLS } from "../../packages/record/agent-tools.ts";
-import { MAC_SCREEN_SOURCE, MAC_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
+import { MAC_SCREEN_SOURCE, MAC_WECHAT_SOURCE, WINDOWS_SCREEN_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/record/desktop-sources.ts";
 import type { HubDB } from "./db.ts";
 import { unionSpans } from "./durations.ts";
 
@@ -12,7 +12,18 @@ const sharedBundles = new Set(AGENT_TOOLS.flatMap(tool => !tool.source && tool.m
 const editors = new Set(["trae", "cursor", "vscode-copilot"]);
 const macTools = AGENT_SESSIONS.flatMap(tool =>
   tool.macBundle && !sharedBundles.has(tool.macBundle) && !editors.has(tool.id) ? [{ ...tool, macBundle: tool.macBundle }] : []);
+const sharedExecutables = new Set(AGENT_TOOLS.flatMap(tool => !tool.source ? tool.windowsExecutables ?? [] : []));
+const windowsTools = AGENT_SESSIONS.flatMap(tool => {
+  const apps = tool.windowsExecutables?.filter(app => !sharedExecutables.has(app));
+  return apps?.length && !editors.has(tool.id) ? [{ ...tool, apps }] : [];
+});
+const toolsByScreen = {
+  [MAC_SCREEN_SOURCE]: macTools.map(tool => ({ ...tool, apps: [tool.macBundle] })),
+  [WINDOWS_SCREEN_SOURCE]: windowsTools,
+};
+type ScreenSource = keyof typeof toolsByScreen;
 const bundles = JSON.stringify(macTools.map(tool => tool.macBundle));
+const executables = JSON.stringify(windowsTools.flatMap(tool => tool.apps));
 // T3 Code 托管多家 AI：Claude 和 Codex 的对话由各自的读取器记下，T3 读取器只记其余提供方。
 // 在 T3 前台时，这几种记录有任意一种就不算漏记。
 const hostedSources: Readonly<Record<string, readonly string[]>> = {
@@ -21,7 +32,7 @@ const hostedSources: Readonly<Record<string, readonly string[]>> = {
 
 type Issue =
   | { kind: "quiet_source"; source: string; tool: string; foreground_minutes: number }
-  | { kind: "wechat_ocr_only"; source: typeof MAC_WECHAT_SOURCE };
+  | { kind: "wechat_ocr_only"; source: typeof MAC_WECHAT_SOURCE | typeof WINDOWS_WECHAT_SOURCE };
 type WechatCounts = { ax: number; ocr: number };
 type SourceHealth = { issues: Issue[]; wechat: WechatCounts };
 const cache = new WeakMap<HubDB, { at: number; devices: Map<string, SourceHealth> }>();
@@ -30,25 +41,29 @@ const grace = 5 * minute;
 type Span = [number, number];
 
 function foregroundByApp(hub: HubDB, from: number, now: number) {
-  const rows = hub.db.prepare<[string, number, number, string, string, number, string], { device: string; app: string; start: number; end: string }>(`
-    SELECT device, app, start, end FROM (
-      SELECT device, json_extract(context,'$.app') AS app, t_start_ms AS start, t_end AS end
-      FROM records WHERE source=? AND t_start_ms BETWEEN ? AND ? AND t_end IS NOT NULL
+  const rows = hub.db.prepare<[string, string, number, number, string, string, string, number, string, string, string, string], { source: ScreenSource; device: string; app: string; start: number; end: string }>(`
+    SELECT source, device, app, start, end FROM (
+      SELECT source, device, json_extract(context,'$.app') AS app, t_start_ms AS start, t_end AS end
+      FROM records WHERE source IN (?, ?) AND t_start_ms BETWEEN ? AND ? AND t_end IS NOT NULL
       UNION ALL
-      SELECT device, json_extract(context,'$.app'), t_start_ms, t_end
-      FROM records INDEXED BY records_span_end WHERE source=? AND source!='manual.correction' AND t_end IS NOT NULL
+      SELECT source, device, json_extract(context,'$.app'), t_start_ms, t_end
+      FROM records INDEXED BY records_span_end WHERE source IN (?, ?) AND source!='manual.correction' AND t_end IS NOT NULL
         AND julianday(t_end)>julianday(?) AND t_start_ms<?
-    ) WHERE app IN (SELECT value FROM json_each(?))
-  `).all(MAC_SCREEN_SOURCE, from, now, MAC_SCREEN_SOURCE, new Date(from).toISOString(), from, bundles);
-  const devices = new Map<string, Map<string, Span[]>>();
-  for (const { device, app, start, end } of rows) {
+    ) WHERE (source=? AND app IN (SELECT value FROM json_each(?)))
+      OR (source=? AND app IN (SELECT value FROM json_each(?)))
+  `).all(MAC_SCREEN_SOURCE, WINDOWS_SCREEN_SOURCE, from, now, MAC_SCREEN_SOURCE, WINDOWS_SCREEN_SOURCE,
+    new Date(from).toISOString(), from, MAC_SCREEN_SOURCE, bundles, WINDOWS_SCREEN_SOURCE, executables);
+  const bySource = new Map<ScreenSource, Map<string, Map<string, Span[]>>>();
+  for (const { source, device, app, start, end } of rows) {
+    const devices = bySource.get(source) ?? new Map<string, Map<string, Span[]>>();
     const byApp = devices.get(device) ?? new Map<string, Span[]>();
     const spans = byApp.get(app) ?? [];
     spans.push([Math.max(from, start), Math.min(now, Date.parse(end))]);
     byApp.set(app, spans);
     devices.set(device, byApp);
+    bySource.set(source, devices);
   }
-  return devices;
+  return bySource;
 }
 
 function inspect(hub: HubDB, now: number) {
@@ -68,11 +83,11 @@ function inspect(hub: HubDB, now: number) {
     SELECT t_start_ms, t_end FROM records INDEXED BY records_span_end
       WHERE source=? AND device=? AND source!='manual.correction' AND t_end IS NOT NULL
         AND t_start_ms<? AND julianday(t_end)>=julianday(?)`);
-  for (const [device, byApp] of foregroundByApp(hub, from, now)) {
-    for (const { macBundle, source, label } of macTools) {
+  for (const [screen, devices] of foregroundByApp(hub, from, now)) for (const [device, byApp] of devices) {
+    for (const { apps, source, label } of toolsByScreen[screen]) {
       // 连续使用期间短暂切换窗口仍算同一次使用，空档不计入时长。
       const runs: { start: number; end: number; ms: number }[] = [];
-      for (const [start, end] of unionSpans(byApp.get(macBundle) ?? [])) {
+      for (const [start, end] of unionSpans(apps.flatMap(app => byApp.get(app) ?? []))) {
         const last = runs.at(-1);
         if (last && start - last.end <= grace) { last.end = end; last.ms += end - start; }
         else runs.push({ start, end, ms: end - start });
@@ -94,19 +109,21 @@ function inspect(hub: HubDB, now: number) {
   }
 
   // 导入的聊天不反映自动采集状态。基线和最近读法都只比较同一台设备。
-  const recent = hub.db.prepare<[string, number, number], WechatCounts & { device: string }>(`
-    SELECT device, count(*) FILTER (WHERE json_extract(capture,'$.method')='ax') AS ax,
+  const recent = hub.db.prepare<[string, string, number, number], WechatCounts & { source: typeof MAC_WECHAT_SOURCE | typeof WINDOWS_WECHAT_SOURCE; device: string }>(`
+    SELECT source, device, count(*) FILTER (WHERE json_extract(capture,'$.method')='ax') AS ax,
       count(*) FILTER (WHERE json_extract(capture,'$.method')='ocr') AS ocr
-    FROM records WHERE source=? AND t_start_ms>=? AND t_start_ms<=? GROUP BY device
-  `).all(MAC_WECHAT_SOURCE, from, now);
+    FROM records WHERE source IN (?, ?) AND t_start_ms>=? AND t_start_ms<=? GROUP BY source, device
+  `).all(MAC_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE, from, now);
   const historicallyAX = hub.db.prepare(`SELECT
     count(*) FILTER (WHERE json_extract(capture,'$.method')='ax') >
     count(*) FILTER (WHERE json_extract(capture,'$.method')='ocr') AS preferred
     FROM records WHERE source=? AND device=? AND t_start_ms>=? AND t_start_ms<?`);
-  for (const { device, ax, ocr } of recent) {
-    health(device).wechat = { ax, ocr };
-    if (!ax && ocr >= 20 && historicallyAX.pluck().get(MAC_WECHAT_SOURCE, device, from - 7 * day, from)) {
-      health(device).issues.push({ kind: "wechat_ocr_only", source: MAC_WECHAT_SOURCE });
+  for (const { source, device, ax, ocr } of recent) {
+    const counts = health(device).wechat;
+    counts.ax += ax;
+    counts.ocr += ocr;
+    if (!ax && ocr >= 20 && historicallyAX.pluck().get(source, device, from - 7 * day, from)) {
+      health(device).issues.push({ kind: "wechat_ocr_only", source });
     }
   }
   cache.set(hub, { at: now, devices });

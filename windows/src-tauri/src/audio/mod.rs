@@ -14,13 +14,19 @@ pub mod codec;
 pub mod consent;
 pub mod host;
 pub mod logic;
+mod meeting;
+#[cfg(windows)]
+mod sessions;
 pub mod models;
+pub(crate) mod playback;
 pub mod recorder;
 mod reclaim;
 pub(crate) mod recovery;
+pub(crate) mod refinement;
 pub mod resample;
 pub mod store;
 pub mod sync;
+pub(crate) mod transcription;
 #[cfg(test)]
 mod testwav;
 pub mod vad;
@@ -33,7 +39,7 @@ pub use store::{decode_segment, load_or_create_key, AudioStore};
 
 use crate::config::{atomic_write, AppPaths};
 use host::{CaptureHost, Msg};
-use logic::{MicDevice, MIC_AUTO, MIC_SYSTEM};
+use logic::{normalize_microphone_setting, MicDevice, MIC_BUILTIN};
 use recorder::{Config, Recorder, Shared, VadFactory, WindowsProbe};
 use serde::Serialize;
 use std::path::Path;
@@ -50,22 +56,23 @@ pub fn load_microphone_setting(data_dir: &Path) -> String {
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
         .and_then(|v| v.get("microphone").and_then(|m| m.as_str()).map(str::to_string))
         .filter(|m| valid_setting(m))
-        .unwrap_or_else(|| MIC_AUTO.to_string())
+        .unwrap_or_else(|| MIC_BUILTIN.to_string())
 }
 
 fn save_microphone_setting(data_dir: &Path, setting: &str) -> std::io::Result<()> {
+    let setting = normalize_microphone_setting(setting);
     atomic_write(&data_dir.join(SETTINGS_FILE), serde_json::json!({ "microphone": setting }).to_string().as_bytes())
 }
 
-/// `auto`, `system`, or a device id (endpoint ids are short ASCII-ish strings).
+/// Settings and endpoint ids are short printable strings.
 fn valid_setting(setting: &str) -> bool {
-    matches!(setting, MIC_AUTO | MIC_SYSTEM) || (!setting.is_empty() && setting.len() <= 256 && !setting.chars().any(char::is_control))
+    !setting.is_empty() && setting.len() <= 256 && !setting.chars().any(char::is_control)
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MicrophoneList {
-    /// `auto`, `system` or a device id
+    /// `builtin`, `system` or a device id. Older settings can still contain `auto`.
     pub setting: String,
     pub devices: Vec<MicDevice>,
     /// `None` when the devices could not be listed.
@@ -76,12 +83,25 @@ pub struct AudioService {
     pub shared: Arc<Shared>,
     host: Arc<dyn CaptureHost>,
     data_dir: std::path::PathBuf,
+    speech_models: Arc<models::BunModels>,
     tx: Sender<Msg>,
     sync_wake: Arc<Notify>,
     transcribe: Arc<crate::transcribe::launcher::TranscribeState>,
     recovery_listing: Mutex<store::RecoveryListingCache>,
     recovery_request: tokio::sync::Mutex<()>,
+    refinement_job: refinement::RefinementJob,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+pub(crate) struct CaptureHandoff(Arc<AudioService>);
+
+impl Drop for CaptureHandoff {
+    fn drop(&mut self) {
+        self.0.shared.switching.store(false, Ordering::SeqCst);
+        self.0.wake();
+        self.0.wake_sync();
+        self.0.transcribe.conversation_closed();
+    }
 }
 
 #[cfg(windows)]
@@ -142,11 +162,12 @@ impl AudioService {
             let state = Arc::clone(&transcribe);
             Arc::new(move || state.conversation_closed())
         };
+        let speech_models = Arc::new(models::BunModels::new(paths.data_dir.clone(), paths.bun_exe.clone(), paths.hub_cli()));
         let config = Config {
             data_dir: paths.data_dir.clone(),
             host: Arc::clone(&host),
             vad: production_vad(&paths.data_dir),
-            models: Arc::new(models::BunModels::new(paths.data_dir.clone(), paths.bun_exe.clone(), paths.hub_cli())),
+            models: speech_models.clone(),
             probe: Arc::new(WindowsProbe),
             clock: recorder::system_clock(),
             on_change,
@@ -161,11 +182,13 @@ impl AudioService {
             shared,
             host,
             data_dir: paths.data_dir.clone(),
+            speech_models,
             tx,
             sync_wake: Arc::new(Notify::new()),
             transcribe,
             recovery_listing: Mutex::default(),
             recovery_request: tokio::sync::Mutex::new(()),
+            refinement_job: refinement::RefinementJob::default(),
             thread: Mutex::new(thread),
         })
     }
@@ -198,6 +221,7 @@ impl AudioService {
     ) -> tauri::async_runtime::JoinHandle<()> {
         let ctx = crate::transcribe::launcher::LauncherContext {
             journal,
+            speech_models: Some(Arc::clone(&self.speech_models)),
             data_dir: self.data_dir.clone(),
             ready_port,
             remote,
@@ -206,6 +230,20 @@ impl AudioService {
             sync_wake: Arc::clone(&self.sync_wake),
         };
         tauri::async_runtime::spawn(crate::transcribe::launcher::run(ctx, shutdown))
+    }
+
+    pub(crate) async fn settle_for_switch(self: &Arc<Self>) -> Result<CaptureHandoff, String> {
+        self.shared.switching.store(true, Ordering::SeqCst);
+        let guard = CaptureHandoff(self.clone());
+        let (send, receive) = tokio::sync::oneshot::channel();
+        *self.shared.settle.lock().unwrap() = Some(send);
+        self.wake();
+        if !matches!(tokio::time::timeout(std::time::Duration::from_secs(30), receive).await, Ok(Ok(true))) {
+            return Err("requests_still_pending".into());
+        }
+        self.transcribe.reset_route();
+        *self.recovery_listing.lock().unwrap() = Default::default();
+        Ok(guard)
     }
 
     pub fn snapshot(&self) -> AudioSnapshot {
@@ -249,6 +287,11 @@ impl AudioService {
         let _ = self.tx.send(Msg::Wake);
     }
 
+    /// The computer goes to sleep (`true`) or woke up.
+    pub fn sleep(&self, begins: bool) {
+        let _ = self.tx.send(Msg::Sleep(begins));
+    }
+
     pub fn wake_sync(&self) {
         self.sync_wake.notify_one();
     }
@@ -258,7 +301,7 @@ impl AudioService {
             return Err("invalid_microphone".into());
         }
         save_microphone_setting(&self.data_dir, setting).map_err(|_| "microphone_save_failed".to_string())?;
-        *self.shared.microphone.lock().unwrap() = setting.to_string();
+        *self.shared.microphone.lock().unwrap() = normalize_microphone_setting(setting).to_string();
         self.wake();
         Ok(())
     }
@@ -296,20 +339,7 @@ pub(crate) fn audio_set_microphone(state: tauri::State<'_, Arc<crate::AppState>>
 /// Opens Windows "Privacy & security › Microphone".
 #[tauri::command]
 pub(crate) fn audio_open_microphone_settings() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use std::ptr::{null, null_mut};
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-
-        let uri: Vec<u16> = std::ffi::OsStr::new("ms-settings:privacy-microphone").encode_wide().chain([0]).collect();
-        let result = unsafe { ShellExecuteW(null_mut(), null(), uri.as_ptr(), null(), null(), SW_SHOWNORMAL) };
-        (result as isize > 32).then_some(()).ok_or_else(|| "cannot_open_settings".into())
-    }
-    #[cfg(not(windows))]
-    {
-        Err("cannot_open_settings".into())
-    }
+    crate::shell::open("ms-settings:privacy-microphone").then_some(()).ok_or_else(|| "cannot_open_settings".into())
 }
 
 #[cfg(test)]
@@ -319,15 +349,19 @@ mod tests {
     #[test]
     fn microphone_setting_roundtrips_and_rejects_junk() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(load_microphone_setting(dir.path()), "auto");
+        assert_eq!(load_microphone_setting(dir.path()), "builtin");
         save_microphone_setting(dir.path(), "system").unwrap();
         assert_eq!(load_microphone_setting(dir.path()), "system");
         save_microphone_setting(dir.path(), "{0.0.1.00000000}.{abc}").unwrap();
         assert_eq!(load_microphone_setting(dir.path()), "{0.0.1.00000000}.{abc}");
+        std::fs::write(dir.path().join(SETTINGS_FILE), r#"{"microphone":"auto"}"#).unwrap();
+        assert_eq!(load_microphone_setting(dir.path()), "auto");
+        save_microphone_setting(dir.path(), "auto").unwrap();
+        assert_eq!(load_microphone_setting(dir.path()), "builtin");
         std::fs::write(dir.path().join(SETTINGS_FILE), r#"{"microphone":""}"#).unwrap();
-        assert_eq!(load_microphone_setting(dir.path()), "auto");
+        assert_eq!(load_microphone_setting(dir.path()), "builtin");
         std::fs::write(dir.path().join(SETTINGS_FILE), "not json").unwrap();
-        assert_eq!(load_microphone_setting(dir.path()), "auto");
+        assert_eq!(load_microphone_setting(dir.path()), "builtin");
         assert!(!valid_setting("a\nb"));
         assert!(!valid_setting(&"x".repeat(300)));
     }

@@ -20,10 +20,7 @@ export const statusPageCopy = {
   en: { title: "Tacit status", open: "Open the status page from Tacit" },
 };
 
-export function statusPath(lang: Lang, platform = globalThis.navigator?.platform ?? ""): string {
-  if (/^Win/i.test(platform)) {
-    return lang === "zh" ? "设置 → 设备与连接 → 打开网页版" : "Settings → Devices & connections → Open web view";
-  }
+export function statusPath(lang: Lang): string {
   return lang === "zh"
     ? "设置 → 高级 → 后台服务 → 在浏览器中打开"
     : "Settings → Advanced → Background service → Open in browser";

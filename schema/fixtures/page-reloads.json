@@ -1,0 +1,8 @@
+{
+  "since": "2026-12-18T17:34:55+08:00",
+  "samples": [
+    { "reason": "clear.sync_removed", "seconds": [0, 1, 2, 5, 6, 605], "peak": 3 },
+    { "reason": "timeline.load", "seconds": [1, 4, 5, 9], "peak": 2 },
+    { "reason": "timeline.changed", "seconds": [6], "peak": 1 }
+  ]
+}

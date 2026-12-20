@@ -1,13 +1,29 @@
 import Foundation
 
 public enum HistoryDeviceFilter {
-  public static func group(_ device: String) -> String {
-    device.hasPrefix("mac-") && DeviceProtocol.isValidDeviceID(device) ? "mac" : device
+  // The reader filters already loaded rows by identity. The hub's broader device=mac
+  // query is still available, but a row labelled just "mac" cannot identify a paired Mac.
+  public static func matches(_ device: String, selection: String?) -> Bool {
+    selection == nil || device == selection
   }
 
-  public static func matches(_ device: String, selection: String?) -> Bool {
-    guard let selection else { return true }
-    return selection == "mac" ? group(device) == selection : device == selection
+  /// Assign labels across the full directory, independently of which computer is first.
+  /// Reserve real names even when they look exactly like a generated label.
+  public static func distinctNames(_ names: [String: String], reserving reserved: Set<String> = []) -> [String: String] {
+    var result = names
+    var used = reserved.union(names.values)
+    for (name, entries) in Dictionary(grouping: names, by: \.value) where entries.count > 1 || reserved.contains(name) {
+      var number = 1
+      for id in entries.map(\.key).sorted() {
+        var label: String
+        repeat {
+          label = "\(number) · \(name)"
+          number += 1
+        } while !used.insert(label).inserted
+        result[id] = label
+      }
+    }
+    return result
   }
 
   /// 界面上的设备名：设置里登记的名字；没读到时按类型称呼，不露出内部编号。
@@ -17,7 +33,7 @@ public enum HistoryDeviceFilter {
     case "mac": return "Mac"
     case "win": return L10n.text(zh: "Windows 电脑", en: "Windows PC", lang: lang)
     case "android": return L10n.text(zh: "手机", en: "Phone", lang: lang)
-    default: return device
+    default: return L10n.text(zh: "其他设备", en: "Other device", lang: lang)
     }
   }
 }

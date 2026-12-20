@@ -1,8 +1,8 @@
 import type { HubDB } from "./db.ts";
 import { DistillStore } from "./distill/store.ts";
 import { localDateString } from "./local-date.ts";
-import { object } from "./devices/envelope.ts";
-import { audioIdentity, AUDIO_SOURCES, isLocalMacAudio, sourceList } from "./record-sources.ts";
+import { deviceID, object } from "./devices/envelope.ts";
+import { audioIdentity, AUDIO_SOURCES, isLocalAudio, sourceList } from "./record-sources.ts";
 import { absolute, recordingEndMatches } from "./segment-cut-marks.ts";
 import type { CutRequest, MappedRoot, VerifiedScene } from "./segment-cut-plan.ts";
 import { check, contains, valid, type Span, type Track } from "./segment-cut-range.ts";
@@ -77,10 +77,12 @@ export function registerRecording(db: HubDB, actor: string, b: Record<string,unk
   }
   const owner = record.device;
   if (actor === "local") {
-    check(record.source === "mac.audio" && audioIdentity(db, owner) === "mac" && isLocalMacAudio(db,[root]), "forbidden", 403);
+    const localSource = record.source === "mac.audio" && audioIdentity(db, owner) === "mac" ||
+      record.source === "windows.audio" && owner.startsWith("win-") && deviceID.test(owner);
+    check(localSource && isLocalAudio(db,[root]), "forbidden", 403);
   } else check(actor === owner, "forbidden", 403);
   check(!record.corrects && record.kind === "span" && record.t_end && record.source_ref &&
-    record.capture.method === "asr" && ["mac.audio","android.audio"].includes(record.source), "invalid_request", 400);
+    record.capture.method === "asr" && AUDIO_SOURCES.has(record.source), "invalid_request", 400);
   check(!sql.prepare("SELECT 1 FROM cut_fragments WHERE new_id=?").get(root), "stale_generation");
   check(db.effective(root)?.id === root, "changed");
 

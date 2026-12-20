@@ -16,6 +16,7 @@ xcrun swift "$ROOT/scripts/check-android-icon-insets.swift" "$OUT/assets/icons/g
 iconutil -c icns "$OUT/assets/icons/generated/macos/AppIcon.iconset" -o "$OUT/assets/icons/generated/macos/AppIcon.icns"
 if [ "${1:-}" = --check ]; then
   diff -r "$ROOT/assets/icons/generated" "$OUT/assets/icons/generated"
+  diff -r "$ROOT/windows/src-tauri/icons" "$OUT/windows/src-tauri/icons"
   diff -r "$ROOT/web/public/icons" "$OUT/web/public/icons"
   diff -r "$ROOT/collector/Resources/AppIcon.icon" "$OUT/collector/Resources/AppIcon.icon"
   for f in mark.svg mark-compact.svg enso.svg favicon-32.png favicon.ico apple-touch-icon.png icon-192.png; do

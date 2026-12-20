@@ -10,7 +10,7 @@ import { loadConfig } from "../src/config.ts";
 import { removeFile } from "../src/file-operations.ts";
 import { HubDB } from "../src/db.ts";
 import type { Voiceprint } from "../src/audio.ts";
-import { ingestLocalMacAudio } from "../src/record-sources.ts";
+import { ingestLocalAudio } from "../src/record-sources.ts";
 import type { DayOutput } from "../src/distill/prompts.ts";
 import type { DistillStore } from "../src/distill/store.ts";
 
@@ -44,7 +44,7 @@ export function weChatMessage({
 }
 
 export function ingestMacCapture(db: HubDB, records: RecordV1[]) {
-  return ingestLocalMacAudio(db, "mac", () => db.ingest(records));
+  return ingestLocalAudio(db, "mac", () => db.ingest(records));
 }
 
 export function seedVoiceprint(db: HubDB, voiceprint: Voiceprint) {

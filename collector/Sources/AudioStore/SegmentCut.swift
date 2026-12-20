@@ -102,7 +102,11 @@ struct CutJournal: Codable {
   var progress: SegmentProgress?
   var candidate: CutHead?
   var receipts: [String: SegmentProgress] = [:]
-  var blocked: Bool { progress != nil && progress?.phase != .cleaned }
+  /// A kept piece whose span is already cut out of `active`; its old audio is still being purged.
+  var removing: String?
+  /// Kept pieces removed on this device, so that a repeated request is acknowledged.
+  var removed: [String]?
+  var blocked: Bool { removing != nil || progress != nil && progress?.phase != .cleaned }
 }
 
 extension CutDisk {
@@ -130,6 +134,7 @@ extension CutDisk {
     try publish(seal(JSONEncoder().encode(state), "state"), to: stateURL)
     if try !exists(fenceURL) { try publish(Data(), to: fenceURL) }
     if let phase = state.progress?.phase { try checkpoint(phase.rawValue) }
+    if state.removing != nil { try checkpoint("pieceSwitched") }
   }
 
   func manifest(_ head: CutHead) throws -> CutManifest {
@@ -199,18 +204,18 @@ extension AudioStore {
     let disk = try disk(for: meta)
     return try disk.locked {
       let state = try disk.journal()
-      guard state.progress == nil else { throw SegmentCutError.blocked }
+      guard state.progress == nil, state.removing == nil else { throw SegmentCutError.blocked }
       return try source(meta, disk, state.active).mapping
     }
   }
 
-  private func cutMetadata(_ disk: CutDisk) throws -> AudioMetadata {
+  func cutMetadata(_ disk: CutDisk) throws -> AudioMetadata {
     let meta = try AudioMetadata.decode(documentData(at: disk.directory.appendingPathComponent("meta.json"), migrate: false))
     guard try directory(for: meta).standardizedFileURL == disk.directory.standardizedFileURL else { throw AudioError.invalidPath }
     return meta
   }
 
-  private func source(_ meta: AudioMetadata, _ disk: CutDisk, _ active: CutHead?) throws
+  func source(_ meta: AudioMetadata, _ disk: CutDisk, _ active: CutHead?) throws
     -> (mapping: SegmentMapping, manifest: CutManifest) {
     guard meta.status == .done, meta.removing_original_audio != true, !meta.segments.isEmpty,
           let rootID = meta.saved_transcript_id ?? (meta.manually_recovered == true ? meta.id : nil),
@@ -244,19 +249,33 @@ extension AudioStore {
     return (mapping, manifest)
   }
 
-  private func ranges(_ plan: SegmentCutPlan, _ input: CutManifest) throws -> [String: Range<Int>] {
-    let cuts = try input.timings.compactMapValues { try $0.overlap(plan.cutUs) }
+  /// The frames of each block inside `cutUs`, and the lines that lie wholly inside them.
+  func cutLines(_ cutUs: Range<Int64>, _ input: CutManifest) throws -> (frames: [String: Range<Int>], lines: Set<Int>) {
+    let cuts = try input.timings.compactMapValues { try $0.overlap(cutUs) }
     var affected = Set<Int>()
     for line in input.lines {
       guard let cut = cuts[line.file], cut.overlaps(line.frames) else { continue }
       guard line.frames.clamped(to: cut) == line.frames else { throw SegmentCutError.needsReview }
       affected.insert(line.index)
     }
+    return (cuts, affected)
+  }
+
+  private func ranges(_ plan: SegmentCutPlan, _ input: CutManifest) throws -> [String: Range<Int>] {
+    let (cuts, affected) = try cutLines(plan.cutUs, input)
     guard !affected.isEmpty, affected == plan.lineIndices else { throw SegmentCutError.conflict }
     return cuts
   }
 
-  private func stage(_ input: CutManifest, plan: SegmentCutPlan, disk: CutDisk) throws -> CutHead {
+  func reserve(_ cuts: [String: Range<Int>], _ input: CutManifest, on disk: CutDisk) throws {
+    let required = cuts.reduce(Int64(0)) { total, item in
+      total + Int64((input.timings[item.key]!.input - item.value.count) * 4 + 8192)
+    }
+    let capacity = try disk.directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+    guard let capacity, Int64(capacity) >= required + 65536 else { throw SegmentCutError.insufficientSpace }
+  }
+
+  func stage(_ input: CutManifest, plan: SegmentCutPlan, disk: CutDisk) throws -> CutHead {
     let cuts = try ranges(plan, input)
     var output = input
     output.generation = plan.newGeneration
@@ -299,6 +318,7 @@ extension AudioStore {
     return try disk.locked(exclusive: true) {
       var state = try disk.journal()
       guard state.receipts[plan.opID] == nil else { throw SegmentCutError.conflict }
+      guard state.removing == nil else { throw SegmentCutError.blocked }
       if let current = state.progress {
         guard state.plan == plan, current.phase == .prepared, let candidate = state.candidate else {
           throw SegmentCutError.conflict
@@ -311,12 +331,7 @@ extension AudioStore {
       }
       let (mapping, input) = try source(meta, disk, state.active)
       guard plan.fileVersion == mapping.fileVersion, plan.oldGeneration == mapping.generation else { throw SegmentCutError.conflict }
-      let cuts = try ranges(plan, input)
-      let required = cuts.reduce(Int64(0)) { total, item in
-        total + Int64((input.timings[item.key]!.input - item.value.count) * 4 + 8192)
-      }
-      let capacity = try disk.directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
-      guard let capacity, Int64(capacity) >= required + 65536 else { throw SegmentCutError.insufficientSpace }
+      try reserve(ranges(plan, input), input, on: disk)
       state.plan = plan
       state.progress = SegmentProgress(hub: plan.hub, opID: plan.opID, originID: plan.originID,
                                        oldGeneration: plan.oldGeneration, newGeneration: plan.newGeneration, phase: .staging)
@@ -334,7 +349,7 @@ extension AudioStore {
     }
   }
 
-  private func verify(_ head: CutHead, _ disk: CutDisk) throws {
+  func verify(_ head: CutHead, _ disk: CutDisk) throws {
     let manifest = try disk.manifest(head)
     for file in manifest.timings.keys { _ = try manifest.samples(file, on: disk) }
   }
@@ -436,7 +451,7 @@ extension AudioStore {
     }
   }
 
-  private func purge(_ active: CutManifest, _ disk: CutDisk) throws {
+  func purge(_ active: CutManifest, _ disk: CutDisk) throws {
     let dir = disk.directory
     let manager = FileManager.default
     for file in active.blocks.keys.sorted() {
@@ -478,6 +493,8 @@ extension AudioStore {
       try disk.locked(exclusive: true) {
         try disk.remove(dir.appendingPathComponent(".cut-write"))
       }
+      // A failure stays fenced for the next cleanup and must not hold up the other recordings.
+      try? removePieces([], on: disk)
       guard let progress = try disk.journal().progress else { continue }
       let decision: SegmentDecision = try progress.seq == nil ? decide(progress) : .unknown
       results.append(try resolve(progress, decision: decision, barriers: barriers, on: disk))

@@ -1,0 +1,116 @@
+import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
+import { CaretDownIcon } from "@phosphor-icons/react";
+import type { TimelineItem } from "../backendTypes";
+import type { Lang } from "../i18n";
+import { SourceIcons } from "../SourceIcons";
+import { useContextMenu } from "../ui/Menu";
+import { FrontPage } from "../ui/Toolbar";
+import { words } from "../words";
+import { listedText, segmentTimes } from "./rows";
+import { timelineWords } from "./words";
+
+/** Start above end, the digits aligned at the left so that a time is found by scanning down the edge. */
+export function TimeColumn({ times, children }: { times: string[]; children?: ReactNode }) {
+  return <span className="activity-time">{times.map(time => <span key={time}>{time}</span>)}{children}</span>;
+}
+
+export const InlineRecordingLabel = createContext<((label?: string) => void) | undefined>(undefined);
+
+export function SegmentRow({ item, day, lang, draft = false, dim = false, organizing = false, open, project, toggle, menu, hint, children, rowRef, title, description }: {
+  item: TimelineItem; day: string; lang: Lang; draft?: boolean; dim?: boolean; organizing?: boolean; open: boolean; project?: string;
+  toggle: () => void; children?: ReactNode; rowRef?: Ref<HTMLButtonElement>; hint?: ReactNode;
+  /** Items of the right-click menu. Left out where the segment cannot be changed. */
+  menu?: ReactNode;
+  /** The same text with the searched words marked. */
+  title?: ReactNode; description?: ReactNode;
+}) {
+  const listed = listedText(item, draft, lang);
+  const context = useContextMenu(listed.title);
+  const [recording, setRecording] = useState<string>();
+  const [polish, setPolish] = useState<typeof listed>();
+  const finish = useCallback(() => setPolish(undefined), []);
+  const front = useContext(FrontPage);
+  const row = useRef<HTMLLIElement>(null);
+  const previous = useRef({ listed, draft, day });
+  useLayoutEffect(() => {
+    const old = previous.current;
+    previous.current = { listed, draft, day };
+    if (!front || draft || old.day !== day) setPolish(undefined);
+    else if (old.draft && old.day === day && row.current && inViewport(row.current)) setPolish(old.listed);
+  }, [day, draft, front, listed.title, listed.description]);
+  useFinishInkWhenHidden(row, Boolean(polish), finish);
+
+  return <li ref={row} className="activity" data-polish={polish ? "" : undefined} data-draft={draft} data-expanded={open} data-dim={dim} data-focus={item.kind === "focus"}>
+    <button ref={rowRef} type="button" className="activity-button" aria-expanded={open} onClick={toggle}
+      aria-description={open ? words(lang).collapseOriginalRecords : words(lang).expandOriginalRecords}
+      onContextMenu={event => { if (menu) context.open(event, menu); }}>
+      <TimeColumn times={segmentTimes(item, day, lang)} />
+      <span className="activity-text">
+        <span className="activity-head">
+          <span className="activity-title ink-text">
+            {polish && <span aria-hidden className="ink-previous">{polish.title}</span>}
+            <span className="ink-current">{title ?? listed.title}</span>
+          </span>
+          <span className="activity-meta">
+            {organizing && <i className="summarizing-indicator" role="status" aria-label={timelineWords(lang).summarizing} title={timelineWords(lang).summarizing} />}
+            {project && <span className="activity-project" title={project}>{project}</span>}
+            {open && recording && <span className="activity-recording">{project ? "· " : ""}{recording}</span>}
+            <SourceIcons item={item} lang={lang} />
+          </span>
+        </span>
+        {(listed.description || polish?.description) && <span className="activity-description ink-text">
+          {polish?.description && <span className="ink-previous" aria-hidden>{polish.description}</span>}
+          <span className="ink-current">{description ?? listed.description}</span>
+        </span>}
+      </span>
+      <CaretDownIcon className="activity-caret" size={12} aria-hidden />
+    </button>
+    <i className="activity-dot" aria-hidden onAnimationEnd={event => {
+      if (event.animationName === "ink-dot" || event.animationName === "ink-dot-reduced") setPolish(undefined);
+    }} />
+    {!open && hint}
+    <InlineRecordingLabel.Provider value={setRecording}>{children}</InlineRecordingLabel.Provider>
+    {context.menu}
+  </li>;
+}
+
+/** Adjacent segments without a result, folded into one line. */
+export function FoldRow({ times, count, lang, open, toggle }: {
+  times: string[]; count: number; lang: Lang; open: boolean; toggle: () => void;
+}) {
+  const t = timelineWords(lang);
+  return <li className="activity activity-fold" data-expanded={open}>
+    <button type="button" className="activity-button" aria-expanded={open}
+      aria-description={t.quietHint(count, open)} aria-label={t.quietLabel(times[0] ?? "", times[1] ?? times[0] ?? "", count)} onClick={toggle}>
+      <TimeColumn times={times} />
+      <span className="activity-text">{t.quiet(count)}</span>
+      <CaretDownIcon className="activity-caret" size={12} aria-hidden />
+    </button>
+    <i className="activity-dot" aria-hidden />
+  </li>;
+}
+
+export function inViewport(element: HTMLElement) {
+  const bounds = element.getBoundingClientRect();
+  const viewport = element.closest(".reader-layer")?.getBoundingClientRect();
+  return document.visibilityState !== "hidden" && bounds.bottom >= (viewport?.top ?? 0) && bounds.top <= (viewport?.bottom ?? window.innerHeight);
+}
+
+export function useFinishInkWhenHidden(ref: RefObject<HTMLElement | null>, active: boolean, finish: () => void) {
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!active || !element) return;
+    const observer = typeof IntersectionObserver === "undefined" ? undefined : new IntersectionObserver(entries => {
+      if (entries.some(entry => !entry.isIntersecting)) finish();
+    });
+    const visibility = () => { if (document.hidden) finish(); };
+    observer?.observe(element);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [ref, active, finish]);
+}
+
+export const privateMark = (lang: Lang) => <span className="private-mark" title={words(lang).privateRecordHelp}>{timelineWords(lang).private}</span>;

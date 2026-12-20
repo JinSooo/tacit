@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { agentSkillPath, agentStatus, connectAgent, refreshAgentSkill, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
+import { agentSkillPath, agentStatus, codexApprovals, connectAgent, refreshAgentSkill, runAgents, type InstallEnvironment } from "../src/agents-install.ts";
 import { tacitSkill } from "../src/agent-cli/prompts.ts";
 // Every connection keeps the open project's bunfig.toml and .env out (agent-start-dir.test.ts).
 const start = ["--config=/dev/null", "--no-env-file"], windowsStart = ["--config=NUL", "--no-env-file"];
@@ -539,7 +539,9 @@ test("Windows 为 Claude Code 和 Desktop 登记绝对路径，清理旧钩子�
   const desktop = join(roaming, "Claude", "claude_desktop_config.json");
   const claude = join(ctx.home, ".claude.json");
   const old = { type: "command", command: '"C:\\Old Tacit\\bun.exe" "C:\\Old Tacit\\hub\\src\\cli.ts" hook session-start --tool claude-code' };
-  ctx.write({ hooks: { SessionStart: [{ hooks: [old, { type: "command", command: "echo custom" }] }] } });
+  mkdirSync(dirname(ctx.file), { recursive: true });
+  const customHook = '{ "type": "command", "command": "\\u0065cho custom" }';
+  writeFileSync(ctx.file, '\uFEFF{\r\n  "hooks": {"SessionStart": [{"hooks": [' + JSON.stringify(old) + ', ' + customHook + ']}]}\r\n}');
   ctx.write({ mcpServers: { unrelated: { command: "other" } } }, desktop);
   ctx.env = { ...ctx.env, platform: "win32", repo, bun, variables: { AppData: roaming, Path: "C:\\Tools", PATHEXT: ".CMD" },
     which: undefined, isFile: file => file === "C:\\Tools\\claude.CMD", appExists: undefined,
@@ -555,13 +557,16 @@ test("Windows 为 Claude Code 和 Desktop 登记绝对路径，清理旧钩子�
   runAgents(["install", "--tool", "claude-code", "--yes"], ctx.env);
   runAgents(["install", "--tool", "claude-desktop", "--yes"], ctx.env);
   const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
-  expect(read(ctx.file).hooks.SessionStart[0].hooks).toEqual([{ type: "command", command: "echo custom" }]);
+  const cleaned = readFileSync(ctx.file, "utf8");
+  expect(cleaned).toContain(customHook);
+  expect(cleaned).toStartWith("\uFEFF{\r\n");
+  expect(JSON.parse(cleaned.slice(1)).hooks.SessionStart[0].hooks).toEqual([{ type: "command", command: "echo custom" }]);
   expect(read(desktop).mcpServers).toEqual({
     tacit: { command: bun, args: [...windowsStart, cli, "mcp", "--tool", "claude-desktop"] },
     unrelated: { command: "other" },
   });
   expect(agentStatus(ctx.env).filter(state => state.connected).map(state => state.id)).toEqual(["claude-code", "claude-desktop"]);
-  expect(() => runAgents(["install", "--tool", "antigravity", "--yes"], ctx.env)).toThrow("Windows");
+  expect(() => runAgents(["install", "--tool", "antigravity", "--yes"], ctx.env)).toThrow("没找到 Antigravity");
   runAgents(["uninstall", "--tool", "claude-desktop", "--yes"], ctx.env);
   expect(read(desktop).mcpServers).toEqual({ unrelated: { command: "other" } });
 });
@@ -592,6 +597,16 @@ test.skipIf(!Bun.which("codex"))("Codex CLI 将 Windows 命令和参数写成可
   runAgents(["uninstall", "--tool", "codex", "--yes"], ctx.env);
   const removed = Bun.TOML.parse(readFileSync(file, "utf8")) as any;
   expect(removed.mcp_servers?.tacit).toBeUndefined();
+});
+
+test("Codex approvals keep a byte order mark and Windows line endings", () => {
+  const before = '\uFEFF[mcp_servers.tacit]\r\ncommand = "bun.exe"\r\n\r\n[other]\r\nkeep = 1\r\n';
+  const { after } = codexApprovals("config.toml", true, [], "tacit", before);
+  expect(after).toStartWith('\uFEFF[mcp_servers.tacit]\r\ncommand = "bun.exe"\r\n');
+  expect(after).toEndWith("[other]\r\nkeep = 1\r\n");
+  expect(after).not.toMatch(/(?<!\r)\n/);
+  expect((Bun.TOML.parse(after.slice(1)) as any).mcp_servers.tacit.tools.project.approval_mode).toBe("approve");
+  expect(codexApprovals("config.toml", false, [], "tacit", after).after).toContain("[other]\r\nkeep = 1\r\n");
 });
 
 // 2026-12-15: domestic CLI tools are connected by editing the user-level file each tool's published source reads.
@@ -673,11 +688,65 @@ test("DeepSeek Harness gets one marked patch that disconnect removes exactly", (
   expect(status()).toMatchObject({ connected: false, partial: true });
 });
 
-test("domestic file-based tools stay off on Windows", () => {
+test.each([
+  ["antigravity", ".gemini/config/mcp_config.json", "C:\\Fixture Local\\Programs\\Antigravity\\Antigravity.exe"],
+  ["qwen-code", ".qwen/settings.json", "C:\\Tools\\qwen.cmd"],
+  ["kimi-cli", ".kimi-code/mcp.json", null],
+  ["codebuddy", ".codebuddy/.mcp.json", "C:\\Tools\\cbc.ps1"],
+  ["qoder", ".qoder-cn/settings.json", "C:\\Tools\\qoderclicn.cmd"],
+] as const)("Windows %s round trips config bytes and detects its Windows installation", (id, relative, command) => {
   const ctx = setup();
-  const env = { ...ctx.env, platform: "win32" as const };
-  for (const id of ["qwen-code", "kimi-cli", "codebuddy", "qoder", "deepseek-harness"] as const) {
-    expect(agentStatus(env).find(tool => tool.id === id)).toMatchObject({ installed: false, connected: false });
-    expect(() => runAgents(["install", "--tool", id, "--yes"], env)).toThrow("Windows");
-  }
+  const env = { ...ctx.env, platform: "win32" as const, repo: "D:\\Tacit", bun: "D:\\Tacit\\bun.exe", which: undefined,
+    variables: { Path: "C:\\Tools", LocalAppData: "C:\\Fixture Local" }, appExists: undefined,
+    isFile: (file: string) => file === command };
+  const file = join(ctx.home, relative);
+  const status = () => agentStatus(env).find(tool => tool.id === id);
+  if (!command) expect(status()).toMatchObject({ installed: false });
+  mkdirSync(dirname(file), { recursive: true });
+  const original = '\uFEFF{\r\n   "keep"  : ["\\u0041",  2],\r\n   "mcpServers" : { "example" : {"command": "test.exe"} }\r\n}\r\n';
+  writeFileSync(file, original);
+  expect(status()).toMatchObject({ installed: true, connected: false });
+  connectAgent(id, true, env);
+  const text = readFileSync(file, "utf8");
+  expect(text.charCodeAt(0)).toBe(0xFEFF);
+  expect(text).not.toMatch(/(?<!\r)\n/);
+  expect(text).toContain('"example" : {"command": "test.exe"}');
+  expect(status()).toMatchObject({ connected: true, partial: false });
+  connectAgent(id, true, env);
+  expect(readFileSync(file, "utf8")).toBe(text);
+  connectAgent(id, false, env);
+  expect(readFileSync(file, "utf8")).toBe(original);
+});
+
+test.each(["\r\n", ""])("Windows DeepSeek Harness preserves BOM, CRLF and EOF %p", trailing => {
+  const ctx = setup();
+  const env = { ...ctx.env, platform: "win32" as const, repo: "D:\\Tacit", bun: "D:\\Tacit\\bun.exe", which: undefined,
+    variables: { pAtH: "C:\\Tools" }, isFile: (file: string) => file === "C:\\Tools\\dsh.cmd" };
+  const file = join(ctx.home, ".dsh", "cordis.patch.yml");
+  mkdirSync(dirname(file), { recursive: true });
+  const original = "\uFEFF# Leave the following formatting.\r\n- insert:\r\n    - id: synthetic" + trailing;
+  writeFileSync(file, original);
+  const connected = connectAgent("deepseek-harness", true, env).states.find(tool => tool.id === "deepseek-harness");
+  expect(connected).toMatchObject({ installed: true, connected: true });
+  const text = readFileSync(file, "utf8");
+  expect(text.startsWith(original)).toBe(true);
+  expect(text).not.toMatch(/(?<!\r)\n/);
+  connectAgent("deepseek-harness", true, env);
+  expect(readFileSync(file, "utf8")).toBe(text);
+  connectAgent("deepseek-harness", false, env);
+  expect(readFileSync(file, "utf8")).toBe(original);
+});
+
+test("Windows DeepSeek Harness reconnect keeps the patch before user entries that follow it", () => {
+  const ctx = setup();
+  const env = { ...ctx.env, platform: "win32" as const, repo: "D:\\Tacit", bun: "D:\\Tacit\\bun.exe" };
+  const file = join(ctx.home, ".dsh", "cordis.patch.yml");
+  connectAgent("deepseek-harness", true, env);
+  const suffix = "# Preserve this position\n- insert:\n    - id: synthetic\n";
+  const before = readFileSync(file, "utf8") + suffix;
+  writeFileSync(file, before);
+  connectAgent("deepseek-harness", true, env);
+  expect(readFileSync(file, "utf8")).toBe(before);
+  connectAgent("deepseek-harness", false, env);
+  expect(readFileSync(file, "utf8")).toBe(suffix);
 });

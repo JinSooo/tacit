@@ -21,6 +21,8 @@ paths:
   - "android/app/src/*Test/**/SegmentDelete*.kt"
   - "android/app/src/test/**/SegmentDelete*.kt"
   - "docs/private-audio-cut.md"
+  - "windows/src/segment-delete/**"
+  - "windows/src-tauri/src/segment_cut/**"
 ---
 
 # 单段谈话删除
@@ -29,6 +31,7 @@ paths:
 
 - 单段谈话删除按 `docs/segment-delete-design.md` 实现，第 10 节的取舍按推荐定（2026-12-12 Claude 决定，用户同意方案）：缺可靠行尾、轨道延迟或采样映射的旧录音不能删其中一段；Mac 受影响块的保留部分改存加密无损样本，空间不够时不动旧文件；首版手机只处理整场都属于自己的内容，跨设备由管理电脑确认，未配对或离线发起暂不支持；换号副本按强匹配拒收，弱证据挂在来源端待核对，带密钥的墓碑随库长期保留；无法证明是最新的旧备份先隔离，不直接恢复上线；受影响场的场内名字和试听全部撤下，拆不开的人工修正阻止提交。
 - 单段谈话删除接通真实录音（2026-12-12 用户选“全部补上再验证”，细节 Claude 定，见 `docs/contracts.md` 6.15）：只有后台已登记的录音能删其中一段，其他设备同时录的副本没有同场证据，列为待核对、不删，远端模式下已发出但未送达的上传不撤回；恢复备份时先找最新删除记录，本机库优先、其次备份目录里的水位镜像，都没有时，备份里从没删过片段就照常恢复并提示无法确认之后有没有删过，删过就不让它上线。起因：原设计要求“原后台和账本都丢失时旧备份不能恢复”，会让从没用过这项功能的人也没法在换机后恢复备份。
+- 删过一段后，留下的几段各算一场。之后删掉其中一段，录它的电脑当场把这段的声音切掉再回报，别的几段照常能回听；几段都删了就连整段录音一起删。录音正忙或读不了时留到下一轮，不挡别的删除。Mac 和 Windows 相同（2026-12-18 用户让 Mac 一起修；用例 `m04KeptPiecesGoWithTheirRecordingAndNeverBlockOtherDeletions`、`m05OneKeptPieceLeavesAtOnceAndTheOtherStillPlays`、`m05InterruptedPieceRemovalFinishesAndIsNeverAcknowledgedEarly`）。
 
 ## 2026-12-12 验收期记录（已由 2026-12-13 的开放决定取代）
 

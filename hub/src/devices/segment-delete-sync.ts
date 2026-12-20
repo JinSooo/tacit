@@ -102,9 +102,17 @@ export class SegmentDeleteSync {
   }
 
   execute(actor:string, op:string, body:Body, relay:boolean) {
+    return this.executeFor(actor,op,body,relay);
+  }
+
+  executeLocalRecorder(device:string, op:"audio.cut.pull"|"audio.cut.progress", body:Body) {
+    return this.executeFor(device,op,body,false,true);
+  }
+
+  private executeFor(actor:string, op:string, body:Body, relay:boolean, localRecorder = false) {
     try {
       check(this.supports(op) && body.v === 1,"invalid_request",400);
-      if (actor !== "local") {
+      if (actor !== "local" && !localRecorder) {
         const access = deviceAccess(this.sql,actor);
         check(access,"unpaired",401);
         check(access.role !== "agent","forbidden",403);
@@ -148,7 +156,7 @@ export class SegmentDeleteSync {
           const result = service.status(actor,key,op === "audio.cut.cancel");
           return {...result,ready:result.state === "preview" && this.ready(key)};
         }
-        return this.delivery(actor,op,body,relay);
+        return this.delivery(actor,op,body,relay,localRecorder);
       })};
     } catch (e) {
       const error = e instanceof CutError ? e : new CutError(409,"needs_review");
@@ -165,16 +173,21 @@ export class SegmentDeleteSync {
     return !this.sql.prepare("SELECT 1 FROM cut_prepare WHERE op=? AND proof IS NULL").get(op);
   }
 
-  private delivery(actor:string,op:string,b:Body,relay:boolean) {
+  private delivery(actor:string,op:string,b:Body,relay:boolean,localRecorder:boolean) {
     check(b.capability === "audio_cut_v1","upgrade_required",409);
     const role = b.role;
     check(role === "recorder" || role === "viewer" || role === "backup","invalid_request",400);
     const target = b.target ?? actor;
-    check(typeof target === "string" && (target === actor ||
-      role === "recorder" && androidAudioOwners(this.sql,actor).includes(target)),"forbidden",403);
-    const access = deviceAccess(this.sql,actor);
-    check(access && access.role !== "agent" && (role === "recorder" || access.role !== "collect"),"forbidden",403);
-    check(role !== "backup" || access.role === "admin","forbidden",403);
+    check(typeof target === "string","forbidden",403);
+    if (localRecorder) {
+      // A Windows PC that hosts the backend is registered as its local admin device, so its own viewer queue fills too.
+      check((role === "recorder" || role === "viewer") && target === actor,"forbidden",403);
+    } else {
+      check(target === actor || role === "recorder" && androidAudioOwners(this.sql,actor).includes(target),"forbidden",403);
+      const access = deviceAccess(this.sql,actor);
+      check(access && access.role !== "agent" && (role === "recorder" || access.role !== "collect"),"forbidden",403);
+      check(role !== "backup" || access.role === "admin","forbidden",403);
+    }
     const common = "v capability role target";
     const queue = this.sql.prepare<[string,string],Delivery>(
       "SELECT * FROM cut_delivery WHERE target=? AND role=? ORDER BY seq").all(target,role);

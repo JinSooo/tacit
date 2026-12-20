@@ -4,6 +4,8 @@
 mod plugin_io;
 
 fn main() {
+    #[cfg(feature = "test-update-base")]
+    tacit_lib::isolate_test_build();
     // The transcription process is this executable with a sub-command; it must not start the collector.
     let args: Vec<String> = std::env::args().collect();
     #[cfg(windows)]

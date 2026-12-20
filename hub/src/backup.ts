@@ -6,12 +6,13 @@ import {
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import { openHistoryReadOnly } from "./db.ts";
-import { replaceFile, removeFile, syncDirectory } from "./file-operations.ts";
+import { hasOpenJournal, replaceFile, removeFile, syncDirectory } from "./file-operations.ts";
 import { withCutRestore, type CutRestore, type RestoreNotice } from "./segment-cut-ledger-mirror.ts";
 import { dataDirOf, hubModeOf, isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { parseHistoryBackupKey, readHistoryBackupDbKey } from "./keys.ts";
 import { openSecretStore } from "./secrets/index.ts";
 import { SECRETS_FILE } from "./secrets/sealed-file.ts";
+import { windowsPathContains } from "../../packages/platform/paths.ts";
 
 export const BACKUP_FORMAT = "tacit-backup" as const;
 export const BACKUP_VERSION = 1 as const;
@@ -76,7 +77,7 @@ function regularFile(path: string): boolean {
   }
 }
 
-function fileHash(path: string): { size: number; sha256: string } {
+export function fileHash(path: string): { size: number; sha256: string } {
   const fd = openSync(path, "r");
   const hash = createHash("sha256");
   const buffer = Buffer.allocUnsafe(1024 * 1024);
@@ -170,7 +171,7 @@ export function inspectDatabase(file: string, key: string): BackupManifest["data
 function sourceSnapshot(dataDir: string, key: string) {
   const root = resolve(dataDir), file = join(root, "history.db");
   if (!regularFile(file)) throw backupError("backup_source_missing");
-  if (["-journal", "-wal", "-shm"].some(suffix => existsSync(file + suffix))) throw backupError("backup_source_sidecar");
+  if (hasOpenJournal(file)) throw backupError("backup_source_sidecar");
   const before = lstatSync(file, { bigint: true });
   if (before.nlink > 1 || before.isSymbolicLink()) throw backupError("backup_source_unsafe");
   const database = inspectDatabase(file, key);
@@ -180,7 +181,7 @@ function sourceSnapshot(dataDir: string, key: string) {
 }
 
 function sourceUnchanged(file: string, before: SnapshotStat): boolean {
-  if (["-journal", "-wal", "-shm"].some(suffix => existsSync(file + suffix))) return false;
+  if (hasOpenJournal(file)) return false;
   const after = lstatSync(file, { bigint: true });
   return after.isFile() && after.nlink === before.nlink && after.dev === before.dev && after.ino === before.ino &&
     after.size === before.size && after.mtimeNs === before.mtimeNs && after.ctimeNs === before.ctimeNs;
@@ -205,14 +206,14 @@ function tempBundle(output: string): string {
   return temp;
 }
 
-export function createBackup(dataDir: string, output: string, key = readSecretFile(dataDir), now = new Date()): BackupManifest {
+export function createBackup(dataDir: string, output: string, key = readSecretFile(dataDir), now = new Date(), scope: "full" | "hub-move" = "full"): BackupManifest {
   const source = sourceSnapshot(dataDir, key);
   const temp = tempBundle(output);
   try {
     copyPrivate(source.file, join(temp, "history.db"));
     if (!sourceUnchanged(source.file, source.before)) throw backupError("backup_file_changed");
     const optional: BackupFileName[] = [];
-    for (const name of ["models.json", SECRETS_FILE] as const) {
+    for (const name of scope === "full" ? ["models.json", SECRETS_FILE] as const : []) {
       const path = join(source.root, name);
       if (regularFile(path)) { copyStablePrivate(path, join(temp, name)); optional.push(name); }
     }
@@ -289,10 +290,13 @@ export function resolveBackupDbKey(root: string, key: string, format: "database"
   throw backupError("backup_key_invalid");
 }
 
+const holds = (root: string, path: string) => process.platform === "win32"
+  ? windowsPathContains(root, path) : path === root || path.startsWith(root + sep);
+
 export function restoreBackup(bundle: string, target: string, key: string, format: "database" | "sealed" = "database",
   options: CutRestore = { liveDir: process.env.RA_DATA_DIR }): BackupManifest & RestoreNotice {
   const source = resolve(bundle), destination = resolve(target);
-  if (source === destination || destination.startsWith(source + sep) || source.startsWith(destination + sep)) throw backupError("backup_target_is_source");
+  if (holds(source, destination) || holds(destination, source)) throw backupError("backup_target_is_source");
   if (existsSync(destination)) {
     const stat = lstatSync(destination);
     if (!stat.isDirectory() || stat.isSymbolicLink() || readdirSync(destination).length > 0) throw backupError("backup_target_not_empty");

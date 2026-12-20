@@ -1,3 +1,4 @@
+import { hasLineCorrection } from "../conversation-line-correction.ts";
 import { flushPendingReceipts, receiptTransaction, receiptWritten } from "../history-durability.ts";
 import { writeShared } from "./shared-write.ts";
 import { SegmentDeleteSync, type SegmentDeleteOptions } from "./segment-delete-sync.ts";
@@ -9,7 +10,7 @@ import { agentOperation } from "../agent-device.ts";
 import { AudioStore } from "../audio.ts";
 import { conversationRelistenMembers, conversationsIn, saveSummary, selfSummarizingDevices, setSelfSummarizing, storedSummary, SUMMARY_MAX_POINTS } from "../conversations.ts";
 import { relistenCapability, relistenMembersOp, relistenSetOp, setConversationRelisten } from "../conversation-relisten.ts";
-import { ingestLocalMacAudio } from "../record-sources.ts";
+import { ingestLocalAudio } from "../record-sources.ts";
 import { ingestStatus } from "../db.ts";
 import { deviceKnownTerms, localTranscriptionTerms } from "../distill/known-terms.ts";
 import type { HubDB } from "../db.ts";
@@ -21,7 +22,7 @@ import { readGeneral } from "../general-settings.ts";
 import { deviceKeychain, relayKeychain, type DeviceKeyStorage, type RelayKeyStorage } from "../keys.ts";
 import { base64url, deviceID, identityFromRaw, invalidEnvelope, object,
   openRequest, readEnvelope, responseSealer, suite, unpaired, validateRequest, WireError } from "./envelope.ts";
-import { allocateDeviceID, deviceAccess, deviceList, enrollRemoteAgent, registerLocalDevices, removeDevice, updateDeviceRole } from "./store.ts";
+import { allocateDeviceID, deviceAccess, deviceList, enrollRemoteAgent, registerLocalDevices, registerLocalWindowsDevice, removeDevice, renameDevice, updateDeviceRole } from "./store.ts";
 import { acknowledgeDeviceChanges, androidAudioOwners, enqueueRepairedAndroidDeletions, enqueueSummaryExclusions, ownedSummaryExclusions,
   registerAndroidPairingProof, verifyAndroidPairingProof } from "./summary-exclusions.ts";
 import { QuoteMarks, quoteMarkWrite } from "../quote-marks.ts";
@@ -430,6 +431,24 @@ export class DeviceService {
           this.phoneVersions.get(d.id) === false ? { ...d, update_required: true } : d),
       }));
     }
+    if (method === "POST" && path === root + "/local-windows") {
+      if (!loopbackEndpoint) return json(fail(403, "设备登记仅允许从 127.0.0.1 调用"));
+      const input = readJSON && object(await readJSON());
+      const key = base64url(input?.windows_pk, 32), id = input?.device_id;
+      if (!input || Object.keys(input).length !== 2 || !key || typeof id !== "string" || !/^win-[a-z2-7]{8}$/.test(id)) {
+        throw new InputError("Windows 设备号或公钥无效");
+      }
+      return await this.relay.run(async () => {
+        if (this.stopped) return json(fail(503, "后台服务正在关闭"));
+        const identity = await this.ensureIdentity();
+        try { await responseSealer(identity.keys, await suite.kem.deserializePublicKey(key), ""); }
+        catch { throw new InputError("X25519 公钥无效"); }
+        const registered = registerLocalWindowsDevice(this.sql, id, key, this.clock());
+        if (!registered) return json(fail(409, "公钥已属于其他设备或登记不完整"));
+        this.devicePermissionsChanged();
+        return json(ok({ ...registered, hub_id: identity.hubID, hub_pk: identity.publicKey.toString("base64url"), endpoint: loopbackEndpoint }));
+      });
+    }
     if (method === "POST" && (path === root + "/local-bootstrap" || path === root + "/local-agent")) {
       if (!loopbackEndpoint) return json(fail(403, "设备登记仅允许从 127.0.0.1 调用"));
       const bootstrap = path.endsWith("/local-bootstrap");
@@ -472,6 +491,11 @@ export class DeviceService {
     if (!path.startsWith(root + "/")) return null;
     const [id, suffix, extra] = path.slice(root.length + 1).split("/");
     if (!id || !deviceID.test(id) || extra !== undefined) return null;
+    if (method === "PUT" && suffix === "name") {
+      const input = readJSON && object(await readJSON());
+      if (!input || Object.keys(input).length !== 1) throw new InputError("设备名称无效");
+      return json(ok(await this.withRelayLock(actor, () => renameDevice(this.sql, id, input.name))));
+    }
     if (method === "PUT" && suffix === "role") {
       const input = readJSON && object(await readJSON());
       const updated = await this.relay.run(() => updateDeviceRole(this.sql, id, input && input.role, { actor: actor?.device, now: this.clock(), manageShared: input?.manage_shared }));
@@ -620,7 +644,9 @@ export class DeviceService {
     const path = new URL(request.url).pathname;
     try {
       if (request.method === "GET" && path === "/v1/device/hello") {
-        const identity = await this.activeIdentity();
+        // This computer's own recorder may ask before anything was paired. As at the Mac's start, that creates the
+        // identity: deleting part of a recording needs it. A hello from the network never does.
+        const identity = await this.activeIdentity() ?? (local ? await this.relay.run(() => this.ensureIdentity()) : null);
         if (!identity) throw unpaired();
         return json(ok({ hub_id: identity.hubID, v: 1 }));
       }
@@ -1142,12 +1168,17 @@ export class DeviceService {
       const publisher = journalPublisher(device,false);
       return publisher ? ok(publishOperations(this.hub,publisher,body)) : this.denied(device,op);
     }
+    const isDesktop = access.platform === "mac" || access.platform === "windows";
     if (op === "projection.pull" || op === "projection.ack" || projectionReads.has(op)) {
       const projection = new Projection(this.hub, this.clock());
       const max = fromRelay ? relayProjectionBytes : directProjectionBytes;
       if (op === "projection.pull") {
         const page = projection.pull(device, body, max, role === "agent");
-        if (access.platform === "mac" && role === "admin") return ok({ ...page, write_guard: true });
+        if (isDesktop && role === "admin") {
+          const request = !local_only && !fromRelay && object(body.desktop_history);
+          const history = request ? projection.desktopHistory(request, page, max) : undefined;
+          return ok({ ...page, write_guard: true, ...(history && { desktop_history: history }) });
+        }
         return ok(access.platform === "android" ? {
           ...page, ...(access.manage_shared ? { shared_revision: access.role_revision } : {}),
           ...(!fromRelay ? { original_prefetch: true, ...(body.shared_history === 1 ? { shared_history: 1 } : {}) } : {}),
@@ -1168,7 +1199,17 @@ export class DeviceService {
       if (op === "quote-marks.selection") return ok({ can_mark: role === "admin" || !!access.manage_shared, ...new QuoteMarks(this.hub).selection(body) });
       return ok(projection.read(op, body, max, includePrivate));
     }
-    const isDesktop = access.platform === "mac" || access.platform === "windows";
+    // The legacy desktop bridge silently dropped these preconditions. Never
+    // fill them from the current row: that is not the version the user saw.
+    // Per-line edits have their own revision, ordinary capture uses ingest.
+    if (isDesktop && role === "admin" && !local_only) {
+      const edit = op === "records.create" && body.source === "manual.correction" && !hasLineCorrection(body);
+      const removeOne = op === "delete" && Array.isArray(body.ids) && body.ids.length === 1;
+      const segment = op === "segment.correct" || op === "segment.delete";
+      if (((edit || removeOne) && body.expected_version_id === undefined) ||
+          (segment && (body.t_start === undefined || body.expected_description === undefined || body.record_ids === undefined)))
+        return fail(428, "请更新这台电脑上的 Tacit 后再改写或删除");
+    }
     if (op === quoteMarkWrite) return ok(new QuoteMarks(this.hub).set(body));
     if (op === "agent.enroll") {
       if (!isDesktop || local_only) return this.denied(device, op);
@@ -1199,7 +1240,7 @@ export class DeviceService {
           crossDeviceCorrections: isDesktop && role === "admin", verifyAudioDuplicate: body.verify_audio_duplicate === true,
           fromRelay, publicLineCorrections: fromRelay || !isDesktop || role !== "admin",
         });
-        const result = local && local_only && access.platform === "mac" ? ingestLocalMacAudio(this.hub, device, ingest) : ingest();
+        const result = local && local_only && access.platform === "mac" ? ingestLocalAudio(this.hub, device, ingest) : ingest();
         return { status: ingestStatus(result, records.length), body: result };
       }
       case "delete":
@@ -1231,6 +1272,7 @@ export class DeviceService {
         return ok(excludeTimelineSegment(new DistillStore(this.hub), body.date, body.id, body, now,
           { historicalDrafts: historicalDraftDate(body.date, now) }));
       }
+      case "devices.rename": return ok(renameDevice(this.sql, body.id, body.name));
       case "devices.role.update":
         try { return ok(updateDeviceRole(this.sql, body.id, body.role, { actor: device, now: this.clock(), manageShared: body.manage_shared })); }
         catch (error) {
@@ -1256,7 +1298,7 @@ export class DeviceService {
         return ok(result);
       }
       case relistenSetOp:
-        if (access.platform !== "mac" && access.platform !== "android") return this.denied(device, op);
+        if (access.platform !== "mac" && access.platform !== "windows" && access.platform !== "android") return this.denied(device, op);
         return setConversationRelisten(this.hub, body, {
           device, platform: access.platform, privateRead: role === "admin" && !fromRelay,
         });
@@ -1285,7 +1327,7 @@ export class DeviceService {
           ...this.audio.sync(device),
           ...(local && local_only && access.platform === "mac" && !this.hub.frozen && body.local_terms === 1
             ? { transcription_terms: localTranscriptionTerms(this.hub, this.clock()) } : {}),
-          ...(access.platform === "mac" && !this.hub.frozen && body.conversation_relisten === 1 ? relistenCapability : {}),
+          ...((access.platform === "mac" || access.platform === "windows") && !this.hub.frozen && body.conversation_relisten === 1 ? relistenCapability : {}),
         });
       case "audio.sync.ack": return ok(this.audio.ack({ ...body, device }));
       case "audio.embeddings": return ok(this.audio.embeddings({ ...body, device }, device));

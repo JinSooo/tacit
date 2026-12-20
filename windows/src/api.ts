@@ -1,15 +1,24 @@
-import type { MarkFilter, MarkPage, QuoteMark, QuoteSelection } from "./quoteMarks";
+import type { ImportAction, ImportView } from "./wechat-import/types";
+import type { ExclusionKind, ScreenExclusions, SessionState, SourceHealth } from "./settings/SourceTypes";
+import type { SearchHit } from "./search/snippet";
+import type { AskInput, AskReply } from "./search/askTypes";
+import type { MarkFilter, MarkPage, QuoteMark, QuoteSelection } from "./search/quoteMarks";
 import type { ExtensionRequest, ExtensionResponse } from "./extensionTypes";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { AgentState, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskSummary, TimelinePage } from "./backendTypes";
-import type { AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
+import type { AgentState, AuditRead, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskStatus, TaskSummary, TimelinePage } from "./backendTypes";
+import type { AgentInstaller, AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
+import type { DiagnosticButton, ReportContext } from "./report/share";
 import type { Lang } from "./i18n";
 import { localDay, localDayBounds, shiftDay, toDayKey } from "./dates";
+import type { NoteRecord } from "./timeline/note";
+import type { SegmentTarget } from "./timeline/SegmentActions";
+import type { Quality } from "./transcriptionQuality";
 import { updateCheck, type RawUpdateCheck } from "./updateCheck";
-import type { RecordSearchSnippet } from "../../packages/record/search-snippet";
 import type { RecordV1 } from "../../packages/record/index";
 import type { DecisionHistory, DecisionHistoryOriginalPage, ProjectEvidence, RecordAgentReadPage, RecordQuote } from "./backendTypes";
+
+import type { CutCommit, CutPreviewReply, CutRequest, CutStatusReply } from "./segment-delete/model";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
@@ -32,36 +41,77 @@ export type IncrementalBackupState = {
   path: string; last?: { created_at: string; records: number }; error?: string;
 };
 export type BackupPoint = { id: string | null; created_at: string; sealed: boolean };
+/** What one read of the enabled sources added, and which sources failed. */
+export type ImportReceipt = { accepted: number; failed: string[]; finished_at: string };
 export type BackupCreateResult = { path: string; records: number; created_at: string };
 // The bridge fills in the local or paired Windows device identity.
-export type RecordCorrection = Pick<RecordV1, "id" | "t_start" | "title" | "body" | "sensitivity"> & { corrects: string };
+export type RecordCorrection = Pick<RecordV1, "id" | "t_start" | "title" | "body" | "sensitivity"> & { corrects: string; context?: RecordV1["context"]; expected_version_id?: string };
 export const native = isTauri();
 const mock = () => import("./mock");
+const readsShown = new Map<string, number>();
 const entry = (base: string, id: string) => base + "/" + encodeURIComponent(id);
 
 export class RequestError extends Error {
-  constructor(readonly status: number) {
+  constructor(readonly status: number, readonly reason?: string, readonly serviceCode?: string) {
     super("Backend request failed");
   }
 }
 
+export { requestErrorMessage } from "./words";
+
 async function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
-  return native ? invoke<T>(name, args) : (await mock()).mockCommand(name, args) as T;
+  if (!native) return (await mock()).mockCommand(name, args) as T;
+  const path = String(args?.path ?? "");
+  const extension = name === "extension_manage" ? args?.request as ExtensionRequest | undefined : undefined;
+  const removesHistory = name === "settings_restore_local_backup"
+    || (extension?.action === "uninstall" && extension.deleteRecords)
+    || (name === "hub_request" && (args?.method === "DELETE" && (path.startsWith("/v1/records/") || /^\/v1\/days\/[^/]+\/segments\//.test(path))
+      || args?.method === "POST" && path === "/v1/privacy/forget"));
+  if (!removesHistory) return invoke<T>(name, args);
+  const invalidate = () => invoke("panel_invalidate_reads").catch(() => {});
+  await invalidate();
+  try { return await invoke<T>(name, args); }
+  finally { await invalidate(); }
+}
+
+export const nextWeChatImport = () => command<ImportView | null>("wechat_import_next");
+export const actOnWeChatImport = (ticket: number, action: ImportAction) =>
+  command<ImportView | null>("wechat_import_action", { ticket, action });
+export const watchWeChatImport = (refresh: () => void) =>
+  native ? listen("wechat-import-ready", refresh) : Promise.resolve(() => {});
+
+function noteButton(button: DiagnosticButton) {
+  return command<void>("diagnostic_button", { button }).catch(() => {});
+}
+
+/** An abandoned question should not keep a model working. The bridge names the running request, so it can be ended at any time. */
+function cancelChannel(signal: AbortSignal) {
+  const channel = new Channel<string>();
+  channel.onmessage = id => {
+    const cancel = () => void invoke("hub_cancel_ask", { id }).catch(() => {});
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  };
+  return channel;
 }
 
 export async function hubRequest<T>(
-  path: string, { method = "GET", query, body, missing }: {
-    method?: Method; query?: Query; body?: unknown; missing?: null;
+  path: string, { method = "GET", query, body, missing, signal }: {
+    method?: Method; query?: Query; body?: unknown; missing?: null; signal?: AbortSignal;
   } = {},
 ): Promise<T> {
   let response: HubResponse;
   try {
-    response = await command<HubResponse>("hub_request", { method, path, query, body });
-  } catch {
-    throw new RequestError(0);
+    response = await command<HubResponse>("hub_request", { method, path, query, body, ...(native && signal && { cancelChannel: cancelChannel(signal) }) });
+  } catch (error) {
+    throw new RequestError(0, typeof error === "string" ? error : error instanceof Error ? error.message : undefined);
   }
   if (response.status === 404 && missing === null) return null as T;
-  if (response.status < 200 || response.status >= 300) throw new RequestError(response.status);
+  if (response.status < 200 || response.status >= 300) {
+    const code = (response.body as { error?: unknown } | null)?.error;
+    throw new RequestError(response.status, undefined, typeof code === "string" ? code : undefined);
+  }
+  if (typeof response.body === "string") throw new RequestError(0, "bad_response");
   return response.body as T;
 }
 
@@ -78,16 +128,44 @@ export async function auditTarget(id: string, signal: AbortSignal): Promise<Audi
   return record ? { kind: "record", title: record.title, id } : null;
 }
 
+const generationQuery = ({ generation }: SegmentTarget) => ({ backend_generation: String(generation) });
+const confirmed = ({ t_start, record_ids, description }: SegmentTarget) => ({ t_start, record_ids, expected_description: description });
+
 export const api = {
   status: () => command<StatusSnapshot>("get_status"),
+  sessionTools: () => command<SessionState>("session_tools"),
+  setSessionTool: (source: string, enabled: boolean) => command<SessionState>("set_session_tool_enabled", { source, enabled }),
+  screenExclusions: () => command<ScreenExclusions>("screen_exclusions"),
+  setScreenExclusion: (kind: ExclusionKind, value: string, excluded: boolean) =>
+    command<ScreenExclusions>("set_screen_exclusion", { kind, value, excluded }),
+  pickExclusionApp: () => command<string | null>("pick_exclusion_app"),
+  sourceHealth: async (device: string) => (await hubRequest<{ source_health?: SourceHealth }>("/v1/status", { query: { source_device: device } })).source_health,
+  recentScreenApps: async (device: string) => {
+    const { records } = await hubRequest<RecordPage>("/v1/records", { query: {
+      device, source: "windows.screen", from: new Date(Date.now() - 7 * 86_400_000).toISOString(), limit: "100",
+    } });
+    return records.flatMap(record => record.context?.app ? [record.context.app.toLowerCase()] : []);
+  },
   onStatus: (apply: (snapshot: StatusSnapshot) => void) => native
     ? listen<StatusSnapshot>("status-changed", event => apply(event.payload))
     : Promise.resolve(() => {}),
-  setRecordingPause: (action: RecordingPauseAction) => command<StatusSnapshot>("set_recording_pause", { action }),
+  setRecordingPause: (action: RecordingPauseAction) => {
+    void noteButton(action === "resume" ? "capture.resume" : "capture.pause");
+    return command<StatusSnapshot>("set_recording_pause", { action });
+  },
   source: (source: Source, enabled: boolean) => command<StatusSnapshot>("set_source_enabled", { source, enabled }),
   sync: () => command<void>("sync_plugins_now"),
   logs: () => command<void>("open_logs_folder"),
-  localSettings: () => command<LocalSettings>("settings_local"),
+  openDataFolder: () => command<void>("open_data_folder"),
+  localSettings: async () => {
+    const [local, firstWeekday] = await Promise.all([
+      command<LocalSettings>("settings_local"),
+      command<number | null>("calendar_week_start").catch(() => null),
+    ]);
+    return { ...local, firstWeekday };
+  },
+  shareText: (title: string, text: string) => command<void>("share_text", { title, text }),
+  revealTaskPath: (path: string) => command<boolean>("reveal_task_path", { path }),
   setLanguage: (language: LanguagePreference) => command<void>("settings_language", { language }),
   autostart: () => command<boolean>("autostart_is_enabled"),
   setAutostart: (enabled: boolean) => command<void>("autostart_set", { enabled }),
@@ -96,6 +174,7 @@ export const api = {
   setMicrophone: (setting: string) => command<void>("audio_set_microphone", { setting }),
   openMicrophoneSettings: () => command<void>("audio_open_microphone_settings"),
   openLanguageSettings: () => command<void>("screen_text_open_language_settings"),
+  openAgentInstaller: (installer: AgentInstaller) => command<void>("agent_open_installer", { installer }),
   audioRetention: async () => (await hubRequest<{ retention_days: number }>("/v1/audio/settings")).retention_days,
   setAudioRetention: (days: number) => hubRequest<{ retention_days: number }>("/v1/audio/settings", { method: "PUT", body: { retention_days: days } }),
   voiceSample: (id: string) => command<{ mime: string; data: string }>("audio_voice_sample", { id }),
@@ -105,21 +184,67 @@ export const api = {
   }),
   playRecovery: (scope: string, selection: RecoverySelection) =>
     command<{ mime: string; data: string }>("audio_recovery_play", { scope, selection }),
-  retryRecovery: (scope: string, selection: RecoverySelection) =>
-    command<void>("audio_recovery_retry", { scope, selection }),
+  retryRecovery: (scope: string, selection: RecoverySelection) => command<void>("audio_recovery_retry", { scope, selection }),
   speakers: async () => (await hubRequest<{ speakers: Speaker[] }>("/v1/speakers")).speakers,
   conversation: (recordId: string) => hubRequest<ConversationDetail | null>(entry("/v1/conversations", recordId), { missing: null }),
+  previewSegmentCut: (generation: number, request: CutRequest) => hubRequest<CutPreviewReply>(entry("/v1/audio/cut", "preview"), {
+    method: "POST", body: { v: 1, request }, query: { backend_generation: String(generation) },
+  }),
+  commitSegmentCut: (generation: number, body: CutCommit) => hubRequest<CutStatusReply>(entry("/v1/audio/cut", "commit"), {
+    method: "POST", body, query: { backend_generation: String(generation) },
+  }),
+  segmentCutStatus: (generation: number, op: string) => hubRequest<CutStatusReply>(entry("/v1/audio/cut", "status"), {
+    method: "POST", body: { v: 1, op }, query: { backend_generation: String(generation) },
+  }),
+  cancelSegmentCut: (generation: number, op: string) => hubRequest<CutStatusReply>(entry("/v1/audio/cut", "cancel"), {
+    method: "POST", body: { v: 1, op }, query: { backend_generation: String(generation) },
+  }),
+  conversationAudioAvailable: (id: string, revision: string, ranges: { from: number; to: number }[]) =>
+    command<boolean[] | undefined>("conversation_audio_available", { id, revision, ranges }),
+  conversationAudio: (id: string, revision: string, range: { from: number; to: number }) =>
+    command<string>("conversation_audio_range", { id, revision, range }),
+  /** What of these recordings can be transcribed again here, and how. The scope keeps a run from landing in another library. */
+  refinementOptions: (roots: string[]) => command<{
+    scope: string; availableRoots: string[]; qualities: { quality: Quality; installed: boolean; bytes: number }[];
+  }>("audio_refinement_options", { roots }),
+  startRefinement: (run: { scope: string; roots: string[]; quality: Quality }) => command<string>("audio_refinement_start", run),
+  refinementState: (operationId: string) => command<{ phase: string; error?: string | null } | null>("audio_refinement_state", { operationId }),
+  participantAlias: (id: string, body: {
+    v: number; record_id: string; revision_id: string; line_index: number; alias_revision: string; expected_alias_revision: string | null; name: string;
+  }) => hubRequest(entry("/v1/conversations", id) + "/participant-alias", { method: "PATCH", body }),
+  forwardedChatLink: (id: string) => hubRequest<{ link: { chat: string; target: string } | null }>(entry("/v1/records", id) + "/wechat-chat-link"),
+  unlinkForwardedChat: (id: string, target: string) => hubRequest(entry("/v1/records", id) + "/wechat-chat-link", { method: "POST", body: { target } }),
   purgeAudio: () => hubRequest("/v1/audio/purge", { method: "POST" }),
   runSource: (source: Source) => command<StatusSnapshot>("settings_run_source", { source }),
   pickExtensionPath: (directory: boolean) => command<string | null>("extension_pick_path", { directory }),
   manageExtension: (request: ExtensionRequest) => command<ExtensionResponse>("extension_manage", { request }),
   runExtension: (id: string) => command<StatusSnapshot>("extension_run", { id }),
-  syncAll: () => command<StatusSnapshot>("settings_sync_all"),
-  importHistory: (range: "recent" | "all") => command<void>("settings_import_history", { range }),
+  syncAll: () => command<{ snapshot: StatusSnapshot; receipt: ImportReceipt }>("settings_sync_all"),
+  importHistory: (range: "recent" | "all") => command<ImportReceipt>("settings_import_history", { range }),
+  noteDiagnosticButton: noteButton,
+  /** The count of AI reads that this window showed last for the same day and backend, kept in memory only. */
+  readsShown: async (day: string, scope: string, count: number) => {
+    if (native) return invoke<number | null>("reads_shown", { day, scope, count });
+    const key = day + scope, last = readsShown.get(key) ?? null;
+    readsShown.set(key, count);
+    return last;
+  },
+  reportContext: (fromMs: number, toMs: number) => command<ReportContext>("diagnostic_report_context", { fromMs, toMs }),
+  openDiagnosticIssue: async (url: string) => {
+    if (native) return command<void>("diagnostic_open_issue", { url });
+    window.open(url, "_blank", "noopener,noreferrer");
+  },
   diagnostics: () => command<Record<string, unknown>>("settings_diagnostic"),
   localSpace: (kind: LocalSpaceKind, reclaim = false, selection?: AudioSelection) =>
     command<LocalSpace>("settings_local_space", { kind, reclaim, selection }),
   exportKeys: () => command<string>("settings_export_keys"),
+  copySecret: (text: string) => native ? command<void>("copy_secret", { text }) : navigator.clipboard.writeText(text),
+  /** The system's folder dialog with a line of explanation, its own name for the button and at most one choice. */
+  pickFolder: (text: { confirm: string; note: string; option?: string }) =>
+    command<{ path: string; option: boolean } | null>("settings_pick_folder", { text }),
+  exportRecords: (folder: string, includePrivate: boolean) => command<void>("settings_export_records", { folder, includePrivate }),
+  importRecords: (folder: string) =>
+    command<{ imported: number; skipped: number; rejected: number }>("settings_import_records", { folder }),
   pickBackupDestination: () => command<string | null>("settings_pick_backup_destination"),
   createBackup: (parent: string) => command<BackupCreateResult>("settings_create_backup", { parent }),
   finishInitialHistoryChoice: () => command<StatusSnapshot>("settings_finish_initial_history_choice"),
@@ -136,10 +261,20 @@ export const api = {
   serviceStatus: () => hubRequest<ServiceStatus>("/v1/status"),
   hubTimeZone: async () => (await api.serviceStatus()).timezone?.current,
   models: () => hubRequest<ModelSettings>("/v1/settings/models"),
-  saveModels: (tiers: ModelTiers) => hubRequest<ModelSettings>("/v1/settings/models", { method: "PUT", body: { tiers } }),
-  testModel: (tier: Tier, config: ModelConfig, language: Lang) => command<ModelTest>("settings_test_model", { body: { tier, config }, language }),
+  saveModels: (tiers: ModelTiers, credentials?: Partial<Record<Tier, string>>, revision?: string) =>
+    hubRequest<ModelSettings>("/v1/settings/models", { method: "PUT", body: { tiers, credentials, revision } }),
+  testModel: (tier: Tier, config: ModelConfig, language: Lang, key?: string) =>
+    command<ModelTest>("settings_test_model", { body: { tier, config, key }, language }),
+  modelCatalog: (preset: string) => hubRequest<{ models: string[] }>("/v1/settings/models/catalog", { method: "POST", body: { preset } }),
+  localModels: (base_url: string) => hubRequest<{ models: string[] }>("/v1/settings/models/local", { method: "POST", body: { base_url } }),
+  authorizeOpenRouter: (draft: string, language: Lang) => command<void>("authorize_openrouter", { draft, language }),
+  cancelOpenRouter: (draft: string) => command<void>("cancel_openrouter", { draft }),
+  testOpenRouter: (draft: string, tier: Tier, config: ModelConfig, language: Lang) =>
+    command<ModelTest>("test_openrouter", { draft, body: { tier, config }, language }),
+  saveOpenRouter: (draft: string, tier: Tier, tiers: ModelTiers, credentials: Partial<Record<Tier, string>>, revision: string, language: Lang) =>
+    command<ModelSettings>("save_openrouter", { draft, tier, body: { tiers, credentials, revision }, language }),
   saveKey: (provider: KeyProvider, key: string) => hubRequest(entry("/v1/settings/keys", provider), { method: "PUT", body: { key } }),
-  deleteKey: (provider: KeyProvider) => hubRequest(entry("/v1/settings/keys", provider), { method: "DELETE" }),
+  deleteKey: (provider: string) => hubRequest(entry("/v1/settings/keys", provider), { method: "DELETE" }),
   generalSettings: () => hubRequest<GeneralSettings>("/v1/settings/general"),
   saveGeneral: (body: Partial<TimelineSettings & { language: Lang }>) => hubRequest<GeneralSettings>("/v1/settings/general", { method: "PUT", body }),
   agentSettings: () => hubRequest<AgentSettings>("/v1/settings/agents"),
@@ -152,8 +287,9 @@ export const api = {
   projects: async () => (await hubRequest<{ projects: Project[] }>("/v1/projects")).projects,
   previewRecentDeletion: (minutes: number, generation: number) => hubRequest<RecentDeletionPreview>("/v1/privacy/forget/preview",
     { method: "POST", query: { backend_generation: String(generation) }, body: { minutes } }),
-  forgetRecent: ({ minutes, to, selection }: RecentDeletionPreview, generation: number) => hubRequest<{ deleted: number }>("/v1/privacy/forget",
-    { method: "POST", query: { backend_generation: String(generation) }, body: { minutes, to, selection } }),
+  forgetRecent: ({ minutes, to, selection }: RecentDeletionPreview, generation: number) =>
+    hubRequest<{ deleted: number }>("/v1/privacy/forget",
+      { method: "POST", query: { backend_generation: String(generation) }, body: { minutes, to, selection } }),
   projectContext: async (id: string) => (
     await hubRequest<{ threads: TaskSummary[] }>(entry("/v1/projects", id) + "/context")
   ).threads,
@@ -185,7 +321,13 @@ export const api = {
     hubRequest<RecordAgentReadPage>(entry("/v1/records", id) + "/agent-reads", { query: {
       backend_generation: String(generation), ...(cursor ? { cursor } : {}),
     } }),
+  renameProject: (id: string, name: string) => hubRequest<Project>(entry("/v1/projects", id), { method: "PATCH", body: { name } }),
+  mergeProject: (id: string, target: string) => hubRequest<Project>(entry("/v1/projects", id) + "/merge", { method: "POST", body: { target } }),
   removeProject: (id: string) => hubRequest(entry("/v1/projects", id), { method: "DELETE", missing: null }),
+  threads: (query?: { project?: string; status?: TaskStatus; cursor?: string; limit?: string }) =>
+    hubRequest<{ threads: TaskSummary[]; next_cursor: string | null }>("/v1/threads", { query }),
+  setTaskStatus: (id: string, status: "active" | "done" | "abandoned") =>
+    hubRequest<TaskSummary>(entry("/v1/threads", id), { method: "PATCH", body: { status } }),
   task: (id: string) => hubRequest<TaskSummary>(entry("/v1/threads", id), { query: { level: "brief" } }),
   taskDetail: (id: string) => hubRequest<TaskDetail>(entry("/v1/threads", id), { query: { level: "detail" } }),
   decisionHistoryLinks: async (thread: string) => (
@@ -209,8 +351,14 @@ export const api = {
   resolve: (id: string, action: string, values?: { name?: string; target?: string }) =>
     hubRequest(entry("/v1/pending", id), { method: "POST", body: { action, ...values } }),
   backendStatus: () => hubRequest<ServiceStatus>("/v1/status"),
+  organizeNow: () => {
+    void noteButton("summary.run");
+    return hubRequest<{ request: DistillRequest | null; already_organizing: boolean; cooldown: { kind?: string | null; until: string } | null }>(
+      "/v1/distill/requests", { method: "POST", body: { kind: "organize_now" } });
+  },
   requests: async () => (await hubRequest<{ requests: DistillRequest[] }>("/v1/distill/requests")).requests,
   updateNotice: () => command<{ version: string } | null>("update_notice"),
+  settingsUpdateNotice: () => command<{ version: string } | null>("update_notice", { includeSkipped: true }),
   skipUpdate: () => command<void>("skip_update"),
   installUpdate: () => command<void>("install_update"),
   agents: async () => (await hubRequest<{ tools: AgentState[] }>("/v1/settings/agents")).tools,
@@ -218,12 +366,23 @@ export const api = {
     hubRequest<TimelinePage>("/v1/timeline", { query: { ...filter, ...(before ? { before } : {}) } }),
   // The remote wire budget can omit a large body, so keep it optional.
   recordSources: async (bounds: { from: string; to: string }) => (await hubRequest<{ sources: string[] }>("/v1/records/sources", { query: bounds })).sources,
-  searchRecords: (q: string, cursor?: string | null, filters?: { from: string; to: string; source?: string }) => hubRequest<RecordPage<RecordSummary & { body?: string; search_snippet?: RecordSearchSnippet }>>("/v1/records", {
+  ask: (body: AskInput, signal?: AbortSignal) => hubRequest<AskReply>("/v1/ask", { method: "POST", body, signal }),
+  searchRecords: (q: string, cursor?: string | null, filters?: { from?: string; to?: string; source?: string }) => hubRequest<RecordPage<SearchHit>>("/v1/records", {
     query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(cursor ? { cursor } : {}) },
   }),
-  timelineLocation: (id: string) => hubRequest<{ date: string; segment_id: string | null }>(entry("/v1/timeline/record", id)),
-  day: (date: string, skipMissingSync = false) => hubRequest<DayView | null>(entry("/v1/days", date), {
-    missing: null, ...(skipMissingSync && { query: { skip_missing_sync: "1" } }),
+  chatRecordCandidates: (query: { from: string; to: string; source: string }) =>
+    hubRequest<RecordPage<RecordSummary>>("/v1/records", { query: { ...query, limit: "500" } }),
+  panelRecords: (from?: string) => hubRequest<RecordPage<HistoryRecord>>("/v1/records", {
+    query: from ? { from, limit: "500" } : { limit: "40", body: "1" },
+  }),
+  timelineLocation: (id: string, generation?: number) => hubRequest<{ date: string; segment_id: string | null; thread_id?: string | null }>(
+    entry("/v1/timeline/record", id), { query: generation === undefined ? undefined : { backend_generation: String(generation) } },
+  ),
+  day: (date: string, skipMissingSync = false, generation?: number) => hubRequest<DayView | null>(entry("/v1/days", date), {
+    missing: null, query: skipMissingSync || generation !== undefined ? {
+      ...(skipMissingSync && { skip_missing_sync: "1" }),
+      ...(generation !== undefined && { backend_generation: String(generation) }),
+    } : undefined,
   }),
   activeDays: (month: string, timeZone?: string) => hubRequest<{ month: string; dates: string[]; time_zone?: string }>("/v1/days/active", {
     query: timeZone ? { month, time_zone: timeZone } : { month },
@@ -234,22 +393,6 @@ export const api = {
     if (to) query.to = to;
     const { records } = await hubRequest<{ records: Pick<HistoryRecord, "t_start">[] }>("/v1/records", { query });
     return records.length ? toDayKey(new Date(records[0].t_start)) : null;
-  },
-  recentRecords: async (date: string, cutoff: string) => {
-    const records: HistoryRecord[] = [];
-    let cursor: string | null = null;
-    do {
-      const query: Query = {
-        from: new Date(Date.parse(cutoff) + 1).toISOString(),
-        to: new Date(localDay(shiftDay(date, 1)).getTime() - 1).toISOString(),
-        limit: "200",
-      };
-      if (cursor) query.cursor = cursor;
-      const page = await hubRequest<{ records: HistoryRecord[]; next_cursor: string | null }>("/v1/records", { query });
-      records.push(...page.records);
-      cursor = page.next_cursor;
-    } while (cursor);
-    return records;
   },
   dayRecords: async (day: string, signal: AbortSignal) => {
     const query = dayRange(day);
@@ -274,16 +417,31 @@ export const api = {
     // The Hub can reject a record even when the HTTP request succeeded. A retry may find the same ID already saved.
     if (result?.rejected?.length !== 0 || (result.accepted !== 1 && result.duplicates !== 1)) throw new RequestError(422);
   },
-  deleteRecord: (id: string) => hubRequest(entry("/v1/records", id), { method: "DELETE", missing: null }),
+  addNote: async (record: NoteRecord) => {
+    const result = await hubRequest<{ accepted: number; duplicates: number }>("/v1/records", { method: "POST", body: record });
+    if (result?.accepted !== 1 && result?.duplicates !== 1) throw new RequestError(422, "note_rejected");
+  },
+  deleteRecord: (id: string, version: string, generation?: number) => hubRequest(entry("/v1/records", id), {
+    method: "DELETE", query: { expected_version_id: version, ...(generation !== undefined && { backend_generation: String(generation) }) },
+  }),
   record: (id: string) => hubRequest<HistoryRecord | null>(entry("/v1/records", id), { missing: null }),
   catchUpToday: (canonicalDay: string) => command<DistillRequest | null>("catch_up_today", { canonicalDay }),
-  correctSegment: (day: string, id: string, description: string) =>
-    hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "PATCH", body: { description } }),
-  deleteSegment: (day: string, id: string, recordIds: string[]) =>
-    hubRequest(entry("/v1/days/" + day + "/segments", id), { method: "DELETE", body: { record_ids: recordIds } }),
-  excludeSegment: async (day: string, id: string, start: string, recordIds: string[], generation: number) => {
-    const receipt = await hubRequest<{ excluded: number }>(entry("/v1/days/" + day + "/segments", id) + "/exclude", {
-      method: "POST", body: { t_start: start, record_ids: recordIds }, query: { backend_generation: String(generation) },
+  // The backend checks every part of the target again, so a segment that changed since it was shown is never touched.
+  correctSegment: (target: SegmentTarget, description: string) => {
+    void noteButton("segment.rewrite.confirm");
+    return hubRequest(entry("/v1/days/" + target.date + "/segments", target.id), {
+      method: "PATCH", query: generationQuery(target), body: { ...confirmed(target), description },
+    });
+  },
+  deleteSegment: (target: SegmentTarget) => {
+    void noteButton("segment.delete.confirm");
+    return hubRequest<{ deleted: number }>(entry("/v1/days/" + target.date + "/segments", target.id), {
+      method: "DELETE", query: generationQuery(target), body: confirmed(target),
+    });
+  },
+  excludeSegment: async (target: SegmentTarget) => {
+    const receipt = await hubRequest<{ excluded: number }>(entry("/v1/days/" + target.date + "/segments", target.id) + "/exclude", {
+      method: "POST", query: generationQuery(target), body: { t_start: target.t_start, record_ids: target.record_ids },
     });
     if (!Number.isInteger(receipt?.excluded) || receipt.excluded < 1) throw new RequestError(0);
   },
@@ -294,12 +452,24 @@ export const api = {
     command<CheckedTarget>("remote_check_connection", { uri, manualAddr: manualAddr || null, repairing: Boolean(repairing) }),
   remoteCancelPending: () => command<void>("remote_cancel_pending"),
   remoteSwitchPreview: () => command<SwitchPreview>("remote_switch_preview"),
-  remoteCommitSwitch: () => command<RemoteBackendSnapshot>("remote_commit_switch"),
-  remoteReconnectRetained: (hubId: string) => command<RemoteBackendSnapshot>("remote_reconnect_retained", { hubId }),
+  remoteCommitSwitch: () => {
+    void noteButton("device.pair");
+    return command<RemoteBackendSnapshot>("remote_commit_switch");
+  },
+  remoteReconnectRetained: (hubId: string, manualAddr?: string) =>
+    command<CheckedTarget>("remote_reconnect_retained", { hubId, manualAddr: manualAddr || null }),
+  remoteDismissUnfinishedPairing: () => command<RemoteBackendSnapshot>("remote_dismiss_unfinished_pairing"),
   remoteReauthenticate: (manualAddr?: string) => command<RemoteBackendSnapshot>("remote_reauthenticate", { manualAddr: manualAddr || null }),
   remotePauseImport: () => command<RemoteBackendSnapshot>("remote_pause_import"),
   remoteResumeImport: () => command<RemoteBackendSnapshot>("remote_resume_import"),
-  remoteSwitchBack: () => command<RemoteBackendSnapshot>("remote_switch_back"),
+  remoteReturnPreview: () => command<{ empty: boolean; pending: number | null }>("remote_return_preview"),
+  remoteCancelReturn: () => command<RemoteBackendSnapshot>("remote_cancel_return"),
+  remoteRecoverSwitch: () => command<RemoteBackendSnapshot>("remote_recover_switch"),
+  remoteImportIssue: (id: string, retry: boolean) => command<RemoteBackendSnapshot>("remote_import_issue", { id, retry }),
+  remoteSwitchBack: (allowEmpty: boolean) => {
+    void noteButton("device.disconnect");
+    return command<RemoteBackendSnapshot>("remote_switch_back", { allowEmpty });
+  },
   remoteDeleteBackup: () => command<RemoteBackendSnapshot>("remote_delete_backup"),
   relaySettings: () => hubRequest<RelaySettings>("/v1/settings/relay"),
   saveRelay: (body: { mode: "off" } | { mode: "custom"; url: string; code?: string }) =>
@@ -309,9 +479,21 @@ export const api = {
   createDevicePairing: (role: "view" | "admin") =>
     hubRequest<DeviceInvitation>("/v1/settings/devices/pairing", { method: "POST", body: { role } }),
   cancelDevicePairing: () => hubRequest<{ ok: boolean }>("/v1/settings/devices/pairing", { method: "DELETE" }),
-  updateDeviceRole: (id: string, role: DeviceRole) =>
-    hubRequest<unknown>(entry("/v1/settings/devices", id) + "/role", { method: "PUT", body: { role } }),
+  renameDevice: (id: string, name: string) =>
+    hubRequest<{ id: string; name: string }>(entry("/v1/settings/devices", id) + "/name", { method: "PUT", body: { name } }),
+  updateDeviceRole: (id: string, body: { role: DeviceRole; manage_shared?: boolean }) =>
+    hubRequest<unknown>(entry("/v1/settings/devices", id) + "/role", { method: "PUT", body }),
+  refreshDeviceDiscovery: () => command<void>("refresh_device_discovery"),
+  deviceFirewall: () => command<"allowed" | "blocked" | "public" | "unknown">("device_firewall"),
+  allowDevicePort: () => command<"allowed" | "blocked" | "public" | "unknown">("allow_device_port"),
+  hubPort: () => hubRequest<{ port: number; locked: boolean }>("/v1/settings/hub"),
+  setHubPort: (port: number) => hubRequest<{ port: number; restarting: boolean }>("/v1/settings/hub", { method: "PUT", body: { port } }),
+  offlineHubPort: () => command<{ port: number; locked: boolean }>("offline_hub_port"),
+  setOfflineHubPort: (port: number) => command<void>("set_offline_hub_port", { port }),
+  waitingRecords: () => command<number | null>("waiting_records"),
   removeDevice: (id: string) => hubRequest<unknown>(entry("/v1/settings/devices", id), { method: "DELETE" }),
+  agentReads: async () => (await hubRequest<{ reads: AuditRead[] }>("/v1/audit")).reads,
+  prepareBackendAgain: () => command<void>("prepare_backend_again"),
   securityEvents: async () => (await hubRequest<{ events: SecurityEvent[] }>("/v1/settings/security-events")).events,
   ackSecurityEvent: (id: string) => hubRequest<{ acknowledged: boolean }>(entry("/v1/settings/security-events", id) + "/ack", { method: "POST" }),
 };

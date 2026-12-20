@@ -41,13 +41,14 @@
 > **15:23 · 手机录音 · 受访者**<br>
 > 开会时，字幕得跟上。会后看稿，人名可别写错。
 
-点开任一条记录，都能读到前后的对话。Mac 能记录 Claude Code、Codex 等 10 款工具的会话。微信记录默认关闭，开启后只记当前聊天。
+点开任一条记录，都能读到前后的对话。Mac 和 Windows 能记录 Claude Code、Codex 等工具的会话。微信记录默认关闭，开启后只记当前聊天。
 
 ## 开始使用
 
 | 设备 | 安装与第一次使用 |
 | --- | --- |
 | [下载 Mac 版](https://tacit.jinso.top/zh/download/#download-mac) · Apple 芯片，macOS 14+ | 打开 DMG，把 Tacit 拖进「应用程序」。打开后点 **开始记录**，按需授权。首次打开被系统拦住时，见 [Mac 快速上手](docs/zh/trial-guide.md)。 |
+| [下载 Windows 版](https://tacit.jinso.top/zh/download/#download-windows) · x64，Windows 10 或 11 | 运行安装包，从开始菜单打开 Tacit。遇到 SmartScreen 提示时，见 [Windows 使用指南](docs/zh/windows.md)。 |
 | [下载 Android 版](https://tacit.jinso.top/zh/download/#download-android) · arm64，Android 9+ | 安装 APK，开启录音，下载语音模型并确认自己的声音。手机能[独立录音和转写](docs/zh/android-and-sync.md#手机单独使用)。 |
 
 在 Mac 上打开今天的时间线，点一段活动就能回看原文。还没有记录时，按 **⌘N** 补写一句话，保存后点开试试。想在两端看同一条时间线，再[配对手机](docs/zh/android-and-sync.md#配对手机)。
@@ -56,7 +57,7 @@
 
 ## 让 AI 查记录
 
-在 Mac 的 **设置 › AI** 里连接支持 MCP 的工具。短片里，新对话从这句话开始。
+在 Mac 或 Windows 的 **设置 › AI** 里连接支持 MCP 的工具。短片里，新对话从这句话开始。
 
 > 实时字幕，咱们用哪个模型？
 
@@ -72,7 +73,7 @@ Agent 查到上面两条记录后，给出了建议。
 - 录音默认在本机转写。选择云端转写时，需要处理的人声片段会发给服务商。云端整理会发送相关文字，AI 工具查到的记录会进入它的对话。模型服务可能收费。
 - 配对设备之间端到端加密同步，可选的中转信箱只处理加密消息。Tacit 不收集遥测。检查更新不带设备信息，托管方可以看到请求的 IP 地址。
 
-[数据与隐私](docs/zh/privacy-and-data.md) · [自行部署后台](docs/zh/server-deployment.md) · [现有 Windows 版本](docs/zh/windows.md)
+[数据与隐私](docs/zh/privacy-and-data.md) · [自行部署后台](docs/zh/server-deployment.md) · [Windows 使用指南](docs/zh/windows.md)
 
 ## 参与开发
 
@@ -83,7 +84,7 @@ Agent 查到上面两条记录后，给出了建议。
 | [`hub/`](hub/README.zh-CN.md) | 后台服务（Bun）：加密数据库、整理和 MCP |
 | [`relay/`](relay/README.zh-CN.md) | 中转信箱，支持 Cloudflare Workers 或 Docker |
 | [`site/`](site/README.zh-CN.md) | [官网](https://tacit.jinso.top/zh/)，零依赖静态页 |
-| [`windows/`](windows/) | 现有的 Windows 应用（Tauri） |
+| [`windows/`](windows/) | Windows 应用（Tauri） |
 | `packages/`、`plugins/`、`schema/` | 共享记录类型、内置数据源和跨端测试样例 |
 
 在 Apple 芯片 Mac 上从源码安装需要 [Bun](https://bun.sh) 和 Xcode 命令行工具。安装脚本会替换本机应用并重启相关服务。

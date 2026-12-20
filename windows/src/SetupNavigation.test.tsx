@@ -11,7 +11,7 @@ if (process.env.RA_WINDOWS_SETUP_TEST === "1") {
       stderr: "pipe",
     });
     expect(result.exitCode, result.stderr.toString()).toBe(0);
-  });
+  }, 60_000);
 }
 
 async function registerSetupTest() {
@@ -37,13 +37,11 @@ async function registerSetupTest() {
       await click(backToReading());
 
       for (const [action, panel, content] of [
-        ["Connect a summary model", "AI models", "Test connection"],
-        ["Connect an AI tool", "AI tools", "Other AI tools"],
+        ["Model settings…", "AI", "Test connection"],
+        ["Connect…", "AI", "Other AI tools"],
       ]) {
         await settle();
-        const checklist = container.querySelector(".checklist");
-        expect(checklist?.closest("details")?.open).toBe(true);
-        expect(checklist?.querySelectorAll("li")).toHaveLength(2);
+        const checklist = container.querySelector(".setup-steps");
         const button = checklist && [...checklist.querySelectorAll("button")].find(item => item.textContent === action);
         expect(button?.tabIndex).toBe(0);
         button?.focus();
@@ -51,7 +49,7 @@ async function registerSetupTest() {
         await click(button);
         await settle();
         expect(selectedPanel()).toBe(panel);
-        expect(container.querySelector(".settings-page")?.textContent).toContain(content);
+        expect([...container.querySelectorAll(".settings-page")].at(-1)?.textContent).toContain(content);
         await click(backToReading());
       }
 

@@ -21,12 +21,15 @@ pub(crate) struct InstalledExtension {
     manifest: ManifestName,
     #[serde(default)]
     pub enabled: bool,
+    revision: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct ManifestName {
     id: String,
     name: String,
+    #[serde(default)]
+    description: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,6 +37,8 @@ pub(crate) struct ExtensionSource {
     id: String,
     name: String,
     enabled: bool,
+    description: String,
+    origin: &'static str,
     #[serde(flatten)]
     run: SourceRun,
 }
@@ -108,12 +113,13 @@ pub(crate) async fn snapshot(state: &AppState) -> ExtensionSources {
                 id,
                 name: plugin.manifest.name,
                 enabled: plugin.enabled,
+                description: plugin.manifest.description,
+                origin: if plugin.revision.is_some() { "git" } else { "local" },
                 run,
             });
         }
     }
-    let available = state.paths.bun_exe.is_file()
-        && state.paths.hub_cli().is_file()
+    let available = state.paths.runtime_components_available()
         && state
             .paths
             .runtime_dir
@@ -161,6 +167,9 @@ async fn management(
     mut request: Value,
     delete_port: Option<u16>,
 ) -> Result<Value, String> {
+    if !paths.runtime_components_available() {
+        return Err("install_folder_missing".into());
+    }
     if let Some(port) = delete_port {
         request["hub"] = json!(format!("http://127.0.0.1:{port}"));
     }
@@ -424,7 +433,9 @@ mod tests {
         let cursor = data.path().join("plugins").join(id).join("state.json");
         fs::create_dir_all(installed_file.parent().unwrap()).unwrap();
         fs::create_dir_all(cursor.parent().unwrap()).unwrap();
-        fs::create_dir_all(&paths.runtime_dir).unwrap();
+        // A complete installation: plugin management needs the backend's command line next to Bun.
+        fs::create_dir_all(paths.hub_cli().parent().unwrap()).unwrap();
+        fs::write(paths.hub_cli(), "").unwrap();
         let old = json!({ "manifest": { "id": id, "name": "Paper Kite", "version": "1" }, "enabled": true });
         fs::write(&installed_file, old.to_string()).unwrap();
         fs::write(&cursor, r#"{"position":42}"#).unwrap();

@@ -77,10 +77,12 @@ public struct ProjectionPage: Codable, Equatable, Sendable {
   public let more: Bool
   public let serverTime: String
   public let writeGuard: Bool?
+  public let desktopHistory: DesktopHistoryPage?
 
   private enum CodingKeys: String, CodingKey {
     case epoch, reset, changes, cursor, more
     case writeGuard = "write_guard"
+    case desktopHistory = "desktop_history"
     case serverTime = "server_time"
   }
 
@@ -98,6 +100,7 @@ public struct ProjectionPage: Codable, Equatable, Sendable {
     self.cursor = cursor
     self.more = more
     self.writeGuard = nil
+    self.desktopHistory = nil
     self.serverTime = serverTime
   }
 }
@@ -640,6 +643,7 @@ public final class ProjectionCache: @unchecked Sendable {
         epoch: page.epoch,
         cursorSeq: page.cursor,
         serverTime: page.serverTime,
+        history: page.desktopHistory, revokeHistory: page.writeGuard != true,
         hubID: hubID,
         now: now ?? clock()
       )
@@ -715,6 +719,7 @@ public final class ProjectionCache: @unchecked Sendable {
               shouldInvalidateWidget = true
             }
           } else {
+            try discardRecordLocked(handle, id: item.id)
             goneIDs.append(item.id)
           }
         }
@@ -993,6 +998,9 @@ public final class ProjectionCache: @unchecked Sendable {
           k TEXT PRIMARY KEY,
           v TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS desktop_withdrawn(id TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS desktop_history(id TEXT PRIMARY KEY, version TEXT NOT NULL, payload BLOB NOT NULL);
+        CREATE INDEX IF NOT EXISTS desktop_by_version ON desktop_history(version);
         CREATE TABLE IF NOT EXISTS projection_entities (
           kind TEXT NOT NULL CHECK(kind IN ('day','project','thread','project_context','now')),
           entity_id TEXT NOT NULL,
@@ -1066,6 +1074,7 @@ public final class ProjectionCache: @unchecked Sendable {
     epoch: Int64,
     cursorSeq: Int64,
     serverTime: String?,
+    history: DesktopHistoryPage? = nil, revokeHistory: Bool = false,
     hubID: String?,
     now: Date
   ) throws -> ProjectionApplyResult {
@@ -1083,7 +1092,7 @@ public final class ProjectionCache: @unchecked Sendable {
     try transactionLocked(handle) {
       for change in changes {
         guard let entityKind = change.kind.entityKind else {
-          // record_gone 只用于通知内存 LRU 清理，不落盘为缓存实体。
+          try discardRecordLocked(handle, id: change.id)
           goneIDs.append(change.id)
           continue
         }
@@ -1121,6 +1130,8 @@ public final class ProjectionCache: @unchecked Sendable {
           }
         }
       }
+      if revokeHistory { try removeHistoryLocked(handle) }
+      else if let history { try saveHistoryLocked(handle, history: history, key: key) }
       try writeMetaLocked(handle, key: "epoch", value: String(epoch))
       try writeMetaLocked(handle, key: "seq", value: String(cursorSeq))
       if let serverTime {
@@ -1145,6 +1156,7 @@ public final class ProjectionCache: @unchecked Sendable {
   private func clearAllEntitiesLocked(_ handle: OpaquePointer, newEpoch: Int64, hubID: String?) throws {
     try transactionLocked(handle) {
       try execLocked(handle, "DELETE FROM projection_entities;")
+      try removeHistoryLocked(handle)
       try writeMetaLocked(handle, key: "epoch", value: String(newEpoch))
       try writeMetaLocked(handle, key: "seq", value: "0")
       if let hubID {
@@ -1372,5 +1384,93 @@ private extension NSLock {
     lock()
     defer { unlock() }
     return try body()
+  }
+}
+
+
+public struct DesktopHistoryPage: Codable, Equatable, Sendable {
+  let records: [[String: DeviceJSON]]
+  let through: Int64
+  let next: String?
+  enum CodingKeys: String, CodingKey { case records, through, next = "next_cursor" }
+}
+
+extension ProjectionCache {
+  package func historyRequest() throws -> DeviceJSON {
+    try lock.withLock {
+      let db = try openDatabaseLocked()
+      var request: [String: DeviceJSON] = ["since": .int(Int64(try readMetaLocked(db, key: "history_seq") ?? "") ?? 0)]
+      if let cursor = try readMetaLocked(db, key: "history_cursor"), !cursor.isEmpty { request["cursor"] = .string(cursor) }
+      return .object(request)
+    }
+  }
+
+  private func discardRecordLocked(_ db: OpaquePointer, id: String) throws {
+    var stmt: OpaquePointer?
+    // An accepted upload may still be in the outbox if its receipt was lost.
+    // Hide it across a restart without consuming the writer's queue.
+    for sql in ["INSERT OR IGNORE INTO desktop_withdrawn(id) VALUES(?1)",
+                "INSERT OR IGNORE INTO desktop_withdrawn SELECT id FROM desktop_history WHERE version=?1",
+                "DELETE FROM desktop_history WHERE id=?1 OR version=?1"] {
+      try check(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), handle: db)
+      defer { sqlite3_finalize(stmt) }
+      try bindText(stmt, index: 1, value: id, handle: db)
+      guard sqlite3_step(stmt) == SQLITE_DONE else { throw sqliteError(sqlite3_errcode(db), handle: db) }
+    }
+  }
+
+  private func removeHistoryLocked(_ db: OpaquePointer) throws {
+    try execLocked(db, "DELETE FROM desktop_history; DELETE FROM desktop_withdrawn; DELETE FROM projection_meta WHERE k IN ('history_cursor','history_seq');")
+  }
+
+  private func saveHistoryLocked(_ db: OpaquePointer, history: DesktopHistoryPage, key: SymmetricKey) throws {
+    var stmt: OpaquePointer?
+    let sql = "INSERT OR REPLACE INTO desktop_history(id,version,payload) VALUES(?,?,?)"
+    try check(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), handle: db)
+    defer { sqlite3_finalize(stmt) }
+    let encoder = JSONEncoder()
+    for row in history.records {
+      guard let clean = DesktopHistory.visible(row), let id = clean["id"]?.stringValue else { continue }
+      let encrypted = try ProjectionCacheCrypto.seal(encoder.encode(clean), aad: Data("desktop:\(id)".utf8), using: key)
+      sqlite3_reset(stmt)
+      try bindText(stmt, index: 1, value: id, handle: db)
+      try bindText(stmt, index: 2, value: clean["version_id"]?.stringValue ?? id, handle: db)
+      try bindBlob(stmt, index: 3, data: encrypted, handle: db)
+      let step = sqlite3_step(stmt)
+      guard step == SQLITE_DONE else { throw sqliteError(step, handle: db) }
+    }
+    try writeMetaLocked(db, key: "history_cursor", value: history.next ?? "")
+    if history.next == nil { try writeMetaLocked(db, key: "history_seq", value: String(history.through)) }
+  }
+
+  package func historyRecords(pending: [[String: DeviceJSON]] = []) throws -> [[String: DeviceJSON]] {
+    try lock.withLock {
+      let db = try openDatabaseLocked(), key = try resolveKeyLocked(), decoder = JSONDecoder()
+      var rows: [[String: DeviceJSON]] = []
+      if !pending.isEmpty {
+        var withdrawn: OpaquePointer?
+        try check(sqlite3_prepare_v2(db, "SELECT 1 FROM desktop_withdrawn WHERE id=?", -1, &withdrawn, nil), handle: db)
+        defer { sqlite3_finalize(withdrawn) }
+        for row in pending {
+          guard let id = row["id"]?.stringValue else { continue }
+          sqlite3_reset(withdrawn)
+          try bindText(withdrawn, index: 1, value: id, handle: db)
+          let step = sqlite3_step(withdrawn)
+          if step == SQLITE_DONE { rows.append(row) }
+          else if step != SQLITE_ROW { throw sqliteError(step, handle: db) }
+        }
+      }
+      var stmt: OpaquePointer?
+      try check(sqlite3_prepare_v2(db, "SELECT id,payload FROM desktop_history", -1, &stmt, nil), handle: db)
+      defer { sqlite3_finalize(stmt) }
+      while true {
+        let step = sqlite3_step(stmt)
+        if step == SQLITE_DONE { return rows }
+        guard step == SQLITE_ROW else { throw sqliteError(step, handle: db) }
+        let id = readText(stmt, column: 0)
+        let data = try ProjectionCacheCrypto.open(readBlob(stmt, column: 1), aad: Data("desktop:\(id)".utf8), using: key)
+        rows.append(try decoder.decode([String: DeviceJSON].self, from: data))
+      }
+    }
   }
 }

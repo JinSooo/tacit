@@ -48,3 +48,18 @@ export function deferred<T>() {
   const promise = new Promise<T>((a, b) => { resolve = a; reject = b; });
   return { promise, resolve, reject };
 }
+
+/** The app's style sheets as one text, in the order they are loaded. */
+export async function readStyles() {
+  const folder = new URL("./styles/", import.meta.url);
+  const index = await Bun.file(new URL("index.css", folder)).text();
+  const files = [...index.matchAll(/@import "\.\/(.+?)";/g)].map(match => match[1]);
+  return (await Promise.all(files.map(file => Bun.file(new URL(file, folder)).text()))).join("\n");
+}
+
+/** Right-clicks an element and picks an item from the menu it opens. */
+export async function pickFromMenu(element: Element | null | undefined, item: string) {
+  if (!element) throw new Error("Element with the menu was not found");
+  await act(async () => { element.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })); });
+  await click(byText(document, ".menu [role^=menuitem]", item));
+}

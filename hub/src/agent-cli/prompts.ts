@@ -1,5 +1,5 @@
 import { isAbsolute } from "node:path";
-import { shellWord } from "./launcher.ts";
+import { gitBashLauncher, isWindowsLauncher, powershellWord, shellWord } from "./launcher.ts";
 
 const about = "Tacit records what the user said and decided in AI sessions, chats, and recordings, and organizes progress by project. Private records are unavailable to AI tools.";
 // Put the decision rule and project boundary first. Some clients initially show only a short prefix.
@@ -9,7 +9,10 @@ export const advice = "Open-ended priorities count even when no product is named
 export const howToCheck = "Open relevant source IDs first. For a missing goal, search the distinctive project name alone. The goal may predate today's options. Otherwise use one topic in the source language. Follow the project detail ID in the search notice if needed. Keep the same absolute cwd. Never widen scope. Retry at most once with another clue or date. Stop once supported.";
 export const verifyContext = "Use get at level detail even for a complete snippet. From summaries follow facts[].evidence to the record. Check the user's own words, corrections and latest results. AI suggestions are not user decisions. Quote the relevant words with citation_ref or record ID. If a decisive fact is still missing, even when asked to pick one, lead with what you checked and could not confirm. Ask one focused question. Do not choose a default.";
 /** Points an AI tool with a shell at the tacit command. It explains itself, so only its place and its limit are written here. */
-export const commandGuide = (command: string) => `To list unfinished tasks or change something in Tacit for the user, such as finishing a task, renaming a project, pausing recording or opening something in the app, run ${shellWord(command)} --help first. Change things only when the user asks.`;
+const commandHelp = (command: string) => isWindowsLauncher(command)
+  ? `& ${powershellWord(command)} --help in PowerShell or ${gitBashLauncher(command)} --help in Git Bash`
+  : `${shellWord(command)} --help`;
+export const commandGuide = (command: string) => `To list unfinished tasks or change something in Tacit for the user, such as finishing a task, renaming a project, pausing recording or opening something in the app, run ${commandHelp(command)} first. Change things only when the user asks.`;
 // Some tools show the model nothing but this line until it opens the skill, so it also names what Tacit can do.
 const skillDescription = "Check missing goals, preferences or prior attempts before advising what to build, prioritize or continue. Also use for past decisions, project handoffs, reviews, commitments and meetings, and when the user asks to list, finish or reopen tasks in Tacit, rename a project, pause or resume recording, save a note, summarize today, open something in Tacit or delete recent records.";
 const scope = "Pass the supplied absolute cwd to project, search, and timeline whenever you call them. For project work use the actual absolute working directory. Search and timeline reuse the last project directory. Only for a cross-project review explicitly requested by the user, pass scope \"all\" without cwd on each search or timeline call, including later pages. Also pass it to locate a specific meeting or chat the user asks to open in Tacit. Never use unrelated hits in the answer.";

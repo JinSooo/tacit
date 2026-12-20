@@ -1,6 +1,7 @@
 use crate::{capture_state::Observation, operation_trace::Journal};
 use chrono::{DateTime, Local, NaiveTime, TimeDelta, TimeZone, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -12,19 +13,55 @@ pub(crate) enum PauseAction {
     Tomorrow,
     Resume,
     #[serde(skip)]
-    Toggle,
+    CommandHour,
+    #[serde(skip)]
+    CommandTomorrow,
+    #[serde(skip)]
+    CommandResume,
     #[serde(skip)]
     Expire,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub(crate) struct Pause {
+    pub(crate) until: DateTime<Utc>,
+    pub(crate) by_command: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PauseResult {
+    Changed,
+    Unchanged,
+    Refused,
+    /// The first-run choices come before anything is recorded.
+    NotReady,
+}
+
 #[derive(Default)]
 pub(crate) struct RecordingPause {
-    deadline: watch::Sender<Option<DateTime<Utc>>>,
+    deadline: watch::Sender<Option<Pause>>,
+    file: Option<PathBuf>,
 }
 
 impl RecordingPause {
-    pub(crate) fn deadline(&self) -> Option<DateTime<Utc>> {
+    pub(crate) fn load(data: &Path, now: DateTime<Utc>) -> Self {
+        let file = data.join("recording-pause.json");
+        let saved: Option<Pause> = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(|pause: &Pause| pause.until > now);
+        Self {
+            deadline: watch::channel(saved).0,
+            file: Some(file),
+        }
+    }
+
+    pub(crate) fn current(&self) -> Option<Pause> {
         *self.deadline.borrow()
+    }
+
+    pub(crate) fn deadline(&self) -> Option<DateTime<Utc>> {
+        self.current().map(|pause| pause.until)
     }
 
     pub(crate) fn observe(&self, record: impl FnOnce(bool)) {
@@ -36,7 +73,7 @@ impl RecordingPause {
     pub(crate) async fn run_timer(&self, mut shutdown: watch::Receiver<bool>, expire: impl Fn()) {
         let mut deadlines = self.deadline.subscribe();
         while !*shutdown.borrow() {
-            let deadline = *deadlines.borrow_and_update();
+            let deadline = deadlines.borrow_and_update().map(|pause| pause.until);
             let wait = async {
                 if let Some(until) = deadline {
                     // Recheck wall time after sleep or a clock change.
@@ -61,7 +98,7 @@ impl RecordingPause {
         flag: &AtomicBool,
         journal: &Journal,
         on_applied: impl FnOnce(bool),
-    ) -> bool {
+    ) -> PauseResult {
         self.apply(action, now, |paused| {
             let changed = flag.swap(paused, Ordering::SeqCst) != paused;
             on_applied(paused);
@@ -71,35 +108,61 @@ impl RecordingPause {
         })
     }
 
-    pub(crate) fn apply(
+    fn apply(
         &self,
         action: PauseAction,
         now: DateTime<Utc>,
         set_capture_paused: impl FnOnce(bool),
-    ) -> bool {
-        // Keep the capture transition and its deadline in the same critical section.
-        // The timer must recheck the deadline in case the user resumed or paused again.
+    ) -> PauseResult {
+        // Keep capture and the durable deadline in the same critical section.
         let mut set_capture_paused = Some(set_capture_paused);
-        self.deadline.send_if_modified(|deadline| {
-            let hour = || Some(now + TimeDelta::hours(1));
+        let mut result = PauseResult::Unchanged;
+        self.deadline.send_if_modified(|saved| {
+            let active = saved.filter(|pause| pause.until > now);
+            let hour = now + TimeDelta::hours(1);
+            let tomorrow = || tomorrow(now.with_timezone(&Local)).unwrap_or(hour);
+            let manual = |until| {
+                Some(Pause {
+                    until,
+                    by_command: false,
+                })
+            };
+            let extend = |until| {
+                Some(Pause {
+                    until: active.map_or(until, |pause| pause.until.max(until)),
+                    by_command: active.is_none_or(|pause| pause.by_command),
+                })
+            };
             let next = match action {
-                PauseAction::Hour => hour(),
-                PauseAction::Tomorrow => tomorrow(now.with_timezone(&Local)),
+                PauseAction::Hour => manual(hour),
+                PauseAction::Tomorrow => manual(tomorrow()),
                 PauseAction::Resume => None,
-                PauseAction::Toggle if deadline.is_some_and(|until| until > now) => None,
-                PauseAction::Toggle => hour(),
-                PauseAction::Expire if deadline.is_some_and(|until| until <= now) => None,
+                PauseAction::CommandHour => extend(hour),
+                PauseAction::CommandTomorrow => extend(tomorrow()),
+                PauseAction::CommandResume if active.is_some_and(|pause| !pause.by_command) => {
+                    result = PauseResult::Refused;
+                    return false;
+                }
+                PauseAction::CommandResume => None,
+                PauseAction::Expire if active.is_none() => None,
                 PauseAction::Expire => return false,
             };
-            if *deadline == next {
+            if *saved == next {
                 return false;
             }
             if let Some(set) = set_capture_paused.take() {
                 set(next.is_some());
             }
-            *deadline = next;
+            // The file only carries the pause over a restart. A full disk must not keep recording on.
+            if let Some(path) = &self.file {
+                let bytes = serde_json::to_vec(&next).expect("pause is serializable");
+                let _ = crate::config::atomic_write(path, &bytes);
+            }
+            *saved = next;
+            result = PauseResult::Changed;
             true
-        })
+        });
+        result
     }
 }
 
@@ -176,6 +239,52 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_can_only_end_its_own_pause_and_cannot_shorten_any_pause() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 4, 19, 10, 0, 0).unwrap();
+        let earlier = now - TimeDelta::minutes(5);
+        let later = now + TimeDelta::minutes(5);
+        let pause = RecordingPause::load(dir.path(), now);
+        pause.apply(PauseAction::Hour, now, |_| {});
+        assert_eq!(
+            pause.apply(PauseAction::CommandHour, earlier, |_| {}),
+            PauseResult::Unchanged
+        );
+        assert_eq!(
+            pause.apply(PauseAction::CommandHour, later, |_| {}),
+            PauseResult::Changed
+        );
+        let pause = RecordingPause::load(dir.path(), later);
+        assert_eq!(pause.deadline(), Some(later + TimeDelta::hours(1)));
+        assert_eq!(
+            pause.apply(PauseAction::CommandResume, later, |_| panic!("resumed")),
+            PauseResult::Refused
+        );
+        pause.apply(PauseAction::Resume, later, |_| {});
+        pause.apply(PauseAction::CommandHour, later, |_| {});
+        let pause = RecordingPause::load(dir.path(), later);
+        assert_eq!(
+            pause.apply(PauseAction::CommandResume, later, |_| {}),
+            PauseResult::Changed
+        );
+        assert_eq!(RecordingPause::load(dir.path(), later).deadline(), None);
+    }
+
+    #[test]
+    fn pausing_works_when_the_disk_takes_no_more_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Utc.with_ymd_and_hms(2026, 4, 19, 10, 0, 0).unwrap();
+        let pause = RecordingPause::load(&dir.path().join("missing"), now);
+        let capturing = Cell::new(true);
+        for action in [PauseAction::Hour, PauseAction::CommandTomorrow] {
+            capturing.set(true);
+            let result = pause.apply(action, now, |paused| capturing.set(!paused));
+            assert_eq!(result, PauseResult::Changed);
+            assert!(!capturing.get());
+        }
+    }
+
+    #[test]
     fn tomorrow_starts_at_local_midnight_instead_of_utc_or_twenty_four_hours_later() {
         let zone = FixedOffset::east_opt(8 * 3600).unwrap();
         let now = zone.with_ymd_and_hms(2026, 12, 31, 23, 30, 0).unwrap();
@@ -188,7 +297,9 @@ mod tests {
         let pause = RecordingPause::default();
         let capturing = Cell::new(true);
         let now = Utc.with_ymd_and_hms(2026, 4, 19, 10, 0, 0).unwrap();
-        let apply = |action, at| pause.apply(action, at, |paused| capturing.set(!paused));
+        let apply = |action, at| {
+            pause.apply(action, at, |paused| capturing.set(!paused)) == PauseResult::Changed
+        };
         let hour = TimeDelta::hours(1);
         let later = now + TimeDelta::minutes(5);
 
@@ -203,7 +314,7 @@ mod tests {
         assert!(capturing.get());
         assert_eq!(pause.deadline(), None);
 
-        assert!(apply(PauseAction::Toggle, later + hour));
+        assert!(apply(PauseAction::Hour, later + hour));
         assert_eq!(pause.deadline(), Some(later + hour + hour));
         assert!(apply(PauseAction::Resume, later + hour));
         assert!(capturing.get());

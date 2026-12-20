@@ -17,7 +17,9 @@ use super::logic::{
     capture_prefix, capture_suffix, format_dump, lines, rects_intersect, DumpLine, FieldPath,
     ScreenRect, WindowText, EDITABLE_LIMIT,
 };
+use crate::exclusions::PageFilter;
 use crate::redaction::{mask_private_key_text, read_has_private_key};
+use std::cmp::Reverse;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, VARIANT};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -174,8 +176,11 @@ pub struct Snapshot {
     pub window_rect: Option<ScreenRect>,
     /// A password field is visible in the window: nothing is photographed.
     pub has_password: bool,
-    /// The window's own UIA title matched the blocked/private policy: stop this round completely.
+    /// The window's own UIA title matched the blocked/private policy, or it shows a web page that
+    /// may not be read: stop this round completely.
     pub blocked: bool,
+    /// The window shows a web page whose address was checked.
+    pub web_page: bool,
     /// A UIA root/child/property call failed, so the tree could not be verified completely.
     pub failed: bool,
     /// Whether a `DOCUMENT` subtree with visible content (children or text) was walked. For web
@@ -301,7 +306,27 @@ impl FieldText {
     }
 }
 
-struct Walk {
+/// The address of the page a document shows. What is being typed into the address bar says
+/// nothing about that page.
+fn page_address(el: &IUIAutomationElement) -> Option<String> {
+    let address = unsafe {
+        if el.CurrentIsPassword().ok()?.as_bool() {
+            return None;
+        }
+        let pattern = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()?;
+        if !pattern.CurrentIsReadOnly().ok()?.as_bool() {
+            return None;
+        }
+        pattern.CurrentValue().ok()?.to_string()
+    };
+    let scheme = reqwest::Url::parse(&address).ok()?.scheme().to_owned();
+    matches!(scheme.as_str(), "http" | "https").then_some(address)
+}
+
+struct Walk<'a> {
+    filter: Option<&'a PageFilter>,
+    pages: Vec<(IUIAutomationElement, String)>,
+    excluded: bool,
     deadline: Instant,
     max_elements: usize,
     max_depth: usize,
@@ -316,8 +341,26 @@ struct Walk {
     editable_rects: Vec<ScreenRect>,
 }
 
-impl Walk {
+impl Walk<'_> {
+    fn may_read_page(&mut self, node: &Node) -> bool {
+        let Some(filter) = self.filter else { return true };
+        let address = page_address(&node.el);
+        self.excluded = !filter.allows(address.as_deref());
+        if let Some(address) = address {
+            self.pages.push((node.el.clone(), address));
+        }
+        !self.excluded
+    }
+
+    /// The window opened another page while it was read, so the text may belong to either.
+    fn page_changed(&self) -> bool {
+        self.pages.iter().any(|(el, address)| page_address(el).as_ref() != Some(address))
+    }
+
     fn over_budget(&mut self) -> bool {
+        if self.excluded {
+            return true;
+        }
         if self.elements >= self.max_elements || Instant::now() > self.deadline {
             self.truncated = true;
             return true;
@@ -351,6 +394,9 @@ pub struct UiaReader {
 impl UiaReader {
     /// `None` when UI Automation is unavailable. Call on the thread that will use the reader.
     pub fn new(limits: Limits) -> Option<Self> {
+        // Readers started on two threads at the same moment fail on one of them (seen on Windows 11).
+        static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one_at_a_time = STARTING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         unsafe {
             let automation: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -393,6 +439,16 @@ impl UiaReader {
     /// cannot be read yields a snapshot marked `failed = true, truncated = true` so callers know
     /// the tree was not completely checked.
     pub fn read(&self, hwnd: isize, blocked_title: &dyn Fn(&str) -> bool) -> Snapshot {
+        self.read_pages(hwnd, blocked_title, None)
+    }
+
+    /// The same, but nothing of a window that shows a page `filter` refuses.
+    pub(crate) fn read_pages(
+        &self,
+        hwnd: isize,
+        blocked_title: &dyn Fn(&str) -> bool,
+        filter: Option<&PageFilter>,
+    ) -> Snapshot {
         let started = Instant::now();
         let mut snapshot = Snapshot::default();
         let root = unsafe {
@@ -420,6 +476,9 @@ impl UiaReader {
         }
         let window = root.has_area().then(|| root.screen_rect());
         let mut walk = Walk {
+            filter,
+            pages: Vec::new(),
+            excluded: false,
             deadline: started + self.limits.budget,
             max_elements: self.limits.max_elements,
             max_depth: self.limits.max_depth,
@@ -433,7 +492,13 @@ impl UiaReader {
             editable: Default::default(),
             editable_rects: Vec::new(),
         };
-        self.visit(&root, 0, &mut Vec::new(), &mut walk);
+        self.visit(&root, 0, &mut Vec::new(), false, &mut walk);
+        snapshot.web_page = !walk.pages.is_empty();
+        if walk.excluded || walk.page_changed() || filter.is_some_and(|filter| filter.browser && !snapshot.web_page) {
+            snapshot.blocked = true;
+            snapshot.ms = started.elapsed().as_millis() as u64;
+            return snapshot;
+        }
 
         // Detect a delimiter across the entire read before capping individual fields.
         let mask = read_has_private_key(
@@ -477,7 +542,7 @@ impl UiaReader {
         snapshot
     }
 
-    fn visit(&self, node: &Node, depth: usize, path: &mut FieldPath, walk: &mut Walk) {
+    fn visit(&self, node: &Node, depth: usize, path: &mut FieldPath, in_page: bool, walk: &mut Walk) {
         if node.is_password() {
             walk.has_password = true;
             return;
@@ -488,15 +553,21 @@ impl UiaReader {
             return;
         }
         let node_kind = node.kind.unwrap_or(0);
+        let in_page = in_page || node_kind == kind::DOCUMENT;
+        if node_kind == kind::DOCUMENT && !walk.may_read_page(node) {
+            return;
+        }
+        let readable = in_page || !walk.filter.is_some_and(|filter| filter.browser);
         // A document is read last, and only when nothing is below it: a web page's document has
         // the address as its value and its text below it, a plain text editor's has the text itself.
-        if node_kind != kind::DOCUMENT
+        if readable
+            && node_kind != kind::DOCUMENT
             && is_field(node_kind)
             && self.collect_field(node, path, walk)
         {
             return;
         }
-        if name_is_content(node_kind) {
+        if readable && name_is_content(node_kind) {
             let name = node.name();
             if !name.trim().is_empty() && !is_type_name(name.trim()) {
                 walk.pieces.push((path.clone(), FieldText {
@@ -572,12 +643,46 @@ impl UiaReader {
         // already in hand); only going further down, which costs a call each, stops.
         for (index, child) in visible {
             path.push(index);
-            self.visit(&child, depth + 1, path, walk);
+            self.visit(&child, depth + 1, path, in_page, walk);
             path.pop();
         }
         if node_kind == kind::DOCUMENT && (looked_at > 0 || self.collect_field(node, path, walk)) {
             walk.web_tree_loaded = true;
         }
+    }
+
+    /// The addresses of the pages a browser window shows, the largest page first. There is more than one
+    /// when they are side by side or one is in a side bar. `None` when one of them is unknown. Nothing below a page is looked
+    /// at: the text of a long page would hold up the browser.
+    pub(crate) fn page_addresses(&self, hwnd: isize) -> Option<Vec<String>> {
+        let deadline = Instant::now() + self.limits.budget;
+        let root = unsafe {
+            self.automation
+                .ElementFromHandleBuildCache(HWND(hwnd as *mut _), &self.cache)
+        };
+        let mut waiting = vec![root.ok()?];
+        let mut pages = Vec::new();
+        while let Some(parent) = waiting.pop() {
+            if Instant::now() > deadline {
+                return None;
+            }
+            let children = unsafe { parent.FindAllBuildCache(TreeScope_Children, &self.all, &self.cache) }.ok()?;
+            for index in 0..unsafe { children.Length() }.ok()? {
+                let child = Node::new(unsafe { children.GetElement(index) }.ok()?);
+                match child.kind? {
+                    _ if child.offscreen == Some(true) => {}
+                    kind::DOCUMENT => {
+                        let (left, top, right, bottom) = child.screen_rect();
+                        let area = i64::from(right - left) * i64::from(bottom - top);
+                        pages.push((Reverse(area), page_address(&child.el)?));
+                    }
+                    other if is_leaf(other) => {}
+                    _ => waiting.push(child.el),
+                }
+            }
+        }
+        pages.sort();
+        (!pages.is_empty()).then(|| pages.into_iter().map(|(_, address)| address).collect())
     }
 
     /// The tree below a window as indented lines (type, name, rectangle, flags), for diagnosing a
@@ -1159,6 +1264,23 @@ mod tests {
 
         assert!(trunc.truncated);
         assert!(!trunc.is_complete());
+    }
+
+    #[test]
+    #[ignore = "needs interactive desktop session (Session 1)"]
+    fn win32_uia_readers_started_together_all_work() {
+        let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let started: Vec<_> = (0..8).map(|_| {
+            let start = std::sync::Arc::clone(&start);
+            std::thread::spawn(move || {
+                let _com = ComScope::multithreaded();
+                start.wait();
+                // Bound to a name, so the reader is released before COM is shut down on this thread.
+                let reader = UiaReader::new(Limits::default());
+                reader.is_some()
+            })
+        }).collect();
+        assert!(started.into_iter().all(|thread| thread.join().unwrap()));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! Parameters are the Mac worker's: SenseVoice int8, 4 threads, language auto, ITN on, greedy search;
 //! the extractor takes 4 threads and must report 512 dimensions.
 
+use super::quality::{Decoder, Quality, Settings, Vocabulary};
 use super::logic::{unit, EMBEDDING_DIM, SAMPLE_RATE};
 use super::worker::{Inference, InferenceError, Recognition};
 use crate::audio::vad::{library_path, open_library};
@@ -284,14 +285,28 @@ impl Api {
 /// Models are loaded on first use, so a run that only needs sync and bookkeeping never pays for them.
 pub struct SherpaInference {
     models: std::path::PathBuf,
+    music: super::music::MusicTagger,
+    settings: Settings,
+    cloud: super::cloud::Cloud,
+    qwen: Decoder,
+    vocabulary: Vocabulary,
     api: Option<Api>,
     recognizer: *const c_void,
+    language: Option<String>,
+    relistener: Option<Box<SherpaInference>>,
     extractor: *const c_void,
 }
 
 impl SherpaInference {
     pub fn new(models: &Path) -> Self {
-        Self { models: models.to_path_buf(), api: None, recognizer: std::ptr::null(), extractor: std::ptr::null() }
+        Self {
+            models: models.to_path_buf(),
+            music: super::music::MusicTagger::new(models),
+            settings: models.parent().map(Settings::load).unwrap_or_default(),
+            cloud: super::cloud::Cloud::default(), qwen: Decoder::default(), vocabulary: Vocabulary::default(),
+            api: None, recognizer: std::ptr::null(), extractor: std::ptr::null(),
+            language: None, relistener: None,
+        }
     }
 
     fn api(&mut self) -> Result<&Api, InferenceError> {
@@ -336,7 +351,7 @@ impl SherpaInference {
         }
         let model = self.model_file(SENSE_VOICE_MODEL)?;
         let tokens = self.model_file(SENSE_VOICE_TOKENS)?;
-        let language = CString::new("auto").unwrap();
+        let language = CString::new(self.language.as_deref().unwrap_or("auto")).unwrap();
         let provider = CString::new("cpu").unwrap();
         let decoding = CString::new("greedy_search").unwrap();
         // All-zero is the C API's "unset" for every field (null paths, 0 numbers).
@@ -386,6 +401,14 @@ fn confidence(scores: &[f32]) -> Option<f64> {
 }
 
 impl Inference for SherpaInference {
+    fn music_available(&mut self) -> bool {
+        self.music.ready()
+    }
+
+    fn music_scores(&mut self, samples: &[f32]) -> Option<super::music::Scores> {
+        self.music.predict(samples)
+    }
+
     fn embedding(&mut self, samples: &[f32]) -> Result<Vec<f32>, InferenceError> {
         let extractor = self.speaker_model()?;
         let api = self.api()?;
@@ -415,7 +438,60 @@ impl Inference for SherpaInference {
         }
     }
 
+    async fn recognize_clip(&mut self, samples: &[f32], allow_cloud: bool) -> Result<Recognition, InferenceError> {
+        if let Some(data_dir) = self.models.parent() {
+            let settings = Settings::load(data_dir);
+            if settings.local_quality() != self.settings.local_quality() { self.qwen = Decoder::default(); }
+            self.settings = settings;
+            if allow_cloud {
+                if let Some(text) = self.cloud.recognize(data_dir, &self.settings, samples).await {
+                    return Ok(Recognition { text, confidence: None, language: None });
+                }
+            }
+        }
+        self.transcribe(samples)
+    }
+
+    fn recognize_echo_reference(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
+        self.fast(samples)
+    }
+
+    fn relisten(&mut self, samples: &[f32], language: &str) -> Result<Recognition, InferenceError> {
+        if self.relistener.as_ref().and_then(|engine| engine.language.as_deref()) != Some(language) {
+            if !matches!(language, "zh" | "yue" | "en" | "ja" | "ko") { return Err(InferenceError::Models); }
+            let mut engine = Self::new(&self.models);
+            engine.language = Some(language.into());
+            self.relistener = Some(Box::new(engine));
+        }
+        self.relistener.as_mut().ok_or(InferenceError::Models)?.fast(samples)
+    }
+
+    fn end_relisten(&mut self) { self.relistener = None; }
+
+    fn wants_terms(&self) -> bool {
+        self.settings.local_quality() != Quality::Fast
+    }
+
+    fn set_terms(&mut self, terms: &[String]) {
+        self.vocabulary = Vocabulary::new(terms);
+    }
+
     fn transcribe(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
+        let quality = self.settings.local_quality();
+        if quality == Quality::Fast || self.qwen.get(|| super::quality::Qwen::open(&self.models, quality)).is_none() {
+            return self.fast(samples);
+        }
+        let draft = if self.vocabulary.is_empty() { None } else { self.fast(samples).ok() };
+        let hints = self.vocabulary.supported(draft.as_ref().map_or("", |draft| draft.text.as_str()));
+        if let Decoder::Ready(decoder) = &mut self.qwen {
+            if let Ok(result) = decoder.recognize(samples, &hints) { return Ok(result); }
+        }
+        draft.map_or_else(|| self.fast(samples), Ok)
+    }
+}
+
+impl SherpaInference {
+    fn fast(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
         let recognizer = self.transcription_model()?;
         let api = self.api()?;
         let (create, destroy, accept, decode, get, free) =

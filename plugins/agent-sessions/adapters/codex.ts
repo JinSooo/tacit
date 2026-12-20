@@ -30,7 +30,7 @@ export const codex: SessionAdapter = {
     return event.type === "session_meta" && (source === "subagent" || source === "guardian_review");
   },
   *files({ codexDir }) {
-    const root = codexDir ?? process.env.RA_CODEX_DIR ?? path.join(os.homedir(), ".codex");
+    const root = codexDir ?? process.env.RA_CODEX_DIR ?? (process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
     yield* walkJsonl(path.join(root, "sessions"));
     yield* walkJsonl(path.join(root, "archived_sessions"));
   },

@@ -98,6 +98,23 @@ private func outboxRecord(_ body: String = "合成待发送记录") -> Record {
   #expect(reopened.bytes == 0)
 }
 
+@Test func fullRemoteOutboxKeepsUnacknowledgedDataAcrossSearchAndRestart() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256), first = outboxRecord()
+  let writer = try OutboxStore(dataDirectory: root, key: key, preservePending: true)
+  _ = try writer.append(first)
+  let full = try OutboxStore(dataDirectory: root, key: key, byteLimit: writer.bytes, preservePending: true)
+  #expect(throws: OutboxStore.Failure.self) { try full.append(outboxRecord()) }
+  #expect(full.dropped == 0)
+  let snapshot = try OutboxStore(dataDirectory: root, key: key, snapshot: true).snapshot(device: "mac-sample")
+  #expect(snapshot.map { $0["id"]?.stringValue } == [first.id])
+  let reboot = try OutboxStore(dataDirectory: root, key: key, preservePending: true)
+  #expect(reboot.restore(limit: 3).records.map(\.id) == [first.id])
+  try reboot.acknowledge([first.id])
+  #expect(try OutboxStore(dataDirectory: root, key: key, snapshot: true).snapshot(device: "mac-sample").isEmpty)
+}
+
 @Test func degradedOutboxRetriesAtSixtySecondsAndPersistsMemoryRecords() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }

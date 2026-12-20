@@ -14,6 +14,12 @@ export function readWindowsDevice(dataDir: string): string {
   return device;
 }
 
+/** The id this computer's own recorder uses on the local interface. A PC has its own, a Mac keeps the historical "mac". */
+export function localRecorderDevice(dataDir: string): string | null {
+  try { return readWindowsDevice(dataDir); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "mac" : null; }
+}
+
 export function ensureWindowsDevice(dataDir: string): string {
   try { return readWindowsDevice(dataDir); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }

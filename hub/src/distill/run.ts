@@ -35,7 +35,7 @@ import { groundedQuote } from "./quotes.ts";
 import { materialBody, skeletonMaterial } from "./material.ts";
 import { conversationReview, type ConversationText } from "./conversation-review.ts";
 import { evidenceTime } from "./evidence-time.ts";
-import { agentSessionSql, AUDIO_SOURCES, isPluginAgentSessionRecord, localAudioInstallation, SKELETON_SOURCES, sourceList } from "../record-sources.ts";
+import { agentSessionSql, AUDIO_SOURCES, DESKTOP_AUDIO_SOURCES, isPluginAgentSessionRecord, localAudioInstallation, SKELETON_SOURCES, sourceList } from "../record-sources.ts";
 import { publicRecord } from "../record-catalog.ts";
 import { isApprovalRecord, notApprovalReviewSql, sessionPartsSql } from "./session-purpose.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
@@ -1987,7 +1987,7 @@ function conversationsDue(db: HubDB, state: LoopState, now: number) {
   if (!installation) return false;
   const rows = db.db.prepare<[Buffer, number], { device: string; start: number; t_end: string | null }>(`SELECT device, MAX(t_start_ms) AS start, t_end
     FROM records JOIN local_audio_capture ON record_id=records.id
-    WHERE installation=? AND source='mac.audio' AND t_start_ms>? GROUP BY device`).all(installation, now - DAY);
+    WHERE installation=? AND source IN (${sourceList(DESKTOP_AUDIO_SOURCES)}) AND t_start_ms>? GROUP BY device`).all(installation, now - DAY);
   const ends = state.conversationEnds ??= {};
   let due = false;
   for (const row of rows) {

@@ -85,32 +85,5 @@ pub fn ocr_language() -> OcrLanguage {
 /// (for Chinese) is added.
 #[tauri::command]
 pub(crate) fn screen_text_open_language_settings() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use std::ptr::{null, null_mut};
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-
-        let uri: Vec<u16> = std::ffi::OsStr::new("ms-settings:regionlanguage")
-            .encode_wide()
-            .chain([0])
-            .collect();
-        let result = unsafe {
-            ShellExecuteW(
-                null_mut(),
-                null(),
-                uri.as_ptr(),
-                null(),
-                null(),
-                SW_SHOWNORMAL,
-            )
-        };
-        (result as isize > 32)
-            .then_some(())
-            .ok_or_else(|| "cannot_open_settings".into())
-    }
-    #[cfg(not(windows))]
-    {
-        Err("cannot_open_settings".into())
-    }
+    crate::shell::open("ms-settings:regionlanguage").then_some(()).ok_or_else(|| "cannot_open_settings".into())
 }

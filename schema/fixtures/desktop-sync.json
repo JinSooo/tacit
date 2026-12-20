@@ -1,0 +1,116 @@
+{
+  "original": {
+    "id": "01JV0000000000000000000011",
+    "device": "mac",
+    "source": "manual.note",
+    "title": "展馆",
+    "body": "标牌放在东厅。"
+  },
+  "correction": "标牌移到南厅。",
+  "stale": "标牌移到北厅。",
+  "legacy": {
+    "epoch": 1,
+    "cursor": 0,
+    "changes": [],
+    "more": false,
+    "reset": false,
+    "server_time": "2026-11-30T10:30:00Z"
+  },
+  "protected": {
+    "epoch": 1,
+    "cursor": 0,
+    "changes": [],
+    "more": false,
+    "reset": false,
+    "server_time": "2026-11-30T10:30:00Z",
+    "write_guard": true
+  },
+  "first": {
+    "epoch": 1,
+    "cursor": 0,
+    "changes": [],
+    "more": false,
+    "reset": false,
+    "server_time": "2026-11-30T10:30:00Z",
+    "write_guard": true,
+    "desktop_history": {
+      "records": [
+        {
+          "id": "01JV0000000000000000000012",
+          "device": "windows",
+          "source": "windows.audio",
+          "version_id": "01JV0000000000000000000022",
+          "title": "温室",
+          "body": "薄荷需要浇水。",
+          "t_start": "2026-11-08T10:00:00+08:00",
+          "sensitivity": "normal",
+          "kind": "event"
+        }
+      ],
+      "through": 2,
+      "next_cursor": "pending"
+    }
+  },
+  "last": {
+    "epoch": 1,
+    "cursor": 0,
+    "changes": [],
+    "more": false,
+    "reset": false,
+    "server_time": "2026-11-30T10:30:00Z",
+    "write_guard": true,
+    "desktop_history": {
+      "records": [
+        {
+          "id": "01JV0000000000000000000011",
+          "device": "mac",
+          "source": "manual.note",
+          "title": "展馆",
+          "body": "标牌放在东厅。",
+          "t_start": "2026-11-08T10:00:00+08:00",
+          "sensitivity": "normal",
+          "kind": "event"
+        }
+      ],
+      "through": 2,
+      "next_cursor": null
+    }
+  },
+  "withdrawn": {
+    "epoch": 1,
+    "cursor": 1,
+    "changes": [
+      {
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000011",
+        "seq": 1,
+        "rev": 1,
+        "op": "delete"
+      }
+    ],
+    "more": false,
+    "reset": false,
+    "server_time": "2026-11-30T10:30:00Z",
+    "write_guard": true
+  },
+  "pending": {
+    "id": "01JV0000000000000000000013",
+    "device": "mac",
+    "source": "manual.note",
+    "title": "苗圃",
+    "body": "标牌印刷。",
+    "t_start": "2026-11-08T10:00:00+08:00",
+    "sensitivity": "normal",
+    "kind": "event"
+  },
+  "private": {
+    "id": "01JV0000000000000000000014",
+    "device": "mac",
+    "source": "manual.note",
+    "title": "禁止缓存",
+    "body": "仅限本人",
+    "t_start": "2026-11-08T10:00:00+08:00",
+    "sensitivity": "private",
+    "kind": "event"
+  }
+}

@@ -3,17 +3,17 @@ import fs from "node:fs";
 import path from "node:path";
 import { claudeCode } from "./claude-code.ts";
 import { opencode } from "./opencode.ts";
-import { appendText, macData, messageTime, sqliteSnapshot, type Rows } from "./desktop.ts";
+import { appendText, desktopData, messageTime, sqliteSnapshot, type Rows } from "./desktop.ts";
 import { directoriesIn, type DatabaseSessionAdapter, type SessionAdapter } from "./types.ts";
 import { ignored, type Json, type Parsed } from "../session-events.ts";
 
 function root(dir?: string) {
-  return dir ?? process.env.RA_QWENWORK_DIR ?? (process.platform === "darwin"
+  return dir ?? process.env.RA_QWENWORK_DIR ?? ((process.platform === "darwin" || process.platform === "win32")
     ? process.env.QWENWORK_HOME || path.join(os.homedir(), ".qwenworkcn") : undefined);
 }
 
 function desktopStore(dir?: string) {
-  const desktop = macData(dir ?? process.env.RA_QWENWORK_DIR, "QwenWorkCN");
+  const desktop = desktopData(dir ?? process.env.RA_QWENWORK_DIR, "QwenWorkCN");
   if (!desktop) return;
   const file = path.join(desktop, "data", "agents.db");
   if (fs.existsSync(file)) return file;

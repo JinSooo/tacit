@@ -18,6 +18,92 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
+const BUTTON_RETENTION_MS: i64 = 7 * 86_400_000;
+const MAX_BUTTONS: usize = 512;
+const BUTTON_FILE: &str = "windows-diagnostic-buttons.dpapi";
+const BUTTON_REGISTRY: &str = include_str!("../../../packages/diagnostics/button-ids.json");
+static BUTTON_LOCK: Mutex<()> = Mutex::new(());
+static BUTTON_IDS: std::sync::LazyLock<Value> =
+    std::sync::LazyLock::new(|| serde_json::from_str(BUTTON_REGISTRY).expect("diagnostic button registry"));
+
+fn known_button(button: &str) -> bool {
+    BUTTON_IDS["oneOf"].as_array().is_some_and(|entries| entries.iter().any(|entry| entry["const"] == button))
+}
+
+#[derive(Serialize, Deserialize)]
+struct ButtonPress {
+    at_ms: i64,
+    button: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct ButtonHistory {
+    presses: Vec<ButtonPress>,
+    gap: Option<(i64, i64)>,
+}
+
+impl ButtonHistory {
+    fn prune(&mut self, at: i64) -> bool {
+        let cutoff = at - BUTTON_RETENTION_MS;
+        let before = self.presses.len();
+        self.presses.retain(|press| press.at_ms > cutoff && known_button(&press.button));
+        let previous_gap = self.gap;
+        self.gap = self.gap.and_then(|(from, to)| (to > cutoff).then_some((from.max(cutoff + 1), to)));
+        before != self.presses.len() || previous_gap != self.gap
+    }
+
+    fn push(&mut self, button: &str, at_ms: i64) {
+        self.presses.push(ButtonPress { at_ms, button: button.into() });
+        self.presses.sort_by_key(|press| press.at_ms);
+        if self.presses.len() > MAX_BUTTONS {
+            let at = self.presses.remove(0).at_ms;
+            self.gap = Some(self.gap.map_or((at, at), |(from, to)| (from.min(at), to.max(at))));
+        }
+    }
+
+    fn recent(&self, from: i64, to: i64, at: i64) -> (Vec<String>, bool) {
+        let mut presses = self.presses.iter().rev().filter(|press| (from..=to).contains(&press.at_ms));
+        let buttons = presses.by_ref().take(8).map(|press| press.button.clone()).collect();
+        let gap = self.gap.is_some_and(|(start, end)| start <= to && end >= from);
+        (buttons, gap || presses.next().is_some() || from < at - BUTTON_RETENTION_MS)
+    }
+}
+
+// Separate from the publishing journal: a Hub receipt or a backend switch cannot erase the local report.
+fn with_buttons<T>(
+    dir: &Path, at: i64, change: impl FnOnce(&mut ButtonHistory) -> (T, bool),
+) -> Option<T> {
+    let _lock = BUTTON_LOCK.lock().ok()?;
+    let path = dir.join(BUTTON_FILE);
+    let cipher = default_cipher();
+    let (mut history, unreadable) = match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() <= MAX_FILE_BYTES => {
+            let decoded = std::fs::read(&path).ok()
+                .and_then(|bytes| cipher.decrypt(&bytes).ok())
+                .and_then(|bytes| serde_json::from_slice::<ButtonHistory>(&bytes).ok());
+            let unreadable = decoded.is_none();
+            (decoded.unwrap_or_default(), unreadable)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (ButtonHistory::default(), false),
+        _ => return None,
+    };
+    if unreadable {
+        history.gap = Some((at - BUTTON_RETENTION_MS + 1, at));
+    }
+    let expired = history.prune(at);
+    let (value, changed) = change(&mut history);
+    if unreadable || expired || changed {
+        let bytes = serde_json::to_vec(&history).ok()?;
+        atomic_write(&path, &cipher.encrypt(&bytes).ok()?).ok()?;
+    }
+    Some(value)
+}
+
+pub(crate) fn recent_buttons(dir: &Path, from: i64, to: i64) -> (Vec<String>, bool) {
+    let at = now();
+    with_buttons(dir, at, |history| (history.recent(from, to, at), false)).unwrap_or((Vec::new(), true))
+}
+
 const MAX_PENDING: usize = 1024;
 const MAX_ACTIVE: usize = 128;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
@@ -85,6 +171,9 @@ pub(crate) enum Operation {
     Transcribe,
     #[serde(rename = "plugin.run")]
     Plugin,
+    /// Only a backend that says so takes these, see `supports_buttons`.
+    #[serde(rename = "ui.button")]
+    Button,
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -182,10 +271,17 @@ struct Event {
     attrs: EventAttrs,
 }
 
+impl Event {
+    fn is_button(&self) -> bool {
+        self.context.operation == Operation::Button
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(untagged)]
 enum EventAttrs {
     Capture(CaptureAttrs),
+    Button { button_id: String },
     Trace(Attrs),
 }
 
@@ -211,6 +307,12 @@ struct Gap {
 struct Batch {
     events: Vec<Event>,
     gaps: Vec<Gap>,
+}
+
+impl Batch {
+    fn has_buttons(&self) -> bool {
+        self.events.iter().any(Event::is_button)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -246,7 +348,8 @@ impl Ledger {
     fn expire(&mut self, at: i64) -> bool {
         let cutoff = at - RETENTION_MS;
         let counts = (self.events.len(), self.active.len(), self.capture_states.len());
-        self.events.retain(|e| e.at_ms > cutoff);
+        let button_cutoff = at - BUTTON_RETENTION_MS;
+        self.events.retain(|e| e.at_ms > if e.is_button() { button_cutoff } else { cutoff });
         self.active.retain(|_, trace| trace.at_ms > cutoff);
         self.capture_states.retain(|sample| at.abs_diff(sample.at_ms) < CAPTURE_SAMPLE_INTERVAL_MS);
         let mut changed = counts != (self.events.len(), self.active.len(), self.capture_states.len());
@@ -318,20 +421,21 @@ impl Ledger {
             self.capture_states.pop_front();
         }
         self.capture_states.push_back(CaptureSample { at_ms, attrs: attrs.clone() });
+        self.observation(Operation::CaptureState, at_ms, EventAttrs::Capture(attrs));
+        true
+    }
+
+    /// One finished event that belongs to no running work.
+    fn observation(&mut self, operation: Operation, at_ms: i64, attrs: EventAttrs) {
         let trace_key = key();
         self.events.push_back(Event {
-            context: Context {
-                trace_key: trace_key.clone(),
-                operation: Operation::CaptureState,
-                seq: 1,
-            },
+            context: Context { trace_key: trace_key.clone(), operation, seq: 1 },
             at_ms,
             phase: Phase::Result,
             outcome: Outcome::Succeeded,
-            attrs: EventAttrs::Capture(attrs),
+            attrs,
         });
         self.bound(&trace_key);
-        true
     }
 
     fn bound(&mut self, keep: &str) {
@@ -504,6 +608,23 @@ impl Journal {
         }
     }
 
+    /// Writes two files: call it away from the window's thread.
+    pub(crate) fn note_button(&self, button: &str) {
+        if !known_button(button) {
+            return;
+        }
+        let at = now();
+        // The button may be about to leave or change the backend it belongs to.
+        let scope = Scope::current(&self.dir);
+        let _ = with_buttons(&self.dir, at, |history| (history.push(button, at), true));
+        if let Some(scope) = scope {
+            self.update(&scope, |ledger| {
+                ledger.observation(Operation::Button, at, EventAttrs::Button { button_id: button.into() });
+                Some(((), true))
+            });
+        }
+    }
+
     pub(crate) fn upload(
         self: &Arc<Self>,
         scope: Option<Scope>,
@@ -575,14 +696,21 @@ impl Journal {
         })
     }
 
-    fn batch(&self, scope: &Scope) -> Option<Batch> {
+    /// Without `buttons` they stay queued for a newer backend and never hold up the rest.
+    fn batch(&self, scope: &Scope, buttons: bool) -> Option<Batch> {
         self.update(scope, |ledger| {
             let dirty = ledger.sent_gap.is_none() && ledger.pending_gap.is_some();
             if dirty {
                 ledger.sent_gap = ledger.pending_gap.take();
             }
             let batch = Batch {
-                events: ledger.events.iter().take(BATCH_SIZE).cloned().collect(),
+                events: ledger
+                    .events
+                    .iter()
+                    .filter(|event| buttons || !event.is_button())
+                    .take(BATCH_SIZE)
+                    .cloned()
+                    .collect(),
                 gaps: ledger.sent_gap.iter().cloned().collect(),
             };
             (!batch.events.is_empty() || !batch.gaps.is_empty()).then_some((batch, dirty))
@@ -796,6 +924,8 @@ impl Destination {
                 let url = format!("http://127.0.0.1:{port}{path}");
                 let request = if op == "audio.sync" {
                     client.get(url).query(&[("device", device)])
+                } else if op == "operations.capabilities" {
+                    client.get(url)
                 } else {
                     if matches!(op, "ingest" | "operations.publish") || op.starts_with("audio.") {
                         body["device"] = serde_json::json!(device);
@@ -836,9 +966,14 @@ pub(crate) async fn publish_loop(
     remote: Arc<RemoteCoordinator>,
     mut shutdown: watch::Receiver<bool>,
 ) {
+    let mut next_button_prune = Instant::now();
     loop {
         if *shutdown.borrow() {
             return;
+        }
+        if Instant::now() >= next_button_prune {
+            let _ = with_buttons(&journal.dir, now(), |_| ((), false));
+            next_button_prune = Instant::now() + Duration::from_secs(60);
         }
         let port = *ready.borrow();
         let destination = if remote.is_remote().await {
@@ -868,9 +1003,15 @@ async fn publish_once(journal: &Journal, destination: &Destination) -> bool {
     let Some(scope) = destination.scope(&journal.dir).await else {
         return false;
     };
-    let Some(batch) = journal.batch(&scope) else {
+    let Some(mut batch) = journal.batch(&scope, true) else {
         return false;
     };
+    if batch.has_buttons() && !supports_buttons(destination).await {
+        let Some(older) = journal.batch(&scope, false) else {
+            return false;
+        };
+        batch = older;
+    }
     if Scope::current(&journal.dir).as_ref() != Some(&scope) {
         return false;
     }
@@ -886,6 +1027,18 @@ async fn publish_once(journal: &Journal, destination: &Destination) -> bool {
         return false;
     };
     journal.acknowledge(&scope, &batch, &receipt)
+}
+
+async fn supports_buttons(destination: &Destination) -> bool {
+    let answer = destination
+        .send(
+            "operations.capabilities",
+            "/v1/operations/capabilities",
+            serde_json::json!({}),
+            Duration::from_secs(2),
+        )
+        .await;
+    matches!(answer, Ok((200, body)) if body["recent_events"] == 1)
 }
 
 pub(crate) fn elapsed(start: Instant) -> u64 {
@@ -959,7 +1112,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn events(journal: &Journal, dir: &Path) -> Value {
-        serde_json::json!(journal.batch(&Scope::current(dir).unwrap()).unwrap().events)
+        serde_json::json!(journal.batch(&Scope::current(dir).unwrap(), true).unwrap().events)
     }
 
     pub(crate) fn assert_local(headers: &str, prefix: &str) {
@@ -1053,7 +1206,7 @@ mod tests {
         assert_eq!(after_restart[3]["attrs"]["source_ref"], old_ref);
 
         write_hub_binding(dir.path(), &HubBinding::local(scope.generation + 1)).unwrap();
-        assert!(reopened.batch(&scope).is_none());
+        assert!(reopened.batch(&scope, true).is_none());
         // A late observation from the previous binding cannot write to the new one.
         reopened.observe_capture(&scope, [(now(), Observation::ExtensionSource(id, false))]);
         reopened.observe_current_capture(Observation::ExtensionSource(id, true));
@@ -1127,7 +1280,7 @@ mod tests {
                 Some(((), true))
             })
             .unwrap();
-        let batch = journal.batch(&scope).unwrap();
+        let batch = journal.batch(&scope, true).unwrap();
         assert_eq!(batch.events.len(), BATCH_SIZE);
         assert_eq!(batch.gaps.len(), 1);
         assert!(batch.gaps[0].dropped > 0);
@@ -1137,7 +1290,7 @@ mod tests {
                 .unwrap(),
         );
         let restarted = Journal::new(dir.path().into());
-        let gap = restarted.batch(&scope).unwrap().gaps.pop().unwrap();
+        let gap = restarted.batch(&scope, true).unwrap().gaps.pop().unwrap();
         assert_eq!(gap.id, batch.gaps[0].id);
         assert_eq!(gap.dropped, batch.gaps[0].dropped);
         let (saved, already_recovered) = restarted.read().unwrap();
@@ -1174,7 +1327,7 @@ mod tests {
         }).unwrap();
         drop(trace);
         let reopened = Journal::new(dir.path().into());
-        assert!(reopened.batch(&scope).is_none());
+        assert!(reopened.batch(&scope, true).is_none());
     }
 
     #[tokio::test]
@@ -1273,7 +1426,7 @@ mod tests {
         ));
         assert!(!publish_once(&restarted, &old).await);
         assert!(!publish_once(&restarted, &replacement).await);
-        assert!(journal.batch(&old_trace.scope).is_none());
+        assert!(journal.batch(&old_trace.scope, true).is_none());
         server.await.unwrap();
     }
     #[tokio::test]
@@ -1366,11 +1519,164 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(journal.batch(&scope).unwrap().events.len(), 2);
+        assert_eq!(journal.batch(&scope, true).unwrap().events.len(), 2);
         assert!(!publish.is_finished());
         assert!(session.poll_down_once().await);
         assert!(publish.await.unwrap());
-        assert!(journal.batch(&scope).is_none());
+        assert!(journal.batch(&scope, true).is_none());
         server.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_button_tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_button_fixture_checks_the_windows_button_vocabulary_and_cutoff() {
+        let fixture: Value = serde_json::from_str(include_str!("../../../schema/fixtures/diagnostic-recent-events.json")).unwrap();
+        // Windows keeps and sends buttons only, like the Mac. Recording and sync results come from phones.
+        let events = |group: &str| fixture[group].as_array().unwrap().iter()
+            .filter(|event| event["operation"] == "ui.button");
+        for entry in events("valid") {
+            assert!(known_button(entry["attrs"]["button_id"].as_str().unwrap()));
+        }
+        for entry in events("invalid") {
+            if entry["attrs"].as_object().is_some_and(|attrs| attrs.len() == 1) {
+                let button = entry["attrs"]["button_id"].as_str();
+                if button != Some("retry") {
+                    assert!(!known_button(button.unwrap_or_default()));
+                }
+            }
+        }
+        let at = 1_800_000_000_000;
+        for case in fixture["time_cases"].as_array().unwrap() {
+            let from = at + case["offset_ms"].as_i64().unwrap();
+            let mut history = ButtonHistory::default();
+            history.push("retry", from);
+            history.prune(at);
+            assert_eq!(!history.recent(from, from, at).0.is_empty(), case["stored"].as_bool().unwrap());
+        }
+    }
+
+    #[test]
+    fn diagnostic_button_memory_survives_a_new_read_and_rejects_arbitrary_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = now();
+        let journal = Journal::new(dir.path().into());
+        journal.note_button("retry");
+        journal.note_button("fixture-token-do-not-keep");
+        journal.note_button("summary.run");
+        assert_eq!(
+            recent_buttons(dir.path(), at, now()),
+            (vec!["summary.run".into(), "retry".into()], false)
+        );
+    }
+
+    #[tokio::test]
+    async fn diagnostic_buttons_wait_for_a_backend_that_takes_them_and_never_hold_up_the_rest() {
+        use super::test_support::{assert_local, local_files, serve};
+        use crate::capture_state::Target;
+        let fixture: Value = serde_json::from_str(include_str!("../../../schema/fixtures/diagnostic-recent-events.json")).unwrap();
+        let mixed = fixture["mixed_batches"].clone();
+        let button = fixture["valid"].as_array().unwrap().iter()
+            .find(|event| event["operation"] == "ui.button").unwrap().clone();
+        let dir = tempfile::tempdir().unwrap();
+        local_files(dir.path());
+        let journal = Journal::new(dir.path().into());
+        for operation in mixed["queued"].as_array().unwrap() {
+            match operation.as_str().unwrap() {
+                "ui.button" => journal.note_button(button["attrs"]["button_id"].as_str().unwrap()),
+                _ => journal.observe_current_capture(Observation::Source(Target::Screen, false)),
+            }
+        }
+        // In turn: a backend that lacks the question, two that answer it differently, the current one.
+        let questions = [
+            (404, Value::Null),
+            (200, mixed["old_capabilities"].clone()),
+            (200, mixed["unsupported_capabilities"].clone()),
+            (200, mixed["new_capabilities"].clone()),
+        ];
+        let expected = mixed.clone();
+        let mut asked = questions.into_iter();
+        let mut published = Vec::new();
+        let (port, server) = serve(6, move |headers, body| {
+            if headers.starts_with("GET ") {
+                assert_local(headers, "GET /v1/operations/capabilities ");
+                return asked.next().unwrap();
+            }
+            assert_local(headers, "POST /v1/operations/publish ");
+            let events = body["events"].as_array().unwrap();
+            let names: Vec<_> = events.iter().map(|event| event["operation"].clone()).collect();
+            let group = if published.is_empty() { "old_hub" } else { "new_hub" };
+            assert_eq!(Value::from(names.clone()), expected[group]);
+            if group == "new_hub" {
+                for event in events {
+                    let mut event = event.clone();
+                    event.as_object_mut().unwrap().remove("at_ms");
+                    event["trace_key"] = button["trace_key"].clone();
+                    assert_eq!(event, button);
+                }
+            }
+            published.extend(names.clone());
+            (200, serde_json::json!({"accepted": names.len(), "gaps": 0}))
+        }).await;
+        let destination = Destination::local(dir.path(), port).unwrap();
+        assert!(publish_once(&journal, &destination).await);
+        assert!(!publish_once(&journal, &destination).await);
+        assert!(!publish_once(&Journal::new(dir.path().into()), &destination).await);
+        assert!(publish_once(&journal, &destination).await);
+        assert!(!publish_once(&journal, &destination).await);
+        // What the backend took stays in the report that can be copied on this computer.
+        assert_eq!(recent_buttons(dir.path(), 0, now()).0.len(), 2);
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn diagnostic_buttons_leave_the_queue_after_seven_days_and_other_events_after_thirty() {
+        use super::test_support::{events, local_files};
+        use crate::capture_state::Target;
+        let dir = tempfile::tempdir().unwrap();
+        local_files(dir.path());
+        let journal = Journal::new(dir.path().into());
+        journal.note_button("retry");
+        journal.observe_current_capture(Observation::Source(Target::Screen, false));
+        let scope = Scope::current(dir.path()).unwrap();
+        journal.update(&scope, |ledger| {
+            for event in &mut ledger.events { event.at_ms = now() - BUTTON_RETENTION_MS - 1; }
+            Some(((), true))
+        }).unwrap();
+        let left = events(&Journal::new(dir.path().into()), dir.path());
+        assert_eq!(left.as_array().unwrap().len(), 1);
+        assert_eq!(left[0]["operation"], "capture.state");
+    }
+
+    #[test]
+    fn diagnostic_button_memory_limits_storage_and_marks_the_missing_part() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = 1_800_000_000_000;
+        with_buttons(dir.path(), at, |history| {
+            for i in 0..MAX_BUTTONS as i64 + 2 {
+                history.push("retry", at - 1000 + i);
+            }
+            ((), true)
+        }).unwrap();
+        with_buttons(dir.path(), at, |history| {
+            assert_eq!(history.presses.len(), MAX_BUTTONS);
+            assert_eq!(history.recent(at - 1000, at - 999, at), (Vec::new(), true));
+            assert_eq!(history.recent(at - 1000, at, at).0.len(), 8);
+            assert!(history.recent(at - 1000, at, at).1);
+            assert!(!history.recent(at - 500, at - 499, at).1);
+            ((), false)
+        }).unwrap();
+        with_buttons(dir.path(), at + BUTTON_RETENTION_MS, |history| {
+            assert!(history.presses.is_empty());
+            assert!(history.gap.is_none());
+            ((), false)
+        }).unwrap();
+        with_buttons(dir.path(), at + BUTTON_RETENTION_MS, |history| {
+            assert!(!history.prune(at + BUTTON_RETENTION_MS));
+            ((), false)
+        }).unwrap();
     }
 }

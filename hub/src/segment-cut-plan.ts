@@ -6,6 +6,7 @@ import { segmentTarget } from "./distill/segment-target.ts";
 import { excludedDistillRoot, validSegmentExclusionDate } from "./distill/segment-exclusion.ts";
 import { lineMetadata, onlyLineChanged } from "./conversation-line-correction.ts";
 import { participantScope } from "./conversation-participant-alias.ts";
+import { AUDIO_SOURCES } from "./record-sources.ts";
 import { absolute, recordingEndMatches } from "./segment-cut-marks.ts";
 import { blockFrames, check, contains, expand, intersects, valid, type Span, type Track } from "./segment-cut-range.ts";
 
@@ -78,7 +79,7 @@ export function makePlan(db: HubDB, req: CutRequest, actor: string, resolveScene
     const snapshot = snapshots.find(m => m.id === r.root);
     const root = db.stored(r.root);
     check(root && snapshot && snapshot.revision === r.revision && root.device === r.owner && root.source_ref &&
-      ["mac.audio","android.audio"].includes(root.source) && root.capture.method === "asr" && root.t_end &&
+      AUDIO_SOURCES.has(root.source) && root.capture.method === "asr" && root.t_end &&
       valid(r.span) && contains(scene.span,r.span) && absolute(root.t_start) === epoch+BigInt(r.span[0]) &&
       recordingEndMatches(root,epoch,r.span[1],r.tracks,r.generation) && r.origin && r.manifest &&
       Number.isSafeInteger(r.generation) && r.generation >= 0 && (r.audio === "expired" || r.audio === "mapped" && r.tracks.length));

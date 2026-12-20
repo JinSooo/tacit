@@ -81,11 +81,14 @@
           <h3 class="title">Windows</h3>
           <p class="caption num">Windows 10 or 11 (x64) · WebView2</p>
           <p class="prose">The existing Windows version is available here. Current development focuses on Mac and Android.</p>
-          <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>Download Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
+          <div class="download-actions">
+            <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>Download Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
+            {{WINDOWS_MIRROR_LINK}}
+          </div>
           <p class="prose" id="download-windows-open">If SmartScreen blocks the installer, verify that it came from the Tacit release, then choose More info › Run anyway.</p>
           <ul class="download-links" role="list">
             <li><a class="link" href="../docs/windows/">Windows guide</a></li>
-            <li><a class="link" href="../docs/windows/#update-tacit">Update Tacit for Windows</a></li>
+            <li><a class="link" href="../docs/windows/#update-find-your-data-or-uninstall">Update Tacit for Windows</a></li>
           </ul>
         </article>
 

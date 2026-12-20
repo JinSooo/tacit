@@ -12,13 +12,18 @@ import { DeviceClient } from "../src/devices/client.ts";
 import { identityFromRaw } from "../src/devices/envelope.ts";
 import { localDateString } from "../src/local-date.ts";
 import { openSecretStore } from "../src/secrets/index.ts";
+import cutExamples from "../../schema/fixtures/segment-delete.json";
 import { absolute } from "../src/segment-cut-marks.ts";
 import type { CutRequest } from "../src/segment-cut-plan.ts";
 import { startServer } from "../src/server.ts";
+import { createBackup } from "../src/backup.ts";
+import { segmentCutKeys } from "../src/segment-cut-keys.ts";
+import { restoreSegmentSnapshot, segmentLedgerHead } from "../src/segment-delete-sync-backup.ts";
 import { fixture } from "./helpers.ts";
 import { actor as mac, at, saveDay } from "./segment-delete-fixture.ts";
 
-const phone = "android-abcdefgh", remote = "mac-bcdefghi";
+const phone = "android-abcdefgh", remote = "mac-bcdefghi", windows = "win-abcdefgh";
+const windowsViewer = "win-bcdefghi";
 const random = () => randomBytes(32).toString("hex");
 const capability = "audio_cut_v1";
 const recorder = { v:1, capability, role:"recorder" };
@@ -42,10 +47,11 @@ function request(db:HubDB, root:string, ...others:string[]):CutRequest {
   return r;
 }
 
-async function serverLab() {
+async function serverLab(extra?: string, ownWindows = extra === windows) {
   const dir = mkdtempSync(join(tmpdir(),"cut-register-"));
   const dataDir = join(dir,"data"), master = join(dir,"master");
   mkdirSync(dataDir);
+  if (ownWindows) writeFileSync(join(dataDir,"windows-device.json"),JSON.stringify({device:windows}),{mode:0o600});
   writeFileSync(master,randomBytes(32),{mode:0o600});
   const token = random(), secret = random(), deviceKey = random();
   writeFileSync(join(dataDir,"token"),token,{mode:0o600});
@@ -56,11 +62,14 @@ async function serverLab() {
   let db = new HubDB(file,secret);
   db.db.prepare("INSERT INTO distill_state VALUES('device_hub_id',json_quote(?))").run(identity.hubID);
   const devices = new Map<string,CryptoKeyPair>();
-  for (const id of [mac,phone,remote]) {
+  const paired = [mac,phone,remote,...(extra ? [extra] : []),...(ownWindows || extra === windows ? [windowsViewer] : [])];
+  for (const id of paired) {
     const d = await identityFromRaw(random());
     devices.set(id,d.keys);
+    const platform = id.startsWith("win-") ? "windows" : id.split("-")[0];
+    const role = id === phone ? "collect" : id === remote || id === windowsViewer ? "view" : "admin";
     db.db.prepare("INSERT INTO devices(id,name,platform,public_key,paired_at,last_seen,role,local_only) VALUES(?,?,?,?,?,?,?,?)")
-      .run(id,"fixture",id.split("-")[0],d.publicKey,at(0),at(0),id === phone ? "collect" : id === remote ? "view" : "admin",Number(id === mac));
+      .run(id,"fixture",platform,d.publicKey,at(0),at(0),role,Number(id === mac));
   }
   const notified: [number,boolean][] = [];
   const start = () => startServer({ db, env, token, port:0, lanPort:0, settings:{dataDir},
@@ -82,7 +91,21 @@ async function serverLab() {
       headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
     return {status:response.status, body:await response.json() as Record<string,unknown>};
   }
-  return { get db(){return db;}, store, notified, local, client, ingest,
+  const localIngest = async (record:RecordV1) => {
+    const response = await fetch(new URL("/v1/ingest",server.url),{method:"POST",
+      headers:{authorization:"Bearer "+token,"content-type":"application/json"},
+      body:JSON.stringify({device:record.device,records:[record]})});
+    return await response.json();
+  };
+  return { get db(){return db;}, store, notified, local, client, ingest, localIngest,
+    saveCutBackup() { createBackup(dataDir,join(dir,"backup"),secret); },
+    restoreCutBackup() {
+      const keys = segmentCutKeys(db,dataDir,env).keys;
+      const latest = () => segmentLedgerHead(db,keys);
+      const target = join(dir,"restored.db");
+      expect(restoreSegmentSnapshot({kind:"full",path:join(dir,"backup")},target,secret,{live:db,keys,latest})).toBe(1);
+      return new HubDB(target,secret,{fileMustExist:true});
+    },
     async restart() { await server.stop(true); db.close(); db = new HubDB(file,secret,{fileMustExist:true}); server = start(); },
     async cleanup() { await server.stop(true); db.close(); rmSync(dir,{recursive:true,force:true}); } };
 }
@@ -93,15 +116,16 @@ test("SegmentDeleteHub local and server modes enable cuts in the default directo
     // os.homedir() is cached. A fresh process uses a disposable default directory.
     const child = Bun.spawnSync([process.execPath,"-e",`
       import {mkdirSync,symlinkSync} from "node:fs";
-      import {join} from "node:path";
+      import {isAbsolute,join,relative} from "node:path";
       import {dataDirOf} from "./hub/src/hub-json.ts";
       import {HubDB} from "./hub/src/db.ts";
       import {startServer} from "./hub/src/server.ts";
       const normal=dataDirOf();
-      if (!normal.startsWith(process.env.HOME+"/")) throw Error("unsafe home");
+      const child=relative(process.env.HOME,normal);
+      if (!child || isAbsolute(child) || child.startsWith("..")) throw Error("unsafe home");
       mkdirSync(normal,{recursive:true});
       const alias=join(process.env.HOME,"alias");
-      symlinkSync(normal,alias);
+      symlinkSync(normal,alias,process.platform==="win32"?"junction":"dir");
       for(const [dataDir,mode] of [[normal,"mac"],[alias,"server"]]){
         const db=new HubDB(join(dataDir,"history.db"),process.env.TEST_SUFFIX);
         const token=crypto.randomUUID();
@@ -114,7 +138,7 @@ test("SegmentDeleteHub local and server modes enable cuts in the default directo
         if(!db.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='cut_prepare'").get()) throw Error("missing registration");
         await server.stop(true);db.close();
       }
-    `],{cwd:join(import.meta.dir,"../.."),env:{HOME:home,CFFIXED_USER_HOME:home,PATH:process.env.PATH,
+    `],{cwd:join(import.meta.dir,"../.."),env:{HOME:home,CFFIXED_USER_HOME:home,LOCALAPPDATA:home,PATH:process.env.PATH,
       RA_SECRET_BACKEND:"sealed-file",TEST_SUFFIX:random()}});
     expect(child.stderr.toString()).toBe("");
     expect(child.exitCode).toBe(0);
@@ -358,4 +382,121 @@ test("SegmentDeleteHub Android own requires the whole registered recording and r
     request(l.db,a.root,b.root,await l.ingest(recording(mac)));
     expect((await preview(r.members)).status).toBe(403);
   } finally { await l.cleanup(); }
+});
+
+test("Windows registration accepts the Rust sample clocks through both authenticated paths", async () => {
+  const {body,transcript} = cutExamples.windowsRegistration;
+  for (const local of [true,false]) {
+    const lab = await serverLab(windows);
+    try {
+      const record = fixture({
+        id:body.root, device:windows, source:"windows.audio", source_ref:body.origin,
+        kind:"span", t_start:"2027-01-15T08:00:00Z", t_end:"2027-01-15T08:00:03Z",
+        capture:{method:"asr"}, body:transcript,
+      });
+      if (local) {
+        expect(await lab.localIngest(record)).toMatchObject({accepted:1});
+      } else {
+        await lab.ingest(record);
+        expect((await lab.local("register",body)).status).toBe(403);
+        expect((await lab.client(mac).send("audio.cut.register",body)).status).toBe(403);
+      }
+      const register = (payload:object) => local ? lab.local("register",payload) : lab.client(windows).send("audio.cut.register",payload);
+      // The line cannot be covered by a single track while the other line overlaps it.
+      const missing = { ...body, tracks:[body.tracks[1]] };
+      expect((await register(missing)).body).toMatchObject({error:"needs_review"});
+      expect((await register({ ...body, span:[0,body.span[1] + 1] })).body).toMatchObject({error:"changed"});
+      expect((await register(body)).body).toEqual({registered:true});
+      expect((await register(body)).body).toEqual({registered:true});
+    } finally { await lab.cleanup(); }
+  }
+});
+
+for (const local of [true,false]) test(`Windows recorder cut protocol over the ${local ? "local token" : "paired envelope"}`, async () => {
+  // The local recorder has no paired device row of its own.
+  const lab = await serverLab(local ? undefined : windows,local);
+  try {
+    const origin = ulid();
+    const template = recording(windows);
+    const record = {...template,source:"windows.audio",source_ref:origin,body:template.body+"\n[10:00:05] 对方：把壶收好。"};
+    if (local) expect(await lab.localIngest(record)).toMatchObject({accepted:1});
+    else await lab.ingest(record);
+    const map = registration(record.id,origin);
+    map.lines[2]!.span = [4_000_000,5_000_000];
+    map.lines.push({line:4,span:[5_000_000,6_000_000]});
+    const send = (op:string,payload:object) => local ? lab.local(op,payload) : lab.client(windows).send("audio.cut."+op,payload);
+    expect((await send("register",map)).body).toEqual({registered:true});
+    if (local) lab.saveCutBackup();
+    const r = request(lab.db,record.id);
+    const p = await send("preview",{v:1,request:r});
+    expect(p.body).toMatchObject({state:"preview",ready:false,cut:[2_000_000,4_000_000]});
+    const commit = () => send("commit",{v:1,request:r,planMac:p.body.planMac,cut:p.body.cut});
+    expect((await commit()).body).toMatchObject({error:"not_prepared"});
+
+    expect((await lab.local("pull",{...recorder,after:0,target:mac})).status).toBe(403);
+    // The PC hosting the backend is also its local admin device: it reads its own viewer queue, never another device's.
+    expect((await lab.local("pull",{...recorder,after:0,role:"viewer"})).status).toBe(local ? 200 : 403);
+    expect((await lab.local("pull",{...recorder,after:0,role:"viewer",target:windowsViewer})).status).toBe(403);
+    if (!local) expect((await lab.local("pull",{...recorder,after:0})).status).toBe(403);
+    expect((await lab.client(mac).send("audio.cut.pull",{...recorder,after:0})).body).not.toHaveProperty("decision");
+    expect((await send("pull",{...recorder,after:0})).body).toMatchObject({
+      decision:{op:r.op,state:"preview",prepare:[{root:record.id,owner:windows,generation:0,manifest:map.manifest}]},
+    });
+    const proof = random();
+    const prepared = {...recorder,phase:"prepared",op:r.op,ticket:p.body.planMac,
+      proofs:[{root:record.id,generation:0,manifest:map.manifest,proof}]};
+    expect((await lab.client(mac).send("audio.cut.progress",prepared)).status).toBe(403);
+    expect((await send("progress",prepared)).body).toEqual({op:r.op,phase:"prepared"});
+    expect((await commit()).body).toMatchObject({state:"committed",deleted_count:1});
+
+    const reply = await send("pull",{...recorder,after:0,pending:r.op});
+    expect(reply.body).toMatchObject({head:1,entry:{op:r.op,target:windows,role:"recorder",seq:1,phase:"pending",
+      roots:[{root:record.id,origin:map.origin,proof,versions:[record.id]}]}});
+    const page = reply.body.entry as {receipt:string; roots:{fragments:{new_ref:string;new_id:string}[]}[]};
+    const next = (phase:string) => send("progress",{...recorder,op:r.op,seq:1,receipt:page.receipt,phase});
+    expect((await next("cleaned")).body).toMatchObject({error:"invalid_phase"});
+    for (const phase of ["blocked","switched","cleaned"]) expect((await next(phase)).body).toMatchObject({phase});
+    expect((await send("pull",{...recorder,after:1})).body).toMatchObject({head:1,entry:null});
+
+    const viewing = lab.client(windowsViewer);
+    const viewer = await viewing.send("audio.cut.pull",{...recorder,role:"viewer",after:0});
+    expect(viewer.body).toMatchObject({head:1,entry:{role:"viewer",target:windowsViewer,reset:true}});
+    expect(viewer.body.entry).not.toHaveProperty("roots");
+    const reset = viewer.body.entry as {receipt:string};
+    for (const phase of ["blocked","switched","cleaned"]) {
+      const progress = await viewing.send("audio.cut.progress",{
+        ...recorder,role:"viewer",op:r.op,seq:1,receipt:reset.receipt,phase,
+      });
+      expect(progress.body).toMatchObject({phase});
+    }
+    expect(lab.db.stored(record.id)).toBeNull();
+    const replay = {...record,id:ulid(),source_ref:ulid()};
+    const ingest = local ? await lab.localIngest(replay) : (await lab.client(windows).send("ingest",{records:[replay]})).body;
+    expect(ingest).toMatchObject({accepted:0});
+    expect(lab.db.stored(replay.id)).toBeNull();
+
+    const [part,other] = page.roots[0]!.fragments;
+    expect(part!.new_ref).toStartWith("cut-");
+    expect(conversationDetail(lab.db,part!.new_id).records.find(row => row.id === part!.new_id)?.segment_cut).toBeTruthy();
+    if (local) {
+      const restored = lab.restoreCutBackup();
+      try {
+        expect(restored.stored(record.id)).toBeNull();
+        for (const fragment of [part!,other!]) {
+          expect(restored.stored(fragment.new_id)?.body).toBe(lab.db.stored(fragment.new_id)?.body);
+          expect(conversationDetail(restored,fragment.new_id).records.find(row => row.id === fragment.new_id)?.segment_cut).toBeTruthy();
+        }
+      } finally { restored.close(); }
+    }
+    const right = {root:other!.new_id,revision:other!.new_id,line:1};
+    const second = {...request(lab.db,part!.new_id,other!.new_id),first:right,last:right};
+    expect((await send("preview",{v:1,request:second})).body).toMatchObject({
+      state:"preview",cut:[5_000_000,6_000_000],targets:[{root:other!.new_id,generation:1}],
+    });
+    expect((await send("cancel",{v:1,op:second.op})).status).toBe(200);
+    expect(lab.db.delete(part!.new_id)).toBe(true);
+    expect(lab.db.stored(other!.new_id)).not.toBeNull();
+    const cleanup = (await lab.client(local ? mac : windows).send("audio.sync",{})).body;
+    if (!local) expect(cleanup).toMatchObject({delete_conversations:[part!.new_ref]});
+  } finally { await lab.cleanup(); }
 });

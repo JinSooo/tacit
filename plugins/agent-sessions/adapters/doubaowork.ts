@@ -2,7 +2,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import type { Json } from "../session-events.ts";
 import { directoriesIn, type DatabaseSessionAdapter } from "./types.ts";
-import { appendText, macData, messageTime, snapshot, type Rows } from "./desktop.ts";
+import { appendText, desktopData, messageTime, snapshot, type Rows } from "./desktop.ts";
 import { levelRevision } from "./leveldb.ts";
 import { indexedValues } from "./indexeddb.ts";
 
@@ -75,12 +75,12 @@ function read(dir: string, floor: number) {
 export const doubaoWork: DatabaseSessionAdapter = {
   id: "doubaowork",
   *databases({ doubaoworkDir }) {
-    const dir = macData(doubaoworkDir ?? process.env.RA_DOUBAOWORK_DIR, "DoubaoWork");
+    const dir = desktopData(doubaoworkDir ?? process.env.RA_DOUBAOWORK_DIR, "DoubaoWork");
     if (!dir) return;
     for (const profile of directoriesIn(dir)) {
       if (!/^(Default|Profile \d+)$/.test(path.basename(profile))) continue;
-      for (const origin of ["chat", "launcher"]) {
-        yield { path: path.join(profile, "IndexedDB", `chrome_doubaowork-${origin}_0.indexeddb.leveldb`) };
+      for (const storage of directoriesIn(path.join(profile, "IndexedDB"))) {
+        if (/^chrome_doubaowork-[a-z0-9-]+_0\.indexeddb\.leveldb$/i.test(path.basename(storage))) yield { path: storage };
       }
     }
     // Presence only. Do not enumerate accounts or open the encrypted message store.

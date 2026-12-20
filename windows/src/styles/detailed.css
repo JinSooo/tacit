@@ -1,0 +1,128 @@
+/* Detailed timeline */
+.timeline.is-detailed {
+  --time-column: round(calc(86px * var(--reading-scale)), 1px);
+  --row-axis: calc(var(--row-edge) + var(--time-column) + var(--axis-gutter) / 2);
+  width: calc(100% - clamp(40px, 7vw, 88px));
+}
+.timeline.is-detailed:lang(en) { --time-column: round(calc(128px * var(--reading-scale)), 1px); }
+.timeline.is-detailed .overview { max-width: 660px; }
+.detailed-day { display: grid; gap: 24px; align-items: start; }
+.detailed-day.has-inspector { grid-template-columns: minmax(0, 1fr) clamp(300px, 34%, 360px); }
+/* Keep the breathing room at the end of the list inside the sticky inspector's
+   containing block. Otherwise the toolbar covers its controls at the last hit. */
+.timeline.is-detailed:has(.detailed-day.has-inspector) { padding-bottom: 0; }
+.detailed-day.has-inspector > .day-contents { padding-bottom: 64px; }
+.day-contents { min-width: 0; container-type: inline-size; }
+.detail-stats { text-align: end; font-size: var(--body); }
+.history-swimlanes {
+  position: sticky; top: 0; z-index: 1; background: var(--paper);
+  border-bottom: 1px solid var(--line); padding-block: 12px;
+}
+.day-lanes { --lane-label-width: 84px; display: grid; grid-template-columns: min(var(--lane-label-width), 30%) minmax(0, 1fr); padding-inline-end: 6px; }
+.day-lanes:lang(zh) { --lane-label-width: 60px; }
+.lane-labels { display: grid; grid-auto-rows: 16px; gap: 4px; min-width: 0; padding-inline-end: 8px; }
+.lane-labels button {
+  color: var(--muted); font-size: var(--caption); line-height: 16px; padding: 0;
+  text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.lane-labels button:hover { background: var(--fill); }
+.lane-labels button[data-dimmed="true"] { color: var(--faint); }
+.lane-labels button[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
+.lane-plot { --tick-half: 26px; position: relative; min-width: 0; }
+.lane-plot:lang(zh) { --tick-half: 15px; }
+.lane-plot canvas { display: block; width: 100%; touch-action: pan-y; cursor: crosshair; }
+.lane-plot:has(canvas:hover)::after {
+  content: ""; position: absolute; inset: 18px auto 0 var(--lane-hover, -1px); pointer-events: none;
+  border-left: 1px dashed color-mix(in srgb, var(--ink) 25%, transparent);
+}
+.lane-ticks {
+  position: absolute; inset: 0 0 auto; pointer-events: none;
+  color: var(--muted); font-size: var(--caption); line-height: 16px; white-space: nowrap;
+}
+.lane-ticks span { position: absolute; transform: translateX(-50%); }
+.lane-chapters { position: absolute; inset: 22px 0 auto; height: 22px; pointer-events: none; }
+.lane-chapters button {
+  position: absolute; min-width: 1px; height: 100%; padding: 0;
+  color: var(--ink); font-size: var(--caption); pointer-events: auto;
+}
+.lane-chapters button::before {
+  content: ""; position: absolute; inset: 0 .5px; border-radius: var(--control); background: var(--selected);
+}
+.lane-chapters button[data-compact="true"]::before { inset-block: 8px; background: color-mix(in srgb, var(--ink) 16%, transparent); }
+.lane-chapters button[aria-pressed="true"]::before { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+.lane-chapters button:hover::before { outline: 1px solid var(--accent); }
+.lane-chapters button span {
+  position: relative; display: block; padding-inline: 6px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: start;
+}
+.lane-chapters button[data-compact="true"] span { opacity: 0; }
+.lane-tools {
+  position: absolute; inset: -4px 0 auto auto; display: flex; gap: 4px; padding: 2px 4px;
+  color: var(--muted); background: var(--raised); border: 1px solid var(--line); border-radius: var(--control);
+}
+.lane-tools button { width: 22px; height: 20px; display: grid; place-items: center; padding: 0; }
+.lane-tools button:hover { background: var(--fill); }
+.history-filter-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: var(--caption); }
+.history-filter-chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent); font-weight: 500;
+}
+.history-hour { margin-block: 12px 0; content-visibility: auto; contain-intrinsic-block-size: auto var(--history-height, 152px); }
+.history-hour h2 { display: flex; align-items: center; gap: 10px; padding: 4px var(--row-edge); color: var(--muted); font-size: var(--caption); font-weight: 500; }
+.history-hour h2::after { content: ""; background: var(--line); height: 1px; flex: 1; }
+.history-hour h2 > span { width: var(--time-column); text-align: end; }
+.history-block .record-row {
+  position: relative;
+  grid-template-columns: var(--time-column) var(--axis-gutter) minmax(0, 1fr) auto;
+  gap: 0;
+  align-items: start;
+  padding: 8px var(--row-edge);
+  color: var(--ink);
+}
+.history-block .record-row::before { content: ""; position: absolute; inset: 0 auto 0 var(--row-axis); width: 1px; background: var(--line); pointer-events: none; }
+.history-block .record-row, .search-record { width: 100%; margin-inline-start: 0; }
+.history-time { padding-top: 2px; text-align: end; white-space: nowrap; color: var(--muted); font-size: var(--caption); }
+.history-marker { z-index: 0; display: grid; place-items: center; justify-self: center; min-height: 22px; }
+.history-row-meta { display: flex; flex-wrap: wrap; justify-content: end; gap: 2px 12px; padding: 2px 0 0 8px; font-size: var(--caption); color: var(--muted); }
+.history-count { display: inline-grid; justify-items: end; white-space: nowrap; }
+.history-count > * { grid-area: 1 / 1; }
+.history-count-space { visibility: hidden; }
+.history-caret { margin-inline-start: 4px; }
+[aria-expanded="true"] .history-caret { rotate: 90deg; }
+.history-block .record-caption { gap: 2px; min-width: 0; line-height: 1.35; }
+.history-row-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.history-row-title strong {
+  min-width: 0; font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1; overflow: hidden;
+}
+.history-row-title strong[data-thread="true"] { -webkit-line-clamp: 2; }
+.history-project, .history-apps > span { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; }
+.history-project, .history-row-title > .muted { font-size: var(--text-meta); }
+.history-project { font-weight: 500; }
+:is(.history-project, .history-apps > span) > :is(svg, .source-icon) { align-self: center; }
+.history-project > span, .history-subtitle { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.history-subtitle { display: block; }
+.history-segment-row .history-subtitle { font-size: var(--body); }
+.history-apps { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.history-members { padding: 0; margin: 0; list-style: none; }
+.history-members .record-row { padding-block: 4px; color: var(--muted); }
+.history-members .record-caption strong { font-weight: 400; }
+.history-block .record-row[aria-current] { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.timeline.is-detailed { container: detailed-timeline / inline-size; }
+@container detailed-timeline (max-width: 720px) {
+  .detailed-day.has-inspector { grid-template-columns: minmax(0, 1fr); }
+  .history-inspector { position: relative; top: auto; max-height: none; grid-row: 1; border-left: 0; border-bottom: 1px solid var(--line); padding-inline: 0; }
+}
+@container (max-width: 460px) {
+  .history-block .record-row { grid-template-columns: min(var(--time-column), 35%) 34px minmax(0, 1fr); }
+  .history-block .record-row::before { display: none; }
+  .history-time { overflow: hidden; text-overflow: ellipsis; }
+  .history-row-meta { grid-column: 3; justify-content: start; padding-inline-start: 0; }
+  .history-count-space { display: none; }
+  .history-hour h2 > span { width: min(var(--time-column), 35%); }
+}
+
+@media (max-width: 820px) {
+  .timeline.is-detailed, .timeline.is-detailed:lang(en) { --time-column: 100px; --axis-gutter: 36px; width: calc(100% - 32px); }
+  .timeline.is-detailed:lang(zh) { --time-column: 80px; }
+}

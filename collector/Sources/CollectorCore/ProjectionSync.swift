@@ -899,6 +899,25 @@ public actor ProjectionSync {
   private let onUpdate: (@Sendable (ProjectionSyncResult) async -> Void)?
   private var initialSyncTask: Task<Void, Error>?
   private var writeGuard: Bool?
+  private let pendingRecords: (@Sendable () throws -> [[String: DeviceJSON]])?
+
+  private func canUseOfflineRecords(_ error: Error) -> Bool {
+    guard pendingRecords != nil, !Task.isCancelled else { return false }
+    switch error {
+    case DeviceClientError.transportError, RemoteDeviceSession.Failure.unavailable,
+         RemoteDeviceSession.Failure.awaitingReceipt, RelayMailboxError.transportError:
+      return true
+    default: return false
+    }
+  }
+
+  private func offlineRecords() throws -> [String: DesktopHistory.Row] {
+    try validateCacheWrite()
+    let rows = try DesktopHistory.merged(cache.historyRecords(pending: pendingRecords?() ?? []))
+    try validateCacheWrite()
+    return rows
+  }
+
 
   /// A cold session may already have a diary on disk. Never infer support from that cache.
   public func supportsWriteGuard() async throws -> Bool {
@@ -924,6 +943,7 @@ public actor ProjectionSync {
     eventStream: (any ProjectionEventStream)? = nil,
     relayMailbox: (any RelayMailboxClient)? = nil,
     deviceSession: RemoteDeviceSession? = nil,
+    pendingRecords: (@Sendable () throws -> [[String: DeviceJSON]])? = nil,
     foregroundPollInterval: TimeInterval = ProjectionSync.defaultForegroundPollInterval,
     backgroundPollInterval: TimeInterval = ProjectionSync.defaultBackgroundPollInterval,
     pullLimit: Int = 50,
@@ -940,6 +960,7 @@ public actor ProjectionSync {
     self.eventStream = eventStream
     self.relayMailbox = relayMailbox
     self.deviceSession = deviceSession
+    self.pendingRecords = pendingRecords
     self.foregroundPollInterval = max(0.05, foregroundPollInterval)
     self.backgroundPollInterval = max(0.05, backgroundPollInterval)
     self.pullLimit = max(1, min(200, pullLimit))
@@ -1042,10 +1063,11 @@ public actor ProjectionSync {
           body["window_days"] = .int(Int64(windowDays))
         }
 
+        if pendingRecords != nil { body["desktop_history"] = try cache.historyRequest() }
+        let withdrawnAtStart = withdrawalRevision
         let page: ProjectionPage
         do {
           page = try await client.send(op: "projection.pull", body: body, as: ProjectionPage.self)
-          writeGuard = page.writeGuard == true
         } catch let error as DeviceClientError {
           if try await handleClientError(error, conflictRetries: &conflictRetries) {
             continue
@@ -1053,7 +1075,10 @@ public actor ProjectionSync {
           throw error
         }
         try validateCacheWrite()
-        guard generation == projectionReadGeneration else { continue }
+        guard generation == projectionReadGeneration, withdrawnAtStart == withdrawalRevision,
+              try cache.cursor() == current else { continue }
+        if let request = body["desktop_history"], try cache.historyRequest() != request { continue }
+        writeGuard = page.writeGuard == true
         conflictRetries = 0
 
         if page.reset {
@@ -1110,7 +1135,8 @@ public actor ProjectionSync {
           throw error
         }
 
-        if !page.more {
+        // Bound history backfill per poll so the viewer need not wait for years of text.
+        if !page.more && (page.desktopHistory?.next == nil || pagesFetched >= 4) {
           break
         }
       }
@@ -1340,6 +1366,22 @@ public actor ProjectionSync {
     }
   }
 
+  // The event stream only tracks changes to summaries. A late import may
+  // advance the record sequence without producing any summary event.
+  private func followDesktopHistory() async {
+    guard pendingRecords != nil else { return }
+    while !Task.isCancelled, isUsingEventStream {
+      let delay: TimeInterval
+      do {
+        _ = try await pullToLatest()
+        delay = try cache.historyRequest()["cursor"] == nil ? currentPollInterval : min(1, currentPollInterval)
+      } catch {
+        delay = currentPollInterval
+      }
+      do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+    }
+  }
+
   private func runLoop() async {
     while !Task.isCancelled {
       if await client.isRemoved {
@@ -1353,6 +1395,8 @@ public actor ProjectionSync {
           let auth = try await client.makeSealedRequest(op: "events.subscribe", body: [:])
           let stream = try await eventStream.subscribe(authEnvelope: auth.wireData)
           isUsingEventStream = true
+          let history = Task { await self.followDesktopHistory() }
+          defer { history.cancel() }
           for try await event in stream {
             if Task.isCancelled { break }
             _ = try? await handleEvent(event)
@@ -1429,9 +1473,14 @@ public actor ProjectionSync {
 
     while true {
       try Task.checkCancellation()
-      if let result = try await readRecords(uniqueIDs, includeCorrections: includeCorrections,
-                                            includePrivate: includePrivate, pendingProject: pendingProject) {
-        return result
+      do {
+        if let result = try await readRecords(uniqueIDs, includeCorrections: includeCorrections,
+                                              includePrivate: includePrivate, pendingProject: pendingProject) {
+          return result
+        }
+      } catch where pendingProject == nil && canUseOfflineRecords(error) {
+        let rows = try offlineRecords().filter { uniqueIDs.contains($0.key) }
+        return .init(records: rows.mapValues(DeviceJSON.object), missing: uniqueIDs.filter { rows[$0] == nil })
       }
     }
   }
@@ -1745,10 +1794,16 @@ public actor ProjectionSync {
       generation = projectionReadGeneration
       withdrawals = withdrawalRevision
       do {
+        if pendingRecords != nil, op == "records.list", body["cursor"]?.stringValue?.hasPrefix("offline.") == true {
+          throw DeviceClientError.transportError("offline")
+        }
         payload = try await client.send(op: op, body: body) { data in
           let (value, ids) = try decode(data)
           return (value, ids, data)
         }
+      } catch where ["records.list", "records.sources"].contains(op) && canUseOfflineRecords(error) {
+        let result = try DesktopHistory.query(offlineRecords(), op: op, params: body)
+        return try decode(encoder.encode(DeviceJSON.object(["status": .int(200), "body": .object(result)]))).0
       } catch let error as DeviceClientError {
         if case .deviceRemoved = error {
           try await wipeAll(reason: .deviceRemoved)
@@ -1780,6 +1835,7 @@ public actor ProjectionSync {
   }
 
   private func withdrawAll() {
+    writeGuard = nil
     withdrawalRevision &+= 1
     rawCache.clear()
   }
@@ -1816,6 +1872,7 @@ public actor ProjectionSync {
   }
 
   private func wipeAll(reason: ProjectionWipeReason) async throws {
+    writeGuard = nil
     if retireOnAccessLoss && (reason == .deviceRemoved || reason == .roleDowngraded) {
       cache.retire()
       rawCache.retire()

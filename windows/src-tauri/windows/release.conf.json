@@ -5,14 +5,19 @@
     "createUpdaterArtifacts": true,
     "resources": {
       "../../dist/windows/stage/runtime": "runtime",
+      "../../dist/windows/stage/bin/tacit.exe": "bin/tacit.exe",
       "../vendor/whisper/tacit_whisper.dll": "tacit_whisper.dll",
       "../vendor/whisper/tacit_whisper_avx2.dll": "tacit_whisper_avx2.dll",
       "../vendor/whisper/whisper-cpp-LICENSE.txt": "licenses/whisper-cpp-LICENSE.txt",
-      "../../native/whisper/whisper-model-LICENSE.txt": "licenses/whisper-model-LICENSE.txt"
+      "../../native/whisper/whisper-model-LICENSE.txt": "licenses/whisper-model-LICENSE.txt",
+      "../vendor/qwen/tacit_qwen.dll": "tacit_qwen.dll",
+      "../vendor/qwen/qwen-asr-LICENSE.txt": "licenses/qwen-asr-LICENSE.txt",
+      "../vendor/qwen/qwen3-asr-model-LICENSE.txt": "licenses/qwen3-asr-model-LICENSE.txt"
     },
     "windows": {
       "nsis": {
         "installMode": "currentUser",
+        "installerIcon": "icons/icon.ico",
         "compression": "lzma",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false,

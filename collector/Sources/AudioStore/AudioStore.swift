@@ -330,8 +330,10 @@ public final class AudioStore {
       if let active = try disk.readable() {
         guard active.timings[segment.file] != nil else { return false }
         if let block = active.blocks[segment.file] {
+          let ids = block.parts.compactMap(\.fileID)
+          if ids.isEmpty { return true }
           let folder = try disk.folder(block.generation)
-          return block.parts.compactMap(\.fileID).allSatisfy { (try? stamp(folder.appendingPathComponent($0.uuidString))) != nil }
+          return ids.allSatisfy { (try? stamp(folder.appendingPathComponent($0.uuidString))) != nil }
         }
       }
       return (try? stamp(disk.directory.appendingPathComponent(segment.file))) != nil
@@ -458,16 +460,38 @@ public final class AudioStore {
   /// 调用者必须确保 worker 没在处理这些目录；open 对话始终保留。
   @discardableResult public func cleanup(now: Date, retentionDays: Int, purgeBefore: Date? = nil, deleting: [String] = [],
                                          preservingPending: Bool = false) throws -> [String] {
-    guard (0...365).contains(retentionDays), deleting.allSatisfy(AudioPolicy.validID) else { throw AudioError.invalidMetadata }
-    let all = try conversations(readOnly: true)
+    try cleanup(now: now, retentionDays: retentionDays, purgeBefore: purgeBefore, deleting: deleting,
+                preservingPending: preservingPending, checkpoint: { _ in })
+  }
+
+  func cleanup(now: Date, retentionDays: Int, purgeBefore: Date? = nil, deleting: [String] = [],
+               preservingPending: Bool = false, checkpoint: @escaping (String) throws -> Void) throws -> [String] {
+    guard (0...365).contains(retentionDays) else { throw AudioError.invalidMetadata }
+    // 认不出的引用留在后台等下次，不能让整轮清理失败、连带别的删除也一直做不了。
+    let originals = deleting.filter(AudioPolicy.validID)
+    let fragments = Set(deleting.filter { $0.hasPrefix("cut-") && AudioPolicy.validID(String($0.dropFirst(4))) })
     var deleted: [String] = []
     var blocked = Set<String>()
+    // 删过一段后，留下的几段各有一个 cut- 引用。几段都要删时连整段录音一起删；只删其中几段时当场切掉这几段的声音，
+    // 做不成（录音正忙、读不了）就留着等下一轮，不影响别的删除。
+    var whole: [String: Set<String>] = [:]
+    var held = Set<String>(), removed = Set<String>()
     for dir in try cutDirectories() {
-      let disk = CutDisk(directory: dir, key: key)
-      if (try? disk.journal().progress == nil) != true { blocked.insert(disk.id) }
+      var disk = CutDisk(directory: dir, key: key)
+      disk.checkpoint = checkpoint
+      try? removePieces(fragments, on: disk)
+      guard let journal = try? disk.journal(), journal.progress == nil, journal.removing == nil else {
+        blocked.insert(disk.id); continue
+      }
+      removed.formUnion(fragments.intersection(journal.removed ?? []))
+      let kept = Set(journal.playback.map(\.sourceRef))
+      let asked = kept.intersection(fragments)
+      if asked.isEmpty { continue }
+      if kept.isSubset(of: fragments) { whole[disk.id] = asked } else { held.formUnion(asked) }
     }
+    let all = try conversations(readOnly: true)
     for meta in all where meta.status != .open {
-      if deleting.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays,
+      if originals.contains(meta.id) || whole[meta.id] != nil || AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays,
         purgeBefore: purgeBefore, preservingPending: preservingPending) {
         let disk = try disk(for: meta)
         try disk.locked(exclusive: true) {
@@ -476,8 +500,12 @@ public final class AudioStore {
         }
       }
     }
+    for (id, refs) in whole where !deleted.contains(id) { held.formUnion(refs) }
+    // 哪段录音都不再带着的 cut- 引用，声音已随整段录音删掉；有录音读不了或正在切时不能这样断定。
+    let gone = (blocked.isEmpty ? fragments.subtracting(held) : Set(whole.filter { deleted.contains($0.key) }.values.joined()))
+      .union(removed)
     // 已不在本机的目录也可以确认删除，仍在录的不能 ack。
-    return Array(Set(deleted + deleting.filter { id in !blocked.contains(id) && !all.contains { $0.id == id && $0.status == .open } }))
+    return Array(Set(deleted + gone + originals.filter { id in !blocked.contains(id) && !all.contains { $0.id == id && $0.status == .open } }))
   }
   public func recoverInterrupted() throws {
     for var meta in try conversations() where meta.status == .open {
@@ -493,7 +521,7 @@ public final class AudioStore {
     let name = url.lastPathComponent
     let recovery = name.hasPrefix("retry-") && name.hasSuffix(".json")
       && UUID(uuidString: String(name.dropFirst(6).dropLast(5))) != nil
-    guard (["meta.json", "speakers.json"].contains(name) || recovery), parts.count > base.count,
+    guard (["meta.json", "speakers.json", "offline-voice.enc", "pending-transcript.enc"].contains(name) || recovery), parts.count > base.count,
           Array(parts.prefix(base.count)) == base else { throw AudioError.invalidPath }
     // contentsOfDirectory 返回的 URL 可能带 baseURL；按绝对路径组件检查，不能靠相对 URL 循环退父级。
     for length in stride(from: parts.count, through: base.count, by: -1) {
@@ -556,5 +584,58 @@ public final class AudioStore {
   private func atomic(_ data: Data, to url: URL) throws {
     try rejectLink(url)
     try DurableFile.write(data, to: url)
+  }
+}
+
+
+extension AudioStore {
+  // A previous sync is sufficient for a local preview only. Never replay a cleanup,
+  // a sample request or a remote action from this file.
+  public func saveOfflineVoice(_ data: Data, device: String) throws {
+    let url = root.appendingPathComponent("offline-voice.enc")
+    guard let input = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let voice = input["voiceprint"] as? [String: Any],
+          let days = input["retention_days"] as? Int, (0...365).contains(days) else {
+      if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
+      return
+    }
+    let safe: [String: Any] = ["device": device, "voiceprint": voice.filter { ["vector", "threshold"].contains($0.key) },
+                               "retention_days": days, "delete_conversations": [], "sample_requests": []]
+    try writePrivateData(JSONSerialization.data(withJSONObject: safe), to: url)
+  }
+
+  public func offlineVoice(device: String) throws -> Data? {
+    let url = root.appendingPathComponent("offline-voice.enc")
+    guard fm.fileExists(atPath: url.path), try isEncryptedDocument(url) else { return nil }
+    let data = try readPrivateData(at: url, migrate: false)
+    guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          object["device"] as? String == device else { return nil }
+    return data
+  }
+
+  public func pendingTranscript(_ meta: AudioMetadata, device: String) throws -> [String: DeviceJSON]? {
+    guard meta.status == .closed || meta.status == .failed || meta.status == .waiting_me else { return nil }
+    let url = try directory(for: meta).appendingPathComponent("pending-transcript.enc")
+    guard fm.fileExists(atPath: url.path), try isEncryptedDocument(url) else { return nil }
+    let row = try JSONDecoder().decode([String: DeviceJSON].self, from: readPrivateData(at: url, migrate: false))
+    guard row["id"] == .string(meta.id), row["device"] == .string(device), row["t_start"] == .string(meta.t_start),
+          row["source"] == .string("mac.audio") else { return nil }
+    return row
+  }
+
+  public func savePendingTranscript(_ record: [String: Any], for meta: AudioMetadata) throws {
+    guard record["id"] as? String == meta.id, let body = record["body"] as? String,
+          let title = record["title"] as? String else { throw AudioError.invalidMetadata }
+    var safe = record.filter { ["id", "device", "source", "kind", "sensitivity", "t_start", "t_end"].contains($0.key) }
+    safe["title"] = RecordRedaction.string(title).text
+    safe["body"] = RecordRedaction.string(body).text
+    let url = try directory(for: meta).appendingPathComponent("pending-transcript.enc")
+    try writePrivateData(JSONSerialization.data(withJSONObject: safe), to: url)
+  }
+
+  public func clearPendingTranscript(_ meta: AudioMetadata) throws {
+    let url = try directory(for: meta).appendingPathComponent("pending-transcript.enc")
+    try validateDocument(url)
+    if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
   }
 }

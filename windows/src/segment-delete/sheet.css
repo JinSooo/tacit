@@ -1,0 +1,20 @@
+.segment-cut-sheet { width: min(500px, 100% - 48px); max-height: calc(100% - 48px); overflow: auto; }
+.cut-content { display: grid; gap: 16px; }
+.cut-content h2 { font-size: var(--title); font-weight: 600; }
+.segment-cut-sheet p { margin: 0; }
+.cut-recording, .cut-devices { display: grid; gap: 4px; }
+.cut-devices:empty { display: none; }
+.cut-devices { gap: 8px; }
+.cut-pair { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+.cut-pair > :last-child { text-align: end; font-variant-numeric: tabular-nums; }
+.cut-recording > .cut-pair { font-weight: 500; }
+.cut-line { display: flex; align-items: baseline; gap: 12px; padding: 4px 8px; color: var(--muted); border-radius: var(--control); }
+.cut-line > :first-child { flex: 0 0 48px; font-size: var(--caption); }
+.cut-line > :nth-child(2) { flex: 1; }
+.cut-line[data-removed="true"] { background: var(--accent-fill); color: var(--ink); }
+.cut-changed { color: var(--accent); }
+.cut-wait { margin-inline-end: auto; }
+
+@media (forced-colors: active) {
+  .cut-line[data-removed="true"] { outline: 1px solid Highlight; }
+}

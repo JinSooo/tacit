@@ -185,6 +185,18 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   #expect(store.path.isEmpty)
 }
 
+@MainActor @Test func clearSearchFiltersAlsoClearsTheSelectedProject() {
+  let reading = TimelineSearchReading()
+  reading.filter.project = "garden"
+  #expect(reading.filter.isActive)
+  reading.filter.source = "manual.note"
+  reading.markedOnly = true
+  reading.clearFilters()
+  #expect(reading.filter == .init())
+  #expect(!reading.filter.isActive)
+  #expect(!reading.markedOnly)
+}
+
 @MainActor @Test func macSettingsDetailStackDiscardsOnlyItsOwnStateUntilCacheOrBindingReset() throws {
   let suite = "test.tacit.settings-reads.\(UUID().uuidString)"
   let preferences = try #require(UserDefaults(suiteName: suite))

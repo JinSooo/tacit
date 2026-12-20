@@ -111,6 +111,24 @@ private func summary(in directory: URL, reachable: Bool = false, status: Data? =
   }
 }
 
+@Test func englishDiagnosticSummaryUsesEnglishUnitsAndBrackets() throws {
+  try AppLanguage.$scopedLanguage.withValue(.en) {
+    try withDiagnosticDirectory { directory in
+      let fields: [String: Any] = ["queue": 12, "sent": 45, "outboxBytes": 2048, "outboxDropped": 6]
+      try JSONSerialization.data(withJSONObject: fields).write(to: directory.appendingPathComponent("collector-status.json"))
+      let status = Data(#"{"distill":{"last_error":{"error":"timeout"},"cooldown":{"until":"2026-11-19T14:10:00+09:00","kind":"rate_limited:429"}}}"#.utf8)
+      let text = summary(in: directory, reachable: true, status: status)
+      for expected in ["Waiting to be saved  12\n", "Saved this session  45\n", "Pending upload size  2048 B", "Pending records discarded  6",
+                       "Last model error  Timed out (timeout)", "Retries paused until 2026-11-19T14:10:00+09:00 (Rate limited (rate_limited:429))"] {
+        #expect(text.contains(expected))
+      }
+      for chinese in ["条", "字节", "（", "）"] {
+        #expect(!text.contains(chinese))
+      }
+    }
+  }
+}
+
 @Test(ChineseUITrait()) func diagnosticSummaryAcceptsCollectorStatusWithoutOptionalCounters() throws {
   try withDiagnosticDirectory { directory in
     let status = directory.appendingPathComponent("collector-status.json")
@@ -228,6 +246,28 @@ private func summary(in directory: URL, reachable: Bool = false, status: Data? =
         #expect(text.contains("Save error category  \(diagnostic)"))
         #expect(!text.contains("synthetic private detail"))
       }
+    }
+  }
+}
+
+@Test(ChineseUITrait()) func diagnosticLogPreviewMatchesSharedFixture() throws {
+  let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+  let fixtureData = try Data(contentsOf: root.appendingPathComponent("schema/fixtures/diagnostic-log-preview.json"))
+  let fixture = try #require(JSONSerialization.jsonObject(with: fixtureData) as? [String: Any])
+  let logs = try #require(fixture["logs"] as? [String: [String]])
+  let expected = try #require(fixture["events"] as? [[String: Any]])
+  try withDiagnosticDirectory { directory in
+    for (name, lines) in logs {
+      try Data(lines.joined(separator: "\n").utf8).write(to: directory.appendingPathComponent("logs").appendingPathComponent(name))
+    }
+    let preview = summary(in: directory)
+    let actual = try preview.split(separator: "\n").filter { $0.first == "{" }.map {
+      try JSONSerialization.jsonObject(with: Data($0.utf8))
+    }
+    #expect(NSArray(array: actual).isEqual(to: expected))
+    for text in ["Fictional", "PrivateProject", "private.log", "123456", "56789", "ignored_log"] {
+      #expect(!preview.contains(text))
     }
   }
 }

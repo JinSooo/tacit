@@ -51,9 +51,10 @@ impl Lang {
 
 /// The language the user chose in settings (`ui-language` in the data folder); `None` follows the system.
 pub fn preference(data_dir: &Path) -> Option<Lang> {
-    match std::fs::read_to_string(data_dir.join("ui-language")).as_deref() {
-        Ok("zh") => Some(Lang::Zh),
-        Ok("en") => Some(Lang::En),
+    match std::fs::read_to_string(data_dir.join("ui-language")) {
+        Ok(value) if value == "zh" => Some(Lang::Zh),
+        Ok(value) if value == "en" => Some(Lang::En),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !crate::config::uses_new_appearance(data_dir) => Some(Lang::Zh),
         _ => None,
     }
 }
@@ -61,7 +62,11 @@ pub fn preference(data_dir: &Path) -> Option<Lang> {
 /// The language Tacit's own status text should use right now. Read on every use, so a change in
 /// settings applies at once.
 pub fn resolve(data_dir: &Path, system: Lang) -> Lang {
-    preference(data_dir).unwrap_or(system)
+    resolve_with(data_dir, || if cfg!(windows) { Lang::detect() } else { system })
+}
+
+fn resolve_with(data_dir: &Path, system: impl FnOnce() -> Lang) -> Lang {
+    preference(data_dir).unwrap_or_else(system)
 }
 
 /// Status text that Rust has already produced, with a stable code for each, in both languages.
@@ -74,7 +79,7 @@ fn known_messages() -> &'static [(&'static str, String, String)] {
         let mut add = |code: &'static str, zh: String, en: String| table.push((code, zh, en));
         for code in [
             "bundle_incomplete", "bun_too_old", "database", "db_key_missing", "db_key_unreadable",
-            "db_open_failed", "port_in_use", "background_blocked", "service_unhealthy",
+            "db_open_failed", "disk_full", "port_in_use", "background_blocked", "service_unhealthy",
         ] {
             add(code, setup_error_message(Some(code), Lang::Zh), setup_error_message(Some(code), Lang::En));
         }
@@ -86,9 +91,10 @@ fn known_messages() -> &'static [(&'static str, String, String)] {
         }
         add("startup_failed", startup_message_for_code(None, Lang::Zh), startup_message_for_code(None, Lang::En));
         add("unreachable", unreachable_message(Lang::Zh), unreachable_message(Lang::En));
-        add("upload_queue_full", crate::uploader::queue_full_message(Lang::Zh), crate::uploader::queue_full_message(Lang::En));
         for (code, failure) in [("plugin_permission", Some("permission")), ("plugin_missing_file", Some("missing_file")),
-            ("plugin_network", Some("network")), ("plugin_sandbox", Some("sandbox")), ("plugin_timeout", Some("timeout")), ("plugin_failed", None)] {
+            ("plugin_network", Some("network")), ("plugin_storage", Some("storage")),
+            ("plugin_interrupted", Some("interrupted")), ("plugin_protocol", Some("protocol")),
+            ("plugin_rejected", Some("rejected")), ("plugin_cleanup", Some("cleanup")), ("plugin_sandbox", Some("sandbox")), ("plugin_timeout", Some("timeout")), ("plugin_failed", None)] {
             add(code, plugin_failure_message(failure, Lang::Zh), plugin_failure_message(failure, Lang::En));
         }
         table
@@ -120,7 +126,20 @@ pub fn from_locale_tag(tag: &str) -> Lang {
 
 #[cfg(windows)]
 fn windows_locale() -> Option<String> {
-    use windows::Win32::Globalization::GetUserDefaultLocaleName;
+    use windows::Win32::Globalization::{GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    use windows_core::PWSTR;
+    let mut count = 0;
+    let mut size = 0;
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, PWSTR::null(), &mut size) }.is_ok()
+        && size > 1
+    {
+        let mut languages = vec![0; size as usize];
+        if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, PWSTR(languages.as_mut_ptr()), &mut size) }.is_ok() {
+            if let Some(end) = languages.iter().position(|&unit| unit == 0).filter(|&end| end > 0) {
+                return String::from_utf16(&languages[..end]).ok();
+            }
+        }
+    }
     let mut buf = [0u16; 85];
     let len = unsafe { GetUserDefaultLocaleName(&mut buf) };
     if len <= 1 {
@@ -144,13 +163,37 @@ mod tests {
     #[test]
     fn preference_file_overrides_the_system_language_and_is_read_every_time() {
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(resolve(dir.path(), Lang::Zh), Lang::Zh);
+        assert_eq!(resolve_with(dir.path(), || Lang::Zh), Lang::Zh);
         std::fs::write(dir.path().join("ui-language"), "en").unwrap();
-        assert_eq!(resolve(dir.path(), Lang::Zh), Lang::En);
+        assert_eq!(resolve_with(dir.path(), || Lang::Zh), Lang::En);
         std::fs::write(dir.path().join("ui-language"), "zh").unwrap();
-        assert_eq!(resolve(dir.path(), Lang::En), Lang::Zh);
+        assert_eq!(resolve_with(dir.path(), || Lang::En), Lang::Zh);
         std::fs::write(dir.path().join("ui-language"), "auto").unwrap();
-        assert_eq!(resolve(dir.path(), Lang::En), Lang::En);
+        assert_eq!(resolve_with(dir.path(), || Lang::En), Lang::En);
+    }
+
+    #[test]
+    fn automatic_language_reads_the_current_system_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ui-language");
+        std::fs::write(&path, "auto").unwrap();
+        assert_eq!(resolve_with(dir.path(), || Lang::En), Lang::En);
+        assert_eq!(resolve_with(dir.path(), || Lang::Zh), Lang::Zh);
+        std::fs::write(&path, "en").unwrap();
+        assert_eq!(resolve_with(dir.path(), || panic!("explicit preference")), Lang::En);
+    }
+
+    #[test]
+    fn missing_preference_preserves_chinese_on_existing_installations() {
+        let fresh = tempfile::tempdir().unwrap();
+        assert!(crate::config::claim_first_start(fresh.path()));
+        assert_eq!(resolve_with(fresh.path(), || Lang::En), Lang::En);
+        let existing = tempfile::tempdir().unwrap();
+        std::fs::write(existing.path().join(crate::config::COLLECTOR_FILE), "{}").unwrap();
+        assert_eq!(preference(existing.path()), Some(Lang::Zh));
+        assert_eq!(resolve_with(existing.path(), || Lang::En), Lang::Zh);
+        std::fs::write(existing.path().join("ui-language"), "auto").unwrap();
+        assert_eq!(resolve_with(existing.path(), || Lang::En), Lang::En);
     }
 
     #[test]

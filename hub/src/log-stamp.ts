@@ -23,13 +23,15 @@ export function stampLogLine(line: string, now: number): string {
   return `${localLogTime(now)} ${line}`;
 }
 
-/** Long-running processes only: one-shot CLI commands keep their plain output. */
-export function stampConsole(now: () => number = Date.now) {
+/** Long-running processes only: one-shot CLI commands keep their plain output. `keep` also gets every JSON line. */
+export function stampConsole(keep?: (line: string) => void) {
   for (const level of ["log", "error", "warn"] as const) {
     const write = console[level].bind(console);
     console[level] = (...args: unknown[]) => {
-      if (args.length === 1 && typeof args[0] === "string") write(stampLogLine(args[0], now()));
-      else write(localLogTime(now()), ...args);
+      if (args.length !== 1 || typeof args[0] !== "string") return write(localLogTime(Date.now()), ...args);
+      const line = stampLogLine(args[0], Date.now());
+      write(line);
+      if (line.startsWith("{")) keep?.(line);
     };
   }
 }

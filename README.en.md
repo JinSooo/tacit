@@ -1,4 +1,4 @@
-<!-- source: README.md @ 8f084ae7c84fcb91f4e04df2e09ecf433ce89d27 -->
+<!-- source: README.md @ 4f707783a752e4d93de270766fe429ae15f35453 -->
 
 <p align="center">
   <picture>
@@ -43,13 +43,14 @@ Search Tacit for **captions** to find both records.
 > **15:23 · Phone recording · Guest**<br>
 > I need captions that keep up. In the transcript, get the names right.
 
-Open either record to read the surrounding conversation. On Mac, Tacit can record sessions from ten tools including Claude Code and Codex. WeChat capture is off by default and covers the open chat when enabled.
+Open either record to read the surrounding conversation. On Mac and Windows, Tacit can record sessions from tools including Claude Code and Codex. WeChat capture is off by default and covers the open chat when enabled.
 
 ## Get started
 
 | Device | Install and try it |
 | --- | --- |
 | [Download for Mac](https://tacit.jinso.top/en/download/#download-mac) · Apple silicon, macOS 14+ | Open the DMG, drag Tacit to Applications, launch it and click **Start recording**. Grant permissions for the sources you want. If macOS blocks the app, follow the [Mac guide](docs/trial-guide.md). |
+| [Download for Windows](https://tacit.jinso.top/en/download/#download-windows) · x64, Windows 10 or 11 | Run the installer and open Tacit from Start. If SmartScreen prompts you, see the [Windows guide](docs/windows.md). |
 | [Download for Android](https://tacit.jinso.top/en/download/#download-android) · arm64, Android 9+ | Install the APK, enable recording, download the speech models and confirm your voice. [Record and transcribe on your phone](docs/android-and-sync.md#use-android-on-its-own) without a computer. |
 
 On Mac, select an activity on today’s timeline to read the original. If it’s empty, press **⌘N**, write a note, save it and open it. [Pair your phone](docs/android-and-sync.md#pair-your-phone) for a shared timeline.
@@ -58,7 +59,7 @@ On Mac, select an activity on today’s timeline to read the original. If it’s
 
 ## Ask an AI assistant to check your records
 
-Connect an MCP-compatible tool in **Settings › AI** on Mac. In the film, a new chat starts with a single question.
+Connect an MCP-compatible tool in **Settings › AI** on Mac or Windows. In the film, a new chat starts with a single question.
 
 > Which model should we use for live captions?
 
@@ -74,7 +75,7 @@ The agent decides whether to query Tacit. Check its read history in **Settings �
 - Transcription runs on your device by default. Cloud transcription sends speech clips to your provider. Cloud summaries send relevant text. Retrieved records enter the assistant’s conversation. Model providers may charge for usage.
 - Sync is end-to-end encrypted. The optional relay handles encrypted messages only. Tacit collects no telemetry. Update checks send no device information, though the hosting provider sees the request’s IP address.
 
-[Data and privacy](docs/privacy-and-data.md) · [Self-hosting](docs/server-deployment.md) · [Existing Windows releases](docs/windows.md)
+[Data and privacy](docs/privacy-and-data.md) · [Self-hosting](docs/server-deployment.md) · [Windows guide](docs/windows.md)
 
 ## Development
 
@@ -85,7 +86,7 @@ The agent decides whether to query Tacit. Check its read history in **Settings �
 | [`hub/`](hub/README.md) | Background service in Bun: encrypted database, summaries, and MCP |
 | [`relay/`](relay/README.md) | Relay mailbox for Cloudflare Workers or Docker |
 | [`site/`](site/README.md) | The [website](https://tacit.jinso.top/en/), static with no dependencies |
-| [`windows/`](windows/) | The existing Windows app in Tauri |
+| [`windows/`](windows/) | Windows app in Tauri |
 | `packages/`, `plugins/`, `schema/` | Shared record types, built-in sources, and cross-platform fixtures |
 
 On an Apple silicon Mac, install [Bun](https://bun.sh) and the Xcode command-line tools first. The installer replaces the local app and restarts its services.

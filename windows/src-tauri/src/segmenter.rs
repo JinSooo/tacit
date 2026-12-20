@@ -54,14 +54,17 @@ impl Observation {
         self
     }
 
+    pub fn with_url(mut self, url: Option<String>) -> Self {
+        self.url = url;
+        self
+    }
+
+    /// One page in one window. Maps and players rewrite the query or the fragment while they are used, which does not
+    /// make another page.
     pub fn key(&self) -> String {
-        format!(
-            "{}\x1F{}\x1F{}\x1F{}",
-            self.app,
-            self.window,
-            self.url.as_deref().unwrap_or(""),
-            self.hwnd
-        )
+        let url = self.url.as_deref().unwrap_or("");
+        let page = url.split(['?', '#']).next().unwrap_or(url);
+        format!("{}\x1F{}\x1F{page}\x1F{}", self.app, self.window, self.hwnd)
     }
 }
 
@@ -184,6 +187,21 @@ impl Segmenter {
             o.url = None;
             o.lines.clear();
             o.editable.clear();
+        }
+        // The address is looked up apart from the window and can be missing for a moment. Until another address is
+        // read, the same title in the same window is the same page.
+        for c in [self.current.as_mut(), self.held.as_mut()].into_iter().flatten() {
+            if (&c.app, &c.window, c.hwnd) != (&o.app, &o.window, o.hwnd) {
+                continue;
+            }
+            match (&c.url, &o.url) {
+                (Some(url), None) => o.url = Some(url.clone()),
+                (None, Some(url)) => {
+                    c.url = Some(url.clone());
+                    c.key = o.key();
+                }
+                _ => {}
+            }
         }
         let o_key = o.key();
         let mut out = Vec::new();
@@ -740,6 +758,43 @@ mod tests {
         let mut results: Vec<Record> = events.into_iter().flat_map(|e| s.observe(e)).collect();
         results.extend(s.flush());
         assert_eq!(bodies(&results), vec!["这段继续保留"]);
+    }
+
+    #[test]
+    fn a_page_keeps_its_segment_while_its_address_is_unknown_or_only_its_query_changes() {
+        let page = |secs: i64, url: Option<&str>| {
+            obs_app(secs, "msedge.exe", "Edge", "示例地图").with_hwnd(7).with_url(url.map(str::to_owned))
+        };
+        let mut seg = Segmenter::new("win-test1234", SegmenterConfig::default());
+        for (secs, url) in [
+            (0, None),
+            (2, Some("https://maps.example/view?at=1")),
+            (4, None),
+            (12, Some("https://maps.example/view?at=2#zoom")),
+            (20, Some("https://maps.example/view")),
+            // A short look at another page, then at another window. The address is not known at once on return.
+            (22, Some("https://maps.example/print")),
+            (24, Some("https://maps.example/view")),
+        ] {
+            assert!(seg.observe(page(secs, url)).is_empty());
+        }
+        assert!(seg.observe(obs(26, "notes.txt")).is_empty());
+        assert!(seg.observe(page(28, None)).is_empty());
+        assert!(seg.observe(page(44, Some("https://maps.example/print"))).is_empty());
+        let mut records = seg.observe(page(60, Some("https://maps.example/print")));
+        records.extend(seg.flush());
+        let at = |secs: i64| crate::record::format_local_iso(T0 + secs * 1000);
+        let spans: Vec<_> = records
+            .into_iter()
+            .map(|r| (r.context.unwrap().url.unwrap(), r.t_start, r.t_end.unwrap()))
+            .collect();
+        assert_eq!(
+            spans,
+            [
+                ("https://maps.example/view?at=1".to_owned(), at(0), at(28)),
+                ("https://maps.example/print".to_owned(), at(44), at(60)),
+            ]
+        );
     }
 
     #[test]
