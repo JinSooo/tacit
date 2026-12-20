@@ -12,6 +12,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.31.1 (2026-12-20)
+
+- Searching years of saved records offline is faster. Opening a result now reads just the records you need. If nothing matches offline, Tacit tells you it searched only this Mac.
+- Fixed a mix-up between your messages and other people's in narrow WeChat windows with the chat list hidden.
+- While you’re choosing where to keep your history on first launch, `tacit status` now shows that recording is paused.
+- If you correct a record after an AI tool finds it, opening the original search result now tells the tool how to read the correction.
+
 ### 0.31.0 (2026-12-20)
 
 - Your Mac and Windows PC can share one timeline. Choose one computer to keep the shared history. When the other computer loses its connection, it keeps recording and can search non-private text already saved on that computer. Pending records sync when it reconnects.
@@ -270,6 +277,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.28.1 (2026-12-20)
+
+- If the phone falls too far behind saving audio, Tacit keeps the clips already in the queue and pauses recording to avoid running out of memory. The home screen and notification tell you when this happens. Audio during the pause is lost. Everyday recording resumes when space is available if recording is still enabled and permitted. An interrupted call cannot resume recording automatically.
+- Fixed a case where transcription could miss the start of a word at the boundary between recording files.
+- If memory runs low during a second transcription pass, Tacit releases the speech model and keeps the first transcript.
 
 ### 0.28.0 (2026-12-18)
 
