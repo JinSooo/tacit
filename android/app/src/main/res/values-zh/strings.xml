@@ -271,6 +271,8 @@
     <string name="recording_mic_revoked">麦克风权限已撤销</string>
     <string name="recording_models_missing">语音模型未准备，录音暂时不能转写</string>
     <string name="recording_notification_body">原始音频仅加密保存在本机</string>
+    <string name="recording_storage_paused">正在保存已有录音，录音已暂停</string>
+    <string name="recording_storage_pause_body">暂停期间的声音不会录下。</string>
     <string name="recording_notification_mic_busy">麦克风被占用</string>
     <string name="recording_notification_paused">手机外放，录音已暂停</string>
     <string name="recording_notification_starting">Tacit 正在启动录音</string>
