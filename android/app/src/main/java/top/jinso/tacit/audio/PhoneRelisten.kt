@@ -46,7 +46,7 @@ internal fun relistenReplacement(result: SpeechRecognition, main: String): Strin
     return if (matches) Secrets.redact(text).text else null
 }
 
-/** Null defers the entire scene. A missing clip or failed decode leaves that line's first pass visible. */
+/** Null defers the scene. Memory pressure skips it, keeping the first pass for every line. */
 internal fun runRelisten(
     enabled: Boolean, lines: List<RelistenCandidate>, memory: () -> Boolean, busy: () -> Boolean,
     read: (RelistenCandidate) -> FloatArray?, open: (String) -> RelistenDecoder,
@@ -55,27 +55,34 @@ internal fun runRelisten(
     val plan = ConversationLanguage.plan(lines.map { it.segment })
     val main = plan.mainLanguage ?: return emptyMap()
     val retry = plan.retrySegmentIds.toHashSet()
-    if (retry.isEmpty() || !memory()) return emptyMap()
+    if (retry.isEmpty()) return emptyMap()
     var decoder: RelistenDecoder? = null
     val results = mutableMapOf<String, MutableMap<Int, String?>>()
     try {
         for (line in lines) {
             if (line.segment.id !in retry) continue
             if (busy()) return null
+            if (!memory()) return emptyMap()
             val pcm = try { read(line) } catch (_: Exception) { null } ?: continue
             try {
                 if (busy()) return null
+                if (decoder == null && !memory()) return emptyMap()
                 val active = decoder ?: try {
                     open(main).also { decoder = it }
                 } catch (_: Exception) {
                     return if (busy()) null else emptyMap()
                 }
                 if (busy()) return null
+                if (!memory()) return emptyMap()
                 val result = try { active.decode(pcm) } catch (_: Exception) { continue }
                 results.getOrPut(line.root, ::mutableMapOf)[line.lineIndex] = relistenReplacement(result, main)
             } finally { pcm.fill(0f) }
         }
-        return if (busy()) null else results
+        return when {
+            busy() -> null
+            !memory() -> emptyMap()
+            else -> results
+        }
     } finally { decoder?.close() }
 }
 

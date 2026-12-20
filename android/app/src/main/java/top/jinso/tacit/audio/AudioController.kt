@@ -60,7 +60,8 @@ class AudioController internal constructor(
         }
     }
     fun stop(discardPending: Boolean = false) {
-        synchronized(runtime.control) {
+        val token = synchronized(runtime.control) {
+            val token = runtime.generation
             if (android.os.Build.VERSION.SDK_INT >= 34) CallTrial.stopAll()
             if (!discardPending) {
                 runtime.app.prefs.audioCaptureWanted = false
@@ -70,7 +71,9 @@ class AudioController internal constructor(
             if (discardPending) runtime.newSession(discard = true)
             runtime.message = null
             runtime.processingProblem = null
+            token
         }
+        runtime.finishStoragePause(token)
         runtime.context.stopService(Intent(runtime.context, AudioRecorderService::class.java))
         runtime.changed()
     }
@@ -81,7 +84,7 @@ class AudioController internal constructor(
     internal val retryTranscriptionRejected get() = runtime.retryTranscriptionRejected.asSharedFlow()
     internal fun state(): AudioState {
         val recording = runtime.recording
-        return AudioState(recording, modelsReady(), recordingStatus(
+        return AudioState(recording, modelsReady(), if (runtime.storagePaused) R.string.recording_storage_paused else recordingStatus(
             recording, runtime.silenced && !CallTrial.receiving, runtime.playingOut && !CallTrial.receiving,
             if (recording) runtime.processingProblem else runtime.message,
         ), runtime.store.saveGaps.pending)
@@ -731,6 +734,43 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
     private val pendingDeletes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val pendingWrites = PendingAudioWrites()
+    private data class StoragePause(val generation: Long, val discardEpoch: Long, val start: Long)
+    @Volatile private var storagePause: StoragePause? = null
+    val storagePaused get() = storagePause != null
+    val storageReady get() = pendingWrites.hasCapacity
+
+    fun reserveCapture(token: Long, start: Long): PendingAudioWrites.Reservation {
+        pendingWrites.reserve()?.let { return it }
+        synchronized(control) {
+            val owner = session
+            if (requested && owner.generation == token && allowed() && storagePause == null) {
+                storagePause = StoragePause(token, owner.discardEpoch, start)
+            }
+        }
+        changed()
+        throw RecordingStorageFull()
+    }
+
+    fun finishStoragePause(token: Long, end: Long = System.currentTimeMillis()): Boolean {
+        val pause = synchronized(control) {
+            val pause = storagePause?.takeIf { it.generation == token } ?: return false
+            storagePause = null
+            pause
+        }
+        if (pause.start < end && pause.discardEpoch == session.discardEpoch) {
+            maintenance.execute {
+                requireInitialized()
+                synchronized(lock) {
+                    if (pause.discardEpoch == session.discardEpoch && allowed() && !isForgotten(pause.start, end)) {
+                        store.saveGaps.failed(pause.start, end)
+                    }
+                }
+                changed()
+            }
+        }
+        changed()
+        return true
+    }
     /** Whether audio from this period was deleted by the user while it was still being captured or saved. */
     fun isForgotten(start: Long, end: Long) = pendingWrites.isForgotten(start, end)
     @Volatile var requested = false
@@ -776,13 +816,13 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
 
     /** Only daily microphone audio goes through this gate. Calls have separate consent and input checks. */
-    fun dailyBuffer(token: Long): DailyAudioBuffer {
+    fun dailyBuffer(token: Long, takeReservation: () -> PendingAudioWrites.Reservation): DailyAudioBuffer {
         var draft: DailyAudioWrites.Draft? = null
         fun takeDraft() = draft.also { draft = null }
         return DailyAudioBuffer(
             begin = { synchronized(control) { activeCaptureRun = it } },
             save = { pcm, start, run, frame, tail ->
-                captured(pcm, start, token, run, final = tail, firstFrame = frame, draft = takeDraft())
+                captured(pcm, start, token, run, takeReservation(), final = tail, firstFrame = frame, draft = takeDraft())
             },
             finished = ::captureFinished,
             cancel = { discardDraft(takeDraft()) },
@@ -823,18 +863,23 @@ internal class AudioRuntime private constructor(val context: Context) {
      * Called on the capture thread. Encryption and disk writes happen on the worker so a slow write
      * can never stall AudioRecord and drop audio; the caller may reuse [pcm] as soon as this returns.
      */
-    fun captured(pcm: ShortArray, start: Long, token: Long, captureRun: String, final: Boolean = false,
+    fun captured(pcm: ShortArray, start: Long, token: Long, captureRun: String,
+        reservation: PendingAudioWrites.Reservation, final: Boolean = false,
         firstFrame: Long? = null, call: CallRun? = null, draft: DailyAudioWrites.Draft? = null) {
         val captured = session
-        if (token != captured.generation || !allowed()) return discardDraft(draft)
-        // A full daily block can have passed the final input check just before Stop.
+        fun discard() {
+            reservation.close()
+            discardDraft(draft)
+        }
+        if (token != captured.generation || !allowed()) return discard()
+        // A full block can have passed the final input check just before Stop.
         // Only that retiring input may seal it. Never accept an unrelated or stale run.
-        if (!requested && !final && (call != null || activeCaptureRun != captureRun)) return discardDraft(draft)
+        if (!requested && !final && activeCaptureRun != captureRun) return discard()
         val end = start + (pcm.size * 1000L / SAMPLE_RATE).coerceAtLeast(1)
         fun keep() = captured.discardEpoch == session.discardEpoch && allowed() && !isForgotten(start, end)
-        if (!keep()) return discardDraft(draft)
+        if (!keep()) return discard()
         val captureElapsed = SystemClock.elapsedRealtime().takeUnless { final }
-        pendingWrites.enqueuePcm(worker, captureRun, start, pcm, captured, { session }, ::schedule) { copy ->
+        pendingWrites.enqueuePcm(worker, captureRun, start, pcm, captured, { session }, ::schedule, reservation) { copy ->
             var saved = false
             try {
                 if (!keep()) return@enqueuePcm

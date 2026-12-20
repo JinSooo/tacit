@@ -5,6 +5,9 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.FutureTask
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The rest of an utterance lives at the start of the next encrypted PCM file. */
 internal data class AudioContinuation(val clipId: String, val samples: Int) {
@@ -105,12 +108,25 @@ internal data class CaptureSession(
 }
 
 /** Capture announces the successor before submitting its save to the processing worker. */
-internal class PendingAudioWrites {
+internal class PendingAudioWrites(maxClips: Int = 12) {
     private data class Capture(val run: String, val start: Long, val generation: Long)
     private val writes = HashMap<Capture, Long?>()
 
     private val saves = ConcurrentLinkedQueue<FutureTask<Unit>>()
+    // Each reservation covers one active or queued block of up to 30 seconds (960,000 PCM bytes).
+    private val capacity = Semaphore(maxClips)
     @Volatile private var deleted = emptyList<LongRange>()
+
+    val hasCapacity get() = capacity.availablePermits() > 0
+
+    inner class Reservation : AutoCloseable {
+        private val released = AtomicBoolean()
+        override fun close() {
+            if (released.compareAndSet(false, true)) capacity.release()
+        }
+    }
+
+    fun reserve(): Reservation? = if (capacity.tryAcquire()) Reservation() else null
 
     /** Keep disjoint requests separate. A delayed save can still belong to an earlier deletion. */
     @Synchronized fun forget(from: Long, until: Long) {
@@ -130,26 +146,44 @@ internal class PendingAudioWrites {
 
     /** The worker must own its copy until the save finishes, even across a normal stop/start. */
     fun enqueuePcm(worker: Executor, run: String, start: Long, pcm: ShortArray,
-        captured: CaptureSession, current: () -> CaptureSession, afterWrite: () -> Unit, save: (ShortArray) -> Unit) {
-        val copy = pcm.copyOf()
-        enqueue(worker, run, start, captured.discardEpoch, afterWrite) {
+        captured: CaptureSession, current: () -> CaptureSession, afterWrite: () -> Unit,
+        reservation: Reservation, save: (ShortArray) -> Unit) {
+        val copy = try {
+            require(pcm.size in 1..SAMPLE_RATE * AUDIO_CLIP_SECONDS)
+            pcm.copyOf()
+        } catch (error: Throwable) {
+            reservation.close()
+            throw error
+        }
+        fun release() {
+            copy.fill(0)
+            reservation.close()
+        }
+        enqueue(worker, run, start, captured.discardEpoch, afterWrite, onRejected = ::release) {
             try {
                 if (captured.discardEpoch == current().discardEpoch) save(copy)
             } finally {
-                copy.fill(0)
+                release()
             }
         }
     }
 
     fun enqueue(worker: Executor, run: String, start: Long, generation: Long, afterWrite: () -> Unit,
-        save: () -> Unit) {
+        onRejected: () -> Unit = {}, save: () -> Unit) {
         queued(run, start, generation)
         val task = FutureTask(save)
         saves.add(task)
-        worker.execute {
-            if (saves.remove(task)) task.run()
+        try {
+            worker.execute {
+                if (saves.remove(task)) task.run()
+                completed(run, start, generation)
+                afterWrite()
+            }
+        } catch (error: RejectedExecutionException) {
+            // The drain may already own this task through saveOne().
+            if (saves.remove(task)) onRejected()
             completed(run, start, generation)
-            afterWrite()
+            throw error
         }
     }
 

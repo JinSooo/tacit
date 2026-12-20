@@ -659,6 +659,40 @@ class CallTrialAudioTest {
         }
     }
 
+    @Test fun aFullSaveQueueKeepsThePreviousCallBlockAndRejectsTheNextPayload() {
+        val first = packet(12, 23)
+        val next = packet(97, 1)
+        val wire = ByteArrayOutputStream().apply {
+            beginCall(uid)
+            repeat(30 * SAMPLE_RATE / CALL_FRAME) { write(first) }
+            write(next)
+            write(END)
+        }.toByteArray().inputStream()
+        val writes = PendingAudioWrites(maxClips = 1)
+        val worker = ArrayDeque<Runnable>()
+        val session = CaptureSession()
+        var reservation: PendingAudioWrites.Reservation? = null
+        var saved = 0
+        assertThrows(RecordingStorageFull::class.java) {
+            CallTrialAudio({ true }, {}, beforeBlock = {
+                reservation = writes.reserve() ?: throw RecordingStorageFull()
+            }) { samples, offset, final ->
+                assertEquals(0L, offset)
+                assertFalse(final)
+                writes.enqueuePcm({ worker.addLast(it) }, "call", 0, samples,
+                    session, { session }, {}, checkNotNull(reservation)) { pcm ->
+                    assertTrue(pcm.all { it == 35.toShort() })
+                    saved += pcm.size
+                }
+            }.receive(wire)
+        }
+        assertEquals("PCM has not been read from the next packet", CALL_BYTES + 1, wire.available())
+        assertEquals(1, worker.size)
+        worker.removeFirst().run()
+        assertEquals(30 * SAMPLE_RATE, saved)
+        assertTrue(writes.hasCapacity)
+    }
+
     @Test fun tappingStopKeepsCompletedFramesAndExcludesTheNextFrame() {
         val wire = ByteArrayOutputStream().apply {
             beginCall(uid)

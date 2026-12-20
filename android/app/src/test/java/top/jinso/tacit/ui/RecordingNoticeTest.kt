@@ -15,6 +15,15 @@ import top.jinso.tacit.sources.Sources
 
 class RecordingNoticeTest {
     private val strings = TestStrings(AppLang.ZH)
+    @Test fun aStoragePauseShowsBeforeModelSetupAndReturnsToTheExistingGapNotice() {
+        val missing = listOf(AudioSaveGap(60_000, 90_000))
+        val paused = AudioState(true, false, R.string.recording_storage_paused, missing)
+        assertEquals(RecordingNotice.Problem("正在保存已有录音，录音已暂停"),
+            recordingNotice(paused, true, true, false, false, strings))
+        assertEquals(RecordingNotice.Unsaved(missing),
+            recordingNotice(paused.copy(message = null), true, true, false, false, strings))
+    }
+
     @Test fun aRecoveredOrStoppedRecorderStillShowsExactlyHowMuchAudioWasLost() {
         val missing = listOf(AudioSaveGap(60_000, 90_000), AudioSaveGap(120_000, 127_000))
         for (running in listOf(true, false)) {

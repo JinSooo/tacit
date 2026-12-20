@@ -237,6 +237,7 @@ internal object CallTrial {
         }
 
         thread(name = "tacit-call-session") {
+            var reservation: PendingAudioWrites.Reservation? = null
             try {
                 receive(descriptor, window, attempt, ::current,
                     { permitted() && (currentApp ?: notice?.preparing)?.let { CallApps.stillInstalled(service, it) } != false },
@@ -246,10 +247,22 @@ internal object CallTrial {
                             check(current())
                             runtime.beginCall(run.id)
                         }
+                    }, reserve = { run, first ->
+                        if (reservation == null) {
+                            reservation = runtime.reserveCapture(generation, minOf(run.time(first), System.currentTimeMillis()))
+                            if (first == 0L) runtime.finishStoragePause(generation)
+                        }
+                    }, release = {
+                        reservation?.close()
+                        reservation = null
                     }, save = { run, samples, first, final ->
+                        val reserved = checkNotNull(reservation)
+                        reservation = null
                         runtime.captured(samples, run.time(first), generation, run.id,
-                            final = final, firstFrame = first, call = run)
+                            reserved, final = final, firstFrame = first, call = run)
                     }, finish = runtime::captureFinished, report = runtime::callOutcome)
+            } catch (_: RecordingStorageFull) {
+                // The existing transport closes, releasing the shell inputs. A later call needs the usual consent checks.
             } catch (_: Exception) {
                 if (current() && window.state.value == TrialStage.Interrupted) Log.w("TacitCallTrial", "Call session interrupted")
             } finally {
@@ -264,7 +277,8 @@ internal object CallTrial {
         current: () -> Boolean, permitted: () -> Boolean, changed: () -> Unit,
         begin: (CallRun) -> Unit, save: (CallRun, ShortArray, Long, Boolean) -> Unit,
         finish: (String) -> Unit, handoff: MicrophoneHandoff = MicrophoneHandoff(),
-        report: (CallRun, CallLevels) -> Unit = { _, _ -> }) {
+        report: (CallRun, CallLevels) -> Unit = { _, _ -> },
+        reserve: (CallRun, Long) -> Unit = { _, _ -> }, release: () -> Unit = {}) {
         var lastCheck = 0L
         fun active() = current() && window.active(attempt)
         fun enabled(): Boolean {
@@ -330,15 +344,18 @@ internal object CallTrial {
                             val call = CallRun(source)
                             run = call
                             begin(call)
+                            reserve(call, 0)
                             changed()
                             // A stop or revoked permission during the notification update wins.
                             check(active() && permitted())
                             socket.outputStream.write(BEGIN)
-                        }, keepTail = permitted, save = { samples, first, final ->
+                        }, keepTail = permitted, beforeBlock = { first -> reserve(checkNotNull(run), first) },
+                        save = { samples, first, final ->
                             // Manual stop keeps earlier complete frames. A discarded generation never does.
                             if (permitted()) save(checkNotNull(run), samples, first, final)
                         }).receive(socket.inputStream).also { result = it }
                     } finally {
+                        release()
                         session.app = null
                         run?.let { call ->
                             try { report(call, result) } finally { finish(call.id) }

@@ -124,7 +124,8 @@ class AudioRecorderService : Service() {
 
     private fun updateNotification(force: Boolean = false): Unit = synchronized(notificationLock) {
         if (!running || !runtime.requested) return@synchronized
-        val title = recordingNotificationTitle(runtime.recording, runtime.silenced, runtime.playingOut)
+        val title = if (runtime.storagePaused) R.string.recording_storage_paused
+            else recordingNotificationTitle(runtime.recording, runtime.silenced, runtime.playingOut)
         if (force || title != notificationTitle) {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, recordingNotification(title))
             notificationTitle = title
@@ -149,6 +150,10 @@ class AudioRecorderService : Service() {
         if (!CallTrial.addControls(this, builder, stop)) {
             builder.addAction(Notification.Action.Builder(null, strings.text(R.string.stop), stop).build())
         }
+        if (title == R.string.recording_storage_paused) {
+            builder.setContentTitle(strings.text(title))
+                .setContentText(strings.text(R.string.recording_storage_pause_body))
+        }
         return builder.build()
     }
 
@@ -158,22 +163,35 @@ class AudioRecorderService : Service() {
     private fun captureWanted(token: Long) = running && runtime.requested && token == runtime.generation
 
     private fun capture(token: Long) {
+        fun wanted() = captureWanted(token) && runtime.allowed() && microphoneGranted()
         try {
-            captureWithMicrophoneRecovery(
-                shouldCapture = { captureWanted(token) && runtime.allowed() && microphoneGranted() },
-                onRetry = {
-                    synchronized(runtime.control) {
-                        if (captureWanted(token)) {
-                            runtime.silenced = true
-                            runtime.playingOut = false
-                            runtime.changed()
-                        }
-                    }
+            while (wanted()) {
+                try {
+                    captureWithMicrophoneRecovery(
+                        shouldCapture = ::wanted,
+                        onRetry = {
+                            synchronized(runtime.control) {
+                                if (captureWanted(token)) {
+                                    runtime.silenced = true
+                                    runtime.playingOut = false
+                                    runtime.changed()
+                                }
+                            }
+                            mainExecutor.execute { updateNotification() }
+                        },
+                        waitForRetry = { stopRequested.await(it, TimeUnit.MILLISECONDS) },
+                        handoff = microphoneHandoff,
+                    ) { onSamples -> captureAttempt(token, onSamples) }
+                    break
+                } catch (_: RecordingStorageFull) {
                     mainExecutor.execute { updateNotification() }
-                },
-                waitForRetry = { stopRequested.await(it, TimeUnit.MILLISECONDS) },
-                handoff = microphoneHandoff,
-            ) { onSamples -> captureAttempt(token, onSamples) }
+                    if (!awaitRecordingStorage(::wanted, { runtime.storageReady }) {
+                            stopRequested.await(500, TimeUnit.MILLISECONDS)
+                        }) {
+                        break
+                    }
+                }
+            }
             if (captureWanted(token) && !microphoneGranted()) runtime.report(R.string.recording_mic_revoked)
         } catch (error: Exception) {
             if (captureWanted(token)) {
@@ -185,6 +203,7 @@ class AudioRecorderService : Service() {
             }
         } finally {
             running = false
+            runtime.finishStoragePause(token)
             synchronized(notificationLock) { stopForeground(STOP_FOREGROUND_REMOVE) }
             synchronized(runtime.control) {
                 runtime.silenced = false
@@ -203,13 +222,20 @@ class AudioRecorderService : Service() {
         var callback: AudioManager.AudioRecordingCallback? = null
         val observed = RecordingObservations { runtime.app.recentOperations.record(it) }
         val silence = CaptureSilenceGate(observed::silenced)
-        val segments = runtime.dailyBuffer(token)
+        var reservation: PendingAudioWrites.Reservation? = null
+        val segments = runtime.dailyBuffer(token) {
+            checkNotNull(reservation).also { reservation = null }
+        }
+        fun reserve() {
+            if (reservation == null) reservation = runtime.reserveCapture(token, System.currentTimeMillis())
+        }
         val output = MediaOutput(getSystemService(AudioManager::class.java))
         val block = ShortArray(1600)
         var started = false
         var samplesRead = 0
         var lastRevision = silence.revision
         try {
+            reserve()
             val minimum = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
             check(minimum > 0)
             val builder = AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.MIC)
@@ -257,6 +283,7 @@ class AudioRecorderService : Service() {
                 }
                 runtime.recording = true
             }
+            runtime.finishStoragePause(token)
             mainExecutor.execute {
                 updateNotification()
                 clearRecordingResume(this)
@@ -278,6 +305,7 @@ class AudioRecorderService : Service() {
             checkInputs()
             var reads = 0
             while (captureWanted(token) && microphoneHandoff?.yieldDaily != true) {
+                reserve()
                 val wasPlaying = runtime.playingOut
                 val n = readMicrophone(
                     hasPermission = ::microphoneGranted,
@@ -324,7 +352,7 @@ class AudioRecorderService : Service() {
                 block.fill(0)
             }
         } catch (error: Exception) {
-            if (!started) throw MicrophoneOpenFailed(error)
+            if (!started && error !is RecordingStorageFull) throw MicrophoneOpenFailed(error)
             throw error
         } finally {
             if (Build.VERSION.SDK_INT >= 29) callback?.let { cb -> runCatching { input?.unregisterAudioRecordingCallback(cb) } }
@@ -333,11 +361,11 @@ class AudioRecorderService : Service() {
                 runCatching { input?.stop() }
                 runCatching { input?.release() }
             }
-            observed.transition(RecordingObservation.STOPPED)
-            runtime.app.captureState.microphoneChanged()
             output.close()
             block.fill(0)
             try {
+                observed.transition(RecordingObservation.STOPPED)
+                runtime.app.captureState.microphoneChanged()
                 when {
                     !microphoneGranted() || !runtime.allowed() ||
                         segments.overlaps(runtime::isForgotten, System.currentTimeMillis()) -> segments.discard()
@@ -350,6 +378,8 @@ class AudioRecorderService : Service() {
             } catch (_: Exception) {
                 segments.discard()
                 runtime.report(R.string.recording_tail_failed)
+            } finally {
+                reservation?.close()
             }
         }
     }

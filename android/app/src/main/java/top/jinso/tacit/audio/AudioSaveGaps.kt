@@ -8,6 +8,17 @@ internal data class AudioSaveGap(val start: Long, val end: Long) {
     init { require(end > start) }
 }
 
+internal class RecordingStorageFull : Exception()
+
+/** Wait on the recorder thread. A wakeup never carries the authority to start a microphone. */
+internal fun awaitRecordingStorage(wanted: () -> Boolean, hasCapacity: () -> Boolean, wait: () -> Unit): Boolean {
+    while (wanted()) {
+        if (hasCapacity()) return wanted()
+        wait()
+    }
+    return false
+}
+
 /** Mutations run under the audio lock. Reading a notice on the UI thread never opens the store. */
 internal class AudioSaveGaps(
     private val read: () -> String?,

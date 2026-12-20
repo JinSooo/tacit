@@ -98,7 +98,7 @@ class AudioBacklogTest {
             val captured = current
             for (seconds in listOf(30, 7)) {
                 val block = ShortArray(SAMPLE_RATE * seconds) { seconds.toShort() }
-                writes.enqueuePcm(worker, run, now, block, captured, { current }, {}) { pcm ->
+                writes.enqueuePcm(worker, run, now, block, captured, { current }, {}, checkNotNull(writes.reserve())) { pcm ->
                     check(pcm.all { it == seconds.toShort() })
                     saved += captured.dailyId to pcm.size
                 }

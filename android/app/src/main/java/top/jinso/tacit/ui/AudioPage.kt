@@ -863,6 +863,8 @@ internal fun recordingNotice(
 ): RecordingNotice? = when {
     !microphoneGranted && (wanted || state.recording) ->
         RecordingNotice.Problem(strings.text(R.string.microphone_ungranted), Sources.AUDIO)
+    state.message == R.string.recording_storage_paused ->
+        RecordingNotice.Problem(strings.text(R.string.recording_storage_paused))
     state.saveGaps.isNotEmpty() && (state.recording || state.message == null) ->
         RecordingNotice.Unsaved(state.saveGaps)
     !microphoneGranted && microphoneKnown -> RecordingNotice.Microphone(microphoneBlocked)
