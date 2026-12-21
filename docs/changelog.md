@@ -12,6 +12,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.31.2 (2026-12-21)
+
+- If you chat past midnight, Simple view keeps the whole conversation on the day it started. A link on the next day takes you back to it.
+- The timeline groups segments from the same AI thread when they’re no more than 30 minutes apart. You see the latest progress first. Expand the group to read each segment in order.
+- The timeline now sorts by the most recent activity. Time spent waiting for a reply doesn’t move an item up the list. Previews take up at most two lines.
+
 ### 0.31.1 (2026-12-20)
 
 - Searching years of saved records offline is faster. Opening a result now reads just the records you need. If nothing matches offline, Tacit tells you it searched only this Mac.
@@ -277,6 +283,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/mac-v0.8.0)
 
 ## Android
+
+### 0.28.2 (2026-12-21)
+
+- If you chat past midnight, Simple view keeps the whole conversation on the day it started. A link on the next day takes you back to it.
+- The timeline groups segments from the same AI thread when they’re no more than 30 minutes apart. You see the latest progress first. Expand the group to read each segment in order.
+- The timeline now sorts by the most recent activity. Time spent waiting for a reply doesn’t move an item up the list. Previews take up at most two lines.
 
 ### 0.28.1 (2026-12-20)
 
