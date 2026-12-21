@@ -1,12 +1,12 @@
 English | [简体中文](zh/windows.md)
 
-# Tacit for Windows 0.5.4
+# Tacit for Windows 0.5.5
 
 ## Install and open Tacit
 
 You need Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime.
 
-1. Download `Tacit-0.5.4-setup.exe` from [GitHub Releases](https://github.com/JinSooo/tacit/releases/tag/windows-v0.5.4).
+1. Download `Tacit-0.5.5-setup.exe` from [GitHub Releases](https://github.com/JinSooo/tacit/releases/tag/windows-v0.5.5).
 2. Run the installer. It has no Windows code signature. If SmartScreen warns you, check that the file came from the Tacit release, then click **More info** and **Run anyway**.
 3. Open **Tacit** from Start. Tacit starts its local background service and opens the Timeline. Follow the **Setup checklist** if you want to set up summaries or connect an AI tool.
 

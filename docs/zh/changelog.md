@@ -1,4 +1,4 @@
-<!-- source: docs/changelog.md @ 8ec4a22977cea264cf467d33b462f4f688c1c733 -->
+<!-- source: docs/changelog.md @ f9d9f25d4c59c652234aa39d1832b0f38995adee -->
 
 [English](../changelog.md) | 简体中文
 
@@ -506,6 +506,12 @@
 [GitHub 发布详情](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.5.5 (2026-12-21)
+
+- 离线时，搜索多年记录、打开本机保存的原文都更快了。没搜到时，Tacit 会提示只查了这台电脑。联网后点「重试」，就能重新搜索时间线和原始记录。
+- 微信窗口较窄时，自己发的长消息有时会被记成对方发的。现在两边的消息位置重叠时，Tacit 会根据气泡底色区分发送方。
+- 浏览器的历史记录没有变动时，Tacit 直接读取原文件，减少整库复制。遇到持续写入或还有更改没写进主文件时，会使用临时副本，读完就删除。
 
 ### 0.5.4 (2026-12-21)
 

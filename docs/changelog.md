@@ -505,6 +505,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Windows
 
+### 0.5.5 (2026-12-21)
+
+- Searching a large offline history and opening records saved on this PC are faster. If nothing matches, Tacit tells you it searched only this PC. Reconnect and click **Retry** to search both activities and original records again.
+- In narrow WeChat windows, Tacit could mistake a long message you sent for one you received. It now checks the bubble color when the positions overlap.
+- Tacit now reads a stable browser history directly. If the browser is still writing or has pending changes, Tacit can use a temporary copy and removes it after reading.
+
 ### 0.5.4 (2026-12-21)
 
 - In Simple view, a conversation that continues past midnight stays together on the day it started. Click **From yesterday** on the next day to read it there too.

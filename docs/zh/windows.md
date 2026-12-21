@@ -1,14 +1,14 @@
-<!-- source: docs/windows.md @ 89c1eae975ed66f6c92d652861bb02629038bd32 -->
+<!-- source: docs/windows.md @ 1716e83c823a42ede2ad1fa8491ff3004106e747 -->
 
 [English](../windows.md) | 简体中文
 
-# Windows 版 Tacit 0.5.4
+# Windows 版 Tacit 0.5.5
 
 ## 安装和打开
 
 需要 x64 版 Windows 10 或 11，以及 Microsoft Edge WebView2 运行时。
 
-1. 从 [GitHub 发布页](https://github.com/JinSooo/tacit/releases/tag/windows-v0.5.4) 下载 `Tacit-0.5.4-setup.exe`。
+1. 从 [GitHub 发布页](https://github.com/JinSooo/tacit/releases/tag/windows-v0.5.5) 下载 `Tacit-0.5.5-setup.exe`。
 2. 运行安装包。安装包没有 Windows 代码签名。如果 SmartScreen 弹出提示，确认文件来自 Tacit 发布页，再点 **更多信息** 和 **仍要运行**。
 3. 从开始菜单打开 **Tacit**。Tacit 会启动本机后台并打开时间线。想设置整理模型或连接 AI 工具，可以跟着 **准备清单** 操作。
 
