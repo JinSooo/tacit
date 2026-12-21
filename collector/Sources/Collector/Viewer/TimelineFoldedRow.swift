@@ -35,7 +35,7 @@ struct TimelineFoldedRow: View {
                 .foregroundStyle(Palette.muted).fixedSize()
             }
             if !continued && !open && !preview.description.isEmpty {
-              Text(preview.description).readingText().lineLimit(2)
+              Text(preview.description).readingText().lineLimit(1)
             }
           } else {
             Text(L10n.minorItemsCount(count))

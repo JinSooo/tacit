@@ -29,7 +29,7 @@ import Testing
 
   @Test func timelineRowsShowWhenASegmentStartedAndEnded() throws {
     struct Example: Decodable {
-      struct Case: Decodable { let name, start, end: String; let activeSeconds: Int; let expected: [String] }
+      struct Case: Decodable { let name, start, end: String; let activeSeconds: Int; let expected: [String]; let recent: String? }
       let zone, day: String
       let cases: [Case]
     }
@@ -44,6 +44,9 @@ import Testing
         "id": "segment", "title": "Repair the lighthouse lamp", "description": "", "t_start": sample.start, "t_end": sample.end,
         "active_seconds": sample.activeSeconds, "sources": ["mac.audio"], "evidence": [Any](),
       ]))
+      if let recent = sample.recent, let last = item.lastActivity {
+        #expect(ReviewTime.recent(last, on: day, calendar: calendar, lang: .zh) == ReviewTime.Times(start: recent))
+      }
       let times = ReviewTime.times(item, on: day, calendar: calendar, lang: .zh)
       #expect([times.start] + (times.end.map { [$0] } ?? []) == sample.expected, "\(sample.name)")
     }

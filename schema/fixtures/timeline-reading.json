@@ -1,6 +1,10 @@
 {
   "zone": "Asia/Taipei",
   "items": [
+    {"id":"sample","title":"校验样张","t_start":"2026-05-10T10:00:00+08:00","t_end":"2026-05-10T10:00:00+08:00","active_seconds":0,"reading_group":"proof-run","sources":["codex.session"],"evidence":[{"id":"answer","source":"codex.session","at":"2026-05-10T11:00:00+08:00","title":"样张已收到"}]},
+    {"id":"separate","title":"校验样张","t_start":"2026-05-10T10:15:00+08:00","t_end":"2026-05-10T11:02:00+08:00","active_seconds":180,"sources":["codex.session"]},
+    {"id":"compare","title":"对比印刷效果","t_start":"2026-05-10T11:05:00+08:00","t_end":"2026-05-10T11:12:00+08:00","active_seconds":420,"thread_id":"ink","reading_group":"proof-run","sources":["codex.session"]},
+    {"id":"finish","title":"色差已确认","t_start":"2026-05-10T11:13:00+08:00","t_end":"2026-05-10T11:15:00+08:00","active_seconds":120,"thread_id":"shade","reading_group":"proof-run","sources":["codex.session"]},
     {"id":"old","title":"核对展签","t_start":"2026-05-10T08:10:00+08:00","t_end":"2026-05-10T08:24:00+08:00","active_seconds":840,"thread_id":"labels","sources":["codex.session"]},
     {"id":"idle","title":"等待","t_start":"2026-05-10T16:10:00+08:00","t_end":"2026-05-10T23:56:00+08:00","active_seconds":120,"active_intervals":[{"start":"2026-05-10T16:10:00+08:00","end":"2026-05-10T16:12:00+08:00"}],"sources":["codex.session"]},
     {"id":"proof","title":"展签校对","t_start":"2026-05-10T18:00:00+08:00","t_end":"2026-05-10T18:20:00+08:00","active_seconds":1200,"thread_id":"labels","sources":["codex.session"]},
@@ -16,7 +20,7 @@
     {"id":"next","title":"清点库存","t_start":"2026-05-11T00:30:00+08:00","t_end":"2026-05-11T00:32:00+08:00","active_seconds":120,"sources":["codex.session"]}
   ],
   "days": {
-    "2026-05-10": [["before","after"],["night"],["voice1","voice2"],["talk"],["receipt"],["proof","print"],["other"],["idle"],["old"]],
+    "2026-05-10": [["before","after"],["night"],["voice1","voice2"],["talk"],["receipt"],["proof","print"],["other"],["idle"],["sample","compare","finish"],["separate"],["old"]],
     "2026-05-11": [["next"],["before","after"],["night"],["voice1","voice2"]]
   }
 }

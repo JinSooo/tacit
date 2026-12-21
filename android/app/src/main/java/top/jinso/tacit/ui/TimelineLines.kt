@@ -65,7 +65,9 @@ internal fun readingGroups(entries: List<PhoneTimelineEntry>, date: LocalDate, z
             val previous = group.members.last()
             val crosses = (previous.start < day.start && entry.start >= day.start) ||
                 (previous.start < day.end && entry.start >= day.end)
-            entry.start <= group.lastPresence.plusSeconds(30 * 60) && entry.continues(previous, crosses)
+            val run = entry.item?.readingGroup
+            (!crosses && run != null && run == previous.item?.readingGroup) ||
+                (entry.start <= group.lastPresence.plusSeconds(30 * 60) && entry.continues(previous, crosses))
         }
         val presence = entry.lastPresence
         val last = entry.item?.lastActivity ?: presence
@@ -85,7 +87,7 @@ internal fun readingGroups(entries: List<PhoneTimelineEntry>, date: LocalDate, z
 internal sealed interface TimelineLine {
     val key: String
 
-    data class Row(val entry: PhoneTimelineEntry, val dim: Boolean = false, val focus: Boolean = false) : TimelineLine {
+    data class Row(val entry: PhoneTimelineEntry, val dim: Boolean = false, val focus: Boolean = false, val member: Boolean = false) : TimelineLine {
         override val key get() = entry.key
     }
 
@@ -105,7 +107,7 @@ internal fun timelineLines(groups: List<ReadingGroup>, openFolds: Set<String>, d
                     val key = "$day|activity-${group.members.first().key}"
                     val open = key in openFolds
                     listOf<TimelineLine>(TimelineLine.Activity(key, group, continued, open)) +
-                        if (open) group.members.map { TimelineLine.Row(it) } else emptyList()
+                        if (open) group.members.map { TimelineLine.Row(it, member = true) } else emptyList()
                 }
             }
             is TimelineDisplayRow.Focus -> listOf(TimelineLine.Row(row.value.latest, focus = true))
@@ -114,7 +116,7 @@ internal fun timelineLines(groups: List<ReadingGroup>, openFolds: Set<String>, d
                 val key = "$day|fold-${shared.last().key}"
                 val open = key in openFolds
                 listOf<TimelineLine>(TimelineLine.Fold(key, shared, open)) +
-                    if (open) shared.map { TimelineLine.Row(it, dim = true) } else emptyList()
+                    if (open) shared.map { TimelineLine.Row(it, dim = true, member = true) } else emptyList()
             }
         }
     }

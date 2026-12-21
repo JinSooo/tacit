@@ -142,12 +142,12 @@ struct ReviewDayContent: View {
   }
   /// 列表里实际铺的一行：零碎内容折叠时是一条折叠行，点开后它的几段淡显地接在下面。
   fileprivate enum Entry: Identifiable {
-    case segment(CompactRow, dim: Bool)
+    case segment(CompactRow, dim: Bool, member: Bool = false)
     case activity(key: String, group: TimelineReadingGroup<CompactRow>, open: Bool)
     case fold(key: String, rows: [CompactRow], open: Bool)
     var id: String {
       switch self {
-      case .segment(let row, _): row.key
+      case .segment(let row, _, _): row.key
       case .fold(let key, _, _), .activity(let key, _, _): key
       }
     }
@@ -173,13 +173,13 @@ struct ReviewDayContent: View {
         let key = "fold:activity:\(TimelineDay.key(day)):\(group.members[0].key)"
         let open = reading.openFolds.contains(key)
         return [.activity(key: key, group: group, open: open)] +
-          (open ? group.members.map { .segment($0, dim: false) } : [])
+          (open ? group.members.map { .segment($0, dim: false, member: true) } : [])
       case .focus(let group): return [.segment(group.latest, dim: false)]
       case .folded(let groups):
         let rows = groups.map(\.latest)
         let key = "fold:\(rows.last!.key)"
         let open = reading.openFolds.contains(key)
-        return [.fold(key: key, rows: rows, open: open)] + (open ? rows.map { .segment($0, dim: true) } : [])
+        return [.fold(key: key, rows: rows, open: open)] + (open ? rows.map { .segment($0, dim: true, member: true) } : [])
       }
     }
   }
@@ -309,7 +309,7 @@ struct ReviewDayContent: View {
             // 合并只影响简约列表，展开后每段仍按原来的编号读取和修正。
             let entries = entries(for: groups)
             let hintKey = entries.compactMap { entry -> String? in
-              if case .segment(let row, _) = entry, !row.item.isFocus { return row.key } else { return nil }
+              if case .segment(let row, _, _) = entry, !row.item.isFocus { return row.key } else { return nil }
             }.first
             ForEach(entries) { entry in
               switch entry {
@@ -319,14 +319,14 @@ struct ReviewDayContent: View {
               case .activity(let key, let group, let open):
                 TimelineFoldedRow(count: group.members.count, open: open, selected: picked == key,
                                   activity: group.latest.item, draft: group.latest.isDraft,
-                                  times: group.start < day ? ReviewTime.Times(start: ReviewTime.clock(group.lastActivity, on: day)) : ReviewTime.range(group.start, group.lastActivity),
+                                  times: ReviewTime.recent(group.lastActivity, on: day),
                                   continued: group.start < day) { toggleFold(key) }
                   .transition(.opacity)
-              case .segment(let row, let dim):
+              case .segment(let row, let dim, let member):
                 let item = row.item
                 TimelineSegmentRow(day: item.start.map { Calendar.current.startOfDay(for: $0) } ?? day, item: item,
                                    records: item.start.map { Calendar.current.isDate($0, inSameDayAs: day) } == false ? nil : records.value,
-                                   compactPreview: true,
+                                   compactPreview: !member, groupMember: member,
                                    projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                    offersThreadStory: true, isDraft: row.isDraft,
                                    isOrganizing: row.isDraft && catchUpIsOrganizing && TimelineCatchUp.covers(
@@ -1020,6 +1020,12 @@ enum ReviewTime {
   }
 
   struct Times: Equatable { var start: String; var end: String? }
+
+  static func recent(_ last: Date, on day: Date, calendar: Calendar = .current, lang: AppLanguage = .current) -> Times {
+    let time = clock(last, on: day, calendar: calendar, lang: lang)
+    let next = last > ViewerTime.dayBounds(day, calendar: calendar).end
+    return Times(start: next ? L10n.nextDayTime + "\n" + time : time)
+  }
 
   static func range(_ start: Date, _ end: Date) -> Times {
     let from = clock(start, on: start)

@@ -29,6 +29,7 @@ struct TimelineSegmentRow: View {
   let item: DayDiary.Item
   var records: [HistoryRecord]? = nil
   var compactPreview = false
+  var groupMember = false
   var projectName: String? = nil
   var offersThreadStory = false
   var isDraft = false
@@ -70,8 +71,8 @@ struct TimelineSegmentRow: View {
   }
 
   private var listedTimes: ReviewTime.Times {
-    guard compactPreview, let start = item.start, let last = item.lastActivity else { return ReviewTime.times(item, on: day) }
-    return ReviewTime.range(start, last)
+    guard compactPreview || groupMember, let start = item.start, let last = item.lastActivity else { return ReviewTime.times(item, on: day) }
+    return expanded || groupMember ? ReviewTime.range(start, last) : ReviewTime.recent(last, on: day)
   }
 
   private var expandedRecords: TimelineSegmentRecords? {
@@ -204,7 +205,7 @@ struct TimelineSegmentRow: View {
       Color.clear.frame(height: 0)
     } else {
       marked(copy.description).readingText()
-        .lineLimit(compactPreview && !expanded ? 2 : nil)
+        .lineLimit(compactPreview && !expanded ? 1 : nil)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 8)
         .contentTransition(.opacity)

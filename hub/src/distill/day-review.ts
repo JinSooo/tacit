@@ -88,6 +88,7 @@ type Piece = { activity: Activity; start: number; end: number };
 /** peers：同一时间各自成段的其他活动的记录，不算进这一段。 */
 type Candidate = Piece & { primary: ReviewRecord[]; seconds: number; spans: Span[]; peers?: ReadonlySet<ReviewRecord> };
 export interface ReviewItem {
+  reading_group?: string;
   id: string; title: string; description: string; t_start: string; t_end: string;
   active_seconds: number; sources: string[]; evidence: DayReference[];
   active_intervals?: { start: string; end: string }[];

@@ -18,13 +18,13 @@ export function TimeColumn({ times, children }: { times: string[]; children?: Re
 
 export const InlineRecordingLabel = createContext<((label?: string) => void) | undefined>(undefined);
 
-export function SegmentRow({ item, day, lang, draft = false, dim = false, organizing = false, open, project, toggle, menu, hint, children, rowRef, title, description, compact = false }: {
+export function SegmentRow({ item, day, lang, draft = false, dim = false, organizing = false, open, project, toggle, menu, hint, children, rowRef, title, description, member = false, compact = false }: {
   item: TimelineItem; day: string; lang: Lang; draft?: boolean; dim?: boolean; organizing?: boolean; open: boolean; project?: string;
   toggle: () => void; children?: ReactNode; rowRef?: Ref<HTMLButtonElement>; hint?: ReactNode;
   /** Items of the right-click menu. Left out where the segment cannot be changed. */
   menu?: ReactNode;
   /** The same text with the searched words marked. */
-  title?: ReactNode; description?: ReactNode; compact?: boolean;
+  title?: ReactNode; description?: ReactNode; compact?: boolean; member?: boolean;
 }) {
   const listed = listedText(item, draft, lang);
   const context = useContextMenu(listed.title);
@@ -42,11 +42,12 @@ export function SegmentRow({ item, day, lang, draft = false, dim = false, organi
   }, [day, draft, front, listed.title, listed.description]);
   useFinishInkWhenHidden(row, Boolean(polish), finish);
 
-  return <li ref={row} className="activity" data-polish={polish ? "" : undefined} data-draft={draft} data-expanded={open} data-dim={dim} data-focus={item.kind === "focus"}>
+  const times = compact ? readingTimes(Date.parse(item.t_start), lastActivity(item), lang, !member && !open) : segmentTimes(item, day, lang);
+  return <li data-member={member || undefined} ref={row} className="activity" data-polish={polish ? "" : undefined} data-draft={draft} data-expanded={open} data-dim={dim} data-focus={item.kind === "focus"}>
     <button ref={rowRef} type="button" className="activity-button" aria-expanded={open} onClick={toggle}
       aria-description={open ? words(lang).collapseOriginalRecords : words(lang).expandOriginalRecords}
       onContextMenu={event => { if (menu) context.open(event, menu); }}>
-      <TimeColumn times={compact ? readingTimes(Date.parse(item.t_start), lastActivity(item), lang) : segmentTimes(item, day, lang)} />
+      <TimeColumn times={times} />
       <span className="activity-text">
         <span className="activity-head">
           <span className="activity-title ink-text">
@@ -83,7 +84,7 @@ export function FoldRow({ group, day, count, lang, open, toggle }: {
   const t = timelineWords(lang);
   const continued = !!group && group.start < localDayBounds(day)[0];
   const preview = group && listedText(group.latest.item, group.latest.draft, lang);
-  const times = !group ? [] : continued ? [clockOn(day, group.lastActivity, lang)] : readingTimes(group.start, group.lastActivity, lang);
+  const times = !group ? [] : continued ? [clockOn(day, group.lastActivity, lang)] : readingTimes(group.start, group.lastActivity, lang, true);
   return <li className={group ? "activity activity-group" : "activity activity-fold"} data-expanded={open} data-continued={continued}>
     <button type="button" className="activity-button" aria-expanded={open}
       aria-description={group ? undefined : t.quietHint(count, open)} onClick={toggle}>

@@ -4,7 +4,7 @@ import folding from "../../../schema/fixtures/timeline-quiet-focus.json";
 import times from "../../../schema/fixtures/segment-times.json";
 import { deviceDirectory } from "../deviceNames";
 import labels from "../../../schema/fixtures/device-display-names.json";
-import { clockOn, foldQuiet, listedText, matchesActivityDevice, segmentTimes } from "./rows";
+import { clockOn, foldQuiet, listedText, matchesActivityDevice, readingTimes, segmentTimes } from "./rows";
 
 for (const sample of folding.cases) test("shared folding: " + sample.name, () => {
   const rows = foldQuiet(sample.segments, item => item).map(row => {
@@ -19,7 +19,8 @@ test("shared segment times", () => {
   const previous = process.env.TZ;
   process.env.TZ = times.zone;
   try {
-    for (const { name, start, end, active_seconds, expected } of times.cases) {
+    for (const { name, start, end, active_seconds, expected, recent } of times.cases) {
+      if (recent) expect(readingTimes(Date.parse(start), Date.parse(end), "zh", true), name).toEqual([recent]);
       expect(segmentTimes({ t_start: start, t_end: end, active_seconds }, times.day, "zh"), name).toEqual(expected);
     }
     const [folded] = folding.cases[0].rows as { start: string; end: string }[];

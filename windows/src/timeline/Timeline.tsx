@@ -49,7 +49,7 @@ interface Props {
   /** Shown once after the recent records were deleted. */ deletedRecords?: number;
 }
 
-type Entry = { key: string; row: Row; dim: boolean } | { key: string; fold: Row[]; group?: ReadingGroup; open: boolean };
+type Entry = { key: string; row: Row; dim: boolean; member?: boolean } | { key: string; fold: Row[]; group?: ReadingGroup; open: boolean };
 
 export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, canManage, focus,
   openTask, openRecord, addNote, openWeek, deletedRecords, place = "timeline" }: Props) {
@@ -125,7 +125,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     const fold = entry.type === "folded" ? entry.values.map(value => value.latest) : entry.value.members;
     const key = (group ? "group:" : "fold:") + shownDay + ":" + fold[0].key;
     const open = openFolds.has(key);
-    return [{ key, fold, group, open }, ...open ? fold.map(row => ({ key: row.key, row, dim: !group })) : []];
+    return [{ key, fold, group, open }, ...open ? fold.map(row => ({ key: row.key, row, member: true, dim: !group })) : []];
   });
 
   const targetItem = focus?.day === day && focus.segment ? rows.find(({ item }) =>
@@ -277,7 +277,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
         const { row, dim } = entry, { item, draft } = row, open = expanded?.day === shownDay && expanded.key === row.key;
         const offered = actions.offer(item, item.canonicalDate);
         const story = item.thread_id ? () => openTask(item.thread_id!, changed) : undefined;
-        return <SegmentRow compact key={row.key} item={item} day={shownDay} draft={draft} dim={dim} lang={lang} open={open}
+        return <SegmentRow compact member={entry.member} key={row.key} item={item} day={shownDay} draft={draft} dim={dim} lang={lang} open={open}
           rowRef={row.key === targetItem?.key ? target : undefined} organizing={draft && coversDraft(progress, item.t_start, row.key === newestDraft)}
           project={named ? projects.find(project => project.id === item.project_id)?.name : undefined}
           menu={(offered || story) && <SegmentMenuItems target={offered} story={story} lang={lang} />}

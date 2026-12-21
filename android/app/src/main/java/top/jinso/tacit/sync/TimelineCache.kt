@@ -43,6 +43,7 @@ internal data class TimelineItem(
     val threadId: String? = null,
     val activeUntil: Instant? = null,
     val citedAnswer: Instant? = null,
+    val readingGroup: String? = null,
 ) {
     /** A conversation no model has titled yet. The computer sends this one placeholder in every language. */
     val untitled get() = draft && title == "一场对话"
@@ -113,6 +114,7 @@ internal fun List<JSONObject>.items(draft: Boolean = false): List<TimelineItem> 
         item.optJSONArray("evidence")?.latestTime { ref ->
             if (ref.optString("source").endsWith(".session")) ref.offsetTime("at")?.toInstant() else null
         },
+        item.optionalString("reading_group")?.takeIf { it.isNotBlank() },
     )
 }
 

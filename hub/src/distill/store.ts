@@ -1,6 +1,7 @@
 import { correctionFamily, publicRecord } from "../record-catalog.ts";
 import { publicEvidenceRecord } from "./decision-evidence.ts";
 import { frameKey, sliceFrames, type Frame } from "./frames.ts";
+import { linkReadingGroups } from "./reading-groups.ts";
 import { chatAliases } from "../chat-aliases.ts";
 import { projectionWithdrawal, touchProjectionDay, touchUnreviewedProjectionDays, withdrawProjectionRecord } from "../devices/projection-store.ts";
 import { classifyModelError } from "../llm/error-category.ts";
@@ -425,6 +426,7 @@ export class DistillStore {
       }));
       drafts = [...drafts ?? [], ...focusDrafts].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
     }
+    if (!agent) linkReadingGroups(this.hub, date, [...reading ?? [], ...drafts ?? []]);
     const showBrief = !agent && (Array.isArray(items) || changedWindow || isToday && !!saved);
     return { ...row, ...bounds, ...(showBrief ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
       ...(overviewClosed ? { overview_closed: true } : {}),

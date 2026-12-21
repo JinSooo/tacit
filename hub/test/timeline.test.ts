@@ -500,3 +500,31 @@ test("HTTP checks a live draft again after a late arrival and deletes only curre
     expect((await ctx.send(path, "DELETE", selection(expanded))).status).toBe(actions.result_shapes.gone_status);
   } finally { await ctx.cleanup(); }
 });
+
+test("简约时间线只连接同一会话的紧接进展，保留原段和等待空档", () => {
+  const ctx = setup();
+  const store = new DistillStore(ctx.db);
+  try {
+    const part = (minute: number, session: string, project = "trail") => {
+      const raw = fixture({ source: "codex.session", source_ref: session + "#" + minute,
+        t_start: at(minute), body: "[我] 校对步道地图。" });
+      expect(ctx.db.ingest([raw]).accepted).toBe(1);
+      return { ...segment("map-" + minute, [raw.id], project, minute),
+        evidence: [{ id: raw.id, at: raw.t_start, source: raw.source, title: raw.title }] };
+    };
+    const first = part(10, "fictional-map");
+    first.active_seconds = 0;
+    first.t_end = first.t_start;
+    first.evidence[0]!.at = at(70);
+    const items = [first, part(60, "fictional-other"), part(75, "fictional-map"),
+      part(89, "fictional-map"), part(94, "fictional-map", "garden"), part(109, "fictional-map", "garden")];
+    store.upsertDay({ date: day, detail: { items } });
+    const visible: ReviewItem[] = store.dayView(day, { now: midnight + 86400000 })!.detail.items;
+    const key = visible[0]!.reading_group;
+    expect(key).toMatch(/^[0-9a-f]{32}$/);
+    expect(visible.map(item => item.reading_group)).toEqual([key, undefined, key, key, undefined, undefined]);
+    expect(visible[0]!.active_seconds).toBe(0);
+    expect(JSON.stringify(store.day(day))).not.toContain("reading_group");
+    expect(JSON.stringify(store.dayView(day, { agent: true }))).not.toContain("reading_group");
+  } finally { ctx.cleanup(); }
+});

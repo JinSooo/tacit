@@ -99,6 +99,9 @@ class UiFormatTest {
         val format = UiFormat(TestStrings(AppLang.ZH), AppLang.ZH, use24Hour = false, zone = ZoneId.of(example.getString("zone")))
         for (sample in example.getJSONArray("cases").objects()) {
             fun time(key: String) = OffsetDateTime.parse(sample.getString(key)).toInstant()
+            if (sample.has("recent")) {
+                assertEquals(sample.getString("recent") to null, format.recentTime(time("start"), time("end")))
+            }
             val (start, end) = format.segmentTimes(time("start"), time("end"), sample.getDouble("active_seconds"))
             val expected = sample.getJSONArray("expected")
             assertEquals(sample.getString("name"), (0 until expected.length()).map(expected::getString), listOfNotNull(start, end))

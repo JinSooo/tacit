@@ -398,6 +398,8 @@ function complete<T>(req: LLMRequest): Promise<LLMResult<T>>;   // 每次调用�
 - `quiet: true` 是已整理段、草稿段、查看设备投影和 MCP timeline 段的可选字段。模型返回 `request_only`、`empty` 或省略项，后台核实不了省略理由、但段文字和原文引用均通过校验时，发布该段并带此字段。重新整理时以本次结果为准。草稿段的 `quiet` 由规则给出：未归事项、不在会议应用里的录音段，停下超过 10 分钟且全部原话不到 40 `speechUnits`，用户改写过描述的除外。带 `quiet` 的段跳过当天概述，另按实际覆盖时长最多保留 30 段。
 - `kind: "focus"` 是读取当日或往日时间线时生成的专注块。骨架记录按 `context.app` 归组，网页按 URL host 归组。同组首尾间隔至多 5 分钟的记录可连成一块，前台区间并集须满 20 分钟，块的时段与用户参与的草稿或已整理段的交叠并集至多 5 分钟。块带稳定的 `id`、`t_start`、`t_end`、`active_seconds`、`title`、`description`、`sources`、`apps` 和 `record_ids`。标题取前台累计时间最长的记录标题，描述按后台语言写「在前台约 N 分钟」或 “In front for about N min”。有保存结果时随 `detail.items` 返回，否则随 `drafts` 返回并沿用 `excerpt` 字段。查看设备收到同样的字段。专注块不入库、不占段数名额、不进整理或当天概述、不形成事项。
 
+给人查看的 `GET /v1/days/:date` 及设备日投影中，活动和草稿可带可选的 `reading_group`，同一天内相等时表示同一 AI 会话的连续进展可合看。只作显示提示，不代替 `thread_id`、段 ID 或原文归属。旧数据缺少该字段时沿用事项分组。
+
 本地今天的 `GET /v1/days/:date` 额外返回顶层 `drafts` 数组（可为空）。尚无整理结果时仍返回 `{ date, day_start?, day_end?, detail: null, drafts }`，草稿从当天开始取材。已有结果时按今天的切段核对已处理段的成员、重叠记录和活动边界。新段和有变化的段作为草稿显示，有变化的旧段沿用原 ID。迟到记录即使早于 `detail.cutoff`，也会参与核对。没有成员元数据的旧结果仍用截断时间裁取跨界记录。`omitted_record_ids` 记录不成草稿或模型省略、且未出现在其他段的记录。删除或修正时立即撤下受影响的文字和概述，保留其他段。
 
 没有整理结果的往日，`GET /v1/days/:date` 按同一套切段返回 `{ date, day_start?, day_end?, detail: null, drafts }`，每项带 `late: true`，最多 30 段；这一天没有可成段的记录或专注块时仍返回 404。带 `?drafts=0` 时不为没整理的往日切段，只返回已保存的结果和补写，省略往日的专注块（月历一次读一个月）。配对设备可按 6.9.1 同步最近 29 个往日的同类草稿，Agent 视图不含这类草稿。

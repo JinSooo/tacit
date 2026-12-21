@@ -40,17 +40,16 @@ function continues(a: TimelineItem, b: TimelineItem, midnight: boolean) {
 export function readingGroups(rows: ReadingRow[], day: string): ReadingGroup[] {
   const [from, to] = localDayBounds(day);
   const groups: ReadingGroup[] = [];
-  // Once the gap exceeds 30 minutes, no later start can rejoin this group.
-  let recent: ReadingGroup[] = [];
   for (const row of rows.toSorted((a, b) => Date.parse(a.item.t_start) - Date.parse(b.item.t_start))) {
     const start = Date.parse(row.item.t_start);
     const end = presenceEnd(row.item, start);
     const last = lastActivity(row.item, end);
-    recent = recent.filter(candidate => start - candidate.lastPresence <= 30 * 60_000);
-    const group = recent.findLast(candidate => {
+    const group = groups.findLast(candidate => {
       const previous = candidate.members.at(-1)!.item;
       const earlier = Date.parse(previous.t_start);
-      return continues(previous, row.item, earlier < from && start >= from || earlier < to && start >= to);
+      const crosses = earlier < from && start >= from || earlier < to && start >= to;
+      if (!crosses && previous.reading_group && previous.reading_group === row.item.reading_group) return true;
+      return start - candidate.lastPresence <= 30 * 60_000 && continues(previous, row.item, crosses);
     });
     if (group) {
       group.members.push(row);
@@ -62,7 +61,6 @@ export function readingGroups(rows: ReadingRow[], day: string): ReadingGroup[] {
     } else {
       const created = { members: [row], latest: row, start, lastActivity: last, lastPresence: end };
       groups.push(created);
-      if (!row.item.quiet && row.item.kind !== "focus") recent.push(created);
     }
   }
   return groups.filter(group => group.start < to && (group.start >= from || group.lastActivity > from ||

@@ -353,6 +353,7 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let recordIds: [String]?
     public let devices: [String]?
     public let projectId: String?
+    public var readingGroup: String? = nil
     public let threadId: String?
     /// 模型说这段没有具体行动、结果或决定（共用样例 schema/fixtures/timeline-quiet-focus.json）。缺省按普通段。
     public let quiet: Bool?
@@ -398,6 +399,7 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public let recordIds: [String]
     public let devices: [String]?
     public let projectId: String?
+    public var readingGroup: String? = nil
     public let threadId: String?
     /// Added after its day ended; stays a draft until that day is organized again.
     public let late: Bool?
@@ -417,7 +419,7 @@ public struct DayDiary: Decodable, Equatable, Sendable {
     public var item: Item {
       Item(id: id, title: title, description: excerpt, tStart: tStart, tEnd: tEnd,
            activeSeconds: activeSeconds, activeIntervals: activeIntervals, sources: sources, evidence: [], apps: apps,
-           recordIds: recordIds, devices: devices, projectId: projectId, threadId: threadId, quiet: quiet, kind: kind,
+           recordIds: recordIds, devices: devices, projectId: projectId, readingGroup: readingGroup, threadId: threadId, quiet: quiet, kind: kind,
            canonicalDate: canonicalDate)
     }
   }

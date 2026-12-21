@@ -137,7 +137,7 @@
 .activity[data-expanded="true"] > .activity-button > .activity-caret { rotate: 180deg; color: var(--accent); }
 .activity-fold .activity-button { padding-block: 10px; }
 .activity-fold .activity-text { padding-top: calc(.5 * (1.45 * var(--text-title) - 1.5 * var(--text-reading))); color: var(--muted); font-size: var(--text-reading); line-height: 1.5; font-variant-numeric: tabular-nums; }
-.timeline-content .activity[data-expanded="false"] .activity-description,
+.timeline-content .activity[data-expanded="false"]:not([data-member]) .activity-description { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
 .activity-group .activity-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .activity-group[data-continued="true"] .activity-title { -webkit-line-clamp: 1; font-weight: 400; }
 .activity-group[data-continued="true"] :is(.activity-title, .activity-time > :first-child) { color: var(--muted); }

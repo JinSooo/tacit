@@ -50,10 +50,11 @@ export function segmentTimes(item: Pick<TimelineItem, "t_start" | "t_end" | "act
 }
 
 /** The compact reader shows the last activity, even if it was a late reply. */
-export function readingTimes(start: number, last: number, lang: Lang) {
+export function readingTimes(start: number, last: number, lang: Lang, recent = false) {
   const day = toDayKey(new Date(start));
   const from = clockOn(day, start, lang), to = clockOn(day, last, lang);
-  if (last > localDayBounds(day)[1]) return [from, timelineWords(lang).nextDay, to];
+  if (last > localDayBounds(day)[1]) return [...(recent ? [] : [from]), timelineWords(lang).nextDay, to];
+  if (recent) return [to];
   return from === to ? [from] : [from, to];
 }
 

@@ -95,6 +95,11 @@ internal class UiFormat(
         return from to to.takeIf { it != from }
     }
 
+    fun recentTime(start: Instant, last: Instant): Pair<String, String?> {
+        val (from, to) = readingTimes(start, last)
+        return (to ?: from) to null
+    }
+
     fun readingTimes(start: Instant, last: Instant): Pair<String, String?> {
         val (from, to) = segmentTimes(start, last, 1.0)
         val next = start.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()

@@ -216,7 +216,7 @@ internal fun TimelineRowLayout(
 @Composable
 internal fun ProjectedTimelineRow(
     item: TimelineItem, modifier: Modifier, visible: Boolean, dim: Boolean = false,
-    segment: LocalTimelineItem? = null, onClick: () -> Unit,
+    segment: LocalTimelineItem? = null, member: Boolean = false, onClick: () -> Unit,
 ) {
     val editable = segment?.takeIf { it.manageable && LocalSharedActions.current != null }
     var menu by remember(editable) { mutableStateOf(false) }
@@ -224,7 +224,8 @@ internal fun ProjectedTimelineRow(
         onClick = onClick, onLongClickLabel = uiStrings().text(R.string.activity_actions), onLongClick = { menu = true })
     // 零碎段和专注块退到背景里，仍可点开原始记录（共用样例 schema/fixtures/timeline-quiet-focus.json）。
     val fade = if (dim) 0.6f else if (item.focus) 0.8f else 1f
-    val (from, to) = uiFormat().readingTimes(item.start, item.lastActivity)
+    val (from, to) = if (member) uiFormat().readingTimes(item.start, item.lastActivity)
+        else uiFormat().recentTime(item.start, item.lastActivity)
     TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
         .padding(top = 12.dp, bottom = 12.dp, end = 12.dp), from, to) {
         Column(Modifier.weight(1f).alpha(fade)) {
@@ -249,7 +250,7 @@ internal fun ProjectedTimelineRow(
                     }
                     if (!description.isNullOrBlank()) Text(description, descriptionLayer,
                         color = if (item.focus) tacitColors.muted else tacitColors.readingBody, style = readingTextStyle,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        maxLines = if (member) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -271,7 +272,7 @@ internal fun TimelineActivityRow(line: TimelineLine.Activity, recorded: Recorded
         else -> return
     }
     val (from, to) = if (line.continued) format.clock(group.lastActivity.toEpochMilli()) to null
-        else format.readingTimes(group.start, group.lastActivity)
+        else format.recentTime(group.start, group.lastActivity)
     val state = strings.text(if (line.open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
     TimelineRowLayout(Modifier.fillMaxWidth().heightIn(min = 56.dp)
         .clickable(role = Role.Button, onClick = toggle).semantics { stateDescription = state }

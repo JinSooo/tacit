@@ -120,6 +120,7 @@ export interface SourceApp {
 }
 
 export interface TimelineItem {
+  reading_group?: string;
   id: string;
   title: string;
   description?: string;

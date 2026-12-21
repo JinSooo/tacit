@@ -85,3 +85,24 @@ import Testing
     }
   }
 }
+
+@MainActor @Test func foldedTimelineKeepsLongEarlierSummariesToOneLine() throws {
+  _ = NSApplication.shared
+  @MainActor func height(_ description: String, width: CGFloat, open: Bool = false) throws -> CGFloat {
+    let data = try JSONSerialization.data(withJSONObject: [
+      "id": "proof", "title": "校对图录", "description": description, "active_seconds": 60,
+      "t_start": "2026-05-10T11:05:00+08:00", "t_end": "2026-05-10T11:06:00+08:00",
+      "sources": ["codex.session"], "evidence": [Any](),
+    ])
+    let item = try HubJSON.decoder().decode(DayDiary.Item.self, from: data)
+    let view = TimelineFoldedRow(count: 3, open: open, activity: item, times: .init(start: "11:06")) {}
+    return NSHostingView(rootView: view.frame(width: width)).fittingSize.height
+  }
+  for width in [CGFloat(380), TimelineReadingLayout.width] {
+    let short = try height("样张已送印。", width: width)
+    let long = try height(String(repeating: "样张已送印，封底仍需校色。", count: 8), width: width)
+    let open = try height("样张已送印。", width: width, open: true)
+    #expect(abs(short - long) < 1)
+    #expect(open < short)
+  }
+}

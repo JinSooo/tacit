@@ -19,9 +19,10 @@ public struct TimelineReadingGroup<Element> {
       let presence = current.presenceEnd(start)
       let last = max(presence, current.citedAnswer ?? start)
       let join = groups.lastIndex { group in
-        guard start.timeIntervalSince(group.lastPresence) <= gap else { return false }
         let previous = item(group.members.last!)
         let crossDay = (group.lastStart < day.start && start >= day.start) || (group.lastStart < day.end && start >= day.end)
+        if !crossDay, let key = current.readingGroup, !key.isEmpty, key == previous.readingGroup { return true }
+        guard start.timeIntervalSince(group.lastPresence) <= gap else { return false }
         return current.continues(previous, acrossMidnight: crossDay)
       }
       if let join {

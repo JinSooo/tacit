@@ -362,6 +362,7 @@ export class Projection {
     const { id, title, t_start, t_end, active_seconds, active_intervals, sources, apps, record_ids, project_id, quiet, kind } = item;
     const thread = (item as DraftItem).thread_id;
     const fields = { id, title, t_start, t_end, active_seconds, sources,
+      ...(item.reading_group && { reading_group: item.reading_group }),
       ...(quiet && { quiet }), ...(kind && { kind }),
       apps: apps?.map(({ source, app, name }) => ({ source, app, ...(typeof name === "string" ? { name } : {}) })),
       record_ids, devices: this.store.recordDevices(record_ids), project_id: project_id && this.projectReferenceVisible(project_id) ? project_id : null,
