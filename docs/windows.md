@@ -1,12 +1,12 @@
 English | [简体中文](zh/windows.md)
 
-# Tacit for Windows 0.5.3
+# Tacit for Windows 0.5.4
 
 ## Install and open Tacit
 
 You need Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime.
 
-1. Download `Tacit-0.5.3-setup.exe` from [GitHub Releases](https://github.com/JinSooo/tacit/releases/tag/windows-v0.5.3).
+1. Download `Tacit-0.5.4-setup.exe` from [GitHub Releases](https://github.com/JinSooo/tacit/releases/tag/windows-v0.5.4).
 2. Run the installer. It has no Windows code signature. If SmartScreen warns you, check that the file came from the Tacit release, then click **More info** and **Run anyway**.
 3. Open **Tacit** from Start. Tacit starts its local background service and opens the Timeline. Follow the **Setup checklist** if you want to set up summaries or connect an AI tool.
 
@@ -55,7 +55,7 @@ You can also open a merge-forwarded chat `.zip` from File Explorer using **Open 
 
 If you use 0.4.0 or 0.4.1, **back up your data and keys before upgrading**. Save any older screen text you need. Back up original recordings separately. After backing up, open **Settings › General**, click **Check for updates** and install over your existing copy.
 
-Version 0.5.3 clears screen text from your library and search index 48 hours after each activity ends. This also applies to existing records. The app name, title, URL and duration stay. This rule does not affect notes or transcripts. Avoid downgrading because older versions may be unable to read keys saved by 0.5.3.
+Since 0.5.3, Tacit clears screen text from your library and search index 48 hours after each activity ends. This also applies to existing records. The app name, title, URL and duration stay. This rule does not affect notes or transcripts. Avoid downgrading because older versions may be unable to read keys saved by 0.5.3 or later.
 
 If you keep recordings, [make a new key backup that includes the audio key](privacy-and-data.md#restore-original-recordings-on-another-windows-computer) after upgrading. The old master key alone cannot unlock recordings on a different computer.
 

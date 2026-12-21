@@ -1,14 +1,14 @@
-<!-- source: docs/windows.md @ 1dcdd2046ce0b3cd332c34cf86376bdf6d78eb2c -->
+<!-- source: docs/windows.md @ 89c1eae975ed66f6c92d652861bb02629038bd32 -->
 
 [English](../windows.md) | 简体中文
 
-# Windows 版 Tacit 0.5.3
+# Windows 版 Tacit 0.5.4
 
 ## 安装和打开
 
 需要 x64 版 Windows 10 或 11，以及 Microsoft Edge WebView2 运行时。
 
-1. 从 [GitHub 发布页](https://github.com/JinSooo/tacit/releases/tag/windows-v0.5.3) 下载 `Tacit-0.5.3-setup.exe`。
+1. 从 [GitHub 发布页](https://github.com/JinSooo/tacit/releases/tag/windows-v0.5.4) 下载 `Tacit-0.5.4-setup.exe`。
 2. 运行安装包。安装包没有 Windows 代码签名。如果 SmartScreen 弹出提示，确认文件来自 Tacit 发布页，再点 **更多信息** 和 **仍要运行**。
 3. 从开始菜单打开 **Tacit**。Tacit 会启动本机后台并打开时间线。想设置整理模型或连接 AI 工具，可以跟着 **准备清单** 操作。
 
@@ -57,7 +57,7 @@
 
 如果你用的是 0.4.0 或 0.4.1，**升级前先备份数据和密钥**，把需要保留的旧屏幕文字另存一份。原始录音也要单独备份。备份后，打开 **设置 › 通用**，点 **检查更新**，直接覆盖安装。
 
-0.5.3 会在活动结束 48 小时后清除记录库和搜索索引里的屏幕正文，已有记录也适用。应用名、标题、网址和时长保留。笔记和转写不受这条规则影响。旧版本可能无法读取 0.5.3 保存的密钥，升级后请勿降级。
+从 0.5.3 起，Tacit 会在活动结束 48 小时后清除记录库和搜索索引里的屏幕正文，已有记录也适用。应用名、标题、网址和时长保留。笔记和转写不受这条规则影响。旧版本可能无法读取 0.5.3 及后续版本保存的密钥，升级后请勿降级。
 
 如果你保留了录音，升级后请[重新备份包含录音密钥的完整密钥](privacy-and-data.md#在另一台-windows-电脑上恢复原始录音)。只靠旧版根密钥，换电脑后无法解开录音。
 

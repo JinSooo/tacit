@@ -10,10 +10,12 @@ On Mac and Windows, the timeline opens in **Simple**. To see **Detailed**, click
 
 ### Simple view
 
-Simple view is a chronological reading list of your day:
+Simple view shows the day’s activities, most recent first.
 
 - Click the date at the top to open a month calendar. Days with records have a dot underneath. Once a day is over and Tacit has written its **Day overview**, it appears below the date. It covers up to four main topics across work, chats, and conversations in two to four sentences.
-- **Activities along the timeline**: Each row represents one continuous activity with its start and end times, title, one- or two-sentence summary, and up to three source icons representing the records actually cited. When a day spans multiple projects, the project name appears inline.
+- **Activity rows** show start and end times, a title, up to two lines of text and up to three source icons. When a day spans multiple projects, the project name appears inline. Waiting for a reply doesn’t move an activity higher in the list. Click a group of minor items to see its individual entries.
+- **AI conversations** show the latest progress in one row when segments of the same thread are no more than 30 minutes apart. Click the row to read each segment in order.
+- **After midnight**, you can still read a continuous conversation on the day it started. Click **From yesterday** on the next day to open it there. Daily totals stay the same.
 - **Expand in place**: Click any activity to expand its original records inline. Primary records (AI sessions, chats, recordings, manual notes) appear first, and on Mac, Windows, and Android a chat reads as one conversation; screen, screen text, and browser records fold into a single expandable row at the bottom.
 - **Add a note** by pressing `⌘N` on Mac or `Ctrl+N` on Windows. Click the time and type `0930`, `9:30` or `09:30`. Use the up and down arrows to adjust hours or minutes. Choose **Add end time** for an activity that lasted a while.
 - **Drafts vs. polished activities**: New records appear as draft activities immediately with a **hollow dot** and no model call, showing the most informative quote from the segment. Once an activity has been quiet for 30 minutes, Tacit can polish its title and summary in place on the next eligible pass and replaces the hollow dot with a solid dot.

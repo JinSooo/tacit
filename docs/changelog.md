@@ -505,6 +505,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Windows
 
+### 0.5.4 (2026-12-21)
+
+- In Simple view, a conversation that continues past midnight stays together on the day it started. Click **From yesterday** on the next day to read it there too.
+- Segments from the same AI thread now share one row when they’re no more than 30 minutes apart. The row shows the latest progress. Expand it to read the segments in order and open their original records.
+- The most recent activity comes first. Waiting for a reply doesn’t move an item up the list. Previews take up at most two lines, and folded minor items show just a count.
+- When an AI tool opens an older search result, Tacit tells it if the text has since been corrected and how to read the correction.
+
 ### 0.5.3 (2026-12-20)
 
 **Before upgrading from 0.4.0 or 0.4.1, back up your data and keys.** Save original recordings separately. Copy any older screen text you need to keep. Tacit now removes screen text from the database and search index 48 hours after each activity ends. This applies to existing records, too. App names, titles, URLs and durations remain available. Notes and transcripts are unaffected.
