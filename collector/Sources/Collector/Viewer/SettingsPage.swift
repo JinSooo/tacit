@@ -767,6 +767,7 @@ enum KeyBackup {
       let p = Process(), out = Pipe()
       p.executableURL = URL(fileURLWithPath: config.bun)
       p.arguments = ["\(repo)/hub/src/cli.ts", "keys", "export"]
+      p.environment = ProcessInfo.processInfo.environment.merging(["RA_DATA_DIR": config.dataDir.path]) { _, current in current }
       p.standardOutput = out; p.standardError = FileHandle.nullDevice
       do { try p.run() } catch { return (-1, "") }
       let data = out.fileHandleForReading.readDataToEndOfFile()

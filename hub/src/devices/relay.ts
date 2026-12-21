@@ -6,12 +6,14 @@ import type { RelayKeyStorage } from "../keys.ts";
 import { base64url, object, WireError } from "./envelope.ts";
 import { auditSecurity } from "../security-audit.ts";
 import { deviceAccess } from "./store.ts";
+import { SyncGrants } from "./sync-grants.ts";
 import { Projection } from "./projection.ts";
 import { projectionHead, projectionInvalidationSince, pruneProjection, relayProjectionBytes } from "./projection-store.ts";
 import { dayMs, relayConfig, type Mailbox, type RelayRequest, type Space } from "./relay-store.ts";
 import { proxiedFetch, proxyRouteFor, type ProxyRoute } from "../net/system-proxy.ts";
 import { isDatabaseBusy } from "../db-busy.ts";
 
+export const officialSyncURL = "https://sync.tacit.jinso.top";
 const tickMs = 5_000;
 // A working relay on a slow link can take longer than one scheduler tick to reply.
 const controlTimeoutMs = 20_000;
@@ -102,6 +104,7 @@ const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
 export class RelayService {
   private readonly sql: HubDB["db"];
+  private readonly sync: SyncGrants;
   private readonly shutdown = new AbortController();
   private serial: Promise<unknown> = Promise.resolve();
   private timer?: ReturnType<typeof setInterval>;
@@ -112,8 +115,8 @@ export class RelayService {
   private readonly lastPoll = new Map<string, number>();
   private readonly lastInventory = new Map<string, number>();
   private readonly hints = new Map<string, Set<string>>();
-  /** 信箱回 429（请求次数用完）后，这个空间暂停到 until，期间不发任何请求。 */
-  private readonly backoff = new Map<string, { until: number; delay: number }>();
+  /** Only a 429 on the grant endpoint itself can delay permission changes. */
+  private readonly backoff = new Map<string, { until: number; delay: number; grants: boolean }>();
   private readonly networkBackoff = new Map<string, NetworkBackoff>();
   private readonly proxyRoutes = new Map<string, { route: ProxyRoute; changed: boolean }>();
   private readonly lastProbe = new Map<string, number>();
@@ -122,11 +125,15 @@ export class RelayService {
   private usageDirty = false;
   private purpose?: RelayUsageKind;
   private maintenance?: Promise<void>;
+  private retryDefaultAt = 0;
 
   constructor(private readonly hub: HubDB, private readonly keys: RelayKeyStorage, private readonly clock: () => number,
               private readonly receive: Receive, private readonly seal: Seal,
-              private readonly phoneReady: (id: string) => boolean = () => false) {
+              private readonly phoneReady: (id: string) => boolean = () => false,
+              private readonly defaultSyncURL?: string) {
     this.sql = hub.db;
+    this.sync = new SyncGrants(this.sql, this.clock, this.seal, (space, data) =>
+      this.send(space, this.token(space), "PUT", "/sync/grants", data));
   }
 
   run<T>(job: () => T | Promise<T>): Promise<T> {
@@ -165,6 +172,36 @@ export class RelayService {
     return this.sql.prepare<[], Space>("SELECT * FROM relay_spaces WHERE state='current'").get();
   }
 
+  // Called in the pairing transaction, before inserting the new device. An
+  // existing direct-only group must not start uploading on an upgrade.
+  firstPairing() {
+    if (!this.defaultSyncURL) return;
+    this.sql.prepare(`INSERT OR IGNORE INTO distill_state(k,v)
+      SELECT 'relay_default','pending'
+      WHERE NOT EXISTS (SELECT 1 FROM devices WHERE local_only=0 AND role<>'agent')
+        AND NOT EXISTS (SELECT 1 FROM security_audit WHERE action='relay.change' AND ok=1 AND detail_code='off')`).run();
+  }
+
+  private needsDefault(current: Space | undefined) {
+    if (!this.defaultSyncURL) return false;
+    if (current ? this.sync.enabled(current.space) :
+        !this.sql.prepare("SELECT 1 FROM distill_state WHERE k='relay_default' AND v='pending'").get()) return false;
+    return !!this.sql.prepare("SELECT 1 FROM devices WHERE local_only=0 AND role<>'agent'").get();
+  }
+
+  private async enableDefault() {
+    if (!this.defaultSyncURL || this.clock() < this.retryDefaultAt || !this.needsDefault(this.current())) return;
+    try {
+      await this.configure(this.defaultSyncURL);
+    } catch (error) {
+      // configure() also wakes maintenance to clean up any staging space.
+      // Keep the old route usable, and never loop on failed provisioning.
+      const wait = error instanceof RelayHTTPError ? error.retryAfterMs : undefined;
+      this.retryDefaultAt = this.clock() + Math.max(pollMs, wait ?? 0);
+      if (!this.shutdown.signal.aborted) logFailure("relay.default", error);
+    }
+  }
+
   private boxes(space: string) {
     return this.sql.prepare<[string], Mailbox>("SELECT * FROM relay_mailboxes WHERE space=?").all(space);
   }
@@ -175,7 +212,18 @@ export class RelayService {
     const box = this.sql.prepare<[string, string], Mailbox>(
       "SELECT * FROM relay_mailboxes WHERE space=? AND device=? AND state='active'",
     ).get(space.space, device);
-    return box ? relayConfig(space, box) : null;
+    return box ? relayConfig(space, box, this.sync.enabled(space.space)) : null;
+  }
+
+  async refreshSync() {
+    const space = this.current();
+    if (!space) return;
+    try { await this.sync.refresh(space); }
+    catch (error) {
+      this.kick(true);
+      logFailure("relay.sync.grants", error);
+      throw new WireError(503, "本机权限已更改，尚未同步到信箱，请联网后再试");
+    }
   }
 
   status() {
@@ -193,6 +241,8 @@ export class RelayService {
     const usage = current ? this.loadUsage(current.space) : null;
     return {
       mode: current ? "custom" as const : "off" as const,
+      ...(this.needsDefault(current) ? { sync_pending: true } : {}),
+      ...(current && this.sync.enabled(current.space) ? { sync: true } : {}),
       usage: usage && { day: usage.day, requests: usage.requests, by_kind: { ...usage.by_kind },
         limited_at: usage.limited_at, requests_before_limit: usage.requests_before_limit },
       ...(current ? describe(current) : {
@@ -211,8 +261,9 @@ export class RelayService {
     try {
       const input = object(await readJSON());
       if (test) return reply(await this.hello(relayURL(input?.url)));
-      if (input?.mode !== "off" && input?.mode !== "custom") throw new WireError(400, "信箱模式无效");
-      const url = input.mode === "off" ? null : relayURL(input.url);
+      if (input?.mode !== "sync" && input?.mode !== "off") throw new WireError(400, "信箱模式无效");
+      const url = input.mode === "off" ? null : input.url === undefined ? officialSyncURL : relayURL(input.url);
+      if (url === officialSyncURL && input.code !== undefined) throw new WireError(400, "官方同步不需要开通码");
       if (url !== null && input.code !== undefined && typeof input.code !== "string") throw new WireError(400, "开通码无效");
       const configure = async () => {
         try { await this.configure(url, url === null ? undefined : input.code as string | undefined, actor?.device); }
@@ -272,7 +323,8 @@ export class RelayService {
       typeof limits[key] === "number" && Number.isSafeInteger(limits[key]) && limits[key] > 0)) {
       throw new WireError(400, "地址不是 Tacit 信箱");
     }
-    return { tacit_relay: 1, limits: {
+    if (hello.tacit_sync !== 1) throw new WireError(400, "此信箱不支持 Tacit Sync");
+    return { tacit_relay: 1, tacit_sync: 1, limits: {
       space_bytes: limits.space_bytes, message_bytes: limits.message_bytes, retention_days: limits.retention_days,
     } };
   }
@@ -389,14 +441,15 @@ export class RelayService {
   }
 
   async spaceRequest(space: Space, token: string, method: string, path: string, body?: unknown) {
-    // 限流约束所有请求。网络退避由后台轮询和监听入口处理，用户主动操作仍可尝试。
-    if (this.pausedUntil(space.space)) throw new RelayHTTPError(429);
+    // Permission changes must still reach the service if an ordinary mailbox is rate-limited.
+    const grants = path === "/sync/grants";
+    if (this.pausedUntil(space.space) && (!grants || this.backoff.get(space.space)?.grants)) throw new RelayHTTPError(429);
     if (space.state === "current") this.countRequest(space.space, this.requestKind(space, method, path));
     try {
       const timeout = /\/messages\/[^/?]+$/.test(path) ? messageTimeoutMs : controlTimeoutMs;
       const response = await this.request(`${space.url}/v1/spaces/${space.space}${path}`, method, token, body, timeout, space.space);
       this.connected.set(space.space, true);
-      this.backoff.delete(space.space);
+      if (!grants) this.backoff.delete(space.space);
       return response;
     } catch (error) {
       this.connected.set(space.space, error instanceof RelayHTTPError && ![401, 403].includes(error.status));
@@ -410,7 +463,7 @@ export class RelayService {
         // 从 1 分钟起翻倍，最多 1 小时；信箱给了 Retry-After 时按它等，最多 6 小时。
         const delay = Math.min(Math.max(60_000, (this.backoff.get(space.space)?.delay ?? 30_000) * 2), 60 * 60_000);
         const wait = Math.max(delay, Math.min(error.retryAfterMs ?? 0, 6 * 60 * 60_000));
-        this.backoff.set(space.space, { until: this.clock() + wait, delay });
+        this.backoff.set(space.space, { until: this.clock() + wait, delay, grants });
       }
       if (error instanceof RelayNetworkError) this.networkFailed(space.space, error.code);
       throw error;
@@ -446,7 +499,7 @@ export class RelayService {
   private async configure(url: string | null, code?: string, actor?: string) {
     const old = this.current();
     if (url !== null) await this.hello(url);
-    if ((old?.url ?? null) === url) return;
+    if (old?.url === url && this.sync.enabled(old.space)) return;
     const devices = this.sql.prepare<[], { id: string; public_key: Buffer }>("SELECT id, public_key FROM devices WHERE local_only=0 AND role<>'agent'").all();
     let next: Space | null = null;
     const configs = new Map<string, ReturnType<typeof relayConfig>>();
@@ -465,7 +518,8 @@ export class RelayService {
           throw error;
         }
         next = this.sql.prepare<[string], Space>("SELECT * FROM relay_spaces WHERE space=?").get(id)!;
-        for (const device of devices) configs.set(device.id, relayConfig(next, await this.provision(next, device.id)));
+        for (const device of devices) configs.set(device.id, relayConfig(next, await this.provision(next, device.id), true));
+        await this.sync.refresh(next, "enable");
       }
       const moves: { box: Mailbox; id: string; body: string }[] = [];
       if (old) {
@@ -478,6 +532,7 @@ export class RelayService {
           moves.push({ box, id, body: JSON.stringify(body) });
         }
       }
+      if (old) await this.sync.refresh(old, "retire");
       const deadline = this.clock() + 7 * dayMs;
       this.sql.transaction(() => {
         if (old) this.sql.prepare("UPDATE relay_spaces SET state='retiring', retire_at=? WHERE space=?").run(deadline, old.space);
@@ -485,7 +540,8 @@ export class RelayService {
           this.sql.prepare("UPDATE relay_spaces SET state='current' WHERE space=?").run(next.space);
           this.sql.prepare("UPDATE relay_mailboxes SET state='active' WHERE space=?").run(next.space);
         }
-        auditSecurity(this.sql, "relay.change", { actor, code: next ? "custom" : "off", now: this.clock() });
+        this.sql.prepare("INSERT OR REPLACE INTO distill_state(k,v) VALUES ('relay_default',?)").run(next ? "configured" : "off");
+        auditSecurity(this.sql, "relay.change", { actor, code: next ? "sync" : "off", now: this.clock() });
         for (const { box, id, body } of moves) {
           this.sql.prepare("UPDATE relay_mailboxes SET move_id=?, move_body=? WHERE space=? AND up=?")
             .run(id, body, box.space, box.up);
@@ -531,7 +587,7 @@ export class RelayService {
     const space = this.current();
     if (!space) return null;
     const box = await this.provision(space, device);
-    return { box, relay: relayConfig(space, box) };
+    return { box, relay: relayConfig(space, box, this.sync.enabled(space.space)) };
   }
 
   setState(box: Pick<Mailbox, "space" | "up">, state: Mailbox["state"]) {
@@ -665,6 +721,7 @@ export class RelayService {
   }
 
   private async round(full: boolean, hints: Map<string, Set<string>>) {
+    await this.enableDefault();
     const now = this.clock();
     if (now - this.lastPrune >= pollMs) {
       this.sql.prepare("DELETE FROM device_nonces WHERE seen_at<?").run(now - 31 * dayMs);
@@ -677,6 +734,17 @@ export class RelayService {
     for (const space of spaces) {
       if (this.shutdown.signal.aborted) return;
       const id = space.space;
+      if ((this.networkBackoff.get(id)?.until ?? 0) > now) continue;
+      // A privacy withdrawal also invalidates temporary copies. It must
+      // reach the grant endpoint even when mailbox polling is paused.
+      if (space.state === "current" && !(this.pausedUntil(id) && this.backoff.get(id)?.grants)) {
+        try { await this.sync.refresh(space); }
+        catch (error) {
+          if (this.shutdown.signal.aborted) return;
+          if (!(error instanceof RelayNetworkError)) logFailure("relay.sync.grants", error);
+          // The independent ordinary mailbox can still have records to deliver.
+        }
+      }
       if (this.requestPaused(id)) continue;
       const notify = hints.get(id);
       const networkRetryAt = this.networkBackoff.get(id)?.until;
@@ -832,6 +900,7 @@ export class RelayService {
       this.sql.prepare("DELETE FROM relay_receipts WHERE space=?").run(id);
       this.sql.prepare("DELETE FROM relay_mailboxes WHERE space=?").run(id);
       this.sql.prepare("DELETE FROM relay_spaces WHERE space=?").run(id);
+      this.sync.forget(id);
     }).immediate();
     this.connected.delete(id);
     this.lastPoll.delete(id);

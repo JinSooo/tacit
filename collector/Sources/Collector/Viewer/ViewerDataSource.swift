@@ -30,6 +30,7 @@ protocol ViewerDataSource: Sendable {
   func timelineDay(for record: HistoryRecord) async throws -> Date
   func recordSources(from: String, to: String) async throws -> [String]
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage
+  func localSyncSearch(_ query: HubAPI.RecordQuery) async throws -> RecordPage?
   func day(_ day: Date) async throws -> [HistoryRecord]
   func record(_ id: String) async throws -> RecordDetail
   func recordsByIDs(_ ids: [String]) async throws -> [HistoryRecord]
@@ -41,6 +42,7 @@ protocol ViewerDataSource: Sendable {
 }
 
 extension ViewerDataSource {
+  func localSyncSearch(_ query: HubAPI.RecordQuery) async throws -> RecordPage? { nil }
   func recordSources(from: String, to: String) async throws -> [String] { [] }
   func decisionHistory(_ request: DecisionHistoryRequest) async throws -> DecisionHistoryResponse {
     DecisionHistoryResponse(factIds: [], history: nil, record: nil)
@@ -412,8 +414,14 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
     return try HubJSON.decoder().decode(RecordSources.self, from: payload.bodyData).sources
   }
 
+  func localSyncSearch(_ query: HubAPI.RecordQuery) async throws -> RecordPage? {
+    try await sync.localSyncSearch(query.deviceParameters(cursor: nil))
+  }
+
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage {
     var params = query.deviceParameters(cursor: cursor)
+    if query.includeSyncPreviews, cursor?.hasPrefix("offline.") == true,
+       let local = try await sync.localSyncSearch(params) { return local }
     if await privateReadAllowed() { params["include_private"] = .bool(true) }
 
     // 开放区间（无上界）或覆盖当前时刻的查询不走 10 分钟 LRU，避免菜单栏和当天详细档滞后。
@@ -424,7 +432,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
       useCache = false
     }
 
-    return try await sync.recordPage(params, useCache: useCache)
+    return try await sync.recordPage(params, useCache: useCache, includeSync: query.includeSyncPreviews)
   }
 
   func day(_ day: Date) async throws -> [HistoryRecord] {
@@ -432,6 +440,7 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
   }
 
   func record(_ id: String) async throws -> RecordDetail {
+    if let local = try await sync.localSyncRecord(id) { return try decodeRecord(id, local) }
     let result = try await sync.getRecords(ids: [id], includeCorrections: true, includePrivate: await privateReadAllowed())
     return try decodeRecord(id, result)
   }
@@ -918,12 +927,16 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
       let sync = active?.sync
       active = nil
       publishSync()
-      sync?.cache.retire()
       sync?.rawCache.retire()
       let result = Result {
-        let removed = try ProjectionCache.clearLocalCache(in: remoteAccess.dataDirectory, widgetSnapshotURL: widgetSnapshotURL)
+        defer { sync?.cache.retire() }
+        let keptWatermarks = try sync?.cache.retireClearingSyncText() ?? false
+        if !keptWatermarks { sync?.cache.retire() }
+        let removed = try ProjectionCache.clearLocalCache(in: remoteAccess.dataDirectory, widgetSnapshotURL: widgetSnapshotURL,
+                                                          keepDatabase: keptWatermarks)
         // Closing the last SQLite handle may already have removed its sidecars.
-        return max(removed, (try? before.get()) ?? 0)
+        let remaining = keptWatermarks ? try ProjectionCache.reclaimableBytes(in: remoteAccess.dataDirectory, widgetSnapshotURL: widgetSnapshotURL) : 0
+        return max(removed, ((try? before.get()) ?? 0) - remaining)
       }
       return (result, sync, true)
     }
@@ -1249,6 +1262,10 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
 
   func recordSources(from: String, to: String) async throws -> [String] {
     try await route({ try await $0.recordSources(from: from, to: to) }, fallback: { try await $0.recordSources(from: from, to: to) })
+  }
+
+  func localSyncSearch(_ query: HubAPI.RecordQuery) async throws -> RecordPage? {
+    try await route({ try await $0.localSyncSearch(query) }, fallback: { _ in nil })
   }
 
   func records(_ query: HubAPI.RecordQuery, cursor: String?) async throws -> RecordPage {

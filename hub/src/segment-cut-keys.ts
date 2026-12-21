@@ -4,6 +4,13 @@ import { openSecretStore, type SecretStore } from "./secrets/index.ts";
 import type { CutKeys } from "./segment-cut-marks.ts";
 import { check } from "./segment-cut-range.ts";
 
+// A verified desktop restore keeps the original fingerprint namespace when the
+// destination creates its own pairing identity. Never copy a device signing key.
+export function cutIdentity(db: HubDB["db"]): string | undefined {
+  return db.prepare<[], { id: string }>(`SELECT json_extract(v,'$') id FROM distill_state
+    WHERE k IN ('cut_ledger_hub','device_hub_id') ORDER BY k='cut_ledger_hub' DESC LIMIT 1`).get()?.id;
+}
+
 // The hub identity may be bound for the first time after server startup.
 // Never regenerate a missing key for an existing plan or fingerprint ledger.
 export function segmentCutKeys(db: HubDB, dataDir: string, env: NodeJS.ProcessEnv) {
@@ -21,8 +28,7 @@ export function segmentCutKeys(db: HubDB, dataDir: string, env: NodeJS.ProcessEn
   };
   const keys: CutKeys = {
     get hub() {
-      const id = db.db.prepare<[], { id: string }>(
-        "SELECT json_extract(v,'$') id FROM distill_state WHERE k='device_hub_id'").get()?.id;
+      const id = cutIdentity(db.db);
       check(id);
       return id;
     },

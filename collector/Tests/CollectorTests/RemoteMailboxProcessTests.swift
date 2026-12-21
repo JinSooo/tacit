@@ -1,5 +1,5 @@
 import AudioStore
-import CollectorCore
+@testable import CollectorCore
 import CryptoKit
 import Foundation
 import Testing
@@ -111,7 +111,7 @@ private final class FixtureKeys: @unchecked Sendable {
       if (!response.ok) throw Error(path + " returned " + response.status);
       return await response.json();
     }
-    await admin("/v1/settings/relay", "PUT", { mode: "custom", url: "\(relay.absoluteString)" });
+    await admin("/v1/settings/relay", "PUT", { mode: "sync", url: "\(relay.absoluteString)" });
     const pairing = await admin("/v1/settings/devices/pairing", "POST", { role: "admin" });
     const store = new DistillStore(ctx.db);
     store.upsertProject({ id: "p-fixture-relay", name: "Synthetic project", keys: { repos: [], hosts: [], chats: [] }, confirmed: 1, brief: "Synthetic projection" });
@@ -157,8 +157,7 @@ private final class FixtureKeys: @unchecked Sendable {
   try FileManager.default.createDirectory(at: remote, withIntermediateDirectories: true)
   let link = try RemoteDeviceLink(identity: identity, deviceID: pairing.deviceID, addresses: [])
   try PrivateFile.write(JSONEncoder().encode(link), to: remote.appendingPathComponent("collector-link.json"))
-  struct RelayMetadata: Codable { let url: String; let space: String; let up: String; let down: String }
-  try PrivateFile.write(JSONEncoder().encode(RelayMetadata(url: mailbox.url, space: mailbox.space, up: mailbox.up, down: mailbox.down)),
+  try PrivateFile.write(JSONEncoder().encode(RemoteDeviceLink.Relay(mailbox)),
     to: remote.appendingPathComponent("relay.json"))
   let preparing = HubBinding(generation: 0, target: .remote, phase: .preparing, remote: identity)
   let committed = HubBinding(generation: 1, target: .remote, phase: .committed, remote: identity)
@@ -501,9 +500,13 @@ private final class FixtureKeys: @unchecked Sendable {
   try Data(isolated.id.utf8).write(to: temporary.appendingPathComponent("oversize-capture"))
   collector.enqueue([isolated])
   try await waitFor("413 capture isolated while history may continue") {
-    collector.flush()
     let limits = try await reconnectedSession.captureBatchLimits()
-    guard limits.requiresDirect.contains(isolated.id) else { return false }
+    // Once the 413 has been recorded, another flush starts a new in-flight
+    // upload check and races the idle check in mayImportHistory.
+    guard limits.requiresDirect.contains(isolated.id) else {
+      collector.flush()
+      return false
+    }
     return await collector.mayImportHistory(on: reconnected.route)
   }
   #expect(collector.pendingCount == 1)

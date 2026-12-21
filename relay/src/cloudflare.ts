@@ -13,8 +13,8 @@ interface DOStorage {
 }
 interface DOState {
   storage: DOStorage;
-  acceptWebSocket(ws: WebSocket): void;
-  getWebSockets(): WebSocket[];
+  acceptWebSocket(ws: WebSocket, tags: string[]): void;
+  getWebSockets(tag: string): WebSocket[];
 }
 interface DOStub { fetch(request: Request | string, init?: RequestInit): Promise<Response> }
 interface DONamespace { idFromName(name: string): unknown; get(id: unknown): DOStub }
@@ -40,7 +40,16 @@ const SWEEP_MS = 6 * 3_600_000;
 export class RelaySpace {
   private readonly store: SpaceStore;
   constructor(private readonly state: DOState, env: Env) {
-    this.store = new SpaceStore(doSql(state.storage), limitsFrom(envStrings(env)));
+    this.store = new SpaceStore(doSql(state.storage), limitsFrom(envStrings(env)), Date.now, generation => {
+      // A grant reset wakes the old subscribers once. Only sockets in the
+      // current generation can observe subsequent writes. No payloads here.
+      for (const ws of state.getWebSockets(generation ? "sync:" + generation : "sync")) {
+        try {
+          ws.send("sync");
+          ws.close(1000);
+        } catch { /* the client will rescan after reconnecting */ }
+      }
+    });
   }
 
   private async schedule() {
@@ -50,8 +59,8 @@ export class RelaySpace {
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     try {
-      await this.schedule();
       if (url.pathname === "/internal/create") {
+        await this.schedule();
         const { space } = await request.json() as { space: string };
         if (this.store.exists(space)) throw new RelayError(409, "空间已存在");
         return json({ space, token: await this.store.createSpace(space) }, 201);
@@ -62,12 +71,22 @@ export class RelaySpace {
         await authorizeWatch(request, this.store, route);
         if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new RelayError(400, "需要 WebSocket");
         const pair = new WebSocketPair();
-        this.state.acceptWebSocket(pair[1]);
+        this.state.acceptWebSocket(pair[1], ["hub"]);
+        return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
+      }
+      if (route.rest.join("/") === "sync/watch" && request.method === "GET") {
+        if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") throw new RelayError(400, "需要 WebSocket");
+        const scope = await this.store.authorize(route.space, request.headers.get("authorization"));
+        const { generation, pending } = this.store.sync.watch(route.space, scope, url.searchParams.get("generation"));
+        if (this.state.getWebSockets("sync").length >= 128) throw new RelayError(429, "等待中的连接过多");
+        const pair = new WebSocketPair();
+        this.state.acceptWebSocket(pair[1], ["sync", "sync:" + generation]);
+        pair[1].send(pending ? "sync" : "ready");
         return new Response(null, { status: 101, webSocket: pair[0] } as ResponseInit);
       }
       return await handleSpace(request, this.store, route, box => {
         const note = JSON.stringify({ box });
-        for (const ws of this.state.getWebSockets()) { try { ws.send(note); } catch { /* 连接已断 */ } }
+        for (const ws of this.state.getWebSockets("hub")) { try { ws.send(note); } catch { /* 连接已断 */ } }
       });
     } catch (error) {
       return failure(error);
@@ -76,7 +95,9 @@ export class RelaySpace {
 
   async alarm() {
     this.store.sweep();
-    await this.state.storage.setAlarm(Date.now() + SWEEP_MS);
+    if (this.state.storage.sql.exec("SELECT 1 FROM spaces LIMIT 1").toArray().length) {
+      await this.state.storage.setAlarm(Date.now() + SWEEP_MS);
+    }
   }
 
   webSocketMessage() { /* 只下行通知 */ }

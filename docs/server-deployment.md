@@ -124,7 +124,7 @@ Without `--address`, the Invite link contains the address seen inside the contai
 
 The command prints a single-use Invite link that starts with `tacit://pair?d=...`. An `admin` invitation expires after 5 minutes. `collect` and `view` invitations expire after 10 minutes. On the Mac, open **Settings › Devices › Use invite link**, paste the link and follow the setup prompts. That Mac becomes an Admin device.
 
-To set up or include a Relay mailbox in the invitation, add `--relay`.
+Official Tacit Sync starts after the first successful pairing. To use self-hosted Tacit Sync from the first invitation, pass the compatible server address with `--relay`.
 
 ```bash
 docker exec -it tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824 --relay https://relay.example.com

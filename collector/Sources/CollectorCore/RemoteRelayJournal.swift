@@ -63,6 +63,7 @@ public struct RemoteRelayJournal: Codable, Sendable {
   var configured = false
   var lastSuccessfulOrigin: URL?
   var active: RemoteRelayMailbox?
+  var syncEnabled: Bool?
   var retired: [Retirement] = []
   var disabled: [RemoteRelayMailbox] = []
   var retryDelays: [String: RetryDelay]?

@@ -9,6 +9,7 @@ pub mod projection;
 pub mod session;
 pub mod switch;
 mod switch_checkpoint;
+mod sync_text;
 #[cfg(test)]
 mod interop_tests;
 

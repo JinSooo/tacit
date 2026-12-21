@@ -450,6 +450,7 @@ pub(crate) mod test_support {
             .await;
             let (keys, device) = (DeviceKeyPair::generate(), DeviceKeyPair::generate());
             let relay_link = RelayCredentials {
+                sync: false,
                 url: format!("http://127.0.0.1:{port}"), space: "space".into(), up: "up".into(), down: "down".into(), token: "fixture".into(),
             };
             let link = RemoteDeviceLink {

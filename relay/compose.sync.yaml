@@ -1,0 +1,23 @@
+# Dedicated sync service. Terminate HTTPS on the same host. The reverse
+# proxy must overwrite X-Real-IP and allow 20 s long polls and WebSockets.
+name: tacit-sync
+services:
+  sync:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8788:8787"
+    environment:
+      TACIT_RELAY_IP_HEADER: X-Real-IP
+    volumes:
+      - sync-data:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "bun", "-e", "const r=await fetch('http://127.0.0.1:8787/v1/hello'); if(!r.ok||(await r.json()).tacit_sync!==1)process.exit(1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  sync-data:

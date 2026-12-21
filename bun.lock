@@ -10,6 +10,7 @@
         "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
         "ajv": "^8.20.0",
         "ajv-formats": "^3.0.1",
+        "aws4fetch": "1.0.20",
         "better-sqlite3-multiple-ciphers": "^13.0.3",
         "quickjs-emscripten-core": "0.32.0",
         "react": "^19.3.1",
@@ -124,6 +125,8 @@
     "ajv": ["ajv@8.20.0", "", { "dependencies": { "fast-deep-equal": "^3.1.3", "fast-uri": "^3.0.1", "json-schema-traverse": "^1.0.0", "require-from-string": "^2.0.2" } }, "sha512-Thbli+OlOj+iMPYFBVBfJ3OmCAnaSyNn4M1vz9T6Gka5Jt9ba/HIR56joy65tY6kx/FCF5VXNB819Y7/GUrBGA=="],
 
     "ajv-formats": ["ajv-formats@3.0.1", "", { "dependencies": { "ajv": "^8.0.0" } }, "sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ=="],
+
+    "aws4fetch": ["aws4fetch@1.0.20", "", {}, "sha512-/djoAN709iY65ETD6LKCtyyEI04XIBP5xVvfmNxsEP0uJB5tyaGBztSryRr4HqMStr9R06PisQE7m9zDTXKu6g=="],
 
     "better-sqlite3-multiple-ciphers": ["better-sqlite3-multiple-ciphers@13.0.3", "", { "dependencies": { "node-addon-api": "^8.0.0" } }, "sha512-UYabM82r1J84TLWc/SszoHs6XopWpl/2HCg3Nui1JUaFXg/VLswzkPowYiRhK/4CftI8dgtikwyZQecMldrGxQ=="],
 

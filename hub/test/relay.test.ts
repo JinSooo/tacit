@@ -16,7 +16,9 @@ import type { ProjectionPage } from "../src/devices/projection.ts";
 import { dayMs, type RelayConfig } from "../src/devices/relay-store.ts";
 import { updateDeviceRole } from "../src/devices/store.ts";
 import { startServer } from "../src/server.ts";
-import { suite } from "../src/devices/envelope.ts";
+import { responseSealer, suite } from "../src/devices/envelope.ts";
+import syncText from "../../schema/fixtures/sync-text.json";
+import { syncFixture } from "./generate-sync-fixture.ts";
 import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
 import localAudio from "../../schema/fixtures/device-local-audio.json";
 import localConversations from "../../schema/fixtures/device-local-conversation.json";
@@ -25,7 +27,7 @@ import { fixture, seedVoiceprint, setup, removeProjectionSchema } from "./helper
 const path = "/v1/settings/relay";
 const id = () => randomBytes(16).toString("base64url");
 
-async function hubFixture(restart?: () => void, ports?: { local: number; lan: number }, settings?: Partial<SettingsDeps>) {
+async function hubFixture(restart?: () => void, ports?: { local: number; lan: number }, settings?: Partial<SettingsDeps>, defaultSyncURL?: string) {
   const ctx = setup();
   const probe = Bun.serve({ hostname: "0.0.0.0", port: ports?.lan ?? 0, fetch: () => new Response() });
   const lanPort = probe.port!;
@@ -37,7 +39,7 @@ async function hubFixture(restart?: () => void, ports?: { local: number; lan: nu
   const options = {
     db: ctx.db, token: ctx.config.token, agentToken: "fixture-agent-token", port: ports?.local ?? 0, settings: { dataDir: ctx.dir, restart, probePort: async () => {}, ...settings },
     deviceDeps: {
-      name: "测试中枢", addresses: () => ["192.0.2.2"], now: () => now,
+      defaultSyncURL, name: "测试中枢", addresses: () => ["192.0.2.2"], now: () => now,
       keys: { read: () => key, write: (value: string) => { key = value; } },
       relayKeys: {
         read: (space: string) => credentials.get(space) ?? null,
@@ -74,7 +76,7 @@ async function hubFixture(restart?: () => void, ports?: { local: number; lan: nu
     advance(ms: number) { now += ms; },
     time: () => new Date(now).toISOString(),
     async stop() { await server.stop(true); },
-    start() { server = startServer(options); },
+    start(url = options.deviceDeps.defaultSyncURL) { options.deviceDeps.defaultSyncURL = url; server = startServer(options); },
     async dispose() { await server.stop(true); ctx.cleanup(); },
   };
 }
@@ -156,9 +158,9 @@ async function reply<T>(phone: DeviceClient, relay: RelayConfig, nonce: string) 
 }
 
 async function configure(hub: Awaited<ReturnType<typeof hubFixture>>, url: string, code?: string) {
-  const response = await hub.admin(path, "PUT", { mode: "custom", url, code });
+  const response = await hub.admin(path, "PUT", { mode: "sync", url, code });
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ mode: "custom", url });
+  expect(await response.json()).toMatchObject({ mode: "custom", sync: true, url });
 }
 
 async function deviceConfig(phone: DeviceClient) {
@@ -339,11 +341,11 @@ test("旧手机信箱暂停写入，更新后能补传，断开前已交付的�
 test("管理令牌隔离，真实信箱上传、跨重启防重放并丢弃错投和错误消息编号", async () => {
   const hub = await hubFixture(), relay = relayFixture({ createCode: "fixture-code" });
   try {
-    expect((await hub.admin(path, "PUT", { mode: "custom", url: "http://example.test" })).status).toBe(400);
+    expect((await hub.admin(path, "PUT", { mode: "sync", url: "http://example.test" })).status).toBe(400);
     expect((await hub.admin(path + "/test", "POST", { url: hub.url().origin })).status).toBe(400);
     const probe = await hub.admin(path + "/test", "POST", { url: relay.url });
     expect(await probe.json()).toMatchObject({ tacit_relay: 1 });
-    expect((await hub.admin(path, "PUT", { mode: "custom", url: relay.url, code: "wrong" })).status).toBe(403);
+    expect((await hub.admin(path, "PUT", { mode: "sync", url: relay.url, code: "wrong" })).status).toBe(403);
     const phone = await hub.pair(), other = await hub.pair();
     expect(await deviceConfig(phone)).toBeNull();
     await configure(hub, relay.url, "fixture-code");
@@ -558,7 +560,7 @@ test("能连上但不是信箱的地址提示“不是 Tacit 信箱”，不当�
   const site = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("not found", { status: 404 }) });
   try {
     const url = `http://127.0.0.1:${site.port}`;
-    for (const [route, method, body] of [[path + "/test", "POST", { url }], [path, "PUT", { mode: "custom", url }]] as const) {
+    for (const [route, method, body] of [[path + "/test", "POST", { url }], [path, "PUT", { mode: "sync", url }]] as const) {
       const response = await hub.admin(route, method, body);
       expect(response.status).toBe(400);
       expect(await response.json()).toEqual({ error: "地址不是 Tacit 信箱" });
@@ -620,7 +622,9 @@ test("信箱离线时移除设备并保留待吊销项，重连时吊销并删�
     const port = relay.server.port!;
     relay.stop(true);
     online = false;
-    expect((await hub.admin(`/v1/settings/devices/${removed.device}`, "DELETE")).status).toBe(200);
+    const removal = await hub.admin(`/v1/settings/devices/${removed.device}`, "DELETE");
+    expect(removal.status).toBe(503);
+    expect(await removal.json()).toMatchObject({ error: "本机权限已更改，尚未同步到信箱，请联网后再试" });
     expect(hub.db.db.prepare("SELECT state, token FROM relay_mailboxes WHERE device=?").get(removed.device))
       .toEqual({ state: "revoked", token: null });
     const wire = await removed.envelope({ op: "sync", body: { cursor: 0 }, nonce: id(), ts: hub.time() });
@@ -1055,7 +1059,7 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
 test("降权时真实信箱撤回旧投影和原文回执，只向采集设备发 reset", async () => {
   const relay = relayFixture(), hub = await hubFixture();
   try {
-    expect((await hub.admin(path, "PUT", { mode: "custom", url: relay.url })).status).toBe(200);
+    expect((await hub.admin(path, "PUT", { mode: "sync", url: relay.url })).status).toBe(200);
     const viewer = await hub.pair(true);
     const { relay: box } = (await viewer.send<{ relay: RelayConfig }>("relay", {})).body;
     const record = fixture({ source: "manual.note" });
@@ -1098,7 +1102,7 @@ test("信箱查看窗口 op 走共享设置逻辑，禁私密读取，按完整�
   let restarted = 0;
   const hub = await hubFixture(() => { restarted++; });
   try {
-    expect((await hub.admin(path, "PUT", { mode: "custom", url: relay.url })).status).toBe(200);
+    expect((await hub.admin(path, "PUT", { mode: "sync", url: relay.url })).status).toBe(200);
     const admin = await hub.pair(true);
     expect((await hub.admin("/v1/settings/devices/" + admin.device + "/role", "PUT", { role: "admin" })).status).toBe(200);
     const { relay: box } = (await admin.send<{ relay: RelayConfig }>("relay", {})).body;
@@ -1186,14 +1190,19 @@ test("历史导入经真实信箱在同一事务留下上行收据，换 nonce �
 }, 15_000);
 
 // 2026-11-24 回归：信箱回 429（今天的请求次数用完）后，后台原来每 5 秒重试一次，额度一直恢复不了。
-test("信箱限流后整个空间暂停，暂停期间不再发请求，到期后恢复并补发", async () => {
+test("信箱日常请求限流后暂停，到期后恢复并补发，撤回授权不占日常配额", async () => {
   const relay = relayFixture(), hub = await hubFixture();
   const realFetch = globalThis.fetch;
   const hits: string[] = [];
+  let grants = 0;
   let limited = false;
   globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url.startsWith(relay.url) && limited) {
+      if (url.endsWith("/sync/grants")) {
+        grants++;
+        return realFetch(input, init);
+      }
       hits.push(`${init?.method ?? "GET"} ${url}`);
       return new Response("{}", { status: 429 });
     }
@@ -1221,6 +1230,7 @@ test("信箱限流后整个空间暂停，暂停期间不再发请求，到期�
     expect(paused === null ? 0 : Date.parse(paused)).toBeGreaterThan(Date.parse(hub.time()));
     // 第一次 429 之后，至少两轮维护（每轮 5 秒）都不再碰信箱。
     await Bun.sleep(11_000);
+    expect(grants).toBe(1);
     expect(hits).toHaveLength(1);
 
     limited = false;
@@ -1484,4 +1494,236 @@ test("a recording Android device negotiates relistening and can only read or wri
       { text: "温室的记录表放在桌上。" }, { text: "核对温室的温度。" },
     ] });
   } finally { await hub.dispose(); await relay.server.stop(true); }
+});
+
+test("跨端同步样例可从固定的测试身份重新生成", async () => {
+  expect(await syncFixture()).toEqual(syncText);
+});
+
+function syncAPI(config: RelayConfig, method = "GET", body?: object, suffix = "") {
+  return fetch(`${config.url}/v1/spaces/${config.space}/sync${suffix}`, {
+    method, headers: { Authorization: "Bearer " + config.token },
+    body: body && JSON.stringify(body),
+  });
+}
+
+type SyncPage = { generation: string; epoch: number; grant: ResponseEnvelope;
+  messages: { from: string; slot: string; rev: number; envelope: ResponseEnvelope }[] };
+type SyncGrant = { expires: number; peers: { device: string; box: string; key: string }[] };
+
+async function pairedDevice(hub: Awaited<ReturnType<typeof hubFixture>>, role: "admin" | "view", platform: string) {
+  const response = await hub.admin("/v1/settings/devices/pairing", "POST", { role });
+  expect(response.status).toBe(200);
+  const pairing = decodePairing((await response.json() as { uri: string }).uri);
+  expect(pairing.relay?.sync).toBeUndefined();
+  const device = await DeviceClient.fromInvite(pairing, hub.lan);
+  expect((await device.pair(pairing, platform)).status).toBe(200);
+  return device;
+}
+
+test("Tacit Sync：信箱和收件设备慢十分钟时新授权仍能使用，到期立即失效", async () => {
+  const hub = await hubFixture();
+  let now = Date.parse(hub.time()) - 10 * 60_000;
+  const relay = relayFixture({ now: () => now });
+  try {
+    const phone = await pairedDevice(hub, "view", "android");
+    const desktop = await pairedDevice(hub, "admin", "mac");
+    expect((await hub.admin(path, "PUT", { mode: "sync", url: relay.url })).status).toBe(200);
+    const source = await deviceConfig(phone), dest = await deviceConfig(desktop);
+    for (const [device, config] of [[phone, source], [desktop, dest]] as const) {
+      const page = await (await syncAPI(config)).json() as SyncPage;
+      const grant = await device.openPayload<SyncGrant>(page.grant, page.generation);
+      expect(grant.expires - now).toBe(7 * dayMs);
+    }
+    now += 7 * dayMs;
+    expect((await syncAPI(source)).status).toBe(403);
+    expect((await syncAPI(dest)).status).toBe(403);
+  } finally { await hub.dispose(); relay.stop(true); }
+});
+
+test("Tacit Sync：中枢停止期间手机只发一次，管理电脑可独立解密，确认后中枢仍能接收入库", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  try {
+    const phone = await pairedDevice(hub, "view", "android");
+    const viewer = await pairedDevice(hub, "view", "mac");
+    const configured = await hub.admin(path, "PUT", { mode: "sync", url: relay.url });
+    expect(await configured.json()).toMatchObject({ sync: true, mode: "custom", url: relay.url });
+    const desktop = await pairedDevice(hub, "admin", "windows");
+    const source = await deviceConfig(phone), dest = await deviceConfig(desktop);
+    expect(source.sync).toBe(true);
+    expect(dest.sync).toBe(true);
+    expect((await syncAPI(await deviceConfig(viewer))).status).toBe(403);
+    await hub.stop();
+
+    const page = await (await syncAPI(source)).json() as SyncPage;
+    const { generation, epoch } = page;
+    const grant = await phone.openPayload<SyncGrant>(page.grant, generation);
+    expect(grant).toMatchObject({ kind: "sync.grant", space: source.space, generation, epoch,
+      device: phone.device, box: source.down, peers: [{ device: desktop.device, box: dest.down }] });
+    const key = await suite.kem.deserializePublicKey(Buffer.from(grant.peers[0].key, "base64url"));
+    const slot = id(), nonce = id();
+    const record = fixture({ source: "android.audio", source_ref: "audio:fixture-sync", device: phone.device!,
+      capture: { method: "asr" }, body: "微型温室的种子放在北面。", t_start: hub.time() });
+    const plain = { kind: "sync.text", space: source.space, generation, from: source.down,
+      to: dest.down, slot, rev: 1, deleted: false, record: { id: record.id, version_id: record.id,
+        source: record.source, kind: record.kind, sensitivity: record.sensitivity, device: record.device,
+        body: record.body, title: record.title, t_start: record.t_start } };
+    const copy = await (await responseSealer(phone.keys, key, slot))(plain);
+    const body = { records: [record] };
+    const up = await phone.envelope({ op: phone.wireOperation("ingest", body), body, ts: hub.time(), nonce });
+    const publication = { generation, slot, rev: 1, deleted: false, up: { id: nonce, envelope: up },
+      copies: [{ to: dest.down, envelope: copy }] };
+    expect(JSON.stringify(publication)).not.toContain(record.body);
+    expect((await syncAPI(source, "PUT", publication)).status).toBe(200);
+    expect(hub.db.stored(record.id)).toBeNull();
+    const delivered = await (await syncAPI(dest)).json() as SyncPage;
+    expect(JSON.stringify(delivered)).not.toContain(record.id);
+    const recipient = await desktop.openPayload<SyncGrant>(delivered.grant, generation);
+    expect(recipient.peers.map(p => p.device)).toEqual([phone.device!]);
+    const peer = await suite.kem.deserializePublicKey(Buffer.from(recipient.peers[0].key, "base64url"));
+    const reader = new DeviceClient(peer, desktop.keys);
+    expect(await reader.openPayload(delivered.messages[0].envelope, slot)).toEqual(plain);
+    await expect(reader.openPayload(delivered.messages[0].envelope, id())).rejects.toThrow();
+    await expect(new DeviceClient(peer, viewer.keys).openPayload(copy, slot)).rejects.toThrow();
+    expect((await syncAPI(dest, "POST", { generation, items: [{ from: source.down, slot, rev: 1 }] }, "/ack")).status).toBe(200);
+    expect((await (await syncAPI(dest)).json() as SyncPage).messages).toEqual([]);
+    expect((await list(source, source.up, hub.credentials.get(source.space)!)).map(m => m.id)).toEqual([nonce]);
+    hub.start();
+    expect(await reply(phone, source, nonce)).toMatchObject({ status: 200, body: { accepted: 1 } });
+    expect(hub.db.stored(record.id)?.body).toBe(record.body);
+    expect((await deviceConfig(phone)).sync).toBe(true);
+  } finally { await hub.dispose(); relay.stop(true); }
+});
+
+test("Tacit Sync：重复保存相同服务不换空间，降权、重置、移除和关闭立即撤回，旧设备无法继续读取", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  try {
+    await configure(hub, relay.url);
+    const phone = await hub.pair();
+    const original = await deviceConfig(phone);
+    expect(original.sync).toBe(true);
+    const mac = await pairedDevice(hub, "admin", "mac");
+    const windows = await pairedDevice(hub, "admin", "windows");
+    expect((await hub.admin(path, "PUT", { mode: "sync", url: relay.url })).status).toBe(200);
+    const source = await deviceConfig(phone), dest = await deviceConfig(mac);
+    expect(source).toEqual(original);
+    const first = await (await syncAPI(source)).json() as SyncPage;
+    expect((await hub.admin("/v1/settings/devices/" + mac.device + "/role", "PUT", { role: "view" })).status).toBe(200);
+    expect((await syncAPI(dest)).status).toBe(403);
+    const after = await (await syncAPI(source)).json() as SyncPage;
+    expect(after.epoch).toBeGreaterThan(first.epoch);
+    expect(after.generation).not.toBe(first.generation);
+    const grant = await phone.openPayload<SyncGrant>(after.grant, after.generation);
+    expect(grant.peers.map(p => p.device)).toEqual([windows.device!]);
+    expect((await syncAPI(source, "PUT", { generation: first.generation })).status).toBe(409);
+    await hub.stop();
+    resetProjection(hub.db.db);
+    hub.start();
+    await eventually(async () => (await (await syncAPI(source)).json() as SyncPage).epoch > after.epoch || undefined);
+    expect((await hub.admin("/v1/settings/devices/" + phone.device, "DELETE")).status).toBe(200);
+    expect((await syncAPI(source)).status).toBe(401);
+    const remaining = await deviceConfig(windows);
+    expect((await hub.admin(path, "PUT", { mode: "off" })).status).toBe(200);
+    expect((await syncAPI(remaining)).status).toBe(403);
+  } finally { await hub.dispose(); relay.stop(true); }
+});
+
+test("Tacit Sync：不兼容的信箱不开通，不替换原来的地址和凭据", async () => {
+  const hub = await hubFixture(), relay = relayFixture();
+  let attempts = 0;
+  const legacy = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    if (request.method !== "GET") attempts++;
+    return Response.json({ tacit_relay: 1, limits: defaultLimits });
+  } });
+  try {
+    const phone = await hub.pair();
+    await configure(hub, relay.url);
+    const current = await deviceConfig(phone);
+    const denied = await hub.admin(path, "PUT", { mode: "sync", url: legacy.url.origin });
+    expect(denied.status).toBe(400);
+    expect(attempts).toBe(0);
+    expect(await deviceConfig(phone)).toEqual(current);
+    expect((await hub.admin(path + "/test", "POST", { url: legacy.url.origin })).status).toBe(400);
+    expect((await hub.admin(path, "PUT", { mode: "custom", url: legacy.url.origin })).status).toBe(400);
+    expect((await hub.admin(path, "PUT", { mode: "sync", code: "private-code" })).status).toBe(400);
+    expect(await (await hub.admin(path)).json()).toMatchObject({ sync: true, url: relay.url });
+  } finally { await legacy.stop(true); await hub.dispose(); relay.stop(true); }
+});
+
+test("Tacit Sync：首次配对才开通，重启保持自建选择，关闭后不随配对重开", async () => {
+  const relay = relayFixture(), own = relayFixture();
+  const hub = await hubFixture(undefined, undefined, undefined, relay.url);
+  try {
+    const { phone, pairing } = await hub.invite();
+    expect(pairing.relay).toBeUndefined();
+    expect(hub.credentials.size).toBe(0);
+    expect((await phone.pair(pairing)).status).toBe(200);
+    const active = await eventually(async () => (await deviceConfig(phone)) || undefined);
+    expect(active).toMatchObject({ url: relay.url, sync: true });
+    expect((await syncAPI(active)).status).toBe(200);
+    await configure(hub, own.url);
+    const saved = await deviceConfig(phone);
+    await hub.stop();
+    hub.start();
+    expect(await deviceConfig(phone)).toEqual(saved);
+    expect(saved).toMatchObject({ url: own.url, sync: true });
+    expect((await hub.admin(path, "PUT", { mode: "off" })).status).toBe(200);
+    await hub.stop();
+    hub.start();
+    const second = await hub.pair();
+    expect(await deviceConfig(second)).toBeNull();
+    expect(await (await hub.admin(path)).json()).not.toHaveProperty("sync_pending");
+  } finally { await hub.dispose(); relay.stop(true); own.stop(true); }
+});
+
+test("Tacit Sync：普通信箱换址失败仍可用，重启后自动换址并通知原配对设备", async () => {
+  const hub = await hubFixture(), legacy = relayFixture(), official = relayFixture();
+  const offline = relayFixture({ createCode: "unavailable" });
+  try {
+    const phone = await hub.pair();
+    await configure(hub, legacy.url);
+    const old = await deviceConfig(phone);
+    await hub.stop();
+    // Pre-Sync builds stored the mailbox and credentials without a grant.
+    hub.db.db.prepare("DELETE FROM distill_state WHERE k IN ('relay_default',?)").run("sync_grants:" + old.space);
+    hub.start(offline.url);
+    const pending = await deviceConfig(phone);
+    expect(pending.space).toBe(old.space);
+    expect(pending.sync).toBeUndefined();
+    expect(await (await hub.admin(path)).json()).toMatchObject({ sync_pending: true, url: legacy.url });
+    const delivered = await submit(old, phone, "sync", { cursor: 0 }, hub.time());
+    expect(await reply(phone, old, delivered)).toMatchObject({ status: 200 });
+    await hub.stop();
+    hub.start(official.url);
+    const current = await eventually(async () => {
+      const config = await deviceConfig(phone);
+      return config?.sync ? config : undefined;
+    });
+    expect(current.url).toBe(official.url);
+    expect((await syncAPI(current)).status).toBe(200);
+    const move = await eventually(async () => (await list(old)).find(item => item.id !== delivered)?.id);
+    expect(await phone.openPayload(await replyWire(old, move), move)).toEqual({ kind: "relay.moved", relay: current });
+    await hub.stop();
+    hub.advance(7 * dayMs + 1);
+    hub.start();
+    await eventually(() => !hub.credentials.has(old.space) || undefined);
+    expect((await remote(old, old.down)).status).toBe(401);
+    expect(hub.credentials.has(current.space)).toBe(true);
+  } finally { await hub.dispose(); legacy.stop(true); official.stop(true); offline.stop(true); }
+});
+
+test("Tacit Sync：首次配对时服务不可用不阻塞直连，等待重试时可永久关闭", async () => {
+  const offline = relayFixture({ createCode: "unavailable" }), online = relayFixture();
+  const hub = await hubFixture(undefined, undefined, undefined, offline.url);
+  try {
+    const phone = await hub.pair();
+    expect(await deviceConfig(phone)).toBeNull();
+    expect(await (await hub.admin(path)).json()).toMatchObject({ mode: "off", sync_pending: true });
+    expect((await hub.admin(path, "PUT", { mode: "off" })).status).toBe(200);
+    await hub.stop();
+    hub.start(online.url);
+    expect(await deviceConfig(phone)).toBeNull();
+    expect(await (await hub.admin(path)).json()).not.toHaveProperty("sync_pending");
+    expect(hub.credentials.size).toBe(0);
+  } finally { await hub.dispose(); offline.stop(true); online.stop(true); }
 });

@@ -1485,6 +1485,7 @@ mod tests {
             last_direct_addr: None,
             frozen: false,
             relay: Some(RelayMetadata {
+                sync: false,
                 url: format!("http://127.0.0.1:{port}"),
                 space: "space".into(),
                 up: "up".into(),

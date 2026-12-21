@@ -21,7 +21,7 @@ export function windowsBackupLines(root: Buffer, audio: Buffer | null): string[]
 
 /** Password managers and the desktop's single-line field can flatten newlines. */
 export function readWindowsBackup(input: string): { root: string; audio?: Buffer } | null {
-  const text = input.trim();
+  const text = input.trim().replace(/\s+#\s*TACIT_CUT_V1_SECRET=[A-Za-z0-9+/]+=*(?=\s|#|$)/g, "");
   const header = [HEADER, AUDIO_HEADER].find(value => text.startsWith(value));
   const line = header ? /^\s*([^\s#]+)(?=\s*#|\s*$)/.exec(text.slice(header.length))?.[1] : text;
   if (!line) return null;

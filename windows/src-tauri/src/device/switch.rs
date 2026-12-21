@@ -491,6 +491,7 @@ impl RemoteCoordinator {
 
         let projection = Arc::new(ProjectionCache::open(&self.paths.data_dir, hub_id));
         projection.bind_history(&session.device_id().await).await;
+        session.attach_sync_cache(Arc::clone(&projection)).await;
         let proj_for_hook = Arc::clone(&projection);
         session
             .set_projection_hook(Arc::new(move |push| {
@@ -537,6 +538,12 @@ impl RemoteCoordinator {
         let r2 = rx.clone();
         tokio::spawn(async move {
             p2.run_sync_loop(s2, fg, r2).await;
+        });
+
+        let sync_session = Arc::clone(&session);
+        let sync_shutdown = rx.clone();
+        tokio::spawn(async move {
+            sync_session.run_sync_text(sync_shutdown).await;
         });
 
         // 3. Resumable history import loop (runs only if unfinished import state exists).

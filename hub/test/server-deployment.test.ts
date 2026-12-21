@@ -315,8 +315,16 @@ test.skipIf(bindDenied)("CLI pair 管理邀请 5 分钟有效，显式地址排�
   const dir = makeTempDir();
   const { env } = sealedEnv(dir, { RA_LAN_PORT: "48611", TZ: "Asia/Shanghai", LC_ALL: "zh_CN.UTF-8" });
 
-  // 先启动 serve（server 模式）
-  const child = Bun.spawn([process.execPath, cli, "serve"], { env, stdout: "pipe", stderr: "pipe" });
+  // Exercise the production first-pair path without creating a real public space.
+  const preload = join(dir, "offline.ts"), probe = join(dir, "sync-probe");
+  writeFileSync(preload, `
+    import { writeFileSync } from "node:fs";
+    globalThis.fetch = async (url) => {
+      writeFileSync(${JSON.stringify(probe)}, String(url));
+      return new Response(null, { status: 503 });
+    };
+  `);
+  const child = Bun.spawn([process.execPath, "--preload", preload, cli, "serve"], { env, stdout: "pipe", stderr: "pipe" });
   cleanups.push(async () => { child.kill("SIGTERM"); await child.exited; });
 
   const reader = new Response(child.stdout).body!.getReader();
@@ -376,6 +384,7 @@ test.skipIf(bindDenied)("CLI pair 管理邀请 5 分钟有效，显式地址排�
   // 同一邀请不能复用第二次
   const second = await DeviceClient.fromInvite(pairing, `http://127.0.0.1:${lanPort}`);
   expect((await second.pair(pairing, "mac")).status).toBe(403);
+  expect(readFileSync(probe, "utf8")).toBe("https://sync.tacit.jinso.top/v1/hello");
 });
 
 test("时区校验与 UTC 告警：hub.json timezone 校验、状态接口提示、启动 stderr 告警", async () => {

@@ -30,6 +30,7 @@ PRAGMA user_version=14;
 export const dayMs = 86_400_000;
 
 export interface RelayConfig {
+  sync?: true;
   url: string;
   space: string;
   up: string;
@@ -76,6 +77,6 @@ export interface RelayRequest {
   projectionRead?: { seq: number; urgent: number; epoch: number; revision: number };
 }
 
-export function relayConfig(space: Space, box: Mailbox): RelayConfig {
-  return { url: space.url, space: space.space, up: box.up, down: box.down, token: box.token! };
+export function relayConfig(space: Space, box: Mailbox, sync = false): RelayConfig {
+  return { url: space.url, space: space.space, up: box.up, down: box.down, token: box.token!, ...(sync ? { sync: true as const } : {}) };
 }

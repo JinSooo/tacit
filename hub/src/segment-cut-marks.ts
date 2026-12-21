@@ -53,7 +53,7 @@ export type CutKeys = {
   read: (version: number) => Buffer | undefined;
 };
 
-export function checkedKeys(db: HubDB, keys: CutKeys) {
+export function checkedKeys(db: Pick<HubDB, "db">, keys: CutKeys) {
   const known = new Map<number,Buffer>();
   for (const row of db.db.prepare<[],{version:number;hub:string;verifier:Buffer}>("SELECT * FROM cut_keys").all()) {
     const key = keys.read(row.version);

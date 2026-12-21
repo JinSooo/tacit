@@ -89,12 +89,15 @@ export interface RelaySpaceStatus {
 
 export interface RelaySettings extends RelaySpaceStatus {
   mode: "off" | "custom";
+  sync?: boolean;
+  sync_pending?: boolean;
   usage: RelayUsage | null;
   retiring: RelaySpaceStatus[];
 }
 
 export interface RelayTestResult {
   tacit_relay: number;
+  tacit_sync: number;
   limits: { space_bytes: number; message_bytes: number; retention_days: number };
 }
 

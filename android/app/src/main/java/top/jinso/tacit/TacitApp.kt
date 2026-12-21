@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import top.jinso.tacit.sync.SyncCoordinator
 import top.jinso.tacit.sync.SyncWorker
+import top.jinso.tacit.backup.PhoneBackupWorker
 import top.jinso.tacit.data.Preferences
 import top.jinso.tacit.data.RecentOperationRecorder
 import top.jinso.tacit.data.Vault
@@ -27,7 +28,10 @@ class TacitApp : Application() {
     internal val sync by lazy { SyncCoordinator(this) }
     internal val updates by lazy { top.jinso.tacit.data.UpdateCheck(this, BuildConfig.VERSION_NAME) }
     val vault: Vault get() = synchronized(this) {
-        opened ?: Vault(this, prefs, AudioRuntime::invalidateTranscript, ::onSendableChange).also { opened = it }
+        opened ?: Vault(this, prefs, AudioRuntime::invalidateTranscript, ::onSendableChange).also {
+            it.onBackupDeletion = { PhoneBackupWorker.afterDeletion(this) }
+            opened = it
+        }
     }
 
     private fun onSendableChange() { SyncWorker.enqueue(this, newRecord = true) }

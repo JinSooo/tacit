@@ -1,20 +1,10 @@
 // 中转信箱的核心逻辑（docs/contracts.md 6.8）。只用 Web 标准 API，Bun 和 Cloudflare 两种部署共用。
 // 信箱不解密、不解析信封，只按令牌存取不透明的字节。
 
-export interface Sql {
-  all<T = Record<string, unknown>>(sql: string, ...params: unknown[]): T[];
-  run(sql: string, ...params: unknown[]): void;
-  tx<T>(fn: () => T): T;
-}
+import { RelayError, type Limits, type Scope, type Sql } from "./shared.ts";
+import { SyncStore, syncSchema } from "./sync.ts";
 
-export interface Limits {
-  message_bytes: number;
-  space_bytes: number;
-  retention_days: number;
-  idle_days: number;
-  daily_requests: number;
-  spaces_per_ip: number;
-}
+export { RelayError, type Limits, type Scope, type Sql } from "./shared.ts";
 
 export const defaultLimits: Limits = {
   message_bytes: 1024 * 1024,
@@ -38,7 +28,7 @@ const DAY = 86_400_000;
 const idPattern = /^[A-Za-z0-9_-]{22}$/;
 const tokenIDPattern = /^[0-9a-f]{16}$/;
 
-export const schema = `
+export const schema = syncSchema + `
 CREATE TABLE IF NOT EXISTS spaces (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL, hub_seen_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tokens (
   id TEXT PRIMARY KEY, space TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL,
@@ -66,15 +56,12 @@ export async function sha256(text: string): Promise<string> {
 
 export const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
-export class RelayError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
-}
-
-type Scope = { kind: "space" } | { kind: "box"; write: Set<string>; read: Set<string> };
-
 /** 一个或多个空间的存储。Cloudflare 上每个空间一个 Durable Object，里面只有它自己。 */
 export class SpaceStore {
-  constructor(private readonly sql: Sql, readonly limits: Limits, private readonly now: () => number = Date.now) {
+  readonly sync: SyncStore;
+  constructor(private readonly sql: Sql, readonly limits: Limits, private readonly now: () => number = Date.now,
+              signalSync?: (generation?: string) => void) {
+    this.sync = new SyncStore(sql, limits, now, signalSync);
     for (const statement of schema.split(";").map(s => s.trim()).filter(Boolean)) sql.run(statement);
   }
 
@@ -92,19 +79,19 @@ export class SpaceStore {
     return token;
   }
 
-  async authorize(space: string, header: string | null): Promise<Scope> {
+  async authorize(space: string, header: string | null, control = false): Promise<Scope> {
     const token = /^Bearer ([A-Za-z0-9_-]{20,200})$/.exec(header ?? "")?.[1];
     if (!token) throw new RelayError(401, "令牌无效");
-    const row = this.sql.all<{ kind: string; can_write: string; can_read: string; expires_at: number | null }>(
-      "SELECT kind, can_write, can_read, expires_at FROM tokens WHERE hash=? AND space=?", await sha256(token), space)[0];
+    const row = this.sql.all<{ id: string; kind: string; can_write: string; can_read: string; expires_at: number | null }>(
+      "SELECT id, kind, can_write, can_read, expires_at FROM tokens WHERE hash=? AND space=?", await sha256(token), space)[0];
     const now = this.now();
     if (!row || (row.expires_at !== null && row.expires_at <= now)) throw new RelayError(401, "令牌无效");
-    this.count(space, now);
+    if (!control) this.count(space, now);
     if (row.kind === "space") {
       this.sql.run("UPDATE spaces SET hub_seen_at=? WHERE id=?", now, space);
       return { kind: "space" };
     }
-    return { kind: "box", write: new Set(JSON.parse(row.can_write)), read: new Set(JSON.parse(row.can_read)) };
+    return { kind: "box", tokenID: row.id, write: new Set(JSON.parse(row.can_write)), read: new Set(JSON.parse(row.can_read)) };
   }
 
   private count(space: string, now: number) {
@@ -120,6 +107,7 @@ export class SpaceStore {
 
   deleteBox(space: string, box: string) {
     this.sql.tx(() => {
+      this.sync.revoked(space, box, null);
       this.sql.run("DELETE FROM messages WHERE space=? AND box=?", space, box);
       this.sql.run("DELETE FROM boxes WHERE space=? AND id=?", space, box);
     });
@@ -134,12 +122,16 @@ export class SpaceStore {
 
   revokeToken(space: string, id: string): boolean {
     const before = this.sql.all("SELECT 1 FROM tokens WHERE id=? AND space=? AND kind='box'", id, space).length;
-    this.sql.run("DELETE FROM tokens WHERE id=? AND space=? AND kind='box'", id, space);
+    this.sql.tx(() => {
+      this.sync.revoked(space, null, id);
+      this.sql.run("DELETE FROM tokens WHERE id=? AND space=? AND kind='box'", id, space);
+    });
     return before > 0;
   }
 
   deleteSpace(space: string) {
     this.sql.tx(() => {
+      this.sync.clear(space, true);
       for (const table of ["messages", "boxes", "tokens", "usage"]) this.sql.run(`DELETE FROM ${table} WHERE space=?`, space);
       this.sql.run("DELETE FROM spaces WHERE id=?", space);
     });
@@ -151,15 +143,17 @@ export class SpaceStore {
 
   /** 新建返回 true；同 id 已存在返回 false，不覆盖。 */
   put(space: string, box: string, id: string, body: Uint8Array): boolean {
-    return this.sql.tx(() => {
-      if (!this.boxExists(space, box)) throw new RelayError(404, "信箱不存在");
-      if (this.sql.all("SELECT 1 FROM messages WHERE space=? AND box=? AND id=?", space, box, id).length) return false;
-      const used = this.sql.all<{ n: number | null }>("SELECT SUM(size) AS n FROM messages WHERE space=?", space)[0]?.n ?? 0;
-      if (used + body.byteLength > this.limits.space_bytes) throw new RelayError(507, "空间已满");
-      this.sql.run("INSERT INTO messages(space, box, id, size, at, body) VALUES (?,?,?,?,?,?)",
-        space, box, id, body.byteLength, this.now(), body);
-      return true;
-    });
+    return this.sql.tx(() => this.append(space, box, id, body));
+  }
+
+  /** Caller already owns the transaction (including the sync copies). */
+  append(space: string, box: string, id: string, body: Uint8Array) {
+    if (!this.boxExists(space, box)) throw new RelayError(404, "信箱不存在");
+    if (this.sql.all("SELECT 1 FROM messages WHERE space=? AND box=? AND id=?", space, box, id).length) return false;
+    if (this.sync.used(space) + body.byteLength > this.limits.space_bytes) throw new RelayError(507, "空间已满");
+    this.sql.run("INSERT INTO messages(space, box, id, size, at, body) VALUES (?,?,?,?,?,?)",
+      space, box, id, body.byteLength, this.now(), body);
+    return true;
   }
 
   list(space: string, box: string, after: number, limit: number) {
@@ -184,6 +178,7 @@ export class SpaceStore {
   sweep() {
     const now = this.now();
     this.sql.tx(() => {
+      this.sync.sweep();
       this.sql.run("DELETE FROM messages WHERE at<?", now - this.limits.retention_days * DAY);
       this.sql.run("DELETE FROM tokens WHERE expires_at IS NOT NULL AND expires_at<=?", now);
       this.sql.run("DELETE FROM usage WHERE day<?", utcDay(now - DAY));
@@ -230,9 +225,9 @@ export async function readBody(request: Request, max: number): Promise<Uint8Arra
   return out;
 }
 
-async function readJSON(request: Request): Promise<Record<string, unknown>> {
+async function readJSON(request: Request, max = 64 * 1024): Promise<Record<string, unknown>> {
   try {
-    const value = JSON.parse(new TextDecoder().decode(await readBody(request, 64 * 1024)));
+    const value = JSON.parse(new TextDecoder().decode(await readBody(request, max)));
     if (value && typeof value === "object" && !Array.isArray(value)) return value;
   } catch (error) {
     if (error instanceof RelayError) throw error;
@@ -247,7 +242,7 @@ const ids = (value: unknown, pattern = idPattern): string[] => {
   return value as string[];
 };
 
-export const hello = (limits: Limits) => json({ tacit_relay: 1, limits: {
+export const hello = (limits: Limits) => json({ tacit_relay: 1, tacit_sync: 1, limits: {
   space_bytes: limits.space_bytes, message_bytes: limits.message_bytes, retention_days: limits.retention_days,
 } });
 
@@ -284,9 +279,25 @@ export async function handleSpace(request: Request, store: SpaceStore, route: Sp
   try {
     const { space, rest } = route;
     if (!store.exists(space)) throw new RelayError(401, "令牌无效");
-    const scope = await store.authorize(space, request.headers.get("authorization"));
     const method = request.method;
+    const path = rest.join("/");
+    // Revoking grants and withdrawing copies must still work at the quota.
+    const manage = path === "sync/grants" && method === "PUT";
+    const revoke = path === "sync" && method === "DELETE";
+    const scope = await store.authorize(space, request.headers.get("authorization"), manage || revoke);
     const needSpace = () => { if (scope.kind !== "space") throw new RelayError(403, "权限不够"); };
+    if (rest[0] === "sync") {
+      if (path === "sync" && method === "GET") return json(await store.sync.receive(space, scope, request));
+      if (manage) needSpace();
+      const data = await readJSON(request, revoke || path === "sync/ack" ? 64 * 1024 : store.limits.message_bytes);
+      if (!store.exists(space)) throw new RelayError(401, "令牌无效");
+      if (manage) store.sync.replace(space, scope, data);
+      else if (path === "sync/ack" && method === "POST") store.sync.acknowledge(space, scope, data);
+      else if (revoke || (path === "sync" && method === "PUT")) {
+        store.sync.publish(space, scope, data, revoke, (up, nonce, body) => store.append(space, up, nonce, body), notify);
+      } else throw new RelayError(404, "接口不存在");
+      return json({ ok: true });
+    }
     if (rest.length === 0 && method === "DELETE") {
       needSpace();
       store.deleteSpace(space);

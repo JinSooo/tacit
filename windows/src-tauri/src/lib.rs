@@ -546,6 +546,7 @@ pub fn run() {
             history_verification::settings_finish_initial_history_choice,
             history_verification::settings_incremental_backup_status,
             history_verification::settings_save_incremental_backup,
+            history_verification::settings_disconnect_cloud_backup,
             history_verification::settings_list_backup_points,
             history_verification::settings_restore_local_backup,
             extension_sources::extension_pick_path,

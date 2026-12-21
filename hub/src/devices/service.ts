@@ -108,6 +108,7 @@ export interface DeviceDeps {
   segmentDeleteTestOnly?: SegmentDeleteOptions;
   keys?: DeviceKeyStorage;
   relayKeys?: RelayKeyStorage;
+  defaultSyncURL?: string;
   now?: () => number;
   name?: string;
   addresses?: () => string[];
@@ -153,7 +154,7 @@ export class DeviceService {
         if (!identity) throw unpaired();
         const seal = await responseSealer(identity.keys, await suite.kem.deserializePublicKey(publicKey), id);
         return await seal(payload);
-      }, id => this.phoneVersions.get(id) === true);
+      }, id => this.phoneVersions.get(id) === true, deps.defaultSyncURL);
   }
 
   setViewerHandlers(handler: NonNullable<DeviceService["viewerHandler"]>, status: (sourceDevice: string) => ReturnType<typeof hubStatus>, restart?: () => void) {
@@ -498,14 +499,18 @@ export class DeviceService {
     }
     if (method === "PUT" && suffix === "role") {
       const input = readJSON && object(await readJSON());
-      const updated = await this.relay.run(() => updateDeviceRole(this.sql, id, input && input.role, { actor: actor?.device, now: this.clock(), manageShared: input?.manage_shared }));
-      this.devicePermissionsChanged();
-      return json(ok(updated));
+      return await this.relay.run(async () => {
+        const updated = updateDeviceRole(this.sql, id, input && input.role, { actor: actor?.device, now: this.clock(), manageShared: input?.manage_shared });
+        this.devicePermissionsChanged();
+        await this.relay.refreshSync();
+        return json(ok(updated));
+      });
     }
     if (method !== "DELETE" || suffix !== undefined) return null;
     return await this.relay.run(async () => {
       const removed = removeDevice(this.sql, id, { now: this.clock() });
       this.devicePermissionsChanged();
+      await this.relay.refreshSync();
       await this.relay.flushRevocations(id);
       return json(ok(removed));
     });
@@ -721,7 +726,7 @@ export class DeviceService {
         input.op === "conversations");
     const before = reading ? projectionHead(this.sql) : null;
     const revision = reading ? deviceAccess(this.sql, device!)?.role_revision : undefined;
-    const serialized = !context && (device === null || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
+    const serialized = !context && (device === null || input?.op === "leave" || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
     const result = await inOperation(null, () => serialized ? this.relay.run(execute) : execute());
     if (!result) return null;
     const sealed = await seal(currentPhone && result.status === 400 && object(result.body)?.error === "设备操作无效" ? { ...result, phone_sync: 1 } : result);
@@ -874,7 +879,13 @@ export class DeviceService {
         const reply = limitReply(await inOperation(operation,result));
         return finish(memoryOnly ? reply : replaceReceipt(reply));
       }
-      if (result?.status === 200 && (op === "devices.role.update" || op === "devices.remove" || op === "leave")) this.devicePermissionsChanged();
+      if (result?.status === 200 && (op === "devices.role.update" || op === "devices.remove" || op === "leave")) {
+        this.devicePermissionsChanged();
+        try { await this.relay.refreshSync(); }
+        catch (error) {
+          if (error instanceof WireError && op !== "leave") return replaceReceipt(fail(error.status, error.message));
+        }
+      }
       return result;
     } catch (error) {
       batch?.fail(error);
@@ -948,6 +959,7 @@ export class DeviceService {
           return remember(fail(409, "公钥已用于其他设备"));
         }
         this.sql.prepare("DELETE FROM distill_state WHERE k=?").run(inviteKey);
+        if (!provisioned) this.relay.firstPairing();
         this.sql.prepare("INSERT INTO devices(id,name,platform,public_key,paired_at,last_seen,role) VALUES(?,?,?,?,?,?,?)")
           .run(device_id, name, platform, publicKey, at, at, invite.role);
         if (continuityKey) registerAndroidPairingProof(this.sql, device_id, continuityKey);
@@ -970,6 +982,10 @@ export class DeviceService {
       }
       clearTimeout(this.expiry);
       if (projectionRoles(invite.role)) this.reconcileProjectionEvents();
+      // Pairing is already committed. A transient publication failure must
+      // neither invalidate its receipt nor grant any new mailbox access.
+      if (provisioned?.relay.sync) await this.relay.refreshSync().catch(() => {});
+      if (!provisioned) this.relay.kick(true);
       return result;
     } catch (error) {
       if (provisioned) this.relay.revokeDevice(device_id);

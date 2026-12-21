@@ -2880,7 +2880,7 @@ test("查看窗口的所有 op 沿用原 HTTP 状态和响应形状", async () =
   const model = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
     if (new URL(request.url).pathname === "/models") return Response.json({ data: [{ id: "fixture-model" }] });
     if (new URL(request.url).pathname === "/v1/hello") return Response.json({
-      tacit_relay: 1, limits: { space_bytes: 1000000, message_bytes: 100000, retention_days: 30 },
+      tacit_relay: 1, tacit_sync: 1, limits: { space_bytes: 1000000, message_bytes: 100000, retention_days: 30 },
     });
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"ok":true}' } }] });
   } });

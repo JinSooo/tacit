@@ -1,3 +1,4 @@
+import syncSettings from "../../../schema/fixtures/sync-settings.json";
 import samples from "../../../schema/fixtures/device-names.json";
 import labels from "../../../schema/fixtures/device-display-names.json";
 import { normalizeDeviceName } from "../../../packages/record/device-name";
@@ -121,12 +122,13 @@ mock.module("../api", () => ({
       calls.relayTested.push(url);
       if (actionError?.action === "relay") throw actionError.error;
       if (relayTestFails) throw new Error("unavailable");
-      return { tacit_relay: 1, limits: { space_bytes: 50 * 1_048_576, message_bytes: 1_048_576, retention_days: 7 } };
+      return { tacit_relay: 1, tacit_sync: 1, limits: { space_bytes: 50 * 1_048_576, message_bytes: 1_048_576, retention_days: 7 } };
     },
     saveRelay: async (body: unknown) => {
       calls.relaySaved.push(body);
-      const mode = (body as { mode: "off" | "custom" }).mode;
-      relayData = { ...relayData, mode, url: mode === "custom" ? "https://relay.example.test" : null, connected: mode === "custom" };
+      const { mode, url } = body as { mode: "off" | "sync"; url?: string };
+      relayData = { ...relayData, mode: mode === "off" ? "off" : "custom", sync: mode === "sync", sync_pending: false,
+        url: mode === "off" ? null : url ?? "https://sync.tacit.jinso.top", connected: mode !== "off" };
       return relayData;
     },
     deviceSettings: async () => {
@@ -542,12 +544,35 @@ test("an empty return requires a preview and explicitly confirms idle local hist
   await view.unmount();
 });
 
+for (const sample of syncSettings) test(`Tacit Sync selection for ${sample.url ?? "off"} (pending ${!!sample.sync_pending})`, async () => {
+  relayData = { ...relayData, ...sample, mode: sample.mode === "off" ? "off" : "custom" };
+  const view = await render(<RelayStage />);
+  try {
+    const edit = sample.mode === "custom" || sample.sync_pending;
+    await click(byText(view.container, "button", edit ? "Edit mailbox" : "Set up…"));
+    expect(view.container.querySelector("select")?.value).toBe(sample.choice);
+    expect(Boolean(view.container.querySelector('input[type="url"]'))).toBe(sample.choice === "custom-sync");
+    if (sample.sync_pending) {
+      expect(view.container.textContent).toContain("Waiting for official Tacit Sync");
+      expect(byText(view.container, "button", "Turn off mailbox")).toBeTruthy();
+    }
+  } finally { await view.unmount(); }
+});
+
 test("the mailbox is tested, saved and turned off in place, and a wrong address never leaves this computer", async () => {
   const view = await render(<RelayStage />);
   try {
     await settle();
     expect(view.container.querySelector("input[type=url]")).toBeNull();
     await click(byText(view.container, "button", "Set up…"));
+    const select = view.container.querySelector("select")!;
+    expect([...select.options].map(o => o.value)).toEqual(["official-sync", "custom-sync"]);
+    expect(select.value).toBe("official-sync");
+    expect(view.container.querySelector("input[type=password]")).toBeNull();
+    await act(async () => {
+      select.value = "custom-sync";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     const address = view.container.querySelector<HTMLInputElement>("input[type=url]")!;
     await setInput(address, "http://relay.example.test");
     await click(byText(view.container, "button", "Test connection"));
@@ -561,8 +586,8 @@ test("the mailbox is tested, saved and turned off in place, and a wrong address 
     expect(view.container.textContent).toContain("Connection test passed.");
     await click(byText(view.container, "button", "Save"));
     await settle();
-    expect(calls.relaySaved).toEqual([{ mode: "custom", url: "https://relay.example.test" }]);
-    expect(view.container.textContent).toContain("Configured");
+    expect(calls.relaySaved).toEqual([{ mode: "sync", url: "https://relay.example.test" }]);
+    expect(view.container.textContent).toContain("Self-hosted Tacit Sync");
     expect(byText(view.container, "button", "Save")).toBeUndefined();
 
     await click(byText(view.container, "button", "Turn off mailbox"));
@@ -573,9 +598,38 @@ test("the mailbox is tested, saved and turned off in place, and a wrong address 
   } finally { await view.unmount(); }
 });
 
+test("Tacit Sync defaults to official during migration and never sends a self-hosted activation code there", async () => {
+  relayData = { ...relayData, mode: "custom", url: "https://relay.example.test" };
+  const view = await render(<RelayStage />);
+  try {
+    await click(byText(view.container, "button", "Edit mailbox"));
+    const select = view.container.querySelector("select")!;
+    expect(select.value).toBe("official-sync");
+    expect(view.container.querySelector('input[type="checkbox"]')).toBeNull();
+    const choose = async (value: string) => act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await choose("custom-sync");
+    await setInput(view.container.querySelector<HTMLInputElement>('input[type="password"]')!, "only-for-private");
+    await choose("official-sync");
+    expect(view.container.querySelector('input[type="password"]')).toBeNull();
+    expect(view.container.querySelector('input[type="url"]')).toBeNull();
+    expect(view.container.textContent).toContain("up to 7 days");
+    const save = () => byText(view.container, "button", "Save") as HTMLButtonElement;
+    await click(save());
+    expect(calls.relaySaved).toEqual([{ mode: "sync" }]);
+    await choose("custom-sync");
+    await setInput(view.container.querySelector<HTMLInputElement>('input[type="url"]')!, "https://private.example.test");
+    await setInput(view.container.querySelector<HTMLInputElement>('input[type="password"]')!, "test-code");
+    await click(save());
+    expect(calls.relaySaved.at(-1)).toEqual({ mode: "sync", url: "https://private.example.test", code: "test-code" });
+  } finally { await view.unmount(); }
+});
+
 test("mailbox trouble stays visible while its settings are hidden, and limited requests are not blamed on the address", async () => {
   relayTestFails = true;
-  relayData = { ...relayData, mode: "custom", url: "https://relay.example.test" };
+  relayData = { ...relayData, mode: "custom", sync: true, url: "https://relay.example.test" };
   const view = await render(<RelayStage />);
   try {
     await settle();
@@ -615,7 +669,6 @@ test("settings actions keep the Hub's conflict and permission details and explai
   const relay = await render(<ChineseRelay />);
   try {
     await click(byText(relay.container, "button", "设置…"));
-    await setInput(relay.container.querySelector<HTMLInputElement>("input[type=url]")!, "https://relay.example.test");
     actionError = { action: "relay", error: new FakeRequestError(403, undefined, "当前设备权限不足") };
     await click(byText(relay.container, "button", "测试连接"));
     expect(relay.container.textContent).toContain("当前设备权限不足");

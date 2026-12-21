@@ -15,6 +15,7 @@ import top.jinso.tacit.audio.SpeechEngine
 import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.audio.VoiceSegment
 import top.jinso.tacit.core.Ids
+import top.jinso.tacit.backup.*
 import top.jinso.tacit.sync.applyUploadReceipt
 import top.jinso.tacit.sync.uploadBatch
 import org.junit.Test
@@ -117,6 +118,75 @@ class VaultTest {
             assertTrue(vault.transcriptionSettings().cloud)
             assertTrue(vault.transcriptionSettings().key.isEmpty())
             assertNull(vault.transcriptionSettings().target())
+        }
+    }
+
+    @Test fun cloudBackupRecoversIsolatedPhoneRecordsAndKeystoreAudio() {
+        val from = isolated()
+        val to = isolated()
+        val prefs = Preferences(from).apply { setEnabled(Sources.AUDIO, true) }
+        val key = newPhoneBackupKey()
+        val objects = mutableMapOf<String, ByteArray>()
+        val storage = object : PhoneStorage {
+            override fun read(name: String, limit: Int, head: Boolean) = objects[name]?.let { RemoteBytes(it) }
+            override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean) { objects[name] = bytes }
+        }
+        val now = System.currentTimeMillis()
+        val samples = ShortArray(16000) { (it % 997 - 498).toShort() }
+        val audio = EncryptedAudioStore(from)
+        val clip = audio.add(samples, now)
+        val profile = PhoneProfile(CloudAccount(Provider.WEBDAV, "https://storage.example/dav/", "fixture", UUID.randomUUID().toString()),
+            key, PhoneScope(privateText = false, audio = true))
+        val saved = Vault(from, prefs).useVault { vault ->
+            vault.saveBackupProfile(profile.json())
+            val root = vault.ingest(Draft(Sources.AUDIO, "Fictional cloud sample", "A paper bird", start = now,
+                sourceRef = "paper-bird", method = "asr"))!!
+            vault.ingest(Draft(Sources.NOTE, "Private", "Hidden note", start = now, private = true))
+            val snap = vault.phoneExportSnapshot()
+            val point = PhoneBackup(storage, key).use { backup ->
+                backup.save(profile.scope, vault.backupEpoch(), archive = { output ->
+                    writePhoneArchive({ output }, {}, prefs.device, false, java.time.ZoneOffset.UTC, java.time.Instant.now(),
+                        { byDay -> vault.phoneExportRows(snap, byDay) })
+                }, recordings = { listOf(PhoneClip(now) { audio.backupPcm(clip, samples.size) }) },
+                    verify = { vault.verifyPhoneExport(snap) })
+            }
+            root to point
+        }
+        Vault(from, prefs).useVault { vault ->
+            assertTrue(PhoneProfile.from(vault.backupProfile()!!).key == key)
+            assertTrue(PhoneBackup(storage, key).use { it.points().single() } == saved.second)
+        }
+        Vault(to, Preferences(to)).useVault { vault ->
+            PhoneBackup(storage, key).use { backup ->
+                fun restore() = backup.restoreText(to.noBackupFilesDir, saved.second, vault::backupEpoch) { input ->
+                    readPhoneArchive({ input }, to.noBackupFilesDir, publish = vault::restoreCloudRecords, insert = vault::restorePhoneRecord)
+                }
+                val rejected = runCatching {
+                    backup.restoreText(to.noBackupFilesDir, saved.second, vault::backupEpoch) { input ->
+                        readPhoneArchive({ input }, to.noBackupFilesDir, publish = vault::restoreCloudRecords) {
+                            vault.restorePhoneRecord(it)
+                            error("Simulated failure during import")
+                        }
+                    }
+                }
+                assertTrue(rejected.isFailure)
+                assertNull(vault.get(saved.first))
+                assertEquals(PhoneImportResult(1, 0), restore())
+                assertEquals("A paper bird", vault.get(saved.first)!!.body)
+                assertNull(vault.backupProfile())
+                assertEquals(PhoneImportResult(0, 1), restore())
+                val zip = java.io.ByteArrayOutputStream()
+                backup.exportAudio(to.noBackupFilesDir, saved.second, vault::backupEpoch) { zip }
+                java.util.zip.ZipInputStream(zip.toByteArray().inputStream()).use {
+                    assertTrue(it.nextEntry.name.endsWith(".wav"))
+                    val data = it.readBytes()
+                    val pcm = java.nio.ByteBuffer.wrap(data, 44, data.size - 44).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    assertArrayEquals(samples, ShortArray(samples.size) { pcm.short })
+                }
+                vault.delete(saved.first)
+                assertEquals(PhoneImportResult(0, 1), restore())
+                assertNull(vault.get(saved.first))
+            }
         }
     }
 

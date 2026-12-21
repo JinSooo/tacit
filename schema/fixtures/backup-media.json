@@ -1,0 +1,10 @@
+{
+  "path": "S3 · storage.example",
+  "cloud": true,
+  "include_media": true,
+  "last": {
+    "created_at": "2026-10-20T10:00:00.000Z",
+    "records": 1,
+    "media": { "recordings": 1, "frames": 1, "pending": 1 }
+  }
+}

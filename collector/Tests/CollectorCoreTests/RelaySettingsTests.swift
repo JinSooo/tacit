@@ -90,7 +90,7 @@ func rejectsInvalidRelayAddresses(_ address: String) {
 
 @Test(arguments: [
   (0, "暂时无法与后台服务通信，请稍后再试。"),
-  (400, "地址无效，或该地址没有 Tacit 信箱。"),
+  (400, "地址无效，或该服务不支持 Tacit Sync。"),
   (403, "开通码不正确，请检查后再试。"),
   (429, "信箱请求次数已达今天的上限，请明天再试。"),
   (502, "连不上信箱，请检查地址和网络。"),
@@ -149,4 +149,20 @@ private var testCalendar: Calendar {
   // 暂停已过、真的连不上时仍提示检查地址和网络。
   let offline = try decodeRelay("{\(base),\"connected\":false,\"paused_until\":\"2026-11-24T14:00:00.000Z\"}")
   #expect(RelaySettingsText.connection(offline, now: now, calendar: shanghai) == "连不上信箱，请检查地址和网络。")
+}
+
+@Test func syncSettingsChooseServiceWithoutTreatingAnOldMailboxAsSelfHostedSync() throws {
+  let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+  let data = try Data(contentsOf: root.appending(path: "schema/fixtures/sync-settings.json"))
+  let cases = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
+  for var sample in cases {
+    sample["connected"] = false
+    sample["unprocessable"] = 0
+    sample["devices"] = []
+    sample["retiring"] = []
+    let settings = try HubJSON.decoder().decode(RelaySettings.self, from: JSONSerialization.data(withJSONObject: sample))
+    #expect(settings.usesSelfHostedSync == (sample["choice"] as? String == "custom-sync"))
+    #expect(settings.syncPending == sample["sync_pending"] as? Bool)
+  }
 }

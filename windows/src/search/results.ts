@@ -43,10 +43,12 @@ async function timelinePage(q: string, filter: SearchFilter, signal: AbortSignal
   }
 }
 
-export async function projectMembers<T extends { t_start: string; corrects?: string | null }>(
+export async function projectMembers<T extends { t_start: string; corrects?: string | null; sync_copy?: boolean }>(
   rows: T[], project: string | undefined, recordID: (row: T) => string, signal: AbortSignal,
 ) {
-  if (!project || !rows.length) return rows;
+  if (!project) return rows;
+  rows = rows.filter(row => !row.sync_copy);
+  if (!rows.length) return rows;
   // A handwritten correction belongs to its original project even when it was written on a later day.
   const corrected = [...new Set(rows.flatMap(row => row.corrects ? [row.corrects] : []))];
   const originals = new Map(await Promise.all(corrected.map(async id => [id, (await api.record(id))?.t_start] as const)));
@@ -90,11 +92,19 @@ async function optionalPage<T>(part: SearchPart, read?: () => Promise<T>) {
   }
 }
 
-export async function searchBatch(q: string, filter: SearchFilter, signal: AbortSignal, previous?: SearchResults): Promise<SearchResults> {
+export async function searchBatch(q: string, filter: SearchFilter, signal: AbortSignal, previous?: SearchResults,
+  onSyncMatch?: (result: SearchResults) => void): Promise<SearchResults> {
   const needs = (part: SearchPart, cursor?: string | null) => !previous || (previous.missing.length ? previous.missing.includes(part) : !!cursor);
+  const originals = optionalPage("records", needs("records", previous?.recordCursor)
+    ? () => recordPage(q, filter, signal, previous?.recordCursor) : undefined).then(result => {
+    if (!signal.aborted && result.page?.records.some(row => row.sync_copy)) {
+      onSyncMatch?.({ days: [], records: searchRecords(result.page.records, q), offline: true, missing: [] });
+    }
+    return result;
+  });
   const [activity, original] = await Promise.all([
     optionalPage("timeline", q && needs("timeline", previous?.activityCursor) ? () => timelinePage(q, filter, signal, previous?.activityCursor) : undefined),
-    optionalPage("records", needs("records", previous?.recordCursor) ? () => recordPage(q, filter, signal, previous?.recordCursor) : undefined),
+    originals,
   ]);
   signal.throwIfAborted();
   if (!previous && !activity.page && !original.page) throw activity.error ?? original.error;
@@ -104,10 +114,7 @@ export async function searchBatch(q: string, filter: SearchFilter, signal: Abort
     days.set(day.date, { ...day, items: [...byID.values()] });
   }
   const records = new Map((previous?.records ?? []).map(record => [record.id, record]));
-  for (const hit of original.page?.records ?? []) {
-    const { body: _body, search_snippet: _excerpt, participant_match, ...record } = hit;
-    records.set(record.id, { ...record, passage: participant_match, snippet: recordSnippet(hit, q) });
-  }
+  for (const record of searchRecords(original.page?.records ?? [], q)) records.set(record.id, record);
   return {
     days: [...days.values()], records: [...records.values()],
     offline: previous?.offline || original.page?.offline,
@@ -115,6 +122,13 @@ export async function searchBatch(q: string, filter: SearchFilter, signal: Abort
     recordCursor: original.page ? original.page.next_cursor : previous?.recordCursor,
     missing: [activity.part, original.part].filter(part => part !== undefined),
   };
+}
+
+function searchRecords(rows: SearchHit[], query: string): SearchRecord[] {
+  return rows.map(hit => {
+    const { body: _body, search_snippet: _excerpt, participant_match, ...record } = hit;
+    return { ...record, passage: participant_match, snippet: recordSnippet(hit, query) };
+  });
 }
 
 export interface SearchGroup { items: LocatedItem[]; records: SearchRecord[] }

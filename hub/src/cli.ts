@@ -93,16 +93,21 @@ function withHistoryStartup<T>(dataDir: string, initialize: () => T): T {
   } finally { release(); }
 }
 
-function startScheduledBackup(dataDir: string, configuredTZ: string | undefined): () => void {
+function startScheduledBackup(dataDir: string, configuredTZ: string | undefined) {
   let worker: ChildProcess | undefined;
+  let rerun = false;
   const tick = () => {
-    if (worker || !existsSync(join(dataDir, "incremental-backup.json"))) return;
+    if (worker) { rerun = true; return; }
+    if (!existsSync(join(dataDir, "incremental-backup.json"))) return;
     const environment = { ...process.env, TZ: configuredTZ };
     worker = spawn(process.execPath, [fileURLToPath(import.meta.url), "backup", "scheduled", "--data-dir", dataDir], {
       stdio: "ignore", windowsHide: true, env: environment,
     });
-    worker.once("error", () => { worker = undefined; });
-    worker.once("close", () => { worker = undefined; });
+    worker.once("error", () => { /* close follows a failed spawn */ });
+    worker.once("close", () => {
+      worker = undefined;
+      if (rerun) { rerun = false; tick(); }
+    });
   };
   const first = setTimeout(tick, 60_000);
   const timer = setInterval(tick, 15 * 60_000);
@@ -110,7 +115,7 @@ function startScheduledBackup(dataDir: string, configuredTZ: string | undefined)
   timer.unref();
   // A worker may finish independently or be interrupted by the service manager.
   // The next startup reclaims its working copy; only fully published points are listed.
-  return () => { clearTimeout(first); clearInterval(timer); worker?.unref(); };
+  return { tick, stop() { rerun = false; clearTimeout(first); clearInterval(timer); worker?.unref(); } };
 }
 
 async function stampLogs(dataDir: string, name: "hub" | "distill"): Promise<void> {
@@ -128,8 +133,8 @@ async function serve(args: string[] = []): Promise<void> {
   try {
     const localStatusPort = parseLocalStatusPort(args);
     await stampLogs(dataDir, "hub");
-    const [{ loadConfig }, { HubDB }, { startServer }, { startLogRetention }] = await Promise.all([
-      import("./config.ts"), import("./db.ts"), import("./server.ts"), import("./log-retention.ts"),
+    const [{ loadConfig }, { HubDB }, { startServer }, { startLogRetention }, { officialSyncURL }] = await Promise.all([
+      import("./config.ts"), import("./db.ts"), import("./server.ts"), import("./log-retention.ts"), import("./devices/relay.ts"),
     ]);
     const { config, database } = withHistoryStartup(dataDir, () => {
       const config = loadConfig();
@@ -142,7 +147,7 @@ async function serve(args: string[] = []): Promise<void> {
     // 中枢单线程，同步等锁会阻塞所有请求，因此迁移完成后只短暂等锁。
     database.db.pragma("busy_timeout=300");
     failure = "unknown";
-    const stopScheduledBackup = startScheduledBackup(config.dataDir, configuredTZ);
+    const { tick: checkBackup, stop: stopScheduledBackup } = startScheduledBackup(config.dataDir, configuredTZ);
     const stopRetention = startLogRetention(config.dataDir);
     stopLogs = () => { stopScheduledBackup(); stopRetention(); };
     const cleanup = () => { stopTimezone?.(); stopLogs?.(); database.close(); };
@@ -160,6 +165,7 @@ async function serve(args: string[] = []): Promise<void> {
     const server = startServer({
       db: database, token: config.token, agentToken: config.agentToken,
       port: config.port, lanPort: config.lanPort, mode: config.mode, localStatusPort,
+      deviceDeps: { defaultSyncURL: officialSyncURL, onCommitted: checkBackup },
       settings: { dataDir: config.dataDir, mode: config.mode, restart },
     });
     const stopScreenTextRetention = database.startScreenTextRetention();
@@ -192,7 +198,7 @@ async function serve(args: string[] = []): Promise<void> {
   }
 }
 
-const usage = () => cliText("用法：bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|restore-local | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <插件命令...>", "Usage: bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|restore-local | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <plugin command...>");
+const usage = () => cliText("用法：bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|restore-local|export-media|disconnect-cloud | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <插件命令...>", "Usage: bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|restore-local|export-media|disconnect-cloud | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <plugin command...>");
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const [command, name] = argv;
@@ -226,7 +232,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   if (command === "history-reconcile") return (await import("./history-reconcile.ts")).historyReconcileCommand(argv.slice(1));
   if (command === "backup") {
-    if (["save", "scheduled", "status", "points", "restore-local"].includes(name ?? "") ||
+    if (["save", "scheduled", "status", "points", "restore-local", "export-media", "disconnect-cloud"].includes(name ?? "") ||
         (name === "verify" && argv.slice(2).some(arg => arg === "--point" || arg.startsWith("--point=")))) {
       return (await import("./incremental-backup.ts")).runIncrementalBackupCLI(argv.slice(1));
     }

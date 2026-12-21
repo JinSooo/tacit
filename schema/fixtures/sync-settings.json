@@ -1,0 +1,7 @@
+[
+  { "mode": "off", "url": null, "choice": "official-sync" },
+  { "mode": "off", "url": null, "sync_pending": true, "choice": "official-sync" },
+  { "mode": "custom", "url": "https://legacy.example", "sync_pending": true, "choice": "official-sync" },
+  { "mode": "custom", "url": "https://sync.tacit.jinso.top", "sync": true, "choice": "official-sync" },
+  { "mode": "custom", "url": "https://sync.example", "sync": true, "choice": "custom-sync" }
+]

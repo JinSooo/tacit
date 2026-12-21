@@ -62,6 +62,12 @@ internal class SyncWorker(context: Context, params: WorkerParameters) : Coroutin
             WorkManager.getInstance(context).enqueueUniqueWork("$TAG-retry", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
         }
 
+        fun retryTextSync(context: Context, delayMillis: Long) {
+            val request = OneTimeWorkRequestBuilder<SyncWorker>().setConstraints(network).addTag(TAG)
+                .setInitialDelay(delayMillis, MILLISECONDS).build()
+            WorkManager.getInstance(context).enqueueUniqueWork("$TAG-text", ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+        }
+
         @Synchronized fun cancel(context: Context) {
             lastRecordTrigger = null
             WorkManager.getInstance(context).cancelAllWorkByTag(TAG)

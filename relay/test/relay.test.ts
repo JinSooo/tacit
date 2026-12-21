@@ -102,7 +102,7 @@ describe("中转信箱", () => {
 
   test("hello 返回实际限额", async () => {
     const base = start();
-    expect(await (await fetch(`${base}/v1/hello`)).json()).toEqual({ tacit_relay: 1, limits: {
+    expect(await (await fetch(`${base}/v1/hello`)).json()).toEqual({ tacit_relay: 1, tacit_sync: 1, limits: {
       space_bytes: defaultLimits.space_bytes, message_bytes: defaultLimits.message_bytes, retention_days: defaultLimits.retention_days,
     } });
   });

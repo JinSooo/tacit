@@ -24,6 +24,14 @@ public struct RelaySettings: Decodable, Sendable {
 
   public let mode: Mode
   public let url: String?
+  public let sync: Bool?
+  public let syncPending: Bool?
+
+  public var usesSelfHostedSync: Bool {
+    sync == true && url != nil && url != Self.officialSyncURL
+  }
+
+  public static let officialSyncURL = "https://sync.tacit.jinso.top"
   public let connected: Bool
   public let lastFetchAt: String?
   /// 被信箱限流后的暂停截止时刻；旧版后台不带这一项。
@@ -87,7 +95,7 @@ public enum RelaySettingsText {
   public static func failure(status: Int?) -> String {
     switch status {
     case 0: return "暂时无法与后台服务通信，请稍后再试。"
-    case 400: return "地址无效，或该地址没有 Tacit 信箱。"
+    case 400: return "地址无效，或该服务不支持 Tacit Sync。"
     case 403: return "开通码不正确，请检查后再试。"
     case 429: return "信箱请求次数已达今天的上限，请明天再试。"
     case 502: return "连不上信箱，请检查地址和网络。"

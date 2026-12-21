@@ -19,11 +19,12 @@ internal class RelayJournal(
     val active get() = data.optJSONObject("relay")?.let(RelayConfig::parse)
     val disabled get() = data.optBoolean("relayDisabled")
 
-    data class Delivery(val nonce: String, val box: String, val op: String, val ids: List<String>, val guarded: Set<String>)
+    data class Delivery(val nonce: String, val box: String, val op: String, val ids: List<String>, val guarded: Set<String>,
+        val atomicPending: Boolean = false)
 
     private fun delivery(nonce: String, entry: JSONObject) =
         Delivery(nonce, entry.getString("box"), entry.getString("op"), entry.getJSONArray("ids").strings(),
-            entry.optJSONArray("guarded")?.strings()?.toSet().orEmpty())
+            entry.optJSONArray("guarded")?.strings()?.toSet().orEmpty(), entry.optBoolean("atomicPending"))
 
     fun deliveries(): List<Delivery> = entries.keys().asSequence().map { delivery(it, entries.getJSONObject(it)) }.toList()
 
@@ -34,7 +35,9 @@ internal class RelayJournal(
      * directly reaches the hub before its original, and the hub answers as if the original had been deleted.
      */
     fun directUploadHolds(correctionsOf: (Set<String>) -> Set<String>): Set<String> {
-        val relaying = inFlight("ingest")
+        // An ambiguous atomic PUT must still allow authenticated direct ingest of the original
+        // and its edits. The hub already deduplicates the immutable record ID.
+        val relaying = deliveries().filter { it.op == "ingest" && !it.atomicPending }.flatMap { it.ids }.toSet()
         return if (relaying.isEmpty()) emptySet() else relaying + correctionsOf(relaying)
     }
 
@@ -92,11 +95,12 @@ internal class RelayJournal(
     }
 
     fun track(box: String, request: DeviceEnvelope.Request, op: String, ids: List<String>, cursor: Long?, bodyHash: String? = null,
-        guarded: Set<String> = emptySet()) {
+        guarded: Set<String> = emptySet(), atomic: Boolean = false) {
         entries.put(request.nonce, JSONObject().put("box", box).put("op", op).put("ids", JSONArray(ids))
             .put("guarded", guarded.takeIf { it.isNotEmpty() }?.let { JSONArray(it) })
             .put("cursor", cursor).put("bodyHash", bodyHash)
-            .put("at", now()).put("wire", request.json.toString(Charsets.UTF_8)))
+            .put("at", now()).put("atomicPending", true.takeIf { atomic })
+            .put("wire", if (atomic) null else request.json.toString(Charsets.UTF_8)))
         save()
     }
 
@@ -104,7 +108,10 @@ internal class RelayJournal(
         entries.optJSONObject(nonce)?.optionalString("wire")?.let { DeviceEnvelope.Request(it.toByteArray(), nonce) }
 
     fun markPosted(nonce: String) {
-        entries.optJSONObject(nonce)?.remove("wire")
+        entries.optJSONObject(nonce)?.let {
+            it.remove("wire")
+            it.remove("atomicPending")
+        }
         save()
     }
 

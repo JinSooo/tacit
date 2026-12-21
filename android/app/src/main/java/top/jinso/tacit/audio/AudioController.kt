@@ -1048,7 +1048,8 @@ internal class AudioRuntime private constructor(val context: Context) {
             ) { p ->
                 app.vault.ingest(Draft(source = AUDIO_SOURCE, title = STORED_CONVERSATION_TITLE, body = p.body,
                     start = p.start, end = p.end,
-                    sourceRef = "audio:${p.clipId}", method = "asr", conversationScene = p.conversationScene), offset = p.offset)
+                    sourceRef = "audio:${p.clipId}", method = "asr", conversationScene = p.conversationScene),
+                    offset = p.offset, freshMicrophone = p.freshMicrophone)
             }
         } finally {
             quality.close()

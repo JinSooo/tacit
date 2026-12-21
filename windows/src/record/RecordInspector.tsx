@@ -54,7 +54,6 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
   const shown = selectedChat ?? id;
   const access = useContext(RecordLiveAccess);
   const generation = access?.generation ?? 0;
-  const canEdit = access?.edit !== false;
   const cut = useContext(CutAccess)?.open;
   const visibility = useQuoteMarkVisibility(Boolean(marked));
   const docked = Boolean(close);
@@ -65,7 +64,7 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
     signal.throwIfAborted();
     const around = async (record: HistoryRecord | null) => {
       // Beside a list, the list already shows the whole chat.
-      const chat = record && !docked ? await messagesAround(record, selectedChat ? listed.current : [], signal).catch(() => []) : [];
+      const chat = record && !record.sync_copy && !docked ? await messagesAround(record, selectedChat ? listed.current : [], signal).catch(() => []) : [];
       signal.throwIfAborted();
       return listed.current = chat;
     };
@@ -91,27 +90,29 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
     && marked.generation === access.generation && visibility.visible && evidenceReady));
   const key = JSON.stringify([id, marked?.id, marked && visibility.revision, marked && access?.revision]);
   const { data, error } = useResource(key, load, pendingProject || marked ? 30_000 : 0, available, revision);
-  const record = !available ? null : (pendingProject || marked) && error ? undefined : data?.record;
+  const record = !available ? null : (pendingProject || marked || data?.record?.sync_copy) && error ? undefined : data?.record;
+  const readOnly = record?.sync_copy === true;
+  const canEdit = !readOnly && access?.edit !== false;
   const mark = available && !error ? data?.mark : undefined;
   const markRange = useMemo(() => mark && ({ start: mark.start, end: mark.end }), [mark?.start, mark?.end]);
   const inspector = useRef<HTMLDivElement & HTMLElement>(null);
   const locate = usePassageScroll(inspector, markRange ?? focus);
   const recordID = record?.id ?? id;
   const loadConversation = useCallback(() => api.conversation(recordID), [recordID]);
-  const audio = !pendingProject && Boolean(record && isConversation(record));
+  const audio = !readOnly && !pendingProject && Boolean(record && isConversation(record));
   const conversation = useResource(recordID, loadConversation, 15_000, audio && front, revision);
   const waitingForConversation = audio && conversation.data === undefined && !conversation.error;
   const [sharing, setSharing] = useState(false);
   const [unlink, setUnlink] = useState<{ chat: string; target: string }>();
   const [linkFailed, setLinkFailed] = useState<string>();
   const threadLoad = useCallback(() => api.timelineLocation(recordID), [recordID]);
-  const thread = useResource(recordID, threadLoad, pendingProject ? 30_000 : 0, Boolean(openTask && record && !marked
+  const thread = useResource(recordID, threadLoad, pendingProject ? 30_000 : 0, Boolean(openTask && record && !marked && !readOnly
     && record.sensitivity !== "private" && record.corrections?.at(-1)?.sensitivity !== "private"));
   const chatLinkLoad = useCallback(() => api.forwardedChatLink(recordID), [recordID]);
   const chatLink = useResource(`${recordID}:${revision}`, chatLinkLoad, 0, Boolean(access?.edit && record && !pendingProject
     && isWeChatSource(record.source) && record.context?.extra?.import === "forward"));
   const [pendingDelete, setPendingDelete] = useState<{ target: string; version: string; generation: number; correction: boolean }>();
-  const confirmation = pendingDelete?.generation === generation ? pendingDelete : undefined;
+  const confirmation = !readOnly && pendingDelete?.generation === generation ? pendingDelete : undefined;
   if (pendingDelete && !confirmation) setPendingDelete(undefined);
   const [correcting, setCorrecting] = useState(false);
   const [originalVisible, setOriginalVisible] = useState<boolean>();
@@ -161,7 +162,7 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
   const readerVersion = useReaderVersion();
   const extensions = useSourceCatalog();
   const [refinement, setRefinement] = useState<{ before: ConversationDetail; after: ConversationDetail; version: string }>();
-  const detail = conversation.error ? undefined
+  const detail = readOnly || conversation.error ? undefined
     : refinement && refinement.before === conversation.data && refinement.version === readerVersion ? refinement.after : conversation.data;
 
   async function refreshRefinement(first: string) {
@@ -228,7 +229,8 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
           <button className="icon-button" title={t.closeDetails} aria-label={t.closeDetails} onClick={close}><XIcon size={16} /></button>
         </div>}
       </div>}
-      {record && current && <RecordLiveActions key={revision} record={record} preferred={version?.id ?? (shown === record.id ? current.id : shown)}
+      {readOnly && <p className="muted">{lang === "zh" ? "Tacit Sync 转写 · 只读" : "Tacit Sync transcript · Read-only"}</p>}
+      {record && current && !readOnly && <RecordLiveActions key={revision} record={record} preferred={version?.id ?? (shown === record.id ? current.id : shown)}
         project={pendingProject} lang={lang} initialRange={markRange} actions={<>
           {beside && heading}
           <CopyButton text={copyText} lang={lang} title={detail ? t.copyTranscript : undefined} />
@@ -248,9 +250,9 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
         {openTaskDetail && <button className="link" onClick={() => openTaskDetail(thread.data!.thread_id!)}>{t.evidence}</button>}
       </div>}
     </header>}
+    {!error && record?.source === "windows.screen" && record.context?.extra?.visual_frame === 1 && <VisualPreview key={record.id} id={record.id} lang={lang} />}
     {deleteConflict && <p className="attention" role="alert">{t.recordChanged}</p>}
     {!error && record === undefined && <Loading lang={lang} label={t.readingRecords} />}
-    {!error && record?.source === "windows.screen" && record.context?.extra?.visual_frame === 1 && <VisualPreview key={record.id} id={record.id} lang={lang} />}
     {error ? <div><p className="attention" role="alert">{marked
       ? (lang === "zh" ? "重点原话已撤下，或暂时无法核对。" : "The marked quote was withdrawn or could not be verified.")
       : requestErrorMessage(error, lang)}</p>

@@ -2,6 +2,7 @@ package top.jinso.tacit.core
 
 import java.security.SecureRandom
 import java.time.Instant
+import java.util.Base64
 
 data class Draft(
     val source: String, val title: String, val body: String,
@@ -28,6 +29,9 @@ object Ids {
     private const val alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     private var last = -1L
     private val tail = IntArray(16)
+    internal fun opaque(): String =
+        Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16).also(random::nextBytes))
+
     @Synchronized fun next(): String {
         val now = maxOf(System.currentTimeMillis(), last)
         if (now == last) {

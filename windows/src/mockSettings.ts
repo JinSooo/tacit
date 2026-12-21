@@ -78,14 +78,14 @@ export function createMockSettings(scenario: string, now: string) {
       if (path.startsWith("/v1/diagnostic-cases/") && method === "GET") return diagnosticCases.get(path.split("/").at(-1)!);
       if (path === "/v1/settings/relay") {
         if (method === "PUT") {
-          relay = body.mode === "custom"
-            ? { ...relay, mode: "custom", url: String(body.url ?? ""), connected: true, last_fetch_at: now, usage: { day: now.slice(0, 10), requests: 3, by_kind: {}, limited_at: null, requests_before_limit: null } }
-            : { ...relay, mode: "off", url: null, connected: false, usage: null };
+          relay = body.mode === "sync"
+            ? { ...relay, mode: "custom", sync: true, url: String(body.url ?? "https://sync.tacit.jinso.top"), connected: true, last_fetch_at: now, usage: { day: now.slice(0, 10), requests: 3, by_kind: {}, limited_at: null, requests_before_limit: null } }
+            : { ...relay, mode: "off", sync: false, url: null, connected: false, usage: null };
         }
         return relay;
       }
       if (path === "/v1/settings/relay/test" && method === "POST") {
-        return { tacit_relay: 1, limits: { space_bytes: 50 * 1_048_576, message_bytes: 1_048_576, retention_days: 7 } };
+        return { tacit_relay: 1, tacit_sync: 1, limits: { space_bytes: 50 * 1_048_576, message_bytes: 1_048_576, retention_days: 7 } };
       }
       if (path === "/v1/settings/devices") return devices;
       if (path === "/v1/settings/devices/pairing") {

@@ -117,7 +117,7 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
     const found = { key: searchKey, scope: searchScope, query: submitted };
     async function load() {
       try {
-        let result = await searchBatch(submitted, filter, controller.signal);
+        let result = await searchBatch(submitted, filter, controller.signal, undefined, result => setState({ ...found, result }));
         for (let i = 0; i < pages.current.count && !result.missing.length && (result.activityCursor || result.recordCursor); i++) {
           result = await searchBatch(submitted, filter, controller.signal, result);
         }
@@ -193,6 +193,10 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
   async function reveal(record: SearchRecord) {
     if (opening) return;
     if (normalized) recent?.remember(normalized);
+    if (record.sync_copy) {
+      openRecord(record.id, refresh);
+      return;
+    }
     const passage: PassageFocus = { version: record.passage?.revision_id ?? record.id, text: normalized,
       ...(record.passage && { line: record.passage.line_index }), kind: "query" };
     setOpening(record.id);

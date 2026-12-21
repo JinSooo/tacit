@@ -46,6 +46,7 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let id: String
   /// A compact offline row keeps the original ID but can display a newer text.
   public let versionId: String?
+  public let syncPreview: Bool
   public var displayedVersion: String { versionId ?? id }
   public let device: String
   public let source: String
@@ -67,12 +68,13 @@ public struct HistoryRecord: Decodable, Identifiable, Hashable, Sendable {
   public let start: Date
   public let end: Date?
 
-  enum CodingKeys: String, CodingKey { case id, versionId, device, source, sourceRef, kind, tStart, tEnd, title, body, bodyExpired, searchSnippet, participantMatch, context, capture, sensitivity, redactions, corrects, people }
+  enum CodingKeys: String, CodingKey { case id, versionId, syncPreview, device, source, sourceRef, kind, tStart, tEnd, title, body, bodyExpired, searchSnippet, participantMatch, context, capture, sensitivity, redactions, corrects, people }
 
   public init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     id = try c.decode(String.self, forKey: .id)
     versionId = try c.decodeIfPresent(String.self, forKey: .versionId)
+    syncPreview = try c.decodeIfPresent(Bool.self, forKey: .syncPreview) ?? false
     device = try c.decodeIfPresent(String.self, forKey: .device) ?? ""
     source = try c.decode(String.self, forKey: .source)
     sourceRef = try c.decodeIfPresent(String.self, forKey: .sourceRef)

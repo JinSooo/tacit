@@ -5,6 +5,7 @@
 //! On-demand original records (`records.get`) live strictly in a volatile memory LRU cache
 //! and are cleared immediately on `record_gone`, window close, or backend switch.
 
+use super::sync_text::{Page as SyncPage, Receipt as SyncReceipt, SyncText};
 use crate::config::{atomic_write, is_redirected};
 use crate::device::binding::remote_dir;
 use crate::device::session::{DeviceError, DeviceReply, DeviceSession, EventStream, ProjectionPush};
@@ -59,7 +60,13 @@ struct CacheSnapshot {
     now: Option<Value>,
     #[serde(default)]
     history: OfflineHistory,
+    #[serde(default, skip_serializing_if = "sync_empty")]
+    sync_text: SyncText,
+    #[serde(skip)]
+    sync_reset: u64,
 }
+
+fn sync_empty(sync: &SyncText) -> bool { !sync.has_state() }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OfflineHistory {
@@ -105,7 +112,7 @@ impl OfflineHistory {
         Ok(())
     }
 
-    fn read(&self, op: &str, params: &Value, pending: Vec<Value>) -> Option<Value> {
+    fn read<'a>(&self, op: &str, params: &Value, pending: Vec<Value>, synced: impl IntoIterator<Item = &'a Value>) -> Option<Value> {
         use chrono::DateTime;
         let instant = |v: &Value| DateTime::parse_from_rfc3339(v.as_str()?).ok().map(|t| t.timestamp_millis());
         let mut rows = HashMap::new();
@@ -113,9 +120,14 @@ impl OfflineHistory {
             let id = row["id"].as_str()?;
             if !self.withdrawn.contains(id) { rows.insert(id.to_owned(), row); }
         }
+        let synced: HashMap<_, _> = synced.into_iter().filter_map(|row| {
+            let id = row["id"].as_str()?;
+            (!self.withdrawn.contains(id) && !self.rows.contains_key(id) && !rows.contains_key(id))
+                .then_some((id, row))
+        }).collect();
         if op == "records.get" {
             let id = params["id"].as_str()?;
-            return self.rows.get(id).or_else(|| rows.get(id)).cloned();
+            return self.rows.get(id).or_else(|| rows.get(id)).or_else(|| synced.get(id).copied()).cloned();
         }
         let q = params["q"].as_str().unwrap_or("").to_lowercase();
         let terms: Vec<_> = q.split_whitespace().collect();
@@ -128,7 +140,8 @@ impl OfflineHistory {
             None => None,
         };
         let mut boundary = None;
-        for (id, row) in self.rows.iter().chain(rows.iter().filter(|(id, _)| !self.rows.contains_key(*id))) {
+        let local = self.rows.iter().chain(rows.iter().filter(|(id, _)| !self.rows.contains_key(*id)));
+        for (id, row) in local.map(|(id, row)| (id.as_str(), row)).chain(synced) {
             if ["device", "source"].iter().any(|&k| !params[k].is_null() && params[k] != row[k]) { continue; }
             // Date filters prune the text scan. Unbounded searches only parse timestamps of hits.
             let date = if from.is_some() || to.is_some() {
@@ -149,7 +162,7 @@ impl OfflineHistory {
                 if let Some(source) = row["source"].as_str() { sources.insert(source); }
                 continue;
             }
-            if after == Some(id.as_str()) { boundary = Some((t, id)); }
+            if after == Some(id) { boundary = Some((t, id)); }
             matches.push((t, id, row));
         }
         if sources_only { return Some(json!({ "sources": sources })); }
@@ -159,7 +172,7 @@ impl OfflineHistory {
         }
         // Keep the next page only. Identical timestamps are ordered by ID across pages.
         let limit = params["limit"].as_u64().unwrap_or(200).clamp(1, 500) as usize;
-        let order = |a: &(i64, &String, &Value), b: &(i64, &String, &Value)| (b.0, b.1).cmp(&(a.0, a.1));
+        let order = |a: &(i64, &str, &Value), b: &(i64, &str, &Value)| (b.0, b.1).cmp(&(a.0, a.1));
         let more = matches.len() > limit;
         if more {
             matches.select_nth_unstable_by(limit, order);
@@ -239,7 +252,104 @@ impl ProjectionCache {
     pub(crate) async fn offline_read(&self, owner: &str, op: &str, params: &Value, pending: Vec<Value>) -> Option<Value> {
         let state = self.state.read().await;
         if state.retired || state.history.owner != owner { return None; }
-        state.history.read(op, params, pending)
+        let include_sync = params["sync_search"] == true;
+        state.history.read(op, params, pending,
+            state.sync_text.rows(chrono::Utc::now().timestamp_millis()).filter(|_| include_sync))
+    }
+
+    pub(crate) async fn sync_search_matches(&self, owner: &str, params: &Value) -> bool {
+        let state = self.state.read().await;
+        if state.retired || state.history.owner != owner { return false; }
+        let mut rows = state.sync_text.rows(chrono::Utc::now().timestamp_millis()).peekable();
+        if rows.peek().is_none() { return false; }
+        let mut params = params.clone();
+        params["limit"] = json!(1);
+        OfflineHistory::default().read("records.list", &params, Vec::new(),
+            rows.filter(|row| row["id"].as_str().is_some_and(|id|
+                !state.history.withdrawn.contains(id) && !state.history.rows.contains_key(id))))
+            .is_some_and(|result| result["records"].as_array().is_some_and(|rows| !rows.is_empty()))
+    }
+
+    pub(crate) async fn has_sync_record(&self, id: &str) -> bool {
+        let state = self.state.read().await;
+        !state.retired && state.sync_text.rows(chrono::Utc::now().timestamp_millis())
+            .any(|row| row["id"] == id || row["version_id"] == id)
+    }
+
+    pub(crate) async fn sync_record(&self, owner: &str, id: &str) -> Option<Value> {
+        let state = self.state.read().await;
+        if state.retired || state.history.owner != owner || state.history.withdrawn.contains(id) { return None; }
+        if !state.sync_text.knows(id) { return None; }
+        state.history.rows.get(id).or_else(|| state.sync_text.rows(chrono::Utc::now().timestamp_millis())
+            .find(|row| row["id"] == id)).cloned()
+    }
+
+    pub(super) async fn configure_sync(&self, scope: Option<[u8; 32]>) {
+        let mut state = self.state.write().await;
+        if !state.retired && state.sync_text.configure(scope) {
+            state.sync_reset = state.sync_reset.wrapping_add(1);
+            self.sync_changed(&mut state, true);
+            self.persist(&mut state);
+        }
+    }
+
+    pub(super) async fn next_sync_expiry(&self) -> Option<i64> {
+        self.state.read().await.sync_text.next_expiry()
+    }
+
+    pub(super) async fn sync_poll(&self, now: i64) -> (u64, Option<String>) {
+        let mut state = self.state.write().await;
+        if !state.retired && state.sync_text.prune(now) {
+            self.sync_changed(&mut state, true);
+            self.persist(&mut state);
+        }
+        (state.sync_reset, state.sync_text.generation(now))
+    }
+
+    pub(super) async fn invalidate_sync(&self, reset: u64) {
+        let mut state = self.state.write().await;
+        if !state.retired && state.sync_reset == reset && state.sync_text.clear() {
+            self.sync_changed(&mut state, true);
+            self.persist(&mut state);
+        }
+    }
+
+    pub(super) async fn revoke_sync(&self, reset: u64) {
+        let mut state = self.state.write().await;
+        if !state.retired && state.sync_reset == reset {
+            if state.sync_text.revoke() {
+                self.sync_changed(&mut state, true);
+                self.persist(&mut state);
+            }
+        }
+    }
+
+    pub(super) async fn accept_sync(&self, reset: u64, page: SyncPage, now: i64) -> Vec<SyncReceipt> {
+        let mut state = self.state.write().await;
+        if state.retired { return Vec::new(); }
+        let lru = self.records_lru.lock().await;
+        let state = &mut *state;
+        let history = &state.history;
+        let (receipts, withdrew, changed, dirty) = state.sync_text.apply(page, now, |id| {
+            history.rows.contains_key(id) || history.withdrawn.contains(id) || lru.contains_key(id)
+        }, state.sync_reset != reset);
+        if withdrew || changed { self.sync_changed(state, withdrew); }
+        if (dirty || !receipts.is_empty()) && !self.persist(state) { return Vec::new(); }
+        receipts
+    }
+
+    fn sync_changed(&self, state: &mut CacheSnapshot, withdrew: bool) {
+        state.generation = state.generation.wrapping_add(1);
+        if withdrew { state.mark_withdrawal(false); }
+        notify_projection_changed();
+    }
+
+    pub(crate) async fn accept_formal_records<'a>(&self, rows: impl IntoIterator<Item = &'a Value>) {
+        let mut state = self.state.write().await;
+        if state.retired { return; }
+        let (changed, withdrew) = state.sync_text.observe_formal(rows);
+        if withdrew { self.sync_changed(&mut state, true); }
+        if changed { self.persist(&mut state); }
     }
 
     pub fn wake_sync(&self) {
@@ -283,14 +393,15 @@ impl ProjectionCache {
 
     /// Bring the file in step with memory. When the new snapshot cannot be written, the old one goes instead:
     /// a withdrawn summary must not come back after a restart without a connection. Acknowledging needs a saved file.
-    fn persist(&self, state: &mut CacheSnapshot) {
-        let has_data = state.epoch > 0 || state.cursor > 0;
+    fn persist(&self, state: &mut CacheSnapshot) -> bool {
+        let has_data = state.epoch > 0 || state.cursor > 0 || state.sync_text.has_state();
         let saved = has_data && save_snapshot(&self.cache_path, self.cipher.as_ref(), state).is_ok();
         let done = saved || discard(&self.cache_path);
         self.unsaved.store(!done, Ordering::SeqCst);
         if state.pending_ack.is_some() {
             state.pending_ack = Some(if saved { PendingAck::Saved } else { PendingAck::NeedsSave });
         }
+        saved
     }
 
     /// Discard in-flight writes from a runtime that no longer owns this cache file.
@@ -301,14 +412,17 @@ impl ProjectionCache {
     pub async fn file_space(&self, reclaim: bool) -> io::Result<(u64, u64)> {
         let mut state = self.state.write().await;
         let (remaining, freed) = file_space(&self.cache_path, reclaim)?;
-        if reclaim {
-            state.reset();
-            self.records_lru.lock().await.clear();
-            self.synced_once.store(false, Ordering::Relaxed);
-            drop(state);
-            self.wake_sync();
-        }
-        Ok((remaining, freed))
+        if !reclaim { return Ok((remaining, freed)); }
+        state.reset();
+        self.records_lru.lock().await.clear();
+        self.synced_once.store(false, Ordering::Relaxed);
+        let failed = state.sync_text.has_state() && !self.persist(&mut state);
+        notify_projection_changed();
+        drop(state);
+        self.wake_sync();
+        if failed { return Err(io::Error::other("viewer cache replay markers could not be saved")); }
+        let retained = file_space(&self.cache_path, false)?.0;
+        Ok((retained, freed.saturating_sub(retained)))
     }
 
     pub fn inactive_file_space(data_dir: &Path, hub_id: &str, reclaim: bool) -> io::Result<(u64, u64)> {
@@ -518,9 +632,7 @@ impl ProjectionCache {
                         }
                     }
                     if withdrew {
-                        if state.epoch != 0 {
-                            self.persist(&mut state);
-                        }
+                        self.persist(&mut state);
                     }
                 }
                 self.wake_sync();
@@ -670,7 +782,9 @@ impl ProjectionCache {
             }
             if reply.status == 403 {
                 // Demoted to `collect`: clear cached summaries, once.
-                if self.has_synced() || state.epoch > 0 || !self.records_lru.lock().await.is_empty() {
+                if self.has_synced() || state.epoch > 0 || state.sync_text.generation(chrono::Utc::now().timestamp_millis()).is_some()
+                    || !self.records_lru.lock().await.is_empty() {
+                    state.sync_text.revoke();
                     self.reset_locked(&mut state).await;
                 }
                 return Err(DeviceError::PermissionDenied);
@@ -706,6 +820,8 @@ impl ProjectionCache {
                 generation = state.generation;
                 if reply.body.get("kind").and_then(Value::as_str) == Some("projection.reset") {
                     // Former viewer demoted to collect: withdrawal control message requires no ack.
+                    state.sync_text.revoke();
+                    self.persist(&mut state);
                     return Ok(());
                 }
                 state.write_guard = Some(write_guard);
@@ -744,6 +860,9 @@ impl ProjectionCache {
                         self.reset_locked(&mut state).await;
                         return Err(error);
                     }
+                    let (observed, withdrew) = state.sync_text.observe_formal(page["records"].as_array().into_iter().flatten());
+                    if withdrew { self.sync_changed(&mut state, true); }
+                    pruned |= observed;
                     history_more = state.history.next.is_some();
                 }
                 if pruned && changes.is_empty() {
@@ -851,7 +970,11 @@ impl CacheSnapshot {
     }
 
     fn reset(&mut self) {
+        let mut sync_text = std::mem::take(&mut self.sync_text);
+        sync_text.clear();
         *self = Self {
+            sync_text,
+            sync_reset: self.sync_reset.wrapping_add(1),
             version: 1,
             generation: self.generation.wrapping_add(1),
             retired: self.retired,
@@ -954,6 +1077,7 @@ fn remove_entity(
         "record_gone" => {
             // An upload may still be queued locally when its receipt went missing.
             state.history.withdrawn.insert(id.to_owned());
+            state.sync_text.suppress(id);
             state.history.rows.remove(id);
             state.history.rows.retain(|root, row| {
                 if row["version_id"] != id { return true; }
@@ -1414,12 +1538,12 @@ mod tests {
         }
         let mut query = json!({"q":"green GARDEN", "from":"2026-01-02T08:00:00Z",
             "to":"2026-01-02T08:00:00Z", "device":"desk", "limit":2});
-        let read = |q: &Value| history.read("records.list", q, vec![row("b", 2), row("e", 2)]).unwrap();
+        let read = |q: &Value| history.read("records.list", q, vec![row("b", 2), row("e", 2)], []).unwrap();
         let page = read(&query);
         assert_eq!(page["records"], json!([row("e", 2), row("c", 2)]));
         query["cursor"] = page["next_cursor"].clone();
         assert_eq!(read(&query), json!({"records":[row("b", 2)], "offline":true, "next_cursor":null}));
-        assert_eq!(history.read("records.sources", &json!({}), vec![]).unwrap()["sources"], json!(["windows.audio"]));
+        assert_eq!(history.read("records.sources", &json!({}), vec![], []).unwrap()["sources"], json!(["windows.audio"]));
         assert_eq!(read(&json!({"source":"windows.screen"}))["records"], json!([]));
     }
 
@@ -1439,7 +1563,7 @@ mod tests {
             ("records.sources", json!({}), 1),
         ] {
             let start = std::time::Instant::now();
-            let result = history.read(op, &args, vec![]).unwrap();
+            let result = history.read(op, &args, vec![], []).unwrap();
             eprintln!("{op} {args}: {:?}", start.elapsed());
             let field = if op == "records.list" { "records" } else { "sources" };
             assert_eq!(result[field].as_array().unwrap().len(), expected);

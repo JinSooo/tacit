@@ -276,14 +276,27 @@ async fn offline_records(
 
 
 async fn read_records(
-    state: &AppState, session: &DeviceSession, proj: &ProjectionCache, op: &str, params: Value, timeout: Duration,
+    state: &AppState, session: &DeviceSession, proj: &ProjectionCache, op: &str, mut params: Value, timeout: Duration,
 ) -> Result<HubResponse, String> {
     if params["cursor"].as_str().is_some_and(|s| s.starts_with("offline.")) {
         return offline_records(state, session, proj, op, &params).await;
     }
+    if params["sync_search"] == true && session.role().await == "admin" && !session.is_frozen().await
+        && proj.sync_search_matches(&session.device_id().await, &params).await
+    {
+        return offline_records(state, session, proj, op, &params).await;
+    }
+    let remote_params = params.as_object_mut().and_then(|fields| fields.remove("sync_search"));
     let relay = relay_allowed(op, &params);
-    match retry_busy(|| session.send_viewer(op, params.clone(), timeout, relay), |reply| reply.status).await {
-        Ok(reply) => Ok(normalize_reply(reply)),
+    let result = retry_busy(|| session.send_viewer(op, params.clone(), timeout, relay), |reply| reply.status).await;
+    if let Some(value) = remote_params { params["sync_search"] = value; }
+    match result {
+        Ok(reply) => {
+            if op == "records.list" && reply.status == 200 {
+                proj.accept_formal_records(reply.body["records"].as_array().into_iter().flatten()).await;
+            }
+            Ok(normalize_reply(reply))
+        },
         Err(DeviceError::Offline | DeviceError::TimedOut) => offline_records(state, session, proj, op, &params).await,
         Err(DeviceError::RelayRateLimited) => Ok(HubResponse {
             status: 429, body: json!({ "error": "relay_rate_limited", "retry_after": session.relay_retry_after().await }),
@@ -463,6 +476,23 @@ async fn remote_request_once(
     let timeout = request_timeout(&method, path, true);
     if expected_binding.is_some() && state.remote.live_read_binding().await != expected_binding {
         return Err("background_unavailable".into());
+    }
+
+    if method != Method::GET {
+        let path_id = match segs.as_slice() {
+            ["records" | "conversations", id, ..] => Some(*id),
+            _ => None,
+        };
+        let body = body.as_ref().unwrap_or(&Value::Null);
+        let ids = ["id", "record_id", "corrects", "expected_version_id"].into_iter()
+            .filter_map(|key| body[key].as_str()).chain(path_id)
+            .chain(["ids", "record_ids"].into_iter().flat_map(|key| body[key].as_array().into_iter().flatten())
+                .filter_map(Value::as_str));
+        for id in ids {
+            if proj.has_sync_record(id).await {
+                return Ok(HubResponse { status: 403, body: json!({ "error": "permission_denied" }) });
+            }
+        }
     }
 
     if let Some(mut operation) = translate(method.clone(), &segs, query, body.as_ref()) {
@@ -660,7 +690,7 @@ async fn remote_request_once(
                 query,
                 &["from", "to", "device", "source", "q", "cursor"],
                 &["limit"],
-                &["body"],
+                &["body", "sync_search"],
             );
             if allow_private {
                 m.insert("include_private".into(), Value::Bool(true));
@@ -670,6 +700,11 @@ async fn remote_request_once(
         (Method::GET, ["records", id]) => {
             if let Some(cached) = proj.get_cached_record(id, allow_private).await {
                 return Ok(HubResponse { status: 200, body: cached });
+            }
+            if session.role().await == "admin" && !session.is_frozen().await {
+                if let Some(body) = proj.sync_record(&session.device_id().await, id).await {
+                    return Ok(HubResponse { status: 200, body });
+                }
             }
             match fetch_remote_record(&session, &proj, id, allow_private, None).await {
                 Err(e) if e == "offline_record" => offline_records(state, &session, &proj, "records.get", &json!({"id":id})).await,
@@ -947,13 +982,15 @@ async fn remote_request_once(
             send_op(&session, "settings.relay.get", json!({}), timeout).await
         }
         (Method::PUT, ["settings", "relay"]) => {
-            send_op(
+            let reply = send_op(
                 &session,
                 "settings.relay.put",
                 body.unwrap_or_else(|| json!({})),
                 timeout,
             )
-            .await
+            .await?;
+            if reply.status == 200 { session.reconcile_sync_settings(&reply.body).await; }
+            Ok(reply)
         }
         (Method::POST, ["settings", "relay", "test"]) => {
             send_op(
@@ -1053,6 +1090,9 @@ async fn fetch_remote_record(
         && !proj.remember_record(generation, id.to_string(), &reply.body).await
     {
         return Err("background_unavailable".into());
+    }
+    if reply.status == 200 && pending_project.is_none() {
+        proj.accept_formal_records(std::iter::once(&reply.body)).await;
     }
     Ok(reply)
 }
@@ -1361,6 +1401,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mailbox = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let relay = RelayCredentials {
+            sync: false,
             url: format!("http://{}", mailbox.local_addr().unwrap()),
             space: "fixture-space".into(),
             up: "fixture-up".into(),

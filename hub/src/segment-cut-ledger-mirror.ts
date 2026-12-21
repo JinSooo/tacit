@@ -10,6 +10,7 @@ import { HubDB, openHistoryReadOnly } from "./db.ts";
 import { projectionWithdrawal } from "./devices/projection-store.ts";
 import { DistillStore } from "./distill/store.ts";
 import { excludedDistillRoot, markDistillExclusions } from "./distill/segment-exclusion.ts";
+import { cutIdentity } from "./segment-cut-keys.ts";
 import { checkedKeys, mac, type CutKeys } from "./segment-cut-marks.ts";
 import { bindCutVerifier, replayDecision } from "./segment-cut-replay.ts";
 import { participantScope } from "./conversation-participant-alias.ts";
@@ -21,7 +22,7 @@ import { AUDIO_SOURCES } from "./record-sources.ts";
 
 type SQL = HubDB["db"];
 type Watermark = { hub: string; seq: number; ops: string[]; versions: number[] };
-const filename = "tacit-cut-ledger.json";
+export const cutMirrorFile = "tacit-cut-ledger.json";
 const pending = "cut_mirror_pending";
 const operationID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 
@@ -30,7 +31,7 @@ export function committedCuts(db: SQL): Watermark | null {
   const rows = db.prepare<[], { op: string; seq: number }>(
     "SELECT op,seq FROM cut_ops WHERE state='committed' ORDER BY seq").all();
   if (!rows.length) return null;
-  const hub = db.prepare("SELECT json_extract(v,'$') FROM distill_state WHERE k='device_hub_id'").pluck().get();
+  const hub = cutIdentity(db);
   const keys = db.prepare<[], { version: number; hub: string }>("SELECT version,hub FROM cut_keys ORDER BY version").all();
   check(typeof hub === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(hub) &&
     rows.every((row, i) => row.seq === i + 1 && operationID.test(row.op)) &&
@@ -44,8 +45,15 @@ function authenticate(head: Watermark, key: string) {
   return createHmac("sha256", derived).update(JSON.stringify(head)).digest();
 }
 
+export function encodeCutMirror(head: Watermark, key: string, prior: Watermark | null) {
+  check(!prior || (prior.hub === head.hub && prior.seq <= head.seq &&
+    prior.ops.every((op, index) => head.ops[index] === op) &&
+    prior.versions.every(version => head.versions.includes(version))), "stale_head");
+  return JSON.stringify({ ...head, mac: authenticate(head, key).toString("hex") }) + "\n";
+}
+
 export function readCutMirror(directory: string, key: string): Watermark | null {
-  const path = join(directory, filename);
+  const path = join(directory, cutMirrorFile);
   if (!lstatSync(path, { throwIfNoEntry: false })) return null;
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let raw: string;
@@ -67,6 +75,11 @@ export function markCutMirrorPending(db: SQL, seq: number) {
     WHERE CAST(v AS INTEGER)<CAST(excluded.v AS INTEGER)`).run(pending, String(seq));
 }
 
+/** Never clear a newer cut that committed while the mirror was in transit. */
+export function acknowledgeCutMirror(db: SQL, seq: number) {
+  db.prepare("DELETE FROM distill_state WHERE k=? AND CAST(v AS INTEGER)<=?").run(pending, seq);
+}
+
 /** Use the verified backup store directory, or null while disconnected. Never use a sealed master key. */
 export function mirrorCutLedger(db: SQL, directory: string | null, backupKey: string): number | null {
   check(!db.inTransaction, "outer_transaction");
@@ -77,14 +90,11 @@ export function mirrorCutLedger(db: SQL, directory: string | null, backupKey: st
     try {
       check(directory && lstatSync(directory).isDirectory());
       const prior = readCutMirror(directory, backupKey);
-      check(!prior || (prior.hub === head.hub && prior.seq <= head.seq &&
-        prior.ops.every((op, index) => head.ops[index] === op) &&
-        prior.versions.every(version => head.versions.includes(version))), "stale_head");
-      const mac = authenticate(head, backupKey).toString("hex");
-      const path = join(directory, filename), temp = path + "." + randomUUID() + ".tmp";
+      const encoded = encodeCutMirror(head, backupKey, prior);
+      const path = join(directory, cutMirrorFile), temp = path + "." + randomUUID() + ".tmp";
       const fd = openSync(temp, "wx", 0o600);
       try {
-        try { writeFileSync(fd, JSON.stringify({ ...head, mac }) + "\n"); fsyncSync(fd); }
+        try { writeFileSync(fd, encoded); fsyncSync(fd); }
         finally { closeSync(fd); }
         replaceFile(temp, path);
       } finally { rmSync(temp, { force: true }); }
@@ -94,7 +104,7 @@ export function mirrorCutLedger(db: SQL, directory: string | null, backupKey: st
       markCutMirrorPending(db, head.seq);
       return null;
     }
-    db.prepare("DELETE FROM distill_state WHERE k=? AND CAST(v AS INTEGER)<=?").run(pending, head.seq);
+    acknowledgeCutMirror(db, head.seq);
     return head.seq;
   }).immediate();
 }
@@ -111,7 +121,7 @@ export type Snapshot = {kind:"full";path:string} | {kind:"incremental";path:stri
 const ledger = ["cut_keys","cut_refs","cut_marks","cut_origins","cut_ops","cut_targets","cut_fragments",
   "cut_roots","cut_tracks","cut_delivery","cut_history","cut_prepare","cut_private"];
 const present = (db:HubDB,name:string) => !!db.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
-const hubID = (db:HubDB) => db.db.prepare("SELECT json_extract(v,'$') FROM distill_state WHERE k='device_hub_id'").pluck().get();
+const hubID = (db:HubDB) => cutIdentity(db.db);
 
 /** For a live authority, never a head supplied by the bundle being checked. */
 export function segmentLedgerHead(live:HubDB, keys:CutKeys):Head {
@@ -260,6 +270,8 @@ export function finishFrozen(live: HubDB, session: string) {
 
 export type CutRestore = {
   liveDir?: string;
+  /** Raw media cannot be reconciled by replaying text deletions. */
+  exactMedia?: boolean;
   keys?: CutKeys;
   history?: Pick<Frozen, "session" | "snapshot" | "withdrawalHead">;
 };
@@ -356,13 +368,16 @@ export function withCutRestore<T>(source: RestoreSource, options: CutRestore,
         try {
           saved = committedCuts(db);
           hub = db.prepare("SELECT 1 FROM sqlite_schema WHERE name='distill_state'").get() &&
-            db.prepare("SELECT json_extract(v,'$') FROM distill_state WHERE k='device_hub_id'").pluck().get();
+            cutIdentity(db);
         } finally { db.close(); }
         const current = live && committedCuts(live.db);
         const same = live && hub && hubID(live) === hub;
-        const local = current && same;
+        if (options.exactMedia && same && current) {
+          check(JSON.stringify(current) === JSON.stringify(saved), "stale_head");
+        }
+        const local = current && same && !options.exactMedia;
         const mirror = local ? null : readCutMirror(directory, key);
-        if (!saved && !current && !mirror) {
+        if (!saved && (!current || (options.exactMedia && !same)) && !mirror) {
           const warning = !same && hub ? cliText("无法确认备份之后是否删除过对话片段",
             "Could not confirm whether any conversation segments were deleted after this backup.") : undefined;
           return { file, recheck: () => check(!readCutMirror(directory,key)), warning };

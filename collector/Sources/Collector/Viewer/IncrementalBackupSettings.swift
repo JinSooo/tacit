@@ -10,13 +10,37 @@ enum IncrementalBackup {
     let sealed: Bool
   }
 
+  enum Scope: String {
+    case exclude, include, audio, frames
+    var recordings: Bool { self == .audio || self == .include }
+    var screenshots: Bool { self == .frames || self == .include }
+
+    init(recordings: Bool, screenshots: Bool) {
+      self = recordings ? (screenshots ? .include : .audio) : (screenshots ? .frames : .exclude)
+    }
+  }
+
+  struct Media: Decodable {
+    let recordings: Int
+    let frames: Int
+    let pending: Int
+  }
+
+  struct Export: Decodable { let folder: String }
+
   struct Saved: Decodable {
+    let media: Media?
     let createdAt: Date
     let records: Int
   }
 
   struct Status: Decodable {
     let path: String
+    let cloud: Bool?
+    let requiresCutKey: Bool?
+    let includeMedia: Bool?
+    let mediaScope: String?
+    var scope: Scope { Scope(rawValue: mediaScope ?? "") ?? (includeMedia == true ? .include : .exclude) }
     let last: Saved?
     let error: String?
   }
@@ -31,8 +55,22 @@ enum IncrementalBackup {
 
     var errorDescription: String? {
       switch code {
+      case "backup_cloud_config":
+        return L10n.text(zh: "请检查 HTTPS 地址、存储桶或文件夹。", en: "Check the HTTPS endpoint and bucket or folder.")
+      case "backup_cloud_access":
+        return L10n.text(zh: "无法访问云存储。请核对账号、密码或访问密钥，以及读写权限。", en: "Check your storage credentials and permissions.")
+      case "backup_cloud_quota":
+        return L10n.text(zh: "云存储空间或上传额度不足。", en: "Storage or upload quota exceeded.")
+      case "backup_cloud_network":
+        return L10n.text(zh: "云存储连接中断，请重试。", en: "Storage connection interrupted. Try again.")
+      case "backup_cut_unverified":
+        return L10n.text(zh: "无法核对已删除的片段。请选择最新备份，并粘贴首次删除片段后重新复制的完整密钥备份。", en: "Cannot verify deleted segments. Choose the latest restore point and paste the full key backup copied after your first deletion.")
+      case "backup_media_missing":
+        return L10n.text(zh: "这个恢复点没有录音或截图，请选择其他恢复点。", en: "This restore point has no recordings or screenshots. Choose another point.")
+      case "backup_media_unavailable":
+        return L10n.text(zh: "无法核对本机录音或截图。请稍后重试，或先单独备份文字。", en: "Couldn’t verify local recordings or screenshots. Try again later or back up text only.")
       case "backup_key_invalid":
-        return L10n.text(zh: "密钥打不开这份备份，请核对类型和保存的密钥。", en: "This key cannot open the backup. Check the type and the key you saved.")
+        return L10n.text(zh: "密钥与备份不匹配。请核对密钥类型，并完整粘贴密钥备份。", en: "This key cannot open the backup. Check the type and the key you saved.")
       case "backup_target_not_empty":
         return L10n.text(zh: "这台 Mac 已有历史、删除记录或配对的设备。只能恢复到空的本机库。", en: "This Mac already has history, deletions, or paired devices. Restore into an empty local library.")
       case "backup_destination_unavailable", "backup_output_invalid":
@@ -75,11 +113,12 @@ enum IncrementalBackup {
       let process = Process(), stdout = Pipe(), errors = Pipe(), input = Pipe()
       process.executableURL = URL(fileURLWithPath: config.bun)
       process.arguments = ["--no-install", repo + "/hub/src/cli.ts", "backup", action, "--data-dir", config.dataDir.path] + arguments
+      process.environment = ProcessInfo.processInfo.environment.merging(["RA_DATA_DIR": config.dataDir.path]) { _, current in current }
       process.currentDirectoryURL = URL(fileURLWithPath: repo)
       process.standardOutput = stdout
       process.standardError = errors
       process.standardInput = secret == nil ? FileHandle.nullDevice : input
-      if let secret, secret.utf8.count > 4096 { throw Failure(code: "backup_key_invalid") }
+      if let secret, secret.utf8.count > (arguments.contains("--cloud-stdin") ? 16_384 : 4096) { throw Failure(code: "backup_key_invalid") }
       try process.run()
       if let secret {
         var bytes = Data(secret.utf8)
@@ -176,24 +215,49 @@ struct IncrementalBackupSettingsRows: View {
   @State private var state: IncrementalBackup.Status?
   @State private var busy = false
   @State private var error: String?
+  @State private var cloudForm = false
+  @State private var mediaDraft: IncrementalBackup.Scope?
+  private var scope: IncrementalBackup.Scope { mediaDraft ?? state?.scope ?? .exclude }
+  private var mediaChanged: Bool { scope != (state?.scope ?? .exclude) }
+  private var mediaArguments: [String] { ["--media", scope.rawValue] }
 
   var body: some View {
     SettingsRow {
-      Button(L10n.text(zh: "选择位置…", en: "Choose location…")) {
-        Task {
-          guard !busy, let folder = await IncrementalBackup.pickFolder() else { return }
-          await save(["--output", folder.path])
+      Menu(L10n.text(zh: "选择位置…", en: "Choose location…")) {
+        Button(L10n.text(zh: "本地文件夹…", en: "Local folder…")) {
+          Task {
+            guard !busy, let folder = await IncrementalBackup.pickFolder() else { return }
+            await save(["--output", folder.path])
+          }
         }
-      }.disabled(busy)
+        Button("S3 / WebDAV…") { cloudForm = true }
+        if state?.cloud == true {
+          Button(L10n.text(zh: "停止云备份", en: "Stop cloud backups")) {
+            Task {
+              busy = true
+              defer { busy = false }
+              do {
+                let _: Bool = try await IncrementalBackup.command(config: config, action: "disconnect-cloud")
+                state = nil
+                mediaDraft = nil
+                store.autoBackup = .off
+                error = nil
+              } catch { self.error = error.localizedDescription }
+            }
+          }
+        }
+      }.fixedSize().disabled(busy)
       if state != nil {
-        Button(L10n.text(zh: "备份", en: "Back up")) { Task { await save([]) } }
+        Button(mediaChanged ? L10n.text(zh: "应用并备份", en: "Apply and back up") : L10n.text(zh: "备份", en: "Back up")) {
+          Task { await save([]) }
+        }
           .disabled(busy)
       }
     } label: {
       Text(L10n.text(zh: "自动备份", en: "Automatic backup"))
       Group {
-        Text(L10n.text(zh: "每天备份一次，已加密，旧的也留着。录音要另外备份。",
-                       en: "Backs up once a day, encrypted, and keeps earlier copies. Back up audio separately."))
+        Text(L10n.text(zh: "每天自动加密备份，保留历史版本。",
+                       en: "Tacit encrypts your daily backups and keeps previous versions."))
           .fixedSize(horizontal: false, vertical: true)
         if let state {
           Text(state.path).lineLimit(1).truncationMode(.middle)
@@ -202,10 +266,31 @@ struct IncrementalBackupSettingsRows: View {
             let count = L10n.Settings.recordCount(last.records)
             Text(L10n.text(zh: "最近一次备份于 \(date) 保存了 \(count)记录。",
                            en: "The last backup saved \(count) on \(date)."))
+            if let media = last.media {
+              Text(L10n.text(zh: "含 \(media.recordings) 段录音、\(media.frames) 张关键截图。",
+                             en: "Includes \(media.recordings) recordings and \(media.frames) key screenshots."))
+              if media.pending > 0 {
+                Text(L10n.text(zh: "另有 \(media.pending) 段录音未完整备份，下次重试。",
+                               en: "\(media.pending) incomplete recordings will be retried."))
+              }
+            }
           }
         }
       }
       .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+    }
+    .sheet(isPresented: $cloudForm) {
+      CloudBackupForm(restoring: false, media: scope) { source in
+        busy = true
+        defer { busy = false }
+        let saved: IncrementalBackup.Status = try await IncrementalBackup.command(
+          config: config, action: "save", arguments: source.arguments + mediaArguments, secret: source.input())
+        state = saved
+        mediaDraft = nil
+        store.autoBackup = AutoBackupState(saved)
+        store.backupKeyHint = true
+        error = nil
+      }
     }
     .task {
       while !Task.isCancelled {
@@ -213,12 +298,28 @@ struct IncrementalBackupSettingsRows: View {
         do { try await Task.sleep(for: .seconds(30)) } catch { break }
       }
     }
+    SettingsRow {
+      Toggle(L10n.text(zh: "本机录音", en: "Local recordings"),
+             isOn: Binding(get: { scope.recordings }, set: { mediaDraft = .init(recordings: $0, screenshots: scope.screenshots) }))
+        .toggleStyle(.checkbox).disabled(busy)
+      Toggle(L10n.text(zh: "关键截图", en: "Key screenshots"),
+             isOn: Binding(get: { scope.screenshots }, set: { mediaDraft = .init(recordings: scope.recordings, screenshots: $0) }))
+        .toggleStyle(.checkbox).disabled(busy)
+    } label: {
+      Text(L10n.text(zh: "备份范围", en: "Back up"))
+      Text(L10n.text(zh: "每次都备份文字，包括私密记录。清理本机或取消勾选不会删除已有备份。",
+                     en: "Text, including private records, is always backed up. Clearing space or unchecking an option keeps existing backups."))
+        .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+    }
     if busy {
       ProgressView(L10n.Settings.backingUp).controlSize(.small)
     } else if let note = error ?? state?.error.map({ IncrementalBackup.Failure(code: $0).localizedDescription }) {
       SettingsMessage(text: note)
     }
-    if store.backupKeyHint, state != nil {
+    if state?.requiresCutKey == true {
+      SettingsMessage(text: L10n.text(zh: "你删过谈话片段。换机恢复时，请用首次删除后重新复制的完整密钥备份。",
+        en: "To verify deleted conversation segments on a new computer, use the full key backup you copied after the first deletion."), warning: false)
+    } else if store.backupKeyHint, state != nil {
       SettingsMessage(text: L10n.Settings.copyKeyBackupNext, warning: false)
     }
   }
@@ -240,8 +341,9 @@ struct IncrementalBackupSettingsRows: View {
     defer { busy = false }
     let wasOff = state == nil
     do {
-      let saved: IncrementalBackup.Status = try await IncrementalBackup.command(config: config, action: "save", arguments: arguments)
+      let saved: IncrementalBackup.Status = try await IncrementalBackup.command(config: config, action: "save", arguments: arguments + mediaArguments)
       state = saved
+      mediaDraft = nil
       store.autoBackup = AutoBackupState(saved)
       if wasOff { store.backupKeyHint = true }
     }
@@ -251,7 +353,7 @@ struct IncrementalBackupSettingsRows: View {
 
 struct RestoreBackupRow: View {
   let config: Config
-  let restore: (URL, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
+  let restore: (IncrementalBackup.Source, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
   let completed: () -> Void
   @State private var showingRestore = false
 
@@ -287,13 +389,14 @@ struct BackupSettingsView: View {
 
 struct RestoreBackupSheet: View {
   let config: Config
-  let restore: (URL, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
+  let restore: (IncrementalBackup.Source, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
   let completed: () -> Void
   var finishInitial: (() throws -> Void)? = nil
   var downloadsSpeechModel = false
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
-  @State private var folder: URL?
+  @State private var source: IncrementalBackup.Source?
+  @State private var cloudForm = false
   @State private var points: [IncrementalBackup.Point] = []
   @State private var point: IncrementalBackup.Point?
   @State private var format = HistoryVerification.Format.database
@@ -304,6 +407,7 @@ struct RestoreBackupSheet: View {
   @State private var welcomePhase = 0
   @State private var welcomePlayed = false
   @State private var welcomeWasVisible = false
+  @State private var exported = false
 
   /// 第一次打开应用：多数人直接开始，换电脑的人才要恢复。
   private var welcoming: Bool { finishInitial != nil && points.isEmpty && !restored }
@@ -326,12 +430,13 @@ struct RestoreBackupSheet: View {
           .offset(y: animatesWelcome && welcomePhase < 2 ? 4 : 0)
       } else if !restored {
         Text(L10n.text(
-          zh: "只能恢复到还没有记录的 Tacit。准备好旧电脑上单独保存的密钥。后来删掉的记录可能会跟着回来，录音要另外拷。",
-          en: "You can only restore into a Tacit with no records yet. Have the key you saved from the old computer ready. Records deleted later may come back, and audio is copied separately."
+          zh: "请粘贴旧电脑的完整密钥备份。文字只能恢复到空库，可能包含备份后删除的记录。录音和截图可另存为未加密文件。",
+          en: "Paste the full key backup from your old computer. Restoring text requires an empty library and may bring back records deleted later. You can save recordings and screenshots separately as unencrypted files."
         )).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
         HStack {
           Button(L10n.text(zh: "选择备份文件夹…", en: "Choose backup folder…")) { Task { await choose() } }.disabled(busy)
-          if let folder { Text(folder.lastPathComponent).lineLimit(1).truncationMode(.middle) }
+          Button("S3 / WebDAV…") { cloudForm = true }.disabled(busy)
+          if case .folder(let folder) = source { Text(folder.lastPathComponent).lineLimit(1).truncationMode(.middle) }
         }
       }
       if !points.isEmpty {
@@ -341,6 +446,7 @@ struct RestoreBackupSheet: View {
           }
         }.disabled(busy || restored)
           .onChange(of: point, initial: true) { _, next in
+            exported = false
             format = next?.sealed == true ? .sealed : .database
             secret = ""
             message = nil
@@ -354,14 +460,19 @@ struct RestoreBackupSheet: View {
           .onChange(of: format) { _, _ in secret = "" }
         SecureField(L10n.text(zh: "粘贴密钥", en: "Paste key"), text: $secret)
           .disabled(busy || restored)
+        if !restored, point?.id != nil {
+          Button(L10n.text(zh: "另存录音和截图…", en: "Save media as…")) { Task { await extractMedia() } }
+            .buttonStyle(.neutral).disabled(busy || secret.isEmpty)
+        }
       }
       if busy {
         ProgressView().controlSize(.small)
       } else if let message {
-        SettingsMessage(text: message, warning: !restored)
+        SettingsMessage(text: message, warning: !restored && !exported)
       }
       HStack {
         if welcoming {
+          Button("S3 / WebDAV…") { cloudForm = true }.buttonStyle(.neutral).disabled(busy)
           Button(L10n.text(zh: "从备份恢复…", en: "Restore from backup…")) { Task { await choose() } }.buttonStyle(.neutral).disabled(busy)
         }
         Spacer()
@@ -388,6 +499,18 @@ struct RestoreBackupSheet: View {
       .opacity(animatesWelcome && welcomePhase < 3 ? 0 : 1)
     }
     .padding(24).frame(width: 460).interactiveDismissDisabled(busy || restored || finishInitial != nil)
+    .sheet(isPresented: $cloudForm) {
+      CloudBackupForm(restoring: true) { target in
+        let saved: [IncrementalBackup.Point] = try await IncrementalBackup.command(
+          config: config, action: "points", arguments: target.arguments, secret: target.input())
+        guard !saved.isEmpty else { throw IncrementalBackup.Failure(code: "backup_file_missing") }
+        source = target
+        message = nil
+        secret = ""
+        points = saved
+        point = saved.first
+      }
+    }
     .task(id: welcoming) {
       guard animatesWelcome else { return }
       let clock = ContinuousClock()
@@ -421,7 +544,7 @@ struct RestoreBackupSheet: View {
     guard !busy, let picked = await IncrementalBackup.pickFolder() else { return }
     busy = true
     defer { busy = false }
-    folder = picked
+    source = .folder(picked)
     message = nil
     point = nil
     points = []
@@ -433,15 +556,38 @@ struct RestoreBackupSheet: View {
     } catch { message = error.localizedDescription }
   }
 
+  private func extractMedia() async {
+    guard !busy, let source, let id = point?.id, !secret.isEmpty else { return }
+    busy = true
+    defer { busy = false }
+    guard let folder = await IncrementalBackup.pickFolder() else { return }
+    let key = secret
+    secret = ""
+    message = nil
+    exported = false
+    do {
+      let result: IncrementalBackup.Export = try await IncrementalBackup.command(
+        config: config, action: "export-media",
+        arguments: source.arguments + ["--point", id, "--format", format.rawValue, "--key-stdin", "--output", folder.path],
+        secret: source.input(key: key))
+      exported = true
+      let name = URL(fileURLWithPath: result.folder).lastPathComponent
+      message = L10n.text(zh: "已另存到 \(name)。", en: "Saved to \(name).")
+      NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: result.folder)])
+    } catch { message = error.localizedDescription }
+  }
+
   private func run() async {
-    guard !busy, let folder, let point, !secret.isEmpty else { return }
+    exported = false
+    guard !busy, let source, let point, !secret.isEmpty else { return }
     let key = secret
     secret = ""
     message = nil
     busy = true
     defer { busy = false }
     do {
-      let count = try await restore(folder, point, format, key)
+      let count = try await restore(source, point, format, key)
+      self.source = nil
       restored = true
       let records = L10n.Settings.recordCount(count)
       message = L10n.text(zh: "已恢复 \(records)记录。", en: "Restored \(records).")

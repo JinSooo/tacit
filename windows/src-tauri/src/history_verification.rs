@@ -182,28 +182,79 @@ pub(crate) async fn settings_incremental_backup_status(
     backup_command(&state.paths, "status", &[], None).await
 }
 
+#[derive(Serialize, Deserialize)]
+pub(crate) struct CloudBackup {
+    provider: String,
+    endpoint: String,
+    username: String,
+    password: String,
+    bucket: Option<String>,
+    region: Option<String>,
+}
+
+impl CloudBackup {
+    // The account and recovery key must never appear in process arguments.
+    fn input(&self, secret: Option<&str>) -> Result<Vec<u8>, &'static str> {
+        #[derive(Serialize)]
+        struct Input<'a> {
+            #[serde(flatten)]
+            target: &'a CloudBackup,
+            secret: Option<&'a str>,
+        }
+        let data = serde_json::to_vec(&Input { target: self, secret }).map_err(|_| "backup_cloud_config")?;
+        if data.len() > 16_384 { return Err("backup_cloud_config"); }
+        Ok(data)
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn settings_disconnect_cloud_backup(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, &'static str> {
+    let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+    backup_command(&state.paths, "disconnect-cloud", &[], None).await
+}
+
 #[tauri::command]
 pub(crate) async fn settings_save_incremental_backup(
     state: State<'_, Arc<AppState>>,
     parent: Option<String>,
+    cloud: Option<CloudBackup>,
+    media: Option<String>,
 ) -> Result<serde_json::Value, &'static str> {
     let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
-    let args = parent.as_ref().map(|path| ["--output", path.as_str()]);
-    backup_command(&state.paths, "save", args.as_ref().map_or(&[], |args| args.as_slice()), None).await
+    let mut args = Vec::new();
+    if let Some(scope) = media.as_deref() {
+        args.extend(["--media", scope]);
+    }
+    if let Some(target) = cloud {
+        args.push("--cloud-stdin");
+        return backup_command(&state.paths, "save", &args, Some(target.input(None)?)).await;
+    }
+    if let Some(path) = parent.as_deref() { args.extend(["--output", path]); }
+    backup_command(&state.paths, "save", &args, None).await
 }
 
 #[tauri::command]
 pub(crate) async fn settings_list_backup_points(
     state: State<'_, Arc<AppState>>,
-    folder: String,
+    folder: Option<String>,
+    cloud: Option<CloudBackup>,
 ) -> Result<serde_json::Value, &'static str> {
+    if let Some(target) = cloud {
+        let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+        return backup_command(&state.paths, "points", &["--cloud-stdin"], Some(target.input(None)?)).await;
+    }
+    let folder = folder.ok_or("backup_destination_unavailable")?;
     backup_command(&state.paths, "points", &["--bundle", &folder], None).await
 }
 
 #[derive(Deserialize)]
 pub(crate) struct RestoreRequest {
-    folder: String,
+    folder: Option<String>,
+    cloud: Option<CloudBackup>,
     point: Option<String>,
+    output: Option<String>,
     format: BackupKeyFormat,
     secret: String,
 }
@@ -226,9 +277,22 @@ pub(crate) async fn settings_restore_local_backup(
             BackupKeyFormat::Database => "database",
             BackupKeyFormat::Sealed => "sealed",
         };
-        let mut args = vec!["--bundle", &request.folder, "--format", kind, "--key-stdin"];
+        let mut args = vec!["--format", kind, "--key-stdin"];
+        if let Some(target) = request.cloud {
+            let input = target.input(Some(std::str::from_utf8(&secret).map_err(|_| "backup_key_invalid")?));
+            secret.fill(0);
+            secret = input?;
+            args.push("--cloud-stdin");
+        } else {
+            args.extend(["--bundle", request.folder.as_deref().ok_or("backup_destination_unavailable")?]);
+        }
         if let Some(point) = &request.point {
             args.extend(["--point", point.as_str()]);
+        }
+        // Media extraction writes only to a new folder. Leave capture and the library running.
+        if let Some(output) = request.output.as_deref() {
+            args.extend(["--output", output]);
+            return backup_command(&state.paths, "export-media", &args, Some(secret)).await;
         }
         let _workers = state.remote.settle_local_workers().await.map_err(|_| "backup_source_unsafe")?;
         let _delivery = state.uploader.settle_for_maintenance().await.map_err(|_| "backup_source_unsafe")?;
@@ -283,7 +347,9 @@ async fn backup_command(
             "backup_destination_unavailable", "backup_destination_other_library",
             "backup_source_sidecar", "backup_file_changed", "backup_file_missing",
             "backup_bundle_invalid", "backup_database_invalid", "backup_target_is_source",
-            "backup_not_configured", "backup_source_unsafe",
+            "backup_not_configured", "backup_source_unsafe", "backup_cut_unverified",
+            "backup_media_missing", "backup_media_unavailable",
+            "backup_cloud_config", "backup_cloud_access", "backup_cloud_quota", "backup_cloud_network",
         ] {
             if stderr.contains(code) { return Err(code); }
         }
@@ -467,6 +533,21 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     use std::env;
+
+    #[test]
+    fn cloud_backup_uses_the_shared_stdin_envelope() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../schema/fixtures/cloud-backup.json")).unwrap();
+        for mut config in cases {
+            config["username"] = "fixture".into();
+            config["password"] = "synthetic".into();
+            let target: CloudBackup = serde_json::from_value(config.clone()).unwrap();
+            let input = target.input(Some("recovery-test")).unwrap();
+            config["secret"] = "recovery-test".into();
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&input).unwrap(), config);
+            let setup: serde_json::Value = serde_json::from_slice(&target.input(None).unwrap()).unwrap();
+            assert!(setup["secret"].is_null());
+        }
+    }
 
     #[test]
     fn first_history_choice_survives_preparation_and_skips_an_upgrade() {

@@ -55,6 +55,13 @@ public actor RemoteDeviceSession {
   private var direct: URL? { selectedDirect?.origin }
   private var checkedAt = Date.distantPast
   private var relayRefreshAt = Date.distantPast
+  private var relayRefreshRevision: UInt64 = 0
+  private var syncCredentialRevision: UInt64 = 0
+  private weak var syncCache: ProjectionCache?
+  private var syncExpiryTask: Task<Void, Never>?
+  private var syncWatch: URLSessionWebSocketTask?
+  private var syncWatchRetry = Date.distantPast
+  private var syncUpdate: (@Sendable ([String], Bool) async -> Void)?
   private struct DirectSelection: Sendable {
     let origin: URL
     let transport: any DeviceTransport
@@ -113,6 +120,8 @@ public actor RemoteDeviceSession {
   deinit {
     monitor?.cancel()
     pump?.cancel()
+    syncWatch?.cancel(with: .goingAway, reason: nil)
+    syncExpiryTask?.cancel()
   }
 
   private static func journalName(for route: HubBinding.Route) -> String {
@@ -213,6 +222,11 @@ public actor RemoteDeviceSession {
     selectionTask = nil
     selectedDirect = nil
     configs.removeAll()
+    syncWatch?.cancel(with: .goingAway, reason: nil)
+    syncWatch = nil
+    syncExpiryTask?.cancel()
+    syncCache = nil
+    syncUpdate = nil
   }
 
   public func wakeMailbox() {
@@ -561,6 +575,10 @@ public actor RemoteDeviceSession {
     guard request.wireData.count <= transport.maxEnvelopeBytes else { throw DeviceClientError.envelopeTooLarge(message: nil) }
     let reply = try await transport.send(request, timeout: timeout ?? 30)
     try validate()
+    if request.operation == "settings.relay.put", (try? await verified(reply, request: request)) != nil {
+      relayRefreshAt = clock()
+      await refreshRelay(transport)
+    }
     // Authenticated success is the only event that can reset the retry
     // delay or re-enable/refresh the mailbox configuration.
     if let op = request.operation, op != "relay", !OperationRecorder.isDiagnosticTransportOp(op) {
@@ -600,10 +618,12 @@ public actor RemoteDeviceSession {
   private func refreshRelay(_ transport: any DeviceTransport) async {
     struct ConfigReply: Decodable { let relay: DeviceRelayConfig? }
     guard let access else { return }
+    relayRefreshRevision &+= 1
+    let refresh = relayRefreshRevision
     do {
       let client = try await access.makeClientInBackground(for: route, link: link, transport: transport)
       let reply = try await client.send(op: "relay", timeout: 5)
-      guard reply.body["relay"] != nil else { return }
+      guard refresh == relayRefreshRevision, reply.body["relay"] != nil else { return }
       try await install(reply.decodeBody(ConfigReply.self).relay, authenticatedDirect: true)
       wakeMailbox()
     } catch { /* Preserve the last authenticated configuration on a transient failure. */ }
@@ -690,7 +710,8 @@ public actor RemoteDeviceSession {
     }
     try validate()
     if let cached = configs[mailbox] { return cached }
-    let config = try DeviceRelayConfig(url: mailbox.url, space: mailbox.space, up: mailbox.up, down: mailbox.down, token: token)
+    let config = try DeviceRelayConfig(url: mailbox.url, space: mailbox.space, up: mailbox.up, down: mailbox.down, token: token,
+                                       sync: journal?.active == mailbox ? journal?.syncEnabled : nil)
     configs[mailbox] = config
     return config
   }
@@ -722,18 +743,26 @@ public actor RemoteDeviceSession {
     }
     try validate()
     let prior = journal?.active
-    if let next, let config { configs[next] = config }
-    if journal?.configured != true || prior != next || authenticatedDirect && next.map({ journal?.disabled.contains($0) == true }) == true {
+    let previous = prior.flatMap { configs[$0] }
+    let syncChanged = prior != next || journal?.syncEnabled != config?.sync ||
+      previous.map { $0.token != config?.token } == true
+    if syncChanged {
+      syncCredentialRevision &+= 1
+      hideSyncCopies()
+    }
+    if journal?.configured != true || prior != next || journal?.syncEnabled != config?.sync || authenticatedDirect && next.map({ journal?.disabled.contains($0) == true }) == true {
       try update { state in
         if let prior, prior != next, !state.retired.contains(where: { $0.mailbox == prior }) {
           state.retired.append(.init(mailbox: prior, until: clock().addingTimeInterval(7 * 86_400)))
         }
         state.configured = true
         state.active = next
+        state.syncEnabled = config?.sync
         state.retired.removeAll { $0.mailbox == next }
         if let next, authenticatedDirect { state.disabled.removeAll { $0 == next } }
       }
     }
+    if let next, let config { configs[next] = config }
     if authenticatedDirect, let next {
       backoff[next] = nil
       limits[next] = nil
@@ -762,6 +791,112 @@ public actor RemoteDeviceSession {
       try keys.create(account, token)
       guard try keys.read(account) == token else { throw LocalDeviceLink.Failure.keyUnavailable }
     }
+  }
+
+  func setSyncConsumer(cache: ProjectionCache, update: @escaping @Sendable ([String], Bool) async -> Void) {
+    syncCache = cache
+    syncUpdate = update
+  }
+
+  private func hideSyncCopies() {
+    syncWatch?.cancel(with: .goingAway, reason: nil)
+    syncWatch = nil
+    syncWatchRetry = .distantPast
+    syncExpiryTask?.cancel()
+    guard let cache = syncCache, let removed = try? cache.configureSync(scope: nil), !removed.isEmpty,
+          let notify = syncUpdate else { return }
+    Task { await notify(removed, false) }
+  }
+
+  /// Runs independently of the direct selector and the RPC down-box pump.
+  func receiveSync(in cache: ProjectionCache) async throws -> TimeInterval {
+    try await load()
+    try Task.checkCancellation()
+    guard syncCache === cache else { throw CancellationError() }
+    guard journal?.syncEnabled == true, let box = journal?.active,
+          journal?.disabled.contains(box) == false else {
+      let removed = try cache.configureSync(scope: nil)
+      if !removed.isEmpty { await syncUpdate?(removed, false) }
+      return 3
+    }
+
+    let credential = syncCredentialRevision
+    let config = try await config(for: box)
+    func validatePoll() throws {
+      try Task.checkCancellation()
+      try validate()
+      guard syncCache === cache, syncCredentialRevision == credential,
+            journal?.active == box, journal?.syncEnabled == true, journal?.disabled.contains(box) == false
+      else { throw SyncText.Failure.stale }
+    }
+    try validatePoll()
+    let context = Data("\(route.generation)\n\(link.device_id)\n\(box.credentialSuffix)".utf8)
+    let scope = DeviceProtocol.base64URLEncode(Data(SHA256.hash(data: context)))
+    let old = try cache.configureSync(scope: scope)
+    let poll = try cache.syncPoll(scope: scope, now: clock())
+    scheduleSyncExpiry(poll.nextExpiry, scope: scope, cache: cache)
+    if !old.isEmpty || !poll.removed.isEmpty { await syncUpdate?(old + poll.removed, false) }
+    try validatePoll()
+
+    let mailbox = SyncTextMailbox(config: config, rateLimit: relayRateLimit)
+    do {
+      let offerWatch = clock() >= syncWatchRetry
+      let response = try await mailbox.pull(generation: poll.generation, offerWatch: offerWatch)
+      try validatePoll()
+      let client = try await codec()
+      try validatePoll()
+      let (grant, messages) = try await client.decodeSyncResponse(response, config: config, device: link.device_id, now: clock())
+      try validatePoll()
+      let applied = try cache.applySync(scope: scope, fence: poll.fence, grant: grant, messages: messages, now: clock())
+      scheduleSyncExpiry(applied.nextExpiry, scope: scope, cache: cache)
+      if applied.changed || !applied.removed.isEmpty { await syncUpdate?(applied.removed, applied.changed) }
+      for start in stride(from: 0, to: applied.receipts.count, by: 50) {
+        try validatePoll()
+        try cache.checkSyncFence(scope: scope, fence: poll.fence)
+        let receipts = Array(applied.receipts[start..<min(start + 50, applied.receipts.count)])
+        try await mailbox.acknowledge(.init(generation: grant.generation, items: receipts))
+      }
+      if offerWatch, response.watch == true, response.messages.isEmpty {
+        try validatePoll()
+        let socket = try mailbox.watchSocket(generation: grant.generation)
+        syncWatch = socket
+        defer { if syncWatch === socket { syncWatch = nil } }
+        do {
+          try await mailbox.waitForChange(socket)
+          try validatePoll()
+          return 0
+        } catch {
+          try validatePoll()
+          // A blocked upgrade must not revoke the grant or stall withdrawals.
+          syncWatchRetry = clock().addingTimeInterval(300)
+          return 1
+        }
+      }
+      return applied.receipts.isEmpty ? 5 : 1
+    } catch let failure as SyncText.Failure where failure == .unauthorized || failure == .invalid {
+      try validatePoll()
+      let removed = try cache.denySync(scope: scope, fence: poll.fence)
+      if !removed.isEmpty { await syncUpdate?(removed, false) }
+      throw failure
+    }
+  }
+
+  private func scheduleSyncExpiry(_ expiry: Date?, scope: String, cache: ProjectionCache) {
+    syncExpiryTask?.cancel()
+    guard let expiry else { return }
+    let delay = max(0, expiry.timeIntervalSince(clock()))
+    syncExpiryTask = Task { [weak self, weak cache] in
+      do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+      guard let cache else { return }
+      await self?.expireSync(scope: scope, cache: cache)
+    }
+  }
+
+  private func expireSync(scope: String, cache: ProjectionCache) async {
+    guard !Task.isCancelled, (try? validate()) != nil, syncCache === cache,
+          let poll = try? cache.syncPoll(scope: scope, now: clock()) else { return }
+    scheduleSyncExpiry(poll.nextExpiry, scope: scope, cache: cache)
+    if !poll.removed.isEmpty { await syncUpdate?(poll.removed, false) }
   }
 
   private func messageLimit(_ box: RemoteRelayMailbox) async throws -> Int {
@@ -1368,7 +1503,10 @@ public actor RemoteDeviceSession {
                            client: any RelayMailboxClient) async throws {
     if case .unknown = push { return }
     if case .relayMoved(let next) = push {
-      if journal?.active == box { try await install(next, authenticatedDirect: false) }
+      if journal?.active == box {
+        relayRefreshRevision &+= 1
+        try await install(next, authenticatedDirect: false)
+      }
       try await client.deleteDownMessage(id: id)
       wakeAgain = true
       return
@@ -1400,6 +1538,10 @@ public actor RemoteDeviceSession {
   private func note(_ error: Error, for box: RemoteRelayMailbox) throws {
     if case RelayMailboxError.unauthorized = error {
       try update { if !$0.disabled.contains(box) { $0.disabled.append(box) } }
+      if journal?.active == box {
+        syncCredentialRevision &+= 1
+        hideSyncCopies()
+      }
       return
     }
     // The HTTP client applies mailbox-capacity rules at the response boundary.

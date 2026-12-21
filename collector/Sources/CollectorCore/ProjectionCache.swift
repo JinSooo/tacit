@@ -407,6 +407,8 @@ public final class ProjectionCache: @unchecked Sendable {
   private var db: OpaquePointer?
   private var cachedKey: SymmetricKey?
   private var retired = false
+  private var syncScope: String?
+  private var syncFence: UInt64 = 0
 
   public init(
     dataDirectory: URL,
@@ -860,8 +862,9 @@ public final class ProjectionCache: @unchecked Sendable {
 
   /// The owner retires every live handle before calling this. The database goes first:
   /// if that unlink fails its cursor and sidecars remain intact; orphaned sidecars are safe to retry.
-  public static func clearLocalCache(in directory: URL, widgetSnapshotURL: URL?) throws -> Int64 {
+  public static func clearLocalCache(in directory: URL, widgetSnapshotURL: URL?, keepDatabase: Bool = false) throws -> Int64 {
     let files = try cleanupFiles(in: directory, widgetSnapshotURL: widgetSnapshotURL)
+      .filter { !keepDatabase || $0.lastPathComponent != databaseFileName }
     var removed: Int64 = 0
     for file in files {
       let bytes = try ReclaimableFile.read(file)?.bytes ?? 0
@@ -986,6 +989,7 @@ public final class ProjectionCache: @unchecked Sendable {
       try execLocked(opened, "PRAGMA busy_timeout = 5000;")
       try execLocked(opened, "PRAGMA secure_delete = ON;")
       try execLocked(opened, "PRAGMA journal_mode = DELETE;")
+      try execLocked(opened, "PRAGMA synchronous = FULL; PRAGMA fullfsync = ON;")
       if isBrandNew {
         // auto_vacuum 必须在建表前设置为 INCREMENTAL（2）才能生效。
         try execLocked(opened, "PRAGMA auto_vacuum = INCREMENTAL;")
@@ -998,6 +1002,7 @@ public final class ProjectionCache: @unchecked Sendable {
           k TEXT PRIMARY KEY,
           v TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS sync_text (singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS desktop_withdrawn(id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS desktop_history(id TEXT PRIMARY KEY, version TEXT NOT NULL, payload BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS desktop_by_version ON desktop_history(version);
@@ -1029,6 +1034,7 @@ public final class ProjectionCache: @unchecked Sendable {
 
   private func wipeLocked() throws {
     guard !retired else { throw HubBinding.Failure.changed }
+    syncFence &+= 1
     closeLocked()
     let suffixes = ["", "-journal", "-wal", "-shm"]
     for suffix in suffixes {
@@ -1130,8 +1136,8 @@ public final class ProjectionCache: @unchecked Sendable {
           }
         }
       }
-      if revokeHistory { try removeHistoryLocked(handle) }
-      else if let history { try saveHistoryLocked(handle, history: history, key: key) }
+      if revokeHistory { goneIDs += try removeHistoryLocked(handle) }
+      else if let history { goneIDs += try saveHistoryLocked(handle, history: history, key: key) }
       try writeMetaLocked(handle, key: "epoch", value: String(epoch))
       try writeMetaLocked(handle, key: "seq", value: String(cursorSeq))
       if let serverTime {
@@ -1409,6 +1415,7 @@ extension ProjectionCache {
     var stmt: OpaquePointer?
     // An accepted upload may still be in the outbox if its receipt was lost.
     // Hide it across a restart without consuming the writer's queue.
+    _ = try hideSyncLocked(db, ids: [id])
     for sql in ["INSERT OR IGNORE INTO desktop_withdrawn(id) VALUES(?1)",
                 "INSERT OR IGNORE INTO desktop_withdrawn SELECT id FROM desktop_history WHERE version=?1",
                 "DELETE FROM desktop_history WHERE id=?1 OR version=?1"] {
@@ -1419,18 +1426,24 @@ extension ProjectionCache {
     }
   }
 
-  private func removeHistoryLocked(_ db: OpaquePointer) throws {
+  @discardableResult
+  private func removeHistoryLocked(_ db: OpaquePointer) throws -> [String] {
+    syncFence &+= 1
+    let removed = try blockSyncLocked(db)
     try execLocked(db, "DELETE FROM desktop_history; DELETE FROM desktop_withdrawn; DELETE FROM projection_meta WHERE k IN ('history_cursor','history_seq');")
+    return removed
   }
 
-  private func saveHistoryLocked(_ db: OpaquePointer, history: DesktopHistoryPage, key: SymmetricKey) throws {
+  private func saveHistoryLocked(_ db: OpaquePointer, history: DesktopHistoryPage, key: SymmetricKey) throws -> [String] {
     var stmt: OpaquePointer?
     let sql = "INSERT OR REPLACE INTO desktop_history(id,version,payload) VALUES(?,?,?)"
     try check(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), handle: db)
     defer { sqlite3_finalize(stmt) }
     let encoder = JSONEncoder()
+    var formalIDs = Set<String>()
     for row in history.records {
       guard let clean = DesktopHistory.visible(row), let id = clean["id"]?.stringValue else { continue }
+      formalIDs.insert(id)
       let encrypted = try ProjectionCacheCrypto.seal(encoder.encode(clean), aad: Data("desktop:\(id)".utf8), using: key)
       sqlite3_reset(stmt)
       try bindText(stmt, index: 1, value: id, handle: db)
@@ -1439,8 +1452,10 @@ extension ProjectionCache {
       let step = sqlite3_step(stmt)
       guard step == SQLITE_DONE else { throw sqliteError(step, handle: db) }
     }
+    let replaced = try hideSyncLocked(db, ids: formalIDs)
     try writeMetaLocked(db, key: "history_cursor", value: history.next ?? "")
     if history.next == nil { try writeMetaLocked(db, key: "history_seq", value: String(history.through)) }
+    return replaced
   }
 
   package func historyRecords(pending: [[String: DeviceJSON]] = [], ids: Set<String>? = nil) throws -> [[String: DeviceJSON]] {
@@ -1483,5 +1498,240 @@ extension ProjectionCache {
         rows.append(try decoder.decode([String: DeviceJSON].self, from: data))
       }
     }
+  }
+}
+
+extension ProjectionCache {
+  struct SyncPoll {
+    let fence: UInt64
+    let generation: String?
+    let removed: [String]
+    let nextExpiry: Date?
+  }
+
+  func configureSync(scope: String?) throws -> [String] {
+    try lock.withLock {
+      guard !retired else { throw HubBinding.Failure.changed }
+      if syncScope != scope {
+        syncFence &+= 1
+        syncScope = scope
+      }
+      guard let db else { return [] }
+      guard let state = try loadSyncLocked(db), state.scope != scope else { return [] }
+      return try blockSyncLocked(db)
+    }
+  }
+
+  func checkSyncFence(scope: String, fence: UInt64) throws {
+    try lock.withLock {
+      guard !retired, syncScope == scope, syncFence == fence else { throw SyncText.Failure.stale }
+    }
+  }
+
+  func syncPoll(scope: String, now: Date) throws -> SyncPoll {
+    try lock.withLock {
+      guard !retired, syncScope == scope else { throw SyncText.Failure.stale }
+      guard let db, var state = try loadSyncLocked(db), state.scope == scope else {
+        return SyncPoll(fence: syncFence, generation: nil, removed: [], nextExpiry: nil)
+      }
+      let removed = state.suppress(now: now)
+      if !removed.isEmpty { try saveSyncLocked(db, state) }
+      // Leave enough time for a long poll to finish before authorization expires.
+      let canWait = state.grant.expiry.timeIntervalSince(now) > 25 && !state.blocked
+      return SyncPoll(fence: syncFence, generation: canWait ? state.grant.generation : nil, removed: removed,
+                      nextExpiry: state.nextExpiry)
+    }
+  }
+
+  func denySync(scope: String, fence: UInt64) throws -> [String] {
+    try lock.withLock {
+      guard !retired, syncScope == scope, syncFence == fence else { throw SyncText.Failure.stale }
+      guard let db, var state = try loadSyncLocked(db), state.scope == scope else { return [] }
+      let removed = state.hide { _ in true }
+      state.blocked = true
+      try saveSyncLocked(db, state)
+      return removed
+    }
+  }
+
+  func applySync(scope: String, fence: UInt64, grant: SyncText.Grant, messages: [SyncText.Message],
+                 now: Date) throws -> (receipts: [SyncText.Receipt], removed: [String], changed: Bool, nextExpiry: Date?) {
+    try lock.withLock {
+      guard !retired, syncScope == scope, syncFence == fence else { throw SyncText.Failure.stale }
+      guard grant.expiry > now else { throw SyncText.Failure.invalid }
+      let db = try openDatabaseLocked()
+      let stored = try loadSyncLocked(db)
+      var state = SyncTextSnapshot(scope: scope, grant: grant)
+      var removed: [String] = []
+      if let previous = stored, previous.scope == scope {
+        guard grant.epoch >= previous.grant.epoch else { throw SyncText.Failure.invalid }
+        if grant.epoch > previous.grant.epoch, grant.generation == previous.grant.generation {
+          throw SyncText.Failure.invalid
+        }
+        if grant.epoch == previous.grant.epoch {
+          guard grant.generation == previous.grant.generation, !previous.blocked,
+                Dictionary(uniqueKeysWithValues: grant.peers.map { ($0.box, $0) }) ==
+                  Dictionary(uniqueKeysWithValues: previous.grant.peers.map { ($0.box, $0) })
+          else { throw SyncText.Failure.invalid }
+          state = previous
+          removed += state.suppress(now: now)
+          // An older, still valid response must not shorten an already renewed lease.
+          if grant.expires > state.grant.expires { state.grant = grant }
+        } else {
+          removed = previous.copies.values.filter { $0.row != nil }.map(\.id)
+        }
+      }
+
+      var receipts: [SyncText.Receipt] = []
+      var changed = false
+      var dirty = stored?.scope != scope || stored?.grant.epoch != state.grant.epoch ||
+        stored?.grant.expires != state.grant.expires || !removed.isEmpty
+      var bytes = state.copies.values.reduce(0) { $0 + Self.syncTextBytes($1.row) }
+      let ordered = messages.sorted { ($0.deleted ? 0 : 1, -$0.rev) < ($1.deleted ? 0 : 1, -$1.rev) }
+      for message in ordered {
+        let prior = state.copies[message.slotKey]
+        if let prior, prior.id != message.id { continue }
+        if let prior, prior.deleted || prior.revision >= message.rev {
+          receipts.append(message.receipt)
+          continue
+        }
+        if message.deleted {
+          let hidden = state.hide { $0.id == message.id }
+          if !hidden.isEmpty {
+            dirty = true
+            removed += hidden
+            bytes = state.copies.values.reduce(0) { $0 + Self.syncTextBytes($1.row) }
+          }
+        }
+        // The relay permits at most this many slots per generation. Keep
+        // watermarks for every admitted slot even when there is no room for text.
+        if prior == nil && state.copies.count >= SyncText.copyLimit { continue }
+        let terminal = state.copies.values.contains { $0.id == message.id && ($0.deleted || $0.purged == true) }
+        let canonical = try hasFormalRecordLocked(db, id: message.id)
+        let received = prior?.received ?? now
+        let expired = received.addingTimeInterval(SyncText.lifetime) <= now
+        let row = message.deleted || terminal || canonical || expired ? nil : message.record
+        let nextBytes = bytes - Self.syncTextBytes(state.copies[message.slotKey]?.row) + Self.syncTextBytes(row)
+        if row != nil && nextBytes > SyncText.cacheByteLimit { continue }
+        bytes = max(0, nextBytes)
+        if prior?.row != nil { removed.append(message.id) }
+        state.copies[message.slotKey] = .init(id: message.id, version: message.version, revision: message.rev,
+                                             received: received, deleted: message.deleted, purged: prior?.purged, row: row)
+        dirty = true
+        changed = changed || row != nil
+        receipts.append(message.receipt)
+      }
+      if dirty { try saveSyncLocked(db, state) }
+      // Also flush on redelivery. The last commit may have succeeded before directory sync failed.
+      if dirty || !receipts.isEmpty { try DurableFile.syncDirectory(dataDirectory) }
+      return (receipts, Array(Set(removed)), changed, state.nextExpiry)
+    }
+  }
+
+  /// Clearing the viewing cache removes every transcript and keeps only the
+  /// authenticated grant and delivery watermarks needed to discard redelivery.
+  package func retireClearingSyncText() throws -> Bool {
+    try lock.withLock {
+      guard !retired else { throw HubBinding.Failure.changed }
+      guard let db, var state = try loadSyncLocked(db) else { return false }
+      syncFence &+= 1
+      retired = true
+      defer { closeLocked() }
+      for key in Array(state.copies.keys) {
+        state.copies[key]?.row = nil
+        state.copies[key]?.purged = true
+      }
+      try transactionLocked(db) {
+        try execLocked(db, "DELETE FROM projection_entities; DELETE FROM desktop_history; DELETE FROM desktop_withdrawn; DELETE FROM projection_meta;")
+        try saveSyncLocked(db, state)
+      }
+      try execLocked(db, "PRAGMA incremental_vacuum;")
+      try DurableFile.syncDirectory(dataDirectory)
+      return true
+    }
+  }
+
+  func hasSyncRecord(_ id: String) throws -> Bool {
+    try lock.withLock {
+      guard !retired else { throw HubBinding.Failure.changed }
+      guard let db, let scope = syncScope, let state = try loadSyncLocked(db), state.scope == scope
+      else { return false }
+      return state.copies.values.contains { $0.id == id }
+    }
+  }
+
+  func syncRows(ids: Set<String>? = nil) throws -> [DesktopHistory.Row] {
+    try lock.withLock {
+      guard !retired else { throw HubBinding.Failure.changed }
+      guard let db, let scope = syncScope, let state = try loadSyncLocked(db),
+            state.scope == scope, !state.blocked, state.grant.expiry > clock() else { return [] }
+      let cutoff = clock().addingTimeInterval(-SyncText.lifetime)
+      let copies = state.copies.values.filter {
+        $0.row != nil && $0.received > cutoff && ids?.contains($0.id) != false
+      }.sorted { ($0.version ?? "", $0.revision) < ($1.version ?? "", $1.revision) }
+      return try copies.compactMap { copy in
+        guard try !hasFormalRecordLocked(db, id: copy.id), var row = copy.row else { return nil }
+        row["sync_preview"] = .bool(true)
+        return row
+      }
+    }
+  }
+
+  private static func syncTextBytes(_ row: DesktopHistory.Row?) -> Int {
+    guard let row else { return 0 }
+    // Account for the escaped JSON bytes written to the encrypted payload.
+    return (try? JSONEncoder().encode(row).count) ?? SyncText.cacheByteLimit
+  }
+
+  private func hasFormalRecordLocked(_ db: OpaquePointer, id: String) throws -> Bool {
+    var stmt: OpaquePointer?
+    let sql = "SELECT 1 FROM desktop_history WHERE id=?1 UNION ALL SELECT 1 FROM desktop_withdrawn WHERE id=?1 LIMIT 1"
+    try check(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), handle: db)
+    defer { sqlite3_finalize(stmt) }
+    try bindText(stmt, index: 1, value: id, handle: db)
+    switch sqlite3_step(stmt) {
+    case SQLITE_ROW: return true
+    case SQLITE_DONE: return false
+    default: throw sqliteError(sqlite3_errcode(db), handle: db)
+    }
+  }
+
+  private func loadSyncLocked(_ db: OpaquePointer) throws -> SyncTextSnapshot? {
+    var stmt: OpaquePointer?
+    try check(sqlite3_prepare_v2(db, "SELECT payload FROM sync_text WHERE singleton=1", -1, &stmt, nil), handle: db)
+    defer { sqlite3_finalize(stmt) }
+    switch sqlite3_step(stmt) {
+    case SQLITE_DONE: return nil
+    case SQLITE_ROW:
+      let data = try ProjectionCacheCrypto.open(readBlob(stmt, column: 0),
+        aad: Data("desktop:sync-text:v1".utf8), using: resolveKeyLocked())
+      return try JSONDecoder().decode(SyncTextSnapshot.self, from: data)
+    default: throw sqliteError(sqlite3_errcode(db), handle: db)
+    }
+  }
+
+  private func saveSyncLocked(_ db: OpaquePointer, _ state: SyncTextSnapshot) throws {
+    let data = try ProjectionCacheCrypto.seal(JSONEncoder().encode(state),
+      aad: Data("desktop:sync-text:v1".utf8), using: resolveKeyLocked())
+    var stmt: OpaquePointer?
+    try check(sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO sync_text VALUES(1,?)", -1, &stmt, nil), handle: db)
+    defer { sqlite3_finalize(stmt) }
+    try bindBlob(stmt, index: 1, data: data, handle: db)
+    guard sqlite3_step(stmt) == SQLITE_DONE else { throw sqliteError(sqlite3_errcode(db), handle: db) }
+  }
+
+  private func blockSyncLocked(_ db: OpaquePointer) throws -> [String] {
+    guard var state = try loadSyncLocked(db), !state.blocked else { return [] }
+    state.blocked = true
+    let removed = state.hide { _ in true }
+    try saveSyncLocked(db, state)
+    return removed
+  }
+
+  private func hideSyncLocked(_ db: OpaquePointer, ids: Set<String>) throws -> [String] {
+    guard !ids.isEmpty, var state = try loadSyncLocked(db) else { return [] }
+    let removed = state.hide { ids.contains($0.id) || $0.version.map(ids.contains) == true }
+    if !removed.isEmpty { try saveSyncLocked(db, state) }
+    return removed
   }
 }

@@ -1,0 +1,4 @@
+[
+  { "provider": "s3", "endpoint": "https://storage.example", "bucket": "sample-library", "region": "us-east-1" },
+  { "provider": "webdav", "endpoint": "https://storage.example/dav/files/", "bucket": "", "region": "" }
+]

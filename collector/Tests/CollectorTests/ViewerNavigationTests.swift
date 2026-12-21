@@ -520,7 +520,7 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
       && ["/v1/days/", "/v1/history/", "/v1/threads/", "/v1/records", "/v1/timeline"].contains(where: url.path.hasPrefix):
       (status, payload) = (500, ["error": "fictional reload failed"])
     case "POST" where Self.testsSettings && url.path == "/v1/settings/relay/test":
-      (status, payload) = (200, ["tacit_relay": 1,
+      (status, payload) = (200, ["tacit_relay": 1, "tacit_sync": 1,
                                  "limits": ["space_bytes": 10_000, "message_bytes": 500, "retention_days": 7]])
     case "GET":
       payload = Self.payload(url: url)
@@ -628,7 +628,7 @@ class ViewerFixtureProtocol: URLProtocol, @unchecked Sendable {
                  "last_seen": DeviceProtocol.formatRFC3339(.now.addingTimeInterval(-60)), "records": 0, "pending_changes": 0]
               }]
     case "/v1/settings/relay" where testsSettings:
-      return ["mode": "custom", "url": "https://relay.example.com", "connected": true, "unprocessable": 0,
+      return ["mode": "custom", "sync": true, "url": "https://relay.example.com", "connected": true, "unprocessable": 0,
               "last_fetch_at": DeviceProtocol.formatRFC3339(.now.addingTimeInterval(-60)),
               "devices": [["device": "tide-phone", "pending": 2]], "retiring": [],
               "usage": ["day": today.key, "requests": 18, "by_kind": [:]]]

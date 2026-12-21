@@ -1,0 +1,6 @@
+[
+  { "argument": "exclude", "recordings": false, "screenshots": false, "status": { "path": "fixture" } },
+  { "argument": "audio", "recordings": true, "screenshots": false, "status": { "path": "fixture", "media_scope": "audio" } },
+  { "argument": "frames", "recordings": false, "screenshots": true, "status": { "path": "fixture", "media_scope": "frames" } },
+  { "argument": "include", "recordings": true, "screenshots": true, "status": { "path": "fixture", "include_media": true } }
+]

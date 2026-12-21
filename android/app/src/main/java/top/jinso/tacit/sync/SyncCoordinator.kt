@@ -226,6 +226,16 @@ internal class SyncCoordinator(
             audio.consumePendingSeed()
             val previous = vault.syncConnection()?.takeUnless { it.optBoolean("removed") }
             val told = if (previous == null || leaveDeletes) true else try {
+                val destination = requireNotNull(previous.liveDestination())
+                val journal = RelayJournal(previous, { vault.saveSyncConnection(previous) })
+                if (journal.active?.sync == true && !journal.disabled) {
+                    val keys = restoreKeys(previous)
+                    val protocol = DeviceMessages(previous.getString("hubKey"), keys, destination.device)
+                    val publisher = textSyncPublisher(previous, destination, keys, protocol, journal)
+                    if (publisher?.run(offline = false, captureUnlocked = { false }, disconnect = true) == false) {
+                        throw RelayWaiting()
+                    }
+                }
                 handOverDeletes(previous)
             } catch (error: CancellationException) {
                 throw error
@@ -365,7 +375,8 @@ internal class SyncCoordinator(
         val foregroundRecovery = wait > 0 && !periodic && fromForeground
         val repeatRound = fromForeground && !periodic && vault.pendingSharedWrites(limit = 1).isEmpty() &&
             foregroundRoundIsRepeat(data.optLong("lastSync"), System.currentTimeMillis(), wait)
-        if (wait > 0 && !periodic && !fromForeground) {
+        val hasTextRelay = data.optJSONObject("relay")?.opt("sync") == true && !data.optBoolean("relayDisabled")
+        if (wait > 0 && !periodic && !fromForeground && !hasTextRelay) {
             if (retry) SyncWorker.retry(app, wait.coerceAtMost(MAX_RETRY))
             return@withLock null
         }
@@ -385,6 +396,12 @@ internal class SyncCoordinator(
             if (origin == null) originalPrefetch?.cancel()
             // A foreground resume may refresh the local timeline during audio/relay backoff.
             if (fromForeground && origin == null && !repeatRound) timelineCache.refreshFailed()
+            val device = destination.device
+            val keys = restoreKeys(data)
+            val hubKey = data.getString("hubKey")
+            val protocol = DeviceMessages(hubKey, keys, device)
+            val startingRelay = journal.active
+            runTextSync(data, destination, keys, protocol, journal, offline = origin == null)
             if (repeatRound) {
                 // A full round just finished; only the direct timeline is worth refreshing, no mailbox traffic.
                 if (origin == null) return@withLock null
@@ -392,10 +409,6 @@ internal class SyncCoordinator(
                 pollSegments(data, client::send)
                 return@withLock refreshDirectTimeline(client, refreshRelay(data, client, journal), data, origin)
             }
-            val device = destination.device
-            val keys = restoreKeys(data)
-            val hubKey = data.getString("hubKey")
-            val protocol = DeviceMessages(hubKey, keys, device)
             fun exchange(mailbox: RelayMailbox) = RelayExchange(protocol, journal, mailbox,
                 { delivery, reply -> applyRelayReceipt(data, delivery, reply) },
                 canResubmit = { it.op != "ingest" || it.ids.all { id ->
@@ -411,7 +424,11 @@ internal class SyncCoordinator(
                 onResubmitFailure = { delivery, error ->
                     if (delivery.op == "ingest") uploadFailed(destination, delivery.ids, error)
                 })
-            val startingRelay = journal.active
+            // Keep ordinary sync's backoff independent of temporary text publication.
+            if (wait > 0 && !periodic && !fromForeground) {
+                if (retry) SyncWorker.retry(app, wait.coerceAtMost(MAX_RETRY))
+                return@withLock null
+            }
             // A recorder cannot be committed until it has durably prepared. An idle collector can therefore
             // deposit new audio while the Mac sleeps. Viewers and pending recorders must check before replay.
             val checkedCuts = when {
@@ -1096,6 +1113,48 @@ internal class SyncCoordinator(
         }
     }
 
+    private fun textSyncPublisher(
+        data: JSONObject, destination: SyncDestination, keys: AsymmetricCipherKeyPair,
+        protocol: DeviceMessages, journal: RelayJournal,
+    ): TextSyncPublisher? {
+        val config = journal.active?.takeIf { it.sync && !journal.disabled } ?: return null
+        return TextSyncPublisher(data, destination, vault.textSyncOutbox(destination), { vault.saveSyncConnection(data) }, keys, protocol,
+            RelayMailbox(config, rateLimit = relayBackoff), journal, attachContexts = { batch, body ->
+                attachUploadContexts(destination, batch, body)
+            })
+    }
+
+    private fun runTextSync(
+        data: JSONObject, destination: SyncDestination, keys: AsymmetricCipherKeyPair,
+        protocol: DeviceMessages, journal: RelayJournal, offline: Boolean,
+    ) {
+        val publisher = textSyncPublisher(data, destination, keys, protocol, journal) ?: return
+        val now = System.currentTimeMillis()
+        // Let the ordinary cooldown expire without delaying a newly queued privacy withdrawal.
+        val canWrite = data.optLong("textSyncRetryAt") <= now
+        val finished = try {
+            publisher.run(offline, writesDue = canWrite, captureUnlocked = {
+                runCatching {
+                    audio.requireInitialized()
+                    audio.segmentDelete.pending() == null && vault.segmentCursors(destination.hub).none { it.pending != null }
+                }.getOrDefault(false)
+            })
+        } catch (error: CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Temporary-copy transport does not change the normal sync round or certify an upstream receipt.
+            false
+        }
+        if (finished && canWrite) {
+            if (data.remove("textSyncRetryAt") != null) vault.saveSyncConnection(data)
+        } else if (!finished && canWrite) {
+            val delay = 30_000L
+            data.put("textSyncRetryAt", now + delay)
+            vault.saveSyncConnection(data)
+            SyncWorker.retryTextSync(app, delay)
+        }
+    }
+
     private fun applyRelayReceipt(data: JSONObject, delivery: RelayJournal.Delivery, reply: JSONObject) {
         val destination = data.liveDestination() ?: return
         if (!vault.isActive(destination)) return
@@ -1147,7 +1206,7 @@ internal class SyncCoordinator(
         // Until the one-time upgrade has saved them, keep the old cached settings it reads.
         val upgraded = runCatching { audio.requireInitialized() }.isSuccess
         data.put("removed", true)
-        for (key in listOf("private", "shared_revision", "relay", "relayDisabled", "relayRetired", "relayJournal", "relayRoundAt", "relayTimeline", "error")) {
+        for (key in listOf("private", "shared_revision", "relay", "relayDisabled", "relayRetired", "relayJournal", "relayRoundAt", "relayTimeline", "textSyncSince", "textSyncSpace", "textSyncEpoch", "textSyncGeneration", "textSyncGrant", "textSyncRetryAt", "error")) {
             data.remove(key)
         }
         if (upgraded) data.remove("audio")

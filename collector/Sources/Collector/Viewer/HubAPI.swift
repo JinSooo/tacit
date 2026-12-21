@@ -201,6 +201,7 @@ final class HubAPI: @unchecked Sendable {
     var limit = 200
     /// 带上正文（搜索结果要显示命中片段）。
     var body = false
+    var includeSyncPreviews = false
 
     func deviceParameters(cursor: String?) -> [String: DeviceJSON] {
       var params: [String: DeviceJSON] = ["limit": .int(Int64(limit))]
@@ -885,9 +886,13 @@ extension HubAPI {
   func relaySettings() async throws -> RelaySettings {
     try await call(RelaySettings.self, "GET", "/v1/settings/relay", nil, timeout: 5, device: .init("settings.relay.get"))
   }
-  func saveRelay(address: String, code: String) async throws -> RelaySettings {
-    var body = ["mode": RelaySettings.Mode.custom.rawValue, "url": address]
-    if !code.isEmpty { body["code"] = code }
+  func saveRelay(address: String?, code: String) async throws -> RelaySettings {
+    var body = ["mode": "sync"]
+    if let address {
+      body["url"] = address
+      let activation = code.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !activation.isEmpty { body["code"] = activation }
+    }
     return try await call(RelaySettings.self, "PUT", "/v1/settings/relay", body, timeout: 75, device: .init("settings.relay.put"))
   }
   func disableRelay() async throws -> RelaySettings {
@@ -943,6 +948,7 @@ struct RelayTestResult: Decodable {
     let retentionDays: Int
   }
   let tacitRelay: Int
+  let tacitSync: Int?
   let limits: Limits
 }
 

@@ -25,7 +25,8 @@ internal interface SpeechEngine {
     fun finishTranscription() = Unit
 }
 internal data class AudioPublication(val clipId: String,
-    val body: String, val start: Long, val end: Long, val offset: ZoneOffset, val conversationScene: String? = null)
+    val body: String, val start: Long, val end: Long, val offset: ZoneOffset, val conversationScene: String? = null,
+    val freshMicrophone: Boolean = false)
 
 private val transcriptClock = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
 private val transcriptLineBreak = Regex("\\R")
@@ -51,7 +52,8 @@ internal fun audioPublication(clip: JSONObject, utterances: List<JSONObject>, zo
     }.joinToString("\n")
     if (body.isEmpty()) return null
     return AudioPublication(clip.getString("id"), body, start,
-        start + endSample * 1000L / SAMPLE_RATE, offset, clip.optString("conversation").takeIf(String::isNotEmpty))
+        start + endSample * 1000L / SAMPLE_RATE, offset, clip.optString("conversation").takeIf(String::isNotEmpty),
+        microphoneClip(clip) && clip.optString("captureRun").isNotEmpty())
 }
 
 internal fun microphoneClip(clip: JSONObject): Boolean =

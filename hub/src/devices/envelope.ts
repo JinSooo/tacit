@@ -7,7 +7,7 @@ export const requestInfo = "tacit-device-v1";
 export const responseInfo = "tacit-device-v1/response";
 export const maxEnvelopeBytes = 8 * 1024 * 1024;
 export const deviceID = /^(?:android|mac|win|agent)-[a-z2-7]{8}$/;
-const clockWindowMs = 10 * 60_000;
+export const clockWindowMs = 10 * 60_000;
 
 export const utf8 = (value: string) => new TextEncoder().encode(value);
 const decoder = new TextDecoder("utf-8", { fatal: true });

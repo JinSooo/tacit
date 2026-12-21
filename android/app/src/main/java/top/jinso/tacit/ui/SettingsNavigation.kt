@@ -9,6 +9,7 @@ internal object SettingsRoutes {
     const val SPEECH = "settings.speech"
     const val SUMMARY = "settings.summary"
     const val RETENTION = "settings.retention"
+    const val CLOUD_BACKUP = "settings.phone-cloud-backup"
     const val PHONE_ARCHIVE = "settings.phone-archive"
     const val FREE_SPACE = "settings.free-space"
     const val BACKGROUND = "settings.background"
@@ -19,6 +20,7 @@ internal object SettingsRoutes {
         SPEECH -> strings.text(R.string.speech_transcription)
         SUMMARY -> strings.text(R.string.ai_summaries)
         RETENTION -> strings.text(R.string.audio_retention)
+        CLOUD_BACKUP -> strings.text(R.string.cloud_backup)
         PHONE_ARCHIVE -> strings.text(R.string.phone_archive)
         FREE_SPACE -> strings.text(R.string.free_up_space)
         BACKGROUND -> strings.text(R.string.background_operation)

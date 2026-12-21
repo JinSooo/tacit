@@ -149,7 +149,7 @@ internal fun PhoneArchiveSettings(app: TacitApp, notify: (String) -> Unit) {
     )
 }
 
-private fun discardExport(resolver: ContentResolver, uri: Uri) {
+internal fun discardExport(resolver: ContentResolver, uri: Uri) {
     val removal = runCatching { DocumentsContract.deleteDocument(resolver, uri) }
     if (removal.getOrNull() == true) return
     // Some providers allow a write without allowing deletion. Try to erase the partial contents in that case.

@@ -37,8 +37,18 @@ export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boo
 export type HistoryBackupKeyFormat = "database" | "sealed";
 export type HistoryBackupVerification = { status: "ok"; count: number; first: string | null; last: string | null }
   | { status: "live_database" | "incomplete" | "not_history" | "missing_secrets" | "invalid_key" | "wrong_key" | "root_or_secrets" | "unreadable" | "unavailable" };
+export type CloudBackup = {
+  provider: "s3" | "webdav"; endpoint: string; username: string; password: string; bucket: string; region: string;
+};
+export type BackupScope = "exclude" | "include" | "audio" | "frames";
+export type BackupMedia = { recordings: number; frames: number; pending: number };
+type BackupSelection = { folder?: string; cloud?: CloudBackup; point: string | null; format: HistoryBackupKeyFormat; secret: string };
 export type IncrementalBackupState = {
-  path: string; last?: { created_at: string; records: number }; error?: string;
+  include_media?: boolean;
+  media_scope?: "audio" | "frames";
+  cloud?: boolean;
+  requires_cut_key?: boolean;
+  path: string; last?: { created_at: string; records: number; media?: BackupMedia }; error?: string;
 };
 export type BackupPoint = { id: string | null; created_at: string; sealed: boolean };
 /** What one read of the enabled sources added, and which sources failed. */
@@ -63,7 +73,7 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
   if (!native) return (await mock()).mockCommand(name, args) as T;
   const path = String(args?.path ?? "");
   const extension = name === "extension_manage" ? args?.request as ExtensionRequest | undefined : undefined;
-  const removesHistory = name === "settings_restore_local_backup"
+  const removesHistory = (name === "settings_restore_local_backup" && !(args?.request as { output?: string })?.output)
     || (extension?.action === "uninstall" && extension.deleteRecords)
     || (name === "hub_request" && (args?.method === "DELETE" && (path.startsWith("/v1/records/") || /^\/v1\/days\/[^/]+\/segments\//.test(path))
       || args?.method === "POST" && path === "/v1/privacy/forget"));
@@ -249,10 +259,13 @@ export const api = {
   createBackup: (parent: string) => command<BackupCreateResult>("settings_create_backup", { parent }),
   finishInitialHistoryChoice: () => command<StatusSnapshot>("settings_finish_initial_history_choice"),
   incrementalBackupStatus: () => command<IncrementalBackupState | null>("settings_incremental_backup_status"),
-  saveIncrementalBackup: (parent?: string) =>
-    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null }),
-  listBackupPoints: (folder: string) => command<BackupPoint[]>("settings_list_backup_points", { folder }),
-  restoreLocalBackup: (request: { folder: string; point: string | null; format: HistoryBackupKeyFormat; secret: string }) =>
+  disconnectCloudBackup: () => command<boolean>("settings_disconnect_cloud_backup"),
+  saveIncrementalBackup: (parent?: string, cloud?: CloudBackup, media?: BackupScope) =>
+    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null, cloud: cloud ?? null, media: media ?? null }),
+  listBackupPoints: (folder?: string, cloud?: CloudBackup) => command<BackupPoint[]>("settings_list_backup_points", { folder: folder ?? null, cloud: cloud ?? null }),
+  extractBackupMedia: (request: BackupSelection & { output: string }) =>
+    command<BackupMedia & { folder: string }>("settings_restore_local_backup", { request }),
+  restoreLocalBackup: (request: BackupSelection) =>
     command<{ database: { records: number } }>("settings_restore_local_backup", { request }),
   pickHistoryBackup: () => command<string | null>("settings_pick_history_backup"),
   verifyHistoryBackup: (request: { file: string; format: HistoryBackupKeyFormat; secret: string }) =>
@@ -368,7 +381,7 @@ export const api = {
   recordSources: async (bounds: { from: string; to: string }) => (await hubRequest<{ sources: string[] }>("/v1/records/sources", { query: bounds })).sources,
   ask: (body: AskInput, signal?: AbortSignal) => hubRequest<AskReply>("/v1/ask", { method: "POST", body, signal }),
   searchRecords: (q: string, cursor?: string | null, filters?: { from?: string; to?: string; source?: string }) => hubRequest<RecordPage<SearchHit>>("/v1/records", {
-    query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(cursor ? { cursor } : {}) },
+    query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(native && { sync_search: "1" }), ...(cursor ? { cursor } : {}) },
   }),
   chatRecordCandidates: (query: { from: string; to: string; source: string }) =>
     hubRequest<RecordPage<RecordSummary>>("/v1/records", { query: { ...query, limit: "500" } }),
@@ -472,7 +485,7 @@ export const api = {
   },
   remoteDeleteBackup: () => command<RemoteBackendSnapshot>("remote_delete_backup"),
   relaySettings: () => hubRequest<RelaySettings>("/v1/settings/relay"),
-  saveRelay: (body: { mode: "off" } | { mode: "custom"; url: string; code?: string }) =>
+  saveRelay: (body: { mode: "off" } | { mode: "sync"; url?: string; code?: string }) =>
     hubRequest<RelaySettings>("/v1/settings/relay", { method: "PUT", body }),
   testRelay: (url: string) => hubRequest<RelayTestResult>("/v1/settings/relay/test", { method: "POST", body: { url } }),
   deviceSettings: () => hubRequest<DeviceSettings>("/v1/settings/devices"),

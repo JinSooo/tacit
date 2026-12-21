@@ -1,0 +1,21 @@
+// Separate service and SQLite namespaces. Never bind the existing relay's objects.
+{
+  "name": "tacit-sync",
+  "main": "src/cloudflare.ts",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "sync.tacit.jinso.top", "custom_domain": true, "zone_name": "jinso.top" }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "SPACES", "class_name": "RelaySpace" },
+      { "name": "GATE", "class_name": "RelayGate" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["RelaySpace", "RelayGate"] }
+  ],
+  "observability": { "enabled": false }
+}

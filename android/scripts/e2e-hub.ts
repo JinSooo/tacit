@@ -30,7 +30,7 @@ try {
   const relaySetup = await fetch(new URL("/v1/settings/relay", server.url), {
     method: "PUT",
     headers: { Authorization: `Bearer ${test.config.token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: "custom", url: relayUrl }),
+    body: JSON.stringify({ mode: "sync", url: relayUrl }),
   });
   if (!relaySetup.ok) throw new Error(`启用本地测试信箱失败，HTTP ${relaySetup.status}`);
   const invite = await fetch(new URL("/v1/settings/devices/pairing", server.url), {

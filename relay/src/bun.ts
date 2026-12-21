@@ -71,6 +71,7 @@ export function startRelay(options: RelayOptions = {}) {
           if (server.upgrade(request, { data: { space: route.space } })) return undefined;
           throw new RelayError(400, "需要 WebSocket");
         }
+        if (route.rest[0] === "sync" && request.method === "GET") server.timeout(request, 30);
         return await handleSpace(request, store, route, box => server.publish(route.space, JSON.stringify({ box })));
       } catch (error) {
         return failure(error);

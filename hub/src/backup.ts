@@ -361,7 +361,7 @@ export function restoreBackup(bundle: string, target: string, key: string, forma
   }
 }
 
-export async function readStdinSecret(): Promise<string> {
+export async function readStdinSecret(limit = 4096): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   try {
@@ -369,7 +369,7 @@ export async function readStdinSecret(): Promise<string> {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       chunks.push(buffer);
       size += buffer.length;
-      if (size > 4096) throw backupError("backup_key_invalid");
+      if (size > limit) throw backupError("backup_key_invalid");
     }
     const secret = Buffer.concat(chunks);
     try { return secret.toString("utf8").trim(); }

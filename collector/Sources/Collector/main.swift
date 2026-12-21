@@ -1092,13 +1092,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @MainActor func restoreHistory(
-    _ folder: URL, _ point: IncrementalBackup.Point, _ format: HistoryVerification.Format, _ key: String
+    _ source: IncrementalBackup.Source, _ point: IncrementalBackup.Point, _ format: HistoryVerification.Format, _ key: String
   ) async throws -> Int {
     try await remoteSwitch.withClosedLocalHistory {
-      var arguments = ["--bundle", folder.path, "--format", format.rawValue, "--key-stdin"]
+      var arguments = source.arguments + ["--format", format.rawValue, "--key-stdin"]
       if let id = point.id { arguments += ["--point", id] }
       let response: IncrementalBackup.Restored = try await IncrementalBackup.command(
-        config: config, action: "restore-local", arguments: arguments, secret: key)
+        config: config, action: "restore-local", arguments: arguments, secret: source.input(key: key))
       return response.database.records
     }
   }

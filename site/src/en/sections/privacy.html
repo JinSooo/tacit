@@ -12,7 +12,7 @@
     </details>
     <details>
       <summary>Are screenshots saved?</summary>
-      <p>No. Tacit keeps screenshots in memory only while reading the text. It masks detected secrets before saving text, but detection can miss some.</p>
+      <p>Routine text recognition runs in memory. On a new Mac or Windows installation with a local Hub, Tacit keeps encrypted key screenshots on this computer for 30 days by default. You can change the retention period or turn saving off. Sending images to a cloud model requires separate permission.</p>
     </details>
     <details>
       <summary>What do models and agents receive?</summary>
@@ -20,7 +20,11 @@
     </details>
     <details>
       <summary>How do devices sync?</summary>
-      <p>Records are encrypted end to end between paired devices. The optional relay mailbox only handles encrypted messages.</p>
+      <p>Official Tacit Sync turns on by default when you first pair a phone or computer. Other authorized admin computers can search new, shareable phone transcripts even when the main computer is off. Pending copies are end-to-end encrypted and kept for up to 7 days. You can turn off the relay or host it yourself.</p>
+    </details>
+    <details>
+      <summary>Can I restore my records on a new device?</summary>
+      <p>Yes, if you set up cloud backup first. Computers and phones can back up encrypted records to your own S3 or WebDAV storage. You can include recordings and, on computers, key screenshots. Save the recovery key for each device separately. Tacit Sync does not store your full history.</p>
     </details>
   </div>
 </section>

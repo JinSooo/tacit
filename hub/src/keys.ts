@@ -1,6 +1,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { KEYCHAIN_SERVICE, LEGACY_KEYCHAIN_SERVICE, SecretError, SECRETS_FILE, defaultSecretStore, openSecretStore, relayAccount as relaySecretAccount, runSystemSecurity, secretBackendOf, type SecretStore } from "./secrets/index.ts";
+import { cutBackupSuffix } from "./backup-cut-keys.ts";
 import { verifyDbKey } from "./db.ts";
 import { dataDirOf } from "./hub-json.ts";
 import { AUDIO_DPAPI_FILE, DPAPI_FILE, dpapiStoreForVerifiedDbRecovery, readDpapiAudioKey, readDpapiRoot, restoreDpapiRoot, type DpapiRun } from "./secrets/dpapi.ts";
@@ -63,7 +64,7 @@ export const readKeychain: ReadKey = account => {
 };
 
 /** 输出可直接执行的恢复命令；只在用户明确运行 `keys export` 时打印到终端，不写文件。 */
-export function exportKeys(read: ReadKey = readKeychain, today = new Date()): { text: string; missing: string[] } {
+export function exportKeys(read: ReadKey = readKeychain, today = new Date(), dataDir?: string): { text: string; missing: string[] } {
   const lines = [
     `# Tacit 密钥备份（${today.toLocaleDateString("sv-SE")}）`,
     "# 存进密码管理器，不要存成普通文件，也不要发给别人。",
@@ -77,6 +78,17 @@ export function exportKeys(read: ReadKey = readKeychain, today = new Date()): { 
     // 密钥是十六进制；其他内容不拼进命令，避免引号注入。
     if (status === 0 && (account === DEVICE_KEY_ACCOUNT ? /^[0-9a-f]{64}$/i : /^[0-9a-f]{32,128}$/i).test(value)) lines.push(`security add-generic-password -U -s ${KEYCHAIN_SERVICE} -a ${account} -w '${value}'`);
     else { missing.push(label); lines.push(`# ${label}密钥（${account}）：钥匙串里没有或读取失败${status === 44 ? "（还没生成）" : ""}`); }
+  }
+  if (dataDir && !missing.length) {
+    const extra = cutBackupSuffix(dataDir, { read(account) {
+      const item = read(account);
+      return item.status === 0 ? item.value : null;
+    } });
+    if (extra) {
+      // Keep the suffix with the database line. A single-line desktop field may remove all newlines.
+      const index = lines.findIndex(line => line.includes(" -a db-key -w "));
+      lines[index] = " " + lines[index] + extra + " ";
+    }
   }
   return { text: lines.join("\n"), missing };
 }
@@ -172,9 +184,9 @@ function windowsHasRecordings(directory: string): boolean {
 /** 按当前后端导出：keychain 给恢复命令，sealed-file 给备份指引。 */
 export function exportKeysForBackend(env: NodeJS.ProcessEnv = process.env, platform = process.platform, run?: DpapiRun): { text: string; missing: string[] } {
   const backend = secretBackendOf(env, platform);
-  if (backend === "keychain") return exportKeys();
-  if (backend !== "dpapi") return exportSealedFileGuide(env);
+  if (backend === "sealed-file") return exportSealedFileGuide(env);
   const dataDir = dataDirOf(env, platform);
+  if (backend === "keychain") return exportKeys(readKeychain, new Date(), dataDir);
   const root = readDpapiRoot(dataDir, run, env);
   if (!root) throw new SecretError("dpapi_backup_required");
   let audio: Buffer | null = null;
@@ -182,10 +194,12 @@ export function exportKeysForBackend(env: NodeJS.ProcessEnv = process.env, platf
     const store = sealedFileStore({ dataDir }, root);
     audio = readDpapiAudioKey(dataDir, run, env);
     if (!audio && windowsHasRecordings(dataDir)) throw new SecretError("dpapi_backup_required");
+    const [heading, line] = windowsBackupLines(root, audio);
+    const extra = cutBackupSuffix(dataDir, store);
     return {
       text: [
-        ...windowsBackupLines(root, audio),
-        audio ? "# 原始录音文件需另行备份。" : "# 本次只备份根密钥。开始录音后，请重新导出含录音密钥的备份。",
+        heading, line + extra,
+        audio ? "# 原始录音文件需另行备份。" : "# 开始录音后，请重新导出含录音密钥的备份。",
         `# 恢复：拷回数据目录（含 history.db 和 ${SECRETS_FILE}）。将副本中旧的 ${DPAPI_FILE}${audio ? " 和 " + AUDIO_DPAPI_FILE : ""} 移到目录外另行保留。`,
         "# 运行 bun hub/src/cli.ts keys import-master-key，粘贴上面的整行密钥并结束标准输入，再启动 Tacit。",
       ].join("\n"),

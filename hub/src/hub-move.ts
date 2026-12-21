@@ -14,6 +14,7 @@ import { readHubBinding } from "./hub-binding.ts";
 import { isValidTimeZone } from "./hub-json.ts";
 import { openSecretStore, relayAccount, type SecretStore } from "./secrets/index.ts";
 import { sealedFileStore } from "./secrets/sealed-file.ts";
+import { cutIdentity } from "./segment-cut-keys.ts";
 import { checkedKeys } from "./segment-cut-marks.ts";
 import { committedCuts } from "./segment-cut-ledger-mirror.ts";
 
@@ -61,7 +62,7 @@ async function requiredSecrets(file: string, source: SecretStore) {
       committedCuts(sql);
       if (sql.prepare("SELECT 1 FROM cut_ops").get()) names.push("cut-plan");
       const known = checkedKeys(db, {
-        hub: String(hub ?? ""), read: v => Buffer.from(requireSecret(source, "cut-fingerprint-" + v), "hex"),
+        hub: cutIdentity(sql) ?? "", read: v => Buffer.from(requireSecret(source, "cut-fingerprint-" + v), "hex"),
         current: () => failure("move_no_new_keys"),
       });
       for (const version of known.keys()) names.push("cut-fingerprint-" + version);

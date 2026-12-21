@@ -467,10 +467,18 @@ struct TimelineSearchPage: View {
     loadError = nil
     defer { if id == request { loading = false } }
     let dataSource = store.dataSource
+    let local = previous == nil ? try? await TimelineSearchBatch.localSyncPage(text, filter: filter, using: dataSource) : nil
+    guard current() else { return }
+    if let local {
+      reading.result = TimelineSearchBatch(timeline: nil, records: local, incomplete: nil)
+        .appending(to: nil, query: text, filter: filter, revision: revision, refresh: refresh,
+                   binding: binding, labeledDays: [])
+    }
     do {
       let batch = try await TimelineSearchBatch.read(previous: previous, hasText: !text.isEmpty,
         timeline: { try await TimelineSearchBatch.segmentPage(text, filter: filter, cursor: $0, using: dataSource) },
         records: { try await TimelineSearchBatch.recordPage(text, filter: filter, cursor: $0, using: dataSource) })
+        .includingLocal(local)
       guard current() else { return }
       // 每天要不要标项目名，要看那一整天的段，得把那几天的时间线都读一遍；后台一次只处理一个请求，结果跨十几天时要多等好几秒
       // （2026-12-07 实测 4 秒）。所以先用搜到的段判断、马上给结果，没把握的那几天读完再补上项目名。
@@ -554,6 +562,10 @@ struct TimelineSearchPage: View {
   }
 
   private func showRecord(_ record: HistoryRecord, search: RecordSearchFocus?) async {
+    if record.syncPreview {
+      store.path.append(.reviewRecord(record.id))
+      return
+    }
     guard openingRecord == nil, let binding = store.api.currentBinding else { return }
     let revision = store.revision
     let id = request

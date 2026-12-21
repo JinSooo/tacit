@@ -4,6 +4,16 @@ import CollectorCore
 struct RelaySettingsSection: View {
   @Environment(\.viewerAccent) private var accent
   private enum Action: Equatable { case test, save, disable }
+  private enum MailboxChoice: Hashable {
+    case officialSync, selfHostedSync
+
+    var label: String {
+      switch self {
+      case .officialSync: L10n.Settings.officialSync
+      case .selfHostedSync: L10n.Settings.selfHostedSync
+      }
+    }
+  }
 
   var onUpdate: (RelaySettings?) -> Void = { _ in }
   @Environment(ViewerStore.self) private var store
@@ -12,6 +22,7 @@ struct RelaySettingsSection: View {
   @State private var editing = false
   // nil 时显示后台服务保存的地址，开始编辑后只有用户操作才能清掉草稿。
   @State private var draftAddress: String?
+  @State private var draftChoice: MailboxChoice?
   @State private var code = ""
   @State private var action: Action?
   @State private var configurationRevision = 0
@@ -36,8 +47,13 @@ struct RelaySettingsSection: View {
           HStack(spacing: 8) {
             if let settings {
               let configured = settings.mode == .custom
-              if configured { Text(L10n.Settings.relayConfigured).foregroundStyle(Palette.muted) }
-              Button(editing ? L10n.Settings.hideMailboxSettings : configured ? L10n.Settings.editRelay : L10n.Settings.setUpEllipsis) {
+              if settings.syncPending == true {
+                Text(L10n.Settings.syncPending).foregroundStyle(Palette.muted)
+              } else if configured {
+                Text(settings.sync == true ? savedChoice.label : L10n.Settings.relayConfigured)
+                  .foregroundStyle(Palette.muted)
+              }
+              Button(editing ? L10n.Settings.hideMailboxSettings : (configured || settings.syncPending == true) ? L10n.Settings.editRelay : L10n.Settings.setUpEllipsis) {
                 editing.toggle()
               }
               .accessibilityValue(editing ? L10n.Settings.expanded : L10n.Settings.collapsed)
@@ -53,9 +69,11 @@ struct RelaySettingsSection: View {
         }
         if let settings {
           if editing {
-            customFields
+            syncFields
             if settings.mode == .custom {
               relayStatistics(settings)
+            }
+            if settings.mode == .custom || settings.syncPending == true {
               Button(L10n.Settings.disableRelay, role: .destructive) { confirmDisable = true }
                 .disabled(action != nil)
             }
@@ -86,7 +104,7 @@ struct RelaySettingsSection: View {
     }
     .task(id: store.remoteBackend?.context.binding.route) {
       // 开通码属于旧后台，换后台时清掉；递增版本让旧请求的结果不再写回。
-      settings = nil; onUpdate(nil); draftAddress = nil; code = ""; confirmDisable = false; editing = false
+      settings = nil; onUpdate(nil); draftAddress = nil; draftChoice = nil; code = ""; confirmDisable = false; editing = false
       refreshError = nil; actionError = nil; testPassed = false; configurationRevision += 1
       while !Task.isCancelled {
         await refresh()
@@ -115,23 +133,51 @@ struct RelaySettingsSection: View {
     }
   }
 
-  private var address: String { draftAddress ?? settings?.url ?? "" }
+  private var savedChoice: MailboxChoice {
+    settings?.usesSelfHostedSync == true ? .selfHostedSync : .officialSync
+  }
 
-  private var customFields: some View {
+  private var choice: MailboxChoice { draftChoice ?? savedChoice }
+  private var address: String {
+    if choice == .officialSync { return RelaySettings.officialSyncURL }
+    return draftAddress ?? (savedChoice == .officialSync ? "" : settings?.url ?? "")
+  }
+
+  private var hasChanges: Bool {
+    choice != savedChoice || (choice == .selfHostedSync && address != (settings?.url ?? "")) || !code.isEmpty
+  }
+
+  private var syncFields: some View {
     Group {
-      SettingsRow(L10n.Settings.relayAddress) {
-        TextField(L10n.Settings.relayAddress, text: Binding(get: { address }, set: { draftAddress = $0 }),
-                  prompt: Text("https://"))
-          .labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 380)
+      SettingsRow(L10n.Settings.relayMailboxMode) {
+        Picker(L10n.Settings.relayMailboxMode, selection: Binding(get: { choice }, set: { selected in
+          draftChoice = selected
+          code = ""
+          actionError = nil
+          testPassed = false
+        })) {
+          Text(MailboxChoice.officialSync.label).tag(MailboxChoice.officialSync)
+          Text(MailboxChoice.selfHostedSync.label).tag(MailboxChoice.selfHostedSync)
+        }
+        .labelsHidden().pickerStyle(.menu)
       }
-      SettingsRow(L10n.Settings.activationCode) {
-        SecureField(L10n.Settings.activationCode, text: Binding(get: { code }, set: editCode), prompt: Text(L10n.Settings.optionalField))
-          .labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 380)
+      if choice != .officialSync {
+        SettingsRow(L10n.Settings.relayAddress) {
+          TextField(L10n.Settings.relayAddress, text: Binding(get: { address }, set: { draftAddress = $0 }),
+                    prompt: Text("https://"))
+            .labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 380)
+        }
+        SettingsRow(L10n.Settings.activationCode) {
+          SecureField(L10n.Settings.activationCode, text: Binding(get: { code }, set: editCode), prompt: Text(L10n.Settings.optionalField))
+            .labelsHidden().textFieldStyle(.roundedBorder).frame(maxWidth: 380)
+        }
       }
+      SettingsMessage(text: L10n.Settings.syncPrivacy, warning: false)
       HStack(spacing: 8) {
         Spacer()
-        if settings?.mode == .custom, let saved = settings?.url, address != saved || !code.isEmpty {
+        if settings?.mode == .custom && hasChanges {
           Button(L10n.Settings.revertChanges) {
+            draftChoice = nil
             draftAddress = nil
             code = ""
             actionError = nil
@@ -139,9 +185,10 @@ struct RelaySettingsSection: View {
           }
         }
         Button(action == .test ? L10n.Settings.testing : L10n.Settings.testConnection) { Task { await perform(.test) } }
-        // 没改地址、没填开通码时没有可保存的，不显示“保存”。
-        if settings?.mode != .custom || address != (settings?.url ?? "") || !code.isEmpty || action == .save {
-          Button(action == .save ? L10n.Settings.saving : L10n.Settings.save) { Task { await perform(.save) } }
+        if settings?.sync != true || hasChanges || action == .save {
+          Button(action == .save ? L10n.Settings.saving : L10n.Settings.save) {
+            Task { await perform(.save) }
+          }
         }
       }
     }
@@ -150,7 +197,7 @@ struct RelaySettingsSection: View {
 
   private func editCode(_ value: String) {
     // 输入开通码时也固定地址，避免刷新把同一份草稿带到别的信箱。
-    if draftAddress == nil && !value.isEmpty { draftAddress = address }
+    if choice != .officialSync && draftAddress == nil && !value.isEmpty { draftAddress = address }
     code = value
   }
 
@@ -190,18 +237,21 @@ struct RelaySettingsSection: View {
         }
         if operation == .test {
           let result = try await store.api.testRelay(address: validatedAddress)
-          testPassed = result.tacitRelay == 1
+          testPassed = result.tacitRelay == 1 && result.tacitSync == 1
           if !testPassed { actionError = L10n.Settings.relayFailure(400) }
           return
         }
         configurationRevision += 1
         started = configurationRevision
-        updated = try await store.api.saveRelay(address: validatedAddress, code: code)
+        let selected = choice
+        updated = try await store.api.saveRelay(address: selected == .officialSync ? nil : validatedAddress, code: code)
+        if updated.sync != true { throw HubError(status: 0, kind: .badResponse) }
       }
       // 等待期间换了后台，结果属于旧后台，不写回。
       guard started == configurationRevision else { return }
       settings = updated
       onUpdate(updated)
+      draftChoice = nil
       draftAddress = nil
       code = ""
       refreshError = nil

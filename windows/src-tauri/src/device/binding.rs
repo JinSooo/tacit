@@ -183,6 +183,8 @@ pub fn write_hub_binding(data_dir: &Path, binding: &HubBinding) -> Result<(), Bi
 /// Relay mailbox metadata stored in `collector-link.json` (WITHOUT the bearer token).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelayMetadata {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sync: bool,
     pub url: String,
     pub space: String,
     pub up: String,
@@ -192,6 +194,8 @@ pub struct RelayMetadata {
 /// Full relay credentials including bearer token (kept only in memory or DPAPI storage).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelayCredentials {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub sync: bool,
     pub url: String,
     pub space: String,
     pub up: String,
@@ -199,9 +203,12 @@ pub struct RelayCredentials {
     pub token: String,
 }
 
+fn is_false(value: &bool) -> bool { !value }
+
 impl RelayCredentials {
     pub fn metadata(&self) -> RelayMetadata {
         RelayMetadata {
+            sync: self.sync,
             url: self.url.clone(),
             space: self.space.clone(),
             up: self.up.clone(),

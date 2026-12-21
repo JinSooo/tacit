@@ -1,4 +1,4 @@
-<!-- source: docs/server-deployment.md @ f7af020c9ccd620735d6446f1e940c8d1d9b3379 -->
+<!-- source: docs/server-deployment.md @ db3ec8c2ad18f59e85de7f6a2f692ebb2670c5f6 -->
 
 [English](../server-deployment.md) | 简体中文
 
@@ -135,7 +135,7 @@ docker exec -it tacit-hub bun hub/src/cli.ts pair --role admin --address http://
 
 命令会输出一条一次性的 `tacit://pair?d=...` 配对链接（`admin` 邀请 **5 分钟**内有效；`collect` 和 `view` 邀请 10 分钟内有效）。在 Mac 或 Windows 电脑上打开 Tacit，在 **设置 › 设备 › 使用邀请链接** 里粘贴这条链接，按向导完成切换，这台电脑即成为管理设备。
 
-如果希望配对时同时开通或附带中转信箱，可加 `--relay` 参数：
+首次成功配对后默认启用官方 Tacit Sync。要从首次邀请就使用自建 Tacit Sync，请在生成邀请时用 `--relay` 指定兼容服务地址。
 
 ```bash
 docker exec -it tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824 --relay https://relay.example.com

@@ -1,6 +1,8 @@
+import backupMedia from "../../../schema/fixtures/backup-media.json";
+import backupScopes from "../../../schema/fixtures/backup-scopes.json";
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
 import { act } from "react";
-import type { HistoryBackupVerification } from "../api";
+import type { CloudBackup, HistoryBackupVerification } from "../api";
 import type { DistillRequest } from "../backendTypes";
 import { modelErrorText, visibleModelError } from "../modelStatus";
 import { maintenanceErrorText } from "../maintenanceErrors";
@@ -13,6 +15,12 @@ const copySecret = mock(async () => {});
 const requests = mock(async (): Promise<DistillRequest[]> => []);
 const verifyHistoryBackup = mock(async (): Promise<HistoryBackupVerification> => ({ status: "unavailable" }));
 const testModel = mock(async () => ({ ok: true }));
+const listBackupPoints = mock(async (_path?: string, _target?: CloudBackup) =>
+  [{ id: "test-backup", sealed: false, created_at: "2026-01-06T10:07:00Z" }]);
+const incrementalBackupStatus = mock(async (): Promise<{ path: string; include_media?: boolean }> => ({ path: "C:\\Example\\Backup" }));
+const saveIncrementalBackup = mock(async (_folder?: string, _target?: CloudBackup, _include?: string) => ({}));
+const extractBackupMedia = mock(async (_request: unknown) => ({ folder: "C:\\Example\\Backup\\Tacit Media test" }));
+const restoreLocalBackup = mock(async (_request: unknown) => ({ database: { records: restoreCount } }));
 const pickBackupDestination = mock(async () => "C:\\Example\\Backup");
 const createBackup = mock(async (parent: string) => ({ path: parent + "\\tacit-backup", records: 14 }));
 const syncAll = mock(async () => ({ snapshot: undefined, receipt: { accepted: 3, failed: [], finished_at: "2026-01-06T10:07:00Z" } }));
@@ -32,9 +40,8 @@ mock.module("../api", () => ({
       if (runtimeMissing) throw "bundle_incomplete";
       return "fictional-backup-key";
     },
-    incrementalBackupStatus: async () => ({ path: "C:\\Example\\Backup" }),
-    listBackupPoints: async () => [{ id: "test-backup", sealed: false, created_at: "2026-01-06T10:07:00Z" }],
-    restoreLocalBackup: async () => ({ database: { records: restoreCount } }),
+    incrementalBackupStatus, saveIncrementalBackup,
+    listBackupPoints, restoreLocalBackup, extractBackupMedia,
     copySecret,
     pickHistoryBackup: async () => "C:\\Example\\Backup\\history.db",
   },
@@ -109,6 +116,41 @@ test("catch-up exposes summary progress and the failed backfill's date range", a
   } finally { await view.unmount(); }
 });
 
+test("all four desktop scopes reopen with the correct choices and apply the requested changes", async () => {
+  for (const [index, current] of backupScopes.entries()) {
+    incrementalBackupStatus.mockResolvedValueOnce(current.status);
+    const view = await render(<SettingsStage panel="general" page={{ page: "backup", id: "started" }} />);
+    try {
+      const audio = view.container.querySelector<HTMLInputElement>('input[aria-label="Local recordings"]')!;
+      const frames = view.container.querySelector<HTMLInputElement>('input[aria-label="Key screenshots"]')!;
+      expect([audio.checked, frames.checked]).toEqual([current.recordings, current.screenshots]);
+      const next = backupScopes[(index + 1) % backupScopes.length]!;
+      if (next.recordings !== current.recordings) await click(audio);
+      if (next.screenshots !== current.screenshots) await click(frames);
+      await click(byText(view.container, "button", "Apply and back up"));
+      expect(saveIncrementalBackup).toHaveBeenLastCalledWith(undefined, undefined, next.argument);
+    } finally { await view.unmount(); }
+  }
+});
+
+test("existing text-only backups require opting into media and report incomplete recordings after applying", async () => {
+  const view = await render(<SettingsStage panel="general" page={{ page: "backup", id: "started" }} />);
+  try {
+    const toggle = view.container.querySelector<HTMLInputElement>('input[aria-label="Local recordings"]')!;
+    expect(toggle.checked).toBe(false);
+    const calls = saveIncrementalBackup.mock.calls.length;
+    await click(toggle);
+    expect(saveIncrementalBackup.mock.calls.length).toBe(calls);
+    const frames = view.container.querySelector<HTMLInputElement>('input[aria-label="Key screenshots"]')!;
+    expect(frames.checked).toBe(false);
+    await click(frames);
+    incrementalBackupStatus.mockResolvedValueOnce(backupMedia);
+    await click(byText(view.container, "button", "Apply and back up"));
+    expect(saveIncrementalBackup).toHaveBeenLastCalledWith(undefined, undefined, "include");
+    expect(view.container.textContent).toContain("1 incomplete");
+  } finally { await view.unmount(); }
+});
+
 test("the backup key hint survives reopening and clears after copying or switching backend", async () => {
   const stage = (generation: number) => <SettingsStage panel="general" generation={generation} page={{ page: "backup", id: "started" }} />;
   const view = await render(stage(0));
@@ -128,6 +170,50 @@ test("the backup key hint survives reopening and clears after copying or switchi
     await act(async () => { switched.rerender(stage(1)); });
     expect(switched.container.textContent).not.toContain("Next: copy the key backup");
   } finally { await switched.unmount(); }
+});
+
+test("the welcome dialog clears S3 credentials when switching to WebDAV and restores through the selected account", async () => {
+  const view = await render(<RestoreBackupDialog lang="en" close={() => {}} initial={{ ready: true, finish: async () => {} }} />);
+  const control = (name: string) => view.container.querySelector<HTMLInputElement>(`[aria-label="${name}"]`)!;
+  const fill = async (name: string, value: string) => act(async () => {
+    const element = control(name);
+    const props = Object.keys(element).find(key => key.startsWith("__reactProps"))!;
+    (element as unknown as Record<string, { onChange: (event: { target: { value: string } }) => void }>)[props]
+      .onChange({ target: { value } });
+  });
+  try {
+    await click(byText(view.container, "button", "S3 / WebDAV"));
+    expect(control("Secret Access Key").type).toBe("password");
+    await fill("Secret Access Key", "synthetic");
+    await act(async () => {
+      const select = view.container.querySelector<HTMLSelectElement>('select[aria-label="Service"]')!;
+      select.value = "webdav";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(control("App password").type).toBe("password");
+    expect(control("App password").value).toBe("");
+    await fill("Folder URL", "https://dav.example/folder/");
+    await fill("Username", "fictional");
+    await fill("App password", "synthetic-dav");
+    await act(async () => { control("App password").form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    const config = listBackupPoints.mock.calls.at(-1)?.[1];
+    expect(config?.provider).toBe("webdav");
+    expect(config?.password).toBe("synthetic-dav");
+    expect(view.container.textContent).not.toContain("synthetic-dav");
+    await fill("Paste key", "synthetic-recovery");
+    const previousRestores = restoreLocalBackup.mock.calls.length;
+    await click(byText(view.container, "button", "Save media as"));
+    expect(extractBackupMedia).toHaveBeenLastCalledWith({ cloud: config, folder: undefined, output: "C:\\Example\\Backup",
+      point: "test-backup", format: "database", secret: "synthetic-recovery" });
+    expect(control("Paste key").value).toBe("");
+    expect(view.container.textContent).toContain("Tacit Media test");
+    expect(restoreLocalBackup.mock.calls.length).toBe(previousRestores);
+    await fill("Paste key", "synthetic-recovery");
+    await click(byText(view.container, "button.primary", "Restore"));
+    expect(restoreLocalBackup).toHaveBeenLastCalledWith({ cloud: config, folder: undefined,
+      point: "test-backup", format: "database", secret: "synthetic-recovery" });
+    expect(view.container.textContent).toContain("Restored 1 record.");
+  } finally { await view.unmount(); }
 });
 
 test("a completed restore shows a single record and makes starting recording the primary action", async () => {

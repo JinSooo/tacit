@@ -362,9 +362,17 @@ public extension L10n {
     public static var lastMailboxFetch: String { L10n.text(zh: "上次取信", en: "Last retrieval") }
     public static var mailboxRequestsToday: String { L10n.text(zh: "今天的信箱请求", en: "Mailbox requests today") }
     public static var awaitingRetrieval: String { L10n.text(zh: "待取", en: "Awaiting retrieval") }
+    public static var relayMailboxMode: String { L10n.text(zh: "信箱类型", en: "Mailbox type") }
+    public static var officialSync: String { L10n.text(zh: "官方 Tacit Sync", en: "Official Tacit Sync") }
+    public static var selfHostedSync: String { L10n.text(zh: "自建 Tacit Sync", en: "Self-hosted Tacit Sync") }
+    public static var syncPending: String { L10n.text(zh: "等待连接官方 Tacit Sync", en: "Waiting for official Tacit Sync") }
+    public static var syncPrivacy: String {
+      L10n.text(zh: "主电脑关机时，其他已授权的管理电脑也能搜到手机新增的可分享转写。待收副本端到端加密，最多保留 7 天。",
+                en: "Other authorized admin computers can search new, shareable phone transcripts even when the main computer is off. Copies are end-to-end encrypted and held for up to 7 days until delivery.")
+    }
     public static var loadingRelaySettings: String { L10n.text(zh: "正在读取信箱设置…", en: "Loading relay mailbox settings…") }
     public static var relayTestPassed: String { L10n.text(zh: "连接测试通过。", en: "Connection test passed.") }
-    public static var relayNote: String { L10n.text(zh: "设备无法直连时，信箱会暂存加密记录，电脑取走后即删除。配好后，手机自动接收设置。", en: "The mailbox holds encrypted records when devices cannot connect directly and removes them after the computer retrieves them. Paired phones receive the settings automatically.") }
+    public static var relayNote: String { L10n.text(zh: "首次配对后默认开启官方 Tacit Sync。设备无法直连时，信箱暂存加密记录，送达后即删除副本。", en: "Official Tacit Sync is on by default after the first pairing. If devices can’t connect directly, the mailbox holds encrypted records until delivery.") }
     public static var disableRelayQuestion: String { L10n.text(zh: "关闭中转信箱？", en: "Turn off the relay mailbox?") }
     public static var disableRelay: String { L10n.text(zh: "关闭信箱", en: "Turn off mailbox") }
     public static var disableRelayNote: String { L10n.text(zh: "关闭后，设备只能通过直连同步，包括局域网或 Tailscale。旧信箱里的内容 7 天后清掉。", en: "Devices will need a direct connection, such as a local network or Tailscale, to sync. The old mailbox clears its contents after 7 days.") }
@@ -1154,7 +1162,7 @@ public extension L10n {
       guard AppLanguage.current == .en else { return RelaySettingsText.failure(status: status) }
       switch status {
       case 0: return "Can't reach the background service. Try again shortly."
-      case 400: return "Enter a valid address for a Tacit relay mailbox."
+      case 400: return "Enter a valid address for a server that supports Tacit Sync."
       case 403: return "Check the activation code and try again."
       case 429: return "The mailbox reached its daily request limit. Try again tomorrow."
       case 502: return "Can't reach the mailbox. Check the address and your network."
@@ -1191,11 +1199,11 @@ public extension L10n {
     public static var fullBackupAndVerification: String { L10n.text(zh: "完整备份与验证", en: "Full backup and verification") }
     public static var remoteBackendRow: String { L10n.text(zh: "远端后台", en: "Remote service") }
     public static var keyBackupStorageNote: String {
-      L10n.text(zh: "只含密钥，不含记录和录音。换电脑时，用它打开自动备份或数据目录。存进密码管理器。",
-                en: "Keys only, no records or audio. On a new computer, use it to open the automatic backup or the data folder. Save it in a password manager.")
+      L10n.text(zh: "将完整密钥备份存进密码管理器，换电脑时用它打开备份。首次删除谈话片段后，请重新复制。",
+                en: "Save the full key backup in a password manager to restore on a new computer. Copy it again after your first segment deletion.")
     }
     public static var copyKeyBackupNext: String {
-      L10n.text(zh: "下一步：复制密钥备份，存进密码管理器。换电脑时要用它打开备份。",
+      L10n.text(zh: "请复制密钥备份并存入密码管理器。换电脑时需要用它恢复记录。",
                 en: "Next: copy the key backup and save it in a password manager. You’ll need it to open the backup on a new computer.")
     }
     /// 侧栏和菜单栏共用。最窄的侧栏里，三位数的查询次数也要能在一行显示。

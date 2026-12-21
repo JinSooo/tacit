@@ -8,6 +8,8 @@ import { DPAPI_FILE, type DpapiRun } from "../src/secrets/dpapi.ts";
 import { openSecretStore, secretBackendOf, SECRETS_FILE } from "../src/secrets/index.ts";
 import { exportKeysForBackend, importDbKey, importDpapiMasterKey, parseHistoryBackupKey } from "../src/keys.ts";
 import { loadConfig } from "../src/config.ts";
+import { lab } from "./segment-delete-fixture.ts";
+import { cutRecovery } from "../src/backup-cut-keys.ts";
 import { HubDB } from "../src/db.ts";
 import { redactString } from "../../packages/record/redaction.ts";
 
@@ -187,4 +189,34 @@ test("a Windows backup carries the original audio key across accounts and reject
   rmSync(original);
   mkdirSync(join(dir, "remote-sample", "audio-generation-2", "2026-03-08"), { recursive: true });
   expect(() => exportKeysForBackend(env, "win32", run)).toThrow();
+});
+
+test("Windows exports deletion verification only in the separately saved key line, with or without audio", () => {
+  const x = lab({ public: true });
+  try {
+    const env = { RA_DATA_DIR: x.dir };
+    const run = dpapiRunner("key-test");
+    // The fixture already owns an encrypted database, so provision its matching test root before opening the store.
+    writeFileSync(join(x.dir, DPAPI_FILE), Buffer.concat([Buffer.from("key-test"), randomBytes(32)]));
+    const store = openSecretStore({ env, platform: "win32", runDpapi: run });
+    store.write("db-key", x.secret);
+    x.sql.prepare("INSERT INTO distill_state VALUES('device_hub_id',json_quote(?))").run("lab");
+    const first = exportKeysForBackend(env, "win32", run).text;
+    x.commit();
+    expect(() => exportKeysForBackend(env, "win32", run)).toThrow();
+    store.write("cut-plan", x.hooks.planKey.toString("hex"));
+    const key = x.keys.get(1)!;
+    store.write("cut-fingerprint-1", key.toString("hex"));
+    for (const audio of [false, true]) {
+      if (audio) writeFileSync(join(x.dir, "audio-key.dpapi"),
+        Buffer.concat([Buffer.from("key-test/recordings/"), randomBytes(32)]));
+      const backup = exportKeysForBackend(env, "win32", run).text;
+      expect(backup.includes(key.toString("hex"))).toBe(false);
+      expect(backup.includes(x.hooks.planKey.toString("hex"))).toBe(false);
+      for (const input of [backup, backup.split("\n")[1]!, backup.replaceAll("\n", " ")]) {
+        expect(parseHistoryBackupKey(input, "sealed") === parseHistoryBackupKey(first, "sealed")).toBe(true);
+        expect(cutRecovery(input, x.secret, x.file)?.keys.read(1)?.equals(key)).toBe(true);
+      }
+    }
+  } finally { x.cleanup(); }
 });

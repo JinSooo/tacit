@@ -47,8 +47,9 @@ public struct DeviceRelayConfig: Codable, Equatable, Sendable {
   public let up: String
   public let down: String
   public let token: String
+  public let sync: Bool?
 
-  public init(url: String, space: String, up: String, down: String, token: String) throws {
+  public init(url: String, space: String, up: String, down: String, token: String, sync: Bool? = nil) throws {
     guard let normalizedURL = Self.normalizeRelayURL(url) else {
       throw DeviceClientError.invalidInvitation("信箱地址无效")
     }
@@ -65,10 +66,11 @@ public struct DeviceRelayConfig: Codable, Equatable, Sendable {
     self.up = up
     self.down = down
     self.token = token
+    self.sync = sync
   }
 
   private enum CodingKeys: String, CodingKey {
-    case url, space, up, down, token
+    case url, space, up, down, token, sync
   }
 
   public init(from decoder: Decoder) throws {
@@ -78,7 +80,8 @@ public struct DeviceRelayConfig: Codable, Equatable, Sendable {
     let up = try container.decode(String.self, forKey: .up)
     let down = try container.decode(String.self, forKey: .down)
     let token = try container.decode(String.self, forKey: .token)
-    try self.init(url: url, space: space, up: up, down: down, token: token)
+    try self.init(url: url, space: space, up: up, down: down, token: token,
+                  sync: container.decodeIfPresent(Bool.self, forKey: .sync))
   }
 
   private static func normalizeRelayURL(_ raw: String) -> String? {
@@ -612,6 +615,30 @@ public actor DeviceClient {
       recipientPrivateKey: privateKey,
       hubPublicKey: hubPublicKey
     )
+  }
+
+  func decodeSyncResponse(_ response: SyncText.Response, config: DeviceRelayConfig, device: String,
+                          now: Date) throws -> (SyncText.Grant, [SyncText.Message]) {
+    try validateCurrentIdentity()
+    let key = try resolvePrivateKey(createIfMissing: false)
+    let grant: SyncText.Grant
+    do {
+      grant = try SyncText.grant(response, config: config, device: device, now: now) {
+        try DeviceEnvelope.openResponseEnvelope($0, requestNonce: $1, recipientPrivateKey: key, hubPublicKey: hubPublicKey)
+      }
+    } catch { throw SyncText.Failure.invalid }
+    let peers = Dictionary(uniqueKeysWithValues: grant.peers.map { ($0.box, $0) })
+    // A malformed item could be a withdrawal. The caller must invalidate
+    // the temporary layer instead of acknowledging a partial page.
+    do {
+      let messages = try response.messages.map { delivery in
+        try SyncText.message(delivery, grant: grant, peers: peers) {
+          try DeviceEnvelope.openResponseEnvelope($0, requestNonce: $1,
+            recipientPrivateKey: key, hubPublicKey: DeviceEnvelope.publicKey(base64URL: $2))
+        }
+      }
+      return (grant, messages)
+    } catch { throw SyncText.Failure.invalid }
   }
 
   /// 解开中枢经信箱 `down` 返回的普通请求响应（携带 `{ status, body }`）。

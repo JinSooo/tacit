@@ -219,7 +219,7 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S02 S03 dire
     const cancelled = {...request,op:ulid()};
     expect((await local(path,{v:1,request:cancelled})).status).toBe(200);
     expect((await local("/v1/audio/cut/cancel",{v:1,op:cancelled.op})).status).toBe(200);
-    const setup = await local("/v1/settings/relay",{mode:"custom",url:"http://127.0.0.1:"+relay.server.port},undefined,"PUT");
+    const setup = await local("/v1/settings/relay",{mode:"sync",url:"http://127.0.0.1:"+relay.server.port},undefined,"PUT");
     expect(setup.status).toBe(200);
     expect((await mailbox(clients.get(viewer)!,"preview",{request})).status).toBe(403);
     const remote = clients.get(admin)!;

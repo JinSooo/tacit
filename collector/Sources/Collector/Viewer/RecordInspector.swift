@@ -121,9 +121,9 @@ struct RecordInspector: View {
       } else {
         d = try await store.dataSource.record(shown)
         // 右侧栏旁边的列表里已经有整段聊天。
-        if !docked { chat = (try? await surroundings(of: d.record)) ?? [] }
+        if !docked, !d.record.syncPreview { chat = (try? await surroundings(of: d.record)) ?? [] }
         // 读不到整场对话时退回显示这条记录的原文，不报错。
-        transcript = AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
+        transcript = !d.record.syncPreview && AudioSource.isAudio(d.record.source) ? try? await store.dataSource.conversation(id) : nil
       }
       // A normal record read can use the viewer cache. Recheck the mark after it returns.
       var mark: QuoteMark?
@@ -236,7 +236,7 @@ struct RecordInspector: View {
         VStack(alignment: .leading, spacing: conversation == nil ? 12 : 8) {
           if conversation == nil || docked || compactConversation { header(d) }
           actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
-          if !docked, verifiedMark == nil, r.sensitivity != "private", cur.sensitivity != "private" {
+          if !docked, !r.syncPreview, verifiedMark == nil, r.sensitivity != "private", cur.sensitivity != "private" {
             RecordTaskLinks(record: r.id).id(r.id)
           }
         }
@@ -444,7 +444,16 @@ struct RecordInspector: View {
     return rows
   }
 
+  @ViewBuilder
   func actions(_ d: RecordDetail, quoting version: String) -> some View {
+    if d.record.syncPreview {
+      copyButton(d)
+    } else {
+      liveActions(d, quoting: version)
+    }
+  }
+
+  private func liveActions(_ d: RecordDetail, quoting version: String) -> some View {
     let lookup = chatLinkLookup(d.record)
     return VStack(alignment: .leading, spacing: 8) {
       if let binding = reading.loadedBinding, store.canReadLiveProjectEvidence {

@@ -1,6 +1,7 @@
 ---
 paths:
   - "hub/src/backup.ts"
+  - "hub/src/backup-*.ts"
   - "hub/src/incremental-backup.ts"
   - "hub/src/history-*.ts"
   - "hub/src/operation-*.ts"
@@ -19,6 +20,7 @@ paths:
   - "collector/Sources/CollectorCore/OperationRecorder.swift"
   - "collector/Sources/Collector/Viewer/DataBackupSettings.swift"
   - "collector/Sources/Collector/Viewer/IncrementalBackupSettings.swift"
+  - "collector/Sources/Collector/Viewer/CloudBackupForm.swift"
   - "collector/Sources/Collector/Viewer/HistoryVerificationSettings.swift"
   - "collector/Sources/Collector/Viewer/DiagnosticSettings.swift"
   - "collector/Sources/Collector/Viewer/OperationReportSheet.swift"
@@ -31,6 +33,7 @@ paths:
   - "windows/src/report/**"
   - "windows/src/settings/CatchUp.tsx"
   - "windows/src/settings/AutomaticBackup.tsx"
+  - "windows/src/settings/CloudBackupDialog.tsx"
   - "windows/src/settings/*Backup.tsx"
   - "windows/src/settings/RunLog.tsx"
   - "web/src/status-view.tsx"
@@ -58,8 +61,11 @@ paths:
 - 用户可以让一段退出整理。保留原文及其原有读取权限，撤下依赖这段原文的摘要，并在以后的整理中排除这些原文。（2026-12-03 用户确认）
 - 删掉转写时，同时撤下由它得到的重听结果、校对文字、场内名字和显示缓存；原文转私密或退出整理时，同样撤下已显示或已送整理的部分；已经发出去的模型任务不能把它们写回来。（2026-12-10 Claude 决定）
 - Mac 和 Windows 可将选中的公开原话标为重点，从搜索回到所选版本。原文删除或转私密时撤下重点标记。（2026-12-03 用户确认）
-- 加密增量备份保存在用户选择的位置。换机时从桌面选择备份，用单独保存的密钥恢复到空库。原声沿用单独备份。（2026-12-03 用户确认）
-- 桌面端（Mac 在“设置 › 数据与维护 › 完整备份与验证”，Windows 在维护页）可在本机只读核验已有文字备份，用记录数和首末日期帮助用户辨认是哪一份。原声需另行备份。（2026-12-02 用户确认）
+- 加密增量备份保存在用户选择的位置。换机时从桌面选择备份，用单独保存的密钥恢复到空库。（2026-12-03 用户确认）
+- Mac 和 Windows 可选用用户自己的 S3 兼容存储或 WebDAV，直接备份加密文字历史并换机恢复，默认关闭。云存储费用由用户的存储账户承担。（2026-12-21 用户确认）
+- Mac 和 Windows 的文字备份可以分别加上本机录音、关键截图，升级保留原选择。Android 也能独立直连自己的 S3 或 WebDAV 备份、恢复手机数据和原声。（2026-12-21 用户确认可选范围和手机独立备份恢复）手机私密文字和本机录音分别选择，录音可能包含私密谈话。手机恢复密钥独立保管。录音和截图可另存为通用文件，不覆盖采集目录。缩小范围、本机保留到期和停止备份均不清理云端旧文件。删除后的恢复限制见 `docs/contracts.md` 6.9.8。
+- 单段删除的校验密钥只随用户单独保存的密钥备份导出，不能放进云端增量备份。首次删除片段后提醒重新复制。换机时缺校验材料或删除记录不匹配就停止恢复。（2026-12-21 用户确认）
+- 桌面端（Mac 在“设置 › 数据与维护 › 完整备份与验证”，Windows 在维护页）可在本机只读核验已有文字备份，用记录数和首末日期帮助用户辨认是哪一份。（2026-12-02 用户确认）
 - 数据库迁移备份只在迁移失败时保留，成功且完整性检查通过后移除；当前旧数据库副本在安装验证成功后清理。AI 工具连接配置每个文件只保留最新一份回滚备份。（2026-11-13 用户授权决定）
 - 音频加密密钥和数据库密钥一样只经 `/usr/bin/security` 读写：自签名 app 每次重新构建都算新程序，直接用钥匙串 API 会每次重装都弹授权框、没人点时录音线程卡住。代价是本机任何程序调用 `security` 都能拿到这两个密钥，用户接受。（2026-11-09 确认）
 - 客户端提供维护入口（Mac 在“设置 › 记录 › 补录与整理历史”）：重新读取已开启的来源、重新导入最近 7 天、导入全部历史、整理启用前的历史。全部历史可以导入（可搜索、可被 Agent 查询），但提炼只按用户选定的日期范围做，默认最近 30 天。（2026-11-09 确认）

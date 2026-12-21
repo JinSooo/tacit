@@ -114,6 +114,7 @@ pub(crate) async fn request(
     if state.remote.is_remote().await {
         return remote_request(state, method, path, Some(&query), body, None).await;
     }
+    query.remove("sync_search");
     local_request(state, method, path, Some(query), body).await
 }
 

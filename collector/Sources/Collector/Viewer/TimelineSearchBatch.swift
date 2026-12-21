@@ -74,13 +74,25 @@ struct TimelineSearchBatch {
     }
   }
 
-  static func recordPage(_ text: String, filter: TimelineSearchReading.Filter, cursor: String?,
-                         using dataSource: any ViewerDataSource) async throws -> RecordPage {
+  static func localSyncPage(_ text: String, filter: TimelineSearchReading.Filter,
+                            using dataSource: any ViewerDataSource) async throws -> RecordPage? {
+    guard filter.project == nil else { return nil }
+    return try await dataSource.localSyncSearch(recordQuery(text, filter: filter))
+  }
+
+  private static func recordQuery(_ text: String, filter: TimelineSearchReading.Filter) -> HubAPI.RecordQuery {
     var query = HubAPI.RecordQuery()
     filter.apply(to: &query)
     query.q = text.isEmpty ? nil : text
     query.limit = 50
     query.body = true
+    query.includeSyncPreviews = filter.project == nil
+    return query
+  }
+
+  static func recordPage(_ text: String, filter: TimelineSearchReading.Filter, cursor: String?,
+                         using dataSource: any ViewerDataSource) async throws -> RecordPage {
+    let query = recordQuery(text, filter: filter)
     var offline: Bool?
     let page = try await projectPage(filter.project, cursor: cursor, using: dataSource,
                                       record: { ($0.id, $0.start, $0.corrects) }) { cursor in
@@ -137,14 +149,28 @@ struct TimelineSearchBatch {
     }
   }
 
+  func includingLocal(_ local: RecordPage?) -> TimelineSearchBatch {
+    guard let local, records?.offline != true else { return self }
+    let formal = records?.records ?? []
+    let ids = Set(formal.map(\.id))
+    let previews = local.records.filter { $0.syncPreview && !ids.contains($0.id) }
+    guard !previews.isEmpty else { return self }
+    let merged = (formal + previews).sorted { ($0.start, $0.id) > ($1.start, $1.id) }
+    return .init(timeline: timeline, records: .init(records: merged, nextCursor: records?.nextCursor),
+                 incomplete: incomplete)
+  }
+
   func appending(to previous: TimelineSearchReading.Results?, query: String, filter: TimelineSearchReading.Filter,
                  revision: Int, refresh: Int, binding: HubBinding.Route, labeledDays: Set<String>) -> TimelineSearchReading.Results {
     let priorSegments = previous?.segments ?? []
     let priorRecords = previous?.records ?? []
     let knownDays = Set(priorSegments.map(\.date)), knownRecords = Set(priorRecords.map(\.id))
+    let incoming = records?.records ?? []
+    let canonical = Dictionary(incoming.filter { !$0.syncPreview }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    let refreshed = priorRecords.map { $0.syncPreview ? canonical[$0.id] ?? $0 : $0 }
     return .init(filter: filter, query: query, revision: revision, refresh: refresh, binding: binding,
                  segments: priorSegments + (timeline?.days ?? []).filter { !knownDays.contains($0.date) },
-                 labeledProjectDays: labeledDays, records: priorRecords + (records?.records ?? []).filter { !knownRecords.contains($0.id) },
+                 labeledProjectDays: labeledDays, records: refreshed + incoming.filter { !knownRecords.contains($0.id) },
                  segmentCursor: timeline == nil ? previous?.segmentCursor : timeline?.nextCursor,
                  recordCursor: records == nil ? previous?.recordCursor : records?.nextCursor, incomplete: incomplete,
                  offline: previous?.offline == true || records?.offline == true)

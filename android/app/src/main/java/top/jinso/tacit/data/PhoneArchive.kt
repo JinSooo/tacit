@@ -162,6 +162,7 @@ private class ArchiveEntries(private val zip: ZipOutputStream, private val hashe
  * under an ephemeral key, so the file can be changed or disconnected after verification. */
 internal fun readPhoneArchive(
     open: () -> InputStream, cache: File, check: () -> Unit = {},
+    publish: (() -> PhoneImportResult) -> PhoneImportResult = { it() },
     insert: (JSONObject) -> Boolean,
 ): PhoneImportResult {
     val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
@@ -176,16 +177,18 @@ internal fun readPhoneArchive(
         val decrypt = Cipher.getInstance("AES/CTR/NoPadding").apply {
             init(Cipher.DECRYPT_MODE, key, IvParameterSpec(encrypt.iv))
         }
-        var imported = 0
-        var skipped = 0
-        CipherInputStream(stage.inputStream().buffered(), decrypt).bufferedReader().useLines { lines ->
-            for (line in lines) {
-                check()
-                val record = parseArchiveRecord(line, includePrivate)
-                if (record != null && insert(record)) imported++ else skipped++
+        return publish {
+            var imported = 0
+            var skipped = 0
+            CipherInputStream(stage.inputStream().buffered(), decrypt).bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    check()
+                    val record = parseArchiveRecord(line, includePrivate)
+                    if (record != null && insert(record)) imported++ else skipped++
+                }
             }
+            PhoneImportResult(imported, skipped)
         }
-        return PhoneImportResult(imported, skipped)
     } finally {
         stage.delete()
     }

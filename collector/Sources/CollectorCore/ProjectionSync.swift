@@ -911,9 +911,15 @@ public actor ProjectionSync {
     }
   }
 
-  private func offlineRecords(ids: Set<String>? = nil) throws -> [String: DesktopHistory.Row] {
+  private func offlineRecords(ids: Set<String>? = nil, includeSync: Bool = false) throws -> [String: DesktopHistory.Row] {
     try validateCacheWrite()
-    let rows = try DesktopHistory.merged(cache.historyRecords(pending: pendingRecords?() ?? [], ids: ids))
+    var rows: [String: DesktopHistory.Row] = [:]
+    if includeSync {
+      for row in try cache.syncRows(ids: ids) {
+        if let id = row["id"]?.stringValue { rows[id] = row }
+      }
+    }
+    rows.merge(try DesktopHistory.merged(cache.historyRecords(pending: pendingRecords?() ?? [], ids: ids))) { _, formal in formal }
     try validateCacheWrite()
     return rows
   }
@@ -929,6 +935,7 @@ public actor ProjectionSync {
     return writeGuard
   }
   private var loopTask: Task<Void, Never>?
+  private var syncTextTask: Task<Void, Never>?
   private var sleepWakeTask: Task<Void, Never>?
   private var sleepContinuation: CheckedContinuation<Void, Never>?
   private var correctionRevision: UInt64 = 0
@@ -1337,6 +1344,31 @@ public actor ProjectionSync {
   public func start() async {
     guard loopTask == nil, (try? cache.checkActive()) != nil else { return }
     if let deviceSession {
+      await deviceSession.setSyncConsumer(cache: cache) { [weak self] removed, changed in
+        await self?.notifySyncText(removed: removed, changed: changed)
+      }
+      if syncTextTask == nil {
+        syncTextTask = Task { [weak self, cache] in
+          var retry: TimeInterval = 0
+          while !Task.isCancelled, (try? cache.checkActive()) != nil, self != nil {
+            let delay: TimeInterval
+            do {
+              delay = try await deviceSession.receiveSync(in: cache)
+              retry = 0
+            } catch is CancellationError {
+              return
+            } catch SyncText.Failure.stale {
+              delay = 1
+            } catch HubBinding.Failure.changed {
+              return
+            } catch {
+              retry = min(300, max(5, retry * 2))
+              delay = retry
+            }
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+          }
+        }
+      }
       await deviceSession.setProjectionConsumer { [weak self] push in
         guard let self else { throw CancellationError() }
         let result = try await self.handleRelayPush(push)
@@ -1351,10 +1383,18 @@ public actor ProjectionSync {
   }
 
   public func stop() {
+    syncTextTask?.cancel()
+    syncTextTask = nil
     loopTask?.cancel()
     loopTask = nil
     isUsingEventStream = false
     wakeSleep()
+  }
+
+  private func notifySyncText(removed: [String], changed: Bool) async {
+    withdraw(removed)
+    await onUpdate?(ProjectionSyncResult(pagesFetched: 0, upsertedCount: changed ? 1 : 0,
+      deletedCount: 0, goneRecordIDs: removed, cursor: (try? cache.cursor()) ?? .zero, didReset: false))
   }
 
   private func notifyPushUpdate(_ outcome: RelayPushOutcome) async {
@@ -1634,15 +1674,45 @@ public actor ProjectionSync {
 
   /// 大页直接读解密后的正文，不再逐条拆成通用字典、重新编码，然后再读一次。
   private func page<Body: Decodable & Sendable>(
-    _ type: Body.Type, op: String, body: [String: DeviceJSON], useCache: Bool = true
+    _ type: Body.Type, op: String, body: [String: DeviceJSON], useCache: Bool = true, includeSync: Bool = false
   ) async throws -> Body {
-    try await cachedRead(op: op, body: body, invalidateOnAnyRecordGone: true, useCache: useCache) { data in
+    try await cachedRead(op: op, body: body, invalidateOnAnyRecordGone: true, useCache: useCache, includeSync: includeSync) { data in
       (try HubJSON.decoder().decode(Page<Body>.self, from: data).body, [])
     }
   }
 
-  package func recordPage(_ params: [String: DeviceJSON], useCache: Bool) async throws -> RecordPage {
-    try await page(RecordPage.self, op: "records.list", body: params, useCache: useCache)
+  package func localSyncRecord(_ id: String) throws -> RawRecordsGetResult? {
+    guard pendingRecords != nil else { return nil }
+    try validateCacheWrite()
+    guard try cache.hasSyncRecord(id) else { return nil }
+    // A live detail already read by this viewer takes precedence over a preview.
+    let key = Self.recordCacheKey(id: id, includeCorrections: true)
+    if let data = rawCache.get(key), let row = try? JSONDecoder().decode(DeviceJSON.self, from: data) {
+      return .init(records: [id: row], missing: [])
+    }
+    guard let row = try offlineRecords(ids: [id], includeSync: true)[id] else { return nil }
+    return .init(records: [id: .object(row)], missing: [])
+  }
+
+  package func localSyncSearch(_ params: [String: DeviceJSON]) throws -> RecordPage? {
+    guard pendingRecords != nil else { return nil }
+    try validateCacheWrite()
+    let offlineCursor = params["cursor"]?.stringValue?.hasPrefix("offline.") == true
+    if !offlineCursor {
+      guard params["cursor"] == nil else { return nil }
+      let previews = Dictionary(try cache.syncRows().compactMap { row in
+        row["id"]?.stringValue.map { ($0, row) }
+      }, uniquingKeysWith: { _, last in last })
+      guard !previews.isEmpty,
+            try DesktopHistory.query(previews, op: "records.list", params: params)["records"]?.arrayValue?.isEmpty == false
+      else { return nil }
+    }
+    let result = try DesktopHistory.query(offlineRecords(includeSync: true), op: "records.list", params: params)
+    return try HubJSON.decoder().decode(RecordPage.self, from: JSONEncoder().encode(result))
+  }
+
+  package func recordPage(_ params: [String: DeviceJSON], useCache: Bool, includeSync: Bool = false) async throws -> RecordPage {
+    try await page(RecordPage.self, op: "records.list", body: params, useCache: useCache, includeSync: includeSync)
   }
 
   public func recordSources(from: String, to: String, includePrivate: Bool) async throws -> DeviceResponsePayload {
@@ -1772,6 +1842,7 @@ public actor ProjectionSync {
     extraRecordIDs: Set<String> = [],
     invalidateOnAnyRecordGone: Bool,
     useCache: Bool = true,
+    includeSync: Bool = false,
     decode: @Sendable (Data) throws -> (Output, [String])
   ) async throws -> Output {
     _ = try await verifyHubIdentity()
@@ -1802,7 +1873,7 @@ public actor ProjectionSync {
           return (value, ids, data)
         }
       } catch where ["records.list", "records.sources"].contains(op) && canUseOfflineRecords(error) {
-        let result = try DesktopHistory.query(offlineRecords(), op: op, params: body)
+        let result = try DesktopHistory.query(offlineRecords(includeSync: includeSync), op: op, params: body)
         return try decode(encoder.encode(DeviceJSON.object(["status": .int(200), "body": .object(result)]))).0
       } catch let error as DeviceClientError {
         if case .deviceRemoved = error {
@@ -1865,7 +1936,7 @@ public actor ProjectionSync {
   }
 
   private func wipeForReset(newEpoch: Int64) async throws {
-    try cache.wipe()
+    if deviceSession == nil { try cache.wipe() }
     withdrawAll()
     try cache.reset(toEpoch: newEpoch, hubID: client.hubID)
     await onWipe?(.serverReset(newEpoch: newEpoch))

@@ -17,8 +17,10 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
 
-internal data class RelayConfig(val url: String, val space: String, val up: String, val down: String, val token: String) {
+internal data class RelayConfig(val url: String, val space: String, val up: String, val down: String, val token: String,
+    val sync: Boolean = false) {
     fun json() = JSONObject().put("url", url).put("space", space).put("up", up).put("down", down).put("token", token)
+        .put("sync", true.takeIf { sync })
 
     companion object {
         fun parse(json: JSONObject): RelayConfig {
@@ -31,7 +33,7 @@ internal data class RelayConfig(val url: String, val space: String, val up: Stri
             val up = json.getString("up").also { it.decode64(16) }
             val down = json.getString("down").also { it.decode64(16) }
             val token = json.getString("token").also { require(it.matches(Regex("[A-Za-z0-9_-]{20,200}"))) }
-            return RelayConfig(url, space, up, down, token)
+            return RelayConfig(url, space, up, down, token, json.opt("sync") == true)
         }
     }
 }
@@ -83,6 +85,16 @@ internal class RelayMailbox(
         call("PUT", "$prefix/${config.up}/messages/${request.nonce}", payload = request.json, statuses = setOf(200, 201))
     }
 
+    fun syncGrant(): JSONObject = call("GET", "/v1/spaces/${config.space}/sync", limit = DEFAULT_MESSAGE_BYTES).json()
+
+    fun publishSync(body: JSONObject, deleted: Boolean) {
+        val bytes = body.toString().toByteArray(Charsets.UTF_8)
+        if (bytes.size > DEFAULT_MESSAGE_BYTES) throw EnvelopeTooLarge()
+        val reply = call(if (deleted) "DELETE" else "PUT", "/v1/spaces/${config.space}/sync",
+            payload = bytes, priority = deleted).json()
+        check(reply.opt("ok") == true)
+    }
+
     fun get(id: String, timeout: Int = 5_000): ByteArray? {
         val response = call("GET", "$down/$id", limit = MAX_ENVELOPE, statuses = setOf(200, 404), timeout = timeout)
         return response.body.takeIf { response.status == 200 }
@@ -117,15 +129,15 @@ internal class RelayMailbox(
 
     private fun call(
         method: String, path: String, token: String? = config.token, payload: ByteArray? = null,
-        limit: Int = 32 * 1024, statuses: Set<Int> = setOf(200), timeout: Int = 5_000,
+        limit: Int = 32 * 1024, statuses: Set<Int> = setOf(200), timeout: Int = 5_000, priority: Boolean = false,
     ): DeviceHttpReply {
         // The injected transport uses the same validation and HTTP status rules as production.
         val remaining = remainingMillis?.invoke() ?: timeout
         if (remaining <= 0) throw RelayWaiting()
-        val previous = rateLimit.beforeRequest(config.space)
+        val previous = if (priority) null else rateLimit.beforeRequest(config.space)
         val reply = http(method, config.url + path, token, payload, limit, minOf(remaining, timeout))
         // A public hello can succeed even when this space is still over quota.
-        if (token != null || reply.status == 429) {
+        if (!priority && (token != null || reply.status == 429)) {
             rateLimit.afterResponse(config.space, previous, reply.status, reply.retryAfter)
         }
         if (reply.status !in statuses) throw RelayStatus(reply.status)

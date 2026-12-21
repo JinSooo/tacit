@@ -180,6 +180,9 @@ class Vault(
     private var operationJournal: OperationJournal? = null
     private var clearedUnpairedOperations = false
     private var exportRevision = 0L
+    internal var onBackupDeletion: (() -> Unit)? = null
+    private var backupConfigured = false
+    internal val backupChanges = MutableStateFlow(0L)
     private val summaryTerms by lazy {
         SummaryTermsCache(
             active = { syncConnection().liveDestination()?.takeIf { summaryModel()?.optBoolean("enabled") == true } },
@@ -214,6 +217,8 @@ class Vault(
         db.execSQL("CREATE INDEX IF NOT EXISTS by_time ON records(start DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS corrections ON records(corrects)")
         db.execSQL("CREATE TABLE IF NOT EXISTS tombstones(hash TEXT PRIMARY KEY)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS phone_backup(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+        backupConfigured = db.rawQuery("SELECT 1 FROM phone_backup WHERE slot=1", emptyArray<String>()).use { it.moveToFirst() }
         val hasCaptureScope = db.rawQuery("PRAGMA table_info(records)", emptyArray<String>()).use { cursor ->
             val name = cursor.getColumnIndexOrThrow("name")
             var present = false
@@ -231,6 +236,9 @@ class Vault(
             // Local-only, remote and legacy terminal states have no authenticated destination.
             db.execSQL("CREATE TABLE IF NOT EXISTS sync_records (id TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT)")
             db.execSQL("CREATE TABLE IF NOT EXISTS sync_deletes (id TEXT PRIMARY KEY)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS text_sync(
+                root TEXT PRIMARY KEY, slot TEXT NOT NULL, state TEXT,
+                withdraw INTEGER NOT NULL DEFAULT 0, dirty INTEGER NOT NULL DEFAULT 1)""")
             // Unsent work belongs to the encrypted vault, never to the disposable viewing cache.
             db.execSQL("CREATE TABLE IF NOT EXISTS shared_writes (id TEXT PRIMARY KEY, roots TEXT NOT NULL, data TEXT NOT NULL, blocked INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE IF NOT EXISTS record_deliveries (hub TEXT NOT NULL, id TEXT NOT NULL, device TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, PRIMARY KEY(hub,id))")
@@ -535,6 +543,7 @@ class Vault(
                     trackRecordAttempt(destination, id)
                 }
                 db.execSQL("INSERT INTO summary_exclusions VALUES(?)", arrayOf(id))
+                dirtyTextSync(id)
                 deleteSummariesForRecord(id)
             }
         }
@@ -626,8 +635,9 @@ class Vault(
      * Permission and tombstone rejection still return null; duplicates never rewrite the original. */
     fun ingest(draft: Draft): String? = ingest(draft, ZoneOffset.UTC)
 
-    @Synchronized internal fun ingest(draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean = false): String? =
-        ingestDraft(draft, offset, localOnlyAudio)
+    @Synchronized internal fun ingest(
+        draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean = false, freshMicrophone: Boolean = false,
+    ): String? = ingestDraft(draft, offset, localOnlyAudio, freshMicrophone = freshMicrophone)
 
     @Synchronized internal fun weChatUploadDestination(): SyncDestination? = weChatPairing(syncConnection())
 
@@ -811,7 +821,7 @@ class Vault(
 
     private fun ingestDraft(
         draft: Draft, offset: ZoneOffset, localOnlyAudio: Boolean,
-        edit: TranscriptLineCorrection? = null, weChatImport: Boolean = false,
+        edit: TranscriptLineCorrection? = null, weChatImport: Boolean = false, freshMicrophone: Boolean = false,
     ): String? {
         // Background capture remains microphone-only. User-initiated WeChat imports enter as an atomic batch.
         val manual = draft.source in setOf(Sources.NOTE, Sources.CORRECTION) || weChatImport
@@ -872,13 +882,14 @@ class Vault(
             val safe = it.copy(originalText = Secrets.redact(it.originalText).text)
             wire.put("context", JSONObject().put("extra", JSONObject().put(it.key, safe.wire())))
         }
-        return insertLocalRecord(wire, localOnlyAudio, weChatImport, extra.takeIf { draft.extra.isNotEmpty() }, edit)
+        return insertLocalRecord(wire, localOnlyAudio, weChatImport, extra.takeIf { draft.extra.isNotEmpty() }, edit, freshMicrophone = freshMicrophone)
     }
 
     /** Shared local admission for capture, explicit imports and archive restore. */
     private fun insertLocalRecord(
         wire: JSONObject, localOnlyAudio: Boolean = false, weChatImport: Boolean = false,
         storedExtra: JSONObject? = null, edit: TranscriptLineCorrection? = null, received: String? = null,
+        freshMicrophone: Boolean = false,
     ): String? {
         val id = wire.getString("id")
         val source = wire.getString("source")
@@ -918,7 +929,10 @@ class Vault(
             put("export_received", received)
         }
         fun insert() = db.insertWithOnConflict("main.records", null, values, SQLiteDatabase.CONFLICT_IGNORE)
-        val row = if (localOnlyAudio || parent != null) transaction {
+        val textSince = connection?.optLong("textSyncSince") ?: 0L
+        val enroll = freshMicrophone && source == Sources.AUDIO && parent == null && received == null &&
+            replay && connection.liveDestination() != null && textSince > 0 && epoch(wire.getString("t_start")) >= textSince
+        val row = if (localOnlyAudio || parent != null || enroll) transaction {
             if (edit != null) {
                 val root = checkNotNull(parent)
                 val record = get(root) ?: throw TranscriptLineConflict(null, null)
@@ -935,10 +949,17 @@ class Vault(
             }
             insert().also {
                 if (it != -1L && localOnlyAudio) setSyncState(id, "local")
+                if (it != -1L && enroll) {
+                    db.execSQL("INSERT INTO text_sync(root,slot) VALUES(?,?)", arrayOf(id, Ids.opaque()))
+                }
                 if (it != -1L && parent != null) {
                     val root = rootOf(parent)
                     deleteSummariesForRecord(root)
-                    if (private) localActivities.removeFor(root)
+                    dirtyTextSync(root)
+                    if (private) {
+                        localActivities.removeFor(root)
+                        markTextWithdrawal(root)
+                    }
                 }
             }
         } else insert()
@@ -983,6 +1004,39 @@ class Vault(
     }
 
     internal data class ExportSnapshot(val lastRow: Long, val revision: Long)
+
+    // This table is local to the SQLCipher vault. Only phoneExportRows goes into a backup.
+    @Synchronized internal fun backupProfile(): JSONObject? =
+        db.rawQuery("SELECT data FROM phone_backup WHERE slot=1", emptyArray<String>()).use {
+            if (it.moveToFirst()) JSONObject(it.getString(0)) else null
+        }
+
+    @Synchronized internal fun saveBackupProfile(data: JSONObject?) {
+        if (data == null) db.execSQL("DELETE FROM phone_backup WHERE slot=1")
+        else db.execSQL("INSERT OR REPLACE INTO phone_backup VALUES(1,?)", arrayOf(data.toString()))
+        backupConfigured = data != null
+        backupChanges.value++
+    }
+
+    @Synchronized internal fun backupEpoch(): String {
+        if (fencedRecords.isNotEmpty() || segmentJournal.status() != null) throw PhoneArchiveChanged()
+        val digest = MessageDigest.getInstance("SHA-256")
+        // Stable across restarts and CLEANED -> ACKED. No deletion contents leave the phone.
+        for (sql in listOf("SELECT hash FROM tombstones ORDER BY hash",
+            "SELECT op FROM segment_cut_ops WHERE phase IN ('CLEANED','ACKED') ORDER BY op")) {
+            db.rawQuery(sql, emptyArray<String>()).use { rows ->
+                while (rows.moveToNext()) digest.update((rows.getString(0) + "\n").toByteArray())
+            }
+        }
+        return hash(prefs.device) + "." + java.util.Base64.getUrlEncoder().encodeToString(digest.digest())
+    }
+
+    @Synchronized internal fun restoreCloudRecords(restore: () -> PhoneImportResult): PhoneImportResult {
+        if (fencedRecords.isNotEmpty() || segmentJournal.status() != null) throw PhoneArchiveChanged()
+        val result = transaction(restore)
+        if (result.imported != 0) phoneRestoreFinished()
+        return result
+    }
 
     @Synchronized internal fun phoneExportSnapshot(): ExportSnapshot = db.also { check(fencedRecords.isEmpty()) }.rawQuery(
         "SELECT coalesce(max(rowid),0) FROM records", emptyArray<String>(),
@@ -1431,10 +1485,12 @@ class Vault(
         val root = rootOf(id)
         val aliasScope = get(root)?.takeIf { it.source == Sources.AUDIO }?.let { participantScope(root) }
         if (root == id) {
+            markTextWithdrawal(root)
             localActivities.removeFor(id)
             removeSharedWrites(setOf(id))
         }
         if (root != id) {
+            dirtyTextSync(root)
             deleteSummariesForRecord(root)
             onTranscriptInvalidated(root)
         }
@@ -1536,6 +1592,7 @@ class Vault(
 
     private fun tombstone(key: String) {
         db.execSQL("INSERT OR IGNORE INTO tombstones(hash) VALUES(?)", arrayOf(hash(key)))
+        if (backupConfigured) onBackupDeletion?.invoke()
     }
 
     private inline fun <T> transaction(block: () -> T): T {
@@ -1594,7 +1651,23 @@ class Vault(
 
     private fun storeSyncConnection(before: JSONObject?, data: JSONObject?, replaceContinuityKey: Boolean = false) {
         val changedDestination = data.resetSummaryPointLimitWhenPairingChanges(before)
+        val oldRelay = before.textSyncBinding()
+        val nextRelay = data.textSyncBinding()
+        val changedTextRelay = changedDestination || oldRelay != nextRelay
         transaction {
+            if (changedTextRelay) {
+                clearTextSync()
+                data?.remove("textSyncGrant")
+                data?.remove("textSyncRetryAt")
+                data?.remove("textSyncSince")
+                val oldSpace = before?.optionalString("textSyncSpace")
+                if (changedDestination || (nextRelay != null && oldSpace != nextRelay.space)) {
+                    data?.remove("textSyncEpoch")
+                    data?.remove("textSyncGeneration")
+                    data?.remove("textSyncSpace")
+                }
+                if (nextRelay != null && data.liveDestination() != null) data?.put("textSyncSince", System.currentTimeMillis())
+            }
             val destination = data.liveDestination()
             if (changedDestination || before.sharedGrant() != data.sharedGrant()) db.delete("shared_writes", null, null)
             if (changedDestination) {
@@ -1909,11 +1982,13 @@ class Vault(
                     val head = conflicts[position]?.takeIf { lineConflict }
                     val savedReason = if (head == null) reason else "$LINE_CORRECTION_CONFLICT|${head.revisionId.orEmpty()}"
                     setDeliveryState(destination, id, if (reason == null) "confirmed" else "rejected", savedReason)
+                    if (reason != null && !lineConflict) dirtyTextSync(rootOf(id))
                     if (reason == null) db.execSQL("UPDATE main.records SET sync_hub=? WHERE id=? AND sync_hub IS NULL",
                         arrayOf(destination.hub, id))
                     if (lineConflict) {
                         if (head != null) receivedConflicts[id] = head
                         rootOf(id).let { root ->
+                            dirtyTextSync(root)
                             deleteSummariesForRecord(root)
                             invalidated += root
                         }
@@ -1994,6 +2069,100 @@ class Vault(
         return shared + pendingIds(destination, replayLegacy, -1).count { uploadableWire(it, destination, replayLegacy) != null }
     }
 
+    internal fun textSyncOutbox(destination: SyncDestination): TextSyncOutbox = object : TextSyncOutbox {
+        override fun entries(all: Boolean) = textSyncEntries(all)
+        override fun record(entry: TextSyncEntry) = textSyncRecord(destination, entry)
+        override fun prepare(entry: TextSyncEntry, next: TextSyncState, expected: TextSyncRecord?) =
+            prepareTextSync(destination, entry, next, expected)
+        override fun finish(entry: TextSyncEntry, next: TextSyncState, expected: TextSyncRecord?) =
+            finishTextSync(destination, entry, next, expected)
+        override fun remove(root: String) = removeTextSync(root)
+        override fun withdraw(root: String) = withdrawTextSync(root)
+        override fun clear(attemptedOnly: Boolean) = clearTextSync(attemptedOnly)
+    }
+
+    @Synchronized private fun textSyncEntries(all: Boolean): List<TextSyncEntry> =
+        db.rawQuery("SELECT root,slot,state,withdraw FROM text_sync WHERE dirty=1 OR ?='1' ORDER BY withdraw DESC,rowid",
+            arrayOf(if (all) "1" else "0"))
+            .use { rows -> buildList {
+                while (rows.moveToNext()) add(TextSyncEntry(rows.getString(0), rows.getString(1),
+                    rows.getString(2)?.let { TextSyncState.read(JSONObject(it)) }, rows.getInt(3) != 0))
+            } }
+
+    @Synchronized private fun textSyncRecord(destination: SyncDestination, entry: TextSyncEntry): TextSyncRecord? {
+        if (!isActive(destination) || entry.root in fencedRecords ||
+            db.rawQuery("SELECT withdraw FROM text_sync WHERE root=?", arrayOf(entry.root)).use {
+                !it.moveToFirst() || it.getInt(0) != 0
+            }) return null
+        val root = get(entry.root) ?: return null
+        val connection = syncConnection() ?: return null
+        val replayLegacy = connection.optBoolean("replayLegacy")
+        val initial = entry.state == null
+        val hubState = hubDeliveryState(destination.hub, root.id)
+        if (root.source != Sources.AUDIO || hubState == "rejected" || privateVersionHubs(root.id).isNotEmpty() ||
+            (initial && (syncState(root.id) != null || hubState != null))) return null
+        val rootWire = uploadableWire(root.id, destination, replayLegacy) ?: return null
+        val current = latestCorrection(root.id) ?: root
+        if (uploadableWire(current.id, destination, replayLegacy) == null) return null
+        val wire = JSONObject(rootWire)
+        val text = JSONObject().put("id", root.id).put("version_id", current.id).put("device", destination.device)
+            .put("source", Sources.AUDIO).put("kind", "event").put("sensitivity", "normal")
+            .put("title", current.title).put("body", current.body).put("t_start", wire.getString("t_start"))
+            .put("t_end", wire.optionalString("t_end"))
+        val record = JSONObject(rootWire).put("device", destination.device)
+        if (carriesSummaryExclusion(root.id)) record.put("distill_excluded", true)
+        return TextSyncRecord(text, record)
+    }
+
+    /** Persist the immutable wire before its first possible network side effect. */
+    @Synchronized private fun prepareTextSync(
+        destination: SyncDestination, entry: TextSyncEntry, next: TextSyncState, expected: TextSyncRecord?,
+    ): Boolean {
+        if (expected != null && !matchesTextSync(destination, entry, expected)) return false
+        if (!isActive(destination) || !db.rawQuery("SELECT 1 FROM text_sync WHERE root=? AND slot=?",
+                arrayOf(entry.root, entry.slot)).use { it.moveToFirst() }) return false
+        transaction {
+            if (next.rev == 1L) trackRecordAttempt(destination, entry.root)
+            saveTextSync(entry.root, next)
+        }
+        return true
+    }
+
+    @Synchronized private fun finishTextSync(
+        destination: SyncDestination, entry: TextSyncEntry, state: TextSyncState, expected: TextSyncRecord?,
+    ): Boolean {
+        val stable = expected != null && matchesTextSync(destination, entry.copy(state = state), expected)
+        db.execSQL("UPDATE text_sync SET state=?,dirty=? WHERE root=?",
+            arrayOf<Any>(state.json().toString(), if (stable) 0 else 1, entry.root))
+        return stable
+    }
+
+    private fun matchesTextSync(destination: SyncDestination, entry: TextSyncEntry, expected: TextSyncRecord): Boolean {
+        val current = textSyncRecord(destination, entry) ?: return false
+        return current.text.toString() == expected.text.toString() && current.up.toString() == expected.up.toString()
+    }
+
+    private fun saveTextSync(root: String, state: TextSyncState) {
+        db.execSQL("UPDATE text_sync SET state=? WHERE root=?", arrayOf(state.json().toString(), root))
+    }
+
+    @Synchronized private fun removeTextSync(root: String) { db.delete("text_sync", "root=?", arrayOf(root)) }
+
+    @Synchronized private fun clearTextSync(attemptedOnly: Boolean = false) {
+        db.delete("text_sync", if (attemptedOnly) "state IS NOT NULL" else null, null)
+    }
+
+    @Synchronized private fun withdrawTextSync(root: String) = markTextWithdrawal(root)
+
+    private fun dirtyTextSync(root: String) {
+        db.execSQL("UPDATE text_sync SET dirty=1 WHERE root=?", arrayOf(root))
+    }
+
+    private fun markTextWithdrawal(root: String) {
+        // Erase the retry ciphertext immediately; only its slot and last attempted revision are needed to withdraw.
+        db.execSQL("UPDATE text_sync SET withdraw=1,dirty=1,state=json_remove(state,'$.packet') WHERE root=?", arrayOf(root))
+    }
+
     @Synchronized internal fun canRetryUpload(destination: SyncDestination, id: String): Boolean {
         val connection = syncConnection() ?: return false
         return connection.liveDestination() == destination && deliveryState(destination, id) == "sending" &&
@@ -2028,6 +2197,7 @@ class Vault(
                             AND NOT EXISTS (SELECT 1 FROM summary_exclusions e WHERE e.id=record_deliveries.id)""",
                             arrayOf(change.id, destination.hub))
                         db.execSQL("INSERT OR IGNORE INTO summary_exclusions VALUES(?)", arrayOf(change.id))
+                        dirtyTextSync(change.id)
                         deleteSummariesForRecord(change.id)
                     }
                 }
@@ -2070,8 +2240,12 @@ class Vault(
         onTranscriptInvalidated(parent)
         setSyncState(id, "remote")
         val root = rootOf(parent)
+        dirtyTextSync(root)
         deleteSummariesForRecord(root)
-        if (record.getString("sensitivity") == "private") localActivities.removeFor(root)
+        if (record.getString("sensitivity") == "private") {
+            localActivities.removeFor(root)
+            markTextWithdrawal(root)
+        }
     }
 
     @Synchronized fun close() { storage.close() }

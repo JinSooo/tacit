@@ -69,9 +69,10 @@ public struct RemoteDeviceLink: Codable, Equatable, Sendable {
     public let space: String
     public let up: String
     public let down: String
+    public let sync: Bool?
 
     init(_ config: DeviceRelayConfig) {
-      (url, space, up, down) = (config.url, config.space, config.up, config.down)
+      (url, space, up, down, sync) = (config.url, config.space, config.up, config.down, config.sync)
     }
 
     public static func account(deviceID: String) -> String { "relay-device-\(deviceID)" }
@@ -79,7 +80,7 @@ public struct RemoteDeviceLink: Codable, Equatable, Sendable {
     public func config(deviceID: String, keys: Keys) throws -> DeviceRelayConfig {
       guard let data = try keys.read(Self.account(deviceID: deviceID)),
             let token = String(data: data, encoding: .utf8) else { throw LocalDeviceLink.Failure.keyUnavailable }
-      return try DeviceRelayConfig(url: url, space: space, up: up, down: down, token: token)
+      return try DeviceRelayConfig(url: url, space: space, up: up, down: down, token: token, sync: sync)
     }
   }
 

@@ -57,7 +57,7 @@ function relayWords(lang: Lang) {
       if (message) return message;
       switch (request?.status) {
         case 0: return l("暂时无法与后台服务通信，请稍后再试。", "Can't reach the background service. Try again shortly.");
-        case 400: return l("地址无效，或该地址没有 Tacit 信箱。", "Enter a valid address for a Tacit relay mailbox.");
+        case 400: return l("地址无效，或该服务不支持 Tacit Sync。", "Enter a valid address for a server that supports Tacit Sync.");
         case 403: return l("开通码不正确，请检查后再试。", "Check the activation code and try again.");
         case 429: return l("信箱请求次数已达今天的上限，请明天再试。", "The mailbox reached its daily request limit. Try again tomorrow.");
         case 502: return unreachable;
@@ -83,6 +83,9 @@ function relayWords(lang: Lang) {
   };
 }
 
+export const OFFICIAL_SYNC_URL = "https://sync.tacit.jinso.top";
+type MailboxMode = "official-sync" | "custom-sync";
+
 function Mailbox({ lang, state }: { lang: Lang; state: RelayResource }) {
   const t = settingsWords(lang), words = relayWords(lang);
   const { l } = t;
@@ -92,13 +95,28 @@ function Mailbox({ lang, state }: { lang: Lang; state: RelayResource }) {
   const [editing, setEditing] = useState(false);
   // Undefined shows the saved address. Typing a code keeps the address it is meant for.
   const [draft, setDraft] = useState<string>();
+  const [draftMode, setDraftMode] = useState<MailboxMode>();
   const [code, setCode] = useState("");
   const [action, setAction] = useState<"test" | "save" | "disable">();
   const [note, setNote] = useState<{ text: string; failed?: boolean }>();
   const [confirm, setConfirm] = useState(false);
   const configured = settings?.mode === "custom";
-  const address = draft ?? settings?.url ?? "";
-  const changed = address !== (settings?.url ?? "") || Boolean(code);
+  const savedMode: MailboxMode = settings?.sync && settings.url !== OFFICIAL_SYNC_URL ? "custom-sync" : "official-sync";
+  const labels = {
+    "official-sync": l("官方 Tacit Sync", "Official Tacit Sync"),
+    "custom-sync": l("自建 Tacit Sync", "Self-hosted Tacit Sync"),
+  };
+  const mode = draftMode ?? savedMode;
+  const address = mode === "official-sync" ? OFFICIAL_SYNC_URL : draft ?? (savedMode === "official-sync" ? "" : settings?.url ?? "");
+  const changed = mode !== savedMode || (mode !== "official-sync" && address !== (settings?.url ?? "")) || Boolean(code);
+  const canSave = !settings?.sync || changed;
+
+  function revert() {
+    setDraft(undefined);
+    setDraftMode(undefined);
+    setCode("");
+    setNote(undefined);
+  }
   const busy = Boolean(action);
   const problem = settings && words.connection(settings), retirement = settings && words.retirement(settings);
 
@@ -109,14 +127,16 @@ function Mailbox({ lang, state }: { lang: Lang; state: RelayResource }) {
     setNote(undefined);
     try {
       if (operation === "test") {
-        await api.testRelay(url!);
+        const result = await api.testRelay(url!);
+        if (result.tacit_sync !== 1) return setNote({ text: l("该服务不支持 Tacit Sync。", "This server does not support Tacit Sync."), failed: true });
         setNote({ text: l("连接测试通过。", "Connection test passed.") });
       } else {
         const now = await api.saveRelay(operation === "disable" ? { mode: "off" }
-          : { mode: "custom", url: url!, ...(code.trim() && { code: code.trim() }) });
+          : mode === "official-sync" ? { mode: "sync" }
+          : { mode: "sync", url: url!, ...(code.trim() && { code: code.trim() }) });
+        if (operation === "save" && !now.sync) throw new Error("Tacit Sync unavailable");
         setSaved({ before: state.data, now });
-        setDraft(undefined);
-        setCode("");
+        revert();
       }
     } catch (cause) {
       setNote({ text: words.failure(cause), failed: true });
@@ -125,35 +145,45 @@ function Mailbox({ lang, state }: { lang: Lang; state: RelayResource }) {
 
   return <>
     <Row title={title} help={<Help lang={lang} label={title}>{l(
-      "设备无法直连时，信箱会暂存加密记录，电脑取走后即删除。配好后，手机自动接收设置。",
-      "The mailbox holds encrypted records when devices cannot connect directly and removes them after the computer retrieves them. Paired phones receive the settings automatically.",
+      "首次配对后默认开启官方 Tacit Sync。设备无法直连时，信箱暂存加密记录，送达后即删除副本。",
+      "Official Tacit Sync is on by default after the first pairing. If devices can’t connect directly, the mailbox holds encrypted records until delivery.",
     )}</Help>}>
       {settings ? <>
-        {configured && <span className="muted">{l("已配置", "Configured")}</span>}
+        {settings.sync_pending ? <span className="muted">{l("等待连接官方 Tacit Sync", "Waiting for official Tacit Sync")}</span>
+          : configured && <span className="muted">{settings.sync ? labels[savedMode] : l("已配置", "Configured")}</span>}
         <button type="button" className="button" aria-expanded={editing} onClick={() => setEditing(!editing)}>
-          {editing ? l("收起设置", "Hide settings") : configured ? l("编辑信箱", "Edit mailbox") : l("设置…", "Set up…")}
+          {editing ? l("收起设置", "Hide settings") : configured || settings.sync_pending ? l("编辑信箱", "Edit mailbox") : l("设置…", "Set up…")}
         </button>
       </> : !state.error && <span className="muted">{l("正在读取信箱设置…", "Loading relay mailbox settings…")}</span>}
     </Row>
     {settings && editing && <>
-      <Row title={l("信箱地址", "Mailbox address")}>
+      <Row title={l("信箱类型", "Mailbox type")}>
+        <select aria-label={l("信箱类型", "Mailbox type")} value={mode} disabled={busy}
+          onChange={event => { setDraftMode(event.target.value as MailboxMode); setCode(""); setNote(undefined); }}>
+          <option value="official-sync">{labels["official-sync"]}</option>
+          <option value="custom-sync">{labels["custom-sync"]}</option>
+        </select>
+      </Row>
+      {mode !== "official-sync" && <Row title={l("信箱地址", "Mailbox address")}>
         <input type="url" aria-label={l("信箱地址", "Mailbox address")} placeholder="https://" value={address} disabled={busy}
           onChange={event => { setDraft(event.target.value); setNote(undefined); }} />
-      </Row>
-      <Row title={l("开通码", "Activation code")}>
+      </Row>}
+      {mode === "custom-sync" && <Row title={l("开通码", "Activation code")}>
         <input type="password" aria-label={l("开通码", "Activation code")} placeholder={l("可留空", "Optional")} value={code} disabled={busy}
           onChange={event => { setDraft(address); setCode(event.target.value); setNote(undefined); }} />
-      </Row>
+      </Row>}
+      <Message>{l("主电脑关机时，其他已授权的管理电脑也能搜到手机新增的可分享转写。待收副本端到端加密，最多保留 7 天。",
+        "Other authorized admin computers can search new, shareable phone transcripts even when the main computer is off. Copies are end-to-end encrypted and held for up to 7 days until delivery.")}</Message>
       <div className="remote-actions">
-        {configured && changed && <button type="button" className="button" disabled={busy} onClick={() => { setDraft(undefined); setCode(""); setNote(undefined); }}>
+        {configured && changed && <button type="button" className="button" disabled={busy} onClick={revert}>
           {l("撤销修改", "Revert changes")}</button>}
         <button type="button" className="button" disabled={busy} onClick={() => void perform("test")}>
           {action === "test" ? l("正在测试…", "Testing…") : l("测试连接", "Test connection")}</button>
-        {(!configured || changed) && <button type="button" className="button" disabled={busy} onClick={() => void perform("save")}>
+        {canSave && <button type="button" className="button" disabled={busy} onClick={() => void perform("save")}>
           {action === "save" ? l("正在保存…", "Saving…") : t.save}</button>}
       </div>
       {configured && <MailboxUse lang={lang} settings={settings} address={address} words={words} />}
-      {configured && <Row title="">
+      {(configured || settings.sync_pending) && <Row title="">
         <button type="button" className="button attention" disabled={busy} onClick={() => setConfirm(true)}>{l("关闭信箱", "Turn off mailbox")}</button>
       </Row>}
     </>}

@@ -138,17 +138,23 @@ When an already paired phone upgrades, it keeps the last retention period it use
 
 ### How devices connect
 
-![A phone connects directly to Tacit over LAN or Tailscale. When the host is unreachable, an optional mailbox holds encrypted records for later delivery.](../site/src/assets/sync-routes.svg)
+![A phone connects directly to Tacit over LAN or Tailscale. When the host is unreachable, a mailbox holds encrypted records for later delivery.](../site/src/assets/sync-routes.svg)
 
 | When | What to do |
 | --- | --- |
 | Both devices are on the same local network | Scan the invite. Leave **Direct address** blank for automatic discovery. |
 | The phone is on cellular or another Wi-Fi network | Join the same Tailscale network on the phone and the computer running the host. Allow the devices to reach each other. If needed, enter the host’s Tailscale address and device port under **Direct address**, for example `100.101.102.103:47824`. The host must be online. |
-| The host is asleep or unreachable | An admin can set up a **Relay mailbox** under **Settings › Devices** on the computer (shown once there is a second device). The phone leaves encrypted records there. The host picks them up when it reconnects, and the mailbox deletes delivered messages. |
+| The host is asleep or unreachable | **Official Tacit Sync** starts by default after the first pairing. The phone leaves encrypted records there. The host picks them up when it reconnects, and the mailbox deletes delivered messages. |
 
 On Android, **Settings › Connect to a computer** lists Tailscale and the relay mailbox even before pairing. Once paired, the row may show the computer’s name. **Configured** means the phone has mailbox settings. **Last sync** shows the last completed sync. If the phone needs a direct sync to refresh its settings, reconnect over LAN or Tailscale.
 
-Admins can view mailbox usage, change the mailbox, or turn it off on the computer. Existing pairings remain valid. The public relay has space and request limits. You can also host one on Cloudflare Workers or Docker. [Relay deployment guide](../relay/README.md)
+Under **Settings › Devices › Relay mailbox**, admins can view usage, choose **Self-hosted Tacit Sync**, or turn the mailbox off. For self-hosting, enter the server address and an activation code if required. Existing pairings remain valid. The official service has space and request limits. You can also host one on Cloudflare Workers or Docker. [Relay deployment guide](../relay/README.md)
+
+### Search a new transcript while the host is asleep
+
+With the host online, pair the Android phone and a second Mac or Windows computer. Give the second computer admin access. Wait for both devices to receive their sync settings. Groups using a legacy mailbox switch to the official service automatically. The host checks the old mailbox for seven days before deleting it. If setup fails, the host keeps the previous connection and retries. Groups that turned the mailbox off or chose self-hosted Tacit Sync keep that choice.
+
+Once the phone has delivered a new shareable transcript, the second computer can download, decrypt and search it even if the phone then goes offline. Temporary copies are read-only. Audio, private history and earlier recordings stay out of this path. The host still handles permanent history, edits and AI access. If the grant expires or changes before pickup, the regular sync path remains available when the host reconnects.
 
 ### Choose what the phone can see
 

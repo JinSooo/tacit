@@ -13,6 +13,8 @@ use crate::device::envelope::{
 use crate::device::mail::{fingerprint, repeatable, Earlier, Letters, PostedBatch, Retired};
 pub(crate) use crate::device::mail::Mail;
 use crate::device::pairing::{build_direct_client, build_http_client, normalize_origin};
+use super::projection::ProjectionCache;
+use super::sync_text::{mailbox_url, wait_for_change, Page as SyncPage, MAX_RESPONSE_BYTES, WATCH_HEADER};
 use chrono::{DateTime, NaiveDateTime, Utc};
 use futures_util::SinkExt;
 use serde::{Deserialize, Serialize};
@@ -20,7 +22,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::{oneshot, watch, Mutex, Notify, RwLock};
@@ -109,6 +111,9 @@ struct SessionInner {
     relay_backoff: RelayBackoff,
     relay_disabled_auth: bool,
     last_relay_refresh: Option<Instant>,
+    sync_link_revision: u64,
+    sync_watch_retry: Option<Instant>,
+    sync_route_suspended: bool,
 }
 
 type ProjectionCallback = Arc<dyn Fn(ProjectionPush) + Send + Sync>;
@@ -130,6 +135,8 @@ pub struct DeviceSession {
     projection_hook: RwLock<Option<ProjectionCallback>>,
     pub(super) event_route_changed: Notify,
     relay_wake: Notify,
+    sync_wake: Notify,
+    sync_cache: OnceLock<Arc<ProjectionCache>>,
     foreground: AtomicBool,
     handing_off: AtomicBool,
     requests: RwLock<()>,
@@ -181,6 +188,9 @@ impl DeviceSession {
                 relay_backoff: RelayBackoff::default(),
                 relay_disabled_auth: false,
                 last_relay_refresh: None,
+                sync_link_revision: 0,
+                sync_watch_retry: None,
+                sync_route_suspended: false,
             }),
             pending_relay: Mutex::new(HashMap::new()),
             letters: std::sync::Mutex::new(letters),
@@ -190,6 +200,8 @@ impl DeviceSession {
             projection_hook: RwLock::new(None),
             event_route_changed: Notify::new(),
             relay_wake: Notify::new(),
+            sync_wake: Notify::new(),
+            sync_cache: OnceLock::new(),
             foreground: AtomicBool::new(false),
             handing_off: AtomicBool::new(false),
             requests: RwLock::new(()),
@@ -247,6 +259,7 @@ impl DeviceSession {
 
     pub(super) async fn retire(&self) {
         self.inner.write().await.retired = true;
+        self.sync_wake.notify_one();
         self.event_route_changed.notify_one();
     }
 
@@ -370,6 +383,7 @@ impl DeviceSession {
             inner.link.frozen = false;
             inner.relay_disabled_auth = false;
             inner.relay_backoff = RelayBackoff::default();
+            self.configure_sync(&mut inner).await;
         }
         let reply = self.verify_reconnection(Duration::from_secs(20)).await;
         match reply {
@@ -451,6 +465,7 @@ impl DeviceSession {
         let Ok(journal) = journal else { return false };
         let current = match (&inner.link.relay, &inner.relay_token) {
             (Some(meta), Some(token)) => Some(RelayCredentials {
+                sync: meta.sync,
                 url: meta.url.clone(), space: meta.space.clone(), up: meta.up.clone(), down: meta.down.clone(), token: token.clone(),
             }),
             _ => None,
@@ -567,6 +582,7 @@ impl DeviceSession {
         }
         Ok(match (&inner.link.relay, &inner.relay_token) {
             (Some(meta), Some(token)) if !inner.relay_disabled_auth => Some(RelayCredentials {
+                sync: meta.sync,
                 url: meta.url.clone(),
                 space: meta.space.clone(),
                 up: meta.up.clone(),
@@ -679,7 +695,7 @@ impl DeviceSession {
                         let stale = inner
                             .last_relay_refresh
                             .is_none_or(|at| at.elapsed() > Duration::from_secs(600));
-                        (200..300).contains(&reply.status) && op != "relay" && !is_live_record_read(op) && (changed || stale)
+                        (200..300).contains(&reply.status) && op != "relay" && !is_live_record_read(op) && (changed || stale || op == "settings.relay.put")
                     };
                     if should_refresh_relay {
                         self.refresh_relay_direct(&origin).await;
@@ -868,15 +884,16 @@ impl DeviceSession {
         if let Some(role) = reply.body.get("role").and_then(Value::as_str) {
             if matches!(role, "collect" | "view" | "admin") && inner.link.role != role {
                 inner.link.role = role.to_string();
+                self.configure_sync(&mut inner).await;
                 self.persist_link(&inner);
             }
         }
         if let Some(relay_val) = reply.body.get("relay") {
-            self.apply_relay_update_locked(&mut inner, relay_val);
+            self.apply_relay_update_locked(&mut inner, relay_val).await;
         }
     }
 
-    fn apply_relay_update_locked(&self, inner: &mut SessionInner, relay_val: &Value) {
+    async fn apply_relay_update_locked(&self, inner: &mut SessionInner, relay_val: &Value) {
         if inner.retired || !inner.persist {
             return;
         }
@@ -887,8 +904,10 @@ impl DeviceSession {
                 }
                 inner.link.relay = None;
                 inner.relay_token = None;
+                inner.sync_route_suspended = false;
                 let _ = save_relay_token(&self.data_dir, &inner.link.hub_id, None);
                 self.persist_link(inner);
+                self.configure_sync(inner).await;
             }
             return;
         }
@@ -908,10 +927,12 @@ impl DeviceSession {
         {
             inner.link.relay = Some(meta);
             inner.relay_token = Some(creds.token.clone());
+            inner.sync_route_suspended = false;
             inner.relay_disabled_auth = false;
             inner.relay_backoff = RelayBackoff::default();
             let _ = save_relay_token(&self.data_dir, &inner.link.hub_id, Some(&creds.token));
             self.persist_link(inner);
+            self.configure_sync(inner).await;
         }
     }
 
@@ -972,6 +993,7 @@ impl DeviceSession {
     async fn mark_frozen(&self) {
         let mut inner = self.inner.write().await;
         inner.link.frozen = true;
+        self.configure_sync(&mut inner).await;
         self.set_channel(&mut inner, SessionChannel::Offline);
         self.persist_link(&inner);
     }
@@ -1085,6 +1107,189 @@ impl DeviceSession {
         }
     }
 
+    pub(super) async fn attach_sync_cache(&self, cache: Arc<ProjectionCache>) {
+        let _ = self.sync_cache.set(cache);
+        self.configure_sync(&mut *self.inner.write().await).await;
+    }
+
+    fn sync_credentials(inner: &SessionInner) -> Option<(&RelayMetadata, &str)> {
+        if inner.retired || inner.link.frozen || inner.sync_route_suspended || inner.link.role != "admin" { return None; }
+        let relay = inner.link.relay.as_ref().filter(|relay| relay.sync)?;
+        Some((relay, inner.relay_token.as_deref()?))
+    }
+
+    pub(crate) async fn reconcile_sync_settings(&self, body: &Value) {
+        let mut inner = self.inner.write().await;
+        let outdated = inner.link.relay.as_ref().is_some_and(|relay| relay.sync
+            && (body["sync"] != true || body["url"].as_str() != Some(relay.url.as_str())));
+        if outdated {
+            inner.sync_route_suspended = true;
+            self.configure_sync(&mut inner).await;
+            inner.last_relay_refresh = None;
+        }
+    }
+
+    async fn configure_sync(&self, inner: &mut SessionInner) {
+        inner.sync_link_revision = inner.sync_link_revision.wrapping_add(1);
+        inner.sync_watch_retry = None;
+        if let Some(cache) = self.sync_cache.get() {
+            let scope = Self::sync_credentials(inner).and_then(|(relay, token)| {
+                mailbox_url(relay)?;
+                Some(fingerprint("sync-text-cache", &json!([inner.link.device_id,
+                    inner.link.hub_pk, self.device_keys.public_key_base64url(), relay, token])))
+            });
+            cache.configure_sync(scope).await;
+        }
+        self.sync_wake.notify_one();
+    }
+
+    pub(super) async fn run_sync_text(&self, mut shutdown: watch::Receiver<bool>) {
+        let Some(cache) = self.sync_cache.get() else { return };
+        let Ok(client) = build_http_client(Duration::from_secs(27)) else { return };
+        let mut failures = 0;
+        while !*shutdown.borrow() {
+            let step = tokio::select! {
+                result = self.poll_sync_text(cache, &client) => result,
+                _ = self.sync_wake.notified() => { failures = 0; continue; }
+                _ = shutdown.changed() => return,
+            };
+            let delay = match step {
+                Ok(seconds) => { failures = 0; seconds }
+                Err(retry_after) => {
+                    let delay = (30u64 << failures).min(300);
+                    failures = (failures + 1).min(4);
+                    delay.max(retry_after)
+                }
+            };
+            let sleep = async {
+                // Keep the retry delay while clearing copies that expire before the next request.
+                let retry = Instant::now() + Duration::from_secs(delay);
+                while let Some(expires) = cache.next_sync_expiry().await {
+                    let until_expiry = expires.saturating_sub(Utc::now().timestamp_millis()).max(0) as u64;
+                    let expiry = Instant::now() + Duration::from_millis(until_expiry);
+                    if expiry >= retry { break; }
+                    tokio::time::sleep_until(expiry.into()).await;
+                    cache.sync_poll(Utc::now().timestamp_millis()).await;
+                }
+                tokio::time::sleep_until(retry.into()).await;
+            };
+            tokio::select! {
+                _ = sleep => {}
+                _ = self.sync_wake.notified() => { failures = 0; }
+                _ = shutdown.changed() => return,
+            }
+        }
+    }
+
+    // Share the mailbox quota, but a denied grant must not disable the
+    // ordinary downlink: it may hold the next authenticated relay address.
+    async fn sync_http(&self, revision: u64, request: reqwest::RequestBuilder) -> Result<reqwest::Response, u64> {
+        let previous = {
+            let inner = self.inner.read().await;
+            if inner.retired || inner.sync_link_revision != revision { return Err(0); }
+            inner.relay_backoff
+        };
+        let remaining = |b: RelayBackoff| b.rate_until
+            .map_or(0, |until| until.saturating_duration_since(Instant::now()).as_secs_f64().ceil() as u64);
+        if remaining(previous) > 0 { return Err(remaining(previous)); }
+        let response = request.send().await.map_err(|_| 0u64)?;
+        let mut inner = self.inner.write().await;
+        if inner.retired || inner.sync_link_revision != revision { return Err(0); }
+        let status = response.status().as_u16();
+        if status == 429 || previous.rate_until.is_some() {
+            inner.relay_backoff.observe(previous, status, retry_after_header(&response), Utc::now(), Instant::now());
+        }
+        if status == 429 { return Err(remaining(inner.relay_backoff)); }
+        Ok(response)
+    }
+
+    async fn poll_sync_text(&self, cache: &ProjectionCache, client: &reqwest::Client) -> Result<u64, u64> {
+        let (revision, relay, token, device, offer_watch) = {
+            let inner = self.inner.read().await;
+            let Some((relay, token)) = Self::sync_credentials(&inner) else { return Ok(300) };
+            (inner.sync_link_revision, relay.clone(), token.to_owned(), inner.link.device_id.clone(),
+                inner.sync_watch_retry.is_none_or(|retry| retry <= Instant::now()))
+        };
+        let Some(url) = mailbox_url(&relay) else { return Ok(300) };
+        let (reset, known) = cache.sync_poll(Utc::now().timestamp_millis()).await;
+        let mut request = client.get(&url).bearer_auth(&token);
+        if offer_watch { request = request.header(WATCH_HEADER, "1"); }
+        if let Some(known) = &known { request = request.query(&[("wait", "20"), ("generation", known.as_str())]); }
+        let started = Instant::now();
+        let mut response = self.sync_http(revision, request).await?;
+        let status = response.status().as_u16();
+        if matches!(status, 401 | 403) {
+            let inner = self.inner.read().await;
+            if inner.sync_link_revision == revision && !inner.retired { cache.revoke_sync(reset).await; }
+            return Ok(60);
+        }
+        if status != 200 { return Err(retry_after_seconds(retry_after_header(&response), Utc::now())); }
+
+        if response.content_length().is_some_and(|size| size > MAX_RESPONSE_BYTES as u64) {
+            cache.invalidate_sync(reset).await;
+            return Err(0);
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| 0u64)? {
+            if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                cache.invalidate_sync(reset).await;
+                return Err(0);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let now = Utc::now().timestamp_millis();
+        let page = SyncPage::open(&bytes, &relay, &device, &self.device_keys, &self.hub_pk_bytes, now);
+        let (generation, watch, items) = {
+            let inner = self.inner.read().await;
+            if inner.sync_link_revision != revision || inner.retired { return Ok(1); }
+            let Some(page) = page else {
+                cache.invalidate_sync(reset).await;
+                return Err(0);
+            };
+            let generation = page.generation().to_owned();
+            (generation, page.watch, cache.accept_sync(reset, page, now).await)
+        };
+        if offer_watch && watch {
+            // Sleep locally, bounded by the next expiry. A route change or
+            // shutdown cancels this entire step in run_sync_text.
+            let max_ms = cache.next_sync_expiry().await.map_or(300_000, |at|
+                at.saturating_sub(Utc::now().timestamp_millis()).clamp(0, 300_000) as u64);
+            let result = tokio::time::timeout(Duration::from_millis(max_ms),
+                wait_for_change(&relay, &token, &generation)).await;
+            if let Ok(Err(error)) = result {
+                let mut inner = self.inner.write().await;
+                if inner.sync_link_revision != revision || inner.retired { return Ok(1); }
+                inner.sync_watch_retry = Some(Instant::now() + Duration::from_secs(300));
+                if let tokio_tungstenite::tungstenite::Error::Http(response) = error {
+                    if response.status().as_u16() == 429 {
+                        let retry = response.headers().get("retry-after").and_then(|value| value.to_str().ok());
+                        let previous = inner.relay_backoff;
+                        inner.relay_backoff.observe(previous, 429, retry, Utc::now(), Instant::now());
+                    }
+                }
+                return Ok(1);
+            }
+            return Ok(0);
+        }
+        if items.is_empty() { return Ok(22u64.saturating_sub(started.elapsed().as_secs()).max(2)); }
+        let ack = client.post(format!("{url}/ack")).bearer_auth(token)
+            .json(&json!({ "generation": generation, "items": items }));
+        let response = self.sync_http(revision, ack).await?;
+        match response.status().as_u16() {
+            200 => Ok(1),
+            409 => {
+                cache.invalidate_sync(reset).await;
+                Ok(1)
+            }
+            401 | 403 => {
+                let inner = self.inner.read().await;
+                if inner.sync_link_revision == revision && !inner.retired { cache.revoke_sync(reset).await; }
+                Ok(60)
+            }
+            _ => Err(retry_after_seconds(retry_after_header(&response), Utc::now())),
+        }
+    }
+
     pub async fn poll_down_once(&self) -> bool {
         if !self.is_frozen().await {
             self.poll_retired().await;
@@ -1096,6 +1301,7 @@ impl DeviceSession {
             }
             match (&inner.link.relay, &inner.relay_token) {
                 (Some(meta), Some(token)) => RelayCredentials {
+                    sync: meta.sync,
                     url: meta.url.clone(),
                     space: meta.space.clone(),
                     up: meta.up.clone(),
@@ -1261,7 +1467,7 @@ impl DeviceSession {
             "relay.moved" => {
                 if let Some(relay_val) = value.get("relay") {
                     let mut inner = self.inner.write().await;
-                    self.apply_relay_update_locked(&mut inner, relay_val);
+                    self.apply_relay_update_locked(&mut inner, relay_val).await;
                 }
             }
             "projection.delta" => {
@@ -1404,6 +1610,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sync_text_receipt_requires_durable_cache_and_revocation_removes_it() {
+        use crate::device::envelope::seal_response_bytes;
+        use crate::operation_trace::test_support::serve;
+
+        let directory = tempfile::tempdir().unwrap();
+        let data = directory.path().to_path_buf();
+        let fixture: Value = serde_json::from_str(include_str!("../../../../schema/fixtures/sync-text.json")).unwrap();
+        let own = &fixture["windows"];
+        let key = |value: &Value| DeviceKeyPair::from_hex(value["private_key_hex"].as_str().unwrap()).unwrap();
+        let windows = key(own);
+        let hub = key(&fixture["hub"]);
+        let hub_id = hub.hub_id();
+        let device = own["device"].as_str().unwrap().to_owned();
+        let id = own["create"]["plain"]["record"]["id"].as_str().unwrap().to_owned();
+        let space = fixture["space"].as_str().unwrap().to_owned();
+        let generation = fixture["generation"].as_str().unwrap().to_owned();
+        let mut grant = own["grant"]["plain"].clone();
+        grant["expires"] = json!(Utc::now().timestamp_millis() + 60_000);
+        let mut wire = own["grant"]["wire"].clone();
+        wire["grant"] = json!(seal_response_bytes(&hub, &windows.public_key_bytes(), &generation,
+            &serde_json::to_vec(&grant).unwrap(), None).unwrap());
+        wire["messages"] = json!([own["create"]["message"]]);
+        let expected_ack = json!({ "generation": generation, "items": [{
+            "from": fixture["phone"]["box"], "slot": fixture["slot"], "rev": 1
+        }] });
+
+        let data_for_server = data.clone();
+        let hub_for_server = hub_id.clone();
+        let route = format!("/v1/spaces/{space}/sync");
+        let mut count = 0;
+        let (port, server) = serve(4, move |headers, body| {
+            assert!(headers.to_ascii_lowercase().contains("authorization: bearer sync-fixture-token"));
+            count += 1;
+            match count {
+                1 => {
+                    assert!(headers.starts_with(&format!("GET {route} HTTP/")));
+                    (200, wire.clone())
+                }
+                2 => {
+                    assert!(headers.starts_with(&format!("POST {route}/ack HTTP/")));
+                    assert!(remote_dir(&data_for_server, &hub_for_server).join("viewer-cache.enc").is_file());
+                    assert_eq!(body, expected_ack);
+                    (200, json!({"ok": true}))
+                }
+                _ => {
+                    assert!(headers.starts_with(&format!("GET {route}?wait=20&generation=")));
+                    (if count == 3 { 503 } else { 403 }, json!({}))
+                }
+            }
+        }).await;
+
+        let link = RemoteDeviceLink {
+            hub_id: hub_id.clone(), hub_pk: hub.public_key_base64url(), device_id: device.clone(), hub_name: None,
+            role: "admin".into(), addrs: vec![], manual_addr: None, last_direct_addr: None, frozen: false,
+            relay: Some(RelayMetadata { sync: true, url: format!("http://127.0.0.1:{port}"), space,
+                up: fixture["hub"]["box"].as_str().unwrap().into(), down: own["box"].as_str().unwrap().into() }),
+        };
+        let session = DeviceSession::new(data.clone(), 1, link, windows, Some("sync-fixture-token".into())).unwrap();
+        let cache = Arc::new(ProjectionCache::open(&data, &hub_id));
+        cache.bind_history(&device).await;
+        session.attach_sync_cache(Arc::clone(&cache)).await;
+        let client = build_http_client(Duration::from_secs(2)).unwrap();
+        assert_eq!(session.poll_sync_text(&cache, &client).await, Ok(1));
+        let reloaded = ProjectionCache::open(&data, &hub_id);
+        assert_eq!(reloaded.sync_record(&device, &id).await.unwrap()["body"], "风铃放在东门。");
+        let params = json!({ "q": "东门", "sync_search": true });
+        let search = reloaded.offline_read(&device, "records.list", &params, vec![]).await.unwrap();
+        assert_eq!(search["records"][0]["sync_copy"], true);
+        let query = json!({ "q": "东门" });
+        let search = reloaded.offline_read(&device, "records.list", &query, vec![]).await.unwrap();
+        assert_eq!(search["records"], json!([]));
+
+        assert_eq!(session.poll_sync_text(&cache, &client).await, Err(0));
+        assert!(cache.sync_record(&device, &id).await.is_some());
+        assert_eq!(session.poll_sync_text(&cache, &client).await, Ok(60));
+        assert!(cache.sync_record(&device, &id).await.is_none());
+        let reloaded = ProjectionCache::open(&data, &hub_id);
+        assert!(reloaded.sync_record(&device, &id).await.is_none());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn diagnostic_401_keeps_the_link_and_business_401_freezes_it_at_either_layer() {
         use crate::operation_trace::test_support::serve;
         use crate::device::envelope::seal_response_bytes;
@@ -1447,7 +1735,7 @@ mod tests {
             let nonce = session.post_ingest(json!({ "records": [] }), vec!["batch".into()], 1).await.unwrap();
             {
                 let mut inner = session.inner.write().await;
-                session.apply_relay_update_locked(&mut inner, &next);
+                session.apply_relay_update_locked(&mut inner, &next).await;
             }
             assert_eq!(session.link_snapshot().await.relay.is_some(), !next.is_null());
             assert_eq!(session.posted_batches().iter().map(|batch| batch.nonce.as_str()).collect::<Vec<_>>(), [nonce.as_str()]);

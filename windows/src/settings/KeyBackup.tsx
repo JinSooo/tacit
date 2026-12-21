@@ -26,8 +26,8 @@ export function KeyBackup({ copied }: { copied?: () => void }) {
   }
   return <>
     <Row title={remote ? l("这台电脑的密钥备份", "Key backup on this computer") : l("密钥备份", "Key backup")} detail={l(
-      "把完整密钥存进密码管理器，换电脑时用来打开备份。首次录音后请重新复制，原始录音文件需另行备份。",
-      "Save the full key backup in a password manager. Copy it again after your first recording. Back up original audio files separately.",
+      "把完整密钥存进密码管理器，换电脑时用来打开备份。首次录音或首次删除谈话片段后，请重新复制。",
+      "Save the full key backup in a password manager. Copy it again after your first recording and after your first segment deletion.",
     )}>
       <button type="button" className="button" disabled={state === "reading"} onClick={() => void copy()}>
         {state === "reading" ? l("正在读取…", "Loading…") : state === "copied" ? t.copied : t.copy}

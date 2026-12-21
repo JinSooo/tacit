@@ -3,7 +3,7 @@ package top.jinso.tacit.sync
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 import org.bouncycastle.crypto.hpke.HPKE
 import org.json.JSONObject
-import java.security.SecureRandom
+import top.jinso.tacit.core.Ids
 import java.time.Instant
 import java.util.Base64
 
@@ -18,7 +18,6 @@ internal fun String.decode64(size: Int? = null): ByteArray = Base64.getUrlDecode
 internal object DeviceEnvelope {
     const val REQUEST_INFO = "tacit-device-v1"
     const val RESPONSE_INFO = "tacit-device-v1/response"
-    private val random = SecureRandom()
 
     private fun suite(mode: Byte) =
         HPKE(mode, HPKE.kem_X25519_SHA256, HPKE.kdf_HKDF_SHA256, HPKE.aead_AES_GCM128)
@@ -36,13 +35,16 @@ internal object DeviceEnvelope {
             .put("pk", public(previous).base64url())
 
     fun request(device: String?, hub: String, keys: AsymmetricCipherKeyPair, op: String, body: JSONObject): Request {
-        val nonce = ByteArray(16).also(random::nextBytes).base64url()
+        val nonce = Ids.opaque()
         val plaintext = JSONObject().put("op", op).put("ts", Instant.now().toString())
             .put("nonce", nonce).put("body", body)
         val wire = seal(plaintext.toString(), REQUEST_INFO, device.orEmpty(), hub, keys.takeIf { device != null })
             .put("device", device ?: JSONObject.NULL)
         return Request(wire.toString().toByteArray(), nonce)
     }
+
+    fun sealResponse(plain: JSONObject, aad: String, recipient: String, sender: AsymmetricCipherKeyPair): JSONObject =
+        seal(plain.toString(), RESPONSE_INFO, aad, recipient, sender)
 
     private fun seal(plain: String, info: String, aad: String, recipient: String, sender: AsymmetricCipherKeyPair?): JSONObject {
         val hpke = suite(if (sender == null) HPKE.mode_base else HPKE.mode_auth)

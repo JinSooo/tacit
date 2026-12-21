@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, native, type BackupPoint, type HistoryBackupKeyFormat } from "../api";
+import { api, native, type BackupScope, type BackupPoint, type CloudBackup, type HistoryBackupKeyFormat } from "../api";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { formatTime, type Lang } from "../i18n";
 import { EnsoMark } from "../ui/EnsoMark";
@@ -7,6 +7,7 @@ import { formatDateTime, formatDateTimeSeconds, formatReadingDate, toDayKey } fr
 import { useResource } from "../useResource";
 import { settingsWords } from "../words";
 import { LinkRow, Message, Row, Section } from "./controls";
+import { CloudBackupDialog } from "./CloudBackupDialog";
 import { KeyBackup } from "./KeyBackup";
 import { useSettings } from "./pages";
 import "../panel/welcome.css";
@@ -14,8 +15,22 @@ import "../panel/welcome.css";
 export function backupErrorText(code: unknown, lang: Lang): string {
   const { l } = settingsWords(lang);
   switch (code) {
+    case "backup_media_missing":
+      return l("这个恢复点没有录音或截图，请选择其他恢复点。", "This restore point has no recordings or screenshots. Choose another point.");
+    case "backup_media_unavailable":
+      return l("无法核对本机录音或截图。请稍后重试，或先单独备份文字。", "Couldn’t verify local recordings or screenshots. Try again later or back up text only.");
+    case "backup_cloud_config":
+      return l("请检查 HTTPS 地址、存储桶或文件夹。", "Check the HTTPS endpoint and bucket or folder.");
+    case "backup_cloud_access":
+      return l("无法访问云存储。请核对账号、密码或访问密钥，以及读写权限。", "Check your storage credentials and permissions.");
+    case "backup_cloud_quota":
+      return l("云存储空间或上传额度不足。", "Storage or upload quota exceeded.");
+    case "backup_cloud_network":
+      return l("云存储连接中断，请重试。", "Storage connection interrupted. Try again.");
+    case "backup_cut_unverified":
+      return l("无法核对已删除的片段。请选择最新备份，并粘贴首次删除片段后重新复制的完整密钥备份。", "Cannot verify deleted segments. Choose the latest restore point and paste the full key backup copied after your first deletion.");
     case "backup_key_invalid":
-      return l("密钥打不开这份备份，请核对类型和保存的密钥。", "This key cannot open the backup. Check the type and the key you saved.");
+      return l("密钥与备份不匹配。请核对密钥类型，并完整粘贴密钥备份。", "This key cannot open the backup. Check the type and the key you saved.");
     case "backup_target_not_empty":
       return l("这台电脑已有历史、删除记录或配对的设备。只能恢复到空的本机库。", "This computer already has history, deletions, or paired devices. Restore into an empty local library.");
     case "backup_destination_unavailable":
@@ -87,7 +102,16 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [revision, refresh] = useState(0);
+  const [connecting, connect] = useState(false);
   const state = useBackupStatus(revision);
+  const [draft, setDraft] = useState<BackupScope>();
+  const saved = state?.media_scope ?? (state?.include_media ? "include" : "exclude");
+  const scope = draft ?? saved;
+  const audio = scope === "include" || scope === "audio";
+  const frames = scope === "include" || scope === "frames";
+  const select = (a: boolean, f: boolean) => setDraft(a ? f ? "include" : "audio" : f ? "frames" : "exclude");
+  const changed = scope !== saved;
+  const media = state?.last?.media;
   const note = error ?? (state?.error && backupErrorText(state.error, lang));
 
   async function save(choose: boolean) {
@@ -97,7 +121,8 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
     try {
       const parent = choose ? await api.pickBackupDestination() : undefined;
       if (choose && !parent) return;
-      await api.saveIncrementalBackup(parent ?? undefined);
+      await api.saveIncrementalBackup(parent ?? undefined, undefined, scope);
+      setDraft(undefined);
       if (!state) started();
     } catch (failure) {
       setError(backupErrorText(failure, lang));
@@ -107,19 +132,47 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
     }
   }
 
+  async function disconnect() {
+    setBusy(true);
+    setError(undefined);
+    try { await api.disconnectCloudBackup(); setDraft(undefined); }
+    catch (err) { setError(backupErrorText(err, lang)); }
+    finally { setBusy(false); refresh(n => n + 1); }
+  }
+
   const records = state?.last?.records.toLocaleString(lang === "zh" ? "zh-CN" : "en-US");
   return <>
     <Row title={l("自动备份", "Automatic backup")} detail={<>
-      {l("每天备份一次，已加密，旧的也留着。录音要另外备份。", "Backs up once a day, encrypted, and keeps earlier copies. Back up audio separately.")}
+      {l("每天自动加密备份，保留历史版本。", "Tacit encrypts your daily backups and keeps previous versions.")}
       {state && <div className="row-path" title={state.path}>{state.path}</div>}
       {state?.last && <div>{l(`最近一次备份于 ${formatDateTime(state.last.created_at, lang)}，保存了 ${records} 条记录。`,
         `The last backup saved ${records} ${state.last.records === 1 ? "record" : "records"} on ${formatDateTime(state.last.created_at, lang)}.`)}</div>}
+      {media && <div>{l(`含 ${media.recordings} 段录音、${media.frames} 张关键截图。`,
+        `Includes ${media.recordings} recordings and ${media.frames} key screenshots.`)}</div>}
+      {!!media?.pending && <div>{l(`另有 ${media.pending} 段录音未完整备份，下次重试。`, `${media.pending} incomplete recordings will be retried.`)}</div>}
     </>}>
-      <button type="button" className="button" disabled={!native || busy} onClick={() => void save(true)}>{l("选择位置…", "Choose location…")}</button>
-      {state && <button type="button" className="button" disabled={busy} onClick={() => void save(false)}>{l("备份", "Back up")}</button>}
+      <button type="button" className="button" disabled={!native || busy} onClick={() => void save(true)}>{l("本地文件夹…", "Local folder…")}</button>
+      <button type="button" className="button" disabled={!native || busy} onClick={() => connect(true)}>S3 / WebDAV…</button>
+      {state?.cloud && <button type="button" className="text-button" disabled={busy} onClick={() => void disconnect()}>{l("停止云备份", "Stop cloud backups")}</button>}
+      {state && <button type="button" className="button" disabled={busy} onClick={() => void save(false)}>{changed ? l("应用并备份", "Apply and back up") : l("备份", "Back up")}</button>}
+    </Row>
+    <Row title={l("备份范围", "Back up")} detail={l("每次都备份文字，包括私密记录。清理本机或取消勾选不会删除已有备份。", "Text, including private records, is always backed up. Clearing space or unchecking an option keeps existing backups.")}>
+      <label><input type="checkbox" checked={audio} disabled={!native || busy} aria-label={l("本机录音", "Local recordings")}
+        onChange={event => select(event.target.checked, frames)} /> {l("本机录音", "Local recordings")}</label>
+      <label><input type="checkbox" checked={frames} disabled={!native || busy} aria-label={l("关键截图", "Key screenshots")}
+        onChange={event => select(audio, event.target.checked)} /> {l("关键截图", "Key screenshots")}</label>
     </Row>
     {busy ? <Message>{l("正在备份…", "Backing up…")}</Message> : note && <Message attention>{note}</Message>}
-    {keysNext && state && <Message>{l("下一步：复制密钥备份，存进密码管理器。换电脑时要用它打开备份。",
+    {connecting && <CloudBackupDialog lang={lang} restoring={false} media={scope} close={() => connect(false)} errorText={backupErrorText}
+      submit={async config => {
+        await api.saveIncrementalBackup(undefined, config, scope);
+        setDraft(undefined);
+        setError(undefined);
+        refresh(n => n + 1);
+        started();
+      }} />}
+    {state?.requires_cut_key ? <Message>{l("你删过谈话片段。换机恢复时，请用首次删除后重新复制的完整密钥备份。",
+      "To verify deleted conversation segments on a new computer, use the full key backup you copied after the first deletion.")}</Message> : keysNext && state && <Message>{l("请复制密钥备份并存入密码管理器。换电脑时需要用它恢复记录。",
       "Next: copy the key backup and save it in a password manager. You’ll need it to open the backup on a new computer.")}</Message>}
   </>;
 }
@@ -131,12 +184,15 @@ export function RestoreBackupDialog({ lang, close, initial }: {
 }) {
   const { l } = settingsWords(lang);
   const [folder, setFolder] = useState<string>();
+  const [connecting, connect] = useState(false);
+  const [cloud, setCloud] = useState<CloudBackup>();
   const [points, setPoints] = useState<BackupPoint[]>([]);
   const [selected, setSelected] = useState(0);
   const point = points[selected];
   const [format, setFormat] = useState<HistoryBackupKeyFormat>("database");
   const [secret, setSecret] = useState("");
-  const [busy, setBusy] = useState<"list" | "restore" | "finish">();
+  const [busy, setBusy] = useState<"list" | "restore" | "finish" | "extract">();
+  const [extracted, setExtracted] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [restored, setRestored] = useState<number>();
   const welcome = useRef<HTMLDialogElement>(null);
@@ -156,6 +212,7 @@ export function RestoreBackupDialog({ lang, close, initial }: {
     try {
       const path = await api.pickBackupDestination();
       if (!path) return;
+      setCloud(undefined);
       setFolder(path);
       setPoints([]);
       const saved = await api.listBackupPoints(path);
@@ -171,13 +228,29 @@ export function RestoreBackupDialog({ lang, close, initial }: {
     }
   }
 
+  useEffect(() => setExtracted(undefined), [point]);
+  async function extract() {
+    if ((!folder && !cloud) || !point?.id || !secret.trim()) return;
+    setBusy("extract");
+    setFailure(undefined);
+    setExtracted(undefined);
+    try {
+      const output = await api.pickBackupDestination();
+      if (!output) return;
+      const request = api.extractBackupMedia({ folder, cloud, output, point: point.id, format, secret });
+      setSecret("");
+      setExtracted((await request).folder);
+    } catch (error) { setFailure(backupErrorText(error, lang)); }
+    finally { setBusy(undefined); }
+  }
+
   async function restore() {
-    if (!folder || !point || !secret.trim()) return;
+    if ((!folder && !cloud) || !point || !secret.trim()) return;
     setBusy("restore");
     setFailure(undefined);
-    const request = api.restoreLocalBackup({ folder, point: point.id, format, secret });
+    const request = api.restoreLocalBackup({ folder, ...(cloud && { cloud }), point: point.id, format, secret });
     setSecret("");
-    try { setRestored((await request).database.records); }
+    try { setRestored((await request).database.records); setCloud(undefined); }
     catch (error) { setFailure(backupErrorText(error, lang)); }
     finally { setBusy(undefined); }
   }
@@ -195,6 +268,18 @@ export function RestoreBackupDialog({ lang, close, initial }: {
 
   const finished = restored !== undefined;
   const disabled = !!busy || finished;
+  const cloudDialog = connecting && <CloudBackupDialog lang={lang} restoring close={() => connect(false)} errorText={backupErrorText}
+    submit={async config => {
+      const saved = await api.listBackupPoints(undefined, config);
+      if (!saved.length) throw "backup_file_missing";
+      setFolder(undefined);
+      setCloud(config);
+      setPoints(saved);
+      setSelected(0);
+      setFormat(saved[0]!.sealed ? "sealed" : "database");
+      setSecret("");
+      setFailure(undefined);
+    }} />;
   if (welcoming) {
     const title = l("欢迎使用 Tacit", "Welcome to Tacit");
     return <dialog ref={welcome} className="restore-welcome" aria-label={title} onCancel={event => event.preventDefault()}>
@@ -211,16 +296,20 @@ export function RestoreBackupDialog({ lang, close, initial }: {
         <button type="button" className="button" disabled={disabled} onClick={() => void choose()}>
           {l("从备份恢复…", "Restore from backup…")}
         </button>
+        <button type="button" className="button" disabled={disabled} onClick={() => connect(true)}>S3 / WebDAV…</button>
         <button type="submit" className="button primary" autoFocus disabled={disabled}>
           {l("开始记录", "Start recording")}
         </button>
       </form>
+      {cloudDialog}
     </dialog>;
   }
   return <ConfirmDialog title={l("从备份恢复", "Restore from backup")} close={() => { if (!busy && !initial) close(finished); }}>
-    {!finished && <p>{l("只能恢复到还没有记录的 Tacit。准备好旧电脑上单独保存的密钥。后来删掉的记录可能会跟着回来，录音要另外拷。",
-      "You can only restore into a Tacit with no records yet. Have the key you saved from the old computer ready. Records deleted later may come back, and audio is copied separately.")}</p>}
-    {!finished && <Row title={folder ?? l("备份文件夹", "Backup folder")}>
+    {!finished && <p>{l("请粘贴旧电脑的完整密钥备份。文字只能恢复到空库，可能包含备份后删除的记录。录音和截图可另存为未加密文件。",
+      "Paste the full key backup from your old computer. Restoring text requires an empty library and may bring back records deleted later. You can save recordings and screenshots separately as unencrypted files.")}</p>}
+    {cloudDialog}
+    {!finished && <Row title={cloud ? cloud.provider === "s3" ? "S3" : "WebDAV" : folder ?? l("备份文件夹", "Backup folder")}>
+      <button type="button" className="button" disabled={disabled} onClick={() => connect(true)}>S3 / WebDAV…</button>
       <button type="button" autoFocus className="button" disabled={disabled} onClick={() => void choose()}>{l("选择备份文件夹…", "Choose backup folder…")}</button>
     </Row>}
     {point && <>
@@ -249,7 +338,8 @@ export function RestoreBackupDialog({ lang, close, initial }: {
           disabled={disabled} value={secret} onChange={event => setSecret(event.target.value)} />
       </Row>
     </>}
-    {busy && <p role="status">{busy === "list" ? l("正在读取恢复点…", "Reading restore points…")
+    {extracted && <p className="row-path" role="status">{l(`录音和截图已另存到 ${extracted}`, `Media saved to ${extracted}`)}</p>}
+    {busy && <p role="status">{busy === "extract" ? l("正在另存素材…", "Saving media…") : busy === "list" ? l("正在读取恢复点…", "Reading restore points…")
       : busy === "restore" ? l("正在恢复…", "Restoring…") : l("正在准备…", "Preparing…")}</p>}
     {initial && !initial.ready && point && !busy && !finished && <p role="status">{l("正在准备后台…", "Preparing the background service…")}</p>}
     {failure && <p className="settings-message attention" role="alert">{failure}</p>}
@@ -260,6 +350,8 @@ export function RestoreBackupDialog({ lang, close, initial }: {
           {finished ? l("开始记录", "Start recording") : l("不恢复，直接开始", "Start without restoring")}
         </button>
         : <button type="button" className="button" disabled={!!busy} onClick={() => close(finished)}>{l("关闭", "Close")}</button>}
+      {!finished && point?.id && <button type="button" className="button" disabled={!!busy || !secret.trim() || initial?.ready === false}
+        onClick={() => void extract()}>{l("另存录音和截图…", "Save media as…")}</button>}
       {!finished && <button type="button" className="button primary" disabled={!!busy || !point || !secret.trim() || initial?.ready === false} onClick={() => void restore()}>{l("恢复", "Restore")}</button>}
     </div>
   </ConfirmDialog>;

@@ -808,6 +808,16 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         }
     /** A microphone clip without any voice has nothing to keep; remove its audio and metadata right away. */
     override fun discard(clipId: String) = erase(setOf(clipId), { false }, { false })
+    // The recorder has already committed this 16-bit little endian PCM block. Never
+    // walk the directory or read unindexed, in-progress or fenced audio.
+    internal fun backupPcm(id: String, samples: Int): ByteArray {
+        checkReadable(id)
+        check(samples in 1..SAMPLE_RATE * 31 && segmentIdle())
+        val bytes = read(file(id))
+        if (bytes.size != samples * 2) { bytes.fill(0); throw CorruptAudioFile() }
+        return bytes
+    }
+
     override fun pcm(id: String): FloatArray {
         checkReadable(id)
         val bytes = read(file(id))

@@ -90,6 +90,34 @@ async function registerSearchTests() {
     } finally { await view.unmount(); for (const spy of [timeline, records, ask]) spy.mockRestore(); }
   });
 
+  test("a synced transcript opens read-only while the Hub timeline is still waiting", async () => {
+    const transcript: HistoryRecord = { ...note, id: "sync-copy-fixture", source: "android.audio",
+      title: "New transcript", sync_copy: true };
+    const wait = deferred<typeof emptyTimeline>();
+    const timeline = spyOn(api, "timeline").mockReturnValue(wait.promise);
+    const records = spyOn(api, "searchRecords").mockResolvedValue({ ...emptyPage, records: [transcript], offline: true });
+    const read = spyOn(api, "record").mockResolvedValue(transcript);
+    const location = spyOn(api, "timelineLocation");
+    const conversation = spyOn(api, "conversation");
+    const view = await mount();
+    try {
+      await input(view.container, "green aisle");
+      await settle(265);
+      const row = view.container.querySelector(".search-record");
+      expect(row?.textContent).toContain("green aisle");
+      await click(row);
+      expect(view.container.querySelector(".history-inspector")?.textContent).toContain("Tacit Sync transcript · Read-only");
+      expect(view.container.querySelector(".history-inspector")?.textContent).toContain("The green aisle stays open.");
+      expect(view.container.querySelector('.history-inspector button[aria-label="More"]')).toBeNull();
+      expect(location).not.toHaveBeenCalled();
+      expect(conversation).not.toHaveBeenCalled();
+    } finally {
+      wait.resolve(emptyTimeline);
+      await view.unmount();
+      for (const spy of [timeline, records, read, location, conversation]) spy.mockRestore();
+    }
+  });
+
   test("offline results qualify the search scope even when timeline search is unavailable", async () => {
     const timeline = spyOn(api, "timeline").mockRejectedValueOnce(new RequestError(503)).mockResolvedValue(emptyTimeline);
     const records = spyOn(api, "searchRecords").mockResolvedValueOnce({ ...emptyPage, offline: true })
