@@ -12,6 +12,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.33.0 (2026-12-21)
+
+- In Settings › General › Automatic backup, save encrypted history to a local folder or your own S3 or WebDAV storage. Text includes private records. Recordings and key screenshots are separate options. Upgrading preserves your selection.
+- Keep the full key backup in a password manager. Copy it again after you first delete a conversation segment so a new computer can verify the deletion. Restore text to an empty library or save recordings and screenshots separately as unencrypted files.
+- Other authorized admin computers can search new, shareable Android transcripts even when the main computer is off. Undelivered copies are end-to-end encrypted and kept for up to 7 days.
+- Official Tacit Sync turns on by default after the first phone or computer pairing. Legacy mailboxes switch over without changing pairings or permissions. If you turned the relay off or chose self-hosted Tacit Sync, that choice stays in place.
+
 ### 0.32.0 (2026-12-21)
 
 - Open a screenshot entry to see the foreground window again. New installations with a local hub keep selected images encrypted on this computer for 30 days. Upgrades keep your choice or ask before saving. Adjust retention or clear images in Settings › Data and maintenance.
@@ -290,6 +297,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.29.0 (2026-12-21)
+
+- In Settings › Cloud backup, back up encrypted text directly to your own S3 or WebDAV storage. Private text and recordings are separate options. Recordings can include private conversations.
+- Keep your phone recovery key separately. On a new phone, restore missing text and sync eligible records to paired computers. You can also save an unencrypted ZIP file of WAV recordings.
+- Other authorized admin computers can search new, shareable Android transcripts even when the main computer is off. Undelivered copies are end-to-end encrypted and kept for up to 7 days.
+- Official Tacit Sync turns on by default after the first phone or computer pairing. Legacy mailboxes switch over without changing pairings or permissions. If you turned the relay off or chose self-hosted Tacit Sync, that choice stays in place.
+- The phone timeline groups consecutive follow-up questions in the same AI conversation. Expand the group to read each one.
+
 ### 0.28.2 (2026-12-21)
 
 - If you chat past midnight, Simple view keeps the whole conversation on the day it started. A link on the next day takes you back to it.
@@ -510,6 +525,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.7.0 (2026-12-21)
+
+- In Settings › General › Automatic backup, save encrypted history to a local folder or your own S3 or WebDAV storage. Text includes private records. Recordings and key screenshots are separate options. Upgrading preserves your selection.
+- Keep the full key backup in a password manager. Copy it again after you first delete a conversation segment so a new computer can verify the deletion. Restore text to an empty library or save recordings and screenshots separately as unencrypted files.
+- Other authorized admin computers can search new, shareable Android transcripts even when the main computer is off. Undelivered copies are end-to-end encrypted and kept for up to 7 days.
+- Official Tacit Sync turns on by default after the first phone or computer pairing. Legacy mailboxes switch over without changing pairings or permissions. If you turned the relay off or chose self-hosted Tacit Sync, that choice stays in place.
 
 ### 0.6.0 (2026-12-21)
 
