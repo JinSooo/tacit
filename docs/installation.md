@@ -128,7 +128,7 @@ From 0.7.10 or earlier, the first upgrade to 0.8.0 or later requires the DMG. Qu
    gh release create windows-v<version> dist/windows/Tacit-<version>-setup.exe dist/windows/Tacit-<version>-setup.exe.sig --prerelease --latest=false --title "Tacit v<version> - Windows" --notes-file <notes-file>
    ```
 
-4. On the Mac, use a checkout with the same Windows version and copy back the `.sig` file from the build. From the repository root, run the following. You can omit the signature path if the file is in `dist/windows/`.
+4. On the Mac, use a checkout with the same Windows version. Copy the `.exe` installer and its `.sig` file into the same directory, keeping both filenames intact. The script uses the installer to publish and verify the ModelScope mirror. Run the following from the repository root. If both files are in `dist/windows/`, you can omit the signature path.
 
    ```sh
    bun scripts/publish-windows-update.ts <version> "<signature-file-path>"

@@ -36,7 +36,7 @@
 - 提交标题和正文用英文，格式按 Conventional Commits，摘要用动词写清改动对象和结果，例如 `fix(mac): restore the selected date when reopening the timeline`。合并提交也概括合入的改动。
 - 正文说明如何验证、如何回滚。
 - 仓库是公开的：推送前核对每个要公开的提交（含中间提交），里面不能有真实人名、群名和原话。
-- 新开的 worktree 先跑 `scripts/worktree-links.sh`，从主目录链上不进 git 的依赖（`node_modules`、`collector/vendor`、sherpa AAR 等）；删 worktree 前跑 `scripts/worktree-links.sh unlink`。
+- 新开的 worktree 先跑 `scripts/worktree-links.sh`，从主目录链上不进 git 的依赖（`node_modules`、`collector/vendor`、sherpa AAR 等）。Windows 前端依赖在 `windows/` 下单独运行 `bun install --frozen-lockfile`。删除 worktree 前跑 `scripts/worktree-links.sh unlink`。
 
 ## 真机与真实数据
 
@@ -50,7 +50,7 @@
 
 ### 产品定位与出口
 
-- 当前先专注 Mac 和 Android 的开发。等这两端彻底完善后，再决定 Windows 等其他端的开发。（2026-12-04 用户确认）
+- Mac、Windows 和 Android 都在持续开发。改桌面端共用功能时，同时检查 Mac 和 Windows，按各端实际完成和验证的范围发版。平台差异见 `docs/rules/windows.md`。（2026-12-21 用户确认 Windows 继续开发，取代此前的暂停安排）
 - 暂时以国内用户为主：中文是主语言，英文保留现有支持，新功能先保证中文好用。模型预设、下载渠道和其他第三方服务先选国内能直接用的。（2026-12-11 用户确认）
 - 自用 + 开源，用户自部署，不对外暴露服务。不收集遥测。（原文未注明日期）例外是项目提供的公共中转信箱，只经手加密内容，见 `docs/rules/devices-sync.md`（2026-11-23 用户确认）。
 - 许可证用 AGPL-3.0-only：任何人免费用、改、自部署；分发改过的版本或做成网络服务时须按同一许可证公开改动；对外说“开源”。眼下以用户增长为主，闭源商用另行单独授权，保留以后收费的可能。已发版本仍按发布时的许可证（FSL-1.1-MIT 或 MIT）。Android 包内的高通 QNN 运行库按 AGPL 第 7 条附加许可放行，写在 README 许可证一节。（2026-12-16 用户确认，替代 2026-12-14 的 FSL-1.1-MIT）接受外部代码前先加贡献协议（CLA），保住以后单独授权的权利。（2026-12-14 Claude 决定）
@@ -79,15 +79,14 @@
 
 ### 验证与发布
 
-- 验证按改动风险分级，不每次全量跑套件、也不每次进虚拟机（2026-11-26 用户确认）：日常改动（文案、官网、业务或界面、打包过滤等）只跑受影响的定向测试与构建；合并主线或发版前跑全量测试；只在改动触及全新机器边界（代码签名、LaunchAgent 首次注册、首次打开弹窗判定、安装盘拖入体验）或大版本对外发版前才开虚拟机实测。受影响的测试用 `bun scripts/test-affected.ts --run` 挑；全量指 `bun run verify`、Swift 全量和 Android 单元测试。派给子任务的说明只要求定向测试，合并时由主会话跑一次全量（2026-12-14 用户确认）。
-- 各端技术与多端规则（2026-11-29 Claude 决定，用户同意）：各端保持原生（Mac 用 Swift，Android 用 Kotlin，后台用 TypeScript），不引入跨平台界面框架或共享核心，AI 降低的是写两遍界面的成本，不降低两份规则保持一致的成本。同一条规则在两端以上各自实现时，要么由一处登记生成各端（如 `packages/record/agent-tools.ts`），要么在 `schema/fixtures/` 放共用样例、每个实现它的端都跑；改规则先改样例，某端有意不实现某一组时在该端测试里写明原因。起因是密钥拦截在后台修了、Mac 没跟上，信箱限流 Mac 没按规则等。
+- 验证按改动风险分级，不每次全量跑套件、也不每次进虚拟机（2026-11-26 用户确认）：日常改动（文案、官网、业务或界面、打包过滤等）只跑受影响的定向测试与构建；合并主线或发版前跑全量测试；只在改动触及全新机器边界（代码签名、LaunchAgent 首次注册、首次打开弹窗判定、安装盘拖入体验）或大版本对外发版前才开虚拟机实测。受影响的测试用 `bun scripts/test-affected.ts --run` 挑；全量指 `bun run verify`、Swift 全量、Android 单元测试和 `docs/rules/windows.md` 中的 Windows 检查。派给子任务的说明只要求定向测试，合并时由主会话跑一次全量（2026-12-14 用户确认）。
+- 各端技术与多端规则（2026-11-29 Claude 决定，用户同意）：各端沿用自己的技术栈（Mac 用 Swift，Windows 用 Tauri 2、Rust 和 React，Android 用 Kotlin，后台用 TypeScript），不引入跨端共用的界面框架或客户端核心。同一条规则在两端以上各自实现时，要么由一处登记生成各端（如 `packages/record/agent-tools.ts`），要么在 `schema/fixtures/` 放共用样例、每个实现它的端都跑；改规则先改样例，某端有意不实现某一组时在该端测试里写明原因。起因是密钥拦截在后台修了、Mac 没跟上，信箱限流 Mac 没按规则等。
 - Mac、Windows、Android 安装包的 GitHub Release 正文先写 `## What's new`，再写 `## 更新内容`。两段按同一顺序写用户能看到的变化，各自以适用于旧版本的安装或升级方法收尾。只有一项修复就写一条。发布时按 [发布说明范例](docs/zh/installation.md#应用发布说明) 核对标题和正文。（2026-11-30 用户确认）
 - 用户报告的问题（2026-12-10 Claude 决定）：修复时附一个用虚构数据能复现的回归用例，在问题里写明修复、用例和验证方法再关闭；规则里已被用例守住的细节缩成一句，指向那个用例。
 
 ### 冻结范围
 
 - 冻结（代码保留、默认关闭、入口收起、不再投入，不删代码和已有记录）：本地模型、Claude Desktop（2026-11-27 起恢复接查询）、网页端（只留状态页）。（2026-11-16 确认；第三方数据源按 `docs/rules/capture.md` 的范围重新开放）
-- Windows 端 2026-12-12 起冻结（Claude 决定，用户同意）：代码和已发版本保留，`bun run verify` 不再跑 `windows/` 和 `web/` 的测试与构建，新规则不再同步到 Windows，共用样例里 Windows 不实现的组不另写说明。起因是 12-04 已定先专注 Mac 和 Android，之后两周 471 个修复提交里仍有 78 个花在 Windows 上。等 Mac 和 Android 完善后再决定恢复还是删除。
 - Git、终端命令、文件、剪贴板四个来源 2026-11-16 冻结，2026-11-22 连同日历来源删掉代码（用户确认）：冻结后没有新记录，日历 7 天只记 1 条、只用来做“日历有会也转写”的例外。已有记录保留、可搜索，不进时间线；升级时清掉它们在采集端的开关和文件夹设置。
 
 ## 未核实的前提

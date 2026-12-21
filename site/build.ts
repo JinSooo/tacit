@@ -345,8 +345,8 @@ export const DOCS: readonly DocMeta[] = [
     group: "advanced",
     navTitle: { en: "Tacit for Windows", zh: "Windows 版 Tacit" },
     summary: {
-      en: "Install on Windows 10 or 11 (x64), choose sources, record WeChat, connect AI tools, and update. Development is focused on Mac and Android.",
-      zh: "在 Windows 10 或 11（x64）上安装、选择来源、记录微信、接入 AI 工具和更新。开发重心在 Mac 和 Android。",
+      en: "Install on Windows 10 or 11 (x64), choose sources, record WeChat, connect AI tools, and update.",
+      zh: "在 Windows 10 或 11（x64）上安装、选择来源、记录微信、接入 AI 工具和更新。",
     },
   },
   {

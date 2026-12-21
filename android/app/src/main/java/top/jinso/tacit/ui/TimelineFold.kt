@@ -11,7 +11,7 @@ internal sealed interface TimelineDisplayRow<out T> {
 }
 
 /**
- * 零碎段折叠和专注块的显示规则，和 Mac 共用样例 schema/fixtures/timeline-quiet-focus.json（Windows 已冻结，不实现）。
+ * 零碎段折叠和专注块的显示规则，和 Mac、Windows 共用样例 schema/fixtures/timeline-quiet-focus.json。
  * 按开始时刻从早到晚排，同一时刻保持输入顺序；相邻两段及以上的零碎段折成一行，中间夹着专注块或普通段就断开；
  * 单独一段零碎内容照常显示但淡显；专注块独占一行、不折叠。要新的在上面，把结果整个倒过来：折叠只看相邻，和方向无关。
  */

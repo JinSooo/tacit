@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ c6955e8ba25aefcd1e852ea68303cace57a1fdd1 -->
+<!-- source: docs/installation.md @ cfb59439f09d44aa33100394ad9b1678e01f655a -->
 
 [English](../installation.md) | 简体中文
 
@@ -125,7 +125,7 @@ To upgrade from 1.2.2, run `Tacit-1.2.3-setup.exe` from this release.
    gh release create windows-v<版本> dist/windows/Tacit-<版本>-setup.exe dist/windows/Tacit-<版本>-setup.exe.sig --prerelease --latest=false --title "Tacit v<版本> - Windows" --notes-file <说明文件>
    ```
 
-4. 回到 Mac，确认工作区里的 Windows 版本与发布版本一致，从打包机拷回这次构建的 `.sig` 文件。在仓库根目录运行下方命令。如果签名文件放在 `dist/windows/`，可以省略签名文件路径。
+4. 回到 Mac，确认工作区里的 Windows 版本与发布版本一致。把打包机生成的 `.exe` 安装包和 `.sig` 签名文件原名拷到同一目录。脚本会用安装包发布并校验魔搭副本。在仓库根目录运行下方命令。两个文件都放在 `dist/windows/` 时，可以省略签名文件路径。
 
    ```sh
    bun scripts/publish-windows-update.ts <版本> "<签名文件路径>"
