@@ -12,6 +12,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.32.0 (2026-12-21)
+
+- Open a screenshot entry to see the foreground window again. New installations with a local hub keep selected images encrypted on this computer for 30 days. Upgrades keep your choice or ask before saving. Adjust retention or clear images in Settings › Data and maintenance.
+- In Settings › AI, choose MiniMax-M3.1-Flash and confirm before any images are sent. Online descriptions are off by default. Once enabled, images can be sent even when local storage is off. Clearing images keeps searchable descriptions.
+- The timeline groups consecutive follow-ups in the same AI session and shows the latest progress. Expand the group to read the original entries.
+
 ### 0.31.2 (2026-12-21)
 
 - If you chat past midnight, Simple view keeps the whole conversation on the day it started. A link on the next day takes you back to it.
@@ -504,6 +510,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.6.0 (2026-12-21)
+
+- Open a screenshot entry to see the foreground window again. New installations with a local hub keep selected images encrypted on this computer for 30 days. Upgrades keep your choice or ask before saving. Adjust retention or clear images in Settings › Data and maintenance.
+- In Settings › AI, choose MiniMax-M3.1-Flash and confirm before any images are sent. Online descriptions are off by default. Once enabled, images can be sent even when local storage is off. Clearing images keeps searchable descriptions.
+- The timeline groups consecutive follow-ups in the same AI session and shows the latest progress. Expand the group to read the original entries.
 
 ### 0.5.5 (2026-12-21)
 
