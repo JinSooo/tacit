@@ -118,29 +118,56 @@ impl OfflineHistory {
             return self.rows.get(id).or_else(|| rows.get(id)).cloned();
         }
         let q = params["q"].as_str().unwrap_or("").to_lowercase();
+        let terms: Vec<_> = q.split_whitespace().collect();
+        let (from, to) = (instant(&params["from"]), instant(&params["to"]));
+        let sources_only = op == "records.sources";
+        let mut sources = std::collections::BTreeSet::new();
         let mut matches = Vec::new();
-        for (id, row) in self.rows.iter().chain(rows.iter().filter(|(id, _)| !self.rows.contains_key(*id))) {
-            let Some(t) = instant(&row["t_start"]) else { continue };
-            if ["device", "source"].iter().any(|&k| !params[k].is_null() && params[k] != row[k]) ||
-                instant(&params["from"]).is_some_and(|from| t < from) || instant(&params["to"]).is_some_and(|to| t > to) { continue; }
-            let text = format!("{}\n{}", row["title"].as_str().unwrap_or(""), row["body"].as_str().unwrap_or("")).to_lowercase();
-            if q.split_whitespace().all(|s| text.contains(s)) { matches.push((t, id, row)); }
-        }
-        if op == "records.sources" {
-            let sources: std::collections::BTreeSet<_> = matches.iter().filter_map(|(_, _, r)| r["source"].as_str()).collect();
-            return Some(json!({ "sources": sources }));
-        }
-        matches.sort_unstable_by(|a,b| (b.0,b.1).cmp(&(a.0,a.1)));
-        let start = match params["cursor"].as_str() {
-            None => 0,
-            Some(token) => {
-                let after = token.strip_prefix("offline.")?;
-                matches.iter().position(|(_, id, _)| *id == after)? + 1
-            }
+        let after = match params["cursor"].as_str() {
+            Some(token) => Some(token.strip_prefix("offline.")?),
+            None => None,
         };
-        let end = matches.len().min(start + params["limit"].as_u64().unwrap_or(200).clamp(1, 500) as usize);
-        let records: Vec<_> = matches[start..end].iter().map(|m| m.2).collect();
-        let next = (end < matches.len()).then(|| format!("offline.{}", matches[end - 1].1));
+        let mut boundary = None;
+        for (id, row) in self.rows.iter().chain(rows.iter().filter(|(id, _)| !self.rows.contains_key(*id))) {
+            if ["device", "source"].iter().any(|&k| !params[k].is_null() && params[k] != row[k]) { continue; }
+            // Date filters prune the text scan. Unbounded searches only parse timestamps of hits.
+            let date = if from.is_some() || to.is_some() {
+                let Some(t) = instant(&row["t_start"]) else { continue };
+                if from.is_some_and(|start| t < start) || to.is_some_and(|end| t > end) { continue; }
+                Some(t)
+            } else { None };
+            if !terms.is_empty() {
+                let title = row["title"].as_str().unwrap_or("").to_lowercase();
+                let body = std::cell::OnceCell::new();
+                if !terms.iter().all(|&term| title.contains(term) ||
+                    body.get_or_init(|| row["body"].as_str().unwrap_or("").to_lowercase()).contains(term)) {
+                    continue;
+                }
+            }
+            let Some(t) = date.or_else(|| instant(&row["t_start"])) else { continue };
+            if sources_only {
+                if let Some(source) = row["source"].as_str() { sources.insert(source); }
+                continue;
+            }
+            if after == Some(id.as_str()) { boundary = Some((t, id)); }
+            matches.push((t, id, row));
+        }
+        if sources_only { return Some(json!({ "sources": sources })); }
+        if after.is_some() {
+            let last = boundary?;
+            matches.retain(|&(t, id, _)| (t, id) < last);
+        }
+        // Keep the next page only. Identical timestamps are ordered by ID across pages.
+        let limit = params["limit"].as_u64().unwrap_or(200).clamp(1, 500) as usize;
+        let order = |a: &(i64, &String, &Value), b: &(i64, &String, &Value)| (b.0, b.1).cmp(&(a.0, a.1));
+        let more = matches.len() > limit;
+        if more {
+            matches.select_nth_unstable_by(limit, order);
+            matches.truncate(limit);
+        }
+        matches.sort_unstable_by(order);
+        let next = more.then(|| format!("offline.{}", matches[limit - 1].1));
+        let records: Vec<_> = matches.into_iter().map(|(_, _, row)| row).collect();
         Some(json!({ "records": records, "next_cursor": next, "offline": true }))
     }
 }
@@ -1375,6 +1402,50 @@ mod tests {
         assert!(cache.get_day(&day).await.is_none());
         assert!(ProjectionCache::open(dir.path(), "hub123").get_day(&day).await.is_none());
     }
+    #[test]
+    fn offline_history_pages_keep_order_and_restrict_matches() {
+        let mut history = OfflineHistory::default();
+        let row = |id: &str, day: u32| json!({
+            "id": id, "t_start": format!("2026-01-{day:02}T08:00:00Z"), "title": "Garden",
+            "body": "Green aisle", "device": "desk", "source": "windows.audio", "sensitivity": "normal"
+        });
+        for (id, day) in [("a", 1), ("b", 2), ("c", 2), ("d", 3)] {
+            history.rows.insert(id.into(), row(id, day));
+        }
+        let mut query = json!({"q":"green GARDEN", "from":"2026-01-02T08:00:00Z",
+            "to":"2026-01-02T08:00:00Z", "device":"desk", "limit":2});
+        let read = |q: &Value| history.read("records.list", q, vec![row("b", 2), row("e", 2)]).unwrap();
+        let page = read(&query);
+        assert_eq!(page["records"], json!([row("e", 2), row("c", 2)]));
+        query["cursor"] = page["next_cursor"].clone();
+        assert_eq!(read(&query), json!({"records":[row("b", 2)], "offline":true, "next_cursor":null}));
+        assert_eq!(history.read("records.sources", &json!({}), vec![]).unwrap()["sources"], json!(["windows.audio"]));
+        assert_eq!(read(&json!({"source":"windows.screen"}))["records"], json!([]));
+    }
+
+    #[test]
+    #[ignore = "manual large-history timing comparison"]
+    fn offline_history_large_query() {
+        let mut history = OfflineHistory::default();
+        for n in 0..100_000 {
+            let id = n.to_string();
+            let body = if n == 12 { "winter garden" } else { "sample recording" };
+            history.rows.insert(id.clone(), json!({"id":id, "t_start":"2026-01-02T08:00:00Z",
+                "source":"windows.audio", "title":"Recording", "body":body}));
+        }
+        for (op, args, expected) in [
+            ("records.list", json!({"q":"winter"}), 1),
+            ("records.list", json!({"limit":50}), 50),
+            ("records.sources", json!({}), 1),
+        ] {
+            let start = std::time::Instant::now();
+            let result = history.read(op, &args, vec![]).unwrap();
+            eprintln!("{op} {args}: {:?}", start.elapsed());
+            let field = if op == "records.list" { "records" } else { "sources" };
+            assert_eq!(result[field].as_array().unwrap().len(), expected);
+        }
+    }
+
     #[tokio::test]
     async fn desktop_history_survives_restart_then_retracts_before_ack() {
         let f: Value = serde_json::from_str(include_str!("../../../../schema/fixtures/desktop-sync.json")).unwrap();

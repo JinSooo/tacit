@@ -59,20 +59,23 @@ export async function projectMembers<T extends { t_start: string; corrects?: str
 }
 
 async function recordPage(q: string, filter: SearchFilter, signal: AbortSignal, cursor?: string | null): Promise<RecordPage<SearchHit>> {
+  let offline = false;
   do {
     const page = await api.searchRecords(q, cursor, filter.days || filter.source ? bounds(filter) : undefined);
     signal.throwIfAborted();
+    offline ||= !!page.offline;
     const rows = await projectMembers(page.records, filter.project, row => row.corrects ?? row.id, signal);
     const next = page.next_cursor === cursor ? null : page.next_cursor;
-    if (rows.length || !next) return { records: rows, next_cursor: next };
+    if (rows.length || !next) return { records: rows, next_cursor: next, offline };
     cursor = next;
   } while (cursor);
-  return { records: [], next_cursor: null };
+  return { records: [], next_cursor: null, offline };
 }
 
 export interface SearchResults {
   days: TimelinePage["days"];
   records: SearchRecord[];
+  offline?: boolean;
   activityCursor?: string | null;
   recordCursor?: string | null;
   missing: SearchPart[];
@@ -107,6 +110,7 @@ export async function searchBatch(q: string, filter: SearchFilter, signal: Abort
   }
   return {
     days: [...days.values()], records: [...records.values()],
+    offline: previous?.offline || original.page?.offline,
     activityCursor: activity.page ? activity.page.next_cursor : previous?.activityCursor,
     recordCursor: original.page ? original.page.next_cursor : previous?.recordCursor,
     missing: [activity.part, original.part].filter(part => part !== undefined),

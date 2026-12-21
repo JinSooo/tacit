@@ -90,6 +90,27 @@ async function registerSearchTests() {
     } finally { await view.unmount(); for (const spy of [timeline, records, ask]) spy.mockRestore(); }
   });
 
+  test("offline results qualify the search scope even when timeline search is unavailable", async () => {
+    const timeline = spyOn(api, "timeline").mockRejectedValueOnce(new RequestError(503)).mockResolvedValue(emptyTimeline);
+    const records = spyOn(api, "searchRecords").mockResolvedValueOnce({ ...emptyPage, offline: true })
+      .mockResolvedValueOnce({ ...emptyPage, offline: true }).mockResolvedValue(emptyPage);
+    const view = await mount();
+    try {
+      for (const q of ["offline partial", "offline empty"]) {
+        const field = await input(view.container, q);
+        await settle(265);
+        expect(view.container.textContent).toContain("No matches on this PC. Try again when connected.");
+        expect(view.container.querySelector(".search-ask")?.getAttribute("data-armed")).toBe("false");
+        await enter(field);
+      }
+      await click(byText(view.container, ".load-failed button", "Retry"));
+      expect(records).toHaveBeenCalledTimes(3);
+      expect(timeline).toHaveBeenCalledTimes(3);
+      expect(view.container.textContent).toContain("No matching activities or records.");
+      expect(view.container.textContent).not.toContain("on this PC");
+    } finally { await view.unmount(); records.mockRestore(); timeline.mockRestore(); }
+  });
+
   test("an empty complete search preselects Ask and its answer survives opening the exact passage and Settings", async () => {
     const timeline = spyOn(api, "timeline").mockResolvedValue(emptyTimeline);
     const records = spyOn(api, "searchRecords").mockResolvedValue(emptyPage);

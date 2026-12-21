@@ -1365,6 +1365,33 @@ fn merged_chat_cluster_keeps_remembered_history_for_undated_follow_up() {
 }
 
 #[test]
+fn narrow_bubbles_with_overlapping_columns_keep_the_correct_speaker() {
+    use super::picture::tests::Canvas;
+    for (ground, other, mine) in [
+        ([237, 237, 237], [255, 255, 255], [149, 236, 105]),
+        ([23, 23, 23], [44, 44, 44], [62, 181, 117]),
+    ] {
+        for (width, scale) in [(720, 1.0), (770, 1.5)] {
+            let mut canvas = Canvas::new(width, H, scale, ground);
+            canvas.fill((60, 124, 290, 183), [13, 166, 92]);
+            let mut rows = sidebar();
+            rows.push(line("合成会话乙", 304, 440, 19, 18));
+            for (text, y, color) in [("已寄出样品", 160, mine), ("已收到样品", 230, other)] {
+                let row = line(text, 371, width - 95, y, 15);
+                canvas.fill((360, y - 10, width - 85, y + 25), color);
+                canvas.text(row.1, [0, 0, 0]);
+                rows.push(row);
+            }
+            let lines: Vec<_> = rows.iter().map(|&(text, rect)| (text, canvas.pixels(rect))).collect();
+            let (_, _, w, h) = canvas.pixels((0, 0, width, H));
+            let view = layout::parse_with_sidebar_hint(&with_pass1(&lines), (w, h, scale), None, Some(&canvas.picture())).unwrap();
+            assert_eq!(view.messages.iter().map(|m| (m.text.as_str(), m.from_me)).collect::<Vec<_>>(),
+                [("已寄出样品", true), ("已收到样品", false)]);
+        }
+    }
+}
+
+#[test]
 fn screenshot_requires_a_matching_name_on_only_the_highlighted_sidebar_row() {
     use super::picture::tests::Canvas;
 

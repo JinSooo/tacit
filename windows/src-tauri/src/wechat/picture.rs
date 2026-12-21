@@ -118,19 +118,32 @@ impl<'a> Picture<'a> {
 
     /// Whether the text is part of an image someone sent, so it is neither a message nor a speaker. Over a photo
     /// behind the whole chat this cannot be told, and everything is kept.
-    pub(super) fn is_image_text(&self, (left, top, right, bottom): ScreenRect) -> bool {
+    pub(super) fn is_image_text(&self, bounds: ScreenRect) -> bool {
         let Some(ground) = self.ground else {
             return false;
         };
+        let samples = self.text_samples(bounds);
+        !samples.iter().any(|&candidate| {
+            (candidate.is_chat_background() || candidate.near(ground))
+                && samples.iter().filter(|&&sample| candidate.near(sample)).count() > samples.len() / 2
+        })
+    }
+
+    pub(super) fn has_outgoing_background(&self, bounds: ScreenRect) -> bool {
+        let samples = self.text_samples(bounds);
+        samples.iter().filter(|c| c.is_outgoing_bubble()).count() > samples.len() / 2
+    }
+
+    fn text_samples(&self, (left, top, right, bottom): ScreenRect) -> Vec<Color> {
         let (left, right) = (left.max(0), right.min(self.width));
         let (top, bottom) = (top.max(0), bottom.min(self.height));
         if left >= right || top >= bottom {
-            return true;
+            return Vec::new();
         }
         let (left, width) = (f64::from(left), f64::from(right - left));
         let (top, bottom) = (f64::from(top), f64::from(bottom));
         let quarter = (bottom - top) / 4.0;
-        let samples: Vec<_> = [
+        [
             top - PADDING * self.scale,
             top - INNER_PADDING * self.scale,
             top + quarter,
@@ -147,11 +160,7 @@ impl<'a> Picture<'a> {
                 self.color(x, y)
             })
         })
-        .collect();
-        !samples.iter().any(|&candidate| {
-            (candidate.is_chat_background() || candidate.near(ground))
-                && samples.iter().filter(|&&sample| candidate.near(sample)).count() > samples.len() / 2
-        })
+        .collect()
     }
 
     /// One-line outgoing bubbles without a recognized line. Reading the whole window sometimes misses a short reply.

@@ -27,6 +27,7 @@ export function searchWords(lang: Lang) {
     marks: say("只看重点", "Marked quotes only"),
     marksEmpty: say("没有符合条件的重点原话", "No matching marked quotes"),
     marksUnavailable: say("暂时读不到重点原话。", "Marked quotes are unavailable."),
+    offlineEmpty: say("这台电脑上没找到匹配的记录。联网后再试。", "No matches on this PC. Try again when connected."),
     empty: say("没有找到匹配的活动或记录。", "No matching activities or records."),
     timelineMissing: say("时间线没查完。", "The timeline search didn’t finish."),
     recordsMissing: say("原始记录没查完。", "The record search didn’t finish."),

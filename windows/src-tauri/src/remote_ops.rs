@@ -258,8 +258,15 @@ async fn offline_records(
     }
     let owner = session.device_id().await;
     let generation = proj.generation().await;
-    let pending = state.uploader.pending_records(&owner).await;
-    let row = proj.offline_read(&owner, op, params, pending).await;
+    // A saved detail is keyed by ID. Avoid opening the pending batches and audio store on a hit.
+    let mut row = None;
+    if op == "records.get" {
+        row = proj.offline_read(&owner, op, params, Vec::new()).await;
+    }
+    if row.is_none() {
+        let pending = state.uploader.pending_records(&owner).await;
+        row = proj.offline_read(&owner, op, params, pending).await;
+    }
     if !state.remote.session().await.is_some_and(|s| std::ptr::eq(s.as_ref(), session))
         || proj.generation().await != generation || session.is_frozen().await || session.role().await != "admin" {
         return Err("background_unavailable".into());

@@ -815,8 +815,32 @@ test("Windows 分别从 Local 和 Roaming 读四种浏览器，并用 exe 标识
   expect(Object.keys(result.state.profiles)).toHaveLength(5);
 });
 
+test("Windows reads a stable history in place without creating a copy or sidecars", () => {
+  const f = fixture(WINDOWS_BROWSERS[0]!, "Default", undefined, false);
+  f.add(1, NOW);
+  closeFixture(f);
+  const bytes = readFileSync(f.file);
+  const rows = withHistoryDatabase(f.file, db => db.query("SELECT id FROM visits").all(), "win32",
+    () => { throw new Error("unnecessary history copy"); });
+  expect(rows).toEqual([{ id: 1 }]);
+  expect(readdirSync(dirname(f.file))).toEqual(["History"]);
+  expect(readFileSync(f.file)).toEqual(bytes);
+});
+
+test("Windows discards a stale in-place read if the browser commits during the query", () => {
+  const f = fixture(WINDOWS_BROWSERS[0]!, "Default", undefined, false);
+  f.add(1, NOW);
+  let reads = 0;
+  const rows = withHistoryDatabase(f.file, db => {
+    const result = db.query("SELECT id FROM visits ORDER BY id").all();
+    if (++reads === 1) f.add(2, NOW + 1_000, "https://fixture.test/new", "x".repeat(8192));
+    return result;
+  }, "win32");
+  expect(rows).toEqual([{ id: 1 }, { id: 2 }]);
+});
+
 test("Windows 复制遇到 EBUSY 时给出固定诊断，其他浏览器继续输出", async () => {
-  const chrome = fixture(WINDOWS_BROWSERS[0]!);
+  const chrome = fixture(WINDOWS_BROWSERS[0]!, "Default", undefined, true);
   const edge = fixture(WINDOWS_BROWSERS[1]!, "Default", chrome.home);
   chrome.add(1, NOW, "https://example.test/chrome");
   edge.add(1, NOW, "https://example.test/edge");
@@ -850,13 +874,13 @@ test("复制中途异常时清除已写的副本及临时目录", () => {
   expect(existsSync(historyCopyDirectory())).toBe(false);
 });
 
-test.skipIf(process.platform === "win32")("在 Mac 模拟 Windows 时被独占锁的库用临时副本读取", async () => {
+test.skipIf(process.platform === "win32")("在 Mac 模拟 Windows 时独占 WAL 用临时副本读取", async () => {
   const chrome = fixture(WINDOWS_BROWSERS[0]!, "Default", undefined, false);
   const edge = fixture(WINDOWS_BROWSERS[1]!, "Default", chrome.home);
   chrome.add(1, NOW);
   edge.add(1, NOW);
   closeFixture(chrome);
-  const writer = await lockedWriter(chrome.file, "TRUNCATE", "UPDATE urls SET title = 'Windows fixture';");
+  const writer = await lockedWriter(chrome.file, "WAL", "UPDATE urls SET title = 'Windows fixture';");
   try {
     expect(() => withHistoryDatabase(chrome.file, db => {
       expect(statSync(historyCopyDirectory()).mode & 0o777).toBe(0o700);

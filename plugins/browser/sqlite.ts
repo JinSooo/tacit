@@ -75,19 +75,20 @@ export function withHistoryDatabase<T>(
     }, copyFile);
   };
 
-  // Windows keeps the existing copy-based reader until native locking can be verified.
-  if (platform === "win32") return copyRead();
-
-  try {
-    const fileId = sourceIdentity(source);
-    // readonly_shm retains SQLite locks with a read-only WAL index mapping.
-    const result = transact(source, "locked", db => read(db, fileId));
-    if (sourceIdentity(source) !== fileId) throw new HistoryDatabaseBusy();
-    return result;
-  } catch (error) {
-    if (!canRetryRead(error)) throw error;
-    // SQLite's CANTOPEN may hide OS read failures such as Safari TCC denial.
-    if (isCantOpen(error)) closeSync(openSync(source, "r"));
+  // On Windows even mode=ro can create -wal and -shm beside an idle WAL database.
+  // Skip that open entirely. Read stable files in place and recover live journals only on a copy.
+  if (platform !== "win32") {
+    try {
+      const fileId = sourceIdentity(source);
+      // readonly_shm retains SQLite locks with a read-only WAL index mapping.
+      const result = transact(source, "locked", db => read(db, fileId));
+      if (sourceIdentity(source) !== fileId) throw new HistoryDatabaseBusy();
+      return result;
+    } catch (error) {
+      if (!canRetryRead(error)) throw error;
+      // SQLite's CANTOPEN may hide OS read failures such as Safari TCC denial.
+      if (isCantOpen(error)) closeSync(openSync(source, "r"));
+    }
   }
 
   const retryDeadline = performance.now() + 1500;
@@ -96,7 +97,10 @@ export function withHistoryDatabase<T>(
     try {
       const fileId = sourceIdentity(source);
       before = idleSignature(source);
-      if (before === undefined) throw new HistoryDatabaseBusy();
+      if (before === undefined) {
+        if (platform === "win32") break;
+        throw new HistoryDatabaseBusy();
+      }
       const result = transact(source, "immutable", db => read(db, fileId));
       if (before !== idleSignature(source) || sourceIdentity(source) !== fileId) throw new HistoryDatabaseBusy();
       return result;

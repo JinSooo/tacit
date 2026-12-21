@@ -205,6 +205,7 @@ export interface RecordAgentReadPage {
 
 export interface RecordPage<T extends RecordSummary = RecordSummary> {
   records: T[];
+  offline?: boolean;
   next_cursor: string | null;
 }
 

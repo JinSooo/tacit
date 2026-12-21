@@ -247,7 +247,7 @@ impl Layout {
         (range.0 * self.scale..=range.1 * self.scale).contains(&offset)
     }
 
-    fn classify(&self, body: &[ReadLine<'_>], index: usize, chat_left: f64, center: f64) -> Kind {
+    fn classify(&self, body: &[ReadLine<'_>], index: usize, chat_left: f64, center: f64, picture: Option<&Picture<'_>>) -> Kind {
         let (text, (left, top, right, _), _) = body[index];
         let (left, right) = (f64::from(left), f64::from(right));
         let offset = left - chat_left;
@@ -255,13 +255,20 @@ impl Layout {
             && time::looks_like_time(text)
         {
             Kind::Time
+        } else if self.column(offset, TEXT_OFFSET) {
+            // In a narrow pane a long message can touch both columns. Only then consult its fill.
+            if self.column(self.width - right, OWN_RIGHT_MARGIN)
+                && picture.is_some_and(|p| p.has_outgoing_background(body[index].1))
+            {
+                Kind::Mine
+            } else {
+                Kind::Other
+            }
         } else if self.column(self.width - right, OWN_RIGHT_MARGIN)
             && offset > TEXT_OFFSET.1 * self.scale
             && left > center - OWN_LEFT_OF_CENTER * self.scale
         {
             Kind::Mine
-        } else if self.column(offset, TEXT_OFFSET) {
-            Kind::Other
         } else if self.column(offset, NICKNAME_OFFSET)
             && body
                 .get(index + 1)
@@ -451,7 +458,7 @@ pub(super) fn parse_with_sidebar_hint(
     for (index, &(pass1, (x, y, _, _), text)) in body.iter().enumerate() {
         let text = text.trim_matches(names::foundation_horizontal_whitespace);
         let pass1 = pass1.trim_matches(names::foundation_horizontal_whitespace);
-        let kind = layout.classify(&body, index, left, center);
+        let kind = layout.classify(&body, index, left, center, picture);
         if let Some((message, last_y, last_left, column)) = current.as_mut() {
             let close_vertically = f64::from(y) - f64::from(*last_y) <= BUBBLE_LINE_GAP * scale;
             // Wrapped continuation lines inside an own bubble are left-aligned with the first

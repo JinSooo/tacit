@@ -86,7 +86,7 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
   const last = turns?.at(-1);
   const asking = !!last && !last.reply && !last.failure;
   const showAsk = !!normalized && turns?.[0]?.question !== normalized;
-  const searchDone = !!result && !result.missing.length && !result.activityCursor && !result.recordCursor;
+  const searchDone = !!result && !result.offline && !result.missing.length && !result.activityCursor && !result.recordCursor;
   const armed = showAsk && ready && !markedOnly && !filter.project && !busy && !picked && searchDone && !groups.length;
 
   const live = useRef({ askKey, normalized });
@@ -299,7 +299,10 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
 
   const notice = result?.missing.length === 2 ? t.moreMissing
     : result?.missing[0] === "timeline" ? t.timelineMissing : t.recordsMissing;
-  const missing = !!result?.missing.length && <SearchError text={notice} lang={lang} retry={() => void more()} disabled={busy} />;
+  const offlineEmpty = result?.offline && !groups.length && !turns?.length && !result.recordCursor
+    && !result.activityCursor && !result.missing.includes("records");
+  const missing = (offlineEmpty || !!result?.missing.length) && <SearchError text={offlineEmpty ? t.offlineEmpty : notice}
+    lang={lang} retry={offlineEmpty ? refresh : () => void more()} disabled={busy} />;
   const firstPageMissing = !!result?.missing.some(part => part === "timeline" ? !result.activityCursor && !result.days.length
     : !result.recordCursor && !result.records.length);
   return <section ref={page} className="reading-column search-page" lang={lang} onKeyDown={event => {
