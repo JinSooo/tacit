@@ -11,6 +11,7 @@ import top.jinso.tacit.sync.items
 import top.jinso.tacit.sync.objects
 import java.io.File
 import java.time.LocalDate
+import java.time.ZoneId
 
 /** 手机时间线按共享样例铺行：新的在上面，折叠行点开后几段淡显地接在下面。 */
 class TimelineLinesTest {
@@ -20,35 +21,63 @@ class TimelineLinesTest {
         .map { PhoneTimelineEntry.Shared(LocalTimelineItem(day, it), emptyList(), emptySet()) }
         .sortedByDescending { it.start }
 
+    private val zone = ZoneId.of("Asia/Taipei")
+    private val groups = readingGroups(entries, day, zone)
+
     private fun describe(lines: List<TimelineLine>) = lines.map {
         when (it) {
+            is TimelineLine.Activity -> "activity:" + it.group.members.size
             is TimelineLine.Fold -> "fold:" + it.entries.joinToString(",") { e -> e.segment.item.id } + if (it.open) ":open" else ""
             is TimelineLine.Row -> (it.entry as PhoneTimelineEntry.Shared).segment.item.id + (if (it.dim) ":dim" else "") + (if (it.focus) ":focus" else "")
         }
     }
 
     @Test
+    fun readingOrdersLatestResultsAndExpandsAcrossMidnightWithOriginalKeys() {
+        val fixture = JSONObject(File("../../schema/fixtures/timeline-reading.json").readText())
+        val zone = ZoneId.of(fixture.getString("zone"))
+        val all = fixture.getJSONArray("items").objects().items().map {
+            PhoneTimelineEntry.Shared(LocalTimelineItem(it.start.atZone(zone).toLocalDate(), it), emptyList(), emptySet())
+        }
+        val days = fixture.getJSONObject("days")
+        for (key in days.keys()) {
+            val date = LocalDate.parse(key)
+            val groups = readingGroups(all, date, zone)
+            val rows = days.getJSONArray(key)
+            val expected = (0 until rows.length()).map { index ->
+                val ids = rows.getJSONArray(index)
+                (0 until ids.length()).map(ids::getString)
+            }
+            assertEquals(expected, groups.map { group -> group.members.map { (it as PhoneTimelineEntry.Shared).segment.item.id } })
+            val activity = timelineLines(groups, emptySet(), date, zone).filterIsInstance<TimelineLine.Activity>()
+                .single { (it.group.latest as PhoneTimelineEntry.Shared).segment.item.id == "after" }
+            assertEquals(date.dayOfMonth == 11, activity.continued)
+            val lines = timelineLines(groups, setOf(activity.key), date, zone)
+            val start = lines.indexOfFirst { it.key == activity.key } + 1
+            assertEquals(listOf("projected-2026-05-10/before", "projected-2026-05-11/after"), lines.drop(start).take(2).map { it.key })
+        }
+    }
+
+    @Test
     fun foldedRunsSitAtTheirNewestFirstPosition() {
-        val lines = timelineLines(entries, emptySet(), "2026-11-03")
+        val lines = timelineLines(groups, emptySet(), day, zone)
         assertEquals(listOf("s6", "s5:dim", "f1:focus", "s4", "fold:s3,s2,s1"), describe(lines))
         val fold = lines.last() as TimelineLine.Fold
         assertEquals("2026-11-03|fold-projected-2026-11-03/s1", fold.key)
-        assertEquals(java.time.Instant.parse("2026-11-03T01:06:00Z"), fold.start)
-        assertEquals(java.time.Instant.parse("2026-11-03T01:33:00Z"), fold.end)
     }
 
     @Test
     fun openFoldShowsItsSegmentsDimmedUnderTheRow() {
         val key = "2026-11-03|fold-projected-2026-11-03/s1"
         assertEquals(listOf("s6", "s5:dim", "f1:focus", "s4", "fold:s3,s2,s1:open", "s3:dim", "s2:dim", "s1:dim"),
-            describe(timelineLines(entries, setOf(key), "2026-11-03")))
+            describe(timelineLines(groups, setOf(key), day, zone)))
     }
 
     @Test
     fun foldedCopyMatchesTheFixtureTemplates() {
         val rules = fixture.getJSONObject("rules")
-        fun fill(template: String) = template.replace("{start}", "09:06").replace("{end}", "09:33").replace("{count}", "3")
-        assertEquals(fill(rules.getString("folded_copy_zh")), TestStrings(AppLang.ZH).text(R.string.minor_items_summary, "09:06", "09:33", "3"))
-        assertEquals(fill(rules.getString("folded_copy_en")), TestStrings(AppLang.EN).text(R.string.minor_items_summary, "09:06", "09:33", "3"))
+        fun fill(template: String) = template.replace("{count}", "3")
+        assertEquals(fill(rules.getString("folded_copy_zh")), TestStrings(AppLang.ZH).text(R.string.minor_items_count, "3"))
+        assertEquals(fill(rules.getString("folded_copy_en")), TestStrings(AppLang.EN).text(R.string.minor_items_count, "3"))
     }
 }

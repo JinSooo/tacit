@@ -1,0 +1,22 @@
+{
+  "zone": "Asia/Taipei",
+  "items": [
+    {"id":"old","title":"核对展签","t_start":"2026-05-10T08:10:00+08:00","t_end":"2026-05-10T08:24:00+08:00","active_seconds":840,"thread_id":"labels","sources":["codex.session"]},
+    {"id":"idle","title":"等待","t_start":"2026-05-10T16:10:00+08:00","t_end":"2026-05-10T23:56:00+08:00","active_seconds":120,"active_intervals":[{"start":"2026-05-10T16:10:00+08:00","end":"2026-05-10T16:12:00+08:00"}],"sources":["codex.session"]},
+    {"id":"proof","title":"展签校对","t_start":"2026-05-10T18:00:00+08:00","t_end":"2026-05-10T18:20:00+08:00","active_seconds":1200,"thread_id":"labels","sources":["codex.session"]},
+    {"id":"talk","title":"排练","t_start":"2026-05-10T18:05:00+08:00","t_end":"2026-05-10T22:35:00+08:00","active_seconds":16200,"sources":["mac.audio"]},
+    {"id":"other","title":"展签校对","t_start":"2026-05-10T18:21:00+08:00","t_end":"2026-05-10T18:25:00+08:00","active_seconds":240,"thread_id":"another","sources":["codex.session"]},
+    {"id":"print","title":"展签已送印","t_start":"2026-05-10T18:30:00+08:00","t_end":"2026-05-10T19:05:00+08:00","active_seconds":2100,"thread_id":"labels","sources":["claude_code.session"]},
+    {"id":"receipt","thread_id":"labels","title":"收到确认","t_start":"2026-05-10T15:00:00+08:00","t_end":"2026-05-10T15:00:00+08:00","active_seconds":0,"sources":["codex.session"],"evidence":[{"id":"reply","source":"codex.session","at":"2026-05-10T20:00:00+08:00","title":"已确认"}]},
+    {"id":"before","title":"整理图录","t_start":"2026-05-10T23:35:00+08:00","t_end":"2026-05-10T23:58:00+08:00","active_seconds":1380,"thread_id":"book","sources":["codex.session"]},
+    {"id":"after","title":"图录已校完","t_start":"2026-05-11T00:01:00+08:00","t_end":"2026-05-11T00:25:00+08:00","active_seconds":1440,"thread_id":"book","sources":["codex.session"]},
+    {"id":"voice1","title":"试音","t_start":"2026-05-10T23:40:00+08:00","t_end":"2026-05-11T00:00:00+08:00","active_seconds":1200,"sources":["mac.audio"],"record_ids":["clip"]},
+    {"id":"voice2","title":"试音结束","t_start":"2026-05-11T00:00:00+08:00","t_end":"2026-05-11T00:04:00+08:00","active_seconds":240,"sources":["mac.audio"],"record_ids":["clip"]},
+    {"id":"night","title":"讨论配色","t_start":"2026-05-10T23:50:00+08:00","t_end":"2026-05-11T00:10:00+08:00","active_seconds":1200,"sources":["mac.audio"]},
+    {"id":"next","title":"清点库存","t_start":"2026-05-11T00:30:00+08:00","t_end":"2026-05-11T00:32:00+08:00","active_seconds":120,"sources":["codex.session"]}
+  ],
+  "days": {
+    "2026-05-10": [["before","after"],["night"],["voice1","voice2"],["talk"],["receipt"],["proof","print"],["other"],["idle"],["old"]],
+    "2026-05-11": [["next"],["before","after"],["night"],["voice1","voice2"]]
+  }
+}

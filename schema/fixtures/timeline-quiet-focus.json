@@ -1,12 +1,12 @@
 {
   "description": "Timeline display rows for quiet segments (model reported no concrete action, result or decision; code could not verify an omission) and focus blocks (rule-built, no model). Shared by hub, Mac, Windows and Android tests.",
   "rules": {
-    "order": "Rows follow segment t_start ascending; ties keep input order.",
+    "order": "Fixture inputs use ascending times. Compact lists fold adjacent rows after ordering by effective activity.",
     "quiet_fold": "Two or more quiet segments that are adjacent in display order fold into one row. A focus row or a normal segment between them breaks the run.",
     "quiet_single": "A lone quiet segment shows as a normal row, dimmed.",
     "focus": "A focus segment (kind = focus) shows as its own light row and never folds.",
-    "folded_copy_zh": "{start}–{end} · {count} 段零碎内容",
-    "folded_copy_en": "{start}–{end} · {count} minor items",
+    "folded_copy_zh": "{count} 段零碎内容",
+    "folded_copy_en": "{count} minor items",
     "focus_description_zh": "在前台约 {minutes} 分钟",
     "focus_description_en": "In front for about {minutes} min",
     "expand": "Tapping or clicking a folded row expands its segments in place, dimmed; collapsing restores the single row."

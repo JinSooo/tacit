@@ -4,11 +4,10 @@ public extension L10n {
   static func returnToPage(_ page: String) -> String { text(zh: "返回\(page)", en: "Back to \(page)") }
   static var confirmedActivityPeriods: String { text(zh: "当天已确认的活动时段", en: "Confirmed activity periods") }
   static func activityPeriod(from: String, to: String) -> String { text(zh: "\(from) 至 \(to)", en: "\(from) to \(to)") }
-  /// 折叠起来的零碎内容：“09:06–09:33 · 3 段零碎内容”（共用样例 schema/fixtures/timeline-quiet-focus.json）。
-  static func minorItems(start: String, end: String, count: Int, lang: AppLanguage = .current) -> String {
-    text(zh: "\(start)–\(end) · \(count) 段零碎内容", en: "\(start)–\(end) · \(count) minor items", lang: lang)
-  }
-  static func minorItemsCount(_ count: Int) -> String { text(zh: "\(count) 段零碎内容", en: "\(count) minor items") }
+  static var continuedFromYesterday: String { text(zh: "续自昨天", en: "From yesterday") }
+  static var nextDayTime: String { text(zh: "次日", en: "Next day") }
+  static func timelineParts(_ count: Int) -> String { text(zh: "\(count) 段", en: "\(count) parts") }
+  static func minorItemsCount(_ count: Int, lang: AppLanguage = .current) -> String { text(zh: "\(count) 段零碎内容", en: "\(count) minor items", lang: lang) }
   static func expandMinorItems(_ count: Int) -> String { text(zh: "展开 \(count) 段零碎内容", en: "Expand \(count) minor items") }
   static func collapseMinorItems(_ count: Int) -> String { text(zh: "收起 \(count) 段零碎内容", en: "Collapse \(count) minor items") }
   static var settingsCategories: String { text(zh: "设置分类", en: "Settings categories") }

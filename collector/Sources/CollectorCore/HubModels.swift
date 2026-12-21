@@ -444,6 +444,9 @@ public struct DayDiary: Decodable, Equatable, Sendable {
   public private(set) var isLocalDay: Bool?
   public private(set) var catchUpDate: String?
   public private(set) var catchUpCutoff: String?
+  // Read-only neighbours for compact lists. Never included in the day's summary or catch-up.
+  public internal(set) var adjacentItems: [Item]?
+  public internal(set) var adjacentDrafts: [Draft]?
 
   public init(date: String, detail: Body?, drafts: [Draft]?, needsRegen: FlexBool?, failed: FlexBool?,
               dayStart: String? = nil, dayEnd: String? = nil, isLocalDay: Bool? = nil,

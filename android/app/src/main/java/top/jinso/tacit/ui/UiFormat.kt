@@ -95,6 +95,14 @@ internal class UiFormat(
         return from to to.takeIf { it != from }
     }
 
+    fun readingTimes(start: Instant, last: Instant): Pair<String, String?> {
+        val (from, to) = segmentTimes(start, last, 1.0)
+        val next = start.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+        if (last <= next) return from to to
+        val separator = if (stackTimes) " " else "\n"
+        return from to (strings.text(R.string.timeline_next_day) + separator + clock(last.toEpochMilli()))
+    }
+
     internal fun sourceName(source: String): String = strings.text(agentSessionTools[source]?.label ?: when (source) {
         "mac.audio", "windows.audio" -> R.string.source_conversation
         "mac.screen", "windows.screen" -> R.string.source_screen

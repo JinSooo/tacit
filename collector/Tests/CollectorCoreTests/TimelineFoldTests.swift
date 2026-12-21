@@ -46,6 +46,31 @@ final class TimelineFoldTests: XCTestCase {
     return formatter.string(from: date)
   }
 
+  func testReadingBothDaysKeepsOwnershipAndShowsLatestResult() throws {
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/timeline-reading.json").standardizedFileURL
+    let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try XCTUnwrap(TimeZone(identifier: try XCTUnwrap(root["zone"] as? String)))
+    let items = try XCTUnwrap(root["items"] as? [[String: Any]]).map { raw in
+      try item(raw.merging(["description": "", "record_ids": [raw["id"] as! String]]) { a, _ in a })
+    }
+    let byDay = Dictionary(grouping: items) { TimelineDay.key($0.start!, calendar: calendar) }
+    let diaries = byDay.map { key, originals in
+      DayDiary(date: key, detail: .init(summary: nil, timeline: nil, items: originals, omittedRecordIds: nil, cutoff: nil),
+               drafts: nil, needsRegen: nil, failed: nil)
+    }
+    for (key, expected) in try XCTUnwrap(root["days"] as? [String: [[String]]]) {
+      let day = LocalTimelineDay(try XCTUnwrap(TimelineDay.date(key, calendar: calendar)), calendar: calendar)
+      let projected = try XCTUnwrap(day.project(diaries, now: day.interval.end))
+      let owned = try XCTUnwrap(projected.detail?.reviewedItems)
+      XCTAssertEqual(Set(owned.map(\.id)), Set(byDay[key]!.map(\.id)))
+      let groups = TimelineReadingGroup.groups(owned + (projected.adjacentItems ?? []), in: day.interval, item: { $0 })
+      XCTAssertEqual(groups.map { $0.members.map(\.id) }, expected)
+      XCTAssertEqual(groups.first(where: { $0.members.first?.id == "before" })?.latest.id, "after")
+    }
+  }
+
   func testRowsMatchSharedFixture() throws {
     for sample in try load() {
       let items = try sample.segments.map(item)
@@ -94,8 +119,8 @@ final class TimelineFoldTests: XCTestCase {
   }
 
   func testFoldedCopyMatchesFixtureTemplates() {
-    XCTAssertEqual(L10n.minorItems(start: "09:06", end: "09:33", count: 3, lang: .zh), "09:06–09:33 · 3 段零碎内容")
-    XCTAssertEqual(L10n.minorItems(start: "09:06", end: "09:33", count: 3, lang: .en), "09:06–09:33 · 3 minor items")
+    XCTAssertEqual(L10n.minorItemsCount(3, lang: .zh), "3 段零碎内容")
+    XCTAssertEqual(L10n.minorItemsCount(3, lang: .en), "3 minor items")
   }
 
   func testDraftsCarryQuietAndFocusIntoTheirItems() throws {

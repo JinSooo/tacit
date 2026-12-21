@@ -76,12 +76,13 @@ import top.jinso.tacit.sync.TimelineOriginal
 import top.jinso.tacit.sync.TimelineOriginalAccess
 import top.jinso.tacit.sync.canManageText
 import top.jinso.tacit.ui.components.Caption
+import top.jinso.tacit.ui.components.PrivacyLock
 import top.jinso.tacit.ui.components.PageBar
 import top.jinso.tacit.ui.components.ProgressLine
 import top.jinso.tacit.ui.components.SourceIcon
 import top.jinso.tacit.ui.components.PhIcons
 import top.jinso.tacit.ui.components.TextAction
-import java.time.Instant
+import androidx.compose.ui.semantics.semantics
 import java.util.concurrent.atomic.AtomicReference
 
 @Composable
@@ -197,7 +198,7 @@ internal fun TimelineRowLayout(
     val ink = if (muted) tacitColors.muted else tacitColors.ink
     if (format.stackTimes) {
         Column(modifier.padding(start = if (onAxis) format.timelineInset.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(range, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = ink)
+            if (range.isNotEmpty()) Text(range, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = ink)
             Row(Modifier.fillMaxWidth(), content = content)
         }
     } else {
@@ -223,7 +224,7 @@ internal fun ProjectedTimelineRow(
         onClick = onClick, onLongClickLabel = uiStrings().text(R.string.activity_actions), onLongClick = { menu = true })
     // 零碎段和专注块退到背景里，仍可点开原始记录（共用样例 schema/fixtures/timeline-quiet-focus.json）。
     val fade = if (dim) 0.6f else if (item.focus) 0.8f else 1f
-    val (from, to) = uiFormat().segmentTimes(item.start, item.end, item.activeSeconds)
+    val (from, to) = uiFormat().readingTimes(item.start, item.lastActivity)
     TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
         .padding(top = 12.dp, bottom = 12.dp, end = 12.dp), from, to) {
         Column(Modifier.weight(1f).alpha(fade)) {
@@ -247,25 +248,57 @@ internal fun ProjectedTimelineRow(
                         }
                     }
                     if (!description.isNullOrBlank()) Text(description, descriptionLayer,
-                        color = if (item.focus) tacitColors.muted else tacitColors.readingBody, style = readingTextStyle)
+                        color = if (item.focus) tacitColors.muted else tacitColors.readingBody, style = readingTextStyle,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
     }
 }
 
-/**
- * 相邻的几段零碎内容折成的一行，和段行同一列时间、同一条轴，字用次要色；点开后几段原地接在下面、淡显，再点收起。
- * 读屏听到的是完整的一句，不是拆开的时间和数字。
- */
+/** Present the most recent result. Only the expanded members own edit and delete actions. */
 @Composable
-internal fun TimelineFoldedRow(start: Instant, end: Instant, count: Int, open: Boolean, modifier: Modifier, onToggle: () -> Unit) {
+internal fun TimelineActivityRow(line: TimelineLine.Activity, recorded: RecordedConversations?, toggle: () -> Unit) {
     val format = uiFormat()
     val strings = uiStrings()
-    val from = format.clock(start.toEpochMilli())
-    val to = format.clock(end.toEpochMilli()).takeIf { it != from }
+    val group = line.group
+    val latest = group.latest
+    val shared = (latest as? PhoneTimelineEntry.Shared)?.segment?.item
+    val local = (latest as? PhoneTimelineEntry.Local)?.row
+    val title = when {
+        shared != null -> shared.quotedTitle ?: format.segmentTitle(shared)
+        local != null -> recorded?.summaries?.get(local.key)?.title ?: format.conversationTitle(local.private)
+        else -> return
+    }
+    val (from, to) = if (line.continued) format.clock(group.lastActivity.toEpochMilli()) to null
+        else format.readingTimes(group.start, group.lastActivity)
+    val state = strings.text(if (line.open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
+    TimelineRowLayout(Modifier.fillMaxWidth().heightIn(min = 56.dp)
+        .clickable(role = Role.Button, onClick = toggle).semantics { stateDescription = state }
+        .padding(vertical = 12.dp).padding(end = 12.dp), from, to, muted = line.continued) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, Modifier.weight(1f), style = if (line.continued) readingTextStyle else MaterialTheme.typography.titleLarge,
+                    color = if (line.continued) tacitColors.muted else tacitColors.ink,
+                    maxLines = if (line.continued) 1 else 2, overflow = TextOverflow.Ellipsis)
+                if (local?.private == true) PrivacyLock()
+                Caption(if (line.continued) strings.text(R.string.timeline_continued)
+                    else strings.text(R.string.timeline_parts, countLabel(group.members.size)))
+                ExpandChevron(line.open, tacitColors.muted, Modifier.size(16.dp))
+            }
+            if (!line.continued && !line.open && shared != null && shared.quotedTitle == null && shared.description.isNotBlank()) {
+                Text(shared.description, style = readingTextStyle, color = tacitColors.readingBody,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TimelineFoldedRow(count: Int, open: Boolean, modifier: Modifier, onToggle: () -> Unit) {
+    val strings = uiStrings()
     val number = countLabel(count)
-    val sentence = strings.text(R.string.minor_items_summary, from, to ?: from, number)
+    val sentence = strings.text(R.string.minor_items_count, number)
     val state = strings.text(if (open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
     val action = strings.text(if (open) R.string.minor_items_collapse else R.string.minor_items_expand, number)
     TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
@@ -275,8 +308,8 @@ internal fun TimelineFoldedRow(start: Instant, end: Instant, count: Int, open: B
             stateDescription = state
             role = Role.Button
             onClick(action) { onToggle(); true }
-        }, from, to, muted = true) {
-        Text(strings.text(R.string.minor_items_count, number), Modifier.weight(1f).padding(top = 4.dp),
+        }, "", null, muted = true) {
+        Text(sentence, Modifier.weight(1f).padding(top = 4.dp),
             color = tacitColors.muted, style = readingTextStyle)
         ExpandChevron(open, tacitColors.muted, Modifier.padding(start = 12.dp, top = 4.dp).size(16.dp))
     }

@@ -126,7 +126,15 @@ struct ReviewDayContent: View {
   private var selection: TimelineDaySelection { TimelineDaySelection(diary: review, isToday: isToday, now: now) }
   private var compactItems: [DayDiary.Item] { selection.reviewedItems ?? [] }
   /// 只有一台设备的日子没有筛选图标，之前选的也不生效。
-  private var compactDevice: String? { compactDevices.count > 1 ? compactDevices.first { $0 == reading.detailed.device } : nil }
+  private var compactDevice: String? {
+    guard reading.detailed.device != nil else { return nil }
+    return selectedDevice(in: readingGroups)
+  }
+  private func selectedDevice(in groups: [TimelineReadingGroup<CompactRow>]) -> String? {
+    guard let device = reading.detailed.device else { return nil }
+    let devices = TimelineDeviceFilter.devices(in: groups.flatMap(\.members).map(\.item))
+    return devices.count > 1 && devices.contains(device) ? device : nil
+  }
   fileprivate struct CompactRow {
     let key: String
     let item: DayDiary.Item
@@ -135,30 +143,41 @@ struct ReviewDayContent: View {
   /// 列表里实际铺的一行：零碎内容折叠时是一条折叠行，点开后它的几段淡显地接在下面。
   fileprivate enum Entry: Identifiable {
     case segment(CompactRow, dim: Bool)
+    case activity(key: String, group: TimelineReadingGroup<CompactRow>, open: Bool)
     case fold(key: String, rows: [CompactRow], open: Bool)
     var id: String {
       switch self {
       case .segment(let row, _): row.key
-      case .fold(let key, _, _): key
+      case .fold(let key, _, _), .activity(let key, _, _): key
       }
     }
   }
-  private var compactRows: [CompactRow] {
-    let drafts = selection.drafts.map { CompactRow(key: segmentKey($0), item: $0, isDraft: true) }
-    let polished = compactItems.map { CompactRow(key: segmentKey($0), item: $0, isDraft: false) }
-    return (drafts + polished)
-      .filter { TimelineDeviceFilter.matches($0.item, selection: compactDevice) }
-      .sorted { ($0.item.start ?? day, $0.key) > ($1.item.start ?? day, $1.key) }
+  private var readingGroups: [TimelineReadingGroup<CompactRow>] {
+    let live = review?.adjacentDrafts?.filter { ($0.expiresAt ?? .distantFuture) > now } ?? []
+    let drafts = (selection.drafts + live.map(\.item)).map { CompactRow(key: segmentKey($0), item: $0, isDraft: true) }
+    let polished = (compactItems + (review?.adjacentItems ?? [])).map { CompactRow(key: segmentKey($0), item: $0, isDraft: false) }
+    let visible = (drafts + polished).filter { !store.isDeletingSegment($0.item, on: day) }
+    return TimelineReadingGroup.groups(visible, in: LocalTimelineDay(day).interval, item: \.item)
   }
-  /// 新的在上面。折叠只看相邻，所以从早到晚折完再整个倒过来。
-  private func entries(for rows: [CompactRow]) -> [Entry] {
-    TimelineFold.rows(rows.reversed(), item: \.item).reversed().flatMap { row -> [Entry] in
+  private var compactGroups: [TimelineReadingGroup<CompactRow>] {
+    let groups = readingGroups
+    guard let device = selectedDevice(in: groups) else { return groups }
+    let rows = groups.flatMap(\.members).filter { TimelineDeviceFilter.matches($0.item, selection: device) }
+    return TimelineReadingGroup.groups(rows, in: LocalTimelineDay(day).interval, item: \.item)
+  }
+  private func entries(for groups: [TimelineReadingGroup<CompactRow>]) -> [Entry] {
+    return TimelineFold.rows(groups, ordered: true, item: \.latest.item).flatMap { row -> [Entry] in
       switch row {
-      case .segment(let row, let dim): return [.segment(row, dim: dim)]
-      case .focus(let row): return [.segment(row, dim: false)]
-      case .folded(let ascending):
-        let rows = Array(ascending.reversed())
-        let key = "fold:\(ascending[0].key)"
+      case .segment(let group, let dim):
+        if group.members.count == 1 && group.start >= day { return [.segment(group.latest, dim: dim)] }
+        let key = "fold:activity:\(TimelineDay.key(day)):\(group.members[0].key)"
+        let open = reading.openFolds.contains(key)
+        return [.activity(key: key, group: group, open: open)] +
+          (open ? group.members.map { .segment($0, dim: false) } : [])
+      case .focus(let group): return [.segment(group.latest, dim: false)]
+      case .folded(let groups):
+        let rows = groups.map(\.latest)
+        let key = "fold:\(rows.last!.key)"
         let open = reading.openFolds.contains(key)
         return [.fold(key: key, rows: rows, open: open)] + (open ? rows.map { .segment($0, dim: true) } : [])
       }
@@ -167,7 +186,7 @@ struct ReviewDayContent: View {
   private func toggleFold(_ key: String) {
     if reading.openFolds.remove(key) == nil { reading.openFolds.insert(key) }
   }
-  private var compactDevices: [String] { TimelineDeviceFilter.devices(in: selection.drafts + compactItems) }
+  private var compactDevices: [String] { TimelineDeviceFilter.devices(in: readingGroups.flatMap(\.members).map(\.item)) }
   private func segmentKey(_ item: DayDiary.Item) -> String { item.occurrenceKey(on: TimelineDay.key(day)) }
   private var hasSegments: Bool { review?.detail?.reviewedItems != nil }
   private var cutoff: Date? { review?.detail?.cutoff.flatMap(ViewerTime.parse) }
@@ -281,26 +300,33 @@ struct ReviewDayContent: View {
           dayHeader().padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 20)
           // 惰性排版：展开动画时只有看得见的几段逐帧挪位置；全量 VStack 实测每帧都超出 120Hz 的预算。
           LazyVStack(spacing: 0) {
-            let rows = compactRows
+            let groups = compactGroups
+            let rows = groups.flatMap(\.members)
             let showsProjects = TimelineProjectLabels.showsNames(in: rows.map(\.item))
             let hasEditableActivity = store.segmentActionBinding.map { binding in
               rows.contains { SegmentActionTarget($0.item, on: TimelineDay.key(day), binding: binding) != nil }
             } ?? false
-            // 草稿和整理好的段放在同一个列表里、按开始时刻统一倒序：草稿整理好后编号不变，这一行原位换成正式的样子。
-            let entries = entries(for: rows)
+            // 合并只影响简约列表，展开后每段仍按原来的编号读取和修正。
+            let entries = entries(for: groups)
             let hintKey = entries.compactMap { entry -> String? in
               if case .segment(let row, _) = entry, !row.item.isFocus { return row.key } else { return nil }
             }.first
             ForEach(entries) { entry in
               switch entry {
               case .fold(let key, let folded, let open):
-                let span = TimelineFold.span(of: folded.map(\.item))
-                TimelineFoldedRow(day: day, start: span?.start ?? day, end: span?.end ?? day, count: folded.count,
-                                  open: open, selected: picked == key) { toggleFold(key) }
+                TimelineFoldedRow(count: folded.count, open: open, selected: picked == key) { toggleFold(key) }
+                  .transition(.opacity)
+              case .activity(let key, let group, let open):
+                TimelineFoldedRow(count: group.members.count, open: open, selected: picked == key,
+                                  activity: group.latest.item, draft: group.latest.isDraft,
+                                  times: group.start < day ? ReviewTime.Times(start: ReviewTime.clock(group.lastActivity, on: day)) : ReviewTime.range(group.start, group.lastActivity),
+                                  continued: group.start < day) { toggleFold(key) }
                   .transition(.opacity)
               case .segment(let row, let dim):
                 let item = row.item
-                TimelineSegmentRow(day: day, item: item, records: records.value,
+                TimelineSegmentRow(day: item.start.map { Calendar.current.startOfDay(for: $0) } ?? day, item: item,
+                                   records: item.start.map { Calendar.current.isDate($0, inSameDayAs: day) } == false ? nil : records.value,
+                                   compactPreview: true,
                                    projectName: showsProjects ? store.project(item.projectId)?.name : nil,
                                    offersThreadStory: true, isDraft: row.isDraft,
                                    isOrganizing: row.isDraft && catchUpIsOrganizing && TimelineCatchUp.covers(
@@ -342,7 +368,7 @@ struct ReviewDayContent: View {
 
   private func navigate(_ press: KeyPress) -> KeyPress.Result {
     guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else { return .ignored }
-    let keys = entries(for: compactRows).map(\.id)
+    let keys = entries(for: compactGroups).map(\.id)
     let at = picked.flatMap(keys.firstIndex)
     switch press.key {
     case .downArrow:
@@ -381,7 +407,7 @@ struct ReviewDayContent: View {
             .transition(.dayChange)
             .opacity(stale ? 0.45 : 1)
           if density == .compact {
-            let items = compactRows.map(\.item)
+            let items = compactGroups.flatMap(\.members).map(\.item)
             // 零碎内容和专注块在活动条上画成淡色，不和整理出结果的时段抢眼。
             let intervals = TimelineActivity.confirmedIntervals(for: items.filter { !$0.isQuiet && !$0.isFocus }, on: day)
             let lightIntervals = TimelineActivity.confirmedIntervals(for: items.filter { $0.isQuiet || $0.isFocus }, on: day)
@@ -598,7 +624,7 @@ struct ReviewDayContent: View {
     } else if failed && selection.reviewedItems == nil {
       // Shown above the drafts too: they are on screen precisely because organizing did not finish.
       TimelineFailureLine(text: L10n.lastSummaryFailed, request: { dayIssue(.summary) })
-    } else if selection.hasActivity {
+    } else if selection.hasActivity || !compactGroups.isEmpty {
       EmptyView()
     } else if diary.value == nil || (!hasContent && records.value == nil) {
       DelayedProgress(label: L10n.loadingTimeline)
@@ -994,6 +1020,13 @@ enum ReviewTime {
   }
 
   struct Times: Equatable { var start: String; var end: String? }
+
+  static func range(_ start: Date, _ end: Date) -> Times {
+    let from = clock(start, on: start)
+    let to = clock(end, on: start)
+    let next = end > ViewerTime.dayBounds(start).end
+    return Times(start: from, end: next ? L10n.nextDayTime + "\n" + to : (to == from ? nil : to))
+  }
 
   /// 一段的起止时刻，没有在场时长或在同一分钟里结束时只有开始（共用样例 schema/fixtures/segment-times.json）。
   static func times(_ item: DayDiary.Item, on day: Date, calendar: Calendar = .current, lang: AppLanguage = .current) -> Times {

@@ -104,12 +104,24 @@ public struct LocalTimelineDay: Sendable {
     let matching = sources.filter { $0.1.exact == interval }.map(\.0)
     var items: [DayDiary.Item] = []
     var drafts: [DayDiary.Draft] = []
+    var adjacentItems: [DayDiary.Item] = []
+    var adjacentDrafts: [DayDiary.Draft] = []
+    let previous = calendar.date(byAdding: .day, value: -1, to: interval.start)!
+    let following = calendar.date(byAdding: .day, value: 1, to: interval.end)!
     var seenItems = Set<String>()
     var seenDrafts = Set<String>()
     var omitted = Set<String>()
     var live: DayDiary?
     for (diary, evidence) in sources {
-      let polished = (diary.detail?.reviewedItems ?? []).filter { belongs($0.start, canonicalDate: diary.date) }
+      var polished: [DayDiary.Item] = []
+      for item in diary.detail?.reviewedItems ?? [] {
+        if belongs(item.start, canonicalDate: diary.date) {
+          polished.append(item)
+        } else if let start = item.start, start >= previous, start < following,
+                  seenItems.insert(item.occurrenceKey(on: key)).inserted {
+          adjacentItems.append(item.inCanonicalDay(diary.date))
+        }
+      }
       let overlaps = evidence.possibleDays.contains { $0.start < interval.end && $0.end > interval.start }
       if overlaps || diary.date == key || !polished.isEmpty {
         omitted.formUnion(diary.detail?.omittedRecordIds ?? [])
@@ -122,10 +134,13 @@ public struct LocalTimelineDay: Sendable {
       let expiry = evidence.draftExpiry(at: now)
       let fresh = (diary.drafts ?? []).compactMap { draft -> DayDiary.Draft? in
         guard expiry != nil || draft.late == true, let start = draft.item.start,
-              belongs(start, canonicalDate: diary.date) else { return nil }
+              start >= previous, start < following else { return nil }
         let occurrence = draft.item.occurrenceKey(on: diary.date)
         guard !seenItems.contains(occurrence), seenDrafts.insert(occurrence).inserted else { return nil }
-        return draft.inCanonicalDay(diary.date, expiresAt: expiry)
+        let placed = draft.inCanonicalDay(diary.date, expiresAt: expiry)
+        if belongs(start, canonicalDate: diary.date) { return placed }
+        adjacentDrafts.append(placed)
+        return nil
       }
       if !fresh.isEmpty && expiry != nil && live == nil { live = diary }
       drafts += fresh
@@ -153,11 +168,17 @@ public struct LocalTimelineDay: Sendable {
     } else {
       detail = nil
     }
-    guard detail != nil || !drafts.isEmpty || sameDate != nil else { return nil }
-    return DayDiary(date: key, detail: detail, drafts: drafts.isEmpty ? nil : drafts,
+    let crossing = (adjacentItems + adjacentDrafts.map(\.item)).contains {
+      ($0.start ?? .distantFuture) < interval.start && ($0.lastActivity ?? .distantPast) > interval.start
+    }
+    guard detail != nil || !drafts.isEmpty || sameDate != nil || crossing else { return nil }
+    var result = DayDiary(date: key, detail: detail, drafts: drafts.isEmpty ? nil : drafts,
                     needsRegen: (preserved ?? live)?.needsRegen,
                     failed: (preserved ?? live)?.failed?.value == true ? FlexBool(true) : nil,
                     isLocalDay: true, catchUpDate: drafts.isEmpty ? nil : live?.date, catchUpCutoff: live?.detail?.cutoff)
+    result.adjacentItems = adjacentItems.isEmpty ? nil : adjacentItems
+    result.adjacentDrafts = adjacentDrafts.isEmpty ? nil : adjacentDrafts
+    return result
   }
 
   private func belongs(_ start: Date?, canonicalDate: String) -> Bool {

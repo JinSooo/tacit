@@ -15,8 +15,8 @@ public enum TimelineFold {
   /// 按开始时刻从早到晚排，同一时刻保持输入顺序；相邻两段及以上的零碎段折成一行，
   /// 中间夹着专注块或普通段就断开；单独一段零碎内容照常显示但淡显；专注块独占一行、不折叠。
   /// 想新的在上面时，把结果整个倒过来：折叠与否只看相邻，方向无关。
-  public static func rows<Element>(_ values: [Element], item: (Element) -> DayDiary.Item) -> [TimelineDisplayRow<Element>] {
-    let ordered = values.enumerated().sorted { a, b in
+  public static func rows<Element>(_ values: [Element], ordered: Bool = false, item: (Element) -> DayDiary.Item) -> [TimelineDisplayRow<Element>] {
+    let sequence = ordered ? values : values.enumerated().sorted { a, b in
       let left = item(a.element).start ?? .distantPast, right = item(b.element).start ?? .distantPast
       return left == right ? a.offset < b.offset : left < right
     }.map(\.element)
@@ -30,7 +30,7 @@ public enum TimelineFold {
       }
       run = []
     }
-    for value in ordered {
+    for value in sequence {
       let it = item(value)
       if it.isFocus {
         flush()

@@ -60,6 +60,10 @@ struct ViewerLocalMonth {
       for item in items + drafts {
         let key = LocalTimelineDay.displayKey(start: item.start, canonicalDate: diary.date, calendar: calendar)
         if key.hasPrefix(self.key + "-") { keys.insert(key) }
+        if let start = item.start, let last = item.lastActivity,
+           let next = calendar.dateInterval(of: .day, for: start)?.end, last > next, interval.contains(next) {
+          keys.insert(TimelineDay.key(next, calendar: calendar))
+        }
       }
       if let summary = diary.detail?.summary, !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         if let date = LocalTimelineDay.canonicalBounds(of: diary)?.start, interval.contains(date),

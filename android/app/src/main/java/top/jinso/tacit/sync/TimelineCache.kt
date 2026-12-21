@@ -40,6 +40,9 @@ internal data class TimelineItem(
     val quiet: Boolean = false,
     /** 规则生成的专注块（kind = "focus"），没经过模型。 */
     val focus: Boolean = false,
+    val threadId: String? = null,
+    val activeUntil: Instant? = null,
+    val citedAnswer: Instant? = null,
 ) {
     /** A conversation no model has titled yet. The computer sends this one placeholder in every language. */
     val untitled get() = draft && title == "一场对话"
@@ -92,15 +95,29 @@ private const val TIMELINE_DAYS = 30
 internal fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
 
 internal fun List<JSONObject>.items(draft: Boolean = false): List<TimelineItem> = map { item ->
+    val start = OffsetDateTime.parse(item.getString("t_start")).toInstant()
     TimelineItem(
-        item.getString("id"), OffsetDateTime.parse(item.getString("t_start")).toInstant(),
+        item.getString("id"), start,
         item.getString("title"), (item.optionalString("description") ?: item.optionalString("excerpt")).orEmpty(),
         item.optJSONArray("sources")?.strings().orEmpty(), item.optJSONArray("devices")?.strings().orEmpty().toSet(),
         item.optJSONArray("record_ids")?.strings().orEmpty().toSet(), draft,
         item.offsetTime("t_end")?.toInstant(), item.optDouble("active_seconds", 0.0), item.optBoolean("late"),
         item.optBoolean("quiet"), item.optString("kind") == "focus",
+        (item.opt("thread_id") as? String)?.takeIf { it.isNotBlank() },
+        item.optJSONArray("active_intervals")?.let { intervals ->
+            intervals.latestTime { interval ->
+                val from = interval.offsetTime("start")?.toInstant() ?: return@latestTime null
+                interval.offsetTime("end")?.toInstant()?.takeIf { it > from }
+            } ?: start
+        },
+        item.optJSONArray("evidence")?.latestTime { ref ->
+            if (ref.optString("source").endsWith(".session")) ref.offsetTime("at")?.toInstant() else null
+        },
     )
 }
+
+private inline fun JSONArray.latestTime(read: (JSONObject) -> Instant?): Instant? =
+    (0 until length()).mapNotNull { optJSONObject(it)?.let(read) }.maxOrNull()
 
 private fun JSONObject.offsetTime(key: String): OffsetDateTime? =
     (opt(key) as? String)?.let { runCatching { OffsetDateTime.parse(it) }.getOrNull() }

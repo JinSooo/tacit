@@ -19,6 +19,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
+import java.time.ZoneId
+import top.jinso.tacit.sync.LocalTimelineItem
+import top.jinso.tacit.sync.TimelineItem
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -30,6 +33,42 @@ import top.jinso.tacit.data.ThemeAccent
 /** Isolated composables. No microphone, device data, real deletion callbacks or service connections. */
 class ReaderActionsTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun continuationAtLargeTextOpensBothOriginalDaysInOrder() {
+        val day = LocalDate.of(2026, 12, 12)
+        val zone = ZoneId.systemDefault()
+        val midnight = day.atStartOfDay(zone).toInstant()
+        fun part(id: String, title: String, offset: Long): PhoneTimelineEntry.Shared {
+            val start = midnight.plusSeconds(offset)
+            val item = TimelineItem(id, start, title, "核对图例和页码。", listOf("codex.session"),
+                setOf("mac"), setOf(id), end = start.plusSeconds(120), activeSeconds = 120.0, threadId = "book")
+            return PhoneTimelineEntry.Shared(LocalTimelineItem(start.atZone(zone).toLocalDate(), item), emptyList(), setOf(id))
+        }
+        val groups = readingGroups(listOf(part("a", "检查图录", -180), part("b", "已送印", 60)), day, zone)
+        var open by mutableStateOf(emptySet<String>())
+        lateinit var continuation: String
+        render {
+            continuation = uiStrings().text(R.string.timeline_continued)
+            Column(Modifier.safeDrawingPadding().width(315.dp)) {
+                timelineLines(groups, open, day, zone).forEach { line ->
+                    when (line) {
+                        is TimelineLine.Activity -> TimelineActivityRow(line, null) {
+                            open = if (line.open) emptySet() else setOf(line.key)
+                        }
+                        is TimelineLine.Row -> Text((line.entry as PhoneTimelineEntry.Shared).segment.item.title)
+                        is TimelineLine.Fold -> error("Unexpected quiet row")
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("检查图录").assertDoesNotExist()
+        compose.onNodeWithText(continuation).assertIsDisplayed().performClick()
+        val first = compose.onNodeWithText("检查图录").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val second = compose.onAllNodesWithText("已送印").onLast().assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(first.bottom <= second.top)
+        compose.onNodeWithText(continuation).performClick()
+        compose.onNodeWithText("检查图录").assertDoesNotExist()
+    }
 
     @Test fun narrowDateBarFiltersWithoutChangingWhichDraftsTheActionOrganizes() {
         val today = LocalDate.of(2026, 12, 13)

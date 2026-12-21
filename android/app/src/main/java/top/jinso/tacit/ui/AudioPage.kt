@@ -231,7 +231,22 @@ import java.util.concurrent.CompletableFuture
     }
     val expiring = rememberAudioExpirations(audio, untranscribedByDay, recorded?.oldestUnprocessedCapture,
         audio.retentionDays(), clock, resumed)
-    val availableDays = (local.keys + untranscribedByDay.keys + timeline.keys).filterTo(mutableSetOf()) { it <= today }
+    val continuedDays = remember(local, timeline, zone, localRoots) {
+        buildSet {
+            local.forEach { (date, conversations) ->
+                val next = date.plusDays(1)
+                val midnight = next.atStartOfDay(zone).toInstant().toEpochMilli()
+                if (conversations.any { it.end > midnight && it.records.isNotEmpty() }) add(next)
+            }
+            timeline.forEach { (date, shared) ->
+                val next = date.plusDays(1)
+                val midnight = next.atStartOfDay(zone).toInstant()
+                if (shared.entries.any { entry -> entry.item.lastActivity > midnight &&
+                        (entry.item.recordIds.isEmpty() || entry.item.recordIds.any { it !in localRoots }) }) add(next)
+            }
+        }
+    }
+    val availableDays = (local.keys + untranscribedByDay.keys + timeline.keys + continuedDays).filterTo(mutableSetOf()) { it <= today }
     val earlier = availableDays.filter { it < day }.maxOrNull()
     val later = availableDays.filter { it > day }.minOrNull()
     val reduceMotion = LocalReduceMotion.current
@@ -239,8 +254,18 @@ import java.util.concurrent.CompletableFuture
     var showDatePicker by rememberSaveable { mutableStateOf(false) }
     var selectedDevice by rememberSaveable { mutableStateOf<String?>(null) }
     val phone = deviceKind(app.prefs.device)
-    val devices = remember(timeline[day], local[day], phone) {
-        phoneTimelineDevices(local[day].orEmpty(), timeline[day], phone)
+    val selectedDate = day
+    val allGroups = remember(day, localDays, timeline, localRoots, phone, zone) { localDays.groupsFor(day, timeline, localRoots, null, phone, zone) }
+    val devices = remember(allGroups, timeline[day], local[day], phone) {
+        buildSet {
+            addAll(phoneTimelineDevices(local[day].orEmpty(), timeline[day], phone))
+            allGroups.flatMap { it.members }.forEach { entry ->
+                when (entry) {
+                    is PhoneTimelineEntry.Local -> add(phone)
+                    is PhoneTimelineEntry.Shared -> entry.segment.item.devices.mapTo(this, ::deviceKind)
+                }
+            }
+        }.sorted()
     }
     // Keep the choice across days, but never apply a filter the reader cannot see or clear.
     val activeDevice = selectedDevice?.takeIf { devices.size > 1 && it in devices }
@@ -314,9 +339,9 @@ import java.util.concurrent.CompletableFuture
                 overview, eligible = dayVisible && visibleDevice == null && timeline.isNotEmpty() && !reduceMotion,
                 inViewport = overviewInViewport,
             )
-            val entries = remember(localDays, day, dayTimeline, localRoots, visibleDevice, phone) {
-                localDays.entries(day, dayTimeline, localRoots, visibleDevice, phone)
-            }
+            val groups = if (visibleDevice == null && day == selectedDate) allGroups else
+                remember(localDays, day, timeline, localRoots, visibleDevice, phone, zone) { localDays.groupsFor(day, timeline, localRoots, visibleDevice, phone, zone) }
+            val entries = groups.flatMap { it.members }
             val withOwnWords = remember(localDays, timeline, visibleDevice) { localDays.withOwnWords(timeline, visibleDevice) }
             LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), state = listState,
                 contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
@@ -479,7 +504,7 @@ import java.util.concurrent.CompletableFuture
             }
         }
         val hasEditableActivity = entries.any { it.editableActivity(localRoots, mixedRoots) != null }
-        val lines = timelineLines(entries, reading.openFolds, day.toString())
+        val lines = timelineLines(groups, reading.openFolds, day, zone)
         // 编辑提示放在第一段普通内容下面，不放在折叠行或专注块下。
         val hintKey = lines.firstOrNull { line ->
             line is TimelineLine.Row && !line.focus && (line.entry as? PhoneTimelineEntry.Local)?.row?.records?.isEmpty() != true
@@ -492,7 +517,7 @@ import java.util.concurrent.CompletableFuture
                 val draft = when (entry) {
                     is PhoneTimelineEntry.Local -> summary == null
                     is PhoneTimelineEntry.Shared -> entry.segment.item.draft
-                    null -> false
+                    null -> ((line as? TimelineLine.Activity)?.group?.latest as? PhoneTimelineEntry.Shared)?.segment?.item?.draft == true
                 }
                 val rowInViewport by remember(listState, line.key) {
                     derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == line.key } }
@@ -501,10 +526,12 @@ import java.util.concurrent.CompletableFuture
                 val axis = Modifier.itemMotion(this)
                     .timelineAxis(index == 0, index == lines.lastIndex, draft, visible, muted = line is TimelineLine.Fold)
                 Column(axis) {
+                    val toggle = {
+                        reading.openFolds = if (line.key in reading.openFolds) reading.openFolds - line.key else reading.openFolds + line.key
+                    }
                     when {
-                        line is TimelineLine.Fold -> TimelineFoldedRow(line.start, line.end, line.entries.size, line.open, Modifier) {
-                            reading.openFolds = if (line.key in reading.openFolds) reading.openFolds - line.key else reading.openFolds + line.key
-                        }
+                        line is TimelineLine.Fold -> TimelineFoldedRow(line.entries.size, line.open, Modifier, toggle)
+                        line is TimelineLine.Activity -> TimelineActivityRow(line, recorded, toggle)
                         entry is PhoneTimelineEntry.Local -> RecordedConversation(
                             // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
                             entry.row, summary, { records ->
@@ -521,7 +548,7 @@ import java.util.concurrent.CompletableFuture
                         )
                         entry is PhoneTimelineEntry.Shared -> ProjectedTimelineRow(
                             entry.segment.item, Modifier, visible, dim = (line as TimelineLine.Row).dim, segment = entry.segment,
-                        ) { onTimelineItem(entry, day, visibleDevice) }
+                        ) { onTimelineItem(entry, entry.start.atZone(zone).toLocalDate(), visibleDevice) }
                     }
                     if (entry is PhoneTimelineEntry.Shared) {
                         entry.localRows.mapNotNull { it.callWarning }.distinct().forEach { warning ->
@@ -1233,8 +1260,7 @@ internal fun RecordedConversation(
             onLongClick = { menu = true },
         )
     Box {
-        val (from, to) = format.segmentTimes(
-            Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end), (scene.end - scene.start) / 1000.0)
+        val (from, to) = format.readingTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end))
         TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
             .padding(top = 12.dp, bottom = 12.dp, end = 12.dp), from, to) {
             Column(Modifier.weight(1f).alpha(if (ownWords) 0.6f else 1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1253,7 +1279,7 @@ internal fun RecordedConversation(
                             }
                         }
                         if (text != null) Text(text, descriptionLayer, color = tacitColors.readingBody,
-                            style = readingTextStyle, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }

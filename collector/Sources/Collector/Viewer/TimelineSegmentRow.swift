@@ -28,6 +28,7 @@ struct TimelineSegmentRow: View {
   let day: Date
   let item: DayDiary.Item
   var records: [HistoryRecord]? = nil
+  var compactPreview = false
   var projectName: String? = nil
   var offersThreadStory = false
   var isDraft = false
@@ -68,6 +69,11 @@ struct TimelineSegmentRow: View {
     return Copy(day: day, isDraft: isDraft, title: listed.title, description: listed.description)
   }
 
+  private var listedTimes: ReviewTime.Times {
+    guard compactPreview, let start = item.start, let last = item.lastActivity else { return ReviewTime.times(item, on: day) }
+    return ReviewTime.range(start, last)
+  }
+
   private var expandedRecords: TimelineSegmentRecords? {
     guard expanded else { return nil }
     let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
@@ -90,7 +96,7 @@ struct TimelineSegmentRow: View {
     VStack(alignment: .leading, spacing: 0) {
       Button { Motion.animate { onToggle() } } label: {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
-          TimelineTimeColumn(times: ReviewTime.times(item, on: day))
+          TimelineTimeColumn(times: listedTimes)
             .padding(.trailing, TimelineReadingLayout.gutter(readingScale))
           VStack(alignment: .leading, spacing: 0) {
             // 出处只占标题那一行的右端；描述在下面占满整栏，每段都在同一条右边线换行。
@@ -198,6 +204,7 @@ struct TimelineSegmentRow: View {
       Color.clear.frame(height: 0)
     } else {
       marked(copy.description).readingText()
+        .lineLimit(compactPreview && !expanded ? 2 : nil)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 8)
         .contentTransition(.opacity)

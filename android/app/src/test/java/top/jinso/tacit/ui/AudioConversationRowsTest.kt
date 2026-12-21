@@ -213,6 +213,12 @@ class AudioConversationRowsTest {
         assertEquals(listOf(hidden), entries(null).filterIsInstance<PhoneTimelineEntry.Local>().single().row.records)
         val previous = local.entries(date.minusDays(1), null, records.keys, null, "android")
         assertEquals(listOf(first, continuation), (previous.single() as PhoneTimelineEntry.Local).row.records)
+        val mixed = local.groupsFor(date, mapOf(date to day), records.keys, null, "android", zone)
+        assertEquals(1, mixed.flatMap { it.members }.filterIsInstance<PhoneTimelineEntry.Local>().size)
+        val offline = local.groupsFor(date, emptyMap(), records.keys, null, "android", zone)
+        val continued = offline.single { it.start < midnight }
+        assertEquals(previous.single(), continued.latest)
+        assertTrue(local.groupsFor(date, emptyMap(), records.keys, "mac", "android", zone).isEmpty())
         assertTrue(entries("mac").filterIsInstance<PhoneTimelineEntry.Shared>().all { it.localRows.isEmpty() })
         assertEquals(1, entries("android").filterIsInstance<PhoneTimelineEntry.Shared>().sumOf { it.localRows.size })
     }
