@@ -387,7 +387,7 @@ const DEVICE_KEY_ENTROPY: &[u8] = b"tacit-windows-device-key-v1";
 const RELAY_TOKEN_ENTROPY: &[u8] = b"tacit-windows-relay-token-v1";
 
 #[cfg(windows)]
-fn dpapi_protect(plain: &[u8], entropy_bytes: &[u8]) -> Result<Vec<u8>, BindingError> {
+pub(crate) fn dpapi_protect(plain: &[u8], entropy_bytes: &[u8]) -> Result<Vec<u8>, BindingError> {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Cryptography::{
         CryptProtectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -422,7 +422,7 @@ fn dpapi_protect(plain: &[u8], entropy_bytes: &[u8]) -> Result<Vec<u8>, BindingE
 }
 
 #[cfg(windows)]
-fn dpapi_unprotect(cipher: &[u8], entropy_bytes: &[u8]) -> Result<Vec<u8>, BindingError> {
+pub(crate) fn dpapi_unprotect(cipher: &[u8], entropy_bytes: &[u8]) -> Result<Vec<u8>, BindingError> {
     use windows::Win32::Foundation::{LocalFree, HLOCAL};
     use windows::Win32::Security::Cryptography::{
         CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
@@ -440,7 +440,7 @@ fn dpapi_unprotect(cipher: &[u8], entropy_bytes: &[u8]) -> Result<Vec<u8>, Bindi
         CryptUnprotectData(
             &input,
             None,
-            Some(&entropy),
+            if entropy_bytes.is_empty() { None } else { Some(&entropy) },
             None,
             None,
             CRYPTPROTECT_UI_FORBIDDEN,

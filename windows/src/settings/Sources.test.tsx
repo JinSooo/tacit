@@ -185,7 +185,7 @@ test("Screen text says what it needs: Screen activity first, or a Chinese langua
   ] as [StatusSnapshot["screen"]["ocrLanguage"], string][]) {
     overrides = { language };
     const view = await open("sources", snapshot(), { page: "source", id: "ocr" });
-    expect(view.container.textContent).toContain("Recognizes on-screen text locally and discards each screenshot after use.");
+    expect(view.container.textContent).toContain("Turning this off does not disable key screenshots.");
     expect(view.container.textContent).toContain(text);
     await click(byText(frontPage(view.container), "button", "Open language settings"));
     await view.unmount();

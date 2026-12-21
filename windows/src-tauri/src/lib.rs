@@ -11,6 +11,7 @@ mod remote_ops;
 mod recording_pause;
 mod session_tools;
 mod settings_cmds;
+mod visual;
 mod share;
 mod shell;
 mod openrouter;
@@ -464,6 +465,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            visual::visual_settings, visual::visual_update, visual::visual_preview,
             wechat_import::wechat_import_next,
             wechat_import::wechat_import_action,
             app_icons::app_icon,
@@ -598,7 +600,8 @@ pub fn run() {
             let _ = std::fs::create_dir_all(&paths.data_dir);
             diagnostic_log::watch_panics(&paths.data_dir);
             diagnostic_log::record(&paths.data_dir, diagnostic_log::Event::Started { at_login: startup_args.iter().any(|arg| arg == "--autostart") });
-            config::claim_first_start(&paths.data_dir);
+            let fresh = config::claim_first_start(&paths.data_dir);
+            visual::initialize(&paths.data_dir, fresh);
             let lang = Lang::detect();
             // Fix the old queue's owner before switch recovery can change the binding.
             if let Err(error) = Uploader::assign_legacy_outbox(&paths.data_dir) {

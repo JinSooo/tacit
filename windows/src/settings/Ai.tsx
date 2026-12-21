@@ -1,3 +1,4 @@
+import { VisualSettings } from "./Visual";
 import { useState } from "react";
 import { CaretRightIcon, SlidersHorizontalIcon } from "@phosphor-icons/react";
 import { api } from "../api";
@@ -66,6 +67,7 @@ export function Ai() {
             : models.error || !ready ? t.unavailable : undefined} open={() => open({ page: info ? "changeModel" : "models" })} />}
       {canManage && <ScheduleLink usage={schedule.data?.model_usage} />}
     </Section>
+    {!remote && <VisualSettings model lang={lang} />}
     <AgentTools key={generation} />
   </>;
 }

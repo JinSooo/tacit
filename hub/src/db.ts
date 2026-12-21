@@ -919,7 +919,7 @@ export class HubDB {
       // Images never enter the history DB or a projection. Refuse to acknowledge
       // deletion if the corresponding local ciphertext could not be removed.
       if (this.visualFrameDirectory) for (const row of rows) {
-        if (row.source !== "mac.screen" || row.kind !== "event" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(row.id)) continue;
+        if ((row.source !== "mac.screen" && row.source !== "windows.screen") || row.kind !== "event" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(row.id)) continue;
         if (decode(row).context?.extra?.visual_frame !== 1) continue;
         const dir = this.visualFrameDirectory;
         if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("invalid_frame_directory");

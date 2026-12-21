@@ -1314,6 +1314,13 @@ impl Uploader {
                 Route::Local { url, token, device } => match build_batch(device, rest, BATCH_RECORD_LIMIT, BATCH_BYTE_LIMIT) {
                     Ok(batch) => {
                         let receipt = self.post_batch_cancellable(url, token, device, &batch, shutdown).await?;
+                        for rejected in &receipt.rejected {
+                            let r = &rest[rejected.index];
+                            if r.source == "windows.screen" && r.kind == "event"
+                                && r.context.as_ref().and_then(|c| c.extra.as_ref()).and_then(|e| e.get("visual_frame")).and_then(|v|v.as_u64()) == Some(1) {
+                                let _ = crate::visual::discard(&self.data_dir, &r.id);
+                            }
+                        }
                         add(&mut total, counts(&receipt));
                         batch.count
                     }

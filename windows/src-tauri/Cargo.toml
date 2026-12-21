@@ -1,6 +1,6 @@
 [package]
 name = "tacit"
-version = "0.5.5"
+version = "0.6.0"
 description = "Tacit Windows tray collector and hub supervisor"
 edition = "2021"
 
@@ -69,6 +69,8 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 png = "0.18"
+rqrr = { version = "0.11", default-features = false }
+ring = "0.17"
 windows-core = "0.58"
 windows = { version = "0.58", features = [
   "implement",
@@ -119,5 +121,8 @@ windows = { version = "0.58", features = [
 ] }
 
 [dev-dependencies]
+png = "0.18"
+rqrr = { version = "0.11", default-features = false }
+ring = "0.17"
 chrono-tz = "0.10"
 tempfile = "3"

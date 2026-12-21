@@ -1,3 +1,4 @@
+import { VisualSettings } from "./Visual";
 import { useRef, useState, type MouseEvent } from "react";
 import { api } from "../api";
 import { DiagnosticsPreview } from "../report/DiagnosticsPreview";
@@ -19,6 +20,7 @@ export function Advanced() {
         <button type="button" className="button" disabled={busy} onClick={() => void run(api.openDataFolder)}>{l("在资源管理器中显示", "Show in File Explorer")}</button>
       </Row>}</Actions>
     </Section>
+    <VisualSettings lang={lang} />
     <Section title={l("服务与诊断", "Services and diagnostics")}>
       <LinkRow title={t.background} open={() => open({ page: "backend" })}
         detail={snapshot?.hub.state === "failed" ? snapshot.hub.message : undefined} attention="detail" />

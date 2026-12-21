@@ -1,0 +1,14 @@
+{
+  "days": 30,
+  "descriptions": [
+    ["三栏界面，左侧为会话列表，底部有输入框。", false],
+    ["The sidebar is on the left and the input box is at the bottom.", false],
+    ["左侧边栏选中月报，右侧图表显示用量上升。", true],
+    ["The input field at the top shows an error.", true],
+    ["无图表趋势、选中项或错误状态。", false],
+    ["折线峰值在周三", true],
+    ["SKIP", false],
+    ["验证码 123456", false],
+    ["用户正在发送文件", false]
+  ]
+}

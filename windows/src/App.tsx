@@ -1,3 +1,4 @@
+import { VisualUpgrade } from "./settings/Visual";
 import { WeChatImport } from "./wechat-import/WeChatImport";
 import "./styles/index.css";
 import { setInstallationAppearance } from "./appearance";
@@ -733,6 +734,7 @@ export default function App() {
         {settingsEntries.map(entry => detailLayer(entry, entry !== currentDetail))}
       </>}
     </main>
+    {native && hubReady && !snapshot?.initialHistoryChoice && remote?.mode !== "remote" && <VisualUpgrade key={remoteGen} lang={lang} />}
     {(native || mockScenario === "welcome") && snapshot?.initialHistoryChoice && !initialHistoryChosen && <RestoreBackupDialog lang={lang} close={restored => {
       if (restored) resetReader();
     }} initial={{ ready: hubReady, speechDownload: snapshot.firstSpeechModelDownload, finish: async () => {

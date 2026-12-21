@@ -226,7 +226,7 @@ export const settingsWords = (lang: Lang) => {
       queue_unavailable: l("微信消息暂时无法送入待发送队列。", "WeChat messages couldn’t be queued for sending."),
       worker_unavailable: l("微信对话采集未能启动。", "WeChat conversation capture couldn’t start."),
     },
-    screenTextNote: l("读不到文字的应用在本机截图识别，截图只在内存里，识别完就丢掉。", "Recognizes on-screen text locally and discards each screenshot after use."),
+    screenTextNote: l("读不到文字时在本机截图识别。关闭此项不影响关键截图。", "Recognizes text locally. Turning this off does not disable key screenshots."),
     englishOnly: l("只识别英文", "English only"),
     noChineseRecognition: l("没有中文识字", "No Chinese recognition"),
     noRecognizer: l("没有识字语言", "No recognition language"),

@@ -38,7 +38,7 @@ export function focusBlocks(hub: HubDB, date: string, start: number, end: number
     FROM records r LEFT JOIN records c ON c.id=${newestCorrection("r.id")}
     WHERE r.t_start_ms>=? AND r.t_start_ms<? AND (r.t_start_ms>=? OR julianday(r.t_end)>julianday(?))
       AND r.source IN (${sourceList(SKELETON_SOURCES)}) AND (r.t_end IS NOT NULL OR
-        (r.source='mac.screen' AND r.kind='event' AND json_extract(r.context,'$.extra.visual_frame')=1 AND c.id IS NULL))
+        (r.source IN ('mac.screen','windows.screen') AND r.kind='event' AND json_extract(r.context,'$.extra.visual_frame')=1 AND c.id IS NULL))
       AND r.sensitivity<>'private' AND NOT ${privateLineage("c.id")} AND ${eligibleDistillRoot}
     ORDER BY r.t_start_ms,r.id`).iterate(...reviewWindowArgs(start, end));
   const blocks: Block[] = [], open = new Map<string, Block>();
@@ -86,7 +86,7 @@ export function focusBlocks(hub: HubDB, date: string, start: number, end: number
       return { source, app: app && redactString(app).text, ...(name ? { name: redactString(name).text } : {}) };
     }));
     const matched = block.rows.flatMap(row => {
-      if (!row.window || row.source !== "mac.screen") return [];
+      if (!row.window || (row.source !== "mac.screen" && row.source !== "windows.screen")) return [];
       const until = Date.parse(row.t_end!);
       return (frames.get(frameKey(row)) ?? [])
         .filter(f => f.t_start_ms >= row.t_start_ms && f.t_start_ms < until);

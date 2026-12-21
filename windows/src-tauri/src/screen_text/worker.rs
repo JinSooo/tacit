@@ -93,16 +93,17 @@ pub struct OcrGate<'a> {
 /// - UIA confirmed there is no password field, and
 /// - UIA found fewer than `MIN_UIA_CHARS` characters.
 pub fn may_run_ocr(gate: OcrGate<'_>) -> bool {
+    gate.request_allow_ocr && gate.ocr_enabled && gate.chars < MIN_UIA_CHARS && safe_to_capture(gate)
+}
+
+fn safe_to_capture(gate: OcrGate<'_>) -> bool {
     let browser_ready = !policy::is_browser_app(gate.app) || gate.web_tree_loaded;
-    gate.request_allow_ocr
-        && gate.ocr_enabled
-        && !policy::is_remote_display_app(gate.app)
+    !policy::is_remote_display_app(gate.app)
         && gate.uia_available
         && gate.uia_complete
         && browser_ready
         && !(gate.hides_sites && (gate.web_page || policy::is_browser_app(gate.app)))
         && !gate.has_password
-        && gate.chars < MIN_UIA_CHARS
 }
 
 type Sink = Arc<dyn Fn(ReadResult) + Send + Sync>;
@@ -472,6 +473,7 @@ fn run(
     );
     let mut hung_until: HashMap<isize, Instant> = HashMap::new();
 
+    let mut visual = crate::visual::capture::Schedule::default();
     while let Some(request) = mailbox.take() {
         let Some(rules) = load_exclusions(&shared.data_dir).filter(|rules| !rules.blocks_app(&request.app)) else {
             continue;
@@ -545,6 +547,28 @@ fn run(
         let has_password = snapshot.has_password;
         let chars = snapshot.chars;
         let web_page = snapshot.web_page;
+        let gate = OcrGate {
+            app: &request.app,
+            request_allow_ocr: request.allow_ocr,
+            ocr_enabled: shared.ocr_enabled.load(Ordering::SeqCst),
+            uia_available: true,
+            uia_complete,
+            web_tree_loaded,
+            has_password,
+            chars,
+            hides_sites: rules.hides_sites(),
+            web_page,
+        };
+        let wanted = may_run_ocr(gate);
+        // A visual read requires every safety check of OCR, even with rich UIA text.
+        // Visual-only recognition is used for filtering and never enters the text segment.
+        let visual_job = if safe_to_capture(gate)
+            && !request.title.is_empty()
+            && snapshot.text.editable.values().all(|v| v.iter().all(|s| s.trim().is_empty()))
+        {
+            visual.consider(&shared, &request, &rules)
+                .filter(|_| crate::visual::capture::safe_screen(&request, &snapshot.text.lines))
+        } else { None };
         let editable_rects = snapshot.editable_rects;
 
         sink(ReadResult {
@@ -558,23 +582,13 @@ fn run(
             rules: rules.clone(),
         });
 
-        let wanted = may_run_ocr(OcrGate {
-            app: &request.app,
-            request_allow_ocr: request.allow_ocr,
-            ocr_enabled: shared.ocr_enabled.load(Ordering::SeqCst),
-            uia_available: true,
-            uia_complete,
-            web_tree_loaded,
-            has_password,
-            chars,
-            hides_sites: rules.hides_sites(),
-            web_page,
-        });
-        if !wanted {
+        if !wanted && visual_job.is_none() {
             continue;
         }
-        if let Some(downloader) = shared.ocr_models.as_ref() {
-            downloader.ensure_background();
+        if wanted {
+            if let Some(downloader) = shared.ocr_models.as_ref() {
+                downloader.ensure_background();
+            }
         }
 
         let max_side = match executor.call(ExecJob::EnsureOcr, OCR_INIT_TIMEOUT) {
@@ -582,10 +596,12 @@ fn run(
             _ => continue,
         };
 
+        let still_wanted = || (wanted && shared.ocr_enabled.load(Ordering::SeqCst))
+            || visual_job.as_ref().is_some_and(|job| job.current(&shared));
         // Re-check pause, lock, idle, OCR toggle, and foreground AFTER recognizer init and
         // immediately BEFORE taking a screenshot.
         if !allowed() || !recording(&shared, &active)
-            || !shared.ocr_enabled.load(Ordering::SeqCst)
+            || !still_wanted()
             || !still_current(&request, &foreground)
         {
             continue;
@@ -618,12 +634,14 @@ fn run(
         };
 
         if !allowed() || !recording(&shared, &active)
-            || !shared.ocr_enabled.load(Ordering::SeqCst)
+            || !still_wanted()
             || !still_current(&request, &foreground)
         {
             continue;
         }
 
+        let candidate = visual_job.filter(|job| job.current(&shared))
+            .map(|job| (job, shot.clone(), editable_rects.clone()));
         match executor.call(
             ExecJob::Recognize {
                 shot,
@@ -648,11 +666,19 @@ fn run(
                     request.app
                 ));
                 if !allowed() || !recording(&shared, &active)
-                    || !shared.ocr_enabled.load(Ordering::SeqCst)
+                    || (candidate.is_none() && !shared.ocr_enabled.load(Ordering::SeqCst))
                     || !still_current(&request, &foreground)
                 {
                     continue;
                 }
+                if let Some((job, image, fields)) = candidate {
+                    let lines: Vec<_> = outcome.lines.iter()
+                        .flat_map(|l| [l.text.clone(), l.pass1_text.clone()]).collect();
+                    if crate::visual::capture::safe_screen(&request, &lines) {
+                        visual.submit(job, shared.clone(), active.clone(), image, fields);
+                    }
+                }
+                if !wanted || !shared.ocr_enabled.load(Ordering::SeqCst) { continue; }
                 sink(ReadResult {
                     key: request.key.clone(),
                     hwnd: request.hwnd,

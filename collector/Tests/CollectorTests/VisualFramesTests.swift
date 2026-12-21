@@ -132,3 +132,15 @@ private final class VisualStub: URLProtocol, @unchecked Sendable {
     credential: { _ in (0, "synthetic") }, configuration: session)
   #expect(caption == "折线峰值在周三")
 }
+
+@Test func visualFrameDesktopPolicy() throws {
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/visual-frames.json").standardizedFileURL
+  let fixture = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+  let examples = try #require(fixture["descriptions"] as? [[Any]])
+  for example in examples {
+    let text = try #require(example.first as? String)
+    let keep = try #require(example.last as? Bool)
+    #expect((VisualPolicy.description(text) != nil) == keep)
+  }
+}

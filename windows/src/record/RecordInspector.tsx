@@ -1,3 +1,4 @@
+import { VisualPreview } from "../settings/Visual";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon, CaretLeftIcon, NotePencilIcon, XIcon } from "@phosphor-icons/react";
 import { durationText, recordDuration, RecordText } from "../ActivityRecords";
@@ -249,6 +250,7 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
     </header>}
     {deleteConflict && <p className="attention" role="alert">{t.recordChanged}</p>}
     {!error && record === undefined && <Loading lang={lang} label={t.readingRecords} />}
+    {!error && record?.source === "windows.screen" && record.context?.extra?.visual_frame === 1 && <VisualPreview key={record.id} id={record.id} lang={lang} />}
     {error ? <div><p className="attention" role="alert">{marked
       ? (lang === "zh" ? "重点原话已撤下，或暂时无法核对。" : "The marked quote was withdrawn or could not be verified.")
       : requestErrorMessage(error, lang)}</p>
