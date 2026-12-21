@@ -9,7 +9,9 @@ export function timelineWords(lang: Lang) {
     quiet: (count: number) => l(`${count} 段零碎内容`, `${count} minor items`),
     quietHint: (count: number, open: boolean) => open ? l(`收起 ${count} 段零碎内容`, `Collapse ${count} minor items`)
       : l(`展开 ${count} 段零碎内容`, `Expand ${count} minor items`),
-    quietLabel: (start: string, end: string, count: number) => l(`${start}–${end} · ${count} 段零碎内容`, `${start}–${end} · ${count} minor items`),
+    nextDay: l("次日", "Next day"),
+    continued: l("续自昨天", "From yesterday"),
+    parts: (count: number) => l(`${count} 段`, `${count} parts`),
     editHint: l("右键一段可以改写或删除", "Right-click an activity to rewrite or delete it."),
     rewrite: l("改写这段…", "Rewrite this activity…"),
     rewriteTitle: l("改写这段", "Rewrite this activity"),

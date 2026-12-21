@@ -145,12 +145,13 @@ test("activity rows describe the action their disclosure will take and private m
     const toggle = () => setOpen(!open);
     return <><ol>
       <SegmentRow item={item} day={day} lang="zh" open={open} toggle={toggle} />
-      <FoldRow times={["10:00", "10:10"]} count={2} lang="zh" open={open} toggle={toggle} />
+      <FoldRow day={day} count={2} lang="zh" open={open} toggle={toggle} />
     </ol>{privateMark("zh")}</>;
   }
   const view = await render(<Rows />);
   const hints = () => [...view.container.querySelectorAll(".activity-button")].map(row => row.getAttribute("aria-description"));
   try {
+    expect(view.container.querySelector(".activity-fold .activity-time")?.textContent).toBe("");
     expect(hints()).toEqual(["展开原始记录", "展开 2 段零碎内容"]);
     expect(view.container.querySelector(".private-mark")?.getAttribute("title")).toBe("不用于问答和整理，AI 工具也无法读取");
     await click(view.container.querySelector(".activity-button"));

@@ -129,6 +129,7 @@ export interface TimelineItem {
   t_end: string;
   active_seconds: number;
   active_intervals?: { start: string; end: string }[] | null;
+  evidence?: { source: string; at: string }[];
   sources: string[];
   apps?: SourceApp[];
   record_ids?: string[];

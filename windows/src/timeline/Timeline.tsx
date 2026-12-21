@@ -8,7 +8,7 @@ import { DayActivityStrip } from "../DayActivityStrip";
 import { DetailedDay } from "../DetailedDay";
 import { useDeviceNames } from "../deviceNames";
 import type { Lang } from "../i18n";
-import { activityKey, readLocalTimeline, type LocatedItem } from "../localTimeline";
+import { activityKey, readLocalTimeline } from "../localTimeline";
 import type { Route } from "../Sidebar";
 import { MenuItem, MenuSeparator } from "../ui/Menu";
 import { FrontPage } from "../ui/Toolbar";
@@ -24,6 +24,7 @@ import { EmptyDaySteps } from "./EmptyDay";
 import { EditHint } from "../ui/EditHint";
 import { hintWanted } from "../ui/hints";
 import { coversDraft, isOrganizingNow, OrganizeButton, organizeTitle, useOrganize } from "./organize";
+import { readingGroups, type ReadingGroup, type ReadingRow as Row } from "./reading";
 import { clockOn, foldQuiet, matchesActivityDevice, showsProjects } from "./rows";
 import { listed } from "./recovery";
 import { RecoveryDialog, RecoveryNotice, useRecovery } from "./RecordingRecovery";
@@ -48,8 +49,7 @@ interface Props {
   /** Shown once after the recent records were deleted. */ deletedRecords?: number;
 }
 
-type Row = { key: string; item: LocatedItem; draft: boolean };
-type Entry = { key: string; row: Row; dim: boolean } | { key: string; fold: Row[]; open: boolean };
+type Entry = { key: string; row: Row; dim: boolean } | { key: string; fold: Row[]; group?: ReadingGroup; open: boolean };
 
 export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, canManage, focus,
   openTask, openRecord, addNote, openWeek, deletedRecords, place = "timeline" }: Props) {
@@ -104,17 +104,28 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const hasDrafts = rows.some(row => row.draft);
   useEffect(() => { if (loaded) setHadDrafts(hasDrafts); }, [loaded, hasDrafts]);
 
-  const ids = [...new Set(rows.flatMap(({ item }) => item.devices ?? []))];
+  const groups = useMemo(() => {
+    const adjacent = (diary?.adjacent ?? []).map(row => ({ ...row, key: activityKey(row.item, row.item.canonicalDate) }));
+    return readingGroups([...rows, ...adjacent].filter(({ item }) => !actions.hidden(item, item.canonicalDate)), shownDay);
+  }, [rows, diary, actions, shownDay]);
+  const ids = [...new Set(groups.flatMap(group => group.members.flatMap(({ item }) => item.devices ?? [])))];
   const { devices, name: deviceName } = useDeviceNames(ids, lang, !!ready && !offline);
   const visibleDevice = device && devices.includes(device) ? device : undefined;
   const visibleRows = rows.filter(({ item }) => !actions.hidden(item, item.canonicalDate)
     && matchesActivityDevice(item, visibleDevice));
-  const named = showsProjects(visibleRows.map(row => row.item));
-  // Newest first on screen. Folding only looks at neighbours, so it works on the ascending list and is reversed as a whole.
-  const entries = foldQuiet(visibleRows.toReversed(), row => row.item).toReversed().flatMap((row): Entry[] => {
-    if (row.type !== "folded") return [{ key: row.value.key, row: row.value, dim: row.type === "segment" && row.dim }];
-    const key = "fold:" + row.values[0].key, open = openFolds.has(key);
-    return [{ key, fold: row.values, open }, ...open ? row.values.toReversed().map(value => ({ key: value.key, row: value, dim: true })) : []];
+  const filtered = useMemo(() => !visibleDevice ? groups : readingGroups(groups.flatMap(group =>
+    group.members.filter(({ item }) => matchesActivityDevice(item, visibleDevice))), shownDay), [groups, visibleDevice, shownDay]);
+  const named = showsProjects(filtered.flatMap(group => group.members.map(row => row.item)));
+  const midnight = localDayBounds(shownDay)[0];
+  const entries = foldQuiet(filtered, group => group.latest.item).flatMap((entry): Entry[] => {
+    const group = entry.type === "folded" ? undefined : entry.value;
+    if (group && group.members.length === 1 && group.start >= midnight) {
+      return [{ key: group.latest.key, row: group.latest, dim: entry.type === "segment" && entry.dim }];
+    }
+    const fold = entry.type === "folded" ? entry.values.map(value => value.latest) : entry.value.members;
+    const key = (group ? "group:" : "fold:") + shownDay + ":" + fold[0].key;
+    const open = openFolds.has(key);
+    return [{ key, fold, group, open }, ...open ? fold.map(row => ({ key: row.key, row, dim: !group })) : []];
   });
 
   const targetItem = focus?.day === day && focus.segment ? rows.find(({ item }) =>
@@ -192,7 +203,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     const [start, end] = localDayBounds(day);
     return !!await api.latestRecordDay(new Date(start).toISOString(), new Date(end - 1).toISOString());
   }, [day]);
-  const blank = loaded && !rows.length;
+  const blank = loaded && !rows.length && !groups.length;
   const hasRecords = useResource("presence:" + day, readPresence, 20_000, blank && !!ready && !offline, revision).data ?? (rows.length > 0 ? true : undefined);
 
   /** A report about a day covers that day, and today only up to now. */
@@ -203,7 +214,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   let status: ReactNode = null;
   if (error && !loaded) status = <LoadFailed lang={lang} retry={changed} report="timeline_load">{requestErrorMessage(error, lang, offline ? common.unavailableRefresh : common.couldNotFinish)}</LoadFailed>;
   else if (diary?.failed && !diary.reviewed) status = <LoadFailed lang={lang} report="summary" range={dayRange}>{t.lastFailed}</LoadFailed>;
-  else if (rows.length) status = null;
+  else if (rows.length || groups.length) status = null;
   else if (!loaded && !kept.current || blank && hasRecords === undefined && !offline) status = ready ? <Loading lang={lang} label={t.loading} /> : null;
   else if (blank && hasRecords === false && !overview) status = <>
     <p className="timeline-message">{t.empty}</p>
@@ -261,16 +272,12 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       openProject={id => go({ page: "project", id })} openTask={id => openTask(id, changed)} /></ReadingScope> : header()}
     {!detailed && <div key={shownDay} className="timeline-content" data-stale={stale}>
       {entries.length > 0 && <ol className="activities">{entries.map(entry => {
-        if ("fold" in entry) {
-          const from = Math.min(...entry.fold.map(({ item }) => Date.parse(item.t_start)));
-          const to = Math.max(...entry.fold.map(({ item }) => Date.parse(item.t_end) || Date.parse(item.t_start)));
-          return <FoldRow key={entry.key} lang={lang} count={entry.fold.length} open={entry.open} toggle={() => toggleFold(entry.key)}
-            times={[...new Set([clockOn(shownDay, from, lang), clockOn(shownDay, to, lang)])]} />;
-        }
+        if ("fold" in entry) return <FoldRow key={entry.key} lang={lang} day={shownDay} group={entry.group}
+          count={entry.fold.length} open={entry.open} toggle={() => toggleFold(entry.key)} />;
         const { row, dim } = entry, { item, draft } = row, open = expanded?.day === shownDay && expanded.key === row.key;
         const offered = actions.offer(item, item.canonicalDate);
         const story = item.thread_id ? () => openTask(item.thread_id!, changed) : undefined;
-        return <SegmentRow key={row.key} item={item} day={shownDay} draft={draft} dim={dim} lang={lang} open={open}
+        return <SegmentRow compact key={row.key} item={item} day={shownDay} draft={draft} dim={dim} lang={lang} open={open}
           rowRef={row.key === targetItem?.key ? target : undefined} organizing={draft && coversDraft(progress, item.t_start, row.key === newestDraft)}
           project={named ? projects.find(project => project.id === item.project_id)?.name : undefined}
           menu={(offered || story) && <SegmentMenuItems target={offered} story={story} lang={lang} />}

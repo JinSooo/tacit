@@ -6,23 +6,25 @@ import { SourceIcons } from "../SourceIcons";
 import { useContextMenu } from "../ui/Menu";
 import { FrontPage } from "../ui/Toolbar";
 import { words } from "../words";
-import { listedText, segmentTimes } from "./rows";
+import { localDayBounds } from "../dates";
+import { lastActivity, type ReadingGroup } from "./reading";
+import { clockOn, listedText, readingTimes, segmentTimes } from "./rows";
 import { timelineWords } from "./words";
 
 /** Start above end, the digits aligned at the left so that a time is found by scanning down the edge. */
 export function TimeColumn({ times, children }: { times: string[]; children?: ReactNode }) {
-  return <span className="activity-time">{times.map(time => <span key={time}>{time}</span>)}{children}</span>;
+  return <span className="activity-time">{times.map((time, index) => <span key={index}>{time}</span>)}{children}</span>;
 }
 
 export const InlineRecordingLabel = createContext<((label?: string) => void) | undefined>(undefined);
 
-export function SegmentRow({ item, day, lang, draft = false, dim = false, organizing = false, open, project, toggle, menu, hint, children, rowRef, title, description }: {
+export function SegmentRow({ item, day, lang, draft = false, dim = false, organizing = false, open, project, toggle, menu, hint, children, rowRef, title, description, compact = false }: {
   item: TimelineItem; day: string; lang: Lang; draft?: boolean; dim?: boolean; organizing?: boolean; open: boolean; project?: string;
   toggle: () => void; children?: ReactNode; rowRef?: Ref<HTMLButtonElement>; hint?: ReactNode;
   /** Items of the right-click menu. Left out where the segment cannot be changed. */
   menu?: ReactNode;
   /** The same text with the searched words marked. */
-  title?: ReactNode; description?: ReactNode;
+  title?: ReactNode; description?: ReactNode; compact?: boolean;
 }) {
   const listed = listedText(item, draft, lang);
   const context = useContextMenu(listed.title);
@@ -44,7 +46,7 @@ export function SegmentRow({ item, day, lang, draft = false, dim = false, organi
     <button ref={rowRef} type="button" className="activity-button" aria-expanded={open} onClick={toggle}
       aria-description={open ? words(lang).collapseOriginalRecords : words(lang).expandOriginalRecords}
       onContextMenu={event => { if (menu) context.open(event, menu); }}>
-      <TimeColumn times={segmentTimes(item, day, lang)} />
+      <TimeColumn times={compact ? readingTimes(Date.parse(item.t_start), lastActivity(item), lang) : segmentTimes(item, day, lang)} />
       <span className="activity-text">
         <span className="activity-head">
           <span className="activity-title ink-text">
@@ -74,16 +76,25 @@ export function SegmentRow({ item, day, lang, draft = false, dim = false, organi
   </li>;
 }
 
-/** Adjacent segments without a result, folded into one line. */
-export function FoldRow({ times, count, lang, open, toggle }: {
-  times: string[]; count: number; lang: Lang; open: boolean; toggle: () => void;
+/** The disclosure is only a preview. Record actions stay on the original segments. */
+export function FoldRow({ group, day, count, lang, open, toggle }: {
+  group?: ReadingGroup; day: string; count: number; lang: Lang; open: boolean; toggle: () => void;
 }) {
   const t = timelineWords(lang);
-  return <li className="activity activity-fold" data-expanded={open}>
+  const continued = !!group && group.start < localDayBounds(day)[0];
+  const preview = group && listedText(group.latest.item, group.latest.draft, lang);
+  const times = !group ? [] : continued ? [clockOn(day, group.lastActivity, lang)] : readingTimes(group.start, group.lastActivity, lang);
+  return <li className={group ? "activity activity-group" : "activity activity-fold"} data-expanded={open} data-continued={continued}>
     <button type="button" className="activity-button" aria-expanded={open}
-      aria-description={t.quietHint(count, open)} aria-label={t.quietLabel(times[0] ?? "", times[1] ?? times[0] ?? "", count)} onClick={toggle}>
+      aria-description={group ? undefined : t.quietHint(count, open)} onClick={toggle}>
       <TimeColumn times={times} />
-      <span className="activity-text">{t.quiet(count)}</span>
+      <span className="activity-text">{preview ? <>
+        <span className="activity-head">
+          <span className="activity-title">{preview.title}</span>
+          <span className="activity-meta">{continued ? t.continued : t.parts(count)}</span>
+        </span>
+        {!continued && !open && preview.description && <span className="activity-description">{preview.description}</span>}
+      </> : t.quiet(count)}</span>
       <CaretDownIcon className="activity-caret" size={12} aria-hidden />
     </button>
     <i className="activity-dot" aria-hidden />

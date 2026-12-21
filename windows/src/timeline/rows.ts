@@ -1,6 +1,7 @@
 import type { TimelineItem } from "../backendTypes";
-import { localDayBounds } from "../dates";
+import { localDayBounds, toDayKey } from "../dates";
 import { formatTime, type Lang } from "../i18n";
+import { timelineWords } from "./words";
 import { words } from "../words";
 
 export type DisplayRow<T> =
@@ -10,9 +11,9 @@ export type DisplayRow<T> =
 
 /**
  * Two or more adjacent segments without a result fold into one line, a single one is only dimmed, and a block of time
- * spent in one app never folds (`schema/fixtures/timeline-quiet-focus.json`). Earliest first, in and out.
+ * spent in one app never folds (`schema/fixtures/timeline-quiet-focus.json`). Keep the reading order supplied by the caller.
  */
-export function foldQuiet<T>(values: readonly T[], item: (value: T) => Pick<TimelineItem, "t_start" | "quiet" | "kind">): DisplayRow<T>[] {
+export function foldQuiet<T>(values: readonly T[], item: (value: T) => Pick<TimelineItem, "quiet" | "kind">): DisplayRow<T>[] {
   const rows: DisplayRow<T>[] = [];
   let run: T[] = [];
   function flush() {
@@ -20,7 +21,7 @@ export function foldQuiet<T>(values: readonly T[], item: (value: T) => Pick<Time
     else if (run.length) rows.push({ type: "folded", values: run });
     run = [];
   }
-  for (const value of values.toSorted((a, b) => Date.parse(item(a).t_start) - Date.parse(item(b).t_start))) {
+  for (const value of values) {
     const { kind, quiet } = item(value);
     if (kind === "focus") { flush(); rows.push({ type: "focus", value }); }
     else if (quiet) run.push(value);
@@ -46,6 +47,14 @@ export function segmentTimes(item: Pick<TimelineItem, "t_start" | "t_end" | "act
   if (!(item.active_seconds > 0) || !(end > start)) return [from];
   const to = clockOn(day, end, lang);
   return to === from ? [from] : [from, to];
+}
+
+/** The compact reader shows the last activity, even if it was a late reply. */
+export function readingTimes(start: number, last: number, lang: Lang) {
+  const day = toDayKey(new Date(start));
+  const from = clockOn(day, start, lang), to = clockOn(day, last, lang);
+  if (last > localDayBounds(day)[1]) return [from, timelineWords(lang).nextDay, to];
+  return from === to ? [from] : [from, to];
 }
 
 const untitled = "一场对话";

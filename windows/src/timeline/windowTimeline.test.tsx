@@ -152,6 +152,38 @@ async function register() {
     } finally { await view.unmount(); preview.mockRestore(); remove.mockRestore(); reads.mockRestore(); }
   });
 
+  test("a continued AI thread opens in chronological order on both days", async () => {
+    localStorage.clear();
+    const today = toDayKey(), yesterday = shiftDay(today, -1);
+    const part = (date: string, title: string, start: string, end: string) => ({
+      ...item(date, title), sources: ["codex.session"], thread_id: "garden",
+      t_start: date + "T" + start + ":00", t_end: date + "T" + end + ":00",
+      record_ids: [title], description: "Long details about the seed packets.",
+    });
+    const before = part(yesterday, "Count the packets", "23:40", "23:59");
+    const after = part(today, "Inventory complete", "00:01", "00:15");
+    const read = spyOn(api, "day").mockImplementation(async date => ({ date,
+      detail: { items: date === today ? [after] : date === yesterday ? [before] : [] } }));
+    const view = await render(<App />);
+    try {
+      await settle();
+      const rows = () => [...view.container.querySelectorAll(".timeline-content .activity-button")];
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0].textContent).toContain("From yesterday");
+      expect(rows()[0].textContent).toContain(after.title);
+      expect(rows()[0].textContent).not.toContain(after.description);
+      await click(rows()[0]);
+      expect(rows().slice(1).map(button => button.querySelector(".activity-title")?.textContent)).toEqual([before.title, after.title]);
+      await click(rows()[0]);
+      expect(rows()).toHaveLength(1);
+      await click(view.container.querySelector('button[aria-label="Previous day"]'));
+      await settle();
+      expect(rows()[0].textContent).toContain("2 parts");
+      expect(rows()[0].textContent).toContain("Next day");
+      expect(rows()[0].textContent).toContain(after.description);
+    } finally { read.mockRestore(); await view.unmount(); }
+  });
+
   test("Ctrl+R updates a failed empty reviewed day in place", async () => {
     const day = toDayKey();
     const [start, end] = localDayBounds(day);

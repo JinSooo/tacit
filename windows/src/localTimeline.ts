@@ -157,15 +157,27 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
   const drafts = await draftReader(pages, now, options);
   signal?.throwIfAborted();
   const rows = new Map<string, { item: LocatedItem; draft: boolean }>();
+  // Reuse the adjacent pages already fetched for timezone conversion. Never include
+  // their rows in the overview, activity strip, chapters or organize requests.
+  const adjacent = new Map<string, { item: LocatedItem; draft: boolean }>();
+  const previous = localDayBounds(shiftDay(day, -1))[0], following = localDayBounds(shiftDay(day, 1))[1];
+  function keepAdjacent(item: TimelineItem, date: string, draft: boolean) {
+    const at = Date.parse(item.t_start);
+    if (!(previous <= at && at < following)) return;
+    const key = activityKey(item, date);
+    if (!adjacent.has(key)) adjacent.set(key, { item: { ...item, canonicalDate: date }, draft });
+  }
   const freshDraftDays = new Set<string>();
   for (const page of pages) {
-    for (const item of publishedItems(page).filter(belongs)) {
+    for (const item of publishedItems(page)) {
+      if (!belongs(item)) { keepAdjacent(item, page.date, false); continue; }
       const key = activityKey(item, page.date);
       if (!rows.has(key)) rows.set(key, { item: { ...item, canonicalDate: page.date }, draft: false });
     }
   }
   for (const page of pages) {
-    for (const item of drafts(page).filter(belongs)) {
+    for (const item of drafts(page)) {
+      if (!belongs(item)) { keepAdjacent(item, page.date, true); continue; }
       const key = activityKey(item, page.date);
       if (rows.has(key)) continue;
       rows.set(key, { item: { ...item, canonicalDate: page.date }, draft: true });
@@ -193,6 +205,7 @@ export async function readLocalTimeline(day: string, options: DayReadOptions) {
   const overviewVisible = now >= end || wholeDay?.detail?.overview_closed === true;
   return {
     rows: ordered.reverse(),
+    adjacent: [...adjacent.values()],
     overview: overviewVisible ? wholeDay?.detail?.summary : undefined,
     overviewLines: overviewVisible && !wholeDay ? overviewLines(polished) : [],
     cutoff: cutoff && Number.isFinite(Date.parse(cutoff)) ? cutoff : undefined,
