@@ -1,0 +1,134 @@
+import AppKit
+import CryptoKit
+import Foundation
+import Testing
+import CollectorCore
+@testable import Collector
+
+@Test func visualFrameFirstUseAndUpgradeRespectPriorChoices() throws {
+  let name = UUID().uuidString
+  let prefs = try #require(UserDefaults(suiteName: name))
+  defer { prefs.removePersistentDomain(forName: name) }
+  VisualOptions.prepare(firstUse: false, defaults: prefs)
+  #expect(prefs.object(forKey: VisualOptions.saveKey) == nil)
+  #expect(!VisualOptions(prefs).save && !VisualOptions(prefs).cloud)
+  VisualOptions.prepare(firstUse: true, defaults: prefs)
+  #expect(VisualOptions(prefs).save && !VisualOptions(prefs).cloud && VisualOptions(prefs).days == 30)
+  prefs.set(false, forKey: VisualOptions.saveKey)
+  prefs.set(12, forKey: VisualOptions.daysKey)
+  VisualOptions.prepare(firstUse: true, defaults: prefs)
+  #expect(!VisualOptions(prefs).save && VisualOptions(prefs).days == 12)
+  prefs.removeObject(forKey: VisualOptions.saveKey)
+  prefs.set(true, forKey: VisualOptions.cloudKey)
+  VisualOptions.prepare(firstUse: false, defaults: prefs)
+  #expect(!VisualOptions(prefs).save && VisualOptions(prefs).cloud)
+  #expect(prefs.object(forKey: VisualOptions.saveKey) as? Bool == false)
+}
+
+@Test func visualFrameLocalAndCloudConsentAreIndependent() throws {
+  let name = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: name))
+  defer { defaults.removePersistentDomain(forName: name) }
+  let off = VisualOptions(defaults)
+  #expect(!off.cloud && !off.save && off.days == 30)
+  defaults.set(true, forKey: VisualOptions.saveKey)
+  #expect(!VisualOptions(defaults).cloud)
+  defaults.set(false, forKey: VisualOptions.saveKey)
+  defaults.set(true, forKey: VisualOptions.cloudKey)
+  defaults.set(0, forKey: VisualOptions.daysKey)
+  let online = VisualOptions(defaults)
+  #expect(online.cloud && !online.save && online.days == 0)
+}
+
+@Test func visualFrameEncryptedRoundTripAndRetention() throws {
+  let fm = FileManager.default
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  let store = FrameVault(root: root, key: { key })
+  let id = ULID.make(), other = ULID.make()
+  let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 12, pixelsHigh: 12,
+      bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB,
+      bytesPerRow: 0, bitsPerPixel: 0))
+  let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+  try store.write(jpeg, id: id)
+  let file = try store.file(id)
+  #expect(try Data(contentsOf: file) != jpeg)
+  #expect(try store.read(id, days: 30) == jpeg)
+  #expect(throws: (any Error).self) { try store.file("../other") }
+  try fm.copyItem(at: file, to: store.file(other))
+  #expect(throws: (any Error).self) { try store.read(other, days: 30) }
+  let future = Date().addingTimeInterval(31 * 86400)
+  try store.purge(days: 0, now: future)
+  #expect(try store.read(id, days: 0, now: future) == jpeg)
+  try store.purge(days: 30, now: future)
+  #expect(!fm.fileExists(atPath: file.path))
+  try store.write(jpeg, id: id)
+  try store.purge(days: 0, all: true)
+  #expect(!fm.fileExists(atPath: file.path))
+}
+
+@Test func visualFrameSecretsAndRepetitions() {
+  #expect(!VisualPolicy.safe("-----BEGIN PRIVATE KEY-----"))
+  #expect(!VisualPolicy.safe("登录验证码"))
+  #expect(!VisualPolicy.safe("sk-" + String(repeating: "x", count: 32)))
+  #expect(VisualPolicy.description("无图表趋势、选中项或错误状态。") == nil)
+  #expect(VisualPolicy.description("折线峰值在周三") != nil)
+  #expect(VisualPolicy.description("三栏界面，左侧为会话列表，底部有输入框。") == nil)
+  #expect(VisualPolicy.description("The sidebar is on the left and the input box is at the bottom.") == nil)
+  #expect(VisualPolicy.description("左侧边栏选中月报，右侧图表显示用量上升。") != nil)
+  #expect(VisualPolicy.description("The input field at the top shows an error.") != nil)
+  #expect(!VisualPolicy.changed([8,8,8], [8,9,8]))
+  #expect(VisualPolicy.changed([8,8,8], [20,20,8]))
+}
+
+@Test func visualFrameOnlyUsesBoundMiniMaxAccount() throws {
+  func config(_ base: String, _ bindings: String = "") -> Data {
+    Data("""
+    {"tiers":{"minute":{"provider":"openai-compatible","base_url":"\(base)","model":"MiniMax-M3.1-Flash"}}\(bindings)}
+    """.utf8)
+  }
+  let daily = Data(String(decoding: config(MiniMaxVision.base), as: UTF8.self)
+    .replacingOccurrences(of: "minute", with: "day").utf8)
+  #expect(try MiniMaxVision.account(daily) == "provider:openai-compatible")
+  #expect(try MiniMaxVision.account(config(MiniMaxVision.base)) == "provider:openai-compatible")
+  #expect(throws: (any Error).self) { try MiniMaxVision.account(config("https://example.org/v1")) }
+  #expect(throws: (any Error).self) { try MiniMaxVision.account(config(MiniMaxVision.base, ",\"bindings\":[]")) }
+}
+
+private final class VisualStub: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func startLoading() {
+    let url = request.url!
+    #expect(url.absoluteString == "https://api.minimax.cn/v1/chat/completions")
+    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic")
+    #expect(request.httpMethod == "POST")
+    let data = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"折线峰值在周三"}}]}"#.utf8)
+    client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+    client?.urlProtocol(self, didLoad: data)
+    client?.urlProtocolDidFinishLoading(self)
+  }
+  override func stopLoading() {}
+}
+
+@Test func visualFrameCloudChecksConsentAgainAfterCredentialLookup() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let config = #"{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://api.minimax.cn/v1","model":"MiniMax-M3.1-Flash"}}}"#
+  try Data(config.utf8).write(to: root.appendingPathComponent("models.json"))
+  let session = URLSessionConfiguration.ephemeral
+  session.protocolClasses = [VisualStub.self]
+  let fixture = Data("synthetic".utf8)
+  var allowed = true
+  await #expect(throws: CancellationError.self) {
+    try await MiniMaxVision.describe(fixture, root: root, allowed: { allowed }, credential: { _ in
+      allowed = false
+      return (0, "synthetic")
+    }, configuration: session)
+  }
+  let caption = try await MiniMaxVision.describe(fixture, root: root, allowed: { true },
+    credential: { _ in (0, "synthetic") }, configuration: session)
+  #expect(caption == "折线峰值在周三")
+}

@@ -607,6 +607,9 @@ struct AdvancedSettingsView: View {
           Button(L10n.Settings.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([Config.load().dataDir]) }
         }
       }
+      if let app = store.controls as? AppDelegate {
+        VisualRetentionSettings(app: app, local: store.api.currentBinding.map { $0.remote == nil } == true)
+      }
       Section(L10n.text(zh: "服务与诊断", en: "Services and diagnostics")) {
         SettingsLinkRow(title: L10n.Settings.backgroundService) { store.path.append(.settings(.backend)) }
         SettingsLinkRow(title: L10n.Settings.runLog) { store.path.append(.runtime) }

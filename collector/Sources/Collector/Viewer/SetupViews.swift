@@ -182,6 +182,9 @@ struct AgentSettingsView: View {
           SettingsMessage(text: RemoteBackendSettingsModel.modelsNotice, warning: false)
         }
       }
+      if let app = store.controls as? AppDelegate, store.api.currentBinding.map({ $0.remote == nil }) == true {
+        VisionModelSettings(root: app.config.dataDir)
+      }
       Section {
         if !store.canManageBackend {
           SettingsMessage(text: L10n.Settings.agentDirectNotice, warning: false)

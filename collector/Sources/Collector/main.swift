@@ -398,6 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     send: { [weak self] in self?.hub.enqueue($0) })
   let ax = AXReader()
   let ocr = OCRReader()
+  let visualCapture = VisualCapture()
   let captureQueue = DispatchQueue(label: "tacit.capture", qos: .utility)
 
   var statusItem: NSStatusItem?
@@ -452,7 +453,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private let lifecycleLock = NSLock()
   private var terminatingFlag = false
   private var captureInFlight = false
-  private var isTerminating: Bool { lifecycleLock.withLock { terminatingFlag } }
+  var isTerminating: Bool { lifecycleLock.withLock { terminatingFlag } }
   var pausedUntil: Date?
   /// The tacit command may end a pause it started. One the user started is theirs to end.
   private(set) var pausedByCommand = false
@@ -783,6 +784,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   func tick() {
+    visualCapture.maintain(root: config.dataDir)
     guard !terminating else { return }
     let cpu = CPUMeter.now(); defer { CPUMeter.add("screen.tick", since: cpu) }
     // 微信对话不依赖屏幕文字：只要开着、没锁屏就读正打开的聊天，微信不在最前面时也读。
@@ -847,6 +849,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       let key = o.key
       // A screenshot can capture a newly selected tab or a background tab title.
       let allowOCR = !exclusions.hidesSites || (snap?.url == nil && snap?.hasWebArea == false)
+      if keepText, allowOCR, let snap, let frame = snap.frame, !snap.truncated,
+         snap.editable.values.allSatisfy({ $0.isEmpty }), !window.isEmpty {
+        visualCapture.consider(self, pid: pid, observation: o, frame: frame, exclusions: exclusions)
+      }
       if ocrOn, keepText, allowOCR, let segmentID = segmenter.currentID, (snap?.chars ?? 0) < 80, ocrSchedule.due(key, now: now), ocr.granted {
         ocrSchedule.started(key, now: now)
         ocr.recognizeLines(pid: pid, frame: snap?.frame) { [self] found, size, ms, _ in
@@ -1308,11 +1314,17 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-icon"), i + 1 < Comman
 }
 
 @MainActor private func initializeAppPreferences(_ config: Config) {
-  let priorFiles = Set((try? FileManager.default.contentsOfDirectory(atPath: config.dataDir.path)) ?? [])
+  let listing: [String]?
+  do { listing = try FileManager.default.contentsOfDirectory(atPath: config.dataDir.path) }
+  catch CocoaError.fileReadNoSuchFile { listing = [] } // Source install before the hub creates its directory.
+  catch { listing = nil } // Cannot distinguish an upgrade from a new installation.
+  let priorFiles = Set(listing ?? [])
   let priorDefaults = Bundle.main.bundleIdentifier.flatMap { UserDefaults.standard.persistentDomain(forName: $0) } ?? [:]
   let existing = LanguagePreference.hasExistingInstallation(fileNames: priorFiles, defaultsKeys: Set(priorDefaults.keys))
   let defaults = UserDefaults.standard
   let initialized = defaults.object(forKey: LanguagePreference.defaultsKey) != nil
+  let fresh = listing != nil && !existing && !initialized && priorFiles.isDisjoint(with: ["app-setup.json", "collector-status.json", "visual-frames"])
+  VisualOptions.prepare(firstUse: fresh, defaults: defaults)
   let saved = defaults.string(forKey: ViewerAppearance.preferenceKey)
   if saved == nil, ViewerAppearance.initial(saved: saved, existing: existing || initialized) == .light {
     defaults.set(ViewerAppearance.light.rawValue, forKey: ViewerAppearance.preferenceKey)

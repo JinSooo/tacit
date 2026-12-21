@@ -328,6 +328,11 @@ struct RecordInspector: View {
       Text(title).font(.system(size: TextSize.scaled(docked ? TextSize.title : TextSize.heading, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
         .lineSpacing(TextSize.scaled(docked ? 2 : 4, readingScale))
         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+      if r.source == "mac.screen", r.kind == "event",
+         case .object(let extra) = r.context?["extra"], extra["visual_frame"] == .number(1),
+         let app = store.controls as? AppDelegate, let route = store.api.currentBinding, route.remote == nil {
+        FramePreview(root: app.config.dataDir, recordID: r.id).id(r.id)
+      }
       HStack(spacing: 8) {
         SourceGlyph(record: r, size: 20, readingScale: readingScale).accessibilityHidden(true)
         // 没有标题的录音，题目写的就是来源。

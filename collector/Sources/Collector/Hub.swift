@@ -307,7 +307,15 @@ final class HubClient: @unchecked Sendable {
         }
         // 明确拒收只记数量，不把中枢返回的正文写入日志。
         let bad = receipt.rejected.count
-        if bad > 0 { NSLog("tacit: hub 拒收 %d 条", bad) }
+        if bad > 0 {
+          NSLog("tacit: hub 拒收 %d 条", bad)
+          for rejection in receipt.rejected {
+            let record = records[rejection.index]
+            if record.source == "mac.screen", record.context?.extra?["visual_frame"] == .integer(1) {
+              try FrameVault(root: config.dataDir).remove(record.id)
+            }
+          }
+        }
         finish(on: route, error: nil, done: (delivery.route, Set(records.map(\.id)), records.count - bad, bad),
                trace: delivery.trace, receipt: receipt)
       } catch DeviceClientError.hubBusy, DeviceClientError.operationError(_, 503, _), DeviceClientError.plaintextError(503, _) {

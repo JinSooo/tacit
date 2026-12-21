@@ -185,6 +185,7 @@ export class HubDB {
   private correctionsByTargetStmt?: DatabaseTypes.Statement<[string, string], Row>;
   private screenEndStmt?: DatabaseTypes.Statement<[string, number], { ms: number }>;
   private hasCutSchema = true;
+  private readonly visualFrameDirectory?: string;
   private readonly screenTextClock: () => number;
   constructor(file: string, key: string, { frozen = false, screenTextClock = Date.now, ...options }: {
     fileMustExist?: boolean; frozen?: boolean; screenTextClock?: () => number;
@@ -193,6 +194,7 @@ export class HubDB {
     if (!key) throw new Error("数据库密钥不能为空");
     if (!frozen && basename(file).toLowerCase() === "history.db") {
       const dir = dirname(file);
+      this.visualFrameDirectory = join(dir, "visual-frames");
       recoverHistoryRestore(dir);
       this.releaseHistoryAccess = acquireHistoryAccess(dir);
     }
@@ -913,6 +915,15 @@ export class HubDB {
         const remaining = privateRoots.has(id) ? this.effective(id) : null;
         if (remaining && remaining.sensitivity !== "private") this.withdrawHistoryPrivacy(id, remaining);
         else store.correctRecord(id);
+      }
+      // Images never enter the history DB or a projection. Refuse to acknowledge
+      // deletion if the corresponding local ciphertext could not be removed.
+      if (this.visualFrameDirectory) for (const row of rows) {
+        if (row.source !== "mac.screen" || row.kind !== "event" || !/^[0-9A-HJKMNP-TV-Z]{26}$/.test(row.id)) continue;
+        if (decode(row).context?.extra?.visual_frame !== 1) continue;
+        const dir = this.visualFrameDirectory;
+        if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("invalid_frame_directory");
+        removeFile(join(dir, row.id + ".frame"), { force: true });
       }
       receiptWritten(this.db);
       return rows.length;

@@ -41,7 +41,7 @@ final class OCRReader {
   }
 
   /// 截当前桌面上的一个窗口，返回图和窗口在屏幕上的位置。
-  func capture(pid: pid_t, frame: CGRect?, windowRank: ((String) -> Int?)? = nil) async throws -> (image: CGImage, window: CGRect)? {
+  func capture(pid: pid_t, frame: CGRect?, requiredWindow: CGWindowID? = nil, windowRank: ((String) -> Int?)? = nil) async throws -> (image: CGImage, window: CGRect)? {
     try Task.checkCancellation()
     let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
     let candidates = content.windows.filter { $0.owningApplication?.processID == pid && $0.windowLayer == 0 && $0.frame.width > 80 }
@@ -52,6 +52,9 @@ final class OCRReader {
     }
     let ranked = candidates.compactMap { w in (windowRank ?? { _ in 0 })(w.title ?? "").map { (window: w, rank: $0) } }
     guard let win = ranked.min(by: { ($0.rank, distance($0.window)) < ($1.rank, distance($1.window)) })?.window else { return nil }
+    if let requiredWindow {
+      guard win.windowID == requiredWindow, distance(win) < 6 else { return nil }
+    }
     let filter = SCContentFilter(desktopIndependentWindow: win)
     let cfg = SCStreamConfiguration()
     let scale = min(maxScale, 3000 / max(win.frame.width, 1))

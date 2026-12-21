@@ -123,8 +123,8 @@ public extension L10n {
     // MARK: - Sources and recording
 
     public static var viewDetails: String { L10n.text(zh: "查看详情", en: "View details") }
-    public static var screenSourceNote: String { L10n.text(zh: "正在用的窗口：应用、标题、网址，以及窗口里新出现的文字。", en: "Records the app, title, URL, and new text in the active window.") }
-    public static var screenTextSourceNote: String { L10n.text(zh: "读不到文字的应用在本机截图识别，截图只在内存里，识别完就丢掉。", en: "Recognizes on-screen text locally and discards each screenshot after use.") }
+    public static var screenSourceNote: String { L10n.text(zh: "记录前台应用、标题、网址和新文字。关键截图在“数据与维护”中管理。", en: "Records the active app, title, URL and new text. Manage key screenshots in Data and maintenance.") }
+    public static var screenTextSourceNote: String { L10n.text(zh: "读不到文字时在本机截图识别。关闭此项不影响关键截图。", en: "Recognizes text locally. Turning this off does not disable key screenshots.") }
     public static var wechatSourceNote: String { L10n.text(zh: "记下微信里正打开的聊天，切到别的应用时也尽量记；没点开的聊天不记。", en: "Records the conversation open in WeChat and, when possible, messages that arrive while you use other apps. Conversations you haven’t opened are not recorded.") }
     public static var aiSessionSourceNote: String { L10n.text(zh: "记录 AI 会话里你说的话和 AI 工具的最终回复。", en: "Records your messages and the AI tool’s final replies.") }
     public static var browserSourceNote: String { L10n.text(zh: "Chrome、Arc、Safari 等浏览器的访问记录。", en: "Records visits in Chrome, Arc, Safari, and other supported browsers.") }

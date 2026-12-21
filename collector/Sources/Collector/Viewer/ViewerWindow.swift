@@ -44,7 +44,14 @@ private final class ReaderWindow: NSWindow {
     rebuildMenu()
     window?.makeKeyAndOrderFront(nil)
     NSApp.activate()
-    if let window { WindowVisibility.update(window) }
+    if let window {
+      WindowVisibility.update(window)
+      if window.attachedSheet == nil, let app = store.controls as? AppDelegate,
+         app.enabled("screen"), store.api.currentBinding.map({ $0.remote == nil }) == true,
+         UserDefaults.standard.object(forKey: VisualOptions.saveKey) == nil {
+        VisualRetentionSettings.askBeforeUpgradeStorage(on: window)
+      }
+    }
   }
 
   func rebuildMenu() {
