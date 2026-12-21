@@ -4287,7 +4287,7 @@ dependencies = [
 
 [[package]]
 name = "tacit"
-version = "0.5.3"
+version = "0.5.4"
 dependencies = [
  "aes-gcm",
  "auto-launch",
