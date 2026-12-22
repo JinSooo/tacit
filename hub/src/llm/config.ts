@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { fullSync, publishPrivateFile, removeFile, replaceFile, syncDirectory } from "../file-operations.ts";
 import { hubModeOf, type HubMode } from "../hub-json.ts";
 import { defaultSecretStore, providerAccount, secretBackendOf } from "../secrets/index.ts";
-import { ModelDirectorySyncError, validateBindings, type ModelFile, type KeySlot } from "./credentials.ts";
+import { ModelDirectorySyncError, validateBindings, type ModelFile, type Tiers, type KeySlot } from "./credentials.ts";
 
 const defaultTiers = (provider: "claude-cli" | "codex-cli") =>
   Object.fromEntries(TIERS.map(tier => [tier, { provider, model: DEFAULT_MODELS[provider]![tier] }])) as Record<Tier, ModelConfig>;
@@ -87,11 +87,12 @@ export function validateTier(item: unknown, prefix: string, opts?: ModelModeOpti
   return { provider: item.provider as Provider, model: item.model, ...(item.base_url === undefined ? {} : { base_url: item.base_url as string }), ...(item.reasoning_effort === undefined ? {} : { reasoning_effort: item.reasoning_effort as ReasoningEffort }) };
 }
 
-/** 校验整份 tiers：三档都要有，不接受未知档位。 */
-export function validateTiers(value: unknown, prefix = "tiers", opts?: ModelModeOptions): Record<Tier, ModelConfig> {
+/** 校验整份 tiers：三个文字任务必填，本机可另存识图配置。识图不参与文字整理调度。 */
+export function validateTiers(value: unknown, prefix = "tiers", opts?: ModelModeOptions): Tiers {
   if (!object(value)) throw new ModelConfigError(`${prefix} 必须是对象`);
-  if (Object.keys(value).some(k => !TIERS.includes(k as Tier))) throw new ModelConfigError(`${prefix} 含未知档位`);
-  const result = {} as Record<Tier, ModelConfig>;
+  if (Object.keys(value).some(k => !TIERS.includes(k as Tier) && (k !== "vision" || resolveMode(opts) === "server"))) throw new ModelConfigError(`${prefix} 含未知档位`);
+  const result = {} as Tiers;
+  if ("vision" in value) result.vision = validateTier(value.vision, `${prefix}.vision`, opts);
   for (const tier of TIERS) result[tier] = validateTier(value[tier], `${prefix}.${tier}`, opts);
   return result;
 }
@@ -110,7 +111,8 @@ function parseModelsFile(source: string, opts?: ModelModeOptions): ModelFile {
 }
 
 export async function loadConfig(dataDir: string, opts?: ModelModeOptions): Promise<Record<Tier, ModelConfig>> {
-  return (await loadModelFile(dataDir, opts)).tiers;
+  const { vision, ...text } = (await loadModelFile(dataDir, opts)).tiers;
+  return text;
 }
 
 export async function loadModelFile(dataDir: string, opts?: ModelModeOptions): Promise<ModelFile> {
@@ -136,7 +138,8 @@ export function loadConfigSync(dataDir: string, opts?: ModelModeOptions): Record
     if (mode === "server") throw new ModelConfigError(SERVER_NO_MODELS_ERROR);
     return structuredClone(DEFAULT_TIERS);
   }
-  return parseModelsFile(source, { mode }).tiers;
+  const { vision, ...text } = parseModelsFile(source, { mode }).tiers;
+  return text;
 }
 
 export function inspectModelConfig(dataDir: string, opts?: ModelModeOptions): { ok: true; tiers: Record<Tier, ModelConfig> } | { ok: false; error: string } {

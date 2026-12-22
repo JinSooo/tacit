@@ -1,15 +1,15 @@
 import type { Lang } from "../i18n";
-import type { ModelSettings, Tier } from "../settingsTypes";
+import type { ModelSettings, ModelTask } from "../settingsTypes";
 import { settingsWords } from "../words";
 
 export function modelWords(lang: Lang) {
   const { l } = settingsWords(lang);
   return {
-    summarize: l("整理记录", "Summarize records"),
-    models: l("整理用的模型", "Summary model"),
+    summarize: l("AI 处理", "AI processing"),
+    models: l("AI 模型", "AI models"),
     change: l("更换服务…", "Change service…"),
     tasks: l("按任务设置模型", "Models by task"),
-    schedule: l("整理时间与用量", "Schedule and usage"),
+    schedule: l("处理时间与用量", "Schedule and usage"),
     model: l("模型", "Model"),
     modelDirect: l("修改远端后台的模型设置需要直连。", "Connect directly to change model settings on the remote background service."),
     agentDirect: l("连接 AI 工具需要直连远端后台。", "Connect directly to the remote background service to manage AI tools."),
@@ -36,15 +36,16 @@ export function modelWords(lang: Lang) {
   };
 }
 
-export function taskName(tier: Tier, lang: Lang, info?: ModelSettings) {
-  return lang === "zh" ? info?.tier_info?.[tier]?.label ?? { minute: "实时整理", hour: "每小时汇总", day: "每日时间线" }[tier]
-    : { minute: "Live", hour: "Hourly roundup", day: "Daily timeline" }[tier];
+export function taskName(tier: ModelTask, lang: Lang, info?: ModelSettings) {
+  return lang === "zh" ? info?.tier_info?.[tier]?.label ?? { minute: "实时整理", hour: "每小时汇总", day: "每日时间线", vision: "图片理解" }[tier]
+    : { minute: "Live", hour: "Hourly roundup", day: "Daily timeline", vision: "Image understanding" }[tier];
 }
 
-export function taskDescription(tier: Tier, lang: Lang, info: ModelSettings) {
+export function taskDescription(tier: ModelTask, lang: Lang, info: ModelSettings) {
   return lang === "zh" ? info.tier_info?.[tier]?.description : {
     minute: "Groups new records into tasks and projects every 15 minutes. A faster model works well here.",
     hour: "Updates task details and summarizes progress for each project every hour.",
+    vision: "Describes charts, options and errors in window screenshots. Requires your consent before sending images.",
     day: "Writes daily timelines and day overviews, and summarizes earlier history.",
   }[tier];
 }

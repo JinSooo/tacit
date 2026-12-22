@@ -174,16 +174,13 @@ struct AgentSettingsView: View {
 
   var body: some View {
     SettingsForm {
-      Section(L10n.text(zh: "整理记录", en: "Summarize records")) {
+      Section(L10n.text(zh: "AI 处理", en: "AI processing")) {
         if store.canManageBackend {
           SummaryModelRow()
           SummaryScheduleLink()
         } else {
           SettingsMessage(text: RemoteBackendSettingsModel.modelsNotice, warning: false)
         }
-      }
-      if let app = store.controls as? AppDelegate, store.api.currentBinding.map({ $0.remote == nil }) == true {
-        VisionModelSettings(root: app.config.dataDir)
       }
       Section {
         if !store.canManageBackend {
@@ -262,7 +259,7 @@ struct SummaryModelRow: View {
   var body: some View {
     Group {
       if let info {
-        SummaryModelOverview(info: info, health: health, remote: store.isRemoteBackend) { store.path.append(.settings($0)) }
+        SummaryModelOverview(info: info, health: health, remote: store.isRemoteBackend, root: (store.controls as? AppDelegate)?.config.dataDir) { store.path.append(.settings($0)) }
       } else {
         SettingsLinkRow(title: L10n.Settings.summaryModelRow) { store.path.append(.settings(.models)) }
       }
@@ -281,6 +278,7 @@ struct SummaryModelOverview: View {
   let info: ModelSettingsInfo
   let health: DistillHealth?
   let remote: Bool
+  var root: URL? = nil
   let open: (SettingsSubpage) -> Void
   @State private var expanded = false
 
@@ -299,9 +297,11 @@ struct SummaryModelOverview: View {
     if info.needsModelFileRecovery {
       SettingsMessage(text: L10n.Settings.restoreModelSettings)
     } else if let first = info.tiers["minute"] {
-      let services = ModelSettingsView.tiers.compactMap { info.tiers[$0].map(info.serviceName) }
+      let tasks = info.tasks(remote: remote)
+      let configs = info.editorModels(remote: remote, root: root)
+      let services = tasks.compactMap { configs[$0].map(info.serviceName) }
       let names = services.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-      let shared = info.tiers.values.allSatisfy { $0 == first }
+      let shared = configs.values.allSatisfy { $0 == first }
       let last = problem == nil ? health?.lastOkAt.flatMap(ViewerTime.parse) : nil
       let subtitle = [shared ? first.model : nil, last.map { L10n.Settings.latestSummary + " " + Fmt.dateTime($0) }]
         .compactMap { $0 }.joined(separator: " · ")
@@ -340,15 +340,16 @@ struct SummaryModelOverview: View {
       }.buttonStyle(SettingsRowButtonStyle()).padding(-SettingsRowHighlight.formInset)
         .accessibilityValue(expanded ? L10n.Settings.expanded : L10n.Settings.collapsed)
       if expanded {
-        ForEach(ModelSettingsView.tiers, id: \.self) { tier in
-          if let c = info.tiers[tier] {
+        ForEach(tasks, id: \.self) { tier in
+          if let c = configs[tier] {
+            let needsConsent = tier == "vision" && root.flatMap { VisionModel.selected($0, options: VisualOptions()) } == nil
             SettingsLinkRow(title: L10n.Settings.tierName(tier, fallback: info.tierInfo[tier]?.label ?? tier),
-                            value: info.serviceName(c) + " · " + c.model) { open(.modelTask(tier)) }
+                            value: info.serviceName(c) + " · " + c.model + (needsConsent ? L10n.text(zh: " · 待确认", en: " · Pending") : "")) { open(.modelTask(tier)) }
           }
         }
       }
     } else {
-      SettingsLinkRow(title: L10n.text(zh: "选择整理模型", en: "Choose a summary model"), message: problem) { open(.changeModel) }
+      SettingsLinkRow(title: L10n.text(zh: "选择 AI 模型", en: "Choose an AI model"), message: problem) { open(.changeModel) }
       Note(L10n.text(zh: "不设置也可以记录、搜索和查看原文。", en: "Recording, search, and original records work without a model."))
     }
   }

@@ -1,5 +1,11 @@
 {
   "days": 30,
+  "probeAnswers": [
+    ["Yellow, green, black, blue, red", true],
+    ["yellow green blue black red", false],
+    ["yellow green black blue", false],
+    ["OK", false]
+  ],
   "descriptions": [
     ["三栏界面，左侧为会话列表，底部有输入框。", false],
     ["The sidebar is on the left and the input box is at the bottom.", false],
@@ -12,12 +18,16 @@
     ["用户正在发送文件", false]
   ],
   "models": [
+    {"config":{"tiers":{"minute":{"provider":"codex-cli","model":"demo"},"vision":{"provider":"openai-compatible","model":"chart-vl","base_url":"https://images.example.org/v1"}}},"bases":["https://images.example.org/v1"]},
+    {"config":{"tiers":{"minute":{"provider":"codex-cli","model":"demo"},"vision":{"provider":"claude-cli","model":"unsupported"}}},"bases":[]},
     {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"},"hour":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"},"day":{"provider":"anthropic","model":"demo"}}},"bases":["https://example.org/v1","https://api.anthropic.com/v1"]},
     {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"}},"bindings":[]},"bases":[]},
     {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"}},"bindings":[{"provider":"openai-compatible","base_url":"https://example.org/v1","slot":"model-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"bases":["https://example.org/v1"]},
     {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"http://127.0.0.1:9876/v1","model":"chart-vl"}},"bindings":[]},"bases":["http://127.0.0.1:9876/v1"]},
     {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"},"hour":{"provider":"openai-compatible","base_url":"https://other.example.org","model":"chart-vl"}}},"bases":[]},
-    {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"http://example.org/v1","model":"chart-vl"},"hour":{"provider":"codex-cli","model":"demo"}}},"bases":[]},
+    {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"http://example.org/v1","model":"chart-vl"},"hour":{"provider":"codex-cli","model":"demo"}}},"bases":["https://chatgpt.com/backend-api/codex"]},
+    {"config":{"tiers":{"minute":{"provider":"codex-cli","model":"demo"},"hour":{"provider":"codex-cli","model":"demo"},"day":{"provider":"codex-cli","model":"other"}}},"bases":["https://chatgpt.com/backend-api/codex","https://chatgpt.com/backend-api/codex"]},
+    {"config":{"tiers":{"minute":{"provider":"codex-cli","model":"demo","base_url":"https://example.org"},"hour":{"provider":"codex-cli","model":"--help"}}},"bases":[]},
     {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1?query=1","model":"chart-vl"}}},"bases":[]}
   ]
 }

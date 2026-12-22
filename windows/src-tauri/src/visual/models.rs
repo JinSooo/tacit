@@ -32,6 +32,23 @@ fn candidate(settings: &Value, tier: &Value) -> Option<Model> {
     if model.is_empty() || model.contains(['\n', '\r']) {
         return None;
     }
+    if provider == "codex-cli" {
+        if !tier["base_url"].is_null()
+            || model.len() > 128
+            || !model.as_bytes()[0].is_ascii_alphanumeric()
+            || !model
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.' | b'_'))
+        {
+            return None;
+        }
+        return Some(make_model(
+            provider,
+            model,
+            "https://chatgpt.com/backend-api/codex",
+            None,
+        ));
+    }
     let default = match provider {
         "anthropic" => "https://api.anthropic.com/v1",
         "openai-compatible" => "https://api.openai.com/v1",
@@ -96,16 +113,20 @@ fn candidate(settings: &Value, tier: &Value) -> Option<Model> {
     } else {
         return None;
     };
+    Some(make_model(provider, model, base, slot))
+}
+
+fn make_model(provider: &str, model: &str, base: &str, slot: Option<&str>) -> Model {
     let digest: [u8; 32] =
         Sha256::digest([provider, base, model, slot.unwrap_or("")].join("\n")).into();
-    Some(Model {
+    Model {
         id: digest.iter().map(|v| format!("{v:02x}")).collect(),
         digest,
         model: model.into(),
         base: base.into(),
         provider: provider.into(),
         slot: slot.map(String::from),
-    })
+    }
 }
 pub(super) fn models(dir: &Path) -> Vec<Model> {
     let Some(settings) = fs::read(dir.join("models.json"))
@@ -115,7 +136,12 @@ pub(super) fn models(dir: &Path) -> Vec<Model> {
         return vec![];
     };
     let mut items = vec![];
-    for name in ["minute", "hour", "day"] {
+    let tasks: &[&str] = if settings["tiers"].get("vision").is_some() {
+        &["vision"]
+    } else {
+        &["minute", "hour", "day"]
+    };
+    for &name in tasks {
         if let Some(m) = candidate(&settings, &settings["tiers"][name]) {
             if !items.contains(&m) {
                 items.push(m)

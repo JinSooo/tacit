@@ -1,20 +1,44 @@
 import CollectorCore
 import SwiftUI
 
-struct VisionModelSettings: View {
+// A previous selection may have used any of the three text models. Preserve
+// that choice until the user edits the unified or per-task configuration.
+extension ModelSettingsInfo {
+  func tasks(remote: Bool) -> [String] {
+    ModelSettingsView.tiers + (!remote && tierInfo["vision"] != nil ? ["vision"] : [])
+  }
+
+  func editorModels(remote: Bool, root: URL?) -> [String: ModelTierConfig] {
+    guard tasks(remote: remote).contains("vision"), tiers["vision"] == nil else { return tiers }
+    var result = tiers
+    let selected = root.flatMap { VisionModel.selected($0, options: VisualOptions()) }
+    result["vision"] = selected.flatMap { item in tiers.values.first(where: item.matches) } ?? tiers["minute"]
+    return result
+  }
+}
+
+extension VisionModel {
+  func matches(_ config: ModelTierConfig) -> Bool {
+    provider == config.provider && model == config.model &&
+      (provider == "codex-cli" || ModelDestination(config, includeLoopback: true)?.address == base)
+  }
+}
+
+struct VisionAccess: View {
+  let config: ModelTierConfig
+  @Binding var requestConsent: Bool
   let root: URL
   @Environment(ViewerStore.self) private var store
   @AppStorage(VisualCapture.issue) private var failed = false
-  @State private var choices: [VisionModel] = []
-  @State private var selection = ""
+  @State private var target: VisionModel?
+  @State private var authorized = false
   @State private var pending: VisionModel?
   @State private var checking: VisionModel?
-  @State private var rejected = false
+  @State private var rejected: VisionModel?
 
   private func reload() {
-    choices = VisionModel.available(root)
-    let options = VisualOptions()
-    selection = options.cloud ? VisionModel.selected(root, options: options)?.id ?? "paused" : ""
+    target = VisionModel.available(root).first(where: { $0.matches(config) })
+    authorized = target != nil && target == VisionModel.selected(root, options: VisualOptions())
   }
 
   private func save(_ model: VisionModel?) {
@@ -23,44 +47,47 @@ struct VisionModelSettings: View {
     prefs.set(model?.id, forKey: VisualOptions.selectionKey)
     prefs.set(UUID().uuidString, forKey: VisualOptions.generationKey)
     failed = false
-    rejected = false
+    rejected = nil
     reload()
   }
 
   var body: some View {
-    Section {
-      Picker(L10n.text(zh: "图片理解", en: "Image understanding"), selection: Binding(
-        get: { selection }, set: { id in
-          if id.isEmpty { save(nil) }
-          else { pending = choices.first { $0.id == id } }
-        })) {
-        Text(L10n.text(zh: "关闭", en: "Off")).tag("")
-        if selection == "paused" { Text(L10n.text(zh: "已暂停", en: "Paused")).tag("paused").disabled(true) }
-        ForEach(choices) { choice in Text(verbatim: choice.label).tag(choice.id) }
+    VStack(alignment: .leading, spacing: 6) {
+      if let target {
+        SettingsRow {
+          if authorized {
+            Button(L10n.text(zh: "撤回授权", en: "Revoke consent")) { save(nil) }
+          } else {
+            Button(L10n.text(zh: "验证并授权…", en: "Verify and authorize…")) { pending = target }
+          }
+        } label: {
+          Text(L10n.text(zh: "发送窗口截图", en: "Send window screenshots"))
+          Text(authorized ? L10n.text(zh: "已授权", en: "Allowed") : L10n.text(zh: "待确认", en: "Awaiting consent"))
+            .foregroundStyle(Palette.muted)
+        }
+      } else {
+        SettingsMessage(text: L10n.text(zh: "图片理解已暂停。请为这项任务选择 Codex 账号或支持图片的 API 模型。",
+          en: "Image understanding is paused. Choose Codex or a vision API model for this task."), warning: true)
       }
-      .disabled(checking != nil)
-      .alert(item: $pending) { item in
-        Alert(title: Text(L10n.text(zh: "允许将窗口截图发给 \\(item.model)？", en: "Send window screenshots to \\(item.model)?")),
-          message: Text(L10n.text(zh: "服务地址 \\(item.base)\\n先发送一张随机色块图，验证通过后才会发送截图。即使不保存截图也会发送。截图可能含私人信息，调用可能收费，采用的描述会长期保留。",
-            en: "Endpoint \\(item.base)\\nTacit first checks a generated color chart. If it passes, screenshots are sent even when storage is off. They may contain private information. Calls may incur charges. Accepted descriptions are retained.")),
-          primaryButton: .default(Text(L10n.text(zh: "验证并允许上传", en: "Verify and allow uploads"))) { checking = item },
-          secondaryButton: .cancel())
-      }
-      if checking != nil {
-        ProgressView(L10n.text(zh: "正在验证识图能力…", en: "Checking image support…"))
-      } else if rejected {
-        SettingsMessage(text: L10n.text(zh: "识图验证未通过，原设置未变。请检查连接或换一个支持图片的模型。", en: "Image check failed. Your previous setting is unchanged. Check the connection or choose a vision model."), warning: true)
-      } else if selection == "paused" {
-        SettingsMessage(text: L10n.text(zh: "原模型连接不可用，已暂停上传。请重新选择。", en: "The previous connection is unavailable. Uploads are paused. Choose a model again."), warning: true)
-      } else if failed && !selection.isEmpty {
-        SettingsMessage(text: L10n.text(zh: "图片处理失败，请检查模型连接、钥匙串和本机空间。", en: "Check the model connection, Keychain and storage."), warning: true)
-      }
-    } footer: {
-      Text(choices.isEmpty
-        ? L10n.text(zh: "请先在上方配置支持图片的 API 模型。", en: "Configure a vision API model above first.")
-        : L10n.text(zh: "复用上方的整理模型和密钥。发送截图需单独确认。", en: "Uses a summary model and its saved key. Sending screenshots requires separate consent."))
     }
-    .task(id: store.path.count) { reload() }
+    .disabled(checking != nil)
+    .alert(item: $pending) { item in
+      let destination = item.provider == "codex-cli"
+        ? L10n.text(zh: "使用已登录的 Codex 账号，直接发送到 ChatGPT，不经过自定义中转。会消耗账号额度。", en: "Uses your signed-in Codex account and quota. Images go directly to ChatGPT, not a custom relay.")
+        : L10n.text(zh: "服务地址 \(item.base)", en: "Endpoint \(item.base)")
+      return Alert(title: Text(L10n.text(zh: "允许将窗口截图发给 \(item.model)？", en: "Send window screenshots to \(item.model)?")),
+        message: Text(L10n.text(zh: "\(destination)\n先发送一张随机色块图，验证通过后才会发送截图。即使不保存截图也会发送。截图可能含私人信息，调用可能收费，采用的描述会长期保留。",
+          en: "\(destination)\nTacit first checks a generated color chart. If it passes, screenshots are sent even when storage is off. They may contain private information. Calls may incur charges. Accepted descriptions are retained.")),
+        primaryButton: .default(Text(L10n.text(zh: "验证并允许上传", en: "Verify and allow uploads"))) { checking = item },
+        secondaryButton: .cancel())
+    }
+    .task(id: requestConsent) {
+      reload()
+      if requestConsent {
+        requestConsent = false
+        if !authorized { pending = target }
+      }
+    }
     .task(id: checking) {
       guard let item = checking else { return }
       defer { checking = nil }
@@ -70,7 +97,15 @@ struct VisionModelSettings: View {
         guard !Task.isCancelled, store.api.currentBinding.map({ $0.remote == nil }) == true,
               VisualOptions() == original, VisionModel.available(root).contains(item) else { throw CancellationError() }
         save(item)
-      } catch { rejected = true; reload() }
+      } catch { rejected = item; reload() }
+    }
+    Group {
+      if checking != nil {
+        ProgressView(L10n.text(zh: "正在验证识图能力…", en: "Checking image support…"))
+      } else if rejected != nil || (authorized && failed) {
+        SettingsMessage(text: L10n.text(zh: "图片理解暂不可用。请检查连接或更换支持图片的模型。其他任务照常运行。",
+          en: "Image understanding is unavailable. Check your connection or choose a vision model. Other tasks continue."), warning: true)
+      }
     }
   }
 }

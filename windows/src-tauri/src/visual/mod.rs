@@ -324,6 +324,13 @@ mod tests {
         let o = load(dir).unwrap();
         assert_eq!(o.days, cases["days"].as_u64().unwrap() as u32);
         assert!(o.save == Some(true) && !o.cloud);
+        for case in cases["probeAnswers"].as_array().unwrap() {
+            let expected = ["yellow", "green", "black", "blue", "red"];
+            assert_eq!(
+                policy::probe_matches(case[0].as_str().unwrap(), &expected),
+                case[1].as_bool().unwrap()
+            );
+        }
         for case in cases["descriptions"].as_array().unwrap() {
             let s = case[0].as_str().unwrap();
             assert_eq!(

@@ -102,7 +102,8 @@ if (args[0] === "exec") {
   const catalogFile = opt("model_catalog_json");
   appendFileSync(log, JSON.stringify({event:"files", instructions:readFileSync(opt("model_instructions_file"),"utf8"), catalog: catalogFile ? JSON.parse(readFileSync(catalogFile,"utf8")) : null})+"\\n");
   appendFileSync(log, JSON.stringify({event:"schema", file:schemaFile, schema:JSON.parse(readFileSync(schemaFile,"utf8")), mode:statSync(dirname(schemaFile)).mode & 0o777})+"\\n");
-  writeFileSync(args[args.indexOf("-o")+1], plain ?? (mode === "json" ? "not json" : JSON.stringify(data)));
+  if (args.includes("--image")) console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:JSON.stringify(data)}}));
+  else writeFileSync(args[args.indexOf("-o")+1], plain ?? (mode === "json" ? "not json" : JSON.stringify(data)));
   console.log(JSON.stringify({type:"turn.completed", usage:{input_tokens:12, output_tokens:3}}));
 } else console.log(mode === "json" ? "not json" : JSON.stringify({type:"result", subtype: mode === "envelope" ? "error_during_execution" : "success", is_error:false,
   ...(plain === null ? { structured_output:data } : { result:plain }),
@@ -854,4 +855,28 @@ test("OpenAI 连接测试继续用原有请求参数", async () => {
   }) as typeof fetch;
   const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage() {} });
   expect(await llm.complete({ ...request, task: "connection_test" })).toMatchObject({ ok: true });
+});
+
+test("Codex vision pins ChatGPT, ignores relay overrides and keeps the response in memory", async () => {
+  resetCodexProbes();
+  const f = await fixture("codex-cli");
+  await writeFile(join(f.dir, "config.toml"), 'model_provider="relay"\n[model_providers.relay]\nbase_url="https://example.org/v1"');
+  const ctx: BackendContext = {
+    cwd: f.dir, req: request, config: { provider: "codex-cli", model: "synthetic-model" },
+    env: { ...process.env, CODEX_HOME: f.dir }, timeoutMs: 5000, spawn: f.spawn,
+    metrics: { inputTokens: null, outputTokens: null, outputChars: 0 },
+  };
+  try {
+    expect(await codexCLI(ctx, "chart.png")).toEqual({ text: "hello" });
+    const args = (await f.logs())[0].args as string[];
+    expect(args[args.indexOf("--image") + 1]).toBe("chart.png");
+    expect(args).toContain("--ephemeral");
+    expect(args).toContain("--ignore-user-config");
+    expect(args.join(" ")).toContain("https://chatgpt.com/backend-api/codex");
+    expect(args.join(" ")).not.toContain("example.org");
+    expect(args).not.toContain("-o");
+    resetCodexProbes();
+    const api = await fixture("codex-cli", "nocatalog");
+    await expect(codexCLI({ ...ctx, spawn: api.spawn }, "chart.png")).rejects.toMatchObject({ code: "cli_not_logged_in" });
+  } finally { resetCodexProbes(); }
 });

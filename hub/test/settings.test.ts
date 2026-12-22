@@ -176,7 +176,7 @@ test("models：GET 给默认值、说明和 key 状态；PUT 严格校验后原�
   expect(initial.config_error).toBeNull();
   expect(initial.keys).toEqual({ anthropic: false, "openai-compatible": false });
   expect(initial.providers.map((p: { id: string }) => p.id)).toEqual(["claude-cli", "codex-cli", "anthropic", "openai-compatible"]);
-  expect(Object.keys(initial.tier_info)).toEqual(["minute", "hour", "day"]);
+  expect(Object.keys(initial.tier_info)).toEqual(["minute", "hour", "day", "vision"]);
   for (const t of ["minute", "hour", "day"]) expect(initial.tier_info[t].description.length).toBeGreaterThan(10);
 
   const good = { minute: tier("codex-cli", "gpt-mini"), hour: tier("anthropic", "claude-x", { base_url: "https://relay.invalid/v1" }), day: tier("openai-compatible", "gpt-x") };
@@ -820,4 +820,29 @@ test("现在整理接口沿用冷却提示，重复请求返回已有请求", as
   expect(await call(h, "POST", path, input)).toMatchObject({
     status: 200, body: { already_organizing: true, cooldown, request: { id: first.body.request.id } },
   });
+});
+
+test("图片理解可以单独绑定密钥，旧三任务客户端保存时保留，不参与文字整理", async () => {
+  const h = handler();
+  const c = { provider: "codex-cli", model: "demo" } as const;
+  const tiers = { minute: c, hour: c, day: c };
+  const vision = { provider: "openai-compatible", model: "chart-vl", base_url: "https://images.example.org/v1" };
+  const saved = await call(h, "PUT", "/v1/settings/models", { tiers: { ...tiers, vision }, credentials: { vision: SECRET } });
+  expect(saved.status).toBe(200);
+  expect(saved.body.tiers.vision).toEqual(vision);
+  const remote = createSettings({ dataDir: ctx.dir, keychain: fakeKeychain() });
+  const response = await remote("GET", new URL(`http://${host}/v1/settings/models`), {
+    db: ctx.db, port: 47823, lan: true, remoteActor: true, readJSON: async () => ({}),
+  });
+  const visible = await response!.json();
+  expect(visible.tiers).toEqual(tiers);
+  expect(visible.tier_info.vision).toBeUndefined();
+  expect(visible.revision).toBe(saved.body.revision);
+  expect(saved.body.model_keys.some((k: {base_url: string; set: boolean}) => k.base_url === vision.base_url && k.set)).toBe(true);
+  expect(readFileSync(join(ctx.dir, "models.json"), "utf8")).not.toContain(SECRET);
+  const { loadConfig, validateTiers } = await import("../src/llm/config.ts");
+  expect(await loadConfig(ctx.dir)).toEqual(tiers);
+  expect(() => validateTiers({ ...tiers, vision }, "tiers", { mode: "server" })).toThrow();
+  const legacy = await call(h, "PUT", "/v1/settings/models", { tiers });
+  expect(legacy.body.tiers.vision).toEqual(vision);
 });

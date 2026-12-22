@@ -131,6 +131,7 @@ export function createMockSettings(scenario: string, now: string) {
           const credentials = (body.credentials ?? {}) as Partial<Record<keyof ModelTiers, string>>;
           for (const tier of Object.keys(credentials) as (keyof ModelTiers)[]) {
             const config = models.tiers[tier];
+            if (!config) continue;
             if (config.provider !== "openai-compatible" && config.provider !== "anthropic") continue;
             const address = config.base_url ?? (config.provider === "anthropic" ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1");
             const key = models.model_keys!.find(key => key.provider === config.provider && key.base_url === address);

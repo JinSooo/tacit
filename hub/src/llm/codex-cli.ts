@@ -157,12 +157,18 @@ export async function connectionOverrides(env: NodeJS.ProcessEnv, platform = pro
 /** 手动测试连接时，清掉上次的模型目录和登录探测结果。 */
 export function resetCodexProbes() { catalog = null; login = null; }
 
-export async function codexCLI(ctx: BackendContext): Promise<unknown> {
+export async function prepareCodexVision(ctx: BackendContext) {
+  if (await cachedLogin(ctx).result !== "chatgpt") throw new ModelError("cli_failed");
+  await cachedCatalog(ctx);
+}
+
+export async function codexCLI(ctx: BackendContext, imagePath?: string): Promise<unknown> {
   const platform = ctx.platform ?? process.platform;
-  const connection = await connectionOverrides(cliEnv(ctx.env, undefined, platform), platform);
+  // Image consent is explicitly for the ChatGPT endpoint, never a custom CLI relay.
+  const connection = imagePath ? { args: [], custom: false } : await connectionOverrides(cliEnv(ctx.env, undefined, platform), platform);
   const probe = connection.custom ? undefined : cachedLogin(ctx);
   const status = await probe?.result;
-  if (status === "none") loginRequired(ctx);
+  if (status === "none" || (imagePath && status !== "chatgpt")) loginRequired(ctx);
   const https = status === "chatgpt";
   const trimmed = await cachedCatalog(ctx);
   const dir = await mkdtemp(join(tmpdir(), "tacit-llm-"));
@@ -171,7 +177,8 @@ export async function codexCLI(ctx: BackendContext): Promise<unknown> {
     await writeFile(schema, JSON.stringify(ctx.req.schema), { mode: 0o600 });
     await writeFile(instructions, INSTRUCTIONS, { mode: 0o600 });
     if (trimmed) await writeFile(models, trimmed, { mode: 0o600 });
-    const stdout = await run(ctx, "codex", ["exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-C", ctx.cwd, "--output-schema", schema, "-o", output, "-m", ctx.config.model,
+    const stdout = await run(ctx, "codex", ["exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "-C", ctx.cwd, "--output-schema", schema,
+      ...(imagePath ? ["--image", imagePath] : ["-o", output]), "-m", ctx.config.model,
       "--ignore-user-config", "--ignore-rules", "--json", "-c", 'approval_policy="never"', "-c", "project_doc_max_bytes=0", "-c", 'web_search="disabled"',
       "-c", `model_instructions_file=${JSON.stringify(instructions)}`, ...(trimmed ? ["-c", `model_catalog_json=${JSON.stringify(models)}`] : []),
       "-c", "include_permissions_instructions=false", "-c", "include_environment_context=false", "-c", "include_apps_instructions=false", "-c", "include_collaboration_mode_instructions=false",
@@ -185,14 +192,20 @@ export async function codexCLI(ctx: BackendContext): Promise<unknown> {
       throw error;
     });
     // JSONL 事件只取用量，不把事件正文写入日志。
+    let message: string | undefined;
     for (const line of stdout.split("\n").filter(Boolean)) {
       try {
         const event = JSON.parse(line);
+        if (imagePath && event.type === "item.completed" && event.item?.type === "agent_message") message = event.item.text;
         if (event.type === "turn.completed") {
           ctx.metrics.inputTokens = tokens(event.usage?.input_tokens);
           ctx.metrics.outputTokens = tokens(event.usage?.output_tokens);
         }
       } catch { /* CLI 诊断行不属于模型结果。 */ }
+    }
+    if (imagePath) {
+      if (!message) throw new ModelError("cli_failed");
+      return parseModelOutput(message);
     }
     let text: string;
     try { text = await readFile(output, "utf8"); } catch { throw new ModelError("cli_failed"); }

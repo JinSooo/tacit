@@ -6,7 +6,8 @@ import { Loading } from "../ui/States";
 import { modelNameValid, modelTestFailureCode } from "../modelName";
 import { modelErrorText, visibleModelError } from "../modelStatus";
 import { isLoopback } from "../../../packages/model-settings";
-import { tiers, type ModelConfig, type ModelSettings, type ModelTiers, type Tier } from "../settingsTypes";
+import { useVisual, visionConfig, VisionAccess } from "./Visual";
+import { tiers as textTasks, type ModelConfig, type ModelSettings, type ModelTask as Tier } from "../settingsTypes";
 import { useResource } from "../useResource";
 import { settingsWords } from "../words";
 import { dateTime, Message, Row, Section, Select, SettingsError } from "./controls";
@@ -22,7 +23,8 @@ const nameExamples: Record<string, string> = { anthropic: "claude-haiku-5-5", "c
 const sameConnection = (a: ModelConfig, b: ModelConfig) =>
   a.provider === b.provider && a.base_url === b.base_url && a.reasoning_effort === b.reasoning_effort;
 const same = (a: ModelConfig, b: ModelConfig) => sameConnection(a, b) && a.model === b.model;
-const all = (config: ModelConfig): ModelTiers => ({ minute: config, hour: config, day: config });
+type ModelTiers = Record<Tier, ModelConfig>;
+const all = (config: ModelConfig): ModelTiers => ({ minute: config, hour: config, day: config, vision: config });
 
 export function savedKey(info: ModelSettings, config: ModelConfig) {
   const address = keyAddress(config);
@@ -38,22 +40,27 @@ export function DirectNotice({ agents = false, button = true }: { agents?: boole
 }
 
 export function ModelPage({ id, change = false }: { id?: string; change?: boolean }) {
-  const { lang, ready, canManage, generation } = useSettings();
+  const { lang, ready, canManage, generation, remote } = useSettings();
   const t = settingsWords(lang);
   const data = useResource(`model-editor:${generation}`, api.models, 0, ready && canManage);
+  const hasVision = !remote && !!data.data?.tier_info?.vision;
+  const visual = useVisual(hasVision);
   if (!ready) return <SettingsError lang={lang} message={t.unavailable} />;
   if (!canManage) return <Section><DirectNotice /></Section>;
   if (data.error) return <SettingsError lang={lang} />;
-  if (!data.data) return <Loading lang={lang} />;
+  if (!data.data || (hasVision && visual.loading)) return <Loading lang={lang} />;
   if (data.data.model_keys && data.data.revision == null && data.data.config_error) {
     return <Message attention>{modelWords(lang).recovery}</Message>;
   }
-  return <ModelEditor key={generation} initial={data.data} task={tiers.find(tier => tier === id)} change={change} />;
+  const initial = data.data;
+  const selected = hasVision && id === "vision" ? "vision" : textTasks.find(tier => tier === id);
+  return <ModelEditor key={generation} initial={initial} task={selected} change={change}
+    previous={initial.tiers && hasVision ? visionConfig(initial.tiers, visual.data) : undefined} />;
 }
 
 type ConnectionResult = { message: string; failed?: boolean; detail?: string | null };
 
-function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?: Tier; change: boolean }) {
+function ModelEditor({ initial, task, change, previous }: { initial: ModelSettings; task?: Tier; change: boolean; previous?: ModelConfig }) {
   const { lang, remote } = useSettings();
   const t = settingsWords(lang);
   const { l } = t;
@@ -62,10 +69,16 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
   const [failedTasks, setFailedTasks] = useState<Tier[]>([]);
   const [info, setInfo] = useState(initial);
   const fallback = all({ provider: "openai-compatible", model: "" });
-  const saved = info.tiers ?? fallback;
+  const hasVision = !remote && !!info.tier_info?.vision;
+  const tiers: Tier[] = hasVision ? [...textTasks, "vision"] : [...textTasks];
+  const [prompt, requestConsent] = useState(false);
+  const configs = (i: ModelSettings) => i.tiers
+    ? { ...i.tiers, vision: i.tiers.vision ?? previous ?? i.tiers.minute } : fallback;
+  const saved = configs(info);
   const [draft, setDraft] = useState(saved);
   const [chosen, setChosen] = useState(!!info.tiers);
   const [grouped, setGrouped] = useState(!task && tiers.every(tier => sameConnection(draft[tier], draft.minute)));
+  const [chooseAll, setChooseAll] = useState(change);
   const [choosing, setChoosing] = useState(!!info.model_keys && (change || !info.tiers));
   const [separateNames, setSeparateNames] = useState(!tiers.every(tier => draft[tier].model === draft.minute.model));
   const [editingKey, setEditingKey] = useState(false);
@@ -134,7 +147,9 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
   const edit = (scope: readonly Tier[], patch: Partial<ModelConfig>) =>
     update(Object.assign({}, draft, Object.fromEntries(scope.map(tier => [tier, { ...draft[tier], ...patch }]))));
   function choose(id: string) {
-    if (chosen && connScope.every(tier => sameConnection(config, draft[tier]))
+    const scope = chooseAll ? tiers : connScope;
+    if (chooseAll) { setGrouped(true); setChooseAll(false); }
+    if (chosen && scope.every(tier => sameConnection(config, draft[tier]))
       && (preset?.id ?? config.provider) === id) {
       if (id === "openai-compatible") setCustom(true);
       setChoosing(false);
@@ -143,13 +158,13 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
     const p = info.providers.find(item => item.id === id);
     const template = info.openai_presets?.find(item => item.id === id);
     if (!p && !template) return;
-    const shared = connScope.every(tier => sameConnection(saved[tier], saved[connScope[0]]));
-    const restore = shared && (configPreset(saved[connScope[0]], info)?.id ?? saved[connScope[0]].provider) === id && !!info.tiers;
+    const shared = scope.every(tier => sameConnection(saved[tier], saved[scope[0]]));
+    const restore = shared && (configPreset(saved[scope[0]], info)?.id ?? saved[scope[0]].provider) === id && !!info.tiers;
     const next = { ...draft };
-    for (const tier of connScope) {
+    for (const tier of scope) {
       next[tier] = restore ? saved[tier] : template
-        ? { provider: "openai-compatible", model: template.models[tier], base_url: template.base_url }
-        : { provider: p!.id, model: p!.models?.[tier] ?? "" };
+        ? { provider: "openai-compatible", model: template.models[tier === "vision" ? "minute" : tier], base_url: template.base_url }
+        : { provider: p!.id, model: p!.models?.[tier === "vision" ? "minute" : tier] ?? "" };
     }
     setWorkspace("");
     setSeparateNames(!tiers.every(tier => next[tier].model === next.minute.model));
@@ -161,10 +176,10 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
   function reset(next = info) {
     replacePending({});
     setInfo(next);
-    setDraft(next.tiers ?? fallback);
+    setDraft(configs(next));
     setChosen(!!next.tiers);
-    setSeparateNames(!!next.tiers && !tiers.every(tier => next.tiers![tier].model === next.tiers!.minute.model));
-    setGrouped(!task && (!next.tiers || tiers.every(tier => sameConnection(next.tiers![tier], next.tiers!.minute))));
+    setSeparateNames(!!next.tiers && !tiers.every(tier => configs(next)[tier].model === next.tiers!.minute.model));
+    setGrouped(!task && (!next.tiers || tiers.every(tier => sameConnection(configs(next)[tier], next.tiers!.minute))));
     setCustom(false);
     setWorkspace("");
     refreshCatalog(n => n + 1);
@@ -183,6 +198,7 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
       const failures: { tier: Tier; result: ConnectionResult }[] = [];
       let slowest: number | undefined;
       for (const tier of scope) {
+        if (tier === "vision") continue;
         const c = draft[tier];
         let outcome = tested.find(previous => same(c, previous.config));
         if (!outcome) {
@@ -226,15 +242,21 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
           else credentials[tier] = key.value;
         }
         setBusy("save");
-        const next = await (router ? api.saveOpenRouter(router.grant, router.tier, draft, credentials, info.revision, lang)
-          : api.saveModels(draft, credentials, info.revision));
+        const { vision, ...text } = draft;
+        const payload = hasVision ? draft : text;
+        const next = await (router ? api.saveOpenRouter(router.grant, router.tier, payload, credentials, info.revision, lang)
+          : api.saveModels(payload, credentials, info.revision));
         if (!signal.aborted) {
           reset(next);
           setGrouped(grouped);
+          if (hasVision && (grouped || scope.includes("vision"))) {
+            if (!grouped) selectTask("vision");
+            requestConsent(true);
+          }
         }
       }
       const seconds = slowest === undefined ? undefined : (slowest / 1000).toFixed(1);
-      if (!signal.aborted) setResults([{ message: seconds === undefined ? l("连接正常。", "Connection successful.")
+      if (!signal.aborted && scope.some(tier => tier !== "vision")) setResults([{ message: seconds === undefined ? l("连接正常。", "Connection successful.")
         : l(`连接正常，用时 ${seconds} 秒。`, `Connected in ${seconds} sec.`) }]);
     } catch (error) {
       if (!signal.aborted) setResults([{ failed: true, message: modelErrorText(modelTestFailureCode(error), lang) }]);
@@ -256,7 +278,7 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
       if (!signal?.aborted) setBusy(undefined);
     }
   }
-  const incomplete = tiers.find(tier => !connScope.includes(tier) && !testable(tier));
+  const incomplete = changed.find(tier => !connScope.includes(tier) && !testable(tier));
   const busyLabel = busy === "test" ? l("正在测试…", "Testing…") : l("正在保存…", "Saving…");
   const inUse = new Set(tiers.map(tier => savedKey(info, saved[tier])?.slot));
   const unused = [
@@ -286,7 +308,7 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
     <Section title={!grouped ? taskName(selected, lang, info) : undefined}
       footer={chosen && <div className="ai-footer">
         <span>{!grouped ? taskDescription(selected, lang, info) : sharedModels
-          ? l("实时整理、每小时汇总和每日时间线都用它。", "Live, Hourly roundup, and Daily timeline all use this model.") : undefined}</span>
+          ? l("全部任务共用这个模型。", "All tasks use this model.") : undefined}</span>
         {!grouped
           ? <button type="button" className="button" disabled={!editable || !!busy} onClick={() => { update(all(config)); setSeparateNames(false); setGrouped(true); }}>
             {l("全部任务都用这一组", "Use this setup for all tasks")}</button>
@@ -342,11 +364,13 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
         </Row>}
         {!changed.length && failure && connScope.includes(failure.tier ?? "minute") && <ModelResult
           result={{ failed: true, message: modelErrorText(failure.error, lang), detail: remote ? null : info.last_failure_detail?.[failure.tier ?? "minute"] }} />}
-        <Row title={w.latest}>
+        {(grouped || selected !== "vision") && <Row title={w.latest}>
           <span className={health.error ? "attention" : "settings-value"}>{health.error ? t.unavailable : dateTime(health.data?.distill.last_ok_at, lang) || w.waiting}</span>
           {!changed.length && <button type="button" className="button" disabled={!!busy || !connScope.every(testable)}
             onClick={() => void test(connScope, false)}>{busy ? busyLabel : w.test}</button>}
-        </Row>
+        </Row>}
+        {!changed.length && connScope.includes("vision") && <VisionAccess key={info.revision} lang={lang}
+          config={draft.vision} prompt={prompt} consume={() => requestConsent(false)} />}
       </>}
     </Section>
     {!!changed.length && chosen && incomplete && <button type="button" className="link" disabled={!!busy}
@@ -354,7 +378,7 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
         `Complete the model and key for ${taskName(incomplete, lang, info)}`)}</button>}
     {!!changed.length && chosen && <div className="settings-save">
       <button type="button" className="button" disabled={!!busy} onClick={() => reset()}>{w.revert}</button>
-      <button type="button" className="button primary" disabled={!editable || !!busy || !tiers.every(testable)} onClick={() => void test(changed, true)}>{busy ? busyLabel : w.apply}</button>
+      <button type="button" className="button primary" disabled={!editable || !!busy || !changed.every(testable)} onClick={() => void test(changed, true)}>{busy ? busyLabel : w.apply}</button>
     </div>}
     {busy && <Message>{busy === "test" ? l("正在连接，最长等 1 分钟…", "Connecting. This can take up to a minute…") : t.working}</Message>}
     {results.map((result, index) => <ModelResult key={index} result={result} />)}
@@ -363,8 +387,8 @@ function ModelEditor({ initial, task, change }: { initial: ModelSettings; task?:
         "This old key has no verified address. Enter a key for the service you want to use.") : undefined}><button className="button attention" disabled={!!busy}
         onClick={() => setRemoving({ slot: k.slot, used: false })}>{l("删除…", "Delete…")}</button></Row>)}
     </Section>}
-    {choosing && <ServicePicker info={info} remote={remote} current={chosen ? preset?.id ?? config.provider : undefined}
-      lang={lang} choose={choose} close={() => setChoosing(false)} />}
+    {choosing && <ServicePicker info={info} remote={remote} current={chosen && (!chooseAll || grouped) ? preset?.id ?? config.provider : undefined}
+      lang={lang} choose={choose} close={() => { setChooseAll(false); setChoosing(false); }} />}
     {editingKey && address && <ModelKey address={address} name={name} router={address === routerAddress}
       close={() => setEditingKey(false)} done={key => {
         replacePending({ ...pending, [keyID(config)]: key }); setEditingKey(false); setResults([]);

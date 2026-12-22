@@ -160,3 +160,24 @@ func modelFixture() throws -> Data {
   defer { stop.cancel() }
   #expect(try await result.value == "synthetic")
 }
+
+@MainActor @Test func desktopVisionUsesTheSharedEditorWithoutAddingARemoteTask() throws {
+  var fixture = try #require(JSONSerialization.jsonObject(with: modelFixture()) as? [String: Any])
+  var tasks = try #require(fixture["tier_info"] as? [String: Any])
+  tasks["vision"] = ["label": "图片理解", "description": "识别窗口截图"]
+  fixture["tier_info"] = tasks
+  let info = try HubJSON.decoder().decode(ModelSettingsInfo.self, from: JSONSerialization.data(withJSONObject: fixture))
+  let scope = info.tasks(remote: false)
+  #expect(scope == ["minute", "hour", "day", "vision"])
+  #expect(info.tasks(remote: true) == ["minute", "hour", "day"])
+  let shared = info.editorModels(remote: false, root: nil)
+  #expect(shared["vision"] == shared["minute"])
+  let separate = ModelSettingsView.serviceDefaults("minimax", scope: ["vision"], saved: shared, info: info)
+  #expect(separate.count == 1)
+  let preset = try #require(info.openaiPresets.first { $0.id == "minimax" })
+  #expect(separate["vision"]?.baseUrl == preset.baseUrl)
+  #expect(separate["vision"]?.model == preset.models["minute"])
+  let mixed = shared.merging(separate) { _, new in new }
+  #expect(ModelSettingsView.sharedService(in: mixed, scope: scope, info: info).isEmpty)
+  #expect(mixed["day"] == shared["day"])
+}

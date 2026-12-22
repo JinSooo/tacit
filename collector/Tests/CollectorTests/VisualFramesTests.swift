@@ -86,6 +86,10 @@ import CollectorCore
   let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../../../schema/fixtures/visual-frames.json").standardizedFileURL
   let data = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+  for sample in data["probeAnswers"] as! [[Any]] {
+    let correct = VisionModel.probeAnswer(sample[0] as! String) == ["yellow","green","black","blue","red"]
+    #expect(correct == (sample[1] as! Bool))
+  }
   for sample in data["models"] as! [[String: Any]] {
     let choices = VisionModel.models(try JSONSerialization.data(withJSONObject: sample["config"]!))
     #expect(choices.map { $0.base } == sample["bases"] as! [String])
@@ -161,11 +165,11 @@ private final class VisualStub: URLProtocol, @unchecked Sendable {
   let model = try #require(VisionModel.available(root).first)
   let challenge = try VisionModel.challenge()
   let image = try #require(NSBitmapImageRep(data: challenge.png))
-  let palette = ["R": [255,0,0], "G": [0,255,0], "B": [0,0,255], "Y": [255,255,0], "K": [0,0,0]]
+  let palette = ["red": [255,0,0], "green": [0,255,0], "blue": [0,0,255], "yellow": [255,255,0], "black": [0,0,0]]
   for (i, code) in challenge.answer.enumerated() {
     // Compare encoded samples without converting through the current display profile.
     var rgb = [Int](repeating: 0, count: image.samplesPerPixel)
-    image.getPixel(&rgb, atX: i * 100 + 50, y: 50)
+    image.getPixel(&rgb, atX: i * 200 + 100, y: 120)
     #expect(rgb == palette[String(code)])
   }
   let suite = UUID().uuidString
@@ -192,4 +196,63 @@ private final class VisualStub: URLProtocol, @unchecked Sendable {
     try await model.send(challenge.png, root: root, probe: false, allowed: { true },
       credential: { _ in Issue.record("Stale connection loaded a credential"); return (1, "") }, configuration: session)
   }
+}
+
+@Test func visualFrameCodexRequiresItsOwnConsent() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let url = root.appendingPathComponent("models.json")
+  let config = #"{"tiers":{"minute":{"provider":"codex-cli","model":"demo"}}}"#
+  try Data(config.utf8).write(to: url)
+  let model = try #require(VisionModel.available(root).first)
+  #expect(model.slot == nil)
+  let suite = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  defaults.set(true, forKey: VisualOptions.cloudKey)
+  #expect(VisionModel.selected(root, options: VisualOptions(defaults)) == nil)
+  defaults.set(model.id, forKey: VisualOptions.selectionKey)
+  #expect(VisionModel.selected(root, options: VisualOptions(defaults)) == model)
+  try Data(config.replacingOccurrences(of: "demo", with: "other").utf8).write(to: url)
+  #expect(VisionModel.selected(root, options: VisualOptions(defaults)) == nil)
+}
+
+// Opt in explicitly. Only a generated chart is sent, using the local ChatGPT login.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["TACIT_TEST_VISION_MODEL"] != nil))
+func visualFrameLiveCodexChart() async throws {
+  let env = ProcessInfo.processInfo.environment
+  let name = try #require(env["TACIT_TEST_VISION_MODEL"])
+  let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let settings = ["tiers": ["minute": ["provider": "claude-cli", "model": "text-only"],
+                             "vision": ["provider": "codex-cli", "model": name]]]
+  try JSONEncoder().encode(settings).write(to: root.appendingPathComponent("models.json"))
+  let model = try #require(VisionModel.available(root).first)
+  let chart = try VisionModel.challenge()
+  let config = Config(dataDir: root, repo: repo.path, bun: try #require(env["TACIT_BUN"]))
+  let result = try await model.codex(chart.png, prompt: VisionModel.probePrompt, root: root, config: config) { true }
+  #expect(VisionModel.probeAnswer(result) == chart.answer)
+}
+
+@Test func visualFrameCodexRechecksBeforeWritingToPipe() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let script = root.appendingPathComponent("hub/src/llm/codex-vision.ts")
+  try FileManager.default.createDirectory(at: script.deletingLastPathComponent(), withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  // A local stand-in reports only how many bytes arrived after the ready signal.
+  try Data("printf '!'; /usr/bin/wc -c".utf8).write(to: script)
+  let config = Config(dataDir: root, repo: root.path, bun: "/bin/sh")
+  let settings = #"{"tiers":{"minute":{"provider":"codex-cli","model":"demo"}}}"#
+  try Data(settings.utf8).write(to: root.appendingPathComponent("models.json"))
+  let model = try #require(VisionModel.available(root).first)
+  let image = try VisionModel.challenge().png
+  await #expect(throws: CancellationError.self) {
+    try await model.codex(image, prompt: "test", root: root, config: config) { false }
+  }
+  let size = try await model.codex(image, prompt: "test", root: root, config: config) { true }
+  #expect(Int(size.trimmingCharacters(in: .whitespacesAndNewlines)) == image.count)
 }

@@ -7,7 +7,7 @@ import type { ExtensionRequest, ExtensionResponse } from "./extensionTypes";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AgentState, AuditRead, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskStatus, TaskSummary, TimelinePage } from "./backendTypes";
-import type { AgentInstaller, AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
+import type { AgentInstaller, AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTask, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
 import type { DiagnosticButton, ReportContext } from "./report/share";
 import type { Lang } from "./i18n";
 import { localDay, localDayBounds, shiftDay, toDayKey } from "./dates";
@@ -281,7 +281,7 @@ export const api = {
   serviceStatus: () => hubRequest<ServiceStatus>("/v1/status"),
   hubTimeZone: async () => (await api.serviceStatus()).timezone?.current,
   models: () => hubRequest<ModelSettings>("/v1/settings/models"),
-  saveModels: (tiers: ModelTiers, credentials?: Partial<Record<Tier, string>>, revision?: string) =>
+  saveModels: (tiers: ModelTiers, credentials?: Partial<Record<ModelTask, string>>, revision?: string) =>
     hubRequest<ModelSettings>("/v1/settings/models", { method: "PUT", body: { tiers, credentials, revision } }),
   testModel: (tier: Tier, config: ModelConfig, language: Lang, key?: string) =>
     command<ModelTest>("settings_test_model", { body: { tier, config, key }, language }),
@@ -291,7 +291,7 @@ export const api = {
   cancelOpenRouter: (draft: string) => command<void>("cancel_openrouter", { draft }),
   testOpenRouter: (draft: string, tier: Tier, config: ModelConfig, language: Lang) =>
     command<ModelTest>("test_openrouter", { draft, body: { tier, config }, language }),
-  saveOpenRouter: (draft: string, tier: Tier, tiers: ModelTiers, credentials: Partial<Record<Tier, string>>, revision: string, language: Lang) =>
+  saveOpenRouter: (draft: string, tier: ModelTask, tiers: ModelTiers, credentials: Partial<Record<ModelTask, string>>, revision: string, language: Lang) =>
     command<ModelSettings>("save_openrouter", { draft, tier, body: { tiers, credentials, revision }, language }),
   saveKey: (provider: KeyProvider, key: string) => hubRequest(entry("/v1/settings/keys", provider), { method: "PUT", body: { key } }),
   deleteKey: (provider: string) => hubRequest(entry("/v1/settings/keys", provider), { method: "DELETE" }),

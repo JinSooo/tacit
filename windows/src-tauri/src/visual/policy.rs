@@ -29,3 +29,11 @@ pub(super) fn caption(text: &str) -> Option<String> {
     }
     Some(text.to_owned())
 }
+
+pub(super) fn probe_matches(response: &str, expected: &[&str]) -> bool {
+    response
+        .to_ascii_lowercase()
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .eq(expected.iter().copied())
+}

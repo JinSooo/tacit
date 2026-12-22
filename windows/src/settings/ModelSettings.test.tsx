@@ -320,3 +320,46 @@ test("test and apply checks each distinct model, marks every failure and selects
     expect(saved).toHaveLength(0);
   } finally { await view.unmount(); }
 });
+
+test("desktop AI processing includes image understanding as the fourth task", async () => {
+  models.tier_info = { vision: { label: "图片理解", description: "识别窗口截图" } };
+  const view = await render(<SettingsStage panel="ai" />);
+  try {
+    const page = frontPage(view.container);
+    expect(page.textContent).toContain("AI processing");
+    expect(page.textContent).toContain("4 tasks");
+    expect(page.textContent).not.toContain("Image understanding");
+    await click(page.querySelector("button[aria-expanded]"));
+    expect(page.textContent).toContain("Image understanding");
+  } finally { await view.unmount(); }
+});
+
+test("vision can use its own model without testing it as text or changing the other three tasks", async () => {
+  models.tier_info = { vision: { label: "图片理解", description: "识别窗口截图" } };
+  const view = await render(<SettingsStage panel="ai" page={{ page: "modelTask", id: "vision" }} />);
+  try {
+    const page = frontPage(view.container);
+    expect(page.querySelector('button[aria-pressed="true"]')?.textContent).toContain("Image understanding");
+    await type(input(page, "Model"), "image-example");
+    await click(button(page, "Test and apply"));
+    expect(tested).toHaveLength(0);
+    expect(saved.at(-1)).toEqual({ minute: original, hour: original, day: original, vision: { ...original, model: "image-example" } });
+    await click(button(page, "Use this setup for all tasks"));
+    await click(button(page, "Test and apply"));
+    expect(Object.values(saved.at(-1)!).map(c => c.model)).toEqual(Array(4).fill("image-example"));
+    expect(tested).toHaveLength(1);
+  } finally { await view.unmount(); }
+});
+
+test("a missing vision key does not block changes to a text model", async () => {
+  models.tier_info = { vision: { label: "图片理解", description: "识别窗口截图" } };
+  const vision = { provider: "openai-compatible", model: "chart-vl", base_url: "https://images.example.org/v1" } as const;
+  models.tiers = { minute: original, hour: original, day: original, vision };
+  const view = await render(<SettingsStage panel="ai" page={{ page: "modelTask", id: "minute" }} />);
+  try {
+    const page = frontPage(view.container);
+    await type(input(page, "Model"), "new-text-model");
+    await click(button(page, "Test and apply"));
+    expect(saved.at(-1)).toEqual({ minute: { ...original, model: "new-text-model" }, hour: original, day: original, vision });
+  } finally { await view.unmount(); }
+});

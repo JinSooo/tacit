@@ -5,7 +5,7 @@ import type { Keychain } from "./keychain.ts";
 
 export type KeySlot = KeyProvider | `model-${string}`;
 export type CredentialRef = { provider: KeyProvider; base_url: string; slot: KeySlot };
-export type Tiers = Record<Tier, ModelConfig>;
+export type Tiers = Record<Tier, ModelConfig> & { vision?: ModelConfig };
 export type ModelFile = { tiers: Tiers; bindings?: CredentialRef[] };
 
 export function modelBase(c: Pick<ModelConfig, "provider" | "base_url">) {

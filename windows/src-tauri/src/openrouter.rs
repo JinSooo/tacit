@@ -356,7 +356,7 @@ pub(crate) async fn save_openrouter(
     mut body: Value,
     language: String,
 ) -> Result<Value, String> {
-    if !matches!(tier.as_str(), "minute" | "hour" | "day")
+    if !matches!(tier.as_str(), "minute" | "hour" | "day" | "vision")
         || !is_openrouter(&body["tiers"][&tier])
         || !body["credentials"].is_object()
         || !body["revision"].is_string()

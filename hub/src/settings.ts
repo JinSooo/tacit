@@ -56,6 +56,8 @@ export const TIER_INFO: Record<Tier, { label: string; description: string }> = {
   day: { label: "每日时间线", description: "写时间线和当天概述，整理启用前的历史也用它。" },
 };
 
+const DESKTOP_TASKS = { ...TIER_INFO, vision: { label: "图片理解", description: "识别窗口截图中的图表、选项和错误状态。首次发送截图前需要确认。" } };
+
 const TEST_SCHEMA = { type: "object", properties: { ok: { type: "boolean", enum: [true] } }, required: ["ok"], additionalProperties: false };
 const TEST_TIMEOUT_MS = 60_000;
 const codexProbes: typeof codexCli & { resetCodexProbes?: () => void } = codexCli;
@@ -114,6 +116,10 @@ export function createSettings(deps: SettingsDeps) {
     let config_error: string | null = null;
     let file: ModelFile | null = null;
     try { file = await loadModelFile(deps.dataDir, { mode }); tiers = file.tiers; } catch (error) { config_error = error instanceof Error ? error.message : "models.json 无效"; }
+    if (remoteActor && tiers) {
+      const { minute, hour, day } = tiers;
+      tiers = { minute, hour, day };
+    }
     const keys = await keyStatus();
     const model_keys = await Promise.all((file ? bindingsFor(file) : []).map(async ref => ({
       ...ref, set: ref.slot === ref.provider ? keys[ref.provider] : await keychain.has(ref.slot).catch(() => null),
@@ -122,7 +128,7 @@ export function createSettings(deps: SettingsDeps) {
       ? Object.fromEntries(TIERS.map(tier => [tier, null]))
       : new RuntimeLog(hub).lastFailureDetails(TIERS);
     const editable = file !== null || (mode === "server" && config_error === SERVER_NO_MODELS_ERROR);
-    return { tiers, config_error, keys, model_keys, revision: editable ? revision(file) : null, providers, openai_presets, tier_info: TIER_INFO, last_failure_detail, tested_at: modelTestedAt(hub, config_error ? null : tiers, TIERS) };
+    return { tiers, config_error, keys, model_keys, revision: editable ? revision(file) : null, providers, openai_presets, tier_info: mode === "server" || remoteActor ? TIER_INFO : DESKTOP_TASKS, last_failure_detail, tested_at: modelTestedAt(hub, config_error ? null : tiers, TIERS) };
   }
   function withLatestQueries(hub: HubDB, tools: ReturnType<typeof agentStatus>) {
     // Use the existing (tool, at, id) index. No excerpts, search terms or record IDs leave the audit log.
@@ -194,10 +200,14 @@ export function createSettings(deps: SettingsDeps) {
         let previous: ModelFile | null;
         try { previous = await currentFile(); } catch { return unreadableModels(); }
         if (body.revision !== undefined && body.revision !== revision(previous)) return fail(409, "模型设置已更改，请返回后重新打开。");
+        // Older clients know only the three text tasks. Keep a separately configured vision model.
+        if (ctx.remoteActor && tiers.vision) throw new InputError("图片理解只能在本机设置");
+        if (!tiers.vision && previous?.tiers.vision) tiers.vision = previous.tiers.vision;
         const updates: KeyUpdate[] = [];
         for (const [tier, input] of Object.entries(body.credentials === undefined ? {} : object(body.credentials))) {
-          if (!TIERS.includes(tier as Tier)) throw new InputError("整理任务无效");
-          const config = tiers[tier as Tier], key = draftKey(config, input);
+          const config = tier === "vision" && !ctx.remoteActor ? tiers.vision : TIERS.includes(tier as Tier) ? tiers[tier as Tier] : undefined;
+          if (!config) throw new InputError("整理任务无效");
+          const key = draftKey(config, input);
           const duplicate = updates.find(u => matches(destination(u.config)!, config));
           if (duplicate && duplicate.key !== key) throw new InputError("同一地址只能使用一个密钥。");
           if (!duplicate) updates.push({ config, key });

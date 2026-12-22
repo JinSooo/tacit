@@ -256,7 +256,7 @@ public extension L10n {
     public static var low: String { L10n.text(zh: "低", en: "Low") }
     public static var medium: String { L10n.text(zh: "中", en: "Medium") }
     public static var high: String { L10n.text(zh: "高", en: "High") }
-    public static var sharedModelNote: String { L10n.text(zh: "实时整理、每小时汇总和每日时间线都用它。", en: "Live, Hourly roundup, and Daily timeline all use this model.") }
+    public static var sharedModelNote: String { L10n.text(zh: "全部任务共用这个模型。", en: "All tasks use this model.") }
     public static var separateModels: String { L10n.text(zh: "按任务分别设置", en: "Set up each task separately") }
     public static var separateProviders: String { L10n.text(zh: "分别选提供商", en: "Use different providers") }
     public static var shareModel: String { L10n.text(zh: "全部任务都用这一组", en: "Use this setup for all tasks") }
@@ -747,6 +747,7 @@ public extension L10n {
     public static func tierName(_ tier: String, fallback: String) -> String {
       guard AppLanguage.current == .en else { return fallback }
       switch tier {
+      case "vision": return "Image understanding"
       case "minute": return "Live"
       case "hour": return "Hourly roundup"
       case "day": return "Daily timeline"
@@ -757,6 +758,7 @@ public extension L10n {
     public static func tierDescription(_ tier: String, fallback: String?) -> String? {
       guard AppLanguage.current == .en else { return fallback }
       switch tier {
+      case "vision": return "Describes charts, options and errors in window screenshots. Requires your consent before sending images."
       case "minute": return "Groups new records into tasks and projects every 15 minutes. A faster model works well here."
       case "hour": return "Updates task details and summarizes progress for each project every hour."
       case "day": return "Writes daily timelines and day overviews, and summarizes earlier history."
@@ -1189,8 +1191,8 @@ public extension L10n {
       days == 0 ? neverClearAutomatically : L10n.text(zh: "\(days) 天", en: days == 1 ? "1 day" : "\(days) days")
     }
     public static var summaries: String { L10n.text(zh: "整理", en: "Summaries") }
-    public static var summaryModelRow: String { L10n.text(zh: "整理用的模型", en: "Summary model") }
-    public static var scheduleAndUsage: String { L10n.text(zh: "整理时间与用量", en: "Schedule and usage") }
+    public static var summaryModelRow: String { L10n.text(zh: "AI 模型", en: "AI models") }
+    public static var scheduleAndUsage: String { L10n.text(zh: "处理时间与用量", en: "Schedule and usage") }
     public static var deleteRecentRecords: String { L10n.text(zh: "删除最近的记录…", en: "Delete recent records…") }
     public static var whatAIHasRead: String { L10n.text(zh: "AI 读过什么", en: "What AI has read") }
     public static var seeWhatAIHasRead: String { L10n.text(zh: "查看 AI 读过什么", en: "See what AI has read") }

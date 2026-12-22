@@ -18,7 +18,8 @@ export interface ModelConfig {
   base_url?: string;
   reasoning_effort?: "none" | "low" | "medium" | "high";
 }
-export type ModelTiers = Record<Tier, ModelConfig>;
+export type ModelTask = Tier | "vision";
+export type ModelTiers = Record<Tier, ModelConfig> & { vision?: ModelConfig };
 export type ModelPreset = Omit<OpenAIPreset, "request_rules">;
 export interface SavedModelKey { provider: KeyProvider; base_url: string; slot: string; set: boolean | null }
 export interface ModelSettings {
@@ -27,7 +28,7 @@ export interface ModelSettings {
   revision?: string | null;
   model_keys?: SavedModelKey[];
   openai_presets?: ModelPreset[];
-  tier_info?: Partial<Record<Tier, { label: string; description: string }>>;
+  tier_info?: Partial<Record<ModelTask, { label: string; description: string }>>;
   keys: Record<KeyProvider, boolean | null>;
   /** `models` is what to fill in when switching to this provider; older backends and compatible APIs have none. */
   providers: { id: Provider; label: string; needs_key: boolean; base_url: boolean; models?: Record<Tier, string> }[];

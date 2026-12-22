@@ -242,21 +242,27 @@ impl Schedule {
 pub(super) fn verify(dir: &Path, target: &Model, allowed: &impl Fn() -> bool) -> bool {
     use rand::seq::SliceRandom;
     let mut colors = [
-        ('R', [255u8, 0, 0]),
-        ('G', [0, 255, 0]),
-        ('B', [0, 0, 255]),
-        ('Y', [255, 255, 0]),
-        ('K', [0, 0, 0]),
+        ("red", [255u8, 0, 0]),
+        ("green", [0, 255, 0]),
+        ("blue", [0, 0, 255]),
+        ("yellow", [255, 255, 0]),
+        ("black", [0, 0, 0]),
     ];
     colors.shuffle(&mut rand::thread_rng());
-    let expected = colors.iter().map(|v| v.0).collect::<String>();
-    let rgb = (0..50000)
-        .flat_map(|i| colors[i % 500 / 100].1)
+    let expected = colors.map(|v| v.0);
+    let rgb = (0..240000)
+        .flat_map(|i| {
+            if (40..200).contains(&(i / 1000)) && (20..180).contains(&(i % 200)) {
+                colors[i % 1000 / 200].1
+            } else {
+                [255; 3]
+            }
+        })
         .collect::<Vec<_>>();
-    let Some(Some(png)) = payload::encode(&rgb, 500, 100) else {
+    let Some(Some(png)) = payload::encode(&rgb, 1000, 240) else {
         return false;
     };
-    send(dir,target,&png,"Read the five colored blocks left to right. Reply only with five letters. Red=R, green=G, blue=B, yellow=Y, black=K.",allowed).is_some_and(|s|s.trim().eq_ignore_ascii_case(&expected))
+    send(dir,target,&png,"List the colors of the five squares from left to right. Reply only with five English color names separated by spaces, with no punctuation.",allowed).is_some_and(|s|policy::probe_matches(&s, &expected))
 }
 
 fn describe(
@@ -280,6 +286,34 @@ fn send(
 ) -> Option<String> {
     if !allowed() || !models(dir).contains(target) {
         return None;
+    }
+    if target.provider == "codex-cli" {
+        use std::{
+            io::{Read, Write},
+            os::windows::process::CommandExt,
+            process::{Command, Stdio},
+        };
+        let paths = crate::config::AppPaths::resolve();
+        let mut child = Command::new(paths.bun_exe)
+            .arg(paths.runtime_dir.join("hub/src/llm/codex-vision.ts"))
+            .args([target.model.as_str(), prompt])
+            .creation_flags(0x08000000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut ready = [0];
+        let sent = child.stdout.as_mut()?.read_exact(&mut ready).is_ok()
+            && ready == [b'!']
+            && allowed()
+            && models(dir).contains(target)
+            && child.stdin.as_mut()?.write_all(png).is_ok();
+        drop(child.stdin.take());
+        let result = child.wait_with_output().ok()?;
+        return (sent && result.status.success() && allowed() && !result.stdout.is_empty())
+            .then(|| String::from_utf8(result.stdout).ok())
+            .flatten();
     }
     let key = match &target.slot {
         Some(slot) => Some(credential(dir, &format!("provider:{slot}"))?),
@@ -352,6 +386,17 @@ pub(crate) fn safe_screen(r: &ReadRequest, lines: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "sends a generated color chart via the signed-in Codex account"]
+    fn live_codex_chart() {
+        let temp = tempfile::tempdir().unwrap();
+        let name = std::env::var("TACIT_TEST_VISION_MODEL").unwrap();
+        let settings = json!({"tiers":{"minute":{"provider":"claude-cli","model":"text-only"},"vision":{"provider":"codex-cli","model":name}}});
+        fs::write(temp.path().join("models.json"), settings.to_string()).unwrap();
+        let target = models(temp.path()).remove(0);
+        assert!(verify(temp.path(), &target, &|| true));
+    }
+
     #[test]
     fn windows_images_are_bound_to_their_record_and_expire() {
         let temp = tempfile::tempdir().unwrap();
@@ -486,17 +531,18 @@ mod tests {
                     .unwrap();
                 let mut rgb = vec![0; decoder.output_buffer_size().unwrap()];
                 let info = decoder.next_frame(&mut rgb).unwrap();
-                assert_eq!((info.width, info.height), (500, 100));
+                assert_eq!((info.width, info.height), (1000, 240));
                 let answer = (0..5)
-                    .map(|i| match &rgb[i * 300..i * 300 + 3] {
-                        [255, 0, 0] => 'R',
-                        [0, 255, 0] => 'G',
-                        [0, 0, 255] => 'B',
-                        [255, 255, 0] => 'Y',
-                        [0, 0, 0] => 'K',
+                    .map(|i| match &rgb[360300 + i * 600..360303 + i * 600] {
+                        [255, 0, 0] => "red",
+                        [0, 255, 0] => "green",
+                        [0, 0, 255] => "blue",
+                        [255, 255, 0] => "yellow",
+                        [0, 0, 0] => "black",
                         _ => panic!("unexpected color"),
                     })
-                    .collect::<String>();
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let body=json!({"choices":[{"finish_reason":"stop","message":{"content":if correct {&answer}else{"OK"}}}]}).to_string();
                 write!(
                     stream,

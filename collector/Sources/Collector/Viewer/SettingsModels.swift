@@ -1,7 +1,7 @@
 import SwiftUI
 import CollectorCore
 
-/// AI 模型：三档分别选提供方、模型、地址；API key 只写进钥匙串，界面只显示是否已设置（docs/rules/distill.md）。
+/// AI 模型：按任务分别选提供方、模型、地址；API key 只写进钥匙串，界面只显示是否已设置（docs/rules/distill.md）。
 struct ModelSettingsView: View {
   @Environment(ViewerStore.self) private var store
   @State private var info: ModelSettingsInfo?
@@ -32,7 +32,7 @@ struct ModelSettingsView: View {
   @State private var health: DistillHealth?
   @State private var healthUnavailable = false
   @State private var summaryFailureDetail: String?
-  /// 三档的提供商、地址和思考强度一样时合成一组显示；用户点“按任务分别设置”后才展开三档。
+  /// 各任务的提供商、地址和思考强度一样时合成一组显示；用户点“按任务分别设置”后才展开任务。
   @State private var splitTiers = false
   /// 合成一组时各任务的模型名不同，每个任务占一行。只在读到设置或撤销时判断，打字时不会突然折起或展开。
   @State private var modelPerTask = false
@@ -51,6 +51,9 @@ struct ModelSettingsView: View {
   }
 
   static let tiers = ["minute", "hour", "day"]
+  private var tasks: [String] { info?.tasks(remote: store.isRemoteBackend) ?? Self.tiers }
+  private var root: URL? { (store.controls as? AppDelegate)?.config.dataDir }
+  @State private var requestConsent = false
   private static let showsLocalModelOptions = false
   /// 本机模型服务走 OpenAI 兼容接口，不需要 key。
   static var presets: [(id: String, label: String, url: String)] { [
@@ -59,10 +62,10 @@ struct ModelSettingsView: View {
   ] }
 
   private var changed: [String] {
-    Self.tiers.filter { draft[$0] != saved[$0] || pendingKey(tierConfig($0)) != nil }
+    tasks.filter { draft[$0] != saved[$0] || pendingKey(tierConfig($0)) != nil }
   }
 
-  private var activeScope: [String] { sharesConnection ? Self.tiers : [selectedTask] }
+  private var activeScope: [String] { sharesConnection ? tasks : [selectedTask] }
   private var working: Bool { saving || testingConnection }
 
   var body: some View {
@@ -78,7 +81,7 @@ struct ModelSettingsView: View {
         }
         if !sharesConnection {
           Section {
-            ForEach(Self.tiers, id: \.self) { tier in
+            ForEach(tasks, id: \.self) { tier in
               let c = tierConfig(tier)
               Button { selectedTask = tier } label: {
                 HStack(spacing: 10) {
@@ -97,7 +100,7 @@ struct ModelSettingsView: View {
         }
         tierSection(activeScope[0], info: info, together: sharesConnection)
         if !changed.isEmpty {
-          if let task = Self.tiers.first(where: { !activeScope.contains($0) && !ready(tierConfig($0)) }) {
+          if let task = changed.first(where: { !activeScope.contains($0) && !ready(tierConfig($0)) }) {
             Button(L10n.text(zh: "请补全「\(taskName(task, info))」的模型和密钥", en: "Complete the model and key for \(taskName(task, info))")) {
               selectedTask = task
             }.buttonStyle(.accentLink)
@@ -130,7 +133,7 @@ struct ModelSettingsView: View {
     .onChange(of: draft) { old, new in
       let active = Set(new.values.compactMap(ModelDestination.init))
       pending = pending.filter { active.contains($0.key) }
-      for tier in Self.tiers where old[tier] != new[tier] { tests[tier] = nil }
+      for tier in tasks where old[tier] != new[tier] { tests[tier] = nil }
       error = nil
     }
     .task(id: CatalogRequest(presets: catalogsToLoad, revision: catalogRevision)) { await loadCatalogs() }
@@ -140,7 +143,7 @@ struct ModelSettingsView: View {
         ModelServicePicker(services: ModelService.list(info, remote: store.isRemoteBackend), current: current) { id in
           if id != current {
             choose(id, for: selection.id, info: info)
-            if selection.id == Self.tiers { splitTiers = !Self.sameConnection(draft) }
+            if selection.id == tasks { splitTiers = !Self.sameConnection(draft) }
           } else if id == "openai-compatible" { customAddress.formUnion(selection.id) }
         }
       }
@@ -186,12 +189,12 @@ struct ModelSettingsView: View {
 
   // MARK: 每一档
 
-  /// 没有分开时只显示一组，提供商、地址和思考强度的改动同时写进三档。是否分开由 splitTiers 决定：
-  /// 读到的三档不一样时自动分开，只有点“全部任务都用这一组”才合回去。
+  /// 没有分开时只显示一组，提供商、地址和思考强度的改动同时写进全部任务。是否分开由 splitTiers 决定：
+  /// 各项连接不一样时自动分开，只有点“全部任务都用这一组”才合回去。
   private var sharesConnection: Bool { !splitTiers && Self.sameConnection(draft) }
 
   private static func same<Value: Equatable>(_ tiers: [String: ModelTierConfig], _ value: (ModelTierConfig) -> Value) -> Bool {
-    let values = Self.tiers.compactMap { tiers[$0].map(value) }
+    let values = tiers.values.map(value)
     return values.allSatisfy { $0 == values.first }
   }
   private static func sameModel(_ tiers: [String: ModelTierConfig]) -> Bool { same(tiers, \.model) }
@@ -201,7 +204,7 @@ struct ModelSettingsView: View {
 
   @ViewBuilder func tierSection(_ tier: String, info: ModelSettingsInfo, together: Bool = false) -> some View {
     let remote = store.isRemoteBackend
-    let scope = together ? Self.tiers : [tier]
+    let scope = together ? tasks : [tier]
     let c = tierConfig(tier)
     let provider = info.providers.first { $0.id == c.provider }
     let local = Self.isLoopback(c.baseUrl)
@@ -223,7 +226,7 @@ struct ModelSettingsView: View {
         }
       }
       if together, modelPerTask {
-        ForEach(Self.tiers, id: \.self) { task in
+        ForEach(tasks, id: \.self) { task in
           SettingsRow { modelField([task], localOptions: localOptions) } label: {
             Text(taskName(task, info))
             if let note = L10n.Settings.tierDescription(task, fallback: info.tierInfo[task]?.description) { caption(note) }
@@ -273,14 +276,18 @@ struct ModelSettingsView: View {
         }
         .valueMenuTint()
       }
-      statusRow(scope, info: info, first: true)
+      if tier != "vision" || together { statusRow(scope.filter { $0 != "vision" }, info: info, first: true) }
+      if scope.contains("vision"), changed.isEmpty, let root, let config = saved["vision"] {
+        VisionAccess(config: config, requestConsent: $requestConsent, root: root)
+          .id(info.revision)
+      }
     } header: {
-      // 合成一组时页标题已经写着“整理用的模型”，不再重复一个组标题。
+      // 合成一组时页标题已经写着“AI 模型”，不再重复一个组标题。
       if !together { Text(taskName(tier, info)) }
     } footer: {
       if together {
         HStack(alignment: .firstTextBaseline) {
-          // 三行模型各自写着用在哪里，不再重复。
+          // 各项模型分别写着用在哪里，不再重复。
           if !modelPerTask { Note(L10n.Settings.sharedModelNote) }
           Spacer()
           Button(modelPerTask ? L10n.Settings.separateProviders : L10n.Settings.separateModels) { selectedTask = tier; splitTiers = true }.buttonStyle(.neutral)
@@ -289,11 +296,11 @@ struct ModelSettingsView: View {
         HStack(alignment: .firstTextBaseline) {
           if let detail = L10n.Settings.tierDescription(tier, fallback: info.tierInfo[tier]?.description) { Note(detail) }
           Spacer()
-          // 分开后能合回去：三个任务都改成这一组，没保存前可以撤销。
+          // 分开后能合回去：所有任务都改成这一组，没保存前可以撤销。
           Button(L10n.Settings.shareModel) {
-            for t in Self.tiers { draft[t] = c }
+            for t in tasks { draft[t] = c }
             workspaceInputs = [:]
-            customAddress = customAddress.contains(tier) ? Set(Self.tiers) : []
+            customAddress = customAddress.contains(tier) ? Set(tasks) : []
             tests = [:]
             splitTiers = false
             modelPerTask = false
@@ -377,7 +384,7 @@ struct ModelSettingsView: View {
     let state = health?.state
     let failingHere: String? = {
       guard case .failing(let reason)? = state else { return nil }
-      let target = health?.failingTier.flatMap { Self.tiers.contains($0) ? $0 : nil } ?? Self.tiers[0]
+      let target = health?.failingTier.flatMap { tasks.contains($0) ? $0 : nil } ?? tasks[0]
       return scope.contains(target) ? reason : nil
     }()
     let testing = scope.contains { tests[$0] == .running }
@@ -532,11 +539,11 @@ struct ModelSettingsView: View {
     var result: [String: ModelTierConfig] = [:]
     for tier in scope {
       if let preset {
-        result[tier] = ModelTierConfig(provider: "openai-compatible", model: preset.models[tier] ?? "", baseUrl: preset.baseUrl)
+        result[tier] = ModelTierConfig(provider: "openai-compatible", model: preset.models[tier == "vision" ? "minute" : tier] ?? "", baseUrl: preset.baseUrl)
       } else if let localPreset {
         result[tier] = ModelTierConfig(provider: "openai-compatible", model: "", baseUrl: localPreset.url)
       } else {
-        result[tier] = ModelTierConfig(provider: id, model: provider?.models?[tier] ?? "")
+        result[tier] = ModelTierConfig(provider: id, model: provider?.models?[tier == "vision" ? "minute" : tier] ?? "")
       }
     }
     return result
@@ -562,10 +569,10 @@ struct ModelSettingsView: View {
   }
 
   private func reset(_ i: ModelSettingsInfo) {
-    info = i; saved = i.tiers; draft = i.tiers
+    info = i; saved = i.editorModels(remote: store.isRemoteBackend, root: root); draft = saved
     workspaceInputs = [:]; customAddress = []; pending = [:]; tests = [:]; error = nil
-    splitTiers = !Self.sameConnection(i.tiers)
-    modelPerTask = !Self.sameModel(i.tiers)
+    splitTiers = !Self.sameConnection(saved)
+    modelPerTask = !Self.sameModel(saved)
   }
 
   func load() async {
@@ -577,9 +584,9 @@ struct ModelSettingsView: View {
       binding = route
       reset(i)
       if initial {
-        if case let .modelTask(task) = page, Self.tiers.contains(task) { splitTiers = true; selectedTask = task }
+        if case let .modelTask(task) = page, tasks.contains(task) { splitTiers = true; selectedTask = task }
         if i.modelKeys != nil && !i.needsModelFileRecovery && (page == .changeModel || i.tiers.isEmpty) {
-          choosingService = ServiceSelection(id: Self.tiers)
+          choosingService = ServiceSelection(id: tasks)
         }
       }
     } catch is CancellationError {}
@@ -611,16 +618,17 @@ struct ModelSettingsView: View {
   }
 
   private var canSaveModels: Bool {
-    info?.revision != nil && info?.modelKeys != nil && Self.tiers.allSatisfy { ready(tierConfig($0)) }
+    info?.revision != nil && info?.modelKeys != nil && changed.allSatisfy { ready(tierConfig($0)) }
   }
 
   private func begin(_ scope: [String], apply: Bool = false) {
     guard !working else { return }
     store.noteDiagnosticButton(.testModel)
     operation = Task {
-      await test(scope)
+      let textTasks = scope.filter { $0 != "vision" }
+      await test(textTasks)
       guard !Task.isCancelled, apply, canSaveModels else { return }
-      for tier in scope {
+      for tier in textTasks {
         guard case .ok = tests[tier] else { selectedTask = tier; return }
       }
       await save()
@@ -632,13 +640,16 @@ struct ModelSettingsView: View {
     saving = true; defer { saving = false }
     var credentials: [String: String] = [:]
     var sent = Set<ModelDestination>()
-    for tier in Self.tiers {
+    for tier in tasks {
       if let dest = ModelDestination(tierConfig(tier)), let key = pending[dest], sent.insert(dest).inserted { credentials[tier] = key }
     }
     do {
+      let verifyImage = changed.contains("vision") || (sharesConnection && tasks.contains("vision"))
       let i = try await store.api.saveModels(draft, credentials: credentials, revision: info?.revision, expectedBinding: binding)
       try Task.checkCancellation()
-      info = i; saved = i.tiers; draft = i.tiers
+      info = i; saved = i.editorModels(remote: store.isRemoteBackend, root: root); draft = saved
+      if verifyImage && !sharesConnection { selectedTask = "vision" }
+      requestConsent = verifyImage
       pending = [:]; customAddress = []; workspaceInputs = [:]; catalogRevision += 1
     } catch is CancellationError {} catch {
       self.error = UserFacingError.message(for: error, fallback: L10n.Settings.settingsRequestFailed)
@@ -772,7 +783,7 @@ struct KeyEntrySheet: View {
   }
 }
 
-/// AI › 整理时间与用量。时间线润色的时机改完就存，每天用量上限沿用“保存 / 撤销”。
+/// AI › 处理时间与用量。时间线润色的时机改完就存，每天用量上限沿用“保存 / 撤销”。
 struct SummaryScheduleSection: View {
   @Environment(ViewerStore.self) private var store
   @State private var settings: GeneralSettingsInfo?
