@@ -552,7 +552,9 @@ export default function App() {
     connectionInterrupted: Boolean(status.error || service.error),
     pause: action => {
       setError(false);
-      void api.setRecordingPause(action).then(applySnapshot).catch(() => setError(true));
+      void api.setRecordingPause(action).then(applySnapshot).catch(error => {
+        if (error !== "recording_pause_save_failed") setError(true);
+      });
     },
     ...(canDeleteRecent && { deleteRecent: openRecentDeletion }),
   };

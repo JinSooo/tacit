@@ -7,6 +7,7 @@ use crate::operation_trace::{
     Status, Trace,
 };
 use crate::record::format_local_iso;
+use crate::recording_pause::RecordingPause;
 use crate::session_tools::SessionScans;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -147,6 +148,7 @@ pub struct PluginRunner {
     /// System language; the preference file wins when it names one.
     lang: Lang,
     paused: Arc<AtomicBool>,
+    recording_pause: Arc<RecordingPause>,
     settings: Arc<RwLock<CollectorSettings>>,
     ready_port: watch::Receiver<Option<u16>>,
     remote: Option<Arc<crate::device::switch::RemoteCoordinator>>,
@@ -184,6 +186,7 @@ impl PluginRunner {
             paths,
             lang,
             paused,
+            recording_pause: Arc::new(RecordingPause::default()),
             settings,
             ready_port,
             remote: None,
@@ -200,6 +203,11 @@ impl PluginRunner {
 
     pub fn with_remote(mut self, remote: Arc<crate::device::switch::RemoteCoordinator>) -> Self {
         self.remote = Some(remote);
+        self
+    }
+
+    pub(crate) fn with_recording_pause(mut self, recording_pause: Arc<RecordingPause>) -> Self {
+        self.recording_pause = recording_pause;
         self
     }
 
@@ -682,7 +690,7 @@ impl PluginRunner {
             );
         }
         if *shutdown_rx.borrow()
-            || self.paused.load(Ordering::SeqCst)
+            || ((!allow_paused || extension) && self.paused.load(Ordering::SeqCst))
             || cancel_rx.has_changed().unwrap_or(false)
         {
             return PluginExecOutcome::Cancelled;
@@ -764,6 +772,15 @@ impl PluginRunner {
         };
         let device_for_proxy = destination.device().await;
         let remote = matches!(destination, Destination::Remote(_));
+        if self.set_capture_pauses(&mut cmd, name).is_none() {
+            return PluginExecOutcome::Finished(None, Some(self.lang().pick(
+                "无法应用暂停时段，已停止读取此来源。",
+                "Could not apply the recording pauses. Reading from this source was stopped.",
+            ).to_owned()));
+        }
+        if cancel_rx.has_changed().unwrap_or(true) {
+            return PluginExecOutcome::Cancelled;
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(error) => {
@@ -799,6 +816,7 @@ impl PluginRunner {
         let plugin_name = name.to_string();
         let data_dir = self.paths.data_dir.clone();
         let proxy_trace = trace.cloned();
+        let plugin_cancel = cancel_rx.clone();
         let stdout_task = child_stdout.map(|out| {
             tokio::spawn(async move {
                 let mut lines = BufReader::new(out).lines();
@@ -812,6 +830,9 @@ impl PluginRunner {
                         continue;
                     };
                     if val.get("type").and_then(|v| v.as_str()) == Some("ingest") {
+                        if plugin_cancel.has_changed().unwrap_or(true) {
+                            break;
+                        }
                         let id = val.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
                         let reply = if browser_rules.as_ref().is_some_and(|rules| {
                             crate::config::load_exclusions(&data_dir).as_ref() != Some(rules)
@@ -910,6 +931,14 @@ impl PluginRunner {
             self.lang(),
         );
         PluginExecOutcome::Finished(summary, Some(err))
+    }
+
+    fn set_capture_pauses(&self, cmd: &mut Command, name: &str) -> Option<()> {
+        cmd.env_remove("RA_CAPTURE_PAUSES");
+        if BUILTIN_PLUGINS.contains(&name) {
+            cmd.env("RA_CAPTURE_PAUSES", self.recording_pause.plugin_environment()?);
+        }
+        Some(())
     }
 
     fn set_extension_environment(cmd: &mut Command, paths: &AppPaths) {
@@ -1146,6 +1175,97 @@ mod tests {
             shutdown_rx,
         ));
         (runner, paused_flag, port_tx, shutdown_tx)
+    }
+
+    #[test]
+    fn only_builtin_collectors_receive_the_shared_capture_pause_intervals() {
+        use crate::recording_pause::PauseAction;
+        use chrono::{TimeZone, Utc};
+
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../schema/fixtures/capture-pauses.json"
+        )).unwrap();
+        let expected: Vec<i64> = serde_json::from_value(fixture["intervals"].clone()).unwrap();
+        let at = |ms| Utc.timestamp_millis_opt(ms).unwrap();
+        let dir = tempdir().unwrap();
+        let (mut runner, paused, _port, _shutdown) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), None);
+        let recording_pause = RecordingPause::load(dir.path(), at(expected[0]));
+        for (action, ms) in [
+            (PauseAction::Hour, expected[0]),
+            (PauseAction::CommandHour, expected[0] + 60_000),
+            (PauseAction::Resume, expected[1]),
+            (PauseAction::Hour, expected[2]),
+            (PauseAction::Resume, expected[3]),
+        ] {
+            recording_pause.apply_to_collector(action, at(ms), &paused, &runner.journal, |_| {});
+        }
+        Arc::get_mut(&mut runner).unwrap().recording_pause =
+            Arc::new(RecordingPause::load(dir.path(), at(expected[3])));
+        for name in BUILTIN_PLUGINS {
+            let mut cmd = Command::new("fixture");
+            cmd.env("RA_SESSION_PAUSES", r#"{"codex.session":[150]}"#);
+            assert_eq!(runner.set_capture_pauses(&mut cmd, name), Some(()));
+            let env: HashMap<_, _> = cmd.as_std().get_envs()
+                .map(|(key, value)| (key.to_str().unwrap(), value.and_then(|v| v.to_str())))
+                .collect();
+            let json = env["RA_CAPTURE_PAUSES"].unwrap();
+            let intervals: Vec<i64> = serde_json::from_str(json).unwrap();
+            assert_eq!(intervals, expected);
+            assert_eq!(env["RA_SESSION_PAUSES"], Some(r#"{"codex.session":[150]}"#));
+            for sample in fixture["cases"].as_array().unwrap() {
+                let at = sample["at"].as_i64().unwrap();
+                let paused = intervals.chunks_exact(2).any(|pair| pair[0] <= at && at < pair[1]);
+                assert_eq!(paused, sample["paused"].as_bool().unwrap());
+            }
+        }
+        let mut extension = Command::new("fixture");
+        extension.env("RA_CAPTURE_PAUSES", "[1,2]");
+        assert_eq!(runner.set_capture_pauses(&mut extension, "ext-example"), Some(()));
+        assert!(extension.as_std().get_envs().any(|(key, value)| key == "RA_CAPTURE_PAUSES" && value.is_none()));
+    }
+
+    #[cfg(not(windows))]
+    #[tokio::test]
+    async fn explicit_import_passes_the_active_pause_to_both_builtin_processes() {
+        use crate::recording_pause::PauseAction;
+        use chrono::Utc;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let (mut runner, paused, _port, _shutdown) =
+            mk_test_runner(dir.path(), false, CollectorSettings::default(), Some(47921));
+        let now = Utc::now();
+        let history = Arc::new(RecordingPause::load(dir.path(), now));
+        history.apply_to_collector(PauseAction::Hour, now, &paused, &runner.journal, |_| {});
+        Arc::get_mut(&mut runner).unwrap().recording_pause = Arc::clone(&history);
+        for path in [runner.paths.hub_cli(), runner.paths.plugin_entry("browser"), runner.paths.plugin_entry("agent-sessions")] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "").unwrap();
+        }
+        std::fs::write(&runner.paths.bun_exe, r#"#!/bin/sh
+printf '%s\n' "$RA_CAPTURE_PAUSES" > "$RA_DATA_DIR/$3.capture-pauses"
+printf '%s\n' '{"exitCode":0}'
+"#).unwrap();
+        std::fs::set_permissions(&runner.paths.bun_exe, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let result = runner.import_enabled("2026-01-01T00:00:00Z", Arc::new(|| {})).await.unwrap();
+        assert!(result.failed.is_empty());
+        for name in BUILTIN_PLUGINS {
+            let marker = dir.path().join(format!("{name}.capture-pauses"));
+            let env = std::fs::read_to_string(&marker).unwrap();
+            assert_eq!(env.trim(), history.plugin_environment().unwrap());
+            std::fs::remove_file(marker).unwrap();
+        }
+
+        std::fs::write(dir.path().join("recording-pause-history.json"), b"invalid JSON").unwrap();
+        Arc::get_mut(&mut runner).unwrap().recording_pause = Arc::new(RecordingPause::load(dir.path(), now));
+        let blocked = runner.import_enabled("2026-01-01T00:00:00Z", Arc::new(|| {})).await.unwrap();
+        assert_eq!(blocked.failed.len(), BUILTIN_PLUGINS.len());
+        for name in BUILTIN_PLUGINS {
+            assert!(blocked.failed.iter().any(|failed| failed == name));
+            assert!(!dir.path().join(format!("{name}.capture-pauses")).exists());
+        }
     }
 
     fn slow_cursor_writer_cmd(cursor_file: &std::path::Path) -> Command {

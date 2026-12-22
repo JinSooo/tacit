@@ -73,6 +73,7 @@ pub struct StatusSnapshot {
     pub lang: String,
     pub paused: bool,
     pub paused_until: Option<DateTime<Utc>>,
+    pub pause_save_warning: Option<&'static str>,
     pub initial_history_choice: bool,
     pub first_speech_model_download: bool,
     pub new_appearance_default: bool,
@@ -96,7 +97,7 @@ pub struct AppState {
     pub lang: Lang,
     pub paused: Arc<AtomicBool>,
     initial_history_choice: AtomicBool,
-    recording_pause: RecordingPause,
+    recording_pause: Arc<RecordingPause>,
     agent_control: agent_command::AgentControl,
     pub settings: Arc<RwLock<CollectorSettings>>,
     pub settings_write_lock: Arc<AsyncMutex<()>>,
@@ -170,12 +171,19 @@ impl AppState {
         agent_sessions.localize(lang);
         browser.localize(lang);
         let settings = SourceSettings::from(&*self.settings.read().await);
-        let paused_until = self.recording_pause.deadline();
+        let pause = self.recording_pause.state();
         let initial_history_choice = self.initial_history_choice.load(Ordering::SeqCst);
         StatusSnapshot {
             lang: lang.code().to_string(),
             paused: self.paused.load(Ordering::SeqCst),
-            paused_until,
+            paused_until: pause.current.map(|pause| pause.until),
+            pause_save_warning: pause.save_failed.then(|| {
+                if pause.current.is_some() {
+                    lang.pick("暂停未保存。重启后可能提前继续记录，或补读暂停期间的活动。", "Pause not saved. After restart, Tacit may resume recording early or import activity from the pause.")
+                } else {
+                    lang.pick("记录状态未保存。重启后可能再次暂停，或补读暂停期间的活动。", "Recording status not saved. After restart, Tacit may pause again or import activity from the pause.")
+                }
+            }),
             initial_history_choice,
             first_speech_model_download: initial_history_choice
                 && settings.audio && !audio::models::FILES.iter().all(|file| self.paths.data_dir.join("models").join(file).is_file()),
@@ -222,16 +230,17 @@ fn notify_collectors_of_pause(state: &AppState, paused: bool) {
     if paused {
         state.capture_shared.breaks.fetch_add(1, Ordering::SeqCst);
         state.plugins.cancel_all();
+    } else {
+        // An import running during a pause needs the shortened deadline after a resume.
+        for name in plugins::BUILTIN_PLUGINS {
+            state.plugins.cancel_plugin(name);
+        }
     }
     state.audio.wake();
     #[cfg(windows)]
     if let Some(thread) = state.capture_shared.wechat_thread.get() {
         thread.unpark();
     }
-}
-
-fn apply_recording_pause(app: &AppHandle, state: &AppState, action: PauseAction) {
-    change_recording_pause(app, state, action);
 }
 
 fn change_recording_pause(app: &AppHandle, state: &AppState, action: PauseAction) -> PauseResult {
@@ -245,7 +254,7 @@ fn change_recording_pause(app: &AppHandle, state: &AppState, action: PauseAction
         &state.uploader.journal,
         |paused| notify_collectors_of_pause(state, paused),
     );
-    if result == PauseResult::Changed {
+    if matches!(result, PauseResult::Changed | PauseResult::SaveFailed) {
         emit_status_changed(app);
     }
     result
@@ -387,10 +396,11 @@ async fn set_recording_pause(
     action: PauseAction,
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<StatusSnapshot, String> {
-    if change_recording_pause(&app, &state, action) == PauseResult::NotReady {
-        return Err("recording_pause_unavailable".into());
+    match change_recording_pause(&app, &state, action) {
+        PauseResult::NotReady | PauseResult::Refused => Err("recording_pause_unavailable".into()),
+        PauseResult::SaveFailed => Err("recording_pause_save_failed".into()),
+        PauseResult::Changed | PauseResult::Unchanged => Ok(state.snapshot().await),
     }
-    Ok(state.snapshot().await)
 }
 
 #[tauri::command]
@@ -665,7 +675,7 @@ pub fn run() {
             );
 
             let paused = Arc::clone(&capture_shared.paused);
-            let recording_pause = RecordingPause::load(&paths.data_dir, Utc::now());
+            let recording_pause = Arc::new(RecordingPause::load(&paths.data_dir, Utc::now()));
             paused.store(initial_history_choice || recording_pause.deadline().is_some(), Ordering::SeqCst);
             let audio_enabled = settings.audio;
             let settings_lock = Arc::new(RwLock::new(settings));
@@ -694,6 +704,7 @@ pub fn run() {
                     shutdown_rx.clone(),
                 )
                 .with_remote(Arc::clone(&remote))
+                .with_recording_pause(Arc::clone(&recording_pause))
                 .with_journal(Arc::clone(&uploader.journal)),
             );
 
@@ -835,7 +846,7 @@ pub fn run() {
                 timer_state
                     .recording_pause
                     .run_timer(timer_state.shutdown_tx.subscribe(), || {
-                        apply_recording_pause(&timer_app, &timer_state, PauseAction::Expire);
+                        change_recording_pause(&timer_app, &timer_state, PauseAction::Expire);
                     })
                     .await;
             });

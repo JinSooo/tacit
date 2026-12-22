@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { GearSixIcon, PauseCircleIcon, PlayIcon } from "@phosphor-icons/react";
-import { MenuButton, MenuItem, MenuSeparator } from "./ui/Menu";
+import { MenuButton, MenuHeading, MenuItem, MenuSeparator } from "./ui/Menu";
 import type { StatusSnapshot } from "./backendTypes";
 import { captureConnectionInterrupted, captureStatus } from "./captureStatus";
 import type { Lang } from "./i18n";
@@ -18,6 +18,7 @@ export interface CaptureActions {
 
 /** What the toolbar says while the sidebar is hidden. Nothing as long as recording works. */
 export function captureNotice({ snapshot, connectionInterrupted }: CaptureActions, lang: Lang) {
+  if (snapshot?.pauseSaveWarning) return { text: words(lang).pauseSaveFailed, attention: true };
   const state = snapshot && captureStatus(snapshot, lang);
   return state && (!state.recording || state.attention || snapshot.delivery.issue)
     ? { text: state.title, attention: state.attention }
@@ -29,13 +30,18 @@ export function CaptureMenu({ snapshot, pause, deleteRecent, lang, label, icon, 
 }) {
   const t = words(lang), s = settingsWords(lang);
   const canPause = snapshot && captureStatus(snapshot, lang).sources > 0;
-  if (!snapshot?.paused && !canPause && !deleteRecent) return <span className={className}>{icon}</span>;
+  const warning = snapshot?.pauseSaveWarning;
+  if (!snapshot?.paused && !canPause && !deleteRecent && !warning) return <span className={className}>{icon}</span>;
   return <MenuButton label={label} icon={icon} align="start" className={className}>
+    {warning && <>
+      <MenuHeading>{warning}</MenuHeading>
+      <MenuItem onSelect={() => pause("retry_save")}>{t.retryPauseSave}</MenuItem>
+    </>}
     {snapshot?.paused ? <MenuItem onSelect={() => pause("resume")}>{t.resume}</MenuItem> : canPause && <>
       <MenuItem onSelect={() => pause("hour")}>{s.pauseHour}</MenuItem>
       <MenuItem onSelect={() => pause("tomorrow")}>{s.pauseTomorrow}</MenuItem>
     </>}
-    {deleteRecent && <>{(snapshot?.paused || canPause) && <MenuSeparator />}<MenuItem danger onSelect={deleteRecent}>{t.deleteRecent}</MenuItem></>}
+    {deleteRecent && <>{(snapshot?.paused || canPause || warning) && <MenuSeparator />}<MenuItem danger onSelect={deleteRecent}>{t.deleteRecent}</MenuItem></>}
   </MenuButton>;
 }
 
@@ -58,6 +64,10 @@ export function CaptureFooter({ lang, returnLabel, openSettings, readsToday, rea
         aria-pressed={!!returnLabel} onClick={openSettings}><GearSixIcon size={16} aria-hidden /></button>
       {detail ? <small className={state.attention ? "attention" : undefined}>{detail}</small>
         : state.settled && !!readsToday && <ReadsToday count={readsToday} scope={readsScope} lang={lang} className="reads-today" open={openReads} />}
+      {snapshot?.pauseSaveWarning && <small className="attention">
+        <span role="alert">{snapshot.pauseSaveWarning}</span>{" "}
+        <button type="button" className="link" onClick={() => pause("retry_save")}>{t.retryPauseSave}</button>
+      </small>}
     </div>}
   </div>;
 }
