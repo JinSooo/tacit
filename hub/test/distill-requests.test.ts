@@ -390,6 +390,36 @@ test("常规轮次遇到 529 过载只发一次就暂停 15 分钟", async () =>
   expect(calls).toBe(1);
 });
 
+test("过载冷却晚于下轮开始时，照常做本地整理，冷却结束立即接回模型任务", async () => {
+  const start = day("2026-11-09", 12);
+  const date = "2026-11-05";
+  ctx.db.ingest([fixture({ source: "codex.session", source_ref: date, t_start: new Date(day(date)).toISOString(),
+    body: "[我] 核对合成说明书。" })]);
+  store.upsertDay({ date, needs_regen: 1 });
+  store.setState("cursor_ms", start);
+  const state: LoopState = { lastRound: 0, enabledDefault: start };
+  let clock = start, calls = 0;
+  const llm: LLM = { async complete() {
+    calls++;
+    clock += 5000;
+    return { ok: false, error: "HTTP 529: overloaded", ms: 5000 };
+  } };
+  const tick = (seconds: number) => {
+    clock = start + seconds * 1000;
+    return distillTick({ ...deps(clock), llm, now: () => clock }, state, clock);
+  };
+  expect(await tick(0)).toBe("round");
+  expect(calls).toBe(1);
+  expect(await tick(901)).toBe("round");
+  expect(Date.parse(store.getState<string>("last_round_at")!)).toBe(start + 901_000);
+  expect(await tick(904)).toBe("idle");
+  expect(calls).toBe(1);
+  expect(await tick(906)).toBe("round");
+  expect(calls).toBe(2);
+  expect(await tick(916)).toBe("idle");
+  expect(calls).toBe(2);
+});
+
 test("已有一天完成时额度冷却保留进度，进程恢复后只重跑剩余日期", async () => {
   const now = day("2026-11-09", 12);
   const dates = ["2026-11-03", "2026-11-04", "2026-11-05"];

@@ -1914,6 +1914,8 @@ export interface LoopState {
   /** 每台设备已经触发过总结的最后一段录音结束时刻，以及上次检查时刻（见 conversationsDue）。 */
   conversationEnds?: Record<string, number>; conversationCheckAt?: number;
   sessionCheckAt?: number; sessionBatchAt?: number;
+  /** 冷却中仍按时切段和更新本地回顾。模型任务在冷却结束后补跑一次。 */
+  waitingForCooldown?: boolean;
 }
 
 /** Move one batch of fresh sessions forward. Never move the regular ingest cursor,
@@ -2016,7 +2018,8 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
   const configError = d.checkModelConfig?.() ?? null;
   if (configError) store.setState("llm_config_error", { code: "config_error", reason: configError, at: toLocalIso(now) });
   else if (store.getState("llm_config_error") !== null) store.setState("llm_config_error", null);
-  const req = configError || activeCooldown(store, now) ? null : requests.claim(now);
+  const blocked = configError || activeCooldown(store, now);
+  const req = blocked ? null : requests.claim(now);
   const progress: RoundProgress = { step: req?.kind === "regen_days" ? "day" : req?.kind === "organize_now" ? "today" : "round" };
   if (req) {
     const parent = requests.operation(req.id);
@@ -2109,8 +2112,9 @@ export async function distillTick(deps: Deps, state: LoopState, at?: number): Pr
     settleRequest();
     return "request";
   }
-  if (now - state.lastRound < 15 * MIN) {
-    if (configError || activeCooldown(store, now)) return "idle";
+  const resume = state.waitingForCooldown && !blocked;
+  if (!resume && now - state.lastRound < 15 * MIN) {
+    if (blocked) return "idle";
     try {
       if (conversationsDue(d.db, state, now)) {
         progress.step = "conversations";
@@ -2137,12 +2141,16 @@ async function regularRound(d: Deps, state: LoopState, progress: RoundProgress) 
   const now = d.now?.() ?? Date.now();
   // 失败也算跑过一轮，避免出错时每 5 秒重试一次。
   state.lastRound = now;
+  state.waitingForCooldown = false;
   // 快步骤每 15 分钟；慢轮写事项、项目，并为已经结束的日期收尾。
   const slowDue = now - (store.getState<number>("slow_ms") ?? 0) >= HOUR;
   const result = await runRound(d, { slow: slowDue, days: "all", enabledDefault: state.enabledDefault, wantedDigestsOnFast: true }, progress);
   progress.step = "round";
   log(JSON.stringify(result));
-  if (result.stopped) return true;
+  if (result.stopped) {
+    state.waitingForCooldown = result.stopped !== "config_error";
+    return true;
+  }
   const failed = Object.values(result).some(v => v && typeof v === "object" && "failed" in v && Number(v.failed) > 0)
     || Number((result.days as { pending?: number } | undefined)?.pending ?? 0) > 0;
   if (!slowDue) return false;
