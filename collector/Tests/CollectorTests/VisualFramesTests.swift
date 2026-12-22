@@ -256,3 +256,147 @@ func visualFrameLiveCodexChart() async throws {
   let size = try await model.codex(image, prompt: "test", root: root, config: config) { true }
   #expect(Int(size.trimmingCharacters(in: .whitespacesAndNewlines)) == image.count)
 }
+
+@Test func visualFrameSchedulingSharesDesktopCases() throws {
+  struct Scenario: Decodable {
+    struct Step: Decodable {
+      let at: TimeInterval
+      let pixel: UInt8?
+      let action: String
+    }
+    let name: String
+    let save: Bool
+    let cloud: Bool
+    let steps: [Step]
+  }
+  let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/visual-scheduling.json").standardizedFileURL
+  let cases = try JSONDecoder().decode([Scenario].self, from: Data(contentsOf: url))
+  let suite = UUID().uuidString
+  let prefs = try #require(UserDefaults(suiteName: suite))
+  defer { prefs.removePersistentDomain(forName: suite) }
+  for test in cases {
+    prefs.set(test.save, forKey: VisualOptions.saveKey)
+    prefs.set(test.cloud, forKey: VisualOptions.cloudKey)
+    let options = VisualOptions(prefs)
+    let key = "chart"
+    var schedule = VisualSchedule()
+    var pending: VisualSchedule.Frame?
+    for step in test.steps {
+      let now = Date(timeIntervalSince1970: step.at)
+      if let pixel = step.pixel {
+        let action: String
+        if let send = schedule.begin(at: now, key: key, options: options) {
+          let frame = VisualSchedule.Frame(time: now, key: key, options: options, pixels: [pixel])
+          if !schedule.changed(frame) {
+            schedule.finishCapture()
+            action = "duplicate"
+          } else if send {
+            try #require(pending == nil)
+            pending = frame
+            schedule.beginOnline(frame)
+            action = "send"
+          } else {
+            schedule.finishCapture(saved: frame)
+            action = "save"
+          }
+        } else {
+          action = "skip"
+        }
+        #expect(action == step.action, "\(test.name) at \(step.at)")
+      } else {
+        let frame = try #require(pending)
+        pending = nil
+        schedule.finishOnline(frame, at: now, outcome: step.action == "fail" ? .failed : .cancelled)
+      }
+    }
+  }
+}
+
+@Test(arguments: [false, true])
+func visualFrameSlowModelKeepsLocalImageAndRechecksAuthorization(revoke: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let vault = FrameVault(root: root, key: { SymmetricKey(data: Data(repeating: 42, count: 32)) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let suite = UUID().uuidString
+  let prefs = try #require(UserDefaults(suiteName: suite))
+  defer { prefs.removePersistentDomain(forName: suite) }
+  prefs.set(true, forKey: VisualOptions.saveKey)
+  prefs.set(true, forKey: VisualOptions.cloudKey)
+  let options = VisualOptions(prefs)
+  let capture = VisualCapture()
+  let at = Date(timeIntervalSince1970: 0)
+  let key = "chart"
+  let first = VisualSchedule.Frame(time: at + 5, key: key, options: options, pixels: [30])
+  let second = VisualSchedule.Frame(time: at + 20, key: key, options: options, pixels: [90])
+  // The fake model supplies a continuation only after the online job owns its first frame.
+  let (started, signal) = AsyncStream<CheckedContinuation<String?, any Error>>.makeStream()
+  let allowed = { VisualOptions(prefs) == options }
+  let originalID = ULID.make(), localID = ULID.make()
+  #expect(capture.begin(at: at, key: key, options: options) == nil)
+  try #require(capture.begin(at: first.time, key: key, options: options) == true)
+  async let online: Void = capture.deliver(first, describe: {
+    try await withCheckedThrowingContinuation { signal.yield($0) }
+  }, allowed: allowed, publish: { caption in
+    #expect(caption == "Chart peak on Wednesday")
+    try vault.write(Data(first.pixels), id: originalID)
+    return true
+  }, report: { _ in })
+  var starts = started.makeAsyncIterator()
+  let finish = try #require(await starts.next())
+  defer { signal.finish() }
+  // Always unblock the fake model before awaiting the result.
+  let localAdmission = capture.begin(at: second.time, key: key, options: options)
+  #expect(localAdmission == false)
+  do {
+    if localAdmission == false {
+      try await capture.deliver(second, describe: nil, allowed: allowed, publish: { caption in
+        #expect(caption == nil)
+        try vault.write(Data(second.pixels), id: localID)
+        return true
+      }, report: { _ in })
+    }
+    #expect(try vault.read(localID, days: 0) == Data(second.pixels))
+    #expect(throws: (any Error).self) { try vault.read(originalID, days: 0) }
+    if revoke { prefs.set(false, forKey: VisualOptions.cloudKey) }
+  } catch {
+    finish.resume(throwing: error)
+    _ = try? await online
+    throw error
+  }
+  finish.resume(returning: "Chart peak on Wednesday")
+  try await online
+  if revoke {
+    #expect(throws: (any Error).self) { try vault.read(originalID, days: 0) }
+  } else {
+    #expect(try vault.read(originalID, days: 0) == Data(first.pixels))
+  }
+  #expect(try vault.read(localID, days: 0) == Data(second.pixels))
+}
+
+@Test func visualFramePauseDiscardsModelResultAndLocalFallback() async throws {
+  let suite = UUID().uuidString
+  let prefs = try #require(UserDefaults(suiteName: suite))
+  defer { prefs.removePersistentDomain(forName: suite) }
+  prefs.set(true, forKey: VisualOptions.saveKey)
+  prefs.set(true, forKey: VisualOptions.cloudKey)
+  let options = VisualOptions(prefs)
+  let capture = VisualCapture()
+  let at = Date(timeIntervalSince1970: 0)
+  let sample = VisualSchedule.Frame(time: at + 5, key: "chart", options: options, pixels: [30])
+  #expect(capture.begin(at: at, key: sample.key, options: options) == nil)
+  try #require(capture.begin(at: sample.time, key: sample.key, options: options) == true)
+  nonisolated(unsafe) let defaults = prefs
+  let authorization = VisualAuthorization(defaults: defaults, isCurrent: { !defaults.bool(forKey: "test.paused") },
+    watchSession: false)
+  try await capture.deliver(sample, describe: {
+    prefs.set(true, forKey: "test.paused")
+    prefs.set(false, forKey: "test.paused")
+    throw URLError(.timedOut)
+  }, allowed: { authorization.current }, publish: { _ in
+    Issue.record("Pause was ignored")
+    return true
+  }, report: { _ in Issue.record("A cancelled job reported a model failure") })
+  #expect(!authorization.current)
+  #expect(capture.begin(at: at + 20, key: sample.key, options: options) == true)
+}
