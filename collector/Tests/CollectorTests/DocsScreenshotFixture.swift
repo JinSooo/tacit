@@ -206,7 +206,11 @@ struct DocsScreenshotFixture {
     try await Task.sleep(for: .milliseconds(650))
     let labels: [String]
     switch scene.page {
-    case .ai: labels = [L10n.Settings.summaryModelRow, L10n.Settings.agentConfigured]
+    case .ai:
+      labels = [L10n.text(zh: "AI 处理", en: "AI processing"),
+                L10n.text(zh: "按任务设置模型", en: "Models by task"),
+                L10n.count(4, one: "%@ task", other: "%@ tasks", zh: "%@ 项任务"),
+                L10n.Settings.agentConfigured]
     case .setup: labels = [L10n.Settings.setupChecklist, L10n.permission("辅助功能"), L10n.permission("麦克风"), L10n.Settings.setupModels]
     case .expanded:
       let item = try #require((review.diary.value ?? nil)?.detail?.items?.first { $0.id == hub.expanded.segment })
@@ -397,6 +401,9 @@ private func hasAccessibleTitle(_ title: String, in label: String) -> Bool {
 // and an independent reading of the complete title (accessibility or local OCR).
 private func matchesRenderedLabel(_ label: String, lines: [String], language: String, exactLabelVisible: () -> Bool) -> Bool {
   if lines.contains(where: { $0.localizedCaseInsensitiveContains(label) }) { return true }
+  // Vision reads the capital I in this English section heading as a lowercase L.
+  // Limit that ambiguity to the full line. Task title, count and connection are checked separately.
+  if language == "en", label == "AI processing" { return lines.contains("Al processing") }
   guard language == "zh" else { return false }
   let compact = label.filter { !$0.isWhitespace }
   let withoutParticle = compact.replacingOccurrences(of: "的", with: "")
@@ -414,4 +421,14 @@ private func matchesRenderedLabel(_ label: String, lines: [String], language: St
   #expect(!matchesRenderedLabel(label, lines: ["整理", "模型"], language: "zh") { true })
   #expect(!matchesRenderedLabel(label, lines: ["整理用的"], language: "zh") { true })
   #expect(matchesRenderedLabel("让 AI 整理你的记录", lines: ["让AI整理你的记录"], language: "zh") { true })
+}
+
+@Test func englishAiSectionRequiresTheCompleteHeading() {
+  func visible(_ line: String) -> Bool {
+    matchesRenderedLabel("AI processing", lines: [line], language: "en") { false }
+  }
+  #expect(visible("AI processing"))
+  #expect(visible("Al processing"))
+  #expect(!visible("Al processing paused"))
+  #expect(!visible("AI models"))
 }
