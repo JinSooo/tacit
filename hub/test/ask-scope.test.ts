@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { ask, parseAskInput, PLAN_SCHEMA, type AskQuery } from "../src/ask.ts";
+import { AgentReads } from "../src/agent.ts";
 import { viewerOperation } from "../src/devices/viewer-operations.ts";
 import { stopAgentAudit } from "../src/agent-audit.ts";
 import { QuoteMarks } from "../src/quote-marks.ts";
 import { InputError } from "../src/input-error.ts";
 import type { LLM } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
+import { distillExclusionPrefix } from "../src/distill/segment-exclusion.ts";
 import { fixture, setup, weChatMessage } from "./helpers.ts";
 
 let ctx: ReturnType<typeof setup>;
@@ -16,14 +18,15 @@ const dates = { from: "2026-12-09T00:00:00.000-05:00", to: "2026-12-09T23:59:59.
 const day = { from: "2026-12-08", to: "2026-12-11" };
 const q = (keywords: string, extra: Partial<AskQuery> = {}): AskQuery => ({ keywords, from: null, to: null, source: null, ...extra });
 
-async function run(scope: unknown, queries: AskQuery[], more: AskQuery[] = [], date_range: typeof day | null = null, question = "灯塔选色？") {
+async function run(scope: unknown, queries: AskQuery[], more: AskQuery[] = [], date_range: typeof day | null = null,
+  question = "灯塔选色？", reply = "灯塔选用青色。") {
   const prompts: string[] = [];
   const model: LLM = { async complete<T>(req: LLMRequest) {
     const plan = req.schema === PLAN_SCHEMA;
     if (!plan) prompts.push(req.prompt);
     const data = plan ? { queries, date_range }
       : more.length && prompts.length === 1 ? { status: "need_more", sentences: [], queries: more }
-      : { status: "answer", sentences: [{ text: "灯塔选用青色。", cites: [1] }], queries: [] };
+      : { status: "answer", sentences: [{ text: reply, cites: [1] }], queries: [] };
     return { ok: true as const, data: data as T, ms: 1 };
   } };
   const input = { question, language: "zh", scope };
@@ -74,6 +77,69 @@ test("模型自己的来源或日期与筛选冲突时没有交集，不能按�
   expect(result).toMatchObject({ status: "not_found", queries: [] });
   expect(prompts.join("\n")).not.toContain(a.body);
   expect(prompts.join("\n")).not.toContain(b.body);
+});
+
+test("问问在根记录的时间和来源范围内查找、引用跨天修正", async () => {
+  const base = { source: "manual.note", title: "合成手工笔记", t_start: dates.from };
+  const root = fixture({ ...base, body: "团扇样式通过。" });
+  const hidden = fixture({ ...base, body: "私密样式。" });
+  const withdrawn = fixture({ ...base, body: "撤下样式。" });
+  const outside = fixture({ ...base, t_start: "2026-12-10T00:00:00Z", source: "manual.agent", body: "其他来源样式。" });
+  const revise = (original: typeof root, body: string, sensitivity: "normal" | "private" = "normal") =>
+    fixture({ source: "manual.correction", corrects: original.id, title: base.title,
+      t_start: "2026-12-11T09:00:00Z", body, sensitivity });
+  const current = revise(root, "团扇图案通过。");
+  expect(ctx.db.ingest([root, hidden, withdrawn, outside, current, revise(hidden, "团扇图案私密。", "private"),
+    revise(withdrawn, "团扇图案撤下。"), revise(outside, "团扇图案其他来源。")]).accepted).toBe(8);
+  ctx.db.db.prepare("INSERT INTO distill_state(k,v) VALUES (?, 'true')").run(distillExclusionPrefix + withdrawn.id);
+
+  const scope = { ...dates, source: root.source };
+  const evidence = [{ id: `v:${current.id}`, record_id: root.id, version_id: current.id,
+    t_start: root.t_start, source: root.source, quote: current.body }];
+  expect((await run(scope, [], [], null, "包含“图案”的记录有多少条？")).result)
+    .toMatchObject({ status: "answered", sentences: [{ text: expect.stringContaining("共 1 条") }], evidence });
+  for (const term of ["图案", "团扇", "样式"]) {
+    const { result, prompts } = await run(scope, [q(term)], [], null, "团扇确认了吗？", current.body);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(current.body);
+    expect(prompts[0]).not.toMatch(/团扇样式|图案私密|图案撤下|图案其他来源/);
+    expect(result).toMatchObject({ status: "answered", evidence });
+  }
+  const correctionDay = { ...scope, from: current.t_start, to: current.t_start };
+  expect((await run(correctionDay, [q("图案")])).result).toMatchObject({ status: "not_found" });
+});
+
+test("问问跨页查找修正后的关键词时持续按根记录筛选", () => {
+  const edits = Array.from({ length: 4 }, (_, i) => {
+    const root = fixture({ source: "manual.note", t_start: dates.from, body: "样式待定。" });
+    const current = fixture({ source: "manual.correction", corrects: root.id, body: "团扇图案通过。",
+      t_start: `2026-12-11T09:00:0${i}Z` });
+    expect(ctx.db.ingest([root, current]).accepted).toBe(2);
+    return current;
+  });
+  const outside = fixture({ source: "manual.note", t_start: "2026-12-11T09:00:03Z", body: "团扇图案在范围外。" });
+  expect(ctx.db.ingest([outside]).accepted).toBe(1);
+  const search = new AgentReads(ctx.db);
+  const params = new URLSearchParams({ ...dates, source: "manual.note", q: "图案", limit: "2" });
+  const first = search.askRead("search", params).value;
+  expect(first.records.map((item: { id: string }) => item.id)).toEqual([edits[3], edits[2]].map(edit => `v:${edit!.id}`));
+  expect(first.next_cursor).toBeString();
+  params.set("cursor", first.next_cursor);
+  const last = search.askRead("search", params).value;
+  expect(last.records.map((item: { id: string }) => item.id)).toEqual([edits[1], edits[0]].map(edit => `v:${edit!.id}`));
+  expect(last.next_cursor).toBeNull();
+});
+
+test("屏幕记录改过标题或正文后，问问只给骨架标题", async () => {
+  const screen = fixture({ t_start: dates.from, title: "合成屏幕", body: "旧的屏幕正文。" });
+  const edit = fixture({ source: "manual.correction", corrects: screen.id, title: "新的屏幕标题",
+    body: "虚构灯塔屏幕正文。", t_start: "2026-12-11T09:00:00Z" });
+  expect(ctx.db.ingest([screen, edit]).accepted).toBe(2);
+  const { prompts } = await run({ ...dates, source: screen.source }, [q("灯塔")]);
+  expect(prompts[0]).toContain(edit.title);
+  expect(prompts[0]).toContain(screen.source);
+  expect(prompts[0]).not.toContain(edit.body);
+  expect(prompts[0]).not.toContain(screen.body);
 });
 
 test("只看重点只发送选区，补查和日期检索不泄露同版本的其他文字或标题", async () => {
