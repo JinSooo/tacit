@@ -50,6 +50,10 @@ struct ModelDestination: Hashable, Identifiable {
   var id: Self { self }
 
   init?(_ c: ModelTierConfig) {
+    self.init(c, includeLoopback: false)
+  }
+
+  init?(_ c: ModelTierConfig, includeLoopback: Bool) {
     guard ["openai-compatible", "anthropic"].contains(c.provider) else { return nil }
     let anthropic = c.provider == "anthropic"
     let raw = c.baseUrl ?? (anthropic ? "https://api.anthropic.com/v1" : "https://api.openai.com/v1")
@@ -66,7 +70,7 @@ struct ModelDestination: Hashable, Identifiable {
     let suffix = anthropic ? "/messages" : "/chat/completions"
     if path.hasSuffix(suffix) { path.removeLast(suffix.count) }
     url.percentEncodedPath = path
-    guard let target = url.string, !ModelSettingsView.isLoopback(target) else { return nil }
+    guard let target = url.string, includeLoopback || !ModelSettingsView.isLoopback(target) else { return nil }
     provider = c.provider
     address = target
   }

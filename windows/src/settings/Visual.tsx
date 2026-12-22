@@ -5,9 +5,9 @@ import type { Lang } from "../i18n";
 import { settingsWords } from "../words";
 import { Message, Row, Section, Select, Switch } from "./controls";
 
-type Options = { save: boolean | null; cloud: boolean; days: number; revision: number;
-  local: boolean; configured: boolean; failed: boolean };
-type Change = { save: boolean } | { cloud: boolean } | { days: number } | "clear";
+type Options = { save: boolean | null; selected: string; days: number; revision: number;
+  local: boolean; models: { id: string; model: string; base: string; provider: string }[]; failed: boolean };
+type Change = { save: boolean } | { model: string | null } | { days: number } | "clear";
 
 function useVisual() {
   const [data, set] = useState<Options>();
@@ -58,13 +58,14 @@ export function VisualSettings({ lang, model = false }: { lang: Lang; model?: bo
   const [cleared, mark] = useState(false);
   const failure = l("操作失败，请检查本机空间、权限和模型设置。", "Check storage, permissions and model settings.");
   if (!data) return error ? <Section><Message attention>{failure}</Message></Section> : null;
-  const upload = pending && typeof pending === "object" && "cloud" in pending;
+  const target = pending && typeof pending === "object" && "model" in pending
+    ? data.models.find(m => m.id === pending.model) : undefined;
   const value = Number(draft ?? data.days);
   const label = l("图片理解", "Image understanding");
   const days = l("截图保留天数", "Days to keep screenshots");
   const forever = l("不自动清除截图", "Keep screenshots indefinitely");
   const clear = l("清除本机截图", "Clear all saved screenshots on this PC");
-  const confirm = upload ? l("允许将窗口截图发给 MiniMax？", "Send window screenshots to MiniMax?")
+  const confirm = target ? l(`允许将窗口截图发给 ${target.model}？`, `Send window screenshots to ${target.model}?`)
     : pending === "clear" ? l("永久清除 Tacit 在本机保存的全部截图？", "Permanently remove all screenshots Tacit saved on this computer?")
       : l("清除超过保留期限的截图？", "Remove screenshots older than the new limit?");
   const setDays = (days: number) => {
@@ -74,13 +75,15 @@ export function VisualSettings({ lang, model = false }: { lang: Lang; model?: bo
   };
   return <>
     <Section footer={model
-      ? data.configured ? l("开启后，Tacit 会把当前窗口的截图发给 MiniMax 生成文字描述。", "Tacit sends screenshots of the active window to MiniMax for a description.")
-        : l("请先在整理模型中配置 MiniMax-M3.1-Flash。当前不会发送截图。", "Configure MiniMax-M3.1-Flash for summaries first. No images will be sent.")
+      ? data.models.length ? l("复用上方的整理模型和密钥。发送截图需单独确认。", "Uses a summary model and its saved key. Sending screenshots requires separate consent.")
+        : l("请先在上方配置支持图片的 API 模型。", "Configure a vision API model above first.")
       : undefined}>
       {model ? <Row title={label}>
-        <Select label={label} disabled={busy} value={data.cloud ? "on" : "off"}
-          options={[{ value: "off", label: l("关闭", "Off") }, { value: "on", label: "MiniMax-M3.1-Flash", disabled: !data.configured || !data.local }]}
-          change={v => v === "on" ? ask({ cloud: true }) : void update({ cloud: false })} />
+        <Select label={label} disabled={busy} value={data.selected}
+          options={[{ value: "off", label: l("关闭", "Off") },
+            ...(data.selected === "paused" ? [{ value: "paused", label: l("已暂停", "Paused"), disabled: true }] : []),
+            ...data.models.map(m => ({ value: m.id, label: `${m.model} · ${new URL(m.base).host}`, disabled: !data.local }))]}
+          change={v => v === "off" ? void update({ model: null }) : ask({ model: v })} />
       </Row> : <>
         {data.days !== 0 && <Row title={days}>
           <input type="number" min={1} max={4294967295} aria-label={days} disabled={busy} value={draft ?? data.days} onChange={e => edit(e.target.value)} />
@@ -90,18 +93,22 @@ export function VisualSettings({ lang, model = false }: { lang: Lang; model?: bo
         <Row title=""><button className="button attention" disabled={busy} onClick={() => { mark(false); ask("clear"); }}>{clear}…</button></Row>
         {cleared && !error && <Message>{l("已清除截图，文字记录保留。", "Screenshots cleared. Text records were kept.")}</Message>}
       </>}
-      {(error || data.failed) && <Message attention>{failure}</Message>}
+      {model && busy && <Message>{l("正在验证识图能力…", "Checking image support…")}</Message>}
+      {model && data.selected === "paused" && <Message attention>{l("原模型连接不可用，已暂停上传。请重新选择。", "The previous connection is unavailable. Uploads are paused. Choose a model again.")}</Message>}
+      {model && error ? <Message attention>{l("识图验证未通过，原设置未变。请检查连接或换一个支持图片的模型。", "Image check failed. Your previous setting is unchanged. Check the connection or choose a vision model.")}</Message>
+        : (error || data.failed) && <Message attention>{failure}</Message>}
     </Section>
     {pending && <ConfirmDialog title={confirm} close={() => ask(undefined)}>
-      <p>{upload ? l("即使本机不保存截图，开启后也会将截图发给 api.minimax.cn。截图可能包含私人信息，识图可能收费。采用的描述会长期保留。",
-        "Images go to api.minimax.cn even without local storage. They may contain private information and incur charges. Filtered descriptions are retained.")
+      {target && <p style={{overflowWrap:"anywhere"}}>{target.base}</p>}
+      <p>{target ? l("先发送一张随机色块图，验证通过后才会发送截图。即使不保存截图也会发送。截图可能含私人信息，调用可能收费，采用的描述会长期保留。",
+        "Tacit first checks a generated color chart. If it passes, screenshots are sent even when storage is off. They may contain private information. Calls may incur charges. Accepted descriptions are retained.")
         : pending !== "clear" && "days" in pending ? l(`仅保留最近 ${pending.days} 天的截图，文字描述不受影响。`, `Only images from the last ${pending.days} days will remain. Descriptions will be kept.`)
           : l("文字记录和已有备份会保留。", "Text records and existing backups will remain.")}</p>
       <div className="dialog-actions">
         <button className="button" autoFocus onClick={() => ask(undefined)}>{l("取消", "Cancel")}</button>
-        <button className={upload ? "button primary" : "button attention"} disabled={busy} onClick={() => {
+        <button className={target ? "button primary" : "button attention"} disabled={busy} onClick={() => {
           ask(undefined); void update(pending).then(ok => mark(ok && pending === "clear"));
-        }}>{upload ? l("允许上传", "Allow uploads") : l("清除截图", "Remove screenshots")}</button>
+        }}>{target ? l("验证并允许上传", "Verify and allow uploads") : l("清除截图", "Remove screenshots")}</button>
       </div>
     </ConfirmDialog>}
   </>;

@@ -10,5 +10,14 @@
     ["SKIP", false],
     ["验证码 123456", false],
     ["用户正在发送文件", false]
+  ],
+  "models": [
+    {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"},"hour":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"},"day":{"provider":"anthropic","model":"demo"}}},"bases":["https://example.org/v1","https://api.anthropic.com/v1"]},
+    {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"}},"bindings":[]},"bases":[]},
+    {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"}},"bindings":[{"provider":"openai-compatible","base_url":"https://example.org/v1","slot":"model-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]},"bases":["https://example.org/v1"]},
+    {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"http://127.0.0.1:9876/v1","model":"chart-vl"}},"bindings":[]},"bases":["http://127.0.0.1:9876/v1"]},
+    {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1/chat/completions/","model":"chart-vl"},"hour":{"provider":"openai-compatible","base_url":"https://other.example.org","model":"chart-vl"}}},"bases":[]},
+    {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"http://example.org/v1","model":"chart-vl"},"hour":{"provider":"codex-cli","model":"demo"}}},"bases":[]},
+    {"config":{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://example.org/v1?query=1","model":"chart-vl"}}},"bases":[]}
   ]
 }

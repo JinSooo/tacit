@@ -82,18 +82,14 @@ import CollectorCore
   #expect(VisualPolicy.changed([8,8,8], [20,20,8]))
 }
 
-@Test func visualFrameOnlyUsesBoundMiniMaxAccount() throws {
-  func config(_ base: String, _ bindings: String = "") -> Data {
-    Data("""
-    {"tiers":{"minute":{"provider":"openai-compatible","base_url":"\(base)","model":"MiniMax-M3.1-Flash"}}\(bindings)}
-    """.utf8)
+@Test func visualFrameBindsModelAndEndpoint() throws {
+  let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/visual-frames.json").standardizedFileURL
+  let data = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+  for sample in data["models"] as! [[String: Any]] {
+    let choices = VisionModel.models(try JSONSerialization.data(withJSONObject: sample["config"]!))
+    #expect(choices.map { $0.base } == sample["bases"] as! [String])
   }
-  let daily = Data(String(decoding: config(MiniMaxVision.base), as: UTF8.self)
-    .replacingOccurrences(of: "minute", with: "day").utf8)
-  #expect(try MiniMaxVision.account(daily) == "provider:openai-compatible")
-  #expect(try MiniMaxVision.account(config(MiniMaxVision.base)) == "provider:openai-compatible")
-  #expect(throws: (any Error).self) { try MiniMaxVision.account(config("https://example.org/v1")) }
-  #expect(throws: (any Error).self) { try MiniMaxVision.account(config(MiniMaxVision.base, ",\"bindings\":[]")) }
 }
 
 private final class VisualStub: URLProtocol, @unchecked Sendable {
@@ -101,10 +97,18 @@ private final class VisualStub: URLProtocol, @unchecked Sendable {
   override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
   override func startLoading() {
     let url = request.url!
-    #expect(url.absoluteString == "https://api.minimax.cn/v1/chat/completions")
-    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic")
-    #expect(request.httpMethod == "POST")
-    let data = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"折线峰值在周三"}}]}"#.utf8)
+    let data: Data
+    if url.host == "example.org" {
+      #expect(url.absoluteString == "https://example.org/v1/messages")
+      #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+      #expect(request.value(forHTTPHeaderField: "x-api-key") == "synthetic")
+      data = Data(#"{"stop_reason":"end_turn","content":[{"type":"text","text":"OK"}]}"#.utf8)
+    } else {
+      #expect(url.absoluteString == "https://api.minimax.cn/v1/chat/completions")
+      #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer synthetic")
+      #expect(request.httpMethod == "POST")
+      data = Data(#"{"choices":[{"finish_reason":"stop","message":{"content":"折线峰值在周三"}}]}"#.utf8)
+    }
     client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: data)
     client?.urlProtocolDidFinishLoading(self)
@@ -118,17 +122,19 @@ private final class VisualStub: URLProtocol, @unchecked Sendable {
   defer { try? FileManager.default.removeItem(at: root) }
   let config = #"{"tiers":{"minute":{"provider":"openai-compatible","base_url":"https://api.minimax.cn/v1","model":"MiniMax-M3.1-Flash"}}}"#
   try Data(config.utf8).write(to: root.appendingPathComponent("models.json"))
+  let model = try #require(VisionModel.available(root).first)
+  #expect(model.legacy)
   let session = URLSessionConfiguration.ephemeral
   session.protocolClasses = [VisualStub.self]
   let fixture = Data("synthetic".utf8)
   var allowed = true
   await #expect(throws: CancellationError.self) {
-    try await MiniMaxVision.describe(fixture, root: root, allowed: { allowed }, credential: { _ in
+    try await model.send(fixture, root: root, probe: false, allowed: { allowed }, credential: { _ in
       allowed = false
       return (0, "synthetic")
     }, configuration: session)
   }
-  let caption = try await MiniMaxVision.describe(fixture, root: root, allowed: { true },
+  let caption = try await model.send(fixture, root: root, probe: false, allowed: { true },
     credential: { _ in (0, "synthetic") }, configuration: session)
   #expect(caption == "折线峰值在周三")
 }
@@ -142,5 +148,48 @@ private final class VisualStub: URLProtocol, @unchecked Sendable {
     let text = try #require(example.first as? String)
     let keep = try #require(example.last as? Bool)
     #expect((VisualPolicy.description(text) != nil) == keep)
+  }
+}
+
+@Test func visualFrameVerifiesGeneratedPixelsAndPinsConsent() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let url = root.appendingPathComponent("models.json")
+  let config = #"{"tiers":{"hour":{"provider":"anthropic","model":"chart-vl","base_url":"https://example.org/v1/messages"}}}"#
+  try Data(config.utf8).write(to: url)
+  let model = try #require(VisionModel.available(root).first)
+  let challenge = try VisionModel.challenge()
+  let image = try #require(NSBitmapImageRep(data: challenge.png))
+  let palette = ["R": [255,0,0], "G": [0,255,0], "B": [0,0,255], "Y": [255,255,0], "K": [0,0,0]]
+  for (i, code) in challenge.answer.enumerated() {
+    // Compare encoded samples without converting through the current display profile.
+    var rgb = [Int](repeating: 0, count: image.samplesPerPixel)
+    image.getPixel(&rgb, atX: i * 100 + 50, y: 50)
+    #expect(rgb == palette[String(code)])
+  }
+  let suite = UUID().uuidString
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  defaults.set(true, forKey: VisualOptions.cloudKey)
+  #expect(VisionModel.selected(root, options: VisualOptions(defaults)) == nil)
+  defaults.set(model.id, forKey: VisualOptions.selectionKey)
+  #expect(VisionModel.selected(root, options: VisualOptions(defaults)) == model)
+  let session = URLSessionConfiguration.ephemeral
+  session.protocolClasses = [VisualStub.self]
+  await #expect(throws: URLError.self) {
+    try await model.verify(root: root, allowed: { true }, credential: { _ in (0,"synthetic") }, configuration: session)
+  }
+  let answer = try await model.send(challenge.png, root: root, probe: true, allowed: { true },
+    credential: { slot in
+      #expect(slot == "provider:anthropic")
+      return (0, "synthetic")
+    }, configuration: session)
+  #expect(answer == "OK")
+  try Data(config.replacingOccurrences(of: "example.org", with: "other.example.org").utf8).write(to: url)
+  #expect(VisionModel.selected(root, options: VisualOptions(defaults)) == nil)
+  await #expect(throws: CancellationError.self) {
+    try await model.send(challenge.png, root: root, probe: false, allowed: { true },
+      credential: { _ in Issue.record("Stale connection loaded a credential"); return (1, "") }, configuration: session)
   }
 }

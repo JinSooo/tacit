@@ -3,42 +3,74 @@ import SwiftUI
 
 struct VisionModelSettings: View {
   let root: URL
-  @AppStorage(VisualOptions.cloudKey) private var cloud = false
+  @Environment(ViewerStore.self) private var store
   @AppStorage(VisualCapture.issue) private var failed = false
-  @State private var confirmCloud = false
-  @State private var configured = false
+  @State private var choices: [VisionModel] = []
+  @State private var selection = ""
+  @State private var pending: VisionModel?
+  @State private var checking: VisionModel?
+  @State private var rejected = false
 
-  private func invalidate() {
-    UserDefaults.standard.set(UUID().uuidString, forKey: VisualOptions.generationKey)
+  private func reload() {
+    choices = VisionModel.available(root)
+    let options = VisualOptions()
+    selection = options.cloud ? VisionModel.selected(root, options: options)?.id ?? "paused" : ""
+  }
+
+  private func save(_ model: VisionModel?) {
+    let prefs = UserDefaults.standard
+    prefs.set(false, forKey: VisualOptions.cloudKey)
+    prefs.set(model?.id, forKey: VisualOptions.selectionKey)
+    prefs.set(UUID().uuidString, forKey: VisualOptions.generationKey)
+    failed = false
+    rejected = false
+    reload()
   }
 
   var body: some View {
     Section {
       Picker(L10n.text(zh: "图片理解", en: "Image understanding"), selection: Binding(
-        get: { cloud }, set: { value in
-          if value { confirmCloud = true } else { cloud = false; invalidate() }
+        get: { selection }, set: { id in
+          if id.isEmpty { save(nil) }
+          else { pending = choices.first { $0.id == id } }
         })) {
-        Text(L10n.text(zh: "关闭", en: "Off")).tag(false)
-        Text(MiniMaxVision.model).tag(true).disabled(!configured)
+        Text(L10n.text(zh: "关闭", en: "Off")).tag("")
+        if selection == "paused" { Text(L10n.text(zh: "已暂停", en: "Paused")).tag("paused").disabled(true) }
+        ForEach(choices) { choice in Text(verbatim: choice.label).tag(choice.id) }
       }
-        .alert(L10n.text(zh: "允许将窗口截图发给 MiniMax？", en: "Send window screenshots to MiniMax?"), isPresented: $confirmCloud) {
-          Button(L10n.text(zh: "允许上传", en: "Allow uploads")) { cloud = true; invalidate() }
-          Button(L10n.text(zh: "取消", en: "Cancel"), role: .cancel) {}
-        } message: {
-          Text(L10n.text(zh: "即使本机不保存截图，开启后也会将截图发给 api.minimax.cn。截图可能包含私人信息，识图可能收费。采用的描述会长期保留。", en: "Even without local storage, images go to api.minimax.cn. They may contain private information and incur charges. Filtered descriptions are retained."))
-        }
-      if failed && cloud {
+      .disabled(checking != nil)
+      .alert(item: $pending) { item in
+        Alert(title: Text(L10n.text(zh: "允许将窗口截图发给 \\(item.model)？", en: "Send window screenshots to \\(item.model)?")),
+          message: Text(L10n.text(zh: "服务地址 \\(item.base)\\n先发送一张随机色块图，验证通过后才会发送截图。即使不保存截图也会发送。截图可能含私人信息，调用可能收费，采用的描述会长期保留。",
+            en: "Endpoint \\(item.base)\\nTacit first checks a generated color chart. If it passes, screenshots are sent even when storage is off. They may contain private information. Calls may incur charges. Accepted descriptions are retained.")),
+          primaryButton: .default(Text(L10n.text(zh: "验证并允许上传", en: "Verify and allow uploads"))) { checking = item },
+          secondaryButton: .cancel())
+      }
+      if checking != nil {
+        ProgressView(L10n.text(zh: "正在验证识图能力…", en: "Checking image support…"))
+      } else if rejected {
+        SettingsMessage(text: L10n.text(zh: "识图验证未通过，原设置未变。请检查连接或换一个支持图片的模型。", en: "Image check failed. Your previous setting is unchanged. Check the connection or choose a vision model."), warning: true)
+      } else if selection == "paused" {
+        SettingsMessage(text: L10n.text(zh: "原模型连接不可用，已暂停上传。请重新选择。", en: "The previous connection is unavailable. Uploads are paused. Choose a model again."), warning: true)
+      } else if failed && !selection.isEmpty {
         SettingsMessage(text: L10n.text(zh: "图片处理失败，请检查模型连接、钥匙串和本机空间。", en: "Check the model connection, Keychain and storage."), warning: true)
       }
     } footer: {
-      if configured {
-        Text(L10n.text(zh: "开启后，Tacit 会把当前窗口的截图发给 MiniMax 生成文字描述。", en: "Tacit sends screenshots of the active window to MiniMax for a description."))
-      } else {
-        Text(L10n.text(zh: "请先在整理模型中配置 MiniMax-M3.1-Flash。当前不会发送截图。", en: "Configure MiniMax-M3.1-Flash for summaries first. No images will be sent."))
-      }
+      Text(choices.isEmpty
+        ? L10n.text(zh: "请先在上方配置支持图片的 API 模型。", en: "Configure a vision API model above first.")
+        : L10n.text(zh: "复用上方的整理模型和密钥。发送截图需单独确认。", en: "Uses a summary model and its saved key. Sending screenshots requires separate consent."))
     }
-    .onAppear {
-      configured = (try? MiniMaxVision.account(Data(contentsOf: root.appendingPathComponent("models.json")))) != nil
+    .task(id: store.path.count) { reload() }
+    .task(id: checking) {
+      guard let item = checking else { return }
+      defer { checking = nil }
+      let original = VisualOptions()
+      do {
+        try await item.verify(root: root) { VisualOptions() == original }
+        guard !Task.isCancelled, store.api.currentBinding.map({ $0.remote == nil }) == true,
+              VisualOptions() == original, VisionModel.available(root).contains(item) else { throw CancellationError() }
+        save(item)
+      } catch { rejected = true; reload() }
     }
   }
 }

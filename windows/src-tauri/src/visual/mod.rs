@@ -18,12 +18,12 @@ use std::{
 use tauri::State;
 #[cfg(windows)]
 pub(crate) mod capture;
+mod models;
 #[cfg(any(windows, test))]
 mod payload;
 #[cfg(any(windows, test))]
 mod policy;
-const MODEL: &str = "MiniMax-M3.1-Flash";
-const BASE: &str = "https://api.minimax.cn/v1";
+use models::{models, Model};
 const PREFS: &str = "visual-settings.json";
 const ERROR: &str = "visual_unavailable";
 static LOCK: Mutex<()> = Mutex::new(());
@@ -31,7 +31,10 @@ static FAILED: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Options {
     save: Option<bool>,
+    // Only old MiniMax installations use this flag. New grants pin the exact connection.
     cloud: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<[u8; 32]>,
     days: u32,
     revision: u64,
 }
@@ -42,6 +45,7 @@ fn load(dir: &Path) -> Result<Options, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Options {
             save: None,
             cloud: false,
+            selection: None,
             days: 30,
             revision: 0,
         }),
@@ -80,41 +84,6 @@ pub(crate) fn initialize(dir: &Path, fresh: bool) {
 fn local(dir: &Path) -> Option<u64> {
     let b = read_hub_binding(dir).ok()?;
     (b.phase == BindingPhase::Local).then_some(b.generation)
-}
-fn account(dir: &Path) -> Option<String> {
-    let settings: Value = serde_json::from_slice(&fs::read(dir.join("models.json")).ok()?).ok()?;
-    let tiers = settings["tiers"].as_object()?;
-    let provider = "openai-compatible";
-    if !tiers
-        .values()
-        .any(|v| v["provider"] == provider && v["base_url"] == BASE && v["model"] == MODEL)
-    {
-        return None;
-    }
-    let slot = if let Some(bindings) = settings.get("bindings").filter(|v| !v.is_null()) {
-        bindings
-            .as_array()?
-            .iter()
-            .find(|v| v["provider"] == provider && v["base_url"] == BASE)?["slot"]
-            .as_str()?
-    } else if tiers
-        .values()
-        .all(|v| v["provider"] != provider || v["base_url"] == BASE)
-    {
-        provider
-    } else {
-        return None;
-    };
-    if slot != provider
-        && !slot.strip_prefix("model-").is_some_and(|s| {
-            s.len() == 32
-                && s.bytes()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        })
-    {
-        return None;
-    }
-    Some(format!("provider:{slot}"))
 }
 fn folder(dir: &Path) -> Result<PathBuf, String> {
     let p = dir.join("visual-frames");
@@ -204,14 +173,27 @@ pub(crate) struct Status {
     #[serde(flatten)]
     options: Options,
     local: bool,
-    configured: bool,
+    models: Vec<Model>,
+    selected: String,
     failed: bool,
 }
 fn status(dir: &Path) -> Result<Status, String> {
+    let options = load(dir)?;
+    let models = models(dir);
+    let selected = if options.cloud || options.selection.is_some() {
+        models
+            .iter()
+            .find(|m| m.selected(options))
+            .map(|m| m.id.clone())
+            .unwrap_or_else(|| "paused".into())
+    } else {
+        "off".into()
+    };
     Ok(Status {
-        options: load(dir)?,
+        options,
         local: local(dir).is_some(),
-        configured: account(dir).is_some(),
+        models,
+        selected,
         failed: FAILED.load(Ordering::Relaxed),
     })
 }
@@ -224,11 +206,33 @@ pub(crate) fn visual_settings(state: State<'_, Arc<AppState>>) -> Result<Status,
 #[serde(rename_all = "camelCase")]
 pub(crate) enum Change {
     Save(bool),
-    Cloud(bool),
+    Model(Option<String>),
     Days(u32),
     Clear,
 }
+#[cfg(windows)]
+fn verify_model(dir: &Path, revision: u64, id: &str) -> Result<(u64, Model), String> {
+    let generation = local(dir).ok_or(ERROR)?;
+    let target = models(dir).into_iter().find(|m| m.id == id).ok_or(ERROR)?;
+    let current =
+        || local(dir) == Some(generation) && load(dir).is_ok_and(|o| o.revision == revision);
+    if !capture::verify(dir, &target, &current) {
+        return Err(ERROR.into());
+    }
+    Ok((generation, target))
+}
+
+#[cfg(not(windows))]
+fn verify_model(_: &Path, _: u64, _: &str) -> Result<(u64, Model), String> {
+    Err(ERROR.into())
+}
+
 fn update(dir: &Path, revision: u64, change: Change) -> Result<Status, String> {
+    // Never hold the image store lock while testing the new service.
+    let verified = match &change {
+        Change::Model(Some(id)) => Some(verify_model(dir, revision, id)?),
+        _ => None,
+    };
     let _lock = LOCK.lock().map_err(|_| ERROR)?;
     let mut o = load(dir)?;
     if revision != o.revision {
@@ -243,11 +247,16 @@ fn update(dir: &Path, revision: u64, change: Change) -> Result<Status, String> {
             }
             o.save = Some(v)
         }
-        Change::Cloud(v) => {
-            if v && (local(dir).is_none() || account(dir).is_none()) {
-                return Err(ERROR.into());
-            }
-            o.cloud = v
+        Change::Model(_) => {
+            o.cloud = false;
+            o.selection = if let Some((generation, target)) = verified {
+                if local(dir) != Some(generation) || !models(dir).contains(&target) {
+                    return Err(ERROR.into());
+                }
+                Some(target.digest)
+            } else {
+                None
+            };
         }
         Change::Days(n) => {
             clean = n != 0 && (o.days == 0 || n < o.days);
@@ -260,6 +269,9 @@ fn update(dir: &Path, revision: u64, change: Change) -> Result<Status, String> {
     }
     o.revision = o.revision.checked_add(1).ok_or(ERROR)?;
     write(dir, o)?;
+    if matches!(change, Change::Model(_)) {
+        FAILED.store(false, Ordering::Relaxed);
+    }
     if clean {
         purge(dir, o.days, all)?
     }
@@ -352,15 +364,33 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let config = dir.join("models.json");
-        let mut settings = serde_json::json!({"tiers":{"day":{"model":MODEL,"provider":"openai-compatible","base_url":BASE}}});
+        let cases: Value = serde_json::from_str(include_str!(
+            "../../../../schema/fixtures/visual-frames.json"
+        ))
+        .unwrap();
+        for sample in cases["models"].as_array().unwrap() {
+            fs::write(&config, sample["config"].to_string()).unwrap();
+            assert_eq!(
+                serde_json::json!(models(dir).iter().map(|m| &m.base).collect::<Vec<_>>()),
+                sample["bases"]
+            );
+        }
+        let mut settings = serde_json::json!({"tiers":{"day":{"model":"MiniMax-M3.1-Flash","provider":"openai-compatible","base_url":"https://api.minimax.cn/v1"}}});
         fs::write(&config, settings.to_string()).unwrap();
-        assert_eq!(account(dir).as_deref(), Some("provider:openai-compatible"));
+        fs::write(
+            dir.join(PREFS),
+            r#"{"save":true,"cloud":true,"days":30,"revision":0}"#,
+        )
+        .unwrap();
+        let first = status(dir).unwrap();
+        assert_eq!(first.selected, first.models[0].id);
+        let mut grant = first.options;
+        grant.selection = Some(first.models[0].digest);
         settings["tiers"]["day"]["base_url"] = "https://example.org/v1".into();
         fs::write(&config, settings.to_string()).unwrap();
-        assert!(update(dir, 0, Change::Cloud(true)).is_err());
-        settings["tiers"]["day"]["base_url"] = BASE.into();
-        settings["bindings"] = serde_json::json!([{"slot":"unrelated","provider":"openai-compatible","base_url":BASE}]);
-        fs::write(&config, settings.to_string()).unwrap();
-        assert_eq!(account(dir), None);
+        assert_eq!(status(dir).unwrap().selected, "paused");
+        assert!(!models(dir)[0].selected(grant));
+        assert!(update(dir, 0, Change::Model(Some(first.selected))).is_err());
+        assert_eq!(update(dir, 0, Change::Model(None)).unwrap().selected, "off");
     }
 }

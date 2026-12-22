@@ -10,12 +10,13 @@ afterAll(async () => { clearMocks(); delete global.isTauri; await removeDom(); }
 
 test("upgrade and local clearing never enable uploads, and uploads require confirmation", async () => {
   const changes: unknown[] = [];
-  const state = { revision: 0, local: true, configured: true, cloud: false, save: null, days: 30 };
+  const state = { revision: 0, local: true, models: [{id: "chart", model: "Chart-VL", base: "https://example.org/v1"}], selected: "off", save: null, days: 30 };
   mockIPC((name, args) => {
     if (name === "visual_update") {
       const { change } = args as { change: object | "clear" };
       changes.push(change);
-      if (change !== "clear") Object.assign(state, change);
+      if (change !== "clear" && "model" in change) state.selected = String(change.model ?? "off");
+      else if (change !== "clear") Object.assign(state, change);
       state.revision++;
     }
     return { ...state };
@@ -39,16 +40,20 @@ test("upgrade and local clearing never enable uploads, and uploads require confi
   await act(async () => view.rerender(<VisualSettings lang="zh" model />));
   const select = view.container.querySelector("select")!;
   async function enable() {
-    await act(async () => { select.value = "on"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    await act(async () => { select.value = "chart"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   }
   await enable();
-  expect(view.container.querySelector("dialog")?.textContent).not.toContain("保存窗口截图");
+  expect(view.container.querySelector("dialog")?.textContent).toContain("https://example.org/v1");
   await click(byText(view.container, "dialog button", "取消"));
   expect(changes).toHaveLength(2);
   expect(select.value).toBe("off");
   await enable();
-  await click(byText(view.container, "dialog button", "允许上传"));
-  expect(changes).toEqual([{ save: true }, { days: 0 }, { cloud: true }]);
+  await click(byText(view.container, "dialog button", "验证并允许上传"));
+  expect(changes).toEqual([{ save: true }, { days: 0 }, { model: "chart" }]);
+  expect(select.value).toBe("chart");
+  await act(async () => { select.value = "off"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(changes.at(-1)).toEqual({ model: null });
+  expect(select.value).toBe("off");
   await view.unmount();
 });
 

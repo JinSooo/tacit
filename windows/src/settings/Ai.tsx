@@ -67,7 +67,7 @@ export function Ai() {
             : models.error || !ready ? t.unavailable : undefined} open={() => open({ page: info ? "changeModel" : "models" })} />}
       {canManage && <ScheduleLink usage={schedule.data?.model_usage} />}
     </Section>
-    {!remote && <VisualSettings model lang={lang} />}
+    {!remote && <VisualSettings key={info?.revision ?? generation} model lang={lang} />}
     <AgentTools key={generation} />
   </>;
 }
