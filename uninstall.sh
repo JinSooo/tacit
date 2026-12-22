@@ -62,12 +62,21 @@ read -r answer </dev/tty || answer=""
 case "$answer" in
   y|Y)
     rm -rf "$DATA" "$LEGACY_DATA"
+    key_error=0
     for svc in tacit record-anything; do
-      security delete-generic-password -s "$svc" -a db-key >/dev/null 2>&1 || true
-      security delete-generic-password -s "$svc" -a audio-key >/dev/null 2>&1 || true
-      security delete-generic-password -s "$svc" -a audio-key-hex >/dev/null 2>&1 || true
+      for account in db-key audio-key audio-key-hex; do
+        # security exits with 44 when this item is already absent.
+        security delete-generic-password -s "$svc" -a "$account" >/dev/null 2>&1 || {
+          [ "$?" -eq 44 ] || key_error=1
+        }
+      done
     done
-    local_line "数据和密钥已删除。" "Data and keys were deleted." ;;
+    if [ "$key_error" -ne 0 ]; then
+      local_line "本机数据已删除，部分密钥可能仍在钥匙串中。请在「钥匙串访问」中检查 tacit 和 record-anything 的 db-key、audio-key、audio-key-hex。" \
+        "Local data was deleted. Some keys may remain. In Keychain Access, check db-key, audio-key, and audio-key-hex under tacit and record-anything." >&2
+      exit 1
+    fi
+    local_line "本机数据和数据库、音频密钥已删除。" "Local data and the database and audio keys were deleted." ;;
   *) local_line "数据保留在 ${DATA}（含语音模型 models/、加密音频 audio/），密钥保留在钥匙串（tacit / db-key、audio-key-hex）。两者要一起保留，缺一个数据就打不开。" \
       "Data remains in ${DATA}, including speech models and encrypted audio. Keep the Keychain items tacit / db-key and audio-key-hex to open your records." ;;
 esac
