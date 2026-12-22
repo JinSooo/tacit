@@ -12,6 +12,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.34.0 (2026-12-22)
+
+- Choose Cloudflare R2, Backblaze B2, InfiniCLOUD or Jianguoyun when backing up or restoring data. You can still enter a custom S3 or WebDAV address.
+- Estimate the size of your first backup, then see how much space your backups use and how much the next one may add. Tacit warns you when estimated usage approaches your provider’s free storage or monthly upload allowance.
+- Choose how many backups to keep and preview how much space you can free up. Tacit keeps the latest 3 by default. Confirming cleanup permanently deletes content found only in the backups you remove. Local originals stay intact.
+
 ### 0.33.1 (2026-12-22)
 
 - When you set up automatic backup or click “Back up now”, Tacit backs up text, including private records, along with saved recordings and screenshots. Everything is encrypted. Existing schedules keep their previous selection until a manual backup succeeds. Including media may increase cloud storage costs.
@@ -304,6 +310,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.30.0 (2026-12-22)
+
+- Choose Cloudflare R2, Backblaze B2, InfiniCLOUD or Jianguoyun when backing up or restoring data. You can still enter a custom S3 or WebDAV address.
+- Estimate the size of your first backup, then see how much space your backups use and how much the next one may add. Tacit warns you when estimated usage approaches your provider’s free storage or monthly upload allowance.
+- Choose how many backups to keep and preview how much space you can free up. Tacit keeps the latest 3 by default. Confirming cleanup permanently deletes content found only in the backups you remove. Local originals stay intact.
+
 ### 0.29.1 (2026-12-22)
 
 - When you set up cloud backup or tap “Back up now”, Tacit encrypts and uploads text and saved recordings together, including private text and recordings of private conversations. Voiceprints stay on the phone.
@@ -537,6 +549,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.8.0 (2026-12-22)
+
+- Choose Cloudflare R2, Backblaze B2, InfiniCLOUD or Jianguoyun when backing up or restoring data. You can still enter a custom S3 or WebDAV address.
+- Estimate the size of your first backup, then see how much space your backups use and how much the next one may add. Tacit warns you when estimated usage approaches your provider’s free storage or monthly upload allowance.
+- Choose how many backups to keep and preview how much space you can free up. Tacit keeps the latest 3 by default. Confirming cleanup permanently deletes content found only in the backups you remove. Local originals stay intact.
 
 ### 0.7.1 (2026-12-22)
 
