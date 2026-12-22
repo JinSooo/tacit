@@ -18,7 +18,7 @@ import { InputError } from "./input-error.ts";
 import { AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES } from "./record-sources.ts";
 import { DistillStore } from "./distill/store.ts";
 import { activeCooldown, ModelCooldown, withModelCooldown } from "./distill/cooldown.ts";
-import { excludedDistillRecord } from "./distill/segment-exclusion.ts";
+import { excludedDistillRoot } from "./distill/segment-exclusion.ts";
 import type { LLM } from "./distill/run.ts";
 import { appliedCall, contentRevision, discardedCall, RuntimeLog } from "./runtime-log.ts";
 import { createLLM, type LLMRequest, type ReadKey, type Spawn } from "./llm/index.ts";
@@ -27,6 +27,7 @@ import type { HubMode } from "./hub-json.ts";
 import contract from "./ask-contract.json";
 import { sceneQuotes } from "./ask-scenes.ts";
 import { recordStatistics } from "./ask-statistics.ts";
+import { recordSearchExcerpt } from "./record-search.ts";
 import { applyAskScope, markedEvidence, parseAskScope, withdrawnAskMark, type AskScope } from "./ask-scope.ts";
 
 /** 用途单独记为问问：模型用量、运行记录和读取审计都用这个名字。 */
@@ -240,21 +241,19 @@ class EvidenceSet {
   }
 
   /** 私密、已退出整理的不进证据；屏幕和网页只给标题（正文不进整理）。 */
-  private add(versionId: string, snippet: string | undefined, activity?: string) {
+  private add(versionId: string, snippet: string | undefined, activity?: string,
+    currentExcerpt?: ReturnType<typeof recordSearchExcerpt>) {
     const ref = versionReferences(this.hub.db, [versionId]).get(versionId);
-    if (!ref || ref.private) return;
-    const record = this.hub.stored(versionId);
-    if (!record || record.sensitivity === "private" || excludedDistillRecord(this.hub, ref.record_id)) return;
-    // Search names the version that matched. Answer from the record's current text instead,
-    // so a source or time filter that only matches the original still finds the corrected record.
-    const current = this.hub.effective(ref.record_id);
-    if (!current || current.sensitivity === "private") return;
-    if (current.id !== versionId) { this.add(current.id, snippet, activity); return; }
-    const skeleton = SKELETON_SOURCES.has(record.source);
-    const quote = skeleton ? "" : quoteAround(record.body ?? "", snippet);
+    if (!ref || ref.private || excludedDistillRoot(this.hub, ref.record_id)) return;
+    const record = this.hub.effective(ref.record_id);
+    if (!record || record.sensitivity === "private") return;
+    const root = record.id === ref.record_id ? record : this.hub.stored(ref.record_id);
+    if (!root) return;
+    const excerpt = record.id === versionId ? snippet : currentExcerpt?.(record.title, record.body);
+    const quote = SKELETON_SOURCES.has(root.source) ? "" : quoteAround(record.body, excerpt);
     this.append({
-      id: `v:${versionId}`, record_id: ref.record_id, version_id: versionId,
-      title: clip(oneLine(record.title ?? ""), 120), source: record.source, t_start: record.t_start,
+      id: `v:${record.id}`, record_id: root.id, version_id: record.id,
+      title: clip(oneLine(record.title), 120), source: root.source, t_start: root.t_start,
       quote, ...(activity ? { activity: clip(oneLine(activity), 120) } : {}),
     });
   }
@@ -271,6 +270,9 @@ class EvidenceSet {
     if (query.from) params.set("from", query.from);
     if (query.to) params.set("to", query.to);
     if (query.source) params.set("source", query.source);
+    let excerpt: ReturnType<typeof recordSearchExcerpt> | undefined;
+    const currentExcerpt: ReturnType<typeof recordSearchExcerpt> = (title, body) =>
+      (excerpt ??= recordSearchExcerpt(this.hub, query.keywords.split(/\s+/u).filter(Boolean)))(title, body);
     const before = this.items.length;
     // Private, withdrawn, duplicate and summary results do not spend the evidence budget.
     for (let page = 0; page < contract.rules.maxLookupPages; page++) {
@@ -283,7 +285,7 @@ class EvidenceSet {
       for (const hit of hits) {
         if (this.items.length - before >= PER_QUERY) { this.partial = true; return; }
         const version = /^v:([0-9A-HJKMNP-TV-Z]{26})$/.exec(hit.id)?.[1];
-        if (version) this.add(version, hit.snippet);
+        if (version) this.add(version, hit.snippet, undefined, currentExcerpt);
       }
       if (!value.next_cursor) return;
       if (this.items.length - before >= PER_QUERY) break;

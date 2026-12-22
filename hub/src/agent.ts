@@ -29,7 +29,7 @@ import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit,
 import { RuntimeLog, contentRevision } from "./runtime-log.ts";
 import { OperationLog, httpError } from "./operation-log.ts";
 import { agentSessionSql, AUDIO_SOURCES, isAgentSessionRecord, pluginSessionName, recordDeviceFamily, SKELETON_SOURCES, sourceList, WECHAT_SOURCES } from "./record-sources.ts";
-import { eligibleDistillRoot } from "./distill/segment-exclusion.ts";
+import { eligibleDistillRoot, eligibleDistillVersion } from "./distill/segment-exclusion.ts";
 import { framing } from "../../packages/record/context-framing.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { summaryLength } from "./i18n/units.ts";
@@ -101,6 +101,38 @@ function recordFilters(times: { from: number | null; to: number | null }, source
   if (source) query.set("source", source);
   if (device) query.set("device", device);
   return query;
+}
+
+function askSearchScope(hub: HubDB, times: ReturnType<typeof range>, source: string | null, keywords: string) {
+  // Search both the original (a caller may remember the old words) and the effective
+  // revision. Scope both to the original activity; cite only the effective revision.
+  const original = `r.source<>'manual.correction' AND ${eligibleDistillRoot}`;
+  if (!keywords) return { filter: original, args: [], times, source };
+  const args = [times.from, times.to, source].filter((value): value is number | string => value !== null);
+  const bounds = (row: "r" | "root") => [
+    times.from !== null && `AND ${row}.t_start_ms>=?`,
+    times.to !== null && `AND ${row}.t_start_ms<=?`,
+    source !== null && `AND ${row}.source=?`,
+  ].filter(Boolean).join(" ");
+  const revision = `r.source='manual.correction' AND EXISTS (
+    SELECT 1 FROM records root WHERE root.id=(${recordRoot("r")})
+    AND r.id=${newestCorrection("root.id")}
+    AND ${eligibleDistillVersion}
+    ${bounds("root")}
+  )`;
+  if (!args.length) return { filter: `(${original}) OR (${revision})`, args, times, source };
+
+  // Keep the ordinary indexed window when no scoped correction can match.
+  // The physical window is only a seek hint. The complete scope is checked before paging.
+  const edits = hub.db.prepare<unknown[], { first: number | null; last: number | null }>(`
+    SELECT min(r.t_start_ms) AS first, max(r.t_start_ms) AS last FROM records r
+    WHERE (${revision}) AND ${publicRecord}`).get(...args)!;
+  if (edits.first === null || edits.last === null) return { filter: original, args: [], times, source };
+  return {
+    filter: `(${original} ${bounds("r")}) OR (${revision})`, args: [...args, ...args], source: null,
+    times: { from: times.from === null ? null : Math.min(times.from, edits.first),
+      to: times.to === null ? null : Math.max(times.to, edits.last) },
+  };
 }
 const line = (text: string) => text.replace(/\s+/g, " ").trim();
 function freshness(item: { updated_at?: string; needs_regen?: number }, lang: Lang, pending = false) {
@@ -784,7 +816,15 @@ export class AgentReads {
     return { value, ids: [handle, ...versionIds], versions };
   }
 
-  private search(params: URLSearchParams, remote: string | null): ReadResult {
+  private versionHit(record: Item, snippet?: string) {
+    const item = searchRecord(record, snippet);
+    const current = this.hub.effective(record.id);
+    return current && current.id !== record.id
+      ? { ...item, record_id: this.hub.rootId(record.id)!, superseded: true }
+      : item;
+  }
+
+  private search(params: URLSearchParams, remote: string | null, ask = false): ReadResult {
     const q = params.get("q")?.trim() ?? "", limit = limitOf(params), times = range(params);
     if (q.length > 4096 || /[\x00-\x1f\x7f]/.test(q)) throw new InputError("q 无效");
     const source = optionalFilter(params, "source"), device = optionalFilter(params, "device");
@@ -801,19 +841,21 @@ export class AgentReads {
     if (project === null) return { value: { notice: NO_PROJECT, threads: [], projects: [], records: [], next_cursor: null }, ids: [] };
     const candidates: { kind: keyof SearchCursor; ms: number; id: string; item: Item }[] = [];
     const terms = q ? q.split(/\s+/) : [];
-    const rp = recordFilters(times, source, device);
+    const activity = ask ? askSearchScope(this.hub, times, source, q) : null;
+    const rp = recordFilters(activity?.times ?? times, activity ? activity.source : source, device);
     const firstWithKeywords = !!q && !params.has("cursor");
     // Read up to the strict threshold in the same query for a caller requesting a smaller page.
     const recordLimit = firstWithKeywords && limit < 3 && approximateQueryTerms(q).length ? 3 : limit;
     rp.set("limit", String(recordLimit)); rp.set("body", "1");
     if (q) rp.set("q", q);
     if (cursor.records) rp.set("cursor",encode(cursor.records));
+    const projectFilter = project ? `(${notApprovalVersionSql}) AND EXISTS (
+      SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
+      JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=? AND t.domain IS NOT 'life')` : "";
     const recordOptions = {
       collapseScreenMatches: !!q, prioritizeContent: true, publicAliasesOnly: true,
-      recordFilter: project ? `${publicRecord} AND (${notApprovalVersionSql}) AND EXISTS (
-        SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
-        JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=? AND t.domain IS NOT 'life')` : publicRecord,
-      recordFilterArgs: project ? [project] : [],
+      recordFilter: [publicRecord, projectFilter, activity && `(${activity.filter})`].filter(Boolean).join(" AND "),
+      recordFilterArgs: [...(project ? [project] : []), ...activity?.args ?? []],
     };
     const records = this.hub.list(rp, recordOptions);
     const strictPage = records.records.slice(0, limit);
@@ -823,12 +865,8 @@ export class AgentReads {
       const item = participant_match ? {
         ...searchRecord({ ...r, id: participant_match.revision_id }, excerpt),
         record_id: r.id, line_index: participant_match.line_index,
-      } : searchRecord(r, excerpt);
-      // A hit names the version that matched, so a citation can be checked. When a later correction
-      // replaced it, say so and give the record ID, whose get returns the current text.
-      const current = participant_match ? null : this.hub.effective(r.id!);
-      const marked = current && current.id !== r.id ? { ...item, record_id: this.hub.rootId(r.id!)!, superseded: true } : item;
-      candidates.push({ kind: "records", ms: Date.parse(r.t_start!), id: r.id!, item: marked });
+      } : this.versionHit(r, excerpt);
+      candidates.push({ kind: "records", ms: Date.parse(r.t_start!), id: r.id!, item });
     }
     let more = records.next_cursor !== null || records.records.length > limit;
     const includeSummaries = !!q && source === null && device === null;
@@ -915,7 +953,7 @@ export class AgentReads {
         const record = this.hub.stored(match.id);
         if (!record) continue;
         const { id, match_mode, matched_terms, missing_terms } = match;
-        const item = { ...searchRecord(record, approximateRecordExcerpt(this.hub, match, record.title, record.body, "public")),
+        const item = { ...this.versionHit(record, approximateRecordExcerpt(this.hub, match, record.title, record.body, "public")),
           match_mode, matched_terms, missing_terms };
         approximate_records.push(item);
         if (!fitsResponse({ ...value, approximate_records, hint })) { approximate_records.pop(); continue; }
@@ -962,9 +1000,13 @@ export class AgentReads {
             (!device || item.devices?.some(id => id === device || matchDevice?.test(id)));
         })
         .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || a.id.localeCompare(b.id));
-      const heading = restricted
+      const start = localDayStart(date)!;
+      const partialDay = (times.from !== null && times.from > start) ||
+        (times.to !== null && times.to < localDayStartAt(start, 1) - 1);
+      // A segment may have drawn on records outside the requested hours even when it starts inside them.
+      const heading = partialDay ? undefined : restricted
         ? overviewFromDayItems(items.filter((item): item is ReviewItem => !("excerpt" in item)),
-          localDayBounds(localDayStart(date)!), readGeneral(this.hub).language)
+          localDayBounds(start), readGeneral(this.hub).language)
         : row.detail?.summary ?? row.brief;
       const summary = date !== after?.[0] && typeof heading === "string" && heading ? clip(heading, 1200) : undefined;
       const afterPosition = date === after?.[0] ? after[1] : null;
@@ -995,7 +1037,7 @@ export class AgentReads {
 
   /** 问问复用 MCP search / timeline 的同一套查找；不在这里记审计，问问只把实际送给模型的记录记进审计。 */
   askRead(kind: "search" | "timeline", params: URLSearchParams): ReadResult {
-    return this.hub.db.transaction(() => kind === "search" ? this.search(params, null) : this.timeline(params, null, false))();
+    return this.hub.db.transaction(() => kind === "search" ? this.search(params, null, true) : this.timeline(params, null, false))();
   }
 
   async handle(kind: string, params: URLSearchParams): Promise<Response> {
