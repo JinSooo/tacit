@@ -15,6 +15,10 @@ import top.jinso.tacit.audio.SpeechEngine
 import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.audio.VoiceSegment
 import top.jinso.tacit.core.Ids
+import top.jinso.tacit.core.LINE_CORRECTION_CONFLICT
+import top.jinso.tacit.core.RejectedConversationLine
+import top.jinso.tacit.core.TranscriptLineConflict
+import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.backup.*
 import top.jinso.tacit.sync.applyUploadReceipt
 import top.jinso.tacit.sync.uploadBatch
@@ -160,12 +164,13 @@ class VaultTest {
         Vault(to, Preferences(to)).useVault { vault ->
             PhoneBackup(storage, key).use { backup ->
                 fun restore() = backup.restoreText(to.noBackupFilesDir, saved.second, vault::backupEpoch) { input ->
-                    readPhoneArchive({ input }, to.noBackupFilesDir, publish = vault::restoreCloudRecords, insert = vault::restorePhoneRecord)
+                    readCloudPhoneArchive({ input }, to.noBackupFilesDir, publish = vault::restoreCloudRecords, insert = vault.cloudRecordRestorer())
                 }
                 val rejected = runCatching {
                     backup.restoreText(to.noBackupFilesDir, saved.second, vault::backupEpoch) { input ->
-                        readPhoneArchive({ input }, to.noBackupFilesDir, publish = vault::restoreCloudRecords) {
-                            vault.restorePhoneRecord(it)
+                        val insert = vault.cloudRecordRestorer()
+                        readCloudPhoneArchive({ input }, to.noBackupFilesDir, publish = vault::restoreCloudRecords) {
+                            insert(it)
                             error("Simulated failure during import")
                         }
                     }
@@ -188,6 +193,158 @@ class VaultTest {
                 assertEquals(PhoneImportResult(0, 1), restore())
                 assertNull(vault.get(saved.first))
             }
+        }
+    }
+
+    @Test fun cloudRestoreKeepsWithdrawnTranscriptsAndConflictedDraftsAcrossPhones() {
+        val from = isolated()
+        val to = isolated()
+        val third = isolated()
+        val origin = SyncDestination("fixture-old-hub", "fixture-old-device")
+        val target = SyncDestination("fixture-new-hub", "fixture-new-device")
+        fun pairing(destination: SyncDestination) = JSONObject()
+            .put("hub", destination.hub).put("device", destination.device).put("role", "view")
+        val initial = "[10:00:00] 我：Fold a paper tree.\n[10:00:01] 对方 1：Use blue paper."
+        val prefs = Preferences(from).apply { setEnabled(Sources.AUDIO, true) }
+        val newPrefs = Preferences(to)
+        val key = newPhoneBackupKey()
+        val objects = mutableMapOf<String, ByteArray>()
+        val storage = object : PhoneStorage {
+            override fun delete(name: String, tag: String, version: String?) = error("Unexpected object deletion")
+            override fun read(name: String, limit: Int, head: Boolean) = objects[name]?.let { RemoteBytes(it) }
+            override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean) { objects[name] = bytes }
+        }
+        fun save(vault: Vault, device: String, secret: String): PhonePoint =
+            PhoneBackup(storage, secret).use { backup ->
+                val snapshot = vault.phoneExportSnapshot(cloud = true)
+                backup.save(PhoneScope.All, vault.backupEpoch(), archive = { output ->
+                    writePhoneArchive({ output }, {}, device, true, java.time.ZoneOffset.UTC, java.time.Instant.now(),
+                        rows = { byDay -> vault.phoneExportRows(snapshot, byDay) }, cloudSnapshot = true)
+                }, recordings = { emptyList() }, verify = { vault.verifyPhoneExport(snapshot) })
+            }
+        fun restore(vault: Vault, context: Context, secret: String, point: PhonePoint, rollback: Boolean = false): PhoneImportResult =
+            PhoneBackup(storage, secret).use { backup ->
+                backup.restoreText(context.noBackupFilesDir, point, vault::backupEpoch) { input ->
+                    val insert = vault.cloudRecordRestorer()
+                    readCloudPhoneArchive({ input }, context.noBackupFilesDir, publish = { apply ->
+                        vault.restoreCloudRecords {
+                            apply().also { if (rollback) error("Simulated failure after inserting all states") }
+                        }
+                    }, insert = insert)
+                }
+            }
+
+        lateinit var earlier: PhonePoint
+        val ids = Vault(from, prefs).useVault { vault ->
+            vault.pairSyncConnection(pairing(origin))
+            fun recording(ref: String, private: Boolean = false) = vault.ingest(Draft(Sources.AUDIO, "Paper garden", initial,
+                sourceRef = ref, method = "asr", private = private))!!
+            val root = recording("paper-trees")
+            val ordinary = recording("paper-flowers")
+            val private = recording("unshared-paper-garden", private = true)
+            val privateTree = recording("private-edit")
+            vault.ingest(Draft(Sources.CORRECTION, "Paper tree", "Only in the private edition.",
+                method = "manual", corrects = privateTree, private = true))!!
+            val accepted = vault.correctConversationLine(ordinary, TranscriptLineCorrection(ordinary, 0, "Fold a paper tree."),
+                "Fold a paper flower.")
+            val computerVersion = Ids.next()
+            val received = JSONObject(vault.wire(accepted)!!).put("id", computerVersion)
+                .put("device", "fixture-computer").put("corrects", root).put("body", initial.replace("blue", "green"))
+                .apply { remove("context") }
+            vault.applyChanges(origin, listOf(RecordChange.Correction(received)))
+            val draft = vault.correctConversationLine(root, TranscriptLineCorrection(computerVersion, 0, "Fold a paper tree."),
+                "Fold a paper bird.")
+            val waiting = vault.uploadBatch(origin).map { it.first }
+            val dependent = vault.correctConversationLine(root, TranscriptLineCorrection(draft, 1, "Use green paper."),
+                "Use red paper.")
+            earlier = save(vault, prefs.device, key)
+            val before = vault.phoneExportSnapshot(cloud = true)
+            vault.applyReceipt(origin, waiting, mapOf(waiting.indexOf(draft) to LINE_CORRECTION_CONFLICT),
+                conflicts = mapOf(waiting.indexOf(draft) to TranscriptLineConflict(Ids.next(), "Fictional computer text")))
+            assertThrows(PhoneArchiveChanged::class.java) { vault.verifyPhoneExport(before) }
+            val beforeExclusion = vault.phoneExportSnapshot(cloud = true)
+            vault.excludeFromSummaries(listOf(root))
+            assertThrows(PhoneArchiveChanged::class.java) { vault.verifyPhoneExport(beforeExclusion) }
+            assertEquals(computerVersion, vault.latestCorrection(root)?.id)
+            listOf(root, ordinary, private, draft, dependent, accepted)
+        }
+        val (root, ordinary, privateId, draft, dependent) = ids
+        val accepted = ids.last()
+        val point = Vault(from, prefs).useVault { save(it, prefs.device, key) }
+        fun assertRestored(vault: Vault) {
+            assertEquals(initial, vault.get(root)?.body)
+            assertEquals("private", vault.get(privateId)?.sensitivity)
+            assertNull(vault.uploadableWire(privateId))
+            assertEquals(setOf(root), vault.summaryExclusions(ids))
+            assertNull(vault.latestCorrection(root))
+            assertNull(vault.localConversationRecords().single { it.first.id == root }.second)
+            assertEquals(accepted, vault.latestCorrection(ordinary)?.id)
+            assertEquals(setOf(draft, dependent), vault.corrections(root, includeConflicted = true).map { it.id }.toSet())
+            assertEquals(mapOf(0 to RejectedConversationLine("Fold a paper bird.", null),
+                1 to RejectedConversationLine("Use red paper.", null)), vault.conflictedConversationLines(root))
+            assertNull(vault.backupProfile())
+        }
+        Vault(to, newPrefs).useVault { vault ->
+            assertThrows(IllegalStateException::class.java) { restore(vault, to, key, point, rollback = true) }
+            assertEquals(0L, vault.count())
+            assertTrue(vault.summaryExclusions(ids).isEmpty())
+            assertEquals(PhoneImportResult(8, 0), restore(vault, to, key, point))
+            assertNull(vault.syncConnection())
+            assertRestored(vault)
+            assertEquals(PhoneImportResult(0, 8), restore(vault, to, key, point))
+        }
+        val existing = isolated()
+        Vault(existing, Preferences(existing)).useVault { vault ->
+            assertEquals(PhoneImportResult(8, 0), restore(vault, existing, key, earlier))
+            assertEquals(dependent, vault.latestCorrection(root)?.id)
+            assertFalse(vault.carriesSummaryExclusion(root))
+            assertThrows(IllegalStateException::class.java) { restore(vault, existing, key, point, rollback = true) }
+            assertEquals(dependent, vault.latestCorrection(root)?.id)
+            assertFalse(vault.carriesSummaryExclusion(root))
+            // A different edit with colliding text and ID must not invalidate this phone's edit.
+            val otherEdit = JSONObject(vault.wire(draft)!!).apply { remove("context") }
+            vault.restoreCloudRecords {
+                assertFalse(vault.cloudRecordRestorer()(PhoneArchiveRecord(otherEdit, PhoneArchiveState.CORRECTION_CONFLICT)))
+                PhoneImportResult(0, 1)
+            }
+            assertEquals(dependent, vault.latestCorrection(root)?.id)
+            vault.pairSyncConnection(pairing(target))
+            assertFalse(vault.uploadBatch(target).toMap().getValue(root).has("distill_excluded"))
+            vault.applyReceipt(target, listOf(root), emptyMap())
+            assertFalse(root in vault.uploadBatch(target).toMap())
+            val changes = vault.changes.value
+            assertEquals(PhoneImportResult(0, 8), restore(vault, existing, key, point))
+            assertRestored(vault)
+            assertTrue(vault.changes.value > changes)
+            assertEquals(PhoneImportResult(0, 8), restore(vault, existing, key, earlier))
+            assertRestored(vault)
+            val batch = vault.uploadBatch(target).toMap()
+            assertEquals(setOf(root, ordinary, accepted), batch.keys)
+            assertTrue(batch.getValue(root).getBoolean("distill_excluded"))
+        }
+        val nextKey = newPhoneBackupKey()
+        val second = Vault(to, newPrefs).useVault { vault ->
+            assertRestored(vault)
+            vault.pairSyncConnection(pairing(target))
+            val pending = vault.uploadBatch(target).toMap()
+            assertEquals(setOf(root, ordinary, accepted), pending.keys)
+            assertTrue(pending.getValue(root).getBoolean("distill_excluded"))
+            assertFalse(pending.getValue(ordinary).has("distill_excluded"))
+            assertTrue(setOf(draft, dependent).none { vault.canRetryUpload(target, it) })
+            save(vault, newPrefs.device, nextKey)
+        }
+        Vault(third, Preferences(third)).useVault { vault ->
+            vault.pairSyncConnection(pairing(target))
+            assertEquals(PhoneImportResult(8, 0), restore(vault, third, nextKey, second))
+            assertRestored(vault)
+            assertEquals(setOf(root, ordinary, accepted), vault.uploadBatch(target).map { it.first }.toSet())
+            val reviewed = vault.correctConversationLine(root, TranscriptLineCorrection(root, 0, "Fold a paper tree."),
+                "Fold a reviewed paper bird.")
+            assertEquals(reviewed, vault.latestCorrection(root)?.id)
+            assertEquals(4, vault.delete(root))
+            assertEquals(PhoneImportResult(0, 8), restore(vault, third, nextKey, second))
+            assertNull(vault.get(root))
+            assertTrue(vault.summaryExclusions(ids).isEmpty())
         }
     }
 

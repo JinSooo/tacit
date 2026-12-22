@@ -23,10 +23,11 @@ import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioPolicy
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.audioClipId
+import top.jinso.tacit.data.InvalidPhoneArchive
 import top.jinso.tacit.data.PhoneArchiveChanged
 import top.jinso.tacit.data.PhoneImportResult
 import top.jinso.tacit.data.Vault
-import top.jinso.tacit.data.readPhoneArchive
+import top.jinso.tacit.data.readCloudPhoneArchive
 import top.jinso.tacit.data.writePhoneArchive
 
 internal class PhoneProfile(
@@ -34,6 +35,8 @@ internal class PhoneProfile(
     val last: Long = 0, val clips: Int = 0, val issue: CloudIssue? = null,
     private val month: String = "", private val uploaded: Long = 0,
 ) {
+    fun withoutRestorePoint() = PhoneProfile(account, key, scope, issue = issue, month = month, uploaded = uploaded)
+
     fun uploadedThisMonth() = if (month == YearMonth.now().toString()) uploaded else 0L
 
     fun updated(bytes: Long, point: PhonePoint? = null, failure: CloudIssue? = null) =
@@ -54,6 +57,7 @@ internal class PhoneProfile(
 internal fun Exception.cloudIssue() = when (this) {
     is CloudFailure -> issue
     is PhoneArchiveChanged -> CloudIssue.CHANGED
+    is InvalidPhoneArchive -> CloudIssue.INVALID
     else -> CloudIssue.LOCAL
 }
 
@@ -82,11 +86,18 @@ internal class PhoneBackupService(private val app: TacitApp) {
         val p = request ?: old ?: return@exclusive null
         cloudCheck(old == null || old.key == p.key, CloudIssue.CHANGED)
         val store = HttpPhoneStorage(p.account)
-        val backup = PhoneBackup(store, p.key, active)
+        var saved = old ?: p
+        val backup = PhoneBackup(store, p.key, active, onEmptyCatalog = {
+            if (old != null && saved.last != 0L) {
+                // A revocation is durable before the replacement upload, which can fail or be cancelled.
+                saved = saved.withoutRestorePoint()
+                vault.saveBackupProfile(saved.json())
+            }
+        })
         try {
             val point = backup.use {
                 val epoch = vault.backupEpoch()
-                val snapshot = vault.phoneExportSnapshot()
+                val snapshot = vault.phoneExportSnapshot(cloud = true)
                 val check = {
                     active()
                     vault.verifyPhoneExport(snapshot)
@@ -99,12 +110,12 @@ internal class PhoneBackupService(private val app: TacitApp) {
                     if (epoch != latest) it.revokeStale(latest)
                 }
             }
-            vault.saveBackupProfile((old ?: p).updated(backup.uploaded, point).json())
+            vault.saveBackupProfile(saved.updated(backup.uploaded, point).json())
             PhoneBackupWorker.schedule(app)
             point
         } catch (e: CancellationException) { throw e }
         catch (error: Exception) {
-            if (old != null) vault.saveBackupProfile(old.updated(backup.uploaded, failure = error.cloudIssue()).json())
+            if (old != null) vault.saveBackupProfile(saved.updated(backup.uploaded, failure = error.cloudIssue()).json())
             throw error
         }
     }
@@ -119,7 +130,7 @@ internal class PhoneBackupService(private val app: TacitApp) {
     suspend fun estimate(p: PhoneProfile?) = exclusive { active ->
         val saved = p?.let { configured(it) }
         val epoch = vault.backupEpoch()
-        val snapshot = vault.phoneExportSnapshot()
+        val snapshot = vault.phoneExportSnapshot(cloud = true)
         PhoneBackup(saved?.let { HttpPhoneStorage(it.account) }, saved?.key ?: newPhoneBackupKey(), active).use {
             val usage = it.estimate(PhoneScope.All, epoch, archive(snapshot, PhoneScope.All, active),
                 ::recordings, first = saved == null)
@@ -196,13 +207,19 @@ internal class PhoneBackupService(private val app: TacitApp) {
     }
 
     suspend fun list(account: CloudAccount, secret: String) = exclusive { active ->
-        PhoneBackup(HttpPhoneStorage(account), secret, active).use { it.points() }
+        val points = PhoneBackup(HttpPhoneStorage(account), secret, active).use { it.points() }
+        if (points.isEmpty()) profile()?.let { p ->
+            if (p.key == secret && p.last != 0L && p.account.provider == account.provider &&
+                p.account.endpoint == account.endpoint && p.account.user == account.user && p.account.bucket == account.bucket
+            ) vault.saveBackupProfile(p.withoutRestorePoint().json())
+        }
+        points
     }
 
     suspend fun restore(account: CloudAccount, key: String, point: PhonePoint): PhoneImportResult = exclusive { active ->
         PhoneBackup(HttpPhoneStorage(account), key, active).use { backup ->
             backup.restoreText(app.cacheDir, point, vault::backupEpoch) { input ->
-                readPhoneArchive({ input }, app.cacheDir, active, publish = { insert ->
+                readCloudPhoneArchive({ input }, app.cacheDir, active, publish = { insert ->
                     // A large archive may take minutes to verify. Check again just before the
                     // transaction, keeping the remote request outside the vault lock.
                     val before = vault.backupEpoch()
@@ -211,7 +228,7 @@ internal class PhoneBackupService(private val app: TacitApp) {
                         cloudCheck(before == vault.backupEpoch(), CloudIssue.CHANGED)
                         insert()
                     }
-                }, insert = vault::restorePhoneRecord)
+                }, insert = vault.cloudRecordRestorer())
             }
         }
     }

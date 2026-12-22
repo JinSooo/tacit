@@ -49,6 +49,7 @@ internal data class ExportConversationSummary(val title: String, val summary: St
 internal data class PhoneExportRow(
     val record: JSONObject, val remote: Boolean, val deleted: Boolean, val privateTree: Boolean,
     val summary: ExportConversationSummary? = null,
+    val state: PhoneArchiveState = PhoneArchiveState.NORMAL,
 ) {
     fun visible(device: String, includePrivate: Boolean): Boolean =
         record.getString("device") == device && !remote && !deleted &&
@@ -90,7 +91,8 @@ internal fun writePhoneArchive(
                     contentTime = maxOf(contentTime, OffsetDateTime.parse(record.getString("t_received")).toInstant())
                 }
                 redactArchiveRecord(record)
-                files.write(record.toString() + "\n")
+                val line = if (cloudSnapshot) JSONObject().put("record", record).put("state", row.state.wire) else record
+                files.write(line.toString() + "\n")
                 count++
             }
             files.close()
@@ -125,7 +127,8 @@ internal fun writePhoneArchive(
 
             val range = firstDay?.let { JSONObject().put("from", it.toString()).put("to", day.toString()) }
             val manifest = JSONObject()
-                .put("format", "tacit-export").put("version", 1).put("exported_at", archiveInstant.format(if (cloudSnapshot) contentTime else now))
+                .put("format", "tacit-export").put("version", if (cloudSnapshot) 2 else 1)
+                .put("exported_at", archiveInstant.format(if (cloudSnapshot) contentTime else now))
                 .put("record_count", count).put("date_range", range ?: JSONObject.NULL)
                 .put("include_private", includePrivate).put("sha256", hashes)
             zip.putNextEntry(entry(MANIFEST))
@@ -171,26 +174,48 @@ internal fun readPhoneArchive(
     open: () -> InputStream, cache: File, check: () -> Unit = {},
     publish: (() -> PhoneImportResult) -> PhoneImportResult = { it() },
     insert: (JSONObject) -> Boolean,
+): PhoneImportResult = readArchive(open, cache, check, publish, cloud = false) { insert(it.record) }
+
+internal fun readCloudPhoneArchive(
+    open: () -> InputStream, cache: File, check: () -> Unit = {},
+    publish: (() -> PhoneImportResult) -> PhoneImportResult,
+    insert: (PhoneArchiveRecord) -> Boolean,
+): PhoneImportResult = readArchive(open, cache, check, publish, cloud = true, insert = insert)
+
+private fun readArchive(
+    open: () -> InputStream, cache: File, check: () -> Unit,
+    publish: (() -> PhoneImportResult) -> PhoneImportResult, cloud: Boolean,
+    insert: (PhoneArchiveRecord) -> Boolean,
 ): PhoneImportResult {
     val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-    // CTR keeps both passes streaming. Integrity is checked against the v1 SHA-256 manifest
+    // CTR keeps staging streaming. Integrity is checked against the SHA-256 manifest
     // before reading any records back from this app-private temporary file.
     val encrypt = Cipher.getInstance("AES/CTR/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
     val stage = File.createTempFile("tacit-restore-", ".tmp", cache)
     try {
-        val includePrivate = CipherOutputStream(stage.outputStream().buffered(), encrypt).use { out ->
-            ZipInputStream(open().buffered()).use { verifyPhoneArchive(it, out, check) }
+        val details = CipherOutputStream(stage.outputStream().buffered(), encrypt).use { out ->
+            ZipInputStream(open().buffered()).use { verifyPhoneArchive(it, out, cloud, check) }
         }
-        val decrypt = Cipher.getInstance("AES/CTR/NoPadding").apply {
+        fun readStage() = CipherInputStream(stage.inputStream().buffered(), Cipher.getInstance("AES/CTR/NoPadding").apply {
             init(Cipher.DECRYPT_MODE, key, IvParameterSpec(encrypt.iv))
+        }).bufferedReader()
+        if (details.version == 2) {
+            // A damaged or future state must fail before any record reaches the vault.
+            readStage().useLines { lines ->
+                lines.forEach {
+                    check()
+                    parseCloudArchiveRecord(it, details.includePrivate)
+                }
+            }
         }
         return publish {
             var imported = 0
             var skipped = 0
-            CipherInputStream(stage.inputStream().buffered(), decrypt).bufferedReader().useLines { lines ->
+            readStage().useLines { lines ->
                 for (line in lines) {
                     check()
-                    val record = parseArchiveRecord(line, includePrivate)
+                    val record = if (details.version == 2) parseCloudArchiveRecord(line, details.includePrivate)
+                        else parseArchiveRecord(line, details.includePrivate)?.let { PhoneArchiveRecord(it, PhoneArchiveState.NORMAL) }
                     if (record != null && insert(record)) imported++ else skipped++
                 }
             }
@@ -201,7 +226,11 @@ internal fun readPhoneArchive(
     }
 }
 
-private fun verifyPhoneArchive(input: ZipInputStream, stage: OutputStream, check: () -> Unit): Boolean {
+private data class ArchiveDetails(val version: Int, val includePrivate: Boolean)
+
+private fun verifyPhoneArchive(
+    input: ZipInputStream, stage: OutputStream, cloud: Boolean, check: () -> Unit,
+): ArchiveDetails {
     var manifest: JSONObject? = null
     val hashes = mutableMapOf<String, String>()
     var days = false
@@ -252,7 +281,8 @@ private fun verifyPhoneArchive(input: ZipInputStream, stage: OutputStream, check
     val details = manifest ?: throw InvalidPhoneArchive()
     val expectedHashes = details.optJSONObject("sha256") ?: throw InvalidPhoneArchive()
     val includePrivate = details.opt("include_private") as? Boolean ?: throw InvalidPhoneArchive()
-    if (details.opt("format") != "tacit-export" || details.opt("version") != 1 ||
+    val version = details.opt("version") as? Int ?: throw InvalidPhoneArchive()
+    if (details.opt("format") != "tacit-export" || version != 1 && !(cloud && version == 2) ||
         details.opt("record_count") != count || !validArchiveInstant(details.opt("exported_at")) ||
         RECORDS !in hashes || README !in hashes || lineBytes != 0 ||
         !days && hashes.keys.none { it.startsWith(DAYS) } || expectedHashes.length() != hashes.size ||
@@ -266,7 +296,7 @@ private fun verifyPhoneArchive(input: ZipInputStream, stage: OutputStream, check
         val to = range.optString("to")
         if (!validDate(from) || !validDate(to) || from > to) throw InvalidPhoneArchive()
     }
-    return includePrivate
+    return ArchiveDetails(version, includePrivate)
 }
 
 private inline fun InputStream.copyChunks(buffer: ByteArray, check: () -> Unit, consume: (Int) -> Unit) {

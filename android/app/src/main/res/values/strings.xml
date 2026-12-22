@@ -821,6 +821,7 @@
     <string name="cloud_enable">Enable and back up</string>
     <string name="cloud_now">Back up now</string>
     <string name="cloud_automatic">Daily backup when connected</string>
+    <string name="cloud_no_restore_point">No backup is available to restore. Back up this phone again.</string>
     <string name="cloud_last">Last backup on %1$s · %2$d audio clips</string>
     <string name="cloud_stop">Stop cloud backups</string>
     <string name="cloud_stop_body">Cloud backups will remain in your storage. This phone will forget the account and recovery key. Save the key first so you can restore your backups.</string>
