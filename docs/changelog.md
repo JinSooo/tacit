@@ -12,6 +12,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.35.0 (2026-12-22)
+
+- In Settings › AI › Image understanding, choose a summary model and reuse its saved key. You can now use OpenAI-compatible endpoints, including custom URLs, or the Anthropic API. Existing MiniMax settings are preserved.
+- After you confirm, Tacit sends a generated color chart first. It sends screenshots only if the model reads the chart correctly. If the connection becomes unavailable, uploads pause. Switching models or addresses requires your confirmation again.
+
 ### 0.34.0 (2026-12-22)
 
 - Choose Cloudflare R2, Backblaze B2, InfiniCLOUD or Jianguoyun when backing up or restoring data. You can still enter a custom S3 or WebDAV address.
@@ -549,6 +554,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.9.0 (2026-12-22)
+
+- In Settings › AI › Image understanding, choose a summary model and reuse its saved key. You can now use OpenAI-compatible endpoints, including custom URLs, or the Anthropic API. Existing MiniMax settings are preserved.
+- After you confirm, Tacit sends a generated color chart first. It sends screenshots only if the model reads the chart correctly. If the connection becomes unavailable, uploads pause. Switching models or addresses requires your confirmation again.
 
 ### 0.8.0 (2026-12-22)
 
