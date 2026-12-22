@@ -96,10 +96,23 @@
 
 ## 复查与回退
 
-模型评测方法和考卷分别在 `77968718` 和 `5542fc82` 固定。[回放文件](../scripts/fixtures/retrieval-trial-run.jsonl)保留虚构查询、排名、选择编号、请求指纹和用量。下列命令不消耗模型额度。已复核三种检索、仅空结果补查、漏题编号和误引结果均与原始实验一致。回放重新执行关键词查询，复用原始语义排名和选择，耗时可能变化。
+模型评测方法和考卷分别在 `77968718` 和 `5542fc82` 固定。[回放文件](../scripts/fixtures/retrieval-trial-run.jsonl)保留虚构查询、排名、选择编号、请求指纹和用量。回放重新执行关键词查询，复用原始语义排名和选择，不调用模型，耗时可能变化。
+
+这 120 题只用于复查本页的历史成绩。请在仓库根目录运行以下命令，使用历史提交的脚本和基线，临时链接当前已安装的依赖。当前 HEAD 的首个模型输入已变化，直接用当前脚本回放会报 `Input changed for plan-0-0`。当前独立 100 题的离线回放见[第四批的复查命令](tacit-fourth-batch.md#离线复查)。
 
 ```sh
-bun scripts/benchmark-retrieval.ts --replay scripts/fixtures/retrieval-trial-run.jsonl
+(
+  set -eu
+  set -o pipefail
+  repo_root=$(pwd -P)
+  test -d "$repo_root/node_modules"
+  replay_dir=$(mktemp -d "${TMPDIR:-/tmp}/tacit-retrieval-replay.XXXXXX")
+  trap 'rm -rf -- "$replay_dir"' EXIT
+  git archive 22c0629fe7b7a2cd504dd88674fc249277ab3961 | tar -xf - -C "$replay_dir"
+  ln -s "$repo_root/node_modules" "$replay_dir/node_modules"
+  cd "$replay_dir"
+  bun scripts/benchmark-retrieval.ts --replay scripts/fixtures/retrieval-trial-run.jsonl
+)
 ```
 
 | 验证 | 结果 |

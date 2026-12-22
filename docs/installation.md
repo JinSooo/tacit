@@ -18,6 +18,8 @@ To install the app, follow the [Mac](trial-guide.md), [Windows](windows.md), or 
 | `Contents/Resources/runtime/` | A snapshot of the Background service, summary jobs, built-in Sources, and Web view |
 | `Contents/Resources/uninstall.sh` | Uninstaller |
 
+The Mac uninstaller keeps local data and Keychain keys by default. In the development build, it warns that some keys may remain only if you confirm deletion of local data and it encounters an error deleting Keychain items. If you see that warning, open Keychain Access and check the database and audio keys under `tacit` and `record-anything`.
+
 ## First launch and upgrades
 
 Open Tacit from Applications (`/Applications` or `~/Applications`). If launched from the disk image or from a temporary location assigned by macOS, Tacit asks you to drag it into Applications and quits before registering the Background service.
