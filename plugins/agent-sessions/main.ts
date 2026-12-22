@@ -1,6 +1,7 @@
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { dataDirOf, repositoryPath, windowsPathContains, workspacePath } from "../../packages/platform/paths.ts";
+import { capturePauses, capturePeriod } from "../../packages/record/capture-pauses.ts";
 import { capturePrefix } from "../../packages/record/capture-prefix.ts";
 import { PENDING_BYTES, PENDING_MESSAGES, receiptHash } from "../../packages/record/session-delivery.ts";
 import { sessionPaused, sessionPauses, type SessionPauses, type SessionScan } from "../../packages/record/session-capture.ts";
@@ -43,6 +44,7 @@ function inRecoveryWindow(hour: number, window: RecoveryWindow) {
 export interface Options extends SessionDirectories {
   device: string; platform?: NodeJS.Platform; pathExists?: (file: string) => boolean; lang?: Lang; now?: number;
   since?: number; state?: State; confirmed?: string[]; suppressed?: string[]; excludeDirs?: string[]; pauses?: SessionPauses;
+  capturePauses?: readonly number[];
   onRecord?: (record: RecordV1, receipt: SessionReceipt) => void | Promise<void>;
   onWarning?: (message: string) => void; onDiagnostics?: (warnings: SessionWarnings) => void;
   onScan?: (scan: SessionScan) => void;
@@ -50,16 +52,17 @@ export interface Options extends SessionDirectories {
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const messageHash = ({ time, role, text }: Message) => digest([time, role, text]);
-const hourOf = ({ time }: Message) => String(Math.floor(time / HOUR) * HOUR);
+const hourOf = ({ time }: Pick<Message, "time">) => String(Math.floor(time / HOUR) * HOUR);
 
+type FileAdapter = Extract<(typeof adapters)[number], SessionAdapter>;
 interface Link { key: string; messageId: string }
-interface Original { hash: string; hour: string; content: string; from?: Link }
-interface InheritedCopy { adapter: SessionAdapter; directory: string; key: string; session: Session; hash: string; hour: string; content: string; from: Link; proof: string }
+interface Original { hash: string; time: number; content: string; from?: Link }
+interface InheritedCopy { adapter: FileAdapter; directory: string; key: string; session: Session; hash: string; hour: string; content: string; from: Link; proof: string }
 
 // Read the scanned prefix of a session that a branch names, keyed by the provider's
 // message ID. Never turn a path supplied by a fork into a filename, or read outside
 // the current project.
-function sessionMessages(files: State["files"], floor: number) {
+function sessionMessages(files: State["files"], floor: number, pausedAt: (source: string, time: number) => boolean) {
   const sources = new Map<string, [string, FileProgress][]>();
   for (const [file, progress] of Object.entries(files)) {
     if (!progress.session || progress.skipped || !progress.offset) continue;
@@ -68,7 +71,7 @@ function sessionMessages(files: State["files"], floor: number) {
     sources.set(progress.session, entries);
   }
   const cache = new Map<string, Map<string, Original>>();
-  return async (adapter: SessionAdapter, directory: string, key: string) => {
+  return async (adapter: FileAdapter, directory: string, key: string) => {
     const group = JSON.stringify([key, directory]);
     const cached = cache.get(group);
     if (cached) return cached;
@@ -90,7 +93,9 @@ function sessionMessages(files: State["files"], floor: number) {
           read = end;
           if (!event || `${adapter.checkpointKey}:${event.sessionId}` !== key) continue;
           const { message, recognized, inherited } = adapter.parse(event, true);
-          if (!message || message.time < floor) continue;
+          // A new fork can point through older forks past the replay window. Keep only
+          // the links and paused originals needed to check that ancestry outside it.
+          if (!message || (message.time < floor && !inherited && !pausedAt(adapter.tool.source, message.time))) continue;
           const hash = messageHash(message), content = digest([message.role, message.text]);
           const id = recognized && adapter.messageId(event), identity = id ? digest(id) : null;
           // A receipt does not include the UUID. Conflicting source IDs for
@@ -100,7 +105,7 @@ function sessionMessages(files: State["files"], floor: number) {
           if (!identity) continue;
           const previous = messages.get(identity);
           if (previous && previous.hash !== hash) ambiguous.add(previous.hash).add(hash);
-          messages.set(identity, { hash, hour: hourOf(message), content,
+          messages.set(identity, { hash, time: message.time, content,
             ...(inherited ? { from: { key: `${adapter.checkpointKey}:${inherited.sessionId}`, messageId: inherited.messageId } } : {}) });
         }
         if (read !== prior.offset) return none;
@@ -170,7 +175,8 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
   for (const { message, hash, appended: afterPrefix } of messages) {
     // When an old checkpointed file has grown, preserve the old recovered
     // record's body and give the append its own content reference.
-    if (recovered && expired && body && afterPrefix !== appended) await flush();
+    if (body && ((recovered && expired && afterPrefix !== appended)
+      || capturePeriod(options.capturePauses, end) !== capturePeriod(options.capturePauses, message.time))) await flush();
     appended = afterPrefix;
     let text = message.text;
     if (message.role === "assistant" && text.length > 4000) {
@@ -220,6 +226,8 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const deferredDirectories: string[] = [];
   const deferredSessions = new Set<string>();
   const pauses = options.pauses ?? {};
+  const pausedAt = (source: string, time: number) =>
+    capturePeriod(options.capturePauses, time) % 2 === 1 || sessionPaused(pauses, source, time);
   const active = adapters.filter(adapter => !sessionPaused(pauses, adapter.tool.source));
   const scanStatus: SessionScan = {};
   const sourceOf = (session: Session) => adaptersByCheckpointKey.get(session.provider)!.tool.source;
@@ -254,7 +262,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     return id;
   };
   const queueMessage = (key: string, session: Session, message: Message | undefined, appended = false, turnComplete = false) => {
-    if (!message || message.time < floor || sessionPaused(pauses, sourceOf(session), message.time)) return;
+    if (!message || message.time < floor) return;
     session.lastActivity = Math.max(session.lastActivity ?? session.mtime, message.time);
     const hash = messageHash(message);
     if (alreadyHandled(key, hash)) return;
@@ -275,6 +283,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     if (sessionPaused(pauses, sourceOf(session))) { deferredSessions.add(key); continue; }
     for (const bucket of Object.values(session.buckets)) {
       for (const [index, message] of bucket.messages.entries()) {
+        if (pausedAt(sourceOf(session), message.time)) continue;
         const hash = bucket.hashes?.[index] ?? (message.redactions ? null : messageHash(message));
         if (!hash || !alreadyHandled(key, hash)) add(bucket, message, hash);
       }
@@ -353,14 +362,14 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
         else if (!result.recognized && event && ["message", "user", "assistant", "user.message", "assistant.message"].includes(event.type)) invalidMessage = true;
         fileParsed++;
         if (!result.recognized) fileUnknown++;
-        if (!progress.session || !event) continue;
+        if (!progress.session || !event || (result.message && pausedAt(source, result.message.time))) continue;
         const session = state.sessions[progress.session] ??= { provider, id: progress.session.slice(provider.length + 1), cwd: progress.cwd ?? null, seen: {}, buckets: {}, mtime: stat.mtimeMs };
         const cwd = adapter.cwd?.(event, sessionFile);
         if (typeof cwd === "string") session.cwd = cwd;
         progress.cwd = session.cwd;
         const appended = rescan && !!old && old.identity === identity && stat.size > old.size && line.end > old.offset;
         if (repair && line.end <= old.offset && result.message && result.message.time < repairFloor) continue;
-        if (result.inherited && result.message && result.message.time >= floor && !sessionPaused(pauses, source, result.message.time)) {
+        if (result.inherited && result.message && result.message.time >= floor) {
           const { role, text } = result.message, hash = messageHash(result.message);
           const from = { key: `${provider}:${result.inherited.sessionId}`, messageId: result.inherited.messageId };
           const known = seenIn(progress.session, session);
@@ -420,6 +429,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     let databaseUnknown = 0;
     for (const { sessionId, cwd, mtime, provider: providerInstance, result } of scan.rows) {
       if (!result.recognized) databaseUnknown++;
+      if (result.message && pausedAt(source, result.message.time)) continue;
       const key = `${provider}:${sessionId}`;
       const session = state.sessions[key] ??= { provider, id: sessionId, cwd, seen: {}, buckets: {}, mtime };
       session.cwd = cwd;
@@ -453,7 +463,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const windows = (options.platform ?? process.platform) === "win32";
   const isExcluded = (cwd: string | null) => !!cwd && excluded.some(dir => windows
     ? windowsPathContains(dir, cwd) : cwd === dir || cwd.startsWith(dir + path.sep));
-  const messagesIn = sessionMessages(state.files, floor);
+  const messagesIn = sessionMessages(state.files, floor, pausedAt);
   // A copy is redundant when its original is already in History, or is leaving or waiting in this same
   // durable checkpoint. A branch of a branch names only the middle session, whose own copy was skipped,
   // so follow each verified link back. `visited` stops sessions that name each other from both being dropped.
@@ -463,11 +473,16 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     visited.add(key);
     const original = (await messagesIn(copy.adapter, copy.directory, key)).get(digest(messageId));
     if (original?.content !== copy.content) return false;
-    if (confirmed.has(receiptHash(key, original.hash))) return true;
-    const session = deferredSessions.has(key) ? undefined : state.sessions[key];
-    const bucket = session && !isExcluded(session.cwd) ? session.buckets[original.hour] : undefined;
-    const id = bucket && bucketIds.get(bucket);
-    if (id !== undefined && getBuffer().has(id, original.hash)) return true;
+    // A verified paused original has no receipt. Its copy must stay out even if
+    // Claude Code replaced the timestamp with the time the branch was created.
+    if (pausedAt(copy.adapter.tool.source, original.time)) return true;
+    if (original.time >= floor) {
+      if (confirmed.has(receiptHash(key, original.hash))) return true;
+      const session = deferredSessions.has(key) ? undefined : state.sessions[key];
+      const bucket = session && !isExcluded(session.cwd) ? session.buckets[hourOf(original)] : undefined;
+      const id = bucket && bucketIds.get(bucket);
+      if (id !== undefined && getBuffer().has(id, original.hash)) return true;
+    }
     return !!original.from && hasOriginal(copy, original.from, visited);
   };
   for (const copy of inheritedCopies) {
@@ -595,7 +610,7 @@ if (import.meta.main) {
     let sessionWarnings: SessionWarnings | undefined;
     let sessionTools: SessionScan | undefined;
     const checkpoint = await collect({
-      pauses: sessionPauses(), onScan: scan => { sessionTools = scan; },
+      pauses: sessionPauses(), capturePauses: capturePauses(), onScan: scan => { sessionTools = scan; },
       device: args.device, since: args.since?.getTime(), state: input ? state as State : undefined, confirmed, suppressed, lang: cliLanguage(),
       onRecord: (record, receipt) => new Promise<void>((resolve, reject) => {
         process.stdout.write(JSON.stringify({ type: "record", record, receipt: fromRunner ? receipt : undefined }) + "\n", error => error ? reject(error) : resolve());
