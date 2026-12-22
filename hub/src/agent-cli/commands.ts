@@ -319,11 +319,12 @@ class Commands {
       case "resume": {
         words(parse(args, {}).positionals, 0, 0, "resume");
         const { state, paused_by } = await this.running();
-        if (state === "recording") return JSON.stringify({ result: "unchanged", recording: state });
+        if (state === "recording" && !windows) return JSON.stringify({ result: "unchanged", recording: state });
         if (paused_by === "user") throw new AgentError(appRefusals.refused!);
+        // On Windows a previous resume may have started recording before saving failed.
         await this.change("resume", {});
         await this.ask("resume");
-        return JSON.stringify({ result: "resumed" });
+        return JSON.stringify(state === "recording" ? { result: "unchanged", recording: state } : { result: "resumed" });
       }
       case "open": {
         const [target] = words(parse(args, {}).positionals, 0, 1, "open [YYYY-MM-DD | <id> | forget]");
@@ -385,6 +386,11 @@ class Commands {
       throw error;
     }
     if (!status) throw new AgentError("Tacit did not answer in time. Run tacit status to see whether it is recording.");
+    if (windows && status.lastCommand.result === "unavailable" && (action === "hour" || action === "tomorrow" || action === "resume")) {
+      throw new AgentError(action === "resume"
+        ? "Recording resumed, but Tacit could not save that change. After restart, it may pause again or import activity from the pause. Retry the same command."
+        : "Recording is paused, but Tacit could not save the pause. After restart, it may resume early or import activity from the pause. Retry the same command.");
+    }
     const refusal = appRefusals[status.lastCommand.result];
     if (refusal) throw new AgentError(refusal);
     return status;

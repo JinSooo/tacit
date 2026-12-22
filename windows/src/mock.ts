@@ -694,6 +694,7 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       snapshot = { ...snapshot, paused: false, initialHistoryChoice: false };
       return structuredClone(snapshot);
     case "set_recording_pause": {
+      if (args.action === "retry_save") return structuredClone(snapshot);
       const now = new Date();
       const until = args.action === "tomorrow" ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1)
         : args.action === "hour" ? new Date(now.getTime() + 3_600_000) : null;

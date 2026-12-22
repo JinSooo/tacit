@@ -48,6 +48,29 @@ const timeline = (data: DayView, displayDay = day) => readLocalTimeline(displayD
   now, readDay: async key => key === data.date ? data : null, readTimeZone: async () => undefined,
 });
 
+test("an unsaved pause stays visible and can be retried without resuming", async () => {
+  const warning = "Pause not saved. After restart, Tacit may resume recording early or import activity from the pause.";
+  const paused = { ...status, paused: true, pausedUntil: at(45), pauseSaveWarning: warning };
+  const actions: string[] = [];
+  const pause = (action: string) => actions.push(action);
+  const contents = (snapshot: StatusSnapshot) => <>
+    <CaptureFooter snapshot={snapshot} lang="en" pause={pause} openSettings={() => {}} openReads={() => {}} />
+    <PanelContent lang="en" status={snapshot} data={empty} canDelete={false} pause={pause} open={() => {}} />
+  </>;
+  const view = await render(contents(paused));
+  views.push(view);
+  expect(view.container.querySelector("header")?.dataset.state).toBe("paused");
+  expect([...view.container.querySelectorAll('[role="alert"]')].map(node => node.textContent)).toEqual([warning, warning]);
+  expect(captureNotice({ snapshot: paused, pause }, "en")).toEqual({ text: "Recording status not saved", attention: true });
+  await click(byText(view.container.querySelector(".sidebar-footer")!, "button", "Retry saving"));
+  await click(byText(view.container.querySelector(".panel-problem")!, "button", "Retry saving"));
+  expect(actions).toEqual(["retry_save", "retry_save"]);
+
+  await redraw(view, contents({ ...paused, pauseSaveWarning: null }));
+  expect(view.container.querySelector("header")?.dataset.state).toBe("paused");
+  expect(view.container.querySelector('[role="alert"]')).toBeNull();
+});
+
 test("the same input interruption reaches the panel and sidebar and its interval survives recovery", async () => {
   const interruptedAt = at(-2);
   const audio = { ...status.audio, state: "recording" as const,

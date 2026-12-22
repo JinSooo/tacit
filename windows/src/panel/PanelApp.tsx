@@ -141,6 +141,10 @@ export function PanelContent({ lang, status, data, pause, open, canDelete, pause
         icon={<>{t.pause}<CaretDownIcon size={10} aria-hidden /></>}
         deleteRecent={canDelete ? () => open({ page: "recentDeletion", generation: status?.remote?.generation ?? 0 }) : undefined} />}
     </header>}
+    {status?.pauseSaveWarning && <p className="panel-problem attention">
+      <span role="alert">{status.pauseSaveWarning}</span>{" "}
+      <button type="button" className="link" onClick={() => pause("retry_save")}>{common.retryPauseSave}</button>
+    </p>}
     {pauseError && <p className="panel-problem attention" role="alert">{t.pauseError}</p>}
     {expired ? <section className="panel-activity">
       <button type="button" className="panel-current" onClick={() => open({ page: "backend" })}>
@@ -211,7 +215,9 @@ export default function PanelApp() {
   };
   const pause = (action: RecordingPauseAction) => {
     setPauseError(false);
-    void api.setRecordingPause(action).then(setStatus).catch(() => setPauseError(true));
+    void api.setRecordingPause(action).then(setStatus).catch(error => {
+      if (error !== "recording_pause_save_failed") setPauseError(true);
+    });
   };
 
   useLayoutEffect(() => {

@@ -164,7 +164,7 @@ export const api = {
     ? listen<StatusSnapshot>("status-changed", event => apply(event.payload))
     : Promise.resolve(() => {}),
   setRecordingPause: (action: RecordingPauseAction) => {
-    void noteButton(action === "resume" ? "capture.resume" : "capture.pause");
+    if (action !== "retry_save") void noteButton(action === "resume" ? "capture.resume" : "capture.pause");
     return command<StatusSnapshot>("set_recording_pause", { action });
   },
   source: (source: Source, enabled: boolean) => command<StatusSnapshot>("set_source_enabled", { source, enabled }),

@@ -38,6 +38,8 @@ export function words(lang: Lang) {
     ),
     pause: text("暂停记录", "Pause recording"),
     resume: text("继续记录", "Resume recording"),
+    pauseSaveFailed: text("记录状态未保存", "Recording status not saved"),
+    retryPauseSave: text("重试保存", "Retry saving"),
     paused: text("已暂停", "Paused"),
     pausedUntil: (time: string) => text(`直到 ${time}`, `Until ${time}`),
     allSourcesOff: text("所有数据源都已关闭", "All sources are off"),

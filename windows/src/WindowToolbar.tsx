@@ -57,7 +57,7 @@ export function WindowToolbar({ lang, collapsed, toggle, back, go, findRecords, 
           <CaretLeftIcon size={18} aria-hidden />
         </button>
       </> : settings.title && <h1 className="toolbar-title">{settings.title}</h1>)}
-      {collapsed && !settings && notice && <CaptureMenu {...capture} lang={lang} label={notice.text} className="capture-notice" icon={<>
+      {collapsed && (!settings || capture.snapshot?.pauseSaveWarning) && notice && <CaptureMenu {...capture} lang={lang} label={notice.text} className="capture-notice" icon={<>
         <i className="capture-dot" data-tone={notice.attention ? "attention" : undefined} aria-hidden />{notice.text}</>} />}
       <div className="toolbar-slot" ref={slot("leading")} hidden={!!settings} data-tauri-drag-region />
       <span className="toolbar-space" data-tauri-drag-region aria-hidden />
