@@ -12,21 +12,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   let screenExclusions: ScreenExclusionStore
   private let pauseClock: () -> Date
   private let pauseCalendar: Calendar
+  private var capturePause: GlobalCapturePause
 
   init(config: Config, settings: SettingsStore = UserDefaults.standard,
        pauseClock: @escaping () -> Date = { .now }, pauseCalendar: Calendar = .autoupdatingCurrent) {
     self.config = config
     toggles = SourceToggles(store: settings)
     // Restore before registering any input, including a launchd takeover.
-    if let deadline = settings.object(forKey: Self.pauseKey) as? Date {
-      if deadline > pauseClock() { pausedUntil = deadline; pausedByCommand = settings.object(forKey: Self.commandPauseKey) as? Bool == true }
-      else { settings.set(nil, forKey: Self.pauseKey); settings.set(nil, forKey: Self.commandPauseKey) }
-    }
+    capturePause = GlobalCapturePause(preferences: settings, now: pauseClock())
     self.screenExclusions = ScreenExclusionStore(directory: config.dataDir)
     self.pauseClock = pauseClock
     self.pauseCalendar = pauseCalendar
   }
-  private static let pauseKey = "capture.pausedUntil", commandPauseKey = "capture.pausedByCommand"
   let toggles: SourceToggles
   lazy var sources = DataSourceRegistry(toggles: toggles)
   lazy var remoteAccess = RemoteDeviceAccess(dataDirectory: config.dataDir, writeGate: switchWriteGate)
@@ -99,7 +96,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   lazy var audio = AudioCoordinator(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, diagnostics: true)
   private var sleeping = false
   private var audioWarning = false
-  lazy var plugins = PluginScheduler(config: config, deviceSession: deviceSession, writeGate: switchWriteGate) { [config] scope in
+  lazy var plugins = PluginScheduler(config: config, deviceSession: deviceSession, writeGate: switchWriteGate,
+                                     settings: toggles.store, globalPause: capturePause) { [config] scope in
     OperationPublishing.recorder(config: config, scope: scope)
   }
   private lazy var loginStartup = LoginStartup(home: FileManager.default.homeDirectoryForCurrentUser, dataDir: config.dataDir,
@@ -454,9 +452,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var terminatingFlag = false
   private var captureInFlight = false
   var isTerminating: Bool { lifecycleLock.withLock { terminatingFlag } }
-  var pausedUntil: Date?
+  var pausedUntil: Date? { capturePause.until }
   /// The tacit command may end a pause it started. One the user started is theirs to end.
-  private(set) var pausedByCommand = false
+  var pausedByCommand: Bool { capturePause.byCommand }
   @MainActor private lazy var commands = LocalNotification("command")
   private var lastCommand: [String: Any]?
   private var awaitingHistoryChoice = false
@@ -1105,11 +1103,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   private func applyPause(until: Date?, observedAt: Date, byCommand: Bool = false) {
     let wasPaused = pausedUntil != nil
-    pausedUntil = until
-    pausedByCommand = until != nil && byCommand
-    toggles.store.set(until, forKey: Self.pauseKey)
-    toggles.store.set(pausedByCommand ? true : nil, forKey: Self.commandPauseKey)
-    let isPaused = until != nil
+    var next = capturePause
+    next.update(until: until, observedAt: observedAt, byCommand: byCommand)
+    plugins.updateGlobalPause(next)
+    capturePause = next
+    let isPaused = pausedUntil != nil
     if wasPaused != isPaused { observeCaptureState(checkPermissions: false, at: observedAt) }
     sources.applyAll(paused: isPaused)
   }
@@ -1132,9 +1130,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     switch action {
     case .report: return .done
     case .pauseHour, .pauseTomorrow:
-      let byCommand = !paused || pausedByCommand, now = pauseClock()
+      let now = pauseClock()
+      let previous = pausedUntil.flatMap { $0 > now ? $0 : nil }
+      let byCommand = previous == nil || pausedByCommand
       let until = action == .pauseHour ? now.addingTimeInterval(3600) : ViewerTime.dayBounds(now, calendar: pauseCalendar).end
-      applyPause(until: max(until, pausedUntil ?? until), observedAt: now, byCommand: byCommand)
+      applyPause(until: max(until, previous ?? until), observedAt: now, byCommand: byCommand)
       updateIcon()
       return .done
     case .resume:
