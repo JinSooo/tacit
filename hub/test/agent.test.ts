@@ -824,6 +824,26 @@ function savedActivity(record: RecordV1, project_id: string | null = null, descr
     record_ids: [record.id], apps: [], project_id };
 }
 
+test("timeline 子日只返回选中活动，空窗口不带全天概述", async () => {
+  const at = (hour: number) => toLocalIso(new Date(2026, 9, 7, hour).getTime());
+  const morning = fixture({ source: "manual.note", t_start: at(10), title: "Synthetic morning" });
+  const afternoon = fixture({ source: "manual.note", t_start: at(16), title: "Synthetic afternoon" });
+  expect(ctx.db.ingest([morning, afternoon]).accepted).toBe(2);
+  const date = morning.t_start.slice(0, 10);
+  const summary = "The morning and afternoon tests passed.";
+  store.upsertDay({ date, brief: summary, detail: { summary, record_ids: [morning.id, afternoon.id], items: [
+    savedActivity(morning, null, "The morning test passed."),
+    savedActivity(afternoon, null, "The afternoon test passed."),
+  ] } });
+  const timeline = async (from: string, to: string) =>
+    (await read("/v1/agent/timeline?" + new URLSearchParams({ tool: "codex", from, to }))).days;
+  expect(await timeline(at(14), at(15))).toEqual([]);
+  const partial = await timeline(at(15), at(17));
+  expect(partial).toMatchObject([{ date, segments: [{ id: `seg:${date}:${afternoon.id}` }] }]);
+  expect(partial[0]).not.toHaveProperty("summary");
+  expect(await timeline(date, date)).toMatchObject([{ date, summary }]);
+});
+
 test("timeline 显示 App 当天概述和活动，往日草稿也能沿编号续读原文", async () => {
   const at = (day: number, hour: number) => toLocalIso(new Date(2026, 9, day, hour).getTime());
   const first = fixture({ source: "manual.note", title: "Synthetic lamp check", body: "The test lamp was stable.", t_start: at(7, 10) });
@@ -900,7 +920,15 @@ test("cwd 用同一项目匹配限定搜索、近似结果和活动，未知目�
   expect(search.projects.map((item: any) => item.id)).toEqual(["prism"]);
   expect(search.records.map((item: any) => item.id)).toEqual([hitId(correction.id), hitId(prism.id)]);
   const approximate = await read(`/v1/agent/search?tool=codex&q=calibration%20lamp%20alignment&cwd=${cwd}`);
-  expect(approximate.approximate_records.map((item: any) => item.id)).toEqual([hitId(prism.id)]);
+  expect(approximate.approximate_records).toMatchObject([
+    { id: hitId(prism.id), record_id: prism.id, superseded: true, snippet: prism.body },
+  ]);
+  expect(approximate.approximate_records).toHaveLength(1);
+  const latest = await read("/v1/agent/get?tool=codex&level=detail&id=" + approximate.approximate_records[0].record_id);
+  expect(latest.item).toMatchObject({ version_id: correction.id, body: correction.body });
+  const current = await read(`/v1/agent/search?tool=codex&q=calibration%20test%20alignment&cwd=${cwd}`);
+  expect(current.approximate_records).toMatchObject([{ id: hitId(correction.id), snippet: correction.body }]);
+  expect(current.approximate_records[0]).not.toHaveProperty("superseded");
   const timeline = await read(`/v1/agent/timeline?tool=codex&cwd=${cwd}&from=${date}&to=${date}`);
   expect(timeline.days).toEqual([expect.objectContaining({ date, summary: "The prism test was completed.",
     segments: [expect.objectContaining({ title: prism.title })] })]);

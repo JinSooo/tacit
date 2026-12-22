@@ -459,6 +459,7 @@ test("Windows waits for the matching app receipt, separating refusal and silence
   const old = { time: new Date().toISOString(), commandNonce: nonce, paused: true, lastCommand: { id: -1, result: "done" } };
   writeFileSync(status, JSON.stringify(old));
   for (const [number, action, result] of [[1, "report", "done"], [2, "hour", "done"], [3, "tomorrow", "done"],
+    [2, "hour", "unavailable"], [3, "tomorrow", "unavailable"], [4, "resume", "unavailable"],
     [4, "resume", "refused"], [5, "forget", "unavailable"], [5, "forget", "not_ready"]] as const) {
     const response = await askWindowsApp(action, env, 500, async flag => {
       const [type, id, token] = flag.split(":");

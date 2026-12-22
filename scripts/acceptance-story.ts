@@ -383,15 +383,19 @@ async function run(ctx: Context, live: boolean) {
     const evidence = result.status === "answered" ? result.evidence : [];
     const sentences = result.status === "answered" ? result.sentences : [];
     const answer = sentences.map(s => s.text).join("\n");
-    const equivalent = (r: RecordV1, source: string) => source === r.source || id === "ask.date" && source === mac.source;
+    // The fixture's public edit belongs to the original recording. Its text and audit ID
+    // must still be those of the selected version, even if the edit happened on another day.
+    const activity = (row: RecordV1) => row.corrects ? allowed.find(root => root.id === row.corrects) : row;
+    const equivalent = (r: RecordV1, source: string) => source === activity(r)?.source || id === "ask.date" && source === mac.source;
     const found = expected.every(([r, quote]) => readVersions.includes(r.id) &&
       parsed.some(item => equivalent(r, item.source) && item.text.includes(quote)));
     const cites = expected.every(([r, quote, matches]) => sentences.some(line => matches(line.text) &&
       evidence.some(e => line.cites.includes(e.n) && (e.version_id === r.id ||
         id === "ask.date" && e.shared_utterances?.some(other => other.version_id === r.id && other.quote.includes(quote))) && e.quote.includes(quote))));
-    const scoped = parsed.every(item => allowed.some(r => r.source === item.source && r.t_start.startsWith(item.day)));
+    const scoped = parsed.every(item => allowed.map(activity).some(r => r?.source === item.source && r.t_start.startsWith(item.day)));
     const refs = evidence.flatMap(e => [e, ...e.shared_utterances ?? []]);
-    const accessible = refs.every(ref => allowed.some(row => row.id === ref.version_id && row.source === ref.source
+    const accessible = refs.every(ref => allowed.some(row => row.id === ref.version_id && activity(row)?.id === ref.record_id
+      && activity(row)?.source === ref.source && Date.parse(activity(row)!.t_start) === Date.parse(ref.t_start)
       && row.body.replace(/\s+/g, " ").includes(ref.quote.replace(/\s+/g, " "))));
     const audited = readVersions.length > 0 && readVersions.every(version => allowed.some(row => row.id === version));
     const shared = id !== "ask.date" || (same(readVersions, [phone.id, mac.id]) && [mac, phone].every(r => refs.some(e => e.version_id === r.id && e.quote.includes(initial)))

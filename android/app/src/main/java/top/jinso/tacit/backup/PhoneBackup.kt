@@ -59,6 +59,7 @@ internal fun JSONObject.point() = PhonePoint(getString("id").also { cloudCheck(i
 // of speech. Device-local Keystore keys, pairing state and accounts stay outside it.
 internal class PhoneBackup(
     private val storage: PhoneStorage?, secret: String, private val active: () -> Unit = {},
+    private val onEmptyCatalog: () -> Unit = {},
 ) : Closeable {
     // The initial estimate has no credentials or network transport.
     private val remote: PhoneStorage get() = storage ?: throw CloudFailure(CloudIssue.LOCAL)
@@ -95,7 +96,13 @@ internal class PhoneBackup(
         val plain = unlock(head, raw.bytes)
         val data = try { JSONObject(String(plain, Charsets.UTF_8)) } finally { plain.fill(0) }
         cloudCheck(data.getInt("v") == 1)
-        return Catalog(raw, data.getString("epoch"), data.getJSONArray("points"))
+        return catalog(raw, data.getString("epoch"), data.getJSONArray("points"))
+    }
+
+    private fun catalog(raw: RemoteBytes, epoch: String, points: JSONArray): Catalog {
+        // Only use a verified index. A network failure alone says nothing about recoverability.
+        if (points.length() == 0) onEmptyCatalog()
+        return Catalog(raw, epoch, points)
     }
 
     private fun checkCatalog(prior: Catalog?) {
@@ -117,7 +124,7 @@ internal class PhoneBackup(
         uploaded += bytes.size
         val stored = remote.read(head, bytes.size)
         cloudCheck(stored?.bytes?.contentEquals(bytes) == true, CloudIssue.CHANGED)
-        return Catalog(stored!!, epoch, points)
+        return catalog(stored!!, epoch, points)
     }
 
     private fun blockId(kind: String, plain: ByteArray) = hmac(root, kind + "/" + sha256(plain).hexText()).hexText()

@@ -261,7 +261,13 @@ private fun SettingsHome(
     val audio = remember(app) { AudioController(app) }
     // On is the default and stays on across reboots; this switch is the one place to turn it off besides the notification.
     var on by remember { mutableStateOf(app.prefs.audioCaptureWanted || audio.state().recording) }
-    LaunchedEffect(audio) { audio.changes.collect { on = app.prefs.audioCaptureWanted || audio.state().recording } }
+    var stopWarning by remember { mutableStateOf(audio.stopWarning()) }
+    LaunchedEffect(audio) {
+        audio.changes.collect {
+            on = app.prefs.audioCaptureWanted || audio.state().recording
+            stopWarning = audio.stopWarning()
+        }
+    }
     val retention by produceState<Int?>(null, audio) {
         audio.changes.collect {
             try {
@@ -276,11 +282,13 @@ private fun SettingsHome(
     val start = rememberRecordingStarter(app, audio, notify) { on = app.prefs.audioCaptureWanted || audio.state().recording }
     GroupCard {
         // The whole row is the switch, so it is one large target and reads as one control.
-        SettingsRow(strings.text(R.string.recording), status = strings.text(R.string.recording_consent).takeUnless { on }, onClick = {
+        SettingsRow(strings.text(R.string.recording),
+            status = stopWarning?.let { strings.text(it) } ?: strings.text(R.string.recording_consent).takeUnless { on },
+            problem = stopWarning != null, onClick = {
             if (on) {
-                app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
                 audio.stop()
                 on = false
+                app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
             } else start()
         }, trailing = {
             Switch(on, null, Modifier.semantics { contentDescription = if (on) strings.text(R.string.recording_enabled) else strings.text(R.string.recording_disabled) },

@@ -2,7 +2,7 @@ import type { OpenAIPreset } from "../../packages/model-settings/openai-presets"
 import type { AgentState, BackendStatus } from "./backendTypes";
 import type { Lang } from "./i18n";
 
-export type RecordingPauseAction = "hour" | "tomorrow" | "resume";
+export type RecordingPauseAction = "hour" | "tomorrow" | "resume" | "retry_save";
 
 export type LanguagePreference = "auto" | Lang;
 export interface LocalSettings { version: string; port: number; language: LanguagePreference; updaterConfigured?: boolean }

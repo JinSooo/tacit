@@ -1431,3 +1431,38 @@ test("Windows exclusions hide browser history in polling and imports, including 
     expect(records).toEqual([]);
   }
 });
+
+test("暂停时段内的访问不会在恢复、重读或迟到写入时补采", async () => {
+  for (const [platform, browser] of [["darwin", BROWSERS[0]!], ["win32", WINDOWS_BROWSERS[0]!]] as const) {
+    const f = fixture(browser);
+    const env = { RA_CAPTURE_PAUSES: JSON.stringify([NOW, NOW + 5000]) };
+    const records: RecordV1[] = [];
+    const options = { home: f.home, platform, browsers: [browser], device: "desktop", env,
+      now: NOW + 120_000, onRecord: (r: RecordV1) => records.push(r) };
+    f.add(1, NOW - 1000, "https://example.org/shared", "暂停前");
+    f.add(2, NOW, "https://example.org/hidden", "窗口内");
+    f.add(3, NOW + 5000, "https://example.org/shared", "恢复后");
+    const result = await collectBrowserHistory(options);
+    expect(result.failed).toBe(false);
+    expect(records.map(r => r.title)).toEqual(["暂停前", "恢复后"]);
+    f.add(4, NOW + 4999, "https://example.org/late", "迟到");
+    records.length = 0;
+    const next = await collectBrowserHistory({ ...options, state: result.state });
+    expect(records).toEqual([]);
+    expect(Object.values(next.state.profiles)[0]?.lastId).toBe(4);
+    await collectBrowserHistory({ ...options, state: next.state, since: new Date(NOW - 2000) });
+    expect(records.map(r => r.title)).toEqual(["暂停前", "恢复后"]);
+  }
+});
+
+test("即使暂停期间没有访问，也不会合成跨越暂停的浏览片段", async () => {
+  const browser = BROWSERS[0]!, f = fixture(browser);
+  const records: RecordV1[] = [];
+  f.add(1, NOW - 1000);
+  f.add(2, NOW + 5000);
+  const options = { home: f.home, browsers: [browser], platform: "darwin" as const, device: "desktop",
+    now: NOW + 120_000, onRecord: (r: RecordV1) => records.push(r) };
+  await collectBrowserHistory({ ...options, env: { RA_CAPTURE_PAUSES: JSON.stringify([NOW, NOW + 5000]) } });
+  expect(records.map(r => r.kind)).toEqual(["event", "event"]);
+  await expect(collectBrowserHistory({ ...options, env: { RA_CAPTURE_PAUSES: "[0]" } })).rejects.toThrow();
+});

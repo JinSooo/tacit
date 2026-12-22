@@ -10,6 +10,7 @@ import {
   type RecordV1,
 } from "../../packages/record/index.ts";
 
+import { capturePauses, capturePeriod } from "../../packages/record/capture-pauses.ts";
 import { browserSource } from "../../packages/record/desktop-sources.ts";
 import { cleanHistoryCopies } from "./history-copy.ts";
 import { denyHistoryWrites } from "./mac-sandbox.ts";
@@ -244,6 +245,7 @@ interface CollectOptions {
 
 export async function collectBrowserHistory(options: CollectOptions): Promise<{ state: BrowserState; failed: boolean }> {
   const env = options.env ?? process.env;
+  const pauses = capturePauses(env);
   const home = options.home ?? env.RA_BROWSER_HOME;
   const platform = options.platform ?? process.platform;
   const windows = platform === "win32";
@@ -475,6 +477,9 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             const time = timeInMs(row.time);
             if (!Number.isFinite(time) || Math.abs(time) > 8.64e15) continue;
             if (!previous && time < cutoff) continue;
+            // Consume the cursor even for a late or replayed visit inside a pause.
+            const period = capturePeriod(pauses, time);
+            if (period % 2 === 1) { close(); continue; }
             const oldVisit = row.legacy === 1;
             const cleaned = cleanUrl(row.url);
             if (!cleaned) continue;
@@ -495,10 +500,11 @@ export async function collectBrowserHistory(options: CollectOptions): Promise<{ 
             const host = cleaned.hostname.toLowerCase().replace(/\.$/, "");
             const last = lastPage, chars = cleaned.url.length + 1;
             if (last && (oldVisit || host !== last.host || time - last.time > CONTINUOUS_GAP_MS
+              || period !== capturePeriod(pauses, last.time)
               || time - pages[0]!.time >= MAX_GROUP_MS)) close();
             const page = { id: row.id, time, url: cleaned.url, host, title, transition: row.transition, fingerprint: visitFingerprint };
             const first = openRecent.get(hash) ?? recent.get(hash);
-            if (first !== undefined && Math.abs(time - first) <= CONTINUOUS_GAP_MS) {
+            if (first !== undefined && Math.abs(time - first) <= CONTINUOUS_GAP_MS && period === capturePeriod(pauses, first)) {
               // 30 秒内的同页去重保留，回到这组已读过的一页时仍使用最后看到的标题和地址。
               if (openRecent.has(hash)) {
                 lastPage = page;

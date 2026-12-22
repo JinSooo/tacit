@@ -34,6 +34,16 @@ class RecordingNoticeTest {
         val label = UiFormat(strings, AppLang.ZH, true, java.time.ZoneOffset.UTC).missingRecording(missing)
         assertTrue(label, label.contains("00:01:00") && label.contains("00:02:07") && label.contains("37 秒"))
     }
+    @Test fun aStopThatCouldNotBeSavedShowsTheRestartRisk() {
+        val state = AudioState(false, false, null, stopWarning = R.string.recording_stop_unconfirmed)
+        val zh = "录音已停止，关闭状态未能保存，重启后可能恢复录音。"
+        val en = "Recording stopped. The setting could not be saved. Recording may resume after a restart."
+        assertEquals(RecordingNotice.Problem(zh, start = true),
+            recordingNotice(state, false, true, false, false, strings))
+        assertEquals(RecordingNotice.Problem(en, route = Sources.AUDIO),
+            recordingNotice(state, false, false, false, false, TestStrings(AppLang.EN), microphoneKnown = true))
+    }
+
     @Test fun microphoneDenialKeepsOneRecoveryActionUntilAccessIsRestored() {
         val off = AudioState(recording = false, modelsReady = false, message = null)
         fun notice(granted: Boolean, known: Boolean, blocked: Boolean) = recordingNotice(

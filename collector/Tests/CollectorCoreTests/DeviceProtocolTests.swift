@@ -384,6 +384,29 @@ private final class MockURLProtocol: URLProtocol, @unchecked Sendable {
   #expect(DeviceProtocol.parseRFC3339("2026-11-23T08:00:00+08:00") != nil)
 }
 
+@Test func parsesRFC3339ConcurrentlyWithBothFractionFormats() {
+  let epoch = Date(timeIntervalSince1970: 0)
+  let cases: [(String, Date?)] = [
+    ("1970-01-01T00:00:00Z", epoch),
+    ("1969-12-31T18:30:00-05:30", epoch),
+    ("1970-01-01T00:00:00.123Z", epoch.addingTimeInterval(0.123)),
+    ("1970-01-01T05:45:00.125+05:45", epoch.addingTimeInterval(0.125)),
+    ("2000-02-29T12:00:00Z", Date(timeIntervalSince1970: 951_825_600)),
+    ("1900-02-29T00:00:00Z", nil),
+    ("2026-02-30T00:00:00Z", nil),
+    ("1970-01-01T24:00:00Z", nil),
+    ("1970-01-01T00:00:60Z", nil),
+    ("1970-01-01T00:00:00.Z", nil),
+    ("1970-01-01T00:00:00+0545", nil),
+    ("1970-01-01T00:00:00+24:00", nil),
+    ("1970-01-01T00:00:00", nil),
+  ]
+  DispatchQueue.concurrentPerform(iterations: 256) { index in
+    let (value, expected) = cases[index % cases.count]
+    #expect(DeviceProtocol.parseRFC3339(value) == expected, "Input: \(value)")
+  }
+}
+
 @Test func pairsAndSwitchesToAuthenticatedMode() async throws {
   let hubKey = Curve25519.KeyAgreement.PrivateKey()
   let hubID = DeviceProtocol.hubID(for: hubKey.publicKey)

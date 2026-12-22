@@ -653,6 +653,38 @@ private func decodeClientRequest(
   #expect(try cache.get(kind: .now, id: "current") != nil)
 }
 
+@Test func archivedThreadPruningPreservesTimestampBoundaryAndFallback() throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+
+  let now = try #require(DeviceProtocol.parseRFC3339("2026-11-23T12:00:00Z"))
+  let cutoffMs = Int64(now.timeIntervalSince1970 - 30 * 86_400) * 1_000
+  let cache = try ProjectionCache(dataDirectory: dir, keyProvider: InMemoryProjectionCacheKeyProvider())
+  let cases: [(id: String, updatedAt: String?, lastMs: Int64?, expires: Bool)] = [
+    ("just-expired", "2026-10-24T17:29:59.999+05:30", nil, true),
+    ("exact-cutoff", "2026-10-24T06:30:00-05:30", cutoffMs - 1, false),
+    ("just-retained", "2026-10-24T12:00:00.001Z", nil, false),
+    ("invalid-with-fallback", "2026-09-31T12:00:00Z", cutoffMs - 1, true),
+    ("invalid-without-fallback", "2026-09-31T12:00:00Z", nil, false),
+    ("missing-with-fallback", nil, cutoffMs, false),
+  ]
+  let changes = cases.enumerated().map { index, sample in
+    var fields: [String: DeviceJSON] = ["status": .string("archived")]
+    if let value = sample.updatedAt { fields["updated_at"] = .string(value) }
+    if let value = sample.lastMs { fields["last_ms"] = .int(value) }
+    let seq = Int64(index + 1)
+    return ProjectionChange(seq: seq, op: .upsert, kind: .thread, id: sample.id, rev: seq, data: .object(fields))
+  }
+  _ = try cache.applyPage(ProjectionPage(epoch: 1, reset: false, changes: changes,
+    cursor: Int64(changes.count), more: false, serverTime: "2026-11-23T12:00:00Z"))
+
+  #expect(try cache.prune(now: now).expiredArchivedThreadsDeleted == 2)
+  for sample in cases {
+    #expect((try cache.get(kind: .thread, id: sample.id) == nil) == sample.expires, "Thread: \(sample.id)")
+  }
+  #expect(try cache.prune(now: now).expiredArchivedThreadsDeleted == 0)
+}
+
 // MARK: - 5. 128 MiB 磁盘硬上限清理（测试中调小上限）
 
 @Test func enforcesDiskLimitByTrimmingDaysOlderThan30DaysAndIncrementalVacuum() throws {

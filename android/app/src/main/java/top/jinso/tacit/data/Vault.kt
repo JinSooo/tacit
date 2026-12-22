@@ -255,6 +255,9 @@ class Vault(
                 if (!hasSources) db.execSQL("ALTER TABLE $table ADD COLUMN point_sources TEXT")
             }
             db.execSQL("CREATE TABLE IF NOT EXISTS summary_exclusions(id TEXT PRIMARY KEY)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS restored_edit_conflicts(id TEXT PRIMARY KEY)")
+            db.execSQL("""CREATE TRIGGER IF NOT EXISTS delete_restored_edit_conflict AFTER DELETE ON records
+                BEGIN DELETE FROM restored_edit_conflicts WHERE id=OLD.id; END""")
             db.execSQL("""CREATE TABLE IF NOT EXISTS phone_relisten(
                 root TEXT PRIMARY KEY, batch TEXT NOT NULL, lines TEXT NOT NULL, finished_hub TEXT, finished_device TEXT)""")
             db.execSQL("""CREATE TRIGGER IF NOT EXISTS delete_phone_relisten AFTER DELETE ON records
@@ -535,20 +538,24 @@ class Vault(
         val destination = connection.liveDestination()
         transaction {
             for (id in ids.toSet() - summaryExclusions(ids)) {
-                if (get(id)?.source != Sources.AUDIO) continue
-                db.execSQL("UPDATE record_deliveries SET state='sending' WHERE id=? AND state='confirmed'", arrayOf(id))
-                // Uploads from before delivery tracking carry no destination. The current pairing gets the mark again.
-                if (destination != null && connection?.optBoolean("replayLegacy") == false && syncState(id) == "confirmed") {
-                    db.delete("sync_records", "id=?", arrayOf(id))
-                    trackRecordAttempt(destination, id)
-                }
-                db.execSQL("INSERT INTO summary_exclusions VALUES(?)", arrayOf(id))
-                dirtyTextSync(id)
-                deleteSummariesForRecord(id)
+                if (get(id)?.source == Sources.AUDIO) markSummaryExclusion(id, connection)
             }
         }
         changes.value++
         if (destination != null) onSendableChange()
+    }
+
+    private fun markSummaryExclusion(id: String, connection: JSONObject?) {
+        val destination = connection.liveDestination()
+        db.execSQL("UPDATE record_deliveries SET state='sending' WHERE id=? AND state='confirmed'", arrayOf(id))
+        // Uploads from before delivery tracking carry no destination. The current pairing gets the mark again.
+        if (destination != null && connection?.optBoolean("replayLegacy") == false && syncState(id) == "confirmed") {
+            db.delete("sync_records", "id=?", arrayOf(id))
+            trackRecordAttempt(destination, id)
+        }
+        db.execSQL("INSERT INTO summary_exclusions VALUES(?)", arrayOf(id))
+        dirtyTextSync(id)
+        deleteSummariesForRecord(id)
     }
 
     /**
@@ -889,7 +896,7 @@ class Vault(
     private fun insertLocalRecord(
         wire: JSONObject, localOnlyAudio: Boolean = false, weChatImport: Boolean = false,
         storedExtra: JSONObject? = null, edit: TranscriptLineCorrection? = null, received: String? = null,
-        freshMicrophone: Boolean = false,
+        freshMicrophone: Boolean = false, archiveState: PhoneArchiveState? = null,
     ): String? {
         val id = wire.getString("id")
         val source = wire.getString("source")
@@ -925,7 +932,8 @@ class Vault(
             put("wire", wire.toString())
             put("capture_scope", CHAT_AND_MICROPHONE_SCOPE)
             put("sync_replay", if (replay) 1 else 0)
-            put("sync_hub", connection.liveDestination()?.hub)
+            // Restoring private history cannot establish a relationship with a computer.
+            put("sync_hub", connection.liveDestination()?.hub?.takeUnless { private && archiveState != null })
             put("export_received", received)
         }
         fun insert() = db.insertWithOnConflict("main.records", null, values, SQLiteDatabase.CONFLICT_IGNORE)
@@ -971,11 +979,24 @@ class Vault(
                     .use { c -> if (c.moveToFirst()) c.getString(0) else null }
             }
         }
+        // Unbound records normally join the first computer paired later. A private
+        // version restored from a different phone has no authorized computer.
+        if (private && archiveState != null) setSyncState(id, "local")
+        when (archiveState) {
+            PhoneArchiveState.NORMAL, null -> Unit
+            PhoneArchiveState.SUMMARY_EXCLUDED -> db.execSQL("INSERT OR IGNORE INTO summary_exclusions VALUES(?)", arrayOf(id))
+            PhoneArchiveState.CORRECTION_CONFLICT -> db.execSQL("INSERT OR IGNORE INTO restored_edit_conflicts VALUES(?)", arrayOf(id))
+        }
+        if (archiveState == PhoneArchiveState.SUMMARY_EXCLUDED || archiveState == PhoneArchiveState.CORRECTION_CONFLICT ||
+            private && parent != null
+        ) exportRevision++
         if (weChatImport) return id
         parent?.let(onTranscriptInvalidated)
         if (received == null) changes.value++
         val destination = connection.liveDestination()
-        if (!localOnlyAudio && source in Sources.UPLOADABLE && destination != null) {
+        // Cloud restore commits an entire archive. A later private edit may suppress the
+        // original, and a rollback must not leave a queued event in the in-memory journal.
+        if (archiveState == null && !localOnlyAudio && source in Sources.UPLOADABLE && destination != null) {
             if (!private) withOperationJournal(destination) {
                 if (uploadableWire(id, destination, connection?.optBoolean("replayLegacy") == true) != null) {
                     uploadQueued(id, audio = source == Sources.AUDIO)
@@ -987,6 +1008,61 @@ class Vault(
     }
 
     @Synchronized internal fun restorePhoneRecord(record: JSONObject): Boolean =
+        restoreArchiveRecord(record, null)
+
+    // Each restore has its own set of discarded revisions. Their descendants can be suppressed
+    // while replaying rows without writing tombstones or changing the receiver's deletion epoch.
+    internal fun cloudRecordRestorer(): (PhoneArchiveRecord) -> Boolean {
+        val withdrawn = mutableSetOf<String>()
+        return { restoreCloudRecord(it, withdrawn) }
+    }
+
+    @Synchronized private fun restoreCloudRecord(archived: PhoneArchiveRecord, withdrawn: MutableSet<String>): Boolean {
+        // The record, its local state and the rest of the archive commit together.
+        check(db.inTransaction())
+        val record = archived.record
+        val id = record.getString("id")
+        val reference = record.optionalString("source_ref")
+        val parent = record.optionalString("corrects")
+        val edit = TranscriptLineCorrection.read(record)
+        val base = edit?.expectedRevisionId
+        if (isRecordDeleted(id) || reference != null && hasTombstone(record.getString("source") + ":" + reference) ||
+            listOfNotNull(parent, base).any { it in withdrawn || isRecordDeleted(it) }
+        ) {
+            withdrawn += id
+            return false
+        }
+        if (archived.state != PhoneArchiveState.NORMAL && record.getString("device").startsWith("android-")) {
+            val existing = wire(id)?.let(::JSONObject)
+            if (existing != null) {
+                // Older restore points may already have supplied the text. Only add restrictions
+                // to that same local version, never replace it or remove a newer restriction.
+                if (existing.getString("device") == prefs.device && syncState(id) != "remote" &&
+                    existing.optionalString("source_ref") == reference && existing.optionalString("corrects") == parent &&
+                    existing.getString("source") == record.getString("source") &&
+                    existing.getString("body") == record.getString("body") &&
+                    existing.getString("t_start") == record.getString("t_start") &&
+                    TranscriptLineCorrection.read(existing) == edit
+                ) when (archived.state) {
+                    PhoneArchiveState.SUMMARY_EXCLUDED -> if (!carriesSummaryExclusion(id)) {
+                        markSummaryExclusion(id, syncConnection())
+                    }
+                    PhoneArchiveState.CORRECTION_CONFLICT -> if (!restoredEditConflict(id)) {
+                        db.execSQL("INSERT OR IGNORE INTO restored_edit_conflicts VALUES(?)", arrayOf(id))
+                        val root = rootOf(id)
+                        dirtyTextSync(root)
+                        deleteSummariesForRecord(root)
+                        onTranscriptInvalidated(root)
+                    }
+                    PhoneArchiveState.NORMAL -> Unit
+                }
+                return false
+            }
+        }
+        return restoreArchiveRecord(record, archived.state)
+    }
+
+    private fun restoreArchiveRecord(record: JSONObject, state: PhoneArchiveState?): Boolean =
         admitPhoneArchiveRecord(record, exists = { wire(it) != null }, deleted = ::isRecordDeleted) { admitted ->
             val received = admitted.getString("t_received")
             val wire = JSONObject(admitted.toString()).apply {
@@ -995,7 +1071,7 @@ class Vault(
                 put("device", prefs.device)
             }
             val storedExtra = wire.optJSONObject("context")?.optJSONObject("extra")
-            insertLocalRecord(wire, storedExtra = storedExtra, received = received) != null
+            insertLocalRecord(wire, storedExtra = storedExtra, received = received, archiveState = state) != null
         }
 
     @Synchronized internal fun phoneRestoreFinished() {
@@ -1003,7 +1079,7 @@ class Vault(
         if (syncConnection().liveDestination() != null) onSendableChange()
     }
 
-    internal data class ExportSnapshot(val lastRow: Long, val revision: Long)
+    internal data class ExportSnapshot(val lastRow: Long, val revision: Long, val cloud: Boolean)
 
     // This table is local to the SQLCipher vault. Only phoneExportRows goes into a backup.
     @Synchronized internal fun backupProfile(): JSONObject? =
@@ -1033,14 +1109,15 @@ class Vault(
 
     @Synchronized internal fun restoreCloudRecords(restore: () -> PhoneImportResult): PhoneImportResult {
         if (fencedRecords.isNotEmpty() || segmentJournal.status() != null) throw PhoneArchiveChanged()
+        val revision = exportRevision
         val result = transaction(restore)
-        if (result.imported != 0) phoneRestoreFinished()
+        if (result.imported != 0 || exportRevision != revision) phoneRestoreFinished()
         return result
     }
 
-    @Synchronized internal fun phoneExportSnapshot(): ExportSnapshot = db.also { check(fencedRecords.isEmpty()) }.rawQuery(
+    @Synchronized internal fun phoneExportSnapshot(cloud: Boolean = false): ExportSnapshot = db.also { check(fencedRecords.isEmpty()) }.rawQuery(
         "SELECT coalesce(max(rowid),0) FROM records", emptyArray<String>(),
-    ).use { c -> c.moveToFirst(); ExportSnapshot(c.getLong(0), exportRevision) }
+    ).use { c -> c.moveToFirst(); ExportSnapshot(c.getLong(0), exportRevision, cloud) }
 
     @Synchronized internal fun verifyPhoneExport(snapshot: ExportSnapshot) {
         if (fencedRecords.isNotEmpty() || snapshot.revision != exportRevision) throw PhoneArchiveChanged()
@@ -1091,8 +1168,14 @@ class Vault(
                     val summary = if (byDay && source == Sources.AUDIO && !remote && !deleted && !privateTree) {
                         phoneExportSummary(id)
                     } else null
+                    val state = when {
+                        !snapshot.cloud || byDay || remote || deleted -> PhoneArchiveState.NORMAL
+                        source == Sources.AUDIO && parent == null && id in summaryExclusions(listOf(id)) -> PhoneArchiveState.SUMMARY_EXCLUDED
+                        source == Sources.CORRECTION && hasRejectedLineBase(id) -> PhoneArchiveState.CORRECTION_CONFLICT
+                        else -> PhoneArchiveState.NORMAL
+                    }
                     add(ExportItem(ExportPosition(c.getLong(0), c.getLong(1)),
-                        PhoneExportRow(record, remote, deleted, privateTree, summary)))
+                        PhoneExportRow(record, remote, deleted, privateTree, summary, state)))
                 }
             }
         }
@@ -1136,9 +1219,8 @@ class Vault(
                )
                SELECT r.id,r.source,r.title,r.body,r.start,r.end,r.app,r.sensitivity,r.corrects,r.redactions,v.root,r.chat,r.extra
                FROM versions v JOIN records r ON r.id=v.id
-               WHERE NOT EXISTS (SELECT 1 FROM record_deliveries d WHERE d.id=r.id AND d.state='rejected' AND d.reason LIKE ?)
                ORDER BY r.start DESC,r.id DESC""",
-            arrayOf(Sources.AUDIO, prefs.device, "$LINE_CORRECTION_CONFLICT%"),
+            arrayOf(Sources.AUDIO, prefs.device),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 val root = cursor.getString(10)
@@ -1288,7 +1370,7 @@ class Vault(
             if (!seen.add(edit.lineIndex)) continue
             // Its own refusal, or that of the version it was built on: then this text is offered again as well.
             val refused = rejectedLineBase(version.id) ?: continue
-            val previous = this@Vault.get(edit.expectedRevisionId) ?: continue
+            val previous = this@Vault.get(edit.expectedRevisionId)
             val savedVersion = destination?.let { lineRejection(refused, it) }?.removePrefix(LINE_CORRECTION_CONFLICT)
             // The computer's text in a refusal is that of the refused edit's line. For an edit of another line built on
             // it, only the computer's version is known; its line shows as syncing until that version arrives.
@@ -1301,7 +1383,12 @@ class Vault(
             val awaiting = conflict?.takeIf {
                 it.revisionId == null || this@Vault.get(it.revisionId) == null && !isRecordDeleted(it.revisionId)
             }
-            storedLineReplacement(previous.body, version.body, edit)?.let { put(edit.lineIndex, RejectedConversationLine(it, awaiting)) }
+            val replacement = if (previous != null) storedLineReplacement(previous.body, version.body, edit)
+                else if (restoredEditConflict(version.id)) {
+                    // A correction from the old computer need not be part of this phone's archive.
+                    version.body.lineSequence().elementAtOrNull(edit.lineIndex)?.let { validLineText(editableTranscriptLine(it).text) }
+                } else null
+            replacement?.let { put(edit.lineIndex, RejectedConversationLine(it, awaiting)) }
         }
     }
 
@@ -1320,8 +1407,14 @@ class Vault(
         }
     }
 
-    private fun rejectedLineBase(id: String): String? =
-        rejectedEditBase(id, { lineCorrection(it)?.expectedRevisionId }, { lineRejection(it) != null })
+    private fun restoredEditConflict(id: String): Boolean =
+        db.rawQuery("SELECT 1 FROM restored_edit_conflicts WHERE id=?", arrayOf(id)).use { it.moveToFirst() }
+
+    private fun rejectedLineBase(id: String): String? = rejectedEditBase(id, { version ->
+        wire(version)?.let(::JSONObject)?.let { record ->
+            TranscriptLineCorrection.read(record)?.expectedRevisionId ?: record.optionalString("corrects")
+        }
+    }, { lineRejection(it) != null || restoredEditConflict(it) })
 
     private fun hasRejectedLineBase(id: String): Boolean = rejectedLineBase(id) != null
     @Synchronized fun count(): Long = db.rawQuery("SELECT count(*) FROM records", emptyArray<String>()).use { it.moveToFirst(); it.getLong(0) }
@@ -1986,6 +2079,7 @@ class Vault(
                     if (reason == null) db.execSQL("UPDATE main.records SET sync_hub=? WHERE id=? AND sync_hub IS NULL",
                         arrayOf(destination.hub, id))
                     if (lineConflict) {
+                        exportRevision++
                         if (head != null) receivedConflicts[id] = head
                         rootOf(id).let { root ->
                             dirtyTextSync(root)
@@ -2197,6 +2291,7 @@ class Vault(
                             AND NOT EXISTS (SELECT 1 FROM summary_exclusions e WHERE e.id=record_deliveries.id)""",
                             arrayOf(change.id, destination.hub))
                         db.execSQL("INSERT OR IGNORE INTO summary_exclusions VALUES(?)", arrayOf(change.id))
+                        exportRevision++
                         dirtyTextSync(change.id)
                         deleteSummariesForRecord(change.id)
                     }
@@ -2237,6 +2332,7 @@ class Vault(
             put("sync_hub", destination.hub)
         }
         db.insertOrThrow("main.records", null, values)
+        exportRevision++
         onTranscriptInvalidated(parent)
         setSyncState(id, "remote")
         val root = rootOf(parent)

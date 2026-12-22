@@ -282,6 +282,7 @@ pub(crate) async fn confirm_recent_deletion(state: &AppState) -> Option<u64> {
 fn pause_answer(result: PauseResult) -> Answer {
     match result {
         PauseResult::Changed | PauseResult::Unchanged => Answer::Done,
+        PauseResult::SaveFailed => Answer::Unavailable,
         PauseResult::Refused => Answer::Refused,
         PauseResult::NotReady => Answer::NotReady,
     }

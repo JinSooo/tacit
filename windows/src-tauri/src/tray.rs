@@ -1,7 +1,7 @@
 #[cfg(windows)]
 use crate::panel;
 use crate::{
-    apply_recording_pause,
+    change_recording_pause,
     audio::{logic::{normalize_microphone_setting, MIC_BUILTIN, MIC_SYSTEM}, AudioSnapshot, MicrophoneList},
     emit_status_changed,
     extension_sources::{self, Request},
@@ -359,13 +359,17 @@ fn presentation(
     let any_enabled = sources.iter().any(|row| matches!(row, Row::Check(item) if item.checked && item.id != "ocr"));
     let title = recording_title(lang, initial, paused, snap.paused_until, headline, any_enabled);
     let mut delivery = upload_rows(&snap.delivery, snap.delivery_problem.as_deref(), lang);
+    if let Some(warning) = snap.pause_save_warning {
+        delivery.insert(0, Row::Text("pause-save-warning", warning.into(), false));
+        delivery.insert(1, Row::Text("retry-pause-save", lang.pick("重试保存记录状态", "Retry saving recording status").into(), true));
+    }
     if snap.remote.frozen && snap.remote.binding_error.is_none() {
         delivery.insert(0, Row::Text("backend", lang.pick("这台电脑的配对已失效，前往后台服务…",
             "Pairing is no longer valid. Open Background service…").into(), true));
     }
     let rows = menu_rows(lang, title, delivery, sources, initial, paused, any_enabled, available,
         crate::agent_command::recent_deletion_available(snap));
-    let attention = headline.is_some()
+    let attention = snap.pause_save_warning.is_some() || headline.is_some()
         || audio_error.is_some() && snap.audio.failure.as_deref() != Some("model_downloading")
         || settings.screen && screen_error.is_some()
         || matches!(snap.hub, HubState::Failed { .. });
@@ -470,16 +474,19 @@ fn menu_action(app: &AppHandle, id: &str) {
             });
         }
         "update" => open_window_target(app, Some(WindowTarget::Update)),
-        "pause-hour" | "pause-tomorrow" | "resume" => {
+        "pause-hour" | "pause-tomorrow" | "resume" | "retry-pause-save" => {
             let (action, button) = match id {
-                "pause-hour" => (PauseAction::Hour, "capture.pause"),
-                "pause-tomorrow" => (PauseAction::Tomorrow, "capture.pause"),
-                _ => (PauseAction::Resume, "capture.resume"),
+                "pause-hour" => (PauseAction::Hour, Some("capture.pause")),
+                "pause-tomorrow" => (PauseAction::Tomorrow, Some("capture.pause")),
+                "resume" => (PauseAction::Resume, Some("capture.resume")),
+                _ => (PauseAction::RetrySave, None),
             };
             let (app, state) = (app.clone(), Arc::clone(&state));
             tauri::async_runtime::spawn_blocking(move || {
-                state.uploader.journal.note_button(button);
-                apply_recording_pause(&app, &state, action);
+                if let Some(button) = button {
+                    state.uploader.journal.note_button(button);
+                }
+                change_recording_pause(&app, &state, action);
             });
         }
         "sync" => sync_plugins_action(app),
@@ -625,9 +632,9 @@ pub(crate) async fn refresh(app: &AppHandle, state: &AppState, snap: &StatusSnap
     let Ok(mics) = tauri::async_runtime::spawn_blocking(move || audio.microphones()).await else { return };
     let lang = if snap.lang == "zh" { Lang::Zh } else { Lang::En };
     let (rows, icon) = presentation(snap, &mics, lang, state.hub.summarizing(), state.capture_shared.session_inactive.load(Ordering::Relaxed));
+    let label = snap.pause_save_warning.unwrap_or_else(|| icon.label(lang));
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
-        let label = icon.label(lang);
         let changed = with_ui(|ui| {
             if ui.revision >= revision {
                 return None;

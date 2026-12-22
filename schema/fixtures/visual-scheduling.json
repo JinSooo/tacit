@@ -1,0 +1,63 @@
+[
+  {
+    "name": "local only",
+    "save": true,
+    "cloud": false,
+    "steps": [
+      { "at": 0, "pixel": 30, "action": "skip" },
+      { "at": 4, "pixel": 30, "action": "skip" },
+      { "at": 5, "pixel": 30, "action": "save" },
+      { "at": 19, "pixel": 90, "action": "skip" },
+      { "at": 20, "pixel": 32, "action": "duplicate" },
+      { "at": 35, "pixel": 33, "action": "save" }
+    ]
+  },
+  {
+    "name": "cloud only",
+    "save": false,
+    "cloud": true,
+    "steps": [
+      { "at": 0, "pixel": 30, "action": "skip" },
+      { "at": 5, "pixel": 30, "action": "send" },
+      { "at": 20, "pixel": 90, "action": "skip" },
+      { "at": 25, "action": "fail" },
+      { "at": 144, "pixel": 90, "action": "skip" },
+      { "at": 145, "pixel": 90, "action": "send" }
+    ]
+  },
+  {
+    "name": "local continues during a slow request and failure backoff",
+    "save": true,
+    "cloud": true,
+    "steps": [
+      { "at": 0, "pixel": 30, "action": "skip" },
+      { "at": 5, "pixel": 30, "action": "send" },
+      { "at": 20, "pixel": 30, "action": "duplicate" },
+      { "at": 35, "pixel": 90, "action": "save" },
+      { "at": 45, "action": "fail" },
+      { "at": 50, "pixel": 90, "action": "duplicate" },
+      { "at": 65, "pixel": 150, "action": "save" },
+      { "at": 165, "pixel": 210, "action": "send" }
+    ]
+  },
+  {
+    "name": "discard an invalidated request and retry the unchanged frame",
+    "save": true,
+    "cloud": true,
+    "steps": [
+      { "at": 0, "pixel": 30, "action": "skip" },
+      { "at": 5, "pixel": 30, "action": "send" },
+      { "at": 15, "action": "cancel" },
+      { "at": 20, "pixel": 30, "action": "send" }
+    ]
+  },
+  {
+    "name": "both disabled",
+    "save": false,
+    "cloud": false,
+    "steps": [
+      { "at": 0, "pixel": 30, "action": "skip" },
+      { "at": 5, "pixel": 30, "action": "skip" }
+    ]
+  }
+]

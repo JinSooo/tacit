@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Security
+import os
 
 /// 设备协议基础常量与编码工具（对应 docs/contracts.md 6.1–6.5、6.10）。
 public enum DeviceProtocol {
@@ -112,10 +113,22 @@ public enum DeviceProtocol {
     return formatter.string(from: date)
   }
 
+  private static let rfc3339Pattern = try? NSRegularExpression(
+    pattern: #"^(\d{4})-(\d{2})-(\d{2})[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$"#
+  )
+
+  // ISO8601DateFormatter 不是 Sendable，两个实例只在持锁时访问。
+  private static let rfc3339Parsers = {
+    let withFraction = ISO8601DateFormatter()
+    withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let withoutFraction = ISO8601DateFormatter()
+    withoutFraction.formatOptions = [.withInternetDateTime]
+    return OSAllocatedUnfairLock(uncheckedState: (withFraction: withFraction, withoutFraction: withoutFraction))
+  }()
+
   public static func parseRFC3339(_ value: String) -> Date? {
     // 严格校验 RFC 3339 基本语法与日历日期，避免接受非标准格式。
-    let pattern = #"^(\d{4})-(\d{2})-(\d{2})[Tt](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)$"#
-    guard let regex = try? NSRegularExpression(pattern: pattern),
+    guard let regex = rfc3339Pattern,
           let match = regex.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
           let yearRange = Range(match.range(at: 1), in: value),
           let monthRange = Range(match.range(at: 2), in: value),
@@ -136,12 +149,9 @@ public enum DeviceProtocol {
     let verified = calendar.dateComponents([.year, .month, .day], from: checkDate)
     guard verified.year == year, verified.month == month, verified.day == day else { return nil }
 
-    let withFraction = ISO8601DateFormatter()
-    withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let parsed = withFraction.date(from: value) { return parsed }
-    let withoutFraction = ISO8601DateFormatter()
-    withoutFraction.formatOptions = [.withInternetDateTime]
-    return withoutFraction.date(from: value)
+    return rfc3339Parsers.withLock { parsers in
+      parsers.withFraction.date(from: value) ?? parsers.withoutFraction.date(from: value)
+    }
   }
 
   private static func isLowerBase32Scalar(_ scalar: UnicodeScalar) -> Bool {

@@ -90,10 +90,11 @@ function collectLogs() {
   return log;
 }
 
-function claudeBranch(s: ReturnType<typeof setup>, id: string, count: number, fresh = false) {
+function claudeBranch(s: ReturnType<typeof setup>, id: string, count: number, fresh = false, lastMinute?: number) {
   const rows = Array.from({ length: count }, (_, i) => {
     const role = i % 2 ? "assistant" : "user";
-    return { type: role, sessionId: id, uuid: id + "-" + i, timestamp: new Date(hour + (i + 1) * MINUTE).toISOString(),
+    const minute = i === count - 1 && lastMinute !== undefined ? lastMinute : i + 1;
+    return { type: role, sessionId: id, uuid: id + "-" + i, timestamp: new Date(hour + minute * MINUTE).toISOString(),
       ...(id !== "parent" ? { forkedFrom: { sessionId: "parent", messageUuid: "parent-" + i } } : {}),
       message: { role, content: "虚构展柜的确认消息 " + i, ...(i % 2 ? { id: "reply-" + i, stop_reason: "end_turn" } : {}) } };
   });
@@ -115,6 +116,20 @@ test("Claude Code 分支只新增自己的话，继承的 11 条已收消息跨�
   expect(rows.find(row => row.source_ref.startsWith("branch-1#"))?.body).toBe("[我] 分支独有的开门时间");
   expect(rows.map(row => row.body).join("").match(/虚构展柜的确认消息/g)).toHaveLength(11);
   expect(await s.run(23, { command: [...s.command, "--since", new Date(hour).toISOString()] })).toMatchObject({ accepted: 0, duplicates: 0 });
+});
+
+test("Claude Code 恢复后开分支改写了末句时间，重启和手动重读都不补采暂停原话", async () => {
+  const s = setup();
+  const env = { RA_CAPTURE_PAUSES: JSON.stringify([hour + 2 * MINUTE, hour + 12 * MINUTE]) };
+  claudeBranch(s, "parent", 2);
+  expect(await s.run(18, { env })).toMatchObject({ accepted: 1, stateWritten: true });
+  claudeBranch(s, "branch", 2, true, 12);
+  expect(await s.run(20, { env })).toMatchObject({ accepted: 1, rejected: 0 });
+  const expected = [{ body: "[我] 分支独有的开门时间" }, { body: "[我] 虚构展柜的确认消息 0" }];
+  expect(s.stored()).toMatchObject(expected);
+  expect(await s.run(23, { env, command: [...s.command, "--since", new Date(hour).toISOString()] }))
+    .toMatchObject({ accepted: 0, duplicates: 0 });
+  expect(s.stored()).toMatchObject(expected);
 });
 
 test("拒收重试的临时去重不算原消息已确认，分支中的文字仍然可以单独入库", async () => {

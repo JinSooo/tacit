@@ -40,7 +40,7 @@ export const recordSearchIndexes = `
 
 type Position = [number, string];
 export type RecordPageKey = { rowid: number; t_start_ms: number; id: string; tier: number };
-export type RecordListOptions = { collapseScreenMatches?: boolean; prioritizeContent?: boolean; recordFilter?: string; recordFilterArgs?: string[]; publicAliasesOnly?: boolean };
+export type RecordListOptions = { collapseScreenMatches?: boolean; prioritizeContent?: boolean; recordFilter?: string; recordFilterArgs?: (string | number)[]; publicAliasesOnly?: boolean };
 type Predicate = (row: string, args: unknown[]) => string;
 type MatchedKey = RecordPageKey & { screen_group: string | null };
 

@@ -578,13 +578,25 @@ final class PluginScheduler {
   var plugins: [String] { DataSourceCatalog.plugins.map(\.id) + installedExtensions().map(\.id) }
   private var active = Set<String>()
   private var process: Process?
-  private var sessions = SessionCapture(preferences: UserDefaults.standard)
+  private let settings: SettingsStore
+  private var sessions: SessionCapture
+  private var globalPause: GlobalCapturePause
   var sessionCapture: SessionCapture { lock.withLock { sessions } }
+
+  private static func readsHistory(_ name: String) -> Bool { name == "browser" || name == "agent-sessions" }
+
+  func updateGlobalPause(_ pause: GlobalCapturePause) {
+    lock.withLock {
+      if pause.until != nil, let current, Self.readsHistory(current), let process, process.isRunning { process.terminate() }
+      pause.save(to: settings)
+      globalPause = pause
+    }
+  }
 
   func setSessionEnabled(_ source: String, _ on: Bool) {
     let refresh = lock.withLock {
       guard AgentTools.session(source: source) != nil, sessions.enabled(source) != on else { return false }
-      sessions.set(source, enabled: on, preferences: UserDefaults.standard)
+      sessions.set(source, enabled: on, preferences: settings)
       if current == "agent-sessions", let process, process.isRunning {
         process.terminate()
         return true
@@ -597,7 +609,11 @@ final class PluginScheduler {
     lock.lock(); defer { lock.unlock() }
     if on { active.insert(id) } else { active.remove(id); if current == id, let process, process.isRunning { process.terminate() } }
   }
-  private func canRun(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return active.contains(id) && isEnabled(id) }
+  private func canRun(_ id: String) -> Bool { lock.withLock { canLaunch(id) } }
+  // Called under lock, including immediately before spawning the reader.
+  private func canLaunch(_ id: String) -> Bool {
+    active.contains(id) && (!Self.readsHistory(id) || globalPause.until == nil) && isEnabled(id)
+  }
   func installedExtensions() -> [ExtensionPlugin] {
     let root = config.dataDir.appendingPathComponent("extensions")
     return ((try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [])
@@ -655,10 +671,14 @@ final class PluginScheduler {
   private let diagnosticRecorder: ((String) -> OperationRecorder?)?
 
   init(config: Config, deviceSession: HostDeviceSession? = nil, writeGate: RemoteSwitchWriteGate? = nil,
+       settings: SettingsStore = UserDefaults.standard, globalPause: GlobalCapturePause = .init(),
        diagnosticRecorder: ((String) -> OperationRecorder?)? = nil) {
     self.config = config
     self.deviceSession = deviceSession
     self.writeGate = writeGate
+    self.settings = settings
+    self.sessions = SessionCapture(preferences: settings)
+    self.globalPause = globalPause
     self.diagnosticRecorder = diagnosticRecorder
   }
 
@@ -751,6 +771,7 @@ final class PluginScheduler {
     }
     var env = ProcessInfo.processInfo.environment
     env["RA_DATA_DIR"] = config.dataDir.path
+    env["RA_CAPTURE_PAUSES"] = nil
     if name == "agent-sessions" {
       env["LC_ALL"] = AppLanguage.current == .zh ? "zh_CN.UTF-8" : "en_US.UTF-8"
     }
@@ -760,12 +781,16 @@ final class PluginScheduler {
     p.standardOutput = out; p.standardError = FileHandle.nullDevice
     let started = Date()
     lock.lock()
-    guard active.contains(name) && isEnabled(name) else {
+    guard canLaunch(name) else {
       lock.unlock()
       trace?.record(.result, .cancelled, .init(status: .skipped))
       return Outcome(ok: true, accepted: 0, text: L10n.Settings.disabledOrPaused, at: Date())
     }
     do {
+      if Self.readsHistory(name) {
+        guard let intervals = globalPause.intervals else { throw CocoaError(.fileReadCorruptFile) }
+        env["RA_CAPTURE_PAUSES"] = String(decoding: try JSONEncoder().encode(intervals), as: UTF8.self)
+      }
       if name == "agent-sessions" {
         env["RA_SESSION_PAUSES"] = String(decoding: try JSONEncoder().encode(sessions.pauses), as: UTF8.self)
       }
