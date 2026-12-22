@@ -27,6 +27,7 @@ enum IncrementalBackup {
   struct Status: Decodable {
     let path: String
     let cloud: Bool?
+    let store: String?
     let requiresCutKey: Bool?
     let last: Saved?
     let error: String?
@@ -50,6 +51,10 @@ enum IncrementalBackup {
         return L10n.text(zh: "云存储空间或上传额度不足。", en: "Storage or upload quota exceeded.")
       case "backup_cloud_network":
         return L10n.text(zh: "云存储连接中断，请重试。", en: "Storage connection interrupted. Try again.")
+      case "backup_plan_changed":
+        return L10n.text(zh: "备份已变化，请重新检查空间。", en: "The backups changed. Check space again.")
+      case "backup_cleanup_unsafe":
+        return L10n.text(zh: "无法安全清理旧备份。", en: "Old backups can’t be safely removed.")
       case "backup_cut_unverified":
         return L10n.text(zh: "无法核对已删除的片段。请选择最新备份，并粘贴首次删除片段后重新复制的完整密钥备份。", en: "Cannot verify deleted segments. Choose the latest restore point and paste the full key backup copied after your first deletion.")
       case "backup_media_missing":
@@ -223,36 +228,34 @@ struct IncrementalBackupSettingsRows: View {
   @State private var busy = false
   @State private var error: String?
   @State private var cloudForm = false
+  @State private var inspection = BackupSpaceInspection()
+  @State private var cleanupFeedback: (text: String, warning: Bool)?
+  @State private var statusRevision = UUID()
+
+  private var backupControlsDisabled: Bool { busy || inspection.checking || inspection.cleaning }
 
   var body: some View {
     SettingsRow {
       Menu(L10n.text(zh: "选择位置…", en: "Choose location…")) {
         Button(L10n.text(zh: "本地文件夹…", en: "Local folder…")) {
           Task {
-            guard !busy, let folder = await IncrementalBackup.pickFolder(forBackup: true) else { return }
+            guard !backupControlsDisabled, let folder = await IncrementalBackup.pickFolder(forBackup: true) else { return }
             await save(.folder(folder))
           }
         }
-        Button("S3 / WebDAV…") { cloudForm = true }
+        Button(L10n.text(zh: "云存储…", en: "Cloud storage…")) { cloudForm = true }
         if state?.cloud == true {
           Button(L10n.text(zh: "停止云备份", en: "Stop cloud backups")) {
             Task {
-              busy = true
-              defer { busy = false }
-              do {
-                let _: Bool = try await IncrementalBackup.command(config: config, action: "disconnect-cloud")
-                state = nil
-                store.autoBackup = .off
-                error = nil
-              } catch { self.error = error.localizedDescription }
+              await disconnectCloud()
             }
           }
         }
-      }.fixedSize().disabled(busy)
+      }.fixedSize().disabled(backupControlsDisabled)
       if state != nil {
         Button(L10n.text(zh: "立即备份", en: "Back up now")) {
           Task { await save() }
-        }.disabled(busy)
+        }.disabled(backupControlsDisabled)
       }
     } label: {
       Text(L10n.text(zh: "自动备份", en: "Automatic backup"))
@@ -279,14 +282,8 @@ struct IncrementalBackupSettingsRows: View {
       .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
     }
     .sheet(isPresented: $cloudForm) {
-      CloudBackupForm(restoring: false) { source in
-        busy = true
-        defer { busy = false }
-        let saved = try await IncrementalBackup.backUp(config: config, source: source)
-        state = saved
-        store.autoBackup = AutoBackupState(saved)
-        store.backupKeyHint = true
-        error = nil
+      CloudBackupForm(config: config, restoring: false) { source in
+        try await performSave(source)
       }
     }
     .task {
@@ -306,31 +303,102 @@ struct IncrementalBackupSettingsRows: View {
     } else if store.backupKeyHint, state != nil {
       SettingsMessage(text: L10n.Settings.copyKeyBackupNext, warning: false)
     }
+    if state != nil {
+      BackupSpaceRows(inspection: $inspection, unavailable: busy) {
+        Task { await checkSpace() }
+      } prune: { confirmed in
+        Task { await prune(confirmed) }
+      }
+      if let cleanupFeedback {
+        SettingsMessage(text: cleanupFeedback.text, warning: cleanupFeedback.warning)
+      }
+    } else {
+      BackupEstimateRows(config: config).disabled(busy)
+    }
   }
 
   private func refresh() async {
+    let revision = statusRevision
     do {
       let status: IncrementalBackup.Status? = try await IncrementalBackup.command(config: config, action: "status")
-      if !busy {
-        state = status
-        store.autoBackup = AutoBackupState(status)
+      if !Task.isCancelled, !busy, revision == statusRevision {
+        updateStatus(status)
       }
     } catch { /* The native command reports actionable errors when saving or restoring. */ }
   }
 
   private func save(_ source: IncrementalBackup.Source? = nil) async {
-    guard !busy else { return }
-    busy = true
-    error = nil
+    guard !backupControlsDisabled else { return }
+    do { try await performSave(source) }
+    catch { self.error = error.localizedDescription }
+  }
+
+  private func performSave(_ source: IncrementalBackup.Source?) async throws {
+    guard !backupControlsDisabled else { throw IncrementalBackup.Failure(code: "backup_database_in_use") }
+    beginBackupChange()
     defer { busy = false }
     let wasOff = state == nil
+    let saved = try await IncrementalBackup.backUp(config: config, source: source)
+    updateStatus(saved)
+    if wasOff || source != nil { store.backupKeyHint = true }
+  }
+
+  private func disconnectCloud() async {
+    guard !backupControlsDisabled else { return }
+    beginBackupChange()
+    defer { busy = false }
     do {
-      let saved = try await IncrementalBackup.backUp(config: config, source: source)
-      state = saved
-      store.autoBackup = AutoBackupState(saved)
-      if wasOff { store.backupKeyHint = true }
+      let _: Bool = try await IncrementalBackup.command(config: config, action: "disconnect-cloud")
+      updateStatus(nil)
+    } catch { self.error = error.localizedDescription }
+  }
+
+  private func beginBackupChange() {
+    statusRevision = UUID()
+    inspection.invalidate()
+    cleanupFeedback = nil
+    busy = true
+    error = nil
+  }
+
+  private func updateStatus(_ status: IncrementalBackup.Status?) {
+    if state?.path != status?.path || state?.cloud != status?.cloud || state?.store != status?.store ||
+        state?.last?.createdAt != status?.last?.createdAt {
+      inspection.invalidate()
+      cleanupFeedback = nil
     }
-    catch { self.error = error.localizedDescription }
+    state = status
+    store.autoBackup = AutoBackupState(status)
+  }
+
+  private func checkSpace() async {
+    guard state != nil, !busy, let check = inspection.startCheck() else { return }
+    cleanupFeedback = nil
+    do {
+      let result = try await IncrementalBackup.space(config: config, keep: check.keep)
+      if inspection.finishCheck(check, result: result), inspection.preview == nil {
+        cleanupFeedback = (IncrementalBackup.Failure(code: "backup_plan_changed").localizedDescription, true)
+      }
+    } catch {
+      if inspection.finishCheck(check, result: nil) { cleanupFeedback = (error.localizedDescription, true) }
+    }
+  }
+
+  private func prune(_ confirmed: BackupSpaceInspection.Preview) async {
+    guard state != nil, !busy, let request = inspection.startCleanup(confirmed) else { return }
+    cleanupFeedback = nil
+    defer { inspection.finishCleanup() }
+    do {
+      let result = try await IncrementalBackup.prune(config: config, keep: request.keep, plan: request.plan)
+      let count = IncrementalBackup.pointCount(result.removedPoints)
+      let bytes = IncrementalBackup.byteCount(result.removedBytes)
+      let report = result.removedPoints == 0
+        ? L10n.text(zh: "已清理 \(bytes) 的剩余文件。", en: "Removed \(bytes) of leftover files.")
+        : L10n.text(zh: "已删除 \(count)，共清理 \(bytes) 的备份文件。", en: "Removed \(count) and \(bytes) of backup files.")
+      cleanupFeedback = result.incomplete
+        ? (L10n.text(zh: "清理未完成，请重新检查备份空间。", en: "Cleanup was interrupted. Check backup space again."), true)
+        : (report, false)
+    } catch { cleanupFeedback = (error.localizedDescription, true) }
   }
 }
 
@@ -418,7 +486,7 @@ struct RestoreBackupSheet: View {
         )).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
         HStack {
           Button(L10n.text(zh: "选择备份文件夹…", en: "Choose backup folder…")) { Task { await choose() } }.disabled(busy)
-          Button("S3 / WebDAV…") { cloudForm = true }.disabled(busy)
+          Button(L10n.text(zh: "云存储…", en: "Cloud storage…")) { cloudForm = true }.buttonStyle(.neutral).disabled(busy)
           if case .folder(let folder) = source { Text(folder.lastPathComponent).lineLimit(1).truncationMode(.middle) }
         }
       }
@@ -455,7 +523,7 @@ struct RestoreBackupSheet: View {
       }
       HStack {
         if welcoming {
-          Button("S3 / WebDAV…") { cloudForm = true }.buttonStyle(.neutral).disabled(busy)
+          Button(L10n.text(zh: "从云端恢复…", en: "Restore from cloud…")) { cloudForm = true }.buttonStyle(.neutral).disabled(busy)
           Button(L10n.text(zh: "从备份恢复…", en: "Restore from backup…")) { Task { await choose() } }.buttonStyle(.neutral).disabled(busy)
         }
         Spacer()
@@ -483,7 +551,7 @@ struct RestoreBackupSheet: View {
     }
     .padding(24).frame(width: 460).interactiveDismissDisabled(busy || restored || finishInitial != nil)
     .sheet(isPresented: $cloudForm) {
-      CloudBackupForm(restoring: true) { target in
+      CloudBackupForm(config: config, restoring: true) { target in
         let saved: [IncrementalBackup.Point] = try await IncrementalBackup.command(
           config: config, action: "points", arguments: target.arguments, secret: target.input())
         guard !saved.isEmpty else { throw IncrementalBackup.Failure(code: "backup_file_missing") }

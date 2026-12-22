@@ -182,6 +182,53 @@ pub(crate) async fn settings_incremental_backup_status(
     backup_command(&state.paths, "status", &[], None).await
 }
 
+const BACKUP_KEEP_RANGE: std::ops::RangeInclusive<u32> = 1..=100_000;
+
+#[tauri::command]
+pub(crate) async fn settings_estimate_backup(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, &'static str> {
+    let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+    backup_command(&state.paths, "estimate", &[], None).await
+}
+
+#[tauri::command]
+pub(crate) async fn settings_backup_space(
+    state: State<'_, Arc<AppState>>,
+    keep: u32,
+) -> Result<serde_json::Value, &'static str> {
+    if !BACKUP_KEEP_RANGE.contains(&keep) {
+        return Err("backup_cleanup_unsafe");
+    }
+    let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+    backup_command(&state.paths, "space", &["--keep", &keep.to_string()], None).await
+}
+
+fn valid_cleanup_plan(keep: u32, plan: &str) -> bool {
+    BACKUP_KEEP_RANGE.contains(&keep)
+        && plan.len() == 64
+        && plan.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+#[tauri::command]
+pub(crate) async fn settings_prune_backup(
+    state: State<'_, Arc<AppState>>,
+    keep: u32,
+    plan: String,
+) -> Result<serde_json::Value, &'static str> {
+    if !valid_cleanup_plan(keep, &plan) {
+        return Err("backup_cleanup_unsafe");
+    }
+    // Keep the maintenance guard until the worker reports completion.
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+        backup_command(&state.paths, "prune", &["--keep", &keep.to_string(), "--plan", &plan], None).await
+    })
+    .await
+    .map_err(|_| "backup_failed")?
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CloudBackup {
     provider: String,
@@ -215,24 +262,25 @@ pub(crate) async fn settings_disconnect_cloud_backup(
     backup_command(&state.paths, "disconnect-cloud", &[], None).await
 }
 
+fn backup_save_args(parent: Option<&str>, cloud: bool) -> Vec<&str> {
+    // Only manual saves reach the settings bridge. The scheduler reads the stored scope.
+    match (parent, cloud) {
+        (_, true) => vec!["--media", "include", "--cloud-stdin"],
+        (Some(path), false) => vec!["--media", "include", "--output", path],
+        (None, false) => vec!["--media", "include"],
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn settings_save_incremental_backup(
     state: State<'_, Arc<AppState>>,
     parent: Option<String>,
     cloud: Option<CloudBackup>,
-    media: Option<String>,
 ) -> Result<serde_json::Value, &'static str> {
     let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
-    let mut args = Vec::new();
-    if let Some(scope) = media.as_deref() {
-        args.extend(["--media", scope]);
-    }
-    if let Some(target) = cloud {
-        args.push("--cloud-stdin");
-        return backup_command(&state.paths, "save", &args, Some(target.input(None)?)).await;
-    }
-    if let Some(path) = parent.as_deref() { args.extend(["--output", path]); }
-    backup_command(&state.paths, "save", &args, None).await
+    let args = backup_save_args(parent.as_deref(), cloud.is_some());
+    let input = cloud.map(|target| target.input(None)).transpose()?;
+    backup_command(&state.paths, "save", &args, input).await
 }
 
 #[tauri::command]
@@ -350,6 +398,7 @@ async fn backup_command(
             "backup_not_configured", "backup_source_unsafe", "backup_cut_unverified",
             "backup_media_missing", "backup_media_unavailable",
             "backup_cloud_config", "backup_cloud_access", "backup_cloud_quota", "backup_cloud_network",
+            "backup_plan_changed", "backup_cleanup_unsafe",
         ] {
             if stderr.contains(code) { return Err(code); }
         }
@@ -533,6 +582,35 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     use std::env;
+
+    #[test]
+    fn manual_backups_include_all_media_with_or_without_a_new_destination() {
+        assert_eq!(backup_save_args(None, false), ["--media", "include"]);
+        assert_eq!(backup_save_args(None, true), ["--media", "include", "--cloud-stdin"]);
+        let parent = r"C:\Example\Backup";
+        assert_eq!(backup_save_args(Some(parent), false), ["--media", "include", "--output", parent]);
+    }
+
+    #[test]
+    fn cleanup_requires_a_bounded_keep_count_and_lowercase_plan() {
+        let fixture: serde_json::Value = serde_json::from_str(
+            include_str!("../../../schema/fixtures/backup-providers.json"),
+        )
+        .unwrap();
+        let retention = &fixture["retention"];
+        assert_eq!(u64::from(*BACKUP_KEEP_RANGE.start()), retention["minKeep"].as_u64().unwrap());
+        assert_eq!(u64::from(*BACKUP_KEEP_RANGE.end()), retention["maxKeep"].as_u64().unwrap());
+        let plan = "07af".repeat(16);
+        for keep in [1, 3, 100_000] {
+            assert!(valid_cleanup_plan(keep, &plan));
+        }
+        for keep in [0, 100_001] {
+            assert!(!valid_cleanup_plan(keep, &plan));
+        }
+        for invalid in ["", &plan[..63], &plan.to_uppercase(), &"g".repeat(64)] {
+            assert!(!valid_cleanup_plan(3, invalid));
+        }
+    }
 
     #[test]
     fn cloud_backup_uses_the_shared_stdin_envelope() {

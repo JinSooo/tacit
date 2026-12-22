@@ -60,7 +60,7 @@ To retrieve media, choose **Restore from backup**, select a restore point and pa
 
 ### Use your own cloud storage
 
-Cloud backups are off by default. Mac and Windows desktops running a local Hub connect directly to your storage. Tacit Sync never handles these backups. Use a separate bucket or folder for each library.
+Cloud backups are off by default. Mac and Windows desktops running a local Hub connect directly to your storage. Tacit Sync never handles these backups. Use a separate bucket or folder for each library. Back up to it from only one computer.
 
 - **S3** requires the HTTPS endpoint, existing bucket, region, Access Key ID and Secret Access Key. Allow listing the backup prefix and reading and writing its objects.
 - **WebDAV** requires the HTTPS URL of an existing folder, your username and an app password. Use the final URL without redirects. The server must support Basic authentication, folder listings and creating subfolders.
@@ -68,6 +68,21 @@ Cloud backups are off by default. Mac and Windows desktops running a local Hub c
 Choose **Enable and back up**. Tacit switches the automatic backup location after the first successful cloud backup. Private records are included in the encrypted text library. The provider can see backup times, sizes and object names. Your provider’s storage, request and transfer charges apply. Tacit reads back new blocks to verify them. If the provider does not supply reliable version tags, Tacit also reads existing blocks to check them. Stopping cloud backups removes the saved connection on this computer. Cloud versions and local originals remain in place, so backups do not free local disk space.
 
 Local backups use **Tacit Backups** and cloud backups use **tacit-backups**. Keep the entire folder together because restore points share blocks. Older points may contain records deleted later. Tacit updates the conversation segment deletion ledger separately. Network outages can delay this update. If verification fails, let the original computer finish backing up, then select the latest point and use an updated full key backup. Tacit refuses to replace a library with existing history, deletion markers or remote pairings. Legacy full backup bundles can also be restored from a local folder.
+
+### Choose a provider and check backup space
+
+On Mac, Windows and Android, choose the same provider and location when backing up and restoring. You can also enter a custom S3 or WebDAV address. Changing providers clears the account fields.
+
+| Provider | What to enter | Free allowance to check |
+| --- | --- | --- |
+| [Cloudflare R2](https://developers.cloudflare.com/r2/pricing/) | Cloudflare account ID, bucket and S3 credentials. Tacit fills in the endpoint and region. | 10 GB-month of Standard storage. Requests have separate limits. |
+| [Backblaze B2](https://www.backblaze.com/cloud-storage/transaction-pricing) | Bucket region, bucket name, key ID and application key | First 10 GB of storage |
+| [InfiniCLOUD](https://infini-cloud.net/en/pricing.html) | Personal WebDAV URL, connection ID and app password | 20 GB of storage. Check the [website sign-in requirement](https://infini-cloud.net/en/support_account_nonactive.html). |
+| [Nutstore](https://help.jianguoyun.com/?p=29) | Existing WebDAV folder, username and app password | 1 GB of uploads per month. Downloads and [requests](https://help.jianguoyun.com/?p=2064) are limited separately. |
+
+Estimate the first backup locally before enabling it. For an existing backup, check space to see how much this library uses and how much the next backup may add. Tacit counts shared data once. Check the provider’s account page for your actual allowance, other files and any charges. Warnings do not stop uploads.
+
+To remove older backups, choose how many recent backups to keep. The default is three each time and the minimum is one. Preview the count and estimated savings before confirming. **Text, recordings and screenshots available only in removed backups will be lost.** This never deletes your local originals. Tacit needs delete access at the destination and may need to download backup data for verification. Keep the original device online until cleanup finishes. If interrupted, preview again on the original device to find leftover files. If the latest backup cannot be verified, make a new backup to a location with enough space before trying again. Provider version history, trash and incomplete uploads may still use storage. There is no automatic cleanup.
 
 ### Back up and restore an Android phone
 

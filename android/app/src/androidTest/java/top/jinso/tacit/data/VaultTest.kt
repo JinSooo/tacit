@@ -128,6 +128,7 @@ class VaultTest {
         val key = newPhoneBackupKey()
         val objects = mutableMapOf<String, ByteArray>()
         val storage = object : PhoneStorage {
+            override fun delete(name: String, tag: String, version: String?) = error("Backup and restore never delete objects")
             override fun read(name: String, limit: Int, head: Boolean) = objects[name]?.let { RemoteBytes(it) }
             override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean) { objects[name] = bytes }
         }

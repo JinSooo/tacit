@@ -232,7 +232,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   if (command === "history-reconcile") return (await import("./history-reconcile.ts")).historyReconcileCommand(argv.slice(1));
   if (command === "backup") {
-    if (["save", "scheduled", "status", "points", "restore-local", "export-media", "disconnect-cloud"].includes(name ?? "") ||
+    if (["save", "scheduled", "status", "points", "restore-local", "export-media", "disconnect-cloud", "estimate", "space", "prune"].includes(name ?? "") ||
         (name === "verify" && argv.slice(2).some(arg => arg === "--point" || arg.startsWith("--point=")))) {
       return (await import("./incremental-backup.ts")).runIncrementalBackupCLI(argv.slice(1));
     }

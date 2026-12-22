@@ -321,6 +321,20 @@ function objectID(key: string, store: string, input: Original) {
     .update(input.bytes).digest("hex");
 }
 
+// Use the actual selection, including cut audio and the time index. No extra
+// encryption pass or output files are needed to count the v1 nonce and tag.
+export function estimateOriginals(dataDir: string, snapshot: string, key: string, store: string,
+  scope: MediaScope, source = desktopOriginals(dataDir)) {
+  const index = newOriginals();
+  for (const input of originals(dataDir, snapshot, key, source, index.counts, scope)) {
+    try {
+      check(input.bytes.length > 0 && input.bytes.length <= maxFile);
+      index.files.push({ name: input.name, hash: objectID(key, store, input), size: input.bytes.length + 28 });
+    } finally { input.bytes.fill(0); }
+  }
+  return index;
+}
+
 export function* archiveOriginals(dataDir: string, snapshot: string, key: string, store: string,
   index: Originals, scope: MediaScope, source = desktopOriginals(dataDir)) {
   for (const input of originals(dataDir, snapshot, key, source, index.counts, scope)) {

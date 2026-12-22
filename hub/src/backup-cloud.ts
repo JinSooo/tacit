@@ -60,6 +60,7 @@ function strongTag(res: Response) {
 }
 
 export class CloudStorage {
+  uploaded = 0;
   private readonly s3?: AwsClient;
   private readonly authorization?: string;
   private readonly base: URL;
@@ -78,10 +79,10 @@ export class CloudStorage {
     }
   }
 
-  private async request(method: "GET" | "HEAD" | "PUT" | "MKCOL" | "PROPFIND", name: string,
-    body?: Buffer, headers: Record<string, string> = {}, list?: URLSearchParams) {
-    const url = new URL(list ? "" : root + name, this.base);
-    if (list) url.search = list.toString();
+  private async request(method: "GET" | "HEAD" | "PUT" | "MKCOL" | "PROPFIND" | "DELETE", name: string,
+    body?: Buffer, headers: Record<string, string> = {}, query?: URLSearchParams) {
+    const url = new URL(query && !name ? "" : root + name, this.base);
+    if (query) url.search = query.toString();
     if (this.authorization) headers.Authorization = this.authorization;
     try {
       // Sign the exact destination, including the listing query. Do not send
@@ -109,7 +110,9 @@ export class CloudStorage {
 
   private async read(name: string, limit: number, optional = false) {
     const res = await this.request("GET", name);
-    if (res.status === 200) return { bytes: await limited(res, limit), tag: strongTag(res) };
+    if (res.status === 200) return {
+      bytes: await limited(res, limit), tag: strongTag(res), version: res.headers.get("x-amz-version-id"),
+    };
     await res.body?.cancel();
     if (res.status === 404) {
       if (optional) return null;
@@ -119,9 +122,19 @@ export class CloudStorage {
   }
 
   async put(name: string, bytes: Buffer, create = false) {
-    const res = await this.request("PUT", name, bytes, create ? { "If-None-Match": "*" } : {});
+    let res = await this.request("PUT", name, bytes, create ? { "If-None-Match": "*" } : {});
     await res.body?.cancel();
+    // Some B2 regions reject the conditional header. Only retry a new object
+    // in this library's dedicated prefix, never a conflict or a lost reply.
+    if (res.status === 501 && create && this.s3 && this.base.hostname.endsWith(".backblazeb2.com")) {
+      const prior = await this.request("HEAD", name);
+      await prior.body?.cancel();
+      if (prior.status !== 404) throw cloudError("backup_file_changed");
+      res = await this.request("PUT", name, bytes);
+      await res.body?.cancel();
+    }
     if (!res.ok) throw httpError(res.status);
+    this.uploaded += bytes.length;
     const verified = await this.read(name, bytes.length);
     if (!verified?.bytes.equals(bytes)) throw cloudError("backup_file_changed");
     return verified.tag;
@@ -140,6 +153,37 @@ export class CloudStorage {
     return { tag: await this.put(name, bytes), written: bytes.length };
   }
 
+  async blockInfo(hash: string) {
+    if (!/^[a-f0-9]{64}$/.test(hash)) throw invalid();
+    const res = await this.request("HEAD", "blocks/" + hash);
+    await res.body?.cancel();
+    if (res.status === 404) return null;
+    if (res.status !== 200) throw httpError(res.status);
+    return { tag: strongTag(res), size: res.headers.has("content-length") ? Number(res.headers.get("content-length")) : null };
+  }
+
+  /** No collection, store descriptor, deletion ledger or arbitrary server-supplied name is removable. */
+  async removeBackupObject(name: string, size: number, matches: (bytes: Buffer) => boolean,
+    check?: () => Promise<void>) {
+    if (!/^(?:blocks\/[a-f0-9]{64}|points\/\d{17}-[a-f0-9-]{36}-[ds]\.json)$/.test(name)) throw invalid();
+    const current = await this.read(name, size);
+    if (!current || current.bytes.length !== size || !matches(current.bytes)) throw cloudError("backup_file_changed");
+    // A plain B2 DELETE only creates a hide marker. Never enumerate or purge
+    // other versions. Address exactly the one we just authenticated.
+    let query: URLSearchParams | undefined;
+    if (this.s3 && this.base.hostname.endsWith(".backblazeb2.com")) {
+      if (!current.version || !/^[A-Za-z0-9_-]{1,256}$/.test(current.version)) throw cloudError("backup_file_changed");
+      query = new URLSearchParams({ versionId: current.version });
+    }
+    await check?.();
+    const res = await this.request("DELETE", name, undefined, current.tag && !query ? { "If-Match": current.tag } : {}, query);
+    await res.body?.cancel();
+    if (res.status !== 200 && res.status !== 204) throw httpError(res.status);
+    const after = await this.request("HEAD", name);
+    await after.body?.cancel();
+    if (after.status !== 404) throw cloudError("backup_file_changed");
+  }
+
   async points(): Promise<string[]> {
     const prefix = root + "points/";
     if (this.s3) {
@@ -154,9 +198,14 @@ export class CloudStorage {
         }
         const xml = (await limited(res, 4 * 1024 * 1024)).toString("utf8");
         if (!/<\/ListBucketResult\s*>/.test(xml)) throw invalid();
-        for (const [, key] of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) {
-          if (key?.startsWith(prefix)) names.push(key.slice(prefix.length));
+        const page = [...xml.matchAll(/<Key>([^<]+)<\/Key>/g)];
+        const count = /<KeyCount>\s*(\d+)\s*<\/KeyCount>/.exec(xml);
+        if (page.length !== (xml.match(/<Contents\b/g) ?? []).length || (count && Number(count[1]) !== page.length)) throw invalid();
+        for (const [, key] of page) {
+          if (!key?.startsWith(prefix)) throw invalid();
+          if (key !== prefix) names.push(key.slice(prefix.length));
         }
+        if (names.length > 100_000) throw invalid();
         if (/<IsTruncated>\s*false\s*<\/IsTruncated>/.test(xml)) return names;
         const token = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml)?.[1]?.replaceAll("&amp;", "&");
         if (!token || seen.has(token) || token.length > 8192 || seen.size >= 1000 || names.length > 100_000) throw invalid();
@@ -173,9 +222,19 @@ export class CloudStorage {
     // Only consume the ASCII leaf names. Never dereference or join server-provided URLs.
     if (!/<\/(?:[\w.-]+:)?multistatus\s*>/i.test(xml)) throw invalid();
     const names = [];
-    for (const match of xml.matchAll(/<(?:[\w.-]+:)?href\b[^>]*>([^<]+)<\/(?:[\w.-]+:)?href\s*>/gi)) {
-      names.push(match[1]!.trim().split("/").pop()!);
+    const responses = xml.matchAll(/<(?:[\w.-]+:)?response\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?response\s*>/gi);
+    let seen = 0;
+    for (const response of responses) {
+      // DAV:response's first child is its href. Properties like DAV:owner
+      // have their own nested href, which is not a directory member.
+      const href = /^\s*<(?:[\w.-]+:)?href\b[^>]*>([^<]+)<\/(?:[\w.-]+:)?href\s*>/i.exec(response[1]!)?.[1]?.trim();
+      if (!href || ++seen > 100_001) throw invalid();
+      if (href.endsWith("/" + prefix) || href.endsWith("/" + prefix.slice(0, -1))) continue;
+      const leaf = href.split("/").pop()!;
+      if (!leaf) throw invalid();
+      names.push(leaf);
     }
+    if (seen !== (xml.match(/<(?:[\w.-]+:)?response\b/gi) ?? []).length) throw invalid();
     return names;
   }
 }

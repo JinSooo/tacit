@@ -48,6 +48,13 @@ export type IncrementalBackupState = {
   path: string; last?: { created_at: string; records: number; media?: BackupMedia }; error?: string;
 };
 export type BackupPoint = { id: string | null; created_at: string; sealed: boolean };
+export type BackupSpace = {
+  points: number; keep: number; used_bytes: number; estimated_bytes: number | null;
+  removable_points: number; reclaimable_bytes: number; plan: string | null;
+  limit_bytes: number | null; monthly_upload_bytes: number | null;
+  warning: "storage" | "upload" | "disk" | null;
+};
+export type BackupPruned = { removed_points: number; removed_bytes: number; incomplete: boolean };
 /** What one read of the enabled sources added, and which sources failed. */
 export type ImportReceipt = { accepted: number; failed: string[]; finished_at: string };
 export type BackupCreateResult = { path: string; records: number; created_at: string };
@@ -256,9 +263,12 @@ export const api = {
   createBackup: (parent: string) => command<BackupCreateResult>("settings_create_backup", { parent }),
   finishInitialHistoryChoice: () => command<StatusSnapshot>("settings_finish_initial_history_choice"),
   incrementalBackupStatus: () => command<IncrementalBackupState | null>("settings_incremental_backup_status"),
+  estimateBackup: () => command<{ estimated_bytes: number }>("settings_estimate_backup"),
+  backupSpace: (keep: number) => command<BackupSpace>("settings_backup_space", { keep }),
+  pruneBackup: (keep: number, plan: string) => command<BackupPruned>("settings_prune_backup", { keep, plan }),
   disconnectCloudBackup: () => command<boolean>("settings_disconnect_cloud_backup"),
   saveIncrementalBackup: (parent?: string, cloud?: CloudBackup) =>
-    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null, cloud: cloud ?? null, media: "include" }),
+    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null, cloud: cloud ?? null }),
   listBackupPoints: (folder?: string, cloud?: CloudBackup) => command<BackupPoint[]>("settings_list_backup_points", { folder: folder ?? null, cloud: cloud ?? null }),
   extractBackupMedia: (request: BackupSelection & { output: string }) =>
     command<BackupMedia & { folder: string }>("settings_restore_local_backup", { request }),

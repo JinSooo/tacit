@@ -61,13 +61,17 @@ internal class PhoneArchiveChanged : IOException()
 internal fun writePhoneArchive(
     open: () -> OutputStream, discard: () -> Unit, device: String, includePrivate: Boolean,
     zone: ZoneId, now: Instant, rows: (byDay: Boolean) -> Sequence<PhoneExportRow>,
-    check: () -> Unit = {}, verify: () -> Unit = {},
+    check: () -> Unit = {}, verify: () -> Unit = {}, cloudSnapshot: Boolean = false,
 ) {
     try {
         check()
         ZipOutputStream(open().buffered()).use { zip ->
             val hashes = JSONObject()
-            val files = ArchiveEntries(zip, hashes)
+            // The cloud index carries the actual backup time. Keep the inner ZIP
+            // stable for unchanged records, leaving normal user exports timestamped.
+            fun entry(name: String) = ZipEntry(name).apply { if (cloudSnapshot) time = 0L }
+            var contentTime = Instant.EPOCH
+            val files = ArchiveEntries(zip, hashes, ::entry)
             val visible = { byDay: Boolean ->
                 rows(byDay).onEach { check() }.filter { it.visible(device, includePrivate) }
             }
@@ -82,13 +86,16 @@ internal fun writePhoneArchive(
                     val start = OffsetDateTime.parse(record.getString("t_start")).toInstant()
                     record.put("t_received", archiveInstant.format(start))
                 }
+                if (cloudSnapshot) {
+                    contentTime = maxOf(contentTime, OffsetDateTime.parse(record.getString("t_received")).toInstant())
+                }
                 redactArchiveRecord(record)
                 files.write(record.toString() + "\n")
                 count++
             }
             files.close()
 
-            zip.putNextEntry(ZipEntry(DAYS))
+            zip.putNextEntry(entry(DAYS))
             zip.closeEntry()
             var firstDay: LocalDate? = null
             var day: LocalDate? = null
@@ -118,10 +125,10 @@ internal fun writePhoneArchive(
 
             val range = firstDay?.let { JSONObject().put("from", it.toString()).put("to", day.toString()) }
             val manifest = JSONObject()
-                .put("format", "tacit-export").put("version", 1).put("exported_at", archiveInstant.format(now))
+                .put("format", "tacit-export").put("version", 1).put("exported_at", archiveInstant.format(if (cloudSnapshot) contentTime else now))
                 .put("record_count", count).put("date_range", range ?: JSONObject.NULL)
                 .put("include_private", includePrivate).put("sha256", hashes)
-            zip.putNextEntry(ZipEntry(MANIFEST))
+            zip.putNextEntry(entry(MANIFEST))
             zip.write((manifest.toString(2) + "\n").toByteArray())
             zip.closeEntry()
         }
@@ -137,13 +144,13 @@ internal fun writePhoneArchive(
     }
 }
 
-private class ArchiveEntries(private val zip: ZipOutputStream, private val hashes: JSONObject) {
+private class ArchiveEntries(private val zip: ZipOutputStream, private val hashes: JSONObject, private val entry: (String) -> ZipEntry) {
     private var name = ""
     private val digest = MessageDigest.getInstance("SHA-256")
 
     fun open(path: String) {
         name = path
-        zip.putNextEntry(ZipEntry(path))
+        zip.putNextEntry(entry(path))
     }
 
     fun write(text: String) {

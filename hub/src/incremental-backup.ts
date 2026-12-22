@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
-  readdirSync, readSync, realpathSync, writeFileSync, writeSync,
+  readdirSync, readSync, realpathSync, statfsSync, writeFileSync, writeSync,
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
@@ -9,16 +9,18 @@ import { parseArgs } from "node:util";
 import { backupError, copyPrivate, inspectDatabase, readManifest, readSecretFile, readStdinSecret, resolveBackupDbKey, verifyBackup } from "./backup.ts";
 import { loadConfig } from "./config.ts";
 import { HubDB, openExistingHistory, openHistoryReadOnly, rekeyHistory } from "./db.ts";
-import { copyLockedHistory, hasOpenJournal, removeFile, replaceFile, fullSync, syncDirectory } from "./file-operations.ts";
+import { copyLockedHistory, hasOpenJournal, isSafeWindowsChild, removeFile, replaceFile, fullSync, syncDirectory, unlinkFile } from "./file-operations.ts";
 import { acquireBackupWork, acquireHistoryAccess, finishHistoryRestore, makeBackupWork, reapBackupWork, restoreDirectory } from "./history-access.ts";
 import { isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { readHubBinding } from "./hub-binding.ts";
 import { parseHistoryBackupKey, sealHistoryBackupDbKey } from "./keys.ts";
 import { acknowledgeCutMirror, committedCuts, cutMirrorFile, encodeCutMirror, mirrorCutLedger, readCutMirror, withCutRestore, type CutRestore, type RestoreNotice } from "./segment-cut-ledger-mirror.ts";
 import { cutRecovery } from "./backup-cut-keys.ts";
-import { seal, unseal } from "./backup-envelope.ts";
+import { seal, unseal, unsealBytes } from "./backup-envelope.ts";
 import { CloudStorage, cloudError, cloudTarget, type CloudTarget } from "./backup-cloud.ts";
-import { archiveOriginals, matchesOriginal, newOriginals, originalsError, recoverOriginal, validateOriginals,
+import { BackupInventory, changedPlan, monthlyUploads, retentionCount, spaceWarning, storageReference, unsafeCleanup,
+  type BlockRef, type UploadMonth } from "./backup-space.ts";
+import { archiveOriginals, estimateOriginals, matchesOriginal, newOriginals, originalsError, recoverOriginal, validateOriginals,
   type Originals, type MediaScope, type MediaCounts, type MediaObject, type OriginalSource } from "./backup-originals.ts";
 import { SECRETS_FILE } from "./secrets/index.ts";
 
@@ -43,6 +45,7 @@ type StoredPoint = {
 type Metadata = { media?: Originals; database: DatabaseSummary; timezone: string | null; models: string | null; tags?: (string | null)[] };
 type SavedPoint = { media?: MediaCounts; path: string; created_at: string; records: number; written_bytes: number };
 type Selection = { media_scope?: MediaScope; include_media?: boolean };
+type CloudProfile = CloudTarget & Selection & { uploads?: UploadMonth };
 function selected(profile?: Selection | null): MediaScope {
   if (profile?.media_scope === "audio" || profile?.media_scope === "frames") return profile.media_scope;
   return profile?.include_media === true ? "include" : "exclude";
@@ -274,7 +277,7 @@ function prepareSnapshot(dataDir: string, scratch: string, store: Store, key: st
   return { file, point, metadata };
 }
 
-function* blocks(file: string, point: Omit<StoredPoint, "metadata">) {
+function* blocks(file: string, point: Pick<StoredPoint, "size" | "blocks">) {
   const fd = openSync(file, "r");
   try {
     const buffer = Buffer.allocUnsafe(blockSize);
@@ -764,15 +767,17 @@ export async function saveCloud(dataDir: string, target?: CloudTarget, scheduled
     if (!target && !previous?.cloud) throw fail("backup_not_configured");
     try {
       const key = readSecretFile(dataDir);
-      const profile = target ? null : unseal(previous!.cloud!, key, "cloud-target", previous!.store) as CloudTarget & Selection;
+      const profile = target ? null : unseal(previous!.cloud!, key, "cloud-target", previous!.store) as CloudProfile;
       const config = target ?? cloudTarget(profile);
       const prior = selected(profile);
       const include = includeMedia ?? prior;
+      let retryScope = prior;
       // A failed last upload must not silently reactivate an opt-out when
       // connectivity returns. Enabling a wider scope still requires success.
       if (previous && profile && prior !== "exclude" && include !== "include" && prior !== include) {
         const narrowed = selection(prior === "include" ? include : "exclude");
-        previous.cloud = seal({ ...config, ...narrowed }, key, "cloud-target", previous.store);
+        retryScope = selected(narrowed);
+        previous.cloud = seal({ ...config, ...narrowed, uploads: profile.uploads }, key, "cloud-target", previous.store);
         Object.assign(previous, narrowed);
         saveState(dataDir, previous);
       }
@@ -786,10 +791,18 @@ export async function saveCloud(dataDir: string, target?: CloudTarget, scheduled
       const path = (config.provider === "s3" ? "S3" : "WebDAV") + " · " + new URL(config.endpoint).host;
       const work = makeBackupWork(dataDir, "backup");
       try {
+        const track = !!storageReference(config).monthly_upload_bytes;
         const saved = await publishCloud(dataDir, work.path, remote, store, key, path, now, include,
-          previous?.store === store.id ? previous.pointId : undefined, source);
+          previous?.store === store.id ? previous.pointId : undefined, source).catch(error => {
+            if (track && previous && profile && remote.uploaded) {
+              previous.cloud = seal({ ...config, ...selection(retryScope), uploads: monthlyUploads(profile.uploads, remote.uploaded) },
+                key, "cloud-target", store.id);
+            }
+            throw error;
+          });
+        const uploads = track ? monthlyUploads(profile?.uploads, remote.uploaded) : undefined;
         const next = { path, ...saved, store: store.id, ...selection(include),
-          cloud: seal({ ...config, ...selection(include) }, key, "cloud-target", store.id) };
+          cloud: seal({ ...config, ...selection(include), uploads }, key, "cloud-target", store.id) };
         if (saved.cutSeq) acknowledgeCloudCuts(dataDir, key, saved.cutSeq);
         saveState(dataDir, next);
         return next;
@@ -924,15 +937,289 @@ async function cloudCommand(action: string, dataDir: string, id: string | undefi
   throw cloudError("backup_cloud_config");
 }
 
+/** Only this machine's configured library can be managed. A pasted restore
+ * account, an absolute path supplied by a caller or an untrusted listing
+ * cannot select a deletion destination. */
+function estimateNext(dataDir: string, scratch: string, key: string, scope: MediaScope, known?: BackupInventory,
+  store = randomUUID() as string, cloud = false, source?: OriginalSource) {
+  const file = join(scratch, "history.db");
+  stableSnapshot(dataDir, file, key);
+  removeVoiceClips(file, key);
+  const seen = new Set<string>();
+  let total = 0;
+  function count(hash: string, size: number) {
+    if (!known?.references(hash) && !seen.has(hash)) total += size;
+    seen.add(hash);
+  }
+  const point = { blocks: [] as string[], size: 0 };
+  for (const { hash, bytes } of blocks(file, point)) count(hash, bytes.length);
+  const media = scope === "exclude" ? null : estimateOriginals(dataDir, file, key, store, scope, source);
+  for (const item of media?.files ?? []) count(item.hash, item.size);
+  // Include the manifest and an allowance for encrypted metadata and remote validators.
+  const models = lstatSync(join(dataDir, "models.json"), { throwIfNoEntry: false });
+  const index = (models?.isFile() ? models.size : 0) + Buffer.byteLength(JSON.stringify(media)) +
+    (cloud ? 40 * (point.blocks.length + (media?.files.length ?? 0)) : 0);
+  return total + 4096 + 67 * point.blocks.length + 4 * Math.ceil(index / 3);
+}
+
+function* pointRefs(point: StoredPoint, metadata: Metadata): Generator<[string, BlockRef]> {
+  for (let i = 0; i < point.blocks.length; ++i) {
+    yield [point.blocks[i]!, { size: Math.min(blockSize, point.size - i * blockSize) }];
+  }
+  if (metadata.media) for (const media of validateOriginals(metadata.media, false).files) {
+    yield [media.hash, { size: media.size, media }];
+  }
+}
+
+class ManagedBackup {
+  constructor(readonly state: BackupState, readonly key: string, readonly remote?: CloudStorage) {}
+
+  async checkStore() {
+    const { path, store: expected } = this.state;
+    const store = this.remote ? await remoteStore(this.remote) : readStore(path);
+    if (store.id !== expected || !storeKeyMatches(store, this.key)) throw fail("backup_destination_other_library");
+    return store;
+  }
+
+  async points() {
+    const names = this.remote ? await this.remote.points() : readdirSync(join(this.state.path, "points"))
+      .filter(name => ![".DS_Store", "desktop.ini", "Thumbs.db"].includes(name));
+    const ids = pointNames(names).map(p => p.id!);
+    if (ids.length > 100_000 || ids.length !== names.length || new Set(ids).size !== ids.length) throw unsafeCleanup();
+    return ids;
+  }
+
+  local(name: string) {
+    let path = this.state.path;
+    for (const component of name.split("/")) {
+      const child = join(path, component);
+      const stat = lstatSync(child);
+      if ((stat.isFile() ? stat.nlink !== 1 : !stat.isDirectory()) ||
+          (process.platform === "win32" && !isSafeWindowsChild(path, child))) throw unsafeCleanup();
+      path = child;
+    }
+    return path;
+  }
+
+  async index(id: string, store: Store) {
+    const name = "points/" + id + ".json", max = 128 * 1024 * 1024;
+    const raw = this.remote ? (await this.remote.get(name, max))! : readRegular(this.local(name), max);
+    const point = validatePoint(jsonBytes(raw), store, id);
+    return { point, metadata: readMetadata(point, this.key), entry: { id, size: raw.length, digest: digest(raw) } };
+  }
+
+  async readBlock(hash: string, length: number) {
+    return this.remote ? (await this.remote.get("blocks/" + hash, length))! :
+      readRegular(this.local("blocks/" + hash.slice(0, 2) + "/" + hash), length);
+  }
+
+  async remove(name: string, size: number, expected: string, check?: () => Promise<void>) {
+    const matches = (bytes: Buffer) => {
+      if (digest(bytes) === expected) return true;
+      if (name.startsWith("points/")) return false;
+      // Media IDs authenticate the plaintext, so verify the envelope's name
+      // binding instead of comparing the randomised ciphertext to the ID.
+      unsealBytes(bytes, this.key, "media/" + this.state.store, expected).fill(0);
+      return true;
+    };
+    if (this.remote) return this.remote.removeBackupObject(name, size, matches, check);
+    const leaf = name.startsWith("blocks/") ? "blocks/" + name.slice(7, 9) + "/" + name.slice(7) : name;
+    const path = this.local(leaf);
+    const bytes = readRegular(path, size);
+    if (bytes.length !== size || !matches(bytes)) throw unsafeCleanup();
+    await check?.();
+    if (this.local(leaf) !== path) throw unsafeCleanup();
+    unlinkFile(path);
+    syncDirectory(dirname(path));
+  }
+}
+
+// Before deleting even the first manifest, rebuild the newest database and
+// verify all retained references. A manifest on its own is not a restore test.
+async function verifyRetained(destination: ManagedBackup, dataDir: string, scratch: string, store: Store,
+  inventory: BackupInventory) {
+  const { key, state, remote } = destination;
+  const latest = inventory.points[0]!;
+  const { point, metadata, entry } = await destination.index(latest.id, store);
+  if (entry.digest !== latest.digest || state.last?.created_at !== point.created_at ||
+    (state.pointId && state.pointId !== latest.id)) throw unsafeCleanup();
+  const checked = new Set<string>();
+  const path = join(scratch, "history.db"), fd = openSync(path, "wx", 0o600);
+  try {
+    for (let i = 0; i < point.blocks.length; i += cloudBatch) {
+      const group = point.blocks.slice(i, i + cloudBatch);
+      const parts = await Promise.all(group.map(async hash => {
+        const size = inventory.retained.get(hash)!.size;
+        const bytes = await destination.readBlock(hash, size);
+        if (bytes.length !== size || digest(bytes) !== hash) throw unsafeCleanup();
+        checked.add(hash);
+        return bytes;
+      }));
+      for (const part of parts) writeAll(fd, part);
+    }
+  } finally { closeSync(fd); }
+  if (JSON.stringify(inspectDatabase(path, key)) !== JSON.stringify(metadata.database)) throw unsafeCleanup();
+  const db = openHistoryReadOnly(path, key);
+  let watermark;
+  try { watermark = committedCuts(db); } finally { db.close(); }
+  for (const [hash, { size, media }] of inventory.retained) {
+    if (checked.has(hash)) continue;
+    // Strong validators stored in an authenticated manifest refer to a previously verified GET.
+    if (remote && media?.tag) {
+      const info = await remote.blockInfo(hash);
+      if (info?.tag === media.tag && info.size === size) continue;
+    }
+    const bytes = await destination.readBlock(hash, size);
+    if (bytes.length !== size || !(media ? matchesOriginal(media, bytes, key, store.id) : digest(bytes) === hash)) {
+      throw unsafeCleanup();
+    }
+  }
+  const mirror = remote ? await fetchLedger(remote, scratch, store, key) : readCutMirror(state.path, key);
+  if (asJson(watermark) !== asJson(mirror) || asJson(watermark) !== asJson(liveCuts(dataDir, key))) throw unsafeCleanup();
+}
+
+// Interrupted deletion may leave blocks with no remaining manifest. Persist
+// only the authorized hash/size pairs locally, encrypted and bound to this
+// target. A later *manual* preview subtracts every newly published reference.
+async function addPending(receipt: string, binding: string, destination: ManagedBackup, inventory: BackupInventory) {
+  if (!exists(receipt)) return;
+  const pending = unseal(readRegular(receipt, 128 * 1024 * 1024).toString("utf8"),
+    destination.key, "prune-receipt", binding);
+  if (!Array.isArray(pending)) throw unsafeCleanup();
+  let remaining = false;
+  for (const [hash, size] of pending) {
+    if (typeof hash !== "string" || !hashPattern.test(hash) || !Number.isSafeInteger(size) || size <= 0) throw unsafeCleanup();
+    if (inventory.references(hash)) continue;
+    if (destination.remote) {
+      if (!await destination.remote.blockInfo(hash)) continue;
+    } else if (!exists(join(destination.state.path, "blocks", hash.slice(0, 2), hash))) continue;
+    inventory.expired.set(hash, size);
+    remaining = true;
+    inventory.used += size;
+    inventory.reclaimable += size;
+  }
+  // A lost response to the final DELETE may be the only outstanding work.
+  // Retire the local receipt only after a complete, successful scan.
+  if (!remaining) unlinkFile(receipt);
+}
+
+async function pruneVerified(dataDir: string, destination: ManagedBackup, inventory: BackupInventory,
+  receipt: string, binding: string) {
+  const { keep, points, expired } = inventory;
+  const expected = points.map(p => p.id);
+  const unchanged = async () => {
+    await destination.checkStore();
+    if (asJson(await destination.points()) !== asJson(expected)) throw changedPlan();
+  };
+  await unchanged();
+  const saved = seal([...expired], destination.key, "prune-receipt", binding);
+  if (saved.length > 128 * 1024 * 1024) throw unsafeCleanup();
+  atomicWrite(receipt, saved);
+  syncDirectory(dataDir);
+  const result = { removed_points: 0, removed_bytes: 0, incomplete: false };
+  try {
+    // Remove oldest manifests first. Never delete any block until the entire
+    // retained set has been re-listed and checked after manifest removal.
+    for (let i = points.length - 1; i >= keep; --i) {
+      const p = points[i]!;
+      await destination.remove("points/" + p.id + ".json", p.size, p.digest);
+      expected.pop();
+      result.removed_points++;
+      result.removed_bytes += p.size;
+    }
+    await unchanged();
+    for (const [hash, size] of expired) {
+      await destination.remove("blocks/" + hash, size, hash, unchanged);
+      result.removed_bytes += size;
+    }
+    unlinkFile(receipt);
+    syncDirectory(dataDir);
+  } catch (error) {
+    // A network failure can mean that a DELETE succeeded but its response was lost.
+    if (!result.removed_bytes && (error as { code?: string }).code === "backup_cloud_access") throw error;
+    result.incomplete = true;
+  }
+  return result;
+}
+
+export async function manageBackupSpace(dataDir: string, action: "estimate" | "space" | "prune",
+  keep = retentionCount(undefined), plan?: string, source?: OriginalSource) {
+  requireLocal(dataDir);
+  if (retentionCount(String(keep)) !== keep || (action === "prune" && (!plan || !hashPattern.test(plan)))) throw unsafeCleanup();
+  const release = acquireBackupWork(dataDir, "backup");
+  try {
+    const key = readSecretFile(dataDir);
+    const work = makeBackupWork(dataDir, "backup");
+    try {
+      if (action === "estimate") {
+        return { estimated_bytes: estimateNext(dataDir, work.path, key, "include", undefined, undefined, false, source) };
+      }
+      const state = readState(dataDir);
+      if (!state) throw fail("backup_not_configured");
+      const profile = state.cloud ? unseal(state.cloud, key, "cloud-target", state.store) as CloudProfile : null;
+      const target = profile ? cloudTarget(profile) : undefined;
+      if (!target) {
+        const path = realpathSync(state.path);
+        detached(realpathSync(dataDir), path);
+        if (path !== state.path) throw unsafeCleanup();
+      }
+      const destination = new ManagedBackup(state, key, target && new CloudStorage(target));
+      const store = await destination.checkStore();
+      const ids = await destination.points();
+      const inventory = new BackupInventory(keep);
+      for (const id of ids) {
+        const { entry, point, metadata } = await destination.index(id, store);
+        inventory.addPoint(entry, pointRefs(point, metadata));
+      }
+      if (state.pointId && !ids.includes(state.pointId)) throw unsafeCleanup();
+      const binding = hmac(key, asJson(["cleanup", store.id, target ?
+        [target.provider, target.endpoint, target.bucket, target.username] : state.path])).toString("hex");
+      const receipt = join(dataDir, ".backup-cleanup-" + binding);
+      await addPending(receipt, binding, destination, inventory);
+      const removable_points = Math.max(0, ids.length - keep);
+      const token = ids.length && (removable_points || inventory.expired.size) ? hmac(key,
+        asJson(["prune-v1", binding, state.cloud, keep, inventory.points, [...inventory.expired]])).toString("hex") : null;
+      if (action === "prune") {
+        if (!token || plan !== token) throw changedPlan();
+        await verifyRetained(destination, dataDir, work.path, store, inventory);
+        return await pruneVerified(dataDir, destination, inventory, receipt, binding);
+      }
+      let estimated_bytes: number | null = null;
+      try { estimated_bytes = estimateNext(dataDir, work.path, key, selected(profile ?? state), inventory, store.id, !!target, source); }
+      catch { /* Unavailable originals cannot invalidate an independent, authenticated backup inventory. */ }
+      const reference = storageReference(target);
+      const fs = target ? undefined : statfsSync(state.path);
+      return { points: ids.length, keep, used_bytes: inventory.used, estimated_bytes, removable_points,
+        reclaimable_bytes: inventory.reclaimable, plan: token, ...reference,
+        warning: spaceWarning(inventory.used, estimated_bytes ?? 0, reference, fs && fs.bavail * fs.bsize,
+          monthlyUploads(profile?.uploads).bytes) };
+    } finally { work.close(); }
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code?.startsWith("backup_")) throw error;
+    if (code === "ENOENT") throw fail("backup_destination_unavailable");
+    throw unsafeCleanup();
+  } finally { release(); }
+}
+
 export async function runIncrementalBackupCLI(args: string[]): Promise<void> {
   const action = args[0];
   const { values } = parseArgs({ args: args.slice(1), options: {
     "data-dir": { type: "string" }, output: { type: "string" }, bundle: { type: "string" }, point: { type: "string" },
     media: { type: "string" }, "cloud-stdin": { type: "boolean" }, format: { type: "string" }, "key-stdin": { type: "boolean" },
+    keep: { type: "string" }, plan: { type: "string" },
   } });
   const dataDir = values["data-dir"], path = values.bundle;
   const keyFormat = values.format ?? "database";
   const invalid = () => backupError("backup_bundle_invalid");
+  if (action === "space" || action === "prune" || action === "estimate") {
+    const allowed = ["data-dir", ...(action !== "estimate" ? ["keep"] : []), ...(action === "prune" ? ["plan"] : [])];
+    if (!dataDir || Object.keys(values).some(k => !allowed.includes(k)) ||
+        (action === "prune" && (!values.keep || !values.plan))) throw invalid();
+    console.log(asJson(await manageBackupSpace(dataDir, action, retentionCount(values.keep), values.plan)).trimEnd());
+    return;
+  }
+  if (values.keep !== undefined || values.plan !== undefined) throw invalid();
   if (keyFormat !== "database" && keyFormat !== "sealed") throw invalid();
   if (values.media !== undefined && (action !== "save" || !["include", "exclude", "audio", "frames"].includes(values.media))) throw invalid();
   const includeMedia = values.media as MediaScope | undefined;

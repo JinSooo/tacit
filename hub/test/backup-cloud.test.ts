@@ -1,14 +1,16 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { windowsSystemPath } from "../src/windows-env.ts";
 import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import mediaStatus from "../../schema/fixtures/backup-media.json";
 import backupScopes from "../../schema/fixtures/backup-scopes.json";
 import cases from "../../schema/fixtures/cloud-backup.json";
-import { cloudTarget, type CloudTarget } from "../src/backup-cloud.ts";
+import providers from "../../schema/fixtures/backup-providers.json";
+import { defaultKeep, maxKeep, monthlyUploads, retentionCount, spaceWarning, storageReference } from "../src/backup-space.ts";
+import { CloudStorage, cloudTarget, type CloudTarget } from "../src/backup-cloud.ts";
 import { exportKeys, parseHistoryBackupKey } from "../src/keys.ts";
 import { redactString } from "../../packages/record/redaction.ts";
 import { cutBackupSuffix } from "../src/backup-cut-keys.ts";
@@ -42,12 +44,251 @@ test("only explicit storage accounts and HTTPS endpoints are accepted", () => {
   }
 });
 
+test("provider references distinguish storage and monthly upload, and keep counts reject invalid values", () => {
+  expect(defaultKeep).toBe(providers.retention.defaultKeep);
+  expect(maxKeep).toBe(providers.retention.maxKeep);
+  expect(retentionCount("1")).toBe(providers.retention.minKeep);
+  for (const bad of ["-1", "0", "3.5", "1e2", " 1", "100001"]) expect(() => retentionCount(bad)).toThrow();
+  for (const preset of providers.presets) {
+    const endpoint = preset.endpoint.replace("{account}", "a".repeat(32)).replace("{region}", "us-west-004") ||
+      "https://sample.infini-cloud.net/dav/";
+    const reference = storageReference({ provider: preset.provider as CloudTarget["provider"], endpoint });
+    expect(reference).toEqual({ limit_bytes: preset.storageBytes || null, monthly_upload_bytes: preset.monthlyUploadBytes || null });
+    expect(spaceWarning(0, 10, reference)).toBeNull();
+    if (reference.limit_bytes) expect(spaceWarning(reference.limit_bytes * 0.89, reference.limit_bytes * 0.01, reference)).toBe("storage");
+    else {
+      expect(spaceWarning(90_000_000_000, 1, reference)).toBeNull();
+      expect(spaceWarning(0, 900_000_000, reference)).toBe("upload");
+      const used = monthlyUploads(undefined, 850_000_000, new Date(2026, 10, 1));
+      expect(spaceWarning(0, 50_000_000, reference, undefined, used.bytes)).toBe("upload");
+      expect(monthlyUploads(used, 100, new Date(2026, 10, 30)).bytes).toBe(850_000_100);
+      expect(monthlyUploads(used, 100, new Date(2026, 11, 1)).bytes).toBe(100);
+    }
+  }
+  expect(storageReference({ provider: "webdav", endpoint: "https://sample.teracloud.jp/dav/" }).limit_bytes).toBe(20_000_000_000);
+  expect(storageReference({ provider: "webdav", endpoint: "https://dav.jianguoyun.com.example/" }).monthly_upload_bytes).toBeNull();
+  expect(spaceWarning(0, 30, storageReference(), 29)).toBe("disk");
+});
+
+const pruneArgs = (space: { keep: number; plan: string }) => ["--keep", String(space.keep), "--plan", space.plan];
+
+test("only a B2 rejection of conditional create allows rechecking an absent object before retry", async () => {
+  const cloud = new CloudStorage(cloudTarget({ provider: "s3", endpoint: "https://s3.us-west-004.backblazeb2.com",
+    username: "synthetic", password: generate(), bucket: "sample-library", region: "us-west-004" }));
+  let exists = false, writes = 0, rejected = 501;
+  const offlineFetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+    const req = input as Request;
+    if (req.method === "PUT") {
+      if (req.headers.has("if-none-match")) return new Response(null, { status: rejected });
+      writes++;
+      return new Response(null, { status: 200 });
+    }
+    return req.method === "HEAD" ? new Response(null, { status: exists ? 200 : 404 }) : new Response("test");
+  }, { preconnect: fetch.preconnect }));
+  try {
+    const put = () => cloud.put("store.json", Buffer.from("test"), true);
+    await put();
+    expect(writes).toBe(1);
+    exists = true;
+    await expect(put()).rejects.toThrow("backup_file_changed");
+    exists = false;
+    rejected = 412;
+    await expect(put()).rejects.toThrow();
+    expect(writes).toBe(1);
+  } finally { offlineFetch.mockRestore(); }
+});
+
+test("B2 cleanup signs DELETE for the exact verified version or stops before sending it", async () => {
+  const cloud = new CloudStorage(cloudTarget({ provider: "s3", endpoint: "https://s3.us-west-004.backblazeb2.com",
+    username: "synthetic", password: generate(), bucket: "sample-library", region: "us-west-004" }));
+  const name = "blocks/" + generate(), deleted: Request[] = [];
+  let version = "";
+  const offlineFetch = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (input: Parameters<typeof fetch>[0]) => {
+    const req = input as Request;
+    if (req.method === "DELETE") { deleted.push(req); return new Response(null, { status: 204 }); }
+    if (req.method === "HEAD") return new Response(null, { status: 404 });
+    return new Response("test", { headers: { ETag: '"fixture"', "x-amz-version-id": version } });
+  }, { preconnect: fetch.preconnect }));
+  try {
+    const remove = () => cloud.removeBackupObject(name, 4, data => data.toString() === "test");
+    await expect(remove()).rejects.toThrow("backup_file_changed");
+    version = "bad?file=2";
+    await expect(remove()).rejects.toThrow("backup_file_changed");
+    expect(deleted).toHaveLength(0);
+    version = "4_fixture-O1_02";
+    await remove();
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]!.url).toBe("https://s3.us-west-004.backblazeb2.com/sample-library/tacit-backups/" + name + "?versionId=" + version);
+    expect(deleted[0]!.headers.has("If-Match")).toBe(false);
+    expect(deleted[0]!.headers.has("authorization")).toBe(true);
+  } finally { offlineFetch.mockRestore(); }
+});
+
+for (const s3 of [true, false]) test.skipIf(offline)((s3 ? "S3" : "WebDAV") + " cleanup keeps shared blocks and all retained restores usable", async () => {
+  const remote = storage(s3), src = desktop(), dst = desktop();
+  const { objects, target, state } = remote;
+  const unrelated = blocks + generate();
+  try {
+    src.edit("older synthetic private data");
+    const first = await src.call("estimate");
+    expect(first.estimated_bytes).toBeGreaterThan(0);
+    expect(state.requests).toBe(0);
+    await src.call("save", target);
+    const original = await src.call("space");
+    expect(original).toMatchObject({ points: 1, keep: 3, removable_points: 0, reclaimable_bytes: 0, plan: null });
+    expect(original.estimated_bytes).toBeLessThan(first.estimated_bytes);
+    for (let i = 0; i < 3; ++i) {
+      src.edit("synthetic change " + i);
+      await src.call("save");
+    }
+    const listed = await src.call("points", target);
+    const blockNames = (i: number): string[] => JSON.parse(objects.get(points + listed[i].id + ".json")!.toString()).blocks;
+    const kept = new Set([...blockNames(0), ...blockNames(1), ...blockNames(2)]);
+    const overlap = blockNames(3).filter(hash => kept.has(hash));
+    expect(overlap.length).toBeGreaterThan(0);
+    const old = objects.get(ledger)!;
+    const stateBefore = src.config();
+    const stored = () => [...objects].reduce((n, [name, bytes]) => n + ((name.startsWith(points) || name.startsWith(blocks)) &&
+      name !== unrelated ? bytes.length : 0), 0);
+    const used = stored();
+    objects.set(unrelated, randomBytes(16));
+    const preview = await src.call("space");
+    expect(preview).toMatchObject({ points: 4, keep: 3, removable_points: 1, used_bytes: used });
+    expect(preview.reclaimable_bytes).toBeGreaterThan(0);
+    expect(state.deletes).toHaveLength(0);
+    await src.call("prune", undefined, ["--keep", "1", "--plan", preview.plan], "backup_plan_changed");
+    expect(state.deletes).toHaveLength(0);
+    const result = await src.call("prune", undefined, pruneArgs(preview));
+    expect(result).toEqual({ removed_points: 1, removed_bytes: preview.reclaimable_bytes, incomplete: false });
+    expect(used - stored()).toBe(preview.reclaimable_bytes);
+    expect(objects.has(unrelated)).toBe(true);
+    expect(objects.get(ledger)).toBe(old);
+    expect(state.deletes[0]).toBe(points + listed[3].id + ".json");
+    expect(src.config()).toBe(stateBefore);
+    for (const hash of kept) expect(objects.has(blocks + hash)).toBe(true);
+    expect((await src.call("points", target))).toEqual(listed.slice(0, 3));
+    await src.call("prune", undefined, pruneArgs(preview), "backup_plan_changed");
+    const restored = await dst.call("restore-local", { ...target, secret: src.key }, ["--point", listed[0].id]);
+    expect(restored.database.records).toBe(4);
+  } finally { remote.close(); src.close(); dst.close(); }
+}, 45_000);
+
+test.skipIf(offline)("cleanup rechecks stale plans, damaged blocks, edited indices, and incomplete deletes", async () => {
+  const remote = storage(true), src = desktop();
+  const { objects, state, target } = remote;
+  const preview = () => src.call("space", undefined, ["--keep", "1"]);
+  try {
+    await src.call("save", target);
+    src.edit("older draft");
+    await src.call("save");
+    const old = await preview();
+    src.edit("newer draft");
+    await src.call("save");
+    await src.call("prune", undefined, pruneArgs(old), "backup_plan_changed");
+    const current = await preview();
+    const latest = remote.names().sort().at(-1)!, point = objects.get(latest)!;
+    const block = blocks + JSON.parse(point.toString()).blocks[0], data = objects.get(block)!;
+    objects.set(block, randomBytes(data.length));
+    await src.call("prune", undefined, pruneArgs(current), "backup_cleanup_unsafe");
+    objects.set(block, data);
+    const index = JSON.parse(point.toString());
+    index.blocks[0] = generate();
+    objects.set(latest, Buffer.from(JSON.stringify(index)));
+    await src.call("prune", undefined, pruneArgs(current), "backup_file_changed");
+    objects.set(latest, point);
+    objects.set(points + "mystery.json", Buffer.from("{}"));
+    await src.call("space", undefined, [], "backup_cleanup_unsafe");
+    objects.delete(points + "mystery.json");
+    expect(state.deletes).toEqual([]);
+    state.ignoreDelete = true;
+    expect(await src.call("prune", undefined, pruneArgs(current))).toMatchObject({ removed_points: 0, incomplete: true });
+    expect(remote.names()).toHaveLength(3);
+    state.ignoreDelete = false;
+    state.failBlockDelete = true;
+    const failed = await src.call("prune", undefined, pruneArgs(await preview()));
+    expect(failed).toMatchObject({ removed_points: 2, incomplete: true });
+    expect(remote.names()).toEqual([latest]);
+    state.failBlockDelete = false;
+    const retry = await preview();
+    expect(retry.removable_points).toBe(0);
+    expect(retry.reclaimable_bytes).toBeGreaterThan(0);
+    const resumed = await src.call("prune", undefined, pruneArgs(retry));
+    expect(resumed).toEqual({ removed_points: 0, removed_bytes: retry.reclaimable_bytes, incomplete: false });
+    expect((await preview()).plan).toBeNull();
+    expect(readdirSync(src.dir).some(name => name.startsWith(".backup-cleanup-"))).toBe(false);
+  } finally { remote.close(); src.close(); }
+}, 45_000);
+
+test.skipIf(offline)("cleanup stops when another point reuses a block during removal and retires an empty receipt", async () => {
+  const remote = storage(false), src = desktop();
+  const { objects, state, target, names } = remote;
+  const preview = () => src.call("space", undefined, ["--keep", "1"]);
+  try {
+    await src.call("save", target);
+    const old = names()[0]!, manifest = objects.get(old)!;
+    src.edit("new note for the cleanup race");
+    await src.call("save");
+    const plan = await preview();
+    state.onBlockRead = () => {
+      if (names().length === 1) objects.set(old, manifest);
+    };
+    const partial = await src.call("prune", undefined, pruneArgs(plan));
+    expect(partial.incomplete).toBe(true);
+    expect(state.deletes).toEqual([old]);
+    for (const hash of JSON.parse(manifest.toString()).blocks) expect(objects.has(blocks + hash)).toBe(true);
+    state.onBlockRead = undefined;
+    state.loseFinalReply = true;
+    expect(await src.call("prune", undefined, pruneArgs(await preview()))).toMatchObject({ removed_points: 1, incomplete: true });
+    const hasReceipt = () => readdirSync(src.dir).some(name => name.startsWith(".backup-cleanup-"));
+    expect(hasReceipt()).toBe(true);
+    expect((await preview()).plan).toBeNull();
+    expect(hasReceipt()).toBe(false);
+  } finally { remote.close(); src.close(); }
+}, 45_000);
+
+test("local backup cleanup is limited to the configured library and verifies the remaining database", async () => {
+  const src = desktop(), dst = desktop(), parent = mkdtempSync(join(tmpdir(), "tacit-clean-"));
+  try {
+    const { path } = await src.call("save", undefined, ["--output", parent]);
+    writeFileSync(join(path, "points", ".DS_Store"), "unrelated");
+    src.edit("retained local synthetic note");
+    await src.call("save");
+    const preview = await src.call("space", undefined, ["--keep", "1"]);
+    expect(preview.removable_points).toBe(1);
+    const args = pruneArgs(preview);
+    await src.call("prune", undefined, args.concat(["--bundle", path]), "backup_bundle_invalid");
+    await src.call("prune", undefined, ["--keep", "0", "--plan", preview.plan], "backup_cleanup_unsafe");
+    const list = await src.call("points", undefined, ["--bundle", path]);
+    if (process.platform !== "win32") {
+      const index = join(path, "points", list[1].id + ".json");
+      const bytes = readFileSync(index);
+      const elsewhere = join(parent, "unrelated");
+      writeFileSync(elsewhere, bytes);
+      rmSync(index);
+      symlinkSync(elsewhere, index);
+      await src.call("prune", undefined, args, "backup_cleanup_unsafe");
+      expect(readFileSync(elsewhere).equals(bytes)).toBe(true);
+      rmSync(index);
+      writeFileSync(index, bytes);
+    }
+    expect(await src.call("prune", undefined, args)).toEqual({
+      removed_points: 1, removed_bytes: preview.reclaimable_bytes, incomplete: false,
+    });
+    const checked = await dst.call("verify", undefined, ["--bundle", parent, "--point", list[0].id, "--key-stdin"], undefined, src.key);
+    expect(checked.database.records).toBe(1);
+    expect(await src.call("points", undefined, ["--bundle", parent])).toHaveLength(1);
+  } finally { src.close(); dst.close(); rmSync(parent, { recursive: true, force: true }); }
+}, 45_000);
+
 function storage(s3: boolean) {
   const objects = new Map<string, Buffer>();
   const user = randomUUID(), password = generate();
   const auth = "Basic " + Buffer.from(user + ":" + password).toString("base64");
   const names = () => [...objects.keys()].filter(name => name.startsWith(points));
-  const state = { deny: false, full: false, redirect: false, redirectList: false, followed: false, requests: 0, uploads: 0, reads: 0 };
+  const state = { deny: false, full: false, redirect: false, redirectList: false, followed: false, requests: 0, uploads: 0,
+    reads: 0, deletes: [] as string[], failBlockDelete: false, ignoreDelete: false,
+    onBlockRead: undefined as ((name: string) => void) | undefined,
+    loseFinalReply: false };
   const base = s3 ? "/sample-library/" : "/dav/files/";
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
     state.requests++;
@@ -63,7 +304,7 @@ function storage(s3: boolean) {
       if (token && token !== "next+/=") return new Response(null, { status: 400 });
       const more = !token && names().length > 1;
       const page = token ? names().slice(1) : names().slice(0, 1);
-      const items = page.map(key => "<Contents><Key>" + key + "</Key><Size>1</Size></Contents>").join("");
+      const items = (token ? page : [points, ...page]).map(key => "<Contents><Key>" + key + "</Key><Size>1</Size></Contents>").join("");
       const cursor = more ? "<NextContinuationToken>next+/=</NextContinuationToken>" : "";
       return new Response("<ListBucketResult><IsTruncated>" + more + "</IsTruncated>" + items + cursor + "</ListBucketResult>");
     }
@@ -72,7 +313,19 @@ function storage(s3: boolean) {
     if (!s3 && req.method === "MKCOL") return new Response(null, { status: 201 });
     if (!s3 && req.method === "PROPFIND" && name === points && req.headers.get("Depth") === "1") {
       const items = names().map(key => "<D:response><D:href>" + base + key + "</D:href></D:response>").join("");
-      return new Response('<D:multistatus xmlns:D="DAV:">' + items + '</D:multistatus>', { status: 207 });
+      const collection = '<D:response><D:href>' + base + points.slice(0, -1) +
+        '</D:href><D:propstat><D:prop><D:owner><D:href>/users/owner/</D:href></D:owner></D:prop></D:propstat></D:response>';
+      return new Response('<D:multistatus xmlns:D="DAV:">' + collection + items + '</D:multistatus>', { status: 207 });
+    }
+    if (req.method === "DELETE") {
+      state.deletes.push(name);
+      if (state.failBlockDelete && name.startsWith(blocks)) return new Response(null, { status: 503 });
+      if (!state.ignoreDelete) objects.delete(name);
+      if (state.loseFinalReply && name.startsWith(blocks)) {
+        const referenced = new Set(names().flatMap(p => JSON.parse(objects.get(p)!.toString()).blocks.map((v: string) => blocks + v)));
+        if (![...objects.keys()].some(key => key.startsWith(blocks) && !referenced.has(key))) return new Response(null, { status: 503 });
+      }
+      return new Response(null, { status: 204 });
     }
     if (req.method === "PUT") {
       if (req.headers.get("If-None-Match") === "*" && objects.has(name)) return new Response(null, { status: 412 });
@@ -84,7 +337,10 @@ function storage(s3: boolean) {
       return new Response(null, { status: 201 });
     }
     const data = objects.get(name);
-    if (name.startsWith(blocks) && req.method === "GET") state.reads++;
+    if (name.startsWith(blocks) && req.method === "GET") {
+      state.reads++;
+      state.onBlockRead?.(name);
+    }
     const tag: Record<string, string> = data && s3 ? { ETag: '"' + createHash("sha256").update(data).digest("hex") + '"' } : {};
     return data ? new Response(new Uint8Array(data), { headers: { "Content-Length": String(data.length), ...tag } })
       : new Response(null, { status: 404 });
@@ -262,19 +518,21 @@ test.skipIf(offline)("a committed cut blocks the old cloud point even if the new
 
 // Inject only the synthetic recorder key into an isolated process. No keychain
 // access, profile modifications or plaintext temporary inputs on this machine.
-async function saveMedia(src: ReturnType<typeof desktop>, audioKey: Buffer, destination: string | CloudTarget, scope = "include") {
+async function saveMedia(src: ReturnType<typeof desktop>, audioKey: Buffer, destination: string | CloudTarget,
+  scope = "include", action: "save" | "space" | "estimate" = "save") {
   const script = [
-    'import { saveCloud, saveIncrementalBackup } from "./hub/src/incremental-backup.ts";',
-    'const {raw,dir,destination,scope}=await Bun.stdin.json();',
+    'import { saveCloud, saveIncrementalBackup, manageBackupSpace } from "./hub/src/incremental-backup.ts";',
+    'const {raw,dir,destination,scope,action}=await Bun.stdin.json();',
     'const source={audioKey:()=>Buffer.from(raw,"base64"),windows:false};',
+    'if (action !== "save") console.log(JSON.stringify(await manageBackupSpace(dir,action,1,undefined,source))); else {',
     'const state = typeof destination === "string" ? saveIncrementalBackup(dir,destination,false,new Date(),scope,source)',
     '  : await saveCloud(dir,destination,false,scope,source);',
     'if(state.error) throw Error(state.error);',
-    'console.log(JSON.stringify(state.last));',
+    'console.log(JSON.stringify(state.last)); }',
   ].join("\n");
   const child = Bun.spawn([process.execPath, "--no-env-file", "-e", script], {
     cwd: join(import.meta.dir, "../.."), env: src.env,
-    stdin: Buffer.from(JSON.stringify({ raw: audioKey.toString("base64"), dir: src.dir, destination, scope })),
+    stdin: Buffer.from(JSON.stringify({ raw: audioKey.toString("base64"), dir: src.dir, destination, scope, action })),
     stdout: "pipe", stderr: "pipe",
   });
   const [status, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
@@ -464,6 +722,40 @@ test.skipIf(process.platform !== "win32")("Windows DPAPI audio and per-record PN
   } finally { src.close(); dst.close(); rmSync(temp, { recursive: true, force: true }); }
 }, 60_000);
 
+test.skipIf(offline)("cleanup counts shared media once and verifies retained originals before removing old ones", async () => {
+  const src = desktop(), dst = desktop(), remote = storage(true);
+  const output = mkdtempSync(join(tmpdir(), "tacit-media-space-"));
+  try {
+    const f = syntheticMedia(src);
+    const run = (action: "save" | "space" | "estimate") => saveMedia(src, f.key, remote.target, "include", action);
+    const first = await run("estimate");
+    expect(remote.state.requests).toBe(0);
+    const start = await run("save");
+    expect(first.estimated_bytes).toBeGreaterThanOrEqual(start.written_bytes);
+    const original = [...remote.objects].find(([name, b]) => name.startsWith(blocks) && b.length === f.photo.length + 28)!;
+    const audio = [...remote.objects].find(([name, b]) => name.startsWith(blocks) && b.length === f.audio.length + 28)!;
+    rmSync(join(src.dir, "visual-frames", f.frame + ".frame"));
+    await run("save");
+    const preview = await run("space");
+    expect(preview.reclaimable_bytes).toBeGreaterThan(original[1].length);
+    expect(preview.estimated_bytes).toBeLessThan(first.estimated_bytes);
+    // The regular sealed-file CLI does not have our synthetic recorder key.
+    const unavailable = await src.call("space", undefined, ["--keep", "1"]);
+    expect(unavailable.estimated_bytes).toBeNull();
+    expect(unavailable.plan).toBe(preview.plan);
+    remote.objects.set(audio[0], randomBytes(audio[1].length));
+    await src.call("prune", undefined, pruneArgs(preview), "backup_cleanup_unsafe");
+    expect(remote.state.deletes).toHaveLength(0);
+    remote.objects.set(audio[0], audio[1]);
+    expect(await src.call("prune", undefined, pruneArgs(preview))).toMatchObject({ removed_points: 1, incomplete: false });
+    expect(remote.objects.has(original[0])).toBe(false);
+    expect(remote.objects.has(audio[0])).toBe(true);
+    const latest = (await dst.call("points", remote.target))[0].id;
+    const result = await dst.call("export-media", { ...remote.target, secret: src.key }, ["--point", latest, "--output", output]);
+    expect(readFileSync(join(result.folder, f.path, "mic-0001.aac")).equals(f.audio)).toBe(true);
+  } finally { remote.close(); src.close(); dst.close(); rmSync(output, { recursive: true, force: true }); }
+}, 45_000);
+
 test.skipIf(offline)("media extraction refuses an older point after a committed deletion, even with the new recovery material", async () => {
   const x = lab({ public: true });
   const src = desktop(x.dir, x.secret), dst = desktop(), remote = storage(false);
@@ -485,6 +777,14 @@ test.skipIf(offline)("media extraction refuses an older point after a committed 
     await extract(old, secret, "backup_cut_unverified");
     await extract(latest, src.key, "backup_cut_unverified");
     expect(readdirSync(output)).toEqual([]);
+    const authenticated = remote.objects.get(ledger)!;
+    const plan = await saveMedia(src, f.key, remote.target, "include", "space");
+    remote.objects.delete(ledger);
+    await src.call("prune", undefined, pruneArgs(plan), "backup_file_missing");
+    expect(remote.state.deletes).toHaveLength(0);
+    remote.objects.set(ledger, authenticated);
+    expect(await src.call("prune", undefined, pruneArgs(plan))).toMatchObject({ removed_points: 1, incomplete: false });
+    expect(remote.objects.get(ledger)).toBe(authenticated);
     const restored = await extract(latest, secret);
     expect(readFileSync(join(restored.folder, f.path, "mic-0001.aac")).equals(f.audio)).toBe(true);
     expect(dst.secrets.has("cut-fingerprint-1")).toBe(false);

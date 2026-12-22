@@ -52,18 +52,23 @@ internal class PhoneClip(val start: Long, val pcm: () -> ByteArray)
 private class Catalog(val raw: RemoteBytes, val epoch: String, val points: JSONArray)
 
 private fun JSONArray.rows() = (0 until length()).map { getJSONObject(it) }
-private fun JSONObject.point() = PhonePoint(getString("id").also { cloudCheck(identifier.matches(it)) },
+internal fun JSONObject.point() = PhonePoint(getString("id").also { cloudCheck(identifier.matches(it)) },
     getLong("time"), getInt("clips"), PhoneScope(getBoolean("private"), getBoolean("audio")))
 
 // Each phone has a separate namespace. Content IDs are keyed, never plain hashes
 // of speech. Device-local Keystore keys, pairing state and accounts stay outside it.
 internal class PhoneBackup(
-    private val remote: PhoneStorage, secret: String, private val active: () -> Unit = {},
+    private val storage: PhoneStorage?, secret: String, private val active: () -> Unit = {},
 ) : Closeable {
+    // The initial estimate has no credentials or network transport.
+    private val remote: PhoneStorage get() = storage ?: throw CloudFailure(CloudIssue.LOCAL)
+    var uploaded = 0L
+        private set
     private val root = decodeKey(secret)
     private val prefix = "tacit-phone-v1-" + hmac(root, "namespace").hexText().take(32) + "-"
     private val key = hmac(root, "tacit-phone-backup/v1/aes")
     private val head = prefix + "index"
+    val cleanupName = prefix + "cleanup"
     override fun close() { root.fill(0); key.fill(0) }
 
     private fun seal(name: String, plain: ByteArray): ByteArray {
@@ -93,15 +98,23 @@ internal class PhoneBackup(
         return Catalog(raw, data.getString("epoch"), data.getJSONArray("points"))
     }
 
+    private fun checkCatalog(prior: Catalog?) {
+        active()
+        val current = remote.read(head, INDEX + 28)
+        cloudCheck(if (prior == null) current == null else current?.bytes?.contentEquals(prior.raw.bytes) == true &&
+            current.tag == prior.raw.tag && current.version == prior.raw.version, CloudIssue.CHANGED)
+    }
+
     private fun publish(prior: Catalog?, epoch: String, points: JSONArray): Catalog {
         active()
         val data = JSONObject().put("v", 1).put("epoch", epoch).put("points", points).toString().toByteArray()
         cloudCheck(data.size <= INDEX, CloudIssue.FULL)
         val bytes = try { seal(head, data) } finally { data.fill(0) }
         // Some WebDAV servers do not return strong ETags. Recheck the exact previous object as well.
-        val current = remote.read(head, INDEX + 28)
-        cloudCheck(if (prior == null) current == null else current?.bytes?.contentEquals(prior.raw.bytes) == true, CloudIssue.CHANGED)
+        checkCatalog(prior)
+        active()
         remote.put(head, bytes, prior?.raw?.tag, prior == null)
+        uploaded += bytes.size
         val stored = remote.read(head, bytes.size)
         cloudCheck(stored?.bytes?.contentEquals(bytes) == true, CloudIssue.CHANGED)
         return Catalog(stored!!, epoch, points)
@@ -130,6 +143,7 @@ internal class PhoneBackup(
         }
         val encrypted = seal(name, plain)
         remote.put(name, encrypted)
+        uploaded += encrypted.size
         val stored = remote.read(name, encrypted.size)
         cloudCheck(stored?.bytes?.contentEquals(encrypted) == true)
         return ref.put("tag", stored!!.tag)
@@ -141,9 +155,8 @@ internal class PhoneBackup(
         return plain
     }
 
-    private fun manifest(id: String): JSONObject {
-        val bytes = remote.read(blockName("point", id), INDEX + 28)?.bytes ?: throw CloudFailure(CloudIssue.MISSING)
-        val plain = loadBlock("point", id, bytes)
+    private fun manifest(id: String, obj: RemoteBytes = readBlock("point", id)): JSONObject {
+        val plain = loadBlock("point", id, obj.bytes)
         return try { JSONObject(String(plain, Charsets.UTF_8)) } finally { plain.fill(0) }
     }
 
@@ -173,8 +186,20 @@ internal class PhoneBackup(
                 if (clip.has("tag")) tags[clip.getString("id")] = clip.getString("tag")
             }
         }
+        val points = buildPoints(catalog, scope, epoch, archive, recordings, now) { kind, bytes ->
+            saveBlock(kind, bytes, if (kind == "pcm") tags else emptyMap())
+        }
+        verify()
+        publish(catalog, epoch, points)
+        return points.getJSONObject(0).point()
+    }
+
+    private fun buildPoints(
+        catalog: Catalog?, scope: PhoneScope, epoch: String, archive: (OutputStream) -> Unit,
+        recordings: () -> List<PhoneClip>, now: Long, block: (String, ByteArray) -> JSONObject,
+    ): JSONArray {
         val text = JSONArray()
-        ChunkWriter { bytes -> text.put(saveBlock("text", bytes, emptyMap()).getString("id")) }.use(archive)
+        ChunkWriter { bytes -> text.put(block("text", bytes).getString("id")) }.use(archive)
         cloudCheck(text.length() > 0)
         val clips = JSONArray()
         if (scope.audio) for (clip in recordings()) {
@@ -182,20 +207,163 @@ internal class PhoneBackup(
             val pcm = clip.pcm()
             try {
                 cloudCheck(pcm.isNotEmpty() && pcm.size <= BLOCK && pcm.size % 2 == 0)
-                clips.put(saveBlock("pcm", pcm, tags).put("start", clip.start))
+                clips.put(block("pcm", pcm).put("start", clip.start))
             } finally { pcm.fill(0) }
         }
         val payload = JSONObject().put("v", 1).put("text", text).put("clips", clips).put("epoch", epoch)
             .toString().toByteArray()
         cloudCheck(payload.size <= INDEX, CloudIssue.FULL)
-        val ref = try { saveBlock("point", payload, emptyMap()) } finally { payload.fill(0) }
+        val ref = try { block("point", payload) } finally { payload.fill(0) }
         ref.remove("tag")
         ref.put("time", now).put("clips", clips.length()).put("private", scope.privateText).put("audio", scope.audio)
         val points = JSONArray().put(ref)
         catalog?.points?.rows()?.filterNot { it.getString("id") == ref.getString("id") }?.forEach(points::put)
+        return points
+    }
+
+    private fun readBlock(kind: String, id: String): RemoteBytes {
+        active()
+        return remote.read(blockName(kind, id), (if (kind == "point") INDEX else BLOCK) + 28)
+            ?: throw CloudFailure(CloudIssue.MISSING)
+    }
+
+    private fun inventory(catalog: Catalog, keep: Int, validate: Boolean): PhoneInventory {
+        fun info(obj: RemoteBytes): StoredBlock {
+            if (validate) cloudCheck(remote.canDelete(obj), CloudIssue.UNSUPPORTED)
+            return StoredBlock(obj.length, obj.tag, obj.version, if (validate) sha256(obj.bytes).hexText() else null)
+        }
+        val inventory = PhoneInventory()
+        inventory.scan(catalog.points, catalog.epoch, keep, ::blockName, { id ->
+            val obj = readBlock("point", id)
+            manifest(id, obj) to info(obj)
+        }) { kind, id ->
+            active()
+            val metadata = if (validate) null else remote.read(blockName(kind, id), 0, true)
+            if (metadata != null && metadata.length > 28) {
+                cloudCheck(metadata.length <= BLOCK + 28)
+                info(metadata)
+            } else {
+                val obj = readBlock(kind, id)
+                val plain = loadBlock(kind, id, obj.bytes)
+                try { cloudCheck(plain.isNotEmpty() && (kind != "pcm" || plain.size % 2 == 0)) }
+                finally { plain.fill(0) }
+                info(obj)
+            }
+        }
+        return inventory
+    }
+
+    // Simulate the same chunking and keyed IDs locally. Never probe storage with
+    // new content IDs or publish a revocation as a side effect of estimating.
+    fun estimate(
+        scope: PhoneScope, epoch: String, archive: (OutputStream) -> Unit,
+        recordings: () -> List<PhoneClip>, first: Boolean = false, now: Long = System.currentTimeMillis(),
+    ): BackupUsage {
+        val prior = if (first) null else readCatalog() ?: throw CloudFailure(CloudIssue.MISSING)
+        cloudCheck(prior == null || prior.epoch == epoch, CloudIssue.CHANGED)
+        val existing = prior?.let { inventory(it, Int.MAX_VALUE, false) } ?: PhoneInventory()
+        val pending = hashSetOf<String>()
+        var extra = 0L
+        val points = buildPoints(prior, scope, epoch, archive, recordings, now) { kind, bytes ->
+            val id = blockId(kind, bytes)
+            val name = blockName(kind, id)
+            val known = existing.blocks[name]
+            if (known == null && pending.add(name)) extra += bytes.size + 28
+            // New server-generated tags are unknown until upload.
+            JSONObject().put("id", id).put("tag", known?.tag ?: if (known == null) "0".repeat(34) else null)
+        }
+        val indexSize = JSONObject().put("v", 1).put("epoch", epoch).put("points", points).toString().toByteArray().size + 28
+        cloudCheck(indexSize <= INDEX + 28, CloudIssue.FULL)
+        val oldSize = prior?.raw?.bytes?.size ?: 0
+        if (!first) checkCatalog(prior)
+        return BackupUsage(prior?.points?.length() ?: 0, oldSize + existing.used,
+            extra + maxOf(0, indexSize - oldSize), extra + indexSize)
+    }
+
+    // The journal is private to this phone. Only reconsider an interrupted
+    // deletion after checking every reference in the current live catalogue.
+    private fun pending(inventory: PhoneInventory, receipt: ByteArray) {
+        cloudCheck(receipt.size <= INDEX + 28)
+        val plain = unlock(cleanupName, receipt)
+        val names = try { JSONArray(String(plain, Charsets.UTF_8)) } finally { plain.fill(0) }
+        repeat(names.length()) { i ->
+            active()
+            val name = names.getString(i)
+            if (name in inventory.blocks) return@repeat
+            val suffix = name.removePrefix(prefix)
+            val kind = suffix.substringBefore('-')
+            val id = suffix.substringAfter('-')
+            cloudCheck(kind in listOf("text", "point", "pcm") && name == blockName(kind, id))
+            val obj = remote.read(name, (if (kind == "point") INDEX else BLOCK) + 28) ?: return@repeat
+            cloudCheck(remote.canDelete(obj), CloudIssue.UNSUPPORTED)
+            loadBlock(kind, id, obj.bytes).fill(0)
+            val ref = StoredBlock(obj.length, obj.tag, obj.version, sha256(obj.bytes).hexText())
+            inventory.blocks[name] = ref
+            inventory.exclusive[name] = ref
+        }
+    }
+
+    private fun cleanupPlan(keep: Int, epoch: String, last: Long, receipt: ByteArray?): Triple<Catalog, PhoneInventory, CleanupPreview> {
+        cloudCheck(keep in keepRange)
+        val prior = readCatalog() ?: throw CloudFailure(CloudIssue.MISSING)
+        cloudCheck(prior.epoch == epoch && prior.points.optJSONObject(0)?.point()?.time == last, CloudIssue.CHANGED)
+        val count = (prior.points.length() - keep).coerceAtLeast(0)
+        if (count == 0 && receipt == null) return Triple(prior, PhoneInventory(), CleanupPreview(keep, 0, 0, ""))
+        cloudCheck(prior.raw.tag != null, CloudIssue.UNSUPPORTED)
+        val inventory = inventory(prior, keep, true)
+        if (receipt != null) pending(inventory, receipt)
+        checkCatalog(prior)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        digest.update(prior.raw.bytes)
+        digest.update("${prior.raw.tag}/${prior.raw.version}".toByteArray())
+        for ((name, obj) in inventory.blocks) {
+            digest.update("$name/${obj.tag}/${obj.version}/${obj.digest}".toByteArray())
+        }
+        return Triple(prior, inventory, CleanupPreview(keep, count,
+            inventory.exclusive.values.sumOf { it.length }, digest.digest().hexText()))
+    }
+
+    fun preview(keep: Int, epoch: String, last: Long, receipt: ByteArray? = null) = cleanupPlan(keep, epoch, last, receipt).third
+
+    fun cleanup(preview: CleanupPreview, epoch: String, last: Long, receipt: ByteArray? = null,
+                persist: (ByteArray) -> Unit = {}, verify: () -> Unit) {
+        val (prior, inventory, checked) = cleanupPlan(preview.keep, epoch, last, receipt)
+        cloudCheck(checked == preview && checked.reclaim > 0, CloudIssue.CHANGED)
+        val names = JSONArray(inventory.exclusive.keys.toList()).toString().toByteArray()
+        cloudCheck(names.size <= INDEX, CloudIssue.LOCAL)
+        try { persist(seal(cleanupName, names)) } finally { names.fill(0) }
         verify()
-        publish(catalog, epoch, points)
-        return ref.point()
+        // The only writer for this namespace is the original phone, under the
+        // worker mutex. A failed publication or readback must never start GC.
+        val current = if (checked.remove == 0) prior else {
+            val retained = JSONArray()
+            repeat(preview.keep) { retained.put(prior.points.getJSONObject(it)) }
+            publish(prior, epoch, retained)
+        }
+        try {
+            cloudCheck(current.raw.tag != null, CloudIssue.UNSUPPORTED)
+            fun unchanged(name: String, obj: StoredBlock) {
+                active()
+                val found = remote.read(name, 0, true) ?: throw CloudFailure(CloudIssue.MISSING)
+                cloudCheck(found.tag == obj.tag && found.version == obj.version, CloudIssue.CHANGED)
+            }
+            // A retained block may have disappeared while the index was being
+            // written. Leave all old objects intact if that happened.
+            for ((name, obj) in inventory.blocks) {
+                if (name !in inventory.exclusive) unchanged(name, obj)
+            }
+            for ((name, obj) in inventory.exclusive) {
+                unchanged(name, obj)
+                checkCatalog(current)
+                verify()
+                active()
+                remote.delete(name, checkNotNull(obj.tag), obj.version)
+                cloudCheck(remote.read(name, 0, true) == null, CloudIssue.CHANGED)
+            }
+            checkCatalog(current)
+            verify()
+        } catch (e: java.util.concurrent.CancellationException) { throw e }
+        catch (_: Exception) { throw CloudFailure(CloudIssue.PARTIAL) }
     }
 
     fun checkPoint(point: PhonePoint, localEpoch: () -> String): String {

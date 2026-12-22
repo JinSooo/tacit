@@ -2,10 +2,14 @@ package top.jinso.tacit.backup
 
 import android.content.Context
 import android.os.SystemClock
+import android.util.AtomicFile
+import java.io.File
+import java.io.FileNotFoundException
 import androidx.work.*
 import java.io.OutputStream
 import java.time.Instant
 import java.time.ZoneId
+import java.time.YearMonth
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
@@ -21,20 +25,29 @@ import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.audioClipId
 import top.jinso.tacit.data.PhoneArchiveChanged
 import top.jinso.tacit.data.PhoneImportResult
+import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.readPhoneArchive
 import top.jinso.tacit.data.writePhoneArchive
 
 internal class PhoneProfile(
     val account: CloudAccount, val key: String, val scope: PhoneScope = PhoneScope.All,
     val last: Long = 0, val clips: Int = 0, val issue: CloudIssue? = null,
+    private val month: String = "", private val uploaded: Long = 0,
 ) {
+    fun uploadedThisMonth() = if (month == YearMonth.now().toString()) uploaded else 0L
+
+    fun updated(bytes: Long, point: PhonePoint? = null, failure: CloudIssue? = null) =
+        PhoneProfile(account, key, point?.scope ?: scope, point?.time ?: last, point?.clips ?: clips,
+            failure, YearMonth.now().toString(), uploadedThisMonth() + bytes)
+
     fun json(): JSONObject = JSONObject().put("account", account.localJson()).put("key", key)
         .put("audio", scope.audio).put("private", scope.privateText).put("last", last)
-        .put("clips", clips).put("issue", issue?.name)
+        .put("clips", clips).put("issue", issue?.name).put("month", month).put("uploaded", uploaded)
     companion object {
         fun from(data: JSONObject) = PhoneProfile(CloudAccount.fromLocal(data.getJSONObject("account")),
             data.getString("key"), PhoneScope(data.getBoolean("private"), data.getBoolean("audio")),
-            data.getLong("last"), data.getInt("clips"), data.optString("issue").takeIf { it.isNotBlank() }?.let(CloudIssue::valueOf))
+            data.getLong("last"), data.getInt("clips"), data.optString("issue").takeIf { it.isNotBlank() }?.let(CloudIssue::valueOf),
+            data.optString("month"), data.optLong("uploaded"))
     }
 }
 
@@ -59,6 +72,7 @@ internal class PhoneBackupService(private val app: TacitApp) {
     }
 
     suspend fun stop() = exclusive {
+        profile()?.let { p -> PhoneBackup(null, p.key).use { journal(it).delete() } }
         vault.saveBackupProfile(null)
         PhoneBackupWorker.stop(app)
     }
@@ -68,8 +82,8 @@ internal class PhoneBackupService(private val app: TacitApp) {
         val p = request ?: old ?: return@exclusive null
         cloudCheck(old == null || old.key == p.key, CloudIssue.CHANGED)
         val store = HttpPhoneStorage(p.account)
+        val backup = PhoneBackup(store, p.key, active)
         try {
-            val backup = PhoneBackup(store, p.key, active)
             val point = backup.use {
                 val epoch = vault.backupEpoch()
                 val snapshot = vault.phoneExportSnapshot()
@@ -79,24 +93,82 @@ internal class PhoneBackupService(private val app: TacitApp) {
                     cloudCheck(vault.backupEpoch() == epoch, CloudIssue.CHANGED)
                 }
                 try {
-                    it.save(p.scope, epoch, archive = { out ->
-                        writePhoneArchive({ out }, {}, app.prefs.device, p.scope.privateText, ZoneId.systemDefault(),
-                            Instant.now(), { byDay -> vault.phoneExportRows(snapshot, byDay) }, active,
-                            { vault.verifyPhoneExport(snapshot) })
-                    }, recordings = { recordings() }, verify = check).also { check() }
+                    it.save(p.scope, epoch, archive = archive(snapshot, p.scope, active), recordings = { recordings() }, verify = check).also { check() }
                 } finally {
                     val latest = vault.backupEpoch()
                     if (epoch != latest) it.revokeStale(latest)
                 }
             }
-            vault.saveBackupProfile(PhoneProfile(p.account, p.key, p.scope, point.time, point.clips).json())
+            vault.saveBackupProfile((old ?: p).updated(backup.uploaded, point).json())
             PhoneBackupWorker.schedule(app)
             point
         } catch (e: CancellationException) { throw e }
         catch (error: Exception) {
-            if (old != null) vault.saveBackupProfile(PhoneProfile(old.account, old.key, old.scope,
-                old.last, old.clips, error.cloudIssue()).json())
+            if (old != null) vault.saveBackupProfile(old.updated(backup.uploaded, failure = error.cloudIssue()).json())
             throw error
+        }
+    }
+
+    private fun archive(snapshot: Vault.ExportSnapshot, scope: PhoneScope,
+                        active: () -> Unit): (OutputStream) -> Unit = { out ->
+        writePhoneArchive({ out }, {}, app.prefs.device, scope.privateText, ZoneId.systemDefault(),
+            Instant.now(), { byDay -> vault.phoneExportRows(snapshot, byDay) }, active,
+            { vault.verifyPhoneExport(snapshot) }, cloudSnapshot = true)
+    }
+
+    suspend fun estimate(p: PhoneProfile?) = exclusive { active ->
+        val saved = p?.let { configured(it) }
+        val epoch = vault.backupEpoch()
+        val snapshot = vault.phoneExportSnapshot()
+        PhoneBackup(saved?.let { HttpPhoneStorage(it.account) }, saved?.key ?: newPhoneBackupKey(), active).use {
+            val usage = it.estimate(PhoneScope.All, epoch, archive(snapshot, PhoneScope.All, active),
+                ::recordings, first = saved == null)
+            vault.verifyPhoneExport(snapshot)
+            cloudCheck(epoch == vault.backupEpoch(), CloudIssue.CHANGED)
+            usage
+        }
+    }
+
+    private fun configured(p: PhoneProfile): PhoneProfile {
+        val current = profile() ?: throw CloudFailure(CloudIssue.CHANGED)
+        cloudCheck(current.key == p.key && current.last == p.last, CloudIssue.CHANGED)
+        return current
+    }
+
+    private fun journal(backup: PhoneBackup) = AtomicFile(File(app.noBackupFilesDir, backup.cleanupName))
+    private fun receipt(file: AtomicFile) = try { file.readFully() } catch (_: FileNotFoundException) { null }
+
+    suspend fun preview(p: PhoneProfile, keep: Int) = exclusive { active ->
+        val saved = configured(p)
+        val epoch = vault.backupEpoch()
+        PhoneBackup(HttpPhoneStorage(saved.account), saved.key, active).use {
+            val file = journal(it)
+            val pending = receipt(file)
+            val result = it.preview(keep, epoch, saved.last, pending)
+            cloudCheck(epoch == vault.backupEpoch(), CloudIssue.CHANGED)
+            if (pending != null && result.reclaim == 0L) file.delete()
+            result
+        }
+    }
+
+    suspend fun cleanup(p: PhoneProfile, preview: CleanupPreview) = exclusive { active ->
+        val saved = configured(p)
+        val epoch = vault.backupEpoch()
+        PhoneBackup(HttpPhoneStorage(saved.account), saved.key, active).use {
+            val file = journal(it)
+            it.cleanup(preview, epoch, saved.last, receipt(file), persist = { data ->
+                val stream = file.startWrite()
+                try {
+                    stream.write(data)
+                    file.finishWrite(stream)
+                } catch (e: Exception) { file.failWrite(stream); throw e }
+                cloudCheck(file.readFully().contentEquals(data), CloudIssue.LOCAL)
+            }) {
+                active()
+                cloudCheck(epoch == vault.backupEpoch(), CloudIssue.CHANGED)
+            }
+            file.delete()
+            vault.saveBackupProfile(saved.updated(it.uploaded, failure = saved.issue).json())
         }
     }
 
@@ -159,7 +231,7 @@ class PhoneBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         Result.success()
     } catch (e: CancellationException) { throw e }
     catch (error: Exception) {
-        if (error.cloudIssue() in setOf(CloudIssue.OFFLINE, CloudIssue.BUSY, CloudIssue.CHANGED, CloudIssue.LOCAL))
+        if (error.cloudIssue() in setOf(CloudIssue.OFFLINE, CloudIssue.LIMITED, CloudIssue.BUSY, CloudIssue.CHANGED, CloudIssue.LOCAL))
             Result.retry() else Result.failure()
     }
 

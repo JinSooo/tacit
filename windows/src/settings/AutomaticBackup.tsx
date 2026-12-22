@@ -8,6 +8,7 @@ import { useResource } from "../useResource";
 import { settingsWords } from "../words";
 import { LinkRow, Message, Row, Section } from "./controls";
 import { CloudBackupDialog } from "./CloudBackupDialog";
+import { BackupEstimate, BackupSpace } from "./BackupSpace";
 import { KeyBackup } from "./KeyBackup";
 import { useSettings } from "./pages";
 import "../panel/welcome.css";
@@ -27,6 +28,12 @@ export function backupErrorText(code: unknown, lang: Lang): string {
       return l("云存储空间或上传额度不足。", "Storage or upload quota exceeded.");
     case "backup_cloud_network":
       return l("云存储连接中断，请重试。", "Storage connection interrupted. Try again.");
+    case "backup_not_configured":
+      return l("请先设置备份位置。", "Set a backup destination first.");
+    case "backup_plan_changed":
+      return l("备份或位置已有变化，请重新检查空间。", "The backups or destination changed. Check backup space again.");
+    case "backup_cleanup_unsafe":
+      return l("无法安全清理此处的备份。", "Tacit can’t safely clean up backups at this destination.");
     case "backup_cut_unverified":
       return l("无法核对已删除的片段。请选择最新备份，并粘贴首次删除片段后重新复制的完整密钥备份。", "Cannot verify deleted segments. Choose the latest restore point and paste the full key backup copied after your first deletion.");
     case "backup_key_invalid":
@@ -57,13 +64,13 @@ export function backupErrorText(code: unknown, lang: Lang): string {
 }
 
 
-const useBackupStatus = (revision = 0) => useResource("incremental-backup", api.incrementalBackupStatus, 30_000, native, revision).data;
+const useBackupStatus = (revision = 0) => useResource("incremental-backup", api.incrementalBackupStatus, 30_000, native, revision);
 
 /** The first line in settings: whether a copy exists, and what is wrong with it. */
 export function BackupLink() {
   const { lang, open } = useSettings();
   const { l } = settingsWords(lang);
-  const state = useBackupStatus();
+  const { data: state } = useBackupStatus();
   const last = state?.last && new Date(state.last.created_at);
   const value = state === undefined || state?.error ? undefined : !state ? l("未开启", "Off") : !last ? l("已开启", "On")
     : toDayKey(last) === toDayKey() ? formatTime(last.toISOString(), lang) : formatReadingDate(last, lang);
@@ -103,7 +110,7 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
   const [error, setError] = useState<string>();
   const [revision, refresh] = useState(0);
   const [connecting, connect] = useState(false);
-  const state = useBackupStatus(revision);
+  const { data: state, error: statusError } = useBackupStatus(revision);
   const media = state?.last?.media;
   const note = error ?? (state?.error && backupErrorText(state.error, lang));
 
@@ -150,6 +157,9 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
       {state && <button type="button" className="button" disabled={busy} onClick={() => void save(false)}>{l("立即备份", "Back up now")}</button>}
     </Row>
     {busy ? <Message>{l("正在备份…", "Backing up…")}</Message> : note && <Message attention>{note}</Message>}
+    {native && state === null && !statusError && <BackupEstimate lang={lang} errorText={backupErrorText} disabled={busy || connecting} />}
+    {native && state && !statusError && <BackupSpace key={`${state.cloud ?? false}:${state.path}:${revision}`}
+      lang={lang} path={state.path} disabled={busy || connecting} errorText={backupErrorText} />}
     {connecting && <CloudBackupDialog lang={lang} restoring={false} close={() => connect(false)} errorText={backupErrorText}
       submit={async config => {
         await api.saveIncrementalBackup(undefined, config);

@@ -135,4 +135,17 @@ class PhoneArchiveTest {
         }
         assertFalse(temp.root.resolve("records.zip").exists())
     }
+
+    @Test fun cloudArchiveIsStableAcrossBackupTimesAndStillImports() {
+        fun snapshot(at: Instant): ByteArray {
+            val output = java.io.ByteArrayOutputStream()
+            writePhoneArchive({ output }, {}, device, true, zone, at,
+                { fixtureRecords().map { row(it) }.asSequence() }, cloudSnapshot = true)
+            return output.toByteArray()
+        }
+        val bytes = snapshot(now)
+        assertArrayEquals(bytes, snapshot(now.plusSeconds(86400)))
+        val result = readPhoneArchive({ bytes.inputStream() }, temp.root, {}, insert = { true })
+        assertEquals(fixtureRecords().size, result.imported)
+    }
 }

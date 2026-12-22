@@ -1,0 +1,41 @@
+{
+  "presets": [
+    {
+      "id": "r2",
+      "provider": "s3",
+      "endpoint": "https://{account}.r2.cloudflarestorage.com",
+      "region": "auto",
+      "storageBytes": 10000000000,
+      "monthlyUploadBytes": 0
+    },
+    {
+      "id": "b2",
+      "provider": "s3",
+      "endpoint": "https://s3.{region}.backblazeb2.com",
+      "region": "{region}",
+      "storageBytes": 10000000000,
+      "monthlyUploadBytes": 0
+    },
+    {
+      "id": "infinicloud",
+      "provider": "webdav",
+      "endpoint": "",
+      "region": "",
+      "storageBytes": 20000000000,
+      "monthlyUploadBytes": 0
+    },
+    {
+      "id": "jianguoyun",
+      "provider": "webdav",
+      "endpoint": "https://dav.jianguoyun.com/dav/",
+      "region": "",
+      "storageBytes": 0,
+      "monthlyUploadBytes": 1000000000
+    }
+  ],
+  "retention": {
+    "defaultKeep": 3,
+    "minKeep": 1,
+    "maxKeep": 100000
+  }
+}

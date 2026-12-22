@@ -50,7 +50,7 @@ class CloudStorageTest {
     @Test fun bothProvidersRoundTripWithConditionalWritesAndRejectRedirectsAndOversizedDownloads() {
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val requests = AtomicInteger()
-        val heads = AtomicInteger()
+        val audioHeads = AtomicInteger()
         val data = ConcurrentHashMap<String, ByteArray>()
         val worker = thread(isDaemon = true) {
             while (!server.isClosed) {
@@ -63,7 +63,8 @@ class CloudStorageTest {
                     // Only the fixture's ASCII HTTP request line and header names use readLine.
                     @Suppress("DEPRECATION")
                     fun line() = checkNotNull(input.readLine())
-                    val (method, path) = line().split(' ')
+                    val (method, url) = line().split(' ')
+                    val path = url.substringBefore('?')
                     requests.incrementAndGet()
                     val headers = generateSequence { line().ifEmpty { null } }
                         .associate { it.substringBefore(':').lowercase() to it.substringAfter(':').trim() }
@@ -71,7 +72,7 @@ class CloudStorageTest {
                     val auth = headers["authorization"].orEmpty()
                     val basic = "Basic " + Base64.getEncoder().encodeToString(("fixture-user:" + accounts.first().password).toByteArray())
                     val valid = when {
-                        path.startsWith("/sample-library/") -> auth.startsWith("AWS4-HMAC-SHA256 Credential=fixture-user/") &&
+                        path.startsWith("/sample-library/") || path.startsWith("/b2-sample/") -> auth.startsWith("AWS4-HMAC-SHA256 Credential=fixture-user/") &&
                             "x-amz-date" in headers
                         path.startsWith("/dav/files/") -> auth == basic
                         else -> false
@@ -83,6 +84,7 @@ class CloudStorageTest {
                             append("HTTP/1.1 $status fixture\r\nConnection: close\r\n")
                             append("Content-Length: " + body.size + "\r\n")
                             if (status == 302) append("Location: /dav/files/untrusted\r\n")
+                            if (tag != null) append("x-amz-version-id: 4_zExample-01\r\n")
                             if (tag != null) append("ETag: $tag\r\n")
                             append("\r\n")
                         }
@@ -92,22 +94,35 @@ class CloudStorageTest {
                         !valid -> respond(403)
                         path.endsWith("/redirect") -> respond(302)
                         path.endsWith("/full") -> respond(507)
+                        path.startsWith("/b2-sample/") && method == "PUT" &&
+                            ("if-none-match" in headers || "if-match" in headers) -> respond(501)
                         method == "PUT" -> {
-                            if (headers["if-match"] != tag || (headers["if-none-match"] == "*" && old != null)) respond(412)
+                            if ((!path.startsWith("/b2-sample/") && headers["if-match"] != tag) ||
+                                (headers["if-none-match"] == "*" && old != null)) respond(412)
                             else {
                                 data[path] = bytes
                                 respond(if (old == null) 201 else 204)
                             }
                         }
                         old == null -> respond(404)
-                        method == "HEAD" -> { heads.incrementAndGet(); respond(200) }
+                        method == "DELETE" -> {
+                            if (if (path.startsWith("/b2-sample/")) url != "$path?versionId=4_zExample-01" || "if-match" in headers
+                                else headers["if-match"] != tag)
+                                respond(412)
+                            else { data.remove(path); respond(204) }
+                        }
+                        method == "HEAD" -> {
+                            if ("-pcm-" in path) audioHeads.incrementAndGet()
+                            respond(200)
+                        }
                         else -> respond(200, old)
                     }
                 }
             }
         }
         try {
-            for (account in accounts) {
+            val b2 = BackupPreset.B2.account("", "us-west-004", "b2-sample", "fixture-user", "test")
+            for (account in accounts + b2) {
                 val remote = HttpPhoneStorage(account) { url ->
                     URL("http://127.0.0.1:" + server.localPort + url.file).openConnection(Proxy.NO_PROXY) as HttpURLConnection
                 }
@@ -123,15 +138,28 @@ class CloudStorageTest {
                     assertEquals(first, client.points().last())
                     assertArrayEquals(text, client.restoreText(tmp.root, first, { "clean.zero" }) { it.readBytes() })
                 }
+                val name = "tacit-phone-v1-" + "a".repeat(32) + "-point-" + "b".repeat(64)
+                remote.put(name, text)
+                val stored = checkNotNull(remote.read(name, text.size))
+                assertThrows(CloudFailure::class.java) { remote.delete(name, "\"wrong\"", stored.version) }
+                if (account === b2) assertThrows(CloudFailure::class.java) { remote.delete(name, stored.tag!!, null) }
+                remote.delete(name, stored.tag!!, stored.version)
+                assertNull(remote.read(name, text.size))
                 val count = requests.get()
+                assertThrows(CloudFailure::class.java) { remote.delete("../outside", stored.tag, stored.version) }
+                assertThrows(CloudFailure::class.java) { remote.delete(name.substringBefore("-point-") + "-index", stored.tag, stored.version) }
+                assertEquals(count, requests.get())
                 assertEquals(CloudIssue.ADDRESS, assertThrows(CloudFailure::class.java) { remote.read("redirect", 10) }.issue)
                 assertEquals(count + 1, requests.get())
                 assertEquals(CloudIssue.FULL, assertThrows(CloudFailure::class.java) { remote.put("full", text) }.issue)
-                remote.put("example", text, create = true)
-                assertEquals(CloudIssue.CHANGED, assertThrows(CloudFailure::class.java) { remote.put("example", text, create = true) }.issue)
-                assertEquals(CloudIssue.INVALID, assertThrows(CloudFailure::class.java) { remote.read("example", text.size - 1) }.issue)
+                if (account === b2) assertEquals(CloudIssue.UNSUPPORTED, assertThrows(CloudFailure::class.java) {
+                    remote.put("other", text, create = true)
+                }.issue)
+                remote.put("example-index", text, create = true)
+                assertEquals(CloudIssue.CHANGED, assertThrows(CloudFailure::class.java) { remote.put("example-index", text, create = true) }.issue)
+                assertEquals(CloudIssue.INVALID, assertThrows(CloudFailure::class.java) { remote.read("example-index", text.size - 1) }.issue)
             }
-            assertEquals(2, heads.get())
+            assertEquals(3, audioHeads.get())
         } finally { server.close(); worker.join(5000) }
     }
 }

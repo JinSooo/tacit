@@ -1,6 +1,9 @@
 package top.jinso.tacit.ui
 
 import android.net.Uri
+import android.text.format.Formatter
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -19,9 +22,12 @@ import top.jinso.tacit.TacitApp
 import top.jinso.tacit.backup.*
 import top.jinso.tacit.ui.components.*
 
-private enum class CloudPage { HOME, CONNECT, RECOVER }
+private enum class CloudPage { HOME, CONNECT, RECOVER, CLEAN }
 
 private fun CloudIssue.messageId() = when (this) {
+    CloudIssue.LIMITED -> R.string.cloud_limited
+    CloudIssue.UNSUPPORTED -> R.string.cloud_unsupported
+    CloudIssue.PARTIAL -> R.string.cloud_partial
     CloudIssue.ADDRESS -> R.string.cloud_address
     CloudIssue.ACCESS -> R.string.cloud_access
     CloudIssue.FULL -> R.string.cloud_full
@@ -52,10 +58,14 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
     var key by remember { mutableStateOf("") }
     var points by remember { mutableStateOf<List<PhonePoint>?>(null) }
     var chosen by remember { mutableStateOf<PhonePoint?>(null) }
+    var usage by remember(saved) { mutableStateOf<BackupUsage?>(null) }
+    var preview by remember(saved) { mutableStateOf<CleanupPreview?>(null) }
     val profile = saved
 
     fun navigate(next: CloudPage) {
         page = next
+        usage = null
+        preview = null
         issue = null
         points = null
         chosen = null
@@ -112,6 +122,10 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
             notify(strings.text(R.string.cloud_audio_saved))
         }
     }
+    fun estimate(next: PhoneProfile?) = run(R.string.cloud_estimating) {
+        usage = null
+        usage = service.estimate(next)
+    }
     fun backup(next: PhoneProfile) = run(R.string.cloud_progress) {
         service.backUp(next)
         navigate(CloudPage.HOME)
@@ -154,15 +168,61 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
             GroupCard {
                 SettingsRow(strings.text(R.string.cloud_automatic), status = profile.account.base().host)
                 GroupDivider()
+                SettingsRow(strings.text(R.string.cloud_estimate), onClick = if (busy) null else ({ estimate(profile) }))
+                GroupDivider()
                 SettingsRow(strings.text(R.string.cloud_copy), onClick = if (busy) null else ({ copy(profile.key) }))
                 GroupDivider()
                 SettingsRow(strings.text(R.string.cloud_from), onClick = if (busy) null else ({ list(profile.account, profile.key) }))
             }
             GroupNote(strings.text(R.string.cloud_last, format.dateAndClock(profile.last, true), profile.clips))
+            CloudUsage(profile.account.preset, usage, profile.uploadedThisMonth())
             GroupNote(strings.text(R.string.cloud_contents, strings.text(R.string.cloud_now)))
             PrimaryButton(strings.text(R.string.cloud_now),
                 { backup(PhoneProfile(profile.account, profile.key)) }, enabled = !busy)
             TextAction(strings.text(R.string.cloud_stop), { stopping = true }, enabled = !busy)
+            Spacer(Modifier.height(8.dp))
+            TextAction(strings.text(R.string.cloud_clean), { navigate(CloudPage.CLEAN) }, !busy, tacitColors.attention)
+        }
+        page == CloudPage.CLEAN && profile != null -> {
+            var keep by remember { mutableStateOf(DEFAULT_KEEP.toString()) }
+            val n = keep.toIntOrNull()
+            GroupLabel(strings.text(R.string.cloud_clean))
+            OutlinedTextField(keep, { keep = it; preview = null; issue = null }, Modifier.fillMaxWidth(),
+                enabled = !busy, singleLine = true, label = { Text(strings.text(R.string.cloud_keep)) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            GroupNote(strings.text(R.string.cloud_check_note))
+            if (n == null || n !in keepRange) GroupNote(strings.text(R.string.cloud_range), color = tacitColors.attention)
+            else PrimaryButton(strings.text(R.string.cloud_preview), {
+                run(R.string.cloud_checking) { preview = service.preview(profile, n) }
+            }, !busy)
+            val plan = preview
+            if (plan != null && plan.reclaim == 0L) GroupNote(strings.text(R.string.cloud_nothing))
+            if (plan != null && plan.reclaim > 0) AlertDialog(
+                onDismissRequest = { preview = null },
+                title = { Text(if (plan.remove == 0) strings.text(R.string.cloud_remaining)
+                    else strings.text(R.string.cloud_confirm, plan.remove)) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val size = Formatter.formatFileSize(context, plan.reclaim)
+                        Text(if (plan.remove == 0) strings.text(R.string.cloud_leftovers, size)
+                            else strings.text(R.string.cloud_freed, plan.keep, size))
+                        Text(strings.text(R.string.cloud_risk))
+                    }
+                },
+                confirmButton = {
+                    TextAction(strings.text(if (plan.remove == 0) R.string.cloud_continue else R.string.cloud_delete), {
+                        preview = null
+                        run(R.string.cloud_cleaning) {
+                            service.cleanup(profile, plan)
+                            navigate(CloudPage.HOME)
+                            notify(if (plan.remove == 0) strings.text(R.string.cloud_resumed)
+                                else strings.text(R.string.cloud_cleaned, plan.remove))
+                        }
+                    }, color = tacitColors.attention)
+                },
+                dismissButton = { TextAction(strings.text(R.string.cancel), { preview = null }) },
+            )
+            TextAction(strings.text(R.string.cancel), { navigate(CloudPage.HOME) }, !busy)
         }
         page == CloudPage.RECOVER && points != null -> {
             val rows = points.orEmpty()
@@ -195,9 +255,9 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
         }
         else -> {
             val restore = page == CloudPage.RECOVER
-            CloudAccountForm(restore, busy, ::copy, { target, secret ->
+            CloudAccountForm(restore, busy, ::copy, usage, { estimate(null) }, { issue = null }, { issue = it }) { target, secret ->
                 if (restore) list(target, secret) else backup(PhoneProfile(target, secret))
-            })
+            }
             TextAction(strings.text(R.string.cancel), { navigate(CloudPage.HOME) }, !busy)
         }
     }
@@ -210,53 +270,123 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
 }
 
 @Composable
-private fun CloudAccountForm(
-    restore: Boolean, busy: Boolean,
-    copy: (String) -> Boolean, submit: (CloudAccount, String) -> Unit,
-) {
+private fun CloudUsage(preset: BackupPreset, usage: BackupUsage?, uploaded: Long) {
     val s = uiStrings()
-    var provider by remember { mutableStateOf(Provider.S3) }
-    var endpoint by remember(provider) { mutableStateOf("") }
-    var bucket by remember(provider) { mutableStateOf("") }
-    var region by remember(provider) { mutableStateOf("us-east-1") }
-    var user by remember(provider) { mutableStateOf("") }
-    var password by remember(provider) { mutableStateOf("") }
-    var key by remember { mutableStateOf("") }
-    val s3 = provider == Provider.S3
-    GroupLabel(s.text(R.string.cloud_location))
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        FilterChip(s3, { provider = Provider.S3 }, { Text("S3") }, enabled = !busy)
-        FilterChip(!s3, { provider = Provider.WEBDAV }, { Text("WebDAV") }, enabled = !busy)
+    val context = LocalContext.current
+    fun size(bytes: Long) = Formatter.formatFileSize(context, bytes)
+    if (usage != null) {
+        if (usage.versions > 0) GroupNote(s.text(R.string.cloud_used, usage.versions, size(usage.used)))
+        GroupNote(s.text(R.string.cloud_added, size(usage.added), size(usage.upload)))
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        CloudInput(s.text(if (s3) R.string.cloud_endpoint else R.string.cloud_dav), endpoint, busy) { endpoint = it }
-        if (s3) {
-            CloudInput(s.text(R.string.cloud_bucket), bucket, busy) { bucket = it }
-            CloudInput(s.text(R.string.cloud_region), region, busy) { region = it }
+    when {
+        preset.storageBytes > 0 -> GroupNote(s.text(R.string.cloud_reference, size(preset.storageBytes)))
+        preset.monthlyUploadBytes > 0 -> {
+            GroupNote(s.text(R.string.cloud_month, size(preset.monthlyUploadBytes)))
+            if (uploaded > 0) GroupNote(s.text(R.string.cloud_uploaded, size(uploaded)))
         }
-        CloudInput(if (s3) "Access Key ID" else s.text(R.string.cloud_username), user, busy) { user = it }
-        CloudInput(if (s3) "Secret Access Key" else s.text(R.string.cloud_password), password, busy, true) { password = it }
-        if (restore) CloudInput(s.text(R.string.cloud_key), key, busy, true) { key = it }
     }
-    GroupNote(s.text(if (restore) R.string.cloud_need_key else R.string.cloud_account_note))
-    if (!restore) {
-        GroupNote(s.text(R.string.cloud_contents, s.text(R.string.cloud_enable)))
-        GroupNote(s.text(R.string.cloud_key_note))
-        TextAction(s.text(R.string.cloud_copy), {
-            val next = key.ifEmpty { newPhoneBackupKey() }
-            if (copy(next)) key = next
-        }, !busy)
-    }
-    PrimaryButton(s.text(if (restore) R.string.cloud_points else R.string.cloud_enable), {
-        submit(CloudAccount(provider, endpoint.trim(), user.trim(), password, bucket.trim(), region.trim()), key.trim())
-    }, enabled = !busy && endpoint.isNotBlank() && user.isNotBlank() && password.isNotBlank() &&
-        key.isNotBlank() && (!s3 || bucket.isNotBlank() && region.isNotBlank()))
+    if (usage?.warn(preset, uploaded) == true) GroupNote(s.text(
+        if (preset.monthlyUploadBytes > 0) R.string.cloud_month_warning else R.string.cloud_warning),
+        color = tacitColors.attention)
 }
 
 @Composable
-private fun CloudInput(label: String, value: String, busy: Boolean, sensitive: Boolean = false, set: (String) -> Unit) {
+private fun CloudAccountForm(
+    restore: Boolean, busy: Boolean, copy: (String) -> Boolean, usage: BackupUsage?,
+    estimate: () -> Unit, reset: () -> Unit, failure: (CloudIssue) -> Unit, submit: (CloudAccount, String) -> Unit,
+) {
+    val s = uiStrings()
+    var preset by remember { mutableStateOf(BackupPreset.R2) }
+    var choosing by remember { mutableStateOf(false) }
+    fun label(p: BackupPreset) = when (p) {
+        BackupPreset.R2 -> "Cloudflare R2"
+        BackupPreset.B2 -> "Backblaze B2"
+        BackupPreset.INFINICLOUD -> "InfiniCLOUD"
+        BackupPreset.JIANGUOYUN -> s.text(R.string.cloud_jianguoyun)
+        BackupPreset.S3 -> s.text(R.string.cloud_custom_s3)
+        BackupPreset.WEBDAV -> s.text(R.string.cloud_custom_dav)
+    }
+    GroupCard {
+        SettingsRow(s.text(R.string.cloud_location), status = label(preset),
+            onClick = if (busy) null else ({ choosing = !choosing }), expanded = choosing)
+        if (choosing) BackupPreset.entries.filter { it != preset }.forEach { next ->
+            GroupDivider()
+            SettingsRow(label(next), onClick = if (busy) null else ({
+                reset()
+                preset = next
+                choosing = false
+            }))
+        }
+    }
+    if (!restore) {
+        CloudUsage(preset, usage, 0)
+        TextAction(s.text(R.string.cloud_estimate), estimate, !busy)
+    }
+    // Discard the entire form, including recovery material, even between two S3 presets.
+    key(preset, restore) {
+        var address by remember { mutableStateOf("") }
+        var bucket by remember { mutableStateOf("") }
+        var region by remember { mutableStateOf(if (preset == BackupPreset.S3) "us-east-1" else "") }
+        var user by remember { mutableStateOf("") }
+        var password by remember { mutableStateOf("") }
+        var secret by remember { mutableStateOf("") }
+        val s3 = preset.provider == Provider.S3
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (preset == BackupPreset.JIANGUOYUN) GroupNote(JIANGUOYUN_ROOT)
+            val location = when (preset) {
+                BackupPreset.R2 -> R.string.cloud_account_id
+                BackupPreset.B2 -> null
+                BackupPreset.JIANGUOYUN -> R.string.cloud_folder
+                BackupPreset.INFINICLOUD -> R.string.cloud_personal_dav
+                BackupPreset.S3 -> R.string.cloud_endpoint
+                BackupPreset.WEBDAV -> R.string.cloud_dav
+            }
+            if (location != null) CloudInput(s.text(location), address, busy,
+                folder = preset == BackupPreset.JIANGUOYUN) { reset(); address = it }
+            if (s3) {
+                CloudInput(s.text(R.string.cloud_bucket), bucket, busy) { reset(); bucket = it }
+                if (preset != BackupPreset.R2) CloudInput(s.text(R.string.cloud_region), region, busy) { reset(); region = it }
+            }
+            CloudInput(when (preset) {
+                BackupPreset.B2 -> "keyID"
+                else -> if (s3) "Access Key ID" else s.text(R.string.cloud_username)
+            }, user, busy) { reset(); user = it }
+            CloudInput(when (preset) {
+                BackupPreset.B2 -> "applicationKey"
+                else -> if (s3) "Secret Access Key" else s.text(R.string.cloud_password)
+            }, password, busy, true) { reset(); password = it }
+            if (restore) CloudInput(s.text(R.string.cloud_key), secret, busy, true) { reset(); secret = it }
+        }
+        GroupNote(s.text(if (restore) R.string.cloud_need_key else R.string.cloud_account_note))
+        if (!restore) {
+            GroupNote(s.text(R.string.cloud_contents, s.text(R.string.cloud_enable)))
+            GroupNote(s.text(R.string.cloud_key_note))
+            TextAction(s.text(R.string.cloud_copy), {
+                val next = secret.ifEmpty { newPhoneBackupKey() }
+                if (copy(next)) secret = next
+            }, !busy)
+        }
+        fun proceed() {
+            try {
+                submit(preset.account(address, region, bucket, user, password), secret.trim())
+            } catch (e: CloudFailure) { failure(e.issue) }
+        }
+        val ready = !busy && user.isNotBlank() && password.isNotBlank() && secret.isNotBlank() &&
+            (address.isNotBlank() || preset == BackupPreset.JIANGUOYUN || preset == BackupPreset.B2) &&
+            (!s3 || bucket.isNotBlank() && (region.isNotBlank() || preset == BackupPreset.R2))
+        PrimaryButton(s.text(if (restore) R.string.cloud_points else R.string.cloud_enable), { proceed() }, enabled = ready)
+    }
+}
+
+@Composable
+private fun CloudInput(
+    label: String, value: String, busy: Boolean, sensitive: Boolean = false, folder: Boolean = false, set: (String) -> Unit,
+) {
     OutlinedTextField(value, { set(it.take(2048)) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
         label = { Text(label) }, visualTransformation = if (sensitive) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = if (sensitive) KeyboardType.Password else KeyboardType.Ascii,
-            autoCorrectEnabled = false))
+        keyboardOptions = KeyboardOptions(keyboardType = when {
+            sensitive -> KeyboardType.Password
+            folder -> KeyboardType.Text
+            else -> KeyboardType.Ascii
+        }, autoCorrectEnabled = false))
 }

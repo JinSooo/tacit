@@ -15,7 +15,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 
-internal enum class CloudIssue { ADDRESS, ACCESS, FULL, OFFLINE, MISSING, INVALID, CHANGED, BUSY, LOCAL, OUTPUT }
+internal enum class CloudIssue { ADDRESS, ACCESS, FULL, OFFLINE, MISSING, INVALID, CHANGED, BUSY, LOCAL, OUTPUT, LIMITED, UNSUPPORTED, PARTIAL }
 internal class CloudFailure(val issue: CloudIssue) : IOException(issue.name)
 internal fun cloudCheck(ok: Boolean, issue: CloudIssue = CloudIssue.INVALID) {
     if (!ok) throw CloudFailure(issue)
@@ -40,6 +40,7 @@ internal enum class Provider { S3, WEBDAV }
 internal class CloudAccount(
     val provider: Provider, val endpoint: String, val user: String, val password: String,
     val bucket: String = "", val region: String = "",
+    val preset: BackupPreset = BackupPreset.valueOf(provider.name),
 ) {
     fun base(): URI {
         val uri = try { URI(endpoint) } catch (_: Exception) { throw CloudFailure(CloudIssue.ADDRESS) }
@@ -57,17 +58,18 @@ internal class CloudAccount(
     }
 
     fun localJson(): JSONObject = JSONObject().put("provider", provider.name).put("endpoint", endpoint)
-        .put("user", user).put("password", password).put("bucket", bucket).put("region", region)
+        .put("user", user).put("password", password).put("bucket", bucket).put("region", region).put("preset", preset.name)
 
     companion object {
         fun fromLocal(data: JSONObject) = CloudAccount(Provider.valueOf(data.getString("provider")), data.getString("endpoint"),
-            data.getString("user"), data.getString("password"), data.getString("bucket"), data.getString("region"))
+            data.getString("user"), data.getString("password"), data.getString("bucket"), data.getString("region"),
+            BackupPreset.valueOf(data.optString("preset", data.getString("provider"))))
     }
 }
 
 private val signingClock = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'", Locale.ROOT).withZone(ZoneOffset.UTC)
 
-// Path-style S3. Bucket names and the flat object names have no escaping or query parameters.
+// Path-style S3. Bucket names and the flat object names have no escaping. Only validated B2 version IDs may appear in a query.
 internal fun s3Headers(account: CloudAccount, uri: URI, method: String, body: ByteArray, now: Instant): Map<String, String> {
     val time = signingClock.format(now)
     val day = time.take(8)
@@ -75,7 +77,7 @@ internal fun s3Headers(account: CloudAccount, uri: URI, method: String, body: By
     val host = if (uri.port == 443) uri.host else uri.rawAuthority
     val hash = sha256(body).hexText()
     val signed = "host;x-amz-content-sha256;x-amz-date"
-    val canonical = "$method\n" + uri.rawPath + "\n\nhost:$host\nx-amz-content-sha256:$hash\nx-amz-date:$time\n\n$signed\n$hash"
+    val canonical = "$method\n" + uri.rawPath + "\n" + uri.rawQuery.orEmpty() + "\nhost:$host\nx-amz-content-sha256:$hash\nx-amz-date:$time\n\n$signed\n$hash"
     val toSign = "AWS4-HMAC-SHA256\n$time\n$scope\n" + sha256(canonical.toByteArray()).hexText()
     val signing = listOf(day, account.region, "s3", "aws4_request").fold(("AWS4" + account.password).toByteArray()) { key, part ->
         try { hmac(key, part) } finally { key.fill(0) }
@@ -85,8 +87,12 @@ internal fun s3Headers(account: CloudAccount, uri: URI, method: String, body: By
         "AWS4-HMAC-SHA256 Credential=" + account.user + "/$scope, SignedHeaders=$signed, Signature=$signature")
 }
 
-internal class RemoteBytes(val bytes: ByteArray, val tag: String? = null)
+internal class RemoteBytes(
+    val bytes: ByteArray, val tag: String? = null, val length: Long = bytes.size.toLong(), val version: String? = null,
+)
 internal interface PhoneStorage {
+    fun canDelete(obj: RemoteBytes) = obj.tag != null
+    fun delete(name: String, tag: String, version: String?)
     fun read(name: String, limit: Int, head: Boolean = false): RemoteBytes?
     fun put(name: String, bytes: ByteArray, priorTag: String? = null, create: Boolean = false)
 }
@@ -98,13 +104,40 @@ internal class HttpPhoneStorage(
     private val base = account.base()
     override fun read(name: String, limit: Int, head: Boolean) = request(if (head) "HEAD" else "GET", name, limit)
     override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean) {
-        request("PUT", name, 0, bytes, priorTag, create)
+        try { request("PUT", name, 0, bytes, priorTag, create) }
+        catch (e: CloudFailure) {
+            // Only this phone writes its private index. On an explicit rejection
+            // of conditional PUT, recheck the previous version before retrying.
+            if (!b2 || e.issue != CloudIssue.UNSUPPORTED || !name.endsWith("-index") || (!create && priorTag == null)) throw e
+            val prior = read(name, 0, true)
+            cloudCheck(if (create) prior == null else prior?.tag == priorTag, CloudIssue.CHANGED)
+            request("PUT", name, 0, bytes)
+        }
     }
 
+    override fun canDelete(obj: RemoteBytes) = obj.tag != null && (!b2 || obj.version != null)
+    override fun delete(name: String, tag: String, version: String?) {
+        cloudCheck(name.matches(Regex("tacit-phone-v1-[a-f0-9]{32}-(text|point|pcm)-[a-f0-9]{64}")))
+        cloudCheck(tag.matches(strongTag))
+        if (b2) {
+            cloudCheck(version != null && version.matches(versionId), CloudIssue.UNSUPPORTED)
+            val prior = read(name, 0, true)
+            cloudCheck(prior?.tag == tag && prior.version == version, CloudIssue.CHANGED)
+        }
+        request("DELETE", name, 0, priorTag = if (b2) null else tag, version = version)
+    }
+
+    private val strongTag = Regex("\"[!#-~]{1,192}\"")
+    private val b2 = account.provider == Provider.S3 && base.host.endsWith(".backblazeb2.com")
+    private val versionId = Regex("[A-Za-z0-9_-]{1,256}")
+
     private fun request(method: String, name: String, limit: Int, body: ByteArray? = null,
-                        priorTag: String? = null, create: Boolean = false): RemoteBytes? {
+                        priorTag: String? = null, create: Boolean = false, version: String? = null): RemoteBytes? {
         require(name.matches(Regex("[a-z0-9-]{1,160}")))
-        val uri = base.resolve(name)
+        val uri = if (method == "DELETE" && b2) {
+            cloudCheck(version != null && version.matches(versionId), CloudIssue.UNSUPPORTED)
+            base.resolve("$name?versionId=$version")
+        } else base.resolve(name)
         val c = open(uri.toURL())
         try {
             c.instanceFollowRedirects = false
@@ -122,24 +155,31 @@ internal class HttpPhoneStorage(
                 val auth = Base64.getEncoder().encodeToString((account.user + ":" + account.password).toByteArray())
                 c.setRequestProperty("Authorization", "Basic $auth")
             }
+            if (priorTag != null) c.setRequestProperty("If-Match", priorTag)
             if (body != null) {
                 c.doOutput = true
                 if (create) c.setRequestProperty("If-None-Match", "*")
-                if (priorTag != null) c.setRequestProperty("If-Match", priorTag)
                 c.setRequestProperty("Content-Type", "application/octet-stream")
                 c.setFixedLengthStreamingMode(body.size)
                 c.outputStream.use { it.write(body) }
             }
             when (val status = c.responseCode) {
-                404 -> if (body == null) return null else throw CloudFailure(CloudIssue.ADDRESS)
+                404 -> if (method in listOf("GET", "HEAD")) return null else throw CloudFailure(CloudIssue.ADDRESS)
+                429 -> throw CloudFailure(CloudIssue.LIMITED)
+                501 -> throw CloudFailure(CloudIssue.UNSUPPORTED)
                 401, 403 -> throw CloudFailure(CloudIssue.ACCESS)
                 412, 409 -> throw CloudFailure(CloudIssue.CHANGED)
                 507, 413 -> throw CloudFailure(CloudIssue.FULL)
                 in 300..399, 400, 405 -> throw CloudFailure(CloudIssue.ADDRESS)
-                else -> cloudCheck(if (method == "PUT") status in listOf(200,201,204) else status == 200, CloudIssue.OFFLINE)
+                else -> cloudCheck(when (method) {
+                    "PUT" -> status in listOf(200, 201, 204)
+                    "DELETE" -> status == 200 || status == 204
+                    else -> status == 200
+                }, CloudIssue.OFFLINE)
             }
-            val tag = c.getHeaderField("ETag")?.takeIf { it.matches(Regex("\"[!#-~]{1,192}\"")) }
-            if (method != "GET") return RemoteBytes(byteArrayOf(), tag)
+            val tag = c.getHeaderField("ETag")?.takeIf { it.matches(strongTag) }
+            val objectVersion = if (b2) c.getHeaderField("x-amz-version-id")?.takeIf { it.matches(versionId) } else null
+            if (method != "GET") return RemoteBytes(byteArrayOf(), tag, c.contentLengthLong, objectVersion)
             cloudCheck(c.contentLengthLong <= limit)
             val out = ByteArrayOutputStream()
             c.inputStream.use { stream ->
@@ -151,7 +191,7 @@ internal class HttpPhoneStorage(
                     out.write(buffer, 0, n)
                 }
             }
-            return RemoteBytes(out.toByteArray(), tag)
+            return RemoteBytes(out.toByteArray(), tag, version = objectVersion)
         } catch (error: CloudFailure) { throw error }
         catch (_: IOException) { throw CloudFailure(CloudIssue.OFFLINE) }
         finally { c.disconnect() }
