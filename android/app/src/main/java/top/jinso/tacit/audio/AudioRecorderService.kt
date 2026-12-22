@@ -51,13 +51,14 @@ class AudioRecorderService : Service() {
             }.getOrDefault(false)
         },
     ) else null
-    private val stopRequested = CountDownLatch(1)
+    @Volatile private var stopRequested: CountDownLatch? = null
     // A queued update must not repost the notification after the capture thread removes it.
     private val notificationLock = Any()
     private var notificationTitle = R.string.recording_notification_starting
     override fun onCreate() {
         super.onCreate()
         runtime = AudioRuntime.get(this)
+        runtime.stopMicrophone = ::stopCaptureInput
         if (Build.VERSION.SDK_INT >= 34) CallTrial.bind(this, runtime) {
             runtime.changed()
             updateNotification(force = true)
@@ -81,16 +82,27 @@ class AudioRecorderService : Service() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") {
+            val controller = AudioController(this)
+            controller.stop()
+            controller.stopWarning()?.let { warning ->
+                android.widget.Toast.makeText(this, AppLocale.strings(this).text(warning), android.widget.Toast.LENGTH_LONG).show()
+            }
             runtime.app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
-            AudioController(this).stop()
             stopSelf()
             return START_NOT_STICKY
         }
         val token = if (intent == null) resumeAfterRestart() else intent.getLongExtra("generation", -1)
         runtime.app.captureState.microphoneChanged()
-        if (!runtime.requested || token != runtime.generation || !runtime.allowed() ||
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            stopSelf(); return START_NOT_STICKY
+        if (!runtime.requested || token != runtime.generation) {
+            if (!runtime.requested) stopSelf()
+            return if (running && runtime.requested) START_STICKY else START_NOT_STICKY
+        }
+        val permission = microphoneGranted()
+        if (!runtime.allowed() || !permission) {
+            runtime.requested = false
+            if (!permission) runtime.report(R.string.recording_mic_revoked)
+            stopSelf()
+            return START_NOT_STICKY
         }
         if (running) return START_STICKY
         try {
@@ -99,9 +111,13 @@ class AudioRecorderService : Service() {
             if (Build.VERSION.SDK_INT >= 30) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } else startForeground(NOTIFICATION_ID, notification)
+            // The service may outlive its capture thread. Never reuse an already opened latch.
+            val stop = CountDownLatch(1)
+            stopRequested = stop
             running = true
-            Thread({ capture(token) }, "tacit-microphone").start()
+            Thread({ capture(token, stop) }, "tacit-microphone").start()
         } catch (e: Exception) {
+            running = false
             runtime.requested = false
             // A refused background restart is not the user's failure: opening Tacit resumes without a message.
             if (intent != null) runtime.report(R.string.recording_start_failed)
@@ -162,7 +178,7 @@ class AudioRecorderService : Service() {
 
     private fun captureWanted(token: Long) = running && runtime.requested && token == runtime.generation
 
-    private fun capture(token: Long) {
+    private fun capture(token: Long, stop: CountDownLatch) {
         fun wanted() = captureWanted(token) && runtime.allowed() && microphoneGranted()
         try {
             while (wanted()) {
@@ -179,14 +195,14 @@ class AudioRecorderService : Service() {
                             }
                             mainExecutor.execute { updateNotification() }
                         },
-                        waitForRetry = { stopRequested.await(it, TimeUnit.MILLISECONDS) },
+                        waitForRetry = { stop.await(it, TimeUnit.MILLISECONDS) },
                         handoff = microphoneHandoff,
                     ) { onSamples -> captureAttempt(token, onSamples) }
                     break
                 } catch (_: RecordingStorageFull) {
                     mainExecutor.execute { updateNotification() }
                     if (!awaitRecordingStorage(::wanted, { runtime.storageReady }) {
-                            stopRequested.await(500, TimeUnit.MILLISECONDS)
+                            stop.await(500, TimeUnit.MILLISECONDS)
                         }) {
                         break
                     }
@@ -272,8 +288,13 @@ class AudioRecorderService : Service() {
             synchronized(runtime.control) {
                 // A stop/pause may race the native start. Only a still-wanted, successful start persists intent.
                 if (!captureWanted(token) || !runtime.allowed() || !microphoneGranted()) return
-                if (!runtime.recording) {
-                    runtime.app.prefs.audioCaptureWanted = true
+                val intent = runtime.app.prefs.recordingIntent
+                if (!runtime.recording && !intent.wanted) {
+                    if (!intent.start()) {
+                        runtime.requested = false
+                        runtime.report(R.string.recording_start_failed)
+                        return
+                    }
                     runtime.app.captureState.sourceChanged()
                 }
                 runtime.message = null
@@ -391,11 +412,16 @@ class AudioRecorderService : Service() {
         synchronized(recorderLock) { runCatching { recorder?.stop() } }
     }
 
+    private fun stopCaptureInput() {
+        stopRequested?.countDown()
+        stopInput()
+    }
+
     override fun onDestroy() {
         running = false
+        runtime.stopMicrophone = null
+        stopCaptureInput()
         if (Build.VERSION.SDK_INT >= 34) CallTrial.unbind()
-        stopRequested.countDown()
-        stopInput()
         super.onDestroy()
     }
 }

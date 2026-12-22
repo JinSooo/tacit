@@ -183,7 +183,7 @@ import java.util.concurrent.CompletableFuture
         if (app.prefs.audioCaptureWanted && !audio.state().recording &&
             activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) owner?.lifecycle?.withResumed {
-            runCatching { app.prefs.setEnabled(AUDIO_SOURCE, true); audio.start(activity) }
+            runCatching { audio.resume(activity) }
             state = audio.state()
         }
     }
@@ -888,6 +888,9 @@ internal fun recordingNotice(
     microphoneBlocked: Boolean = false,
     expiring: ExpiringRecording? = null,
 ): RecordingNotice? = when {
+    !state.recording && state.stopWarning != null -> RecordingNotice.Problem(
+        strings.text(state.stopWarning), route = Sources.AUDIO.takeUnless { microphoneGranted }, start = microphoneGranted,
+    )
     !microphoneGranted && (wanted || state.recording) ->
         RecordingNotice.Problem(strings.text(R.string.microphone_ungranted), Sources.AUDIO)
     state.message == R.string.recording_storage_paused ->

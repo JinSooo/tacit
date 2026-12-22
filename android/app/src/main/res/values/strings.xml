@@ -291,6 +291,9 @@
     <string name="recording_save_failed">Couldn\'t save the recording. Check your storage and try again.</string>
     <string name="recording_speaker_playing">Recording is paused while audio plays through the phone speaker</string>
     <string name="recording_start_failed">Couldn\'t start recording. Try again later.</string>
+    <string name="recording_start_unconfirmed">Could not start recording or save the off setting. Recording may start after a restart.</string>
+    <string name="recording_stop_settings_failed">Recording stopped. The setting could not be saved. Recording will stay off.</string>
+    <string name="recording_stop_unconfirmed">Recording stopped. The setting could not be saved. Recording may resume after a restart.</string>
     <string name="recording_tail_failed">Couldn\'t save the last part of the recording</string>
     <string name="recordings_unavailable">Couldn\'t read recordings.</string>
     <string name="rejection_device">Device mismatch</string>

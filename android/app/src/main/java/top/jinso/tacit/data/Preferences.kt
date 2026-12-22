@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.UUID
+import top.jinso.tacit.audio.fsyncDirectory
 
 internal const val DEFAULT_AUDIO_RETENTION_DAYS = 7
 internal const val MAX_AUDIO_RETENTION_DAYS = 365
@@ -47,10 +48,19 @@ class Preferences(context: Context) {
 
     val device: String = prefs.getString("device", null) ?: ("android-" + UUID.randomUUID()).also { prefs.edit().putString("device", it).commit() }
     fun enabled(source: String): Boolean = prefs.getBoolean("enabled.$source", false)
+    internal val recordingIntent = RecordingIntent(
+        readWanted = { prefs.getBoolean("audioCaptureWanted", false) },
+        writeWanted = { prefs.edit().putBoolean("audioCaptureWanted", it).commit() },
+        directory = { context.noBackupFilesDir },
+        syncDirectory = ::fsyncDirectory,
+    )
     /** Whether the user requested ongoing microphone capture before a restart. */
     var audioCaptureWanted: Boolean
-        get() = prefs.getBoolean("audioCaptureWanted", false)
-        set(value) { check(prefs.edit().putBoolean("audioCaptureWanted", value).commit()) { "无法保存录音意图" } }
+        get() = recordingIntent.wanted
+        set(value) {
+            if (value) check(recordingIntent.start()) { "无法保存录音意图" }
+            else recordingIntent.stop {}
+        }
     internal var microphonePermissionKnown: Boolean
         get() = prefs.getBoolean("microphonePermissionKnown", false)
         set(value) { prefs.edit().putBoolean("microphonePermissionKnown", value).apply() }
