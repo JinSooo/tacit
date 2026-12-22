@@ -12,6 +12,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.33.1 (2026-12-22)
+
+- When you set up automatic backup or click “Back up now”, Tacit backs up text, including private records, along with saved recordings and screenshots. Everything is encrypted. Existing schedules keep their previous selection until a manual backup succeeds. Including media may increase cloud storage costs.
+- Manage screenshots in Settings › Sources › Screen and web. Choose how long to keep them, keep them indefinitely or clear local copies. The separate save switch is gone. Clearing screenshots leaves text records and existing backups intact.
+- “Full data backup” is now “Database backup”. It saves text and summary settings for migration. Use automatic backup to include recordings and screenshots.
+- If the first backup to a local folder is interrupted, the next automatic attempt still includes recordings and screenshots.
+
 ### 0.33.0 (2026-12-21)
 
 - In Settings › General › Automatic backup, save encrypted history to a local folder or your own S3 or WebDAV storage. Text includes private records. Recordings and key screenshots are separate options. Upgrading preserves your selection.
@@ -297,6 +304,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.29.1 (2026-12-22)
+
+- When you set up cloud backup or tap “Back up now”, Tacit encrypts and uploads text and saved recordings together, including private text and recordings of private conversations. Voiceprints stay on the phone.
+- Upgrading keeps your existing backup selection. After a successful manual backup, daily backups include the same content. This may increase data use and cloud storage costs.
+
 ### 0.29.0 (2026-12-21)
 
 - In Settings › Cloud backup, back up encrypted text directly to your own S3 or WebDAV storage. Private text and recordings are separate options. Recordings can include private conversations.
@@ -525,6 +537,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.7.1 (2026-12-22)
+
+- When you set up automatic backup or click “Back up now”, Tacit backs up text, including private records, along with saved recordings and screenshots. Everything is encrypted. Existing schedules keep their previous selection until a manual backup succeeds. Including media may increase cloud storage costs.
+- Manage screenshots in Settings › Sources › Screen and web. Choose how long to keep them, keep them indefinitely or clear local copies. The separate save switch is gone. Clearing screenshots leaves text records and existing backups intact.
+- “Full data backup” is now “Database backup”. It saves text and summary settings for migration. Use automatic backup to include recordings and screenshots.
+- If the first backup to a local folder is interrupted, the next automatic attempt still includes recordings and screenshots.
 
 ### 0.7.0 (2026-12-21)
 
