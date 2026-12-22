@@ -12,6 +12,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.36.0 (2026-12-22)
+
+- Open Settings › AI › AI processing to choose models for all four tasks. Image understanding can use the same Codex account or API connection as your summaries, or a model of its own.
+- Before sharing window screenshots, approve the selected model. Tacit checks it with a generated image first. Once it passes, image understanding runs automatically. Changing the model or service address requires fresh approval. If verification fails, your other tasks keep running.
+
 ### 0.35.0 (2026-12-22)
 
 - In Settings › AI › Image understanding, choose a summary model and reuse its saved key. You can now use OpenAI-compatible endpoints, including custom URLs, or the Anthropic API. Existing MiniMax settings are preserved.
@@ -554,6 +559,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.10.0 (2026-12-22)
+
+- Open Settings › AI › AI processing to choose models for all four tasks. Image understanding can use the same Codex account or API connection as your summaries, or a model of its own.
+- Before sharing window screenshots, approve the selected model. Tacit checks it with a generated image first. Once it passes, image understanding runs automatically. Changing the model or service address requires fresh approval. If verification fails, your other tasks keep running.
 
 ### 0.9.0 (2026-12-22)
 
