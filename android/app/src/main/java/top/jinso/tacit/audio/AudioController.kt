@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.core.Draft
+import top.jinso.tacit.data.RecordingStopResult
 import top.jinso.tacit.data.operationScope
 import java.time.Instant
 import java.util.concurrent.CompletableFuture
@@ -39,7 +40,11 @@ class AudioController internal constructor(
     constructor(context: Context) : this(lazy { AudioRuntime.get(context) })
 
     private val runtime by runtimeProvider
-    fun start(activity: Activity) {
+    fun start(activity: Activity) = start(activity, restoring = false)
+
+    internal fun resume(activity: Activity) = start(activity, restoring = true)
+
+    private fun start(activity: Activity, restoring: Boolean) {
         check(!activity.isFinishing && !activity.isDestroyed &&
             ((activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED)
                 ?: activity.hasWindowFocus())) { "请从可见页面启动录音" }
@@ -47,6 +52,7 @@ class AudioController internal constructor(
         check(runtime.allowed()) { "录音未开启" }
         // Never runtime.lock on main: the worker can hold it for seconds (the one-time index migration).
         synchronized(runtime.control) {
+            if (restoring && !runtime.app.prefs.audioCaptureWanted) return
             if (runtime.requested) return
             check(!runtime.recording) { "录音正在停止，请稍后重试" }
             runtime.requested = true
@@ -62,20 +68,37 @@ class AudioController internal constructor(
     fun stop(discardPending: Boolean = false) {
         val token = synchronized(runtime.control) {
             val token = runtime.generation
-            if (android.os.Build.VERSION.SDK_INT >= 34) CallTrial.stopAll()
-            if (!discardPending) {
-                runtime.app.prefs.audioCaptureWanted = false
-                runtime.app.captureState.sourceChanged()
-            }
             runtime.requested = false
             if (discardPending) runtime.newSession(discard = true)
             runtime.message = null
             runtime.processingProblem = null
             token
         }
-        runtime.finishStoragePause(token)
-        runtime.context.stopService(Intent(runtime.context, AudioRecorderService::class.java))
-        runtime.changed()
+        fun stopCapture() {
+            // Wake a blocking read or retry even if the main thread is about to wait on disk.
+            runtime.stopMicrophone?.invoke()
+            runtime.context.stopService(Intent(runtime.context, AudioRecorderService::class.java))
+            if (android.os.Build.VERSION.SDK_INT >= 34) CallTrial.stopAll()
+        }
+        try {
+            if (discardPending) stopCapture()
+            else {
+                runtime.app.prefs.recordingIntent.stop(::stopCapture)
+                clearRecordingResume(runtime.context)
+                runtime.app.captureState.sourceChanged()
+            }
+        } finally {
+            runtime.finishStoragePause(token)
+            runtime.changed()
+        }
+    }
+
+    internal fun stopWarning(): Int? = when (runtime.app.prefs.recordingIntent.stopResult) {
+        RecordingStopResult.SAVED -> null
+        RecordingStopResult.FENCED -> R.string.recording_stop_settings_failed
+        RecordingStopResult.FAILED -> R.string.recording_stop_unconfirmed
+        RecordingStopResult.START_FAILED -> R.string.recording_start_failed
+        RecordingStopResult.START_UNCONFIRMED -> R.string.recording_start_unconfirmed
     }
     /** Bumps whenever recordings, voices or status change; pages re-read on it instead of polling. */
     val changes: StateFlow<Long> get() = runtime.changes
@@ -87,7 +110,7 @@ class AudioController internal constructor(
         return AudioState(recording, modelsReady(), if (runtime.storagePaused) R.string.recording_storage_paused else recordingStatus(
             recording, runtime.silenced && !CallTrial.receiving, runtime.playingOut && !CallTrial.receiving,
             if (recording) runtime.processingProblem else runtime.message,
-        ), runtime.store.saveGaps.pending)
+        ), runtime.store.saveGaps.pending, stopWarning())
     }
     internal fun dismissSaveGaps(seen: List<AudioSaveGap>) = runtime.read {
         synchronized(runtime.lock) { runtime.store.saveGaps.dismiss(seen) }
@@ -773,6 +796,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
     /** Whether audio from this period was deleted by the user while it was still being captured or saved. */
     fun isForgotten(start: Long, end: Long) = pendingWrites.isForgotten(start, end)
+    @Volatile var stopMicrophone: (() -> Unit)? = null
     @Volatile var requested = false
     val changes = MutableStateFlow(0L)
     val manualTranscriptions = MutableStateFlow<Map<String, ManualTranscriptionStatus>>(emptyMap())

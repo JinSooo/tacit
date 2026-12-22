@@ -23,7 +23,7 @@ internal fun JSONObject.voiceprint(): Voiceprint {
 internal data class AudioRecordDeletion(val id: String, val sourceRef: String?)
 
 internal data class AudioState(val recording: Boolean, val modelsReady: Boolean, val message: Int?,
-    val saveGaps: List<AudioSaveGap> = emptyList())
+    val saveGaps: List<AudioSaveGap> = emptyList(), val stopWarning: Int? = null)
 data class AudioClip(val id: String, val start: Long, val durationMs: Long, val analyzed: Boolean,
     val conversationId: String? = null)
 data class AudioSpeaker(val id: String, val isMe: Boolean, val ignored: Boolean,
