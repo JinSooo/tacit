@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import AudioStore
 import Carbon
 import CollectorCore
@@ -302,17 +303,161 @@ struct VisionModel: Hashable, Identifiable, Sendable {
   }
 }
 
-/// Scheduling runs on captureQueue. One isolated, bounded job at a time.
+/// Capture has one slot for taking and checking an image, and one for the online job.
+struct VisualSchedule {
+  struct Frame {
+    let time: Date
+    let key: String
+    let options: VisualOptions
+    let pixels: [UInt8]
+  }
+
+  enum Outcome { case complete, failed, failedToSave, cancelled }
+
+  private var nextCapture = Date.distantPast
+  private var retryOnline = Date.distantPast
+  private var capturing = false
+  private var online = false
+  private var stableKey: String?
+  private var since = Date.distantPast
+  private var previous: Frame?
+  private var previousCaption: (key: String, text: String?)?
+
+  /// nil means skip, false means local only, true means the online slot is available.
+  mutating func begin(at time: Date, key: String, options: VisualOptions) -> Bool? {
+    guard options.save || options.cloud else {
+      previous = nil
+      previousCaption = nil
+      stableKey = nil
+      return nil
+    }
+    if stableKey != key { stableKey = key; since = time; return nil }
+    let send = options.cloud && !online && time >= retryOnline
+    guard !capturing, time.timeIntervalSince(since) >= 5, time >= nextCapture,
+          options.save || send else { return nil }
+    nextCapture = time.addingTimeInterval(15)
+    capturing = true
+    return send
+  }
+
+  func changed(_ frame: Frame) -> Bool {
+    guard let previous, previous.key == frame.key, previous.options == frame.options else { return true }
+    return VisualPolicy.changed(frame.pixels, previous.pixels)
+  }
+
+  mutating func finishCapture(saved: Frame? = nil) {
+    if let saved { previous = saved }
+    capturing = false
+  }
+
+  mutating func beginOnline(_ frame: Frame) {
+    // Reserve this frame for deduplication while the request owns its image.
+    previous = frame
+    online = true
+    capturing = false
+  }
+
+  func repeatsCaption(_ text: String, for key: String) -> Bool {
+    previousCaption?.key == key && previousCaption?.text == text
+  }
+
+  mutating func finishOnline(_ frame: Frame, at now: Date, outcome: Outcome, caption: String? = nil) {
+    if (outcome == .cancelled || outcome == .failedToSave), previous?.time == frame.time {
+      previous = nil
+    }
+    if outcome != .cancelled { previousCaption = (frame.key, caption) }
+    if outcome == .failed || outcome == .failedToSave { retryOnline = now.addingTimeInterval(120) }
+    online = false
+  }
+}
+
+/// Latch an observed interruption even if recording or consent returns before the request does.
+final class VisualAuthorization: @unchecked Sendable {
+  private let lock = NSLock()
+  private var valid = true
+  private var observations: [(NotificationCenter, NSObjectProtocol)] = []
+
+  init(defaults: UserDefaults, isCurrent: @escaping @Sendable () -> Bool, watchSession: Bool = true) {
+    let center = NotificationCenter.default
+    let observer = center.addObserver(forName: UserDefaults.didChangeNotification, object: defaults, queue: nil) {
+      [weak self] _ in
+      if !isCurrent() { self?.invalidate() }
+    }
+    observations.append((center, observer))
+    if watchSession {
+      let workspace = NSWorkspace.shared.notificationCenter
+      for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+                   NSWorkspace.sessionDidResignActiveNotification] {
+        let observer = workspace.addObserver(forName: name, object: nil, queue: nil) {
+          [weak self] _ in self?.invalidate()
+        }
+        observations.append((workspace, observer))
+      }
+      let distributed = DistributedNotificationCenter.default()
+      let lockObserver = distributed.addObserver(forName: .init("com.apple.screenIsLocked"), object: nil, queue: nil) {
+        [weak self] _ in self?.invalidate()
+      }
+      observations.append((distributed, lockObserver))
+    }
+  }
+
+  deinit { for (center, observer) in observations { center.removeObserver(observer) } }
+
+  var current: Bool { lock.withLock { valid } }
+
+  private func invalidate() { lock.withLock { valid = false } }
+}
+
 final class VisualCapture: @unchecked Sendable {
   private var lastSweep = Date.distantPast
-  private var next = Date.distantPast
-  private var previous: [UInt8] = []
-  private var previousKey = ""
-  private var previousDescription: String?
-  private var previousOptions: VisualOptions?
-  private var busy = false
-  private var stableKey = ""
-  private var since = Date()
+  private let lock = NSLock()
+  private var schedule = VisualSchedule()
+  func begin(at time: Date, key: String, options: VisualOptions) -> Bool? {
+    lock.withLock { schedule.begin(at: time, key: key, options: options) }
+  }
+
+  /// Called after capture, screening and encoding. Once a frame moves to the online
+  /// slot, the local path can proceed without waiting for its caption.
+  func deliver(_ sample: VisualSchedule.Frame, describe: (() async throws -> String?)?,
+               allowed: () -> Bool, publish: (String?) throws -> Bool, report: (Bool) -> Void,
+               now: () -> Date = { Date() }) async throws {
+    guard allowed() else { lock.withLock { schedule.finishCapture() }; return }
+    let options = sample.options
+    guard let describe else {
+      var saved: VisualSchedule.Frame?
+      defer { lock.withLock { schedule.finishCapture(saved: saved) } }
+      guard options.save, try publish(nil) else { return }
+      saved = sample
+      if !options.cloud { report(false) }
+      return
+    }
+
+    lock.withLock { schedule.beginOnline(sample) }
+    var outcome = VisualSchedule.Outcome.cancelled
+    var detail: String?
+    defer { lock.withLock { schedule.finishOnline(sample, at: now(), outcome: outcome, caption: detail) } }
+    var failed = false
+    do { detail = try await describe() }
+    catch is CancellationError {
+      // A window change during Codex startup cancels upload, not local retention.
+    } catch { failed = true }
+    guard allowed() else { return }
+    outcome = failed ? .failed : .complete
+    let caption = detail.flatMap { text in
+      options.save || !lock.withLock({ schedule.repeatsCaption(text, for: sample.key) }) ? text : nil
+    }
+    do {
+      if options.save || caption != nil {
+        guard try publish(caption) else { outcome = .cancelled; return }
+      }
+    } catch {
+      // A model failure still backs off if its local fallback also fails.
+      outcome = failed ? .failedToSave : .cancelled
+      throw error
+    }
+    report(failed)
+  }
+
   static let issue = "visualFrames.failed"
   func maintain(root: URL) {
     guard Date().timeIntervalSince(lastSweep) >= 3600 else { return }
@@ -333,30 +478,34 @@ final class VisualCapture: @unchecked Sendable {
 
   func consider(_ app: AppDelegate, pid: pid_t, observation o: Observation, frame: CGRect, exclusions: ScreenExclusions) {
     let options = VisualOptions()
-    guard options.save || options.cloud else {
-      previous = []; previousKey = ""; previousDescription = nil; stableKey = ""
+    guard let send = begin(at: o.time, key: o.key, options: options) else { return }
+    let root = app.config.dataDir
+    let model = send ? VisionModel.selected(root, options: options) : nil
+    guard options.save || model != nil,
+          app.ocr.granted, let route = try? app.config.hubRoute(), route.remote == nil,
+          let window = Self.front(pid), VisualPolicy.safe(o.key), VisualPolicy.safe(o.lines.joined(separator: "\n")) else {
+      lock.withLock { schedule.finishCapture() }
       return
     }
-    guard !busy else { return }
-    if stableKey != o.key { stableKey = o.key; since = o.time; return }
-    guard o.time.timeIntervalSince(since) >= 5, o.time >= next else { return }
-    next = o.time.addingTimeInterval(15)
-    guard app.ocr.granted, let route = try? app.config.hubRoute(), route.remote == nil,
-          let window = Self.front(pid), VisualPolicy.safe(o.key), VisualPolicy.safe(o.lines.joined(separator: "\n")) else { return }
-    busy = true
-    let root = app.config.dataDir
-    let old = previousKey == o.key && previousOptions == options ? previous : []
-    let oldText = previousKey == o.key ? previousDescription : nil
+    nonisolated(unsafe) let delegate = app
+    let authorization = VisualAuthorization(defaults: .standard) {
+      guard VisualOptions() == options else { return false }
+      // Recording controls change on the main thread. Other defaults writes can
+      // notify from a worker and must not read the delegate's main-thread state.
+      return !Thread.isMainThread || (delegate.pausedUntil == nil && delegate.enabled("screen"))
+    }
     Task.detached(priority: .utility) { [self] in
-      defer { app.captureQueue.async { self.busy = false } }
-      func allowed() -> Bool {
-        guard app.ocr.granted, VisualOptions() == options, app.screenExclusions.snapshot == exclusions,
-              (try? app.config.hubRoute()) == route, !app.switchWriteGate.isPaused,
-              !IsSecureEventInputEnabled(), WeChatAXElement.sessionIsActive else { return false }
-        return DispatchQueue.main.sync {
-          !app.paused && !app.isTerminating && app.enabled("screen")
-        }
+      var ownsCapture = true
+      defer { if ownsCapture { lock.withLock { schedule.finishCapture() } } }
+      func recording() -> Bool {
+        !app.isTerminating && !app.paused && app.enabled("screen") && authorization.current
       }
+      func policyAllows() -> Bool {
+        authorization.current && AXIsProcessTrusted() && app.ocr.granted && VisualOptions() == options &&
+          app.screenExclusions.snapshot == exclusions && (try? app.config.hubRoute()) == route &&
+          !app.switchWriteGate.isPaused && !IsSecureEventInputEnabled() && WeChatAXElement.sessionIsActive
+      }
+      func allowed() -> Bool { policyAllows() && DispatchQueue.main.sync { recording() } }
       do {
         guard allowed(), let (image,rect) = try await app.ocr.capture(pid: pid, frame: frame, requiredWindow: window,
           windowRank: { title in
@@ -370,7 +519,8 @@ final class VisualCapture: @unchecked Sendable {
           c.draw(image, in: CGRect(x: 0,y: 0,width: 96,height: 64))
           return true
         }
-        guard drawn, VisualPolicy.changed(thumb, old) else { return }
+        let sample = VisualSchedule.Frame(time: o.time, key: o.key, options: options, pixels: thumb)
+        guard drawn, lock.withLock({ schedule.changed(sample) }) else { return }
         let lines = try OCRReader.lines(in: image, size: rect.size)
         let codes = VNDetectBarcodesRequest()
         try VNImageRequestHandler(cgImage: image).perform([codes])
@@ -378,48 +528,46 @@ final class VisualCapture: @unchecked Sendable {
               VisualPolicy.safe(lines.map(\.text).joined(separator: "\n")), allowed(),
               let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.78]),
               jpeg.count <= 5_000_000 else { return }
-        var detail: String?
-        var failed = false
-        if let model = VisionModel.selected(root, options: options) {
-          do {
-            detail = VisualPolicy.description(try await model.send(jpeg, root: root, probe: false,
-              allowed: { allowed() && (model.provider != "codex-cli" || Self.front(pid) == window) }))
-          } catch is CancellationError {
-            // A window change during Codex startup cancels upload, not local retention.
+        func publish(_ detail: String?) throws -> Bool {
+          guard allowed() else { return false }
+          let clock = LocalTime.iso(o.time).dropFirst(11).prefix(8)
+          let label = detail.map { L10n.text(zh: "画面推测 · ", en: "Visual inference · ") + $0 }
+            ?? (L10n.text(zh: "窗口截图", en: "Window screenshot") + " " + clock)
+          let record = Record(device: app.config.device, source: "mac.screen", kind: "event", start: o.time,
+            context: RecordContext(app: o.bundleID, window: o.window, extra: ["visual_frame": .integer(1)]),
+            title: o.appName + " · " + label, body: "", capture: Capture(method: detail == nil ? "ocr" : "api"))
+          try app.switchWriteGate.begin()
+          var queued = false
+          defer { if !queued { app.switchWriteGate.end() } }
+          guard allowed() else { return false }
+          let vault = FrameVault(root: root)
+          if options.save { try vault.write(jpeg, id: record.id) }
+          queued = DispatchQueue.main.sync {
+            guard recording(), policyAllows() else { return false }
+            app.hub.enqueue([record]) { persisted in
+              defer { app.switchWriteGate.end() }
+              if options.save && !persisted.contains(record.id) {
+                try? vault.remove(record.id)
+                UserDefaults.standard.set(true, forKey: Self.issue)
+              }
+            }
+            return true
           }
-          catch { failed = true }
+          if !queued, options.save { try vault.remove(record.id) }
+          return queued
         }
-        guard allowed() else { return }
-        let current = thumb, description = detail, identity = o.key, backoff = failed
-        app.captureQueue.async {
-          self.previous = current
-          self.previousKey = identity
-          self.previousOptions = options
-          self.previousDescription = description
-          if backoff { self.next = Date().addingTimeInterval(120) }
-        }
-        UserDefaults.standard.set(failed, forKey: Self.issue)
-        guard options.save || (detail != nil && detail != oldText) else { return }
-        let clock = LocalTime.iso(o.time).dropFirst(11).prefix(8)
-        let label = detail.map { L10n.text(zh: "画面推测 · ", en: "Visual inference · ") + $0 }
-          ?? (L10n.text(zh: "窗口截图", en: "Window screenshot") + " " + clock)
-        let record = Record(device: app.config.device, source: "mac.screen", kind: "event", start: o.time,
-          context: RecordContext(app: o.bundleID, window: o.window, extra: ["visual_frame": .integer(1)]),
-          title: o.appName + " · " + label, body: "", capture: Capture(method: detail == nil ? "ocr" : "api"))
-        try app.switchWriteGate.begin()
-        guard allowed() else { app.switchWriteGate.end(); return }
-        let vault = FrameVault(root: root)
-        if options.save {
-          do { try vault.write(jpeg, id: record.id) }
-          catch { app.switchWriteGate.end(); throw error }
-        }
-        app.hub.enqueue([record]) { persisted in
-          defer { app.switchWriteGate.end() }
-          if options.save && !persisted.contains(record.id) {
-            try? vault.remove(record.id)
-            UserDefaults.standard.set(true, forKey: Self.issue)
+
+        let describe: (() async throws -> String?)? = model.map { model in
+          {
+            let text = try await model.send(jpeg, root: root, probe: false,
+              allowed: { allowed() && (model.provider != "codex-cli" || Self.front(pid) == window) })
+            guard VisionModel.selected(root, options: options) == model else { throw CancellationError() }
+            return VisualPolicy.description(text)
           }
         }
+        ownsCapture = false
+        try await deliver(sample, describe: describe, allowed: allowed, publish: publish,
+                          report: { UserDefaults.standard.set($0, forKey: Self.issue) })
       } catch { UserDefaults.standard.set(true, forKey: Self.issue) }
     }
   }
