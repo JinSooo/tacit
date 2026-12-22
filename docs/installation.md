@@ -18,7 +18,7 @@ To install the app, follow the [Mac](trial-guide.md), [Windows](windows.md), or 
 | `Contents/Resources/runtime/` | A snapshot of the Background service, summary jobs, built-in Sources, and Web view |
 | `Contents/Resources/uninstall.sh` | Uninstaller |
 
-The Mac uninstaller keeps local data and Keychain keys by default. In the development build, it warns that some keys may remain only if you confirm deletion of local data and it encounters an error deleting Keychain items. If you see that warning, open Keychain Access and check the database and audio keys under `tacit` and `record-anything`.
+The Mac uninstaller keeps local data and Keychain keys by default. Starting with Mac 0.36.1, it warns that some keys may remain only if you confirm deletion of local data and it encounters an error deleting Keychain items. If you see that warning, open Keychain Access and check the database and audio keys under `tacit` and `record-anything`.
 
 ## First launch and upgrades
 

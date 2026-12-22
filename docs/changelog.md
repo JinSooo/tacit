@@ -12,6 +12,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.36.1 (2026-12-22)
+
+- When you resume capture or re-read history, Tacit skips AI messages and browser visits from pauses saved since this update. It cannot reconstruct pauses that older versions never saved.
+- Find a corrected transcript by the date and source of the original recording, even if you made the correction later. Search marks older versions and leaves the day’s overview out of results limited to a narrower time range.
+- If image understanding slows down or waits to retry, Tacit keeps saving the screenshots you’ve allowed it to store locally. Summaries retry sooner after a model becomes available again.
+- If you choose to delete local data when uninstalling Tacit and some keys can’t be removed, the uninstaller now tells you what to check in Keychain Access.
+
 ### 0.36.0 (2026-12-22)
 
 - Open Settings › AI › AI processing to choose models for all four tasks. Image understanding can use the same Codex account or API connection as your summaries, or a model of its own.
@@ -320,6 +327,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.31.0 (2026-12-22)
+
+- Stopping recording now releases the microphone even if Tacit can’t save the setting. If it can’t save the backup stop marker either, you’ll see a warning that recording may resume after a restart.
+- After a cloud restore, passages you withdrew stay out of summaries. Edits rejected because of a version conflict and later edits based on them stay as drafts on the phone.
+- Before switching phones, update both phones to 0.31.0 or later and make a new backup on the old phone. Older apps can’t read the new backups. You can still restore older backups, but any status they never saved can’t be recovered.
+- If deleting a record retires the previous restore point and the next backup fails, Tacit tells you there’s no backup to restore. Make a new backup on the original phone before switching devices.
+
 ### 0.30.0 (2026-12-22)
 
 - Choose Cloudflare R2, Backblaze B2, InfiniCLOUD or Jianguoyun when backing up or restoring data. You can still enter a custom S3 or WebDAV address.
@@ -559,6 +573,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.10.1 (2026-12-22)
+
+- When you resume capture or re-read history, Tacit skips AI messages and browser visits from newly saved pauses. If you see **Recording status not saved**, choose **Retry saving** before restarting. Otherwise, Tacit may import activity from that pause.
+- Find a corrected transcript by the date and source of the original recording, even if you made the correction later. Search marks older versions and leaves the day’s overview out of results limited to a narrower time range.
+- If image understanding slows down or waits to retry, Tacit keeps saving the screenshots you’ve allowed it to store locally. Summaries retry sooner after a model becomes available again.
 
 ### 0.10.0 (2026-12-22)
 
