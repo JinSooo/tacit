@@ -18,8 +18,8 @@ android {
         applicationId = "top.jinso.tacit"
         minSdk = 28
         targetSdk = 35
-        versionCode = 58
-        versionName = "0.29.0"
+        versionCode = 59
+        versionName = "0.29.1"
         ndk { abiFilters += "arm64-v8a" }
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, native, type BackupScope, type BackupPoint, type CloudBackup, type HistoryBackupKeyFormat } from "../api";
+import { api, native, type BackupPoint, type CloudBackup, type HistoryBackupKeyFormat } from "../api";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { formatTime, type Lang } from "../i18n";
 import { EnsoMark } from "../ui/EnsoMark";
@@ -18,7 +18,7 @@ export function backupErrorText(code: unknown, lang: Lang): string {
     case "backup_media_missing":
       return l("这个恢复点没有录音或截图，请选择其他恢复点。", "This restore point has no recordings or screenshots. Choose another point.");
     case "backup_media_unavailable":
-      return l("无法核对本机录音或截图。请稍后重试，或先单独备份文字。", "Couldn’t verify local recordings or screenshots. Try again later or back up text only.");
+      return l("无法读取本机录音或截图，请稍后再试。", "Couldn’t read local recordings or screenshots. Try again later.");
     case "backup_cloud_config":
       return l("请检查 HTTPS 地址、存储桶或文件夹。", "Check the HTTPS endpoint and bucket or folder.");
     case "backup_cloud_access":
@@ -104,13 +104,6 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
   const [revision, refresh] = useState(0);
   const [connecting, connect] = useState(false);
   const state = useBackupStatus(revision);
-  const [draft, setDraft] = useState<BackupScope>();
-  const saved = state?.media_scope ?? (state?.include_media ? "include" : "exclude");
-  const scope = draft ?? saved;
-  const audio = scope === "include" || scope === "audio";
-  const frames = scope === "include" || scope === "frames";
-  const select = (a: boolean, f: boolean) => setDraft(a ? f ? "include" : "audio" : f ? "frames" : "exclude");
-  const changed = scope !== saved;
   const media = state?.last?.media;
   const note = error ?? (state?.error && backupErrorText(state.error, lang));
 
@@ -121,8 +114,7 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
     try {
       const parent = choose ? await api.pickBackupDestination() : undefined;
       if (choose && !parent) return;
-      await api.saveIncrementalBackup(parent ?? undefined, undefined, scope);
-      setDraft(undefined);
+      await api.saveIncrementalBackup(parent ?? undefined);
       if (!state) started();
     } catch (failure) {
       setError(backupErrorText(failure, lang));
@@ -135,7 +127,7 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
   async function disconnect() {
     setBusy(true);
     setError(undefined);
-    try { await api.disconnectCloudBackup(); setDraft(undefined); }
+    try { await api.disconnectCloudBackup(); }
     catch (err) { setError(backupErrorText(err, lang)); }
     finally { setBusy(false); refresh(n => n + 1); }
   }
@@ -143,30 +135,24 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
   const records = state?.last?.records.toLocaleString(lang === "zh" ? "zh-CN" : "en-US");
   return <>
     <Row title={l("自动备份", "Automatic backup")} detail={<>
-      {l("每天自动加密备份，保留历史版本。", "Tacit encrypts your daily backups and keeps previous versions.")}
+      {l("选好位置或点「立即备份」时，文字、录音和截图会一起加密备份，包括私密记录。成功后每天按此范围备份。",
+          "When you choose a destination or click “Back up now”, Tacit encrypts and backs up text, recordings and screenshots, including private records. Once this succeeds, daily backups include the same items.")}
       {state && <div className="row-path" title={state.path}>{state.path}</div>}
-      {state?.last && <div>{l(`最近一次备份于 ${formatDateTime(state.last.created_at, lang)}，保存了 ${records} 条记录。`,
+      {state?.last && <div>{l(`上次备份于 ${formatDateTime(state.last.created_at, lang)}，共 ${records} 条记录。`,
         `The last backup saved ${records} ${state.last.records === 1 ? "record" : "records"} on ${formatDateTime(state.last.created_at, lang)}.`)}</div>}
-      {media && <div>{l(`含 ${media.recordings} 段录音、${media.frames} 张关键截图。`,
-        `Includes ${media.recordings} recordings and ${media.frames} key screenshots.`)}</div>}
-      {!!media?.pending && <div>{l(`另有 ${media.pending} 段录音未完整备份，下次重试。`, `${media.pending} incomplete recordings will be retried.`)}</div>}
+      {media && <div>{l(`含 ${media.recordings} 段录音、${media.frames} 张截图。`,
+        `Includes ${media.recordings} recordings and ${media.frames} screenshots.`)}</div>}
+      {!!media?.pending && <div>{l(`还有 ${media.pending} 段录音未备份完整，下次会自动重试。`, `${media.pending} incomplete recordings will be retried.`)}</div>}
     </>}>
       <button type="button" className="button" disabled={!native || busy} onClick={() => void save(true)}>{l("本地文件夹…", "Local folder…")}</button>
       <button type="button" className="button" disabled={!native || busy} onClick={() => connect(true)}>S3 / WebDAV…</button>
       {state?.cloud && <button type="button" className="text-button" disabled={busy} onClick={() => void disconnect()}>{l("停止云备份", "Stop cloud backups")}</button>}
-      {state && <button type="button" className="button" disabled={busy} onClick={() => void save(false)}>{changed ? l("应用并备份", "Apply and back up") : l("备份", "Back up")}</button>}
-    </Row>
-    <Row title={l("备份范围", "Back up")} detail={l("每次都备份文字，包括私密记录。清理本机或取消勾选不会删除已有备份。", "Text, including private records, is always backed up. Clearing space or unchecking an option keeps existing backups.")}>
-      <label><input type="checkbox" checked={audio} disabled={!native || busy} aria-label={l("本机录音", "Local recordings")}
-        onChange={event => select(event.target.checked, frames)} /> {l("本机录音", "Local recordings")}</label>
-      <label><input type="checkbox" checked={frames} disabled={!native || busy} aria-label={l("关键截图", "Key screenshots")}
-        onChange={event => select(audio, event.target.checked)} /> {l("关键截图", "Key screenshots")}</label>
+      {state && <button type="button" className="button" disabled={busy} onClick={() => void save(false)}>{l("立即备份", "Back up now")}</button>}
     </Row>
     {busy ? <Message>{l("正在备份…", "Backing up…")}</Message> : note && <Message attention>{note}</Message>}
-    {connecting && <CloudBackupDialog lang={lang} restoring={false} media={scope} close={() => connect(false)} errorText={backupErrorText}
+    {connecting && <CloudBackupDialog lang={lang} restoring={false} close={() => connect(false)} errorText={backupErrorText}
       submit={async config => {
-        await api.saveIncrementalBackup(undefined, config, scope);
-        setDraft(undefined);
+        await api.saveIncrementalBackup(undefined, config);
         setError(undefined);
         refresh(n => n + 1);
         started();

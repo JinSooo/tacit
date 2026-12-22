@@ -1,3 +1,4 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import initialAppearances from "../../../schema/fixtures/initial-appearance.json";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
@@ -105,6 +106,34 @@ test("recording settings use the reader's colored source marks and the desktop W
   } finally { await view.unmount(); }
 });
 
+test("saved screenshots are managed beside screen recording, outside data management", async () => {
+  const runtime = globalThis as typeof globalThis & { isTauri?: boolean };
+  runtime.isTauri = true;
+  const changes: unknown[] = [];
+  mockIPC((name, args) => {
+    if (name === "visual_update") changes.push(args);
+    return { revision: 1, local: true, configured: true, cloud: false, save: true, days: 30 };
+  });
+  try {
+    const screen = await open("sources", snapshot(), { page: "screenSources" }, "zh");
+    try {
+      const page = frontPage(screen.container);
+      expect(page.textContent).not.toContain("保存窗口截图");
+      expect(toggle(screen.container, "不自动清除截图").getAttribute("aria-checked")).toBe("false");
+      expect(row(screen.container, "截图保留天数").querySelector("input")?.value).toBe("30");
+      expect(page.textContent).toContain("清除本机截图");
+    } finally { await screen.unmount(); }
+    const data = await open("advanced", snapshot(), undefined, "zh");
+    try {
+      expect(frontPage(data.container).textContent).not.toContain("清除本机截图");
+      expect(changes).toHaveLength(0);
+    } finally { await data.unmount(); }
+  } finally {
+    clearMocks();
+    delete runtime.isTauri;
+  }
+});
+
 test("Sources are grouped by how they are added, and what only frames the day shares one page", async () => {
   const view = await open("sources", snapshot());
   const titles = () => [...frontPage(view.container).querySelectorAll("section.section")].map(section =>
@@ -185,7 +214,7 @@ test("Screen text says what it needs: Screen activity first, or a Chinese langua
   ] as [StatusSnapshot["screen"]["ocrLanguage"], string][]) {
     overrides = { language };
     const view = await open("sources", snapshot(), { page: "source", id: "ocr" });
-    expect(view.container.textContent).toContain("Turning this off does not disable key screenshots.");
+    expect(view.container.textContent).toContain("Turning this off doesn’t affect screenshot storage.");
     expect(view.container.textContent).toContain(text);
     await click(byText(frontPage(view.container), "button", "Open language settings"));
     await view.unmount();

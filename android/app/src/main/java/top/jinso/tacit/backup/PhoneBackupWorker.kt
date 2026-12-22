@@ -25,10 +25,9 @@ import top.jinso.tacit.data.readPhoneArchive
 import top.jinso.tacit.data.writePhoneArchive
 
 internal class PhoneProfile(
-    val account: CloudAccount, val key: String, val scope: PhoneScope,
+    val account: CloudAccount, val key: String, val scope: PhoneScope = PhoneScope.All,
     val last: Long = 0, val clips: Int = 0, val issue: CloudIssue? = null,
 ) {
-    fun scoped(next: PhoneScope) = PhoneProfile(account, key, next, last, clips)
     fun json(): JSONObject = JSONObject().put("account", account.localJson()).put("key", key)
         .put("audio", scope.audio).put("private", scope.privateText).put("last", last)
         .put("clips", clips).put("issue", issue?.name)
@@ -69,9 +68,6 @@ internal class PhoneBackupService(private val app: TacitApp) {
         val p = request ?: old ?: return@exclusive null
         cloudCheck(old == null || old.key == p.key, CloudIssue.CHANGED)
         val store = HttpPhoneStorage(p.account)
-        // Persist opt-outs immediately. A failed upload must never expand tomorrow's scope.
-        val fallback = old?.let { it.scoped(it.scope.intersect(p.scope)) }
-        if (fallback != null && fallback.scope != old.scope) vault.saveBackupProfile(fallback.json())
         try {
             val backup = PhoneBackup(store, p.key, active)
             val point = backup.use {
@@ -98,8 +94,8 @@ internal class PhoneBackupService(private val app: TacitApp) {
             point
         } catch (e: CancellationException) { throw e }
         catch (error: Exception) {
-            if (fallback != null) vault.saveBackupProfile(PhoneProfile(fallback.account, fallback.key, fallback.scope,
-                fallback.last, fallback.clips, error.cloudIssue()).json())
+            if (old != null) vault.saveBackupProfile(PhoneProfile(old.account, old.key, old.scope,
+                old.last, old.clips, error.cloudIssue()).json())
             throw error
         }
     }

@@ -26,21 +26,29 @@ test("upgrade and local clearing never enable uploads, and uploads require confi
   expect(changes).toEqual([{ save: true }]);
   await act(async () => view.rerender(<VisualSettings lang="zh" />));
   expect(view.container.querySelector("input")?.value).toBe("30");
-  await click(byText(view.container, "button", "清除本机全部"));
+  await click(byText(view.container, "button", "清除本机截图"));
   await click(byText(view.container, "dialog button", "取消"));
   expect(changes).toHaveLength(1);
+  expect(view.container.querySelectorAll('[role="switch"]')).toHaveLength(1);
+  await click(view.container.querySelector('[role="switch"][aria-label="不自动清除截图"]'));
+  expect(changes).toEqual([{ save: true }, { days: 0 }]);
+  await click(view.container.querySelector('[role="switch"]'));
+  expect(view.container.querySelector("dialog")?.textContent).toContain("30");
+  await click(byText(view.container, "dialog button", "取消"));
+  expect(state.days).toBe(0);
   await act(async () => view.rerender(<VisualSettings lang="zh" model />));
   const select = view.container.querySelector("select")!;
   async function enable() {
     await act(async () => { select.value = "on"; select.dispatchEvent(new Event("change", { bubbles: true })); });
   }
   await enable();
+  expect(view.container.querySelector("dialog")?.textContent).not.toContain("保存窗口截图");
   await click(byText(view.container, "dialog button", "取消"));
-  expect(changes).toHaveLength(1);
+  expect(changes).toHaveLength(2);
   expect(select.value).toBe("off");
   await enable();
   await click(byText(view.container, "dialog button", "允许上传"));
-  expect(changes).toEqual([{ save: true }, { cloud: true }]);
+  expect(changes).toEqual([{ save: true }, { days: 0 }, { cloud: true }]);
   await view.unmount();
 });
 

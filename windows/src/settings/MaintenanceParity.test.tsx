@@ -1,5 +1,4 @@
 import backupMedia from "../../../schema/fixtures/backup-media.json";
-import backupScopes from "../../../schema/fixtures/backup-scopes.json";
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
 import { act } from "react";
 import type { CloudBackup, HistoryBackupVerification } from "../api";
@@ -17,8 +16,8 @@ const verifyHistoryBackup = mock(async (): Promise<HistoryBackupVerification> =>
 const testModel = mock(async () => ({ ok: true }));
 const listBackupPoints = mock(async (_path?: string, _target?: CloudBackup) =>
   [{ id: "test-backup", sealed: false, created_at: "2026-01-06T10:07:00Z" }]);
-const incrementalBackupStatus = mock(async (): Promise<{ path: string; include_media?: boolean }> => ({ path: "C:\\Example\\Backup" }));
-const saveIncrementalBackup = mock(async (_folder?: string, _target?: CloudBackup, _include?: string) => ({}));
+const incrementalBackupStatus = mock(async (): Promise<{ path: string }> => ({ path: "C:\\Example\\Backup" }));
+const saveIncrementalBackup = mock(async (_folder?: string, _target?: CloudBackup) => ({}));
 const extractBackupMedia = mock(async (_request: unknown) => ({ folder: "C:\\Example\\Backup\\Tacit Media test" }));
 const restoreLocalBackup = mock(async (_request: unknown) => ({ database: { records: restoreCount } }));
 const pickBackupDestination = mock(async () => "C:\\Example\\Backup");
@@ -59,7 +58,9 @@ test("full backup explains its contents and waits for a separate start after cho
     await click(byText(view.container, "button", "Back up…"));
     const dialog = view.container.querySelector("dialog")!;
     const start = byText(dialog, "button", "Back up") as HTMLButtonElement;
-    expect(dialog.textContent).toContain("Includes all text records and summary settings, encrypted. Audio and keys aren’t included.");
+    expect(dialog.textContent).toContain("Database backup");
+    expect(dialog.textContent).toContain("encrypted text records and summary settings");
+    expect(dialog.textContent).toContain("To include recordings and screenshots, use General → Automatic backup.");
     expect(start.disabled).toBe(true);
     await click(byText(dialog, "button", "Choose save location…"));
     expect(dialog.textContent).toContain("Backup");
@@ -116,37 +117,17 @@ test("catch-up exposes summary progress and the failed backfill's date range", a
   } finally { await view.unmount(); }
 });
 
-test("all four desktop scopes reopen with the correct choices and apply the requested changes", async () => {
-  for (const [index, current] of backupScopes.entries()) {
-    incrementalBackupStatus.mockResolvedValueOnce(current.status);
-    const view = await render(<SettingsStage panel="general" page={{ page: "backup", id: "started" }} />);
-    try {
-      const audio = view.container.querySelector<HTMLInputElement>('input[aria-label="Local recordings"]')!;
-      const frames = view.container.querySelector<HTMLInputElement>('input[aria-label="Key screenshots"]')!;
-      expect([audio.checked, frames.checked]).toEqual([current.recordings, current.screenshots]);
-      const next = backupScopes[(index + 1) % backupScopes.length]!;
-      if (next.recordings !== current.recordings) await click(audio);
-      if (next.screenshots !== current.screenshots) await click(frames);
-      await click(byText(view.container, "button", "Apply and back up"));
-      expect(saveIncrementalBackup).toHaveBeenLastCalledWith(undefined, undefined, next.argument);
-    } finally { await view.unmount(); }
-  }
-});
-
-test("existing text-only backups require opting into media and report incomplete recordings after applying", async () => {
+test("backup settings describe one encrypted backup and report recordings still in progress", async () => {
+  const calls = saveIncrementalBackup.mock.calls.length;
   const view = await render(<SettingsStage panel="general" page={{ page: "backup", id: "started" }} />);
   try {
-    const toggle = view.container.querySelector<HTMLInputElement>('input[aria-label="Local recordings"]')!;
-    expect(toggle.checked).toBe(false);
-    const calls = saveIncrementalBackup.mock.calls.length;
-    await click(toggle);
+    expect(view.container.querySelectorAll('input[type="checkbox"]')).toHaveLength(0);
+    expect(view.container.textContent).toContain("including private records");
+    expect(view.container.textContent).toContain("recordings and screenshots");
     expect(saveIncrementalBackup.mock.calls.length).toBe(calls);
-    const frames = view.container.querySelector<HTMLInputElement>('input[aria-label="Key screenshots"]')!;
-    expect(frames.checked).toBe(false);
-    await click(frames);
     incrementalBackupStatus.mockResolvedValueOnce(backupMedia);
-    await click(byText(view.container, "button", "Apply and back up"));
-    expect(saveIncrementalBackup).toHaveBeenLastCalledWith(undefined, undefined, "include");
+    await click(byText(view.container, "button", "Back up now"));
+    expect(saveIncrementalBackup.mock.calls.length).toBe(calls + 1);
     expect(view.container.textContent).toContain("1 incomplete");
   } finally { await view.unmount(); }
 });

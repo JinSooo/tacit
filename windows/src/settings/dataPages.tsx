@@ -26,7 +26,7 @@ export const dataPages: Record<DataPage, PageDefinition> = {
   audioRetention: { title: ({ lang }) => settingsWords(lang).l("原始音频保留", "Keep original audio"), Page: fresh(AudioRetention) },
   audit: { title: ({ lang }) => settingsWords(lang).l("AI 读过什么", "What AI has read"), Page: fresh(AuditPage) },
   privacyRules: { title: ({ lang }) => settingsWords(lang).l("密码和私密内容", "Passwords and private content"), Page: PrivacyRules },
-  fullBackup: { title: ({ lang }) => settingsWords(lang).l("完整备份与验证", "Full backup and verification"), Page: fresh(FullBackup) },
+  fullBackup: { title: ({ lang }) => settingsWords(lang).l("数据库备份与验证", "Database backup and verification"), Page: fresh(FullBackup) },
   runLog: { title: ({ lang }) => settingsWords(lang).runLog, Page: fresh(RunLogPage) },
 };
 

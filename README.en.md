@@ -1,4 +1,4 @@
-<!-- source: README.md @ f877aea5fc0f27a8b003625601f3f423197c3ea7 -->
+<!-- source: README.md @ 08f84c373d3d9a3f38e24599a14a6bc9a8c059f2 -->
 
 <p align="center">
   <picture>
@@ -71,7 +71,7 @@ The agent decides whether to query Tacit. Check its read history in **Settings �
 
 ## Where your records go
 
-- Records and audio are encrypted on your devices. On new Mac and Windows installations with a local hub, screen activity saves encrypted key screenshots for 30 days by default. Sending images to MiniMax requires separate consent. Tacit masks recognized secrets before saving, but it can miss some.
+- Records and audio are encrypted on your devices. On new Mac and Windows installations with a local hub, screen activity saves encrypted screenshots of the active window for 30 days by default. Sending images to MiniMax requires separate consent. Tacit masks recognized secrets before saving, but it can miss some.
 - Transcription runs on your device by default. Cloud transcription sends speech clips to your provider. Cloud summaries send relevant text. Retrieved records enter the assistant’s conversation. Model providers may charge for usage.
 - Sync is end-to-end encrypted. Official Tacit Sync starts after the first pairing and relays encrypted messages only. You can self-host it or turn it off. Tacit collects no telemetry. Update checks send no device information, though the hosting provider sees the request’s IP address.
 

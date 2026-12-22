@@ -207,6 +207,36 @@ func privacyRulesExplainThatConnectedToolsCannotReadPrivateText() async throws {
   #expect(elements.contains { $0.value?.contains(notice) == true })
 }
 
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect screenshot cleanup"),
+                 arguments: [true, false])
+func screenshotCleanupPreservesCaptureConsent(saving: Bool) async throws {
+  let name = "test.screenshot-cleanup.\(UUID())"
+  let prefs = try #require(UserDefaults(suiteName: name))
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+  defer {
+    prefs.removePersistentDomain(forName: name)
+    try? FileManager.default.removeItem(at: root)
+  }
+  prefs.set(saving, forKey: VisualOptions.saveKey)
+  prefs.set(14, forKey: VisualOptions.daysKey)
+  // Existing screenshots must remain manageable even when storage was previously turned off.
+  if !saving { try FileManager.default.createDirectory(at: FrameVault(root: root).folder, withIntermediateDirectories: true) }
+  let before = VisualOptions(prefs)
+  let rows = try await inspectSettings(width: 460, height: 218, snapshot: saving ? "screenshot-cleanup.png" : nil, waitFor: {
+    $0.contains { $0.role == kAXTextFieldRole && $0.value == "14" }
+  }) {
+    SettingsForm { VisualRetentionSettings(root: root) }
+      .defaultAppStorage(prefs).background(Palette.paper).environment(\.colorScheme, .light)
+  }
+  let keep = L10n.text(zh: "不自动清除截图", en: "Keep screenshots indefinitely")
+  let clear = L10n.text(zh: "清除本机截图…", en: "Clear all saved screenshots on this Mac…")
+  let switches = rows.filter { $0.role == kAXCheckBoxRole }
+  #expect(switches.count == 1 && switches.first?.label == keep)
+  #expect(rows.contains { $0.role == kAXButtonRole && $0.label == clear })
+  #expect(rows.contains { $0.role == kAXTextFieldRole && $0.value == "14" })
+  #expect(VisualOptions(prefs) == before)
+}
+
 @MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect source actions"),
                  arguments: [false, true])
 func sourcesKeepWeChatAndExistingPluginsWithoutOfferingLocalInstallation(alreadyAdded: Bool) async throws {
@@ -277,7 +307,7 @@ func perTaskModelSettingsOnlyExposeOneEditorAndKeepTheProviderCatalogClosed() as
   let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().appendingPathComponent("Resources/Phosphor")
   CTFontManagerRegisterFontsForURL(resources.appendingPathComponent("Phosphor.ttf") as CFURL, .process, nil)
-  let elements = try await inspectSettings(width: 580, height: 530, captureModelEditor: true) {
+  let elements = try await inspectSettings(width: 580, height: 530, snapshot: "model-editor-task.png") {
     ModelSettingsView(page: .modelTask("hour")).environment(store).background(Palette.paper)
       .environment(\.colorScheme, .light)
   }
@@ -289,7 +319,7 @@ func perTaskModelSettingsOnlyExposeOneEditorAndKeepTheProviderCatalogClosed() as
 private typealias SettingsElement = (role: String?, label: String?, value: String?, y: CGFloat)
 
 @MainActor private func inspectSettings<Content: View>(
-  width: CGFloat, height: CGFloat, captureModelEditor: Bool = false,
+  width: CGFloat, height: CGFloat, snapshot: String? = nil,
   waitFor: (([SettingsElement]) throws -> Bool)? = nil, @ViewBuilder content: () -> Content
 ) async throws -> [SettingsElement] {
   NSApplication.shared.finishLaunching()
@@ -304,7 +334,7 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
   let host = NSHostingView(rootView: content())
   window.contentView = host
   host.frame.size = frame.size
-  if captureModelEditor { window.appearance = NSAppearance(named: .aqua) }
+  if snapshot != nil { window.appearance = NSAppearance(named: .aqua) }
   window.orderBack(nil)
   host.layoutSubtreeIfNeeded()
   // Query this process from a worker so AppKit can service the request on the main actor.
@@ -334,7 +364,7 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
   }
 
   var tree = await readTree()
-  if captureModelEditor || waitFor != nil {
+  if snapshot != nil || waitFor != nil {
     // The hub reply, navigation and SwiftUI layout can land on different turns of the main run loop.
     let ready = waitFor ?? { $0.contains { $0.role == kAXTextFieldRole } }
     let deadline = ContinuousClock.now + .seconds(4)
@@ -344,7 +374,7 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
       tree = await readTree()
     }
   }
-  if captureModelEditor {
+  if let snapshot {
     host.layoutSubtreeIfNeeded()
     let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
     window.effectiveAppearance.performAsCurrentDrawingAppearance { host.cacheDisplay(in: host.bounds, to: bitmap) }
@@ -352,7 +382,7 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
     let output = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().appendingPathComponent(".build/ui-snapshots")
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-    try data.write(to: output.appendingPathComponent("model-editor-task.png"))
+    try data.write(to: output.appendingPathComponent(snapshot))
   }
   return try #require(tree)
 }

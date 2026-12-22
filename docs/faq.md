@@ -8,7 +8,7 @@ English | [简体中文](zh/faq.md)
 
 ### How is Tacit different from screen-recording or rewind apps?
 
-Tacit does not record screen video. On new Mac and Windows installations with a local hub, screen activity saves selected foreground window images encrypted on this computer for 30 days by default. Open a record to see its image. Change storage in **Settings › Data and maintenance**. Sending images to MiniMax requires separate consent in **AI**. It focuses on what you actually did and decided by reading your AI sessions, chats, and voice recordings, then organizing them into a daily Timeline where every summary links back to original records. Screen and browser records only provide the time skeleton (app names, window titles, and time spent); their text is searchable, but does not drive summaries.
+Tacit does not record screen video. On new Mac and Windows installations with a local hub, screen activity keeps encrypted screenshots of the active window on this computer for 30 days by default. Open a record to see its image. Change how long to keep screenshots, keep them indefinitely or clear them in **Settings › Sources › Screen and web**. Sending images to MiniMax requires separate consent in **AI**. It focuses on what you actually did and decided by reading your AI sessions, chats, and voice recordings, then organizing them into a daily Timeline where every summary links back to original records. Screen and browser records only provide the time skeleton (app names, window titles, and time spent); their text is searchable, but does not drive summaries.
 
 ### How is Tacit different from `AGENTS.md` or AI memory files?
 

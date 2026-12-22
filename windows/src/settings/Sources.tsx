@@ -1,3 +1,4 @@
+import { VisualSettings } from "./Visual";
 import { useState, type ReactNode } from "react";
 import { WINDOWS_WECHAT_SOURCE } from "../../../packages/record/desktop-sources";
 import { SourceBadge, SourceIcon } from "../SourceIcons";
@@ -46,7 +47,7 @@ function sourceNotes(lang: Lang): Record<Source, string> {
   return {
     "agent-sessions": t.l("记录 AI 会话里你说的话和 AI 工具的最终回复。", "Records your messages and the AI tool’s final replies."),
     browser: t.l("Chrome、Edge、Firefox 等浏览器的访问记录。", "Records visits in Chrome, Edge, Firefox, and other supported browsers."),
-    screen: t.l("记录前台应用、标题、网址和新文字。关键截图在“数据与维护”中管理。", "Records the active app, title, URL and new text. Manage key screenshots in Data and maintenance."),
+    screen: t.l("记录应用、窗口标题、网址和文字。使用本机后台时默认加密保存窗口截图，需要系统识字功能。", "Records the active app, window title, URL and text. The local background service saves encrypted window screenshots by default. This requires Windows text recognition."),
     ocr: t.screenTextNote,
     wechat: t.l("记下微信里正打开的聊天，切到别的应用时也尽量记；没点开的聊天不记。", "Records the conversation open in WeChat and, when possible, messages that arrive while you use other apps. Conversations you haven’t opened are not recorded."),
     audio: audioWords(lang).note,
@@ -162,6 +163,7 @@ export function ScreenSources() {
   const { lang, snapshot } = useSettings();
   return snapshot ? <Actions lang={lang} errorText={maintenanceErrorText}>{(run, busy) => <>
     <Section>{activity.map(id => <SourceRow key={id} id={id} run={run} busy={busy} />)}</Section>
+    <VisualSettings lang={lang} />
     <ExclusionSettings />
   </>}</Actions> : null;
 }

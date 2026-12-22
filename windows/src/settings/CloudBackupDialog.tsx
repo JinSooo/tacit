@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { BackupScope, CloudBackup } from "../api";
+import type { CloudBackup } from "../api";
 import { ConfirmDialog } from "../ConfirmDialog";
 import type { Lang } from "../i18n";
 import { settingsWords } from "../words";
@@ -9,10 +9,9 @@ const empty = (provider: CloudBackup["provider"]): CloudBackup => ({
   provider, endpoint: "", bucket: "", region: "us-east-1", username: "", password: "",
 });
 
-export function CloudBackupDialog({ lang, restoring, media, close, submit, errorText }: {
+export function CloudBackupDialog({ lang, restoring, close, submit, errorText }: {
   lang: Lang;
   restoring: boolean;
-  media?: BackupScope;
   close: () => void;
   submit: (target: CloudBackup) => Promise<void>;
   errorText: (error: unknown, lang: Lang) => string;
@@ -55,12 +54,8 @@ export function CloudBackupDialog({ lang, restoring, media, close, submit, error
       {field("username", s3 ? "Access Key ID" : l("用户名", "Username"))}
       {field("password", s3 ? "Secret Access Key" : l("应用密码", "App password"))}
       <p className="muted">{restoring ? l("填写备份时用的存储地址和账号，再选择要恢复的日期。", "Enter the original storage address and account, then choose a backup by date.") :
-        media === "audio" ? l("文字（含私密记录）和本机录音会加密上传，占用你的云存储空间。请单独保管密钥备份。", "Text, including private records, and local recordings are encrypted before upload to your storage. Keep the key backup separately.") :
-        media === "frames" ? l("文字（含私密记录）和关键截图会加密上传，占用你的云存储空间。请单独保管密钥备份。", "Text, including private records, and key screenshots are encrypted before upload to your storage. Keep the key backup separately.") :
-        media === "include" ? l("文字（含私密记录）、本机录音和关键截图会加密上传。录音和截图占用更多云存储空间。请单独保管密钥备份。",
-          "Tacit encrypts text, including private records, along with recordings and key screenshots before upload. Media uses more of your storage. Keep the key backup separately.") :
-          l("只备份文字，包括私密记录。上传前会在本机加密，占用你的云存储空间。请单独保管密钥备份。",
-            "Only text, including private records, is encrypted and uploaded to your storage. Keep the key backup separately.")}</p>
+        l("文字、录音和截图会先加密再上传，包括私密记录。云存储可能收费。请把密钥备份另存到密码管理器。",
+          "Tacit encrypts text, recordings and screenshots before upload, including private records. Storage charges may apply. Keep the key backup in a password manager.")}</p>
       {failure && <p className="settings-message attention" role="alert">{failure}</p>}
       {busy && <p role="status">{restoring ? l("正在读取恢复点…", "Reading restore points…") : l("正在备份…", "Backing up…")}</p>}
       <div className="dialog-actions">

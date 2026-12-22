@@ -8,7 +8,7 @@ import { KeyBackup } from "./KeyBackup";
 import { useSettings } from "./pages";
 import { VerifyBackup } from "./VerifyBackup";
 
-/** Data & Maintenance › Full backup and verification. The automatic backup is under General. */
+/** Data & Maintenance › Database backup and verification. The automatic backup is under General. */
 export function FullBackup() {
   const { remote } = useSettings();
   return <Section>
@@ -56,12 +56,12 @@ function DataBackup() {
     } finally { setBusy(false); }
   }
   return <>
-    <Row title={l("完整备份", "Full data backup")} detail={l("另存完整的一份，搬到服务器时用。", "Saves one complete copy, for moving to a server.")}>
+    <Row title={l("数据库备份", "Database backup")} detail={l("保存文字记录和整理设置，方便迁移到服务器。", "Save text records and summary settings to move them to a server.")}>
       <button ref={opener} type="button" className="button" disabled={!native} onClick={() => setShowing(true)}>{l("备份…", "Back up…")}</button>
     </Row>
-    {showing && <ConfirmDialog title={l("完整备份", "Full data backup")} close={close}>
-      <p>{l("包含全部文字记录和整理设置，已加密。录音和密钥不在里面，请分开保存。",
-        "Includes all text records and summary settings, encrypted. Audio and keys aren’t included. Keep them separately.")}</p>
+    {showing && <ConfirmDialog title={l("数据库备份", "Database backup")} close={close}>
+      <p>{l("数据库备份包含加密的文字记录和整理设置。要一起保存录音和截图，请使用「通用 → 自动备份」。密钥请单独保管。",
+        "This backup contains encrypted text records and summary settings. To include recordings and screenshots, use General → Automatic backup. Keep your keys separately.")}</p>
       <div className="settings-actions backup-destination">
         <button type="button" className="button" disabled={busy || choosing} onClick={() => void pickFolder()}>{l("选择保存位置…", "Choose save location…")}</button>
         {parent && <span className="row-path muted" title={parent}>{parent.split(/[\\/]/).filter(Boolean).at(-1) ?? parent}</span>}

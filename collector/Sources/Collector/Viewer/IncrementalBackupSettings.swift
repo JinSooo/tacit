@@ -10,16 +10,6 @@ enum IncrementalBackup {
     let sealed: Bool
   }
 
-  enum Scope: String {
-    case exclude, include, audio, frames
-    var recordings: Bool { self == .audio || self == .include }
-    var screenshots: Bool { self == .frames || self == .include }
-
-    init(recordings: Bool, screenshots: Bool) {
-      self = recordings ? (screenshots ? .include : .audio) : (screenshots ? .frames : .exclude)
-    }
-  }
-
   struct Media: Decodable {
     let recordings: Int
     let frames: Int
@@ -38,9 +28,6 @@ enum IncrementalBackup {
     let path: String
     let cloud: Bool?
     let requiresCutKey: Bool?
-    let includeMedia: Bool?
-    let mediaScope: String?
-    var scope: Scope { Scope(rawValue: mediaScope ?? "") ?? (includeMedia == true ? .include : .exclude) }
     let last: Saved?
     let error: String?
   }
@@ -68,7 +55,7 @@ enum IncrementalBackup {
       case "backup_media_missing":
         return L10n.text(zh: "这个恢复点没有录音或截图，请选择其他恢复点。", en: "This restore point has no recordings or screenshots. Choose another point.")
       case "backup_media_unavailable":
-        return L10n.text(zh: "无法核对本机录音或截图。请稍后重试，或先单独备份文字。", en: "Couldn’t verify local recordings or screenshots. Try again later or back up text only.")
+        return L10n.text(zh: "无法读取本机录音或截图，请稍后再试。", en: "Couldn’t read local recordings or screenshots. Try again later.")
       case "backup_key_invalid":
         return L10n.text(zh: "密钥与备份不匹配。请核对密钥类型，并完整粘贴密钥备份。", en: "This key cannot open the backup. Check the type and the key you saved.")
       case "backup_target_not_empty":
@@ -89,12 +76,19 @@ enum IncrementalBackup {
     }
   }
 
+  static var contents: String {
+    L10n.text(zh: "选好位置或点「立即备份」时，文字、录音和截图会一起加密备份，包括私密记录。成功后每天按此范围备份。",
+              en: "When you choose a destination or click “Back up now”, Tacit encrypts and backs up text, recordings and screenshots, including private records. Once this succeeds, daily backups include the same items.")
+  }
+
   @MainActor static func pickFolder(
+    forBackup: Bool = false,
     present: @MainActor (NSOpenPanel, @escaping (NSApplication.ModalResponse) -> Void) -> Void = { panel, reply in
       panel.begin(completionHandler: reply)
     }
   ) async -> URL? {
     let panel = NSOpenPanel()
+    if forBackup { panel.message = contents }
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
     panel.allowsMultipleSelection = false
@@ -170,7 +164,20 @@ extension IncrementalBackup {
 
   /// 选好位置后开启自动备份，并马上备份一次。
   static func enable(config: Config, folder: URL) async throws -> Status {
-    try await command(config: config, action: "save", arguments: ["--output", folder.path])
+    try await backUp(config: config, source: .folder(folder))
+  }
+
+  static func saveArguments(for source: Source?) -> [String] {
+    let destination: [String] = switch source {
+    case .folder(let url): ["--output", url.path]
+    case .cloud: ["--cloud-stdin"]
+    case nil: []
+    }
+    return destination + ["--media", "include"]
+  }
+
+  static func backUp(config: Config, source: Source? = nil) async throws -> Status {
+    try await command(config: config, action: "save", arguments: saveArguments(for: source), secret: source?.input())
   }
 }
 
@@ -216,18 +223,14 @@ struct IncrementalBackupSettingsRows: View {
   @State private var busy = false
   @State private var error: String?
   @State private var cloudForm = false
-  @State private var mediaDraft: IncrementalBackup.Scope?
-  private var scope: IncrementalBackup.Scope { mediaDraft ?? state?.scope ?? .exclude }
-  private var mediaChanged: Bool { scope != (state?.scope ?? .exclude) }
-  private var mediaArguments: [String] { ["--media", scope.rawValue] }
 
   var body: some View {
     SettingsRow {
       Menu(L10n.text(zh: "选择位置…", en: "Choose location…")) {
         Button(L10n.text(zh: "本地文件夹…", en: "Local folder…")) {
           Task {
-            guard !busy, let folder = await IncrementalBackup.pickFolder() else { return }
-            await save(["--output", folder.path])
+            guard !busy, let folder = await IncrementalBackup.pickFolder(forBackup: true) else { return }
+            await save(.folder(folder))
           }
         }
         Button("S3 / WebDAV…") { cloudForm = true }
@@ -239,7 +242,6 @@ struct IncrementalBackupSettingsRows: View {
               do {
                 let _: Bool = try await IncrementalBackup.command(config: config, action: "disconnect-cloud")
                 state = nil
-                mediaDraft = nil
                 store.autoBackup = .off
                 error = nil
               } catch { self.error = error.localizedDescription }
@@ -248,29 +250,26 @@ struct IncrementalBackupSettingsRows: View {
         }
       }.fixedSize().disabled(busy)
       if state != nil {
-        Button(mediaChanged ? L10n.text(zh: "应用并备份", en: "Apply and back up") : L10n.text(zh: "备份", en: "Back up")) {
-          Task { await save([]) }
-        }
-          .disabled(busy)
+        Button(L10n.text(zh: "立即备份", en: "Back up now")) {
+          Task { await save() }
+        }.disabled(busy)
       }
     } label: {
       Text(L10n.text(zh: "自动备份", en: "Automatic backup"))
       Group {
-        Text(L10n.text(zh: "每天自动加密备份，保留历史版本。",
-                       en: "Tacit encrypts your daily backups and keeps previous versions."))
-          .fixedSize(horizontal: false, vertical: true)
+        Text(IncrementalBackup.contents).fixedSize(horizontal: false, vertical: true)
         if let state {
           Text(state.path).lineLimit(1).truncationMode(.middle)
           if let last = state.last {
             let date = Fmt.dateTime(last.createdAt)
             let count = L10n.Settings.recordCount(last.records)
-            Text(L10n.text(zh: "最近一次备份于 \(date) 保存了 \(count)记录。",
+            Text(L10n.text(zh: "上次备份于 \(date)，共 \(count)记录。",
                            en: "The last backup saved \(count) on \(date)."))
             if let media = last.media {
-              Text(L10n.text(zh: "含 \(media.recordings) 段录音、\(media.frames) 张关键截图。",
-                             en: "Includes \(media.recordings) recordings and \(media.frames) key screenshots."))
+              Text(L10n.text(zh: "含 \(media.recordings) 段录音、\(media.frames) 张截图。",
+                             en: "Includes \(media.recordings) recordings and \(media.frames) screenshots."))
               if media.pending > 0 {
-                Text(L10n.text(zh: "另有 \(media.pending) 段录音未完整备份，下次重试。",
+                Text(L10n.text(zh: "还有 \(media.pending) 段录音未备份完整，下次会自动重试。",
                                en: "\(media.pending) incomplete recordings will be retried."))
               }
             }
@@ -280,13 +279,11 @@ struct IncrementalBackupSettingsRows: View {
       .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
     }
     .sheet(isPresented: $cloudForm) {
-      CloudBackupForm(restoring: false, media: scope) { source in
+      CloudBackupForm(restoring: false) { source in
         busy = true
         defer { busy = false }
-        let saved: IncrementalBackup.Status = try await IncrementalBackup.command(
-          config: config, action: "save", arguments: source.arguments + mediaArguments, secret: source.input())
+        let saved = try await IncrementalBackup.backUp(config: config, source: source)
         state = saved
-        mediaDraft = nil
         store.autoBackup = AutoBackupState(saved)
         store.backupKeyHint = true
         error = nil
@@ -297,19 +294,6 @@ struct IncrementalBackupSettingsRows: View {
         if !busy { await refresh() }
         do { try await Task.sleep(for: .seconds(30)) } catch { break }
       }
-    }
-    SettingsRow {
-      Toggle(L10n.text(zh: "本机录音", en: "Local recordings"),
-             isOn: Binding(get: { scope.recordings }, set: { mediaDraft = .init(recordings: $0, screenshots: scope.screenshots) }))
-        .toggleStyle(.checkbox).disabled(busy)
-      Toggle(L10n.text(zh: "关键截图", en: "Key screenshots"),
-             isOn: Binding(get: { scope.screenshots }, set: { mediaDraft = .init(recordings: scope.recordings, screenshots: $0) }))
-        .toggleStyle(.checkbox).disabled(busy)
-    } label: {
-      Text(L10n.text(zh: "备份范围", en: "Back up"))
-      Text(L10n.text(zh: "每次都备份文字，包括私密记录。清理本机或取消勾选不会删除已有备份。",
-                     en: "Text, including private records, is always backed up. Clearing space or unchecking an option keeps existing backups."))
-        .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
     }
     if busy {
       ProgressView(L10n.Settings.backingUp).controlSize(.small)
@@ -334,16 +318,15 @@ struct IncrementalBackupSettingsRows: View {
     } catch { /* The native command reports actionable errors when saving or restoring. */ }
   }
 
-  private func save(_ arguments: [String]) async {
+  private func save(_ source: IncrementalBackup.Source? = nil) async {
     guard !busy else { return }
     busy = true
     error = nil
     defer { busy = false }
     let wasOff = state == nil
     do {
-      let saved: IncrementalBackup.Status = try await IncrementalBackup.command(config: config, action: "save", arguments: arguments + mediaArguments)
+      let saved = try await IncrementalBackup.backUp(config: config, source: source)
       state = saved
-      mediaDraft = nil
       store.autoBackup = AutoBackupState(saved)
       if wasOff { store.backupKeyHint = true }
     }

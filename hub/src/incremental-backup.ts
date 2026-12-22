@@ -197,9 +197,7 @@ function configureBackup(dataDir: string, parent: string, key: string): BackupSt
   const store = readStore(path);
   if (!storeKeyMatches(store, key)) throw fail("backup_destination_other_library");
   const previous = readState(dataDir);
-  const next = previous?.path === path && previous.store === store.id ? previous : { path, store: store.id };
-  saveState(dataDir, next);
-  return next;
+  return previous?.path === path && previous.store === store.id ? previous : { path, store: store.id };
 }
 
 function pointHeader(point: Omit<StoredPoint, "metadata">): string {
@@ -351,6 +349,8 @@ export function saveIncrementalBackup(dataDir: string, parent?: string, schedule
     if (!state) return null;
     if (state.cloud) throw fail("backup_destination_unavailable");
     if (includeMedia !== undefined) Object.assign(state, selection(includeMedia));
+    // A retry after an interrupted snapshot must see the destination and media selection together.
+    if (parent !== undefined || includeMedia !== undefined) saveState(dataDir, state);
     try {
       if (!directory(state.path) || !exists(join(state.path, versionFile))) throw fail("backup_destination_unavailable");
       const store = readStore(state.path);

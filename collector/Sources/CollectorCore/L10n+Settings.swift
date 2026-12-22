@@ -123,8 +123,8 @@ public extension L10n {
     // MARK: - Sources and recording
 
     public static var viewDetails: String { L10n.text(zh: "查看详情", en: "View details") }
-    public static var screenSourceNote: String { L10n.text(zh: "记录前台应用、标题、网址和新文字。关键截图在“数据与维护”中管理。", en: "Records the active app, title, URL and new text. Manage key screenshots in Data and maintenance.") }
-    public static var screenTextSourceNote: String { L10n.text(zh: "读不到文字时在本机截图识别。关闭此项不影响关键截图。", en: "Recognizes text locally. Turning this off does not disable key screenshots.") }
+    public static var screenSourceNote: String { L10n.text(zh: "记录应用、窗口标题、网址和文字。使用本机后台时默认加密保存窗口截图，需要录屏权限。", en: "Records the active app, window title, URL and text. The local background service saves encrypted window screenshots by default. This requires Screen Recording permission.") }
+    public static var screenTextSourceNote: String { L10n.text(zh: "无法直接读取窗口文字时，在本机从截图中识别文字。关闭识字不影响截图保存。", en: "Recognizes text on this device when it can’t be read directly. Turning this off doesn’t affect screenshot storage.") }
     public static var wechatSourceNote: String { L10n.text(zh: "记下微信里正打开的聊天，切到别的应用时也尽量记；没点开的聊天不记。", en: "Records the conversation open in WeChat and, when possible, messages that arrive while you use other apps. Conversations you haven’t opened are not recorded.") }
     public static var aiSessionSourceNote: String { L10n.text(zh: "记录 AI 会话里你说的话和 AI 工具的最终回复。", en: "Records your messages and the AI tool’s final replies.") }
     public static var browserSourceNote: String { L10n.text(zh: "Chrome、Arc、Safari 等浏览器的访问记录。", en: "Records visits in Chrome, Arc, Safari, and other supported browsers.") }
@@ -1196,7 +1196,7 @@ public extension L10n {
     public static var seeWhatAIHasRead: String { L10n.text(zh: "查看 AI 读过什么", en: "See what AI has read") }
     public static var passwordsAndPrivateContent: String { L10n.text(zh: "密码和私密内容", en: "Passwords and private content") }
     public static var data: String { L10n.text(zh: "数据管理", en: "Data management") }
-    public static var fullBackupAndVerification: String { L10n.text(zh: "完整备份与验证", en: "Full backup and verification") }
+    public static var fullBackupAndVerification: String { L10n.text(zh: "数据库备份与验证", en: "Database backup and verification") }
     public static var remoteBackendRow: String { L10n.text(zh: "远端后台", en: "Remote service") }
     public static var keyBackupStorageNote: String {
       L10n.text(zh: "将完整密钥备份存进密码管理器，换电脑时用它打开备份。首次删除谈话片段后，请重新复制。",

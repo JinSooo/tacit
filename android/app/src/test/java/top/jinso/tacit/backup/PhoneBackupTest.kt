@@ -13,7 +13,7 @@ class PhoneBackupTest {
     @get:Rule val temp = TemporaryFolder()
 
     private val key = newPhoneBackupKey()
-    private val scope = PhoneScope(privateText = false, audio = true)
+    private val scope = PhoneScope.All
     private val date = 1_796_000_000_000L
     private val body = Random(7).nextBytes(1_100_012)
     private val speech = Random(11).nextBytes(32_000)
@@ -51,11 +51,11 @@ class PhoneBackupTest {
         assertTrue(temp.root.list().orEmpty().isEmpty())
     }
 
-    @Test fun offlineScopeChangeTurnsOffOldContentWithoutEnablingNewContent() {
-        val textOnly = PhoneScope(false, false)
-        assertEquals(textOnly, scope.intersect(PhoneScope(true, false)))
-        assertEquals(textOnly, textOnly.intersect(scope))
-        assertEquals(scope, PhoneScope(true, true).intersect(scope))
+    @Test fun newProfileIncludesPrivateTextAndRecordings() {
+        val profile = PhoneProfile(CloudAccount(Provider.WEBDAV, "https://storage.example/dav/", "fixture", "test"), key)
+        assertTrue(profile.scope.privateText)
+        assertTrue(profile.scope.audio)
+        assertEquals(PhoneScope.All, PhoneProfile.from(profile.json()).scope)
     }
 
     @Test fun encryptedMultipleBlocksArePortableAndUnchangedRecordingsAreReused() {
@@ -64,6 +64,8 @@ class PhoneBackupTest {
         PhoneBackup(storage, key).use { backup ->
             val p2 = save(backup, date + 1000)
             assertEquals(listOf(p2, p), backup.points())
+            assertTrue(p.scope.privateText)
+            assertTrue(p.scope.audio)
             assertEquals(1, storage.puts.count { "-pcm-" in it })
             assertEquals(2, storage.puts.count { "-text-" in it })
             assertArrayEquals(body, backup.restoreText(temp.root, p, other) { it.readBytes() })

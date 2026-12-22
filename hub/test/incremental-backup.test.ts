@@ -396,6 +396,21 @@ test("startup recovery discards a pre-commit stage and finishes a committed rest
   } finally { temp.close(); }
 });
 
+test("a scheduled retry keeps the requested media after the first local backup is interrupted", async () => {
+  const temp = temporary();
+  try {
+    const src = machine(temp.base, "source", sourceKey);
+    const external = join(temp.base, "external");
+    mkdirSync(external);
+    await whileInterrupted(crashPreload(temp.base), "snapshot", src,
+      ["backup", "save", "--data-dir", src.directory, "--output", external, "--media", "include"],
+      file => expect(existsSync(file)).toBe(true));
+    const retry = src.run("scheduled");
+    expect(retry.include_media).toBe(true);
+    expect(retry.last.media).toMatchObject({ recordings: 0, frames: 0 });
+  } finally { temp.close(); }
+}, 20_000);
+
 test("crash cleanup preserves active copies and chosen points, and leaves no local copy after deletion", async () => {
   const temp = temporary();
   let snapshot: string | undefined;

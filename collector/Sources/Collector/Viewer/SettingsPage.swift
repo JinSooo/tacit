@@ -607,9 +607,6 @@ struct AdvancedSettingsView: View {
           Button(L10n.Settings.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([Config.load().dataDir]) }
         }
       }
-      if let app = store.controls as? AppDelegate {
-        VisualRetentionSettings(app: app, local: store.api.currentBinding.map { $0.remote == nil } == true)
-      }
       Section(L10n.text(zh: "服务与诊断", en: "Services and diagnostics")) {
         SettingsLinkRow(title: L10n.Settings.backgroundService) { store.path.append(.settings(.backend)) }
         SettingsLinkRow(title: L10n.Settings.runLog) { store.path.append(.runtime) }
@@ -707,7 +704,7 @@ struct CatchUpSettingsView: View {
   }
 }
 
-/// 数据与维护 › 完整备份与验证。连着远端后台时，这台 Mac 的密钥备份也在这里（自动备份只管本机后台）。
+/// 数据与维护 › 数据库备份与验证。连着远端后台时，这台 Mac 的密钥备份也在这里（自动备份只管本机后台）。
 struct FullBackupSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store

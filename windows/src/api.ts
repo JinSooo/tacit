@@ -40,12 +40,9 @@ export type HistoryBackupVerification = { status: "ok"; count: number; first: st
 export type CloudBackup = {
   provider: "s3" | "webdav"; endpoint: string; username: string; password: string; bucket: string; region: string;
 };
-export type BackupScope = "exclude" | "include" | "audio" | "frames";
 export type BackupMedia = { recordings: number; frames: number; pending: number };
 type BackupSelection = { folder?: string; cloud?: CloudBackup; point: string | null; format: HistoryBackupKeyFormat; secret: string };
 export type IncrementalBackupState = {
-  include_media?: boolean;
-  media_scope?: "audio" | "frames";
   cloud?: boolean;
   requires_cut_key?: boolean;
   path: string; last?: { created_at: string; records: number; media?: BackupMedia }; error?: string;
@@ -260,8 +257,8 @@ export const api = {
   finishInitialHistoryChoice: () => command<StatusSnapshot>("settings_finish_initial_history_choice"),
   incrementalBackupStatus: () => command<IncrementalBackupState | null>("settings_incremental_backup_status"),
   disconnectCloudBackup: () => command<boolean>("settings_disconnect_cloud_backup"),
-  saveIncrementalBackup: (parent?: string, cloud?: CloudBackup, media?: BackupScope) =>
-    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null, cloud: cloud ?? null, media: media ?? null }),
+  saveIncrementalBackup: (parent?: string, cloud?: CloudBackup) =>
+    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null, cloud: cloud ?? null, media: "include" }),
   listBackupPoints: (folder?: string, cloud?: CloudBackup) => command<BackupPoint[]>("settings_list_backup_points", { folder: folder ?? null, cloud: cloud ?? null }),
   extractBackupMedia: (request: BackupSelection & { output: string }) =>
     command<BackupMedia & { folder: string }>("settings_restore_local_backup", { request }),

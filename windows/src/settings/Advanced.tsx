@@ -1,4 +1,3 @@
-import { VisualSettings } from "./Visual";
 import { useRef, useState, type MouseEvent } from "react";
 import { api } from "../api";
 import { DiagnosticsPreview } from "../report/DiagnosticsPreview";
@@ -14,13 +13,12 @@ export function Advanced() {
   const t = settingsWords(lang), { l } = t;
   return <>
     <Section title={l("数据管理", "Data management")}>
-      <LinkRow title={l("完整备份与验证", "Full backup and verification")} open={() => open({ page: "fullBackup" })} />
+      <LinkRow title={l("数据库备份与验证", "Database backup and verification")} open={() => open({ page: "fullBackup" })} />
       {!remote && <TextRecords />}
       <Actions lang={lang}>{(run, busy) => <Row title={remote ? l("本机数据存储位置", "Data folder on this computer") : l("数据存储位置", "Data folder")}>
         <button type="button" className="button" disabled={busy} onClick={() => void run(api.openDataFolder)}>{l("在资源管理器中显示", "Show in File Explorer")}</button>
       </Row>}</Actions>
     </Section>
-    <VisualSettings lang={lang} />
     <Section title={l("服务与诊断", "Services and diagnostics")}>
       <LinkRow title={t.background} open={() => open({ page: "backend" })}
         detail={snapshot?.hub.state === "failed" ? snapshot.hub.message : undefined} attention="detail" />

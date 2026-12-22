@@ -4,9 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -46,7 +44,6 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
     var page by remember { mutableStateOf(CloudPage.HOME) }
     var saved by remember { mutableStateOf<PhoneProfile?>(null) }
     var loaded by remember { mutableStateOf(false) }
-    var edit by remember { mutableStateOf<PhoneScope?>(null) }
     var running by remember { mutableStateOf<Int?>(null) }
     var issue by remember { mutableStateOf<CloudIssue?>(null) }
     var stopping by remember { mutableStateOf(false) }
@@ -56,11 +53,9 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
     var points by remember { mutableStateOf<List<PhonePoint>?>(null) }
     var chosen by remember { mutableStateOf<PhonePoint?>(null) }
     val profile = saved
-    val scope = edit ?: profile?.scope ?: PhoneScope(privateText = false, audio = false)
 
     fun navigate(next: CloudPage) {
         page = next
-        edit = null
         issue = null
         points = null
         chosen = null
@@ -164,9 +159,9 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
                 SettingsRow(strings.text(R.string.cloud_from), onClick = if (busy) null else ({ list(profile.account, profile.key) }))
             }
             GroupNote(strings.text(R.string.cloud_last, format.dateAndClock(profile.last, true), profile.clips))
-            BackupScope(scope, !busy) { edit = it }
-            PrimaryButton(strings.text(if (profile.scope == scope) R.string.cloud_now else R.string.cloud_apply),
-                { backup(profile.scoped(scope)) }, enabled = !busy)
+            GroupNote(strings.text(R.string.cloud_contents, strings.text(R.string.cloud_now)))
+            PrimaryButton(strings.text(R.string.cloud_now),
+                { backup(PhoneProfile(profile.account, profile.key)) }, enabled = !busy)
             TextAction(strings.text(R.string.cloud_stop), { stopping = true }, enabled = !busy)
         }
         page == CloudPage.RECOVER && points != null -> {
@@ -200,8 +195,8 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
         }
         else -> {
             val restore = page == CloudPage.RECOVER
-            CloudAccountForm(restore, busy, scope, { edit = it }, ::copy, { target, secret ->
-                if (restore) list(target, secret) else backup(PhoneProfile(target, secret, scope))
+            CloudAccountForm(restore, busy, ::copy, { target, secret ->
+                if (restore) list(target, secret) else backup(PhoneProfile(target, secret))
             })
             TextAction(strings.text(R.string.cancel), { navigate(CloudPage.HOME) }, !busy)
         }
@@ -215,30 +210,8 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
 }
 
 @Composable
-private fun BackupScope(scope: PhoneScope, enabled: Boolean, change: (PhoneScope) -> Unit) {
-    val strings = uiStrings()
-    GroupLabel(strings.text(R.string.cloud_scope))
-    GroupCard {
-        BackupToggle(strings.text(R.string.cloud_private), scope.privateText, enabled) { change(scope.copy(privateText = it)) }
-        GroupDivider()
-        BackupToggle(strings.text(R.string.cloud_audio), scope.audio, enabled) { change(scope.copy(audio = it)) }
-    }
-    GroupNote(strings.text(R.string.cloud_audio_note))
-}
-
-@Composable
-private fun BackupToggle(label: String, checked: Boolean, enabled: Boolean, change: (Boolean) -> Unit) {
-    Box(Modifier.toggleable(checked, enabled, Role.Switch, change)) {
-        SettingsRow(label) {
-            Switch(checked, null, enabled = enabled, colors = SwitchDefaults.colors(
-                checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
-        }
-    }
-}
-
-@Composable
 private fun CloudAccountForm(
-    restore: Boolean, busy: Boolean, scope: PhoneScope, change: (PhoneScope) -> Unit,
+    restore: Boolean, busy: Boolean,
     copy: (String) -> Boolean, submit: (CloudAccount, String) -> Unit,
 ) {
     val s = uiStrings()
@@ -267,7 +240,7 @@ private fun CloudAccountForm(
     }
     GroupNote(s.text(if (restore) R.string.cloud_need_key else R.string.cloud_account_note))
     if (!restore) {
-        BackupScope(scope, !busy, change)
+        GroupNote(s.text(R.string.cloud_contents, s.text(R.string.cloud_enable)))
         GroupNote(s.text(R.string.cloud_key_note))
         TextAction(s.text(R.string.cloud_copy), {
             val next = key.ifEmpty { newPhoneBackupKey() }

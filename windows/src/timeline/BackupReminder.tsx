@@ -38,7 +38,7 @@ export function BackupReminder({ records, lang, started }: { records?: number; l
   return <>
     <div className="notice">
       <DatabaseIcon size={14} aria-hidden />
-      <span>{notBackedUp(records!, lang)}</span>
+      <span>{notBackedUp(records!, lang)}{l("。将加密备份文字、录音和截图，包括私密记录。", ". Backups encrypt text, recordings and screenshots, including private records.")}</span>
       <span className="notice-actions">
         <button type="button" className="quiet" disabled={busy} onClick={() => {
           const until = snoozeUntil();

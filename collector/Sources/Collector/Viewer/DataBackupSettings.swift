@@ -11,8 +11,8 @@ struct DataBackupSettingsRow: View {
     SettingsRow {
       Button(L10n.text(zh: "备份…", en: "Back up…")) { showing = true }
     } label: {
-      Text(L10n.text(zh: "完整备份", en: "Full data backup"))
-      Text(L10n.text(zh: "另存完整的一份，搬到服务器时用。", en: "Saves one complete copy, for moving to a server."))
+      Text(L10n.text(zh: "数据库备份", en: "Database backup"))
+      Text(L10n.text(zh: "保存文字记录和整理设置，方便迁移到服务器。", en: "Save text records and summary settings to move them to a server."))
         .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
     }
     .sheet(isPresented: $showing) { DataBackupSheet(config: config) }
@@ -28,10 +28,10 @@ private struct DataBackupSheet: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text(L10n.text(zh: "完整备份", en: "Full data backup")).font(.system(size: TextSize.title, weight: .semibold))
+      Text(L10n.text(zh: "数据库备份", en: "Database backup")).font(.system(size: TextSize.title, weight: .semibold))
       Text(L10n.text(
-        zh: "包含全部文字记录和整理设置，已加密。录音和密钥不在里面，请分开保存。",
-        en: "Includes all text records and summary settings, encrypted. Audio and keys aren’t included. Keep them separately."
+        zh: "数据库备份包含加密的文字记录和整理设置。要一起保存录音和截图，请使用「通用 → 自动备份」。密钥请单独保管。",
+        en: "This backup contains encrypted text records and summary settings. To include recordings and screenshots, use General → Automatic backup. Keep your keys separately."
       )).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       HStack {
         Button(L10n.text(zh: "选择保存位置…", en: "Choose save location…"), action: pickFolder)

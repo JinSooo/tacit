@@ -1117,7 +1117,7 @@ struct BackupReminderLine: View {
 
   /// 和备份页同一个选位置面板、同一条开启命令；取消什么都不做。
   private func start() async {
-    guard let app, !busy, let folder = await IncrementalBackup.pickFolder() else { return }
+    guard let app, !busy, let folder = await IncrementalBackup.pickFolder(forBackup: true) else { return }
     busy = true
     error = nil
     defer { busy = false }

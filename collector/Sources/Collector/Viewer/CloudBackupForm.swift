@@ -43,7 +43,6 @@ extension IncrementalBackup {
 
 struct CloudBackupForm: View {
   let restoring: Bool
-  var media = IncrementalBackup.Scope.exclude
   let submit: (IncrementalBackup.Source) async throws -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var target = IncrementalBackup.Cloud()
@@ -80,12 +79,8 @@ struct CloudBackupForm: View {
       }
       .disabled(busy)
       Text(restoring ? L10n.text(zh: "填写备份时用的存储地址和账号，再选择要恢复的日期。", en: "Enter the original storage address and account, then choose a backup by date.") :
-        media == .audio ? L10n.text(zh: "文字（含私密记录）和本机录音会加密上传，占用你的云存储空间。请单独保管密钥备份。", en: "Text, including private records, and local recordings are encrypted before upload to your storage. Keep the key backup separately.") :
-        media == .frames ? L10n.text(zh: "文字（含私密记录）和关键截图会加密上传，占用你的云存储空间。请单独保管密钥备份。", en: "Text, including private records, and key screenshots are encrypted before upload to your storage. Keep the key backup separately.") :
-        media == .include ? L10n.text(zh: "文字（含私密记录）、本机录音和关键截图会加密上传。录音和截图占用更多云存储空间。请单独保管密钥备份。",
-          en: "Tacit encrypts text, including private records, along with recordings and key screenshots before upload. Media uses more of your storage. Keep the key backup separately.") :
-        L10n.text(zh: "只备份文字，包括私密记录。上传前会在本机加密，占用你的云存储空间。请单独保管密钥备份。",
-          en: "Only text, including private records, is encrypted and uploaded to your storage. Keep the key backup separately."))
+        L10n.text(zh: "文字、录音和截图会先加密再上传，包括私密记录。云存储可能收费。请把密钥备份另存到密码管理器。",
+                  en: "Tacit encrypts text, recordings and screenshots before upload, including private records. Storage charges may apply. Keep the key backup in a password manager."))
         .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
       if let failure { SettingsMessage(text: failure) }
       HStack {

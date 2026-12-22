@@ -167,7 +167,10 @@ struct ScreenSourcesSettingsView: View {
       Section {
         ForEach(store.capture.sources.filter { $0.category == .activity }) { source in SourceListRow(source: source) }
       }
-      if let app = store.controls as? AppDelegate { ScreenExclusionSettings(app: app) }
+      if let app = store.controls as? AppDelegate {
+        VisualRetentionSettings(root: app.config.dataDir)
+        ScreenExclusionSettings(app: app)
+      }
     }
     .tint(accent)
   }

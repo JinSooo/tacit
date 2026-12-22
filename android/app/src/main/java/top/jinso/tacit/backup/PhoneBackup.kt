@@ -43,7 +43,9 @@ private fun decodeKey(text: String): ByteArray {
 }
 
 internal data class PhoneScope(val privateText: Boolean, val audio: Boolean) {
-    fun intersect(other: PhoneScope) = PhoneScope(privateText && other.privateText, audio && other.audio)
+    companion object {
+        val All = PhoneScope(privateText = true, audio = true)
+    }
 }
 internal data class PhonePoint(val id: String, val time: Long, val clips: Int, val scope: PhoneScope)
 internal class PhoneClip(val start: Long, val pcm: () -> ByteArray)

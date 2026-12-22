@@ -182,7 +182,7 @@ impl Schedule {
                         Some(t) => format!("{} · {t}", lang.pick("画面推测", "Visual inference")),
                         None => format!(
                             "{} {}",
-                            lang.pick("关键截图", "Key screenshot"),
+                            lang.pick("窗口截图", "Window screenshot"),
                             chrono::Local::now().format("%H:%M:%S")
                         ),
                     };

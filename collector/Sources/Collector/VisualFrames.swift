@@ -276,7 +276,7 @@ final class VisualCapture: @unchecked Sendable {
         guard options.save || (detail != nil && detail != oldText) else { return }
         let clock = LocalTime.iso(o.time).dropFirst(11).prefix(8)
         let label = detail.map { L10n.text(zh: "画面推测 · ", en: "Visual inference · ") + $0 }
-          ?? (L10n.text(zh: "关键截图", en: "Key screenshot") + " " + clock)
+          ?? (L10n.text(zh: "窗口截图", en: "Window screenshot") + " " + clock)
         let record = Record(device: app.config.device, source: "mac.screen", kind: "event", start: o.time,
           context: RecordContext(app: o.bundleID, window: o.window, extra: ["visual_frame": .integer(1)]),
           title: o.appName + " · " + label, body: "", capture: Capture(method: detail == nil ? "ocr" : "api"))
