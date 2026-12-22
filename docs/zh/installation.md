@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ cfb59439f09d44aa33100394ad9b1678e01f655a -->
+<!-- source: docs/installation.md @ ec255acabb364550831aa3f5009523c2b1ff62f5 -->
 
 [English](../installation.md) | 简体中文
 
@@ -19,6 +19,8 @@
 | `Contents/PlugIns/TacitShare.appex` | 共享菜单里的入口，接收从微信转发的聊天，与主应用使用同一张证书签名 |
 | `Contents/Resources/runtime/` | 后台服务、整理、内置数据源和网页的固定快照 |
 | `Contents/Resources/uninstall.sh` | 卸载脚本 |
+
+Mac 卸载默认保留本机数据和钥匙串密钥。开发版中，只有你明确确认删除本机数据、且删除钥匙串项目时出错，卸载器才会提示部分密钥可能还在。收到提示后，请打开「钥匙串访问」，检查 `tacit` 和 `record-anything` 下的数据库密钥和音频密钥。
 
 ## 首次打开与升级后打开
 

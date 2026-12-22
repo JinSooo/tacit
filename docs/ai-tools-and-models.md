@@ -7,7 +7,7 @@ English | [简体中文](zh/ai-tools-and-models.md)
 | Record AI sessions in the timeline | Open **Settings › Sources › AI sessions**. Choose which tools to record. [Supported tools](sources-and-recording.md#ai-sessions) |
 | Let an assistant look up your history | **Settings › AI**. Connect a local tool or copy the standard MCP configuration for another client. |
 | Find out what uses your model | [When does Tacit use AI?](#when-does-tacit-use-ai) |
-| Summarize activities in your timeline | Choose a model in **Settings › AI › Summarize records** and set the timing in **Settings › AI › Schedule and usage**. |
+| Summarize activities in your timeline | Choose a model in **Settings › AI › AI processing** and set the timing in **Settings › AI › Schedule and usage**. |
 
 ## Connecting AI tools (MCP)
 
@@ -118,7 +118,7 @@ Tacit also uses **Live** to turn detailed task and project updates into short su
 
 ## Configuring Summary models
 
-Click the current service under **Settings › AI › Summarize records**. Choose the model you want Tacit to use for summaries.
+Click the current service under **Settings › AI › AI processing**. Choose the model you want Tacit to use for summaries.
 
 ### Supported providers
 
@@ -127,7 +127,7 @@ Click the current service under **Settings › AI › Summarize records**. Choos
 - **Anthropic API**: Direct Anthropic API key (stored in macOS Keychain on Mac or protected with Windows DPAPI on Windows; never echoed back in the UI).
 - **OpenAI-compatible API / custom base URL**: Works with OpenAI, third-party relays, or your own self-hosted OpenAI-compatible server (including Ollama or LM Studio).
 
-On Mac and Windows, choose a preset in **Settings › AI › Summarize records**. On Android, look in **Settings › Phone conversation summaries**. Presets include DeepSeek, Alibaba Cloud Model Studio, Kimi, Zhipu AI, Volcano Ark (Doubao), MiniMax, SiliconFlow, Tencent Hunyuan, Baidu Qianfan, StepFun, and OpenRouter. Tacit fills in the service address and suggests a model. Enter your API key or, on Mac, authorize OpenRouter in a browser. Alibaba Cloud Model Studio also requires a workspace ID.
+On Mac and Windows, choose a preset in **Settings › AI › AI processing**. On Android, look in **Settings › Phone conversation summaries**. Presets include DeepSeek, Alibaba Cloud Model Studio, Kimi, Zhipu AI, Volcano Ark (Doubao), MiniMax, SiliconFlow, Tencent Hunyuan, Baidu Qianfan, StepFun, and OpenRouter. Tacit fills in the service address and suggests a model. Enter your API key or, on Mac, authorize OpenRouter in a browser. Alibaba Cloud Model Studio also requires a workspace ID.
 
 On Android, tap **Configure service** and search by service or model name. Choose a service, then tap the model to pick a suggestion or enter a name. Tap **Save and enable** the first time. To make changes later, tap the current service, then **Test and save**. If the test fails, your previous settings stay in place.
 
@@ -135,11 +135,11 @@ On first launch, if no model is configured yet, Tacit automatically checks your 
 
 ### Unified vs. per-task model setup
 
-You can use one model for all three [groups of tasks](#when-does-tacit-use-ai) or choose a different model for each. To change the model that writes activity titles and descriptions, select **Daily timeline**. This also applies when you choose **After each activity**.
+With a local Background service, **Models by task** lists Live, Hourly roundup, Daily timeline, and Image understanding. They can share a service or use separate models. **Daily timeline** writes activity titles and descriptions even if you choose **After each activity**.
 
-- **Change service** sets up all three tasks. **Models by task** lets you change one. Search across providers and model names, or use **Custom** for your own endpoint. You can also type a model name directly.
+- On Mac and Windows, **Change service…** in the **AI processing** overview changes the service for all tasks, including Image understanding with a local Background service. With a remote Background service, it changes the three text tasks. To change one task, open it under **Models by task**. Search for a provider or model, choose **Custom** to enter an endpoint, or type a model name directly.
 - For [OpenRouter](https://openrouter.ai/docs/guides/overview/auth/oauth), authorize in your browser or enter an API key. The browser returns to this computer. OpenRouter manages the key and billing. To revoke access there, delete the key in OpenRouter.
-- **Test and apply** tests each changed model before switching. If a test fails, your saved setup stays active.
+- **Test and apply** tests changed text models before switching. If a test fails, your saved setup stays active. [Image understanding](sources-and-recording.md) requires separate consent and a model check.
 - Keys are specific to an API and address, including the port, path, and workspace. Switching services keeps your previous key for that address. If several addresses shared an old key, enter a key for each address. You can remove unused keys separately.
 
 **Going back to an older version**
