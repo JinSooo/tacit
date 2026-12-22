@@ -142,6 +142,42 @@ class PhoneBackupTest {
         }
     }
 
+    @Test fun revokedPointStopsBeingShownEvenWhenReplacementFailsAndReturnsAfterRetry() {
+        val account = CloudAccount(Provider.WEBDAV, "https://storage.example/dav/", "fixture", "test")
+        val prior = PhoneBackup(storage, key).use { save(it) }
+        var saved = PhoneProfile(account, key).updated(100, prior)
+        fun open() = PhoneBackup(storage, key, onEmptyCatalog = { saved = saved.withoutRestorePoint() })
+        storage.beforePut = { throw CloudFailure(CloudIssue.FULL) }
+        open().use { backup ->
+            failed(CloudIssue.FULL) { save(backup, date + 500, "phone.two") }
+            assertEquals(prior.time, saved.last)
+        }
+        storage.beforePut = { if (!it.endsWith("-index")) {
+            assertEquals(0L, saved.last)
+            throw CloudFailure(CloudIssue.FULL)
+        } }
+        open().use { backup ->
+            failed(CloudIssue.FULL) { save(backup, date + 1000, "phone.two") }
+            saved = PhoneProfile.from(saved.updated(backup.uploaded, failure = CloudIssue.FULL).json())
+            assertEquals(0L, saved.last)
+            assertEquals(0, saved.clips)
+            assertEquals(CloudIssue.FULL, saved.issue)
+            assertEquals(100L + backup.uploaded, saved.uploadedThisMonth())
+        }
+        // Also recognize a revocation published in a previous run.
+        saved = PhoneProfile(account, key).updated(100, prior)
+        open().use { backup ->
+            failed(CloudIssue.FULL) { save(backup, date + 2000, "phone.two") }
+            assertEquals(0L, saved.last)
+            storage.beforePut = {}
+            val point = save(backup, date + 3000, "phone.two")
+            val restored = saved.updated(backup.uploaded, point)
+            assertEquals(point.time, restored.last)
+            assertEquals(point.clips, restored.clips)
+            assertNull(restored.issue)
+        }
+    }
+
     @Test fun deletionDuringDownloadIsCheckedBeforePublishingTheFirstByte() {
         PhoneBackup(storage, key).use { backup ->
             val old = save(backup)

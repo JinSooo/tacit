@@ -791,6 +791,7 @@
     <string name="cloud_enable">开启并备份</string>
     <string name="cloud_now">立即备份</string>
     <string name="cloud_automatic">每天联网时自动备份</string>
+    <string name="cloud_no_restore_point">当前没有可恢复的备份。请在这部手机上重新备份。</string>
     <string name="cloud_last">上次备份于 %1$s，包含 %2$d 段录音。</string>
     <string name="cloud_stop">停止云备份</string>
     <string name="cloud_stop_body">停止后，这部手机会移除连接信息和恢复密钥，云端备份仍会保留。请先确认已另存密钥，否则换机时无法恢复。</string>

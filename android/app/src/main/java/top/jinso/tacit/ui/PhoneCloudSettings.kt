@@ -174,14 +174,20 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
                 GroupDivider()
                 SettingsRow(strings.text(R.string.cloud_from), onClick = if (busy) null else ({ list(profile.account, profile.key) }))
             }
-            GroupNote(strings.text(R.string.cloud_last, format.dateAndClock(profile.last, true), profile.clips))
+            if (profile.last > 0L) {
+                GroupNote(strings.text(R.string.cloud_last, format.dateAndClock(profile.last, true), profile.clips))
+            } else {
+                GroupNote(strings.text(R.string.cloud_no_restore_point), color = tacitColors.attention)
+            }
             CloudUsage(profile.account.preset, usage, profile.uploadedThisMonth())
             GroupNote(strings.text(R.string.cloud_contents, strings.text(R.string.cloud_now)))
             PrimaryButton(strings.text(R.string.cloud_now),
                 { backup(PhoneProfile(profile.account, profile.key)) }, enabled = !busy)
             TextAction(strings.text(R.string.cloud_stop), { stopping = true }, enabled = !busy)
             Spacer(Modifier.height(8.dp))
-            TextAction(strings.text(R.string.cloud_clean), { navigate(CloudPage.CLEAN) }, !busy, tacitColors.attention)
+            if (profile.last > 0L) {
+                TextAction(strings.text(R.string.cloud_clean), { navigate(CloudPage.CLEAN) }, !busy, tacitColors.attention)
+            }
         }
         page == CloudPage.CLEAN && profile != null -> {
             var keep by remember { mutableStateOf(DEFAULT_KEEP.toString()) }

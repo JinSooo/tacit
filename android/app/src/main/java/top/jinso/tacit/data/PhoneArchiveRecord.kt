@@ -8,6 +8,31 @@ import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.sources.Sources
 import java.time.OffsetDateTime
 
+internal enum class PhoneArchiveState(val wire: String) {
+    NORMAL("normal"),
+    SUMMARY_EXCLUDED("summary_excluded"),
+    CORRECTION_CONFLICT("correction_conflict"),
+}
+
+internal data class PhoneArchiveRecord(val record: JSONObject, val state: PhoneArchiveState)
+
+internal fun parseCloudArchiveRecord(line: String, includePrivate: Boolean): PhoneArchiveRecord {
+    try {
+        val row = JSONObject(line)
+        val raw = row.optJSONObject("record") ?: throw InvalidPhoneArchive()
+        val state = PhoneArchiveState.entries.singleOrNull { it.wire == row.opt("state") } ?: throw InvalidPhoneArchive()
+        if (row.length() != 2) throw InvalidPhoneArchive()
+        val record = parseArchiveRecord(raw.toString(), includePrivate) ?: throw InvalidPhoneArchive()
+        val source = record.getString("source")
+        if (state == PhoneArchiveState.SUMMARY_EXCLUDED && source != Sources.AUDIO ||
+            state == PhoneArchiveState.CORRECTION_CONFLICT && source != Sources.CORRECTION
+        ) throw InvalidPhoneArchive()
+        return PhoneArchiveRecord(record, state)
+    } catch (_: JSONException) {
+        throw InvalidPhoneArchive()
+    }
+}
+
 private val recordId = Regex("[0-9A-HJKMNP-TV-Z]{26}")
 private val recordSource = Regex("[a-z0-9_]+(\\.[a-z0-9_]+)+")
 private val recordDevice = Regex("[a-z0-9][a-z0-9-]{0,62}")

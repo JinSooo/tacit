@@ -7,6 +7,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.util.zip.ZipEntry
@@ -136,16 +137,62 @@ class PhoneArchiveTest {
         assertFalse(temp.root.resolve("records.zip").exists())
     }
 
-    @Test fun cloudArchiveIsStableAcrossBackupTimesAndStillImports() {
+    @Test fun cloudArchiveIsStableAcrossBackupTimesAndKeepsRecordState() {
         fun snapshot(at: Instant): ByteArray {
             val output = java.io.ByteArrayOutputStream()
             writePhoneArchive({ output }, {}, device, true, zone, at,
-                { fixtureRecords().map { row(it) }.asSequence() }, cloudSnapshot = true)
+                { fixtureRecords().mapIndexed { index, record ->
+                    row(record).copy(state = if (index == 0) PhoneArchiveState.SUMMARY_EXCLUDED else PhoneArchiveState.CORRECTION_CONFLICT)
+                }.asSequence() }, cloudSnapshot = true)
             return output.toByteArray()
         }
         val bytes = snapshot(now)
         assertArrayEquals(bytes, snapshot(now.plusSeconds(86400)))
-        val result = readPhoneArchive({ bytes.inputStream() }, temp.root, {}, insert = { true })
+        val states = mutableListOf<PhoneArchiveState>()
+        val result = readCloudPhoneArchive({ bytes.inputStream() }, temp.root, publish = { it() }) {
+            states.add(it.state)
+        }
         assertEquals(fixtureRecords().size, result.imported)
+        assertEquals(listOf(PhoneArchiveState.SUMMARY_EXCLUDED, PhoneArchiveState.CORRECTION_CONFLICT), states)
+        assertThrows(InvalidPhoneArchive::class.java) {
+            readPhoneArchive({ bytes.inputStream() }, temp.root) { error("Cloud record reached ordinary import") }
+        }
+    }
+
+    @Test fun cloudReaderStillAcceptsVersionOneWithoutInferringState() {
+        val states = mutableListOf<PhoneArchiveState>()
+        val result = readCloudPhoneArchive(export()::inputStream, temp.root, publish = { it() }) { states.add(it.state) }
+        assertEquals(PhoneImportResult(2, 0), result)
+        assertEquals(List(2) { PhoneArchiveState.NORMAL }, states)
+    }
+
+    @Test fun cloudReaderRejectsMissingUnknownAndMisplacedStateBeforePublication() {
+        val output = java.io.ByteArrayOutputStream()
+        writePhoneArchive({ output }, {}, device, true, zone, now,
+            { fixtureRecords().map { row(it) }.asSequence() }, cloudSnapshot = true)
+        val original = entries(temp.newFile().apply { writeBytes(output.toByteArray()) })
+        val lines = original.getValue("records.jsonl").trimEnd().lines()
+        for (state in listOf(null, "future_state", "summary_excluded")) {
+            val bad = JSONObject(lines.last()).apply {
+                if (state == null) remove("state") else put("state", state)
+            }
+            val records = "${lines.first()}\n$bad\n"
+            val hash = MessageDigest.getInstance("SHA-256").digest(records.toByteArray())
+            val manifest = JSONObject(original.getValue("manifest.json"))
+            manifest.getJSONObject("sha256").put("records.jsonl", hash.joinToString("") { "%02x".format(it) })
+            val altered = temp.newFile()
+            ZipOutputStream(altered.outputStream()).use { zip ->
+                for ((name, content) in original + mapOf("records.jsonl" to records, "manifest.json" to manifest.toString())) {
+                    zip.putNextEntry(ZipEntry(name))
+                    zip.write(content.toByteArray())
+                    zip.closeEntry()
+                }
+            }
+            assertThrows(InvalidPhoneArchive::class.java) {
+                readCloudPhoneArchive(altered::inputStream, temp.root, publish = { error("Invalid archive reached publication") }) {
+                    error("Invalid record reached the library")
+                }
+            }
+        }
     }
 }
