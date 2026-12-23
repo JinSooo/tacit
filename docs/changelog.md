@@ -12,6 +12,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.36.2 (2026-12-23)
+
+- Once Tacit saves the first speech from a recognized meeting, the timeline shows its recording and transcription status. When a batch starts, meetings go ahead of ordinary recordings.
+- Fixed a layout issue that could make Tacit stop responding when you expanded a long conversation on the timeline.
+
 ### 0.36.1 (2026-12-22)
 
 - When you resume capture or re-read history, Tacit skips AI messages and browser visits from pauses saved since this update. It cannot reconstruct pauses that older versions never saved.
