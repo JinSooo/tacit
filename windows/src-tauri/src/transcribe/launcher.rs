@@ -219,6 +219,7 @@ impl TranscribeState {
 pub struct Inventory {
     /// Transcribed without knowing the user's voice, or ready for it.
     pub closed: bool,
+    pub open_meeting: bool,
     pub waiting_me: bool,
     pub retryable_failed: bool,
     pub relisten_due: bool,
@@ -231,6 +232,7 @@ pub struct Inventory {
 pub fn inventory_of(metas: &[crate::audio::logic::AudioMetadata], device: Option<&str>, now: f64) -> Inventory {
     let done = || metas.iter().filter(|m| m.status == AudioStatus::Done && m.transcript_device.as_deref().is_none_or(|own| Some(own) == device));
     Inventory {
+        open_meeting: metas.iter().any(|m| m.status == AudioStatus::Open && m.has_timed_meeting()),
         closed: metas.iter().any(|m| m.status == AudioStatus::Closed || (m.status == AudioStatus::WaitingMe && m.has_meeting_context())),
         waiting_me: metas.iter().any(|m| m.status == AudioStatus::WaitingMe),
         retryable_failed: metas.iter().any(|m| m.status == AudioStatus::Failed && m.attempts.unwrap_or(0) < 3),
@@ -269,7 +271,7 @@ pub fn should_run(s: &Situation, t: &Timing, now: f64) -> bool {
     if s.voice_changed {
         return true;
     }
-    if s.inventory.closed && t.crashed_at.is_none_or(|at| now - at >= CRASH_PAUSE) {
+    if (s.inventory.closed || (s.inventory.open_meeting && t.last_run.is_none_or(|at| now - at >= 120.0))) && t.crashed_at.is_none_or(|at| now - at >= CRASH_PAUSE) {
         return true;
     }
     if t.last_run.is_some_and(|at| now - at < MIN_INTERVAL) {
@@ -381,7 +383,9 @@ pub async fn run(ctx: LauncherContext, mut shutdown: watch::Receiver<bool>) {
                     }
                     let result = job.conversations_cached(&mut cache).map(|mut scan| {
                         scan.conversations.retain(|meta| !job.cut_fenced(meta));
-                        inventory_of(&scan.conversations, device.as_deref(), now())
+                        let mut found = inventory_of(&scan.conversations, device.as_deref(), now());
+                        found.open_meeting = found.open_meeting && super::quality::Settings::load(&data_dir).fast_local();
+                        found
                     });
                     (cache, result)
                 })

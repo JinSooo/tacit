@@ -371,8 +371,20 @@ package final class AudioAnalyzer {
     let meetingSegments = Set(clips.filter { $0.period != nil }.map(\.segment))
     return out.union(WorkerLogic.expandBleed(outsideMeeting, windows: windows, segments: clips.map(\.segment), including: { !meetingSegments.contains($0) }))
   }
+  package func prepareMeeting(_ meta: AudioMetadata, until deadline: Date) throws {
+    guard meta.status == .open, meta.hasTimedMeeting else { return }
+    let progress = try MeetingProgress(store: store, meta: meta)
+    defer { progress.flush() }
+    for clip in speechClips(meta, split: true) where clip.period != nil && !progress.contains(clip.segment) {
+      guard Date() < deadline else { break }
+      let samples = try audio(clip, meta)
+      if !samples.isEmpty { _ = try progress.recognize(clip.segment, samples: samples, local: localTranscription) }
+    }
+  }
+
   package func transcribe(_ meta: AudioMetadata, clips: [SpeechClip], windows: [VoiceWindow], skipping: Set<Int> = [],
-                          selected: [String: RecoverableRecording.Clip]? = nil, using transcriber: (any Transcription)? = nil) throws -> [TranscriptLine] {
+                          selected: [String: RecoverableRecording.Clip]? = nil, using transcriber: (any Transcription)? = nil,
+                          progress: MeetingProgress? = nil) throws -> [TranscriptLine] {
     var lines: [TranscriptLine] = []
     let segments = clips.map(\.segment)
     let windowsByClip = Dictionary(grouping: windows, by: \.segment)
@@ -387,8 +399,13 @@ package final class AudioAnalyzer {
       // Echo references must never reach the configured provider, even when
       // their text would later be removed from the published transcript.
       let reference = segment.track == .sys && clip.period == nil
-      let recognition = try reference ? localTranscription(samples) :
-        (transcriber?.transcribe(samples) ?? localTranscription(samples))
+      let recognition: Recognition
+      if let progress, clip.period != nil, selected == nil {
+        recognition = try progress.recognize(segment, samples: samples, local: localTranscription)
+      } else {
+        recognition = try reference ? localTranscription(samples) :
+          (transcriber?.transcribe(samples) ?? localTranscription(samples))
+      }
       if !recognition.text.isEmpty {
         var line = TranscriptLine(segment: segment, local: WorkerLogic.majority(windowsByClip[i] ?? []),
           text: recognition.text, confidence: recognition.confidence, language: recognition.language, clipSeconds: Double(samples.count) / 16000)
@@ -402,7 +419,7 @@ package final class AudioAnalyzer {
                       selected: [String: RecoverableRecording.Clip]? = nil,
                       using transcriber: (any Transcription)? = nil,
                       observeEcho: ((EchoObservation) -> Void)? = nil,
-                      preserveFragments: Bool = false) throws -> [TranscriptLine] {
+                      preserveFragments: Bool = false, progress: MeetingProgress? = nil) throws -> [TranscriptLine] {
     // The meeting exemption belongs to a time range, not to the whole file.
     // New captures separate rooms from ordinary speech. Limit retries of older
     // mixed files before recognition, including clips crossing either boundary.
@@ -415,7 +432,7 @@ package final class AudioAnalyzer {
     let music = Set(clips.indices.filter { cache.musicSegments?.contains(clips[$0].source) == true })
     let candidates = try bleedSegments(meta, clips: clips, windows: windows, skipping: music)
     let skipping = music.union(candidates.filter { clips[$0].period == nil })
-    let lines = try transcribe(meta, clips: clips, windows: windows, skipping: skipping, selected: selected, using: transcriber)
+    let lines = try transcribe(meta, clips: clips, windows: windows, skipping: skipping, selected: selected, using: transcriber, progress: progress)
     let bleed = WorkerLogic.confirmedBleed(candidates, segments: segments, lines: lines, meeting: meeting,
                                          sameMeeting: { periods[$0] == periods[$1] })
     let hidden = Set(bleed.map { segments[$0] })

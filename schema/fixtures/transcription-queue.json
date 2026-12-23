@@ -1,0 +1,5 @@
+{
+  "initial": ["old", "daily"],
+  "arrivals": ["room1", "room2", "room3", "room4"],
+  "expected": ["old", "room1", "room2", "room3", "daily", "room4"]
+}

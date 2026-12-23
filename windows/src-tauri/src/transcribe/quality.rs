@@ -118,6 +118,10 @@ impl Settings {
         crate::config::atomic_write(&dir.join(SETTINGS_FILE), &serde_json::to_vec(self)?)
     }
 
+    pub(crate) fn fast_local(&self) -> bool {
+        self.mode == Mode::Local && self.local_quality() == Quality::Fast
+    }
+
     pub(crate) fn local_quality(&self) -> Quality {
         if self.mode == Mode::Cloud {
             Quality::Fast

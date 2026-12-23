@@ -238,6 +238,23 @@ async function registerNavigationTests() {
     }
   });
 
+  test("a saved meeting stays visible until transcription finishes, without entering recovery", async () => {
+    let done = false;
+    const recovery = spyOn(api, "recoveryDay").mockImplementation(async () => ({
+      scope: "fixture-PC", recordings: [], meetings: done ? [] : [
+        { id: "fixture", start: "2026-01-01T09:00:00Z", end: null, phase: "recording" as const },
+      ],
+    }));
+    const view = await mount();
+    try {
+      expect(view.container.querySelector(".meeting-progress")?.textContent).toContain("Meeting · Recording");
+      done = true;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await settle();
+      expect(view.container.querySelector(".meeting-progress")).toBeNull();
+    } finally { recovery.mockRestore(); await view.unmount(); }
+  });
+
   test("recordings without a transcript wait behind the menu, and a failed one gets a line", async () => {
     const recording = (id: string, reason: "skipped" | "failed") => ({ id, reason, version: id, start: "2026-01-01T09:00:00Z", end: "2026-01-01T09:30:00Z",
       clips: [{ segment: { file: id + ".enc", track: "mic" as const, t_start: "2026-01-01T09:00:00Z", t_end: "2026-01-01T09:20:00Z", dbfs: -22 }, fingerprint: id }] });

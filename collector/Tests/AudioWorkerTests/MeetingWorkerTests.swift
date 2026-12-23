@@ -434,6 +434,78 @@ func meetingEvidenceOnlyDuringSilenceDoesNotExemptDailyAudio(confirmed: Bool) as
   var exhausted = try closed("failed", meeting: true)
   for _ in 0..<3 { try exhausted.transition(to: .failed, at: Date(), error: "fixture") }
   let queue = try [waiting, closed("daily", meeting: false), closed("meeting", meeting: true), exhausted]
-  #expect(Worker.transcriptionQueue(queue, confirmed: true).map(\.id) == ["meeting", "waiting", "daily"])
-  #expect(Worker.transcriptionQueue(queue, confirmed: false).map(\.id) == ["meeting", "daily"])
+  func drain(confirmed: Bool) -> [String] {
+    var backlog = Worker.Backlog(), ids = [String]()
+    while let next = backlog.next(at: 0, confirmed: confirmed, load: { queue }) { ids.append(next.id) }
+    return ids
+  }
+  #expect(drain(confirmed: true) == ["meeting", "waiting", "daily"])
+  #expect(drain(confirmed: false) == ["meeting", "daily"])
+
+  struct Scenario: Decodable { let initial, arrivals, expected: [String] }
+  let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/transcription-queue.json")
+  let scenario = try JSONDecoder().decode(Scenario.self, from: Data(contentsOf: path))
+  var backlog = Worker.Backlog()
+  var inventory = try scenario.initial.map { try closed($0, meeting: false) }
+  for (i, expected) in scenario.expected.enumerated() {
+    if i == 1 { inventory += try scenario.arrivals.map { try closed($0, meeting: true) } }
+    let next = backlog.next(at: Double(i * 6), confirmed: true) { inventory }
+    #expect(next?.id == expected)
+  }
+  let exhaustedQueue = backlog.next(at: 100, confirmed: true) { inventory }
+  #expect(exhaustedQueue == nil)
+}
+
+@Test func openMeetingResumesLocalClipsWithoutPublishingOrReusingChangedAudio() async throws {
+  let (root, store, closed, decode) = try meetingFixture([
+    .init(track: .mic, start: 0, tones: [(4, 0.2)]),
+    .init(track: .sys, start: 4, tones: [(4, 0.3)]),
+    .init(track: .mic, start: 20, tones: [(4, 0.4)])
+  ], periods: [0..<8])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let hub = FakeHub(), models = meetingModels([0.2: "育苗讨论", 0.3: "北边温室", 0.4: "会后闲谈"])
+  var open = AudioMetadata(id: closed.id, start: try #require(AudioPolicy.date(closed.t_start)))
+  open.segments = closed.segments
+  open.meeting_periods = closed.meeting_periods
+  open.meeting_apps = closed.meeting_apps
+  try store.writeMetadata(open)
+  func worker() -> Worker { Worker(store: store, hub: hub, device: "fixture", decode: decode) { models } }
+  #expect(try await worker().run() == 0)
+  #expect(models.transcriptions == 2)
+  #expect(hub.records.isEmpty)
+  let file = try store.directory(for: open).appendingPathComponent("meeting-progress.enc")
+  let bytes = try Data(contentsOf: file)
+  #expect(bytes.range(of: Data("育苗讨论".utf8)) == nil)
+  #expect(try await worker().run() == 0)
+  #expect(models.transcriptions == 2)
+  var changed = closed
+  let start = try #require(AudioPolicy.date(closed.t_start))
+  changed.meeting_periods = [.init(app: meetingApp, start: start.addingTimeInterval(1), end: start.addingTimeInterval(8))]
+  try store.writeMetadata(changed)
+  #expect(try await worker().run() == 0)
+  #expect(models.transcriptions == 3)
+  #expect(hub.records.count == 1)
+  let body = try #require(hub.records.first?["body"] as? String)
+  #expect(body.contains("育苗讨论") && body.contains("北边温室"))
+  #expect(!body.contains("会后闲谈"))
+  #expect(!FileManager.default.fileExists(atPath: file.path))
+}
+
+@Test func meetingProgressDoesNotTrustPlaintextOrPersistSecretRecognition() throws {
+  let (root, store, meta, _) = try meetingFixture([
+    .init(track: .mic, start: 0, tones: [(4, 0.2)])
+  ], periods: [0..<4])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let file = try store.directory(for: meta).appendingPathComponent("meeting-progress.enc")
+  try Data("[]".utf8).write(to: file)
+  #expect(throws: AudioError.self) { try store.readPrivateData(at: file, migrate: false) }
+  try store.clearMeetingProgress(meta)
+  let cache = try MeetingProgress(store: store, meta: meta)
+  let segment = try #require(meta.segments.first)
+  _ = try cache.recognize(segment, samples: [0.2]) { _ in
+    Recognition(text: "ghp_" + String(repeating: "x", count: 30), confidence: nil)
+  }
+  cache.flush()
+  #expect(!FileManager.default.fileExists(atPath: file.path))
 }

@@ -32,7 +32,10 @@ export interface RecoveryClip {
 }
 export interface RecoverySelection { id: string; start: string; version: string; clips: RecoveryClip[] }
 export interface RecoverableRecording extends RecoverySelection { end: string; reason: "skipped" | "failed" }
-export interface RecoveryDay { scope: string; recordings: RecoverableRecording[] }
+export interface PendingMeeting {
+  id: string; start: string; end: string | null; phase: "recording" | "pending" | "retry" | "failed";
+}
+export interface RecoveryDay { scope: string; recordings: RecoverableRecording[]; meetings?: PendingMeeting[] }
 export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boolean; selection?: AudioSelection }
 export type HistoryBackupKeyFormat = "database" | "sealed";
 export type HistoryBackupVerification = { status: "ok"; count: number; first: string | null; last: string | null }

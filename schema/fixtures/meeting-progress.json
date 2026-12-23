@@ -1,0 +1,9 @@
+[
+  ["open", 0, "recording"],
+  ["closed", 0, "pending"],
+  ["waiting_me", 0, "pending"],
+  ["failed", 1, "retry"],
+  ["failed", 3, "failed"],
+  ["done", 0, ""],
+  ["skipped", 0, ""]
+]

@@ -134,7 +134,10 @@ async function publishedWithContext() {
   save(work, message);
   await round(540);
   const previous = storedReview(), original = previous.items[0]!;
-  expect(original.record_ids).toContain(message.id);
+  expect(original.record_ids).not.toContain(message.id);
+  // Recreate the old diary with both incidental records.
+  original.record_ids.push(message.id);
+  previous.polished_segments![0]!.record_ids.push(message.id);
   // 旧版把同一时刻的会话也列在正文的原文里。它既不是另一段的锚点，也没有独立计时。
   const aside = { ...session(481, "labels#1", "[我] 标签底色选了蓝色。"), t_end: toLocalIso(at(481)) };
   save(aside);
@@ -770,14 +773,14 @@ test("重整：主列表已满，原先折叠的段写出结果后不能挤掉�
   expect(dayCalls()).toHaveLength(2);
 });
 
-test("重整：上次只作旁证的单条消息不凭空变成新活动，重复整理不再请求模型", async () => {
+test("重整：同时收到的单条消息不凭空变成新活动，重复整理不再请求模型", async () => {
   const main = session(480, "gate", "[我] 已经在大门装好引导牌。");
   const aside = chat(481, "值班群", "下午接班。");
   save(main, aside);
   await closeDay();
   const before = storedReview();
   expect(before.items).toHaveLength(1);
-  expect(before.items[0]!.record_ids).toContain(aside.id);
+  expect(before.items[0]!.record_ids).not.toContain(aside.id);
   const requests = calls.length;
   await closeDay(1540);
   await closeDay(1580);
@@ -785,13 +788,13 @@ test("重整：上次只作旁证的单条消息不凭空变成新活动，重�
   expect(storedReview().items).toEqual(before.items);
 });
 
-test("重整：并行活动只共享旁证，旧编号跟着原活动往前延伸，反复整理不再重写", async () => {
+test("重整：并行活动不共享无关消息，旧编号跟着原活动往前延伸，反复整理不再重写", async () => {
   const original = session(480, "gate#2", "[我] 大门的指示牌已经挂好。");
   const aside = chat(481, "值班群", "下午接班。");
   save(original, aside);
   await closeDay();
   const before = storedReview().items[0]!;
-  expect(before.record_ids).toContain(aside.id);
+  expect(before.record_ids).not.toContain(aside.id);
   const earlier = session(479, "gate#1", "[我] 去大门确定安装位置。");
   const parallel = { ...session(478, "toolbox#1", "[我] 清点了工具箱里的扳手。"), t_end: toLocalIso(at(484)) };
   save(parallel, earlier);
@@ -799,7 +802,7 @@ test("重整：并行活动只共享旁证，旧编号跟着原活动往前延�
   const after = storedReview().items;
   expect(after).toHaveLength(2);
   expect(after.find(item => item.id === original.id)?.record_ids).toEqual(expect.arrayContaining([original.id, earlier.id]));
-  expect(after.find(item => item.id === parallel.id)?.record_ids).toContain(aside.id);
+  expect(after.find(item => item.id === parallel.id)?.record_ids).not.toContain(aside.id);
   const sent = dayCalls().length;
   for (const minute of [1620, 1680, 1740, 1800]) await closeDay(minute);
   expect(dayCalls()).toHaveLength(sent);
@@ -1019,10 +1022,9 @@ test.each(["today", "close"] as const)("%s 校验省略与漏答，三次未处�
   }
 });
 
-test("只引同段次要证据仍拒收，混合调用计数准确，三次后停止重试", async () => {
+test("引用同时间无关消息仍拒收，混合调用计数准确，三次后停止重试", async () => {
   setModes("after_segment", "nightly");
   const primary = session(480, "synthetic-gauge", "[我] 水箱压力表已经完成校验。");
-  // 用户补写的手记有独立标题。会话期间收到、未回复的单条消息仍是次要证据。
   const secondary = fixture({ source: "mac.wechat", t_start: new Date(at(480) + 30_000).toISOString(),
     context: { chat: "值班员", extra: { from_me: 0 } }, title: "校验旁注", body: "辅助用的软管在第二个抽屉。" });
   save(primary, secondary);
@@ -1031,9 +1033,8 @@ test("只引同段次要证据仍拒收，混合调用计数准确，三次后�
     { days: "all", enabledDefault: at(minute) });
   dayResponse = (req, output) => {
     const pending = materials(req).find(a => a.evidence.some(e => e.text.includes("压力表")))!;
-    const supporting = pending.evidence.find(e => e.secondary && e.text.includes("软管"))!;
-    expect(supporting.text).toContain("软管");
-    output.items.find(item => item.activity === pending.key)!.refs = [supporting.key];
+    expect(req.prompt).not.toContain("软管");
+    output.items.find(item => item.activity === pending.key)!.refs = [pending.key + ":r999"];
     return output;
   };
   await step(540);
@@ -1048,9 +1049,9 @@ test("只引同段次要证据仍拒收，混合调用计数准确，三次后�
   expect(itemIds(view(600))).toEqual([fresh.id]);
   expect(draftIds(view(600))).toEqual([primary.id]);
   expect(logs.filter(log => "first_pass" in log)).toMatchObject([
-    { first_pass: 1, retried: 0, invalid_refs_secondary_only: 1, invalid_refs_unmatched: 0 },
-    { first_pass: 1, retried: 1, invalid_refs_secondary_only: 1, invalid_refs_unmatched: 0 },
-    { first_pass: 0, retried: 1, invalid_refs_secondary_only: 1, exhausted_invalid_refs: 1 },
+    { first_pass: 1, retried: 0, invalid_refs_secondary_only: 0, invalid_refs_unmatched: 1 },
+    { first_pass: 1, retried: 1, invalid_refs_secondary_only: 0, invalid_refs_unmatched: 1 },
+    { first_pass: 0, retried: 1, invalid_refs_unmatched: 1, exhausted_invalid_refs: 1 },
   ]);
 });
 
@@ -1706,4 +1707,31 @@ test.each(organizeNowFixtures.deduplication)("现在整理请求去重：$name",
   expect(result.already_organizing).toBe(already_organizing);
   expect(result.created).toBe(!already_organizing);
   if (already_organizing) expect(result.request?.id).toBe(first?.id);
+});
+
+test("旧版把会议藏进已整理的任务，重新切段恢复独立原文，下一轮稳定", async () => {
+  const work = { ...session(480, "greenhouse", "[我] 核对温室通风图。"), t_end: toLocalIso(at(550)) };
+  save(work);
+  await round(610);
+  const previous = storedReview();
+  const talk = fixture({ source: "mac.audio", kind: "span", t_start: toLocalIso(at(490)), t_end: toLocalIso(at(536)),
+    body: "[08:10:00] 我：先看看水泵的位置，北侧管路要预留检修通道。\n[08:11:00] 对方：东侧还有一段要穿过车道，具体什么时候施工还要再商量。",
+    context: { app: "org.synthetic.room" } });
+  save(talk);
+  const old = previous.items[0]!, part = previous.polished_segments![0]!;
+  old.quiet = true;
+  for (const ids of [previous.record_ids, old.record_ids, part.record_ids, part.dependencies]) {
+    if (!ids.includes(talk.id)) ids.push(talk.id);
+  }
+  store.upsertDay({ date, detail: previous });
+  const ids = () => {
+    const diary = view(620);
+    return [...diary.detail.items, ...diary.drafts ?? []].map(item => item.record_ids);
+  };
+  expect(ids()).toEqual([[work.id], [talk.id]]);
+  await round(630);
+  expect(storedReview().items.map(item => item.record_ids)).toEqual([[work.id], [talk.id]]);
+  const count = dayCalls().length;
+  await round(640);
+  expect(dayCalls()).toHaveLength(count);
 });

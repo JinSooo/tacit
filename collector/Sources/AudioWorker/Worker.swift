@@ -278,17 +278,34 @@ final class Worker {
     if receipt.accepted == 1 { await registerSegmentCut(completed) }
   }
 
-  /// Keep chronological order inside each queue. A newly closed meeting should not
-  /// sit behind a whole day of ordinary recordings after voice confirmation.
-  static func transcriptionQueue(_ sorted: [AudioMetadata], confirmed: Bool) -> [AudioMetadata] {
-    var meetings = [AudioMetadata](), daily = [AudioMetadata]()
-    for meta in sorted {
-      guard meta.status == .closed || meta.status == .waiting_me ||
-        (meta.status == .failed && (meta.attempts ?? 0) < 3) else { continue }
-      if meta.hasMeetingContext { meetings.append(meta) }
-      else if meta.status != .waiting_me || confirmed { daily.append(meta) }
+  // Load chronological inventory at conversation boundaries, at most every five seconds.
+  // An interrupted delivery or failed retry gets at most one attempt per worker run.
+  struct Backlog {
+    private var meetings: [AudioMetadata] = []
+    private var daily: [AudioMetadata] = []
+    private var attempted = Set<String>()
+    private var streak = 0
+    private var refreshed = -Double.infinity
+
+    mutating func next(at time: TimeInterval, confirmed: Bool, load: () throws -> [AudioMetadata]) rethrows -> AudioMetadata? {
+      if time - refreshed >= 5 {
+        let inventory = try load()
+        meetings.removeAll(keepingCapacity: true)
+        daily.removeAll(keepingCapacity: true)
+        for meta in inventory.reversed() where !attempted.contains(meta.id) {
+          guard meta.status == .closed || meta.status == .waiting_me ||
+            (meta.status == .failed && (meta.attempts ?? 0) < 3) else { continue }
+          if meta.hasMeetingContext { meetings.append(meta) }
+          else if meta.status != .waiting_me || confirmed { daily.append(meta) }
+        }
+        refreshed = time
+      }
+      let prioritize = !meetings.isEmpty && (streak < 3 || daily.isEmpty)
+      guard let meta = prioritize ? meetings.popLast() : daily.popLast() else { return nil }
+      streak = prioritize ? streak + 1 : 0
+      attempted.insert(meta.id)
+      return meta
     }
-    return meetings + daily
   }
 
   func run() async throws -> Int {
@@ -319,7 +336,13 @@ final class Worker {
     let all = try store.conversations().sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
     var failures = 0
     var newlySavedMeetings: [AudioMetadata] = []
-    for var meta in Self.transcriptionQueue(all, confirmed: sync.voiceprint != nil) {
+    var backlog = Backlog()
+    var initial: [AudioMetadata]? = all
+    func pending() throws -> [AudioMetadata] {
+      defer { initial = nil }
+      return try initial ?? store.conversations(readOnly: true).sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
+    }
+    while var meta = try backlog.next(at: ProcessInfo.processInfo.systemUptime, confirmed: sync.voiceprint != nil, load: pending) {
       // 删除同步由采集端执行；尚未 ack 的删除或清理不得重新上传。
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days,
         purgeBefore: AudioPolicy.date(sync.purge_before), preservingPending: remoteDelivery) {
@@ -357,7 +380,13 @@ final class Worker {
         var transientIndex: AudioRelistenIndex?
         if next == .done {
           let preserve = supportsRelisten
-          let speech = try analyzer.speech(meta, cache: cache, using: transcription, preserveFragments: preserve)
+          let progress = meta.hasTimedMeeting && (cloud?.usesFastLocal ?? true)
+            ? try? MeetingProgress(store: store, meta: meta) : nil
+          let speech: [TranscriptLine]
+          do {
+            defer { progress?.flush() }
+            speech = try analyzer.speech(meta, cache: cache, using: transcription, preserveFragments: preserve, progress: progress)
+          }
           let ordered = WorkerLogic.orderedTranscript(speech)
           let fragments = preserve ? WorkerLogic.transcriptFragments(ordered).fragments : []
           let admitted = ordered.enumerated().compactMap { fragments.contains($0.offset) ? nil : $0.element }
@@ -424,6 +453,7 @@ final class Worker {
           }
         }
         guard try conversationExists(meta) else { continue }
+        if meta.hasTimedMeeting { try store.clearMeetingProgress(meta) }
         if offline { continue }
         if next == .skipped { _ = try await post("/v1/audio/conversations/\(meta.id)/skipped", [:], trace: trace) }
         var completed = meta
@@ -459,6 +489,7 @@ final class Worker {
         // 不序列化底层异常；HTTP 错误可能携带请求内容或服务端转写文字。
         do {
           try meta.transition(to: .failed, at: Date(), error: "音频处理失败")
+          if (meta.attempts ?? 0) >= 3 { try? store.clearMeetingProgress(meta) }
           try store.updateMetadata(meta)
           let retry = (meta.attempts ?? 0) < 3
           if retry { trace?.record(.error, .running, .init(status: .requeued, retryable: true, code: .unknown)) }
@@ -475,6 +506,15 @@ final class Worker {
       }
       var usage = rusage(); getrusage(RUSAGE_SELF, &usage)
       fputs("\(meta.id) \(meta.status.rawValue) segments=\(meta.segments.count) seconds=\(String(format: "%.3f", Date().timeIntervalSince(start))) peak_rss_bytes=\(usage.ru_maxrss)\n", stderr)
+    }
+    if cloud?.usesFastLocal ?? true {
+      let deadline = Date().addingTimeInterval(20)
+      for meta in all where meta.status == .open && meta.hasTimedMeeting && !sync.delete_conversations.contains(meta.id) {
+        // The queue may already have finalized a meeting that was open at launch.
+        guard let directory = try? store.directory(for: meta),
+              let latest = try? store.readMetadata(at: directory, readOnly: true) else { continue }
+        try? analyzer.prepareMeeting(latest, until: deadline)
+      }
     }
     newRecordingsDone()
     if offline { return failures }

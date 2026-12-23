@@ -521,7 +521,7 @@ public final class AudioStore {
     let name = url.lastPathComponent
     let recovery = name.hasPrefix("retry-") && name.hasSuffix(".json")
       && UUID(uuidString: String(name.dropFirst(6).dropLast(5))) != nil
-    guard (["meta.json", "speakers.json", "offline-voice.enc", "pending-transcript.enc"].contains(name) || recovery), parts.count > base.count,
+    guard (["meta.json", "speakers.json", "offline-voice.enc", "pending-transcript.enc", "meeting-progress.enc"].contains(name) || recovery), parts.count > base.count,
           Array(parts.prefix(base.count)) == base else { throw AudioError.invalidPath }
     // contentsOfDirectory 返回的 URL 可能带 baseURL；按绝对路径组件检查，不能靠相对 URL 循环退父级。
     for length in stride(from: parts.count, through: base.count, by: -1) {
@@ -549,6 +549,8 @@ public final class AudioStore {
       return try AES.GCM.open(AES.GCM.SealedBox(combined: data.dropFirst(Self.documentHeader.count)), using: key,
                               authenticating: Data(url.lastPathComponent.utf8))
     }
+    // No plaintext predecessor exists for recognition checkpoints.
+    guard url.lastPathComponent != "meeting-progress.enc" else { throw AudioError.invalidMetadata }
     _ = try JSONSerialization.jsonObject(with: data)
     if migrate { try writePrivateData(data, to: url) }
     return data
@@ -631,6 +633,12 @@ extension AudioStore {
     safe["body"] = RecordRedaction.string(body).text
     let url = try directory(for: meta).appendingPathComponent("pending-transcript.enc")
     try writePrivateData(JSONSerialization.data(withJSONObject: safe), to: url)
+  }
+
+  package func clearMeetingProgress(_ meta: AudioMetadata) throws {
+    let url = try directory(for: meta).appendingPathComponent("meeting-progress.enc")
+    try validateDocument(url)
+    if fm.fileExists(atPath: url.path) { try fm.removeItem(at: url) }
   }
 
   public func clearPendingTranscript(_ meta: AudioMetadata) throws {

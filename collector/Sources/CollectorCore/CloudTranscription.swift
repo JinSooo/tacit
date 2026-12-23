@@ -199,6 +199,10 @@ package struct CloudTranscriptionClient {
 package struct CloudTranscription {
   let settings: () -> CloudTranscriptionSettings
   package var localQuality: TranscriptionQuality { settings().localQuality }
+  package var usesFastLocal: Bool {
+    let current = settings()
+    return current.mode == .local && current.localQuality == .fast
+  }
   let readKey: (String) throws -> String?
   let client: CloudTranscriptionClient
 

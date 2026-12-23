@@ -71,6 +71,7 @@
 .timeline-header { display: grid; gap: 16px; margin-bottom: 20px; }
 .timeline-header:not(:has(> *)) { display: none; }
 .is-detailed .timeline-header { margin-bottom: 8px; }
+.meeting-progress { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: var(--caption); font-variant-numeric: tabular-nums; }
 .timeline-message { color: var(--muted); font: 400 var(--text-title)/1.6 var(--serif); }
 .timeline-message.attention { color: var(--attention); font: 400 var(--text-reading)/1.6 var(--sans); }
 

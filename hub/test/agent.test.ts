@@ -482,8 +482,11 @@ test("MCP 此刻裁短大段的原文列表，读取审计只收仍可打开的�
     const source = fixture({ source: "codex.session", source_ref: "synthetic-long-water-check", kind: "span",
       t_start: toLocalIso(now - 15 * minute), t_end: toLocalIso(now - 5 * minute),
       title: "水箱连续试压", body: "[我] 水箱在十分钟内保持压力。" });
-    const screens = Array.from({ length: 1500 }, () => fixture({ t_start: toLocalIso(now - 10 * minute) }));
-    expect(ctx.db.ingest([source, ...screens]).accepted).toBe(1501);
+    // Only records belonging to this session should contribute to the response size.
+    const turns = Array.from({ length: 1500 }, (_, i) => fixture({ source: "codex.session",
+      source_ref: `synthetic-long-water-check#${i + 1}`, kind: "span", t_start: toLocalIso(now - 10 * minute),
+      t_end: toLocalIso(now - 9 * minute), body: `[我] 记录压力表第 ${i + 1} 次读数。` }));
+    expect(ctx.db.ingest([source, ...turns]).accepted).toBe(1501);
     const updated = toLocalIso(now - 2 * 3_600_000);
     store.setState("now", { brief: "上一轮试压尚未结束", updated_at: updated, detail: { threads: [] } });
     const response = await read("/v1/agent/now?tool=codex");

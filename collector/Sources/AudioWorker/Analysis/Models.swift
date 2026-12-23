@@ -8,7 +8,7 @@ final class Strings {
   func c(_ value: String) -> UnsafePointer<CChar> { let p = strdup(value)!; pointers.append(p); return UnsafePointer(p) }
   deinit { pointers.forEach { free($0) } }
 }
-package struct Recognition {
+package struct Recognition: Codable {
   package let text: String
   package let confidence: Double?
   package var language: String?

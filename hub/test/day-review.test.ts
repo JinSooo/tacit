@@ -1,7 +1,7 @@
 import { updateGeneral } from "../src/general-settings.ts";
 import { expect, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/index.ts";
-import { composeReview, overviewFromDayItems, reviewInput, reviewMaterial, reviewPlan } from "../src/distill/day-review.ts";
+import { composePolish, composeReview, overviewFromDayItems, reviewInput, reviewMaterial, reviewPlan } from "../src/distill/day-review.ts";
 import { dayStep, distillRound, sliceStep, touchThread, type LLM } from "../src/distill/run.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { createHandler } from "../src/server.ts";
@@ -96,7 +96,7 @@ test("段保留连续活动的实际时长、全部原文和模型引用，排�
     expect(agentDay.item.detail.items[0]).not.toHaveProperty("active_intervals");
     expect(a).toMatchObject({ id: first.id, title: "排定导览图", active_seconds: 10 * 60, t_start: point(0), t_end: point(10),
       sources: ["codex.session"], apps: [{ source: "codex.session", app: null }],
-      record_ids: [first.id, screen.id, browser.id, followup.id], devices: ["android-test", "mac", "windows-test"], project_id: "museum",
+      record_ids: [first.id, followup.id], devices: ["mac"], project_id: "museum",
       evidence: [{ id: first.id, at: first.t_start, source: first.source, title: first.title }, { id: followup.id }] });
     expect(b).toMatchObject({ title: "约定车站集合", active_seconds: 6 * 60, t_start: point(50), t_end: point(57),
       active_intervals: [
@@ -140,7 +140,7 @@ test("同一活动间隔不足 30 分钟但实际覆盖不足六成，保留两�
   } finally { ctx.cleanup(); }
 });
 
-test("时间完全交叠时用户作主段，其他来源和记录仍在同一段", async () => {
+test("时间完全交叠也不把无关窗口和消息收入用户任务", async () => {
   const ctx = setup(), store = new DistillStore(ctx.db);
   try {
     const read = span(0, 20, { context: { app: "org.example.reader" }, body: "屏幕正文应排除" });
@@ -154,6 +154,7 @@ test("时间完全交叠时用户作主段，其他来源和记录仍在同一�
     const llm: LLM = { async complete<T>(req: import("../src/llm/index.ts").LLMRequest) {
       expect(req.prompt).not.toContain("屏幕正文应排除");
       expect(req.prompt).not.toContain("合成私密修正");
+      expect(req.prompt).not.toContain("图书馆十点开门");
       expect(req.prompt).not.toContain("不应进入任何段");
       expect(parse(req.prompt).activities).toHaveLength(1);
       expect(parse(req.prompt).activities[0]!.kind).toBe("session");
@@ -168,7 +169,7 @@ test("时间完全交叠时用户作主段，其他来源和记录仍在同一�
       id: wrote.id, title: "活动表放在入口", description: "决定将活动表放在入口。",
       t_start: point(0), t_end: point(20), active_seconds: 20 * 60,
       apps: [{ source: "codex.session", app: "codex" }],
-      record_ids: [read.id, received.id, wrote.id],
+      record_ids: [wrote.id],
     });
   } finally { ctx.cleanup(); }
 });
@@ -196,7 +197,7 @@ test("长 AI 会话中部让位给有时间戳的对话，项目时长与原文�
       [dialogue.id, base + 14 * min, base + 18 * min, 4 * 60, "project-1", [dialogue.id]],
       [`${background.id}:${base + 18 * min}`, base + 18 * min, base + 30 * min, 12 * 60, "project-0", [background.id]],
     ]);
-    expect(segments[1]!.apps).toEqual([{ source: "codex.session", app: "codex" }, { source: "mac.audio", app: "org.example.call" }]);
+    expect(segments[1]!.apps).toEqual([{ source: "mac.audio", app: "org.example.call" }]);
     expect(segments[1]!.evidence.map(e => e.reference.id)).toEqual([dialogue.id]);
     expect(segments[0]!.evidence.map(e => e.role)).toEqual(["user", "assistant", "assistant"]);
     const material = reviewMaterial(segments);
@@ -914,5 +915,35 @@ test("后台收到的未回复聊天不把进行中的 AI 会话切碎，单独�
     const sessionDrafts = dayDrafts.filter((d: { sources: string[] }) => d.sources.includes("claude_code.session"));
     expect(sessionDrafts).toHaveLength(1);
     expect(sessionDrafts[0]).toMatchObject({ id: start.id, title: "先核对一下吧", active_seconds: 30 * 60 });
+  } finally { ctx.cleanup(); }
+});
+
+test("会议有实质讨论但未得出结论，整理后仍独立展示", () => {
+  const ctx = setup();
+  try {
+    const meeting = span(0, 46, { source: "mac.audio", context: { app: "org.synthetic.room" },
+      body: "[10:00:00] 我：今天先讨论苗圃的北侧管路和水泵规格，看看还有哪些地方需要现场测量。\n[10:01:00] 对方：我想先看一下现场的排水图再答复，管道靠近北门可能会影响车辆通行。" });
+    ctx.db.ingest([meeting]);
+    const plan = reviewPlan(ctx.db, base, base + 100 * min);
+    const activity = reviewMaterial(plan.segments)[0]!;
+    const detail = composeReview(plan.segments, { highlight: null, items: [], omissions: [{
+      activity: activity.key, reason: "empty", title: "讨论苗圃管路", description: "讨论北侧管路走向，尚未确定方案。",
+      refs: [activity.evidence[0]!.key] }] }, base + 86400000, point(100), [], [])!;
+    expect(detail.items).toHaveLength(1);
+    expect(detail.items[0]!.quiet).toBeUndefined();
+  } finally { ctx.cleanup(); }
+});
+
+test("补进的上一轮回执只能提供上下文，不能单独证明本轮结果", () => {
+  const ctx = setup();
+  try {
+    const record = span(0, 2, { source: "codex.session", source_ref: "synthetic-valve#2", body: "[我] 核对东侧水阀。" });
+    ctx.db.ingest([record]);
+    const segment = reviewPlan(ctx.db, base, base + 100 * min).segments[0]!;
+    segment.evidence.unshift({ ...segment.evidence[0]!, key: "r0", secondary: true, text: "西侧水阀已校验。" });
+    const result = composePolish([segment], { highlight: null, items: [{ activity: segment.key, content: "result",
+      title: "核对水阀", description: "东侧水阀已经校验。", refs: [segment.key + ":r0"] }] });
+    expect(result.items).toHaveLength(0);
+    expect(result.outcomes.get(segment.id)).toMatchObject({ status: "retry", reason: "invalid_refs", invalid_refs: "secondary_only" });
   } finally { ctx.cleanup(); }
 });

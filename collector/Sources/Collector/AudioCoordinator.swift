@@ -695,6 +695,13 @@ final class AudioCoordinator: @unchecked Sendable {
          return (!index.initialSent && !index.initiallyCollapsed.isEmpty) ||
            index.lastSpeech.map { now.timeIntervalSince($0) >= AudioRelistenIndex.quietSeconds } == true
        }) { return true }
+    if now.timeIntervalSince(lastWorker) >= 120, now.timeIntervalSince(workerCrashedAt) >= 600,
+       conversations.values.contains(where: { $0.meta.meeting_periods?.isEmpty == false && !$0.meta.segments.isEmpty }) {
+      if meetingScan.check(at: now, scan: {
+        let settings = CloudTranscriptionSettings.load(in: config.dataDir)
+        return settings.mode == .local && settings.localQuality == .fast
+      }) { return true }
+    }
     guard now.timeIntervalSince(lastWorker) >= 600 else { return false }
     // hub 要试听样本时也要跑一次，否则新声音要等下一段对话录完才有样本。
     if samplesRequested { return true }
@@ -704,6 +711,7 @@ final class AudioCoordinator: @unchecked Sendable {
       return inventory.contains { $0.status == .failed && ($0.attempts ?? 0) < 3 }
     }
   }
+  private var meetingScan = PendingWorkScan()
   private var closedScan = PendingWorkScan()
   private var pendingScan = PendingWorkScan()
   private var workerCrashedAt = Date.distantPast

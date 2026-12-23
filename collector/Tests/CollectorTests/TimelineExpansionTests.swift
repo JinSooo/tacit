@@ -134,3 +134,20 @@ import CollectorCore
     #expect(unresolved.label == "会议 · 正在录音")
   }
 }
+
+@Test func meetingProgressPhasesAcrossDesktops() throws {
+  let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/meeting-progress.json")
+  let cases = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: path)) as? [[Any]])
+  let start = Date()
+  var meta = AudioMetadata(start: start)
+  meta.meeting_apps = ["org.example.room"]
+  meta.segments = [AudioSegment(file: "mic-0001.enc", track: .mic, start: start, end: start.addingTimeInterval(5), dbfs: -22)]
+  var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(meta)) as? [String: Any])
+  for row in cases {
+    json["status"] = row[0]
+    json["attempts"] = row[1]
+    let sample = try JSONDecoder().decode(AudioMetadata.self, from: JSONSerialization.data(withJSONObject: json))
+    #expect((MeetingProgress(sample).map { String(describing: $0.phase) } ?? "") == row[2] as? String)
+  }
+}

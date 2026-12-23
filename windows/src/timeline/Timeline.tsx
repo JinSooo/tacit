@@ -1,5 +1,5 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { CheckIcon, DevicesIcon } from "@phosphor-icons/react";
+import { CheckIcon, DevicesIcon, MicrophoneIcon } from "@phosphor-icons/react";
 import type { OpenRecord } from "../ActivityRecords";
 import { api } from "../api";
 import type { DistillRequest, Project, StatusSnapshot, TimelineFocus } from "../backendTypes";
@@ -203,6 +203,20 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     const [start, end] = localDayBounds(day);
     return !!await api.latestRecordDay(new Date(start).toISOString(), new Date(end - 1).toISOString());
   }, [day]);
+  const recovery = useRecovery(day, !!ready, revision);
+  const previousRecovery = useRef<{ day: string; data: NonNullable<typeof recovery> }>(undefined);
+  useEffect(() => {
+    if (!recovery) return;
+    const previous = previousRecovery.current;
+    previousRecovery.current = { day, data: recovery };
+    if (previous?.day !== day || previous.data.scope !== recovery.scope || !previous.data.meetings?.length) return;
+    const remaining = new Set(recovery.meetings?.map(m => m.id));
+    if (previous.data.meetings.some(m => !remaining.has(m.id))) changed();
+  }, [day, recovery, changed]);
+  const meetings = stale || visibleDevice || (detailed && detailedFiltered) ? undefined : recovery?.meetings;
+  const phases = lang === "zh"
+    ? { recording: "正在录音", pending: "已录音，等待转写完成", retry: "转写失败，等待重试", failed: "转写失败" }
+    : { recording: "Recording", pending: "Recorded, awaiting transcript", retry: "Transcription failed, retry pending", failed: "Transcription failed" };
   const blank = loaded && !rows.length && !groups.length;
   const hasRecords = useResource("presence:" + day, readPresence, 20_000, blank && !!ready && !offline, revision).data ?? (rows.length > 0 ? true : undefined);
 
@@ -214,7 +228,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   let status: ReactNode = null;
   if (error && !loaded) status = <LoadFailed lang={lang} retry={changed} report="timeline_load">{requestErrorMessage(error, lang, offline ? common.unavailableRefresh : common.couldNotFinish)}</LoadFailed>;
   else if (diary?.failed && !diary.reviewed) status = <LoadFailed lang={lang} report="summary" range={dayRange}>{t.lastFailed}</LoadFailed>;
-  else if (rows.length || groups.length) status = null;
+  else if (rows.length || groups.length || meetings?.length) status = null;
   else if (!loaded && !kept.current || blank && hasRecords === undefined && !offline) status = ready ? <Loading lang={lang} label={t.loading} /> : null;
   else if (blank && hasRecords === false && !overview) status = <>
     <p className="timeline-message">{t.empty}</p>
@@ -222,7 +236,6 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   </>;
   else if (blank && !overview) status = <p className="timeline-message">{progress ? t.summarizing : t.noActivity}</p>;
 
-  const recovery = useRecovery(day, !!ready, revision);
   const [recovering, setRecovering] = useState(false);
   const { first, notices } = useTimelineNotices({ snapshot, statusError, projects, lang, isToday, canManage, onProjectChange,
     openSettings: (panel, open) => go({ page: "settings", panel, open }) });
@@ -237,6 +250,11 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const header = (stats?: ReactNode) => <div className="timeline-header">
     <DayHeader {...choice} stats={stats} />
     <InkOverview day={shownDay} loaded={loaded} unfiltered={!visibleDevice} text={overview || undefined} stale={stale} />
+    {meetings?.map(m => <div key={m.id} className="meeting-progress">
+      <MicrophoneIcon size={14} />
+      <span>{clockOn(day, Date.parse(m.start), lang)}{m.end && "–" + clockOn(day, Date.parse(m.end), lang)}</span>
+      {lang === "zh" ? "会议" : "Meeting"} · {phases[m.phase]}
+    </div>)}
     {!detailed && status}
     {!detailed && rows.length > 0 && <DayActivityStrip day={shownDay} items={visibleRows.map(row => row.item)} lang={lang} />}
     {first}

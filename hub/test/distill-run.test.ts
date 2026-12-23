@@ -142,17 +142,17 @@ test("Mac 单场录音和屏幕骨架共用总结，按中文字数只保留放�
   expect(timelineCalls(model)).toHaveLength(0);
 });
 
-test("一场对话混进微信消息时仍由模型润色", async () => {
-  timelineAudio();
+test("一场对话期间收到无关微信时沿用单场总结，消息仍可单独查到", async () => {
+  const audio = timelineAudio();
   const message = weChatMessage({ at: "2026-11-08T10:01:00+08:00", shownTime: "2026-11-08 10:01" });
   message.context!.extra!.group = 0;
   expect(ctx.db.ingest([message]).accepted).toBe(1);
   const model = fakeLLM({ conversation: conversationText });
   await round(model.llm, conversationReady, false);
   expect(conversationCalls(model)).toHaveLength(1);
-  expect(timelineCalls(model)).toHaveLength(1);
-  expect(timelineCalls(model)[0]?.req.prompt).toContain("带来两袋种子");
-  expect(store.day(conversationDate)?.detail?.items).toMatchObject([{ title: "合成事项" }]);
+  expect(timelineCalls(model)).toHaveLength(0);
+  expect(store.day(conversationDate)?.detail?.items).toMatchObject([{ title: summaryTitle, record_ids: [audio.id] }]);
+  expect(ctx.db.get(message.id)?.body).toBe(message.body);
 });
 
 test("单场总结版本更新后原段使用新文字，不再调用模型；删除记录立即撤下段文字", async () => {

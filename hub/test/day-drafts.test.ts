@@ -218,7 +218,7 @@ test("截止时间只留下跨界录音的后半段，已整理的点记录不�
   } finally { ctx.cleanup(); }
 });
 
-test("草稿排除各类噪声和私密原文及修正，时间骨架仅供展开", () => {
+test("草稿排除各类噪声和私密原文及修正，同时打开的无关窗口不混入原文", () => {
   const ctx = setup();
   try {
     const store = new DistillStore(ctx.db);
@@ -253,7 +253,7 @@ test("草稿排除各类噪声和私密原文及修正，时间骨架仅供展�
     store.upsertDay({ date, detail: { cutoff: at(550), items: [] } });
     expect(drafts(store)).toHaveLength(1);
     expect(drafts(store)[0]).toMatchObject({
-      excerpt: "东侧加装了遮阳板。", record_ids: [substantive.id, background.id], sources: ["mac.wechat"],
+      excerpt: "东侧加装了遮阳板。", record_ids: [substantive.id], sources: ["mac.wechat"],
     });
     expect(JSON.stringify(drafts(store))).not.toContain("快照的原文");
     expect(ctx.db.get(privateNote.id)?.sensitivity).toBe("private");
@@ -687,5 +687,30 @@ test("首条输入看不出在做什么时草稿用事项标题，没有可用�
     expect(drafts(store).map(d => d.title)).toEqual([
       "东侧苗床编号", "育苗盘盘点", "继续吧", "改一下", "打印西侧苗床的育苗标签。",
     ]);
+  } finally { ctx.cleanup(); }
+});
+
+test.each(["我", "对方"])("补到同一事项的会议有自己的原文，未回复的无关消息不混入任务（%s发言）", speaker => {
+  const ctx = setup();
+  try {
+    const work = batch("synthetic-garden#0", 540, 624, "核对温室布局。");
+    const stray = chat(565, "周末球场改在北门。", 0, "球友");
+    const meeting = { ...heard(556, 602, speaker, "今天讨论温室的通风和灌溉，先核对水泵规格，再确定北侧的管线路径。西侧温室也要安排新的排水管和检修通道。"),
+      context: { app: "com.synthetic.room" } };
+    const store = new DistillStore(ctx.db);
+    expect(ctx.db.ingest([work, stray]).accepted).toBe(2);
+    const before = drafts(store).find(d => d.id === work.id);
+    expect(ctx.db.ingest([meeting]).accepted).toBe(1);
+    store.upsertThread({ id: "garden", status: "active", title: "温室布局" });
+    store.createFrame({ id: "garden-frame", key: "session:fixture", record_ids: [work.id, meeting.id],
+      t_start_ms: midnight + 540 * min, t_end_ms: midnight + 624 * min, chars: 50, private: 0, status: "new" });
+    store.assign("garden-frame", "garden", "rule", 1);
+    const after = drafts(store);
+    expect(after.map(d => d.record_ids)).toEqual([[work.id], [meeting.id]]);
+    expect(before?.record_ids).toEqual([work.id]);
+    const segments = reviewPlan(ctx.db, midnight, now).segments;
+    expect(segments.map(s => s.records.map(r => r.id))).toEqual([[work.id], [meeting.id]]);
+    expect(segments.flatMap(s => s.evidence).some(e => e.text.includes("球场"))).toBe(false);
+    expect(ctx.db.get(stray.id)).toBeTruthy();
   } finally { ctx.cleanup(); }
 });

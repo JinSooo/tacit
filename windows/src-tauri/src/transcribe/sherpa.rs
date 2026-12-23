@@ -438,6 +438,10 @@ impl Inference for SherpaInference {
         }
     }
 
+    fn fast_local(&self) -> bool {
+        self.models.parent().is_some_and(|dir| Settings::load(dir).fast_local())
+    }
+
     async fn recognize_clip(&mut self, samples: &[f32], allow_cloud: bool) -> Result<Recognition, InferenceError> {
         if let Some(data_dir) = self.models.parent() {
             let settings = Settings::load(data_dir);

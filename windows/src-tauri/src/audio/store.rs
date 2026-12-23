@@ -50,7 +50,8 @@ pub type Key32 = [u8; 32];
 
 /// Private per-conversation files besides `meta.json`.
 const TRANSCRIPT: &str = "pending-transcript.enc";
-pub const PRIVATE_FILES: [&str; 4] = [TRANSCRIPT, "speakers.json", super::recovery::REQUEST_FILE, crate::transcribe::registration::LOCATORS];
+pub(crate) const MEETING_PROGRESS: &str = "meeting-progress.enc";
+pub const PRIVATE_FILES: [&str; 5] = [MEETING_PROGRESS, TRANSCRIPT, "speakers.json", super::recovery::REQUEST_FILE, crate::transcribe::registration::LOCATORS];
 
 fn check_private_name(name: &str) -> Result<(), StoreError> {
     if [crate::segment_cut::JOURNAL, crate::segment_cut::STATE].contains(&name) {
@@ -676,6 +677,13 @@ impl AudioStore {
             "sensitivity": record.sensitivity
         });
         self.write_private(meta, TRANSCRIPT, &serde_json::to_vec(&safe).map_err(|_| StoreError::Crypto)?)
+    }
+
+    pub(crate) fn clear_progress(&self, meta: &AudioMetadata) -> Result<(), StoreError> {
+        let path = self.directory(meta)?.join(MEETING_PROGRESS);
+        reject_link(&path)?;
+        if path.try_exists()? { fs::remove_file(path)?; }
+        Ok(())
     }
 
     pub(crate) fn remove_preview(&self, meta: &AudioMetadata) -> Result<(), StoreError> {

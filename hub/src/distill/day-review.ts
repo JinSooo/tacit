@@ -72,6 +72,8 @@ type ReviewRecord = DayReference & {
   audioClaims?: Span[];
   /** 用户在这场录音里说过话，不一定在这一条里：整场都算用户参与。 */
   userSpoke?: boolean;
+  /** Listening to a substantive meeting deserves a separate row without claiming the user spoke. */
+  meetingDiscussion?: boolean;
   /** 群聊消息。 */
   group?: boolean;
   /** 聊天消息前后不久用户也在这个聊天里说过话：对话还在继续，不只是收到。 */
@@ -668,7 +670,13 @@ function recordedVoices(rows: ReviewRecord[], normalizeDevice: ((device: string 
     const thread = threads.size === 1 ? [...threads][0]! : null;
     const userSpoke = members.some(record => record.evidence.some(e => e.role === "user"));
     const voice = { id: bundle[0]!.conversation.id, thread, ...(bundle.length > 1 ? { combined: true as const } : {}) };
-    for (const record of members) { record.userSpoke = userSpoke; voices.set(record, voice); }
+    const discussion = members.some(r => r.app) &&
+      speechUnits(members.flatMap(r => r.evidence.map(e => e.text)).join("\n")) >= BRIEF_TALK_UNITS;
+    for (const record of members) {
+      record.userSpoke = userSpoke;
+      record.meetingDiscussion = discussion;
+      voices.set(record, voice);
+    }
   }
   return voices;
 }
@@ -694,14 +702,14 @@ function groupRecords(rows: ReviewRecord[], gap: number, normalizeDevice?: (devi
   const groups: Activity[] = [], open = new Map<string, Activity>();
   for (const row of rows) {
     const voice = voices.get(row), thread = voice ? voice.thread : row.thread;
-    const kind = thread ? "thread" : voice ? "speech" : row.isSession ? "session"
+    const kind = voice ? "speech" : thread ? "thread" : row.isSession ? "session"
       : isMessage(row) ? "chat" : "misc";
     // A user-assigned note can describe the time spent on that thread. Do not infer
     // this from a shared timestamp or an automatic assignment.
     const key = pointNote(row) && !row.userAssigned ? `note:${row.id}`
-      : row.key.startsWith("autonomous:") ? row.key : voice?.combined ? `speech:${voice.id}`
+      : row.key.startsWith("autonomous:") ? row.key : voice ? `speech:${voice.id}`
       : thread && row.isSession && parallel.has(thread) ? `thread:${thread}:session:${row.session ?? row.id}`
-      : thread ? `thread:${thread}` : voice ? `speech:${voice.id}`
+      : thread ? `thread:${thread}`
       : kind === "chat" ? chatOf(row)
       : kind === "session" ? (row.session ? `session:${row.session}` : `record:${row.id}`) : row.key;
     let group = open.get(key);
@@ -921,10 +929,10 @@ function splitAtSwitches(candidate: Candidate, others: Candidate[]): Candidate[]
 const CONCURRENT_KINDS = new Set<Kind>(["thread", "speech", "session", "chat"]);
 /**
  * 用户自己在里面说了、写了的活动（AI 会话、录音、聊天）：几个同时进行时各自成段，时间可以交叠。
- * 只有别人说话或只有时间骨架的仍按证据区间让位，原文留在同时进行的那一段里。
+ * 有实质内容的会议即使只听也独立保留。旁人闲聊和时间骨架不混入其他活动。
  */
 function concurrentActivity(a: Activity) {
-  return CONCURRENT_KINDS.has(a.kind) && a.records.some(r => r.userSpoke ||
+  return CONCURRENT_KINDS.has(a.kind) && a.records.some(r => r.userSpoke || r.meetingDiscussion ||
     !SKELETON_SOURCES.has(r.source) && r.evidence.some(e => e.role === "user"));
 }
 const concurrent: Activity = { key: "", kind: "misc", projectId: null, start: 0, end: 0, records: [] };
@@ -1100,14 +1108,10 @@ function segmentId(a: Candidate) {
 }
 
 function recordMembership(a: Candidate, overlapping: ReviewRecord[]) {
-  const session = a.primary.some(r => r.isSession);
-  return overlapping.filter(r => {
-    // The initiating turn and its own reply can have different automatic
-    // assignments. A concurrent message from another task is never a reply.
-    if (session && (a.primary.includes(r) || a.primary.some(p => p.related?.includes(r)))) return true;
-    if (session && r.thread && !a.primary.some(p => p.thread === r.thread)) return false;
-    return !a.activity.projectId || !r.projectId || r.projectId === a.activity.projectId;
-  });
+  // Time overlap is a dependency for recutting, not evidence of ownership.
+  // Keep the activity's own turns and their linked replies even across assignments.
+  const members = new Set(a.primary.flatMap(r => [r, ...r.related ?? []]));
+  return overlapping.filter(r => members.has(r));
 }
 
 // Only accept cases that can be recognized from the local evidence. An assistant
@@ -1177,24 +1181,16 @@ function reviewSegments(rows: ReviewRecord[], selected: Candidate[], evidenceLim
     if (prepared?.ready && !prepared.ready.has(a)) return [];
     const limit = baseLimit + (extraEvidence.get(a) ?? 0);
     const overlapping = prepared?.overlaps.get(a) ?? overlappingRecords(rows, a);
-    // 交叠的长会话可以说明当时打开了哪个应用，不能作为其它段的结论依据。
-    const apps = timelineApps([...overlapping, ...rows.filter(r => r.isSession && r.end > r.start &&
-      !a.peers?.has(r) && !a.primary.includes(r) && a.start < a.end && inPiece(r, a))].sort(byRecordedTime));
     const records = recordMembership(a, overlapping);
-    const primaryIds = new Set(a.primary.map(r => r.id));
+    const apps = timelineApps(records);
     const unique = [...new Map(records.flatMap(r => r.evidence.filter(entry => evidenceInPiece(entry, r, a))).map(e => [JSON.stringify([e.reference.id,e.at,e.role,e.text]),e])).values()];
     const entries = a.activity.combinedAudio ? sharedSpeech(unique, a.primary) : unique;
-    const direct = entries.filter(e => primaryIds.has(e.reference.id) || a.primary.some(r => r.related?.some(related => related.id === e.reference.id)));
-    const directEntries = new Set(direct);
-    const secondarySlots = Math.min(2, Math.floor(limit / 3), Math.max(0, limit - direct.length));
-    const secondary = direct.length && secondarySlots ? sampleDayEvidence(entries.filter(e => !directEntries.has(e)),
-      secondarySlots).map(e => ({ ...e, secondary: true as const })) : [];
-    const evidence = [...sampleDayEvidence(direct, limit - secondary.length), ...secondary]
+    const evidence = sampleDayEvidence(entries, limit)
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
       .map((e, index) => ({ ...e, key: `r${index + 1}` }));
     const projectName = a.activity.projectId ? projectNames.get(a.activity.projectId) : undefined;
     return { ...a, id: prepared?.ready?.get(a) ?? segmentId(a), dependencies: [...new Set(overlapping.map(r => r.id))], kind: a.activity.kind, key: `a${i + 1}`,
-      projectName, records, apps, evidence, verifiedOmission: verifiedOmission(direct) };
+      projectName, records, apps, evidence, verifiedOmission: verifiedOmission(entries) };
   });
 }
 
@@ -1297,10 +1293,18 @@ function sessionTopic({ title, opening }: ReviewRecord, threadTitle: string | un
 
 /** 一场录音总共说了不到这么多语音单位（普通语速约十秒），多半是随口几句。 */
 const BRIEF_TALK_UNITS = 40;
-/** 没说几句的录音，草稿先按零碎内容显示。会议和已归到事项的不算；停下不到一场对话的间隔时可能还在说，也不算。 */
+function conversationUnits(a: Candidate) {
+  return speechUnits(a.primary.flatMap(r => r.evidence.filter(e => evidenceInPiece(e, r, a)).map(e => e.text)).join("\n"));
+}
+
+// A discussion can be worth revisiting without a decision. This does not make it a result for the overview.
+function substantiveConversation(a: Candidate) {
+  return a.activity.kind === "speech" && a.primary.some(r => r.app || r.userSpoke) && conversationUnits(a) >= BRIEF_TALK_UNITS;
+}
+
 function briefTalk(a: Candidate, until: number) {
-  return until - a.end > CONVERSATION_GAP_MS && a.activity.kind === "speech" && a.primary.every(r => !r.app) &&
-    speechUnits(a.primary.flatMap(r => r.evidence.filter(e => evidenceInPiece(e, r, a)).map(e => e.text)).join("\n")) < BRIEF_TALK_UNITS;
+  return until - a.end > CONVERSATION_GAP_MS && a.activity.kind === "speech" && a.primary.every(r => !r.app && !r.thread) &&
+    conversationUnits(a) < BRIEF_TALK_UNITS;
 }
 
 function draftItem(a: Candidate, id: string, recordIds: string[], until: number, allowAssistant = false): DraftItem {
@@ -1491,6 +1495,8 @@ function matchCheckpoints(candidates: Checkpoint[], detail: ReviewDetail | null,
   const keep = new Map(preserved.map(({ snapshot, candidate }) => [ownerId(snapshot), candidate.activity.projectId]));
   const items = [...priorItems.values()].flatMap(item => keep.has(item.id) && !retainedById.has(item.id)
     ? [{ ...item, project_id: keep.get(item.id) ?? null }] : []);
+  const discussions = new Set(preserved.filter(({ candidate }) => substantiveConversation(candidate)).map(({ snapshot }) => ownerId(snapshot)));
+  for (const item of items) if (discussions.has(item.id)) delete item.quiet;
   const carried = previous.filter(segment => !segment.pending && retainedById.has(ownerId(segment))).map(segment => ({ ...segment }));
   return { preserved, carried, pending, items, previous };
 }
@@ -1571,6 +1577,11 @@ function planWithPublished<Plan extends { candidates: Checkpoint[] }>(
     const replacements = new Map<string, ReviewItem[]>();
     const claims = new Map<Candidate, RecordClaims>();
     const before = retained.length;
+    const pendingAudio = new Set<string>(), pendingWork = new Set<string>();
+    for (const { candidate } of match.pending) {
+      const ids = candidate.activity.kind === "speech" ? pendingAudio : pendingWork;
+      for (const record of candidate.primary) ids.add(record.id);
+    }
     for (const [id, old] of reusable) {
       if (kept.has(id)) continue;
       const destinations = match.pending.filter(({ candidate, snapshot }) => {
@@ -1603,6 +1614,14 @@ function planWithPublished<Plan extends { candidates: Checkpoint[] }>(
         const rows = replacements.get(key) ?? [];
         rows.push(old.item);
         replacements.set(key, rows);
+        continue;
+      }
+      // Older automatic segments could claim a whole meeting along with a task.
+      // Only retire that grouping once both activities have independent replacements.
+      if (!old.edited && old.item.record_ids.some(member => pendingAudio.has(member)) &&
+          old.item.record_ids.some(member => pendingWork.has(member) && old.claims[member])) {
+        withdrawn.add(id);
+        reusable.delete(id);
         continue;
       }
       reserve(id);
@@ -1946,7 +1965,7 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
       active_intervals: activeIntervals(a.spans),
       apps, record_ids: [...new Set(a.records.map(r => r.id))], project_id: a.activity.projectId,
       ...(local ? { conversation_summary: true } : {}),
-      ...(reportsOmission ? { quiet: true } : {}),
+      ...(reportsOmission && !substantiveConversation(a) ? { quiet: true } : {}),
     };
     outcomes.set(a.id, { status: "polished", reported_omission: reportsOmission });
     return [{ a, segment, partIds: [a.id], summaryKeys: !reportsOmission && summaryEligible(a) ? [a.key] : [] }];

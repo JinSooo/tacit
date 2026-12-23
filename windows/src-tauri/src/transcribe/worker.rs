@@ -100,7 +100,7 @@ impl From<StoreError> for WorkerError {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recognition {
     pub text: String,
     pub confidence: Option<f64>,
@@ -120,6 +120,7 @@ pub trait Inference {
     }
     fn relisten(&mut self, _samples: &[f32], _language: &str) -> Result<Recognition, InferenceError> { Err(InferenceError::Models) }
     fn end_relisten(&mut self) {}
+    fn fast_local(&self) -> bool { false }
     fn wants_terms(&self) -> bool { false }
     fn set_terms(&mut self, _terms: &[String]) {}
     fn music_available(&mut self) -> bool { false }
@@ -434,6 +435,110 @@ pub fn parse_sync(value: &Value) -> Result<Sync, WorkerError> {
     Ok(Sync { retention_days, voiceprint, sample_requests, purge_before, delete_conversations, relisten: value["conversation_relisten"].as_i64() == Some(1) })
 }
 
+// Never cache role labels or echo decisions. They depend on the entire closed recording.
+#[derive(Default, Serialize, Deserialize)]
+struct MeetingProgress {
+    clips: HashMap<String, ([u8; 32], Recognition)>,
+    #[serde(skip)]
+    dirty: usize,
+}
+
+impl MeetingProgress {
+    fn load(store: &AudioStore, meta: &AudioMetadata) -> Self {
+        store.read_private(meta, crate::audio::store::MEETING_PROGRESS).ok().flatten()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    fn key(clip: &SpeechClip) -> String {
+        format!("{}/{}/{}", clip.segment.file, clip.frames.start, clip.frames.end)
+    }
+
+    fn recognize(&mut self, clip: &SpeechClip, samples: &[f32], inference: &mut impl Inference)
+        -> Result<Recognition, InferenceError> {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for sample in samples { hash.update(sample.to_le_bytes()); }
+        let digest: [u8; 32] = hash.finalize().into();
+        let key = Self::key(clip);
+        if let Some((prior, result)) = self.clips.get(&key) {
+            if *prior == digest { return Ok(result.clone()); }
+        }
+        // This entry point is strictly local even if settings change mid-run.
+        let result = inference.recognize_echo_reference(samples)?;
+        if crate::redaction::redact_string(&result.text).1 == 0 {
+            self.clips.insert(key, (digest, result.clone()));
+            self.dirty += 1;
+        }
+        Ok(result)
+    }
+
+    fn flush(&mut self, store: &AudioStore, meta: &AudioMetadata) {
+        if self.dirty == 0 { return; }
+        if let Ok(bytes) = serde_json::to_vec(self) {
+            if store.write_private(meta, crate::audio::store::MEETING_PROGRESS, &bytes).is_ok() { self.dirty = 0; }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Backlog {
+    meetings: Vec<AudioMetadata>,
+    daily: Vec<AudioMetadata>,
+    attempted: BTreeSet<String>,
+    streak: usize,
+}
+
+impl Backlog {
+    // Inventory is chronological. Keep retries in separate worker runs, including offline previews.
+    fn refresh(&mut self, inventory: &[AudioMetadata], confirmed: bool) {
+        self.daily.clear();
+        self.meetings.clear();
+        for meta in inventory.iter().rev() {
+            let due = match meta.status {
+                AudioStatus::Closed => true,
+                AudioStatus::Failed => meta.attempts.unwrap_or(0) < 3,
+                AudioStatus::WaitingMe => confirmed || meta.has_meeting_context(),
+                _ => false,
+            };
+            if !due || self.attempted.contains(&meta.id) { continue; }
+            if meta.has_meeting_context() { self.meetings.push(meta.clone()); }
+            else { self.daily.push(meta.clone()); }
+        }
+    }
+
+    fn next(&mut self) -> Option<AudioMetadata> {
+        let meta = if !self.meetings.is_empty() && (self.streak < 3 || self.daily.is_empty()) {
+            self.streak += 1;
+            self.meetings.pop()?
+        } else {
+            self.streak = 0;
+            self.daily.pop()?
+        };
+        self.attempted.insert(meta.id.clone());
+        Some(meta)
+    }
+}
+
+#[test]
+fn transcription_backlog_refreshes_without_starving_daily_audio() {
+    let fixture: Value = serde_json::from_str(include_str!("../../../../schema/fixtures/transcription-queue.json")).unwrap();
+    let build = |id: &Value, meeting: bool| {
+        let mut meta = AudioMetadata::with_id(id.as_str().unwrap().into(), 1800000000.0);
+        meta.status = AudioStatus::Closed;
+        if meeting { meta.meeting_apps.push("test.room".into()); }
+        meta
+    };
+    let mut inventory: Vec<_> = fixture["initial"].as_array().unwrap().iter().map(|id| build(id, false)).collect();
+    let mut backlog = Backlog::default();
+    for (i, expected) in fixture["expected"].as_array().unwrap().iter().enumerate() {
+        if i == 1 { inventory.extend(fixture["arrivals"].as_array().unwrap().iter().map(|id| build(id, true))); }
+        backlog.refresh(&inventory, true);
+        assert_eq!(backlog.next().unwrap().id, expected.as_str().unwrap());
+    }
+    backlog.refresh(&inventory, true);
+    assert!(backlog.next().is_none());
+}
+
 pub struct Worker<H: Hub, I: Inference> {
     pub store: AudioStore,
     pub hub: H,
@@ -703,8 +808,25 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             .map(|(start, end)| offset(start)..offset(end)).filter(|range| !range.is_empty()).collect())
     }
 
+    fn prepare_meeting(&mut self, meta: &AudioMetadata, deadline: std::time::Instant) {
+        if meta.status != AudioStatus::Open || !meta.has_timed_meeting() || !self.inference.fast_local() { return; }
+        let mut progress = MeetingProgress::load(&self.store, meta);
+        for clip in Self::speech_clips(meta, true) {
+            if std::time::Instant::now() >= deadline { break; }
+            if clip.period.is_none() || progress.clips.contains_key(&MeetingProgress::key(&clip)) { continue; }
+            let Ok(audio) = self.audio(meta, &meta.segments[clip.source]) else { continue; };
+            let samples = clip.samples(&audio);
+            if samples.is_empty() { continue; }
+            if progress.recognize(&clip, samples, &mut self.inference).is_err() { break; }
+            if progress.dirty >= 8 { progress.flush(&self.store, meta); }
+        }
+        progress.flush(&self.store, meta);
+    }
+
     async fn speech(&mut self, meta: &AudioMetadata, cache: &SpeakerCache,
         allow_cloud: bool, mut selected: Option<SelectedSpeech<'_>>) -> Result<Vec<TranscriptLine>, WorkerError> {
+        let mut progress = (selected.is_none() && meta.has_timed_meeting() && self.inference.fast_local())
+            .then(|| MeetingProgress::load(&self.store, meta));
         let clips = Self::speech_clips(meta, selected.is_none() && meta.has_timed_meeting());
         let nothing = BTreeSet::new();
         let rejected = cache.music.as_ref().map_or(&nothing, |music| &music.rejected);
@@ -742,6 +864,10 @@ impl<H: Hub, I: Inference> Worker<H, I> {
                 self.inference.recognize_echo_reference(samples)?
             } else if let Some(selected) = selected.as_mut() {
                 (selected.recognize)(samples)?
+            } else if let Some(cache) = progress.as_mut().filter(|_| clip.period.is_some()) {
+                let result = cache.recognize(clip, samples, &mut self.inference);
+                if cache.dirty >= 8 || result.is_err() { cache.flush(&self.store, meta); }
+                result?
             } else {
                 self.inference.recognize_clip(samples, allow_cloud).await?
             };
@@ -758,6 +884,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
                 }));
             }
         }
+        if let Some(cache) = &mut progress { cache.flush(&self.store, meta); }
         let kept = lines.iter().filter(|(i, line)| {
             let Some(period) = clips[*i].period else { return true };
             line.segment.track != Track::Mic || !candidates.contains(i) || !logic::confirmed_bleed_line(line,
@@ -888,6 +1015,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
                 }
             }
         }
+        if meta.has_timed_meeting() { self.store.clear_progress(meta)?; }
         if offline { return Ok(()); }
         if next == Decision::Skipped {
             self.hub.post(&format!("/v1/audio/conversations/{}/skipped", meta.id), json!({})).await?;
@@ -1098,15 +1226,18 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             super::registration::send(&self.store, &self.hub, &mut meta, &self.device).await;
         }
         let mut undecided: Vec<_> = all.iter().filter(|meta| meta.owner_pending == Some(true)).cloned().collect();
-        for mut meta in all.iter().cloned() {
-            let due = match meta.status {
-                AudioStatus::Closed => true,
-                AudioStatus::Failed => meta.attempts.unwrap_or(0) < 3,
-                AudioStatus::WaitingMe => sync.voiceprint.is_some() || meta.has_meeting_context(),
-                _ => false,
-            };
-            // Deleting is the collector's job after this run; a conversation waiting to go is never uploaded.
-            if !due { continue; }
+        let mut backlog = Backlog::default();
+        backlog.refresh(&all, sync.voiceprint.is_some());
+        let mut refreshed = std::time::Instant::now();
+        loop {
+            if refreshed.elapsed().as_secs() >= 5 {
+                let mut current = self.store.conversations()?.conversations;
+                current.retain(|meta| !self.store.cut_fenced(meta));
+                current.sort_by(|a, b| parse_time(&a.t_start).partial_cmp(&parse_time(&b.t_start)).unwrap_or(std::cmp::Ordering::Equal));
+                backlog.refresh(&current, sync.voiceprint.is_some());
+                refreshed = std::time::Instant::now();
+            }
+            let Some(mut meta) = backlog.next() else { break; };
             if unwanted(&meta) {
                 if remote { self.store.remove_preview(&meta)?; }
                 continue;
@@ -1127,6 +1258,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
                     failure = error.category();
                     // The underlying error can carry request content or transcript text: only a fixed word is stored.
                     if meta.transition(AudioStatus::Failed, now_seconds(), Some(FAILURE_TEXT.into())).is_ok() {
+                        if meta.attempts.unwrap_or(0) >= 3 { let _ = self.store.clear_progress(&meta); }
                         let _ = self.store.update_metadata(&meta);
                     }
                 }
@@ -1142,6 +1274,12 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             ));
             if meta.owner_pending == Some(true) {
                 undecided.push(meta);
+            }
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        for meta in all.iter().filter(|m| m.status == AudioStatus::Open && m.has_timed_meeting() && !unwanted(m)) {
+            if let Ok(current) = self.store.directory(meta).and_then(|dir| self.store.read_metadata(&dir)) {
+                if !self.store.cut_fenced(&current) { self.prepare_meeting(&current, deadline); }
             }
         }
         if offline { return Ok(failures); }
@@ -1334,6 +1472,7 @@ mod tests {
 
     /// Voice A is a constant +0.3 signal, voice B a constant −0.3; the "text" is chosen by the signal.
     struct FakeInference {
+        local_progress: bool,
         silence: bool,
         music: Option<fn(&[f32]) -> Option<music::Scores>>,
         music_calls: Vec<f32>,
@@ -1370,6 +1509,7 @@ mod tests {
             self.transcribe(samples)
         }
 
+        fn fast_local(&self) -> bool { self.local_progress }
         fn wants_terms(&self) -> bool { self.mixed_languages }
 
         fn relisten(&mut self, samples: &[f32], language: &str) -> Result<Recognition, InferenceError> {
@@ -1439,7 +1579,7 @@ mod tests {
         let w = Worker {
             store: make_store(dir),
             hub: FakeHub { sync: sync_reply(voiceprint), embeddings_reply: embeddings, duplicate_ingest: false, registration_available: false, answer_every_speaker: false, lines_status: 200, deferred_ingest: None, log: Rc::clone(&log) },
-            inference: FakeInference { silence: false, music: None, music_calls: Vec::new(), mixed_languages: false, relisten_calls: 0, cloud_permissions: Vec::new(), remove_after_transcribing: None, calls: Rc::clone(&calls), voice: None },
+            inference: FakeInference { local_progress: false, silence: false, music: None, music_calls: Vec::new(), mixed_languages: false, relisten_calls: 0, cloud_permissions: Vec::new(), remove_after_transcribing: None, calls: Rc::clone(&calls), voice: None },
             device: "win-test0001".into(),
             report: Box::new(|_| {}),
             peak_memory: || 0,
@@ -1597,6 +1737,34 @@ mod tests {
 
     fn spoken(record: &Value) -> Vec<String> {
         record["body"].as_str().unwrap().lines().map(|line| line[11..].to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn open_meeting_resumes_after_restart_without_publishing_or_reading_outside_periods() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut first, log) = meeting_worker(dir.path(), 0);
+        let closed = meeting(&first.store, &[(Track::Mic, 0., 4., 0.1), (Track::Sys, 4., 4., 0.2),
+            (Track::Mic, 20., 4., 0.3)], &[(0., 8.)]);
+        let mut open = closed.clone();
+        open.status = AudioStatus::Open;
+        open.t_end = None;
+        first.store.write_metadata(&open).unwrap();
+        first.run().await.unwrap();
+        assert_eq!(first.inference.calls.borrow().1, 0);
+        first.inference.local_progress = true;
+        first.run().await.unwrap();
+        assert_eq!(first.inference.calls.borrow().1, 2);
+        assert!(posted(&log, "/v1/ingest").is_empty());
+        assert!(first.inference.cloud_permissions.is_empty());
+        let (mut next, log) = meeting_worker(dir.path(), 0);
+        next.inference.local_progress = true;
+        let mut final_meta = closed;
+        final_meta.meeting_periods.as_mut().unwrap()[0].start += 1.;
+        next.store.write_metadata(&final_meta).unwrap();
+        assert_eq!(next.run().await.unwrap(), 0);
+        assert_eq!(next.inference.calls.borrow().1, 1);
+        assert_eq!(posted(&log, "/v1/ingest").len(), 1);
+        assert!(next.store.read_private(&final_meta, crate::audio::store::MEETING_PROGRESS).unwrap().is_none());
     }
 
     /// The Mac's `unconfirmedMeeting…` and `confirmedVoiceprintRelabels…` cases.
@@ -2110,7 +2278,7 @@ mod tests {
             let mut w = Worker {
                 store: make_store(dir.path()),
                 hub: Refusing(FakeHub { sync: sync_reply(true), embeddings_reply: json!({}), duplicate_ingest: false, registration_available: false, answer_every_speaker: false, lines_status: 200, deferred_ingest: None, log: Rc::clone(&log) }),
-                inference: FakeInference { silence: false, music: None, music_calls: Vec::new(), mixed_languages: false, relisten_calls: 0, cloud_permissions: Vec::new(), remove_after_transcribing: None, calls: Rc::clone(&calls), voice: None },
+                inference: FakeInference { local_progress: false, silence: false, music: None, music_calls: Vec::new(), mixed_languages: false, relisten_calls: 0, cloud_permissions: Vec::new(), remove_after_transcribing: None, calls: Rc::clone(&calls), voice: None },
                 device: "win-test0001".into(),
                 report: Box::new(|_| {}),
                 peak_memory: || 0,
@@ -2148,7 +2316,7 @@ mod tests {
             let mut w = Worker {
                 store: make_store(dir.path()),
                 hub: Away(status),
-                inference: FakeInference { silence: false, music: None, music_calls: Vec::new(), mixed_languages: false, relisten_calls: 0, cloud_permissions: Vec::new(), remove_after_transcribing: None, calls: Rc::default(), voice: None },
+                inference: FakeInference { local_progress: false, silence: false, music: None, music_calls: Vec::new(), mixed_languages: false, relisten_calls: 0, cloud_permissions: Vec::new(), remove_after_transcribing: None, calls: Rc::default(), voice: None },
                 device: "win-test0001".into(),
                 report: Box::new(|_| {}),
                 peak_memory: || 0,
@@ -2164,7 +2332,7 @@ mod tests {
         let mut w = Worker {
             store: make_store(dir.path()),
             hub: Away(400),
-            inference: FakeInference { silence: false, music: None, music_calls: Vec::new(), mixed_languages: false, relisten_calls: 0, cloud_permissions: Vec::new(), remove_after_transcribing: None, calls: Rc::default(), voice: None },
+            inference: FakeInference { local_progress: false, silence: false, music: None, music_calls: Vec::new(), mixed_languages: false, relisten_calls: 0, cloud_permissions: Vec::new(), remove_after_transcribing: None, calls: Rc::default(), voice: None },
             device: "win-test0001".into(),
             report: Box::new(|_| {}),
             peak_memory: || 0,

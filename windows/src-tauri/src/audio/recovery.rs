@@ -58,6 +58,28 @@ pub(crate) struct Resolved {
 pub(crate) struct RecoveryDay {
     scope: String,
     recordings: Vec<Recording>,
+    meetings: Vec<PendingMeeting>,
+}
+
+#[derive(Serialize)]
+struct PendingMeeting {
+    id: String,
+    start: String,
+    end: Option<String>,
+    phase: &'static str,
+}
+
+fn meeting_phase(meta: &AudioMetadata) -> Option<&'static str> {
+    if meta.removing_original_audio == Some(true) || meta.segments.is_empty() || !meta.has_meeting_context() {
+        return None;
+    }
+    match meta.status {
+        AudioStatus::Open => Some("recording"),
+        AudioStatus::Closed | AudioStatus::WaitingMe => Some("pending"),
+        AudioStatus::Failed if meta.attempts.unwrap_or(0) < 3 => Some("retry"),
+        AudioStatus::Failed => Some("failed"),
+        AudioStatus::Skipped | AudioStatus::Done => None,
+    }
 }
 
 fn fingerprint(bytes: &[u8]) -> String {
@@ -140,6 +162,7 @@ fn scan(
     to: f64,
     days: u32,
     cache: &mut RecoveryListingCache,
+    meetings: &mut Vec<PendingMeeting>,
 ) -> Result<Vec<Recording>, StoreError> {
     // Keep the last scan only, and never reuse verification performed with another audio key.
     let mut prior = std::mem::take(cache);
@@ -149,7 +172,16 @@ fn scan(
     }
     let mut recordings = Vec::new();
     for meta in store.conversations_in_range(from, to)?.conversations {
-        if store.cut_fenced(&meta) || !meta.can_recover_recording()
+        if store.cut_fenced(&meta) { continue; }
+        if let Some(phase) = meeting_phase(&meta) {
+            if parse_time(&meta.t_start).is_some_and(|start| start < to)
+                && meta.t_end.as_deref().and_then(parse_time).unwrap_or_else(now) >= from {
+                meetings.push(PendingMeeting {
+                    id: meta.id.clone(), start: meta.t_start.clone(), end: meta.t_end.clone(), phase,
+                });
+            }
+        }
+        if !meta.can_recover_recording()
             || should_delete(&meta, now(), days, None, false)
             || !parse_time(&meta.t_start).is_some_and(|ts| ts >= from && ts < to)
         {
@@ -324,26 +356,30 @@ pub(crate) async fn audio_recovery_day(
         .map_err(|_| UNAVAILABLE)?;
     let directory = state.paths.data_dir.clone();
     let audio = Arc::clone(&state.audio);
-    let mut recordings = tokio::task::spawn_blocking(move || {
+    let (mut recordings, mut meetings) = tokio::task::spawn_blocking(move || {
         let mut cache = audio.recovery_listing.lock().unwrap();
         let Some(store) = AudioStore::open_existing(&directory)? else {
             *cache = RecoveryListingCache::default();
-            return Ok(Vec::new());
+            return Ok::<_, StoreError>((Vec::new(), Vec::new()));
         };
-        scan(
+        let mut meetings = Vec::new();
+        let recordings = scan(
             &store,
             from,
             to,
             super::sync::load_retention(AudioStore::state_dir(&directory, store.root())).unwrap_or(7),
             &mut cache,
-        )
+            &mut meetings,
+        )?;
+        Ok((recordings, meetings))
     })
     .await
     .map_err(|_| UNAVAILABLE)?
     .map_err(|_| UNAVAILABLE)?;
     drop(route_lock);
-    if let Some(device) = route.device.as_deref().filter(|_| !recordings.is_empty()) {
+    if let Some(device) = route.device.as_deref().filter(|_| !recordings.is_empty() || !meetings.is_empty()) {
         if let Ok(policy) = recovery_policy(state.inner(), device).await {
+            meetings.retain(|meeting| !policy.delete_conversations.contains(&meeting.id));
             recordings.retain(|recording| {
                 !policy.delete_conversations.contains(&recording.id)
                     && parse_time(&recording.end).is_some_and(|end| retained_until(&policy, end))
@@ -360,10 +396,12 @@ pub(crate) async fn audio_recovery_day(
     }
     if route.device.is_none() {
         recordings.clear();
+        meetings.clear();
     }
     Ok(RecoveryDay {
         scope: route.scope,
         recordings,
+        meetings,
     })
 }
 
@@ -541,7 +579,7 @@ mod tests {
     use std::sync::Mutex;
 
     fn scan(store: &AudioStore, from: f64, to: f64, days: u32) -> Result<Vec<Recording>, StoreError> {
-        super::scan(store, from, to, days, &mut RecoveryListingCache::default())
+        super::scan(store, from, to, days, &mut RecoveryListingCache::default(), &mut Vec::new())
     }
 
     struct FakeHub {
@@ -668,6 +706,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_saved_meeting_speech_shows_progress_across_midnight() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = AudioStore::with_key(temp.path(), [7; 32]).unwrap();
+        let start = now() - 120.0;
+        let mut meta = conversation(&store, start, true, false);
+        let cases: Vec<(AudioStatus, u32, String)> = serde_json::from_str(
+            include_str!("../../../../schema/fixtures/meeting-progress.json")).unwrap();
+        for (status, attempts, phase) in cases {
+            meta.status = status;
+            meta.attempts = Some(attempts);
+            assert_eq!(meeting_phase(&meta).unwrap_or_default(), phase);
+        }
+        meta.status = AudioStatus::Closed;
+        store.update_metadata(&meta).unwrap();
+        let mut meetings = Vec::new();
+        let list = super::scan(&store, start + 2.0, now(), 7, &mut RecoveryListingCache::default(), &mut meetings).unwrap();
+        assert!(list.is_empty());
+        assert_eq!(meetings.len(), 1);
+        assert_eq!(meetings[0].id, meta.id);
+        meta.meeting_apps.clear();
+        assert!(meeting_phase(&meta).is_none());
+    }
+
     #[tokio::test]
     async fn recovery_listing_reuses_fingerprints_across_refreshes() {
         use super::super::store::RECOVERY_READS;
@@ -684,9 +746,9 @@ mod tests {
 
         RECOVERY_READS.set(0);
         let mut cache = RecoveryListingCache::default();
-        let cold = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
+        let cold = super::scan(&store, end - 600.0, end, 7, &mut cache, &mut Vec::new()).unwrap();
         let cold_reads = RECOVERY_READS.get();
-        let warm = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
+        let warm = super::scan(&store, end - 600.0, end, 7, &mut cache, &mut Vec::new()).unwrap();
         let warm_reads = RECOVERY_READS.get() - cold_reads;
         eprintln!("Recovery listing fixture: {cold_reads} cold full reads/decodes, {warm_reads} warm full reads/decodes");
         assert_eq!(cold.len(), 8);
@@ -719,7 +781,7 @@ mod tests {
         assert!(resolve_playback(&store, &selection, &policy).is_err());
         assert!(resolve(&store, &selection).is_err());
         let replacement_scan_start = RECOVERY_READS.get();
-        let updated = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
+        let updated = super::scan(&store, end - 600.0, end, 7, &mut cache, &mut Vec::new()).unwrap();
         assert_eq!(RECOVERY_READS.get() - replacement_scan_start, 1);
         assert_ne!(updated[0].clips[0].fingerprint, clip.fingerprint);
         let updated_selection = select(&updated[0], vec![updated[0].clips[0].clone()]);
@@ -731,7 +793,7 @@ mod tests {
         let before = RECOVERY_READS.get();
         assert!(resolve_playback(&store, &updated_selection, &policy).is_err());
         assert_eq!(RECOVERY_READS.get(), before);
-        let remaining = super::scan(&store, end - 600.0, end, 7, &mut cache).unwrap();
+        let remaining = super::scan(&store, end - 600.0, end, 7, &mut cache, &mut Vec::new()).unwrap();
         assert_eq!(remaining[0].clips.len(), 1);
         assert_eq!(remaining[0].clips[0].segment.file, overlapping.segments[2].file);
         let mut worker = worker(store);

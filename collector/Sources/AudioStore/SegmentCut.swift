@@ -463,7 +463,7 @@ extension AudioStore {
     let retained = Set(active.blocks.values.flatMap { $0.parts.compactMap { $0.fileID?.uuidString } })
     for item in try manager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
       let name = item.lastPathComponent
-      if name == "speakers.json" || name == ".cut-lines" || (name.hasPrefix("retry-") && name.hasSuffix(".json")) {
+      if name == "speakers.json" || name == "meeting-progress.enc" || name == ".cut-lines" || (name.hasPrefix("retry-") && name.hasSuffix(".json")) {
         try disk.remove(item)
       } else if name.hasPrefix(".cut-"), let generation = Int(name.dropFirst(5)), generation < active.generation {
         let folder = try disk.folder(generation)
