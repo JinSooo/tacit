@@ -12,7 +12,7 @@ import { DistillStore } from "../src/distill/store.ts";
 import { excludedDistillRoot } from "../src/distill/segment-exclusion.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { projectionHead, pruneProjection, resetProjection, relayProjectionBytes } from "../src/devices/projection-store.ts";
-import type { ProjectionPage } from "../src/devices/projection.ts";
+import { Projection, type ProjectionPage } from "../src/devices/projection.ts";
 import { dayMs, type RelayConfig } from "../src/devices/relay-store.ts";
 import { updateDeviceRole } from "../src/devices/store.ts";
 import { startServer } from "../src/server.ts";
@@ -843,6 +843,36 @@ test("此刻在无活跃事项时仍下推待整理状态，当天带公开的�
   } finally { await hub.dispose(); }
 });
 
+test("旧版清理遗留的低序号在首次冷拉时修复一次，保留撤回标记", async () => {
+  const hub = await hubFixture();
+  try {
+    const viewer = await hub.pair(true);
+    const sql = hub.db.db;
+    const store = new DistillStore(hub.db);
+    for (const age of [1, 2, 3]) store.upsertDay({ date: localDateString(Date.parse(hub.time()) - age * dayMs), needs_regen: 0 });
+    const gone = fixture({ t_start: hub.time() });
+    hub.db.ingest([gone]);
+    expect(hub.db.delete(gone.id)).toBe(true);
+    store.upsertDay({ date: localDateString(Date.parse(hub.time()) - 4 * dayMs), needs_regen: 0 });
+    const floor = projectionHead(sql).seq;
+    sql.prepare("INSERT OR REPLACE INTO distill_state(k,v) VALUES ('projection_floor_seq',?)").run(String(floor));
+    resetProjection(sql);
+    const snapshot = () => sql.prepare("SELECT kind,entity_id,op,created_at,urgent,urgent_seq FROM projection_changes ORDER BY kind,entity_id").all();
+    const before = snapshot();
+    // 同步执行，避免后台整理在两次快照间改写当天。
+    const projection = new Projection(hub.db, Date.parse(hub.time()));
+    const pull = () => projection.pull(viewer.device!, { cursor: 0, limit: 1 });
+    const first = pull();
+    expect(first.cursor).toBeGreaterThanOrEqual(floor);
+    expect(first.more).toBe(true);
+    expect(projection.ack(viewer.device!, { cursor: first.cursor, epoch: first.epoch })).toEqual({ ok: true });
+    const head = projectionHead(sql);
+    expect(pull().cursor).toBe(first.cursor);
+    expect(projectionHead(sql)).toEqual(head);
+    expect(snapshot()).toEqual(before);
+  } finally { await hub.dispose(); }
+});
+
 test("游标分页跨越冷启动窗口，确认单调且 epoch 重置后全量重拉", async () => {
   const hub = await hubFixture();
   try {
@@ -879,9 +909,25 @@ test("游标分页跨越冷启动窗口，确认单调且 epoch 重置后全量�
     const reset = (await viewer.send<ProjectionPage>("projection.pull", { cursor: page.cursor, epoch: initialEpoch })).body;
     expect(reset).toMatchObject({ reset: true, cursor: 0, more: true, epoch: initialEpoch + 1, changes: [] });
     expect((await viewer.send("projection.ack", { cursor: page.cursor, epoch: initialEpoch })).status).toBe(409);
-    const latest = (await viewer.send<ProjectionPage>("projection.pull", { cursor: 0, epoch: reset.epoch })).body;
-    expect(latest.reset).toBe(false);
-    expect(latest.changes).toContainEqual(expect.objectContaining({ kind: "day", id: days[4] }));
+    // 清理墓碑后仍有多页较早的有效行。新世代从零重拉，逐页确认也不能再次重置。
+    const floor = projectionHead(hub.db.db).floor;
+    expect((await viewer.send<ProjectionPage>("projection.pull", { cursor: page.cursor, epoch: reset.epoch })).body.reset).toBe(true);
+    expect((await viewer.send("projection.ack", { cursor: page.cursor, epoch: reset.epoch })).status).toBe(409);
+    const restored = new Set<string>();
+    let cursor = 0;
+    for (let i = 0; ; i++) {
+      expect(i).toBeLessThan(20);
+      const next = (await viewer.send<ProjectionPage>("projection.pull", { cursor, epoch: reset.epoch, limit: 1 })).body;
+      expect(next.reset).toBe(false);
+      expect(next.cursor).toBeGreaterThan(cursor);
+      expect((await viewer.send("projection.ack", { cursor: next.cursor, epoch: reset.epoch })).status).toBe(200);
+      expect(next.cursor).toBeGreaterThanOrEqual(floor);
+      for (const change of next.changes) if (change.kind === "day") restored.add(change.id);
+      cursor = next.cursor;
+      if (!next.more) break;
+    }
+    for (const date of days) expect(restored.has(date)).toBe(true);
+    expect(cursor).toBe(projectionHead(hub.db.db).seq);
   } finally { await hub.dispose(); }
 });
 

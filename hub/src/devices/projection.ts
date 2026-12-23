@@ -21,7 +21,7 @@ import { currentNow, emptyNowBrief, nowSummary, pendingBrief } from "../now-stat
 import { activeDaysInMonth, timelineDayDates, timelineDays, timelineRecord } from "../timeline.ts";
 import { base64url, object, WireError } from "./envelope.ts";
 import { hasHistoricalDraftInput, refreshHistoricalDraftDays } from "./historical-drafts.ts";
-import { directProjectionBytes, historicalDraftDate, projectionHead, type ChangeRow, type ProjectionKind } from "./projection-store.ts";
+import { directProjectionBytes, historicalDraftDate, projectionHead, requeueBeforeFloor, type ChangeRow, type ProjectionKind } from "./projection-store.ts";
 
 const validID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const dayMs = 86_400_000;
@@ -536,6 +536,8 @@ export class Projection {
       return { epoch: head.epoch, reset: true, changes: [], cursor: 0, more: true, server_time: this.serverTime() };
     }
     if (cursor === 0) {
+      // 旧版清理后可能已留下无法确认的第一页，升级后首次全量拉取时补齐。
+      if (head.floor > 0 && requeueBeforeFloor(this.sql, head.floor)) head = projectionHead(this.sql);
       // A cold pull can precede the background tick, including after pairing the first viewer.
       if (!contextOnly) {
         refreshHistoricalDraftDays(this.sql, this.clock);

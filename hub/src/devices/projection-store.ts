@@ -245,6 +245,14 @@ export function resetProjection(sql: SQL, minimumEpoch = 1) {
   }).immediate();
 }
 
+// 清掉墓碑后，较早的有效实体仍要分页下发。给它们分配可确认的新序号，
+// 只更新 seq（rev 随之生成），保留原来的删除时间和紧急撤回标记。
+export function requeueBeforeFloor(sql: SQL, floor: number) {
+  return sql.prepare(`INSERT INTO projection_changes(kind,entity_id,op,created_at)
+    SELECT kind,entity_id,op,created_at FROM projection_changes WHERE seq < ? ORDER BY seq
+    ON CONFLICT(kind,entity_id) DO UPDATE SET seq=excluded.seq`).run(floor).changes;
+}
+
 export function pruneProjection(sql: SQL, clock: number) {
   const cutoff = new Date(clock - 30 * 86_400_000).toISOString();
   sql.transaction(() => {
@@ -257,6 +265,7 @@ export function pruneProjection(sql: SQL, clock: number) {
     if (!deleted.length) return;
     const floor = deleted.reduce((max, row) => Math.max(max, row.seq), projectionHead(sql).floor);
     sql.prepare("INSERT INTO distill_state(k,v) VALUES ('projection_floor_seq',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(String(floor));
+    requeueBeforeFloor(sql, floor);
     resetProjection(sql);
   }).immediate();
 }
