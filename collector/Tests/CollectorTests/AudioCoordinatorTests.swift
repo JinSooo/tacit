@@ -449,3 +449,36 @@ private func recorderKeepsLateMeetingCoverageWhenClosingOrRecovering(_ ending: M
     }
   }
 }
+
+@Test func meetingProgressFollowsSavedSpeechAndYieldsToTheTranscript() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store))
+  let start = Calendar.current.startOfDay(for: Date()).addingTimeInterval(9 * 3600)
+  let app = "com.tencent.wemeet"
+  let samples = [Float](repeating: 0.1, count: 16_000)
+  #expect(coordinator.meetingProgress().isEmpty)
+  for track in [AudioTrack.sys, .mic] {
+    try coordinator.save(samples, track: track, start: start, end: start.addingTimeInterval(1), otherSpeechStart: nil,
+                         systemApp: app, at: start.addingTimeInterval(1), readMeetingMicrophone: { [app] })
+  }
+  let open = try #require(coordinator.meetingProgress().first)
+  #expect(open.phase == .recording && open.bundleID == app)
+  #expect(coordinator.meetingProgress().count == 1)
+  try coordinator.save(samples, track: .mic, start: start.addingTimeInterval(80), end: start.addingTimeInterval(81),
+                       otherSpeechStart: nil, at: start.addingTimeInterval(81), readMeetingMicrophone: { [] })
+  let pending = try #require(coordinator.meetingProgress().first)
+  #expect(pending.id == open.id && pending.phase == .pending)
+  #expect(pending.visible(on: start, now: start, saved: []))
+  #expect(!pending.visible(on: start, now: start, saved: [open.id]))
+  #expect(!pending.visible(on: start.addingTimeInterval(86400), now: start, saved: []))
+  var closed = try #require(store.conversations().first { $0.id == open.id })
+  var complete = closed
+  try complete.transition(to: .done, at: start)
+  #expect(MeetingProgress(complete) == nil)
+  for attempt in 1...3 {
+    try closed.transition(to: .failed, at: start, error: "fixture")
+    #expect(MeetingProgress(closed)?.phase == (attempt == 3 ? .failed : .retry))
+  }
+}

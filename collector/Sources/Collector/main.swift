@@ -1439,6 +1439,7 @@ extension AppDelegate: CaptureControlling {
     c.canDeleteExtensionRecords = config.allowsLocalHub
     let recordingEnabled = enabled("audio")
     c.audio = recordingEnabled ? audio.status() : []
+    c.meetings = audio.meetingProgress()
     if recordingEnabled && !paused { c.audioCapture = audio.captureReport() }
     c.needsSpeechModel = (!recordingEnabled || awaitingHistoryChoice) && !AudioModelDownload.isReady(in: config.dataDir)
     c.microphone = microphoneSetting

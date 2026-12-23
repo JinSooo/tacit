@@ -419,3 +419,21 @@ func meetingEvidenceOnlyDuringSilenceDoesNotExemptDailyAudio(confirmed: Bool) as
   #expect(hub.samples.first?["request_id"] as? String == "request-S2")
   #expect(hub.records.isEmpty && hub.lineUploads.isEmpty)
 }
+
+@Test func meetingQueueDoesNotWaitBehindOrdinaryBackfillOrBypassEligibility() throws {
+  func closed(_ id: String, meeting: Bool) throws -> AudioMetadata {
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    var meta = AudioMetadata(id: id, start: start)
+    meta.t_end = LocalTime.iso(start.addingTimeInterval(1))
+    meta.meeting_apps = meeting ? [meetingApp] : []
+    try meta.transition(to: .closed, at: start)
+    return meta
+  }
+  var waiting = try closed("waiting", meeting: false)
+  try waiting.transition(to: .waiting_me, at: Date())
+  var exhausted = try closed("failed", meeting: true)
+  for _ in 0..<3 { try exhausted.transition(to: .failed, at: Date(), error: "fixture") }
+  let queue = try [waiting, closed("daily", meeting: false), closed("meeting", meeting: true), exhausted]
+  #expect(Worker.transcriptionQueue(queue, confirmed: true).map(\.id) == ["meeting", "waiting", "daily"])
+  #expect(Worker.transcriptionQueue(queue, confirmed: false).map(\.id) == ["meeting", "daily"])
+}

@@ -95,7 +95,7 @@ struct TimelineSegmentRow: View {
     let previous = polish?.previous
     let textMoment = previous == nil ? nil : polish?.moment
     VStack(alignment: .leading, spacing: 0) {
-      Button { Motion.animate { onToggle() } } label: {
+      Button(action: onToggle) {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
           TimelineTimeColumn(times: listedTimes)
             .padding(.trailing, TimelineReadingLayout.gutter(readingScale))
@@ -142,7 +142,7 @@ struct TimelineSegmentRow: View {
           .padding(.bottom, 12)
       }
       if let detail {
-        detail.padding(.bottom, 16).transition(.reveal)
+        detail.padding(.bottom, 16).transition(.identity)
       }
     }
     .background(alignment: .leading) {
@@ -698,13 +698,13 @@ struct SpeechExcerpt: View {
   /// 一场对话里落在这一段的话。整场可能跨好几段，只取这几条录音的时间之内的。
   static func turns(_ scene: ConversationDetail, within members: [HistoryRecord]) -> [Turn] {
     let start = members.map(\.start).min(), end = members.map { $0.end ?? $0.start }.max()
-    return scene.turns.compactMap { turn in
+    return Array(scene.turns.lazy.compactMap { turn -> Turn? in
       if let at = ViewerTime.parse(turn.at), let start, let end,
          at < start.addingTimeInterval(-1) || at > end.addingTimeInterval(1) { return nil }
       let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
       let speaker = turn.displaySpeaker()
       return text.isEmpty ? nil : Turn(speaker: speaker.name, text: text, me: speaker.me)
-    }
+    }.prefix(limit + 1))
   }
 
   /// AI 会话按标记拆开，标记的认法和记录页一样（SessionDialogue）。长会话只取开头几段的文字，多取一段用来判断还有没有。

@@ -298,8 +298,8 @@ struct ReviewDayContent: View {
         VStack(alignment: .leading, spacing: 0) {
           // 页首和列表之间不画线，靠一段留白分开。
           dayHeader().padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 20)
-          // 惰性排版：展开动画时只有看得见的几段逐帧挪位置；全量 VStack 实测每帧都超出 120Hz 的预算。
-          LazyVStack(spacing: 0) {
+          // 展开一段可跨多个屏幕。保持行身份和真实高度稳定，避免滚动时反复估算可见范围。
+          VStack(spacing: 0) {
             let groups = compactGroups
             let rows = groups.flatMap(\.members)
             let showsProjects = TimelineProjectLabels.showsNames(in: rows.map(\.item))
@@ -382,12 +382,12 @@ struct ReviewDayContent: View {
     case .return, .space:
       guard let picked, keys.contains(picked) else { return .ignored }
       if picked.hasPrefix("fold:") { Motion.animate { toggleFold(picked) } }
-      else { Motion.animate { reading.expanded = reading.expanded == picked ? nil : picked } }
+      else { reading.expanded = reading.expanded == picked ? nil : picked }
     case .escape:
       if let picked, reading.openFolds.contains(picked) { Motion.animate { toggleFold(picked) } }
-      else if let picked, reading.expanded == picked { Motion.animate { reading.expanded = nil } }
+      else if let picked, reading.expanded == picked { reading.expanded = nil }
       else if picked != nil { picked = nil }
-      else if reading.expanded != nil { Motion.animate { reading.expanded = nil } }
+      else if reading.expanded != nil { reading.expanded = nil }
       else { return .ignored }
     default:
       return .ignored
@@ -419,6 +419,11 @@ struct ReviewDayContent: View {
             }
           }
         }
+      }
+      if localSetup == nil, activeDevice == nil || activeDevice == store.device,
+         density == .compact || (reading.detailed.brush == nil &&
+           (reading.detailed.lane == nil || reading.detailed.lane == .voice)) {
+        MeetingProgressLines(reading: reading)
       }
       if isToday, let organizeNotice {
         switch organizeNotice {

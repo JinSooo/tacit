@@ -83,6 +83,7 @@ final class AudioCoordinator: @unchecked Sendable {
     let day: Date
     let openIDs: Set<String>
     var today = 0
+    var meetings: [MeetingProgress] = []
     var pending = 0
     var failed = 0
   }
@@ -137,6 +138,8 @@ final class AudioCoordinator: @unchecked Sendable {
     snapshotLock.lock(); defer { snapshotLock.unlock() }
     return transcription
   }
+  private var meetings: [MeetingProgress] = []
+  func meetingProgress() -> [MeetingProgress] { snapshotLock.withLock { meetings } }
   func captureReport() -> AudioCaptureReport { snapshotLock.withLock { report } }
   func status() -> [String] { snapshotLock.lock(); defer { snapshotLock.unlock() }; return snapshot }
   private var quietLevels = MicrophoneLevelHistogram()
@@ -588,6 +591,8 @@ final class AudioCoordinator: @unchecked Sendable {
        !meetingHistory.periods(since: previous, through: start).isEmpty {
       try close(scope)
     }
+    let previousStart = conversations[scope]?.meta.t_start
+    let hadMeeting = conversations[scope]?.meta.meeting_apps.isEmpty == false
     var conversation = conversations[scope] ?? Conversation(meta: AudioMetadata(start: start))
     var meta = conversation.meta
     if conversations[scope] == nil {
@@ -609,6 +614,7 @@ final class AudioCoordinator: @unchecked Sendable {
     try store.writeMetadata(meta)
     conversation.meta = meta
     conversations[scope] = conversation
+    if !meta.meeting_apps.isEmpty && (!hadMeeting || previousStart != meta.t_start) { publish() }
   }
 
   func sampleMeetingMicrophone(enabled: Bool, at now: Date, read: () -> Set<String>) {
@@ -622,7 +628,11 @@ final class AudioCoordinator: @unchecked Sendable {
       updateMeetingPeriods(in: &meta, scope: scope, through: end)
       guard meta.meeting_periods != conversation.meta.meeting_periods else { continue }
       // Write late evidence before a crash, but only for the same isolated app.
-      tryOperation { try store.writeMetadata(meta); conversations[scope]?.meta = meta }
+      tryOperation {
+        try store.writeMetadata(meta)
+        conversations[scope]?.meta = meta
+        if conversation.meta.hasMeetingContext != meta.hasMeetingContext { publish() }
+      }
     }
   }
 
@@ -655,6 +665,7 @@ final class AudioCoordinator: @unchecked Sendable {
     inventory.removeAll { $0.id == meta.id }; inventory.append(meta)
     inventoryRevision += 1; lastMaintenance = .distantPast
     closedScan.invalidate()
+    if !meta.meeting_apps.isEmpty { publish() }
   }
 
   static func closeConversation(_ current: AudioMetadata, in store: AudioStore) throws -> AudioMetadata {
@@ -1330,6 +1341,7 @@ final class AudioCoordinator: @unchecked Sendable {
       if let start = AudioPolicy.date(item.t_start), calendar.isDate(start, inSameDayAs: day) { result.today += 1 }
       if [.closed, .waiting_me, .failed].contains(item.status) { result.pending += 1 }
       if item.status == .failed { result.failed += 1 }
+      if item.status != .open, let meeting = MeetingProgress(item) { result.meetings.append(meeting) }
     }
     inventorySummary = result
     return result
@@ -1349,7 +1361,9 @@ final class AudioCoordinator: @unchecked Sendable {
     if health.warning { lines.append("麦克风已连续 10 分钟音量很低，请检查输入设备。") }
     if let failure { lines.append(failure) }
     if let maintenanceFailure { lines.append(maintenanceFailure) }
+    let progress = (open.compactMap(MeetingProgress.init) + counts.meetings).sorted { $0.start > $1.start }
     snapshotLock.lock()
+    meetings = progress
     report = capture
     snapshot = lines
     transcription = .init(pending: pending, failed: counts.failed)

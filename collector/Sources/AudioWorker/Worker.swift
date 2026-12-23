@@ -278,6 +278,19 @@ final class Worker {
     if receipt.accepted == 1 { await registerSegmentCut(completed) }
   }
 
+  /// Keep chronological order inside each queue. A newly closed meeting should not
+  /// sit behind a whole day of ordinary recordings after voice confirmation.
+  static func transcriptionQueue(_ sorted: [AudioMetadata], confirmed: Bool) -> [AudioMetadata] {
+    var meetings = [AudioMetadata](), daily = [AudioMetadata]()
+    for meta in sorted {
+      guard meta.status == .closed || meta.status == .waiting_me ||
+        (meta.status == .failed && (meta.attempts ?? 0) < 3) else { continue }
+      if meta.hasMeetingContext { meetings.append(meta) }
+      else if meta.status != .waiting_me || confirmed { daily.append(meta) }
+    }
+    return meetings + daily
+  }
+
   func run() async throws -> Int {
     let lease = try store.lockWorker()
     defer { lease.releaseWorkerLock() }
@@ -306,8 +319,7 @@ final class Worker {
     let all = try store.conversations().sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
     var failures = 0
     var newlySavedMeetings: [AudioMetadata] = []
-    for var meta in all where meta.status == .closed || (meta.status == .failed && (meta.attempts ?? 0) < 3) ||
-      (meta.status == .waiting_me && (sync.voiceprint != nil || meta.hasMeetingContext)) {
+    for var meta in Self.transcriptionQueue(all, confirmed: sync.voiceprint != nil) {
       // 删除同步由采集端执行；尚未 ack 的删除或清理不得重新上传。
       if sync.delete_conversations.contains(meta.id) || AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: sync.retention_days,
         purgeBefore: AudioPolicy.date(sync.purge_before), preservingPending: remoteDelivery) {
