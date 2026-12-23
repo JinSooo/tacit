@@ -12,6 +12,10 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.36.4 (2026-12-23)
+
+- Fixed a sync loop that could repeatedly clear and reload the timeline. If your timeline is stuck, it will repopulate as sync catches up after the update.
+
 ### 0.36.3 (2026-12-23)
 
 - Meetings and other tasks now appear separately on the timeline, even when they overlap or belong to the same project. A substantial meeting can stay visible even if you only listened and no decision was made.
@@ -584,6 +588,10 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.10.3 (2026-12-23)
+
+- Fixed a sync loop that could repeatedly clear and reload the timeline. If your timeline is stuck, it will repopulate as sync catches up after the update.
 
 ### 0.10.2 (2026-12-23)
 
