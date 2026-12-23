@@ -12,6 +12,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.36.3 (2026-12-23)
+
+- Meetings and other tasks now appear separately on the timeline, even when they overlap or belong to the same project. A substantial meeting can stay visible even if you only listened and no decision was made.
+- As Tacit works through a backlog, it checks for newly finished meetings between recordings. After three meetings, an older everyday recording gets a turn.
+- In fast local mode, Tacit can transcribe parts of a meeting while it is still in progress. It saves progress encrypted on this computer and publishes the transcript after the meeting ends.
+
 ### 0.36.2 (2026-12-23)
 
 - Once Tacit saves the first speech from a recognized meeting, the timeline shows its recording and transcription status. When a batch starts, meetings go ahead of ordinary recordings.
@@ -578,6 +584,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.10.2 (2026-12-23)
+
+- Meetings and other tasks now appear separately on the timeline, even when they overlap or belong to the same project. A substantial meeting can stay visible even if you only listened and no decision was made.
+- After the first speech from a meeting is saved, the timeline shows whether Tacit is recording, waiting for transcription or retrying.
+- As Tacit works through a backlog, it checks for newly finished meetings between recordings. After three meetings, an older everyday recording gets a turn.
+- In fast local mode, Tacit can transcribe parts of a meeting while it is still in progress. It saves progress encrypted on this computer and publishes the transcript after the meeting ends.
 
 ### 0.10.1 (2026-12-22)
 
