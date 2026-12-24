@@ -12,6 +12,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.36.5 (2026-12-24)
+
+- Tacit uses fewer AI requests to update tasks and projects by reusing results when the underlying records and facts are unchanged.
+- If a short project summary fails, Tacit can retry it without rewriting the detailed version, as long as nothing has changed.
+
 ### 0.36.4 (2026-12-23)
 
 - Fixed a sync loop that could repeatedly clear and reload the timeline. If your timeline is stuck, it will repopulate as sync catches up after the update.
@@ -588,6 +593,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.10.4 (2026-12-24)
+
+- Tacit uses fewer AI requests to update tasks and projects by reusing results when the underlying records and facts are unchanged.
+- If a short project summary fails, Tacit can retry it without rewriting the detailed version, as long as nothing has changed.
 
 ### 0.10.3 (2026-12-23)
 
