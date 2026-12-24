@@ -101,13 +101,14 @@ test("线程输出必须有领域和项目判断，classify 拒绝未知领域�
   expect(thread({ ...out, domain: "work", in_project: true })).toBe(true);
 });
 
-test("提示词里的 JSON 紧凑序列化：不带缩进换行，内容不变", async () => {
-  const { assignPrompt } = await import("../src/distill/prompts.ts");
-  const threads = Array.from({ length: 5 }, (_, i) => ({ id: `t${i}`, title: `合成线程 ${i}`, brief: "合成简略版", project: null, status: "active", last: "" }));
-  const prompt = assignPrompt([], threads);
-  const list = prompt.split("\n")[1]!;
-  // 线程列表整段在一行里，原样解析回来和输入一致（正式库实测 assign 提示词因此少约 12% 字符）。
-  expect(JSON.parse(list)).toEqual(threads);
+test.each(["zh", "en"] as const)("归属请求只传一份表头，所有候选、字段和顺序无损还原（%s）", lang => {
+  const threads = Array.from({ length: 45 }, (_, i) => ({ id: `t${i}`, title: `合成线程 ${i}`, brief: '核对 "数量"\n与日期',
+    project: i % 2 ? "展板" : null, status: i === 44 ? "candidate" : i === 39 ? "done" : "active", last: i ? "10:23" : "" }));
+  const prompt = assignPrompt([], threads, lang);
+  const list = prompt.split("\n")[lang === "zh" ? 1 : 2]!;
+  const { columns, rows } = JSON.parse(list);
+  expect(rows.map((row: unknown[]) => Object.fromEntries(row.map((value, i) => [columns[i], value])))).toEqual(threads);
+  expect(Buffer.byteLength(list)).toBeLessThan(Buffer.byteLength(JSON.stringify(threads)) * 0.8);
   expect(prompt).not.toMatch(/\n {1,2}["{\[]/);
 });
 

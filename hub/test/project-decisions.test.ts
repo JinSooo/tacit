@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import Ajv from "ajv";
 import { decisionEvidenceReader } from "../src/distill/decision-evidence.ts";
 import { projectDecisions } from "../src/distill/project-decisions.ts";
 import { receiptTransaction } from "../src/history-durability.ts";
@@ -46,7 +47,7 @@ function model(calls: LLMRequest[], decide: (req: LLMRequest) => object[], fail 
   return { async complete<T>(req: LLMRequest) {
     calls.push(req);
     if (fail) return { ok: false, error: "合成临时故障", ms: 1 };
-    const data = req.task === "project" ? { ...projectOutput, decision_replacements: decide(req) }
+    const data = req.task === "project" ? { ...(req.prompt.includes('"threads":') ? projectOutput : { unresolved: false }), decision_replacements: decide(req) }
       : req.task === "thread_digest" ? {
         title: "展板出库已取消", detail: { ...detail, progress: newText }, domain: "work", in_project: true,
         status_hint: "paused", new_facts: [], invalidate: [],
@@ -363,7 +364,16 @@ test("一个新决定的 10 条窗外相关决定分 4、4、2 条补选，结�
     ctx.add("new", "cancel", canceled, "rejected", note(80, canceled));
     ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
     expect(await run(81)).toEqual(["old-9", "old-8", "old-7", "old-6"]);
+    const published = ctx.store.project("p"), evidenceAt = ctx.store.getState("project_evidence_at:p");
     expect(await run(82)).toEqual(["old-5", "old-4", "old-3", "old-2"]);
+    expect(calls.map(r => r.task)).toEqual(["project"]);
+    expect(calls[0]!.prompt).not.toContain('"threads":');
+    expect(calls[0]!.prompt).toContain('"decision_evidence"');
+    expect(calls[0]!.prompt).toContain(canceled);
+    expect(calls[0]!.system).toContain("confirmed_proposal");
+    expect(calls[0]!.system).toContain("不可信数据");
+    expect(ctx.store.project("p")).toEqual(published);
+    expect(ctx.store.getState("project_evidence_at:p")).toBe(evidenceAt);
     expect(await run(83)).toEqual(["old-1", "old-0"]);
     expect(await run(84)).toEqual([]);
     expect(calls).toEqual([]);
@@ -373,6 +383,64 @@ test("一个新决定的 10 条窗外相关决定分 4、4、2 条补选，结�
     ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
     expect(await run(86)).toEqual([]);
     expect(comparedFacts(comparison(calls))).toContain("new-unrelated");
+  } finally { ctx.cleanup(); }
+});
+
+test.each(["replace", "stale", "unresolved", "ungrounded"] as const)("补选决定在失败后重试，仍能处理改口、过期输入和未决冲突（%s）", async scenario => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const older = note(0, delayed), newer = note(80, canceled);
+  const run = (minute: number, llm: LLM = model(calls, () => [])) =>
+    projectStep({ db: ctx.db, llm }, ctx.store, base + minute * 60_000);
+  try {
+    updateGeneral(ctx.db, { language: "en" });
+    ctx.add("old", "shipping", delayed, "decision", older);
+    for (let i = 1; i <= 4; i++) {
+      const text = `展板 v1 第 ${i} 批的边框保留。`;
+      ctx.add("border-" + i, "border-" + i, text, "decision", note(i, text));
+    }
+    addUnrelated(ctx);
+    await run(79);
+    ctx.add("new", "cancel", canceled, "rejected", newer);
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
+    await run(81);
+    const checkpoint = ctx.store.getState("project_decisions:p");
+    calls.length = 0;
+    expect((await run(82, model(calls, () => [], true))).failed).toBe(1);
+    expect(ctx.store.getState("project_decisions:p")).toBe(checkpoint);
+    const failed = calls.pop()!;
+    expect(failed.system).toContain("Review only changes of decision");
+    expect(failed.prompt).not.toContain('"threads":');
+    expect(comparedFacts(failed)).toContain("old");
+    const full = model(calls, () => []);
+    const result = await run(83, { async complete<T>(req: LLMRequest) {
+      if (calls.length) return full.complete<T>(req);
+      calls.push(req);
+      expect(req.prompt).toBe(failed.prompt);
+      if (scenario === "stale") ctx.store.upsertThread({ ...ctx.store.thread("shipping")!, brief: "新的输入" });
+      const data = { unresolved: scenario === "unresolved", decision_replacements: scenario === "unresolved" ? []
+        : [replacement(req, older, newer, "v1", scenario === "ungrounded" ? "虚构引文，未提供原始证据。" : delayed, canceled)] };
+      const valid = new Ajv({ strict: false }).compile(req.schema);
+      expect(valid(data)).toBe(true);
+      expect(valid({ ...data, decision_replacements: [{}] })).toBe(false);
+      return { ok: true, data: data as T, ms: 1 };
+    } });
+    if (scenario === "stale") {
+      expect(result.failed).toBe(1);
+      expect(ctx.store.getState("project_decisions:p")).toBe(checkpoint);
+      expect(ctx.store.fact("old")?.invalid_at).toBeNull();
+    } else if (scenario === "unresolved" || scenario === "ungrounded") {
+      expect(ctx.store.fact("old")?.invalid_at).toBeNull();
+      expect(calls.map(r => r.task)).toEqual(["project", "project", "project_brief"]);
+      expect(calls[1]!.prompt).toContain('"threads":');
+      expect(comparedFacts(calls[1])).toEqual(comparedFacts(failed));
+      expect(result.updated).toBe(1);
+    } else {
+      expect(result).toEqual({ calls: 1, updated: 0, failed: 0 });
+      expect(ctx.store.fact("old")).toMatchObject({ superseded_by: "new", invalid_at: iso(80) });
+      expect(ctx.store.thread("shipping")).toMatchObject({ brief: null, needs_regen: 1 });
+      expect(ctx.store.project("p")).toMatchObject({ detail: null, brief: null, needs_regen: 1 });
+      expect(ctx.db.get(older.id)?.body).toBe(delayed);
+    }
   } finally { ctx.cleanup(); }
 });
 
@@ -1021,5 +1089,44 @@ test("同事项换了称呼，仍能按两侧原文共同提到的安排核对�
     expect(ctx.store.fact("old")?.superseded_by).toBe("new");
     expect(ctx.store.thread("plants")?.brief).toBeNull();
     expect(ctx.db.get(old.id)?.body).toContain(proposal);
+  } finally { ctx.cleanup(); }
+});
+
+test.each(["unchanged", "new-brief", "unresolved"] as const)("项目重复标记时按事实决定只核对历史还是重写进展（%s）", async scenario => {
+  const ctx = seed(), calls: LLMRequest[] = [];
+  const fake = model(calls, () => []);
+  const llm: LLM = { summaryModelKey: async () => "test", async complete<T>(req: LLMRequest) {
+    const result = await fake.complete<T>(req);
+    if (!result.ok) return result;
+    if (scenario === "unresolved" && req.task === "project" && !req.prompt.includes('"threads":'))
+      result.data = { unresolved: true, decision_replacements: [] } as T;
+    return { ...result, summaryModelKey: "test" };
+  } };
+  const run = async (minute: number) => {
+    calls.length = 0;
+    ctx.store.upsertProject({ ...ctx.store.project("p")!, needs_regen: 1 });
+    const result = await projectStep({ db: ctx.db, llm }, ctx.store, base + minute * 60_000);
+    expect(result.failed).toBe(0);
+    expect(result.calls).toBe(calls.length);
+    expect(ctx.store.project("p")!.needs_regen).toBe(0);
+    return calls.filter(c => c.task === "project").map(c => c.prompt.includes('"threads":') ? "full" : "review");
+  };
+  try {
+    for (let i = 0; i < 8; i++) {
+      const text = `展板 v1 第 ${i} 批的边框保留。`;
+      ctx.add("history-" + i, "history-" + i, text, "decision", note(i, text));
+    }
+    addUnrelated(ctx);
+    await run(79);
+    ctx.add("new", "cancel", canceled, "rejected", note(80, canceled));
+    expect(await run(81)).toEqual(["full"]);
+    if (scenario === "new-brief")
+      ctx.store.upsertThread({ ...ctx.store.thread("cancel")!, brief: "取消发布，保留原来的边框。" });
+    expect(await run(82)).toEqual(scenario === "unchanged" ? ["review"]
+      : scenario === "new-brief" ? ["full"] : ["review", "full"]);
+    expect(calls[0]!.prompt).toContain(canceled);
+    expect(comparedFacts(comparison(calls)).filter(id => id.startsWith("history-"))).toHaveLength(4);
+    expect(await run(83)).toEqual([]);
+    expect(calls).toHaveLength(0);
   } finally { ctx.cleanup(); }
 });

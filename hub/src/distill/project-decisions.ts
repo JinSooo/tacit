@@ -1,3 +1,4 @@
+import { invalidateFactSummary } from "./fact-delta.ts";
 import { createHash } from "node:crypto";
 import { decisionCitation, decisionEvidenceReader, decisionExcerpts, isDecision, quoteBounds } from "./decision-evidence.ts";
 import { redactString } from "../redact.ts";
@@ -458,6 +459,9 @@ export function projectDecisions(store: DistillStore, projectId: string) {
   } };
   return {
     changed, canCompare,
+    // 首轮、旧检查点和近期事实/证据变化时仍由完整项目整理处理。
+    supplementOnly: canCompare && supplemented && hasCurrentCheckpoint(stored) &&
+      !recentChanged && compared === previous?.compared,
     schema: { type: "array", maxItems: canCompare ? 8 : 0, items: {
       type: "object", additionalProperties: false, required: ["old_fact_id", "new_fact_id", "old", "newer", "scope"],
       properties: {
@@ -469,14 +473,14 @@ export function projectDecisions(store: DistillStore, projectId: string) {
     } },
     refs: canCompare ? Object.fromEntries([...options].map(([ref, { fact }]) => [ref, fact.id] as const)
       .concat([...records].map(([ref, record]) => [ref, record.id]))) : {},
-    input: canCompare ? {
+    input: { ...canCompare && {
       decision_facts: [...options].map(([id, { fact, refs }]) => ({
         id, kind: fact.kind, text: excerpt(redactString(fact.text).text, 280), origin: fact.origin,
         thread_id: fact.thread_id, evidence: refs,
       })),
       decision_evidence: [...records].map(([id, record]) => ({ id, user_turns: record.user_turns })),
       ...(shared.length ? { shared_scope_phrases: shared } : {}),
-    } : {},
+    } },
     save(afterReplacement = false) {
       if (!changed) return;
       const live = afterReplacement ? decisionSnapshot(store, projectId) : snapshot;
@@ -533,15 +537,7 @@ export function projectDecisions(store: DistillStore, projectId: string) {
         store.setDecisionCitations(old.fact.id, newer.fact.id, { previous: old.cite, current: newer.cite });
         for (const row of store.supersessionDependents([old.fact.id])) if (row.thread_id && row.project_id === projectId) affected.add(row.thread_id);
       }
-      for (const id of affected) {
-        const thread = store.thread(id)!;
-        const mark = store.getState<Record<string, unknown>>(`digest:${id}`);
-        // 旧的检查点若没有 fact_ids，仍需让空输入轮看到本次替代。
-        if (mark) store.setState(`digest:${id}`, { ...mark, fact_ids: [],
-          brief_frames: mark.brief_frames ?? (thread.brief ? mark.frames ?? [] : []) });
-        store.upsertThread({ ...thread, brief: null, needs_regen: 1 });
-      }
-      if (affected.size) store.setState("now", null);
+      for (const id of affected) invalidateFactSummary(store, id);
       return affected.size;
     },
   };

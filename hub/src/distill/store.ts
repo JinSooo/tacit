@@ -463,19 +463,19 @@ export class DistillStore {
     this.setState(`decision_cites:${previous}:${current}`, cites);
   }
   decisionCandidates(projectId: string, order: "created_at" | "valid_at", limit: number): Fact[] {
-    return (this.sql.prepare(`SELECT * FROM facts WHERE project_id=? AND invalid_at IS NULL AND thread_id IS NOT NULL
+    return (this.sql.prepare(`SELECT f.* FROM facts f WHERE project_id=? AND invalid_at IS NULL AND thread_id IS NOT NULL AND ${contextFactSql}
       AND kind IN ('decision','rejected','open','next') ORDER BY julianday(${order}) DESC,id DESC LIMIT ?`)
       .all(projectId, limit) as Row[]).map(row => decode<Fact>(row));
   }
   projectDecisionFacts(projectId: string): Fact[] {
     return (this.sql.prepare(`SELECT f.* FROM facts f JOIN threads t ON t.id=f.thread_id AND t.project_id=f.project_id
-      WHERE f.project_id=? AND f.invalid_at IS NULL AND f.superseded_by IS NULL AND f.kind IN ('decision','rejected')
+      WHERE f.project_id=? AND f.invalid_at IS NULL AND f.superseded_by IS NULL AND f.kind IN ('decision','rejected') AND ${contextFactSql}
       ORDER BY julianday(f.valid_at) DESC,f.id DESC`).all(projectId) as Row[]).map(row => decode<Fact>(row));
   }
   /** 旧事项重写时读替代链末尾的有效事实，避免把中间的临时安排写回当前摘要。 */
   threadSupersessions(threadId: string): { was: Fact; current: Fact }[] {
     const rows = this.sql.prepare(`WITH RECURSIVE
-      history AS (SELECT * FROM facts WHERE thread_id=? AND invalid_at IS NOT NULL AND superseded_by IS NOT NULL AND project_id IS NOT NULL
+      history AS (SELECT f.* FROM facts f WHERE thread_id=? AND invalid_at IS NOT NULL AND superseded_by IS NOT NULL AND project_id IS NOT NULL AND ${contextFactSql}
         ORDER BY invalid_at DESC,id DESC LIMIT 20),
       links(old_id,next_id,project_id) AS (
         SELECT id,superseded_by,project_id FROM history
@@ -483,7 +483,7 @@ export class DistillStore {
           FROM links JOIN facts f ON f.id=links.next_id AND f.project_id=links.project_id WHERE f.superseded_by IS NOT NULL
       )
       SELECT links.old_id,f.id FROM links JOIN facts f ON f.id=links.next_id AND f.project_id=links.project_id
-        WHERE f.invalid_at IS NULL`).all(threadId) as { old_id: string; id: string }[];
+        WHERE f.invalid_at IS NULL AND ${contextFactSql}`).all(threadId) as { old_id: string; id: string }[];
     return rows.map(row => ({ was: this.fact(row.old_id)!, current: this.fact(row.id)! }));
   }
   supersessionDependents(facts: string[]): { thread_id: string | null; project_id: string | null }[] {
@@ -806,6 +806,8 @@ export class DistillStore {
       this.sql.prepare("UPDATE threads SET project_hint=? WHERE project_hint=?").run(target,source);
       this.sql.prepare("UPDATE facts SET project_id=? WHERE project_id=?").run(target,source);
       this.reassignProjectActivity(source, target);
+      this.setState(`project_output:${source}`, null);
+      this.setState(`project_output:${target}`, null);
       this.sql.prepare("DELETE FROM projects WHERE id=?").run(source);
       this.setState("now", null);
       return this.projectSummaries(target)[0]!;
@@ -897,6 +899,7 @@ export class DistillStore {
     for (const id of projects) {
       this.sql.prepare("UPDATE projects SET brief=NULL,detail=NULL,needs_regen=1,updated_at=NULL WHERE id=?").run(id);
       this.setState(`project_brief:${id}`, null);
+      this.setState(`project_output:${id}`, null);
       this.setState(`project_decisions:${id}`, null);
     }
     for (const date of new Set(times.map(time => localDateString(Date.parse(time))))) {

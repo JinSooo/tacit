@@ -75,8 +75,11 @@ function frameBlock(frames: FrameView[], lang: Lang = "zh"): string {
 // ---------- 1. 归线程（minute 档） ----------
 
 export function assignPrompt(frames: FrameView[], threads: ThreadView[], lang: Lang = "zh"): string {
-  if (lang === "en") return `Existing threads:\n${dataBlock(json(threads))}\n\nFrames to assign:\n${frameBlock(frames, lang)}`;
-  return `已有线程：\n${json(threads)}\n\n待归属的片段：\n${frameBlock(frames)}`;
+  // 候选经常有四五十条，只发一份表头。按列名取值，避免列和数据错位。
+  const columns = ["id", "title", "brief", "project", "status", "last"] as const;
+  const choices = json({ columns, rows: threads.map(t => columns.map(key => t[key])) });
+  if (lang === "en") return `Existing threads:\n${dataBlock(choices)}\n\nFrames to assign:\n${frameBlock(frames, lang)}`;
+  return `已有线程：\n${choices}\n\n待归属的片段：\n${frameBlock(frames)}`;
 }
 
 export interface AssignOutput {

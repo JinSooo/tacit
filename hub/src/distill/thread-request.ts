@@ -3,6 +3,7 @@ import type { RecordContext } from "../../../packages/record/index.ts";
 import { threadPrompt, THREAD_SCHEMA, type FactView, type FrameView, type ProjectHint, type ThreadOutput } from "./prompts.ts";
 import { groundedQuote, knownUserTexts, withUserStatements } from "./quotes.ts";
 import { isDecision } from "./decision-evidence.ts";
+import { scopeRefs } from "./scope-refs.ts";
 
 export type ThreadModelOutput = Omit<ThreadOutput, "new_facts"> & {
   new_facts: (ThreadOutput["new_facts"][number] & { supports: { record_id: string; text: string }[] })[];
@@ -20,11 +21,16 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
     return recordRefs.get(id)!;
   };
   const current = new Set<string>();
-  const inputFrames = frames.map((f, index) => ({ ...f, id: `s${index + 1}`, records: f.private ? [] : f.records.map(r => {
+  const scopes = scopeRefs();
+  // 手工事实和自动事实需在同一套编号下核对。混合输入的对照中出现过旧待办未写入进展的情况，
+  // 这类请求保留原来的所有公开标识。私密录音仍不暴露片段编号。
+  const compact = !facts.some(f => f.origin === "user");
+  const inputFrames = frames.map((f, index) => ({ ...f, id: `s${index + 1}`,
+    key: compact || f.private ? scopes.frameKey(f) : f.key, records: f.private ? [] : f.records.map(r => {
     if (!r.id) return r; // 不含正文的 private/抽样计数说明，不是可引用证据。
     const id = recordRef(r.id); current.add(id);
     excerpts.set(id, [...(excerpts.get(id) ?? []), { source: r.source, body: r.excerpt, context: r.context }]);
-    return withUserStatements({ ...r, id });
+    return withUserStatements({ ...r, id, conversation_id: compact && r.conversation_id ? scopes.conversation(r.conversation_id) : r.conversation_id });
   }) }));
   const oldDetail = thread.detail && typeof thread.detail === "object" ? thread.detail as Record<string, unknown> : {};
   const oldQuotes = Array.isArray(oldDetail.quotes) ? oldDetail.quotes as ThreadOutput["detail"]["quotes"] : [];
@@ -32,7 +38,7 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
     .map(q => ({ ...q, record_id: recordRef(q.record_id) }));
   const inputFacts = facts.map(f => {
     const id = `f${factRefs.size + 1}`; factRefs.set(f.id, id);
-    return { ...f, id };
+    return { ...f, id, scope: compact && f.scope ? scopes.scope(f.scope) : f.scope };
   });
   const invalidatable = inputFacts.filter(f => f.origin === "llm" && (!f.scope?.project_id || !isDecision(f))).map(f => f.id);
   const refSchema = (values: string[]) => ({ type: "string", ...(values.length ? { enum: values } : {}) });
@@ -64,7 +70,7 @@ export function threadRequest(thread: { title: string; detail: unknown }, facts:
   const factsByRef = new Map([...factRefs].map(([id, ref]) => [ref, id]));
   const currentIDs = new Set([...recordRefs].filter(([, ref]) => current.has(ref)).map(([id]) => id));
   return {
-    refs: Object.fromEntries([...recordsByRef, ...factsByRef, ...frames.map((f,i) => [`s${i+1}`,f.id] as const)]),
+    refs: { ...scopes.refs, ...Object.fromEntries([...recordsByRef, ...factsByRef, ...frames.map((f,i) => [`s${i+1}`,f.id] as const)]) },
     prompt: threadPrompt({ ...thread, detail: { ...oldDetail, quotes } }, inputFacts, inputFrames, project, lang), schema,
     decode(out: ThreadModelOutput): ThreadOutput {
       return { ...out,

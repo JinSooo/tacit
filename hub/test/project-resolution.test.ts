@@ -42,6 +42,32 @@ function model(ctx: ReturnType<typeof seed>, tamper?: (resolution: any) => void)
   return { calls, llm };
 }
 
+test("项目摘要未变，补录的完成依据仍进完整核对并撤下过期未决", async () => {
+  const ctx = seed();
+  try {
+    const { db, store } = ctx;
+    const { llm, calls } = model(ctx);
+    const run: LLM = { summaryModelKey: async () => "fixture", async complete<T>(req: LLMRequest) {
+      if (req.task === "project" && req.prompt.includes('"completion_evidence":[]')) {
+        return { ok: true, data: { goal: "目标", status: "核查中", people: [], resolutions: [] } as T,
+          ms: 1, summaryModelKey: "fixture" };
+      }
+      return { ...await llm.complete<T>(req), summaryModelKey: "fixture" };
+    } };
+    store.setState("project_evidence_at:p", at);
+    expect(await projectStep({ db, llm: run }, store, at + 1)).toMatchObject({ calls: 2, failed: 0 });
+    expect(store.getState<{full: string}>("project_output:p")?.full).toBeTruthy();
+    store.upsertProject({ ...store.project("p")!, needs_regen: 1 });
+    expect(await projectStep({ db, llm: run }, store, at + 2)).toMatchObject({ calls: 0, failed: 0 });
+    db.db.prepare("UPDATE facts SET created_at=? WHERE id='completed'").run(new Date(at + 3).toISOString());
+    store.upsertProject({ ...store.project("p")!, needs_regen: 1 });
+    expect(await projectStep({ db, llm: run }, store, at + 4)).toMatchObject({ calls: 2, failed: 0 });
+    expect(calls.filter(c => c.task === "project")).toHaveLength(1);
+    expect(store.thread("old")!.brief).toBeNull();
+    expect(store.facts("thread_id", "old").some(f => f.id === "open")).toBe(false);
+  } finally { ctx.cleanup(); }
+});
+
 test("a resolution that withdraws a dependent thread still completes the project brief in the same round", async () => {
   const ctx = seed();
   try {
@@ -155,10 +181,17 @@ test("项目整理只重送上次之后的新依据，事实只带未决和用�
     await projectStep({ db: ctx.db, llm }, ctx.store, at + 1);
     expect(prompts[0].completion_evidence).toHaveLength(1);
     expect(prompts[0].facts.map((f: any) => f.kind).sort()).toEqual(["decision", "open"]);
+    const old = prompts[0].threads.find((t: any) => t.title === "安装准备");
+    expect(prompts[0].facts.find((f: any) => f.kind === "open").scope.thread_id).toBe(old.id);
+    expect(prompts[0].summary_targets).toContainEqual({ id: old.id, last: ctx.store.thread("old")!.last_ms });
+    expect(JSON.stringify(prompts[0].summary_targets)).not.toContain(old.brief);
     ctx.db.db.prepare("UPDATE projects SET needs_regen=1 WHERE id='p'").run();
     await projectStep({ db: ctx.db, llm }, ctx.store, at + 2);
     expect(prompts[1].completion_evidence).toHaveLength(0);
     // 没有新依据时不能消解，未决也不再送。
     expect(prompts[1].facts).toEqual([]);
+    expect(prompts[1].summary_targets).toEqual([]);
+    expect(prompts[1].resolution_targets).toEqual([]);
+    expect(prompts[1].threads.map((t: any) => t.brief)).toContain(old.brief);
   } finally { ctx.cleanup(); }
 });

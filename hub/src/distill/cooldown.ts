@@ -70,7 +70,9 @@ function refusals(store: DistillStore, now: number): Refusal[] {
 
 export function cachedContentRefusals(store: DistillStore, now: number) {
   const keys = new Set(refusals(store, now).map(r => r.key));
-  return (request: LLMRequest) => keys.has(refusalKey(request));
+  // 没有拒绝记录时，不需要为了检查合批前的单独请求再拼装两次提示。
+  return (request: LLMRequest | (() => LLMRequest)) =>
+    keys.size > 0 && keys.has(refusalKey(typeof request === "function" ? request() : request));
 }
 
 export function rememberContentRefusal(store: DistillStore, request: LLMRequest, now: number, owner: RefusalOwner = {}) {
@@ -112,6 +114,7 @@ export function withModelCooldown(llm: LLM, store: DistillStore, now: () => numb
   let networkFailures = 0;
   return {
     conversationModelKey: llm.conversationModelKey?.bind(llm),
+    summaryModelKey: llm.summaryModelKey?.bind(llm),
     async complete<T>(req: LLMRequest): Promise<LLMResult<T>> {
       const active = activeCooldown(store, now());
       if (active) throw new ModelCooldown(active.kind);

@@ -83,12 +83,17 @@ export function publicEvidenceRecord(hub: HubDB, id: string) {
   return record;
 }
 
-export function decisionEvidenceReader(store: DistillStore) {
+/** 每份快照单独读取。写入时另建一份，不能跨模型等待复用已撤回的原文。 */
+export function factEvidence(store: DistillStore) {
   const cache = new Map<string, StoredRecord | null>();
-  function read(id: string) {
+  return (id: string) => {
     if (!cache.has(id)) cache.set(id, publicEvidenceRecord(store.hub, id));
     return cache.get(id)!;
-  }
+  };
+}
+
+export function decisionEvidenceReader(store: DistillStore) {
+  const read = factEvidence(store);
   return (fact: Fact) => {
     if (!fact.evidence.length || fact.evidence.length > 4) return [];
     const records = fact.evidence.map(read);

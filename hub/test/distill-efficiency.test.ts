@@ -35,6 +35,30 @@ test("自动归类误把两个仓库的短请求指向同一项目时，不能�
   expect(ctx.db.db.prepare("SELECT frame_id FROM assignments WHERE thread_id='bed'").all()).toEqual([{frame_id:records[0]!.id}]);
 });
 
+test("归属只去掉全批不可选的项目，保留远处、未归项目和正文点名的候选", async () => {
+  for (const id of ["garden", "forms", "harbor"]) store.upsertProject({
+    id, name: id, keys: { repos: ["/lab/" + id], hosts: [], chats: [] },
+  });
+  for (let i = 0; i < 40; i++) store.upsertThread({
+    id: `task-${i}`, title: `阶段 ${i}`, status: "active", last_ms: base + i * MIN,
+    project_id: i === 0 ? "garden" : i === 1 ? null : i === 2 ? "harbor" : "forms",
+  });
+  store.setState("candidates", [{ id: "seed", title: "表格校验", frame_ids: [], minutes: 0, last_ms: base, project_id: "forms" }]);
+  const r = fixture({ source: "codex.session", source_ref: "case-garden", t_start: toLocalIso(base),
+    context: { repo: "/lab/garden" }, body: "[我] 确认阶段 0 的花坛宽度，参考 harbor 的图样。" });
+  ctx.db.ingest([r]);
+  store.createFrame({ id: "case", record_ids: [r.id], key: "session:codex.session:case-garden",
+    t_start_ms: base, t_end_ms: base, chars: r.body.length, private: 0, status: "new" });
+  const llm: LLM = { async complete<T>(req: LLMRequest) {
+    expect(req.refs).toEqual({ s1: "case", t1: "task-2", t2: "task-1", t3: "task-0", r1: r.id });
+    expect(req.prompt).not.toContain("表格校验");
+    expect(req.prompt).not.toContain("阶段 39");
+    return { ok: true, data: { items: [{ frame_id: "s1", thread_id: "t3", new_thread_title: null, confidence: 1, ignore: false }] } as T, ms: 1 };
+  } };
+  expect(await assignStep({ db: ctx.db, llm }, store, now)).toMatchObject({ assigned: 1, candidates: 1 });
+  expect(ctx.db.db.prepare("SELECT thread_id FROM assignments WHERE frame_id='case'").get()).toEqual({ thread_id: "task-0" });
+});
+
 test("没有事项可归的纯屏幕批次不请求模型、不重复排队，也不影响原文", async () => {
   const records = Array.from({ length: 21 }, (_, i) => fixture({ title: `合成窗口${i}` }));
   expect(ctx.db.ingest(records).accepted).toBe(21);
@@ -86,6 +110,105 @@ function retryModel() {
   } };
   return { llm, calls };
 }
+
+test("项目重启后校验已发布结果，输入不变零请求，有新内容时保留完整核对", async () => {
+  seed();
+  let model: string | null = "fixture-model", status = "展板已试排。";
+  const calls: string[] = [];
+  const llm: LLM = { summaryModelKey: async () => model, async complete<T>(req: LLMRequest) {
+    calls.push(req.task!);
+    const data = req.task === "project" ? { ...projectDetail, status, resolutions: [] } : { brief: status };
+    return { ok: true, data: data as T, ms: 1, summaryModelKey: model ?? undefined };
+  } };
+  const run = async (s: DistillStore) => {
+    calls.length = 0;
+    s.upsertProject({ ...s.project("p")!, needs_regen: 1 });
+    const result = await projectStep({ db: s.hub, llm }, s, now);
+    expect(result.calls).toBe(calls.length);
+    expect(result.failed).toBe(0);
+    expect(s.project("p")!.needs_regen).toBe(0);
+    return [...calls];
+  };
+  const full = ["project", "project_brief"];
+  expect(await run(store)).toEqual(full);
+  const original = store.project("p");
+  const db = new HubDB(ctx.file, ctx.config.dbKey);
+  try {
+    const s = new DistillStore(db);
+    expect(await run(s)).toEqual([]);
+    expect(s.project("p")).toEqual(original);
+    expect(JSON.stringify(s.getState("project_output:p"))).not.toContain(status);
+    // 新材料仍要整理，但模型给出的详细版完全相同，无需再提炼一句话。
+    s.upsertThread({ ...s.thread("t")!, brief: "已试排第一套。" });
+    expect(await run(s)).toEqual(["project"]);
+    status = "取消第一套，改用第二套。";
+    s.upsertThread({ ...s.thread("t")!, brief: status });
+    expect(await run(s)).toEqual(full);
+    expect(s.project("p")!.brief).toBe(status);
+    s.upsertProject({ ...s.project("p")!, brief: null });
+    expect(await run(s)).toEqual(full);
+    updateGeneral(db, { language: "en" });
+    expect(await run(s)).toEqual(full);
+    model = "another-model";
+    expect(await run(s)).toEqual(full);
+    model = null;
+    expect(await run(s)).toEqual(full);
+    expect(await run(s)).toEqual(full);
+  } finally { db.close(); }
+});
+
+test("排队时切换模型，详细版和一句话各自只认实际执行的配置", async () => {
+  seed();
+  let active = "old";
+  const calls: string[] = [];
+  const llm: LLM = { summaryModelKey: async () => active, async complete<T>(req: LLMRequest) {
+    calls.push(req.task!);
+    if (req.task === "project") {
+      const selected = active;
+      active = "new";
+      return { ok: true, data: projectDetail as T, ms: 1, summaryModelKey: selected };
+    }
+    return { ok: true, data: { brief: "整理完成" } as T, ms: 1, summaryModelKey: active };
+  } };
+  for (const expected of [["project", "project_brief"], ["project"], []]) {
+    calls.length = 0;
+    store.upsertProject({ ...store.project("p")!, needs_regen: 1 });
+    expect(await projectStep({ db: ctx.db, llm }, store, now)).toMatchObject({ failed: 0 });
+    expect(calls).toEqual(expected);
+  }
+});
+
+test("新增原文只更新详细版里的文件时复用一句话，发布范围仍前进，删除后不可复用", async () => {
+  seed();
+  const calls: string[] = [];
+  const llm: LLM = { summaryModelKey: async () => "model", async complete<T>(req: LLMRequest) {
+    calls.push(req.task!);
+    const data = req.task === "thread_brief" ? { brief: "已核对纸样。" } : {
+      domain: "work", in_project: true, title: "核对纸样", status_hint: "active",
+      detail: { goal: "核对尺寸", progress: "已核对纸样。", quotes: [],
+        artifacts: { files: [`样张${calls.length}`], urls: [], commands: [], people: [] } },
+      new_facts: [], invalidate: [],
+    };
+    return { ok: true, data: data as T, ms: 1, summaryModelKey: "model" };
+  } };
+  store.upsertThread({ ...store.thread("t")!, project_hint: "p", needs_regen: 1 });
+  const run = () => digestStep({ db: ctx.db, llm }, store, now);
+  expect(await run()).toMatchObject({ calls: 2, updated: 1 });
+  const r = fixture({ source: "manual.note", body: "补充核对底稿。", t_start: toLocalIso(base + 5 * MIN) });
+  ctx.db.ingest([r]);
+  store.createFrame({ id: "fresh", key: "app:synthetic", record_ids: [r.id], t_start_ms: base + 5 * MIN, t_end_ms: base + 6 * MIN,
+    chars: r.body.length, private: 0, status: "new" });
+  store.assign("fresh", "t", "user", 1);
+  store.upsertThread({ ...store.thread("t")!, needs_regen: 1 });
+  expect(await run()).toMatchObject({ calls: 1, updated: 1 });
+  expect(calls).toEqual(["thread_digest", "thread_brief", "thread_digest"]);
+  expect(store.getState("digest:t")).toMatchObject({ brief_frames: ["f", "fresh"] });
+  expect(store.thread("t")!.detail).toMatchObject({ artifacts: { files: ["样张3"] } });
+  expect(ctx.db.delete(r.id)).toBe(true);
+  expect(store.thread("t")!.brief).toBeNull();
+  expect(await run()).toMatchObject({ calls: 2, updated: 1 });
+  expect(calls.slice(-2)).toEqual(["thread_digest", "thread_brief"]);
+});
 
 test("项目简略版失败后重开数据库，调度只重试简略版", async () => {
   seed(); const fake = retryModel();
@@ -142,7 +265,11 @@ test("三条同场录音：单片段及跨片段请求仅含一份总结，正�
   for (const call of calls) {
     expect(call.prompt.split(summary)).toHaveLength(2);
     expect(call.prompt.split(point)).toHaveLength(2);
-    for (const record of records) { expect(call.prompt).toContain(record.body); expect(call.prompt).toContain(record.id); }
+    for (const [i, record] of records.entries()) {
+      expect(call.prompt).toContain(record.body);
+      expect(call.prompt).not.toContain(record.id);
+      expect(call.refs![`r${i + 1}`]).toBe(record.id);
+    }
   }
   // digest 共用请求拼装：按记录预算仍保留各自正文。
   const prompt = P.threadPrompt({ title: "线程", detail: {} }, [], frames.map(f => frameView(store, f, { maxRecords: Infinity, excerpt: () => Infinity })));

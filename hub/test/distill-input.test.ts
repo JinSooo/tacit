@@ -6,7 +6,7 @@ import { DistillStore } from "../src/distill/store.ts";
 import { digestStep, LIMITS, type LLM } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
 import type { FrameView, ThreadOutput } from "../src/distill/prompts.ts";
-import type { ThreadModelOutput } from "../src/distill/thread-request.ts";
+import { threadRequest, type ThreadModelOutput } from "../src/distill/thread-request.ts";
 import { assignRequest } from "../src/distill/assign-request.ts";
 
 const now = Date.parse("2026-11-12T12:00:00+09:00");
@@ -32,6 +32,64 @@ test("实测归属引用回归：拒绝编造片段 ID，短编号还原已有�
   const checkEmpty = new Ajv({ strict: false }).compile(empty.schema);
   expect(checkEmpty({ items: [{ ...item, thread_id: null }] })).toBe(true);
   expect(checkEmpty({ items: [item] })).toBe(false);
+});
+
+test("归类和提炼共用短录音编号，逐条可逆且不会把不同场次或私密原文混在一起", () => {
+  const clips: FrameView[] = ["first", "second", "first", "hidden"].map((id, i) => ({
+    id: "frame-" + i, start: "10:00", end: "10:02", key: "audio:clip-" + id, private: id === "hidden",
+    records: [{ id: "record-" + id, source: "android.audio", title: "布展讨论", excerpt: "我：核对第" + i + "张样片。",
+      recorded_at: "2026-10-01T10:00:00+08:00", recorded_until: "2026-10-01T10:01:15+08:00",
+      conversation_id: "meeting-" + id, conversation_summary: { summary: "场次-" + id, points: [] } }],
+  }));
+  const digest = threadRequest({ title: "样片", detail }, [], clips);
+  for (const req of [assignRequest(clips, []), digest]) {
+    const sent = JSON.parse(req.prompt.split("<data>\n").at(-1)!.split("\n</data>")[0]!) as FrameView[];
+    expect(req.prompt).not.toMatch(/record-|clip-|meeting-|hidden|第3张/);
+    expect(Object.values(req.refs).some(value => value.includes("hidden"))).toBe(false);
+    expect(req.prompt.split("场次-first")).toHaveLength(2);
+    expect(req.prompt.split("场次-second")).toHaveLength(2);
+    for (const [i, f] of sent.slice(0, 3).entries()) {
+      const record = f.records[0]!, original = clips[i]!.records[0]!;
+      expect(req.refs[f.key]).toBe(clips[i]!.key);
+      expect(req.refs[record.id]).toBe(original.id);
+      expect(req.refs[record.conversation_id!]).toBe(original.conversation_id!);
+      expect(record).toMatchObject({ excerpt: original.excerpt, recorded_at: original.recorded_at, recorded_until: original.recorded_until });
+    }
+  }
+  const quote = { record_id: "r1", text: "核对第2张样片。" };
+  expect(digest.decode({ ...output(), detail: { ...detail, quotes: [quote] } }).detail.quotes)
+    .toEqual([{ record_id: "record-first", text: quote.text }]);
+});
+
+test("混有手写待办时整批保留原范围和场次，未决不能随自动事实一起作废", () => {
+  const scope = { thread_id: "original-thread", project_id: "original-project" };
+  const facts = Array.from({ length: 8 }, (_, i) => ({ id: "fact-" + i, kind: "open",
+    origin: i === 1 ? "user" : "llm", text: "第" + (i + 1) + "号附件还需核查。", scope }));
+  const record = { id: "original-record", source: "android.audio", title: "验收", excerpt: "我：先不发布。", conversation_id: "original-meeting" };
+  const frame = { id: "visible", key: "audio:original-clip", private: false, start: "10:00", end: "10:02", records: [record] };
+  const req = threadRequest({ title: "附件核查", detail }, facts, [frame, { ...frame, id: "other", private: true, key: "audio:hidden-clip" }]);
+  const sent = JSON.parse(req.prompt.split("已有有效 facts：\n")[1]!.split("\n")[0]!);
+  expect(sent).toEqual(facts.map((f, i) => ({ ...f, id: "f" + (i + 1) })));
+  expect(req.prompt).toContain(frame.key);
+  expect(req.prompt).toContain(record.conversation_id);
+  expect(req.prompt).not.toContain("hidden-clip");
+  expect(req.decode({ ...output(), invalidate: [{ fact_id: "f2", replaced_by: null }] }).invalidate).toEqual([]);
+});
+
+test("事项和项目的短编号保留范围关系，已有决定仍受保护", () => {
+  const facts = ["thread-A", "thread-A", "thread-B", "thread-C"].map((thread_id, i) => ({
+    id: `fact-${i}`, kind: "decision", text: `合成决定 ${i}`, origin: "llm",
+    scope: { thread_id, project_id: i < 3 ? "project-A" : null },
+  }));
+  const request = threadRequest({ title: "合成事项", detail }, facts, [], null, undefined, "en");
+  const sent = JSON.parse(request.prompt.split("<data>\n")[1]!.split("\n</data>")[0]!).facts;
+  expect(request.prompt).not.toContain("thread-A");
+  expect(request.prompt).not.toContain("project-A");
+  expect(sent.map(({ scope }: { scope: { thread_id: string; project_id: string | null } }) => ({
+    thread_id: request.refs[scope.thread_id], project_id: scope.project_id && request.refs[scope.project_id],
+  }))).toEqual(facts.map(f => f.scope));
+  const invalidate = facts.map((_, i) => ({ fact_id: `f${i+1}`, replaced_by: null }));
+  expect(request.decode({ ...output(), invalidate }).invalidate).toEqual([{ fact_id: "fact-3", replaced_by: null }]);
 });
 
 function seed(bodies: string[]) {

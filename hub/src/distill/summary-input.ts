@@ -24,6 +24,7 @@ export function projectSummaryInput(store: DistillStore, id: string): string {
   const sql = store.hub.db;
   return JSON.stringify([
     store.project(id), readGeneral(store.hub).language,
+    store.getState(`project_output:${id}`),
     store.getState(`project_brief:${id}`), store.getState(`project_evidence_at:${id}`), store.getState(`project_decisions:${id}`),
     sql.prepare(`SELECT id,title,brief,status,last_ms,active_minutes FROM threads
       WHERE project_id=? AND status!='abandoned' ORDER BY id`).all(id),

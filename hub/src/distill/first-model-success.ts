@@ -27,6 +27,7 @@ export function firstModelSuccess(hub: HubDB, now: number) {
 export function watchFirstModelSuccess(hub: HubDB, llm: LLM, clock: () => number): LLM {
   return {
     conversationModelKey: llm.conversationModelKey?.bind(llm),
+    summaryModelKey: llm.summaryModelKey?.bind(llm),
     async complete<T>(request: LLMRequest) {
       const result = await llm.complete<T>(request);
       if (result.ok) firstModelSuccess(hub, clock());

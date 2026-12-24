@@ -431,6 +431,19 @@ test.skipIf(process.platform === "win32")("Claude 外层失败不能因含 struc
   expect((await f.llm.complete(request)).ok).toBe(false); expect(f.rows[0]!.ok).toBe(0);
 });
 
+test("整理结果标记实际读取的模型配置，失效配置不能命中旧结果", async () => {
+  const { dir, llm } = await fixture("codex-cli");
+  const initial = await llm.summaryModelKey();
+  expect(initial).toMatch(/^[a-f0-9]{64}$/);
+  expect(await llm.complete({ ...request, task: "project" })).toMatchObject({ ok: true, summaryModelKey: initial });
+  await configure(dir, "codex-cli", { model: "synthetic-second" });
+  const next = await llm.summaryModelKey();
+  expect(next).not.toBe(initial);
+  expect(await llm.complete({ ...request, task: "thread_brief" })).toMatchObject({ ok: true, summaryModelKey: next });
+  await configure(dir, "invalid");
+  expect(await llm.summaryModelKey()).toBeNull();
+});
+
 test.skipIf(process.platform === "win32")("并发调用跨 createLLM 实例串行，失败之后继续处理", async () => {
   const f = await fixture();
   const other = createLLM({ dataDir: f.dir, spawn: f.spawn, recordUsage: row => { f.rows.push(row); } });

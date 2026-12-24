@@ -13,7 +13,7 @@ export interface LLMRequest { tier: Tier; task?: string; system: string; prompt:
    * 重试结果不合 schema、出错或 recheck(重试结果, 第一次结果) 仍报问题时用第一次的；最终是否采用由调用方判断。
    */
   recheck?: (value: unknown, first?: unknown) => string | null }
-export type LLMResult<T> = ({ ok: true; data: T; ms: number } | { ok: false; error: string; ms: number; retryAfterMs?: number; discarded?: boolean; /** 本地记得这一段被内容审核拦过，这次没有发给模型。 */ notSent?: boolean }) & { call_id?: string };
+export type LLMResult<T> = ({ ok: true; data: T; ms: number; /** Configuration actually selected after waiting for the queue. */ summaryModelKey?: string } | { ok: false; error: string; ms: number; retryAfterMs?: number; discarded?: boolean; /** 本地记得这一段被内容审核拦过，这次没有发给模型。 */ notSent?: boolean }) & { call_id?: string };
 export interface UsageRow {
   id: string; at: string; tier: Tier; task: string | null; provider: string; model: string;
   input_chars: number; output_chars: number; input_tokens: number | null; output_tokens: number | null;

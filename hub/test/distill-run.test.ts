@@ -40,7 +40,8 @@ function framesIn(prompt: string): { id: string; key: string; records?: { id: st
 }
 
 function choicesIn(prompt: string): P.ThreadView[] {
-  return JSON.parse(prompt.split("\n")[1]!);
+  const { columns, rows } = JSON.parse(prompt.split("\n")[1]!);
+  return rows.map((row: unknown[]) => Object.fromEntries(row.map((value, i) => [columns[i], value])));
 }
 
 interface Call { kind: string; req: LLMRequest }

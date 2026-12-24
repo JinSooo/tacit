@@ -8,7 +8,7 @@ import addFormats from "ajv-formats";
 import { ulid, toLocalIso } from "../../../packages/record/index.ts";
 import { hubModeOf, type HubMode } from "../hub-json.ts";
 import { isCliProvider, loadModelFile, ModelConfigError, readKey as defaultReadKey, SERVER_CLI_ERROR } from "./config.ts";
-import { slotFor } from "./credentials.ts";
+import { revision, slotFor } from "./credentials.ts";
 import { claudeCLI } from "./claude-cli.ts";
 import { codexCLI } from "./codex-cli.ts";
 import { httpComplete } from "./http.ts";
@@ -77,11 +77,13 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
     const row: UsageRow = { id: ulid(), at: toLocalIso(Date.now()), tier: req.tier, task: req.task ?? null, provider: "", model: "", input_chars: Array.from(req.system).length + Array.from(req.prompt).length, output_chars: 0, input_tokens: null, output_tokens: null, ms: 0, ok: 0, error: null };
     const metrics = { outputChars: 0, inputTokens: null as number | null, outputTokens: null as number | null };
     let data: unknown, validated = false, retryAfterMs: number | undefined;
+    let summaryModelKey: string | undefined;
     let conversationRetryFailure: RetryFailure | undefined;
     let endSummary: (() => void) | undefined;
     const identity = options.journal ? { call_id: row.id } : {};
     try {
       const file = await getFile();
+      if (req.task === "project" || req.task === "thread_brief" || req.task === "project_brief") summaryModelKey = revision(file);
       const config = file.tiers[req.tier];
       if (!config) throw new Error("不支持的模型档位");
       if (mode() === "server" && isCliProvider(config.provider)) throw new ModelConfigError(SERVER_CLI_ERROR);
@@ -203,10 +205,15 @@ export function createLLM(options: { dataDir: string; recordUsage: (row: UsageRo
     try { options.journal?.finish(row,validated); }
     catch { return { ok: false, error: "usage_record_failed", ms: row.ms, ...identity }; }
     return row.ok ? { ok: true, data: data as T, ms: row.ms, ...identity,
+      ...(summaryModelKey ? { summaryModelKey } : {}),
       ...(conversationRetryFailure ? { conversationRetryFailure } : {}) }
       : { ok: false, error: row.error!, ms: row.ms, ...(retryAfterMs === undefined ? {} : { retryAfterMs }), ...identity };
   }
   return {
+    async summaryModelKey(): Promise<string | null> {
+      try { return revision(await getFile()); }
+      catch { return null; } // A missing configuration must never look like a cache hit.
+    },
     async conversationModelKey(): Promise<string | null> {
       try { return JSON.stringify((await getFile()).tiers.minute); }
       catch { return null; } // Let the normal model call report the configuration failure.
