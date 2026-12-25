@@ -5,6 +5,7 @@ import { eligibleDistillRoot, excludedDistillRoot } from "./segment-exclusion.ts
 // 提炼流程：切片 → 归线程 → 线程详细版 → 简略版 → 项目 → 当前状态 → 日记。契约：docs/contracts.md 第 4 节。
 // 模型调用都在事务之外；每一步落库用小事务，失败只影响这一步，下一轮再试。
 // 日志只写计数，不写任何记录内容或标题。
+import { isDatabaseBusy } from "../db-busy.ts";
 import type { HubDB, StoredRecord } from "../db.ts";
 import { chatApp, chatKey, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
@@ -1373,7 +1374,9 @@ function reviewSystem(lang: Lang, step: "DAY_SYSTEM" | "DAY_POLISH_SYSTEM", mate
   const prompts = P.getPrompts(lang);
   const hints = prompts.DAY_CHECKS;
   const system: string[] = [prompts[step]];
-  if (material.some(segment => segment.retry)) system.push(prompts.DAY_RETRY_REFS_HINT);
+  if (material.some(segment => "retry" in segment && segment.retry.reason === "invalid_refs")) system.push(prompts.DAY_RETRY_REFS_HINT);
+  const missing = material.filter(segment => "retry" in segment && segment.retry.reason === "missing").map(segment => segment.key);
+  if (missing.length) system.push(prompts.DAY_RETRY_MISSING_HINT + missing.join(", "));
   // Only locally generated keys and fixed instructions go in the system
   // message. Text from the records stays in the untrusted data block.
   for (const { key, evidence } of material) {
@@ -1434,11 +1437,17 @@ type PolishRun = {
  */
 async function polishSegments(d: Deps, store: DistillStore, date: string, segments: ReviewSegments, refused: Set<string>, now: number,
   revision: number, request: (batch: ReviewSegments, withContext: boolean) => LLMRequest,
-  { context = false, keepLocal = false } = {}): Promise<PolishRun> {
+  ready: ReviewCheckpoints, { context = false, keepLocal = false } = {}): Promise<PolishRun> {
   const run: PolishRun = { output: null, accepted: [], calls: 0, skipped: new Set(), split: false };
   const outputs: P.DayOutput[] = [];
   const discard = () => { for (const { callId } of run.accepted.splice(0)) discardedCall(d.db, callId); };
-  const queue = [{ batch: segments, withContext: context }];
+  // 漏答沿用原有轮次和次数上限，单独一批补问，不让新输入或已写好的前文挤掉它。
+  const missed = new Set(ready.filter(r => r.snapshot.failure?.reason === "missing").map(r => r.snapshot.id));
+  const queue = [
+    { batch: segments.filter(s => missed.has(s.id)), withContext: false },
+    { batch: segments.filter(s => !missed.has(s.id)), withContext: context },
+  ].filter(part => part.batch.length);
+  run.split = queue.length > 1;
   while (queue.length) {
     const { batch, withContext } = queue.shift()!;
     // 等前一半时用户可能删了记录：旧材料不能再发出去。
@@ -1452,7 +1461,9 @@ async function polishSegments(d: Deps, store: DistillStore, date: string, segmen
     }
     if (result.ok || !result.notSent) run.calls++;
     if (result.ok) {
-      outputs.push(result.data);
+      const keys = new Set(batch.map(s => s.key));
+      outputs.push(run.split ? { highlight: null, items: result.data.items.filter(i => keys.has(i.activity)),
+        omissions: result.data.omissions?.filter(i => keys.has(i.activity)) } : result.data);
       run.accepted.push({ callId: result.call_id, ids: batch.map(segment => segment.id) });
       continue;
     }
@@ -1543,6 +1554,17 @@ function reconcileDay<T extends DayPlan>(store: DistillStore, date: string, star
   })();
 }
 
+// 读完才知道是否要撤下旧段。若另一连接已在写，SQLite 无法等待读锁升级，
+// 必须先回滚释放读锁，再预留写锁重新计算一次。模型请求始终在事务外。
+function prepareDay<T>(db: HubDB, prepare: () => T): T {
+  const snapshot = db.db.transaction(prepare);
+  try { return snapshot(); }
+  catch (error) {
+    if (!isDatabaseBusy(error)) throw error;
+    return snapshot.immediate();
+  }
+}
+
 export async function dayStep(d: Deps, store: DistillStore, date: string, now: number,
   { retryExhausted = false, allowModel = true } = {}): Promise<DayStepResult> {
   const start = localDayStart(date);
@@ -1552,7 +1574,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
   const end = Math.min(next, now + 1), cutoff = toLocalIso(Math.min(next, now));
   const cut = (detail: ReviewDetail | null, lang: Lang, attribution = store.dayAttribution(date, start, end, detail, next)) =>
     closingReview(d.db, start, end, detail, attribution, lang, retryExhausted, reviewConversations(d.db, start, end, now, lang));
-  const initial = d.db.db.transaction(() => {
+  const initial = prepareDay(d.db, () => {
     const previous = (store.day(date)?.detail ?? null) as ReviewDetail | null;
     const attribution = store.dayAttribution(date, start, end, previous, next);
     const lang = readGeneral(d.db).language;
@@ -1560,7 +1582,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     if (previous && plan.withdrawn.size) store.withdrawDayItems(date, previous, plan.withdrawn);
     return { revision: contentRevision(d.db), previous, lang, plan,
       input: daySummaryInput(store, date, start, end, plan.withdrawn.size ? undefined : attribution) };
-  })();
+  });
   const { revision, previous, lang } = initial;
   const { segments, ready, refreshed } = initial.plan;
   const conversations = selectedConversations(ready);
@@ -1589,7 +1611,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
     };
   };
   const run = batch.length
-    ? await polishSegments(d, store, date, batch, refused, now, revision, request, { keepLocal: hasConversationText }) : null;
+    ? await polishSegments(d, store, date, batch, refused, now, revision, request, ready, { keepLocal: hasConversationText }) : null;
   const calls = run?.calls ?? 0;
   if (run?.discarded) return failed(calls, true);
   if (run?.error && !hasConversationText) return failed(calls, false, run.error);
@@ -1670,7 +1692,7 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
       : cachedOverview ? { overview_input: cachedOverview, overview_checked_ms: previous?.overview_checked_ms } : {}),
     ...(!plan.withdrawn.size && previous?.overview_failure ? { overview_failure: previous.overview_failure } : {}),
   };
-  const overviewDue = !sameOverview && !refreshOnly && !pending && (reused > 0 || hasConversationText || rewriteOverview) &&
+  const overviewDue = !sameOverview && !refreshOnly && (reused > 0 || hasConversationText || rewriteOverview) &&
     overview.activities.length > 0;
   let expected = input;
   const stillCurrent = () => localDayStart(date) === start && localDayStartAt(start, 1) === next &&
@@ -1703,7 +1725,8 @@ export async function dayStep(d: Deps, store: DistillStore, date: string, now: n
       return { ...detail, record_ids: [...detail.record_ids, ...added.ids],
         omitted_record_ids: [...detail.omitted_record_ids, ...added.ids] };
     });
-    const brief = await overviewStep(d, store, date, now, afterOverview, stillCurrent, lang, overview);
+    const brief = await overviewStep(d, store, date, now, afterOverview, stillCurrent, lang, overview, pending);
+    if (brief.ok && rejected && pending) return { calls: calls + brief.calls, ok: false, error: "schema_mismatch" };
     return { ...brief, calls: calls + brief.calls };
   }
   if (run?.error) return { calls, ok: false, error: run.error };
@@ -1719,7 +1742,7 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
   const end = now + 1;
   const cut = (detail: ReviewDetail | null, lang: Lang, attribution = store.dayAttribution(date, start, end, detail, Date.parse(bounds.day_end))) =>
     incrementalReview(d.db, start, now, detail, attribution, false, organizeThrough, reviewConversations(d.db, start, end, now, lang));
-  const initial = d.db.db.transaction(() => {
+  const initial = prepareDay(d.db, () => {
     const previous = (store.day(date)?.detail ?? null) as ReviewDetail | null;
     const attribution = store.dayAttribution(date, start, end, previous, Date.parse(bounds.day_end));
     const lang = readGeneral(d.db).language;
@@ -1727,7 +1750,7 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
     if (previous && plan.withdrawn.size) store.withdrawDayItems(date, previous, plan.withdrawn);
     return { revision: contentRevision(d.db), previous, lang, plan,
       input: daySummaryInput(store, date, start, end, plan.withdrawn.size ? undefined : attribution) };
-  })();
+  });
   const { revision, previous, lang, plan: original } = initial;
   const { polish } = readTimelineSettings(d.db);
   if (!previous && !original.pending.length && !original.omittedIds([], []).length) return { calls: 0, ok: true };
@@ -1759,7 +1782,7 @@ async function todayStep(d: Deps, store: DistillStore, now: number, timing: "fas
       ...(lang === "en" ? { recheck: (value: unknown) => englishDayProblem(value as P.DayOutput) } : {}),
     };
   };
-  const run = batch.length ? await polishSegments(d, store, date, batch, refused, now, revision, request,
+  const run = batch.length ? await polishSegments(d, store, date, batch, refused, now, revision, request, original.ready,
     { context: recent.length > 0, keepLocal: hasConversationText }) : null;
   const calls = run?.calls ?? 0;
   let error = run?.error;
@@ -1853,7 +1876,7 @@ function dayOverviewInput(store: DistillStore, date: string, items: ReviewDetail
 
 async function overviewStep(d: Deps, store: DistillStore, date: string, now: number,
   afterOverview: () => ReviewDetail, stillCurrent: () => boolean, lang: Lang,
-  { activities, prompt, input }: ReturnType<typeof dayOverviewInput>): Promise<DayStepResult> {
+  { activities, prompt, input }: ReturnType<typeof dayOverviewInput>, pending: boolean): Promise<DayStepResult> {
   const evidence = activities.flatMap(a => [a.title, a.description]);
   const result = await complete<{ summary: string | null }>(d, {
     tier: "day", task: "day_brief", system: P.getPrompts(lang).DAY_OVERVIEW_SYSTEM, timeoutMs: 300_000,
@@ -1879,7 +1902,7 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
       const exhausted = count >= MAX_POLISH_FAILURES;
       const next = { ...detail, overview_failure: { input, count },
         ...(exhausted ? { overview_input: input, overview_checked_ms: now } : {}) };
-      store.upsertDay({ date, detail: next, brief: next.summary, ...(exhausted ? { needs_regen: 0 } : {}) });
+      store.upsertDay({ date, detail: next, brief: next.summary, ...(exhausted && !pending ? { needs_regen: 0 } : {}) });
       if (exhausted) (d.log ?? console.log)(JSON.stringify({ step: "day_brief", date, reason: "overview_rejected", count }));
       return { calls: 1, ok: false, error };
     }).immediate();
@@ -1903,7 +1926,7 @@ async function overviewStep(d: Deps, store: DistillStore, date: string, now: num
     const next = { ...rest, summary,
       overview_input: input, overview_checked_ms: now,
       ...(now >= Date.parse(detail.day_end ?? "") ? { overview_closed: true } : {}) };
-    store.upsertDay({ date, detail: next, brief: next.summary, needs_regen: 0, updated_at: new Date(d.now?.() ?? now).toISOString() });
+    store.upsertDay({ date, detail: next, brief: next.summary, needs_regen: Number(pending), updated_at: new Date(d.now?.() ?? now).toISOString() });
     appliedCall(d.db, result.call_id);
     return { calls: 1, ok: true };
   }).immediate();
@@ -2009,10 +2032,16 @@ async function pastDaysStep(d: Deps, store: DistillStore, now: number, progress:
     .map(r => r.date).filter(date => date < today);
   let calls = 0, done = 0, refused = 0;
   for (const date of days) {
-    const result = await dayStep(d, store, date, now, { allowModel });
-    calls += result.calls;
-    if (result.ok && !store.day(date)?.needs_regen) done++;
-    else if (!result.ok && isContentRefusal(result.error)) refused++;
+    // 该日仍计入 pending，交给常规慢轮的有限重试，不阻断后续日期和今天。
+    try {
+      const result = await dayStep(d, store, date, now, { allowModel });
+      calls += result.calls;
+      if (result.ok && !store.day(date)?.needs_regen) done++;
+      else if (!result.ok && isContentRefusal(result.error)) refused++;
+    } catch (error) {
+      if (!isDatabaseBusy(error)) throw error;
+      (d.log ?? console.log)(JSON.stringify(roundFailure(error, "day")));
+    }
   }
   // 被内容审核拦下的那天留着待整理，但不算这一轮没做完。
   return { calls, done, pending: days.length - done - refused, ...(refused ? { refused } : {}) };

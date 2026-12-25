@@ -1856,6 +1856,7 @@ const requiresReply = (a: ReviewSegment) => !a.seconds && a.primary.some(draftRe
   a.evidence.every(e => e.secondary || e.role !== "user" || requestOnly(e.text));
 
 export function reviewMaterial(segments: ReviewSegment[], ready: readonly { snapshot: PolishedSegment }[] = []) {
+  const missing = new Set(ready.filter(r => r.snapshot.failure?.reason === "missing").map(r => r.snapshot.id));
   const retryRefs = new Set(ready.filter(({ snapshot }) => snapshot.failure?.reason === "invalid_refs").map(({ snapshot }) => snapshot.id));
   const previous = new Map<string, string>();
   return segments.filter(a => a.evidence.length).map(a => {
@@ -1867,7 +1868,7 @@ export function reviewMaterial(segments: ReviewSegment[], ready: readonly { snap
       key: a.key, kind: a.kind, start: toLocalIso(a.start).slice(11, 16), continues,
       project: dayDisplayName(a.projectName, MAX_DAY_SUMMARY_CHARS) ?? null, active_minutes: Math.round(a.seconds / 60),
       summary_eligible: summaryEligible(a), evidence,
-      ...(retryRefs.has(a.id) ? { retry: { reason: "invalid_refs",
+      ...(missing.has(a.id) ? { retry: { reason: "missing" } } : retryRefs.has(a.id) ? { retry: { reason: "invalid_refs",
         primary_refs: evidence.filter((entry, i) => !entry.secondary && (!requiresReply(a) || substantiveReply(a.evidence[i]!))).map(entry => entry.key) } } : {}),
     };
   });
@@ -1898,7 +1899,7 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
   const conflicts = new Set<string>();
   for (const item of output.items) {
     const other = written.get(item.activity)!;
-    if (omissions.has(item.activity) || other.title !== item.title || other.description !== item.description ||
+    if (other.title !== item.title || other.description !== item.description ||
         other.content !== item.content) conflicts.add(item.activity);
   }
   for (const item of output.omissions ?? []) {
@@ -1908,7 +1909,11 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
   const outcomes = new Map<string, SegmentOutcome>();
   const result = segments.flatMap(a => {
     const local = conversations.get(a.id);
-    const item = written.get(a.key), omission = omissions.get(a.key);
+    const item = written.get(a.key), reported = omissions.get(a.key);
+    // 同一轮的提问和回复有时被分别列为“只有请求”和“结果”。只采信直接引用实质回复的结果。
+    const resolved = item?.content === "result" && reported?.reason === "request_only" && !a.verifiedOmission &&
+      a.evidence.some(e => !e.secondary && substantiveReply(e) && item.refs.includes(`${a.key}:${e.key}`));
+    const omission = resolved ? undefined : reported;
     // The source protocol has already excluded test sessions. A model's
     // mistaken classification cannot hide a cited reply from a real turn.
     const misclassified = omission?.reason === "excluded_session" && a.primary.some(draftResult);
@@ -1929,7 +1934,7 @@ function reviewResults(segments: ReviewSegment[], output: DayOutput, warn: (acti
     };
     const candidate = local ?? item ?? omission;
     if (!candidate) return fail("missing");
-    if (!local && conflicts.has(a.key)) return fail("invalid_text");
+    if (!local && (conflicts.has(a.key) || item && omission)) return fail("invalid_text");
     if (reason && !candidate.title.trim() && !candidate.description.trim()) return fail("unverified_omission");
 
     const limits = daySchema(lang).properties.items.items.properties;

@@ -197,6 +197,7 @@ const DAY_REVIEW_SYSTEM = `${DATA_RULES}
 - ${STATUS_FIDELITY}
 输出用中文，专有名词保持原文。`;
 
+export const DAY_RETRY_MISSING_HINT = "上次漏答了以下编号。每个编号必须在 items 或 omissions 中出现恰好一次，两个列表不能同时为空。即使只有回复、时长为零或不能进概述，也要根据原文填写结果或省略理由和引用。不要推断未提及的请求或行动。需补答的编号：";
 export const DAY_RETRY_REFS_HINT = "retry.reason 为 invalid_refs 表示上一版没有引用本段的主证据，重写时从该段的 retry.primary_refs 选至少一条实际支持描述的编号。";
 export const DAY_CHECKS = {
   format: "title 要让人单看就认得，写对象和具体变化。先办甲再办乙时，标题保留两件事，如“核对展品清单，补发漏件”。若只写得下一个，另一个放详情。避开“已优化、完成改造、代码合入”等泛称。宜用 6–12 字，英文逐字母计数，长名称和版本放 description。每个 item 都要有 content。",

@@ -252,6 +252,11 @@ test("同一编号收到不一致的两份结果时只重试冲突的段，不�
       items:[entry,other,{...entry, description:"仓库周末搬迁。"}]});
     expect(result.items.map(r => r.id)).toEqual([b.id]);
     expect(result.outcomes.get(a.id)?.status).toBe("retry");
+    const request = { ...entry, reason: "request_only", refs: ["a1:r1"] };
+    const resolve = (refs: string[]) => composePolish(segments, { highlight: null,
+      items: [{ ...entry, content: "result", refs }, other], omissions: [request] });
+    expect(resolve(["a1:r2"]).items.map(item => item.id)).toEqual([a.id, b.id]);
+    for (const refs of [["a1:r1"], ["a2:r1"], []]) expect(resolve(refs).outcomes.get(a.id)?.status).toBe("retry");
     const omission = { ...entry, reason: "empty", description:"没有实质进展。" };
     for (const output of [
       { items: [entry,other], omissions: [omission] },

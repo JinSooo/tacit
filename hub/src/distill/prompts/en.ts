@@ -111,6 +111,7 @@ Write the person's timeline from activities and their evidence for that day. Eac
 - ${STATUS_FIDELITY}
 Write in English and preserve source names verbatim.`;
 
+export const DAY_RETRY_MISSING_HINT = "The previous response skipped these IDs. Return each exactly once in items or omissions. Never leave both lists empty. Even a reply alone, zero minutes or exclusion from the overview needs a supported result or omission with citations. Do not infer unseen requests or actions. Required IDs: ";
 export const DAY_RETRY_REFS_HINT = "If retry.reason is invalid_refs because the previous answer missed this segment's primary evidence, use at least one ID from its retry.primary_refs that supports the revised description.";
 export const DAY_CHECKS = {
   format: "Make each short title recognizable on its own. Name the object and the specific change. For two successive tasks, cover both (e.g. checked the manifest and resent a missing item) or put the other in the description. Avoid generic updates such as improved or code merged. Move long names and versions to the description. Every item needs content.",

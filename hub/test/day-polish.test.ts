@@ -1,8 +1,9 @@
 import organizeNowFixtures from "../../schema/fixtures/timeline-organize-now.json";
 import { summaryLength } from "../src/i18n/units.ts";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
 import type { ReviewDetail, ReviewItem } from "../src/distill/day-review.ts";
+import { openExistingHistory } from "../src/db.ts";
 import { DistillRequests } from "../src/distill/requests.ts";
 import { localDateString, localDayStart } from "../src/local-date.ts";
 import { dayStep, distillRound, distillTick, type LLM, type LoopState } from "../src/distill/run.ts";
@@ -868,6 +869,44 @@ test("重整：新段占用了老编号，另一个位置补写漏答，不能�
   expect(items.flatMap(item => item.record_ids)).toContain(late.id);
 });
 
+test("撤下旧段时遇到并发写入，重读后完成整理，不重复调用模型", async () => {
+  save(session(480, "morning#1", "[我] 温室已验收。"));
+  await closeDay();
+  expect(storedReview().items).toHaveLength(1);
+  save(session(486, "morning#2", "[我] [tacit-tool-session:accuracy-eval] 检查示例。"));
+  const other = openExistingHistory(ctx.file, ctx.config.dbKey, false);
+  const withdraw = store.withdrawDayItems.bind(store);
+  let attempts = 0;
+  store.withdrawDayItems = (...args) => {
+    if (++attempts > 1) return withdraw(...args);
+    other.exec("BEGIN IMMEDIATE");
+    try { withdraw(...args); } finally { other.exec("ROLLBACK"); }
+  };
+  calls = [];
+  try { await closeDay(1560); } finally { other.close(); }
+  expect(attempts).toBe(2);
+  expect(storedReview().items).toHaveLength(0);
+  expect(calls).toHaveLength(0);
+});
+
+test("往日持续锁忙仍整理今天，保留往日待重试，解锁后补齐", async () => {
+  store.upsertDay({ date, needs_regen: 1 });
+  const today = chat(1920, "东区苗床", "东边的苗床已经贴好标签。");
+  save(today);
+  const read = DistillStore.prototype.dayAttribution;
+  const busy = spyOn(DistillStore.prototype, "dayAttribution").mockImplementation(function(this: DistillStore, ...args) {
+    if (args[0] === date) throw Object.assign(new Error("busy"), { code: "SQLITE_BUSY" });
+    return read.apply(this, args);
+  });
+  try {
+    expect(await round(1980, true)).toMatchObject({ days: { pending: 1 }, today: { ok: true } });
+    expect(store.day(date)?.needs_regen).toBe(1);
+    expect(store.day(localDateString(at(1980)))?.detail).toMatchObject({ items: [{ id: today.id }] });
+  } finally { busy.mockRestore(); }
+  expect(await round(1995, true)).toMatchObject({ days: { pending: 0 } });
+  expect(store.day(date)?.needs_regen).toBe(0);
+});
+
 test("重整：原本跨时区保留的旧段，后到的评测标记仍能撤下整场会话", async () => {
   const early = session(480, "morning#1", "[我] 温室已验收。");
   save(early);
@@ -964,6 +1003,27 @@ test.each(["today", "close", "handoff"] as const)("%s 只重发引用无效的�
   if (mode !== "today") expect(store.day(date)?.needs_regen).toBe(0);
 });
 
+test("漏答与新增活动分开补问，已通过的段先生成概述，补齐后更新", async () => {
+  const kept = session(410, "kept", "[我] 苗床已验收。");
+  const missed = session(470, "missed", "[我] 水桶放在东门。");
+  save(kept);
+  await round(540);
+  save(missed);
+  dayResponse = (_req, output) => ({ ...output, items: [] });
+  await closeDay();
+  expect(storedReview().summary).toBe(overviewText);
+  expect(store.day(date)?.needs_regen).toBe(1);
+  expect(overviewCalls()[0]!.prompt).not.toContain("东门");
+  save(session(600, "late", "[我] 门锁已更换。"));
+  dayResponse = undefined;
+  overviewText = "苗床已验收。门锁也已更换。";
+  const before = dayCalls().length;
+  await closeDay(1560);
+  expect(dayCalls().slice(before).map(inputTexts)).toEqual([["水桶放在东门。"], ["门锁已更换。"]]);
+  expect(storedReview().summary).toBe(overviewText);
+  expect(store.day(date)?.needs_regen).toBe(0);
+});
+
 test.each(["today", "close"] as const)("%s 校验省略与漏答，三次未处理后保留草稿", async mode => {
   setModes("after_segment", "nightly");
   const results = [
@@ -998,10 +1058,15 @@ test.each(["today", "close"] as const)("%s 校验省略与漏答，三次未处�
     return output;
   };
   for (let i = 0; i < 4; i++) await step(now + i * 15);
-  expect(dayCalls()).toHaveLength(3);
+  expect(dayCalls()).toHaveLength(5);
   expect(inputTexts(dayCalls()[0]!)).toEqual(["已验收育苗盘。", "已校对花架尺寸。", "决定把水桶放到东门。", "请检查温室门锁。", "确认东边大门可以开启。"]);
-  for (const req of dayCalls().slice(1)) {
-    expect(inputTexts(req)).toEqual(["已验收育苗盘。", "已校对花架尺寸。", "决定把水桶放到东门。", "确认东边大门可以开启。"]);
+  for (const index of [1, 3]) {
+    const missed = dayCalls()[index]!;
+    expect(inputTexts(missed)).toEqual(["决定把水桶放到东门。"]);
+    expect(missed.system).toContain("需补答的编号：" + materials(missed)[0]!.key);
+    expect(dayCalls()[index + 1]!.system).not.toContain("需补答的编号：");
+    const req = dayCalls()[index + 1]!;
+    expect(inputTexts(req)).toEqual(["已验收育苗盘。", "已校对花架尺寸。", "确认东边大门可以开启。"]);
   }
   expect(itemIds(view(now + 45))).toEqual([]);
   expect(draftIds(view(now + 45))).toEqual([0, 1, 2, 4].map(i => results[i]!.id));
@@ -1017,7 +1082,7 @@ test.each(["today", "close"] as const)("%s 校验省略与漏答，三次未处�
   if (mode === "close") expect(store.day(date)?.needs_regen).toBe(0);
   else {
     await dayStep(deps(at(1500)), store, date, at(1500));
-    expect(dayCalls()).toHaveLength(3);
+    expect(dayCalls()).toHaveLength(5);
     expect(draftIds(view(1500))).toEqual([0, 1, 2, 4].map(i => results[i]!.id));
   }
 });
