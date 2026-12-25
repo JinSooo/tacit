@@ -12,6 +12,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.36.6 (2026-12-25)
+
+- A busy database while updating a past day no longer stops today's timeline from updating.
+- Tacit retries missed activities separately and can summarize a day while a few entries are still pending. When the AI marks a request as unanswered but also cites a substantive reply, Tacit keeps the verified result.
+
 ### 0.36.5 (2026-12-24)
 
 - Tacit uses fewer AI requests to update tasks and projects by reusing results when the underlying records and facts are unchanged.
@@ -593,6 +598,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.10.5 (2026-12-25)
+
+- A busy database while updating a past day no longer stops today's timeline from updating.
+- Tacit retries missed activities separately and can summarize a day while a few entries are still pending. When the AI marks a request as unanswered but also cites a substantive reply, Tacit keeps the verified result.
 
 ### 0.10.4 (2026-12-24)
 
