@@ -1,5 +1,7 @@
 //! HTTP routes available to a viewer attached to a paired backend.
 
+mod conversation;
+
 use crate::device::projection::ProjectionCache;
 use crate::device::session::{DeviceError, DeviceReply, DeviceSession, ProjectionPush, SessionChannel};
 use crate::hub_api::{is_manual, local_agents_cli, retry_busy, HubResponse};
@@ -724,7 +726,9 @@ async fn remote_request_once(
             if allow_private {
                 m.insert("include_private".into(), Value::Bool(true));
             }
-            send_op(&session, "conversations.detail", Value::Object(m), timeout).await
+            conversation::read(Value::Object(m), |request| {
+                send_op(&session, "conversations.detail", request, timeout)
+            }).await
         }
         (Method::GET, ["timeline"]) => {
             let m = query_map(query, &["project_id", "thread_id", "q", "before"], &["limit"], &[]);

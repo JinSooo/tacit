@@ -538,7 +538,7 @@ internal class SyncCoordinator(
                     val capabilities = pullFromMac(data, destination, relay::send)
                     if (capabilities.aliases) sendParticipantAliases(destination, relay::send, limit = 1)
                     sendRelisten(destination, capabilities.relisten, relay::send, limit = 1)
-                    syncSummaries(data, destination, journal.roundTime(), relay::send, relay = true)
+                    syncSummaries(data, destination, journal.roundTime(), relay::send, mailbox)
                     journal.finishRound()
                 }
             }
@@ -1378,14 +1378,16 @@ internal class SyncCoordinator(
 
     private suspend fun syncSummaries(
         connection: JSONObject, destination: SyncDestination, now: Long,
-        send: suspend (String, JSONObject) -> JSONObject, relay: Boolean = false,
+        send: suspend (String, JSONObject) -> JSONObject, mailbox: RelayMailbox? = null,
     ) {
         val pullBody = summaryPullBody(now - SUMMARY_WINDOW, now, vault.summaryKnownTermsHash(destination))
-        syncSummaryOperations(connection, pullBody, send, relay,
+        syncSummaryOperations(connection, pullBody, send, mailbox != null,
             saveLimit = { vault.saveSyncConnection(connection) },
             // Summaries a computer wrote for this phone are not kept; only its limit and optional terms are.
             receiveSummaries = { reply -> vault.receiveSummaryKnownTerms(destination, reply.optJSONArray("known_terms")) },
-            uploadSummaries = { request -> vault.pushOwnSummaries(destination, connection, request) },
+            uploadSummaries = { limits, request ->
+                vault.pushOwnSummaries(destination, connection, limits, mailbox?.messageBytes ?: MAX_ENVELOPE, request)
+            },
         )
     }
 

@@ -301,6 +301,48 @@ private func populatedStore(_ n: Int) throws -> (root: URL, store: AudioStore, m
   #expect(store.metadataReads == first + 1)
 }
 
+@Test func warmInventoryStillSeesNewRecordingsAndInPlaceChanges() throws {
+  let (root, store, metas) = try populatedStore(4)
+  let fm = FileManager.default
+  defer { try? fm.removeItem(at: root) }
+  func visible() throws -> Set<String> { Set(try store.conversations(readOnly: true).map(\.id)) }
+  let initial = Set(metas.map(\.id))
+  #expect(try visible() == initial)
+  let first = store.metadataReads
+  #expect(try visible() == initial)
+  #expect(store.metadataReads == first)
+  let dir = try store.directory(for: metas[1])
+  let fence = dir.appendingPathComponent(".cut-fence")
+  try Data().write(to: fence)
+  #expect(try visible() == initial.subtracting([metas[1].id]))
+  try fm.removeItem(at: fence)
+  #expect(try visible() == initial)
+  let disk = CutDisk(directory: dir, key: store.key)
+  try disk.save(CutJournal())
+  #expect(try visible() == initial)
+  // A published journal may change without changing the directory's timestamp.
+  try Data([1, 2, 3]).write(to: disk.stateURL)
+  #expect(try visible() == initial.subtracting([metas[1].id]))
+  let added = AudioMetadata(start: Date(timeIntervalSince1970: 1_794_000_100))
+  try store.writeMetadata(added)
+  #expect(try visible().contains(added.id))
+  let freshDir = try store.directory(for: added)
+  let file = freshDir.appendingPathComponent("meta.json")
+  let original = try Data(contentsOf: file)
+  let modified = try fm.attributesOfItem(atPath: file.path)[.modificationDate] as? Date
+  var damaged = original
+  damaged[damaged.count - 1] ^= 1
+  try damaged.write(to: file)
+  if let modified { try fm.setAttributes([.modificationDate: modified], ofItemAtPath: file.path) }
+  #expect(throws: (any Error).self) { try visible() }
+  try original.write(to: file)
+  #expect(try visible().contains(added.id))
+  try fm.removeItem(at: freshDir)
+  #expect(try !visible().contains(added.id))
+  try fm.createSymbolicLink(at: freshDir, withDestinationURL: root)
+  #expect(throws: (any Error).self) { try visible() }
+}
+
 @Test func oneDamagedSpeakerCacheDoesNotStopTheWholeListing() throws {
   let (root, store, metas) = try populatedStore(3)
   defer { try? FileManager.default.removeItem(at: root) }

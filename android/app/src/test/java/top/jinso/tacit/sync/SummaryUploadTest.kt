@@ -10,6 +10,12 @@ import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.learnSummaryPointLimit
 import top.jinso.tacit.data.resetSummaryPointLimitWhenPairingChanges
 
+internal fun summaryUploadBody(connection: JSONObject, summarizing: Boolean, summaries: List<ConversationSummary>): JSONObject {
+    val upload = SummaryUpload(connection, summarizing, MAX_ENVELOPE)
+    for (summary in summaries) check(upload.add(summary))
+    return upload.body
+}
+
 class SummaryUploadTest {
     private val summary = ConversationSummary("record", listOf("record"), 0L, 1L, "展柜盘点", "盘点日期已经确定。",
         List(7) { "合成要点 ${it + 1}" }, List(7) { listOf(ConversationPointSource("record", "record", it)) })

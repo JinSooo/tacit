@@ -67,26 +67,56 @@ export function participantLine(body: string, participant: string) {
   return body.split("\n").findIndex(line => numberedParticipant(line) === participant);
 }
 
-/** Names of participants in this body, plus [also]: those a changed line originally belonged to. */
-export function participantAliases(hub: HubDB, root: string, body: string, allowPrivate = true,
-                                   also: ReadonlySet<string> = new Set()): ParticipantAlias[] {
-  if (!hasParticipantAliases(hub)) return [];
-  const scope = participantScope(hub, root);
-  const rows = hub.db.prepare<[string], AliasRow>(
-    "SELECT * FROM conversation_participant_aliases WHERE scope=? ORDER BY participant").all(scope);
-  if (!rows.length || !allowPrivate && scopeRoots(hub, scope).some(r => r.private)) return [];
-  return rows.filter(row => (allowPrivate || !row.private) &&
-      (also.has(row.participant) || participantLine(body, row.participant) !== -1))
-    .map(({ participant, name, alias_revision }) => ({ participant, name, alias_revision }));
+/** One reader per snapshot and privacy policy. A named scope can extend beyond the current group. */
+export function participantAliasReader(hub: HubDB, allowPrivate: boolean) {
+  const enabled = hasParticipantAliases(hub);
+  const lookup = enabled && hub.db.prepare<[string], string>(
+    "SELECT scope FROM conversation_alias_roots WHERE record_id=?").pluck();
+  const query = enabled && hub.db.prepare<[string], AliasRow>(
+    "SELECT * FROM conversation_participant_aliases WHERE scope=? ORDER BY participant");
+  const scopes = new Map<string, ParticipantAlias[]>();
+  return (root: string, body: string, also?: ReadonlySet<string>) => {
+    const scope = (lookup && lookup.get(root)) || "root:" + root;
+    let visible = scopes.get(scope);
+    if (!visible) {
+      const rows = query ? query.all(scope) : [];
+      visible = !rows.length || (!allowPrivate && scopeRoots(hub, scope).some(r => r.private)) ? []
+        : rows.filter(row => allowPrivate || !row.private)
+          .map(({ participant, name, alias_revision }) => ({ participant, name, alias_revision }));
+      scopes.set(scope, visible);
+    }
+    return { scope, aliases: visible.filter(a => also?.has(a.participant) || participantLine(body, a.participant) !== -1) };
+  };
+}
+
+/** Names of participants in this body, plus those a changed line originally belonged to. */
+export function participantAliases(hub: HubDB, root: string, body: string, allowPrivate = true, also?: ReadonlySet<string>) {
+  return participantAliasReader(hub, allowPrivate)(root, body, also).aliases;
 }
 
 export function participantAliasRevisions(hub: HubDB, roots: readonly string[]) {
   const revisions: Record<string, string[]> = {};
-  for (const root of roots) {
-    const version = hub.effective(root);
-    if (!version) continue;
-    const aliases = participantAliases(hub, root, version.body, false);
-    if (aliases.length) revisions[root] = aliases.map(alias => alias.alias_revision);
+  if (!roots.length || !hasParticipantAliases(hub) ||
+      !hub.db.prepare("SELECT 1 FROM conversation_participant_aliases LIMIT 1").get()) return revisions;
+  // One Android scene can have hundreds of roots. Check every member of a
+  // named scope for privacy once, not once for every line in that scope.
+  const scopes = hub.db.prepare<[string], { scope: string }>(`
+    SELECT DISTINCT a.scope FROM json_each(?) ids
+    LEFT JOIN conversation_alias_roots r ON r.record_id=ids.value
+    CROSS JOIN conversation_participant_aliases a ON a.scope=coalesce(r.scope,'root:'||ids.value)
+    WHERE a.private=0`).all(JSON.stringify(roots));
+  const requested = new Set(roots);
+  const read = hub.db.prepare<[string], AliasRow>(
+    "SELECT * FROM conversation_participant_aliases WHERE scope=? AND private=0 ORDER BY participant");
+  for (const { scope } of scopes) {
+    const members = scopeRoots(hub, scope);
+    if (members.some(r => r.private)) continue;
+    const aliases = read.all(scope);
+    for (const member of members) {
+      if (!requested.has(member.id)) continue;
+      const present = aliases.filter(a => participantLine(member.body, a.participant) !== -1);
+      if (present.length) revisions[member.id] = present.map(a => a.alias_revision);
+    }
   }
   return revisions;
 }

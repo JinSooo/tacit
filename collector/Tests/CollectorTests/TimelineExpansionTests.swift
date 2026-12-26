@@ -59,6 +59,16 @@ import CollectorCore
   try await settle()
   let scroll = try #require(find(host))
   let document = try #require(scroll.documentView)
+  // loadedRevision precedes the end of the initial diary animation. Measure
+  // only once that transition has settled, before any scrolling or expansion.
+  var stable = 0
+  for _ in 0..<20 {
+    let previous = document.frame.height
+    try await settle()
+    stable = document.frame.height == previous ? stable + 1 : 0
+    if stable == 2 { break }
+  }
+  try #require(stable == 2)
   let collapsed = document.frame.height
   for _ in 0..<2 {
     reading.expanded = item.occurrenceKey(on: date)

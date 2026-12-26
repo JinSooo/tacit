@@ -26,16 +26,17 @@ func meetingProcesses() -> [MeetingProcess] {
     return value
   }
 
+  let currentPID = UInt32(ProcessInfo.processInfo.processIdentifier)
   var result = [MeetingProcess]()
   for process in processes.prefix(Int(size) / stride) {
-    guard let pid = uint32(process, kAudioProcessPropertyPID),
-          pid != UInt32(ProcessInfo.processInfo.processIdentifier) else { continue }
     var property = address(kAudioProcessPropertyBundleID)
     var value: Unmanaged<CFString>?
     var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    // Each Core Audio property is a separate query. Only meeting apps need PID and activity checks.
     guard AudioObjectGetPropertyData(process, &property, 0, nil, &size, &value) == noErr,
           let bundle = value?.takeRetainedValue() as String?,
-          MeetingMicrophoneHistory.meetingBundles.contains(bundle) else { continue }
+          MeetingMicrophoneHistory.meetingBundles.contains(bundle),
+          let pid = uint32(process, kAudioProcessPropertyPID), pid != currentPID else { continue }
     let input = uint32(process, kAudioProcessPropertyIsRunningInput) == 1
     let output = uint32(process, kAudioProcessPropertyIsRunningOutput) == 1
     result.append(.init(id: process, bundle: bundle, input: input, output: output))

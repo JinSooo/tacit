@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,6 +14,7 @@ import org.junit.runner.RunWith
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.applyUploadReceipt
+import top.jinso.tacit.sync.pushOwnSummaries
 import top.jinso.tacit.sync.uploadBatch
 import java.io.File
 import java.util.UUID
@@ -61,6 +63,185 @@ class LocalSummaryVaultTest {
         assertFalse(save("覆盖手改", true))
         assertTrue(vault.phoneRelistenLines(id).isEmpty())
         assertEquals("改查接口。", vault.latestCorrection(id)?.body)
+    }
+
+    @Test fun namesAreCheckedAcrossTheWholeSceneAndOnlySentAfterTheirReceipt() = isolated {
+        pair(hub)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        fun record(label: String) = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture",
+            "[10:00:00] 对方 1：试验用纸$label。", sourceRef = "audio:alias-$label", method = "asr",
+            conversationScene = "00000000-0000-4000-8000-000000000007")))
+        val a = record("甲")
+        val b = record("乙")
+        val outside = record("丙")
+        confirm(hub, a, b, outside)
+        vault.setParticipantAlias(a, a, 0, null, "小舟", emptySet())
+        val roots = listOf(a, b)
+        val names = vault.summaryAliasRevisions(roots)
+        assertEquals(roots, names.keys.toList())
+        assertEquals(names[a], names[b])
+        val s = summary(a, b).copy(aliasRevisions = names)
+        assertTrue(vault.saveOwnSummary(s, requireNotNull(vault.summaryInputRevisions(roots))))
+        assertTrue(vault.unsentSummaries(hub).isEmpty())
+        val write = vault.pendingParticipantAliases(hub, 10).single()
+        vault.confirmParticipantAlias(hub, write, JSONObject().put("alias_revision", write.alias.revision))
+        assertEquals(s.id, vault.unsentSummaries(hub).single().id)
+        val private = remoteCorrection(outside, null, "私密修正").put("sensitivity", "private")
+        vault.applyChanges(hub, listOf(RecordChange.Correction(private)))
+        assertTrue(vault.summaryGroups(0).single { outside in it.recordIds }.private)
+        assertTrue(vault.summaryAliasRevisions(roots).isEmpty())
+        assertTrue(vault.summaries().isEmpty())
+        assertTrue(vault.unsentSummaries(hub).isEmpty())
+    }
+
+    @Test fun aSmallMailboxAcknowledgesOnlyCompleteSummariesThatFit() = isolated {
+        pair(hub)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        val (a, b, c) = listOf("甲", "乙", "丙").map(::transcript)
+        confirm(hub, a, b, c)
+        val large = summary(a, b).copy(summary = "样品".repeat(320))
+        val short = summary(c)
+        for (item in listOf(large, short)) {
+            assertTrue(vault.saveOwnSummary(item, requireNotNull(vault.summaryInputRevisions(item.recordIds))))
+        }
+        fun deliver(bytes: Int, expected: ConversationSummary) = runBlocking {
+            vault.pushOwnSummaries(hub, envelopeBytes = bytes) { op, request ->
+                assertEquals("conversations.put", op)
+                val items = request.getJSONArray("summaries")
+                assertEquals(1, items.length())
+                val item = items.getJSONObject(0)
+                assertEquals(expected.id, item.getString("id"))
+                assertEquals(expected.summary, item.getString("summary"))
+                assertEquals(expected.recordIds.size, item.getJSONObject("record_revisions").length())
+                JSONObject().put("saved", JSONArray().put(expected.id)).put("stale", JSONArray())
+            }
+        }
+        deliver(3072, short)
+        assertEquals(listOf(large.id), vault.unsentSummaries(hub).map { it.id })
+        deliver(8192, large)
+        assertTrue(vault.unsentSummaries(hub).isEmpty())
+    }
+
+    @Test fun growingTalkReplacesAllOverlappingShapesAndLeavesTheNextTalkAlone() = isolated {
+        pair(hub)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        val (a, b, c, d) = listOf("甲", "乙", "丙", "丁").map(::transcript)
+        confirm(hub, a, b, c, d)
+        fun save(vararg ids: String) = assertTrue(vault.saveOwnSummary(summary(*ids),
+            requireNotNull(vault.summaryInputRevisions(ids.toList()))))
+        save(a, b)
+        save(c)
+        save(d)
+        val sent = vault.unsentSummaries(hub)
+        vault.markSummariesSent(hub, sent, setOf(a, c, d))
+        save(a, b, c)
+        assertEquals(setOf(a, d), vault.summaries().map { it.id }.toSet())
+        assertEquals(listOf(a, b, c), vault.unsentSummaries(hub).single().recordIds)
+        save(c)
+        assertEquals(listOf(c), vault.unsentSummaries(hub).single().recordIds)
+    }
+
+    @Test fun olderHubOnlySettlesScenesWithinFourHoursOfTheFirstStart() = isolated {
+        pair(hub)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        val ids = (1..5).map { transcript("旧版分组样本$it") }
+        confirm(hub, *ids.toTypedArray())
+        val window = 4 * 3_600_000L
+        editDatabase {
+            listOf(0L, window, 2 * window, 3 * window + 1, 4 * window).forEachIndexed { i, start ->
+                execSQL("UPDATE records SET start=?,end=? WHERE id=?", arrayOf<Any>(start, start + 60_000L, ids[i]))
+            }
+        }
+        val boundary = summary(ids[0], ids[1]).copy(start = 0, end = window + 60_000)
+        val beyond = summary(ids[2], ids[3]).copy(start = 2 * window, end = 3 * window + 60_001)
+        val short = summary(ids[4]).copy(start = 4 * window, end = 4 * window + 60_000)
+        for (item in listOf(boundary, beyond, short)) {
+            assertTrue(vault.saveOwnSummary(item, item.recordIds.associateWith { it }))
+        }
+        val legacy = vault.unsentSummaries(hub)
+        assertEquals(listOf(boundary.id, short.id), legacy.map { it.id })
+        vault.markSummariesSent(hub, legacy, legacy.map { it.id }.toSet())
+        assertTrue(vault.unsentSummaries(hub).isEmpty())
+        val upgraded = SummaryRecordLimits(JSONObject().put("summary_max_records", 25_000))
+        assertEquals(beyond.recordIds, vault.unsentSummaries(hub, upgraded).single().recordIds)
+    }
+
+    @Test fun summaryLargerThanACursorWindowKeepsAllRevisionsAndDoesNotBlockAnotherTalk() = isolated {
+        pair(hub)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        val other = transcript("下一场")
+        confirm(hub, other)
+        val ids = (1..25_000).map { it.toString().padStart(26, '0') }
+        editDatabase {
+            execSQL("""WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<25000)
+                INSERT INTO records(id,source,ref,title,body,start,sensitivity,redactions,wire)
+                SELECT printf('%026d',i),'android.audio','audio:long-'||i,'Fixture','纸船',i*1000,'normal',0,
+                  json_object('device',?,'capture',json_object('method','asr')) FROM n""", arrayOf(prefs.device))
+            execSQL("""INSERT INTO record_deliveries(hub,id,device,state)
+                SELECT ?,id,?,'confirmed' FROM records WHERE ref LIKE 'audio:long-%'""", arrayOf(hub.hub, hub.device))
+        }
+        val versions = ids.associateWith { it }
+        val big = summary(*ids.toTypedArray()).copy(start = 1_000, end = 25_000_000)
+        assertTrue(vault.saveOwnSummary(big, versions))
+        assertTrue(vault.saveOwnSummary(summary(other).copy(start = 50_000_000, end = 51_000_000), mapOf(other to other)))
+        assertEquals(listOf(other), vault.unsentSummaries(hub).map { it.id })
+        val limits = SummaryRecordLimits(JSONObject().put("summary_max_records", 25_000))
+        val sent = vault.unsentSummaries(hub, limits)
+        assertEquals(big.id, sent.single().id)
+        assertEquals(ids.size, sent.single().recordIds.size)
+        assertTrue(ids == sent.single().recordIds)
+        assertTrue(versions == sent.single().recordRevisions)
+        vault.markSummariesSent(hub, sent, setOf(big.id))
+        assertEquals(listOf(other), vault.unsentSummaries(hub, limits).map { it.id })
+    }
+
+    @Test fun longSummarySurvivesAnOlderHubAndAcknowledgesOnlyTheSentVersion() = isolated {
+        val sample = conversation.getJSONObject("longConversation")
+        val limits = SummaryRecordLimits(conversation.getJSONObject("wire").getJSONObject("newPull").getJSONObject("reply"))
+        pair(hub)
+        vault.saveSummaryModel(JSONObject().put("enabled", true))
+        val ids = List(sample.getInt("roots")) { transcript("纸船试验第${it}组") }
+        val extra = transcript("下一场")
+        val pending = (ids + extra).toMutableSet()
+        while (pending.isNotEmpty()) {
+            val batch = vault.uploadBatch(hub).map { it.first }
+            assertTrue(pending.removeAll(batch.toSet()))
+            vault.applyReceipt(hub, batch, emptyMap())
+        }
+        val long = summary(*ids.toTypedArray())
+        val short = summary(extra)
+        assertTrue(vault.saveOwnSummary(short, mapOf(extra to extra)))
+        val start = android.os.SystemClock.elapsedRealtime()
+        val revisions = requireNotNull(vault.summaryInputRevisions(ids))
+        assertEquals(ids.associateWith { it }, revisions)
+        val selected = vault.summaryRecords(revisions.keys + revisions.values)
+        assertEquals(ids.toSet(), selected.keys)
+        assertEquals(vault.get(ids.last()), selected[ids.last()])
+        assertTrue(vault.saveOwnSummary(long, revisions))
+        val saved = android.os.SystemClock.elapsedRealtime()
+        val legacy = vault.unsentSummaries(hub)
+        assertEquals(listOf(extra), legacy.map { it.id })
+        vault.markSummariesSent(hub, legacy, setOf(extra, long.id))
+        val upload = vault.unsentSummaries(hub, limits)
+        android.util.Log.i("TacitSummaryPerf", "synthetic roots=${ids.size} validateAndSaveMs=${saved-start} selectMs=${android.os.SystemClock.elapsedRealtime()-saved}")
+        assertEquals(ids, upload.single().recordIds)
+        assertEquals(revisions, upload.single().recordRevisions)
+        val tail = ids.last()
+        val edit = remoteCorrection(tail, null, "更换折法")
+        vault.applyChanges(hub, listOf(RecordChange.Correction(edit)))
+        assertFalse(vault.saveOwnSummary(long, revisions))
+        val now = requireNotNull(vault.summaryInputRevisions(ids))
+        assertEquals(edit.getString("id"), now[tail])
+        assertEquals("更换折法", vault.summaryRecords(now.values).getValue(now.getValue(tail)).body)
+        assertTrue(vault.saveOwnSummary(long, now))
+        vault.markSummariesSent(hub, upload, setOf(long.id))
+        val updated = vault.unsentSummaries(hub, limits)
+        assertEquals(now, updated.single().recordRevisions)
+        vault.markSummariesSent(hub, updated, setOf(long.id))
+        assertTrue(vault.unsentSummaries(hub, limits).isEmpty())
+        vault.excludeFromSummaries(listOf(tail))
+        assertNull(vault.summaryInputRevisions(ids))
+        assertTrue(vault.summaries().none { it.id == long.id })
     }
 
     @Test fun anEditWithdrawsTheOldSummaryAndOnlyTheNewVersionSavesAndSends() = isolated {
@@ -154,6 +335,21 @@ class LocalSummaryVaultTest {
         assertTrue(vault.macSummaries().isEmpty())
         assertNotNull(vault.summaryInputRevisions(listOf(a, b)))
         assertNotNull(vault.summaryInputRevisions(listOf(a)))
+    }
+
+    @Test fun aBusyWeekCannotHideThePrivateStartOfAConversation() = isolated {
+        editDatabase {
+            execSQL("""WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<20000)
+                INSERT INTO records(id,source,ref,title,body,start,sensitivity,redactions,wire)
+                SELECT 'part-'||i,'android.audio','audio:part-'||i,'Fixture','样本',i*30000,
+                CASE WHEN i=0 THEN 'private' ELSE 'normal' END,0,'{}' FROM n""")
+        }
+        val group = vault.summaryGroups(0).single()
+        assertEquals("part-0", group.id)
+        assertEquals(20_001, group.recordIds.size)
+        assertTrue(group.private)
+        assertEquals(group, vault.summaryGroups(6 * 3_600_000L).single())
+        assertTrue(vault.summaryGroups(group.end + 1).isEmpty())
     }
 
     @Test fun checkingSummariesStaysQuickWithThousandsOfRecordings() = isolated {

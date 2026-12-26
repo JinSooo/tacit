@@ -1646,6 +1646,7 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
   do {
     let cache = try open()
     _ = try cache.applyPage(page("first"), hubID: "fiction")
+    #expect(try cache.historyRequest()["limit"] == data["pageLimit"])
     #expect(try cache.historyRequest()["cursor"] == .string("pending"))
     #expect(try cache.historyRequest()["since"] == .int(0))
   }

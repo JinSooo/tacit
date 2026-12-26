@@ -283,11 +283,13 @@ export function chatAliases(hub: HubDB, scope: AliasScope = "raw"): ChatAliases 
   let hidden: Set<string> | null = null, hiddenLast = 0;
   if (guarded && allLinks.length) {
     const reuse = incremental && cached!.hidden ? cached! : null, after = reuse?.hiddenLast ?? 0;
-    hiddenLast = sql.prepare<[number], { v: number | null }>(`SELECT MAX(rowid) v FROM records r WHERE rowid>? AND ${chatRecord()}`)
+    // Use the same covering index for the two privacy checks. MAX(rowid)
+    // otherwise reads encrypted pages for every chat, including unrelated apps.
+    hiddenLast = sql.prepare<[number], { v: number | null }>(`SELECT MAX(rowid) v FROM records r ${indexed} WHERE rowid>? AND ${chatRecord()}`)
       .get(after)!.v ?? after;
     hidden = new Set(reuse?.hidden);
     for (const row of sql.prepare<[number, number], { app: string | null; chat: string }>(`SELECT DISTINCT
-      json_extract(context,'$.app') app,json_extract(context,'$.chat') chat FROM records r
+      json_extract(context,'$.app') app,json_extract(context,'$.chat') chat FROM records r ${indexed}
       WHERE rowid>? AND rowid<=? AND ${chatRecord()} AND NOT ${publicChatRecord}`).all(after, hiddenLast)) {
       hidden.add(node(row.app ?? MAC_WECHAT_SOURCE, row.chat));
     }

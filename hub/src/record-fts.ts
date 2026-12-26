@@ -20,10 +20,17 @@ function* storedTexts(hub: HubDB) {
 /** Explicit maintenance. Checking all records is deliberately separate from opening the database. */
 export function checkRecordFts(hub: HubDB): void {
   hub.db.transaction(() => {
-    hub.db.exec("INSERT INTO records_fts(records_fts) VALUES('integrity-check')");
     if (!hub.db.prepare("SELECT 1 FROM records_fts_config WHERE k='secure-delete' AND v=1").get()) {
       throw new Error("Record search index does not securely delete entries");
     }
+    // External-content reads return the view, even if a posting is missing.
+    // rank=1 makes FTS5 compare every indexed token and position with that view.
+    if (hub.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='view' AND name='record_search_text'").get()) {
+      try { hub.db.exec("INSERT INTO records_fts(records_fts,rank) VALUES('integrity-check',1)"); }
+      catch (cause) { throw new Error("Record search index differs from stored records", { cause }); }
+      return;
+    }
+    hub.db.exec("INSERT INTO records_fts(records_fts) VALUES('integrity-check')");
     const indexed = hub.db.prepare<[number], IndexedText>("SELECT rowid,title,body FROM records_fts WHERE rowid=?");
     for (const row of storedTexts(hub)) {
       const match = indexed.get(row.rowid);
@@ -41,7 +48,7 @@ export function checkRecordFts(hub: HubDB): void {
 /** Rebuild from canonical records, including missing FTS rows, in one rollback-journal transaction. */
 export function rebuildRecordFts(hub: HubDB): void {
   hub.db.transaction(() => {
-    hub.db.exec("DROP TABLE IF EXISTS records_fts");
+    hub.db.exec("DROP TABLE IF EXISTS records_fts; DROP VIEW IF EXISTS record_search_text");
     hub.db.exec(recordFtsSchema);
     const insert = hub.db.prepare(insertRecordFts);
     for (const row of storedTexts(hub)) {

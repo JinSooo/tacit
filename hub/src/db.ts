@@ -13,7 +13,7 @@ import { cutSchema } from "./segment-cut-schema.ts";
 import { AudioStore, audioSchema } from "./audio.ts";
 import { distillSchema, projectDecisionReviewsSchema, usageTaskSchema } from "./distill/schema.ts";
 import { requestsSchema, regenDaysRequestsSchema } from "./distill/requests.ts";
-import { conversationNameSpellingsSchema, conversationPointSourcesSchema, conversationSchema, conversationVersionsSchema, lineSchema } from "./conversations.ts";
+import { audioDurationIndex, conversationNameSpellingsSchema, conversationPointSourcesSchema, conversationSchema, conversationVersionsSchema, lineSchema } from "./conversations.ts";
 import { DistillStore } from "./distill/store.ts";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { WireError } from "./devices/envelope.ts";
@@ -61,8 +61,16 @@ export function ingestStatus(result: IngestResult, count: number): number {
 
 export { bigram, recordListCursor };
 
-function setCipher(db: DatabaseTypes.Database, key: string): void {
+function configureHistory(db: DatabaseTypes.Database) {
+  db.function("tacit_bigram", { deterministic: true }, text => {
+    if (typeof text !== "string") throw new Error("Invalid search text");
+    return bigram(text);
+  });
   db.pragma("fullfsync=ON");
+}
+
+function setCipher(db: DatabaseTypes.Database, key: string): void {
+  configureHistory(db);
   db.pragma("cipher='sqlcipher'");
   db.pragma("legacy=4");
   db.pragma(`key='${key.replaceAll("'", "''")}'`);
@@ -81,7 +89,8 @@ export function openExistingHistory(file: string, key: string | null, readonly: 
   if (key !== null && !key) throw new Error("数据库密钥不能为空");
   const db = new Database(file, { readonly, fileMustExist: true, ...(timeout === undefined ? {} : { timeout }) });
   try {
-    if (key !== null) setCipher(db, key); else db.pragma("fullfsync=ON");
+    if (key !== null) setCipher(db, key);
+    else configureHistory(db);
     if (!readonly && db.pragma("journal_mode", { simple: true }) === "delete") db.pragma(`journal_mode=${rollbackJournal}`);
     return db;
   } catch (error) { db.close(); throw error; }
@@ -307,6 +316,11 @@ export class HubDB {
         ensureTimelineCorrectionProjections(this.db);
         ensureDraftCorrectionProjections(this.db);
         this.db.exec(recordSearchIndexes);
+        this.db.exec(audioDurationIndex);
+        // Frequent device and "now" reads need only current user corrections and the last relevant model call.
+        this.db.exec(`CREATE INDEX IF NOT EXISTS facts_live_user ON facts(id) WHERE origin='user' AND invalid_at IS NULL;
+          CREATE INDEX IF NOT EXISTS llm_usage_last_digest ON llm_usage(julianday(at) DESC,id DESC)
+            WHERE task IN ('assign','thread_digest','thread_brief')`);
         this.db.exec(screenTextRetentionIndex);
         // Every model and project read expires snapshots. Keep already cleared rows off that path.
         this.db.exec(runtimeBodySchema);

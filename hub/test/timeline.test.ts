@@ -23,6 +23,24 @@ function segment(id: string, recordIds: string[], project: string | null = "trai
   };
 }
 
+test("reading a day resolves devices in bulk in the same order as SQLite, including missing and duplicate members", () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db);
+    const notes = ["win", "mac", "mac", "phone-2"].map((device, i) => fixture({
+      device, source: "manual.note", body: "Route " + i, t_start: at(i),
+    }));
+    expect(ctx.db.ingest(notes).accepted).toBe(notes.length);
+    const ids = notes.map(note => note.id), missing = fixture().id;
+    const groups = [[...ids, ids[0]!, missing], [ids[2]!, ids[1]!], [missing], []];
+    const expected = groups.map(group => store.recordDevices(group));
+    const lookups = spyOn(store, "recordDevices");
+    const rows = store.readingItems(groups.map((group, i) => segment(String(i), group)));
+    expect(rows.map(r => r.devices)).toEqual(expected);
+    expect(lookups).not.toHaveBeenCalled();
+  } finally { ctx.cleanup(); }
+});
+
 function timelineFixture() {
   const ctx = setup();
   const store = new DistillStore(ctx.db);

@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { RelayService } from "../src/devices/relay.ts";
+import { HubDB } from "../src/db.ts";
 import type { Space } from "../src/devices/relay-store.ts";
 import { setup } from "./helpers.ts";
 
@@ -23,6 +24,7 @@ function fixture(url = "https://relay.example.invalid") {
   const logs = (location: string) => errorLog.mock.calls.map(([line]) => JSON.parse(line)).filter(log => log.location === location);
   return {
     relay, space, fetcher, watch, errorLog, logs, sql: ctx.db.db,
+    openWriter: () => new HubDB(ctx.file, ctx.config.dbKey),
     send: (target = space) => relay.spaceRequest(target, "fixture-token", "GET", ""),
     advance(ms: number) { now += ms; },
     async cleanup() {
@@ -34,6 +36,35 @@ function fixture(url = "https://relay.example.invalid") {
     },
   };
 }
+
+test("a busy maintenance write never drops a mailbox wake or loses pending usage", async () => {
+  const f = fixture(), writer = f.openWriter();
+  try {
+    f.sql.pragma("busy_timeout=300");
+    f.sql.prepare("INSERT INTO device_nonces(device,nonce,seen_at) VALUES ('fixture','expired',0)").run();
+    const expired = f.sql.prepare("SELECT 1 FROM device_nonces WHERE nonce='expired'");
+    const usage = f.sql.prepare("SELECT json_extract(v,'$.requests') AS n FROM distill_state WHERE k='relay_usage'");
+    f.fetcher.mockResolvedValueOnce(new Response());
+    await f.send();
+    writer.db.exec("BEGIN IMMEDIATE");
+    await f.relay.kick(true);
+    expect(f.watch).toHaveBeenCalledTimes(1);
+    expect(f.logs("relay.poll")).toEqual([]);
+    expect(expired.get()).toBeTruthy();
+    expect(usage.get()).toBeFalsy();
+    expect(f.sql.pragma("busy_timeout", { simple: true })).toBe(300);
+    writer.db.exec("ROLLBACK");
+    f.advance(5000);
+    await f.relay.kick();
+    expect(expired.get()).toBeFalsy();
+    expect(usage.get()).toEqual({ n: f.fetcher.mock.calls.length });
+    expect(f.watch).toHaveBeenCalledTimes(1);
+  } finally {
+    if (writer.db.inTransaction) writer.db.exec("ROLLBACK");
+    writer.close();
+    await f.cleanup();
+  }
+});
 
 test("network retries double per space, stop at five minutes and reset on success", async () => {
   const f = fixture();

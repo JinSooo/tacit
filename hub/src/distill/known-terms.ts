@@ -72,14 +72,21 @@ function addRepositoryTerms(hub: HubDB, now: number, projects: Project[], add: A
   // A recent main-repository hit supplies both possible spellings at the highest
   // rank. Walk in reverse insertion order for locality, never assuming event order.
   const projectCount = new Set(repos.map(repo => repo.project.id)).size;
+  const matches = new Map<string, (typeof repos)[number] | undefined>();
   const paths = hub.db.prepare<[], { rowid: number; id: string; at: number; repo: string | null; cwd: string | null }>(`SELECT
       rowid,id,t_start_ms at,json_extract(context,'$.repo') repo,json_extract(context,'$.cwd') cwd
     FROM records WHERE ${projectPathsWhere} ORDER BY +rowid DESC`).iterate();
   for (const { rowid, id, at, repo, cwd: anyCwd } of paths) {
     const path = repo ?? anyCwd;
     if (!path) continue;
-    const identity = pathIdentity(path);
-    const match = repos.find(alias => identity === alias.identity || (!repo && identity.startsWith(alias.identity + "/")));
+    // A busy repository can appear in thousands of separate records. Keep the
+    // decision about each record's own eligibility outside the path cache.
+    const key = (repo ? "repo:" : "cwd:") + path;
+    if (!matches.has(key)) {
+      const identity = pathIdentity(path);
+      matches.set(key, repos.find(alias => identity === alias.identity || (!repo && identity.startsWith(alias.identity + "/"))));
+    }
+    const match = matches.get(key);
     if (!match || recent.has(match.project.id)) continue;
     // Only an AI session's working directory names a project.
     if (repo === null && !agentSession.get(rowid)?.agent) continue;
@@ -102,10 +109,12 @@ function addRepositoryTerms(hub: HubDB, now: number, projects: Project[], add: A
 
 function addSpeakers(hub: HubDB, add: Add) {
   const deviceGroup = audioDeviceGroup(hub);
+  // Start with named speakers, then find their samples by ID. Starting with the
+  // source index checks every recording's lineage even when nobody is named.
   const speakers = hub.db.prepare<[], { name: string; at: number; recordDevice: string; embeddingDevice: string }>(`SELECT
       s.name,r.t_start_ms at,r.device recordDevice,e.device embeddingDevice
-    FROM speakers s JOIN voice_embeddings e ON e.speaker_id=s.id
-    JOIN records r ON r.source_ref=e.conversation_ref AND r.source IN (${sourceList(AUDIO_SOURCES)})
+    FROM speakers s CROSS JOIN voice_embeddings e ON e.speaker_id=s.id
+    CROSS JOIN records r ON r.source_ref=e.conversation_ref AND r.source IN (${sourceList(AUDIO_SOURCES)})
     WHERE s.status='confirmed' AND s.is_me=0 AND s.name IS NOT NULL AND ${eligibleDistillRoot} AND ${publicRecord}`).iterate();
   for (const { name, at, recordDevice, embeddingDevice } of speakers) {
     if (!/^(?:对方|speaker) *\p{N}+$/iu.test(name.trim()) && deviceGroup(recordDevice) === deviceGroup(embeddingDevice)) add(name, at);
@@ -139,7 +148,7 @@ function addCorrections(hub: HubDB, add: Add) {
     JOIN frame_rejections x ON x.frame_id=fr.frame_id WHERE fr.record_id=? AND x.thread_id=? LIMIT 1`);
   const corrected = hub.db.prepare<[], { previous: string; next: string; evidence: string; thread: string | null; at: string }>(`SELECT
       old.text previous,f.text next,f.evidence,f.thread_id thread,f.created_at at
-    FROM facts old JOIN facts f ON f.id=old.superseded_by LEFT JOIN threads t ON t.id=f.thread_id
+    FROM facts f CROSS JOIN facts old ON old.superseded_by=f.id LEFT JOIN threads t ON t.id=f.thread_id
     WHERE f.origin='user' AND f.invalid_at IS NULL AND old.invalid_at IS NOT NULL
     AND f.kind=old.kind AND f.thread_id IS old.thread_id AND f.project_id IS old.project_id AND f.evidence=old.evidence
     AND (f.thread_id IS NULL OR t.status NOT IN ('archived','abandoned'))`).iterate();

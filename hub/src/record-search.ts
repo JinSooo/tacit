@@ -219,7 +219,7 @@ function singleHanPostings(hub: HubDB, han: string): number[] | undefined {
   const schema = hub.db.prepare<[], string>(
     "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name='records_fts'",
   ).pluck().get();
-  if (!schema || !/^CREATE VIRTUAL TABLE records_fts USING fts5\(title,\s*body,\s*tokenize='unicode61'\)$/i.test(schema)) return;
+  if (!schema || !/^CREATE VIRTUAL TABLE records_fts USING fts5\(title,\s*body,\s*tokenize='unicode61'(?:,\s*content='record_search_text',\s*content_rowid='rid')?\)$/i.test(schema)) return;
 
   try {
     // bigram() pads each Han run with spaces. A prefix lookup covers

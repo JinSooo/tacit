@@ -771,6 +771,8 @@ export class DeviceService {
     // A cached relay or pairing receipt can bypass the normal write transaction.
     flushPendingReceipts(this.sql);
     const space = context?.mailbox.space, up = context?.mailbox.up;
+    const liveRead = typeof input?.op === "string" &&
+      (freshRecordReads.has(input.op) || historyWithdrawalReads.has(input.op) || input.op === "conversations");
     let retryRead = false;
     if (context) {
       const receipt = this.sql.prepare<[string, string, string], { request_hash: string; result: string }>(
@@ -781,7 +783,13 @@ export class DeviceService {
         if (device && input?.op === "diagnostic.case.create" && deviceAccess(this.sql, device)?.role !== "admin") {
           return this.denied(device, input.op);
         }
-        if (receipt.result !== "null" && input?.op !== "conversations") return JSON.parse(receipt.result) as Result;
+        if (receipt.result !== "null") {
+          if (!liveRead) return JSON.parse(receipt.result) as Result;
+          // Older hubs kept a full reply. Drop the superseded content but
+          // retain the nonce and hash so the same read can be redelivered.
+          this.sql.prepare("UPDATE relay_receipts SET result='null' WHERE space=? AND up=? AND id=?")
+            .run(space!, up!, nonce);
+        }
         retryRead = true;
       }
     }
@@ -802,8 +810,7 @@ export class DeviceService {
       ? fail(413, "响应超过信箱大小上限，请缩小查询范围或改用直连") : result;
     const remember = (result: Result) => {
       const limited = limitReply(result);
-      if (context && typeof input?.op === "string" && (freshRecordReads.has(input.op) || historyWithdrawalReads.has(input.op) ||
-          input.op === "conversations")) {
+      if (context && liveRead) {
         // Recheck access and current evidence when the mailbox redelivers a live read.
         if (!retryRead) saveReceipt("null");
         return limited;
@@ -1013,18 +1020,24 @@ export class DeviceService {
     return hash === current ? {} : { known_terms: terms };
   }
 
+  // Keep the previous maximum work per request (50 × 500), shared by all
+  // summaries. A single long recording must not invalidate the entire queue.
+  private static readonly summaryBatchRoots = 50 * 500;
+
   /** 手机自己写好的对话总结：组成和中枢按同一规则分出的那一场完全一致才采用，否则算过期，等下一次同步。 */
   private putConversations(device: string, body: Record<string, unknown>, android: boolean) {
     if (typeof body.summarizing !== "boolean") throw new InputError("summarizing 必须是布尔值");
     const list = body.summaries ?? [];
     if (!Array.isArray(list) || list.length > 50) throw new InputError("summaries 必须是最多 50 项的数组");
     const text = (v: unknown, max: number) => typeof v === "string" && v.trim().length > 0 && v.length <= max;
+    let remaining = DeviceService.summaryBatchRoots;
     const items = list.map(item => {
       const it = object(item) ?? {};
       const ids = it.record_ids, points = it.points ?? [];
-      if (!text(it.id, 26) || !idPattern.test(it.id as string) || !Array.isArray(ids) || ids.length < 1 || ids.length > 500 ||
+      if (!text(it.id, 26) || !idPattern.test(it.id as string) || !Array.isArray(ids) || ids.length < 1 || ids.length > remaining ||
         !ids.every(id => typeof id === "string" && idPattern.test(id)) || !text(it.title, 80) || !text(it.summary, 700) ||
         !Array.isArray(points) || points.length > SUMMARY_MAX_POINTS || !points.every(p => typeof p === "string" && p.length <= 200)) throw new InputError("对话总结格式无效");
+      remaining -= ids.length;
       const kept = (points as string[]).map((point, index) => ({ text: point.trim(), index })).filter(point => point.text);
       const sources = it.point_sources;
       return { id: it.id as string, record_ids: ids as string[], title: (it.title as string).trim(), summary: (it.summary as string).trim(),
@@ -1039,7 +1052,8 @@ export class DeviceService {
       for (const item of items) {
         const row = android && first.get(item.record_ids[0]!, device);
         const g = row && conversationsIn(this.hub, row.t_start_ms, row.t_start_ms, device).find(g => g.record_ids.includes(item.record_ids[0]!));
-        const same = g && g.record_ids.length === item.record_ids.length && g.record_ids.every(id => item.record_ids.includes(id));
+        const ids = new Set(item.record_ids);
+        const same = g && g.record_ids.length === item.record_ids.length && g.record_ids.every(id => ids.has(id));
         if (!g || !same || item.id !== g.id ||
             !saveSummary(this.hub, g, item, undefined, {
               device, revisions: item.record_revisions, spellings: item.uploaded_spellings, aliases: item.alias_revisions,
@@ -1351,6 +1365,7 @@ export class DeviceService {
       case "audio.samples": return ok(this.audio.uploadSamples(body, device));
       case "audio.lines": return ok(this.audio.lines({ ...body, device }, device));
       case "conversations": return ok({ conversations: this.conversations(device, body, access.platform === "android" && body.device_local_summary === true), summary_max_points: SUMMARY_MAX_POINTS,
+        ...(access.platform === "android" && body.device_local_summary === true ? { summary_max_records: DeviceService.summaryBatchRoots } : {}),
         ...(access.platform === "android" ? this.conversationTerms(device, body.known_terms_hash) : {}) });
       case "conversations.put": return ok(this.putConversations(device, body, access.platform === "android"));
       case "collector.status": return ok(this.saveCollectorStatus(device, body));

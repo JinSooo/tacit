@@ -1,8 +1,9 @@
 import { readRecordQuote } from "../record-quote.ts";
 import { matchWeChatChat } from "../wechat-match.ts";
 import { QuoteMarks } from "../quote-marks.ts";
-import { newestCorrection, publicRecord, recordRoot } from "../record-catalog.ts";
+import { newestCorrection, publicRecord, publicThreadInput, recordRoot } from "../record-catalog.ts";
 import { createHash } from "node:crypto";
+import { deflateRawSync } from "node:zlib";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { searchSnippet } from "../../../packages/record/search-snippet.ts";
 import { AgentReads, shareableDayOverview, threadInputCountsSQL } from "../agent.ts";
@@ -40,6 +41,32 @@ function positionedRelistenLines(points: string[], lines: RelistenLine[], offset
   return result;
 }
 const fits = (body: object, max: number) => bytes({ status: 200, body }) <= max;
+
+// The negotiated page format is only used for a detail that does not fit.
+// Keep every field (including edits, source indices and very long utterances)
+// together. No pending transcript or cursor state survives a request on disk.
+const detailLimit = 50 * 1024 * 1024;
+function detailResponse(detail: object, request: Record<string, unknown>, max: number) {
+  const raw = Buffer.from(JSON.stringify(detail));
+  if (request.cursor == null && raw.length + bytes({ status: 200, body: {} }) - 2 <= max) return detail;
+  if (request.detail_pages !== true || raw.length > detailLimit) throw new WireError(413, "整场详情超过响应上限");
+  const cursor = request.cursor == null ? undefined : object(request.cursor);
+  if (request.cursor != null && (!cursor || typeof cursor.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(cursor.sha256))) {
+    throw new InputError("谈话详情游标无效");
+  }
+  // Reconstruct from a fresh, authorized snapshot on each read. A withdrawal,
+  // correction or regrouping must never join the old first page to a new tail.
+  const packed = deflateRawSync(raw, { level: 3 });
+  if (packed.length > detailLimit) throw new WireError(413, "整场详情超过响应上限");
+  const sha256 = createHash("sha256").update(packed).digest("hex");
+  if (cursor && cursor.sha256 !== sha256) throw new WireError(409, "谈话已更新，请重新读取");
+  const offset = cursor ? integer(cursor.offset, 1, packed.length - 1, "offset") : 0;
+  const page = { offset, total: packed.length, raw_bytes: raw.length, sha256, data: "" };
+  const room = max - bytes({ status: 200, body: { detail_page: page } });
+  if (room < 4) throw new WireError(413, "谈话详情分页空间不足");
+  page.data = packed.subarray(offset, offset + Math.floor(room / 4) * 3).toString("base64");
+  return { detail_page: page };
+}
 const text = (value: unknown) => typeof value === "string" ? value : undefined;
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : undefined;
 const encode = (data: unknown) => Buffer.from(JSON.stringify(data)).toString("base64url");
@@ -79,9 +106,10 @@ type StoredDay = { detail: ReviewDetail | null };
 
 // Keep the same privacy predicate for single reads and large batches. In particular, a
 // correction can withdraw an earlier version, even if that version itself was public.
-function visibilityLookup(sql: HubDB["db"]) {
-  return sql.prepare<[string], { id: string }>(`
-    SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value WHERE ${publicRecord}`);
+function visibilityLookup(hub: HubDB) {
+  return hub.db.prepare<[string], { id: string }>(`
+    SELECT r.id FROM json_each(?) ids CROSS JOIN records r ON r.id=ids.value
+    WHERE ${hub.frozen ? publicRecord : publicThreadInput}`);
 }
 
 function threadInputCounts(hub: HubDB) {
@@ -96,8 +124,8 @@ export class Projection {
   private inputCounts?: ReturnType<typeof threadInputCounts>;
   private readonly threadVisibility = new Map<string, Visibility>();
   private readonly projects = new Map<string, ReturnType<Projection["buildProjectData"]>>();
-  private readonly confirmedProjects = new Set<string>();
-  private readonly dayInputs = new Map<string, ReviewDetail | null>();
+  private readonly confirmedNames = new Map<string, string>();
+  private readonly days = new Map<string, StoredDay | null>();
 
   constructor(private readonly hub: HubDB, private readonly clock: number) {
     this.store = new DistillStore(hub);
@@ -105,9 +133,9 @@ export class Projection {
   }
 
   private checkVisibility(ids: string[]) {
-    const pending = ids.filter(id => !this.visibility.has(id));
+    const pending = [...new Set(ids)].filter(id => !this.visibility.has(id));
     if (!pending.length) return;
-    const read = this.visibleRecords ??= visibilityLookup(this.sql);
+    const read = this.visibleRecords ??= visibilityLookup(this.hub);
     const allowed = read.all(JSON.stringify(pending));
     for (const id of pending) this.visibility.set(id, false);
     for (const row of allowed) this.visibility.set(row.id, true);
@@ -173,15 +201,17 @@ export class Projection {
     return this.projects.get(id) ?? null;
   }
 
-  private projectReferenceVisible(id: string) {
-    if (this.projects.has(id)) return !!this.projects.get(id);
-    if (this.confirmedProjects.has(id)) return true;
-    // A confirmed project can always be referenced. Its brief and facts still need full visibility checks.
-    if (this.sql.prepare("SELECT 1 FROM projects WHERE id=? AND confirmed<>0").get(id)) {
-      this.confirmedProjects.add(id);
-      return true;
+  private projectName(id: string): string | null {
+    if (this.projects.has(id)) return this.projects.get(id)?.name ?? null;
+    const known = this.confirmedNames.get(id);
+    if (known !== undefined) return known;
+    // Only the confirmed name is independently shareable. Never put this shortcut in the full project cache.
+    const row = this.sql.prepare<[string], { name: string }>("SELECT name FROM projects WHERE id=? AND confirmed<>0").get(id);
+    if (row) {
+      this.confirmedNames.set(id, row.name);
+      return row.name;
     }
-    return !!this.projectData(id);
+    return this.projectData(id)?.name ?? null;
   }
 
   private buildProjectData(id: string) {
@@ -192,9 +222,13 @@ export class Projection {
     const facts = this.facts("project_id", id);
     if (access.length && access.every(value => value === "hidden") && !facts.length && !project.confirmed) return null;
     // Project text may have read both an unsafe thread summary and project-level facts.
-    const safe = access.length > 0 && access.every(value => value === "public") &&
-      this.sql.prepare<[string], { evidence: string }>("SELECT evidence FROM facts WHERE project_id=?")
-        .all(id).every(row => this.publicEvidence(JSON.parse(row.evidence) as string[]));
+    let safe = access.length > 0 && access.every(value => value === "public");
+    if (safe) {
+      const inputs = this.sql.prepare<[string], { evidence: string }>("SELECT evidence FROM facts WHERE project_id=?")
+        .all(id).map(row => JSON.parse(row.evidence) as string[]);
+      this.checkVisibility(inputs.flat());
+      safe = inputs.every(ids => this.publicEvidence(ids));
+    }
     const { name, confirmed, brief, salience, last_ms, needs_regen, updated_at } = project;
     const detail = safe && object(project.detail);
     return { id, name: safe || confirmed ? name : "项目", confirmed,
@@ -342,14 +376,14 @@ export class Projection {
     return result;
   }
 
-  private inputs(date: string) {
-    if (!this.dayInputs.has(date)) this.dayInputs.set(date, (this.store.day(date) as StoredDay | null)?.detail ?? null);
-    return this.dayInputs.get(date) ?? null;
+  private storedDay(date: string) {
+    if (!this.days.has(date)) this.days.set(date, this.store.day(date) as StoredDay | null);
+    return this.days.get(date) ?? null;
   }
 
   private dayItem(date: string, item: ReviewItem) {
     if (item.kind === "focus") return this.publicEvidence(item.record_ids);
-    return canShareTimelineItem(item, this.inputs(date), id => this.public(id));
+    return canShareTimelineItem(item, this.storedDay(date)?.detail ?? null, id => this.public(id));
   }
 
   segmentWriteOptions(date: string) {
@@ -365,7 +399,7 @@ export class Projection {
       ...(item.reading_group && { reading_group: item.reading_group }),
       ...(quiet && { quiet }), ...(kind && { kind }),
       apps: apps?.map(({ source, app, name }) => ({ source, app, ...(typeof name === "string" ? { name } : {}) })),
-      record_ids, devices: this.store.recordDevices(record_ids), project_id: project_id && this.projectReferenceVisible(project_id) ? project_id : null,
+      record_ids, devices: item.devices ?? this.store.recordDevices(record_ids), project_id: project_id && this.projectName(project_id) !== null ? project_id : null,
       ...(Array.isArray(active_intervals) ? { active_intervals: active_intervals.flatMap(interval =>
         typeof interval?.start === "string" && typeof interval.end === "string" ? [{ start: interval.start, end: interval.end }] : [],
       ) } : {}),
@@ -376,22 +410,33 @@ export class Projection {
   }
 
   private dayData(date: string, historicalDrafts: boolean) {
-    const row = this.store.dayView(date, { now: this.clock, historicalDrafts, focus: true });
+    const saved = this.storedDay(date);
+    const row = this.store.dayView(date, { now: this.clock, historicalDrafts, focus: true }, saved);
     if (!row) return null;
-    const original = this.inputs(date);
+    const original = saved?.detail ?? null;
     const visible = (row.detail?.items ?? []) as ReviewItem[];
+    const candidates = (row.drafts ?? []) as DraftItem[];
+    const omitted = (row.detail?.omitted_record_ids ?? []) as string[];
+    // Use the same per-request visibility cache for activity text, its inputs,
+    // drafts and the omitted-ID list. Unlisted evidence still gets checked by public().
+    this.checkVisibility([
+      ...visible.flatMap(item => [...(item.record_ids ?? []), ...(item.evidence ?? []).map(ref => ref.id)]),
+      ...candidates.flatMap(item => item.record_ids), ...omitted,
+      ...(original?.polished_segments?.flatMap(part => part.model_dependencies ?? part.dependencies) ?? original?.record_ids ?? []),
+    ]);
     const items = visible.filter(item => this.dayItem(date, item)).map(item => this.cleanItem(item));
-    const drafts = ((row.drafts ?? []) as DraftItem[]).filter(item => this.publicEvidence(item.record_ids)).map(item => this.cleanItem(item));
-    if (historicalDrafts && !drafts.length && !this.store.day(date)) return null;
+    const drafts = candidates.filter(item => this.publicEvidence(item.record_ids)).map(item => this.cleanItem(item));
+    const publicOmitted = omitted.filter(id => this.public(id));
+    if (historicalDrafts && !drafts.length && !saved) return null;
     const safe = shareableDayOverview(original, visible.length, items.length, id => this.public(id));
     const summary = safe ? row.detail?.summary ?? null : null;
     return { date, ...(row.day_start && row.day_end ? { day_start: row.day_start, day_end: row.day_end } : {}),
       brief: safe ? row.brief ?? null : null, detail: row.detail ? {
       summary, cutoff: row.detail.cutoff, items,
       ...(summary && row.detail.overview_closed ? { overview_closed: true } : {}),
-      omitted_count: ((row.detail.omitted_record_ids ?? []) as string[]).filter(id => this.public(id)).length,
+      omitted_count: publicOmitted.length,
       // 只下推公开记录的 ID（不含正文），查看端据此给详细档标“未入时间线”。
-      omitted_record_ids: ((row.detail.omitted_record_ids ?? []) as string[]).filter(id => this.public(id)),
+      omitted_record_ids: publicOmitted,
     } : null, needs_regen: row.needs_regen ?? 0, failed: !!row.failed, updated_at: row.updated_at ?? null,
     ...(row.drafts ? { drafts } : {}) };
   }
@@ -498,8 +543,7 @@ export class Projection {
     const rows = nowSummary(this.store, this.clock, id => this.threadAccess(id) === "public").detail.threads;
     const threads = rows.map(row => {
       const thread = this.store.thread(row.thread_id)!;
-      const project = thread.project_id ? this.projectData(thread.project_id) : null;
-      return { ...row, project: project?.name ?? null };
+      return { ...row, project: thread.project_id ? this.projectName(thread.project_id) : null };
     });
     const first = threads[0], local = currentNow(this.hub, this.clock);
     if (!first) {
@@ -559,7 +603,7 @@ export class Projection {
       if (row.kind === "day" && state?.projection_window_from && row.seq <= (state.projection_window_until ?? 0) &&
         row.entity_id < state.projection_window_from) { page.cursor = row.seq; continue; }
       const historicalDrafts = row.kind === "day" && row.op === "upsert" &&
-        historicalDraftDate(row.entity_id, this.clock) && !this.inputs(row.entity_id) && hasHistoricalDraftInput(this.sql, row.entity_id);
+        historicalDraftDate(row.entity_id, this.clock) && !this.storedDay(row.entity_id)?.detail && hasHistoricalDraftInput(this.sql, row.entity_id);
       if (historicalDrafts) {
         if (historicalDays === historicalLimit) {
           page.more = true;
@@ -571,8 +615,11 @@ export class Projection {
       const change: Change = { seq: row.seq, rev: row.rev, kind: row.kind, id: row.entity_id,
         op: data ? "upsert" : "delete", ...(data ? { data } : {}) };
       const budget = max - 1024; // Leave room for page and unsolicited delta envelopes.
-      if (data && bytes(change) + 1 > budget) this.compact(change, budget - 1);
-      const size = bytes(change) + 1;
+      let size = bytes(change) + 1;
+      if (data && size > budget) {
+        this.compact(change, budget - 1);
+        size = bytes(change) + 1;
+      }
       if (total + size > budget) { page.more = true; return page; }
       page.changes.push(change);
       page.cursor = row.seq;
@@ -647,7 +694,7 @@ export class Projection {
         for (const segment of history.segments) {
           const thread = segment.thread;
           if (thread && this.threadAccess(thread.id) !== "public") segment.thread = null;
-          else if (thread?.project_id) thread.project_name = this.projectData(thread.project_id)?.name ?? null;
+          else if (thread?.project_id) thread.project_name = this.projectName(thread.project_id);
         }
         const conversations = history.conversations.filter(group => this.publicEvidence(group.record_ids));
         result = { segments: history.segments, conversations };
@@ -655,11 +702,16 @@ export class Projection {
       }
       case "conversations.detail": {
         const id = recordID(body.record_id);
-        if (!includePrivate && !this.public(id)) throw new WireError(404, "内容不存在");
-        const detail = conversationDetail(this.hub, id, this.clock);
-        if (!includePrivate && !this.publicEvidence(detail.record_ids)) throw new WireError(404, "内容不存在");
-        result = detail;
-        break;
+        const detail = this.sql.transaction(() => {
+          if (!includePrivate && !this.public(id)) throw new WireError(404, "内容不存在");
+          const value = conversationDetail(this.hub, id, this.clock);
+          if (!includePrivate) {
+            this.checkVisibility(value.record_ids);
+            if (!this.publicEvidence(value.record_ids)) throw new WireError(404, "内容不存在");
+          }
+          return value;
+        })();
+        return detailResponse(detail, body, max);
       }
       case "timeline.query": {
         const params = parameters(body, ["project_id", "thread_id", "q", "before", "limit"]);
@@ -790,11 +842,12 @@ export class Projection {
       part = integer(decoded[3], 0, Number.MAX_SAFE_INTEGER, "cursor");
       offset = integer(decoded[4], 0, Number.MAX_SAFE_INTEGER, "cursor");
     }
+    this.checkVisibility(ids.slice(index));
     for (; index < ids.length; index++, part = 0, offset = 0) {
       const id = ids[index]!, record = this.hub.get(id);
       if (!record) { missing.push(id); continue; }
       const family = [id, ...record.corrections.map(entry => entry.id)];
-      if (!publicCorrectionsOnly) this.checkVisibility(family);
+      if (record.corrections.length) this.checkVisibility(family);
       const cacheable = !publicCorrectionsOnly && family.every(version => this.public(version));
       const versions = (includePrivate || this.public(id)) && corrections
         ? [record, ...record.corrections.filter(entry => !publicCorrectionsOnly || this.public(entry.id))]

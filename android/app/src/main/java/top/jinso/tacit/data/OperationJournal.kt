@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import top.jinso.tacit.core.optionalString
 import java.security.MessageDigest
+import java.util.PriorityQueue
 import java.util.UUID
 
 private const val RETENTION_MS = 30 * 86_400_000L
@@ -83,6 +84,13 @@ internal class OperationJournal(
     private val prior = state?.takeIf { it.optString("scope") == scope }
     private val traces = prior?.optJSONObject("traces") ?: JSONObject()
     private val events = prior?.optJSONArray("events").entries().toMutableList()
+    // Every Vault call advances the clock under the database lock. The lower bounds may be
+    // stale after an ack or a retry, but can only cause an early scan, never a late expiry.
+    private var oldestEvent = Long.MIN_VALUE
+    private var oldestTrace = Long.MIN_VALUE
+    private data class Completed(val key: String, val at: Long, val order: Long)
+    private val completed = PriorityQueue(compareBy<Completed> { it.at }.thenBy { it.order })
+    private var completionOrder = 0L
     private val captureStates = prior?.optJSONObject("captureStates") ?: JSONObject()
     private var frozenGap = prior?.optJSONObject("frozenGap")
     private var pendingGap = prior?.optJSONObject("pendingGap")
@@ -103,17 +111,35 @@ internal class OperationJournal(
     fun advance(at: Long) {
         now = at
         val cutoff = now - RETENTION_MS
-        removeEvents { it.getLong("at_ms") <= cutoff }
+        if (oldestEvent <= cutoff) {
+            oldestEvent = Long.MAX_VALUE
+            removeEvents {
+                val time = it.getLong("at_ms")
+                if (time > cutoff) oldestEvent = minOf(oldestEvent, time)
+                time <= cutoff
+            }
+        }
         for (control in captureStates.keys().asSequence().toList()) {
             if (captureStates.getJSONObject(control).getLong("at") <= now - CAPTURE_RESAMPLE_MS) {
                 captureStates.remove(control)
                 metadataChanged = true
             }
         }
-        for (key in traces.keys().asSequence().toList()) {
-            if (traces.getJSONObject(key).getLong("at") <= cutoff) {
-                traces.remove(key)
-                traceUpdates[key] = null
+        if (oldestTrace <= cutoff) {
+            oldestTrace = Long.MAX_VALUE
+            completed.clear()
+            val keys = traces.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val trace = traces.getJSONObject(key)
+                val time = trace.getLong("at")
+                if (time <= cutoff) {
+                    keys.remove()
+                    traceUpdates[key] = null
+                } else {
+                    oldestTrace = minOf(oldestTrace, time)
+                    if (trace.optBoolean("done")) completed.add(Completed(key, time, completionOrder++))
+                }
             }
         }
         if (frozenGap?.getLong("from_ms")?.let { it <= cutoff } == true) {
@@ -156,14 +182,13 @@ internal class OperationJournal(
         traces.optJSONObject(entry)?.let { return Trace(entry, it).takeUnless { it.payload.optBoolean("done") } }
         if (traces.length() >= traceLimit) {
             // Completed items are no longer selected by the business queues. Keep active retry identities.
-            val completed = traces.keys().asSequence().filter { traces.getJSONObject(it).optBoolean("done") }
-                .minByOrNull { traces.getJSONObject(it).getLong("at") }
-            if (completed == null) {
+            val evicted = completed.poll()
+            if (evicted == null) {
                 if (reportOverflow) dropped(2)
                 return null
             }
-            traces.remove(completed)
-            traceUpdates[completed] = null
+            traces.remove(evicted.key)
+            traceUpdates[evicted.key] = null
         }
         val trace = Trace(entry, JSONObject().put("key", token()).put("seq", 0).put("attempt", 0))
         traces.put(entry, trace.payload)
@@ -182,7 +207,11 @@ internal class OperationJournal(
     ): Int {
         val seq = trace.payload.getInt("seq") + 1
         trace.payload.put("seq", seq).put("at", now)
-        if (phase == "result") trace.payload.put("done", true)
+        oldestTrace = minOf(oldestTrace, now)
+        if (phase == "result") {
+            trace.payload.put("done", true)
+            completed.add(Completed(trace.key, now, completionOrder++))
+        }
         traceUpdates[trace.key] = trace.payload
         enqueue(op, trace.payload.getString("key"), seq, at, phase, outcome, attrs)
         return seq
@@ -198,6 +227,7 @@ internal class OperationJournal(
         val event = JSONObject().put("trace_key", trace).put("operation", op.wire)
             .put("seq", seq).put("at_ms", at).put("phase", phase).put("outcome", outcome).put("attrs", attrs)
         events += event
+        oldestEvent = minOf(oldestEvent, at)
         eventUpdates[event.eventKey()] = event
         return true
     }
@@ -331,8 +361,15 @@ internal class OperationJournal(
 
     fun acknowledge(batch: OperationBatch, accepted: Long, gaps: Long) {
         if (!batch.matchesReceipt(accepted, gaps)) return
-        val keys = batch.events.map { it.eventKey() }.toSet()
-        removeEvents { it.eventKey() in keys }
+        val keys = batch.events.map { it.eventKey() }
+        if (keys.size <= events.size && keys.indices.all { events[it].eventKey() == keys[it] }) {
+            keys.forEach { eventUpdates[it] = null }
+            events.subList(0, keys.size).clear()
+        } else {
+            // Older receipts may overlap an expired or already acknowledged prefix.
+            val acknowledged = keys.toSet()
+            removeEvents { it.eventKey() in acknowledged }
+        }
         if (batch.gaps.any { it.getString("id") == frozenGap?.optionalString("id") }) {
             frozenGap = null
             metadataChanged = true

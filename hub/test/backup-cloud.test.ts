@@ -5,6 +5,7 @@ import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import audioPack from "../../schema/fixtures/audio-pack.json";
 import mediaStatus from "../../schema/fixtures/backup-media.json";
 import backupScopes from "../../schema/fixtures/backup-scopes.json";
 import cases from "../../schema/fixtures/cloud-backup.json";
@@ -644,6 +645,38 @@ for (const provider of ["folder", "s3", "webdav"]) test.skipIf(offline && provid
       await extract(latest);
     } finally { remote?.close(); src.close(); dst.close(); rmSync(temp, { recursive: true, force: true }); }
   }, 45_000);
+
+test("Mac audio packs preserve portable AAC and reject damaged packs even with a leftover loose file", async () => {
+  const src = desktop(), dst = desktop(), temp = mkdtempSync(join(tmpdir(), "tacit-packed-test-"));
+  try {
+    const { id, name, testKeyByte, audio, pack } = audioPack;
+    const key = Buffer.alloc(32, testKeyByte), date = "2026-11-08";
+    const path = join("audio", date, id), dir = join(src.dir, path);
+    mkdirSync(dir, { recursive: true });
+    const times = { t_start: date + "T10:00:00+08:00", t_end: date + "T10:01:00+08:00" };
+    const meta = { ...times, id, status: "done", segments: [{ ...times, file: name, track: "mic" }] };
+    writeFileSync(join(dir, "meta.json"), JSON.stringify(meta));
+    const data = Buffer.from(pack, "base64"), archive = join(dir, "audio.pack");
+    writeFileSync(archive, data);
+    const save = () => saveMedia(src, key, temp, "audio");
+    expect((await save()).media.recordings).toBe(1);
+    const point = (await dst.call("points", undefined, ["--bundle", temp]))[0].id;
+    const result = await dst.call("export-media", undefined,
+      ["--bundle", temp, "--point", point, "--key-stdin", "--output", temp], undefined, src.key);
+    const folder = join(result.folder, path);
+    expect(readdirSync(folder).sort()).toEqual(["meta.json", "mic-0001.aac"]);
+    expect(readFileSync(join(folder, "mic-0001.aac")).toString("base64")).toBe(audio);
+    writeFileSync(join(dir, name), data.subarray(0, 28 + Buffer.from(audio, "base64").length));
+    for (const i of [0, data.length - 5, data.length - 1]) {
+      const bad = Buffer.from(data);
+      bad[i] = bad[i]! ^ 1;
+      writeFileSync(archive, bad);
+      await expect(save()).rejects.toThrow();
+    }
+    rmSync(archive);
+    expect((await save()).written_bytes).toBe(0);
+  } finally { src.close(); dst.close(); rmSync(temp, { recursive: true, force: true }); }
+}, 45_000);
 
 test("completed Mac cuts export only the retained float samples, with silence for the deleted span", async () => {
   const src = desktop(), dst = desktop(), temp = mkdtempSync(join(tmpdir(), "tacit-cut-export-"));

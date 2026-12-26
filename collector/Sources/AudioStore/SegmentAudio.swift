@@ -13,6 +13,15 @@ struct CutDisk {
   let directory: URL
   let key: SymmetricKey
   var checkpoint: (String) throws -> Void = { _ in }
+  var volumeSpace: (URL) throws -> (bytes: Int64, block: Int64) = { directory in
+    // URL resource values can keep the pre-unpack capacity for this URL.
+    var volume = statfs()
+    guard statfs(directory.path, &volume) == 0, volume.f_bsize > 0,
+          let blocks = Int64(exactly: volume.f_bavail), blocks >= 0,
+          blocks <= Int64.max / Int64(volume.f_bsize) else { throw SegmentCutError.insufficientSpace }
+    let block = Int64(volume.f_bsize)
+    return (blocks * block, block)
+  }
   var id: String { directory.lastPathComponent }
 
   static func digest(_ data: Data) -> Data { Data(SHA256.hash(data: data)) }
@@ -64,9 +73,9 @@ struct CutDisk {
 
   // Only one writer under the recording lock. A crash can leave at most this
   // one unpublished ciphertext in each directory. Never follow a prior link.
-  func publish(_ data: Data, to url: URL) throws {
+  func publish(_ data: Data, to url: URL, temporary: URL? = nil, verify: ((URL) throws -> Void)? = nil) throws {
     let dir = url.deletingLastPathComponent()
-    let temp = dir.appendingPathComponent(".cut-write")
+    let temp = temporary ?? dir.appendingPathComponent(".cut-write")
     if try exists(temp) { try FileManager.default.removeItem(at: temp) }
     let fd = Darwin.open(temp.path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
     guard fd >= 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
@@ -77,6 +86,7 @@ struct CutDisk {
     if fcntl(fd, F_FULLFSYNC) != 0 { try handle.synchronize() }
     try checkpoint("afterFileSync")
     try handle.close()
+    try verify?(temp)
     try checkpoint("beforeRename")
     guard rename(temp.path, url.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
     try checkpoint("afterRename")
@@ -134,7 +144,7 @@ extension AudioStore {
 
   func timing(_ file: String, on disk: CutDisk) throws -> CutTiming {
     try validateFile(file)
-    guard let data = try? disk.bytes(disk.directory.appendingPathComponent(file + ".timing")),
+    guard let data = try? originalBytes(file + ".timing", on: disk),
           let info = try? JSONDecoder().decode(CutTiming.self, from: disk.openBox(data, "timing/" + file)),
           info.configuration == AudioCodec.configuration, info.leading == AudioCodec.measuredPriming,
           info.startUs < info.endUs, info.input > 0 else { throw SegmentCutError.needsReview }

@@ -35,6 +35,41 @@ function talk(start: string, end: string, body: string, extra: Partial<RecordV1>
 }
 const long = (who: string, clock: string) => `[${clock}] ${who}：${"这一段在说样品准备和入库顺序的事情，内容足够长。".repeat(11)}`;
 
+test("a legacy compact offset keeps an earlier private span in the same scene", () => {
+  const first = talk("17:00:00", "17:45:00", "合成录音甲", {
+    t_end: "2026-11-11T16:45:00+0800", sensitivity: "private",
+  });
+  const last = talk("17:50:00", "17:51:00", "合成录音乙");
+  expect(ctx.db.ingest([first, last]).accepted).toBe(2);
+  for (const { t_start } of [last, first]) {
+    const time = Date.parse(t_start);
+    expect(conversationsIn(ctx.db, time, time, "mac")).toMatchObject([
+      { id: first.id, record_ids: [first.id, last.id], private: true },
+    ]);
+  }
+});
+
+test("a long scene has the same members from either end, including an earlier span across a quiet interval", () => {
+  const { db } = ctx;
+  const start = Date.parse(at("00:10:00"));
+  const stamp = (minutes: number) => new Date(start + minutes * MIN).toISOString();
+  const row = (begin: number, end: number, extra: Partial<RecordV1> = {}) =>
+    talk("00:10:00", "00:11:00", "[00:10:00] 我：清点合成样品。", {
+      source_ref: `test-${begin}`, t_start: stamp(begin), t_end: stamp(end), ...extra,
+    });
+  const group = [row(0, 305), row(315, 320), row(321, 490), row(500, 600), row(610, 612, { sensitivity: "private" })];
+  const meeting = row(613, 630, { context: { app: "example.meeting" } });
+  const unrelated = [row(-20, -11), meeting, row(631, 635), row(200, 201, { device: "mac-other" })];
+  expect(db.ingest([...group, ...unrelated]).accepted).toBe(group.length + unrelated.length);
+  for (const minutes of [0, 300, 310, 315, 480, 605, 611]) {
+    const time = start + minutes * MIN;
+    const groups = conversationsIn(db, time, time, "mac");
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ id: group[0]!.id, record_ids: group.map(r => r.id), private: true });
+  }
+  expect(conversationsIn(db, start + 614 * MIN, start + 614 * MIN, "mac")[0]?.record_ids).toEqual([meeting.id]);
+});
+
 // 用户报告：一场会议被静音切成五条记录，开会和会后聊天又混在一起。
 test("一场对话按会议软件和间隔合并，开会和不开会的不连在一起", () => {
   const row = (id: string, s: string, e: string, app: string | null) => ({ id, start_ms: Date.parse(at(s)), end_ms: Date.parse(at(e)), app, private: false });

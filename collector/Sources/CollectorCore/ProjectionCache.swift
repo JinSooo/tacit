@@ -406,6 +406,8 @@ public final class ProjectionCache: @unchecked Sendable {
   private let lock = NSLock()
   private var db: OpaquePointer?
   private var cachedKey: SymmetricKey?
+  // A lower bound only. Nothing about a thread's status or date is added to the on-disk schema.
+  private var archiveScan: (dataVersion: Int64, oldest: Date)?
   private var retired = false
   private var syncScope: String?
   private var syncFence: UInt64 = 0
@@ -770,16 +772,22 @@ public final class ProjectionCache: @unchecked Sendable {
 
       // 2. `thread` 保留全部 active / paused，以及近 archivedThreadRetentionDays 天更新的 archived。
       let archivedCutoff = referenceDate.addingTimeInterval(-Double(policy.archivedThreadRetentionDays) * 86_400)
-      let expiredThreadIDs = try findExpiredArchivedThreadsLocked(handle, key: key, cutoff: archivedCutoff)
 
       var expiredDaysDeleted = 0
       var expiredThreadsDeleted = 0
+      var scanned: (dataVersion: Int64, oldest: Date)?
       try transactionLocked(handle) {
         expiredDaysDeleted = try deleteDaysBeforeLocked(handle, cutoffKey: dayCutoffKey)
-        for threadID in expiredThreadIDs {
+        // data_version observes other connections. Local upserts lower the bound as they arrive.
+        let version = try readPragmaIntLocked(handle, name: "data_version")
+        if let archiveScan, archiveScan.dataVersion == version, archiveScan.oldest >= archivedCutoff { return }
+        let threads = try findExpiredArchivedThreadsLocked(handle, key: key, cutoff: archivedCutoff)
+        for threadID in threads.expired {
           expiredThreadsDeleted += try deleteEntityLocked(handle, kind: .thread, id: threadID)
         }
+        scanned = (version, threads.oldest)
       }
+      if let scanned { archiveScan = scanned } // Advance the bound only after COMMIT.
       if expiredDaysDeleted > 0 || expiredThreadsDeleted > 0 {
         try execLocked(handle, "PRAGMA incremental_vacuum;")
       }
@@ -1026,6 +1034,7 @@ public final class ProjectionCache: @unchecked Sendable {
   }
 
   private func closeLocked() {
+    archiveScan = nil
     if let db {
       sqlite3_close(db)
       self.db = nil
@@ -1113,6 +1122,12 @@ public final class ProjectionCache: @unchecked Sendable {
             continue
           }
           let plaintext = try encoder.encode(dataObj)
+          if entityKind == .thread, let scan = archiveScan,
+             let date = (try? JSONDecoder().decode(ThreadRetentionProbe.self, from: plaintext))?.archivedAt,
+             date < scan.oldest {
+            // Replacing or deleting the oldest row can only cause an extra scan. So can a rollback.
+            archiveScan = (scan.dataVersion, date)
+          }
           let ciphertext = try ProjectionCacheCrypto.seal(
             plaintext,
             kind: entityKind,
@@ -1160,6 +1175,7 @@ public final class ProjectionCache: @unchecked Sendable {
   }
 
   private func clearAllEntitiesLocked(_ handle: OpaquePointer, newEpoch: Int64, hubID: String?) throws {
+    archiveScan = nil
     try transactionLocked(handle) {
       try execLocked(handle, "DELETE FROM projection_entities;")
       try removeHistoryLocked(handle)
@@ -1247,19 +1263,26 @@ public final class ProjectionCache: @unchecked Sendable {
     let status: String?
     let updated_at: String?
     let last_ms: Int64?
+
+    var archivedAt: Date? {
+      guard status == "archived" else { return nil }
+      if let raw = updated_at, let parsed = DeviceProtocol.parseRFC3339(raw) { return parsed }
+      return last_ms.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
+    }
   }
 
   private func findExpiredArchivedThreadsLocked(
     _ handle: OpaquePointer,
     key: SymmetricKey,
     cutoff: Date
-  ) throws -> [String] {
+  ) throws -> (expired: [String], oldest: Date) {
     let sql = "SELECT entity_id, payload FROM projection_entities WHERE kind = 'thread';"
     var stmt: OpaquePointer?
     try check(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), handle: handle)
     defer { sqlite3_finalize(stmt) }
     let decoder = JSONDecoder()
     var expired: [String] = []
+    var oldest = Date.distantFuture
     while true {
       let step = sqlite3_step(stmt)
       if step == SQLITE_DONE { break }
@@ -1268,22 +1291,11 @@ public final class ProjectionCache: @unchecked Sendable {
       let blob = readBlob(stmt, column: 1)
       guard let plaintext = try? ProjectionCacheCrypto.open(blob, kind: .thread, entityID: id, using: key),
             let probe = try? decoder.decode(ThreadRetentionProbe.self, from: plaintext),
-            probe.status == "archived" else {
-        continue
-      }
-      let updatedAt: Date?
-      if let raw = probe.updated_at, let parsed = DeviceProtocol.parseRFC3339(raw) {
-        updatedAt = parsed
-      } else if let lastMs = probe.last_ms {
-        updatedAt = Date(timeIntervalSince1970: Double(lastMs) / 1000.0)
-      } else {
-        updatedAt = nil
-      }
-      if let updatedAt, updatedAt < cutoff {
-        expired.append(id)
-      }
+            let updatedAt = probe.archivedAt else { continue }
+      if updatedAt < cutoff { expired.append(id) }
+      else { oldest = min(oldest, updatedAt) }
     }
-    return expired
+    return (expired, oldest)
   }
 
   private func readCursorLocked(_ handle: OpaquePointer) throws -> ProjectionCursor {
@@ -1405,7 +1417,9 @@ extension ProjectionCache {
   package func historyRequest() throws -> DeviceJSON {
     try lock.withLock {
       let db = try openDatabaseLocked()
-      var request: [String: DeviceJSON] = ["since": .int(Int64(try readMetaLocked(db, key: "history_seq") ?? "") ?? 0)]
+      // Use the existing direct-link page capacity. The hub still enforces its byte budget after withdrawals.
+      var request: [String: DeviceJSON] = ["since": .int(Int64(try readMetaLocked(db, key: "history_seq") ?? "") ?? 0),
+                                           "limit": .int(500)]
       if let cursor = try readMetaLocked(db, key: "history_cursor"), !cursor.isEmpty { request["cursor"] = .string(cursor) }
       return .object(request)
     }

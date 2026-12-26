@@ -1561,18 +1561,14 @@ impl RelayBackoff {
 }
 
 fn is_live_record_read(op: &str) -> bool {
-    matches!(op, "records.quote" | "records.agent-reads" | "decision.history" | "decision.history.get"
+    matches!(op, "records.quote" | "records.agent-reads" | "decision.history" | "decision.history.get" | "conversations.detail"
         | "quote-marks.list" | "quote-marks.get" | "quote-marks.selection"
         | "diagnostic.case.get" | "operations.list" | "operations.trace" | "conversation.relisten.members")
 }
 
 // Keep mailbox reads public and give a live read its own nonce after a direct attempt.
 fn prepare_relay_read(request: &mut RequestPlaintext, direct_attempted: bool) -> bool {
-    if direct_attempted && is_live_record_read(&request.op) {
-        request.nonce = random_nonce_base64url();
-        return true;
-    }
-    if !matches!(
+    let private_capable = matches!(
         request.op.as_str(),
         "records.get"
             | "records.list"
@@ -1581,15 +1577,13 @@ fn prepare_relay_read(request: &mut RequestPlaintext, direct_attempted: bool) ->
             | "conversations.detail"
             | "timeline.locate"
             | "days.active"
-    ) {
-        return false;
-    }
-    if request
+    );
+    let made_public = private_capable && request
         .body
         .as_object_mut()
         .and_then(|body| body.remove("include_private"))
-        .is_none()
-    {
+        .is_some();
+    if !made_public && !(direct_attempted && is_live_record_read(&request.op)) {
         return false;
     }
     request.nonce = random_nonce_base64url();
@@ -1848,7 +1842,7 @@ mod tests {
     #[test]
     fn live_reads_start_a_fresh_request_when_switching_channels() {
         for op in [
-            "decision.history", "decision.history.get", "records.quote", "records.agent-reads",
+            "decision.history", "decision.history.get", "records.quote", "records.agent-reads", "conversations.detail",
             "diagnostic.case.get", "operations.list", "operations.trace",
         ] {
             let body = json!({ "thread_id": "garden" });
@@ -1863,6 +1857,20 @@ mod tests {
             assert_eq!(request.body, body);
             assert_ne!(request.nonce, "direct");
         }
+    }
+
+    #[test]
+    fn a_detail_continuation_reseals_the_public_cursor_on_fallback() {
+        let cursor = json!({"offset":512, "sha256":"c".repeat(64)});
+        let mut request = RequestPlaintext {
+            op: "conversations.detail".into(),
+            ts: Utc::now().to_rfc3339(),
+            nonce: "direct".into(),
+            body: json!({"record_id":"sample", "include_private":true,"detail_pages":true,"cursor":cursor}),
+        };
+        assert!(prepare_relay_read(&mut request, true));
+        assert_ne!(request.nonce, "direct");
+        assert_eq!(request.body, json!({"record_id":"sample","detail_pages":true,"cursor":cursor}));
     }
 
     #[test]

@@ -942,7 +942,7 @@ class RelaySyncTest {
         suspend fun sync() = syncSummaryOperations(connection, JSONObject().put("from", 0).put("to", now), send, relay,
             saveLimit = { savedConnection = JSONObject(connection.toString()) },
             receiveSummaries = { assertEquals(0, it.getJSONArray("conversations").length()) },
-            uploadSummaries = ::upload,
+            uploadSummaries = { _, request -> upload(request) },
         )
 
         suspend fun upload(request: suspend (String, JSONObject) -> JSONObject) {

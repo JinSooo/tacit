@@ -15,6 +15,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.core.ParticipantAlias
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.decodeConversationSummary
 import java.io.File
@@ -31,8 +32,52 @@ import java.util.concurrent.atomic.AtomicInteger
 class PhoneSummariesTest {
     private val chinese = TestStrings(AppLang.ZH)
     private val minute = 60_000L
+
+    @Test fun longScenePreservesEveryMemberAndLatePrivacyWhenLoadedBackwards() {
+        val fixture = JSONObject(File("../../schema/fixtures/device-local-conversation.json").readText()).getJSONObject("longConversation")
+        val size = fixture.getInt("roots")
+        val interval = fixture.getLong("intervalMs")
+        val records = List(size) { index ->
+            val start = index * interval
+            SummaryRecording("paper-$index", start, start + interval, null, index == size - 1)
+        }
+        val after = SummaryRecording("next", size * interval + 11 * minute, null, null, false)
+        val groups = groupConversations((records + after).asReversed())
+        assertEquals(2, groups.size)
+        assertEquals(records.map { it.id }, groups[0].recordIds)
+        assertEquals(size * interval, groups[0].end)
+        assertTrue(groups[0].private)
+        assertFalse(groups[1].private)
+    }
     private fun record(id: String, start: Long, end: Long?, sensitivity: String = "normal") =
         HistoryRecord(id, "android.audio", "对话记录", "", start * minute, end?.let { it * minute }, null, sensitivity, null, 0)
+
+    @Test fun longSceneRendersOnceAndKeepsEditedNamedAndRedactedLinesInOriginalOrder() {
+        val sample = JSONObject(File("../../schema/fixtures/device-local-conversation.json").readText()).getJSONObject("longConversation")
+        val rows = List(sample.getInt("roots")) { i ->
+            val r = record("r-$i", i.toLong(), null).copy(body = "[10:00:00] 对方 1：第${i}次试验。")
+            val edit = if (i == 1) r.copy(id = "edit", body = "改用薄纸。") else null
+            val names = if (i == 2) mapOf("1" to ParticipantAlias("1", "小舟", "rev")) else emptyMap()
+            SummaryTranscript(r, edit, names)
+        }
+        var renders = 0
+        val turns = summaryGroupTurns(rows) { originals ->
+            renders++
+            assertEquals(rows.size - 2, originals.size)
+            assertFalse("r-1" in originals || "r-2" in originals)
+            originals.mapValues { (id, body) ->
+                if (id == "r-3") "小青：未脱敏内容。" else body.replace("对方 1", "小青")
+            }
+        }
+        assertEquals(1, renders)
+        assertEquals(rows.map { it.record.id }, turns.map { it.lines.single().source!!.recordId })
+        assertEquals("小青", turns.first().speaker)
+        assertEquals("改用薄纸。", turns[1].lines.single().text)
+        assertEquals(ConversationPointSource("r-1", "edit", 0), turns[1].lines.single().source)
+        assertEquals("小舟", turns[2].speaker)
+        assertEquals("第3次试验。", turns[3].lines.single().text)
+        summaryGroupTurns(rows.subList(1, 3)) { error("No audio lookups for edited or named lines") }
+    }
 
     private fun reply(summary: String): Pair<Int, String> {
         val content = JSONObject().put("title", "展柜盘点").put("summary", summary).put("points", JSONArray())
@@ -66,7 +111,8 @@ class PhoneSummariesTest {
 
     @Test fun groupsLikeTheHub() {
         // Joined while the next starts within 10 minutes of the latest end; one private record makes the whole one private.
-        val groups = groupConversations(listOf(record("C", 25, 26, "private"), record("A", 0, 5), record("B", 15, 20), record("D", 40, null)))
+        val groups = groupConversations(listOf(record("C", 25, 26, "private"), record("A", 0, 5), record("B", 15, 20), record("D", 40, null))
+            .map { SummaryRecording(it.id, it.start, it.end, it.app, it.sensitivity == "private") })
         assertEquals(listOf(listOf("A", "B", "C"), listOf("D")), groups.map { it.recordIds })
         assertEquals(listOf(true, false), groups.map { it.private })
         assertEquals(26 * minute, groups[0].end)

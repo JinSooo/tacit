@@ -73,62 +73,106 @@ struct OfflineHistory {
     owner: String,
     since: u64,
     next: Option<String>,
-    rows: HashMap<String, Value>,
+    rows: HashMap<String, HistoryRecord>,
     #[serde(default)]
     withdrawn: HashSet<String>,
+    #[serde(skip)]
+    pending_checkpoint: bool,
+}
+
+// History dominates the cache. Keep the same v1 JSON object on disk without
+// retaining a JSON map and eleven separately allocated keys for every record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct HistoryRecord {
+    id: Box<str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version_id: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<Box<str>>,
+    source: Box<str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<Box<str>>,
+    t_start: HistoryTime,
+    // Older pages omitted t_end, while an event can have an explicit null.
+    #[serde(default, deserialize_with = "present_end", skip_serializing_if = "Option::is_none")]
+    t_end: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<Box<str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body_expired: Option<bool>,
+    sensitivity: Box<str>,
+}
+
+fn present_end<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+struct HistoryTime {
+    text: Box<str>,
+    #[serde(skip)]
+    millis: Option<i64>,
+}
+
+impl<'de> Deserialize<'de> for HistoryTime {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = Box::<str>::deserialize(deserializer)?;
+        let millis = DateTime::parse_from_rfc3339(&text).ok().map(|t| t.timestamp_millis());
+        Ok(Self { text, millis })
+    }
 }
 
 impl OfflineHistory {
     fn request(&self) -> Value {
-        let mut body = json!({ "since": self.since });
+        // The cursor is saved with its records. After a crash only the last
+        // uncheckpointed additions can be replayed.
+        let mut body = json!({ "since": self.since, "limit": 500 });
         if let Some(cursor) = &self.next { body["cursor"] = json!(cursor); }
         body
     }
 
-    fn visible(mut row: Value) -> Option<Value> {
+    fn visible(row: &Value) -> Option<HistoryRecord> {
         if row["sensitivity"] != "normal" || row["redacted_private"] == true { return None; }
-        let source = row["source"].as_str()?;
-        let skeleton = source.ends_with(".screen") || source.ends_with(".browser") || row["body_expired"] == true;
-        row["id"].as_str()?;
-        row["t_start"].as_str()?;
-        row.as_object_mut()?.retain(|k, _| matches!(k.as_str(),
-            "id" | "version_id" | "device" | "source" | "kind" | "t_start" | "t_end" |
-            "title" | "body" | "body_expired" | "sensitivity"));
-        if skeleton {
-            row.as_object_mut()?.remove("body");
-            row["body_expired"] = json!(true);
+        let mut row = HistoryRecord::deserialize(row).ok()?;
+        if row.source.ends_with(".screen") || row.source.ends_with(".browser") || row.body_expired == Some(true) {
+            row.body = None;
+            row.body_expired = Some(true);
         }
         Some(row)
     }
 
-    fn apply(&mut self, page: &Value) -> Result<(), DeviceError> {
+    fn apply(&mut self, page: &Value) -> Result<bool, DeviceError> {
         let through = page["through"].as_u64().filter(|&v| v >= self.since).ok_or(DeviceError::Protocol)?;
         let rows = page["records"].as_array().ok_or(DeviceError::Protocol)?;
         self.next = page["next_cursor"].as_str().map(str::to_owned);
         if self.next.is_none() { self.since = through; }
-        for row in rows.iter().cloned().filter_map(Self::visible) {
-            self.rows.insert(row["id"].as_str().unwrap().to_owned(), row);
+        let mut replaced = false;
+        for row in rows.iter().filter_map(Self::visible) {
+            replaced |= self.rows.insert(row.id.to_string(), row).is_some();
         }
-        Ok(())
+        Ok(replaced)
     }
 
     fn read<'a>(&self, op: &str, params: &Value, pending: Vec<Value>, synced: impl IntoIterator<Item = &'a Value>) -> Option<Value> {
-        use chrono::DateTime;
         let instant = |v: &Value| DateTime::parse_from_rfc3339(v.as_str()?).ok().map(|t| t.timestamp_millis());
         let mut rows = HashMap::new();
-        for row in pending.into_iter().filter_map(Self::visible) {
-            let id = row["id"].as_str()?;
-            if !self.withdrawn.contains(id) { rows.insert(id.to_owned(), row); }
+        for row in pending.iter().filter_map(Self::visible) {
+            if !self.withdrawn.contains(row.id.as_ref()) { rows.insert(row.id.to_string(), row); }
         }
+        drop(pending);
         let synced: HashMap<_, _> = synced.into_iter().filter_map(|row| {
             let id = row["id"].as_str()?;
             (!self.withdrawn.contains(id) && !self.rows.contains_key(id) && !rows.contains_key(id))
                 .then_some((id, row))
         }).collect();
-        if op == "records.get" {
-            let id = params["id"].as_str()?;
-            return self.rows.get(id).or_else(|| rows.get(id)).or_else(|| synced.get(id).copied()).cloned();
-        }
+        let get = |id: &str| match self.rows.get(id).or_else(|| rows.get(id)) {
+            Some(row) => serde_json::to_value(row).ok(),
+            None => synced.get(id).copied().cloned(),
+        };
+        if op == "records.get" { return get(params["id"].as_str()?); }
         let q = params["q"].as_str().unwrap_or("").to_lowercase();
         let terms: Vec<_> = q.split_whitespace().collect();
         let (from, to) = (instant(&params["from"]), instant(&params["to"]));
@@ -141,38 +185,40 @@ impl OfflineHistory {
         };
         let mut boundary = None;
         let local = self.rows.iter().chain(rows.iter().filter(|(id, _)| !self.rows.contains_key(*id)));
-        for (id, row) in local.map(|(id, row)| (id.as_str(), row)).chain(synced) {
-            if ["device", "source"].iter().any(|&k| !params[k].is_null() && params[k] != row[k]) { continue; }
-            // Date filters prune the text scan. Unbounded searches only parse timestamps of hits.
-            let date = if from.is_some() || to.is_some() {
-                let Some(t) = instant(&row["t_start"]) else { continue };
-                if from.is_some_and(|start| t < start) || to.is_some_and(|end| t > end) { continue; }
-                Some(t)
-            } else { None };
+        let local = local.map(|(id, r)| (id.as_str(), r.t_start.millis, r.device.as_deref(), Some(r.source.as_ref()),
+            r.title.as_deref(), r.body.as_deref()));
+        let copies = synced.iter().map(|(&id, r)| (id, instant(&r["t_start"]), r["device"].as_str(), r["source"].as_str(),
+            r["title"].as_str(), r["body"].as_str()));
+        let filter = |key: &str| if params[key].is_null() { Some(None) } else { params[key].as_str().map(Some) };
+        let device_filter = filter("device")?;
+        let source_filter = filter("source")?;
+        for (id, date, device, source, title, body) in local.chain(copies) {
+            let Some(t) = date else { continue };
+            if device_filter.is_some() && device_filter != device || source_filter.is_some() && source_filter != source
+                || from.is_some_and(|start| t < start) || to.is_some_and(|end| t > end) { continue; }
             if !terms.is_empty() {
-                let title = row["title"].as_str().unwrap_or("").to_lowercase();
-                let body = std::cell::OnceCell::new();
+                let title = title.unwrap_or("").to_lowercase();
+                let text = std::cell::OnceCell::new();
                 if !terms.iter().all(|&term| title.contains(term) ||
-                    body.get_or_init(|| row["body"].as_str().unwrap_or("").to_lowercase()).contains(term)) {
+                    text.get_or_init(|| body.unwrap_or("").to_lowercase()).contains(term)) {
                     continue;
                 }
             }
-            let Some(t) = date.or_else(|| instant(&row["t_start"])) else { continue };
             if sources_only {
-                if let Some(source) = row["source"].as_str() { sources.insert(source); }
+                if let Some(source) = source { sources.insert(source); }
                 continue;
             }
             if after == Some(id) { boundary = Some((t, id)); }
-            matches.push((t, id, row));
+            matches.push((t, id));
         }
         if sources_only { return Some(json!({ "sources": sources })); }
         if after.is_some() {
             let last = boundary?;
-            matches.retain(|&(t, id, _)| (t, id) < last);
+            matches.retain(|&hit| hit < last);
         }
         // Keep the next page only. Identical timestamps are ordered by ID across pages.
         let limit = params["limit"].as_u64().unwrap_or(200).clamp(1, 500) as usize;
-        let order = |a: &(i64, &str, &Value), b: &(i64, &str, &Value)| (b.0, b.1).cmp(&(a.0, a.1));
+        let order = |a: &(i64, &str), b: &(i64, &str)| b.cmp(a);
         let more = matches.len() > limit;
         if more {
             matches.select_nth_unstable_by(limit, order);
@@ -180,8 +226,10 @@ impl OfflineHistory {
         }
         matches.sort_unstable_by(order);
         let next = more.then(|| format!("offline.{}", matches[limit - 1].1));
-        let records: Vec<_> = matches.into_iter().map(|(_, _, row)| row).collect();
-        Some(json!({ "records": records, "next_cursor": next, "offline": true }))
+        let records = matches.into_iter().map(|(_, id)| get(id)).collect::<Option<Vec<_>>>()?;
+        let mut page = json!({ "next_cursor": next, "offline": true });
+        page["records"] = Value::Array(records);
+        Some(page)
     }
 }
 
@@ -280,8 +328,9 @@ impl ProjectionCache {
         let state = self.state.read().await;
         if state.retired || state.history.owner != owner || state.history.withdrawn.contains(id) { return None; }
         if !state.sync_text.knows(id) { return None; }
-        state.history.rows.get(id).or_else(|| state.sync_text.rows(chrono::Utc::now().timestamp_millis())
-            .find(|row| row["id"] == id)).cloned()
+        if let Some(row) = state.history.rows.get(id) { return serde_json::to_value(row).ok(); }
+        let copy = state.sync_text.rows(chrono::Utc::now().timestamp_millis()).find(|row| row["id"] == id);
+        copy.cloned()
     }
 
     pub(super) async fn configure_sync(&self, scope: Option<[u8; 32]>) {
@@ -397,6 +446,7 @@ impl ProjectionCache {
         let has_data = state.epoch > 0 || state.cursor > 0 || state.sync_text.has_state();
         let saved = has_data && save_snapshot(&self.cache_path, self.cipher.as_ref(), state).is_ok();
         let done = saved || discard(&self.cache_path);
+        state.history.pending_checkpoint = false;
         self.unsaved.store(!done, Ordering::SeqCst);
         if state.pending_ack.is_some() {
             state.pending_ack = Some(if saved { PendingAck::Saved } else { PendingAck::NeedsSave });
@@ -404,9 +454,23 @@ impl ProjectionCache {
         saved
     }
 
-    /// Discard in-flight writes from a runtime that no longer owns this cache file.
-    pub async fn retire(&self) {
-        self.state.write().await.retired = true;
+    /// Only new rows and their history cursor are pending here. Unlike a
+    /// withdrawal, a failed append may safely replay from the old file. Keep
+    /// that file: it also hides withdrawn records still in the upload queue.
+    fn flush_history_additions(&self, state: &mut CacheSnapshot) {
+        if !state.retired && state.history.pending_checkpoint
+            && save_snapshot(&self.cache_path, self.cipher.as_ref(), state).is_ok()
+        {
+            state.history.pending_checkpoint = false;
+        }
+    }
+
+    /// On normal shutdown the sync task can be cancelled while awaiting the
+    /// next page. A binding change, in contrast, may already have a new owner.
+    pub(super) async fn retire(&self, shutting_down: bool) {
+        let mut state = self.state.write().await;
+        if shutting_down { self.flush_history_additions(&mut state); }
+        state.retired = true;
     }
 
     pub async fn file_space(&self, reclaim: bool) -> io::Result<(u64, u64)> {
@@ -617,21 +681,20 @@ impl ProjectionCache {
                     let already_pulled = payload["epoch"].as_u64() == Some(state.epoch)
                         && payload["to_seq"].as_u64().is_some_and(|seq| seq <= state.cursor);
                     let mut withdrew = !already_pulled;
+                    let mut gone = HashSet::new();
                     for item in items {
                         let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
                         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
-                        if !already_pulled || kind == "record_gone" {
+                        if kind == "record_gone" {
                             withdrew = true;
-                            remove_entity(&mut state, &mut lru, kind, id);
+                            gone.insert(id);
+                        } else if !already_pulled {
+                            remove_entity(&mut state, kind, id);
                         }
                     }
                     if withdrew {
                         state.bump_generation();
-                        if items.iter().any(|item| item["kind"] == "record_gone") {
-                            state.mark_withdrawal(false);
-                        }
-                    }
-                    if withdrew {
+                        withdraw_records(&mut state, &mut lru, &gone);
                         self.persist(&mut state);
                     }
                 }
@@ -684,11 +747,7 @@ impl ProjectionCache {
         if !session.is_direct().await && session.relay_retry_after().await > 0 {
             return Err(DeviceError::RelayRateLimited);
         }
-        let result = self.sync_with(|op, body, timeout| session.send(op, body, timeout)).await;
-        if matches!(result, Err(DeviceError::Revoked | DeviceError::PermissionDenied)) {
-            self.clear_if_owned().await;
-        }
-        result
+        self.sync_with(|op, body, timeout| session.send(op, body, timeout)).await
     }
 
     async fn clear_if_owned(&self) {
@@ -745,7 +804,28 @@ impl ProjectionCache {
         F: std::future::Future<Output = Result<DeviceReply, DeviceError>>,
     {
         let _guard = self.sync_lock.lock().await;
-        self.flush_ack(&send).await?;
+        let result = match self.flush_ack(&send).await {
+            Ok(()) => self.pull_pages(send).await,
+            Err(error) => Err(error),
+        };
+        if matches!(result, Err(DeviceError::Revoked | DeviceError::PermissionDenied)) {
+            self.clear_if_owned().await;
+            return result;
+        }
+        // Include a partial backfill on disconnect. A push may have saved it or
+        // discarded it in the meantime. Never write a retired binding's state.
+        let mut state = self.state.write().await;
+        self.flush_history_additions(&mut state);
+        result
+    }
+
+    async fn pull_pages<F>(
+        &self,
+        send: impl Fn(&'static str, Value, Duration) -> F,
+    ) -> Result<(), DeviceError>
+    where
+        F: std::future::Future<Output = Result<DeviceReply, DeviceError>>,
+    {
         let mut generation = {
             let mut state = self.state.write().await;
             if self.unsaved.load(Ordering::SeqCst) && !state.retired {
@@ -832,55 +912,64 @@ impl ProjectionCache {
             }
             state.write_guard = Some(write_guard);
 
-            let changes = reply
-                .body
-                .get("changes")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
+            let changes = reply.body["changes"].as_array().map(Vec::as_slice).unwrap_or_default();
 
             let history = reply.body.get("desktop_history").filter(|_| !reply.via_relay);
             let mut history_more = false;
-            let advanced = {
+            let ack_ready = {
                 let mut lru = self.records_lru.lock().await;
-                apply_changes_locked(&mut state, &mut lru, &changes);
+                apply_changes_locked(&mut state, &mut lru, changes);
                 let changed = resp_epoch != state.epoch
                     || resp_cursor != state.cursor
                     || !changes.is_empty();
                 state.epoch = resp_epoch;
                 state.cursor = resp_cursor;
-                let mut pruned = prune(&mut state);
+                let mut dirty = prune(&mut state);
+                let mut defer_additions = false;
                 if !write_guard {
-                    pruned |= !state.history.rows.is_empty() || state.history.since > 0 || state.history.next.is_some();
+                    dirty |= !state.history.rows.is_empty() || state.history.since > 0 || state.history.next.is_some();
                     state.history = OfflineHistory { owner: std::mem::take(&mut state.history.owner), ..Default::default() };
                 } else if let Some(page) = history {
-                    pruned |= page["through"] != state.history.since || state.history.next.is_some();
-                    if let Err(error) = state.history.apply(page) {
-                        drop(lru);
-                        self.reset_locked(&mut state).await;
-                        return Err(error);
-                    }
+                    let progress = page["through"] != state.history.since || state.history.next.is_some();
+                    let replaced = match state.history.apply(page) {
+                        Ok(replaced) => replaced,
+                        Err(error) => {
+                            drop(lru);
+                            self.reset_locked(&mut state).await;
+                            return Err(error);
+                        }
+                    };
                     let (observed, withdrew) = state.sync_text.observe_formal(page["records"].as_array().into_iter().flatten());
                     if withdrew { self.sync_changed(&mut state, true); }
-                    pruned |= observed;
                     history_more = state.history.next.is_some();
+                    // At most four direct history pages per turn. Never defer a
+                    // withdrawal, an overwrite, a projection ack or a sync receipt.
+                    defer_additions = !more && !changed && !dirty && !replaced && !observed
+                        && state.pending_ack.is_none() && !self.unsaved.load(Ordering::SeqCst);
+                    dirty |= progress || history_more || replaced || observed;
                 }
-                if pruned && changes.is_empty() {
+                if dirty && changes.is_empty() {
                     state.bump_generation();
                 }
                 generation = state.generation;
                 self.synced_once.store(true, Ordering::Relaxed);
-                let advanced = changed && resp_epoch > 0;
-                if advanced {
+                if changed && resp_epoch > 0 {
+                    // A previous history page might still be pending. Save
+                    // withdrawals before releasing the lock to shutdown.
                     state.pending_ack = Some(PendingAck::NeedsSave);
-                } else if pruned {
-                    self.persist(&mut state);
+                    self.persist(&mut state)
+                } else {
+                    if defer_additions && dirty {
+                        state.history.pending_checkpoint = true;
+                    } else if dirty {
+                        self.persist(&mut state);
+                    }
+                    false
                 }
-                advanced
             };
             drop(state);
 
-            if advanced {
+            if ack_ready {
                 self.flush_ack(&send).await?;
             }
 
@@ -1017,13 +1106,17 @@ fn apply_changes_locked(
     if !changes.is_empty() {
         state.bump_generation();
     }
+    let mut gone = HashSet::new();
     for change in changes {
         let op = change.get("op").and_then(Value::as_str).unwrap_or("");
         let kind = change.get("kind").and_then(Value::as_str).unwrap_or("");
         let id = change.get("id").and_then(Value::as_str).unwrap_or("");
-        if op == "delete" || kind == "record_gone" {
-            if kind == "record_gone" { state.mark_withdrawal(false); }
-            remove_entity(state, lru, kind, id);
+        if kind == "record_gone" {
+            gone.insert(id);
+            continue;
+        }
+        if op == "delete" {
+            remove_entity(state, kind, id);
             continue;
         }
         if op == "upsert" {
@@ -1050,14 +1143,32 @@ fn apply_changes_locked(
             }
         }
     }
+    withdraw_records(state, lru, &gone);
 }
 
-fn remove_entity(
+// A page may withdraw hundreds of roots and corrections. Check the version
+// of each cached row once, before any reader or acknowledgement can see it.
+fn withdraw_records(
     state: &mut CacheSnapshot,
     lru: &mut HashMap<String, MemoryRecord>,
-    kind: &str,
-    id: &str,
+    gone: &HashSet<&str>,
 ) {
+    if gone.is_empty() { return; }
+    state.mark_withdrawal(false);
+    state.sync_text.suppress(gone);
+    // Remember missing receipts too, so offline pending rows cannot resurrect a withdrawal.
+    state.history.withdrawn.extend(gone.iter().map(|id| (*id).to_owned()));
+    state.history.rows.retain(|root, row| {
+        if gone.contains(root.as_str()) { return false; }
+        if !row.version_id.as_deref().is_some_and(|v| gone.contains(v)) { return true; }
+        state.history.withdrawn.insert(root.clone());
+        false
+    });
+    lru.retain(|key, entry| !gone.contains(key.as_str()) &&
+        !entry.correction_ids.iter().any(|version| gone.contains(version.as_str())));
+}
+
+fn remove_entity(state: &mut CacheSnapshot, kind: &str, id: &str) {
     match kind {
         "day" => {
             state.days.remove(id);
@@ -1073,18 +1184,6 @@ fn remove_entity(
         }
         "now" => {
             state.now = None;
-        }
-        "record_gone" => {
-            // An upload may still be queued locally when its receipt went missing.
-            state.history.withdrawn.insert(id.to_owned());
-            state.sync_text.suppress(id);
-            state.history.rows.remove(id);
-            state.history.rows.retain(|root, row| {
-                if row["version_id"] != id { return true; }
-                state.history.withdrawn.insert(root.clone());
-                false
-            });
-            lru.retain(|key, entry| key != id && !entry.correction_ids.iter().any(|version| version == id));
         }
         _ => {}
     }
@@ -1132,21 +1231,35 @@ fn discard(path: &Path) -> bool {
 fn load_snapshot(path: &Path, cipher: &dyn OutboxCipher) -> Option<CacheSnapshot> {
     let encrypted = fs::read(path).ok()?;
     let plain = cipher.decrypt(&encrypted).ok()?;
+    drop(encrypted);
     serde_json::from_slice(&plain).ok()
 }
 
-fn save_snapshot(path: &Path, cipher: &dyn OutboxCipher, state: &CacheSnapshot) -> Result<(), ()> {
-    let mut snapshot = state.clone();
-    let mut plain = serde_json::to_vec(&snapshot).map_err(|_| ())?;
-    // Enforce 128 MiB cap by pruning oldest days beyond 30 days.
-    if plain.len() > MAX_CACHE_BYTES {
+// The caller holds the exclusive state lock. Serialize the live snapshot once
+// instead of cloning the whole text history on every checkpoint. If necessary,
+// omit older day views from the file only, just as in the previous disk format.
+fn encode_snapshot(state: &mut CacheSnapshot, budget: usize) -> Result<Vec<u8>, ()> {
+    let mut plain = serde_json::to_vec(&*state).map_err(|_| ())?;
+    if plain.len() > budget {
         let cutoff = (Local::now().date_naive() - ChronoDuration::days(30))
             .format("%Y-%m-%d")
             .to_string();
-        snapshot.days.retain(|date, _| date.as_str() >= cutoff.as_str());
-        plain = serde_json::to_vec(&snapshot).map_err(|_| ())?;
+        if state.days.first_key_value().is_some_and(|(date, _)| date < &cutoff) {
+            let mut all = std::mem::take(&mut state.days);
+            state.days = all.split_off(&cutoff);
+            plain.clear();
+            let written = serde_json::to_writer(&mut plain, &*state);
+            state.days.append(&mut all);
+            written.map_err(|_| ())?;
+        }
     }
+    Ok(plain)
+}
+
+fn save_snapshot(path: &Path, cipher: &dyn OutboxCipher, state: &mut CacheSnapshot) -> Result<(), ()> {
+    let plain = encode_snapshot(state, MAX_CACHE_BYTES)?;
     let encrypted = cipher.encrypt(&plain).map_err(|_| ())?;
+    drop(plain);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
@@ -1414,7 +1527,7 @@ mod tests {
         let sidecar = cache.cache_path.with_file_name("import-state.json");
         fs::write(&sidecar, b"pending import").unwrap();
         let other = ProjectionCache::open(dir.path(), "other-hub");
-        save_snapshot(&other.cache_path, other.cipher.as_ref(), &cache.state.read().await.clone()).unwrap();
+        save_snapshot(&other.cache_path, other.cipher.as_ref(), &mut *cache.state.write().await).unwrap();
 
         let pull_started = Notify::new();
         let pull_released = Notify::new();
@@ -1498,16 +1611,17 @@ mod tests {
         assert!(!ProjectionCache::open(dir.path(), "hub123").has_synced());
     }
 
+    struct Unwritable(Arc<dyn OutboxCipher>, AtomicBool);
+    impl OutboxCipher for Unwritable {
+        fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>, OutboxError> {
+            if self.1.load(Ordering::SeqCst) { return Err(OutboxError::Io(io::Error::other("disk full"))); }
+            self.0.encrypt(plain)
+        }
+        fn decrypt(&self, encrypted: &[u8]) -> Result<Vec<u8>, OutboxError> { self.0.decrypt(encrypted) }
+    }
+
     #[tokio::test]
     async fn a_withdrawn_day_stays_gone_when_the_cache_cannot_be_rewritten() {
-        struct Unwritable(Arc<dyn OutboxCipher>, AtomicBool);
-        impl OutboxCipher for Unwritable {
-            fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>, OutboxError> {
-                if self.1.load(Ordering::SeqCst) { return Err(OutboxError::Io(io::Error::other("disk full"))); }
-                self.0.encrypt(plain)
-            }
-            fn decrypt(&self, encrypted: &[u8]) -> Result<Vec<u8>, OutboxError> { self.0.decrypt(encrypted) }
-        }
         let dir = tempdir().unwrap();
         let mut cache = ProjectionCache::open(dir.path(), "hub123");
         let cipher = Arc::new(Unwritable(cache.cipher.clone(), AtomicBool::new(false)));
@@ -1527,6 +1641,44 @@ mod tests {
         assert!(ProjectionCache::open(dir.path(), "hub123").get_day(&day).await.is_none());
     }
     #[test]
+    fn history_checkpoint_preserves_v1_rows_and_only_returns_visible_fields() {
+        let at = "2026-12-08T03:02:01.123+08:00";
+        let earlier = "2026-12-07T19:02:01.122Z";
+        let event = json!({"id":"seed","version_id":"seed2","device":"desk","source":"windows.audio",
+            "kind":"event","sensitivity":"normal","t_start":at,"t_end":null,"title":"Garden","body":"Pale sage"});
+        let screen = json!({"id":"screen","source":"mac.screen","sensitivity":"normal",
+            "t_start":earlier,"title":"Sample","body_expired":true});
+        let legacy = json!({"owner":"desk","since":3,"next":null,"rows":{"seed":event,"screen":screen},"withdrawn":[]});
+        let mut history: OfflineHistory = serde_json::from_slice(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&history).unwrap(), legacy);
+        let read = |history: &OfflineHistory, id| history.read("records.get", &json!({"id":id}), vec![], []);
+        assert_eq!(read(&history,"seed"), Some(event.clone()));
+        let page = history.read("records.list", &json!({"from":"2026-12-07T19:02:01.123Z","to":at}),vec![],[]).unwrap();
+        assert_eq!(page["records"], json!([event]));
+        let mut shared = screen.clone();
+        shared["body"] = json!("not for offline use");
+        shared["extra"] = json!("not for offline use");
+        let other = |id, source| json!({"id":id,"source":source,"sensitivity":"normal","body":"not for offline use","t_start":at});
+        let browser = other("browser", "windows.browser");
+        let mut expired = other("expired","windows.audio");
+        expired["body_expired"] = json!(true);
+        let mut hidden = other("private","windows.audio");
+        hidden["sensitivity"] = json!("private");
+        let mut redacted = other("masked","windows.audio");
+        redacted["redacted_private"] = json!(true);
+        history.apply(&json!({"through":4,"records":[shared, browser, expired, hidden, redacted]})).unwrap();
+        assert_eq!(read(&history,"screen"), Some(screen));
+        assert_eq!(read(&history,"private"), None);
+        assert_eq!(read(&history,"masked"), None);
+        for id in ["browser","expired"] {
+            let row = read(&history,id).unwrap();
+            assert_eq!(row["body_expired"], true);
+            assert!(row.get("body").is_none());
+        }
+        assert!(!serde_json::to_string(&history).unwrap().contains("not for offline use"));
+    }
+
+    #[test]
     fn offline_history_pages_keep_order_and_restrict_matches() {
         let mut history = OfflineHistory::default();
         let row = |id: &str, day: u32| json!({
@@ -1534,7 +1686,7 @@ mod tests {
             "body": "Green aisle", "device": "desk", "source": "windows.audio", "sensitivity": "normal"
         });
         for (id, day) in [("a", 1), ("b", 2), ("c", 2), ("d", 3)] {
-            history.rows.insert(id.into(), row(id, day));
+            history.rows.insert(id.into(), OfflineHistory::visible(&row(id, day)).unwrap());
         }
         let mut query = json!({"q":"green GARDEN", "from":"2026-01-02T08:00:00Z",
             "to":"2026-01-02T08:00:00Z", "device":"desk", "limit":2});
@@ -1548,14 +1700,84 @@ mod tests {
     }
 
     #[test]
+    fn oversize_checkpoint_keeps_the_live_window_and_full_history() {
+        let mut state = CacheSnapshot { epoch: 1, version: 1, ..Default::default() };
+        let old = "2000-01-01".to_owned();
+        let recent = Local::now().date_naive().to_string();
+        state.days.insert(old.clone(), json!({"title":"old"}));
+        state.days.insert(recent.clone(), json!({"title":"new"}));
+        state.history.apply(&json!({"through":1,"records":[{"id":"paper","source":"windows.audio",
+            "t_start":"2026-12-01T00:00:00Z","sensitivity":"normal","body":"draft"}]})).unwrap();
+        assert_eq!(state.history.rows.len(), 1);
+        let original = serde_json::to_vec(&state).unwrap();
+        let disk: CacheSnapshot = serde_json::from_slice(&encode_snapshot(&mut state, 1).unwrap()).unwrap();
+        assert!(!disk.days.contains_key(&old));
+        assert_eq!(disk.days.get(&recent), state.days.get(&recent));
+        assert_eq!(disk.history.rows, state.history.rows);
+        assert_eq!(encode_snapshot(&mut state, usize::MAX).unwrap(), original);
+    }
+
+    #[test]
+    fn one_batch_withdraws_each_root_revision_and_memory_copy() {
+        let mut state = CacheSnapshot::default();
+        let mut memory = HashMap::new();
+        for (root, version) in [("a", "a"), ("b", "b2"), ("c", "c2")] {
+            state.history.apply(&json!({"through":1,"records":[{"id":root,"version_id":version,
+                "source":"windows.audio","t_start":"2026-12-01T00:00:00Z","sensitivity":"normal"}]})).unwrap();
+            memory.insert(root.into(), MemoryRecord { bytes: vec![], correction_ids: vec![version.into()],
+                complete_public_family: true, last_used: Instant::now() });
+        }
+        let deletes: Vec<_> = ["a","b2","b2","pending"].map(|id| json!({"kind":"record_gone","id":id})).into();
+        apply_changes_locked(&mut state, &mut memory, &deletes);
+        assert!(state.withdrawal.is_some());
+        assert_eq!(state.history.withdrawn, HashSet::from(["a".into(),"b".into(),"b2".into(),"pending".into()]));
+        assert_eq!(state.history.rows.keys().collect::<Vec<_>>(), ["c"]);
+        assert_eq!(memory.keys().collect::<Vec<_>>(), ["c"]);
+    }
+
+    #[test]
+    #[ignore = "manual encrypted viewer-cache timing and peak working set"]
+    fn large_viewer_cache_checkpoint() {
+        use crate::transcribe::worker::peak_memory_bytes;
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        let cipher = default_cipher();
+        let mut state = CacheSnapshot { epoch: 1, version: 1, ..Default::default() };
+        let id = |n: usize| format!("{n:026}");
+        let text = "Synthetic garden notes. ".repeat(32);
+        for i in 0..500 {
+            let rows: Vec<_> = (i*200..(i+1)*200).map(|j| json!({
+                "id": id(j), "version_id": id(j+1_000_000), "device": "desk", "source": "windows.audio",
+                "kind": "event", "t_start": "2026-01-02T08:00:00Z", "t_end": null,
+                "title": "Catalog", "body": text, "sensitivity": "normal",
+            })).collect();
+            state.history.apply(&json!({"records":rows, "through":i+1})).unwrap();
+        }
+        let loaded = peak_memory_bytes();
+        let deletes: Vec<_> = (0..100).map(|n| json!({"kind":"record_gone","id":id(n+1_000_000)})).collect();
+        let start = Instant::now();
+        apply_changes_locked(&mut state, &mut HashMap::new(), &deletes);
+        let withdraw = start.elapsed();
+        let start = Instant::now();
+        save_snapshot(&path, &cipher, &mut state).unwrap();
+        eprintln!("cache bytes={} loaded_peak={} withdraw={withdraw:?} save={:?} saved_peak={}",
+            fs::metadata(&path).unwrap().len(), loaded, start.elapsed(), peak_memory_bytes());
+        drop(state);
+        let reload = load_snapshot(&path, &cipher).unwrap();
+        assert_eq!(reload.history.rows.len(), 99_900);
+        assert!(!reload.history.rows.contains_key(&id(99)));
+        assert!(reload.history.rows.contains_key(&id(100)));
+    }
+
+    #[test]
     #[ignore = "manual large-history timing comparison"]
     fn offline_history_large_query() {
         let mut history = OfflineHistory::default();
         for n in 0..100_000 {
             let id = n.to_string();
             let body = if n == 12 { "winter garden" } else { "sample recording" };
-            history.rows.insert(id.clone(), json!({"id":id, "t_start":"2026-01-02T08:00:00Z",
-                "source":"windows.audio", "title":"Recording", "body":body}));
+            history.rows.insert(id.clone(), OfflineHistory::visible(&json!({"id":id, "t_start":"2026-01-02T08:00:00Z",
+                "source":"windows.audio", "title":"Recording", "body":body,"sensitivity":"normal"})).unwrap());
         }
         for (op, args, expected) in [
             ("records.list", json!({"q":"winter"}), 1),
@@ -1567,6 +1789,185 @@ mod tests {
             eprintln!("{op} {args}: {:?}", start.elapsed());
             let field = if op == "records.list" { "records" } else { "sources" };
             assert_eq!(result[field].as_array().unwrap().len(), expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn history_only_pages_share_one_checkpoint_and_keep_progress_after_disconnect() {
+        use std::sync::atomic::AtomicUsize;
+        struct Counted(Arc<dyn OutboxCipher>, AtomicUsize);
+        impl OutboxCipher for Counted {
+            fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>, OutboxError> {
+                self.1.fetch_add(1, Ordering::SeqCst);
+                self.0.encrypt(plain)
+            }
+            fn decrypt(&self, bytes: &[u8]) -> Result<Vec<u8>, OutboxError> { self.0.decrypt(bytes) }
+        }
+        for disconnect in [false, true] {
+            let dir = tempdir().unwrap();
+            let mut cache = ProjectionCache::open(dir.path(), "desk");
+            cache.sync_with(|_,_,_| async { reply(json!({"epoch":1,"cursor":5,"write_guard":true})) }).await.unwrap();
+            let counter = Arc::new(Counted(cache.cipher.clone(), AtomicUsize::new(0)));
+            cache.cipher = counter.clone();
+            let result = cache.sync_with(|op, body, _| async move {
+                assert_eq!(op, "projection.pull");
+                let page = body["desktop_history"]["cursor"].as_str().unwrap_or("0").parse::<usize>().unwrap();
+                if disconnect && page == 2 { return Err(DeviceError::Offline); }
+                assert!(page < 4);
+                let row = json!({"id":format!("row{page}"),"source":"windows.audio","sensitivity":"normal",
+                    "t_start":"2026-01-01T12:00:00Z","body":"Autumn garden"});
+                reply(json!({"epoch":1,"cursor":5,"write_guard":true,"desktop_history":{
+                    "through":10,"records":[row],"next_cursor":(page < 3).then(|| (page+1).to_string())}}))
+            }).await;
+            assert_eq!(result.is_err(), disconnect);
+            let saved = load_snapshot(&cache.cache_path, cache.cipher.as_ref()).unwrap();
+            assert_eq!(saved.history.rows.len(), if disconnect {2} else {4});
+            assert_eq!(saved.history.next, disconnect.then(|| "2".to_owned()));
+            assert_eq!(saved.history.since, if disconnect {0} else {10});
+            assert_eq!(counter.1.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_keeps_fetched_pages_when_the_next_request_is_cancelled() {
+        let dir = tempdir().unwrap();
+        let cache = ProjectionCache::open(dir.path(), "desk");
+        cache.sync_with(|_,_,_| async { reply(json!({"epoch":1,"cursor":5,"write_guard":true})) }).await.unwrap();
+        let waiting = tokio::sync::Notify::new();
+        let gate = &waiting;
+        let sync = cache.sync_with(|_, body, _| async move {
+            if body["desktop_history"]["cursor"] == "more" {
+                gate.notify_one();
+                return std::future::pending().await;
+            }
+            reply(json!({"epoch":1,"cursor":5,"write_guard":true,"desktop_history":{"through":10,
+                "records":[{"id":"entry","source":"windows.audio","sensitivity":"normal",
+                    "t_start":"2026-01-01T12:00:00Z","body":"Autumn garden"}],"next_cursor":"more"}}))
+        });
+        tokio::select! {
+            _ = waiting.notified() => {},
+            result = sync => panic!("sync finished before shutdown: {result:?}"),
+        }
+        assert!(cache.state.read().await.history.pending_checkpoint);
+        cache.retire(true).await;
+        let saved = load_snapshot(&cache.cache_path, cache.cipher.as_ref()).unwrap();
+        assert_eq!(saved.history.rows.len(), 1);
+        assert_eq!(saved.history.next.as_deref(), Some("more"));
+    }
+
+    #[tokio::test]
+    async fn failed_history_append_keeps_previously_saved_withdrawals() {
+        for stop in ["shutdown", "offline", "complete"] {
+            let dir = tempdir().unwrap();
+            let mut cache = ProjectionCache::open(dir.path(), "desk");
+            cache.bind_history("fixture").await;
+            cache.sync_with(|op, _, _| async move {
+                reply(if op == "projection.pull" {
+                    json!({"epoch":1,"cursor":5,"write_guard":true,"changes":[
+                        {"seq":5,"op":"delete","kind":"record_gone","id":"withdrawn"}]})
+                } else { json!({"ok":true}) })
+            }).await.unwrap();
+            let pending = json!({"id":"withdrawn","source":"windows.audio","sensitivity":"normal",
+                "t_start":"2026-01-01T12:00:00Z","body":"Forgotten garden"});
+            let filter = json!({"q":"Forgotten"});
+            let before = cache.offline_read("fixture","records.list",&filter,vec![pending.clone()]).await.unwrap();
+            assert_eq!(before["records"],json!([]));
+            let saved = fs::read(&cache.cache_path).unwrap();
+            cache.cipher = Arc::new(Unwritable(cache.cipher.clone(), AtomicBool::new(true)));
+            let waiting = tokio::sync::Notify::new();
+            let gate = &waiting;
+            let sync = cache.sync_with(|_, body, _| async move {
+                if body["desktop_history"]["cursor"] == "more" {
+                    if stop == "offline" { return Err(DeviceError::Offline); }
+                    gate.notify_one();
+                    return std::future::pending().await;
+                }
+                reply(json!({"epoch":1,"cursor":5,"write_guard":true,"desktop_history":{"through":10,
+                    "records":[{"id":"new","source":"windows.audio","sensitivity":"normal",
+                        "t_start":"2026-01-01T13:00:00Z","body":"Autumn"}],
+                    "next_cursor":(stop != "complete").then_some("more")}}))
+            });
+            tokio::select! {
+                _ = waiting.notified() => assert_eq!(stop, "shutdown"),
+                result = sync => assert_eq!(result.is_ok(), stop == "complete"),
+            }
+            cache.retire(true).await;
+            let reopened = ProjectionCache::open(dir.path(),"desk");
+            reopened.bind_history("fixture").await;
+            let rows = reopened.offline_read("fixture","records.list",&filter,vec![pending]).await.unwrap();
+            assert_eq!(rows["records"],json!([]),"{stop}");
+            assert_eq!(fs::read(&cache.cache_path).unwrap(), saved);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_withdrawal_while_appending_history_cannot_keep_an_unsafe_snapshot() {
+        let dir = tempdir().unwrap();
+        let mut cache = ProjectionCache::open(dir.path(), "desk");
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        cache.sync_with(|op, _, _| {
+            let data = json!({"epoch":1,"cursor":1,"write_guard":true,"changes":[
+                {"seq":1,"kind":"day","id":day,"op":"upsert","data":{"date":day,"detail":{"summary":"Fictional"}}}
+            ]});
+            async move { reply(if op == "projection.pull" { data } else { json!({"ok":true}) }) }
+        }).await.unwrap();
+        assert!(ProjectionCache::open(dir.path(),"desk").get_day(&day).await.is_some());
+        cache.cipher = Arc::new(Unwritable(cache.cipher.clone(), AtomicBool::new(true)));
+        cache.sync_with(|op, body, _| {
+            assert_eq!(op, "projection.pull", "an unsaved withdrawal cannot be acknowledged");
+            let data = if body["desktop_history"]["cursor"] == "more" {
+                json!({"epoch":1,"cursor":2,"write_guard":true,"changes":[
+                    {"seq":2,"kind":"day","id":day,"op":"delete"}]})
+            } else {
+                json!({"epoch":1,"cursor":1,"write_guard":true,"desktop_history":{
+                    "through":10,"records":[],"next_cursor":"more"}})
+            };
+            async move { reply(data) }
+        }).await.unwrap();
+        assert!(!cache.state.read().await.history.pending_checkpoint);
+        cache.retire(true).await;
+        assert!(ProjectionCache::open(dir.path(),"desk").get_day(&day).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn shutdown_never_overwrites_a_cache_after_handover() {
+        let dir = tempdir().unwrap();
+        let old = ProjectionCache::open(dir.path(), "desk");
+        old.sync_with(|_,_,_| async { reply(json!({"epoch":1,"cursor":5,"write_guard":true})) }).await.unwrap();
+        old.state.write().await.history.pending_checkpoint = true;
+        old.retire(false).await;
+        let new_owner = ProjectionCache::open(dir.path(), "desk");
+        new_owner.clear_all().await;
+        old.retire(true).await;
+        assert!(!old.cache_path.exists());
+    }
+
+    #[tokio::test]
+    async fn a_withdrawal_or_demotion_during_history_backfill_cannot_be_undone_by_a_late_page() {
+        for denied in [None, Some(DeviceError::PermissionDenied), Some(DeviceError::Revoked)] {
+            let dir = tempdir().unwrap();
+            let cache = ProjectionCache::open(dir.path(), "desk");
+            cache.sync_with(|_,_,_| async { reply(json!({"epoch":1,"cursor":5,"write_guard":true})) }).await.unwrap();
+            let receiver = &cache;
+            let expected = denied.as_ref();
+            let result = cache.sync_with(|op, body, _| async move {
+                assert_eq!(op, "projection.pull");
+                if body["desktop_history"]["cursor"] == "more" {
+                    if expected == Some(&DeviceError::Revoked) { return Err(DeviceError::Revoked); }
+                    if expected.is_some() { return Ok(DeviceReply { status:403, via_relay:false, body:json!({}) }); }
+                    receiver.handle_push(ProjectionPush::Invalidate(json!({"epoch":1,"to_seq":6,
+                        "items":[{"kind":"record_gone","id":"entry"}]}))).await;
+                    let saved = load_snapshot(&receiver.cache_path, receiver.cipher.as_ref()).unwrap();
+                    assert!(saved.history.rows.is_empty());
+                    assert!(saved.history.withdrawn.contains("entry"));
+                }
+                reply(json!({"epoch":1,"cursor":5,"write_guard":true,"desktop_history":{"through":10,
+                    "records":[{"id":"entry","source":"windows.audio","sensitivity":"normal",
+                        "t_start":"2026-01-01T12:00:00Z","body":"Autumn garden"}],"next_cursor":"more"}}))
+            }).await;
+            assert_eq!(result.err(), denied);
+            let restart = ProjectionCache::open(dir.path(), "desk");
+            assert!(restart.state.read().await.history.rows.is_empty());
         }
     }
 
@@ -1583,6 +1984,7 @@ mod tests {
                     if body["cursor"] == f["withdrawn"]["cursor"] { assert!(!disk.history.rows.contains_key(f["original"]["id"].as_str().unwrap())); }
                     return std::future::ready(reply(json!({})));
                 }
+                assert_eq!(body["desktop_history"]["limit"], f["pageLimit"]);
                 if page == "first" && body["desktop_history"]["cursor"] == "pending" {
                     return std::future::ready(Err(DeviceError::Offline));
                 }

@@ -22,6 +22,7 @@
     "device sync": "Recorder change queue with no viewer HTTP route. Audio acknowledgements use audio.sync.",
     "device sync.ack": "Recorder queue acknowledgement with no viewer HTTP route.",
     "device wechat.forward.match": "Phone import matching has no desktop viewer HTTP route.",
+    "fixture audio-pack.json": "Swift and the backup reader share the on-disk Mac AAC and timing container. The Windows recorder stores FLAC with its own cut manifest.",
     "fixture phone-sync-version.json": "The Mac device client checks the phone/1 operation names it sends for android- device ids; Windows only ever connects as a win- device.",
     "remote DELETE /v1/spaces/{}/boxes/{}/messages/{}": "Paired devices acknowledge consumed relay messages through the mailbox transport.",
     "remote GET /v1/device/hello": "Direct pairing probes the target before the encrypted device session can exist.",

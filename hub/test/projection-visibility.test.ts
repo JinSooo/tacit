@@ -1,9 +1,42 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { HubDB } from "../src/db.ts";
 import { Projection } from "../src/devices/projection.ts";
+import { projectionHead } from "../src/devices/projection-store.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { publicRecord, publicThreadInput } from "../src/record-catalog.ts";
 import { fixture, setup } from "./helpers.ts";
+
+test("now references a confirmed name without reading the entire project and still withholds unsafe summaries", () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db), now = Date.parse("2026-12-06T10:00:00Z");
+    const note = fixture({ source: "manual.note", t_start: new Date(now).toISOString() });
+    const hidden = fixture({ source: "manual.note", sensitivity: "private" });
+    expect(ctx.db.ingest([note, hidden]).accepted).toBe(2);
+    const project = { id: "samples", name: "Paint samples", confirmed: 1, brief: "Unsafe",
+      keys: { repos: [], hosts: [], chats: [] } };
+    store.upsertProject(project);
+    for (const [i, row] of [note, hidden].entries()) {
+      store.upsertThread({ id: "palette-" + i, status: "active", title: "Swatches", brief: "Series " + i,
+        last_ms: now - i, project_id: project.id, detail: { quotes: [{ record_id: row.id }] } });
+    }
+    const pull = () => {
+      const { seq: cursor, epoch } = projectionHead(ctx.db.db);
+      store.setState("now", { brief: "Synthetic", updated_at: new Date(now).toISOString() });
+      return new Projection(ctx.db, now).pull("viewer", { cursor, epoch }).changes.find(c => c.kind === "now")?.data;
+    };
+    const facts = spyOn(DistillStore.prototype, "facts");
+    try {
+      expect(pull()).toMatchObject({ brief: "Paint samples：Series 0",
+        detail: { threads: [{ thread_id: "palette-0", project: project.name }] } });
+      expect(facts).not.toHaveBeenCalledWith("project_id", project.id, "context");
+    } finally { facts.mockRestore(); }
+    const full = new Projection(ctx.db, now).pull("viewer", { cursor: 0 });
+    expect(full.changes.find(c => c.kind === "project")?.data).toMatchObject({ name: project.name, brief: null });
+    store.upsertProject({ ...project, confirmed: 0 });
+    expect(pull()).toMatchObject({ brief: "项目：Series 0", detail: { threads: [{ project: "项目" }] } });
+  } finally { ctx.cleanup(); }
+});
 
 test("project visibility agrees with full lineage checks after corrections, withdrawals and deletion", () => {
   const ctx = setup();

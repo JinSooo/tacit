@@ -43,6 +43,9 @@ extension AudioStore {
     let disk = try disk(for: meta)
     let active = try disk.readable()
     var files = Set<String>()
+    if active == nil {
+      for url in [disk.packURL, disk.packWork] where try disk.exists(url) { files.insert(url.lastPathComponent) }
+    }
     for segment in meta.segments {
       if let block = active?.blocks[segment.file] {
         let ids = block.parts.compactMap(\.fileID)

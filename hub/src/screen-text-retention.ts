@@ -68,12 +68,13 @@ export function expireScreenTextBatch(hub: HubDB, now: number, limit = batchSize
     for (const { rowid, id, title, unhashed_body } of rows) {
       // An older writer may have left the digest uncached. Preserve the original version hash.
       if (unhashed_body !== null) saveDigest.run(recordTextHash(title, unhashed_body), id);
-      clearText.run(expiredAt, rowid);
+      // The external-content FTS index needs the old text to remove its postings.
+      clearIndex.run(rowid);
       changed++;
       if (performance.now() >= deadline) break;
     }
     for (const { rowid, id } of rows.slice(0, changed)) {
-      clearIndex.run(rowid);
+      clearText.run(expiredAt, rowid);
       clearMarks.run(id);
     }
   });

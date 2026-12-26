@@ -51,6 +51,60 @@ test("只有草稿变化时，给查看端推当天最多每 5 分钟一次", ()
   expect(head()).toBeGreaterThan(second);
 });
 
+test("a long day batches visibility without disclosing missing, withdrawn or inherited private inputs", () => {
+  ctx = setup();
+  registerViewer();
+  const now = Date.now(), start = localDayStartAt(now, -2) + hour, date = localDateString(start);
+  const open = Array.from({ length: 160 }, (_, i) => fixture({
+    kind: "span", title: "样品目录", body: "录入样品 " + i, t_start: toLocalIso(start + i * 1000), t_end: toLocalIso(start + (i + 1) * 1000),
+  }));
+  const withdrawn = open.pop()!;
+  const hidden = fixture({ source: "manual.correction", corrects: withdrawn.id, t_start: toLocalIso(start + hour),
+    body: "封存样品", sensitivity: "private" });
+  const descendant = fixture({ source: "manual.correction", corrects: hidden.id, t_start: toLocalIso(start + 2 * hour), body: "封存" });
+  expect(ctx.db.ingest([...open, withdrawn, hidden, descendant]).accepted).toBe(open.length + 3);
+  const ids = [...open.map(r => r.id), withdrawn.id, hidden.id, descendant.id, fixture().id];
+  const cursor = projectionHead(ctx.db.db).seq;
+  new DistillStore(ctx.db).upsertDay({ date, detail: {
+    summary: "已登记", items: [], cutoff: open[0]!.t_start, record_ids: ids, omitted_record_ids: ids,
+  } });
+  const projection = new Projection(ctx.db, now);
+  const visits = spyOn(projection as unknown as { checkVisibility(ids: string[]): void }, "checkVisibility");
+  const reads = spyOn(DistillStore.prototype, "day");
+  try {
+    const { changes } = projection.pull(viewer, { cursor, epoch: 1 });
+    const day = changes.find(change => change.kind === "day" && change.id === date);
+    expect(day?.data).toMatchObject({ detail: { summary: null, omitted_record_ids: open.map(r => r.id), omitted_count: open.length } });
+    expect(visits.mock.calls.length).toBeLessThan(5);
+    expect(reads.mock.calls.filter(([key]) => key === date)).toHaveLength(1);
+  } finally { visits.mockRestore(); reads.mockRestore(); }
+});
+
+test("one original page checks its roots together and still rejects a new private correction", () => {
+  ctx = setup();
+  const now = Date.now();
+  const notes = Array.from({ length: 48 }, (_, i) => fixture({
+    source: "manual.note", body: "种子编号 " + i, t_start: toLocalIso(now + i),
+  }));
+  const ids = notes.map(note => note.id);
+  expect(ctx.db.ingest(notes).accepted).toBe(ids.length);
+  const projection = new Projection(ctx.db, now);
+  const visits = spyOn(projection as unknown as { checkVisibility(ids: string[]): void }, "checkVisibility");
+  const read = () => projection.read("records.get", { ids, include_corrections: true }, 1024 * 1024) as {
+    records: { id: string; cacheable?: boolean; redacted_private?: boolean }[];
+  };
+  try {
+    const page = read();
+    expect(page.records.map(r => r.id)).toEqual(ids);
+    expect(page.records.every(r => r.cacheable)).toBe(true);
+    expect(visits.mock.calls.length).toBeLessThan(4);
+    const hidden = fixture({ source: "manual.correction", corrects: ids[30], t_start: toLocalIso(now + hour),
+      body: "封存", sensitivity: "private" });
+    expect(ctx.db.ingest([hidden]).accepted).toBe(1);
+    expect(read().records[30]).toEqual({ id: ids[30]!, redacted_private: true });
+  } finally { visits.mockRestore(); }
+});
+
 test("补写到往日的记录不等今天的推送节奏，马上推给查看端", () => {
   ctx = setup();
   registerViewer();

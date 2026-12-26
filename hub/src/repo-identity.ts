@@ -1,10 +1,17 @@
 import { dlopen } from "bun:ffi";
 import { readlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, resolve, sep, win32 } from "node:path";
+import { basename, dirname, posix, resolve, win32 } from "node:path";
 import { repositoryPath as absolutePath, windowsPathContains } from "../../packages/platform/paths.ts";
 
 export { windowsPathContains };
+
+/** 配对设备的工作目录属于客户端。盘符相对路径（D:src）没有可用的基准目录。 */
+export function clientPathPlatform(path: string): NodeJS.Platform | null {
+  if (/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]+)/i.test(path)) return "win32";
+  if (posix.isAbsolute(path)) return process.platform === "win32" ? "linux" : process.platform;
+  return null;
+}
 
 const windowsNames = process.platform === "win32" ? dlopen("kernel32.dll", {
   GetLongPathNameW: { args: ["ptr", "ptr", "u32"], returns: "u32" },
@@ -74,7 +81,7 @@ export function repoContainsPath(repo: string, path: string, platform = process.
     return windowsPathContains(root, target) || windowsPathContains(repositoryPathKey(repo, platform), repositoryPathKey(path, platform));
   }
   const root = repositoryPathKey(repo, platform), absolute = repositoryPathKey(path, platform);
-  return root !== repositoryPathKey(home, platform) && (absolute === root || absolute.startsWith(root.endsWith(sep) ? root : root + sep));
+  return root !== repositoryPathKey(home, platform) && (absolute === root || absolute.startsWith(root.endsWith("/") ? root : root + "/"));
 }
 
 /** 按路径边界取最长别名，不能把 foo 和 foobar 当成同一仓库。 */
@@ -85,7 +92,7 @@ export function projectForPath<T extends { keys: { repos: string[] } }>(path: st
     const root = absolutePath(repo, platform);
     // 长短名的字符数不同，Windows 按目录层数选最具体的仓库。
     const length = platform === "win32" ? windowsDepth(windowsComparisonPath(root)) : repositoryPathKey(root, platform).length;
-    const literal = platform === "darwin" && (absolute === root || absolute.startsWith(root + sep));
+    const literal = platform === "darwin" && (absolute === root || absolute.startsWith(root + "/"));
     return [{ project, length, literal }];
   })).sort((a,b) => b.length - a.length || Number(b.literal) - Number(a.literal))[0]?.project ?? null;
 }

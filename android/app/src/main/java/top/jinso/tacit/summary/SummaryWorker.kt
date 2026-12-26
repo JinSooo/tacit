@@ -28,7 +28,7 @@ import top.jinso.tacit.data.Vault
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.AppLocale
 import top.jinso.tacit.i18n.UiStrings
-import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.core.ParticipantAlias
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
@@ -90,17 +90,11 @@ internal class PhoneSummarizer(private val app: TacitApp) {
         })
     }
 
-    private fun groups(now: Long): List<SummaryGroup> {
-        val records = vault.list(source = Sources.AUDIO, limit = 20_000, from = now - SummaryRules.WINDOW_MS - SummaryRules.GAP_MS)
-        return groupConversations(records) { r ->
-            if (r.sensitivity == "private") r.sensitivity else latestCorrection(r.id)?.sensitivity ?: r.sensitivity
-        }
-    }
+    private fun groups(now: Long): List<SummaryGroup> = vault.summaryGroups(now - SummaryRules.WINDOW_MS)
 
-    private fun latestCorrection(id: String) = vault.latestCorrection(id)
-
-    private fun refusalKey(g: SummaryGroup) = summaryRefusalKey(g.recordIds.map { id -> id to latestCorrection(id)?.id }) +
-        vault.summaryAliasRevisions(g.recordIds).values.flatten().joinToString("-")
+    private fun refusalKey(g: SummaryGroup, revisions: Map<String, String>, aliases: Map<String, List<String>>) =
+        summaryRefusalKey(g.recordIds.map { id -> id to revisions[id]?.takeUnless { it == id } }) +
+            g.recordIds.flatMap { aliases[it].orEmpty() }.joinToString("-")
 
     private data class Pending(
         val group: SummaryGroup, val input: SummaryChunks, val attempt: SummaryAttempt, val revisions: Map<String, String>,
@@ -112,27 +106,33 @@ internal class PhoneSummarizer(private val app: TacitApp) {
         val excluded = vault.summaryExclusions(groups.flatMap { it.recordIds })
         val eligible = eligiblePhoneSummaryGroups(groups, vault.ownSummaries(), excluded, now)
         backoff.retain(eligible.map { it.id }.toSet())
-        val ordered = eligible.sortedByDescending { it.start }.map { it to SummaryAttempt(it.id, refusalKey(it)) }
+        val roots = eligible.flatMap { it.recordIds }
+        val edits = vault.summaryCorrections(roots).mapValues { it.value.id }
+        val aliases = vault.summaryAliasRevisions(roots)
+        val ordered = eligible.sortedByDescending { it.start }.map { it to SummaryAttempt(it.id, refusalKey(it, edits, aliases)) }
         // Freeze eligibility before writing. Render transcripts only for work this round can try.
         return backoff.orderedReady(ordered, now) { it.second }.asSequence().mapNotNull { (g, attempt) ->
             if (attempt.key in refused) return@mapNotNull null
             // Vault serializes corrections with this read. Never wait for the audio thread while holding its lock.
             val (revisions, records, aliasVersions) = synchronized(vault) {
                 val revisions = vault.summaryInputRevisions(g.recordIds) ?: return@mapNotNull null
-                val key = refusalKey(g)
+                val names = vault.summaryAliases(g.recordIds)
+                val nameVersions = names.mapValues { (_, labels) -> labels.values.map(ParticipantAlias::revision) }
+                val key = refusalKey(g, revisions, nameVersions)
                 if (key != attempt.key) return@mapNotNull null
+                val selected = vault.summaryRecords(revisions.keys + revisions.values)
                 val records = g.recordIds.map { id ->
-                    val record = vault.get(id) ?: return@mapNotNull null
+                    val record = selected[id] ?: return@mapNotNull null
                     val revision = revisions.getValue(id)
-                    val correction = if (revision == id) null else vault.get(revision) ?: return@mapNotNull null
-                    Triple(record, correction, vault.participantAliases(id, (correction ?: record).body, allowPrivate = false))
+                    val correction = if (revision == id) null else selected[revision] ?: return@mapNotNull null
+                    SummaryTranscript(record, correction, names[id].orEmpty())
                 }
-                Triple(revisions, records, vault.summaryAliasRevisions(g.recordIds))
+                Triple(revisions, records, nameVersions)
             }
-            val turns = records.flatMap { (r, correction, aliases) ->
-                val rendered = if (correction != null || aliases.isNotEmpty()) r.body
-                    else runCatching { audio.renderTranscript(r.id, r.body).get() }.getOrDefault(r.body)
-                summaryTurns(r, correction, rendered, aliases)
+            val turns = summaryGroupTurns(records) { originals ->
+                runCatching {
+                    audio.transcriptDetails(originals, includeAudio = false).get().mapValues { it.value.body }
+                }.getOrDefault(emptyMap())
             }
             if (summarySpeechUnits(turns) < SummaryRules.MIN_CHARS) return@mapNotNull null
             val input = summaryChunks(turns)

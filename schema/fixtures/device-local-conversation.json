@@ -1,5 +1,12 @@
 {
   "description": "全部为合成数据。wire 使用有效的 v1 操作体；其余组是可独立断言的输入和期望，不是设备信封。record_revisions 的键是录制根 ID。 状态示例中已通过时长和字数门槛；简短文字用于比较版本。home 中没有 ID 的旧段仍可显示自己的标题，remoteRoots 只列已知可请求的 ID。",
+  "longConversation": {
+    "legacyRoots": 500,
+    "roots": 630,
+    "intervalMs": 30000,
+    "batchRoots": 25000,
+    "smallEnvelopeBytes": 8192
+  },
   "wire": {
     "newPull": {
       "op": "conversations",
@@ -11,6 +18,7 @@
       },
       "reply": {
         "conversations": [],
+        "summary_max_records": 25000,
         "summary_max_points": 7,
         "known_terms": [
           "纸船"

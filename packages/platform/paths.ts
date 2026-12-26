@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join, posix, resolve, win32 } from "node:path";
+import { join, posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { windowsEnvValue } from "./windows-env.ts";
 
@@ -25,7 +25,7 @@ export function legacyDataDirOf(env: NodeJS.ProcessEnv = process.env, platform =
 export function repositoryPath(path: string, platform = process.platform): string {
   return platform === "win32"
     ? win32.resolve(path.replace(/^\/([a-z]:[\\/])/i, "$1")).replace(/^[a-z]:/, drive => drive.toUpperCase())
-    : resolve(path);
+    : posix.resolve(path);
 }
 
 export function workspacePath(value: string, platform = process.platform): string | null {

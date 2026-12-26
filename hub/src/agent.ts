@@ -7,7 +7,7 @@ import { currentNow, nowSummary } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
 import { isDatabaseBusy } from "./db-busy.ts";
 import { createHash } from "node:crypto";
-import { isAbsolute, resolve, win32 } from "node:path";
+import { win32 } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { agentStatus } from "./agent-status.ts";
@@ -22,7 +22,8 @@ export { estimateTokens, AGENT_TEXT_LIMIT } from "./agent-response.ts";
 import { InputError } from "./input-error.ts";
 import { redactString } from "./redact.ts";
 import { canShareTimelineItem, DistillStore, type Fact, type Project, type Thread } from "./distill/store.ts";
-import { projectForPath, projectForRemote, resolveRepoRoot } from "./distill/repos.ts";
+import { projectForPath, projectForRemote, repoContainsPath, resolveRepoRoot } from "./distill/repos.ts";
+import { clientPathPlatform } from "./repo-identity.ts";
 import { ignoredRepo } from "./distill/rules.ts";
 import { GENERAL_DEFAULTS, readGeneral } from "./general-settings.ts";
 import { auditQueryExpiry, enqueueAgentAudit, flushAgentAudit, insertAgentAudit, type AgentAuditRow, type AgentAuditVersion } from "./agent-audit.ts";
@@ -301,30 +302,34 @@ export class AgentReads {
   private get notice() { return framing[readGeneral(this.hub).language].notice; }
 
   private projectAt(cwd: string, remote: string | null = null) {
+    const platform = clientPathPlatform(cwd);
+    if (!platform) throw new InputError("cwd 必须是绝对路径");
     const projects = this.hub.db.prepare<[], { id: string; name: string; keys: string }>(
       "SELECT id,name,keys FROM projects ORDER BY last_ms DESC,id DESC").all().map(p => ({ ...p, keys: JSON.parse(p.keys) as Project["keys"] }));
-    const absolute = resolve(cwd);
-    let project = projectForPath(absolute, projects);
-    if (!project) {
-      const repo = resolveRepoRoot(absolute, projects);
-      if (repo) project = projectForPath(repo, projects);
+    // Win32 会把 /work 当成本盘目录。跨系统只比对同类路径，不在中枢探测另一台电脑的 git。
+    const samePlatform = (repo: string) => clientPathPlatform(repo) === platform;
+    const aliases = projects.map(project => ({ project, keys: { repos: project.keys.repos.filter(samePlatform) } }));
+    const local = platform === process.platform;
+    let project = projectForPath(cwd, aliases, platform)?.project;
+    if (!project && local) {
+      const repo = resolveRepoRoot(cwd, aliases);
+      if (repo) project = projectForPath(repo, aliases, platform)?.project;
     }
     if (!project && !remote) return null;
     const ignored = this.store.ignoredProjectKeys();
-    if (ignoredRepo(absolute, ignored.repos)) return null;
+    const repos = ignored.repos.filter(samePlatform);
+    if (local ? ignoredRepo(cwd, repos) : repos.some(repo => repoContainsPath(repo, cwd, platform))) return null;
     return project ?? (remote && !ignored.remotes?.includes(remote) ? projectForRemote(remote, projects) : null);
   }
 
   private scopedProject(params: URLSearchParams, remote: string | null) {
     if (!scopesQuery(params)) return undefined;
     const cwd = required(params, "cwd");
-    if (!isAbsolute(cwd)) throw new InputError("cwd 必须是绝对路径");
     return this.projectAt(cwd, remote)?.id ?? null;
   }
 
   private context(params: URLSearchParams, includeCache: boolean, remote: string | null) {
     const cwd = required(params, "cwd");
-    if (!isAbsolute(cwd)) throw new InputError("cwd 必须是绝对路径");
     // 旧版会话开始钩子带 event；MCP 的 project 主动查询不带。
     if (params.has("event") && !["startup", "resume", "clear", "compact"].includes(params.get("event")!)) throw new InputError("event 无效");
     const project = this.projectAt(cwd, remote);
@@ -1066,7 +1071,7 @@ export class AgentReads {
       args.q = Array.from(redactString(q.trim()).text).slice(0, QUERY_AUDIT_CHARS).join("");
     }
     const scoped = (kind === "search" || kind === "timeline" || kind === "tasks") && scopesQuery(params);
-    if (!scoped && kind !== "context" && typeof args.cwd === "string" && isAbsolute(args.cwd)) {
+    if (!scoped && kind !== "context" && typeof args.cwd === "string" && clientPathPlatform(args.cwd)) {
       try { const project = this.projectAt(args.cwd); if (project) args.project = project.id; } catch { /* 项目只是统计口径，查不到不影响读取 */ }
     }
     const remote = options?.remote ?? params.get("remote");

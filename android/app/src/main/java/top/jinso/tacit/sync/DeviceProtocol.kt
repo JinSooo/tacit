@@ -262,9 +262,11 @@ internal fun pairedDevice(invite: Invitation, response: JSONObject): PairedDevic
 
 internal fun sendingCopy(wire: String, deviceId: String): JSONObject = JSONObject(wire).put("device", deviceId)
 
+// Leave room for Base64url expansion, timestamp, nonce and JSON framing.
+internal fun deviceBodyBudget(envelopeBytes: Int) = (envelopeBytes.coerceIn(1024, MAX_ENVELOPE) - 1024) / 4 * 3
+
 internal fun Vault.uploadBatch(destination: SyncDestination, excluded: Set<String> = emptySet()): List<Pair<String, JSONObject>> {
-    // Base64url expansion, timestamp, nonce and JSON framing also count toward the limit.
-    val bodyBudget = (MAX_ENVELOPE - 1024) / 4 * 3
+    val bodyBudget = deviceBodyBudget(MAX_ENVELOPE)
     return buildUploadBatch(destination, excluded, bodyBudget) { wire -> sendingCopy(wire, destination.device) }
 }
 

@@ -6,7 +6,7 @@
   "license": "AGPL-3.0-only",
   "scripts": {
     "test": "bun test",
-    "test:all": "bun test --parallel=6 --timeout=20000 --timings=scripts/test-timings.json --path-ignore-patterns 'windows/**' --path-ignore-patterns 'web/**'",
+    "test:all": "bun test --parallel=6 --timeout=20000 --timings=scripts/test-timings.json --path-ignore-patterns 'windows/**' --path-ignore-patterns 'web/**' --path-ignore-patterns 'dist/**' --path-ignore-patterns 'collector/build/**' --path-ignore-patterns 'ios/.build/**'",
     "test:affected": "bun scripts/test-affected.ts --run",
     "verify": "bun scripts/check-agent-rules.ts && tsc --noEmit && bun run test:all && bun scripts/check-i18n-docs.ts --strict"
   },

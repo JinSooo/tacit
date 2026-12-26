@@ -235,7 +235,7 @@ extension AudioStore {
         guard converted.track == segment.track else { throw SegmentCutError.damaged }
         _ = try converted.read(on: disk)
       } else {
-        let data = try disk.bytes(disk.directory.appendingPathComponent(file))
+        let data = try originalBytes(file, on: disk)
         guard CutDisk.digest(data) == info.ciphertext else { throw SegmentCutError.conflict }
       }
       blocks.append(.init(file: file, track: segment.track, anchors: info.anchors))
@@ -267,12 +267,13 @@ extension AudioStore {
     return cuts
   }
 
-  func reserve(_ cuts: [String: Range<Int>], _ input: CutManifest, on disk: CutDisk) throws {
+  @discardableResult
+  func reserve(_ cuts: [String: Range<Int>], _ input: CutManifest, on disk: CutDisk) throws -> Int64 {
     let required = cuts.reduce(Int64(0)) { total, item in
       total + Int64((input.timings[item.key]!.input - item.value.count) * 4 + 8192)
     }
-    let capacity = try disk.directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
-    guard let capacity, Int64(capacity) >= required + 65536 else { throw SegmentCutError.insufficientSpace }
+    guard try disk.volumeSpace(disk.directory).bytes >= required + 65536 else { throw SegmentCutError.insufficientSpace }
+    return required + 65536
   }
 
   func stage(_ input: CutManifest, plan: SegmentCutPlan, disk: CutDisk) throws -> CutHead {
@@ -331,7 +332,13 @@ extension AudioStore {
       }
       let (mapping, input) = try source(meta, disk, state.active)
       guard plan.fileVersion == mapping.fileVersion, plan.oldGeneration == mapping.generation else { throw SegmentCutError.conflict }
-      try reserve(ranges(plan, input), input, on: disk)
+      let affected = try ranges(plan, input)
+      let reserved = try reserve(affected, input, on: disk)
+      if try unpackRecording(meta, on: disk, reserving: reserved) {
+        // Other writes can consume the headroom while encrypted tracks are
+        // restored. Decline before publishing a journal that blocks playback.
+        try reserve(affected, input, on: disk)
+      }
       state.plan = plan
       state.progress = SegmentProgress(hub: plan.hub, opID: plan.opID, originID: plan.originID,
                                        oldGeneration: plan.oldGeneration, newGeneration: plan.newGeneration, phase: .staging)
@@ -452,6 +459,7 @@ extension AudioStore {
   }
 
   func purge(_ active: CutManifest, _ disk: CutDisk) throws {
+    guard try !disk.exists(disk.packURL), try !disk.exists(disk.packWork) else { throw SegmentCutError.blocked }
     let dir = disk.directory
     let manager = FileManager.default
     for file in active.blocks.keys.sorted() {

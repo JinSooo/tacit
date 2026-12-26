@@ -98,6 +98,64 @@ class OperationJournalTest {
         assertNull(expired.batch())
     }
 
+    @Test fun expirationIncludesLateEventsAndRefreshedTracesAfterReopen() {
+        val retention = 30 * 86_400_000L
+        val journal = OperationJournal(null, scope, now)
+        journal.audioCaptured("waiting", 300, scope, now)
+        val restored = reopen(journal, now + 100)
+        restored.markStored()
+        restored.advance(now + 200)
+        assertFalse(restored.changed)
+        restored.audioAttempt("waiting")
+        restored.audioCaptured("recovered", 300, scope, now + 201 - retention)
+        restored.advance(now + 201)
+        assertEquals(4, restored.batch()!!.events.size)
+        assertEquals(3, restored.eventUpdates.values.count { it == null })
+        restored.advance(now + retention)
+        assertEquals("attempt", restored.batch()!!.events.single().getString("phase"))
+        assertEquals(2, restored.snapshot().getJSONObject("traces").length())
+        restored.advance(now + retention + 200)
+        assertNull(restored.batch())
+        assertEquals(0, restored.snapshot().getJSONObject("traces").length())
+    }
+
+    @Test fun rolloverEvictsOnlyTheOldestResultEvenAfterClockChangeAndReopen() {
+        val original = OperationJournal(null, scope, now)
+        original.audioCaptured("pending", 500, scope, now)
+        original.audioCaptured("newer", 500, scope, now)
+        original.audioFinished("newer", AudioOperationResult.SKIPPED)
+        val journal = OperationJournal(JSONObject(original.snapshot().toString()), scope, now - 200, traceLimit = 3)
+        journal.audioCaptured("older", 500, scope, now - 200)
+        journal.audioFinished("older", AudioOperationResult.SKIPPED)
+        journal.advance(now + 1)
+        journal.uploadQueued("next")
+        val count = journal.batch()!!.events.size
+        journal.audioCaptured("newer", 500, scope, now, recovering = true)
+        assertEquals(count, journal.batch()!!.events.size)
+        journal.audioCaptured("older", 500, scope, now - 200, recovering = true)
+        assertEquals(count + 3, journal.batch()!!.events.size)
+        journal.audioAttempt("pending")
+        assertEquals("attempt", journal.batch()!!.events.last().getString("phase"))
+        journal.uploadQueued("overflow")
+        assertEquals(2, journal.batch()!!.gaps.single().getInt("dropped"))
+        assertEquals(3, journal.snapshot().getJSONObject("traces").length())
+    }
+
+    @Test fun aLateReceiptCannotConsumeNewEventsAfterPartOfItsBatchExpired() {
+        val journal = OperationJournal(null, scope, now)
+        journal.audioCaptured("later", 500, scope, now)
+        journal.audioCaptured("early", 500, scope, now - 30 * 86_400_000L + 1)
+        val batch = journal.batch()!!
+        journal.advance(now + 1)
+        journal.uploadQueued("new")
+        val keep = journal.batch()!!.events.takeLast(2)
+        repeat(2) { journal.acknowledge(batch, batch.events.size.toLong(), 0) }
+        assertEquals(keep, journal.batch()!!.events)
+        val current = journal.batch()!!
+        journal.acknowledge(current, current.events.size.toLong(), 0)
+        assertNull(journal.batch())
+    }
+
     @Test fun publishesAtMost64EventsPerBatch() {
         val journal = OperationJournal(null, scope, now)
         repeat(30) { journal.uploadAttempts(listOf("fixture-$it")) }

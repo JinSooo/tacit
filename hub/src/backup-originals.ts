@@ -205,6 +205,30 @@ function wave(dir: string, id: string, key: Buffer, name: string, block: CutBloc
 type Segment = { file: string; track: string; t_start: string; t_end: string };
 type Session = { id: string; status: string; segments: Segment[]; t_start: string; t_end: string; removing_original_audio?: boolean };
 
+// Mac audio.pack is only a local container. Keep backing up the same portable
+// AAC objects so a layout change neither re-uploads nor renames any originals.
+function unpackAudio(bytes: Buffer, key: Buffer, meta: Session) {
+  check(bytes.length > 4);
+  const end = bytes.length - 4, length = bytes.readUInt32BE(end);
+  check(length >= 28 && length <= 4 * 1024 * 1024 && length < end);
+  const entries = cutBox(meta.id, key, "pack-v1", bytes.subarray(end - length, end));
+  check(Array.isArray(entries));
+  const expected = new Set(meta.segments.map(item => item.file)), found = new Map<string, Buffer>();
+  let offset = 0;
+  for (const {name, bytes: size, digest: hash} of entries) {
+    check(typeof name === "string" && !found.has(name) && Number.isSafeInteger(size) && size >= 28 && size <= end - length - offset);
+    const clip = name.endsWith(".timing") ? name.slice(0, -7) : name;
+    check(segment.test(clip) && expected.has(clip));
+    const data = bytes.subarray(offset, offset + size);
+    check(digest(data) === hash);
+    found.set(name, data);
+    offset += size;
+  }
+  check(offset === end - length && expected.size === meta.segments.length);
+  for (const name of expected) check(found.has(name));
+  return found;
+}
+
 function* recordings(dataDir: string, key: () => Buffer, win: boolean, generations: Map<string, number>,
   deleted: Set<string>, counts: MediaCounts): Generator<Original> {
   const root = join(dataDir, "audio");
@@ -226,6 +250,10 @@ function* recordings(dataDir: string, key: () => Buffer, win: boolean, generatio
       const generation = generations.get(id) ?? 0;
       if (manifest === "pending" || (manifest?.generation ?? 0) < generation) { counts.pending++; continue; }
       if (deleted.has(id) && !manifest) continue;
+      const packPath = join(dir, "audio.pack");
+      const pack = !win && exists(packPath);
+      check(!pack || !manifest);
+      const packed = pack ? unpackAudio(file(packPath), key(), meta) : null;
       const prefix = "audio/" + date + "/" + id + "/";
       const clips: Segment[] = [];
       const seen = new Set<string>();
@@ -242,8 +270,8 @@ function* recordings(dataDir: string, key: () => Buffer, win: boolean, generatio
           ext = ".wav";
         } else {
           const path = join(dir, name);
-          if (!exists(path)) continue; // Local retention may have removed the audio.
-          const encrypted = file(path);
+          if (!packed && !exists(path)) continue; // Local retention may have removed the audio.
+          const encrypted = packed ? packed.get(name)! : file(path);
           if (mac) check(mac.timings[name]?.ciphertext === digest(encrypted));
           if (manifest && "hashes" in manifest) {
             const hash = manifest.hashes[i];
@@ -257,6 +285,8 @@ function* recordings(dataDir: string, key: () => Buffer, win: boolean, generatio
         clips.push({ file: output, track: part.track, t_start: part.t_start, t_end: part.t_end });
         yield { name: prefix + output, bytes };
       }
+      // Publication may have removed the very last loose clip while enumerating.
+      if (!win && exists(packPath) !== pack) throw originalsError("backup_file_changed");
       if (!clips.length) continue;
       if (clips.length < meta.segments.length) counts.pending++;
       // Only timing and track information, never recorder state, speaker profiles or work queues.

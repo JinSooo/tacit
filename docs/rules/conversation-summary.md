@@ -18,6 +18,8 @@ paths:
 
 成场与生成条件见 `docs/rules/audio.md`「对话（录音）按"场"看」。
 
+- 2026-12-26 用户授权处理超长谈话，Codex 定细节。同一场从任意一句进入都要看完整的成员、私密状态和版本。手机按中枢本轮声明的整批额度同步，旧中枢收不下的场次（包括首末条开始时间相差超过 4 小时的场次）完整留在手机待发，不能截断或阻塞其他场次。桌面按需分页读取整场，不能混合不同版本或返回部分原文。见 `docs/contracts.md` 的 `summary_max_records`、`conversations.detail` 和 `schema/fixtures/device-local-conversation.json`、`schema/fixtures/conversation-detail-pages.json`。
+
 - 手机独立总结也要在模型过载时暂停整轮、显示原因和恢复时间，到期自动继续。过载不算单场失败，连续超时仍保留单场的等待顺序。手机和后台共用 `schema/fixtures/model-service-cooldown.json` 核对暂停规则。（2026-12-14 用户确认）
 - 改单场总结的提示词、分块或编号前后，各用 `bun scripts/summary-eval.ts --backend claude` 或 `--backend openai` 跑一遍真实模型并对比结果，评测数据全部虚构。（2026-12-06 Claude 决定）
 - 每端负责自己录音的单场总结，后台只有能证实整场录在同一台电脑上才写，开始和保存时都要确认归属，以免异机重复付费。跨来源切段、当天概述、事项和项目仍由后台整理。后台保留作者未知的旧总结；手机的生成、修正和上传见 `android.md`。（2026-12-10 用户确认方向，Claude 定细节）

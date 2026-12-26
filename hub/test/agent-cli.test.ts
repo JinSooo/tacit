@@ -95,6 +95,18 @@ test("MCP 沿用最近的项目目录，漏传目录不会放宽，显式跨项�
   } finally { ctx.cleanup(); }
 });
 
+test.skipIf(process.platform === "win32")("MCP does not send a POSIX double slash as a Windows share to a paired hub", async () => {
+  const ctx = environment();
+  try {
+    const input = [call(1, "project", { cwd: "//synthetic/book" }), call(2, "timeline"),
+      call(3, "search", { query: "样品", cwd: "//synthetic/lab" })].join("\n") + "\n";
+    const result = await run(ctx.dir, ["mcp", "--tool", "accuracy-eval"], input, {}, preload(ctx.dir));
+    expect(result.code).toBe(0);
+    const args = result.stdout.trim().split("\n").slice(1).map(s => JSON.parse(JSON.parse(s).result.content[0].text).args);
+    expect(args).toMatchObject([{ cwd: "/synthetic/book", scope: "project" }, { cwd: "/synthetic/lab", scope: "project" }]);
+  } finally { ctx.cleanup(); }
+});
+
 test("MCP forwards old Hub search and timeline responses when a caller supplies cwd", async () => {
   const ctx = environment();
   try {

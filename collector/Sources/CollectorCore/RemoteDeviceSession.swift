@@ -514,6 +514,13 @@ public actor RemoteDeviceSession {
       }
     }
     guard Self.relayAllowed(op, body: body), case .relay(let config) = try await selectedEndpoint() else { throw Failure.unavailable }
+    // The route can change between detail pages. Never carry a direct
+    // connection's private-read request into a mailbox.
+    if op == "conversations.detail", body["include_private"] == .bool(true) {
+      var publicPage = body
+      publicPage.removeValue(forKey: "include_private")
+      relayRequest = try await codec().makeSealedRequest(op: op, body: publicPage)
+    }
     let mailbox = RemoteRelayMailbox(config)
     // Only a relay caller can resume an outstanding relay RPC.
     let freshRead = writeGate?.isPaused == true && Self.allowedDuringPause(op)
@@ -942,7 +949,7 @@ public actor RemoteDeviceSession {
   }
 
   private static func isLiveRead(_ op: String) -> Bool {
-    ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads",
+    ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads", "conversations.detail",
      "decision.history", "decision.history.get", "quote-marks.list", "quote-marks.get", "quote-marks.selection",
      "operations.list", "operations.trace", "diagnostic.case.get", "conversation.relisten.members"].contains(op)
   }
@@ -955,7 +962,7 @@ public actor RemoteDeviceSession {
     }
     return ["ingest", "sync", "sync.ack", "audio.sync", "audio.sync.ack", "audio.embeddings", "audio.skipped",
      "audio.lines", "collector.status", "status.get", "agent.enroll", "records.get", "records.list", "records.sources", "history.segments",
-     "conversations.detail", "conversation.relisten.members", "conversation.relisten.set",
+     "conversation.relisten.members", "conversation.relisten.set",
      "timeline.query", "timeline.locate", "quote-marks.set", "diagnostic.case.create"].contains(op)
       || OperationRecorder.isDiagnosticTransportOp(op) || isLiveRead(op) || op.hasPrefix("projection.") || op.hasPrefix("history.import.")
   }

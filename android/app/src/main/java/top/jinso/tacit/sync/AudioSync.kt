@@ -3,6 +3,7 @@ package top.jinso.tacit.sync
 import kotlinx.coroutines.CancellationException
 import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.data.ConversationSummary
+import top.jinso.tacit.data.SummaryRecordLimits
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.learnSummaryPointLimit
@@ -46,9 +47,21 @@ internal suspend fun syncExplicitCleanup(
     check(send("audio.sync.ack", cleanup.ack()).get("acknowledged") == true)
 }
 
-internal fun summaryUploadBody(connection: JSONObject, summarizing: Boolean, summaries: List<ConversationSummary>): JSONObject {
-    val limit = connection.summaryUploadPointLimit()
-    return JSONObject().put("summarizing", summarizing).put("summaries", JSONArray(summaries.map { it.uploadJson(limit) }))
+/** Count complete wire items, after applying the receiver's point limit. Never cut a talk to fit a mailbox. */
+internal class SummaryUpload(connection: JSONObject, summarizing: Boolean, envelopeBytes: Int) {
+    private val pointLimit = connection.summaryUploadPointLimit()
+    private val items = JSONArray()
+    val body = JSONObject().put("summarizing", summarizing).put("summaries", items)
+    private var remaining = deviceBodyBudget(envelopeBytes) - body.toString().toByteArray().size
+
+    fun add(summary: ConversationSummary): Boolean {
+        val item = summary.uploadJson(pointLimit)
+        val bytes = item.toString().toByteArray().size + if (items.length() == 0) 0 else 1
+        if (bytes > remaining) return false
+        items.put(item)
+        remaining -= bytes
+        return true
+    }
 }
 
 internal suspend fun syncSummaryOperations(
@@ -58,7 +71,7 @@ internal suspend fun syncSummaryOperations(
     relay: Boolean,
     saveLimit: () -> Unit,
     receiveSummaries: (JSONObject) -> Unit,
-    uploadSummaries: suspend (suspend (String, JSONObject) -> JSONObject) -> Unit,
+    uploadSummaries: suspend (SummaryRecordLimits, suspend (String, JSONObject) -> JSONObject) -> Unit,
 ) {
     suspend fun sendAndLearn(op: String, body: JSONObject): JSONObject {
         val reply = send(op, body)
@@ -68,8 +81,9 @@ internal suspend fun syncSummaryOperations(
 
     // Learn what this hub accepts before any upload can be acknowledged with fewer points.
     try {
-        receiveSummaries(sendAndLearn("conversations", pullBody))
-        uploadSummaries(::sendAndLearn)
+        val reply = sendAndLearn("conversations", pullBody)
+        receiveSummaries(reply)
+        uploadSummaries(SummaryRecordLimits(reply), ::sendAndLearn)
     } catch (error: Exception) {
         if (!ignoreSummaryError(error, relay)) throw error
     }
@@ -83,11 +97,14 @@ private fun ignoreSummaryError(error: Exception, relay: Boolean): Boolean {
 
 internal suspend fun Vault.pushOwnSummaries(
     destination: SyncDestination, connection: JSONObject = requireNotNull(syncConnection()),
+    limits: SummaryRecordLimits = SummaryRecordLimits(),
+    envelopeBytes: Int = MAX_ENVELOPE,
     send: suspend (String, JSONObject) -> JSONObject,
 ) {
     val summarizing = summaryModel()?.optBoolean("enabled") == true
-    val unsent = if (summarizing) unsentSummaries(destination) else emptyList()
-    val reply = send("conversations.put", summaryUploadBody(connection, summarizing, unsent))
+    val upload = SummaryUpload(connection, summarizing, envelopeBytes)
+    val unsent = if (summarizing) unsentSummaries(destination, limits, upload::add) else emptyList()
+    val reply = send("conversations.put", upload.body)
     val processed = (reply.getJSONArray("saved").strings() + reply.getJSONArray("stale").strings()).toSet()
     reply.optJSONArray("excluded_record_ids")?.let { ids ->
         applyChanges(destination, ids.strings().map(::summaryExclusion))

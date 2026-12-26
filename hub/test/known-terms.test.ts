@@ -377,5 +377,10 @@ test("the known-names list never walks the whole records table", () => {
   try { expect(knownTerms(ctx.db, now)).toEqual(["Xeran"]); }
   finally { sql.prepare = prepare; }
   expect(plans.some(plan => plan.includes("records_project_paths"))).toBe(true);
+  // The source/time indexes also cover every recording. A poll with no named speakers
+  // should never walk that range or the full set of superseded model facts.
+  expect(plans.filter(plan => /^SEARCH r USING .*\(source=\?\)$/.test(plan))).toEqual([]);
+  expect(plans.some(plan => plan.includes("voice_embeddings_speaker"))).toBe(true);
+  expect(plans.some(plan => plan.includes("facts_live_user"))).toBe(true);
   expect(plans.filter(plan => /^SCAN (?:records|r)\b(?! USING)/.test(plan))).toEqual([]);
 });

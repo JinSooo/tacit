@@ -1290,7 +1290,8 @@ test("新手机只拉上限和当前专名；旧请求仍读原有作者未知�
     expect((await phone.send(newPull.op, { ...newPull.body, device_local_summary: "true" })).body).toEqual(legacyPull.reply);
     expect((await phone.send(newPull.op, { ...newPull.body, to: newPull.body.from - 1 })).status).toBe(400);
     expect((await phone.send(newPull.op, newPull.body)).body).toEqual({
-      summary_max_points: newPull.reply.summary_max_points, conversations: newPull.reply.conversations,
+      summary_max_points: newPull.reply.summary_max_points, summary_max_records: newPull.reply.summary_max_records,
+      conversations: newPull.reply.conversations,
     });
     await phone.send(newPut.op, { ...newPut.body, summaries: [] });
     const store = new DistillStore(hub.db);
@@ -1561,6 +1562,38 @@ test("手机自己写的总结：组成一致才采用，模型开关不改变�
     expect(storedSummary(hub.db, g)).toBeNull();
   } finally { await hub.dispose(); }
 });
+
+test("long phone summaries do not block other scenes, accept partial membership or bypass a correction", async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android");
+    const { roots, intervalMs, batchRoots } = localConversations.longConversation;
+    const start = Date.parse("2026-11-08T08:00:00+08:00");
+    const stamp = (i: number) => new Date(start + i * intervalMs).toISOString();
+    const make = (i: number) => fixture({ device: phone.device!, source: "android.audio", kind: "span",
+      source_ref: `audio:orchard-${i}`, t_start: stamp(i), t_end: stamp(i + 1), body: "我：把果树的编号写在纸上。",
+      capture: { method: "asr" } });
+    const records = Array.from({ length: roots }, (_, i) => make(i));
+    const later = make(roots + 60);
+    expect(hub.db.ingest([...records, later], phone.device!).accepted).toBe(roots + 1);
+    const ids = records.map(r => r.id);
+    const summary = { id: ids[0]!, record_ids: ids, title: "果园", summary: "整理了果树的编号。",
+      points: ["登记果树"], record_revisions: Object.fromEntries(ids.map(id => [id, id])) };
+    const next = { id: later.id, record_ids: [later.id], title: "工具", summary: "收好工具。" };
+    const put = (summaries: object[]) => phone.send("conversations.put", { summarizing: true, summaries });
+    expect(await put([summary, next])).toMatchObject({ status: 200, body: { saved: [summary.id, next.id], stale: [] } });
+    const group = conversationsIn(hub.db, start, start, phone.device!)[0]!;
+    expect(group.record_ids).toEqual(ids);
+    expect(storedSummary(hub.db, group)?.title).toBe(summary.title);
+    const partial = { ...summary, record_ids: ids.slice(0, 481), record_revisions: undefined };
+    expect((await put([partial])).body).toMatchObject({ saved: [], stale: [summary.id] });
+    expect((await put([{ ...summary, record_ids: Array(batchRoots + 1).fill(summary.id) }])).status).toBe(400);
+    const edit = fixture({ device: phone.device!, source: "manual.correction", corrects: ids.at(-1)!,
+      t_start: stamp(roots + 80), capture: { method: "manual" }, body: "我：编号改在明天登记。" });
+    expect(hub.db.ingest([edit], phone.device!).accepted).toBe(1);
+    expect((await put([summary])).body).toMatchObject({ saved: [], stale: [summary.id] });
+  } finally { await hub.dispose(); }
+}, 20_000);
 
 test("originals are cacheable for viewers and each kind of source change withdraws the old copy", async () => {
   const hub = await runningHub();
@@ -2172,7 +2205,7 @@ test.each(["windows", "mac"])("desktop %s receives only public text via a resuma
     expect(first.next_cursor).toBeTruthy();
     const lagged = fixture({ source: "manual.note", t_start: "2025-01-01T01:00:00Z" });
     hub.db.ingest([lagged]);
-    const next = await read({ cursor: first.next_cursor });
+    const next = await read({ cursor: first.next_cursor, limit: desktop.pageLimit });
     const records = [...first.records, ...next.records];
     expect(next.through).toBe(first.through);
     expect(next.next_cursor).toBeNull();
@@ -2821,6 +2854,44 @@ test("设备 Agent 查询沿用旧接口语义，写入和审计记录调用设�
     const offMachine = new DeviceClient(publicKey, keys.agent.keys, hub.lan);
     offMachine.device = agent.device;
     await expect(offMachine.send("agent.now", { tool: "codex" })).rejects.toThrow("401");
+  } finally { await hub.dispose(); }
+});
+
+test("Agent 跨系统查询按客户端路径或唯一仓库标识限定项目，离线审计也能补送", async () => {
+  const hub = await runningHub();
+  try {
+    const { agent } = await localClients(hub);
+    const store = new DistillStore(hub.db), id = ulid(), other = ulid(), remote = "example.test/maple/ledger";
+    const keys = { repos: ["/synthetic/maple/book", "D:\\Maple\\Book"], hosts: [], chats: [], remotes: [remote] };
+    store.upsertProject({ id, name: "虚构账本", keys });
+    store.upsertProject({ id: other, name: "虚构导览", keys: { ...keys, repos: ["D:/Maple"], remotes: [] } });
+    const body = { tool: "codex", session: "synthetic", cwd: "E:\\Work\\Ledger", remote };
+    const context = (cwd: string, origin?: string) =>
+      agent.send<{ project_id: string | null }>("agent.context", { tool: "codex", cwd, remote: origin });
+    expect(await context(body.cwd, remote)).toMatchObject({ status: 200, body: { project_id: id } });
+    expect(await context("\\\\share\\team\\book", remote)).toMatchObject({ status: 200, body: { project_id: id } });
+    expect(await context("d:\\MAPLE\\book\\src")).toMatchObject({ status: 200, body: { project_id: id } });
+    expect(await context("D:/maple/book-copy", remote)).toMatchObject({ body: { project_id: other } });
+    expect(await context("/synthetic/maple/book/src")).toMatchObject({ body: { project_id: id } });
+    expect(await context("/synthetic/maple/BOOK")).toMatchObject({ body: { project_id: null } });
+    expect(await context("C:/synthetic/maple/book")).toMatchObject({ body: { project_id: null } });
+    for (const cwd of ["relative", "D:relative"]) expect((await context(cwd, remote)).status).toBe(400);
+    for (const op of ["agent.search", "agent.timeline", "agent.tasks"]) {
+      const res = await agent.send(op, { ...body, scope: "project", ...(op === "agent.search" && { q: "虚构" }) });
+      expect(res.status).toBe(200);
+      const audit = hub.db.db.prepare("SELECT json_extract(args,'$.project') AS project FROM agent_reads WHERE kind=? ORDER BY rowid DESC LIMIT 1");
+      expect(audit.get(op.slice(6))).toEqual({ project: id });
+    }
+    const entry = { id: ulid(), at: new Date().toISOString(), tool: "codex", cwd: body.cwd,
+      project_id: id, result_ids: [], cached: true };
+    expect(await agent.send("agent.audit_sync", { entries: [entry] })).toMatchObject({ status: 200, body: { accepted: 1 } });
+    store.setState("ignored_project_keys", { ...keys, repos: ["E:/work/ledger"], remotes: [] });
+    expect(await context(body.cwd, remote)).toMatchObject({ body: { project_id: null } });
+    store.setState("ignored_project_keys", { ...keys, repos: [] });
+    expect(await context("F:/other", remote)).toMatchObject({ body: { project_id: null } });
+    store.setState("ignored_project_keys", { ...keys, repos: [], remotes: [] });
+    store.upsertProject({ id: other, name: "虚构导览", keys: { ...keys, repos: [] } });
+    expect(await context(body.cwd, remote)).toMatchObject({ body: { project_id: null } });
   } finally { await hub.dispose(); }
 });
 

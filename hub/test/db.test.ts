@@ -258,7 +258,7 @@ test("两个子进程并发迁移 v2，等锁后复读版本并跳过已完成�
 
 test("v8 用量升级到 v9：task 列可空，旧行不变，重开幂等", () => {
   removeProjectionSchema(ctx.db.db);
-  ctx.db.db.exec("ALTER TABLE llm_usage DROP COLUMN task; DROP TABLE runtime_calls; PRAGMA user_version=8;");
+  ctx.db.db.exec("DROP INDEX llm_usage_last_digest; ALTER TABLE llm_usage DROP COLUMN task; DROP TABLE runtime_calls; PRAGMA user_version=8;");
   ctx.db.db.prepare("INSERT INTO llm_usage(id, tier, input_tokens, ok) VALUES(?,?,?,?)").run("legacy-usage", "hour", 123, 1);
   for (let i = 0; i < 2; i++) {
     const upgraded = new HubDB(ctx.file, ctx.config.dbKey);

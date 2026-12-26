@@ -9,6 +9,7 @@ import top.jinso.tacit.audio.canonicalJson
 import top.jinso.tacit.audio.voiceprint
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
+import top.jinso.tacit.data.SummaryRecordLimits
 import java.io.File
 import java.time.Instant
 
@@ -129,6 +130,47 @@ class DeviceLocalSyncTest {
         assertEquals(expect.getInt("wirePoints"), sent.getJSONArray("points").length())
         assertEquals(expect.getInt("wireEvidenceLists"), sent.getJSONArray("point_sources").length())
         assertEquals(expect.getInt("ownPoints"), own.points.size)
+    }
+
+    @Test fun aLongSceneWaitsForAnUpgradedReceiverWithoutBlockingShorterScenes() = runBlocking {
+        val sample = conversation.getJSONObject("longConversation")
+        val count = sample.getInt("roots")
+        val ids = List(count) { it.toString().padStart(26, '0') }
+        val long = ConversationSummary(ids.first(), ids, 0, 1, "Paper", "Paper.", emptyList(),
+            recordRevisions = ids.associateWith { it })
+        val next = long.copy(id = "next", recordIds = listOf("next"), recordRevisions = mapOf("next" to "next"))
+        val scenes = listOf(long, next).map { it to it.recordRevisions!! }
+        suspend fun select(reply: JSONObject): List<ConversationSummary> {
+            var batch = emptyList<ConversationSummary>()
+            syncSummaryOperations(connection, JSONObject(), { _, _ -> reply }, false, {}, {}) { limits, _ ->
+                batch = limits.batch(scenes) { _, _ -> true }
+            }
+            return batch
+        }
+        val old = wire.getJSONObject("legacyPull").getJSONObject("reply")
+        val current = wire.getJSONObject("newPull").getJSONObject("reply")
+        assertEquals(sample.getInt("legacyRoots"), SummaryRecordLimits(old).perScene)
+        assertEquals(sample.getInt("batchRoots"), SummaryRecordLimits(current).perScene)
+        assertEquals(listOf(next), select(old))
+        val uploaded = select(current)
+        assertEquals(listOf(long, next), uploaded)
+        val item = summaryUploadBody(connection, true, uploaded).getJSONArray("summaries").getJSONObject(0)
+        assertEquals(ids, item.getJSONArray("record_ids").strings())
+        assertEquals(count, item.getJSONObject("record_revisions").length())
+        assertEquals(listOf(next), select(old))
+        assertEquals(listOf(long), select(JSONObject().put("summary_max_records", count)))
+        assertEquals(listOf(next), select(JSONObject().put("summary_max_records", "25000")))
+
+        val small = sample.getInt("smallEnvelopeBytes")
+        val upload = SummaryUpload(connection, true, small)
+        val narrow = SummaryRecordLimits(current).batch(scenes, upload::add) { _, _ -> true }
+        assertEquals(listOf(next.id), narrow.map { it.id })
+        val wireItems = upload.body.getJSONArray("summaries")
+        assertEquals(1, wireItems.length())
+        assertEquals(next.id, wireItems.getJSONObject(0).getString("id"))
+        assertTrue(upload.body.toString().toByteArray().size <= deviceBodyBudget(small))
+        val direct = SummaryUpload(connection, true, MAX_ENVELOPE)
+        assertEquals(listOf(long, next), SummaryRecordLimits(current).batch(scenes, direct::add) { _, _ -> true })
     }
 
     private fun summaryFrom(item: JSONObject): ConversationSummary {

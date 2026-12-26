@@ -96,8 +96,10 @@ extension AudioStore {
       segment == clip.segment || segment.track == .sys
         && start < AudioPolicy.date(segment.t_end)! && AudioPolicy.date(segment.t_start)! < end
     }
+    let pack = try AudioPack(CutDisk(directory: directory, key: key), cache: packCache)
     let present = Set(relevant.map(\.file).filter {
-      FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
+      if let pack { return pack.index[$0] != nil }
+      return FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
     })
     guard recoveryEligible(meta, retained: present).contains(clip.segment) else { throw RecordingRecoveryError.expired }
     return (meta, clip)

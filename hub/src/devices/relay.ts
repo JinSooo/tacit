@@ -11,7 +11,7 @@ import { Projection } from "./projection.ts";
 import { projectionHead, projectionInvalidationSince, pruneProjection, relayProjectionBytes } from "./projection-store.ts";
 import { dayMs, relayConfig, type Mailbox, type RelayRequest, type Space } from "./relay-store.ts";
 import { proxiedFetch, proxyRouteFor, type ProxyRoute } from "../net/system-proxy.ts";
-import { isDatabaseBusy } from "../db-busy.ts";
+import { isDatabaseBusy, tryWriteWithoutWaiting } from "../db-busy.ts";
 
 export const officialSyncURL = "https://sync.tacit.jinso.top";
 const tickMs = 5_000;
@@ -424,9 +424,10 @@ export class RelayService {
 
   private saveUsage() {
     if (!this.usageDirty || !this.usage) return;
-    this.sql.prepare("INSERT INTO distill_state(k,v) VALUES ('relay_usage',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
-      .run(JSON.stringify(this.usage));
-    this.usageDirty = false;
+    if (tryWriteWithoutWaiting(this.hub, () => {
+      this.sql.prepare("INSERT INTO distill_state(k,v) VALUES ('relay_usage',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+        .run(JSON.stringify(this.usage));
+    })) this.usageDirty = false;
   }
 
   /** 由路径推出这次请求做什么；投影推送期间按推送计。 */
@@ -723,13 +724,14 @@ export class RelayService {
   private async round(full: boolean, hints: Map<string, Set<string>>) {
     await this.enableDefault();
     const now = this.clock();
-    if (now - this.lastPrune >= pollMs) {
+    // A competing writer must not consume a push notification before we even check the mailbox.
+    // Keep the old deadline on contention, so the next local tick retries only the cleanup.
+    if (now - this.lastPrune >= pollMs && tryWriteWithoutWaiting(this.hub, () => {
       this.sql.prepare("DELETE FROM device_nonces WHERE seen_at<?").run(now - 31 * dayMs);
       this.sql.prepare("DELETE FROM relay_receipts WHERE seen_at<?").run(now - 31 * dayMs);
       this.sql.prepare("DELETE FROM relay_projection_replies WHERE created_at<?").run(now - 30 * dayMs);
       pruneProjection(this.sql, now);
-      this.lastPrune = now;
-    }
+    })) this.lastPrune = now;
     const spaces = this.sql.prepare<[], Space>("SELECT * FROM relay_spaces").all();
     for (const space of spaces) {
       if (this.shutdown.signal.aborted) return;

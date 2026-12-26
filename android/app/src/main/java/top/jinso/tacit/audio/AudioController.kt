@@ -183,9 +183,6 @@ class AudioController internal constructor(
     fun deleteSince(from: Long): CompletableFuture<Unit> = runtime.deleteSince(from)
     fun restoreIgnoredCandidates(): CompletableFuture<Int> =
         runtime.restoreIgnoredCandidates()
-    fun renderTranscript(recordId: String, fallbackBody: String): CompletableFuture<String> = runtime.read {
-        synchronized(runtime.lock) { runtime.ledger.render(recordId, fallbackBody, runtime.voiceprint()) }
-    }
     internal fun refineRecording(roots: Set<String>, allowDownload: Boolean) = runtime.preparePrecise(roots, allowDownload)
     internal fun usePrecise(allowDownload: Boolean) = runtime.preparePrecise(null, allowDownload)
     internal fun preciseModelPreview() = runtime.preciseModelPreview()

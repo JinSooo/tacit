@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage.CIFilterBuiltins
 import CryptoKit
 import Foundation
 import Testing
@@ -66,6 +67,35 @@ import CollectorCore
   try store.write(jpeg, id: id)
   try store.purge(days: 0, all: true)
   #expect(!fm.fileExists(atPath: file.path))
+}
+
+@Test func visualFrameRejectsCodesBeforeReadingTextAndStillScreensUnmarkedFrames() throws {
+  let context = try #require(CGContext(data: nil, width: 512, height: 512, bitsPerComponent: 8, bytesPerRow: 0,
+    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+  let bounds = CGRect(x: 0, y: 0, width: 512, height: 512)
+  context.setFillColor(CGColor(gray: 1, alpha: 1))
+  context.fill(bounds)
+  let plain = try #require(context.makeImage())
+  let qr = CIFilter.qrCodeGenerator()
+  qr.message = Data("Orchard reference".utf8)
+  let code = try #require(qr.outputImage)
+  let bitmap = try #require(CIContext(options: [.useSoftwareRenderer: true]).createCGImage(code, from: code.extent))
+  context.interpolationQuality = .none
+  context.draw(bitmap, in: bounds.insetBy(dx: 80, dy: 80))
+  let marked = try #require(context.makeImage())
+
+  var reads = 0
+  var text = "果树编号"
+  func recognize(_: CGImage, _: CGSize) -> [OCRLine] {
+    reads += 1
+    return [OCRLine(text, minX: 0, maxX: 80, y: 10, height: 20)]
+  }
+  #expect(try !VisualPolicy.allowsFrame(marked, size: bounds.size, recognize: recognize))
+  #expect(reads == 0)
+  #expect(try VisualPolicy.allowsFrame(plain, size: bounds.size, recognize: recognize))
+  text = "登录验证码"
+  #expect(try !VisualPolicy.allowsFrame(plain, size: bounds.size, recognize: recognize))
+  #expect(reads == 2)
 }
 
 @Test func visualFrameSecretsAndRepetitions() {

@@ -21,6 +21,9 @@ import top.jinso.tacit.audio.TranscriptionSettings
 import top.jinso.tacit.core.*
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.summary.SummaryRules
+import top.jinso.tacit.summary.SummaryRecording
+import top.jinso.tacit.summary.SummaryGroup
+import top.jinso.tacit.summary.groupConversations
 import top.jinso.tacit.summary.decodeSummaryKnownTerms
 import top.jinso.tacit.wechat.WeChatBatch
 import top.jinso.tacit.wechat.WeChatMemory
@@ -215,6 +218,7 @@ class Vault(
         db.rawQuery("PRAGMA synchronous", emptyArray<String>()).use { check(it.moveToFirst() && it.getInt(0) == 3) }
         db.execSQL("CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, source TEXT NOT NULL, ref TEXT, title TEXT NOT NULL, body TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER, app TEXT, sensitivity TEXT NOT NULL, corrects TEXT, redactions INTEGER NOT NULL, wire TEXT NOT NULL, UNIQUE(source,ref))")
         db.execSQL("CREATE INDEX IF NOT EXISTS by_time ON records(start DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS audio_duration ON records(end-start) WHERE source='android.audio'")
         db.execSQL("CREATE INDEX IF NOT EXISTS corrections ON records(corrects)")
         db.execSQL("CREATE TABLE IF NOT EXISTS tombstones(hash TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE IF NOT EXISTS phone_backup(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
@@ -394,14 +398,12 @@ class Vault(
      * deleted. Independent of any connection.
      */
     @Synchronized internal fun localSummaryTermTimes(ids: Set<String>): Map<String, Long> {
-        val excluded = summaryExclusions(ids)
-        return buildMap {
-            for (id in ids - excluded) {
-                if (localSummaryRevision(id) == null || hasRestrictedSummaryInput(id, null)) continue
-                db.rawQuery("SELECT start FROM records WHERE id=? AND source=?", arrayOf(id, Sources.AUDIO)).use {
-                    if (it.moveToFirst()) put(id, it.getLong(0))
-                }
-            }
+        val current = askRevisions(ids).keys
+        val local = current - restrictedSummaryInputs(current, null)
+        if (local.isEmpty()) return emptyMap()
+        return db.rawQuery("SELECT r.id,r.start FROM json_each(?) i CROSS JOIN records r ON r.id=i.value",
+            arrayOf(JSONArray(local).toString())).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), c.getLong(1)) }
         }
     }
 
@@ -410,15 +412,29 @@ class Vault(
         currentOwnSummaries(summaryRows("own_summaries", "")).map { it.first }
 
     /** Each of these summaries that still matches its recordings, with the [summaryInputRevisions] it matched. */
-    private fun currentOwnSummaries(rows: List<ConversationSummary>): List<Pair<ConversationSummary, Map<String, String>>> {
+    private fun currentOwnSummaries(rows: List<ConversationSummary>, sendingTo: String? = null):
+        List<Pair<ConversationSummary, Map<String, String>>> {
         if (rows.isEmpty()) return emptyList()
         // Every read checks every summarized recording, so they are checked together. Checking them one by one kept
         // the home screen waiting about half a minute on a phone with 4,000 recordings (2026-12-11).
         val roots = rows.flatMapTo(LinkedHashSet()) { it.recordIds }
         val revisions = localSummaryRevisions(roots)
         val excluded = summaryExclusions(roots)
-        val aliases = summaryAliasRevisions(aliasCandidates(revisions.keys))
-        return rows.mapNotNull { s -> currentRevisions(s, revisions, excluded, aliases)?.let { s to it } }
+        val names = summaryNames(revisions.keys)
+        val aliases = names.mapValues { (_, entry) -> entry.labels.values.map(ParticipantAlias::revision) }
+        val confirmations = mutableMapOf<Pair<String, ParticipantAlias>, Boolean>()
+        return rows.mapNotNull { s ->
+            val current = currentRevisions(s, revisions, excluded, aliases) ?: return@mapNotNull null
+            if (sendingTo != null && !s.aliasRevisions.keys.all { id ->
+                val entry = names.getValue(id)
+                entry.labels.values.all { alias ->
+                    confirmations.getOrPut(entry.scope to alias) {
+                        conversationAliases.confirmed(sendingTo, entry.scope, alias)
+                    }
+                }
+            }) return@mapNotNull null
+            s to current
+        }
     }
 
     /** [summaryInputRevisions] for one summary that still matches them and its names, from the values for all. */
@@ -436,25 +452,71 @@ class Vault(
     @Synchronized internal fun askRevisions(roots: Collection<String>): Map<String, String> =
         localSummaryRevisions(roots) - summaryExclusions(roots)
 
-    /** [localSummaryRevision] for many roots in a fixed number of queries; roots that may not be summarized are absent. */
+    /** Batch version check. Only roots that actually have edits need the correction conflict rules. */
     private fun localSummaryRevisions(roots: Collection<String>): Map<String, String> {
-        val tombstones = roots.associateBy { hash("id:$it") }
-        val deleted = tombstones.keys.matching("SELECT t.hash FROM json_each(?) i CROSS JOIN tombstones t ON t.hash=i.value")
-        val recorded = tombstones.filterKeys { it !in deleted }.values.matching(
-            """SELECT r.id FROM json_each(?) i CROSS JOIN records r ON r.id=i.value
-               WHERE r.source=? AND r.corrects IS NULL AND json_extract(r.wire,'$.device')=?
-                 AND json_extract(r.wire,'$.capture.method')='asr'""",
-            Sources.AUDIO, prefs.device,
-        )
-        val local = recorded - recorded.matching(
-            "SELECT s.id FROM json_each(?) i CROSS JOIN sync_records s ON s.id=i.value WHERE s.state='remote'")
+        if (roots.isEmpty()) return emptyMap()
+        val unique = roots.toSet()
+        val local = (unique - deletedRecordIds(unique)).matching(LOCAL_ACTIVITY_RECORDS, Sources.AUDIO, prefs.device)
         val shareable = local - local.matching(
             """WITH RECURSIVE tree(root,id) AS (
                  SELECT value,value FROM json_each(?)
                  UNION SELECT t.root,r.id FROM tree t CROSS JOIN records r ON r.corrects=t.id
                ) SELECT DISTINCT t.root FROM tree t CROSS JOIN records r ON r.id=t.id WHERE r.sensitivity='private'""")
-        val edited = shareable.matching("SELECT DISTINCT r.corrects FROM json_each(?) i CROSS JOIN records r ON r.corrects=i.value")
-        return shareable.associateWith { root -> if (root in edited) latestCorrection(root)?.id ?: root else root }
+        val edits = summaryCorrections(shareable)
+        return shareable.associateWith { root -> edits[root]?.id ?: root }
+    }
+
+    @Synchronized internal fun summaryCorrections(roots: Collection<String>): Map<String, HistoryRecord> {
+        val edited = roots.matching("SELECT DISTINCT r.corrects FROM json_each(?) i CROSS JOIN records r ON r.corrects=i.value")
+        return buildMap { for (id in edited) latestCorrection(id)?.let { put(id, it) } }
+    }
+
+    /** The window limits when a conversation ended, never its membership or privacy checks. */
+    @Synchronized internal fun summaryGroups(from: Long): List<SummaryGroup> {
+        val longest = db.rawQuery("SELECT MAX(end-start) FROM records WHERE source='android.audio'",
+            emptyArray<String>()).use { it.moveToFirst(); it.getLong(0).coerceAtLeast(0L) }
+        val reach = longest + SummaryRules.GAP_MS
+        var step = 2 * reach
+        var left = from - step
+        var rows = summaryRecordings(left, Long.MAX_VALUE)
+        while (true) {
+            val groups = groupConversations(rows).filter { it.end >= from }
+            val first = groups.firstOrNull() ?: return emptyList()
+            // No earlier recording can reach the first group, even if it lasts as long as the longest one.
+            if (first.start - reach >= left) return groups
+            val earlier = left - step
+            val older = summaryRecordings(earlier, left)
+            if (older.isEmpty()) return groups
+            rows = older + rows
+            left = earlier
+            step *= 2
+        }
+    }
+
+    /** Grouping is repeated before and after model work. Leave transcripts in the vault until needed. */
+    private fun summaryRecordings(from: Long, until: Long): List<SummaryRecording> {
+        val rows = db.rawQuery(
+            """SELECT id,start,end,app,sensitivity FROM records WHERE start>=? AND start<? AND source=?
+               ORDER BY start,id""", arrayOf(from.toString(), until.toString(), Sources.AUDIO),
+        ).use { c ->
+            buildList { while (c.moveToNext()) add(SummaryRecording(c.getString(0), c.getLong(1),
+                if (c.isNull(2)) null else c.getLong(2), c.getString(3), c.getString(4) == "private")) }
+        }
+        val edits = summaryCorrections(rows.map { it.id })
+        if (edits.isEmpty()) return rows
+        return rows.map { if (edits[it.id]?.sensitivity == "private") it.copy(private = true) else it }
+    }
+
+    /** One Vault read for the selected roots and edits. Preserve the same replacement fence as get(). */
+    @Synchronized internal fun summaryRecords(ids: Collection<String>): Map<String, HistoryRecord> {
+        if (ids.isEmpty()) return emptyMap()
+        ids.forEach { accessible(it) }
+        return db.rawQuery(
+            """SELECT r.id,r.source,r.title,r.body,r.start,r.end,r.app,r.sensitivity,r.corrects,r.redactions,r.chat,r.extra
+               FROM json_each(?) i CROSS JOIN records r ON r.id=i.value""",
+            arrayOf(JSONArray(ids).toString())).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), c.historyRecord()) }
+        }
     }
 
     /** The members of these ids that [sql] returns; its first argument is the ids as a JSON array. */
@@ -463,18 +525,6 @@ class Vault(
             buildSet { while (c.moveToNext()) add(c.getString(0)) }
         }
 
-    /** Roots whose scope has a participant alias. [summaryAliasRevisions] has no entry for any other root. */
-    private fun aliasCandidates(roots: Collection<String>): List<String> {
-        if (roots.isEmpty()) return emptyList()
-        val scopes = conversationAliases.scopes()
-        if (scopes.isEmpty()) return emptyList()
-        val wires = db.rawQuery("SELECT r.id,r.wire FROM json_each(?) i CROSS JOIN records r ON r.id=i.value",
-            arrayOf(JSONArray(roots).toString())).use { c ->
-            buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
-        }
-        return roots.filter { participantScope(it, wires[it]) in scopes }
-    }
-
     /**
      * The final text version of each root when these recordings may be summarized on this phone: all recorded by
      * this phone, present, not deleted, never private, not excluded. Null when they may not.
@@ -482,23 +532,7 @@ class Vault(
     @Synchronized internal fun summaryInputRevisions(rootIds: List<String>): Map<String, String>? {
         if (rootIds.isEmpty() || rootIds.toSet().size != rootIds.size) return null
         if (summaryExclusions(rootIds).isNotEmpty()) return null
-        return buildMap { for (id in rootIds) put(id, localSummaryRevision(id) ?: return null) }
-    }
-
-    private fun localSummaryRevision(root: String): String? {
-        if (isRecordDeleted(root)) return null
-        val recorded = db.rawQuery(
-            """SELECT 1 FROM records WHERE id=? AND source=? AND corrects IS NULL AND json_extract(wire,'$.device')=?
-               AND json_extract(wire,'$.capture.method')='asr'""",
-            arrayOf(root, Sources.AUDIO, prefs.device),
-        ).use { it.moveToFirst() }
-        if (!recorded || syncState(root) == "remote") return null
-        // CROSS JOIN keeps SQLite from scanning every record and probing the version tree for each one.
-        val private = db.rawQuery(
-            "$RECORD_VERSIONS SELECT 1 FROM tree t CROSS JOIN records r ON r.id=t.id WHERE r.sensitivity='private' LIMIT 1",
-            arrayOf(root)).use { it.moveToFirst() }
-        if (private) return null
-        return latestCorrection(root)?.id ?: root
+        return localSummaryRevisions(rootIds).takeIf { it.size == rootIds.size }
     }
 
     /**
@@ -511,7 +545,7 @@ class Vault(
             if (summaryInputRevisions(s.recordIds) != expectedRevisions ||
                 summaryAliasRevisions(s.recordIds) != s.aliasRevisions) return@transaction false
             // A conversation that grew or shrank replaces the summary of its old shape.
-            for (id in s.recordIds) deleteOwnSummariesForRecord(id)
+            deleteOverlappingSummaries(s.recordIds)
             db.delete("summary_deliveries", "id=?", arrayOf(s.id))
             db.execSQL("INSERT OR REPLACE INTO own_summaries(id,record_ids,start,end,title,summary,points,point_sources,record_revisions,name_spellings,participant_alias_revisions) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                 arrayOf<Any?>(s.id, JSONArray(s.recordIds).toString(), s.start, s.end, s.title, s.summary,
@@ -562,23 +596,31 @@ class Vault(
      * Own summaries this destination has not settled, once it confirmed every root and holds each text version the
      * summary was written from (it confirmed the edit, or sent the edit itself).
      */
-    @Synchronized internal fun unsentSummaries(destination: SyncDestination): List<ConversationSummary> {
+    @Synchronized internal fun unsentSummaries(
+        destination: SyncDestination, limits: SummaryRecordLimits = SummaryRecordLimits(),
+        include: (ConversationSummary) -> Boolean = { true },
+    ): List<ConversationSummary> {
         if (!isActive(destination) || summaryModel()?.optBoolean("enabled") != true) return emptyList()
         val unsent = summaryRows("own_summaries", "WHERE id NOT IN (SELECT id FROM summary_deliveries WHERE hub=?)", arrayOf(destination.hub))
-        return currentOwnSummaries(unsent).asSequence().mapNotNull { (s, current) ->
-            val ready = summaryDeliverable(current, confirmed = { deliveryState(destination, it) == "confirmed" },
-                fromTarget = { remoteCorrectionFrom(destination.hub, it) }) &&
-                s.recordIds.none { hasRestrictedSummaryInput(it, destination.hub) } &&
-                s.aliasRevisions.keys.all { root ->
-                    val version = latestCorrection(root) ?: get(root) ?: return@all false
-                    val scope = participantScope(root)
-                    participantAliases(root, version.body, allowPrivate = false).values.all {
-                        conversationAliases.confirmed(destination.hub, scope, it)
-                    }
-                }
-            // An older summary without versions was proven unrevised above and goes out as before.
-            s.takeIf { ready }
-        }.take(50).toList()
+        val candidates = currentOwnSummaries(unsent.filter { it.recordIds.size <= limits.perScene }, destination.hub)
+        return limits.batch(candidates, include) { s, current ->
+            // A legacy hub checks membership only within four hours of the first
+            // root. A stale reply is final, so wait for an upgrade before sending
+            // a scene whose last start is outside that window. Its end can be later.
+            if (limits.legacy && s.recordIds.size > 1 && db.rawQuery(
+                    """SELECT max(r.start) - min(r.start) FROM json_each(?) i CROSS JOIN records r ON r.id=i.value""",
+                    arrayOf(JSONArray(s.recordIds).toString())).use { it.moveToFirst(); it.getLong(0) > 4 * 3_600_000L }
+            ) return@batch false
+            val ids = current.keys + current.values
+            val confirmed = ids.matching(
+                """SELECT d.id FROM json_each(?) i CROSS JOIN record_deliveries d ON d.id=i.value
+                   WHERE d.hub=? AND d.device=? AND d.state='confirmed'""", destination.hub, destination.device)
+            val received = (current.values.toSet() - confirmed).matching(
+                """SELECT r.id FROM json_each(?) i CROSS JOIN records r ON r.id=i.value
+                   CROSS JOIN sync_records s ON s.id=r.id WHERE s.state='remote' AND r.sync_hub=?""", destination.hub)
+            summaryDeliverable(current, confirmed::contains, received::contains) &&
+                restrictedSummaryInputs(s.recordIds, destination.hub).isEmpty()
+        }
     }
 
     private fun remoteCorrectionFrom(hub: String, id: String): Boolean = db.rawQuery(
@@ -587,17 +629,17 @@ class Vault(
     ).use { it.moveToFirst() }
 
     // A cached summary can predate a privacy correction or contain wording pulled from another hub.
-    // SQLCipher binds rawQuery arguments as strings and rejects null, so the unpaired case gets its own query:
-    // with no hub, any record that came from another device counts as restricted.
-    private fun hasRestrictedSummaryInput(id: String, hub: String?): Boolean = if (hub == null) db.rawQuery(
-        """$RECORD_VERSIONS SELECT 1 FROM tree t JOIN records r USING(id) LEFT JOIN sync_records s USING(id)
-             WHERE r.sensitivity='private' OR s.state='remote' LIMIT 1""",
-        arrayOf(id),
-    ).use { it.moveToFirst() } else db.rawQuery(
-        """$RECORD_VERSIONS SELECT 1 FROM tree t JOIN records r USING(id) LEFT JOIN sync_records s USING(id)
-             WHERE r.sensitivity='private' OR (s.state='remote' AND r.sync_hub IS NOT ?) LIMIT 1""",
-        arrayOf(id, hub),
-    ).use { it.moveToFirst() }
+    // Without a destination all remote versions are restricted, including ones without a recorded origin.
+    private fun restrictedSummaryInputs(ids: Collection<String>, hub: String?): Set<String> {
+        val foreign = if (hub == null) "s.state='remote'" else "(s.state='remote' AND r.sync_hub IS NOT ?)"
+        return ids.matching(
+            """WITH RECURSIVE tree(root,id) AS (
+                 SELECT value,value FROM json_each(?)
+                 UNION SELECT t.root,r.id FROM tree t CROSS JOIN records r ON r.corrects=t.id
+               ) SELECT DISTINCT t.root FROM tree t CROSS JOIN records r ON r.id=t.id
+                 LEFT JOIN sync_records s ON s.id=r.id
+                 WHERE r.sensitivity='private' OR $foreign""", *listOfNotNull(hub).toTypedArray())
+    }
 
     @Synchronized internal fun markSummariesSent(destination: SyncDestination, sent: List<ConversationSummary>, processed: Set<String>) {
         if (!isActive(destination)) return
@@ -616,20 +658,43 @@ class Vault(
         val revisions = if (table == "own_summaries") "record_revisions" else "NULL"
         val spellings = if (table == "own_summaries") "name_spellings" else "NULL"
         val aliases = if (table == "own_summaries") "participant_alias_revisions" else "NULL"
-        return db.rawQuery("SELECT id,record_ids,start,end,title,summary,points,point_sources,$revisions,$spellings,$aliases FROM $table $where ORDER BY start", args).use { c ->
+        // 25k root IDs plus their versions exceed a 2 MiB CursorWindow. Bound
+        // the initial row and fetch continuations only for long JSON fields.
+        // SQLite substr counts Unicode code points, independently of UTF-16.
+        val chunk = 32 * 1024
+        val fields = listOf("record_ids", "points", "point_sources", revisions, spellings, aliases)
+        val projection = fields.joinToString(",") { "substr($it,1,$chunk)" }
+        return db.rawQuery("SELECT id,start,end,title,summary,$projection FROM $table $where ORDER BY start", args).use { c ->
+            fun json(index: Int): String? {
+                val first = c.getString(5 + index) ?: return null
+                if (first.length < chunk) return first
+                val result = StringBuilder(first)
+                val sql = "SELECT substr(${fields[index]},?,$chunk) FROM $table WHERE id=?"
+                var offset = chunk + 1
+                while (true) {
+                    val next = db.rawQuery(sql, arrayOf(offset.toString(), c.getString(0))).use {
+                        check(it.moveToFirst())
+                        it.getString(0)
+                    }
+                    result.append(next)
+                    if (next.length < chunk) return result.toString()
+                    offset += chunk
+                }
+            }
             buildList {
                 while (c.moveToNext()) {
-                    val ids = JSONArray(c.getString(1)); val points = JSONArray(c.getString(6))
-                    val summary = ConversationSummary(c.getString(0), List(ids.length(), ids::getString), c.getLong(2), c.getLong(3),
-                        c.getString(4), c.getString(5), List(points.length(), points::getString),
-                        if (c.isNull(7)) null else decodePointSources(JSONArray(c.getString(7)), points.length()),
-                        if (c.isNull(8)) null else decodeRecordRevisions(JSONObject(c.getString(8))),
-                        if (c.isNull(9)) emptyList() else decodeNameSpellings(JSONArray(c.getString(9))),
-                        if (c.isNull(10)) emptyMap() else JSONObject(c.getString(10)).let { encoded ->
+                    val ids = JSONArray(requireNotNull(json(0))); val points = JSONArray(requireNotNull(json(1)))
+                    val summary = ConversationSummary(c.getString(0), List(ids.length(), ids::getString), c.getLong(1), c.getLong(2),
+                        c.getString(3), c.getString(4), List(points.length(), points::getString),
+                        json(2)?.let { decodePointSources(JSONArray(it), points.length()) },
+                        json(3)?.let { decodeRecordRevisions(JSONObject(it)) },
+                        json(4)?.let { decodeNameSpellings(JSONArray(it)) }.orEmpty(),
+                        json(5)?.let { encodedText ->
+                            val encoded = JSONObject(encodedText)
                             encoded.keys().asSequence().associateWith { root ->
                                 encoded.getJSONArray(root).let { versions -> List(versions.length(), versions::getString) }
                             }
-                        })
+                        }.orEmpty())
                     add(summary.withCurrentSources { id -> get(id)?.let { latestCorrection(id) ?: it } })
                 }
             }
@@ -724,10 +789,12 @@ class Vault(
     private fun aliasLine(body: String, participant: String) =
         body.lineSequence().indexOfFirst { numberedParticipant(it) == participant }
 
-    private fun aliasRoots(scope: String): List<Pair<HistoryRecord, HistoryRecord>> =
-        conversationAliases.roots(scope).mapNotNull { id ->
-            get(id)?.takeIf { it.source == Sources.AUDIO && it.corrects == null }?.let { it to (latestCorrection(id) ?: it) }
-        }
+    private fun aliasRoots(scope: String): List<Pair<HistoryRecord, HistoryRecord>> {
+        val roots = conversationAliases.roots(scope)
+        val originals = summaryRecords(roots).filterValues { it.source == Sources.AUDIO && it.corrects == null }
+        val edits = summaryCorrections(originals.keys)
+        return roots.mapNotNull { id -> originals[id]?.let { it to (edits[id] ?: it) } }
+    }
 
     /** Names of participants in [body], plus [also]: those a changed line originally belonged to. */
     @Synchronized internal fun participantAliases(
@@ -750,13 +817,43 @@ class Vault(
     private fun privateAliasRoot(pair: Pair<HistoryRecord, HistoryRecord>) =
         pair.first.sensitivity == "private" || pair.second.sensitivity == "private"
 
-    @Synchronized internal fun summaryAliasRevisions(roots: List<String>): Map<String, List<String>> = buildMap {
-        for (root in roots) {
-            val version = latestCorrection(root) ?: this@Vault.get(root) ?: continue
-            val aliases = participantAliases(root, version.body, allowPrivate = false).values.map(ParticipantAlias::revision)
-            if (aliases.isNotEmpty()) put(root, aliases)
+    private data class SummaryNames(val scope: String, val labels: Map<String, ParticipantAlias>)
+
+    /** Read each named scene once per snapshot, including members outside the requested roots for privacy. */
+    private fun summaryNames(roots: Collection<String>): Map<String, SummaryNames> {
+        if (roots.isEmpty()) return emptyMap()
+        val named = conversationAliases.scopes()
+        if (named.isEmpty()) return emptyMap()
+        val scenes = db.rawQuery(
+            """SELECT r.id,json_extract(r.wire,'$.context.extra.conversation_scene_id')
+               FROM json_each(?) i CROSS JOIN records r ON r.id=i.value""",
+            arrayOf(JSONArray(roots).toString())).use { c ->
+            buildMap { while (c.moveToNext()) put(c.getString(0), c.getString(1)) }
+        }
+        val byScope = mutableMapOf<String, Map<String, Map<String, ParticipantAlias>>>()
+        return buildMap {
+            for (root in roots) {
+                val scope = conversationAliases.scope(root, scenes[root]?.takeIf(conversationSceneId::matches))
+                if (scope !in named) continue
+                val members = byScope.getOrPut(scope) {
+                    val aliases = conversationAliases.forScope(scope).filterValues { !it.private }
+                    if (aliases.isEmpty()) return@getOrPut emptyMap()
+                    val versions = aliasRoots(scope)
+                    if (versions.any(::privateAliasRoot)) return@getOrPut emptyMap()
+                    versions.associate { (original, version) ->
+                        original.id to aliases.filterKeys { aliasLine(version.body, it) >= 0 }
+                    }
+                }
+                members[root]?.takeIf { it.isNotEmpty() }?.let { put(root, SummaryNames(scope, it)) }
+            }
         }
     }
+
+    @Synchronized internal fun summaryAliases(roots: Collection<String>): Map<String, Map<String, ParticipantAlias>> =
+        summaryNames(roots).mapValues { it.value.labels }
+
+    @Synchronized internal fun summaryAliasRevisions(roots: Collection<String>): Map<String, List<String>> =
+        summaryNames(roots).mapValues { (_, entry) -> entry.labels.values.map(ParticipantAlias::revision) }
 
     @Synchronized internal fun setParticipantAlias(root: String, revision: String, line: Int, expected: String?,
         input: String, sameScene: Set<String>) {
@@ -1188,7 +1285,7 @@ class Vault(
         ).use { if (it.moveToFirst()) it.getString(0) else return null }
         val summary = currentOwnSummaries(summaryRows("own_summaries", "WHERE id=?", arrayOf(id))).singleOrNull()?.first
             ?: return null
-        if (summary.recordIds.any { hasRestrictedSummaryInput(it, null) }) return null
+        if (restrictedSummaryInputs(summary.recordIds, null).isNotEmpty()) return null
         return ExportConversationSummary(summary.title, summary.summary)
     }
 
@@ -1630,6 +1727,19 @@ class Vault(
             } ?: return current
         }
         return current
+    }
+
+    /** Remove the previous shapes of a growing or split conversation in the same write as its replacement. */
+    private fun deleteOverlappingSummaries(roots: List<String>) {
+        if (roots.size == 1) return deleteOwnSummariesForRecord(roots.single())
+        val overlaps = roots.matching(
+            """SELECT s.id FROM own_summaries s WHERE EXISTS (
+                 SELECT 1 FROM json_each(s.record_ids) r WHERE r.value IN (SELECT value FROM json_each(?))
+               )""")
+        if (overlaps.isEmpty()) return
+        val args = arrayOf(JSONArray(overlaps).toString())
+        db.execSQL("DELETE FROM summary_deliveries WHERE id IN (SELECT value FROM json_each(?))", args)
+        db.execSQL("DELETE FROM own_summaries WHERE id IN (SELECT value FROM json_each(?))", args)
     }
 
     private fun deleteOwnSummariesForRecord(id: String) {
@@ -2408,6 +2518,31 @@ private fun JSONObject.pairedDestination(): SyncDestination? {
 }
 
 private const val SUMMARY_MAX_POINTS_FIELD = "summary_max_points"
+
+/** A missing capability means 500 per scene, even when a previously paired hub accepted more. */
+internal class SummaryRecordLimits(reply: JSONObject? = null) {
+    private val announced = when (val value = reply?.opt("summary_max_records")) {
+        is Int, is Long -> (value as Number).toLong().takeIf { it > 0 }?.coerceAtMost(25_000)?.toInt()
+        else -> null
+    }
+    val perScene = announced ?: 500
+    val legacy = announced == null
+
+    fun batch(
+        candidates: List<Pair<ConversationSummary, Map<String, String>>>,
+        include: (ConversationSummary) -> Boolean = { true },
+        ready: (ConversationSummary, Map<String, String>) -> Boolean,
+    ): List<ConversationSummary> = buildList {
+        var remaining = announced ?: 25_000
+        for ((summary, current) in candidates) {
+            val count = summary.recordIds.size
+            if (count > perScene || count > remaining || !ready(summary, current) || !include(summary)) continue
+            add(summary)
+            remaining -= count
+            if (size == 50 || remaining == 0) break
+        }
+    }
+}
 
 internal fun JSONObject?.resetSummaryPointLimitWhenPairingChanges(previous: JSONObject?): Boolean {
     if (liveDestination() == previous.liveDestination()) return false

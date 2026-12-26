@@ -603,7 +603,7 @@ private extension RelayFixture {
 }
 
 @Test(arguments: ["project.evidence", "project.evidence.get", "records.quote", "records.agent-reads", "decision.history", "decision.history.get",
-                  "quote-marks.list", "quote-marks.get", "quote-marks.selection"])
+                  "quote-marks.list", "quote-marks.get", "quote-marks.selection", "conversations.detail"])
 func liveReadsOverRelayCheckAgainAfterAnUnclaimedReply(op: String) async throws {
   let f = try RelayFixture()
   defer { f.remove() }
@@ -612,6 +612,7 @@ func liveReadsOverRelayCheckAgainAfterAnUnclaimedReply(op: String) async throws 
   if op.hasPrefix("project.") { body["project_id"] = .string("garden") }
   if op.hasPrefix("decision.") { body["thread_id"] = .string("garden") }
   if op == "decision.history.get" { body["fact_id"] = id }
+  if op == "conversations.detail" { body = ["record_id": id, "detail_pages": .bool(true)] }
   if op == "project.evidence.get" || op.hasPrefix("records.") { body["record_id"] = id }
   if op == "quote-marks.get" { body["id"] = id }
   if op == "records.quote" || op == "quote-marks.selection" {
@@ -644,6 +645,32 @@ func liveReadsOverRelayCheckAgainAfterAnUnclaimedReply(op: String) async throws 
   await session.runPump()
   #expect(try await fetch.value.body["result"] == .string("withdrawn"))
   #expect(try f.journal().deliveries.isEmpty)
+}
+
+@Test func detailContinuationOverRelayResealsOnlyThePublicRequest() async throws {
+  let f = try RelayFixture()
+  defer { f.remove() }
+  let session = try f.session()
+  let client = try await session.clientInBackground()
+  let page: [String: DeviceJSON] = [
+    "record_id": .string("01JC8K2M4N6P8Q0R2S4T6V8W0X"), "detail_pages": .bool(true),
+    "cursor": .object(["offset": .int(512), "sha256": .string(String(repeating: "c", count: 64))]),
+  ]
+  let task = Task {
+    try await client.send(op: "conversations.detail", body: page.merging(["include_private": .bool(true)]) { _, b in b }, timeout: 3)
+  }
+  defer { task.cancel() }
+  let delivery = try await f.waitForDelivery(op: "conversations.detail")
+  await session.runPump()
+  let sent = try #require(await f.firstBox.sent.first)
+  let envelope = try JSONDecoder().decode(DeviceRequestEnvelope.self, from: sent.1)
+  let plain = try DeviceEnvelope.openRequestEnvelope(envelope, recipientPrivateKey: f.hub, senderPublicKey: f.device.publicKey)
+  let request = try JSONDecoder().decode([String: DeviceJSON].self, from: plain)
+  #expect(request["body"]?.objectValue == page)
+  await f.firstBox.deliver(id: delivery.nonce, wire: try f.wire(
+    ["status": .int(200), "body": .object(["result": .string("visible")])], id: delivery.nonce))
+  await session.runPump()
+  #expect(try await task.value.body["result"] == .string("visible"))
 }
 
 @Test func relayRecoveryWaitsForTheReceiptForTheSelectedTranscript() async throws {

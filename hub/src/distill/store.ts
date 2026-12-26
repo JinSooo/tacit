@@ -185,8 +185,8 @@ export class DistillStore {
   readingItems(items: StoredReviewItem[]) {
     const readable = items.filter(item => isReadableReviewItem(item) && Array.isArray(item.evidence));
     const ids = [...new Set(readable.flatMap(item => [...item.evidence.map(ref => ref.id), ...(item.record_ids ?? [])]))];
-    const rows = this.sql.prepare<[string], { id: string; context: string | null; app: string | null; title: string | null; thread_id: string | null; project_id: string | null }>(`
-      SELECT r.id,json_extract(r.context,'$.app') app,CASE WHEN r.sensitivity<>'private' THEN r.title END AS title,
+    const rows = this.sql.prepare<[string], { id: string; device: string; context: string | null; app: string | null; title: string | null; thread_id: string | null; project_id: string | null }>(`
+      SELECT r.id,r.device,json_extract(r.context,'$.app') app,CASE WHEN r.sensitivity<>'private' THEN r.title END AS title,
         CASE WHEN r.source GLOB 'plugin.ext_*' AND r.sensitivity<>'private' THEN r.context END AS context,a.thread_id,t.project_id FROM records r
       LEFT JOIN frame_records fr ON fr.record_id=r.id
       LEFT JOIN assignments a ON a.frame_id=fr.frame_id LEFT JOIN threads t ON t.id=a.thread_id
@@ -204,8 +204,14 @@ export class DistillStore {
         const name = pluginSessionName(source, context) ?? (row?.title && recordedAppName(source, app, row.title));
         return { source, app, ...(name ? { name: redactString(name).text } : {}) };
       }));
+      // Device IDs are ASCII. Match SELECT DISTINCT ... ORDER BY device without another query per item.
+      const devices = new Set<string>();
+      for (const id of item.record_ids ?? []) {
+        const row = records.get(id);
+        if (row) devices.add(row.device);
+      }
       return { ...item, ...(thread ? { thread_id: thread } : {}),
-        devices: this.recordDevices(item.record_ids),
+        devices: [...devices].sort(),
         ...(apps.length ? { apps, sources: [...new Set(apps.map(app => app.source))] } : {}) } as ReviewItem;
     });
   }
@@ -348,11 +354,10 @@ export class DistillStore {
 
   dayView(date: string, { agent = false, now = Date.now(), historicalDrafts = false, focus }: {
     agent?: boolean; now?: number; historicalDrafts?: boolean; focus?: boolean;
-  } = {}): Row | null {
+  } = {}, saved = this.day(date)): Row | null {
     const today = localDateString(now);
     const isToday = !agent && date === today;
     const withFocus = !agent && (focus ?? (historicalDrafts || isToday));
-    const saved = this.day(date);
     const historicalStart = historicalDrafts && !agent && date < today && !saved?.detail ? localDayStart(date) : null;
     const late = historicalStart !== null
       ? dayDrafts(this.hub, historicalStart, localDayStartAt(historicalStart, 1), { covered: new Set() }, date, MAX_REVIEW_SEGMENTS)

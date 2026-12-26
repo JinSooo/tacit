@@ -1335,6 +1335,44 @@ test("别的进程不停写库时不去信箱查信，只有命令行改了设�
   } finally { other.close(); await hub.dispose(); relay.stop(true); }
 }, 20_000);
 
+test("a repeated detail request rechecks the entire scene, including a receipt from before the upgrade", async () => {
+  const hub = await hubFixture(), relay = relayFixture({ limits: { ...defaultLimits } });
+  try {
+    await configure(hub, relay.url);
+    const sender = await hub.pair(true);
+    expect((await hub.admin("/v1/settings/devices/" + sender.device + "/role", "PUT", { role: "admin" })).status).toBe(200);
+    const box = await deviceConfig(sender);
+    const row = (i: number) => {
+      const at = Date.parse("2026-01-05T10:00:00Z") + i * 60_000;
+      return fixture({ device: sender.device!, source: "android.audio", kind: "span", capture: { method: "asr" },
+        t_start: new Date(at).toISOString(), t_end: new Date(at + 10_000).toISOString(),
+        source_ref: "synthetic-session-" + i, body: "[00:00:01] 对方 1：" + "温室合成样品".repeat(120) });
+    };
+    const rows = Array.from({ length: 160 }, (_, i) => row(i));
+    expect(hub.db.ingest(rows, sender.device!).accepted).toBe(rows.length);
+    const body = { record_id: rows[0]!.id, detail_pages: true };
+    const previous = await reply<{ detail_page: { offset: number } }>(sender, box,
+      await submit(box, sender, "conversations.detail", body, hub.time()));
+    expect(previous.status).toBe(200);
+    expect(previous.body.detail_page.offset).toBe(0);
+    await hub.stop();
+    const nonce = await submit(box, sender, "conversations.detail", body, hub.time());
+    const restore = await holdRequestAfterRejectedReply(hub, relay, box, nonce);
+    await hub.stop();
+    // New receipts only remember the nonce and request hash. A pre-upgrade
+    // receipt could still contain the previous reply, even for a live read.
+    const receipt = hub.db.db.prepare("SELECT result FROM relay_receipts WHERE id=?").get(nonce) as { result: string };
+    hub.db.db.prepare("UPDATE relay_receipts SET result=? WHERE id=?").run(JSON.stringify(previous), nonce);
+    expect(hub.db.ingest([{ ...row(rows.length), sensitivity: "private" }], sender.device!).accepted).toBe(1);
+    restore();
+    hub.start();
+    const retried = await reply(sender, box, nonce);
+    expect(retried.status).toBe(404);
+    expect(retried.body).not.toHaveProperty("detail_page");
+    expect(receipt.result === "null").toBe(true);
+  } finally { await hub.dispose(); await relay.stop(); }
+}, 20_000);
+
 test("record reads through the relay recheck repeated delivery without keeping quotes, marks or audit in receipts", async () => {
   const limits = { ...defaultLimits };
   const hub = await hubFixture(), relay = relayFixture({ limits });

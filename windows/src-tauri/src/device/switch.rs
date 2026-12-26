@@ -448,10 +448,10 @@ impl RemoteCoordinator {
     }
 
     pub async fn shutdown(&self) {
-        self.stop_remote_runtime().await;
+        self.stop_remote_runtime(true).await;
     }
 
-    async fn stop_remote_runtime(&self) {
+    async fn stop_remote_runtime(&self, shutting_down: bool) {
         if let Some(tx) = self.bg_shutdown.lock().await.take() {
             let _ = tx.send(true);
         }
@@ -460,7 +460,7 @@ impl RemoteCoordinator {
             session.retire().await;
         }
         if let Some(projection) = self.projection.write().await.take() {
-            projection.retire().await;
+            projection.retire(shutting_down).await;
         }
         self.import_running.store(false, Ordering::SeqCst);
     }
@@ -470,7 +470,7 @@ impl RemoteCoordinator {
         hub_id: &str,
         generation: u64,
     ) -> Result<(), String> {
-        self.stop_remote_runtime().await;
+        self.stop_remote_runtime(false).await;
         let link = read_remote_link(&self.paths.data_dir, hub_id)
             .map_err(|_| "remote_link_missing".to_string())?;
         let keys = load_device_key(&self.paths.data_dir, hub_id)
@@ -992,7 +992,7 @@ impl RemoteCoordinator {
                 if let Some(session) = self.session.read().await.clone() {
                     session.begin_handoff().await?;
                 }
-                self.stop_remote_runtime().await;
+                self.stop_remote_runtime(false).await;
                 checkpoint.installing = true;
                 checkpoint.save(dir)?;
                 let previous_generation = checkpoint.previous.active_remote().map(|_| checkpoint.previous.generation);
@@ -1347,10 +1347,10 @@ impl RemoteCoordinator {
         self.finish_handover();
         let _ = remove_if_present(&marker);
         if let Some(projection) = self.projection().await {
-            projection.retire().await;
+            projection.retire(false).await;
             projection.clear_all().await;
         }
-        self.stop_remote_runtime().await;
+        self.stop_remote_runtime(false).await;
         *self.binding_error.write().await = None;
         *self.import_state.write().await = None;
         Ok(())

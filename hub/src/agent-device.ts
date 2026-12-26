@@ -1,5 +1,5 @@
 import { changedBatch } from "./history-durability.ts";
-import { isAbsolute } from "node:path";
+import { clientPathPlatform } from "./repo-identity.ts";
 import { agentAction } from "./agent-actions.ts";
 import { isAgentAction } from "./agent-operations.ts";
 import { AgentReads } from "./agent.ts";
@@ -22,7 +22,7 @@ function syncAudit(reads: AgentReads, actor: string, body: Record<string, unknow
     const { id, at, tool, session, cwd, project_id, result_ids, cached } = entry;
     if (!clean(id, 26) || !idPattern.test(id) || !clean(at, 24) || !/^\d{4}-\d{2}-\d{2}T.*Z$/.test(at) ||
         !Number.isFinite(Date.parse(at)) || !clean(tool, 32) || /\s/.test(tool) ||
-        (session !== undefined && !clean(session, 128)) || !clean(cwd, 4096) || !isAbsolute(cwd) ||
+        (session !== undefined && !clean(session, 128)) || !clean(cwd, 4096) || !clientPathPlatform(cwd) ||
         !clean(project_id, 26) || !idPattern.test(project_id) ||
         !Array.isArray(result_ids) || result_ids.length > 500 ||
         !result_ids.every(id => clean(id, 26) && idPattern.test(id)) || cached !== true) throw new InputError("离线审计格式无效");

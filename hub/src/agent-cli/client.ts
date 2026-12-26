@@ -108,6 +108,12 @@ async function request(client: DeviceClient, kind: string, body: object, signal:
 }
 
 export async function readHub(kind: string, params: URLSearchParams, signal: AbortSignal, body?: unknown, options: AgentClientOptions & { launchedTool?: string } = {}) {
+  // Only the originating machine can tell a redundant POSIX slash from a UNC share.
+  const cwd = params.get("cwd");
+  if (process.platform !== "win32" && cwd?.startsWith("//")) {
+    params = new URLSearchParams(params);
+    params.set("cwd", cwd.replace(/^\/+/, "/"));
+  }
   // MCP 的自报名只用于请求标识，不能切换 Claude Desktop 的本地连接方式。
   const { linked, checkBinding, remote } = await connection(options.launchedTool ?? params.get("tool"), signal, options);
   if (!linked) {

@@ -10,7 +10,7 @@ import { InputError } from "./input-error.ts";
 import { AUDIO_SOURCES, audioDeviceGroup, audioEquivalentDevices, DESKTOP_AUDIO_SOURCES, isLocalAudio, recordDeviceFilter, sourceList } from "./record-sources.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { speakerDisplayName } from "./i18n/speakers.ts";
-import { matchingAliasRevisions, numberedParticipant, participantAliases, participantAliasRevisions, participantScope } from "./conversation-participant-alias.ts";
+import { matchingAliasRevisions, numberedParticipant, participantAliasReader, participantAliasRevisions } from "./conversation-participant-alias.ts";
 import { previousLineEdits } from "./conversation-line-correction.ts";
 import { speechUnits } from "./i18n/units.ts";
 import conversationSummary from "./distill/prompts/conversation-summary.json";
@@ -255,10 +255,34 @@ function appOf(context: string | null): string | null {
   try { const app = (JSON.parse(context) as { app?: unknown }).app; return typeof app === "string" && app ? app : null; } catch { return null; }
 }
 const crossDeviceSources = new Set<string>(["mac.audio", "android.audio"]);
+const audioDuration = "round(unixepoch(t_end,'subsec')*1000)-t_start_ms";
+const audioSources = `source IN (${sourceList(AUDIO_SOURCES)})`;
+export const audioDurationIndex = `CREATE INDEX IF NOT EXISTS records_audio_duration ON records(source,${audioDuration}) WHERE ${audioSources}`;
+
+function maxAudioDuration(db: HubDB["db"], sources: Set<string>) {
+  // One index seek per source. A single MAX over an IN list scans every audio row.
+  const longest = db.prepare<[string], { ms: number | null }>(
+    `SELECT max(${audioDuration}) AS ms FROM records WHERE ${audioSources} AND source=?`);
+  // Older databases can contain offsets such as +0800. SQLite returns NULL
+  // for these but Date.parse (used to group the rows) accepts them. Look up
+  // only the NULL entries of the same index before deciding a boundary is safe.
+  const legacy = db.prepare<[string], { t_start_ms: number; t_end: string }>(
+    `SELECT t_start_ms,t_end FROM records WHERE ${audioSources} AND source=? AND (${audioDuration}) IS NULL AND t_end IS NOT NULL`);
+  let max = 0;
+  for (const source of sources) {
+    max = Math.max(max, longest.get(source)!.ms ?? 0);
+    for (const row of legacy.iterate(source)) {
+      const end = Date.parse(row.t_end);
+      if (Number.isFinite(end)) max = Math.max(max, end - row.t_start_ms);
+    }
+  }
+  return max;
+}
+
 function audioRows(db: HubDB["db"], from: number, to: number, sources: Set<string>, deviceClause: string, deviceArgs: string[]): AudioMetaRow[] {
   return db.prepare<[number, number, ...string[]], AudioMetaRow>(`SELECT r.id,r.source,r.device,r.t_start,r.t_start_ms,r.t_end,r.context,
     COALESCE(c.id,r.id) AS version_id,
-    CASE WHEN r.sensitivity='private' OR ${privateLineage('c.id')} THEN 'private' ELSE COALESCE(c.sensitivity,r.sensitivity) END AS sensitivity
+    CASE WHEN r.sensitivity='private' OR (c.id IS NOT NULL AND ${privateLineage('c.id')}) THEN 'private' ELSE COALESCE(c.sensitivity,r.sensitivity) END AS sensitivity
     FROM records r
     LEFT JOIN records c ON c.id=${newestCorrection('r.id')}
     WHERE r.source IN (${sourceList(sources)}) AND r.t_start_ms>=? AND r.t_start_ms<=?${deviceClause}
@@ -267,17 +291,42 @@ function audioRows(db: HubDB["db"], from: number, to: number, sources: Set<strin
 const toAudio = (r: AudioMetaRow): AudioRow => ({ id: r.id, source: r.source, device: r.device, start_ms: r.t_start_ms, end_ms: Math.max(r.t_start_ms, r.t_end ? Date.parse(r.t_end) || r.t_start_ms : r.t_start_ms), app: appOf(r.context), private: r.sensitivity === "private" });
 
 function groupedAudio(db: HubDB["db"], from: number, to: number, sources: Set<string>, deviceClause = "", deviceArgs: string[] = []) {
-  const pad = 4 * 3600_000;
-  const rows = audioRows(db, from - pad, to + pad, sources, deviceClause, deviceArgs);
-  // The shared device identity lookup uses only the SQL handle.
-  const deviceGroup = audioDeviceGroup({ db } as HubDB);
-  const groups = groupConversations(rows.map(toAudio), deviceGroup)
-    .filter(g => g.end_ms >= from && g.start_ms <= to);
-  return { rows, groups, deviceGroup };
+  // A scene can last much longer than a single recording. An earlier recording can
+  // reach a boundary even if its *start* lies far outside the requested interval.
+  // Read that bound and every extension in one snapshot, including corrections.
+  const read = () => {
+    const reach = maxAudioDuration(db, sources) + CONVERSATION_GAP_MS;
+    const deviceGroup = audioDeviceGroup({ db } as HubDB);
+    const load = (a: number, b: number) => audioRows(db, a, b, sources, deviceClause, deviceArgs);
+    let step = reach, left = from - reach * 2, right = to + reach * 2;
+    let rows = load(left, right);
+    for (;;) {
+      const groups = groupConversations(rows.map(toAudio), deviceGroup)
+        .filter(g => g.end_ms >= from && g.start_ms <= to);
+      let earlier = left, later = right;
+      for (const g of groups) {
+        earlier = Math.min(earlier, g.start_ms - reach);
+        later = Math.max(later, g.end_ms + CONVERSATION_GAP_MS);
+      }
+      if (earlier === left && later === right) return { rows, groups, deviceGroup };
+      // Grow only at open ends. Never fetch an encrypted row twice.
+      if (earlier < left) {
+        earlier = Math.min(earlier, left - step);
+        rows = load(earlier, left - 1).concat(rows);
+        left = earlier;
+      }
+      if (later > right) {
+        later = Math.max(later, right + step);
+        rows = rows.concat(load(right + 1, later));
+        right = later;
+      }
+      step *= 2;
+    }
+  };
+  return db.inTransaction ? read() : db.transaction(read)();
 }
 
-/** 范围内的对话分组。范围两头各多读一段，免得把跨边界的一场切开。 */
-export function conversationsIn(db: HubDB, from: number, to: number, device?: string, matchDeviceGroup = false): ConversationGroup[] {
+function audioForDevice(db: HubDB, from: number, to: number, device?: string, matchDeviceGroup = false) {
   let deviceClause = "";
   let deviceArgs: string[] = [];
   if (device) {
@@ -289,7 +338,12 @@ export function conversationsIn(db: HubDB, from: number, to: number, device?: st
       deviceClause = deviceArgs.length === 1 ? " AND r.device=?" : ` AND r.device IN (${deviceArgs.map(() => "?").join(",")})`;
     }
   }
-  return groupedAudio(db.db, from, to, AUDIO_SOURCES, deviceClause, deviceArgs).groups;
+  return groupedAudio(db.db, from, to, AUDIO_SOURCES, deviceClause, deviceArgs);
+}
+
+/** 返回与查询范围相交的整场谈话，包括跨边界部分。 */
+export function conversationsIn(db: HubDB, from: number, to: number, device?: string, matchDeviceGroup = false): ConversationGroup[] {
+  return audioForDevice(db, from, to, device, matchDeviceGroup).groups;
 }
 
 /**
@@ -441,16 +495,16 @@ function lineEditState(db: HubDB, root: string, version: StoredRecord): { relabe
   return { relabeled: new Set(edits.speaker_corrections.map(edit => edit.line_index)), rolesApply: edits.reaches_root };
 }
 
-function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, applyRelisten = false) {
+function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, applyRelisten = false,
+                    names = participantAliasReader(db, g.private && showTemporarySelf)) {
   const record = db.db.prepare<[string], { id: string; t_start: string; source: string; source_ref: string | null; context: string | null }>(
     "SELECT id,source,source_ref,t_start,context FROM records WHERE id=?");
   return g.record_ids.flatMap(id => {
     const r = record.get(id);
     const version = db.effective(id);
     if (!r || !version) return [];
-    const scope = participantScope(db, id);
-    const aliases = new Map(participantAliases(db, id, version.body, g.private && showTemporarySelf)
-      .map(a => [a.participant, a.name]));
+    const { scope, aliases: participants } = names(id, version.body);
+    const aliases = new Map(participants.map(a => [a.participant, a.name]));
     const raw = version.body.split("\n");
     const relisten = applyRelisten && AUDIO_SOURCES.has(r.source)
       ? conversationRelistenReading(db, r.id, version) : undefined;
@@ -471,9 +525,10 @@ function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, 
   });
 }
 
-export function groupTurns(db: HubDB, g: ConversationGroup, applyRelisten = false): Turn[] {
+export function groupTurns(db: HubDB, g: ConversationGroup, applyRelisten = false,
+                           names = participantAliasReader(db, g.private)): Turn[] {
   const name = speakerNamer(db)();
-  return readableTurns(groupLines(db, g, true, applyRelisten), name, line => {
+  return readableTurns(groupLines(db, g, true, applyRelisten, names), name, line => {
     if (line.participant) return line.participant;
     if (line.speaker === "我") return "self";
     if (line.label === "对方" || line.label === "未知说话人" || line.label === "其他人") return undefined;
@@ -587,13 +642,15 @@ END;
 
 export function summaryInputRevisions(db: HubDB, g: ConversationGroup): RootRevisions | null {
   if (g.private || anyExcludedRoots(db, g.record_ids)) return null;
-  const revisions: RootRevisions = {};
-  for (const root of g.record_ids) {
-    const version = db.effective(root);
-    if (!version || version.sensitivity === "private") return null;
-    revisions[root] = version.id;
-  }
-  return revisions;
+  // Only the immutable version IDs are needed here. As in audioRows, a private
+  // ancestor of the newest correction also makes the entire scene private.
+  const rows = db.db.prepare<[string], { id: string; revision: string }>(`
+    SELECT r.id, COALESCE(c.id,r.id) AS revision FROM json_each(?) ids
+    CROSS JOIN records r ON r.id=ids.value
+    LEFT JOIN records c ON c.id=${newestCorrection("r.id")}
+    WHERE r.source IN (${sourceList(AUDIO_SOURCES)}) AND r.sensitivity<>'private'
+      AND (c.id IS NULL OR NOT ${privateLineage("c.id")})`).all(JSON.stringify(g.record_ids));
+  return rows.length === g.record_ids.length ? Object.fromEntries(rows.map(r => [r.id, r.revision])) : null;
 }
 
 export function matchingSummaryRevisions(current: RootRevisions, expected: unknown): boolean {
@@ -748,15 +805,23 @@ export function conversationRelistenMembers(db: HubDB, input: unknown, actor: Pa
   const id = relistenRecordID(input);
   return db.db.transaction(() => {
     const record = relistenRoot(db, id, actor);
-    const group = record && groupForRecord(db, id);
-    if (!record || !group) throw new WireError(404, "内容不存在");
+    if (!record) throw new WireError(404, "内容不存在");
+    const at = Date.parse(record.root.t_start);
+    const { rows, groups } = audioForDevice(db, at, at, record.root.device);
+    const group = groups.find(g => g.record_ids.includes(id));
+    if (!group) throw new WireError(404, "内容不存在");
     if (group.private && !actor.privateRead) throw new WireError(403, "当前设备权限不足");
+    // Grouping already resolved the current revision of every member in this
+    // transaction. Only the requested root needs its transcript.
+    const byID = new Map(rows.map(row => [row.id, row]));
     const members = group.record_ids.flatMap(rootID => {
-      const root = db.stored(rootID);
-      const version = root && db.effective(rootID);
-      if (!root || !version || actor.platform === "android" && !ownsRelistenAudio(db, root, actor)) return [];
-      const duration = root.context?.extra?.speech_seconds;
-      return [{ record_id: rootID, revision_id: version.id, t_start: root.t_start, t_end: root.t_end ?? root.t_start,
+      if (actor.platform === "android") {
+        const root = db.stored(rootID);
+        if (!root || !ownsRelistenAudio(db, root, actor)) return [];
+      }
+      const row = byID.get(rootID)!;
+      const duration = row.context ? JSON.parse(row.context)?.extra?.speech_seconds : null;
+      return [{ record_id: rootID, revision_id: row.version_id, t_start: row.t_start, t_end: row.t_end ?? row.t_start,
         duration_ms: typeof duration === "number" && Number.isFinite(duration) ? Math.max(0, Math.round(duration * 1000)) : null }];
     });
     return {
@@ -769,19 +834,26 @@ export function conversationRelistenMembers(db: HubDB, input: unknown, actor: Pa
 
 /** 查看界面打开一条对话记录时用：它所在的整场对话、整理过的原文和总结。 */
 export function conversationDetail(db: HubDB, recordId: string, now = Date.now(), lang: Lang = "zh") {
+  const read = () => readConversationDetail(db, recordId, now, lang);
+  return db.db.inTransaction ? read() : db.db.transaction(read)();
+}
+
+function readConversationDetail(db: HubDB, recordId: string, now: number, lang: Lang) {
   const g = groupForRecord(db, recordId);
   if (!g) throw new InputError("不是对话记录");
-  const turns = groupTurns(db, g, true);
+  const names = participantAliasReader(db, g.private);
+  const turns = groupTurns(db, g, true, names);
   const summary = storedSummary(db, g);
   // 原文：每条记录现在的正文（有修正时用修正），给"查看原文"用。
   const registered = db.frozen ? undefined : db.db.prepare("SELECT 1 FROM cut_roots WHERE root=?");
+  const read = db.db.prepare<[string], RecordRow>("SELECT id,t_start,t_start_ms,t_end,context,sensitivity,body FROM records WHERE id=?");
   const records = g.record_ids.flatMap(id => {
-    const row = db.db.prepare("SELECT id,t_start,t_start_ms,t_end,context,sensitivity,body FROM records WHERE id=?").get(id) as RecordRow | undefined;
+    const row = read.get(id);
     const version = row && db.effective(row.id);
     if (!row || !version) return [];
     const { line_corrections: edits, speaker_corrections: speakers } = previousLineEdits(db, row.id, version);
     // Keep the name of a changed line's original speaker for "Restore", even once no line of theirs is left.
-    const aliases = participantAliases(db, row.id, version.body, g.private,
+    const { aliases } = names(row.id, version.body,
       new Set(speakers.flatMap(s => s.original_speaker.startsWith("对方 ") ? [s.original_speaker.slice(3)] : [])));
     return [{ id: row.id, revision_id: version.id, t_start: row.t_start, t_end: row.t_end, body: version.body,
       ...(registered?.get(row.id) ? { segment_cut: true } : {}),
@@ -789,7 +861,7 @@ export function conversationDetail(db: HubDB, recordId: string, now = Date.now()
       ...(aliases.length ? { participant_aliases: aliases } : {}) }];
   });
   let state: SummaryState = !g.private && anyExcludedRoots(db, g.record_ids) ? "excluded"
-    : summaryState(g, summary || g.private ? turns : groupTurns(db, g), summary, now);
+    : summaryState(g, summary || g.private ? turns : groupTurns(db, g, false, names), summary, now);
   if (state === "waiting" && !isLocalAudio(db, g.record_ids)) state = "unavailable";
   return { id: g.id, record_ids: g.record_ids, start: new Date(g.start_ms).toISOString(), end: new Date(g.end_ms).toISOString(), app: g.app,
     state, title: summary?.title ?? null, summary: summary?.summary ?? null, points: summary?.points ?? [],

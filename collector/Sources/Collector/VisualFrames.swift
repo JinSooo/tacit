@@ -94,6 +94,17 @@ struct FrameVault {
 }
 
 enum VisualPolicy {
+  /// A detected code rules out both storage and description. Avoid running
+  /// full-window text recognition on a frame that cannot leave this check.
+  static func allowsFrame(_ image: CGImage, size: CGSize,
+                          recognize: (CGImage, CGSize) throws -> [OCRLine] = OCRReader.lines(in:size:)) throws -> Bool {
+    let codes = VNDetectBarcodesRequest()
+    try VNImageRequestHandler(cgImage: image).perform([codes])
+    guard codes.results?.isEmpty == true else { return false }
+    let lines = try recognize(image, size)
+    return OCRLine.redactingPrivateKeys(in: lines) == lines && safe(lines.map(\.text).joined(separator: "\n"))
+  }
+
   static func safe(_ text: String) -> Bool {
     RecordRedaction.string(text).count == 0 && RecordRedaction.screenMarkerCount(text) == 0 &&
       text.range(of: #"(?i)PRIVATE KEY|密码|密钥|验证码|助记词|银行卡|支付|登录|无痕|隐私浏览|password|passcode|sign in|incognito|private browsing|api[_ -]?key|bearer\s|recovery phrase|token\s*[:=]"#, options: .regularExpression) == nil
@@ -521,11 +532,7 @@ final class VisualCapture: @unchecked Sendable {
         }
         let sample = VisualSchedule.Frame(time: o.time, key: o.key, options: options, pixels: thumb)
         guard drawn, lock.withLock({ schedule.changed(sample) }) else { return }
-        let lines = try OCRReader.lines(in: image, size: rect.size)
-        let codes = VNDetectBarcodesRequest()
-        try VNImageRequestHandler(cgImage: image).perform([codes])
-        guard codes.results?.isEmpty == true, OCRLine.redactingPrivateKeys(in: lines) == lines,
-              VisualPolicy.safe(lines.map(\.text).joined(separator: "\n")), allowed(),
+        guard try VisualPolicy.allowsFrame(image, size: rect.size), allowed(),
               let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.78]),
               jpeg.count <= 5_000_000 else { return }
         func publish(_ detail: String?) throws -> Bool {

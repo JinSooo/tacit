@@ -405,11 +405,13 @@ impl SyncText {
             .fold(false, |changed, slot| slot.clear() || changed)
     }
 
-    pub(super) fn suppress(&mut self, id: &str) -> bool {
+    pub(super) fn suppress(&mut self, ids: &HashSet<&str>) -> bool {
+        if ids.is_empty() { return false; }
         self.slots
             .values_mut()
             .filter(|slot| {
-                slot.id == id || slot.row.as_ref().is_some_and(|row| row["version_id"] == id)
+                ids.contains(slot.id.as_str()) || slot.row.as_ref().and_then(|row| row["version_id"].as_str())
+                    .is_some_and(|id| ids.contains(id))
             })
             .fold(false, |changed, slot| slot.clear() || changed)
     }
@@ -423,7 +425,7 @@ impl SyncText {
             return (false, false);
         }
         let mut changed = false;
-        let mut withdrew = false;
+        let mut confirmed = HashSet::new();
         for record in records {
             if record["source"] != "android.audio" {
                 continue;
@@ -431,11 +433,12 @@ impl SyncText {
             let Some(id) = record["id"].as_str().filter(|id| ulid(id)) else {
                 continue;
             };
-            withdrew |= self.suppress(id);
+            confirmed.insert(id);
             if self.formal.len() < MAX_IDENTITIES {
                 changed |= self.formal.insert(id.to_owned());
             }
         }
+        let withdrew = self.suppress(&confirmed);
         (changed || withdrew, withdrew)
     }
 

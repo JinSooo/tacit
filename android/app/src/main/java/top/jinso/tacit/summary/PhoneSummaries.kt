@@ -28,18 +28,27 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
+internal data class SummaryRecording(val id: String, val start: Long, val end: Long?, val app: String?, val private: Boolean)
+
 internal data class SummaryGroup(val id: String, val recordIds: List<String>, val start: Long, val end: Long, val app: String?, val private: Boolean)
 
 /** The hub's groupConversations for one device: sorted by start, joined while the next starts within 10 minutes of the end. */
-internal fun groupConversations(records: List<HistoryRecord>, sensitivity: (HistoryRecord) -> String = { it.sensitivity }): List<SummaryGroup> {
+internal fun groupConversations(records: List<SummaryRecording>): List<SummaryGroup> {
     val out = mutableListOf<SummaryGroup>()
-    for (r in records.sortedWith(compareBy<HistoryRecord> { it.start }.thenBy { it.id })) {
-        val end = maxOf(r.start, r.end ?: r.start)
-        val private = sensitivity(r) == "private"
-        val last = out.lastOrNull()
-        if (last != null && last.app == r.app && r.start - last.end <= SummaryRules.GAP_MS) {
-            out[out.lastIndex] = last.copy(recordIds = last.recordIds + r.id, end = maxOf(last.end, end), private = last.private || private)
-        } else out += SummaryGroup(r.id, listOf(r.id), r.start, end, r.app, private)
+    val ordered = records.sortedWith(compareBy<SummaryRecording> { it.start }.thenBy { it.id })
+    var index = 0
+    while (index < ordered.size) {
+        val first = ordered[index]
+        var end = first.start
+        var private = false
+        val ids = mutableListOf<String>()
+        do {
+            val r = ordered[index++]
+            ids.add(r.id)
+            end = maxOf(end, r.start, r.end ?: r.start)
+            if (r.private) private = true
+        } while (index < ordered.size && first.app == ordered[index].app && ordered[index].start - end <= SummaryRules.GAP_MS)
+        out += SummaryGroup(first.id, ids, first.start, end, first.app, private)
     }
     return out
 }
@@ -48,6 +57,21 @@ internal data class SummaryLine(val text: String, val source: ConversationPointS
 
 /** One readable turn of a record, with each utterance still addressable. */
 internal data class SummaryTurn(val at: Long, val speaker: String, val lines: List<SummaryLine>)
+
+internal data class SummaryTranscript(
+    val record: HistoryRecord, val correction: HistoryRecord?, val aliases: Map<String, ParticipantAlias>,
+)
+
+/** Read the audio index once for the whole scene. Edited and explicitly named lines use the Vault version. */
+internal fun summaryGroupTurns(records: List<SummaryTranscript>, render: (Map<String, String>) -> Map<String, String>): List<SummaryTurn> {
+    val originals = buildMap {
+        for ((record, correction, names) in records) if (correction == null && names.isEmpty()) put(record.id, record.body)
+    }
+    val rendered = if (originals.isEmpty()) emptyMap() else render(originals)
+    return records.flatMap { (record, correction, names) ->
+        summaryTurns(record, correction, rendered[record.id] ?: record.body, names)
+    }
+}
 
 internal fun summaryTurns(record: HistoryRecord, correction: HistoryRecord?, rendered: String,
     aliases: Map<String, ParticipantAlias> = emptyMap()): List<SummaryTurn> {

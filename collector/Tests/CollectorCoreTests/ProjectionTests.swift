@@ -165,6 +165,80 @@ private func decodeClientRequest(
   return (op, body)
 }
 
+private func conversationPageFixture() throws -> (String, [DeviceJSON], DeviceJSON) {
+  var root = URL(fileURLWithPath: #filePath)
+  for _ in 0..<4 { root.deleteLastPathComponent() }
+  let data = try Data(contentsOf: root.appendingPathComponent("schema/fixtures/conversation-detail-pages.json"))
+  let fixture = try JSONDecoder().decode(DeviceJSON.self, from: data)
+  let detail = try #require(fixture["detail"])
+  return (try #require(detail["id"]?.stringValue), try #require(fixture["pages"]?.arrayValue), detail)
+}
+
+@Test func conversationDetailRetriesFromTheFirstPageAndKeepsEvidence() async throws {
+  let (id, pages, expected) = try conversationPageFixture()
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let cache = try ProjectionCache(dataDirectory: dir, widgetSnapshotURL: nil, keyProvider: InMemoryProjectionCacheKeyProvider())
+  let hubKey = Curve25519.KeyAgreement.PrivateKey(), deviceKey = Curve25519.KeyAgreement.PrivateKey()
+  actor Script {
+    var calls = 0
+    func next() -> Int { defer { calls += 1 }; return calls }
+  }
+  let script = Script()
+  let transport = ProjectionStubTransport { sealed in
+    let (op, request) = try decodeClientRequest(sealed, hubKey: hubKey, devicePublicKey: deviceKey.publicKey)
+    #expect(op == "conversations.detail")
+    #expect(request["detail_pages"] == .bool(true))
+    #expect(request["record_id"] == .string(id))
+    #expect(request["include_private"] == .bool(true))
+    let n = await script.next()
+    let index = n < 2 ? n : n - 2
+    let data = try #require(pages.indices.contains(index) ? pages[index] : nil)
+    if index == 0 { #expect(request["cursor"] == nil) }
+    else {
+      #expect(request["cursor"]?["offset"] == data["detail_page"]?["offset"])
+      #expect(request["cursor"]?["sha256"] == data["detail_page"]?["sha256"])
+    }
+    return try sealHubReply(status: n == 1 ? 409 : 200, body: n == 1 ? .object([:]) : data,
+                            requestNonce: sealed.nonce, hubKey: hubKey, devicePublicKey: deviceKey.publicKey)
+  }
+  let client = try DeviceClient(hubPublicKey: hubKey.publicKey, deviceID: "mac-abcd2345",
+                                keyStore: InMemoryDeviceKeyStore(privateKey: deviceKey), transport: transport)
+  let sync = ProjectionSync(client: client, cache: cache)
+  let response = try await sync.conversationDetail(recordID: id, includePrivate: true)
+  #expect(DeviceJSON.object(response.body) == expected)
+  #expect(try JSONDecoder().decode(DeviceJSON.self, from: response.bodyData) == expected)
+  #expect(await script.calls == pages.count + 2)
+}
+
+@Test func conversationPagesRejectPartialMixedCorruptOrOversizedData() throws {
+  let (id, pages, detail) = try conversationPageFixture()
+  func payload(_ json: DeviceJSON) -> DeviceResponsePayload {
+    DeviceResponsePayload(status: 200, body: json.objectValue!, bodyData: Data())
+  }
+  var read = ConversationDetailPages()
+  #expect(try read.append(payload(detail), recordID: id)?.body == detail.objectValue)
+  #expect(try read.append(payload(pages[0]), recordID: id) == nil)
+  #expect(throws: DeviceClientError.self) { try read.append(payload(detail), recordID: id) }
+  #expect(throws: DeviceClientError.self) { try read.append(payload(pages[2]), recordID: id) }
+  for (key, value) in ["raw_bytes": DeviceJSON.int(80_000_000), "sha256": .string(String(repeating: "0", count: 64)),
+                       "data": .string("not base64!"), "offset": .int(-1)] {
+    var part = pages[1]["detail_page"]!.objectValue!
+    part[key] = value
+    #expect(throws: DeviceClientError.self) {
+      try read.append(payload(.object(["detail_page": .object(part)])), recordID: id)
+    }
+  }
+  var damaged = ConversationDetailPages()
+  #expect(throws: DeviceClientError.self) {
+    for page in pages {
+      var part = page["detail_page"]!.objectValue!
+      part["sha256"] = .string(String(repeating: "a", count: 64))
+      _ = try damaged.append(payload(.object(["detail_page": .object(part)])), recordID: id)
+    }
+  }
+}
+
 // MARK: - 1. 加密往返、AAD 绑定、权限与符号链接检查、钥匙串提供者
 
 @Test func projectionCacheCryptoRoundtripAndAADBinding() throws {
@@ -683,6 +757,53 @@ private func decodeClientRequest(
     #expect((try cache.get(kind: .thread, id: sample.id) == nil) == sample.expires, "Thread: \(sample.id)")
   }
   #expect(try cache.prune(now: now).expiredArchivedThreadsDeleted == 0)
+}
+
+@Test func archivedThreadPruningSeesClockCrossingsAndOtherWriters() throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let keys = InMemoryProjectionCacheKeyProvider()
+  let cache = try ProjectionCache(dataDirectory: dir, keyProvider: keys)
+  let peer = try ProjectionCache(dataDirectory: dir, keyProvider: keys)
+  let now = try #require(DeviceProtocol.parseRFC3339("2026-11-23T12:00:00Z"))
+  func update(_ writer: ProjectionCache, _ id: String, _ seq: Int64, _ timestamp: String,
+              status: String = "archived") throws {
+    let change = ProjectionChange(seq: seq, op: .upsert, kind: .thread, id: id, rev: seq,
+                                  data: .object(["status": .string(status), "updated_at": .string(timestamp)]))
+    _ = try writer.applyPage(ProjectionPage(epoch: 1, reset: false, changes: [change], cursor: seq,
+                                           more: false, serverTime: "2026-11-23T12:00:00Z"))
+  }
+  try update(cache, "edge", 1, "2026-10-24T12:00:00Z")
+  #expect(try cache.prune(now: now).expiredArchivedThreadsDeleted == 0)
+  #expect(try cache.prune(now: now.addingTimeInterval(0.01)).expiredArchivedThreadsDeleted == 1)
+  try update(cache, "revived", 2, "2026-10-22T12:00:00Z")
+  try update(peer, "revived", 3, "2026-10-22T12:00:00Z", status: "active")
+  #expect(try cache.prune(now: now).expiredArchivedThreadsDeleted == 0)
+  try update(peer, "from-peer", 4, "2026-10-22T12:00:00Z")
+  #expect(try cache.prune(now: now).expiredArchivedThreadsDeleted == 1)
+  try update(cache, "from-local", 5, "2026-10-23T12:00:00Z")
+  #expect(try cache.prune(now: now).expiredArchivedThreadsDeleted == 1)
+  #expect(try cache.get(kind: .thread, id: "revived") != nil)
+  #expect(try cache.count(kind: .thread) == 1)
+}
+
+@Test func malformedProjectionDoesNotAdvanceOrAcknowledgeTheCursor() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let cache = try ProjectionCache(dataDirectory: dir, keyProvider: InMemoryProjectionCacheKeyProvider())
+  let hub = Curve25519.KeyAgreement.PrivateKey()
+  let device = Curve25519.KeyAgreement.PrivateKey()
+  let transport = ProjectionStubTransport { sealed in
+    #expect(sealed.operation == "projection.pull")
+    return try sealHubReply(body: .object(["cursor": .int(44), "changes": .string("invalid")]),
+                            requestNonce: sealed.nonce, hubKey: hub, devicePublicKey: device.publicKey)
+  }
+  let client = try DeviceClient(hubPublicKey: hub.publicKey, deviceID: "mac-abcd2345",
+                                keyStore: InMemoryDeviceKeyStore(privateKey: device), transport: transport)
+  let sync = ProjectionSync(client: client, cache: cache)
+  await #expect(throws: DeviceClientError.invalidEnvelope("响应体解码失败")) { try await sync.pullToLatest() }
+  #expect(try cache.cursor() == .zero)
+  #expect(await transport.requests.count == 1)
 }
 
 // MARK: - 5. 128 MiB 磁盘硬上限清理（测试中调小上限）

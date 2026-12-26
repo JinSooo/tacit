@@ -1074,7 +1074,7 @@ public actor ProjectionSync {
         let withdrawnAtStart = withdrawalRevision
         let page: ProjectionPage
         do {
-          page = try await client.send(op: "projection.pull", body: body, as: ProjectionPage.self)
+          page = try await readPage(ProjectionPage.self, op: "projection.pull", body: body)
         } catch let error as DeviceClientError {
           if try await handleClientError(error, conflictRetries: &conflictRetries) {
             continue
@@ -1584,7 +1584,7 @@ public actor ProjectionSync {
 
         let page: RecordsGetPageWire
         do {
-          page = try await client.send(op: op, body: reqBody, as: RecordsGetPageWire.self)
+          page = try await readPage(RecordsGetPageWire.self, op: op, body: reqBody)
         } catch let error as DeviceClientError {
           if case .deviceRemoved = error {
             try await wipeAll(reason: .deviceRemoved)
@@ -1671,6 +1671,17 @@ public actor ProjectionSync {
   }
 
   private struct Page<Body: Decodable>: Decodable { let body: Body }
+
+  // The device client has already authenticated the envelope and checked its status.
+  // Decode the typed page once, before acknowledging a relay response or moving the cursor.
+  private func readPage<Body: Decodable & Sendable>(
+    _ type: Body.Type, op: String, body: [String: DeviceJSON]
+  ) async throws -> Body {
+    try await client.send(op: op, body: body) { data in
+      do { return try JSONDecoder().decode(Page<Body>.self, from: data).body }
+      catch { throw DeviceClientError.invalidEnvelope("响应体解码失败") }
+    }
+  }
 
   /// 大页直接读解密后的正文，不再逐条拆成通用字典、重新编码，然后再读一次。
   private func page<Body: Decodable & Sendable>(
@@ -1774,15 +1785,23 @@ public actor ProjectionSync {
 
   /// A conversation's readable text can change while its original records keep the same versions.
   public func conversationDetail(recordID: String, includePrivate: Bool = false) async throws -> DeviceResponsePayload {
-    var body: [String: DeviceJSON] = ["record_id": .string(recordID)]
+    var body: [String: DeviceJSON] = ["record_id": .string(recordID), "detail_pages": .bool(true)]
     if includePrivate { body["include_private"] = .bool(true) }
-    return try await cachedRead(
-      op: "conversations.detail",
-      body: body,
-      extraRecordIDs: [recordID],
-      invalidateOnAnyRecordGone: false,
-      useCache: false
-    )
+    var pages = ConversationDetailPages()
+    var retries = 0
+    while true {
+      try Task.checkCancellation()
+      body["cursor"] = pages.cursor
+      do {
+        let response = try await cachedRead(op: "conversations.detail", body: body, extraRecordIDs: [recordID],
+                                            invalidateOnAnyRecordGone: false, useCache: false)
+        if let detail = try pages.append(response, recordID: recordID) { return detail }
+      } catch let error as DeviceClientError {
+        guard case .operationError(_, status: 409, _) = error, pages.cursor != nil, retries < 2 else { throw error }
+        retries += 1
+        pages = ConversationDetailPages()
+      }
+    }
   }
 
   /// 按需调用 `timeline.query`，结果缓存在内存 LRU。
