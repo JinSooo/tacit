@@ -7,6 +7,7 @@ paths:
   - "docs/ui.md"
   - "android/DESIGN.md"
   - "site/src/**"
+  - "windows/src/**/*.tsx"
 ---
 
 # 界面体验与用词

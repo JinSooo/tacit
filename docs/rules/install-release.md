@@ -39,9 +39,14 @@ paths:
   - "windows/src-tauri/src/autostart.rs"
   - "README*.md"
   - "docs/mac-developer-id.md"
+  - "LICENSE"
+  - "scripts/worktree-links.sh"
+  - "android/app/src/main/assets/licenses/**"
 ---
 
 # 安装、更新、发版与官网
+
+创建发版 worktree 时查 `docs/worktrees.md`。处理旧来源的升级或恢复时查 `docs/rules/capture.md` 的「停止采集的来源」。
 
 - README、官网与 GitHub 简介不再标注“开发预览”（2026-11-26 用户确认），仍如实说明已知限制，不把长期验收缺口写成已完成。
 - 给用户的是一个安装包：GitHub Release 挂 `Tacit-<版本>.dmg`，拖进“应用程序”即可，用户不需要 Xcode、Bun 或命令行；后台运行时（Bun）和后台服务快照都在应用包里，首次打开由应用自己完成准备。源码 `./install.sh` 只给开发者，和安装包走同一套准备流程。安装包始终用同一张自签名证书签名，保证升级后系统权限不丢；发布步骤见 `docs/zh/installation.md`。Android 安装包 `Tacit-<版本>.apk` 只打 arm64-v8a，始终用同一把正式钥匙签名。Windows 发布 x64 NSIS 安装包 `Tacit-<版本>-setup.exe` 和同名 `.sig`。更新签名密钥单独备份。安装包尚无 Windows 代码签名，安装指南要说明 SmartScreen 提示和来源核对方法。
@@ -65,3 +70,7 @@ paths:
 - 用户可见的应用名统一为 Tacit，每日回顾不加系统通知。（2026-11-16 确认）在 AI 工具里登记的服务名、项目进展的开头和密钥备份标题也叫 Tacit / `tacit`，升级时自动迁移旧名称。（2026-11-19 用户确认）底层标识也全面统一为 `top.jinso.tacit` / `tacit`（Mac 包标识 `top.jinso.tacit`、小组件 `top.jinso.tacit.widget`、后台任务 `top.jinso.tacit.{hub,distill,collector}`、开发签名证书 `Tacit Dev`、Mac 数据目录 `tacit`、钥匙串 service `tacit`，与 Android / Windows 一致）：升级时停稳旧后台并原子迁移旧数据目录 `record-anything`、复制旧偏好设置、清理旧 LaunchAgent，钥匙串双读 `tacit` 并回退 `record-anything` 复制不删旧条目；加密审计队列的 KDF 域分隔串保留原值。老用户跨此版本升级 Mac 需通过 DMG/`install.sh` 并重新授予一次系统权限。（2026-12-01 用户确认，替代 2026-11-19 保留旧标识的决定）
 - 新用户不靠命令行也能走完主链路：设置里一键把 Claude Code、Codex、Claude Desktop、Antigravity 接上 History（显示是否已接入，可断开）；没准备好时，时间线顶部（和确认提示同一位置）显示准备清单（2026-11-17 Claude 裁定位置）（系统权限、AI 模型能否连通、AI 工具是否接入），都完成后消失；可以导出密钥备份（Mac 在“设置 › 通用 › 自动备份”，Windows 在维护页）。（2026-11-10 确认）
 - 国内下载副本（2026-12-10 用户确认，2026-12-10 Claude 定细节）：Mac、Windows 和 Android 安装包在 GitHub 之外另放一份到魔搭（ModelScope）。应用内对下载来源取样测速，按速度选择，不按语言或时区判断。Android 下载失败或 SHA-256 不符会自动换来源；Mac 使用 Sparkle 下载，失败后用户再点更新时换来源，测速尚未完成时使用 appcast 的地址。安装包签名、SHA-256 和 Sparkle EdDSA 校验沿用。官网下载页在对应按钮旁提供魔搭下载链接。发版脚本把同一个文件上传到魔搭，下载回来核对 SHA-256 后才把副本地址写进 `latest.json`，各端在魔搭保留最近三版。魔搭不可用时用 `--skip-mirror` 发版，只公布 GitHub 地址。
+
+## 许可与贡献
+
+- 许可证用 AGPL-3.0-only：任何人免费用、改、自部署；分发改过的版本或做成网络服务时须按同一许可证公开改动；对外说“开源”。眼下以用户增长为主，闭源商用另行单独授权，保留以后收费的可能。已发版本仍按发布时的许可证（FSL-1.1-MIT 或 MIT）。Android 包内的高通 QNN 运行库按 AGPL 第 7 条附加许可放行，写在 README 许可证一节。（2026-12-16 用户确认，替代 2026-12-14 的 FSL-1.1-MIT）接受外部代码前先加贡献协议（CLA），保住以后单独授权的权利。（2026-12-14 Claude 决定）
