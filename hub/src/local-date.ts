@@ -34,9 +34,18 @@ export function localDateString(ms: number): string {
   return `${String(d.getFullYear()).padStart(4, "0")}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-/** 时间戳所在本地日的起点。用本地钟点溢出跨日，每天独立取 0 点。 */
+/** 按实际存在的本地日移动。整日跳过时，直接减一天会被时区规则拨回原日。 */
 export function localDayStartAt(ms: number, offset = 0): number {
-  return new Date(ms).setHours(offset * 24, 0, 0, 0);
+  const date = new Date(ms);
+  if (offset === 0 || offset === 1) return date.setHours(offset * 24, 0, 0, 0);
+  if (!Number.isSafeInteger(offset)) return NaN;
+  let start = date.setHours(0, 0, 0, 0);
+  for (let i = 0; i < Math.abs(offset) && Number.isFinite(start); i++) {
+    // 本日开始前一毫秒一定在上一天。零点跳时和夏令时都不能依赖固定的 24 小时长度。
+    if (offset < 0) date.setTime(start - 1);
+    start = date.setHours(offset < 0 ? 0 : 24, 0, 0, 0);
+  }
+  return start;
 }
 
 export interface DayBounds { day_start: string; day_end: string }

@@ -42,6 +42,17 @@ function inZone(zone: string, run: () => void) {
 
 const instant = fc.integer({ min: Date.UTC(2000, 0, 1), max: Date.UTC(2040, 0, 1) });
 
+test("阿皮亚跨日期变更线后，倒序读取不会重复同一天，向前向后都只数实际存在的日期", () => inZone("Pacific/Apia", () => {
+  const before = Date.parse("2011-12-29T00:00:00-10:00");
+  const after = Date.parse("2011-12-31T00:00:00+14:00");
+  const nextYear = Date.parse("2012-01-01T00:00:00+14:00");
+  expect(localDayStart("2011-12-30")).toBeNull();
+  expect(localDayStartAt(before, 1)).toBe(after);
+  expect(localDayStartAt(after + 3600000, -1)).toBe(before);
+  expect(localDayStartAt(nextYear, -2)).toBe(before);
+  expect(localDayStartAt(before, 2)).toBe(nextYear);
+}));
+
 test.each(zones)("%s：每个时刻恰好落在一个本地日里，日期和日界互相还原", zone => inZone(zone, () => {
   fc.assert(fc.property(instant, ms => {
     const start = localDayStartAt(ms), next = localDayStartAt(ms, 1);
