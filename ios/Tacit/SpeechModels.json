@@ -1,0 +1,64 @@
+[
+  {
+    "file": "silero_vad.onnx",
+    "bytes": 643854,
+    "sha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+    "optional": false,
+    "urls": [
+      "https://www.modelscope.cn/models/xnnehang/k2-fsa-silero-vad/resolve/e64bab14/silero_vad.onnx",
+      "https://github.com/JinSooo/tacit/releases/download/models-v1/silero_vad.onnx",
+      "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+    ]
+  },
+  {
+    "file": "3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx",
+    "bytes": 39593761,
+    "sha256": "1a331345f04805badbb495c775a6ddffcdd1a732567d5ec8b3d5749e3c7a5e4b",
+    "optional": false,
+    "urls": [
+      "https://www.modelscope.cn/models/zyaztec/sherpa-onnx-3dspeaker-eres2net-base-sv-zh-cn/resolve/5766f8a5/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx",
+      "https://github.com/JinSooo/tacit/releases/download/models-v1/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx",
+      "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx"
+    ]
+  },
+  {
+    "file": "sense-voice/model.int8.onnx",
+    "bytes": 239233841,
+    "sha256": "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+    "optional": false,
+    "urls": [
+      "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/resolve/73eca476/model.int8.onnx",
+      "https://github.com/JinSooo/tacit/releases/download/models-v1/sense-voice-model.int8.onnx",
+      "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx"
+    ]
+  },
+  {
+    "file": "sense-voice/tokens.txt",
+    "bytes": 315894,
+    "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
+    "optional": false,
+    "urls": [
+      "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/resolve/73eca476/tokens.txt",
+      "https://github.com/JinSooo/tacit/releases/download/models-v1/sense-voice-tokens.txt",
+      "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt"
+    ]
+  },
+  {
+    "file": "audio-tagging/model.int8.onnx",
+    "bytes": 6133417,
+    "sha256": "73aa22e783115f6a4ae169b36089907e07d0fd44795595eddea9c1bfc74cc945",
+    "optional": true,
+    "urls": [
+      "https://www.modelscope.cn/models/k2-fsa/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/resolve/34887f24/model.int8.onnx"
+    ]
+  },
+  {
+    "file": "audio-tagging/class_labels_indices.csv",
+    "bytes": 14675,
+    "sha256": "cdd1049833c4b86127c2773ac0d14a2754b6a6d0d1798002ed5c66e699708429",
+    "optional": true,
+    "urls": [
+      "https://www.modelscope.cn/models/k2-fsa/sherpa-onnx-ced-tiny-audio-tagging-2024-04-19/resolve/34887f24/class_labels_indices.csv"
+    ]
+  }
+]

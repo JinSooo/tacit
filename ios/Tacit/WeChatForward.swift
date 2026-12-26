@@ -1,0 +1,1 @@
+../../collector/Sources/CollectorCore/WeChatForward.swift

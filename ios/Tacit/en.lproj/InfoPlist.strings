@@ -1,0 +1,3 @@
+"NSMicrophoneUsageDescription" = "Record conversations, including while locked, for transcription. Get everyone’s consent before recording.";
+"NSLocalNetworkUsageDescription" = "Connect to Tacit on your computer and sync records over the local network.";
+"NSCameraUsageDescription" = "Scan a Tacit pairing code shown on your computer.";
