@@ -12,6 +12,16 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 0.37.0 (2026-12-26)
+
+- Open Decisions and evidence in a conversation to see what changed and which messages explain why. If a search comes up empty, try a shorter keyword without losing your date, source or project filters.
+- The timeline uses softer colors and shows when you were active throughout the day. Search highlights matching words and warns you when it could only check some records.
+- When Tacit rereads AI conversations, it skips deleted messages and those from periods when you paused recording. After you withdraw a correction, connected computers can show the previous version if it is still available to you.
+- If transcription keeps failing, you can listen to the recording and retry the affected section before the audio expires.
+- Before moving to a new computer, test a backup in a temporary library. Local checks include recordings and screenshots. Cloud checks verify the media list only, so they cannot confirm that each file is intact.
+- Tacit stores encrypted clips from the same conversation together to save space without changing audio quality or retention. Before downgrading, follow the [instructions for unpacking recordings](privacy-and-data.md) with the newer app.
+- Tacit keeps diagnostic details for routine background checks for 24 hours if they succeeded without issues and have no linked records. This also applies to older entries and reports that depend on them. Retention for recordings, transcripts and failed requests is unchanged.
+
 ### 0.36.6 (2026-12-25)
 
 - A busy database while updating a past day no longer stops today's timeline from updating.
@@ -352,6 +362,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 0.32.0 (2026-12-26)
+
+- The timeline uses softer colors and shows when you have recordings. Search highlights matching words and tells you when some history has yet to sync to your phone.
+- Long conversations stay intact during sync. If your computer runs an older version that cannot receive one, the conversation stays queued on your phone.
+- On Android 14 and later, Tacit tries to reconnect internet call and meeting recording after an update if you had it enabled. Daily recording must be running and wireless debugging available. If you turned the feature off, it stays off.
+- When you shorten audio retention, the preview includes recordings still being recovered. If you retry a failed deletion of recent recordings, Tacit keeps the start time you confirmed.
+- Lossless compression saves space on recordings and supported offline models. Models may take longer to load the first time. Before downgrading, stop recording and playback, then open Settings › Original audio retention › Restore for older versions and wait for Restored.
+
 ### 0.31.0 (2026-12-22)
 
 - Stopping recording now releases the microphone even if Tacit can’t save the setting. If it can’t save the backup stop marker either, you’ll see a warning that recording may resume after a restart.
@@ -598,6 +616,15 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 0.11.0 (2026-12-26)
+
+- Open Decisions and evidence in a conversation to see what changed and which messages explain why. If a search comes up empty, try a shorter keyword without losing your date, source or project filters.
+- The timeline uses softer colors and shows when you were active throughout the day. Search highlights matching words and warns you when it could only check some records.
+- When Tacit rereads AI conversations, it skips deleted messages and those from periods when you paused recording. After you withdraw a correction, connected computers can show the previous version if it is still available to you.
+- If transcription keeps failing, you can listen to the recording and retry the affected section before the audio expires.
+- Before moving to a new computer, test a backup in a temporary library. Local checks include recordings and screenshots. Cloud checks verify the media list only, so they cannot confirm that each file is intact.
+- Tacit keeps diagnostic details for routine background checks for 24 hours if they succeeded without issues and have no linked records. This also applies to older entries and reports that depend on them. Retention for recordings, transcripts and failed requests is unchanged.
 
 ### 0.10.5 (2026-12-25)
 
