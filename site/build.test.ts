@@ -637,6 +637,33 @@ describe("发布页与文档的用户路径", () => {
       expect(text("#source blockquote")).toEqual(lines.map(line => line.text[lang].replace(/\s/g, "")));
       for (const source of sources) expect(readme).toContain(source.lines[0]!.text[lang]);
 
+      // A valid anchor can still lead to the wrong sentence. Exercise the same
+      // references used when a search matches a later line of a recording.
+      const groups: string[][] = [];
+      const links = new Map<string, string>();
+      new HTMLRewriter()
+        .on("#app-search li", {
+          element(row) { groups.push((row.getAttribute("data-lines") ?? "").split(" ")); },
+        })
+        .on("#source a.source", {
+          element(link) { links.set(link.getAttribute("id") ?? "", link.getAttribute("href") ?? ""); },
+        })
+        .transform(home);
+      const newest = [...matches].sort((a, b) => b.lines[0]!.time.localeCompare(a.lines[0]!.time));
+      expect(groups).toEqual(newest.map(activity => activity.kind === "note"
+        ? ["note"] : activity.lines.map(line => line.time.replace(":", ""))));
+      for (const line of lines) {
+        const key = line.time.replace(":", "");
+        const quote = line.text[lang].replace(/\s/g, "");
+        expect(text(`#quote-${key}`)).toEqual([quote]);
+        const target = links.get(`when-${key}`);
+        expect(target).toMatch(/^#[a-z0-9-]+$/);
+        const original = text(target!);
+        expect(original).toHaveLength(1);
+        expect(original[0]).toContain(line.time);
+        expect(original[0]).toEndWith(quote);
+      }
+
       // Search and timeline also include the note about the next test.
       const records = matches.map(activity => activity.lines[0]!).sort((a, b) => a.time.localeCompare(b.time));
       const times = records.map(line => line.time);
@@ -649,6 +676,13 @@ describe("发布页与文档的用户路径", () => {
       const evidence = [...text("#ai blockquote p"), ...text("#agents blockquote p")];
       expect(keyword).toBe(demo.search.query[lang]);
       expect(hits).toHaveLength(quotes.filter(quote => quote.includes(keyword)).length);
+      // The suggestions must still work when the film changes. Count a recording
+      // only once, including when the word first appears in a later sentence.
+      const suggestions = text("#find .interactive-hint button");
+      expect(suggestions[0]).toBe(keyword);
+      const counts = suggestions.map(term => matches.filter(activity =>
+        activity.lines.some(line => line.text[lang].toLowerCase().includes(term.toLowerCase()))).length);
+      expect(counts).toEqual([3, 2, 1]);
       expect(evidence).toHaveLength(lines.length);
       for (const [i, line] of lines.entries()) {
         expect(evidence[i]).toContain(line.time);

@@ -1,9 +1,12 @@
 <section class="chapter" id="find" aria-labelledby="find-title">
   <header>
-    <h2 id="find-title">A few words can bring it back</h2>
-    <p>Search for “captions” to find the morning AI chat, the afternoon recording and a note you added later. If you remember the date, jump to that day.</p>
-    <p>Can’t remember the exact words? With a model connected, try Ask. Open the cited record to check the answer.</p>
-    <a class="link" href="docs/timeline-and-projects/">Explore the timeline and projects</a>
+    <h2 id="find-title">Search this day</h2>
+    <div class="interactive-hint">
+      <span>Try</span>
+      <button type="button" aria-controls="app-search">captions</button>
+      <button type="button" aria-controls="app-search">names</button>
+      <button type="button" aria-controls="app-search">panel</button>
+    </div>
   </header>
   <div class="views" data-app>
     <div role="tablist" aria-label="Browse sample records">
@@ -13,11 +16,11 @@
       <button type="button" role="tab" id="app-tab-tide" aria-controls="app-tide" aria-selected="false" tabindex="-1">Projects</button>
     </div>
     <section role="tabpanel" id="app-search" aria-labelledby="app-tab-search" tabindex="0">
-      <h3><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg>captions</h3>
+      <h3 data-label="Search sample records" data-result="1 match" data-results="{n} matches" data-empty="No matches in this example. Try “captions” or “names”."><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg>captions</h3>
       <ol class="records">
-        <li><span>Dec 13　17:02　Note</span>Test the <mark>captions</mark> on a panel discussion.</li>
-        <li><span>Dec 13　15:23　Phone recording</span>I need <mark>captions</mark> that keep up. In the transcript, get the names right.</li>
-        <li><span>Dec 13　09:36　Claude Code</span>The smaller model showed <mark>captions</mark> two seconds sooner. The larger model got more names right.</li>
+        <li data-lines="note"><span>Dec 13　17:02　Note</span>Test the <mark>captions</mark> on a panel discussion.</li>
+        <li data-lines="1523 1524 1529"><span>Dec 13　15:23　Phone recording</span>I need <mark>captions</mark> that keep up. In the transcript, get the names right.</li>
+        <li data-lines="0936 0947"><span>Dec 13　09:36　Claude Code</span>The smaller model showed <mark>captions</mark> two seconds sooner. The larger model got more names right.</li>
       </ol>
     </section>
     <section role="tabpanel" id="app-ask" aria-labelledby="app-tab-ask" tabindex="0" hidden>
@@ -28,7 +31,7 @@
     <section role="tabpanel" id="app-timeline" aria-labelledby="app-tab-timeline" tabindex="0" hidden>
       <h3>Sunday, December 13</h3>
       <ol class="day-list">
-        <li><time>17:02</time>Test the captions on a panel discussion.</li>
+        <li id="note-1702" tabindex="-1"><time>17:02</time>Test the captions on a panel discussion.</li>
         <li><time>15:23</time>I need captions that keep up. In the transcript, get the names right.</li>
         <li><time>09:36</time>The smaller model showed captions two seconds sooner. The larger model got more names right.</li>
       </ol>
@@ -40,5 +43,9 @@
         <li><span>Next test</span>Try a panel discussion to see if the captions keep up when people talk over each other.</li>
       </ol>
     </section>
+  </div>
+  <div class="find-more">
+    <p>Can’t remember the exact words? With a model connected, try Ask. Open the cited record to check the answer.</p>
+    <a class="link" href="docs/timeline-and-projects/">Explore the timeline and projects</a>
   </div>
 </section>

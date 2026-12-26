@@ -1,73 +1,69 @@
 <section class="hero" id="hero" aria-labelledby="hero-title">
   <canvas class="grain" aria-hidden="true"></canvas>
   <header class="intro">
+    <img class="coast" src="assets/coast.webp" width="2172" height="724" alt="" fetchpriority="high">
     <div class="promise">
-      <h1 id="hero-title" class="hero-title">Find what was said. <span>Pick up where you left off.</span></h1>
-      <p>Record a conversation on Android and search for a few words to find what was said. Pair your Mac to search transcripts, chats and AI conversations together. Connected agents can search them too.</p>
-      <div class="buttons">
-        <a class="action" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}" title="Apple silicon, macOS 14 or later"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg><span class="full">Download for Mac</span><span class="short">Mac</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
-        <a class="action" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}" title="arm64, Android 9 or later"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg><span class="full">Get Android app</span><span class="short">Android</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
-      </div>
-    </div>
-    <div class="exchange">
-      <p class="example-label">Continue in a new chat</p>
-      <p class="question">Which model should we use for live captions?</p>
-      <p class="reply">Use the <a href="#caption-speed">smaller model</a> for live captions. Afterward, let the <a href="#caption-names">larger model</a> check names.</p>
-      <div class="more">
-        <a href="#film"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4Z" fill="currentColor" stroke-linejoin="round"/></svg>Watch film · 39s</a>
-        <a href="#ai">Check sources <span aria-hidden="true">↓</span></a>
+      <h1 id="hero-title" class="hero-title">A few words <span>bring it back.</span></h1>
+      <p>Find recordings, chats and AI conversations on one timeline. Pair your Android phone to search its transcripts on your computer.</p>
+      <div class="intro-actions">
+        <div class="buttons">
+          <a class="action" data-other href="download/">All downloads <span aria-hidden="true">↗</span></a>
+          <a class="action" data-windows href="download/#download-windows">Get Tacit for Windows <span aria-hidden="true">↗</span></a>
+          <a class="action" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}" title="Apple silicon, macOS 14 or later"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg><span class="full">Download for Mac</span><span class="short">Mac</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
+          <a class="action" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}" title="arm64, Android 9 or later"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg><span class="full">Get Android app</span><span class="short">Android</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
+        </div>
+        <a class="try-search" href="#find"><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg>Try “captions”</a>
       </div>
     </div>
   </header>
 
   <figure class="stage" id="hero-sheet" aria-label="Fictional example. Choosing a model for live captions.">
     <canvas class="wave" aria-hidden="true"></canvas>
-    <ol class="memories" id="source" aria-label="December 13. Explore the strands to read the original words.">
+    <button hidden type="button" class="all-lines" aria-expanded="false" aria-controls="source" data-show="All {n} quotes" data-hide="Collapse"></button>
+    <ol class="memories" id="source" aria-label="December 13. Choose a time to read the original words.">
       <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-0936" aria-describedby="quote-0936"></button>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="origin-0936" aria-describedby="quote-0936"></button>
         <div class="excerpt">
-          <div class="source" id="when-0936"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg>Me · Claude Code<time datetime="2026-12-13T09:36">Dec 13　09:36</time></div>
+          <a class="source" id="when-0936" href="#line-0936"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg><span class="origin" id="origin-0936">Me · Claude Code<time datetime="2026-12-13T09:36">Dec 13　09:36</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
           <blockquote id="quote-0936"><span>The smaller model showed captions <em>two seconds sooner</em>. </span><span>The larger model got more names right.</span></blockquote>
         </div>
       </li>
       <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-0947" aria-describedby="quote-0947"></button>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="origin-0947" aria-describedby="quote-0947"></button>
         <div class="excerpt">
-          <div class="source" id="when-0947"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg>Claude Code<time datetime="2026-12-13T09:47">Dec 13　09:47</time></div>
+          <a class="source" id="when-0947" href="#line-0947"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg><span class="origin" id="origin-0947">Claude Code<time datetime="2026-12-13T09:47">Dec 13　09:47</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
           <blockquote id="quote-0947"><span>Do people want the <em>same thing</em> </span><span>from live captions and a written transcript?</span></blockquote>
         </div>
       </li>
       <li>
-        <button class="thread" type="button" disabled aria-pressed="true" aria-labelledby="when-1523" aria-describedby="quote-1523"></button>
+        <button class="thread" type="button" disabled aria-pressed="true" aria-labelledby="origin-1523" aria-describedby="quote-1523"></button>
         <div class="excerpt">
-          <div class="source" id="when-1523"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>Phone · Guest<time datetime="2026-12-13T15:23">Dec 13　15:23</time></div>
+          <a class="source" id="when-1523" href="#line-1523"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="origin" id="origin-1523">Phone · Guest<time datetime="2026-12-13T15:23">Dec 13　15:23</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
           <blockquote id="quote-1523"><span>I need captions that keep up. </span><span>In the transcript, <em>get the names right</em>.</span></blockquote>
         </div>
       </li>
       <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1524" aria-describedby="quote-1524"></button>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="origin-1524" aria-describedby="quote-1524"></button>
         <div class="excerpt">
-          <div class="source" id="when-1524"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>Phone · Me<time datetime="2026-12-13T15:24">Dec 13　15:24</time></div>
+          <a class="source" id="when-1524" href="#line-1524"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="origin" id="origin-1524">Phone · Me<time datetime="2026-12-13T15:24">Dec 13　15:24</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
           <blockquote id="quote-1524">What happens if <em>a name is wrong</em>?</blockquote>
         </div>
       </li>
       <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="when-1529" aria-describedby="quote-1529"></button>
+        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="origin-1529" aria-describedby="quote-1529"></button>
         <div class="excerpt">
-          <div class="source" id="when-1529"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg>Phone · Guest<time datetime="2026-12-13T15:29">Dec 13　15:29</time></div>
+          <a class="source" id="when-1529" href="#follow-up"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="origin" id="origin-1529">Phone · Guest<time datetime="2026-12-13T15:29">Dec 13　15:29</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
           <blockquote id="quote-1529">We can’t tell <em>who’s following up</em>.</blockquote>
         </div>
       </li>
     </ol>
+    <figcaption class="exchange">
+      <p class="example-label">Ask a connected agent in a new chat</p>
+      <p class="question">Which model should we use for live captions?</p>
+      <p class="reply">Use the <a href="#caption-speed">smaller model</a> for live captions. Afterward, let the <a href="#caption-names">larger model</a> check names.</p>
+      <div class="more">
+        <a href="#film"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4Z" fill="currentColor" stroke-linejoin="round"/></svg>Watch film · 39s</a>
+      </div>
+    </figcaption>
   </figure>
-
-  <div class="film">
-    <video id="film" controls playsinline preload="none" width="1920" height="1080" aria-label="Tacit in 39 seconds. Choosing a model for live captions."
-           poster="assets/film/tacit-en.jpg" src="assets/film/tacit-en.mp4">
-      <a href="assets/film/tacit-en.mp4">Watch film · 39s</a>
-    </video>
-    <button type="button" hidden aria-label="Play the 39-second Tacit film">
-      <span><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 2v12L14 8Z" fill="currentColor"/></svg>0:39</span>
-    </button>
-  </div>
 </section>

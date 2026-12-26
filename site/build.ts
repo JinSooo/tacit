@@ -516,7 +516,8 @@ function siteFrame(html: string, locale: Locale, route: string): string {
   const guide = zh ? "使用指南" : "Guides";
   const get = zh ? "下载" : "Download";
   const theme = zh ? "切换深浅色外观" : "Switch color theme";
-  const header = `<header class="nav" id="nav">
+  const header = `<a class="skip" href="#top">${zh ? "跳到正文" : "Skip to content"}</a>
+  <header class="nav" id="nav">
     <div class="wrap nav-inner">
       ${brand}
       <nav class="nav-actions" aria-label="${zh ? "网站导航" : "Main navigation"}">
@@ -526,7 +527,7 @@ function siteFrame(html: string, locale: Locale, route: string): string {
           <svg aria-hidden="true"><use href="assets/sources.svg#github"/></svg>
           <span>GitHub</span><svg class="outbound" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M6 5h13v13"/></svg>
         </a>
-        <a class="nav-lang" href="${root}../${alt}/${route}" hreflang="${zh ? "en" : "zh-CN"}" lang="${zh ? "en" : "zh-CN"}" data-lang-switch="${alt}" aria-label="${zh ? "Switch to English" : "切换到中文"}">${zh ? "EN" : "中文"}</a>
+        <a class="nav-lang" href="${root}../${alt}/${route}" hreflang="${zh ? "en" : "zh-CN"}" lang="${zh ? "en" : "zh-CN"}" data-lang-switch="${alt}" aria-label="${zh ? "EN · Switch to English" : "切换到中文"}">${zh ? "EN" : "中文"}</a>
         <button class="theme-toggle" type="button" id="theme-toggle" aria-label="${theme}" title="${theme}"
           data-light-label="${zh ? "切换到浅色外观" : "Switch to light theme"}" data-dark-label="${zh ? "切换到深色外观" : "Switch to dark theme"}" hidden>
           <svg class="icon-sun" aria-hidden="true"><use href="assets/sources.svg#sun"/></svg>
@@ -1224,8 +1225,8 @@ function renderRootRedirectPage(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}">
-  <meta name="theme-color" content="#f9f5ee" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#161d19" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#faf7f0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="${escapeHtml(title)}">
   <meta property="og:description" content="${escapeHtml(description)}">
   <meta property="og:type" content="website">
@@ -1272,16 +1273,16 @@ function renderRootRedirectPage(): string {
       display: grid;
       place-items: center;
       padding: 24px;
-      background: #f9f5ee;
-      color: #1c1b18;
+      background: #faf7f0;
+      color: #212629;
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
     }
-    :root[data-theme="dark"] body { background: #161d19; color: #f4f0e7; color-scheme: dark; }
+    :root[data-theme="dark"] body { background: #1b1a19; color: #f0ece3; color-scheme: dark; }
     main { text-align: center; display: grid; gap: 16px; }
     h1 { margin: 0; font-family: Georgia, serif; font-size: 24px; font-weight: 400; }
     nav { display: flex; justify-content: center; gap: 20px; }
-    a { color: #174b34; text-decoration: underline; text-underline-offset: 4px; }
-    :root[data-theme="dark"] a { color: #a4d4b5; }
+    a { color: #395b5d; text-decoration: underline; text-underline-offset: 4px; }
+    :root[data-theme="dark"] a { color: #a9c5c3; }
   </style>
 </head>
 <body>
@@ -1313,8 +1314,8 @@ export function renderNotFoundPage(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>找不到这一页 | Page not found | Tacit</title>
-  <meta name="theme-color" content="#f9f5ee" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#161d19" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#faf7f0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="/assets/favicon.ico" sizes="any">
   <link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">
   <script>
@@ -1341,9 +1342,9 @@ export function renderNotFoundPage(): string {
   <style>
     :root {
       color-scheme: light;
-      --paper: #f9f5ee; --ink: #1c1b18; --reading: #413f38; --muted: #68675f; --line: #d9d5ca; --accent: #174b34; --on-accent: #ffffff;
+      --paper: #faf7f0; --ink: #212629; --reading: #3d4143; --muted: #615f59; --line: #dfdcd3; --accent: #395b5d; --on-accent: #ffffff;
     }
-    :root[data-theme="dark"] { color-scheme: dark; --paper: #161d19; --ink: #f4f0e7; --reading: #deded4; --muted: #b6bdb3; --line: #435147; --accent: #a4d4b5; --on-accent: #161d19; }
+    :root[data-theme="dark"] { color-scheme: dark; --paper: #1b1a19; --ink: #f0ece3; --reading: #d5d1c9; --muted: #b3aea5; --line: #403d38; --accent: #a9c5c3; --on-accent: #1b1a19; }
     * { box-sizing: border-box; }
     body {
       margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 40px 28px;
@@ -1495,8 +1496,8 @@ function renderDocsShell(options: {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(pageTitle)} | Tacit</title>
   <meta name="description" content="${escapeHtml(description)}">
-  <meta name="theme-color" content="#f9f5ee" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#161d19" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#faf7f0" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="${escapeHtml(pageTitle)} | Tacit">
   <meta property="og:description" content="${escapeHtml(description)}">
   <meta property="og:type" content="website">
@@ -1532,7 +1533,7 @@ function renderDocsShell(options: {
             <label class="visually-hidden" for="doc-search-input">${escapeHtml(navLabels.searchLabel)}</label>
             <div class="doc-search-field">
               <svg class="doc-search-icon" aria-hidden="true"><use href="assets/sources.svg#search"/></svg>
-              <input id="doc-search-input" class="doc-search-input" type="search"
+              <input id="doc-search-input" class="doc-search-input" type="search" role="combobox" aria-autocomplete="list"
                 placeholder="${escapeHtml(navLabels.searchPlaceholder)}"
                 aria-label="${escapeHtml(navLabels.searchLabel)}"
                 aria-controls="doc-search-results"
@@ -1541,6 +1542,7 @@ function renderDocsShell(options: {
               <kbd class="doc-search-kbd" aria-hidden="true">/</kbd>
             </div>
             <div class="doc-search-results" id="doc-search-results" role="listbox" aria-label="${escapeHtml(navLabels.searchLabel)}" hidden></div>
+            <div class="doc-search-results" role="status" hidden><p class="doc-search-status"></p></div>
           </div>
 
           <details class="doc-mobile-nav">

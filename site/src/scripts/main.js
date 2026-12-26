@@ -42,6 +42,7 @@ const searchBox = document.querySelector("[data-doc-search]");
 if (searchBox) {
   const input = searchBox.querySelector("#doc-search-input");
   const resultsEl = searchBox.querySelector("#doc-search-results");
+  const statusEl = searchBox.querySelector("[role=status]");
   const indexUrl = searchBox.getAttribute("data-index-url");
   const docBase = searchBox.getAttribute("data-doc-base") ?? "";
   const emptyLabel = searchBox.getAttribute("data-empty-label") || "No matching results";
@@ -75,9 +76,11 @@ if (searchBox) {
   };
 
   const setExpanded = (open) => {
+    statusEl.hidden = true;
     resultsEl.hidden = !open;
     input.setAttribute("aria-expanded", open ? "true" : "false");
-    if (!open) activeIndex = -1;
+    input.removeAttribute("aria-activedescendant");
+    activeIndex = -1;
   };
 
   const appendHighlighted = (parent, text, tokens) => {
@@ -133,11 +136,9 @@ if (searchBox) {
 
   const renderStatus = (message) => {
     resultsEl.textContent = "";
-    const status = document.createElement("p");
-    status.className = "doc-search-status";
-    status.textContent = message;
-    resultsEl.appendChild(status);
-    setExpanded(true);
+    setExpanded(false);
+    statusEl.hidden = false;
+    statusEl.firstElementChild.textContent = message;
   };
 
   const updateActive = (nextIdx) => {
@@ -150,7 +151,8 @@ if (searchBox) {
     items.forEach((item, i) => {
       item.setAttribute("aria-selected", i === activeIndex ? "true" : "false");
     });
-    items[activeIndex]?.scrollIntoView({ block: "nearest" });
+    input.setAttribute("aria-activedescendant", items[activeIndex].id);
+    items[activeIndex].scrollIntoView({ block: "nearest" });
   };
 
   const runSearch = async () => {
@@ -168,11 +170,11 @@ if (searchBox) {
     try {
       entries = await loadIndex();
     } catch {
-      if (input.value.trim() === raw) renderStatus(errorLabel);
+      if (input.value.trim() === raw && document.activeElement === input) renderStatus(errorLabel);
       return;
     }
 
-    if (input.value.trim() !== raw) return;
+    if (input.value.trim() !== raw || document.activeElement !== input) return;
 
     const scored = [];
     for (const entry of entries) {
@@ -212,11 +214,11 @@ if (searchBox) {
     }
 
     resultsEl.textContent = "";
-    activeIndex = -1;
-
-    for (const { entry } of top) {
+    for (const [index, { entry }] of top.entries()) {
       const link = document.createElement("a");
       link.className = "doc-search-item";
+      link.id = "doc-option-" + index;
+      link.tabIndex = -1;
       link.setAttribute("role", "option");
       link.setAttribute("aria-selected", "false");
       const hash = entry.anchor ? `#${encodeURIComponent(entry.anchor)}` : "";
@@ -260,6 +262,8 @@ if (searchBox) {
   });
 
   input.addEventListener("keydown", (event) => {
+    if (event.isComposing) return;
+    if (event.key === "Tab") setExpanded(false);
     if (event.key === "ArrowDown" && !resultsEl.hidden) {
       event.preventDefault();
       updateActive(activeIndex + 1);

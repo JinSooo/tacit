@@ -2,20 +2,20 @@
 
 :root {
   color-scheme: light;
-  /* Patina accent and warm neutrals. */
-  --accent: #174b34;
-  --highlight: #1a583c;
-  --accent-soft: rgb(36 103 73 / 0.09);
+  /* The print carries the blue. Text, controls and word marks share the reader’s paper. */
+  --accent: #395b5d;
+  --highlight: #2e5154;
+  --accent-soft: rgb(57 91 93 / 0.09);
   --on-accent: #ffffff;
-  --ink: #1c1b18;
-  --reading: #413f38;
-  --muted: #68675f;
-  --faint: #a39d94;
-  --line: #d9d5ca;
-  --paper: #f9f5ee;
-  --band: #eeeae1;
+  --ink: #212629;
+  --reading: #3d4143;
+  --muted: #615f59;
+  --faint: #888680;
+  --line: #dfdcd3;
+  --paper: #faf7f0;
+  --band: #f0ede5;
   --raised: #ffffff;
-  --fill: rgb(28 27 26 / 0.05);
+  --fill: rgb(33 38 41 / 0.05);
 
   /* Serif for narrative headings, sans for body text, monospace for code. */
   --serif: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", Georgia, serif;
@@ -31,7 +31,7 @@
   --fs-display: clamp(32px, 3.6vw, 44px);
 
   /* Radii for controls, groups, overlays and demo windows. */
-  --r-control: 6px;
+  --r-control: 8px;
   --r-group: 10px;
   --r-float: 14px;
 
@@ -53,19 +53,19 @@ html[lang="en"] {
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --accent: #a4d4b5;
-  --highlight: #a5dcb6;
-  --accent-soft: rgb(164 212 181 / 0.12);
-  --on-accent: #161d19;
-  --ink: #f4f0e7;
-  --reading: #deded4;
-  --muted: #b6bdb3;
-  --faint: #5e5953;
-  --line: #435147;
-  --paper: #161d19;
-  --band: #1c2620;
-  --raised: #212c25;
-  --fill: rgb(242 239 234 / 0.06);
+  --accent: #a9c5c3;
+  --highlight: #bed6d3;
+  --accent-soft: rgb(169 197 195 / 0.12);
+  --on-accent: #1b1a19;
+  --ink: #f0ece3;
+  --reading: #d5d1c9;
+  --muted: #b3aea5;
+  --faint: #807d77;
+  --line: #403d38;
+  --paper: #1b1a19;
+  --band: #211f1d;
+  --raised: #252422;
+  --fill: rgb(240 236 227 / 0.06);
 }
 
 /* ---------- Base ---------- */
@@ -135,6 +135,12 @@ html, button, input, code, .num { font-variant-numeric: tabular-nums; }
 .btn svg { width: 18px; height: 18px; flex: none; }
 .link { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
 
+.skip {
+  position: fixed; z-index: 60; top: 8px; left: var(--gutter); padding: 8px 16px;
+  background: var(--accent); color: var(--on-accent); border-radius: var(--r-control);
+}
+.skip:not(:focus) { transform: translateY(-160%); }
+
 /* Masthead and colophon */
 .nav {
   position: sticky; top: 0; z-index: 50;
@@ -151,7 +157,7 @@ html, button, input, code, .num { font-variant-numeric: tabular-nums; }
   font: 400 26px/1 Georgia, var(--serif);
   letter-spacing: -.02em; color: var(--ink);
 }
-.brand-mark { width: .86em; height: .86em; flex: none; fill: currentColor; }
+.brand-mark { color: var(--accent); width: .86em; height: .86em; flex: none; fill: currentColor; }
 .nav-actions {
   display: flex; align-items: center; gap: 32px;
   font-size: 14px; color: var(--reading); white-space: nowrap;

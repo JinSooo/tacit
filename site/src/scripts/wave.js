@@ -76,8 +76,8 @@ function createWave(wave) {
     if (!ctx || !w || !h) return;
     const night = document.documentElement.dataset.theme === "dark";
     const ink = night
-      ? ["150,207,178", "128,194,163", "112,183,153", "180,219,189", "128,188,163"]
-      : ["29,83,48", "41,91,58", "39,83,56", "7,70,39", "34,99,71"];
+      ? ["152,181,201", "121,150,175", "143,171,196", "181,206,224", "153,177,196"]
+      : ["50,81,113", "70,111,148", "51,76,110", "38,71,109", "78,119,146"];
     const baseline = h * .51, half = h * .436;
     const stride = w <= 580 ? 3 : w <= 950 ? 2 : 1;
     const number = w < 550 ? .6 : w < 950 ? .82 : 1;
@@ -114,7 +114,7 @@ function createWave(wave) {
       const center = (t * .16 + 1.6 * k / pack.length) % 1.6 - .3;
       const trace = ctx.createLinearGradient((center - .15) * w, 0, (center + .018) * w, 0);
       trace.addColorStop(0, "transparent");
-      trace.addColorStop(.89, night ? "#c7ffdf" : "#00653d");
+      trace.addColorStop(.89, night ? "#dae6e8" : "#284561");
       trace.addColorStop(1, "transparent");
       for (let j = 0; j < n; j++) {
         const p = j / (n - 1), f = p * (1 + .33 * (1 - p));
@@ -136,8 +136,7 @@ function createWave(wave) {
           if (marked && i && knot.at * N > i - stride && knot.at * N <= i) {
             const left = rowX[i - stride];
             knot.x = knot.at * w;
-            knot.slope = (y - previousY) / (rowX[i] - left);
-            knot.y = previousY + (knot.x - left) * knot.slope;
+            knot.y = previousY + (knot.x - left) * (y - previousY) / (rowX[i] - left);
           }
           previousY = y;
         }
@@ -153,29 +152,8 @@ function createWave(wave) {
       }
     }
     ctx.globalAlpha = 1;
-    ctx.strokeStyle = night ? "rgba(151,211,178,.55)" : "rgba(20,82,55,.55)";
   }
-
-  // Leave the voice to the right, then taper into the caption without doubling back.
-  function unravel(knot, end, opacity) {
-    if (!ctx) return;
-    const { x, y, slope } = knot;
-    const dx = end.x - x, dy = end.y - y;
-    if (opacity < 1) ctx.setLineDash([(dx + dy) * opacity, w + h]);
-    ctx.lineWidth = .85;
-    for (let i = -1; i <= 1; i++) {
-      const reach = dx * (.56 + .12 * i);
-      ctx.globalAlpha = opacity * (i ? .36 : 1);
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.bezierCurveTo(x + reach, y + reach * clamp(slope, -.65, .65) + 8 * i,
-        end.x - dx * (.16 - .06 * i), end.y - dy * .42, end.x, end.y);
-      ctx.stroke();
-    }
-    ctx.setLineDash([]);
-    ctx.globalAlpha = 1;
-  }
-  return { resize, draw, unravel };
+  return { resize, draw };
 }
 
 // Pick one record from each consecutive pair for a pass, its neighbour for
@@ -198,176 +176,137 @@ function nextMemory(items, remaining, last) {
 }
 
 function mountMemories(stage, silk) {
-  const list = stage.querySelector(".memories");
   const still = stage.hasAttribute("data-still");
   const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  const list = stage.querySelector(".memories");
+  const all = stage.querySelector(".all-lines");
   const buttons = [...list.querySelectorAll(".thread")];
-  const random = () => still || reduce.matches ? .5 : Math.random();
-  const knots = buttons.map(() => ({}));
-  const items = buttons.map((button, i) => ({
-    button, excerpt: button.nextElementSibling, knot: knots[i],
-  }));
+  const knots = buttons.map((button, i) => {
+    const time = button.nextElementSibling.querySelector("time");
+    button.dataset.time = time.dateTime.slice(11, 16);
+    return { strand: [.62, .38, .48, .64, .5][i] };
+  });
   const remaining = [];
-  let active, preview = null, visible = true;
-  let w, h, margin, row, right, frame, previous, phase = 0, elapsed = 0, duration = 5600;
-  let target = null, reveal = 1;
+  let active = buttons.find(button => button.getAttribute("aria-pressed") === "true");
+  let hovering = false, visible = false, previous, frame, phase = 0, elapsed = 0, waterHeight = 0;
 
-  // Space can vary between passes, but the records never change places.
-  function scatter(fresh) {
-    const offsets = fresh && knots.map(random).sort((a, b) => a - b);
-    const span = right - margin - 24;
-    const gap = Math.min(span / (knots.length - 1), Math.max(46, span * .14));
-    const spare = span - gap * (knots.length - 1);
-    knots.forEach((knot, i) => {
-      if (fresh) {
-        knot.offset = offsets[i];
-        knot.strand = .14 + .72 * random();
-      }
-      knot.at = (margin + 8 + i * gap + spare * knot.offset) / w;
+  function paint() {
+    silk.draw(phase, knots, knots[buttons.indexOf(active)]);
+    buttons.forEach((button, i) => {
+      const knot = knots[i];
+      const offset = Math.round((knot.y ?? waterHeight / 2) - waterHeight / 2);
+      if (offset === knot.offset) return;
+      knot.offset = offset;
+      button.style.setProperty("--offset", offset + "px");
     });
   }
   function resize() {
-    w = stage.clientWidth;
-    h = parseFloat(getComputedStyle(list).paddingTop);
-    margin = (w - list.clientWidth) / 2;
-    row = h + parseFloat(getComputedStyle(list.firstElementChild).paddingTop);
-    right = w - margin;
-    silk.resize(h);
-    scatter(knots[0].offset === undefined);
-    for (const { excerpt } of items) excerpt.style.left = "";
-    // Lay out from the latest time back. A longer quote must not pull the
-    // start of its caption left of an earlier quote on a narrow screen.
-    let limit = right;
-    for (let i = items.length - 1; i >= 0; i--) {
-      const item = items[i];
-      item.width = item.excerpt.offsetWidth;
-      item.maxLeft = Math.max(margin, Math.min(limit, right - item.width));
-      limit = item.maxLeft - Math.min(64, (right - margin) * .09);
-    }
-    target = null;
+    const width = stage.clientWidth;
+    if (!width) return;
+    // The time targets keep their order and position, even as the ink moves.
+    const gutter = parseFloat(getComputedStyle(stage).paddingLeft);
+    const edge = Math.max(28, gutter + 18);
+    const fractions = width < 560 ? [0, .25, .5, .75, 1] : [0, .17, .54, .72, 1];
+    knots.forEach((knot, i) => {
+      const x = edge + fractions[i] * (width - 2 * edge);
+      knot.at = x / width;
+      buttons[i].style.transform = "translateX(" + x + "px)";
+    });
+    waterHeight = stage.querySelector(".wave").clientHeight;
+    silk.resize();
     paint();
   }
-  function paint() {
-    const knot = active.knot;
-    silk.draw(phase, knots, knot);
-    if (!target) {
-      // Settle the words in open paper once. Only the silk moves as the reader reads.
-      const reach = (38 + active.bend * 92) * Math.min(1, w / 900);
-      const left = Math.min(knot.x + reach - 10, active.maxLeft);
-      const lift = 16 * active.lift;
-      active.excerpt.style.left = (left - margin) + "px";
-      active.excerpt.style.top = -lift + "px";
-      target = { x: clamp(knot.x + reach, knot.x, left + active.width - 8), y: row - lift - 8 };
-    }
-    silk.unravel(knot, target, reveal);
-    for (const item of items) {
-      item.button.style.transform = "translate(" + item.knot.x + "px," + item.knot.y + "px)";
-    }
-  }
-  function show(item) {
-    if (active === item) return;
-    reveal = !active || reduce.matches ? 1 : 0;
+  function show(button) {
+    active = button;
     elapsed = 0;
-    active = item;
-    active.bend ??= random();
-    active.lift ??= random();
-    target = null;
-    for (const other of items) other.button.setAttribute("aria-pressed", String(other === active));
-  }
-  function advance() {
-    const next = nextMemory(items, remaining, active);
-    if (next.knot.at < active.knot.at) scatter(true);
-    next.bend = random();
-    next.lift = random();
-    duration = 5000 + 1800 * Math.random();
-    show(next);
+    for (const other of buttons) {
+      other.setAttribute("aria-pressed", String(other === active));
+      other.tabIndex = other === active ? 0 : -1;
+    }
+    paint();
   }
   function animate(stamp) {
-    if (previous === undefined) previous = stamp;
+    previous ??= stamp;
     const dt = stamp - previous;
-    if (dt >= 1000 / 36) {
+    if (dt >= 1000 / 30) {
       previous = stamp;
-      const step = Math.min(85, dt);
+      const step = Math.min(dt, 85);
       phase += step / 1000;
-      if (!preview) {
-        elapsed += step;
-        if (elapsed >= duration) advance();
-      }
-      reveal = Math.min(1, reveal + step / (preview ? 160 : 520));
-      paint();
+      if (!hovering && !list.querySelector(":focus-visible")) elapsed += step;
+      if (elapsed > 7000) show(nextMemory(buttons, remaining, active));
+      else paint();
     }
     frame = requestAnimationFrame(animate);
   }
   function schedule() {
     cancelAnimationFrame(frame);
     previous = undefined;
-    if (!reduce.matches && !document.hidden && visible) frame = requestAnimationFrame(animate);
+    if (!stage.hasAttribute("data-all") && !reduce.matches && !document.hidden && visible) frame = requestAnimationFrame(animate);
   }
-  function peek(item) {
-    if (preview === item) return;
-    preview = item;
-    stage.toggleAttribute("data-near", !!item);
-    if (item) {
-      show(item);
-      paint();
-    }
-  }
-
-  show(still || reduce.matches
-    ? items.find(item => item.button.getAttribute("aria-pressed") === "true")
-    : nextMemory(items, remaining));
   resize();
+  show(active);
   new ResizeObserver(resize).observe(stage);
   if (still) return;
 
-  // Let the full drawing respond, without requiring a direct hit on a fine strand.
-  function nearest(e) {
+  // A static reading of the complete day uses the same quotes and source links.
+  // It stays still even after the reader moves focus elsewhere.
+  const expand = all.dataset.show.replace("{n}", buttons.length);
+  all.textContent = expand;
+  all.hidden = false;
+  all.addEventListener("click", () => {
+    const reading = stage.toggleAttribute("data-all");
+    all.setAttribute("aria-expanded", String(reading));
+    all.textContent = reading ? all.dataset.hide : expand;
+    elapsed = 0;
+    schedule();
+  });
+  // Give an explicitly chosen quote a full reading interval. A tap must not
+  // halt the waves or strand the next quote behind a playback control.
+  buttons.forEach((button, index) => {
+    button.disabled = false;
+    button.addEventListener("click", () => show(button));
+    button.addEventListener("keydown", event => {
+      const next = {
+        ArrowLeft: (index + buttons.length - 1) % buttons.length,
+        ArrowRight: (index + 1) % buttons.length, Home: 0, End: buttons.length - 1,
+      }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      show(buttons[next]);
+      buttons[next].focus({ preventScroll: true });
+    });
+  });
+  // The water between two marks also responds on a touch screen.
+  function nearest(event) {
+    if (stage.hasAttribute("data-all")) return null;
     const rect = stage.getBoundingClientRect();
-    const x = e.clientX - rect.left, y = e.clientY - rect.top;
-    if (e.target.matches(".thread")) return items.find(item => item.button === e.target);
-    if (preview && y > h && y <= target.y + 12) return preview;
-    if (y < 0 || y > h) return null;
-    let best = null, distance = Infinity;
-    for (const item of items) {
-      const d = Math.hypot(x - item.knot.x, y - item.knot.y);
-      if (d < distance) { best = item; distance = d; }
-    }
-    return best;
+    const x = event.clientX - rect.left, y = event.clientY - rect.top;
+    if (buttons.includes(event.target)) return event.target;
+    if (y < 0 || y > waterHeight) return null;
+    const distances = knots.map(knot => Math.abs(knot.at * rect.width - x));
+    return buttons[distances.indexOf(Math.min(...distances))];
   }
   stage.addEventListener("pointermove", e => {
     if (e.pointerType !== "mouse" || e.buttons) return;
-    peek(active.excerpt.contains(e.target) ? active : nearest(e));
+    const button = nearest(e);
+    hovering = !!button || list.contains(e.target);
+    if (button && button !== active && !list.querySelector(":focus-visible")) show(button);
   });
-  stage.addEventListener("pointerleave", () => peek(null));
+  stage.addEventListener("pointerleave", () => { hovering = false; });
   stage.addEventListener("click", e => {
-    if (active.excerpt.contains(e.target)) return;
-    const item = nearest(e);
-    if (!item) return;
-    peek(null);
-    show(item);
-    paint();
-  });
-  items.forEach(item => {
-    item.button.disabled = false;
-    item.button.addEventListener("focus", () => {
-      if (item.button.matches(":focus-visible")) peek(item);
-    });
-    item.button.addEventListener("blur", () => peek(null));
+    if (e.target.closest("a, button")) return;
+    const button = nearest(e);
+    if (button) show(button);
   });
   document.addEventListener("visibilitychange", schedule);
   document.getElementById("theme-toggle")?.addEventListener("click", paint);
-  reduce.addEventListener("change", () => {
-    reveal = 1;
-    paint();
-    schedule();
-  });
-  new IntersectionObserver(([e]) => {
-    visible = e.isIntersecting;
+  reduce.addEventListener("change", schedule);
+  new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
     schedule();
   }).observe(stage);
   const hero = stage.closest(".hero");
   new ResizeObserver(() => paper(hero)).observe(hero);
-  schedule();
   requestAnimationFrame(() => stage.dataset.ready = "");
 }
 

@@ -1,9 +1,12 @@
 <section class="chapter" id="find" aria-labelledby="find-title">
   <header>
-    <h2 id="find-title">只记得几个字，也能找回来</h2>
-    <p>搜「字幕」，就能一起找到上午的 AI 对话、下午的手机录音和后来补写的笔记。记得日期，也可以直接翻到那一天。</p>
-    <p>想不起关键词？配好模型后，试试「问一问」。点开答案里的出处，就能核对原话。</p>
-    <a class="link" href="docs/timeline-and-projects/">了解时间线与项目</a>
+    <h2 id="find-title">试搜这一天</h2>
+    <div class="interactive-hint">
+      <span>换个词</span>
+      <button type="button" aria-controls="app-search">字幕</button>
+      <button type="button" aria-controls="app-search">人名</button>
+      <button type="button" aria-controls="app-search">跟进</button>
+    </div>
   </header>
   <div class="views" data-app>
     <div role="tablist" aria-label="浏览示例记录">
@@ -13,11 +16,11 @@
       <button type="button" role="tab" id="app-tab-tide" aria-controls="app-tide" aria-selected="false" tabindex="-1">项目</button>
     </div>
     <section role="tabpanel" id="app-search" aria-labelledby="app-tab-search" tabindex="0">
-      <h3><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg>字幕</h3>
+      <h3 data-label="搜索示例记录" data-results="{n} 条匹配" data-empty="没有匹配的示例。试试「字幕」或「人名」。"><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg>字幕</h3>
       <ol class="records">
-        <li><span>12 月 13 日　17:02　补写</span>给<mark>字幕</mark>模型再测一段圆桌讨论。</li>
-        <li><span>12 月 13 日　15:23　手机录音</span>开会时，<mark>字幕</mark>得跟上。会后看稿，人名可别写错。</li>
-        <li><span>12 月 13 日　09:36　Claude Code</span>同一段录音，小模型出<mark>字幕</mark>快了两秒。大模型认人名更准。</li>
+        <li data-lines="note"><span>12 月 13 日　17:02　补写</span>给<mark>字幕</mark>模型再测一段圆桌讨论。</li>
+        <li data-lines="1523 1524 1529"><span>12 月 13 日　15:23　手机录音</span>开会时，<mark>字幕</mark>得跟上。会后看稿，人名可别写错。</li>
+        <li data-lines="0936 0947"><span>12 月 13 日　09:36　Claude Code</span>同一段录音，小模型出<mark>字幕</mark>快了两秒。大模型认人名更准。</li>
       </ol>
     </section>
     <section role="tabpanel" id="app-ask" aria-labelledby="app-tab-ask" tabindex="0" hidden>
@@ -28,7 +31,7 @@
     <section role="tabpanel" id="app-timeline" aria-labelledby="app-tab-timeline" tabindex="0" hidden>
       <h3>12 月 13 日　星期日</h3>
       <ol class="day-list">
-        <li><time>17:02</time>给字幕模型再测一段圆桌讨论。</li>
+        <li id="note-1702" tabindex="-1"><time>17:02</time>给字幕模型再测一段圆桌讨论。</li>
         <li><time>15:23</time>开会时，字幕得跟上。会后看稿，人名可别写错。</li>
         <li><time>09:36</time>同一段录音，小模型出字幕快了两秒。大模型认人名更准。</li>
       </ol>
@@ -40,5 +43,9 @@
         <li><span>下一步</span>再测一段圆桌讨论，看看几个人同时说话时字幕能不能跟上。</li>
       </ol>
     </section>
+  </div>
+  <div class="find-more">
+    <p>想不起关键词？配好模型后，试试「问一问」。点开答案里的出处，就能核对原话。</p>
+    <a class="link" href="docs/timeline-and-projects/">了解时间线与项目</a>
   </div>
 </section>

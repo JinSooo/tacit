@@ -121,7 +121,7 @@
   border: 1px solid var(--line);
   border-radius: var(--r-group);
   background: var(--raised);
-  box-shadow: 0 10px 28px rgb(28 27 26 / 0.12);
+  box-shadow: 0 10px 28px rgb(21 36 59 / 0.12);
 }
 
 :root[data-theme="dark"] .doc-search-results {

@@ -11,14 +11,19 @@
   .card { position: relative; margin: 0; overflow: hidden; }
 
   .card[data-kind="card"] { width: 1200px; height: 630px; background: var(--paper); }
-  .card .hero { padding: 0; }
+  .card .hero { --gutter: 72px; padding: 0; }
   .card .grain { display: none; }
-  .card .intro { padding-top: 40px; }
+  .card .hero .intro { box-sizing: border-box; height: 454px; padding: 32px var(--gutter) 0; }
   .card .intro .brand { font-size: 32px; }
-  .card .hero-title { margin-top: 28px; font-size: 48px; }
-  html .card .hero .intro p { max-width: none; margin-top: 12px; font-size: 18px; }
-  .card .stage { --wave-height: 212px; margin-top: 0; }
-  .card .source { font-size: 16px; }
+  .card .hero .hero-title { margin-top: 32px; font-size: 56px; }
+  .card .hero .hero-title:lang(en) { font-size: 68px; }
+  .card .hero .promise p { max-width: 30em; margin-top: 16px; font-size: 18px; }
+  .card .hero .stage { grid-template-columns: 1fr; }
+  .card .hero .excerpt { display: grid; grid-template-columns: 36% 1fr; align-items: baseline; }
+  .card .hero .source { font-size: 16px; }
+  .card .source span { display: none; }
+  .card .hero blockquote { font-size: 29px; line-height: 1.4; }
+  .card .hero blockquote:lang(en) { font-size: 26px; }
 
   .card[data-kind="hero"] { width: 752px; height: 184px; }
   .card[data-kind="excerpt"] { width: 448px; height: 120px; }
@@ -65,7 +70,7 @@
   if (kind === "card") {
     const hero = take(".hero");
     hero.querySelector(".exchange").remove();
-    hero.querySelector(".film").remove();
+    hero.querySelector(".coast").src = "../../site/src/assets/coast.webp";
     hero.querySelector(".intro").prepend(take(".nav .brand"));
     hero.querySelector(".buttons").remove();
     hero.querySelector(".stage").dataset.still = "";

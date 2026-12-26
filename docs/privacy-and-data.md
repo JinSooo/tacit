@@ -14,7 +14,7 @@ Tacit is designed to keep your personal history under your own control while bei
 | **Database (`history.db`)** | By default | Encrypted locally with SQLCipher. Optional cloud backup sends encrypted history, including private records, to your own S3 or WebDAV account. |
 | **Screenshots** | Encrypted locally on Mac and Windows | New installations with a local hub save screenshots of the active window with screen activity. Upgrades keep previous choices or ask before saving. Ordinary OCR processes images in memory only. Images expire after 30 days unless you change or disable expiry. Online descriptions send foreground window images to the selected model even if local storage is off. Images can contain private information and charges may apply. Screenshots stay out of sync, ordinary history exports and AI tool responses. Automatic backups include saved screenshots. Filtered descriptions remain as searchable record titles and can be synced, exported and read by authorized AI tools. Clearing images keeps descriptions. Deleting the record removes its local image. |
 | **Screen text** | By default | Encrypted backups can retain earlier text. On Mac 0.18.0 and later and Windows 0.5.0 and later, text is searchable for 48 hours after the activity ends, then cleared from the active database and search index while the app, title, URL, duration, and capture method remain.  |
-| **Original audio** | Yes (by default) | Cloud transcription sends speech clips to your chosen provider. Recordings are encrypted on the recording device and kept for 7 days by default. You can change the retention period or select **Don't auto-delete**. On Mac, Windows and Android, encrypted backups include recordings saved on that device. |
+| **Original audio** | Yes (by default) | Cloud transcription sends speech clips to your chosen provider. Recordings are encrypted on the recording device and kept for 7 days by default. You can change the retention period or select **Don't auto-delete**. On Mac, Tacit can group encrypted clips from a recording in one file without changing audio quality or retention. On Mac, Windows and Android, encrypted backups include recordings saved on that device. |
 | **Your own words on the phone** | Yes | From Android 0.27.0, until a conversation has 20 seconds of your recognized speech, the phone turns just your sentences into text with its on-device model and shows them faintly on the timeline. They are not uploaded even with cloud transcription on, search and AI tools cannot read them, and they are cleared once the whole conversation is transcribed or the audio expires. |
 | **Summary model requests** | Depends on model | Sent to the provider you configure in **Settings › AI › Summarize records** (Anthropic, OpenAI-compatible API, the model service used by your signed-in Claude Code / Codex account, or a self-hosted OpenAI-compatible endpoint). |
 | **Android conversation search and sharing** | Search stays on the phone | **Search** uses local transcripts and computer timelines already saved on the phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
@@ -29,6 +29,17 @@ An unread reply already sent to the relay mailbox can still contain expired scre
 Tacit Sync sends a separately encrypted, read-only copy of each eligible new Android transcript to each paired admin computer. The service can see mailbox relationships, message sizes, timing, random identifiers, revision numbers and withdrawals. Each recipient decrypts and searches locally. An acknowledgment removes that recipient’s pending ciphertext. Grants last up to seven days. Expiry blocks access and scheduled cleanup removes expired ciphertext. A device that is offline may still show a withdrawn copy until it reconnects or the grant expires. Turning sync off leaves the regular history intact. Keep a separate backup for recovery.
 
 Current summaries use screen titles only, and older task citations and encrypted model-call snapshots kept for 7 days can still contain screen text.
+
+## Tacit on iPhone
+
+You can read the iPhone policy offline in **Settings → Privacy policy**. Recording starts off. Get everyone’s consent before you enable it. Recording can continue while the phone is locked. Stop on the timeline or revoke microphone permission in iOS Settings. The camera scans pairing codes. WeChat import reads only the files you select.
+
+Audio, transcripts and voice features are encrypted locally. The key stays in this iPhone’s keychain. Audio expires after seven days by default, including queued recordings. Adjust retention, forget your voice or delete records in the app. Saved transcripts survive normal audio expiry. Local diagnostics keep event types and times for seven days. Tacit collects no telemetry.
+
+- On first use, the app downloads about 286 MB of models from ModelScope, GitHub or Hugging Face. The hosts receive the download request and IP address. Model downloads send no recordings or text. You can start recording offline.
+- Pairing or changing computers sends eligible past and future text, including imported messages, edits and summaries. Sync leaves audio on the phone. The relay handles encrypted content. Disconnecting stops further sync. Copies on the computer remain.
+- Optional cloud transcription sends eligible audio. Automatic summaries send eligible transcripts. Ask can send the question, follow-ups and relevant excerpts to your chosen service or computer. Review the recipient’s privacy policy before enabling it. Disabling a service stops future use. Contact the recipient about earlier requests.
+- Encrypted backups can include private records and eligible audio. Larger iPhone recordings use an encrypted folder in Files. Keep that folder intact and store its recovery key separately. The file service you choose may sync exported files and folders. Cloud backups use your own storage provider. Exported text archives and WAV files are unencrypted. Record deletions propagate on sync. Manage exported copies and old backups separately.
 
 ## Encryption and key backups
 
@@ -48,7 +59,10 @@ To check an existing backup, open **Settings › Data & Maintenance › Database
 
 1. On the old computer, open **Settings › General › Automatic backup**. Choose a local folder or **S3 / WebDAV**. The first backup encrypts and saves text, recordings and screenshots. Later backups reuse existing blocks. While running, the Hub checks every 15 minutes and creates a restore point when the last successful backup is at least a day old. You can also start a backup before moving.
 2. Store the full **key backup** separately in a password manager. **Copy it again after you first delete a conversation segment** so it includes the material needed to verify deletions. Paste the entire backup when restoring.
-3. On the new computer, choose **Restore from backup** at first launch or open **Settings › General › Automatic backup** while the local library is empty. Choose the original folder or enter the same cloud account and location. Select a date and enter the old computer’s key backup. Tacit verifies the restore point and protects the restored history with the new computer’s key. Pair your other devices again.
+3. Before moving, choose **Verify…** under **Automatic backup** on your old computer. Select a backup location and restore point, paste the full key backup you saved separately and choose **Verify**. Tacit restores text in a temporary library without changing your records. Review the record count, date range and segment deletion status. If you can’t confirm later deletions, make a fresh backup on the old computer and verify the latest point.
+4. On the new computer, choose **Restore from backup** at first launch or open **Settings › General › Automatic backup › Restore…** while the local library is empty. Choose the original folder or enter the same cloud account and location. Select a date and enter the old computer’s key backup. Tacit verifies the restore point and protects the restored history with the new computer’s key. Pair your other devices again.
+
+For a local backup, Tacit checks each listed recording and screenshot file. For cloud storage, Tacit first lists restore points. Choosing **Verify** downloads the selected point’s entire text library, index and deletion log. Data charges may apply. Cloud verification checks only the media index and can’t confirm the integrity of the recordings and screenshots. Check for any recordings that were only partially backed up.
 
 ### What automatic backups include
 
@@ -124,7 +138,7 @@ Restoring a backup carries over a configured Hub timezone. If the old Hub follow
 
 To take your records elsewhere, open **Settings › Data & Maintenance** and click **Export…** in **Data management**. Tacit writes a folder with one Markdown file per day (overview, activities and original passages), a `records.jsonl` file with every text record, a manifest and a short readme. Private records are left out unless you tick **Include private content**. Deleted records, audio, keys and settings are never exported. The export is not encrypted, so keep it somewhere private.
 
-**Import…** on the same row reads a Tacit export folder back. Records you already have, or have deleted, are skipped.
+**Import…** on the same row reads a Tacit export folder back. Records you already have or deleted are skipped. A correction must match a verified version in that import. If the original is missing, deleted or conflicting, the correction is withheld. When a history transfer or file import would need to split a session to remove deleted messages, Tacit rejects that record as a whole so an old correction cannot bring the deleted words back.
 
 On Android, open **Settings › Export and import**. The phone exports only its own text records to a ZIP file and can import that file again later.
 
@@ -155,7 +169,9 @@ Tacit also excludes private records from Ask evidence, summaries, daily overview
 
 ### Free up space on this device
 
-On Mac, open **Settings › General › Free up space on this Mac**. On Windows, open **Settings › General › Free up space on this computer**. On Android, open **Settings › Free up space**. You’ll see how much space you can reclaim from each of two sources. You can clear the local viewing cache and download it again the next time this device syncs. To remove recordings, review the size and confirm. Only recordings with saved transcripts qualify. You can still read the transcripts, and any recordings awaiting transcription stay on this device.
+On Mac, open **Settings › General › Free up space on this Mac**. On Windows, open **Settings › General › Free up space on this computer**. On Android, open **Settings › Free up space**. You’ll see how much space each item can free up. You can clear the local viewing cache and download it again the next time this device syncs. To remove recordings, review the size and confirm. The size counts only eligible recordings with saved transcripts. You can still read the transcripts, and any recordings awaiting transcription stay on this device.
+
+**Before returning to a Mac version that cannot read packed recordings**, back up your data and keys, then stop capture and transcription. Use the newer app’s `Contents/MacOS/ra-audio-worker --unpack-audio <data-directory>` to restore the original layout for recordings on this Mac, including those made while connected to other computers. Allow extra disk space. Wait for a successful exit with `failed=0` before replacing the app. If a deletion is pending, let the newer version finish it and retry.
 
 On Android, when you use Fast transcription, you can also remove the downloaded Precise model here. Your recordings, transcripts, and offline Fast transcription stay available. Next time you need Precise, Tacit asks before downloading about 1.88 GB. A temporary model downloaded for a single conversation is removed when the task ends. Selecting Precise as the default keeps the model on the phone for offline use.
 
@@ -173,7 +189,8 @@ On an Android phone, **Delete recent recordings** in Settings removes the last 1
 
 Deleting a record in Tacit permanently deletes its content from the database:
 
-- Only a content-free tombstone remains so re-importing history does not bring deleted items back.
+- The database keeps a deletion marker without the original text. For built-in AI sessions, Tacit also checks the session, time and message fingerprints when rebuilding lost import progress. Overlapping messages that cannot be distinguished from deleted ones are skipped. With older deletion markers, this can include previously unseen messages from the same session and hour before deletion. Copies in the original app and existing backups are unaffected.
+- While rebuilding built-in session history, Tacit checks existing originals too, to avoid making public copies of conversations you marked private. QwenWork's local stores and Copilot snapshots with updated completion times may lack common message IDs. When times or older markers are ambiguous, a separate repetition of the same words can be skipped.
 - Affected summaries, task details, and the **Now** cache are withdrawn immediately until regenerated from remaining records.
 - Deletions sync bidirectionally to paired devices; online devices clear pushed summaries immediately, while offline devices clear them the next time they connect.
 - To limit accidental mass deletion from remote devices, remote deletions of records created on *other* devices are capped at 200 per minute and 1,000 per 24 hours (deleting a device's own records or deleting locally on the Mac hosting the background service has no such limit).
@@ -196,7 +213,7 @@ Select text in a public original on Mac or Windows and mark the passage. Open it
 
 **Settings › Data & Maintenance › Run log** shows model summary runs, AI tool reads, and background operations. Model inputs, outputs, and project progress snapshots are stored encrypted locally for **7 days** and expire automatically. Deleting any original record clears all stored Run log bodies in the same transaction while keeping content-free metadata.
 
-Your Hub keeps encrypted operation events for up to **30 days**. They contain times, steps, counters, error categories, and opaque IDs. Under **Report a problem**, choose a time range and operation type, preview the metadata, and decide whether to copy it. The report expires with its oldest evidence. You control any copies you share.
+Your Hub keeps encrypted operation events for up to **30 days**. They contain times, steps, counters, error categories, and opaque IDs. Routine automated queries that succeed without anomalies or links to other records expire after **24 hours**, including queries made before the upgrade. Retention stays the same for failures, retries, audio processing, AI read audits, and your records. Under **Report a problem**, choose a time range and operation type, preview the metadata, and decide whether to copy it. The report expires with its oldest evidence. You control any copies you share.
 
 ## Local data location & sharing diagnostics safely
 
