@@ -7,6 +7,8 @@ import Testing
 
 @Test func transcriptionQualitySharedContract() throws {
   struct Examples: Decodable {
+    struct Weight: Decodable { let bytes: Int64; let accepted: Bool }
+    let preciseWeights: [Weight]
     struct Choice: Decodable { let quality: String?; let cloud: Bool; let mac: String }
     struct Terms: Decodable { let input: [String]; let prompt: String }
     struct Context: Decodable { let input: [String]; let source: String; let output: [String] }
@@ -18,6 +20,8 @@ import Testing
     .deletingLastPathComponent().deletingLastPathComponent()
   let data = try Data(contentsOf: root.appendingPathComponent("schema/fixtures/transcription-quality.json"))
   let examples = try JSONDecoder().decode(Examples.self, from: data)
+  let weights = try #require(TranscriptionQuality.precise.model?.files.first { $0.file == "model.safetensors" })
+  for row in examples.preciseWeights { #expect(weights.accepts(row.bytes) == row.accepted) }
   for row in examples.choices {
     var settings = CloudTranscriptionSettings(mode: row.cloud ? .cloud : .local)
     settings.quality = row.quality

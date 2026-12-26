@@ -134,7 +134,7 @@ final class Worker {
   }
   func save(_ cache: SpeakerCache, _ meta: AudioMetadata) throws {
     let url = try cacheURL(meta)
-    try store.writePrivateData(JSONEncoder().encode(cache), to: url)
+    try store.writePrivateData(cache.encodedForStorage(), to: url)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
   }
   func clustered(_ meta: AudioMetadata, refreshMusic: Bool = false, voiceprint: Voiceprint? = nil) throws -> SpeakerCache {
@@ -326,16 +326,20 @@ final class Worker {
       offline = true
     }
     let supportsRelisten = sync.conversation_relisten == 1
-    let transcription = (offline ? nil : cloud).map { cloud in
+    var transcription = (offline ? nil : cloud).map { cloud in
       CloudRecordingTranscription(cloud: cloud, terms: sync.transcription_terms ?? [], local: analyzer.localTranscription) { [modelsDirectory] quality in
         guard let modelsDirectory else { throw WorkerError.models }
         return try Qwen(models: modelsDirectory, quality: quality)
       }
     }
-    defer { transcription?.logFailures() }
+    defer {
+      transcription?.logFailures()
+      analyzer.releaseModels()
+    }
     let all = try store.conversations().sorted { AudioPolicy.date($0.t_start)! < AudioPolicy.date($1.t_start)! }
     var failures = 0
     var newlySavedMeetings: [AudioMetadata] = []
+    var completedRecordings: [AudioMetadata] = []
     var backlog = Backlog()
     var initial: [AudioMetadata]? = all
     func pending() throws -> [AudioMetadata] {
@@ -469,6 +473,7 @@ final class Worker {
         }
         if completed.status == .done, cache.meetingRelabel != nil { newlySavedMeetings.append(completed) }
         meta = completed
+        completedRecordings.append(completed)
         if next == .waiting_me {
           trace?.record(.state, .running, .init(status: .requeued))
         } else {
@@ -516,6 +521,11 @@ final class Worker {
         try? analyzer.prepareMeeting(latest, until: deadline)
       }
     }
+    // Keep engines warm across the whole queue, then drop them before network
+    // maintenance, which can take minutes even when no further inference is needed.
+    transcription?.logFailures()
+    transcription = nil
+    analyzer.releaseModels()
     newRecordingsDone()
     if offline { return failures }
     await registerPendingSegmentCuts()
@@ -588,7 +598,13 @@ final class Worker {
       }
     }
     if supportsRelisten && store.allowsRelisten {
+      // Historical relabeling can have reopened the speaker and ASR models.
+      analyzer.releaseModels()
       await settleRelisten(sync, knownRecordings: Set(all.map(\.id)))
+    }
+    store.packAfterWork(new: completedRecordings, history: all) { meta in
+      !sync.delete_conversations.contains(meta.id) && !AudioPolicy.shouldDelete(meta, now: Date(),
+        retentionDays: sync.retention_days, purgeBefore: AudioPolicy.date(sync.purge_before))
     }
     return failures
   }

@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ClockCounterClockwiseIcon, MagnifyingGlassIcon, SparkleIcon, XIcon } from "@phosphor-icons/react";
 import { DayHeading } from "../ActivityList";
+import { shorterSearchTerms } from "../../../packages/record/search-snippet";
 import type { OpenRecord } from "../ActivityRecords";
 import { api, RequestError } from "../api";
 import type { Project, TimelineFocus } from "../backendTypes";
@@ -60,7 +61,7 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
   const page = useRef<HTMLElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const request = useRef<AbortController>(undefined);
-  const pages = useRef({ input: "", count: 0 });
+  const pages = useRef({ input: "", count: 0, preferLive: false });
   const askRequest = useRef<AbortController>(undefined);
   const lastAskKey = useRef<string>(undefined);
   const [askState, setAskState] = useState<{ key: string; turns: AskTurn[] }>();
@@ -69,8 +70,8 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
   const filterKey = JSON.stringify(filter);
   const searchInput = JSON.stringify([submitted, filterKey]);
   const [expanded, setExpanded] = useDisclosure<string | undefined>("search:" + searchInput, undefined);
-  const searchKey = JSON.stringify([searchInput, visit, contentVersion, revision]);
-  const searchScope = JSON.stringify([filterKey, visit, contentVersion, revision]);
+  const searchKey = JSON.stringify([searchInput, visit, generation, contentVersion, revision]);
+  const searchScope = JSON.stringify([filterKey, visit, generation, contentVersion, revision]);
   const enabled = ready && !markedOnly && submitted === normalized && Boolean(submitted || Object.keys(filter).length);
   const current = enabled && state?.key === searchKey ? state : undefined;
   const result = current?.result;
@@ -88,6 +89,15 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
   const showAsk = !!normalized && turns?.[0]?.question !== normalized;
   const searchDone = !!result && !result.offline && !result.missing.length && !result.activityCursor && !result.recordCursor;
   const armed = showAsk && ready && !markedOnly && !filter.project && !busy && !picked && searchDone && !groups.length;
+  const empty = searchDone && !groups.length && !turns?.length;
+  const retryTerms = empty && !busy && !current?.error ? shorterSearchTerms(submitted) : [];
+
+  function searchFor(text: string) {
+    setPicked(undefined);
+    setSubmitted(text);
+    setQuery(text);
+    input.current?.focus({ preventScroll: true });
+  }
 
   const live = useRef({ askKey, normalized });
   live.current = { askKey, normalized };
@@ -111,19 +121,26 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
     if (!enabled) return;
     const controller = new AbortController();
     request.current = controller;
-    if (pages.current.input !== searchInput) pages.current = { input: searchInput, count: 0 };
+    if (pages.current.input !== searchInput) pages.current = { input: searchInput, count: 0, preferLive: false };
     // Keep completed pages when returning to Search, and revalidate when its reader version changes.
     if (state?.key === searchKey && (state.result || state.error)) return () => controller.abort();
     const found = { key: searchKey, scope: searchScope, query: submitted };
     async function load() {
       try {
-        let result = await searchBatch(submitted, filter, controller.signal, undefined, result => setState({ ...found, result }));
+        const { preferLive } = pages.current;
+        let result = await searchBatch(submitted, filter, controller.signal, undefined, {
+          preferLive, onSyncMatch: result => setState({ ...found, result }),
+        });
         for (let i = 0; i < pages.current.count && !result.missing.length && (result.activityCursor || result.recordCursor); i++) {
-          result = await searchBatch(submitted, filter, controller.signal, result);
+          result = await searchBatch(submitted, filter, controller.signal, result, { preferLive });
         }
         if (!controller.signal.aborted) setState({ ...found, result });
       } catch (error) {
-        if (!controller.signal.aborted) setState({ ...found, error });
+        if (!controller.signal.aborted) {
+          // A later local preview must not replace a permission or identity error.
+          controller.abort();
+          setState({ ...found, error });
+        }
       }
     }
     void load();
@@ -173,13 +190,20 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
     setRevision(n => n + 1);
   }
 
+  function searchAgain() {
+    if (!result?.offline || busy) return;
+    pages.current = { input: searchInput, count: 0, preferLive: true };
+    refresh();
+    input.current?.focus({ preventScroll: true });
+  }
+
   async function more() {
     const signal = request.current?.signal;
     if (busy || !result || !signal || signal.aborted) return;
     const found = { key: searchKey, scope: searchScope, query: submitted };
     setBusy(true);
     try {
-      const next = await searchBatch(submitted, filter, signal, result);
+      const next = await searchBatch(submitted, filter, signal, result, { preferLive: pages.current.preferLive });
       if (signal.aborted) return;
       if (!result.missing.length) pages.current.count += 1;
       setState({ ...found, result: next });
@@ -205,7 +229,7 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
     try {
       const location = await recordTimelineFocus(record.id, api, record);
       if (!signal?.aborted && page.current && !page.current.closest("[inert]") && live.current.normalized === normalized) {
-        open({ ...location, search: normalized ? { version: passage.version, query: normalized,
+        open({ ...location, search: normalized || filter.project ? { version: passage.version, query: normalized, project: filter.project,
           ...(record.passage && { passage }) } : undefined });
       }
     } catch (error) {
@@ -306,7 +330,7 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
   const offlineEmpty = result?.offline && !groups.length && !turns?.length && !result.recordCursor
     && !result.activityCursor && !result.missing.includes("records");
   const missing = (offlineEmpty || !!result?.missing.length) && <SearchError text={offlineEmpty ? t.offlineEmpty : notice}
-    lang={lang} retry={offlineEmpty ? refresh : () => void more()} disabled={busy} />;
+    lang={lang} retry={offlineEmpty ? searchAgain : () => void more()} disabled={busy} />;
   const firstPageMissing = !!result?.missing.some(part => part === "timeline" ? !result.activityCursor && !result.days.length
     : !result.recordCursor && !result.records.length);
   return <section ref={page} className="reading-column search-page" lang={lang} onKeyDown={event => {
@@ -345,10 +369,25 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
         lang={lang} open={openMarked} active={marksActive} withAnswer={!!turns?.length} />}
       {(current || held) && <>
         {!!current?.error && <SearchError text={requestErrorMessage(current.error, lang, viewer.serviceUnavailable)} lang={lang} retry={refresh} />}
+        {result?.offline && groups.length > 0 && <div className="search-local-scope muted">
+          <span role="status">{t.localScope}</span>
+          <button type="button" className="link" disabled={busy} onClick={searchAgain}>{t.searchAgain}</button>
+        </div>}
         {firstPageMissing && missing}
-        {searchDone && !groups.length && !turns?.length && <p className="timeline-message muted">{t.empty}</p>}
-        {shown.length > 0 && <div className="search-days" data-stale={!!held} inert={!!held} aria-hidden={!!held}>
-          {shown.map(([date, group]) => <ResultDay key={date} date={date} group={group} query={held?.query ?? submitted} lang={lang} projects={projects}
+        {empty && <div>
+          <p className="timeline-message muted">{t.empty}</p>
+          {retryTerms.length > 0 && <div className="search-retry-terms">
+            <span className="muted" aria-hidden="true">{t.searchOnly}</span>
+            {retryTerms.map(term => <button type="button" key={term} className="link"
+              aria-label={t.onlyTerm(term)} onClick={() => searchFor(term)}>{term}</button>)}
+          </div>}
+        </div>}
+        {shown.length > 0 && <div className="search-days" data-stale={!!held} inert={!!held} aria-hidden={!!held}
+          onClickCapture={event => {
+            // Collapsing a group with the pointer can hide the keyboard's current result.
+            if (picked && event.target instanceof Element && !event.target.closest("[data-keyboard-picked]")) setPicked(undefined);
+          }}>
+          {shown.map(([date, group]) => <ResultDay key={date} date={date} group={group} scope={searchInput} query={held?.query ?? submitted} lang={lang} projects={projects}
             expanded={expanded} setExpanded={setExpanded} reveal={record => void reveal(record)} opening={opening} open={open}
             openTask={openTask} openRecord={openRecord} refresh={refresh} />)}
         </div>}
@@ -358,7 +397,7 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
       </>}
       {!normalized && !Object.keys(filter).length && !markedOnly && !!recent?.entries.length && <div className="recent-searches">
         {recent.entries.map((entry, index) => <button type="button" key={entry} id={`recent-search-${index}`} className="recent-search" data-search-choice data-search-announcement={entry}
-          onClick={() => { setSubmitted(entry); setQuery(entry); input.current?.focus({ preventScroll: true }); }}>
+          onClick={() => searchFor(entry)}>
           <ClockCounterClockwiseIcon size={16} aria-hidden />{entry}
         </button>)}
         <button type="button" className="quiet search-clear-history" aria-label={t.clearRecent} onClick={recent.clear}>{t.clearHistory}</button>

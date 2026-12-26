@@ -138,6 +138,29 @@ test("a recording with different endpoints lists its own start and end", async (
   } finally { await view.unmount(); }
 });
 
+test("compact segments reveal the start on expansion and keep focus on the last reply when closed", async () => {
+  const item = {
+    ...segment([record("chat", "codex.session", "10:00", "Seeds", "Check the labels.", { t_end: day + "T10:10:00" })], "Seeds"),
+    evidence: [{ at: day + "T10:13:00", source: "codex.session" }],
+  };
+  function Row() {
+    const [open, setOpen] = useState(false);
+    return <ol><SegmentRow compact item={item} day={day} lang="zh" open={open} toggle={() => setOpen(!open)} /></ol>;
+  }
+  const view = await render(<Row />);
+  try {
+    const button = view.container.querySelector("button")!;
+    button.focus();
+    for (const open of [false, true, false]) {
+      if (button.getAttribute("aria-expanded") !== String(open)) await click(button);
+      expect(button.getAttribute("aria-expanded")).toBe(String(open));
+      expect([...button.querySelectorAll(".activity-time > span")].map(el => el.textContent))
+        .toEqual(open ? ["10:00", "10:13"] : ["10:13"]);
+      expect(document.activeElement).toBe(button);
+    }
+  } finally { await view.unmount(); }
+});
+
 test("activity rows describe the action their disclosure will take and private messages explain their visibility", async () => {
   const item = segment([record("note", "manual.note", "10:00", "Seeds", "Check the labels.")], "Seeds");
   function Rows() {

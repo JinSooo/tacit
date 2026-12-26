@@ -1,10 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { act, type ReactNode } from "react";
 import type { DayView, HistoryRecord, StatusSnapshot, TimelineItem } from "../backendTypes";
 import { formatDateTimeSeconds, localDayBounds, shiftDay, toDayKey } from "../dates";
 import { readLocalTimeline } from "../localTimeline";
 import { RestoreBackupDialog } from "../settings/AutomaticBackup";
-import { byText, click, render, type Rendered } from "../testing";
+import { byText, click, installDom, removeDom, render, type Rendered } from "../testing";
 import { RequestError } from "../api";
 import { CaptureHistory } from "../CaptureHistory";
 import { CaptureFooter, captureNotice } from "../CaptureFooter";
@@ -15,6 +15,8 @@ import { PanelContent } from "./PanelApp";
 import { activeDuration, activitySpans, latestActivity, recentActivity } from "./model";
 import type { WindowTarget } from "./target";
 
+beforeAll(installDom);
+afterAll(removeDom);
 const views: Rendered[] = [];
 const redraw = (view: Rendered, node: ReactNode) => act(async () => view.rerender(node));
 afterEach(async () => { while (views.length) await views.pop()!.unmount(); });
@@ -209,13 +211,20 @@ test("a repeated current audio or title is skipped and a sixth group can still s
     .toEqual(["page", "earlier", "old-title", "postcards", "last"]);
 });
 
-test("only real spans contribute and their overlap counts once", () => {
+test("only real spans contribute and their overlap is counted and drawn once", async () => {
   const rows = [record("instant", -20), record("same-time", -22, { t_end: at(-22) }), record("boundary", -120, { t_end: at(-60) }),
     record("span", -65, { t_end: at(-45) }), record("overlap", -55, { t_end: at(-35) }),
   ];
   const spans = activitySpans(rows, now);
   expect(spans).toEqual([[Date.parse(at(-60)), Date.parse(at(-45))], [Date.parse(at(-55)), Date.parse(at(-35))]]);
   expect(activeDuration(spans, now)).toBe(25 * 60_000);
+
+  const view = await render(<PanelContent lang="en" status={status} data={{ ...empty, hour: rows }} canDelete open={() => {}} pause={() => {}} />);
+  views.push(view);
+  const intervals = view.container.querySelectorAll<HTMLElement>(".panel-intervals i");
+  expect(intervals).toHaveLength(1);
+  expect(parseFloat(intervals[0].style.left)).toBe(0);
+  expect(parseFloat(intervals[0].style.width)).toBeCloseTo(100 * 25 / 60);
 });
 
 test("links target the proper reader destination", async () => {

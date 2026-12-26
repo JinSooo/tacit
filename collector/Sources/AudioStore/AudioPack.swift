@@ -1,4 +1,5 @@
 import CollectorCore
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -108,6 +109,105 @@ extension AudioStore {
     return try disk.bytes(disk.directory.appendingPathComponent(name))
   }
 
+  private enum PackSkip: Error { case noSavings }
+
+  /// The recording lock excludes capture, a cut or a second writer throughout.
+  /// Only the published file can be authoritative. A failed write leaves all
+  /// originals in place, and a partially completed unlink is safe to resume.
+  private func createPack(_ meta: AudioMetadata, on disk: CutDisk) throws {
+    var payload = Data(), entries: [AudioPack.Entry] = []
+    var occupied: Int64 = 0
+    func append(_ name: String) throws -> Data {
+      let url = disk.directory.appendingPathComponent(name, isDirectory: false)
+      guard let size = try ReclaimableFile.read(url),
+            try stamp(url).size <= AudioPack.limit - payload.count else { throw PackSkip.noSavings }
+      let data = try disk.bytes(url)
+      payload.append(data)
+      occupied += size.bytes
+      entries.append(.init(name: name, bytes: data.count, digest: CutDisk.digest(data)))
+      return data
+    }
+    for segment in meta.segments {
+      try autoreleasepool {
+        let name = segment.file
+        try validateFile(name)
+        let bytes = try append(name)
+        _ = try decryptSegment(bytes)
+        if try disk.exists(disk.directory.appendingPathComponent(name + ".timing", isDirectory: false)) {
+          let proof = try append(name + ".timing")
+          let timing = try JSONDecoder().decode(CutTiming.self, from: disk.openBox(proof, "timing/" + name))
+          guard timing.ciphertext == CutDisk.digest(bytes) else { throw SegmentCutError.conflict }
+        }
+      }
+    }
+    let box = try disk.seal(JSONEncoder().encode(entries), AudioPack.purpose)
+    guard box.count <= AudioPack.indexLimit else { throw PackSkip.noSavings }
+    payload.append(box)
+    withUnsafeBytes(of: UInt32(box.count).bigEndian) { payload.append(contentsOf: $0) }
+    guard payload.count <= AudioPack.limit, payload.count < occupied else { throw PackSkip.noSavings }
+    // Avoid a write and a full device flush on every catch-up pass when
+    // rounding the new file up to a filesystem block would erase the saving.
+    var volume = statfs()
+    if statfs(disk.directory.path, &volume) == 0, volume.f_bsize > 0 {
+      let block = Int64(volume.f_bsize)
+      if occupied % block == 0 && occupied - Int64(payload.count) < block { throw PackSkip.noSavings }
+    }
+    try disk.publish(payload, to: disk.packURL, temporary: disk.packWork) { url in
+      guard let allocation = try ReclaimableFile.read(url), allocation.bytes < occupied else { throw PackSkip.noSavings }
+      guard let candidate = try AudioPack(disk, at: url) else { throw SegmentCutError.damaged }
+      try candidate.validate(meta)
+      for name in candidate.index.keys { _ = try candidate.read(name) }
+    }
+  }
+
+  @discardableResult
+  func packRecording(on disk: CutDisk) throws -> Bool {
+    try disk.locked(exclusive: true) {
+      guard try !disk.exists(disk.stateURL), try !disk.exists(disk.fenceURL),
+            try !disk.exists(disk.directory.appendingPathComponent("pending-transcript.enc")) else { return false }
+      let meta = try readMetadata(at: disk.directory, readOnly: true)
+      guard meta.status == .done || meta.status == .skipped, meta.removing_original_audio != true,
+            meta.t_end != nil, let first = meta.segments.first else { return false }
+      try disk.discardPackWork()
+      let existing = try disk.exists(disk.packURL)
+      if !existing {
+        if meta.segments.count == 1 {
+          try validateFile(first.file)
+          guard try disk.exists(disk.directory.appendingPathComponent(first.file + ".timing")) else { return false }
+        }
+        defer { try? disk.discardPackWork() }
+        do { try createPack(meta, on: disk) } catch PackSkip.noSavings { return false }
+        try disk.checkpoint("packPublished")
+      }
+      guard let pack = try AudioPack(disk) else { throw SegmentCutError.damaged }
+      try pack.validate(meta)
+      var copies: [(URL, ReclaimableFile)] = []
+      // Keep the first original until last so a background pass can find unfinished work cheaply.
+      for name in pack.index.keys.filter({ $0 != first.file }) + [first.file] {
+        try autoreleasepool {
+          let data = try pack.read(name)
+          let url = disk.directory.appendingPathComponent(name, isDirectory: false)
+          if let identity = try ReclaimableFile.read(url) {
+            guard try disk.bytes(url) == data else { throw SegmentCutError.conflict }
+            copies.append((url, identity))
+          } else if !existing { throw SegmentCutError.conflict }
+        }
+      }
+      guard !copies.isEmpty else { return false }
+      // A prior process may have stopped just after rename and before the directory flush.
+      if existing { try disk.sync(disk.directory) }
+      for (url, identity) in copies {
+        try autoreleasepool {
+          guard try ReclaimableFile.read(url) == identity else { throw SegmentCutError.conflict }
+          try FileManager.default.removeItem(at: url)
+          try disk.checkpoint("packRemovedCopy")
+        }
+      }
+      try disk.sync(disk.directory)
+      return true
+    }
+  }
+
   /// Called under the exclusive recording lock before the first cut, or to
   /// downgrade. Never leave a hidden, uncut copy behind after committing a cut.
   @discardableResult
@@ -156,5 +256,105 @@ extension AudioStore {
     try disk.sync(disk.directory)
     try disk.remove(disk.packURL)
     return true
+  }
+}
+
+extension AudioStore {
+  /// Caller holds the worker lease. Inspect new completions first and a bounded
+  /// slice of older recordings so a restart never requires a full-library rewrite.
+  package func packAfterWork(new: [AudioMetadata], history: [AudioMetadata], eligible: (AudioMetadata) -> Bool) {
+    let deadline = ProcessInfo.processInfo.systemUptime + 0.35
+    let offset = history.indices.randomElement() ?? 0
+    let older = (0..<min(64, history.count)).map { history[(offset + $0) % history.count] }
+    for meta in new.reversed() + older {
+      guard ProcessInfo.processInfo.systemUptime < deadline else { break }
+      guard meta.status == .done || meta.status == .skipped, meta.removing_original_audio != true,
+            let first = meta.segments.first, eligible(meta) else { continue }
+      do {
+        try validateFile(first.file)
+        let disk = try disk(for: meta)
+        guard try disk.exists(disk.directory.appendingPathComponent(first.file, isDirectory: false)) else { continue }
+        _ = try autoreleasepool { try packRecording(on: disk) }
+      } catch AudioError.busy { continue }
+      catch { fputs("audio_pack_deferred\n", stderr) }
+    }
+  }
+
+  /// A Mac keeps each remote binding's recording generations on the same
+  /// device, even after the user switches back to local mode or another Hub.
+  package static func unpackAudio(dataDirectory: URL, key: SymmetricKey? = nil) throws -> (changed: Int, speakers: Int, failed: Int) {
+    let fm = FileManager.default
+    func children(_ directory: URL) throws -> [URL] {
+      guard try fm.attributesOfItem(atPath: directory.path)[.type] as? FileAttributeType == .typeDirectory else {
+        throw AudioError.invalidPath
+      }
+      return try fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    }
+    let local = try children(dataDirectory)
+    var roots = local.filter { $0.lastPathComponent == "audio" }
+    for binding in local {
+      let name = binding.lastPathComponent
+      guard name.hasPrefix("remote-"), DeviceProtocol.isValidHubID(String(name.dropFirst("remote-".count))) else { continue }
+      for generation in try children(binding) {
+        let name = generation.lastPathComponent
+        guard let id = Int(name.dropFirst("audio-generation-".count)), id > 0,
+              name == "audio-generation-\(id)" else { continue }
+        roots += try children(generation).filter { $0.lastPathComponent == "audio" }
+      }
+    }
+    guard !roots.isEmpty else { throw AudioError.invalidPath }
+    var deviceKey = key
+    var total = (changed: 0, speakers: 0, failed: 0)
+    for root in roots {
+      guard let store = try openExisting(dataDirectory: root.deletingLastPathComponent(), key: deviceKey) else {
+        throw AudioError.invalidPath
+      }
+      deviceKey = store.key
+      let result = try store.rearrangeAudio(unpack: true)
+      total.changed += result.changed
+      total.speakers += result.speakers
+      total.failed += result.failed
+    }
+    return total
+  }
+
+  /// Explicit local maintenance. Reverting to a version without pack support
+  /// requires this worker to restore the original layout first.
+  package func rearrangeAudio(unpack: Bool) throws -> (changed: Int, speakers: Int, failed: Int) {
+    let lease = try lockWorker()
+    defer { lease.releaseWorkerLock() }
+    var changed = 0, speakers = 0, failed = 0
+    // This synchronous CLI has no run loop to drain Foundation temporaries.
+    // Bound their lifetime even when traversing years of retained recordings.
+    let history = try autoreleasepool {
+      try conversations(readOnly: true) { if unpack { failed += 1 } }
+    }
+    for meta in history {
+      autoreleasepool {
+        do {
+          let disk = try disk(for: meta)
+          let updated: Bool
+          if unpack {
+            updated = try disk.locked(exclusive: true) {
+              _ = try disk.readable()
+              return try unpackRecording(readMetadata(at: disk.directory, readOnly: true), on: disk)
+            }
+          } else {
+            updated = try packRecording(on: disk)
+          }
+          if updated { changed += 1 }
+          if try disk.locked(exclusive: true, {
+            if unpack { _ = try disk.readable() }
+            let current = try readMetadata(at: disk.directory, readOnly: true)
+            if !unpack {
+              guard current.status == .done || current.status == .skipped, current.removing_original_audio != true,
+                    try !disk.exists(disk.directory.appendingPathComponent("pending-transcript.enc")) else { return false }
+            }
+            return try rearrangeSpeakers(on: disk, unpack: unpack)
+          }) { speakers += 1 }
+        } catch { failed += 1 }
+      }
+    }
+    return (changed, speakers, failed)
   }
 }

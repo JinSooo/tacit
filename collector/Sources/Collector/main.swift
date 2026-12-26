@@ -1419,6 +1419,7 @@ extension AppDelegate: CaptureControlling {
     let result = try await plugins.manage(request)
     if result.error == nil && ["install", "uninstall", "configure"].contains(request.action) {
       if request.action == "install", let id = result.plugin?.id { toggles.setEnabled(id, false) }
+      if request.action == "uninstall", let id = managed, result.deleted != nil { toggles.forgetUninstalledExtension(id) }
       reloadExtensions()
       updateIcon()
     }

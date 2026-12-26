@@ -3,6 +3,13 @@ import Foundation
 import Testing
 @testable import Collector
 
+// Creating a synthetic HubDB also creates its history access lock. Compare
+// every file present before the check, including the lock and the database.
+func historyVerificationSnapshot(_ directory: URL) throws -> [String: Data] {
+  let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+  return try Dictionary(uniqueKeysWithValues: files.map { ($0.lastPathComponent, try Data(contentsOf: $0)) })
+}
+
 @Test func historyVerificationThroughMacProcessBridge() async throws {
   let env = ProcessInfo.processInfo.environment
   guard env["TACIT_TEST_HISTORY_VERIFICATION"] == "1" else { return }
@@ -23,7 +30,8 @@ import Testing
   let config = Config(dataDir: active, repo: repository.path, bun: bun)
   let backup = offline.appendingPathComponent("history.db"), live = active.appendingPathComponent("history.db")
   let store = offline.appendingPathComponent("secrets.enc")
-  let before = try [backup, live, store].map { try Data(contentsOf: $0) }
+  let before = try [backup, store].map { try Data(contentsOf: $0) }
+  let liveBefore = try historyVerificationSnapshot(active)
   let key = String(repeating: "2f", count: 32)
   func verify(_ file: URL, _ secret: String, _ format: HistoryVerification.Format = .database) async -> HistoryVerification.Result {
     await HistoryVerification.run(.init(file: file.path, format: format, secret: secret), config: config)
@@ -36,8 +44,8 @@ import Testing
   #expect(await verify(offline.appendingPathComponent("truncated.db"), key).status == .incomplete)
   #expect(await verify(live, key).status == .liveDatabase)
   #expect(await verify(backup, String(repeating: "34", count: 32), .sealed).status == .ok)
-  #expect(try [backup, live, store].map { try Data(contentsOf: $0) } == before)
-  #expect(try FileManager.default.contentsOfDirectory(atPath: active.path) == ["history.db"])
+  #expect(try [backup, store].map { try Data(contentsOf: $0) } == before)
+  #expect(try historyVerificationSnapshot(active) == liveBefore)
   #expect(try FileManager.default.contentsOfDirectory(atPath: offline.path).sorted() == ["history.db", "secrets.enc", "truncated.db"])
 }
 

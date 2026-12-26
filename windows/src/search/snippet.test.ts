@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import examples from "../../../schema/fixtures/record-search-hits.json";
-import { searchHitRange, searchSnippet } from "../../../packages/record/search-snippet";
+import shorterCases from "../../../schema/fixtures/desktop-search-shorter.json";
+import { searchHitRange, searchSnippet, shorterSearchTerms } from "../../../packages/record/search-snippet";
+
+test("only simple keyword lists offer a shorter search", () => {
+  for (const { query, terms } of shorterCases) expect(shorterSearchTerms(query), query).toEqual(terms);
+});
 
 for (const example of examples) {
   test(`record search: ${example.name}`, () => {

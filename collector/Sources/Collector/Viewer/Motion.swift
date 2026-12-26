@@ -149,40 +149,39 @@ struct DelayedProgress: View {
   static var active: Bool { shared.active }
   static func install() { _ = shared }
 
-  var active: Bool { gesture || wheel }
+  var active: Bool {
+    guard let until else { return false }
+    return now() < until
+  }
+  private var until: ContinuousClock.Instant?
   private var gesture = false
-  private var wheel = false
-  private var quiet: Task<Void, Never>?
+  private let now: () -> ContinuousClock.Instant
   private var tokens: [NSObjectProtocol] = []
   private let center: NotificationCenter
 
   /// 测试用自己的通知中心，不和并行跑的其他滚动测试互相干扰。
-  init(center: NotificationCenter) {
+  init(center: NotificationCenter, now: @escaping () -> ContinuousClock.Instant = { .now }) {
     self.center = center
+    self.now = now
     func on(_ name: Notification.Name, _ change: @escaping @MainActor (LiveScroll) -> Void) -> NSObjectProtocol {
       center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated { if let self { change(self) } }
       }
     }
     tokens = [
-      on(NSScrollView.willStartLiveScrollNotification) { $0.gesture = true },
-      on(NSScrollView.didLiveScrollNotification) { $0.scrolled() },
-      on(NSScrollView.didEndLiveScrollNotification) { $0.gesture = false },
+      on(NSScrollView.willStartLiveScrollNotification) { $0.scrolled(start: true) },
+      on(NSScrollView.didLiveScrollNotification) { $0.scrolled(start: false) },
+      on(NSScrollView.didEndLiveScrollNotification) { $0.until = nil },
     ]
   }
 
   isolated deinit { tokens.forEach(center.removeObserver) }
 
-  private func scrolled() {
-    if !gesture { wheel = true }
-    // 结束通知万一没来（滚动中视图被换掉），一秒没动静也算停下，悬停不会一直点不亮。
-    let delay: Duration = gesture ? .seconds(1) : .milliseconds(150)
-    quiet?.cancel()
-    quiet = Task { [weak self] in
-      try? await Task.sleep(for: delay)
-      guard !Task.isCancelled, let self else { return }
-      self.wheel = false
-      self.gesture = false
-    }
+  private func scrolled(start: Bool) {
+    // Only hover reads the state. Measuring from the notification avoids a task per
+    // scroll event and a stale flag if the main actor is busy past the deadline.
+    let instant = now()
+    gesture = start || (gesture && instant < (until ?? instant))
+    until = instant + (gesture ? .seconds(1) : .milliseconds(150))
   }
 }

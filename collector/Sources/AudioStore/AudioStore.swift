@@ -199,6 +199,11 @@ public final class AudioStore {
   private var inventory: [String: InventoryDay] = [:]
 
   public func conversations(readOnly: Bool = false) throws -> [AudioMetadata] {
+    try conversations(readOnly: readOnly, onBlocked: {})
+  }
+
+  /// Normal readers must hide an unresolved cut. Offline downgrade must also report it.
+  func conversations(readOnly: Bool, onBlocked: () -> Void) throws -> [AudioMetadata] {
     let previous = cacheLock.withLock { inventory }
     var days: [String: InventoryDay] = [:]
     var result: [AudioMetadata] = [], seen: Set<String> = []
@@ -221,12 +226,12 @@ public final class AudioStore {
           let disk = CutDisk(directory: entry.directory, key: key)
           do {
             if try disk.exists(disk.stateURL) {
-              guard try !disk.journal().blocked else { continue }
+              guard try !disk.journal().blocked else { onBlocked(); continue }
             } else {
-              guard try !disk.exists(disk.fenceURL) else { continue }
+              guard try !disk.exists(disk.fenceURL) else { onBlocked(); continue }
               listing.entries[i].noJournal = stamp
             }
-          } catch { continue }
+          } catch { onBlocked(); continue }
         }
         result.append(try cachedMetadata(at: entry.directory, key: entry.path, readOnly: readOnly, file: entry.file))
         seen.insert(entry.path)
@@ -263,7 +268,7 @@ public final class AudioStore {
   let cutScanLock = NSLock()
   private var metaCache: [String: (stamp: FileStamp, meta: AudioMetadata)] = [:]
   private let cacheLock = NSLock()
-  private var recoveryListingCache: [URL: (stamp: FileStamp, fingerprint: String)] = [:]
+  private var recoveryListingCache: [URL: (stamp: FileStamp, fingerprint: String, decoded: Bool)] = [:]
   private let recoveryListingLock = NSLock()
 
   func stamp(_ url: URL, type: mode_t = S_IFREG) throws -> FileStamp {
@@ -295,32 +300,44 @@ public final class AudioStore {
 
   /// Retain only authenticated fingerprints from the last listing. Explicit playback and retry
   /// read the original files directly, including any segments needed to check microphone echo.
-  func withRecoveryListing<T>(_ scan: ((URL) -> String?) throws -> T) rethrows -> T {
+  func withRecoveryListing<T>(_ scan: ((URL, Bool) -> String?) throws -> T) rethrows -> T {
     try recoveryListingLock.withLock {
-      var current: [URL: (stamp: FileStamp, fingerprint: String)] = [:]
+      var current: [URL: (stamp: FileStamp, fingerprint: String, decoded: Bool)] = [:]
       defer { recoveryListingCache = current }
-      return try scan { url in
+      return try scan { url, requirePlayable in
         let disk = CutDisk(directory: url.deletingLastPathComponent(), key: key)
         guard let packed = try? disk.exists(disk.packURL) else { return nil }
         let source = packed ? disk.packURL : url
         guard let before = try? stamp(source) else { return nil }
-        if let hit = recoveryListingCache[url], hit.stamp == before {
+        if let hit = recoveryListingCache[url], hit.stamp == before, !requirePlayable || hit.decoded {
           current[url] = hit
           return hit.fingerprint
         }
-        guard let verified = try? readRecoverySegment(at: url).fingerprint else { return nil }
-        if (try? stamp(source)) == before { current[url] = (before, verified) }
-        return verified
+        guard let audio = try? readRecoverySegment(at: url) else { return nil }
+        // A failed decoder can itself be the reason retries ran out. Don't invite the
+        // reader to rescue corrupt audio. Ordinary daily listings still only authenticate.
+        if requirePlayable {
+          guard let samples = try? AudioCodec.decode(audio.data), samples.count > WorkerLogic.aacPriming else { return nil }
+        }
+        if (try? stamp(source)) == before { current[url] = (before, audio.fingerprint, requirePlayable) }
+        return audio.fingerprint
       }
     }
   }
-  func recoveryMetadata(from: Date, to: Date) throws -> [AudioMetadata] {
+  func recoveryMetadata(from: Date, to: Date, expiring: DateInterval?) throws -> [AudioMetadata] {
     // The directory date is the clock at capture. Include neighboring dates after a time-zone change.
-    let utc = TimeZone(secondsFromGMT: 0)!
-    let first = String(LocalTime.iso(from.addingTimeInterval(-86400), timeZone: utc).prefix(10))
-    let last = String(LocalTime.iso(to.addingTimeInterval(86400), timeZone: utc).prefix(10))
+    func directories(_ from: Date, _ to: Date) -> ClosedRange<String> {
+      let utc = TimeZone(secondsFromGMT: 0)!
+      let first = String(LocalTime.iso(from.addingTimeInterval(-86400), timeZone: utc).prefix(10))
+      let last = String(LocalTime.iso(to.addingTimeInterval(86400), timeZone: utc).prefix(10))
+      return first...last
+    }
+    let selected = directories(from, to)
+    // The deadline follows the end, the directory follows the start. Allow for an
+    // overnight recording without walking the intervening weeks of a long retention.
+    let due = expiring.map { directories($0.start.addingTimeInterval(-86400), $0.end) }
     return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-      .filter { (first...last).contains($0.lastPathComponent)
+      .filter { (selected.contains($0.lastPathComponent) || due?.contains($0.lastPathComponent) == true)
         && (try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map {
           $0.isDirectory == true && $0.isSymbolicLink != true
         } == true }
@@ -490,18 +507,13 @@ public final class AudioStore {
             try Self.canRemoveSavedAudio(meta, hasSpeakerMapping: hasSpeakerMapping(meta), pendingSamples: pendingSamples)
       else { continue }
       // Fence the worker before deleting any file. Keep all metadata, speaker state and text.
-      let currentNames = try audioFiles(meta)
-      guard Set(item.segments.keys).isSubset(of: currentNames) else { continue }
-      // An interrupted layout change can leave both representations. A
-      // preview of only one of them no longer describes the bytes to remove.
-      if currentNames.contains("audio.pack") || item.segments["audio.pack"] != nil {
-        let physical = try currentNames.filter { try ReclaimableFile.read(item.directory.appendingPathComponent($0)) != nil }
-        guard physical == Set(item.segments.keys) else { continue }
+      // Even an unpublished pack can contain every original. Require the exact
+      // physical files in the preview, including interrupted layout changes.
+      var currentFiles: [String: ReclaimableFile] = [:]
+      for name in try audioFiles(meta) {
+        currentFiles[name] = try ReclaimableFile.read(item.directory.appendingPathComponent(name))
       }
-      let currentFiles = try item.segments.filter { name, identity in
-        try ReclaimableFile.read(item.directory.appendingPathComponent(name)) == identity
-      }
-      guard !currentFiles.isEmpty, currentFiles.count == item.segments.count else { continue }
+      guard !currentFiles.isEmpty, currentFiles == item.segments else { continue }
       if meta.removing_original_audio != true {
         try meta.beginOriginalAudioRemoval()
         try updateMetadata(meta)
@@ -638,7 +650,8 @@ public final class AudioStore {
           throw SegmentCutError.blocked
         }
       }
-      try atomic(encryptedDocument(data, name: url.lastPathComponent), to: url)
+      let payload = url.lastPathComponent == SpeakerStorage.name ? SpeakerStorage.encode(data) : data
+      try atomic(encryptedDocument(payload, name: url.lastPathComponent), to: url)
     }
   }
   func openDocument(_ data: Data, name: String) throws -> Data {

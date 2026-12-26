@@ -25,6 +25,7 @@ import { RestoreBackupDialog } from "./settings/AutomaticBackup";
 import { SettingsPage, settingsTitle } from "./settings/SettingsPage";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
 import { TaskDetailPage, TaskStory } from "./projects/TaskPage";
+import type { DecisionAnchor } from "./projects/decisionEvidence";
 import { RecordInspector } from "./record/RecordInspector";
 import { SegmentCutProvider } from "./segment-delete/SegmentCutSheet";
 import type { QuoteMarkLink } from "./search/quoteMarks";
@@ -70,6 +71,7 @@ type DetailEntry = {
   evidence?: { project: string; hubGeneration: number };
   marked?: QuoteMarkLink;
   location?: TimelineFocus;
+  anchor?: DecisionAnchor;
 };
 
 export default function App() {
@@ -323,7 +325,7 @@ export default function App() {
   }, [today]);
 
   function openSearchLocation(location: TimelineFocus) {
-    openDetail("searchDay", location.day, () => {}, undefined, undefined, location);
+    openDetail("searchDay", location.day, () => {}, { location });
   }
 
   function openLocation(location: TimelineFocus) {
@@ -396,9 +398,10 @@ export default function App() {
     setSettings(undefined);
   }
 
-  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void, evidence?: DetailEntry["evidence"], marked?: QuoteMarkLink, location?: TimelineFocus) {
+  function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void,
+    context: Pick<DetailEntry, "evidence" | "marked" | "location" | "anchor"> = {}) {
     const trigger = document.activeElement;
-    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined, evidence, marked, location };
+    const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined, ...context };
     setNavigation(previous => ({ entries: [...previous.entries, entry] }));
   }
 
@@ -410,9 +413,9 @@ export default function App() {
 
   const openRecord = (id: string, changed: () => void) => openDetail("record", id, changed);
   const openEvidence = (project: string, id: string) =>
-    openDetail("record", id, () => {}, { project, hubGeneration: remoteGen });
+    openDetail("record", id, () => {}, { evidence: { project, hubGeneration: remoteGen } });
   const openTask = (id: string, changed: () => void) => openDetail("story", id, changed);
-  const openTaskDetail = (id: string, changed: () => void) => openDetail("taskDetail", id, changed);
+  const openTaskDetail = (id: string, changed: () => void, anchor?: DecisionAnchor) => openDetail("taskDetail", id, changed, { anchor });
 
   type AgentLink =
     | { page: "day"; date: string; record: string | null }
@@ -628,7 +631,7 @@ export default function App() {
         <Timeline day={entry.location.day} today={today} focus={entry.location} detailed={!!entry.location.record}
           setDay={next => { setFocus(undefined); setDay(next); setDetailed(Boolean(entry.location?.record)); go({ page: "timeline" }, true); }}
           setDetailed={next => { setFocus(undefined); setDay(entry.location!.day); setDetailed(next); go({ page: "timeline" }, true); }}
-          lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} openRecord={openRecord}
+          lang={lang} projects={visibleProjects} snapshot={snapshot} go={go} openTask={openTask} openTaskDetail={openTaskDetail} openRecord={openRecord}
           onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)} canManage={canManage}
           place="search-day" addNote={addNote} deletedRecords={deletedRecords} />
       </div></div>
@@ -640,14 +643,15 @@ export default function App() {
         {entry.kind === "record" && <RecordInspector id={entry.id} lang={lang}
           key={entry.evidence ? String(evidenceReady && entry.evidence.hubGeneration === remoteGen && !covered) : undefined}
           pendingProject={entry.evidence?.project} marked={entry.marked} openRecord={id => openRecord(id, entry.changed)}
-          openTask={id => openTask(id, entry.changed)} openTaskDetail={id => openTaskDetail(id, entry.changed)}
+          openTask={id => openTask(id, entry.changed)} openTaskDetail={(id, anchor) => openTaskDetail(id, entry.changed, anchor)}
           evidenceReady={evidenceReady && (entry.evidence?.hubGeneration ?? entry.marked?.generation) === remoteGen && !covered} deleted={() => {
           entry.changed();
           closeDetail(entry);
         }} />}
         {entry.kind === "story" && <TaskStory id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord} />}
         {entry.kind === "taskDetail" && <TaskDetailPage id={entry.id} lang={lang} changed={entry.changed} openRecord={openRecord}
-          projects={visibleProjects} currentProject={projectId} canManage={canManage} openProject={id => go({ page: "project", id })} historyReady={evidenceReady && !covered} />}
+          projects={visibleProjects} currentProject={projectId} canManage={canManage} openProject={id => go({ page: "project", id })}
+          anchor={entry.anchor} historyReady={recordAccess.quote} />}
       </section>
     </div></FrontPage.Provider>;
   }
@@ -712,13 +716,13 @@ export default function App() {
                   {error && <div className="workspace-error attention" role="alert">{t.couldNotFinish}</div>}
                   {page.page === "timeline" && <Timeline day={day} today={today} setDay={next => { setFocus(undefined); setDay(next); }} focus={focus}
                     detailed={detailed} setDetailed={next => { setFocus(undefined); setDetailed(next); }} lang={lang} projects={visibleProjects} snapshot={snapshot} go={go}
-                    openTask={openTask} openRecord={openRecord} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)}
+                    openTask={openTask} openTaskDetail={openTaskDetail} openRecord={openRecord} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)}
                     canManage={canManage} addNote={addNote} openWeek={hubReady ? setWeek : undefined} deletedRecords={deletedRecords} />}
                   {page.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady} marksActive={front} sectionActive={active} focusRequest={searchFocusRequest} askEpoch={searchVisit}
                     query={searchQuery} setQuery={setSearchQuery} open={openSearchLocation} openTask={openTask} openRecord={openRecord}
                     contentVersion={`${snapshot?.remote?.projection_generation ?? 0}:${searchContentRevision}`}
                     recent={{ entries: recentSearches, remember: rememberSearch, clear: () => setRecentSearches([]) }}
-                    openMarked={(record, mark) => openDetail("record", record, () => {}, undefined, mark)} />}
+                    openMarked={(record, marked) => openDetail("record", record, () => {}, { marked })} />}
                   {page.page === "project" && (shownProject ? <ProjectPage project={shownProject} lang={lang} openEvidence={openEvidence} evidenceReady={evidenceReady && front}
                     collapsed={collapsed} ready={visibleProjects.some(project => project.id === shownProject.id)} canManage={canManage} menu={projectActions.menu?.(shownProject)} openTask={openTask} openRecord={openRecord} openTaskDetail={openTaskDetail} />
                     : <ProjectMissing lang={lang} ready={hubReady && !projectResource.error} loaded={projectList !== undefined} leave={() => go({ page: "timeline" })} />)}

@@ -3,6 +3,25 @@ import Testing
 import CollectorCore
 @testable import Collector
 
+@MainActor @Test func recentDeletionUsesBothPreviewDatesAndDistinguishesRepeatedHours() throws {
+  struct Example: Decodable { let from, to, zone: String; let times, days, offsets: [String] }
+  let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/recent-deletion.json").standardizedFileURL
+  let examples = try JSONDecoder().decode([Example].self, from: Data(contentsOf: url))
+  for example in examples {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: example.zone))
+    let text = RecentDeletionSheet.period(from: example.from, to: example.to, calendar: calendar, lang: .zh)
+    for day in example.days { #expect(text.contains("\(day) 日")) }
+    for (part, time) in zip(text.components(separatedBy: " – "), example.times) { #expect(part.contains(time)) }
+    #expect(text.components(separatedBy: " – ").count == 2)
+    for offset in example.offsets { #expect(text.contains(offset)) }
+    let english = RecentDeletionSheet.period(from: example.from, to: example.to, calendar: calendar, lang: .en)
+    #expect(!english.contains("now"))
+    for time in example.times { #expect(english.contains(String(time.suffix(6)))) }
+  }
+}
+
 @MainActor @Test func recentDeletionAuthorizationCannotMoveAcrossHubGenerations() async throws {
   let next = try JSONDecoder().decode(HubBinding.Route.self, from: Data(#"{"generation":1,"remote":null}"#.utf8))
   var route = HubBinding.Route.local

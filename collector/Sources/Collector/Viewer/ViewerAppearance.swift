@@ -36,7 +36,7 @@ private struct ViewerAccentKey: EnvironmentKey {
 }
 
 private struct ViewerAccentContainerKey: EnvironmentKey {
-  static let defaultValue = ViewerTheme.jade.container
+  static let defaultValue = ViewerTheme.ultramarine.container
 }
 
 extension EnvironmentValues {
@@ -52,7 +52,7 @@ extension EnvironmentValues {
 
 struct ViewerAppearanceScope<Content: View>: View {
   @AppStorage(ViewerAppearance.preferenceKey) private var appearance = ViewerAppearance.system
-  @AppStorage(ViewerTheme.preferenceKey) private var theme = ViewerTheme.jade
+  @AppStorage(ViewerTheme.preferenceKey) private var theme = ViewerTheme.ultramarine
   @AppStorage(ReadingTextSize.preferenceKey) private var textSize = ReadingTextSize.standard
   @ViewBuilder var content: () -> Content
 
@@ -71,7 +71,7 @@ struct ViewerAppearanceScope<Content: View>: View {
 struct AppearanceSettingsRow: View {
   @Environment(\.viewerAccent) private var accent
   @AppStorage(ViewerAppearance.preferenceKey) private var appearance = ViewerAppearance.system
-  @AppStorage(ViewerTheme.preferenceKey) private var theme = ViewerTheme.jade
+  @AppStorage(ViewerTheme.preferenceKey) private var theme = ViewerTheme.ultramarine
 
   var body: some View {
     SettingsRow(L10n.Settings.appearance, alignment: .top) {
@@ -126,35 +126,36 @@ private struct AppearanceThumbnail: View {
   }
 }
 
-/// 缩小的时间线：侧栏、日期、当天活动条，细轴上两段，最新一段是主题色空心环。
+/// 外观示意图中的侧栏、日期、刻线和两段文字。
 /// 时间线改版时这里跟着改，不然缩略图会和真实界面对不上。
 private struct MiniTimeline: View {
   let accent: Color
+  private static let hatching: [CGFloat] = [3, 5, 6, 4, 3, 0, 0, 4, 2, 0, 0, 3, 5, 4, 6, 3, 0, 3]
 
   var body: some View {
     HStack(spacing: 0) {
       Palette.fill.frame(width: 13)
-      VStack(alignment: .leading, spacing: 4) {
-        Capsule().fill(Palette.ink).frame(width: 20, height: 3)
-        HStack(spacing: 4) {
-          Capsule().fill(accent).frame(width: 9, height: 2)
-          Capsule().fill(accent).frame(width: 5, height: 2)
-          Capsule().fill(accent).frame(width: 13, height: 2)
+      VStack(alignment: .leading, spacing: 3) {
+        Capsule().fill(Palette.ink).frame(width: 17, height: 3)
+        HStack(spacing: 1) {
+          ForEach(Self.hatching.indices, id: \.self) { index in
+            Rectangle().fill(accent).frame(width: 1, height: Self.hatching[index])
+          }
         }
-        segment(dot: Circle().strokeBorder(accent, lineWidth: 1.3), width: 28)
-        segment(dot: Circle().fill(Palette.faint), width: 22)
+        segment(width: 28)
+        segment(width: 22)
       }
       .padding(.leading, 8)
-      .padding(.top, 8)
+      .padding(.top, 6)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
       .background(Palette.paper)
     }
   }
 
-  private func segment(dot: some View, width: CGFloat) -> some View {
+  private func segment(width: CGFloat) -> some View {
     HStack(alignment: .top, spacing: 4) {
-      dot.frame(width: 5, height: 5)
-      VStack(alignment: .leading, spacing: 4) {
+      Capsule().fill(Palette.muted).frame(width: 6, height: 1.5)
+      VStack(alignment: .leading, spacing: 2) {
         Capsule().fill(Palette.ink.opacity(0.7)).frame(width: width, height: 2)
         Capsule().fill(Palette.faint).frame(width: width - 8, height: 1.5)
       }

@@ -10,7 +10,7 @@ enum IncrementalBackup {
     let sealed: Bool
   }
 
-  struct Media: Decodable {
+  struct Media: Decodable, Sendable {
     let recordings: Int
     let frames: Int
     let pending: Int
@@ -403,21 +403,27 @@ struct IncrementalBackupSettingsRows: View {
 }
 
 struct RestoreBackupRow: View {
+  private enum Action: String, Identifiable {
+    case verify, restore
+    var id: Self { self }
+  }
+
   let config: Config
   let restore: (IncrementalBackup.Source, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
   let completed: () -> Void
-  @State private var showingRestore = false
+  @State private var action: Action?
 
   var body: some View {
-    SettingsRow(L10n.text(zh: "从备份恢复", en: "Restore from backup")) {
-      Button(L10n.text(zh: "恢复…", en: "Restore…")) { showingRestore = true }
-    }.sheet(isPresented: $showingRestore) {
-      RestoreBackupSheet(config: config, restore: restore, completed: completed)
+    SettingsRow(L10n.text(zh: "验证与恢复", en: "Verify and restore")) {
+      Button(L10n.text(zh: "验证…", en: "Verify…")) { action = .verify }
+      Button(L10n.text(zh: "恢复…", en: "Restore…")) { action = .restore }
+    }.sheet(item: $action) { selected in
+      RestoreBackupSheet(config: config, restore: restore, completed: completed, verifyOnly: selected == .verify)
     }
   }
 }
 
-/// 通用 › 自动备份：自动备份，下面是复制密钥备份，最后是从备份恢复。
+/// 通用 › 自动备份：自动备份、复制密钥备份、验证与恢复。
 struct BackupSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
@@ -444,6 +450,7 @@ struct RestoreBackupSheet: View {
   let completed: () -> Void
   var finishInitial: (() throws -> Void)? = nil
   var downloadsSpeechModel = false
+  var verifyOnly = false
   @Environment(\.dismiss) private var dismiss
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var source: IncrementalBackup.Source?
@@ -459,17 +466,35 @@ struct RestoreBackupSheet: View {
   @State private var welcomePlayed = false
   @State private var welcomeWasVisible = false
   @State private var exported = false
+  @State private var verification: IncrementalBackup.RecoveryCheck?
 
   /// 第一次打开应用：多数人直接开始，换电脑的人才要恢复。
   private var welcoming: Bool { finishInitial != nil && points.isEmpty && !restored }
   private var animatesWelcome: Bool { welcoming && !reduceMotion && !Motion.reduced && !welcomePlayed }
+
+  private var title: String {
+    if verifyOnly { return L10n.text(zh: "验证备份", en: "Verify backup") }
+    if welcoming { return L10n.text(zh: "欢迎使用 Tacit", en: "Welcome to Tacit") }
+    return L10n.text(zh: "从备份恢复", en: "Restore from backup")
+  }
+
+  private var instructions: String {
+    if verifyOnly {
+      return L10n.text(zh: "粘贴单独保存的完整密钥备份，试着在临时库恢复文字，不会改动现有记录。",
+                       en: "Paste the full key backup you saved separately. Tacit tests text recovery in a temporary library without changing your records.")
+    }
+    return L10n.text(
+      zh: "请粘贴旧电脑的完整密钥备份。文字只能恢复到空库，可能包含备份后删除的记录。录音和截图可另存为未加密文件。",
+      en: "Paste the full key backup from your old computer. Restoring text requires an empty library and may bring back records deleted later. You can save recordings and screenshots separately as unencrypted files."
+    )
+  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       if welcoming {
         EnsoMark(size: 46, duration: animatesWelcome ? Motion.welcomeInkDuration : nil, delay: Motion.welcomeInkDelay)
       }
-      Text(welcoming ? L10n.text(zh: "欢迎使用 Tacit", en: "Welcome to Tacit") : L10n.text(zh: "从备份恢复", en: "Restore from backup"))
+      Text(title)
         .font(.system(size: TextSize.title, weight: .semibold))
         .opacity(animatesWelcome && welcomePhase < 1 ? 0 : 1)
         .offset(y: animatesWelcome && welcomePhase < 1 ? 4 : 0)
@@ -480,12 +505,10 @@ struct RestoreBackupSheet: View {
           .opacity(animatesWelcome && welcomePhase < 2 ? 0 : 1)
           .offset(y: animatesWelcome && welcomePhase < 2 ? 4 : 0)
       } else if !restored {
-        Text(L10n.text(
-          zh: "请粘贴旧电脑的完整密钥备份。文字只能恢复到空库，可能包含备份后删除的记录。录音和截图可另存为未加密文件。",
-          en: "Paste the full key backup from your old computer. Restoring text requires an empty library and may bring back records deleted later. You can save recordings and screenshots separately as unencrypted files."
-        )).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+        Text(instructions).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
         HStack {
-          Button(L10n.text(zh: "选择备份文件夹…", en: "Choose backup folder…")) { Task { await choose() } }.disabled(busy)
+          Button(L10n.text(zh: "选择备份文件夹…", en: "Choose backup folder…")) { Task { await choose() } }
+            .buttonStyle(.neutral).disabled(busy)
           Button(L10n.text(zh: "云存储…", en: "Cloud storage…")) { cloudForm = true }.buttonStyle(.neutral).disabled(busy)
           if case .folder(let folder) = source { Text(folder.lastPathComponent).lineLimit(1).truncationMode(.middle) }
         }
@@ -498,6 +521,7 @@ struct RestoreBackupSheet: View {
         }.disabled(busy || restored)
           .onChange(of: point, initial: true) { _, next in
             exported = false
+            verification = nil
             format = next?.sealed == true ? .sealed : .database
             secret = ""
             message = nil
@@ -508,16 +532,25 @@ struct RestoreBackupSheet: View {
             Text(L10n.text(zh: "根密钥", en: "Master key")).tag(HistoryVerification.Format.sealed)
           }
         }.disabled(busy || restored)
-          .onChange(of: format) { _, _ in secret = "" }
-        SecureField(L10n.text(zh: "粘贴密钥", en: "Paste key"), text: $secret)
+          .onChange(of: format) { _, _ in secret = ""; verification = nil; message = nil }
+        SecureField(L10n.text(zh: "粘贴密钥", en: "Paste key"), text: Binding(
+          get: { secret }, set: { secret = $0; verification = nil; if verifyOnly { message = nil } }
+        ))
           .disabled(busy || restored)
-        if !restored, point?.id != nil {
+        if verifyOnly, verification == nil, let point, let notice = source?.verificationNotice(for: point) {
+          SettingsMessage(text: notice, warning: false)
+        }
+        if !verifyOnly, !restored, point?.id != nil {
           Button(L10n.text(zh: "另存录音和截图…", en: "Save media as…")) { Task { await extractMedia() } }
             .buttonStyle(.neutral).disabled(busy || secret.isEmpty)
         }
       }
-      if busy {
+      if busy && verifyOnly && point != nil {
+        ProgressView(L10n.text(zh: "正在验证备份…", en: "Verifying backup…")).controlSize(.small)
+      } else if busy {
         ProgressView().controlSize(.small)
+      } else if let verification {
+        BackupRecoveryResult(result: verification)
       } else if let message {
         SettingsMessage(text: message, warning: !restored && !exported)
       }
@@ -542,7 +575,11 @@ struct RestoreBackupSheet: View {
             if restored { completed() }
           }.buttonStyle(.neutral).keyboardShortcut(.cancelAction).disabled(busy)
         }
-        if !restored && !welcoming {
+        if verifyOnly {
+          Button(L10n.text(zh: "验证", en: "Verify")) { Task { await verify() } }
+            .buttonStyle(.accent).keyboardShortcut(.defaultAction)
+            .disabled(busy || point == nil || secret.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } else if !restored && !welcoming {
           Button(L10n.text(zh: "恢复", en: "Restore")) { Task { await run() } }
             .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy || point == nil || secret.isEmpty)
         }
@@ -551,11 +588,12 @@ struct RestoreBackupSheet: View {
     }
     .padding(24).frame(width: 460).interactiveDismissDisabled(busy || restored || finishInitial != nil)
     .sheet(isPresented: $cloudForm) {
-      CloudBackupForm(config: config, restoring: true) { target in
+      CloudBackupForm(config: config, restoring: true, verifyOnly: verifyOnly) { target in
         let saved: [IncrementalBackup.Point] = try await IncrementalBackup.command(
           config: config, action: "points", arguments: target.arguments, secret: target.input())
         guard !saved.isEmpty else { throw IncrementalBackup.Failure(code: "backup_file_missing") }
         source = target
+        verification = nil
         message = nil
         secret = ""
         points = saved
@@ -596,6 +634,7 @@ struct RestoreBackupSheet: View {
     busy = true
     defer { busy = false }
     source = .folder(picked)
+    verification = nil
     message = nil
     point = nil
     points = []
@@ -604,6 +643,19 @@ struct RestoreBackupSheet: View {
       points = try await IncrementalBackup.command(config: config, action: "points", arguments: ["--bundle", picked.path])
       point = points.first
       if points.isEmpty { message = L10n.text(zh: "这个文件夹里还没有恢复点。", en: "This folder has no restore points yet.") }
+    } catch { message = error.localizedDescription }
+  }
+
+  private func verify() async {
+    guard verifyOnly, !busy, let source, let point, !secret.isEmpty else { return }
+    busy = true
+    let key = secret
+    secret = ""
+    verification = nil
+    message = nil
+    defer { busy = false }
+    do {
+      verification = try await IncrementalBackup.verifyRecovery(config: config, source: source, point: point, format: format, key: key)
     } catch { message = error.localizedDescription }
   }
 

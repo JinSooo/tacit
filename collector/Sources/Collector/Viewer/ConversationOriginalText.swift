@@ -30,7 +30,6 @@ struct ConversationOriginalText: View, Animatable {
   @Environment(\.readingScale) private var readingScale
   let text: String
   let highlights: [NSRange]
-  let accent: Color
   let reference: ConversationOriginalTextView.Reference
   var intensity: Double
   var lines: [Line] = []
@@ -49,7 +48,7 @@ struct ConversationOriginalText: View, Animatable {
 
   var body: some View {
     OriginalTextRepresentable(text: text, highlights: intensity > 0 ? highlights : [], reference: reference,
-                              highlightColor: NSColor(accent).withAlphaComponent(0.13 * intensity),
+                              highlightColor: NSColor(Palette.searchMark).withAlphaComponent(intensity),
                               fontSize: TextSize.scaled(TextSize.reading, readingScale),
                               lines: lines, editor: editor, edit: edit, name: name, speak: speak, cut: cut)
   }

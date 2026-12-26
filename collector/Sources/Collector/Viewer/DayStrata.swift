@@ -238,10 +238,10 @@ struct DayStrata: View {
 
   // 名称标识来源，灰阶表示阅读优先级。只给当前选中项和时间指针用主题色。
   private static let laneColors: [Lane: Color] = [
-    .screen: Palette.dynamic(0x88837C, 0x918D87),
-    .browser: Palette.dynamic(0x78736D, 0xA29D96),
+    .screen: Palette.dynamic(0x888680, 0x908C85),
+    .browser: Palette.dynamic(0x757571, 0xA39F97),
     .agent: Palette.readingBody,
-    .voice: Palette.dynamic(0x55514C, 0xBEBAB4),
+    .voice: Palette.dynamic(0x565959, 0xC1BDB3),
   ]
 
   func draw(_ ctx: GraphicsContext, plot: CGRect, domain d: ClosedRange<Date>) {

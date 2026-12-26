@@ -386,6 +386,90 @@ private func conversationPageFixture() throws -> (String, [DeviceJSON], DeviceJS
 
 // MARK: - 2. 游标推进与 epoch 变化清空
 
+@Test func lateInvalidationKeepsPulledCorrectionUntilANewerWithdrawal() async throws {
+  let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/desktop-history-replay.json")
+  let data = try JSONDecoder().decode([String: DeviceJSON].self, from: Data(contentsOf: url))
+  func part<T: Decodable>(_ name: String) throws -> T {
+    try JSONDecoder().decode(T.self, from: JSONEncoder().encode(data[name]))
+  }
+  let initial: ProjectionPage = try part("initial"), corrected: ProjectionPage = try part("corrected")
+  let old = try #require(initial.desktopHistory?.records.first)
+  let fixed = try #require(corrected.desktopHistory?.records.first)
+  let id = try #require(old["id"]?.stringValue)
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let key = InMemoryProjectionCacheKeyProvider()
+  func open() throws -> ProjectionCache { try ProjectionCache(dataDirectory: dir, keyProvider: key) }
+  // A cursor alone does not prove this withdrawal was applied, e.g. an old cache
+  // that predates the durable withdrawal list. Never trust an unmarked row.
+  do {
+    let other = try makeTempDirectory()
+    defer { try? FileManager.default.removeItem(at: other) }
+    let legacy = try ProjectionCache(dataDirectory: other, keyProvider: key)
+    _ = try legacy.applyPage(initial)
+    _ = try legacy.applyInvalidate(epoch: initial.epoch, items: [.init(kind: .recordGone, id: id)], through: initial.cursor)
+    #expect(try legacy.historyRecords(pending: [old]).isEmpty)
+  }
+  let client = try DeviceClient(
+    hubPublicKey: Curve25519.KeyAgreement.PrivateKey().publicKey, deviceID: "mac-abcd2345",
+    keyStore: InMemoryDeviceKeyStore(privateKey: .init()),
+    transport: ProjectionStubTransport { _ in throw DeviceClientError.transportError("离线") }
+  )
+  do {
+    let cache = try open()
+    _ = try cache.applyPage(initial)
+    _ = try cache.applyPage(corrected)
+    #expect(try cache.historyRecords() == [fixed])
+    let sync = ProjectionSync(client: client, cache: cache, pendingRecords: { [old] })
+    sync.rawCache.set(id, data: Data("stale detail".utf8))
+    let late: ProjectionRelayInvalidate = try part("late")
+    await #expect(throws: DeviceClientError.self) { _ = try await sync.handleRelayPush(.invalidate(late)) }
+    #expect(sync.rawCache.get(id) == nil)
+    #expect(try cache.historyRecords(pending: [old]) == [fixed])
+  }
+  do {
+    let cache = try open()
+    #expect(try cache.historyRequest()["since"] == .int(2))
+    _ = try cache.applyPage(part("after"))
+    #expect(try cache.historyRecords(pending: [old]) == [fixed])
+    let sync = ProjectionSync(client: client, cache: cache, pendingRecords: { [old] })
+    let mixed: ProjectionRelayInvalidate = try part("mixed")
+    await #expect(throws: DeviceClientError.self) { _ = try await sync.handleRelayPush(.invalidate(mixed)) }
+    #expect(try cache.historyRecords(pending: [old]).isEmpty)
+    #expect(try cache.cursor().seq == corrected.cursor)
+  }
+  do {
+    let cache = try open()
+    #expect(try cache.historyRecords(pending: [old]).isEmpty)
+    #expect(try cache.historyRequest()["since"] == .int(2))
+    let next: ProjectionPage = try part("next")
+    _ = try cache.applyPage(next)
+    #expect(try cache.historyRecords(pending: [old]).isEmpty)
+    #expect(try cache.historyRequest()["since"] == .int(1))
+    #expect(try cache.historyRequest()["cursor"] == nil)
+    #expect(try cache.cursor().seq == next.cursor)
+  }
+  do {
+    let cache = try open()
+    #expect(try cache.historyRequest()["since"] == .int(1))
+    _ = try cache.applyPage(part("recheck"))
+    #expect(try cache.historyRecords(pending: [old]) == [fixed])
+    #expect(try cache.historyRequest()["since"] == .int(3))
+    let sync = ProjectionSync(client: client, cache: cache, pendingRecords: { [old] })
+    let gone: ProjectionRelayInvalidate = try part("gone")
+    await #expect(throws: DeviceClientError.self) { _ = try await sync.handleRelayPush(.invalidate(gone)) }
+    #expect(try cache.historyRecords(pending: [old]).isEmpty)
+    let next: ProjectionPage = try part("next")
+    #expect(try cache.cursor().seq == next.cursor)
+  }
+  let reopened = try open()
+  #expect(try reopened.historyRecords(pending: [old]).isEmpty)
+  _ = try reopened.applyPage(part("end"))
+  #expect(try reopened.historyRecords(pending: [old]).isEmpty)
+  #expect(try reopened.historyRequest()["since"] == .int(3))
+}
+
 @Test func desktopOfflineDetailDoesNotReadUnrelatedRows() async throws {
   let dir = try makeTempDirectory()
   defer { try? FileManager.default.removeItem(at: dir) }

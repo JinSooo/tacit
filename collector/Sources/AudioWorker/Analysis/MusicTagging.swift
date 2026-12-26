@@ -1,5 +1,9 @@
-import CollectorCore
+#if os(iOS)
+import SherpaOnnxC
+#else
 import CSherpa
+import CollectorCore
+#endif
 import Darwin
 import Foundation
 
@@ -54,7 +58,12 @@ final class SherpaMusicTagger: MusicTagging {
     config.model.provider = strings.c("cpu")
     config.labels = strings.c(files.labels.path)
     config.top_k = Int32(MusicTaggingPolicy.topK)
-    guard let tagger = withExtendedLifetime(strings, { SherpaOnnxCreateAudioTagging(&config) }) else {
+    #if os(iOS)
+    let create = TacitCreateAudioTagging
+    #else
+    let create = SherpaOnnxCreateAudioTagging
+    #endif
+    guard let tagger = withExtendedLifetime(strings, { create(&config) }) else {
       throw MusicTaggingError.load
     }
     self.tagger = tagger
@@ -73,7 +82,12 @@ final class SherpaMusicTagger: MusicTagging {
     window.withUnsafeBufferPointer {
       SherpaOnnxAcceptWaveformOffline(stream, Int32(MusicTaggingPolicy.sampleRate), $0.baseAddress, Int32($0.count))
     }
-    guard let events = SherpaOnnxAudioTaggingCompute(tagger, stream, Int32(topK)) else {
+    #if os(iOS)
+    let compute = TacitAudioTaggingCompute
+    #else
+    let compute = SherpaOnnxAudioTaggingCompute
+    #endif
+    guard let events = compute(tagger, stream, Int32(topK)) else {
       throw MusicTaggingError.inference
     }
     defer { SherpaOnnxAudioTaggingFreeResults(events) }
@@ -88,6 +102,7 @@ final class SherpaMusicTagger: MusicTagging {
   }
 }
 
+#if os(macOS)
 /// CED can throw a C++ exception through the C API. A crashed tagger drops just that prediction.
 package final class MusicTaggerProcess: MusicTagging {
   private struct Session {
@@ -182,3 +197,4 @@ package final class MusicTaggerProcess: MusicTagging {
     }
   }
 }
+#endif

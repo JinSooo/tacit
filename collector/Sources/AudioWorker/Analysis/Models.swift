@@ -1,6 +1,10 @@
 import Foundation
+#if os(iOS)
+import SherpaOnnxC
+#else
 import CSherpa
 import CollectorCore
+#endif
 
 package enum WorkerError: String, Error { case arguments, models, embedding, transcription, http, response, cache, recordTooLarge, pendingDelivery, deliveryPaused }
 final class Strings {

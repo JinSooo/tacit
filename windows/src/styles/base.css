@@ -2,7 +2,7 @@
 body { margin: 0; }
 code { font-family: var(--mono); }
 button, input, textarea, select { font: inherit; color: inherit; }
-button, summary { -webkit-tap-highlight-color: transparent; }
+button, summary { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
 button { background: none; border: 0; border-radius: var(--control); cursor: pointer; }
 button:disabled { cursor: default; opacity: .5; }
 /* Pressing answers at once; only letting go is animated. */
@@ -15,7 +15,8 @@ svg { flex: none; vertical-align: middle; }
 summary { cursor: pointer; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
-mark { background: none; color: var(--accent); font-weight: 700; }
+/* Highlighting a hit must not change the width of the word or reflow the line. */
+mark { background: var(--search-mark); color: var(--ink); font-weight: inherit; border-radius: 2px; }
 @media (forced-colors: active) { mark { color: MarkText; background: Mark; } }
 [hidden] { display: none !important; }
 .attention { color: var(--attention); }

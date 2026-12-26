@@ -7,9 +7,97 @@ import { MenuButton } from "../ui/Menu";
 import { useProjectActions } from "./ProjectActions";
 import { byText, click, installDom, removeDom, render } from "../testing";
 import { TaskDetailPage } from "./TaskPage";
+import { decisionTarget, laterRecords } from "./decisionEvidence";
+import type { Fact, TaskEvidence } from "../backendTypes";
+import decisions from "../../../schema/fixtures/desktop-decision-review.json";
 
 beforeAll(installDom);
 afterAll(removeDom);
+
+test("only one explicit current or direct previous decision can own the original", () => {
+  const task = decisions.task as TaskEvidence;
+  const [prior, current, pending] = task.facts!;
+  const other = decisions.other as Fact;
+  const target = (record: string, facts = task.facts!, records = task.records, history = ["final"]) =>
+    decisionTarget({ record, project: "garden" }, task.id, task.project_id, facts, { ...task, facts, records }, history);
+  expect(target("change")).toEqual({ id: current.id, previous: false });
+  expect(target("draft")).toEqual({ id: current.id, previous: true });
+  expect(target("draft", task.facts, task.records, [])).toBeUndefined();
+  expect(target("draft", [{ ...prior, superseded_by: "intermediate" }, current])).toBeUndefined();
+  expect(target("change", [other])).toBeUndefined();
+  expect(target("change", [{ ...current, project_id: other.project_id }])).toBeUndefined();
+  expect(target("change", [{ ...current, thread_id: null }])).toBeUndefined();
+  expect(target("change", [current, { ...current, id: "ambiguous" }])).toBeUndefined();
+  expect(target("change", [current, { ...prior, evidence: ["change"] }])).toBeUndefined();
+  expect(target("draft", [prior, current, { ...prior, id: "another-prior", evidence: ["map"] }])).toBeUndefined();
+  expect(target("receipt", [pending])).toBeUndefined();
+  expect(target("rain")).toBeUndefined();
+  expect(target("draft", task.facts, task.records!.filter(row => row.id !== "draft"))).toBeUndefined();
+  expect(decisionTarget({ record: "change", project: "park" }, task.id, task.project_id, task.facts!, task, [])).toBeUndefined();
+  expect(decisionTarget({ record: "change" }, task.id, task.project_id, task.facts!, { ...task, records: undefined }, [])).toBeUndefined();
+});
+
+test("later originals are visible and strictly after every support, even across offsets and past the preview", () => {
+  const rows = (decisions.task as TaskEvidence).records!;
+  expect(laterRecords(["change", "draft"], rows)?.map(row => row.id)).toEqual(decisions.later);
+  expect(laterRecords(["change", "unknown"], rows)).toBeUndefined();
+  expect(laterRecords(["change", "no-zone"], rows)).toBeUndefined();
+  expect(laterRecords(["change", "missing"], rows)).toBeUndefined();
+  expect(laterRecords([], rows)).toBeUndefined();
+  expect(laterRecords(["rain"], rows)).toEqual([]);
+  const hidden = rows.map(row => row.id === "receipt" ? { ...row, sensitivity: "private" as const }
+    : row.id === "rain" ? { ...row, sync_copy: true } : row);
+  expect(laterRecords(["change"], hidden)?.map(row => row.id)).toEqual(["map", "key"]);
+  expect(laterRecords(["receipt"], hidden)).toBeUndefined();
+});
+
+test("a selected project never opens another project's task or a history lookup through a stale original", async () => {
+  const task = decisions.task as TaskEvidence;
+  const detail = spyOn(api, "taskDetail").mockResolvedValue(task);
+  const evidence = spyOn(api, "taskEvidence").mockResolvedValue(task);
+  const history = spyOn(api, "decisionHistoryLinks").mockResolvedValue(["final"]);
+  const view = await render(<TaskDetailPage id={task.id} anchor={{ record: "draft", project: "park" }}
+    lang="zh" projects={[]} changed={() => {}} openRecord={() => {}} openProject={() => {}} />);
+  try {
+    expect(view.container.textContent).not.toContain(task.title);
+    expect(view.container.querySelector(".fact-row")).toBeNull();
+    expect(evidence).not.toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
+  } finally { await view.unmount(); detail.mockRestore(); evidence.mockRestore(); history.mockRestore(); }
+});
+
+test("offline, moved and reference-only originals never infer later records or fetch another task", async () => {
+  const task = decisions.task as TaskEvidence;
+  const detail = spyOn(api, "taskDetail").mockResolvedValue(task);
+  const location = spyOn(api, "timelineLocation").mockResolvedValueOnce({ date: "2026-09-01", segment_id: null, thread_id: "elsewhere" })
+    .mockResolvedValue({ date: "2026-09-01", segment_id: null, thread_id: task.id });
+  const evidence = spyOn(api, "taskEvidence").mockResolvedValue({ ...task, records: undefined });
+  const history = spyOn(api, "decisionHistoryLinks").mockResolvedValue(["final"]);
+  const original = spyOn(api, "record");
+  const anchor = { record: "draft", project: "garden" };
+  const open = (ready: boolean) => render(<TaskDetailPage id={task.id} anchor={anchor} historyReady={ready}
+    lang="en" projects={[]} changed={() => {}} openRecord={() => {}} openProject={() => {}} />);
+  try {
+    const offline = await open(false);
+    expect(offline.container.textContent).not.toContain(task.title);
+    expect(detail).not.toHaveBeenCalled();
+    expect(location).not.toHaveBeenCalled();
+    expect(history).not.toHaveBeenCalled();
+    await offline.unmount();
+    const moved = await open(true);
+    expect(moved.container.textContent).not.toContain(task.title);
+    expect(evidence).not.toHaveBeenCalled();
+    await moved.unmount();
+    const linked = await open(true);
+    expect(linked.container.textContent).toContain(task.title);
+    expect(linked.container.querySelector(".task-evidence")).toBeNull();
+    expect(linked.container.querySelector(".decision-history-content")).toBeNull();
+    expect(linked.container.textContent).not.toContain("Later records");
+    expect(original).not.toHaveBeenCalled();
+    expect(evidence.mock.calls).toEqual([[task.id]]);
+    await linked.unmount();
+  } finally { for (const spy of [detail, location, evidence, history, original]) spy.mockRestore(); }
+});
 
 test("task artifacts open web links, reveal local paths and copy the rest", async () => {
   const local = "C:\\Example\\Seeds.txt", missing = "~/Missing.txt", shared = "\\\\server\\share\\List.txt";

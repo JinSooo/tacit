@@ -14,7 +14,7 @@ use super::models::Models;
 use super::store::{AudioStore, MetaCache};
 use super::vad::{Pipeline, VoiceDetector};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -371,7 +371,7 @@ pub struct Recorder {
     meeting_probe_at: Option<f64>,
     activity_watch: Option<Box<dyn Send>>,
     system_input: SystemInput,
-    process_loopback_failed: bool,
+    failed_meeting_targets: BTreeSet<ProcessId>,
     mic_input: Input,
     sys_input: Input,
     failure: Option<&'static str>,
@@ -457,7 +457,7 @@ impl Recorder {
             meeting_probe_at: None,
             activity_watch: None,
             system_input: SystemInput::Echo,
-            process_loopback_failed: false,
+            failed_meeting_targets: BTreeSet::new(),
             mic_input,
             sys_input,
             failure: None,
@@ -775,6 +775,11 @@ impl Recorder {
     fn read_meeting(&mut self, now: f64, recheck: bool) {
         let keep_checking = match self.cfg.host.meeting_processes() {
             Ok(processes) => {
+                // Retry only for a new call or a different process tree. Output changes, a
+                // temporary mute and an unreadable session list do not end the current call.
+                self.failed_meeting_targets.retain(|id| {
+                    processes.iter().any(|p| p.root == *id && (p.input || p.output))
+                });
                 self.meeting = MeetingRoute::resolve(&processes, self.meeting.as_ref());
                 self.legacy_meeting = None;
                 self.meeting.is_some() || processes.iter().any(|process| process.input)
@@ -799,7 +804,7 @@ impl Recorder {
     fn desired_system_input(&self) -> SystemInput {
         if let Some(route) = &self.meeting {
             return match route.target() {
-                Some(target) if !self.process_loopback_failed => SystemInput::Meeting { app: route.app.clone(), target },
+                Some(target) if !self.failed_meeting_targets.contains(&target) => SystemInput::Meeting { app: route.app.clone(), target },
                 // One tree at a time can be isolated. For a call spread over several, keep what plays during it.
                 _ => SystemInput::Timed,
             };
@@ -829,15 +834,13 @@ impl Recorder {
             SystemInput::Meeting { target, .. } => self.cfg.host.start(Source::ProcessLoopback(*target), self.sink(Track::Sys, generation)),
             _ => self.cfg.host.start(Source::Loopback, self.sink(Track::Sys, generation)),
         };
-        let target_alive = match self.system_input {
-            SystemInput::Meeting { target, .. } if opened.is_err() => self.cfg.host.process_is_running(target),
-            _ => false,
-        };
         // A process vanishing during activation says nothing about the OS's loopback support.
-        if target_alive {
-            self.process_loopback_failed = true;
-            self.system_input = SystemInput::Timed;
-            opened = self.cfg.host.start(Source::Loopback, self.sink(Track::Sys, generation));
+        if let SystemInput::Meeting { target, .. } = self.system_input {
+            if opened.is_err() && self.cfg.host.process_is_running(target) {
+                self.failed_meeting_targets.insert(target);
+                self.system_input = SystemInput::Timed;
+                opened = self.cfg.host.start(Source::Loopback, self.sink(Track::Sys, generation));
+            }
         }
         let handle = opened.map_err(|_| "start_failed")?;
         let device = handle.device_name();
@@ -1285,7 +1288,7 @@ impl Recorder {
         self.meeting_probe_at = None;
         self.activity_watch = None;
         self.system_input = SystemInput::Echo;
-        self.process_loopback_failed = false;
+        self.failed_meeting_targets.clear();
         let ok = self.failure != Some("storage");
         self.failure = None;
         self.mic_input.reset();
@@ -2049,6 +2052,33 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert!(all[0].has_timed_meeting());
         assert!(all[0].segments.iter().any(|s| s.track == Track::Sys && all[0].segment_in_meeting(s)));
+    }
+
+    #[test]
+    fn failed_process_activation_does_not_follow_a_new_call_or_a_reused_pid() {
+        let mut r = session_rig();
+        let t0 = r.start();
+        let call = session("zoom.exe", 9, true, true);
+        r.host.fail_process.store(true, Ordering::SeqCst);
+        activity(&mut r, t0 + 1.0, vec![call.clone()]);
+        assert_eq!(r.host.started().last(), Some(&Source::Loopback));
+        r.host.fail_process.store(false, Ordering::SeqCst);
+        activity(&mut r, t0 + 2.0, vec![MeetingProcess { input: false, ..call.clone() }]);
+        activity(&mut r, t0 + 3.0, vec![call.clone()]);
+        assert_eq!(r.host.process_starts.load(Ordering::SeqCst), 1);
+        activity(&mut r, t0 + 4.0, vec![]);
+        activity(&mut r, t0 + 70.0, vec![call.clone()]);
+        assert_eq!(r.host.started().last(), Some(&Source::ProcessLoopback(call.root)));
+        r.host.fail_process.store(true, Ordering::SeqCst);
+        let second = session("wemeetapp.exe", 20, true, true);
+        activity(&mut r, t0 + 71.0, vec![second.clone()]);
+        assert_eq!(r.host.started().last(), Some(&Source::Loopback));
+        r.host.fail_process.store(false, Ordering::SeqCst);
+        let reused = ProcessId { created: 21, ..second.root };
+        activity(&mut r, t0 + 72.0, vec![MeetingProcess { root: reused, id: reused, ..second }]);
+        assert_eq!(r.host.started().last(), Some(&Source::ProcessLoopback(reused)));
+        assert_eq!(r.host.process_starts.load(Ordering::SeqCst), 4);
+        r.rec.shutdown();
     }
 
     #[test]

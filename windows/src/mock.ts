@@ -58,8 +58,8 @@ function activity(id: string, title: string, description: string, inputs: Histor
 function seedDay(day: string, prefix: string) {
   const title = text("确定换种活动的登记流程", "Settled the seed exchange check-in");
   const seed = record(day, prefix + "-seed", "codex.session", title, text(
-    "[我] 每包种子需要写什么？\n[AI] 用三项就够：植物名称、采收日期、适合播种的月份。\n[我] 好，现场再准备一张填写好的样例。",
-    "[我] What should go on each seed packet?\n[AI] Three things are enough: plant name, harvest date, and sowing month.\n[我] Let’s put a filled-out example on the check-in table.",
+    "[我] 每包种子需要写什么？\n\n[AI] 用三项就够：植物名称、采收日期、适合播种的月份。\n\n[我] 好，现场再准备一张填写好的样例。",
+    "[我] What should go on each seed packet?\n\n[AI] Three things are enough: plant name, harvest date, and sowing month.\n\n[我] Let’s put a filled-out example on the check-in table.",
   ), "10:24", "10:46");
   const screen = record(day, prefix + "-screen", "windows.screen", text("换种活动草案", "Seed exchange draft"),
     text("种子\n登记表\n填写样例", "Seeds\nCheck-in\nExample"), "10:25", "10:27", "code.exe");

@@ -223,7 +223,7 @@ struct SettingsForm<Content: View>: View {
   var body: some View {
     // 滚动区域占满整栏、内容居中限宽：只限制 Form 自身宽度时，标题栏下的滚动边缘效果只盖住中间一段。
     GeometryReader { geo in
-      Form { content }
+      Form { content.listRowBackground(Palette.fill) }
         .formStyle(.grouped)
         // 计数、天数、用量、时刻都用等宽数字，刷新时不抖宽度。阅读页的时刻列各自设了，
         // 不在整个窗口统一加：宋体大日期的“11”换成等宽数字会被撑开。
@@ -251,7 +251,7 @@ struct SettingsRow<Label: View, Content: View>: View {
   }
   var body: some View {
     HStack(alignment: alignment, spacing: 16) {
-      VStack(alignment: .leading, spacing: 4) { label }
+      VStack(alignment: .leading, spacing: 4) { label }.foregroundStyle(Palette.ink)
       Spacer(minLength: 12)
       // 行尾的按钮都是普通操作：墨色字、浅灰底，不染强调色（docs/ui.md 第 2 节）。
       content.buttonStyle(.neutral)

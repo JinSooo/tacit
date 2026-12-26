@@ -1,5 +1,5 @@
 import { Fragment, useCallback, type Ref } from "react";
-import { LockSimpleIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, CaretRightIcon, LockSimpleIcon } from "@phosphor-icons/react";
 import { searchSnippet } from "./highlight";
 import { DayHeading } from "../ActivityList";
 import { durationText, recordDuration, type OpenRecord } from "../ActivityRecords";
@@ -8,6 +8,7 @@ import { recordTitle, sessionOrigin } from "../day/model";
 import type { Project, TimelineFocus } from "../backendTypes";
 import { formatTime, type Lang } from "../i18n";
 import { activityKey, readLocalTimeline } from "../localTimeline";
+import { useDisclosure } from "../ReaderState";
 import { recordSourceApp, SourceIcon } from "../SourceIcons";
 import { SegmentMenuItems, useSegmentActions } from "../timeline/SegmentActions";
 import { SegmentRecords } from "../timeline/SegmentRecords";
@@ -22,8 +23,8 @@ export function Highlight({ snippet }: { snippet: NonNullable<SearchRecord["snip
   return snippet.map(({ text, isMatch }, index) => isMatch ? <mark key={index}>{text}</mark> : <Fragment key={index}>{text}</Fragment>);
 }
 
-export function RecordRow({ record, lang, select, busy, id, excerpt, original }: {
-  record: SearchRecord; lang: Lang; select: () => void; busy?: boolean; id: string; excerpt?: boolean; original?: boolean;
+export function RecordRow({ record, lang, select, busy, id, excerpt, original, query }: {
+  record: SearchRecord; lang: Lang; select: () => void; busy?: boolean; id: string; excerpt?: boolean; original?: boolean; query?: string;
 }) {
   const t = words(lang);
   const app = recordSourceApp(record);
@@ -36,6 +37,7 @@ export function RecordRow({ record, lang, select, busy, id, excerpt, original }:
 
   if (excerpt && record.snippet) return <button type="button" className="search-record search-excerpt" id={id} data-search-choice
     onClick={select} aria-description={t.openTimeline} aria-busy={busy} data-search-announcement={record.snippet.map(part => part.text).join("")}>
+    <time className="search-record-time" dateTime={record.t_start}>{start}</time>
     <span className="search-record-hit"><Highlight snippet={record.snippet} /></span>
   </button>;
 
@@ -48,7 +50,7 @@ export function RecordRow({ record, lang, select, busy, id, excerpt, original }:
     <span className="search-record-content">
       {record.snippet && <span className="search-record-snippet search-record-hit"><Highlight snippet={record.snippet} /></span>}
       <span className="search-record-heading">
-        <strong>{title}</strong>
+        <strong>{query ? highlight(title, query) : title}</strong>
         {record.capture?.method === "ocr" && <span>{t.searchScreenText}</span>}
         {(record.sensitivity === "redacted" || (record.redactions ?? 0) > 0) && <span>{t.searchSecretsHidden}</span>}
         {record.sensitivity === "private" && <LockSimpleIcon size={12} role="img" aria-label={t.searchPrivateRecord} />}
@@ -64,7 +66,33 @@ function highlight(text: string, q: string) {
   return marks ? <Highlight snippet={marks} /> : text;
 }
 
-export function ResultDay({ date, group, query, lang, projects, expanded, setExpanded, reveal, opening, open, openTask, openRecord, refresh }: {
+const previewCount = 3;
+
+function Excerpts({ id, scope, records, lang, reveal, opening }: {
+  id: string; scope: string; records: SearchRecord[]; lang: Lang; reveal: (record: SearchRecord) => void; opening?: string;
+}) {
+  const [all, setAll] = useDisclosure<boolean>("search-excerpts:" + scope + ":" + id, false);
+  const count = records.length - previewCount;
+  const label = lang === "zh"
+    ? all ? "收起" : `另有 ${count} 条匹配`
+    : all ? "Show fewer" : `${count} more ${count === 1 ? "match" : "matches"}`;
+  const Caret = all ? CaretDownIcon : CaretRightIcon;
+  const excerpt = (record: SearchRecord) => <li key={record.id}>
+    <RecordRow record={record} lang={lang} id={"search-excerpt-" + id + "-" + record.id}
+      excerpt select={() => reveal(record)} busy={opening === record.id} />
+  </li>;
+  return <>
+    {records.slice(0, previewCount).map(excerpt)}
+    {count > 0 && <li><button type="button" id={"search-disclosure-" + id} className="search-disclosure"
+      data-search-choice data-search-announcement={label} aria-expanded={all} onClick={() => setAll(!all)}>
+      <Caret aria-hidden size={13} />{label}
+    </button></li>}
+    {all && records.slice(previewCount).map(excerpt)}
+  </>;
+}
+
+export function ResultDay({ date, group, query, scope, lang, projects, expanded, setExpanded, reveal, opening, open, openTask, openRecord, refresh }: {
+  scope: string;
   date: string; group: SearchGroup; query: string; lang: Lang; projects: Project[]; expanded?: string; setExpanded: (id?: string) => void;
   reveal: (record: SearchRecord) => void; opening?: string; open: (focus: TimelineFocus) => void;
   openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord; refresh: () => void;
@@ -80,7 +108,23 @@ export function ResultDay({ date, group, query, lang, projects, expanded, setExp
   const labels = useResource(date, loadProjects, 0, foundProjects.size === 1);
   const showProject = foundProjects.size > 1 || (!labels.error && labels.data);
   const shown = items.filter(item => !actions.hidden(item, item.canonicalDate));
-  const nested = new Set(shown.flatMap(item => item.record_ids ?? []));
+  // Only a real excerpt takes a record out of the list. A single quote can
+  // belong to two overlapping activities, but it should have one stop in Search.
+  const owner = new Map<string, typeof shown[number]>();
+  for (const item of shown) {
+    for (const id of item.record_ids ?? []) if (!owner.has(id)) owner.set(id, item);
+  }
+  const excerpts = new Map<typeof shown[number], SearchRecord[]>();
+  const standalone: SearchRecord[] = [];
+  for (const record of records) {
+    const item = record.snippet && owner.get(record.id);
+    if (!item) standalone.push(record);
+    else {
+      const hits = excerpts.get(item);
+      if (hits) hits.push(record);
+      else excerpts.set(item, [record]);
+    }
+  }
   return <section className="search-day">
     <DayHeading day={date} lang={lang} />
     <div className="search-day-results">
@@ -92,6 +136,7 @@ export function ResultDay({ date, group, query, lang, projects, expanded, setExp
           const target = actions.offer(item, item.canonicalDate);
           const story = item.thread_id ? () => openTask(item.thread_id!, refresh) : undefined;
           const listed = listedText(item, false, lang);
+          const hits = excerpts.get(item);
           const rowRef: Ref<HTMLButtonElement> = button => {
             if (button) {
               button.id = id;
@@ -99,7 +144,6 @@ export function ResultDay({ date, group, query, lang, projects, expanded, setExp
               button.dataset.searchAnnouncement = item.title;
             }
           };
-          const members = new Set(item.record_ids ?? []);
           return <Fragment key={key}><SegmentRow item={item} day={date} lang={lang} project={project} open={selected} rowRef={rowRef}
             title={highlight(listed.title, query)} description={listed.description && highlight(listed.description, query)}
             menu={(target || story) && <SegmentMenuItems target={target} story={story} lang={lang} />}
@@ -110,13 +154,11 @@ export function ResultDay({ date, group, query, lang, projects, expanded, setExp
                 day: date, canonicalDay: item.canonicalDate, segment: item.id, segmentStart: item.t_start,
               })}>{t.openTimeline}</button>} />}
           </SegmentRow>
-          {records.filter(record => members.has(record.id)).slice(0, 3).map(record => record.snippet &&
-            <li key={record.id} className="search-nested-excerpt"><RecordRow record={record} lang={lang} id={"search-excerpt-" + key + "-" + record.id}
-              excerpt select={() => reveal(record)} busy={opening === record.id} /></li>)}
+          {hits && <Excerpts id={key} scope={scope} records={hits} lang={lang} reveal={reveal} opening={opening} />}
           </Fragment>;
         })}
       </ol>}
-      {records.filter(record => !nested.has(record.id)).map(record => <RecordRow key={record.id} record={record} lang={lang}
+      {standalone.map(record => <RecordRow key={record.id} record={record} lang={lang} query={query}
         id={"search-record-" + record.id} select={() => reveal(record)} busy={opening === record.id} />)}
     </div>
   </section>;

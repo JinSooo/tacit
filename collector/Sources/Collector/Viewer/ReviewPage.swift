@@ -36,17 +36,30 @@ struct ReviewPage: View {
 }
 
 struct ReviewWidth: ViewModifier {
+  @Environment(\.shortReadingWindow) private var shortWindow
   var maxWidth: CGFloat = 680
 
   func body(content: Content) -> some View {
     content.frame(maxWidth: maxWidth, alignment: .leading)
-      .padding(.horizontal, 32).padding(.vertical, 28).frame(maxWidth: .infinity, alignment: .top)
+      .padding(.horizontal, 32).padding(.vertical, shortWindow ? 16 : 24)
+      .frame(maxWidth: .infinity, alignment: .top)
   }
 }
 
+extension EnvironmentValues {
+  @Entry var shortReadingWindow = false
+}
+
 struct TimelineReadingWidth: ViewModifier {
+  @State private var shortWindow = false
+
   func body(content: Content) -> some View {
     content.modifier(ReviewWidth(maxWidth: TimelineReadingLayout.width))
+      .environment(\.shortReadingWindow, shortWindow)
+      // 只在窗口高度跨过界限时重排。滚动、展开内容或改变字号时都沿用原来的留白。
+      .onGeometryChange(for: Bool.self) { ($0.bounds(of: .scrollView)?.height ?? .infinity) < 720 } action: {
+        shortWindow = $0
+      }
   }
 }
 
@@ -78,7 +91,7 @@ struct ReviewDayContent: View {
     /// 做完时还有草稿没整理成；点击前开始的草稿都整理好后自己收起。
     case unfinished(String, before: Date)
   }
-  @State private var showingRecovery = false
+  @State private var recoverySelection: RecordingRecoverySelection?
   @State private var showingWeek = false
   /// 键盘选中的那一段（简约档）。↑↓ 换段，回车或空格展开收起，Esc 收起；和搜索结果同一种选中样子。
   @State private var picked: String?
@@ -115,6 +128,22 @@ struct ReviewDayContent: View {
 
   private var localSetup: AppSetup.ChecklistStep? { store.isRemoteBackend ? nil : store.backendSetup }
 
+  private func showsLocalRecovery(device: String?) -> Bool {
+    guard localSetup == nil, selectedDay == day, !stale, let route = reading.recovery.found?.route else { return false }
+    return store.canShowRecovery(on: route, device: current ? device : reading.detailed.device)
+  }
+
+  private var showsExpiry: Bool { isToday && !store.isRemoteBackend && store.canManageBackend }
+
+  private func openRecovery(_ target: RecordingRecoveryTarget? = nil, device: String?) {
+    let recovery = reading.recovery
+    guard showsLocalRecovery(device: device), let route = recovery.found?.route else { return }
+    if let target, !showsExpiry || target.deadline <= Date() || route.remote != nil { return }
+    let ids = target?.ids ?? Set(recovery.recordings.filter { $0.reason == .failed }.map(\.id))
+    reading.viewedFailures.note(ids, today: today, route: route)
+    recoverySelection = .init(day: day, route: route, target: target)
+  }
+
   private var allowsDayRecords: Bool { ReviewPage.allowsDayRecords(backendSetup: localSetup) }
   private var density: TimelineDensity { allowsDayRecords ? store.timelineDensity : .compact }
   private var position: ReadingPosition { density == .compact ? reading.compactPosition : reading.detailed.position }
@@ -124,15 +153,9 @@ struct ReviewDayContent: View {
   private var failed: Bool { review?.failed?.value == true }
   private var isToday: Bool { day == today }
   private var selection: TimelineDaySelection { TimelineDaySelection(diary: review, isToday: isToday, now: now) }
-  private var compactItems: [DayDiary.Item] { selection.reviewedItems ?? [] }
   /// 只有一台设备的日子没有筛选图标，之前选的也不生效。
-  private var compactDevice: String? {
-    guard reading.detailed.device != nil else { return nil }
-    return selectedDevice(in: readingGroups)
-  }
-  private func selectedDevice(in groups: [TimelineReadingGroup<CompactRow>]) -> String? {
+  private func selectedDevice(in devices: [String]) -> String? {
     guard let device = reading.detailed.device else { return nil }
-    let devices = TimelineDeviceFilter.devices(in: groups.flatMap(\.members).map(\.item))
     return devices.count > 1 && devices.contains(device) ? device : nil
   }
   fileprivate struct CompactRow {
@@ -152,25 +175,28 @@ struct ReviewDayContent: View {
       }
     }
   }
-  private var readingGroups: [TimelineReadingGroup<CompactRow>] {
+  private func readingGroups(for selection: TimelineDaySelection) -> [TimelineReadingGroup<CompactRow>] {
+    let date = TimelineDay.key(day)
     let live = review?.adjacentDrafts?.filter { ($0.expiresAt ?? .distantFuture) > now } ?? []
-    let drafts = (selection.drafts + live.map(\.item)).map { CompactRow(key: segmentKey($0), item: $0, isDraft: true) }
-    let polished = (compactItems + (review?.adjacentItems ?? [])).map { CompactRow(key: segmentKey($0), item: $0, isDraft: false) }
+    let drafts = (selection.drafts + live.map(\.item)).map { CompactRow(key: $0.occurrenceKey(on: date), item: $0, isDraft: true) }
+    let polished = ((selection.reviewedItems ?? []) + (review?.adjacentItems ?? [])).map {
+      CompactRow(key: $0.occurrenceKey(on: date), item: $0, isDraft: false)
+    }
     let visible = (drafts + polished).filter { !store.isDeletingSegment($0.item, on: day) }
     return TimelineReadingGroup.groups(visible, in: LocalTimelineDay(day).interval, item: \.item)
   }
-  private var compactGroups: [TimelineReadingGroup<CompactRow>] {
-    let groups = readingGroups
-    guard let device = selectedDevice(in: groups) else { return groups }
+  private func filteredGroups(_ groups: [TimelineReadingGroup<CompactRow>], device: String?) -> [TimelineReadingGroup<CompactRow>] {
+    guard let device else { return groups }
     let rows = groups.flatMap(\.members).filter { TimelineDeviceFilter.matches($0.item, selection: device) }
     return TimelineReadingGroup.groups(rows, in: LocalTimelineDay(day).interval, item: \.item)
   }
   private func entries(for groups: [TimelineReadingGroup<CompactRow>]) -> [Entry] {
+    let date = TimelineDay.key(day)
     return TimelineFold.rows(groups, ordered: true, item: \.latest.item).flatMap { row -> [Entry] in
       switch row {
       case .segment(let group, let dim):
         if group.members.count == 1 && group.start >= day { return [.segment(group.latest, dim: dim)] }
-        let key = "fold:activity:\(TimelineDay.key(day)):\(group.members[0].key)"
+        let key = "fold:activity:\(date):\(group.members[0].key)"
         let open = reading.openFolds.contains(key)
         return [.activity(key: key, group: group, open: open)] +
           (open ? group.members.map { .segment($0, dim: false, member: true) } : [])
@@ -186,15 +212,22 @@ struct ReviewDayContent: View {
   private func toggleFold(_ key: String) {
     if reading.openFolds.remove(key) == nil { reading.openFolds.insert(key) }
   }
-  private var compactDevices: [String] { TimelineDeviceFilter.devices(in: readingGroups.flatMap(\.members).map(\.item)) }
-  private func segmentKey(_ item: DayDiary.Item) -> String { item.occurrenceKey(on: TimelineDay.key(day)) }
   private var hasSegments: Bool { review?.detail?.reviewedItems != nil }
   private var cutoff: Date? { review?.detail?.cutoff.flatMap(ViewerTime.parse) }
 
   var body: some View {
+    // Derive the list, header and toolbar from one reading of the current day.
+    // Never keep groups past this render: drafts can expire and records can be withdrawn.
+    let daySelection = selection
+    let groups = density == .compact ? readingGroups(for: daySelection) : []
+    let devices = density == .compact ? TimelineDeviceFilter.devices(in: groups.flatMap(\.members).map(\.item))
+                                      : Set(dayRecords.map(\.device)).sorted()
+    let compactDevice = density == .compact ? selectedDevice(in: devices) : nil
+    let filtered = density == .compact ? compactDevice != nil : reading.detailed.hasFilter
     Group {
       if density == .compact {
-        compactList
+        compactList(groups: filteredGroups(groups, device: compactDevice), device: compactDevice,
+                    newestDraft: daySelection.drafts.last?.occurrenceKey(on: TimelineDay.key(day)))
       } else {
         HistoryPage(reading: reading.detailed, day: day, diary: current ? review : nil, dayRecords: current ? records.value : nil,
                     dayError: current ? records.error : nil, refresh: refresh, retryDay: { reading.refresh += 1 }) { stats in
@@ -216,12 +249,12 @@ struct ReviewDayContent: View {
       // 后台还没装好时没有可翻的天，也没有可筛的内容。
       if localSetup == nil {
         let placement = TimelineOrganizePlacement(selectedDay: selectedDay, loadedDay: day, today: today,
-                                                   canManage: store.canManageBackend, hasDrafts: !selection.drafts.isEmpty)
+                                                   canManage: store.canManageBackend, hasDrafts: !daySelection.drafts.isEmpty)
         TimelineToolbar(day: selectedDayBinding, today: today) {
-          filterMenus
+          filterMenus(devices: devices)
         } organize: {
-          if placement == .toolbar { organizeButton(inToolbar: true) }
-        } more: { moreItems(showOrganize: placement == .menu) }
+          if placement == .toolbar { organizeButton(inToolbar: true, filtered: filtered) }
+        } more: { moreItems(showOrganize: placement == .menu, filtered: filtered) }
       }
     }
     // 只有一台设备时没有筛选，用不着名字。
@@ -256,7 +289,7 @@ struct ReviewDayContent: View {
         await WindowVisibility.pause(.seconds(15))
       }
     }
-    // 只读这一天有没有没转写的录音，几分钟看一次；列表本身打开时才铺开。
+    // 沿用当天列表的刷新。只有今天同时检查临期的失败录音。
     .task(id: RecoveryKey(day: day, refresh: refresh, ready: localSetup == nil)) {
       guard localSetup == nil, let service = store.recordingRecovery else { return }
       let recovery = reading.recovery
@@ -265,10 +298,20 @@ struct ReviewDayContent: View {
         await WindowVisibility.pause(.seconds(120))
       }
     }
+    .task(id: reading.recovery.expiring.first?.deadline) {
+      let recovery = reading.recovery
+      guard let deadline = recovery.expiring.first?.deadline else { return }
+      try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow)))
+      if !Task.isCancelled { recovery.expire(at: Date()) }
+    }
     .sheet(isPresented: $showingWeek) { WeekReviewSheet(day: selectedDay, today: today) }
-    .sheet(isPresented: $showingRecovery) {
-      if let service = store.recordingRecovery {
-        RecordingRecoverySheet(audio: service, day: day, state: reading.recovery) { reading.refresh += 1 }
+    .sheet(item: $recoverySelection) { selection in
+      let device = density == .compact ? compactDevice : reading.detailed.device
+      if let service = store.recordingRecovery, showsLocalRecovery(device: device), selection.day == day,
+         selection.route == reading.recovery.found?.route, selection.target == nil || showsExpiry {
+        RecordingRecoverySheet(audio: service, selection: selection, state: reading.recovery) { reading.refresh += 1 }
+      } else {
+        Color.clear.task { recoverySelection = nil }
       }
     }
     .task(id: store.isRemoteBackend) {
@@ -292,22 +335,22 @@ struct ReviewDayContent: View {
     }
   }
 
-  private var compactList: some View {
-    ScrollViewReader { scroll in
+  private func compactList(groups: [TimelineReadingGroup<CompactRow>], device: String?, newestDraft: String?) -> some View {
+    let rows = groups.flatMap(\.members)
+    let items = rows.map(\.item)
+    let entries = entries(for: groups)
+    return ScrollViewReader { scroll in
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
           // 页首和列表之间不画线，靠一段留白分开。
-          dayHeader().padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 20)
+          dayHeader(filteredDevice: device, compactItems: items).padding(.horizontal, TimelineReadingLayout.edge).padding(.bottom, 20)
           // 展开一段可跨多个屏幕。保持行身份和真实高度稳定，避免滚动时反复估算可见范围。
           VStack(spacing: 0) {
-            let groups = compactGroups
-            let rows = groups.flatMap(\.members)
-            let showsProjects = TimelineProjectLabels.showsNames(in: rows.map(\.item))
+            let showsProjects = TimelineProjectLabels.showsNames(in: items)
             let hasEditableActivity = store.segmentActionBinding.map { binding in
               rows.contains { SegmentActionTarget($0.item, on: TimelineDay.key(day), binding: binding) != nil }
             } ?? false
             // 合并只影响简约列表，展开后每段仍按原来的编号读取和修正。
-            let entries = entries(for: groups)
             let hintKey = entries.compactMap { entry -> String? in
               if case .segment(let row, _, _) = entry, !row.item.isFocus { return row.key } else { return nil }
             }.first
@@ -331,7 +374,7 @@ struct ReviewDayContent: View {
                                    offersThreadStory: true, isDraft: row.isDraft,
                                    isOrganizing: row.isDraft && catchUpIsOrganizing && TimelineCatchUp.covers(
                                      store.catchUpRequest, draftStart: item.start,
-                                     isNewest: row.key == self.selection.drafts.last.map(segmentKey)),
+                                     isNewest: row.key == newestDraft),
                                    dim: dim,
                                    selected: picked == row.key,
                                    showsEditHint: row.key == hintKey &&
@@ -357,7 +400,7 @@ struct ReviewDayContent: View {
       .focusable()
       .focused($listFocused)
       .focusEffectDisabled()
-      .onKeyPress(keys: [.upArrow, .downArrow, .return, .space, .escape], action: navigate)
+      .onKeyPress(keys: [.upArrow, .downArrow, .return, .space, .escape]) { navigate($0, entries: entries) }
       .onChange(of: picked) { _, key in
         guard let key else { return }
         Motion.animate(Motion.quick) { scroll.scrollTo(key) }
@@ -366,9 +409,9 @@ struct ReviewDayContent: View {
     }
   }
 
-  private func navigate(_ press: KeyPress) -> KeyPress.Result {
+  private func navigate(_ press: KeyPress, entries: [Entry]) -> KeyPress.Result {
     guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else { return .ignored }
-    let keys = entries(for: compactGroups).map(\.id)
+    let keys = entries.map(\.id)
     let at = picked.flatMap(keys.firstIndex)
     switch press.key {
     case .downArrow:
@@ -395,19 +438,18 @@ struct ReviewDayContent: View {
     return .handled
   }
 
-  private func dayHeader(stats: HistoryDayStats? = nil, filteredDevice: String? = nil) -> some View {
-    let activeDevice = density == .compact ? compactDevice : filteredDevice
+  private func dayHeader(stats: HistoryDayStats? = nil, filteredDevice activeDevice: String? = nil,
+                         compactItems: [DayDiary.Item]? = nil) -> some View {
     let slot = setupSlot
     return VStack(alignment: .leading, spacing: 16) {
       FirstAgentReadLine(day: day, showingToday: isToday && selectedDay == day, yields: slot != .none || setupPlaying) {
         dateLine(stats)
         if localSetup == nil || hasSegments {
-          headline(filteredDevice: activeDevice)
+          headline(filteredDevice: activeDevice, hasGroups: compactItems?.isEmpty == false)
             .id(day)
             .transition(.dayChange)
             .opacity(stale ? 0.45 : 1)
-          if density == .compact {
-            let items = compactGroups.flatMap(\.members).map(\.item)
+          if let items = compactItems {
             // 零碎内容和专注块在活动条上画成淡色，不和整理出结果的时段抢眼。
             let intervals = TimelineActivity.confirmedIntervals(for: items.filter { !$0.isQuiet && !$0.isFocus }, on: day)
             let lightIntervals = TimelineActivity.confirmedIntervals(for: items.filter { $0.isQuiet || $0.isFocus }, on: day)
@@ -464,10 +506,18 @@ struct ReviewDayContent: View {
           TimelineUpdateLine(notice: store.update, update: update).id(update.version).transition(.notice)
         }
         if slot == .pending { TimelinePendingLine().transition(.notice) }
-        if reading.recovery.failedCount > 0 {
-          RecordingRecoveryNotice(report: { dayIssue(.recordingRecovery) }, failed: reading.recovery.failedCount) {
-            showingRecovery = true
-          }.transition(.notice)
+        if showsLocalRecovery(device: activeDevice) {
+          if showsExpiry, let target = reading.recovery.notice(today: today, now: Date(), viewed: reading.viewedFailures,
+                                                              meetings: store.capture.meetings) {
+            RecordingRecoveryNotice(report: { dayIssue(.recordingRecovery, on: target.day) }, failed: target.ids.count, target: target) {
+              openRecovery(target, device: activeDevice)
+            }.transition(.notice)
+          }
+          if reading.recovery.failedCount > 0 {
+            RecordingRecoveryNotice(report: { dayIssue(.recordingRecovery) }, failed: reading.recovery.failedCount) {
+              openRecovery(device: activeDevice)
+            }.transition(.notice)
+          }
         }
       }
     }
@@ -493,18 +543,15 @@ struct ReviewDayContent: View {
     let present = Set(dayRecords.map { Lane.of($0.source) })
     return Lane.allCases.filter(present.contains)
   }
-  private var devices: [String] {
-    density == .compact ? compactDevices : Set(dayRecords.map(\.device)).sorted()
-  }
 
   // At the minimum width only two active filters compete with the scrolling date.
   private var compactToolbarDate: Bool {
     !wideToolbar && density == .detailed && reading.detailed.lane != nil && reading.detailed.device != nil
   }
 
-  @ViewBuilder private var filterMenus: some View {
+  @ViewBuilder private func filterMenus(devices: [String]) -> some View {
     @Bindable var filter = reading.detailed
-    let devices = self.devices, lanes = self.lanes
+    let lanes = self.lanes
     if density == .detailed && (lanes.count > 1 || filter.lane != nil) {
       TimelineFilterMenu(icon: "funnel-simple", title: L10n.source, all: L10n.allSources, options: lanes,
                          selection: $filter.lane, name: \.name) { filter.clearToolbarFilter(.source) }
@@ -512,16 +559,15 @@ struct ReviewDayContent: View {
     if devices.count > 1 || (density == .detailed && filter.device != nil) {
       let names = store.deviceFilterNames(devices)
       // 简约档只应用当天有的设备，保留从其他日期记住的选择。
-      let selection = Binding(get: { density == .compact ? compactDevice : filter.device }, set: { filter.device = $0 })
+      let selection = Binding(get: { density == .compact ? selectedDevice(in: devices) : filter.device }, set: { filter.device = $0 })
       TimelineFilterMenu(icon: "devices", title: L10n.device, all: L10n.allDevices, options: devices,
                          labelWidth: wideToolbar ? 240 : (position.isPastTitle && compactToolbarDate ? 100 : 144),
                          selection: selection, name: { names[$0] ?? store.deviceName($0) }) { filter.clearToolbarFilter(.device) }
     }
   }
 
-  private func organizeButton(inToolbar: Bool) -> some View {
+  private func organizeButton(inToolbar: Bool, filtered: Bool) -> some View {
     // 整理请求覆盖今天全部草稿，设备、来源和框选时段只改变当前视图。
-    let filtered = density == .compact ? compactDevice != nil : reading.detailed.hasFilter
     // 打开时间线自动排的补整理只碰安静满 30 分钟的段，不能挡住“现在整理”；只有点过的那次还在做时才停用并照实写。
     let busy = requestingOrganization || TimelineCatchUp.isOrganizingNow(store.catchUpRequest)
     let title = busy ? L10n.text(zh: "正在整理…", en: "Organizing…")
@@ -537,20 +583,22 @@ struct ReviewDayContent: View {
     .disabled(busy)
   }
 
-  @ViewBuilder private func moreItems(showOrganize: Bool) -> some View {
+  @ViewBuilder private func moreItems(showOrganize: Bool, filtered: Bool) -> some View {
+    let device = filtered ? reading.detailed.device : nil
+    let hasRecordings = !reading.recovery.recordings.isEmpty && showsLocalRecovery(device: device)
     Section {
       Button(L10n.addTimelineNote) { store.addingNote = true }.keyboardShortcut("n")
-      if showOrganize { organizeButton(inToolbar: false) }
+      if showOrganize { organizeButton(inToolbar: false, filtered: filtered) }
     }
-    if density == .compact || !reading.recovery.recordings.isEmpty {
+    if density == .compact || hasRecordings {
       Section {
         if density == .compact { Button(L10n.allRecordsForThisDay) { store.showDayRecords(day) } }
         if density == .compact, reading.detailed.device == nil {
           Button(L10n.text(zh: "这一周…", en: "Week in review…")) { showingWeek = true }
         }
         // 没认出声音的录音由系统自己消化（到保留期自动删除），想找回时才从这里打开。
-        if !reading.recovery.recordings.isEmpty {
-          Button(L10n.text(zh: "没转写的录音…", en: "Recordings not transcribed…")) { showingRecovery = true }
+        if hasRecordings {
+          Button(L10n.text(zh: "没转写的录音…", en: "Recordings not transcribed…")) { openRecovery(device: device) }
         }
       }
     }
@@ -575,7 +623,8 @@ struct ReviewDayContent: View {
       // 换天时只有日期数字朝翻页方向滚过去。
       dateStamp.foregroundStyle(Palette.ink)
         .contentTransition(Motion.reduced ? .opacity : .numericText(countsDown: dateEdge == .leading))
-      Text(ViewerFormat.weekday(selectedDay)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
+      Text(ViewerFormat.weekday(selectedDay))
+        .font(.system(size: TextSize.scaled(TextSize.body, readingScale), weight: .medium)).foregroundStyle(Palette.muted)
         .contentTransition(.opacity)
     }
     .padding(.leading, -8)
@@ -594,16 +643,17 @@ struct ReviewDayContent: View {
   }
 
   private var dateStamp: SwiftUI.Text {
-    let numerals = Font.system(size: TextSize.scaled(TextSize.display, readingScale), design: .serif).monospacedDigit()
+    let size = TextSize.scaled(TextSize.display, readingScale)
+    let numerals = Font.system(size: size, weight: .medium, design: .serif).monospacedDigit()
     if AppLanguage.current == .zh {
       let parts = Calendar.current.dateComponents([.year, .month, .day], from: selectedDay)
-      let units = Font.serif(TextSize.scaled(TextSize.title, readingScale))
+      let units = Font.serif(TextSize.scaled(30, readingScale))
       let month = Text(String(parts.month ?? 0)).font(numerals)
       let day = Text(String(parts.day ?? 0)).font(numerals)
       let monthUnit = Text("月").font(units), dayUnit = Text("日").font(units)
-      let monthAndDay = Text("\(month) \(monthUnit) \(day) \(dayUnit)")
+      let monthAndDay = Text("\(month)\(monthUnit) \(day)\(dayUnit)")
       if let year = parts.year, ReviewDateStamp.showsYear(selectedDay, today: today) {
-        let yearLabel = Text(verbatim: "\(year) 年").font(units.monospacedDigit())
+        let yearLabel = Text(verbatim: "\(year) 年").font(.serif(TextSize.scaled(TextSize.overview, readingScale)).monospacedDigit())
         return Text("\(yearLabel) \(monthAndDay)")
       }
       return monthAndDay
@@ -612,16 +662,16 @@ struct ReviewDayContent: View {
       .font(numerals)
   }
 
-  @ViewBuilder private func headline(filteredDevice: String? = nil) -> some View {
+  @ViewBuilder private func headline(filteredDevice: String?, hasGroups: Bool) -> some View {
     let overview = InkOverviewSnapshot(day: day, text: review?.summary, unfiltered: filteredDevice == nil,
                                        loaded: diary.value != nil && day == selectedDay)
     // 详细档的页面更宽，概述也限在阅读栏的宽度里，一行不超过约 40 个字。
     InkOverview(snapshot: overview, maxWidth: TimelineReadingLayout.headlineWidth) {
-      if density == .compact { compactStatus }
+      if density == .compact { compactStatus(hasGroups: hasGroups) }
     }
   }
 
-  @ViewBuilder private var compactStatus: some View {
+  @ViewBuilder private func compactStatus(hasGroups: Bool) -> some View {
     let selection = self.selection
     let hasContent = selection.hasContent
     if current, localSetup == nil, let error = diary.error ?? (hasContent ? nil : records.error) {
@@ -629,7 +679,7 @@ struct ReviewDayContent: View {
     } else if failed && selection.reviewedItems == nil {
       // Shown above the drafts too: they are on screen precisely because organizing did not finish.
       TimelineFailureLine(text: L10n.lastSummaryFailed, request: { dayIssue(.summary) })
-    } else if selection.hasActivity || !compactGroups.isEmpty {
+    } else if selection.hasActivity || hasGroups {
       EmptyView()
     } else if diary.value == nil || (!hasContent && records.value == nil) {
       DelayedProgress(label: L10n.loadingTimeline)
@@ -675,8 +725,8 @@ struct ReviewDayContent: View {
     }
   }
 
-  private func dayIssue(_ category: DiagnosticShare.Category) -> IssueReportRequest {
-    let bounds = ViewerTime.dayBounds(day)
+  private func dayIssue(_ category: DiagnosticShare.Category, on date: Date? = nil) -> IssueReportRequest {
+    let bounds = ViewerTime.dayBounds(date ?? day)
     let end = min(bounds.end, Date())
     let range = end >= bounds.start ? bounds.start...end : nil
     return .init(category, range: range)

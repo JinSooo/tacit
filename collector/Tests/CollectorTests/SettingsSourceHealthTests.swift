@@ -34,6 +34,30 @@ import CollectorCore
     #expect(health.hint(for: source("wechat"), paused: true) == nil)
   }
 
+  @Test func localReadWarningsRespectPauseAndKeepLastReceived() throws {
+    struct Sample: Decodable {
+      let scan: String?, paused: Bool?, disabled: Bool?, zh: String?, en: String?
+    }
+    struct Examples: Decodable { let cases: [Sample] }
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/session-scan-health.json").standardizedFileURL
+    let data = try Data(contentsOf: fixture)
+    let health = try #require(try HubJSON.decoder().decode(HubAPI.SourceHealthStatus.self, from: data).sourceHealth)
+    let key = "codex.session"
+    #expect(health.sessionLastReceived?[key] == "2026-12-15T10:00:00Z")
+    let suite = "test.tacit.sessions.\(UUID().uuidString)"
+    let settings = try #require(UserDefaults(suiteName: suite))
+    defer { settings.removePersistentDomain(forName: suite) }
+    for sample in try JSONDecoder().decode(Examples.self, from: data).cases {
+      var sessions = SessionCapture()
+      if sample.disabled == true { sessions.set(key, enabled: false, preferences: settings) }
+      sessions.scan = sample.scan.map { [key: $0] }
+      let recording = sample.paused != true
+      #expect(sessions.readWarning(for: key, recording: recording, lang: .zh) == sample.zh)
+      #expect(sessions.readWarning(for: key, recording: recording, lang: .en) == sample.en)
+    }
+  }
+
   @Test func oldResponseAndUnrecognizedIssuesShowNoHint() throws {
     #expect(try decode("{}") == nil)
     let decoded = try decode(#"{"source_health":{"issues":[{"kind":"unknown"}],"wechat":{"ax":10,"ocr":0}}}"#)

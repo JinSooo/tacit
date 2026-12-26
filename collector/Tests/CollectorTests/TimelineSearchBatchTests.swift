@@ -17,6 +17,117 @@ struct TimelineSearchBatchTests {
     batch.appending(to: previous, query: "灯罩", filter: .init(), revision: 1, refresh: 0, binding: .local, labeledDays: [])
   }
 
+  @Test func groupedHitsKeepEveryOriginalWithinReach() throws {
+    struct Example: Decodable {
+      let query: String, days: [HubAPI.TimelineResult.Day], records: [HistoryRecord]
+      let preview: [String], remaining: [String], standalone: [String]
+    }
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/desktop-search-groups.json")
+    let sample = try HubJSON.decoder().decode(Example.self, from: Data(contentsOf: path))
+    let rows = SearchResultRow.rows(segments: sample.days, records: sample.records, query: sample.query)
+    let preview = rows.compactMap { row -> String? in
+      if case .excerpt(let record, _, _) = row { return record.id }
+      return nil
+    }
+    let standalone = rows.compactMap { row -> String? in
+      if case .record(let record) = row { return record.id }
+      return nil
+    }
+    #expect(preview == sample.preview)
+    #expect(standalone == sample.standalone)
+    let segment = try #require(rows.compactMap { row -> String? in
+      if case .more(let key, _) = row { return key }
+      return nil
+    }.first)
+    let expanded = SearchResultRow.showingMatches(in: rows, expanded: [segment])
+    let originals = expanded.compactMap { row -> String? in
+      switch row {
+      case .record(let record), .excerpt(let record, _, _): record.id
+      default: nil
+      }
+    }
+    #expect(originals == sample.preview + sample.remaining + sample.standalone)
+    #expect(expanded.map(\.id).count == Set(expanded.map(\.id)).count)
+    #expect(SearchResultRow.showingMatches(in: rows, expanded: []).map(\.id) == rows.map(\.id))
+  }
+
+  @Test func localScopeNeedsAnExplicitRecordPageAndCannotSurviveRevocation() async throws {
+    struct Example: Decodable {
+      let name: String, offline: Bool, timeline: String, scope: Bool, withdraw: Bool?
+    }
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/desktop-search-scope.json")
+    for sample in try JSONDecoder().decode([Example].self, from: Data(contentsOf: path)) {
+      do {
+        let batch = try await Batch.read(previous: nil, hasText: true, timeline: { _ in
+          switch sample.timeline {
+          case "unreachable": throw HubError(networkCode: .notConnectedToInternet)
+          case "busy": throw HubError(status: 503)
+          case "forbidden": throw HubError(status: 403)
+          default: return .init(days: [], nextCursor: nil)
+          }
+        }, records: { _ in try .init(records: [record("hit")], nextCursor: nil, offline: sample.offline) })
+        let page = result(batch)
+        #expect(sample.withdraw != true)
+        #expect(page.showsLocalScope == sample.scope)
+        #expect((page.incomplete == .timeline) == (sample.timeline != "ok"))
+        #expect(!page.noMatches && page.emptyMessage == nil)
+      } catch {
+        #expect(sample.withdraw == true, "\(sample.name)")
+      }
+    }
+  }
+
+  @MainActor @Test func reconnectRestartsBothPartsInTheSameScopeWithoutTheOfflineCursor() async throws {
+    let reading = TimelineSearchReading()
+    let date = Date(timeIntervalSince1970: 1_780_000_000)
+    let filter = TimelineSearchReading.Filter(days: date...date, source: "manual.note", project: "garden")
+    reading.filter = filter
+    let local = try await Batch.read(previous: nil, hasText: true,
+      timeline: { _ in throw RemoteDeviceSession.Failure.unavailable },
+      records: { _ in try .init(records: [record("local")], nextCursor: "offline.local", offline: true) })
+    reading.result = local.appending(to: nil, query: "灯罩", filter: filter, revision: 1, refresh: 0, binding: .local, labeledDays: [])
+    #expect(reading.result?.showsLocalScope == true)
+    #expect(!reading.restartLocalSearch(query: "new", revision: 1, binding: .local))
+    #expect(!reading.restartLocalSearch(query: "灯罩", revision: 2, binding: .local))
+    #expect(!reading.restartLocalSearch(query: "灯罩", revision: 1, binding: nil))
+    reading.markedOnly = true
+    #expect(!reading.restartLocalSearch(query: "灯罩", revision: 1, binding: .local))
+    reading.markedOnly = false
+    #expect(reading.restartLocalSearch(query: "灯罩", revision: 1, binding: .local))
+    #expect(reading.filter == filter && reading.result == nil)
+    let online = try await Batch.read(previous: reading.result, hasText: true,
+      timeline: { cursor in
+        #expect(cursor == nil)
+        return .init(days: [], nextCursor: nil)
+      }, records: { cursor in
+        #expect(cursor == nil)
+        return try .init(records: [record("online")], nextCursor: nil)
+      })
+    #expect(online.timeline != nil && online.records?.records.first?.id == "online")
+    #expect(!result(online).showsLocalScope)
+  }
+
+  @Test func localPreviewKeepsItsScopeOnlyUntilARealRecordPageArrives() async throws {
+    let preview = try HubJSON.decoder().decode(HistoryRecord.self, from: Data("""
+      {"id":"copy","source":"manual.note","t_start":"2026-05-08T10:00:00Z","body":"灯罩","sync_preview":true}
+      """.utf8))
+    let local = RecordPage(records: [preview], nextCursor: nil, offline: true)
+    let first = try await Batch.read(previous: nil, hasText: true,
+      timeline: { _ in .init(days: [], nextCursor: nil) }, records: { _ in throw HubError(status: 503) })
+    let partial = result(first.includingLocal(local))
+    #expect(partial.showsLocalScope)
+    #expect(partial.incomplete == .records)
+    let retry = try await Batch.read(previous: partial, hasText: true,
+      timeline: { _ in Issue.record("The timeline was already searched"); throw CancellationError() },
+      records: { _ in try .init(records: [record("live")], nextCursor: nil) })
+    let online = result(retry, after: partial)
+    #expect(!online.showsLocalScope)
+    #expect(online.records.map(\.id) == ["copy", "live"])
+    #expect(!result(retry.includingLocal(local)).showsLocalScope)
+  }
+
   @MainActor @Test func partialHitsAreUnavailableAsSoonAsTheBindingOrRevisionChanges() async throws {
     let page = try await Batch.read(previous: nil, hasText: true, timeline: { _ in throw HubError(status: 503) },
                                     records: { _ in try .init(records: [record("a")], nextCursor: nil) })
@@ -115,7 +226,35 @@ struct TimelineSearchBatchTests {
     #expect(complete.incomplete == nil)
   }
 
+  @Test func onlyCompleteEmptySearchesOfferAShorterQuery() throws {
+    struct Example: Decodable { let query: String; let terms: [String] }
+    let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/desktop-search-shorter.json")
+    let samples = try JSONDecoder().decode([Example].self, from: Data(contentsOf: file))
+    func suggestions(_ text: String, records: [HistoryRecord] = [], offline: Bool = false,
+                     cursor: String? = nil, failed: Bool = false) -> [String] {
+      Results(filter: .init(), query: text, revision: 1, refresh: 0, binding: .local,
+              segments: [], labeledProjectDays: [], records: records, segmentCursor: nil, recordCursor: cursor,
+              incomplete: failed ? .timeline : nil, offline: offline).retryTerms
+    }
+    for sample in samples { #expect(suggestions(sample.query) == sample.terms) }
+    let query = "苇舟灯 材料"
+    #expect(suggestions(query, offline: true).isEmpty)
+    #expect(suggestions(query, cursor: "next").isEmpty)
+    #expect(suggestions(query, failed: true).isEmpty)
+    let records = try [record("found")]
+    #expect(suggestions(query, records: records).isEmpty)
+  }
+
   @Test func unfinishedSearchCannotArmAskOrClaimNoMatches() async throws {
+    for recordsHaveMore in [true, false] {
+      let page = try await Batch.read(previous: nil, hasText: true,
+        timeline: { _ in .init(days: [], nextCursor: recordsHaveMore ? nil : "next-day") },
+        records: { _ in .init(records: [], nextCursor: recordsHaveMore ? "next-record" : nil) })
+      #expect(result(page).hasMore)
+      #expect(!result(page).noMatches)
+      #expect(result(page).emptyMessage == nil)
+    }
     let empty = try await Batch.read(previous: nil, hasText: true,
       timeline: { _ in .init(days: [], nextCursor: nil) }, records: { _ in throw HubError(status: 502) })
     #expect(!result(empty).noMatches)

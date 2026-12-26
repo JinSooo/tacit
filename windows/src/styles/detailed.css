@@ -1,11 +1,11 @@
 /* Detailed timeline */
 .timeline.is-detailed {
   --time-column: round(calc(86px * var(--reading-scale)), 1px);
-  --row-axis: calc(var(--row-edge) + var(--time-column) + var(--axis-gutter) / 2);
+  --axis-gutter: round(calc(40px * var(--reading-scale)), 1px);
   width: calc(100% - clamp(40px, 7vw, 88px));
 }
 .timeline.is-detailed:lang(en) { --time-column: round(calc(128px * var(--reading-scale)), 1px); }
-.timeline.is-detailed .overview { max-width: 660px; }
+.timeline.is-detailed .overview { max-width: none; }
 .detailed-day { display: grid; gap: 24px; align-items: start; }
 .detailed-day.has-inspector { grid-template-columns: minmax(0, 1fr) clamp(300px, 34%, 360px); }
 /* Keep the breathing room at the end of the list inside the sticky inspector's
@@ -25,8 +25,7 @@
   color: var(--muted); font-size: var(--caption); line-height: 16px; padding: 0;
   text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.lane-labels button:hover { background: var(--fill); }
-.lane-labels button[data-dimmed="true"] { color: var(--faint); }
+.lane-labels button:hover { color: var(--ink); background: var(--fill); }
 .lane-labels button[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
 .lane-plot { --tick-half: 26px; position: relative; min-width: 0; }
 .lane-plot:lang(zh) { --tick-half: 15px; }
@@ -46,7 +45,7 @@
   color: var(--ink); font-size: var(--caption); pointer-events: auto;
 }
 .lane-chapters button::before {
-  content: ""; position: absolute; inset: 0 .5px; border-radius: var(--control); background: var(--selected);
+  content: ""; position: absolute; inset: 0 .5px; border-radius: var(--control); background: var(--button-hover);
 }
 .lane-chapters button[data-compact="true"]::before { inset-block: 8px; background: color-mix(in srgb, var(--ink) 16%, transparent); }
 .lane-chapters button[aria-pressed="true"]::before { background: color-mix(in srgb, var(--accent) 30%, transparent); }
@@ -79,8 +78,10 @@
   padding: 8px var(--row-edge);
   color: var(--ink);
 }
-.history-block .record-row::before { content: ""; position: absolute; inset: 0 auto 0 var(--row-axis); width: 1px; background: var(--line); pointer-events: none; }
-.history-block .record-row, .search-record { width: 100%; margin-inline-start: 0; }
+.history-block .record-row { width: 100%; margin-inline-start: 0; }
+/* Hours use paint containment, so an outer ring would be cut off on both sides. */
+.history-block .record-row:focus-visible { outline-offset: -2px; }
+.history-hour h2, .history-time { font-family: var(--numerals); font-variant-numeric: tabular-nums lining-nums; }
 .history-time { padding-top: 2px; text-align: end; white-space: nowrap; color: var(--muted); font-size: var(--caption); }
 .history-marker { z-index: 0; display: grid; place-items: center; justify-self: center; min-height: 22px; }
 .history-row-meta { display: flex; flex-wrap: wrap; justify-content: end; gap: 2px 12px; padding: 2px 0 0 8px; font-size: var(--caption); color: var(--muted); }
@@ -107,7 +108,8 @@
 .history-members { padding: 0; margin: 0; list-style: none; }
 .history-members .record-row { padding-block: 4px; color: var(--muted); }
 .history-members .record-caption strong { font-weight: 400; }
-.history-block .record-row[aria-current] { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.history-block .record-row[aria-current] { background: var(--selected); }
+.history-block .record-row[aria-current] .history-time { color: var(--accent); }
 .timeline.is-detailed { container: detailed-timeline / inline-size; }
 @container detailed-timeline (max-width: 720px) {
   .detailed-day.has-inspector { grid-template-columns: minmax(0, 1fr); }
@@ -115,7 +117,6 @@
 }
 @container (max-width: 460px) {
   .history-block .record-row { grid-template-columns: min(var(--time-column), 35%) 34px minmax(0, 1fr); }
-  .history-block .record-row::before { display: none; }
   .history-time { overflow: hidden; text-overflow: ellipsis; }
   .history-row-meta { grid-column: 3; justify-content: start; padding-inline-start: 0; }
   .history-count-space { display: none; }

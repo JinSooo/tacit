@@ -52,7 +52,11 @@ impl Quality {
         model
             .files
             .iter()
-            .all(|f| std::fs::metadata(dir.join(&f.file)).is_ok_and(|m| m.is_file() && m.len() == f.bytes))
+            .all(|f| {
+                std::fs::metadata(dir.join(&f.file)).is_ok_and(|m| {
+                    m.is_file() && f.accepts(m.len())
+                })
+            })
             .then_some(dir)
     }
 }
@@ -61,6 +65,18 @@ impl Quality {
 pub(crate) struct ModelFile {
     pub file: String,
     pub bytes: u64,
+    compact: Option<CompactWeights>,
+}
+
+#[derive(Deserialize)]
+struct CompactWeights {
+    bytes: u64,
+}
+
+impl ModelFile {
+    fn accepts(&self, bytes: u64) -> bool {
+        bytes == self.bytes || self.compact.as_ref().is_some_and(|compact| bytes == compact.bytes)
+    }
 }
 
 #[derive(Deserialize)]
@@ -382,6 +398,10 @@ mod tests {
     #[test]
     fn quality_and_sentence_hints_match_the_shared_fixtures() {
         let fixture: Value = serde_json::from_str(include_str!("../../../../schema/fixtures/transcription-quality.json")).unwrap();
+        let weights = Quality::Precise.model().unwrap().files.iter().find(|f| f.file == "model.safetensors").unwrap();
+        for row in fixture["preciseWeights"].as_array().unwrap() {
+            assert_eq!(weights.accepts(row["bytes"].as_u64().unwrap()), row["accepted"].as_bool().unwrap());
+        }
         let strings = |value: &Value| serde_json::from_value::<Vec<String>>(value.clone()).unwrap();
         for row in fixture["choices"].as_array().unwrap() {
             let settings = Settings {

@@ -10,8 +10,11 @@ import { projectWords } from "./words";
 
 interface DecisionLocation { thread: string; fact: string; lang: Lang }
 
-export function DecisionHistoryDisclosure({ thread, fact, lang, historyIds }: DecisionLocation & { historyIds: string[] }) {
-  const [expanded, setExpanded] = useState(false);
+export function DecisionHistoryDisclosure({ thread, fact, lang, historyIds, revealPrevious = false }: DecisionLocation & {
+  historyIds: string[]; revealPrevious?: boolean;
+}) {
+  const [choice, setExpanded] = useState<boolean>();
+  const expanded = choice ?? revealPrevious;
   const [withdrawn, setWithdrawn] = useState<string[]>();
   if (withdrawn === historyIds) return null;
   return <div className="decision-history">

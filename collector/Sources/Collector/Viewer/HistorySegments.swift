@@ -53,7 +53,6 @@ import CollectorCore
 /// 列表里的一段活动：事项名作标题，下面是在做什么和涉及的应用。
 struct SegmentRow: View {
   @Environment(\.readingScale) private var readingScale
-  @Environment(\.viewerAccent) private var accent
   let block: SegmentBlock
   /// 段里对话的总结标题，没提炼的段用它说明在聊什么。
   var conversation: String? = nil
@@ -70,7 +69,7 @@ struct SegmentRow: View {
     Button(action: action) {
       HStack(alignment: .top, spacing: HistoryLayout.rowGap) {
         Text(SegmentText.time(segment))
-          .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit()
+          .font(.clock(TextSize.scaled(TextSize.meta, readingScale)))
           .foregroundStyle(Palette.muted)
           .frame(width: RecordRow.timeWidth(readingScale), alignment: .trailing)
           .lineLimit(1)
@@ -121,15 +120,7 @@ struct SegmentRow: View {
       }
       .padding(.vertical, 8)
       .padding(.horizontal, 8)
-      .background(alignment: .leading) {
-        let markerCenter = (HistoryLayout.markerWidth(readingScale) - 1) / 2
-        Rectangle().fill(Palette.hairline).frame(width: 1)
-          .padding(.leading, TimelineReadingLayout.edge + RecordRow.timeWidth(readingScale) + HistoryLayout.rowGap + markerCenter)
-      }
-      .background {
-        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-          .fill(selected ? accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
-      }
+      .background { ReadingRowBackground(selected: selected, hovering: hovering) }
       .animation(Motion.quick, value: selected)
       .contentShape(Rectangle())
     }
@@ -409,7 +400,6 @@ struct SegmentChat: View {
 /// 连续几段零碎活动折成的一行：列出涉及的应用，点开再逐段显示。
 struct MinorSegmentsRow: View {
   @Environment(\.readingScale) private var readingScale
-  @Environment(\.viewerAccent) private var accent
   let blocks: [SegmentBlock]
   let expanded: Bool
   var selected = false
@@ -439,7 +429,7 @@ struct MinorSegmentsRow: View {
     Button(action: action) {
       HStack(alignment: .center, spacing: HistoryLayout.rowGap) {
         Text(span)
-          .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit()
+          .font(.clock(TextSize.scaled(TextSize.meta, readingScale)))
           .foregroundStyle(Palette.muted)
           .frame(width: RecordRow.timeWidth(readingScale), alignment: .trailing)
           .lineLimit(1)
@@ -468,10 +458,7 @@ struct MinorSegmentsRow: View {
       }
       .padding(.vertical, 8)
       .padding(.horizontal, 8)
-      .background {
-        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-          .fill(selected ? accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
-      }
+      .background { ReadingRowBackground(selected: selected, hovering: hovering) }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)

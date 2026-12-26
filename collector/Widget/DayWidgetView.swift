@@ -5,13 +5,13 @@ struct DayWidgetView: View {
   let family: WidgetFamily
   let date: Date
   let snapshot: WidgetSnapshot
-  /// 主程序选的主题色；文档示意图用默认的铜绿。
+  /// 主程序选的主题色，默认群青。
   var accent = Palette.accent
 
   private var large: Bool { family == .systemLarge }
   private var language: AppLanguage { snapshot.resolvedLanguage }
-  private var timeWidth: CGFloat { language == .zh ? 36 : 64 }
-  private let columnSpacing: CGFloat = 8
+  private var timeWidth: CGFloat { language == .zh ? 38 : 66 }
+  private let columnSpacing: CGFloat = 12
 
   var body: some View {
     content
@@ -38,7 +38,8 @@ struct DayWidgetView: View {
     VStack(alignment: .leading, spacing: large ? 12 : 8) {
       VStack(alignment: .leading, spacing: 4) {
         Text(L10n.dayHeader(date, lang: language))
-          .font(.system(size: TextSize.title, weight: .semibold, design: .serif))
+          .font(language == .zh ? .custom("Songti SC", size: large ? 21 : 18).weight(.semibold)
+                                : .system(size: large ? 21 : 18, weight: .medium, design: .serif))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
           .accessibilityAddTraits(.isHeader)
@@ -58,7 +59,7 @@ struct DayWidgetView: View {
         let segments = snapshot.segments.prefix(recentCount)
         VStack(alignment: .leading, spacing: 0) {
           ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
-            recentRow(segment, index: index, last: index == segments.count - 1)
+            recentRow(segment, latest: index == 0)
           }
         }
       } else if snapshot.summary == nil {
@@ -75,45 +76,25 @@ struct DayWidgetView: View {
     let start = clock(range.lowerBound)
     let crossesMidnight = !Calendar.current.isDate(date, inSameDayAs: range.upperBound)
     let end = crossesMidnight && language == .zh ? "24:00" : clock(range.upperBound)
-    return VStack(spacing: 4) {
-      Canvas { context, size in
-        let span = range.upperBound.timeIntervalSince(range.lowerBound)
-        guard span > 0 else { return }
-        for segment in snapshot.segments where segment.end > segment.start {
-          let x = segment.start.timeIntervalSince(range.lowerBound) / span * size.width
-          let width = segment.end.timeIntervalSince(segment.start) / span * size.width
-          // 两端各让出一点，首尾相接的活动也看得出分界。
-          let inset = min(1, width / 4)
-          let rect = CGRect(x: x + inset, y: 0, width: width - 2 * inset, height: size.height)
-          context.fill(Capsule().path(in: rect), with: .color(accent))
-        }
-      }
-      .frame(height: 6)
-      .background(Palette.fill)
-      .clipShape(Capsule())
-      .accessibilityHidden(true)
-
-      HStack {
-        Text(start)
-        Spacer()
-        Text(end)
-      }
-      .font(.system(size: TextSize.caption).monospacedDigit())
-      .foregroundStyle(Palette.muted)
+    return HStack(spacing: 8) {
+      Text(start).fixedSize()
+      ActivityEngraving(range: range, intervals: snapshot.activityIntervals, accent: accent)
+        .frame(height: large ? 24 : 16)
+      Text(end).fixedSize()
     }
+    .font(.system(size: TextSize.caption, design: .serif).monospacedDigit())
+    .foregroundStyle(Palette.muted)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(L10n.text(zh: "当天活动时段", en: "Activity today", lang: language))
     .accessibilityValue(L10n.text(zh: "\(start) 至 \(end)", en: "\(start) to \(end)", lang: language))
   }
 
-  private func recentRow(_ segment: WidgetSnapshot.Segment, index: Int, last: Bool) -> some View {
-    let verticalInset: CGFloat = 4
-    return HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
+  private func recentRow(_ segment: WidgetSnapshot.Segment, latest: Bool) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
       Text(clock(segment.start))
-        .font(.system(size: TextSize.caption).monospacedDigit())
-        .foregroundStyle(Palette.muted)
+        .font(.system(size: TextSize.caption, weight: latest ? .semibold : .regular, design: .serif).monospacedDigit())
+        .foregroundStyle(latest ? accent : Palette.muted)
         .frame(width: timeWidth, alignment: .leading)
-      Color.clear.frame(width: 8, height: 0).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
         Text(segment.title)
           .font(.system(size: TextSize.body, weight: .medium))
@@ -128,30 +109,7 @@ struct DayWidgetView: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
     }
-    .padding(.vertical, verticalInset)
-    .background {
-      Canvas { context, size in
-        let x = timeWidth + columnSpacing + 4
-        let y = verticalInset + 8
-        let top = index == 0 ? y + 4 : 0
-        let bottom = last ? y : size.height
-        if bottom > top {
-          let rail = CGRect(x: x - 0.5, y: top, width: 1, height: bottom - top)
-          context.fill(Path(rail), with: .color(Palette.muted.opacity(0.32)))
-        }
-        if index == 0 {
-          let ring = CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)
-          context.stroke(Path(ellipseIn: ring), with: .color(accent), lineWidth: 1.5)
-          let core = CGRect(x: x - 1, y: y - 1, width: 2, height: 2)
-          context.fill(Path(ellipseIn: core), with: .color(Palette.dynamic(0xB8B0A5, 0xF2EFEA)))
-        } else {
-          let dot = CGRect(x: x - 2, y: y - 2, width: 4, height: 4)
-          let tone = Palette.dynamic(0x6E6860, 0xF2EFEA).opacity(0.86 - Double(index - 1) * 0.16)
-          context.fill(Path(ellipseIn: dot), with: .color(tone))
-        }
-      }
-      .accessibilityHidden(true)
-    }
+    .padding(.vertical, large ? 4 : 2)
     .accessibilityElement(children: .combine)
   }
 

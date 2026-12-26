@@ -171,6 +171,7 @@ public struct ProjectionApplyResult: Equatable, Sendable {
   public let deletedCount: Int
   public let goneRecordIDs: [String]
   public let invalidatedWidget: Bool
+  var needsHistoryReplay = false
 
   public init(
     wasReset: Bool,
@@ -694,6 +695,7 @@ public final class ProjectionCache: @unchecked Sendable {
   public func applyInvalidate(
     epoch: Int64,
     items: [ProjectionInvalidateItem],
+    through: Int64? = nil,
     now: Date? = nil
   ) throws -> ProjectionApplyResult {
     try lock.withLock {
@@ -715,16 +717,21 @@ public final class ProjectionCache: @unchecked Sendable {
       var deletedCount = 0
       var goneIDs: [String] = []
       var shouldInvalidateWidget = false
+      let caughtUp = epoch > 0 && current.epoch == epoch && (through.map { $0 > 0 && $0 <= current.seq } ?? false)
       try transactionLocked(handle) {
         for item in items {
           if let entityKind = item.kind.entityKind {
+            if caughtUp { continue }
             deletedCount += try deleteEntityLocked(handle, kind: entityKind, id: item.id)
             if entityKind == .day && todayKeys.contains(item.id) || entityKind == .now {
               shouldInvalidateWidget = true
             }
           } else {
-            try discardRecordLocked(handle, id: item.id)
+            // A pull can discard an old version and install its correction in one transaction.
+            // A duplicate notice still invalidates open reads, never that replacement.
             goneIDs.append(item.id)
+            if caughtUp, try hasFormalRecordLocked(handle, id: item.id, withdrawnOnly: true) { continue }
+            try discardRecordLocked(handle, id: item.id, noticeThrough: caughtUp ? nil : through)
           }
         }
       }
@@ -1014,6 +1021,9 @@ public final class ProjectionCache: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS desktop_withdrawn(id TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS desktop_history(id TEXT PRIMARY KEY, version TEXT NOT NULL, payload BLOB NOT NULL);
         CREATE INDEX IF NOT EXISTS desktop_by_version ON desktop_history(version);
+        CREATE TABLE IF NOT EXISTS desktop_revisions(id TEXT PRIMARY KEY, version TEXT NOT NULL, since INTEGER NOT NULL, pending INTEGER) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS revision_version ON desktop_revisions(version);
+        CREATE INDEX IF NOT EXISTS revision_pending ON desktop_revisions(pending) WHERE pending IS NOT NULL;
         CREATE TABLE IF NOT EXISTS projection_entities (
           kind TEXT NOT NULL CHECK(kind IN ('day','project','thread','project_context','now')),
           entity_id TEXT NOT NULL,
@@ -1103,6 +1113,7 @@ public final class ProjectionCache: @unchecked Sendable {
     var deletedCount = 0
     var goneIDs: [String] = []
     var shouldInvalidateWidget = false
+    var replay = false
 
     try transactionLocked(handle) {
       for change in changes {
@@ -1153,6 +1164,7 @@ public final class ProjectionCache: @unchecked Sendable {
       }
       if revokeHistory { goneIDs += try removeHistoryLocked(handle) }
       else if let history { goneIDs += try saveHistoryLocked(handle, history: history, key: key) }
+      if !revokeHistory { replay = try recheckRevisionsLocked(handle, through: cursorSeq) }
       try writeMetaLocked(handle, key: "epoch", value: String(epoch))
       try writeMetaLocked(handle, key: "seq", value: String(cursorSeq))
       if let serverTime {
@@ -1164,7 +1176,7 @@ public final class ProjectionCache: @unchecked Sendable {
     }
 
     let widgetRemoved = shouldInvalidateWidget ? removeWidgetSnapshotLocked() : false
-    return ProjectionApplyResult(
+    var applied = ProjectionApplyResult(
       wasReset: false,
       cursor: ProjectionCursor(epoch: epoch, seq: cursorSeq),
       upsertedCount: upsertedCount,
@@ -1172,6 +1184,8 @@ public final class ProjectionCache: @unchecked Sendable {
       goneRecordIDs: goneIDs,
       invalidatedWidget: widgetRemoved
     )
+    applied.needsHistoryReplay = replay
+    return applied
   }
 
   private func clearAllEntitiesLocked(_ handle: OpaquePointer, newEpoch: Int64, hubID: String?) throws {
@@ -1425,12 +1439,26 @@ extension ProjectionCache {
     }
   }
 
-  private func discardRecordLocked(_ db: OpaquePointer, id: String) throws {
+  private func discardRecordLocked(_ db: OpaquePointer, id: String, noticeThrough: Int64? = nil) throws {
     var stmt: OpaquePointer?
+    // A single urgent notice can mix an old correction and a new deletion.
+    // Remove text immediately. Remember only where a direct, authorized pull
+    // can recheck it. A fresh record_gone in that pull cancels the recheck.
+    let track: String
+    if let noticeThrough, noticeThrough > 0 {
+      track = """
+        INSERT INTO desktop_revisions(id,version,since,pending)
+        SELECT id,version,0,\(noticeThrough) FROM desktop_history
+        WHERE (id=?1 OR version=?1) AND EXISTS(SELECT 1 FROM desktop_withdrawn WHERE id=?1)
+        ON CONFLICT(id) DO UPDATE SET pending=excluded.pending
+        """
+    } else {
+      track = "DELETE FROM desktop_revisions WHERE id=?1 OR version=?1"
+    }
     // An accepted upload may still be in the outbox if its receipt was lost.
     // Hide it across a restart without consuming the writer's queue.
     _ = try hideSyncLocked(db, ids: [id])
-    for sql in ["INSERT OR IGNORE INTO desktop_withdrawn(id) VALUES(?1)",
+    for sql in [track, "INSERT OR IGNORE INTO desktop_withdrawn(id) VALUES(?1)",
                 "INSERT OR IGNORE INTO desktop_withdrawn SELECT id FROM desktop_history WHERE version=?1",
                 "DELETE FROM desktop_history WHERE id=?1 OR version=?1"] {
       try check(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), handle: db)
@@ -1440,11 +1468,32 @@ extension ProjectionCache {
     }
   }
 
+  // The projection cursor remains monotonic. Only replay the history range
+  // if the corresponding withdrawal was missing from the authoritative feed.
+  private func recheckRevisionsLocked(_ db: OpaquePointer, through: Int64) throws -> Bool {
+    let sql = "SELECT MIN(since) FROM desktop_revisions WHERE pending <= \(through)"
+    var stmt: OpaquePointer?
+    try check(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), handle: db)
+    let since: Int64
+    do {
+      defer { sqlite3_finalize(stmt) }
+      let step = sqlite3_step(stmt)
+      guard step == SQLITE_ROW else { throw sqliteError(step, handle: db) }
+      guard sqlite3_column_type(stmt, 0) != SQLITE_NULL else { return false }
+      since = sqlite3_column_int64(stmt, 0)
+    }
+    try execLocked(db, "DELETE FROM desktop_revisions WHERE pending <= \(through)")
+    let current = Int64(try readMetaLocked(db, key: "history_seq") ?? "") ?? 0
+    try writeMetaLocked(db, key: "history_seq", value: String(min(current, since)))
+    try writeMetaLocked(db, key: "history_cursor", value: "")
+    return true
+  }
+
   @discardableResult
   private func removeHistoryLocked(_ db: OpaquePointer) throws -> [String] {
     syncFence &+= 1
     let removed = try blockSyncLocked(db)
-    try execLocked(db, "DELETE FROM desktop_history; DELETE FROM desktop_withdrawn; DELETE FROM projection_meta WHERE k IN ('history_cursor','history_seq');")
+    try execLocked(db, "DELETE FROM desktop_history; DELETE FROM desktop_withdrawn; DELETE FROM desktop_revisions; DELETE FROM projection_meta WHERE k IN ('history_cursor','history_seq');")
     return removed
   }
 
@@ -1455,16 +1504,31 @@ extension ProjectionCache {
     defer { sqlite3_finalize(stmt) }
     let encoder = JSONEncoder()
     var formalIDs = Set<String>()
+    let since = Int64(try readMetaLocked(db, key: "history_seq") ?? "") ?? 0
     for row in history.records {
       guard let clean = DesktopHistory.visible(row), let id = clean["id"]?.stringValue else { continue }
       formalIDs.insert(id)
       let encrypted = try ProjectionCacheCrypto.seal(encoder.encode(clean), aad: Data("desktop:\(id)".utf8), using: key)
       sqlite3_reset(stmt)
       try bindText(stmt, index: 1, value: id, handle: db)
-      try bindText(stmt, index: 2, value: clean["version_id"]?.stringValue ?? id, handle: db)
+      let version = clean["version_id"]?.stringValue ?? id
+      try bindText(stmt, index: 2, value: version, handle: db)
       try bindBlob(stmt, index: 3, data: encrypted, handle: db)
       let step = sqlite3_step(stmt)
       guard step == SQLITE_DONE else { throw sqliteError(step, handle: db) }
+      if version != id {
+        var anchor: OpaquePointer?
+        let insert = """
+          INSERT OR REPLACE INTO desktop_revisions(id,version,since)
+          SELECT ?1,?2,?3 WHERE EXISTS(SELECT 1 FROM desktop_withdrawn WHERE id=?1 OR id=?2)
+          """
+        try check(sqlite3_prepare_v2(db, insert, -1, &anchor, nil), handle: db)
+        defer { sqlite3_finalize(anchor) }
+        try bindText(anchor, index: 1, value: id, handle: db)
+        try bindText(anchor, index: 2, value: version, handle: db)
+        try check(sqlite3_bind_int64(anchor, 3, since), handle: db)
+        guard sqlite3_step(anchor) == SQLITE_DONE else { throw sqliteError(sqlite3_errcode(db), handle: db) }
+      }
     }
     let replaced = try hideSyncLocked(db, ids: formalIDs)
     try writeMetaLocked(db, key: "history_cursor", value: history.next ?? "")
@@ -1656,7 +1720,7 @@ extension ProjectionCache {
         state.copies[key]?.purged = true
       }
       try transactionLocked(db) {
-        try execLocked(db, "DELETE FROM projection_entities; DELETE FROM desktop_history; DELETE FROM desktop_withdrawn; DELETE FROM projection_meta;")
+        try execLocked(db, "DELETE FROM projection_entities; DELETE FROM desktop_history; DELETE FROM desktop_withdrawn; DELETE FROM desktop_revisions; DELETE FROM projection_meta;")
         try saveSyncLocked(db, state)
       }
       try execLocked(db, "PRAGMA incremental_vacuum;")
@@ -1697,9 +1761,11 @@ extension ProjectionCache {
     return (try? JSONEncoder().encode(row).count) ?? SyncText.cacheByteLimit
   }
 
-  private func hasFormalRecordLocked(_ db: OpaquePointer, id: String) throws -> Bool {
+  private func hasFormalRecordLocked(_ db: OpaquePointer, id: String, withdrawnOnly: Bool = false) throws -> Bool {
     var stmt: OpaquePointer?
-    let sql = "SELECT 1 FROM desktop_history WHERE id=?1 UNION ALL SELECT 1 FROM desktop_withdrawn WHERE id=?1 LIMIT 1"
+    let sql = withdrawnOnly
+      ? "SELECT 1 FROM desktop_withdrawn WHERE id=?1"
+      : "SELECT 1 FROM desktop_history WHERE id=?1 UNION ALL SELECT 1 FROM desktop_withdrawn WHERE id=?1 LIMIT 1"
     try check(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), handle: db)
     defer { sqlite3_finalize(stmt) }
     try bindText(stmt, index: 1, value: id, handle: db)

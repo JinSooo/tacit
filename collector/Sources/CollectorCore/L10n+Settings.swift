@@ -197,7 +197,7 @@ public extension L10n {
     public static var openModelSettings: String { L10n.text(zh: "模型设置…", en: "Model settings…") }
     public static var connectAIToolsMeanwhile: String { L10n.text(zh: "先连上 AI 工具…", en: "Connect AI tools…") }
     public static var connectEllipsis: String { L10n.text(zh: "连接…", en: "Connect…") }
-    public static var firstSummaryNote: String { L10n.text(zh: "第一次整理会在 15 分钟内完成。", en: "The first summary will be ready within 15 minutes.") }
+    public static var firstSummaryNote: String { L10n.text(zh: "等待首次整理。已保存的原文可以先搜索、回看。", en: "You can search and read saved records while you wait for the first summary.") }
 
     // MARK: - Diagnostics
 
@@ -829,8 +829,8 @@ public extension L10n {
     public static var preparingBackend: String { L10n.text(zh: "正在准备后台服务…", en: "Preparing the background service…") }
     public static var prepareAgain: String { L10n.text(zh: "重新准备", en: "Prepare again") }
     public static var summariesNotConfigured: String {
-      L10n.text(zh: "尚未设置整理方式，可连接受支持的账号或填写模型服务信息，原始记录仍可查看。",
-                en: "Summaries still need a supported account or model service details, and you can already view the original records.")
+      L10n.text(zh: "可以先在时间线补写一条记录，再搜索刚写的内容。要自动整理，请连接账号或设置模型服务。",
+                en: "Try adding a note on the timeline and searching for it. To get summaries, connect an account or set up a model service.")
     }
     public static var offlinePortSaveFailed: String {
       L10n.text(zh: "端口没能保存，请检查数据文件夹的访问权限。",

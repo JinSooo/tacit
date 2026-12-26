@@ -13,37 +13,14 @@ struct DayActivityStrip: View {
     let all = TimelineActivity.union(intervals + lightIntervals)
     if let first = all.first, let last = all.last {
       let start = first.start, end = last.end
-      HStack(spacing: 8) {
+      HStack(spacing: 12) {
         Text(ReviewTime.clock(start, on: day))
-        Canvas { context, size in
-          let duration = end.timeIntervalSince(start)
-          guard duration > 0 else { return }
-          func position(_ date: Date) -> CGFloat {
-            size.width * date.timeIntervalSince(start) / duration
-          }
-          let center = size.height / 2
-          context.fill(Path(CGRect(x: 0, y: center, width: size.width, height: 1)), with: .color(Palette.hairline))
-          let calendar = Calendar.current
-          var tick = calendar.dateInterval(of: .hour, for: start)?.end ?? end
-          while tick < end {
-            context.fill(Path(CGRect(x: position(tick), y: center - 3, width: 1, height: 7)), with: .color(Palette.hairline))
-            tick = tick.addingTimeInterval(3600)
-          }
-          for (list, color) in [(lightIntervals, accent.opacity(0.3)), (intervals, accent)] {
-            for interval in list {
-              let left = position(interval.start), width = position(interval.end) - left
-              let inset = min(1, width / 4)
-              let bar = CGRect(x: left + inset, y: center - 2.5, width: width - 2 * inset, height: 5)
-              context.fill(Capsule().path(in: bar), with: .color(color))
-            }
-          }
-        }
-        .frame(height: 14)
+        ActivityEngraving(range: start...end, intervals: intervals, lightIntervals: lightIntervals, accent: accent)
+          .frame(height: 32)
         Text(ReviewTime.clock(end, on: day))
       }
-      .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)).monospacedDigit())
+      .font(.system(size: TextSize.scaled(TextSize.body, readingScale), design: .serif).monospacedDigit())
       .foregroundStyle(Palette.muted)
-      .padding(.vertical, 4)
       .accessibilityElement(children: .ignore)
       .accessibilityAddTraits(.isImage)
       .accessibilityLabel(L10n.confirmedActivityPeriods)

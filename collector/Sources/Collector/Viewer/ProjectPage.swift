@@ -34,7 +34,7 @@ struct ProjectPage: View {
 
   var body: some View {
     ScrollView {
-      VStack(alignment: .leading, spacing: 40) {
+      VStack(alignment: .leading, spacing: 32) {
         projectOverview
         evidenceLinks
         if nothingYet {
@@ -119,9 +119,10 @@ struct ProjectPage: View {
         }
         if let brief {
           // 与时间线当天概述同一样式：页首一句话是这一页的视觉锚点。
-          ReviewHeadline(text: brief, size: TextSize.title)
+          ReviewHeadline(text: brief, size: TextSize.overview)
             .foregroundStyle(Palette.ink)
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            .frame(maxWidth: TimelineReadingLayout.headlineWidth, alignment: .leading)
         }
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
@@ -376,13 +377,22 @@ private struct ProjectContextRow: View {
         // 和时间线的段同一种行：不画分隔线，指着时整行浅底，箭头只在指着或展开时出现（不出现时仍占位）。
         HStack(alignment: .firstTextBaseline, spacing: 0) {
           VStack(alignment: .leading, spacing: 8) {
-            Text(thread.title).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .medium)).foregroundStyle(Palette.ink)
+            let title = Text(thread.title)
+              .font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .medium)).foregroundStyle(Palette.ink)
             if let last = thread.last {
-              Text(thread.needsRegen?.value == true
+              let date = Text(thread.needsRegen?.value == true
                 ? L10n.text(zh: "最近有更新，摘要待整理", en: "Recent activity is not yet summarized")
                 : L10n.text(zh: "最近活动 · \(ViewerFormat.dayTitle(last))", en: "Last activity · \(ViewerFormat.dayTitle(last))"))
                 .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
-            }
+              ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                  title.fixedSize()
+                  Spacer(minLength: 16)
+                  date.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) { title; date }
+              }
+            } else { title }
             if let brief = thread.cardSummary {
               Text(brief).readingText()
             }
@@ -410,8 +420,7 @@ private struct ProjectContextRow: View {
         .multilineTextAlignment(.leading)
         .padding(.horizontal, TimelineReadingLayout.edge)
         .padding(.vertical, 16)
-        .background(hovering ? Palette.fill.opacity(0.7) : .clear,
-                    in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+        .background { ReadingRowBackground(selected: false, hovering: hovering) }
         .contentShape(Rectangle())
       }
       .buttonStyle(TimelineRowStyle())

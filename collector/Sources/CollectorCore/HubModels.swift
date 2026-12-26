@@ -158,6 +158,8 @@ public struct Evidence: Decodable, Identifiable, Hashable, Sendable {
   public let title: String
   public let tStart: String
   public let source: String?
+  public let sensitivity: String?
+  public let syncPreview: Bool?
   public var start: Date? { ViewerTime.parse(tStart) }
 }
 

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// 设计语言见 docs/ui.md：一个强调色（铜绿），暖灰，状态正常不上色，出问题才用胭脂。
+/// 主窗口、菜单栏面板和小组件共用同一张纸和同一组墨色。
 enum Palette {
   static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
     Color(nsColor: NSColor(name: nil) { a in
@@ -10,49 +10,55 @@ enum Palette {
     })
   }
 
-  static let accent = dynamic(0x3B7468, 0x7DB8A9)
-  static let onAccent = dynamic(0xFFFFFF, 0x181716)
+  static let accent = dynamic(0x415A68, 0xA4BAC3)
+  /// Sidebar selection is stationary. A word mark stays legible inside a selected or playing row.
+  static let sidebarSelection = dynamic(0xE2DED5, 0x393733)
+  static let searchMark = dynamic(0xF1DFB1, 0x624D2D)
+  static let onAccent = dynamic(0xFFFFFF, 0x1B1A19)
   /// 错误、缺权限、录音中：只染文字和小图标，不铺大面积底色。
   static let attention = dynamic(0x9D2933, 0xE58A8F)
-  static let readingBody = dynamic(0x45413C, 0xCCC7C0)
-  static let ink = dynamic(0x1C1B1A, 0xF2EFEA)
+  static let readingBody = dynamic(0x3D4143, 0xD5D1C9)
+  static let ink = dynamic(0x212629, 0xF0ECE3)
   /// 次要文字，对比度 ≥ 4.5。
-  static let muted = dynamic(0x6E6860, 0xA8A197)
+  static let muted = dynamic(0x615F59, 0xB3AEA5)
   /// 只用于图形和分隔，不用于文字。
-  static let faint = dynamic(0xA39D94, 0x5E5953)
-  static let paper = dynamic(0xFBFAF7, 0x181716)
-  static let paperRaised = dynamic(0xFFFFFF, 0x211F1D)
-  static let hairline = dynamic(0xE7E3DC, 0x2F2C29)
+  static let faint = dynamic(0x888680, 0x807D77)
+  static let paper = dynamic(0xFAF7F0, 0x1B1A19)
+  static let paperRaised = dynamic(0xFFFEFA, 0x252422)
+  static let hairline = dynamic(0xDFDCD3, 0x403D38)
   /// 时间轴轨道、输入框、悬停。
-  static let fill = dynamic(0xF1EEE8, 0x262422)
+  static let fill = dynamic(0xF0EDE5, 0x252422)
   // 来源、项目、事实类型不再各配一种颜色：时间轴每行写了来源名，项目和事实类型有文字和图标。
 }
 
 /// 用户选的主题色。桌面小组件也编译这份文件，按主程序发布的主题名上色。
 enum ViewerTheme: String {
-  case jade, blue, plum
+  case ultramarine, jade, blue, plum
 
-  init(preference: String?) { self = preference.flatMap(Self.init(rawValue:)) ?? .jade }
+  // 缺省值只在读取时生效。显式选过的铜绿和旧蓝色都保留原色。
+  init(preference: String?) { self = preference.flatMap(Self.init(rawValue:)) ?? .ultramarine }
 
   var accent: Color {
     switch self {
-    case .jade: Palette.accent
+    case .ultramarine: Palette.accent
+    case .jade: Palette.dynamic(0x3B7468, 0x7DB8A9)
     case .blue: Palette.dynamic(0x42658B, 0x91B2D8)
     case .plum: Palette.dynamic(0x80536E, 0xD0A1C0)
     }
   }
 
-  /// 主题色的淡底（Tacit 录的来源标记），和 Android 的 accentContainer 同值。
+  /// 当前选项、播放键和聚焦原话的浅底。
   var container: Color {
     switch self {
-    case .jade: Palette.dynamic(0xE5EFEB, 0x274F46)
-    case .blue: Palette.dynamic(0xE4ECF4, 0x304662)
+    case .ultramarine: Palette.dynamic(0xE4EAEB, 0x303B40)
+    case .jade: Palette.dynamic(0xE5EFEB, 0x21433D)
+    case .blue: Palette.dynamic(0xE4ECF4, 0x2B415D)
     case .plum: Palette.dynamic(0xF3E7EF, 0x543A4B)
     }
   }
 }
 
-/// 字号级别见 docs/ui.md 第 3 节，一页最多用 4 级。
+/// 设置和面板用 caption、body。阅读页的日期、导语和正文随用户字号一起缩放。
 enum TextSize {
   static let caption: CGFloat = 12
   /// 阅读页的时刻、日期旁的星期、出处和页脚。
@@ -61,8 +67,9 @@ enum TextSize {
   /// 阅读正文：段的描述、原文、对话。中文 15pt 配约 1.8 倍行高，一行约 40 字最好读。
   static let reading: CGFloat = 15
   static let title: CGFloat = 17
+  static let overview: CGFloat = 18
   static let heading: CGFloat = 22
-  static let display: CGFloat = 26
+  static let display: CGFloat = 34
 
   /// 行距：正文行高约 1.5，宋体摘要约 1.6（系统默认行高之外再加的部分）。
   static func lineSpacing(_ size: CGFloat) -> CGFloat { (size * 0.3).rounded() }
@@ -70,4 +77,62 @@ enum TextSize {
   /// 阅读正文的行距。系统字体的行高按西文算，只有字号的 1.2 倍左右，汉字借用苹方也不会撑高；
   /// 再加 0.5 倍，合起来约 1.75 倍，15pt 时两行基线相距约 26pt。
   static func readingLineSpacing(_ size: CGFloat = reading) -> CGFloat { (size * 0.5).rounded() }
+}
+
+/// 共享给主窗口、菜单栏和小组件。横坐标只由区间决定，刻痕的深浅和长短只表达版画肌理。
+struct ActivityEngraving: View {
+  let range: ClosedRange<Date>
+  let intervals: [DateInterval]
+  var lightIntervals: [DateInterval] = []
+  let accent: Color
+  @Environment(\.displayScale) private var scale
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  var body: some View {
+    Canvas { context, size in
+      let baseline = CGRect(x: 0, y: (size.height * Self.horizon * scale).rounded() / scale,
+                            width: size.width, height: 1 / scale)
+      context.fill(Path(baseline), with: .color(Palette.hairline))
+      for (spans, strength) in [(lightIntervals, 0.44), (intervals, 1.0)] where !spans.isEmpty {
+        var wash = Path(), ink = Path()
+        for span in spans {
+          Self.cuts(span, in: range, size: size, scale: scale) { outer, inner in
+            wash.addRect(outer)
+            ink.addRect(inner)
+          }
+        }
+        context.fill(wash, with: .color(accent.opacity(strength * (contrast == .increased ? 0.65 : 0.34))))
+        context.fill(ink, with: .color(accent.opacity(strength)))
+      }
+    }
+    .accessibilityHidden(true)
+  }
+
+  private static let horizon: CGFloat = 0.62
+
+  /// 每个区间单独排刀。短于一个步长也留一刀，笔画边缘不越过起止时刻。
+  static func cuts(_ span: DateInterval, in range: ClosedRange<Date>, size: CGSize, scale: CGFloat,
+                   draw: (CGRect, CGRect) -> Void) {
+    let duration = range.upperBound.timeIntervalSince(range.lowerBound)
+    guard duration > 0, size.width.isFinite, size.width > 0, size.height > 0, scale > 0 else { return }
+    let left = size.width * max(0, span.start.timeIntervalSince(range.lowerBound) / duration)
+    let right = size.width * min(1, span.end.timeIntervalSince(range.lowerBound) / duration)
+    guard right > left else { return }
+    let count = max(1, Int(((right - left) / 3).rounded()))
+    let step = (right - left) / CGFloat(count)
+    let center = size.height * horizon
+    for index in 0..<count {
+      let x = left + step * (CGFloat(index) + 0.5)
+      let width = min(step, scale >= 2 && index % 3 != 1 ? 1.5 : 1)
+      let origin = min(right - width, max(left, ((x - width / 2) * scale).rounded() / scale))
+      // 上沿连成缓坡，下沿只留薄墨。固定相位使同一版面重绘时纹理不变。
+      let taper = min(1, min((x - left) / 9, (right - x) / 15))
+      let ridge = 0.64 + 0.18 * sin(x * 0.075) + 0.11 * sin(x * 0.24) + 0.07 * cos(x * 0.83)
+      let top = center * (0.36 + taper * (ridge - 0.16) * 0.76)
+      let bottom = (size.height - center) * (0.25 + taper * (0.37 + 0.13 * sin(x * 0.16) + 0.12 * cos(x * 0.82)))
+      let core = 0.7 + 0.18 * sin(x * 0.46)
+      draw(CGRect(x: origin, y: center - top, width: width, height: top + bottom),
+           CGRect(x: origin, y: center - top * core, width: width, height: top * core + bottom * 0.44))
+    }
+  }
 }

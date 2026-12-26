@@ -729,6 +729,22 @@ test("renaming this computer leaves its role and pairing intact and reloads the 
   }
 });
 
+test("an incompatible phone explains its paused sync until the same pairing resumes", async () => {
+  const phone = devicesData.devices.find(device => device.platform === "android")!;
+  phone.update_required = true;
+  const view = await render(<SettingsDevices lang="zh" ready revision={0} />);
+  try {
+    await settle();
+    expect(view.container.textContent).toContain("同步已暂停，请更新手机上的 Tacit");
+    expect(view.container.textContent?.match(/上次连接/g)).toHaveLength(1);
+    delete phone.update_required;
+    await act(async () => { view.rerender(<SettingsDevices lang="zh" ready revision={1} />); });
+    await settle();
+    expect(view.container.textContent).not.toContain("同步已暂停");
+    expect(view.container.textContent?.match(/上次连接/g)).toHaveLength(2);
+  } finally { await view.unmount(); }
+});
+
 test("devices settings confirms admin demotion and generates a QR code for phone pairing", async () => {
   const view = await render(<SettingsDevices lang="en" ready revision={0} />);
   await settle();

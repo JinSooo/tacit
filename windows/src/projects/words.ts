@@ -42,6 +42,7 @@ export function projectWords(lang: Lang) {
     missingEvidence: l("找不到依据记录，可能已经删除", "Supporting records may have been deleted"),
     basedOn: (n: number) => l(`依据 ${number(n)} 条`, `Based on ${number(n)} ${n === 1 ? "record" : "records"}`),
     laterRecords: l("之后的原文", "Later records"),
+    moreRecords: (n: number) => l(`展开其余 ${number(n)} 条原文`, `Show ${number(n)} more ${n === 1 ? "record" : "records"}`),
     noLaterEvidence: l("未找到后续依据，无法确认是否完成", "No later evidence to confirm completion"),
     writtenByYou: l("你写的", "Written by you"),
     confidenceHelp: l("模型对这条推测有几成把握", "How certain the model is about this inference"),

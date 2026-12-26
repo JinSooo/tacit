@@ -1,10 +1,10 @@
 /* One record on a page of its own, or beside the day it belongs to. */
-.reading-column.record-page { width: min(100% - 64px, 680px); padding-block: 24px 28px; }
+.reading-column.record-page { padding-bottom: 32px; }
 .history-inspector { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 28px; }
 .record-page .history-inspector, .reading-record .history-inspector {
-  position: static; width: min(100%, 620px); max-height: none; padding: 0; border: 0; overflow: visible;
+  position: static; width: 100%; max-height: none; padding: 0; border: 0; overflow: visible;
 }
-.reading-record .history-inspector { width: min(100%, 680px); margin-inline: auto; }
+.reading-record .history-inspector { max-width: 720px; margin-inline: auto; }
 .history-inspector:has(> .conversation) { gap: 20px; }
 .inspector-back { justify-self: start; max-width: 100%; margin-block-end: -16px; padding-inline: 0; text-align: start; }
 .record-header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }

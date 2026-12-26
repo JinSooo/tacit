@@ -213,7 +213,7 @@ enum ViewerEntry {
 }
 
 enum Route: Hashable {
-  case thread(String)
+  case thread(String, anchor: DecisionAnchor? = nil)
   case project(String)
   case threadStory(String)
   case reviewRecord(String)
@@ -231,6 +231,7 @@ enum ViewerStack: Hashable {
 struct RecordSearchFocus: Hashable {
   let version: String
   let query: String
+  var project: String? = nil
   var participantLine: Int? = nil
   var citation: CitationFocus? = nil
 }

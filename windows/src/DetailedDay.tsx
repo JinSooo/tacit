@@ -14,6 +14,7 @@ import { useDeviceNames } from "./deviceNames";
 import type { Lang } from "./i18n";
 import type { LocatedItem } from "./localTimeline";
 import { RecordInspector } from "./record/RecordInspector";
+import type { DecisionAnchor } from "./projects/decisionEvidence";
 import { noteDiagnosticButton } from "./report/actions";
 import { FilterMenu } from "./timeline/DayHeader";
 import { listedText, matchesDevice } from "./timeline/rows";
@@ -31,6 +32,7 @@ interface Props {
   onFilterChange?: (filtered: boolean) => void;
   device?: string; setDevice: (device?: string) => void; namesAvailable?: boolean;
   reviewed?: LocatedItem[]; drafts?: LocatedItem[]; openTask?: (id: string) => void; openProject?: (id: string) => void;
+  openTaskDetail?: (id: string, anchor: DecisionAnchor) => void;
 }
 
 const none: LocatedItem[] = [];
@@ -68,7 +70,7 @@ function recenterIfClipped(row: HTMLElement): (() => void) | undefined {
 }
 
 export function DetailedDay({ onFilterChange, day, lang, chapters, omitted, focusRecord, searchFocus, changed, header, revision = 0,
-  device, setDevice, namesAvailable = false, reviewed = none, drafts = none, openTask, openProject }: Props) {
+  device, setDevice, namesAvailable = false, reviewed = none, drafts = none, openTask, openTaskDetail, openProject }: Props) {
   const t = words(lang), timeline = timelineWords(lang), copy = dayWords(lang);
   const front = useContext(FrontPage);
   const page = useRef<HTMLDivElement>(null);
@@ -310,7 +312,7 @@ export function DetailedDay({ onFilterChange, day, lang, chapters, omitted, focu
         setDeleted(ids => new Set([...ids, id]));
         closeInspector();
         changed();
-      }} search={selection.search}
+      }} search={selection.search} openTask={openTask} openTaskDetail={openTaskDetail}
       reading={reading} toggleReading={() => setReading(value => !value)}
       back={selectedBlock && selectedBlock.records.length > 1 ? { title: selectedBlock.title, select: () => choose({ kind: "segment", id: selectedBlock.id }) } : undefined} />
       : selectedBlock && <SegmentInspector block={selectedBlock} reviewed={reviewed} lang={lang} close={closeInspector} openTask={openTask} openProject={openProject} />}

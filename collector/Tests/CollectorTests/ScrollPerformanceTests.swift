@@ -49,6 +49,26 @@ import Testing
   #expect(lit, "滚轮安静一会儿后照常点亮")
 }
 
+@MainActor @Test func scrollExpiryUsesTheLastEventEvenWithoutAMainActorTurn() {
+  var instant = ContinuousClock.now
+  let center = NotificationCenter()
+  let live = LiveScroll(center: center, now: { instant })
+  let scroll = NSScrollView()
+  center.post(name: NSScrollView.willStartLiveScrollNotification, object: scroll)
+  instant += .milliseconds(999)
+  #expect(live.active)
+  // The view was replaced without an end notification.
+  instant += .milliseconds(1)
+  #expect(!live.active)
+  for _ in 0..<10 {
+    center.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+    instant += .milliseconds(149)
+    #expect(live.active)
+  }
+  instant += .milliseconds(1)
+  #expect(!live.active)
+}
+
 /// 谈话原文也会在滚动时掉帧：光标停在哪一句原来记在整场共用的播放对象里，每一句都读它，
 /// 光标换一句，铺开的几十句全部重算（420 句的谈话滚 6 秒重算约 6500 次）。现在每句自己记（TurnHover）。
 @MainActor @Test func transcriptHoverIsNotSharedAcrossTurns() {

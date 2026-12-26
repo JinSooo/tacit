@@ -19,7 +19,7 @@ export function bounds(filter: SearchFilter) {
 }
 
 export function independentFailure(error: unknown) {
-  return error instanceof RequestError && ([500, 502, 503, 504].includes(error.status) || error.reason === "timed_out");
+  return error instanceof RequestError && ([500, 502, 503, 504].includes(error.status) || error.status === 0 && error.reason === "timed_out");
 }
 
 async function timelinePage(q: string, filter: SearchFilter, signal: AbortSignal, cursor?: string | null): Promise<TimelinePage> {
@@ -60,10 +60,10 @@ export async function projectMembers<T extends { t_start: string; corrects?: str
   return rows.filter(row => members.has(recordID(row)));
 }
 
-async function recordPage(q: string, filter: SearchFilter, signal: AbortSignal, cursor?: string | null): Promise<RecordPage<SearchHit>> {
+async function recordPage(q: string, filter: SearchFilter, signal: AbortSignal, cursor: string | null | undefined, preferLive: boolean): Promise<RecordPage<SearchHit>> {
   let offline = false;
   do {
-    const page = await api.searchRecords(q, cursor, filter.days || filter.source ? bounds(filter) : undefined);
+    const page = await api.searchRecords(q, cursor, filter.days || filter.source ? bounds(filter) : undefined, preferLive);
     signal.throwIfAborted();
     offline ||= !!page.offline;
     const rows = await projectMembers(page.records, filter.project, row => row.corrects ?? row.id, signal);
@@ -87,18 +87,19 @@ async function optionalPage<T>(part: SearchPart, read?: () => Promise<T>) {
   if (!read) return {};
   try { return { page: await read() }; }
   catch (error) {
-    if (!independentFailure(error)) throw error;
+    if (!independentFailure(error) && !(part === "timeline" && error instanceof RequestError
+      && error.status === 0 && error.reason === "background_unavailable")) throw error;
     return { part, error };
   }
 }
 
 export async function searchBatch(q: string, filter: SearchFilter, signal: AbortSignal, previous?: SearchResults,
-  onSyncMatch?: (result: SearchResults) => void): Promise<SearchResults> {
+  options: { preferLive?: boolean; onSyncMatch?: (result: SearchResults) => void } = {}): Promise<SearchResults> {
   const needs = (part: SearchPart, cursor?: string | null) => !previous || (previous.missing.length ? previous.missing.includes(part) : !!cursor);
   const originals = optionalPage("records", needs("records", previous?.recordCursor)
-    ? () => recordPage(q, filter, signal, previous?.recordCursor) : undefined).then(result => {
-    if (!signal.aborted && result.page?.records.some(row => row.sync_copy)) {
-      onSyncMatch?.({ days: [], records: searchRecords(result.page.records, q), offline: true, missing: [] });
+    ? () => recordPage(q, filter, signal, previous?.recordCursor, !!options.preferLive) : undefined).then(result => {
+    if (!signal.aborted && result.page?.offline && result.page.records.some(row => row.sync_copy)) {
+      options.onSyncMatch?.({ days: [], records: searchRecords(result.page.records, q), offline: true, missing: [] });
     }
     return result;
   });
@@ -107,6 +108,8 @@ export async function searchBatch(q: string, filter: SearchFilter, signal: Abort
     originals,
   ]);
   signal.throwIfAborted();
+  const offline = original.page?.offline ?? previous?.offline;
+  if (activity.error && !independentFailure(activity.error) && !offline) throw activity.error;
   if (!previous && !activity.page && !original.page) throw activity.error ?? original.error;
   const days = new Map((previous?.days ?? []).map(day => [day.date, day]));
   for (const day of activity.page?.days ?? []) {
@@ -117,7 +120,7 @@ export async function searchBatch(q: string, filter: SearchFilter, signal: Abort
   for (const record of searchRecords(original.page?.records ?? [], q)) records.set(record.id, record);
   return {
     days: [...days.values()], records: [...records.values()],
-    offline: previous?.offline || original.page?.offline,
+    offline,
     activityCursor: activity.page ? activity.page.next_cursor : previous?.activityCursor,
     recordCursor: original.page ? original.page.next_cursor : previous?.recordCursor,
     missing: [activity.part, original.part].filter(part => part !== undefined),

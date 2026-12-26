@@ -65,7 +65,7 @@ const original = (id: string, title: string, body?: string) => ({
   id, title, body, source: "manual.note", t_start: "2026-02-02T09:00:00", t_end: "2026-02-02T09:03:00",
 });
 
-test("Chinese search highlights the first continuous body match without reading individual records", async () => {
+test("Chinese search marks real body and title hits without reading individual records", async () => {
   records = [
     original("a", "现场笔记", "前".repeat(40) + "\n  借阅台\n  查登记表，借阅台" + "后".repeat(40)),
     original("b", "借阅台", "只在标题命中，正文不该显示"),
@@ -80,7 +80,10 @@ test("Chinese search highlights the first continuous body match without reading 
       .toBe("…" + "前".repeat(17) + " 借阅台 查登记表，借阅台" + "后".repeat(40));
     expect(rows[1]!.textContent).toContain("借阅台");
     expect(rows[1]!.textContent).not.toContain("正文不该显示");
-    expect(rows[2]!.querySelector("mark")).toBeNull();
+    for (const row of [rows[1]!, rows[2]!]) {
+      expect(row.querySelector(".search-record-heading mark")?.textContent).toBe("借阅台");
+      expect(row.querySelector(".search-record-snippet")).toBeNull();
+    }
     expect(detailReads).toEqual([]);
   } finally { await view.unmount(); }
 });

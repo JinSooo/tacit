@@ -1,7 +1,7 @@
 /* An opened segment. Everything keeps to the columns of the line above it. */
 .activity-records { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-bottom: 16px; animation: day-change var(--standard) ease-out; }
 .activity-records > :is(.muted, .loading, .load-failed, .spoken-open, .activity-actions),
-.spoken-record > .spoken, .background-records > button, .chat-lines > :is(h4, .link) { margin-inline: calc(var(--row-edge) + var(--reading-inset)) var(--row-edge); }
+.background-records > button, .chat-lines > :is(h4, .link) { margin-inline: calc(var(--row-edge) + var(--reading-inset)) var(--row-edge); }
 .activity-records > .loading { justify-content: start; padding-inline: 0; }
 .activity-records > .spoken-open { justify-self: start; padding-inline: 0; }
 .record-row {
@@ -17,6 +17,8 @@
 }
 .record-row:hover { background: var(--fill); }
 .nested-record-time, .nested-record-duration { font-size: var(--text-meta); white-space: nowrap; }
+.nested-record-time { font-family: var(--numerals); }
+.activity-records .nested-record-dot { visibility: hidden; }
 .nested-record-dot { justify-self: center; align-self: center; width: 5px; height: 5px; border-radius: 50%; background: var(--faint); }
 .nested-record-title { min-width: 0; font-size: var(--text-reading); overflow-wrap: anywhere; }
 .nested-record-duration { padding-inline-start: 12px; }
@@ -30,16 +32,17 @@
 .activity-actions > .delete-activity { margin-inline-start: auto; }
 
 /* What people said, with the name once per run of the same speaker. */
-.spoken-record { display: grid; gap: 8px; }
-.spoken { display: grid; justify-items: start; gap: 12px; padding: 4px 0 4px 16px; border-inline-start: 1px solid color-mix(in srgb, var(--accent) 50%, transparent); }
-.spoken .link { margin-inline: 0; padding-inline: 0; font-size: var(--text-meta); }
-.spoken-turns { display: grid; align-items: baseline; gap: 12px; width: 100%; margin: 0; font-size: var(--text-reading); line-height: 1.75; }
-.spoken-turns[data-speakers="true"] { grid-template-columns: fit-content(calc(80px * var(--reading-scale))) minmax(0, 1fr); column-gap: 12px; }
-.spoken-turns[data-speakers="true"]:lang(en) { grid-template-columns: fit-content(calc(104px * var(--reading-scale))) minmax(0, 1fr); }
+.spoken-record { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.spoken-record .nested-record-title { color: var(--reading-ink); font-size: var(--text-meta); font-weight: 600; }
+.spoken { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 4px var(--row-edge) 8px; }
+.spoken .link { justify-self: start; margin-inline-start: var(--reading-inset); padding-inline: 0; font-size: var(--text-meta); }
+.spoken-turns { display: grid; align-items: baseline; gap: 8px; width: 100%; margin: 0; font-size: var(--text-reading); line-height: 1.75; }
+.spoken-turns[data-speakers="true"] { grid-template-columns: calc(var(--reading-inset) - 12px) minmax(0, 1fr); column-gap: 12px; }
 .spoken-turns > div { display: contents; }
-.spoken-turns dt { color: var(--muted); font-size: var(--text-meta); line-height: 1.4; overflow-wrap: anywhere; }
-.spoken-turns:not([data-speakers="true"]) dt { display: none; }
-.spoken-turns dd { margin: 0; color: var(--ink); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; white-space: pre-line; }
+.spoken-turns dt { color: var(--muted); font-weight: 600; font-size: var(--text-meta); line-height: 1.4; overflow-wrap: anywhere; }
+.spoken-turns[data-speakers="false"] { padding-inline-start: var(--reading-inset); }
+.spoken-turns[data-speakers="false"] dt { display: none; }
+.spoken-turns dd { min-width: 0; margin: 0; color: var(--reading-ink); overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden; white-space: pre-line; }
 [data-me="true"] { color: var(--accent) !important; }
 .chat-lines { display: grid; }
 .chat-lines h4 { margin-block: 0 4px; color: var(--muted); font-size: var(--text-meta); font-weight: 500; }
@@ -55,10 +58,10 @@
   text-align: start;
 }
 .chat-line:hover { background: var(--fill); }
-.chat-line[aria-current] { border-radius: var(--control); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.chat-line[aria-current] { border-radius: var(--control); background: var(--selected); }
 .chat-line .nested-record-time { color: var(--muted); }
 .chat-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; font-size: var(--text-reading); line-height: 1.75; white-space: pre-line; }
-.chat-text b { margin-inline-end: 1em; color: var(--muted); font-weight: 400; }
+.chat-text b { margin-inline-end: 1em; color: var(--muted); font-size: var(--text-meta); font-weight: 600; }
 .private-mark { padding: 0 6px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; font-size: var(--text-meta); }
 
 /* Reading one record. */

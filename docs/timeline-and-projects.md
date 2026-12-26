@@ -88,6 +88,8 @@ At the bottom of a task view, open **What AI remembers** to review extracted poi
 
 For a decision that replaced an earlier one in the same project, open **Previous decision**. You can read what was agreed at each point, when it was said, and the available public evidence. A reason appears when the original words explain the change.
 
+On Mac or Windows, open **Decisions and evidence** from an original record. When that record uniquely supports the current decision or the one immediately before it, Tacit takes you to the decision. **Later records** shows the three most recent available sources first. Expand the list for more. For example, a receipt for one shipment only confirms that shipment.
+
 ### Project recognition, archiving, and removal
 
 - **Work vs. personal**: A repository directory only nominates a candidate project. The model decides whether a task actually belongs to that project or is personal life (learning and notes inside a repo count toward that project; unrelated reading stays personal and does not appear in project progress).
@@ -110,7 +112,9 @@ For a decision that replaced an earlier one in the same project, open **Previous
 Open **Search** in the sidebar to find past activities, tasks, projects, and raw records (including screen text and browser pages):
 
 - Keywords separated by spaces must all match; characters inside a single term match as a phrase.
+- On Mac and Windows, if a search for a few keywords finishes with no matches, choose a word under **Search only for** to try it on its own. For example, after searching for “garden canopy fabric”, choose **fabric**. Your date, source and project filters stay in place. Open a match to read the surrounding conversation.
 - Results are grouped by day, with matching activities first. Matching records appear under the activity they belong to.
+- If the desktop app could only search local records, it says so even when it found matches. Once connected, choose **Search again when connected** to start from the first page with the same keywords, dates and sources.
 - If you remember when something happened, filter by date and source below the search box. Leave the search box empty to browse the original records. The source menu lists sources you can read for those dates. For example, choose a single Thursday and its recording source to find a conversation even if you have forgotten the wording.
 - Press `⌘F` on Mac or `Ctrl+F` on Windows to search from anywhere, use `↑` and `↓` to choose a result, and press Return to open it. An empty search box lists your recent searches, which are cleared when you quit Tacit.
 - Open a matching record to read the original in context. For a specific device, use the device filter on that day's Timeline.

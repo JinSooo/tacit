@@ -6,7 +6,7 @@ import CollectorCore
 enum Radius {
   static let control: CGFloat = 8
   static let group: CGFloat = 12
-  static let floating: CGFloat = 16
+  static let floating: CGFloat = 14
 }
 
 enum SourceInfo {
@@ -144,6 +144,9 @@ extension Font {
     AppLanguage.current == .zh ? .custom("Songti SC", size: size).weight(weight)
       : .system(size: size, weight: weight, design: .serif)
   }
+  static func clock(_ size: CGFloat) -> Font {
+    .system(size: size, design: .serif).monospacedDigit()
+  }
   static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight, design: .monospaced) }
 }
 
@@ -169,12 +172,32 @@ extension View {
 
   /// 和设置页的分组同一种底色。
   func settingsGroup() -> some View {
-    background(Color.primary.opacity(0.03)).clipShape(.rect(cornerRadius: Radius.group))
+    background(Palette.fill).clipShape(.rect(cornerRadius: Radius.group))
   }
 
   /// 分块的小标题：比正文小一级、加粗、淡色，靠上面的留白和下面的内容分开，不画线。
   func sectionTitle(readingScale: CGFloat = 1) -> some View {
     font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .semibold)).foregroundStyle(Palette.muted)
+  }
+}
+
+/// 选中比悬停多一道内轮廓。鼠标和键盘都不改变文字的位置或行高。
+struct ReadingRowBackground: View {
+  @Environment(\.viewerAccent) private var accent
+  @Environment(\.viewerAccentContainer) private var selection
+  @Environment(\.colorSchemeContrast) private var contrast
+  let selected: Bool
+  let hovering: Bool
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+    shape.fill(selected ? selection : hovering ? Palette.fill.opacity(0.76) : .clear)
+      .overlay {
+        if selected {
+          shape.strokeBorder(accent.opacity(contrast == .increased ? 1 : 0.46), lineWidth: 1)
+        }
+      }
+      .accessibilityHidden(true).allowsHitTesting(false)
   }
 }
 
@@ -212,7 +235,7 @@ struct ProjectTag: View {
   }
 }
 
-/// 主按钮：铜绿底、白字。系统的 borderedProminent 在这里不跟随 .tint，仍是系统强调色。
+/// 主按钮使用当前强调色。系统的 borderedProminent 在这里不跟随 .tint。
 struct AccentButtonStyle: ButtonStyle {
   @Environment(\.viewerAccent) private var accent
   @Environment(\.isEnabled) private var enabled
@@ -249,7 +272,7 @@ extension ButtonStyle where Self == AccentLinkStyle {
 }
 
 /// 普通操作按钮：墨色字、浅灰底，悬停、按下逐级加深；破坏性的只把字染成胭脂色。
-/// 设置页的按钮都是它（SettingsRow 里自动套上），铜绿留给开关、选中这类状态和弹窗里的确认（docs/ui.md 第 2 节）。
+/// 设置页的按钮都是它（SettingsRow 里自动套上），强调色留给开关、选中和弹窗里的确认。
 struct NeutralButtonStyle: ButtonStyle {
   func makeBody(configuration: Configuration) -> some View { Styled(configuration: configuration) }
 

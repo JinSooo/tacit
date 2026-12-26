@@ -3,6 +3,7 @@ import CollectorCore
 
 struct TimelineSearchPage: View {
   @Environment(\.readingScale) private var readingScale
+  @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   @FocusState private var focused: Bool
   @State private var request = UUID()
@@ -110,7 +111,14 @@ struct TimelineSearchPage: View {
     .background(Palette.paper)
     .navigationTitle("")
     .modifier(QuietPageTitle())
-    .onAppear { if result == nil { focused = true } }
+    .onAppear {
+      defer { reading.returnToHit = nil }
+      if result == nil { focused = true }
+      else if let id = reading.returnToHit, choices.contains(id) {
+        picked = id
+        focused = true
+      }
+    }
     .onChange(of: store.wantsSearchFocus, initial: true) { _, wanted in
       guard wanted else { return }
       store.wantsSearchFocus = false
@@ -149,9 +157,9 @@ struct TimelineSearchPage: View {
   private var searchField: some View {
     @Bindable var store = store
     return HStack(spacing: 8) {
-      PhIcon("magnifying-glass", size: 16).foregroundStyle(Palette.muted).accessibilityHidden(true)
+      PhIcon("magnifying-glass", size: 16).foregroundStyle(focused ? accent : Palette.muted).accessibilityHidden(true)
       TextField(L10n.searchTimelineAndRecords, text: $store.timelineSearch)
-        .textFieldStyle(.plain).font(.system(size: TextSize.reading)).focused($focused)
+        .textFieldStyle(.plain).font(.system(size: TextSize.reading)).foregroundStyle(Palette.ink).focused($focused)
         .onKeyPress(keys: [.downArrow, .upArrow, .return, .escape], action: pick)
       if loading { DelayedProgress(size: .mini, label: L10n.searching).transition(.opacity) }
       if !store.timelineSearch.isEmpty {
@@ -167,9 +175,14 @@ struct TimelineSearchPage: View {
     }
     .animation(Motion.quick, value: store.timelineSearch.isEmpty)
     .animation(Motion.quick, value: loading)
-    // 搜索框是纸面上浅浅的一块，不描边。
     .padding(.horizontal, 12).padding(.vertical, 12)
-    .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+    .background(Palette.fill, in: .rect(cornerRadius: Radius.control))
+    .overlay {
+      if focused {
+        RoundedRectangle(cornerRadius: Radius.control).strokeBorder(accent.opacity(0.64), lineWidth: 1)
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
+    }
   }
 
   /// 每一项平时写能筛什么，选了就写选中的值。
@@ -234,6 +247,16 @@ struct TimelineSearchPage: View {
         .transition(.notice)
     }
     if let result, result.query == query, result.filter == reading.filter {
+      if result.showsLocalScope {
+        FlowLayout(spacing: 12, lineSpacing: 4) {
+          Text(L10n.text(zh: "这次只查了这台 Mac 上的原文。", en: "Only records on this Mac were searched."))
+            .foregroundStyle(Palette.muted)
+          Button(L10n.text(zh: "联网后再查", en: "Search again when connected"), action: searchAgain)
+            .buttonStyle(.accentLink).disabled(loading)
+        }
+        .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
+        .padding(.horizontal, TimelineReadingLayout.edge)
+      }
       if result.incomplete != nil, result.missingFirstPage { retryMissing(result) }
       results(result)
       if result.incomplete != nil {
@@ -254,9 +277,16 @@ struct TimelineSearchPage: View {
     }
   }
 
+  private func searchAgain() {
+    guard !loading, reading.restartLocalSearch(query: query, revision: store.revision, binding: store.api.currentBinding) else { return }
+    retry += 1
+    focused = true
+  }
+
   @ViewBuilder private func retryMissing(_ result: Results) -> some View {
     if let missing = result.incomplete {
       ReadingNote(readingScale: readingScale, text: missing.message, tone: .problem) {
+        if result.offline, result.rows.isEmpty { searchAgain(); return }
         resultAction = Task { await load(result.query, filter: result.filter, previous: result, request: request) }
       }
       .disabled(loading)
@@ -268,11 +298,26 @@ struct TimelineSearchPage: View {
     VStack(alignment: .leading, spacing: 20) {
       // 整句提问时关键词常常一条都对不上，回答已经说了找没找到，不再多写一句。
       if let message = result.emptyMessage, asking.turns.isEmpty {
-        ReadingNote(readingScale: readingScale, text: message)
-          .padding(.horizontal, TimelineReadingLayout.edge)
+        VStack(alignment: .leading, spacing: 8) {
+          ReadingNote(readingScale: readingScale, text: message, retry: result.offline ? searchAgain : nil)
+          let retryTerms = result.retryTerms
+          if loadError == nil, !retryTerms.isEmpty {
+            FlowLayout(spacing: 12, lineSpacing: 4) {
+              Text(L10n.text(zh: "只搜", en: "Search only for")).foregroundStyle(.secondary).accessibilityHidden(true)
+              ForEach(retryTerms, id: \.self) { term in
+                Button(term) { search(term) }
+                  .buttonStyle(.accentLink)
+                  .accessibilityLabel(L10n.text(zh: "只搜「\(term)」", en: "Search only for “\(term)”"))
+              }
+            }
+            .font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
+          }
+        }
+        .disabled(loading)
+        .padding(.horizontal, TimelineReadingLayout.edge)
       }
       LazyVStack(alignment: .leading, spacing: 0) {
-        ForEach(result.rows) { row in
+        ForEach(visibleRows(result)) { row in
           resultRow(row, result: result)
         }
       }
@@ -286,7 +331,7 @@ struct TimelineSearchPage: View {
     switch row {
     case .day(let day):
       TimelineDayHeading(day: day)
-        .padding(.horizontal, TimelineReadingLayout.edge).padding(.top, row.id == result.rows.first?.id ? 0 : 28).padding(.bottom, 4)
+        .padding(.horizontal, TimelineReadingLayout.edge).padding(.top, row.id == result.rows.first?.id ? 0 : 32).padding(.bottom, 4)
     case .segment(let item, let day):
       let key = item.timelineRowKey
       TimelineSegmentRow(day: day, item: item,
@@ -295,9 +340,16 @@ struct TimelineSearchPage: View {
     case .excerpt(let record, let snippet, _):
       SearchExcerptRow(snippet: snippet, selected: selected) { open(record, query: result.query) }
         .disabled(openingRecord != nil)
+    case .more(let key, let matches):
+      let expanded = reading.revealedMatches.contains(key)
+      SearchDisclosure(count: matches.count, expanded: expanded, selected: selected) {
+        toggleMatches(key)
+      }
     case .record(let record):
       RecordRow(record: record, run: nil, selected: selected, expanded: false,
-                search: true, snippet: SearchResultRow.snippet(record, query: result.query)) { open(record, query: result.query) }
+                search: true, snippet: SearchResultRow.snippet(record, query: result.query), highlight: result.query) {
+        open(record, query: result.query)
+      }
         .accessibilityHint(L10n.goToTimeline)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .disabled(openingRecord != nil)
@@ -307,6 +359,18 @@ struct TimelineSearchPage: View {
   private func toggle(_ item: DayDiary.Item) {
     let key = item.timelineRowKey
     reading.expanded = reading.expanded == key ? nil : key
+  }
+
+  private func visibleRows(_ result: Results) -> [SearchResultRow] {
+    SearchResultRow.showingMatches(in: result.rows, expanded: reading.revealedMatches)
+  }
+
+  private func toggleMatches(_ key: String) {
+    let reading = self.reading
+    if !reading.revealedMatches.insert(key).inserted {
+      reading.revealedMatches.remove(key)
+      if let picked, !choices.contains(picked) { self.picked = nil }
+    }
   }
 
   /// 空着的搜索框下面：点一下再搜一次。
@@ -337,7 +401,7 @@ struct TimelineSearchPage: View {
     if reading.markedOnly { return [] }
     if query.isEmpty && !reading.filter.isActive { return store.recentSearches }
     guard let result, result.query == query, result.filter == reading.filter else { return [] }
-    return result.rows.compactMap { if case .day = $0 { nil } else { $0.id } }
+    return visibleRows(result).compactMap { if case .day = $0 { nil } else { $0.id } }
   }
 
   private func pick(_ press: KeyPress) -> KeyPress.Result {
@@ -372,35 +436,37 @@ struct TimelineSearchPage: View {
   }
 
   private func activate(_ id: String) {
-    guard let row = result?.rows.first(where: { $0.id == id }) else { return search(id) }
+    guard let row = result.map(visibleRows)?.first(where: { $0.id == id }) else { return search(id) }
     switch row {
     case .day: break
     case .segment(let item, _): Motion.animate { toggle(item) }
+    case .more(let key, _): toggleMatches(key)
     case .excerpt(let record, _, _), .record(let record):
-      if openingRecord == nil { open(record, query: query) }
+      if openingRecord == nil { open(record, query: query, returnToHit: id) }
     }
   }
 
   private func reveal(_ id: String?, in scroll: ScrollViewProxy) {
     guard let id else { return }
-    guard let rows = result?.rows, let at = rows.firstIndex(where: { $0.id == id }) else {
+    guard let rows = result.map(visibleRows), let at = rows.firstIndex(where: { $0.id == id }) else {
       return AccessibilityNotification.Announcement(id).post()
     }
     // 一天的第一行连同日期一起露出来。
     if at > 0, case .day = rows[at - 1] { scroll.scrollTo(rows[at - 1].id) }
     scroll.scrollTo(id)
-    AccessibilityNotification.Announcement(rows[at].spoken).post()
+    AccessibilityNotification.Announcement(rows[at].spoken(expanded: reading.revealedMatches)).post()
   }
 
-  private func open(_ record: HistoryRecord, query: String) {
+  private func open(_ record: HistoryRecord, query: String, returnToHit: String? = nil) {
     guard let result, result.query == query, self.query == query, result.filter == reading.filter else { return }
     resultAction?.cancel()
     if !query.isEmpty { store.rememberSearch(query) }
-    let focus = query.isEmpty ? nil : RecordSearchFocus(version: record.participantMatch?.revisionId ?? record.id,
-                                                       query: query, participantLine: record.participantMatch?.lineIndex)
+    let focus = query.isEmpty && result.filter.project == nil ? nil : RecordSearchFocus(
+      version: record.participantMatch?.revisionId ?? record.id, query: query, project: result.filter.project,
+      participantLine: record.participantMatch?.lineIndex)
     resultAction = Task {
       guard !Task.isCancelled, result.revision == store.revision, result.binding == store.api.currentBinding else { return }
-      await showRecord(record, search: focus)
+      await showRecord(record, search: focus, returnToHit: returnToHit)
     }
   }
 
@@ -412,6 +478,8 @@ struct TimelineSearchPage: View {
     if let page = reading.result, page.binding != key.binding || page.revision != key.revision { reading.result = nil }
     let result = reading.result
     if key.markedOnly {
+      picked = nil
+      reading.returnToHit = nil
       loading = false
       openingRecord = nil
       return
@@ -433,6 +501,8 @@ struct TimelineSearchPage: View {
     openingRecord = nil
     loading = false
     picked = nil
+    reading.returnToHit = nil
+    reading.revealedMatches.removeAll()
     guard !key.text.isEmpty || key.filter.isActive else { lastInput = ""; return }
     guard key.binding != nil else { loadError = L10n.Settings.settingsRequestFailed; return }
     // 只合并连续输入。选最近的搜索、改筛选或重试已经确定了要查什么。
@@ -561,8 +631,9 @@ struct TimelineSearchPage: View {
     }
   }
 
-  private func showRecord(_ record: HistoryRecord, search: RecordSearchFocus?) async {
+  private func showRecord(_ record: HistoryRecord, search: RecordSearchFocus?, returnToHit: String? = nil) async {
     if record.syncPreview {
+      reading.returnToHit = returnToHit
       store.path.append(.reviewRecord(record.id))
       return
     }
@@ -579,6 +650,7 @@ struct TimelineSearchPage: View {
       try Task.checkCancellation()
       guard id == request, query == text, self.reading.filter == filter, store.section == .search,
             revision == store.revision, binding == store.api.currentBinding else { return }
+      reading.returnToHit = returnToHit
       store.showDayRecords(day, record: record.corrects ?? record.id, search: search)
     } catch is CancellationError {
     } catch {
@@ -615,7 +687,6 @@ struct SearchAskRow: View {
   let busy: Bool
   let allowsAsk: Bool
   let action: () -> Void
-  @Environment(\.viewerAccent) private var accent
   @State private var hovering = false
 
   var body: some View {
@@ -631,7 +702,7 @@ struct SearchAskRow: View {
         }
       }
       .padding(.horizontal, 12).frame(minHeight: 32)
-      .background(armed ? accent.opacity(0.13) : hovering && allowsAsk ? Palette.fill : .clear, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+      .background { ReadingRowBackground(selected: armed, hovering: hovering && allowsAsk) }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -677,11 +748,10 @@ struct FilterChipLabel: View {
       Text(title).fixedSize(horizontal: false, vertical: true)
       if menu { PhIcon("caret-down", size: 12) }
     }
-    .font(.system(size: TextSize.meta, weight: .medium))
+    .font(.system(size: TextSize.meta, weight: active ? .semibold : .medium))
     .foregroundStyle(active ? accent : Palette.muted)
     .padding(.horizontal, 12).padding(.vertical, 4).frame(minHeight: 24)
-    .background(active ? accent.opacity(0.12) : hovering ? Palette.hairline : Palette.fill,
-                in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+    .background { ReadingRowBackground(selected: active, hovering: hovering) }
     .contentShape(Rectangle())
     .hoverState($hovering)
   }
@@ -694,6 +764,7 @@ enum SearchResultRow: Identifiable {
   case segment(DayDiary.Item, Date)
   /// 命中的原话收在它所属的那段下面，同一件事不列两遍。
   case excerpt(HistoryRecord, [SearchSnippet.Fragment], segment: String)
+  case more(segment: String, matches: [SearchResultRow])
   case record(HistoryRecord)
 
   var id: String {
@@ -701,17 +772,27 @@ enum SearchResultRow: Identifiable {
     case .day(let day): "day/" + TimelineDay.key(day)
     case .segment(let item, _): "segment/" + item.timelineRowKey
     case .excerpt(let record, _, let segment): "excerpt/\(segment)/\(record.id)"
+    case .more(let segment, _): "more/" + segment
     case .record(let record): "record/" + record.id
     }
   }
 
   /// 键盘选中时由旁白念出来。
-  @MainActor var spoken: String {
+  @MainActor func spoken(expanded: Set<String>) -> String {
     switch self {
     case .day(let day): Fmt.date(day)
     case .segment(let item, _): item.title
     case .excerpt(_, let snippet, _): snippet.map(\.text).joined()
+    case .more(let segment, let matches): SearchDisclosure.label(matches.count, expanded: expanded.contains(segment))
     case .record(let record): RecordText.title(record, appShown: true)
+    }
+  }
+
+  static func showingMatches(in rows: [SearchResultRow], expanded: Set<String>) -> [SearchResultRow] {
+    guard !expanded.isEmpty else { return rows }
+    return rows.flatMap { row -> [SearchResultRow] in
+      if case .more(let key, let matches) = row, expanded.contains(key) { return [row] + matches }
+      return [row]
     }
   }
 
@@ -721,16 +802,28 @@ enum SearchResultRow: Identifiable {
     return Set(segments.keys).union(records.keys).sorted(by: >).flatMap { date -> [SearchResultRow] in
       guard let day = TimelineDay.date(date) else { return [] }
       let items = segments[date] ?? [], found = records[date] ?? []
-      let nested = Set(items.flatMap { $0.recordIds ?? [] })
+      // A title-only hit still needs its own row. Assign a shared quote to the
+      // first visible activity, so keyboard navigation visits it only once.
+      var owner: [String: String] = [:]
+      for item in items {
+        for id in item.recordIds ?? [] where owner[id] == nil { owner[id] = item.timelineRowKey }
+      }
+      var excerpts: [String: [SearchResultRow]] = [:], standalone: [SearchResultRow] = []
+      for record in found {
+        if let key = owner[record.id], let snippet = snippet(record, query: query) {
+          excerpts[key, default: []].append(.excerpt(record, snippet, segment: key))
+        } else { standalone.append(.record(record)) }
+      }
       var rows: [SearchResultRow] = [.day(day)]
       for item in items {
         rows.append(.segment(item, day))
-        let members = Set(item.recordIds ?? [])
-        for record in found.filter({ members.contains($0.id) }).prefix(3) {
-          if let snippet = snippet(record, query: query) { rows.append(.excerpt(record, snippet, segment: item.timelineRowKey)) }
-        }
+        guard let matches = excerpts[item.timelineRowKey] else { continue }
+        let preview = matches.prefix(3)
+        rows += preview
+        let rest = matches.dropFirst(preview.count)
+        if !rest.isEmpty { rows.append(.more(segment: item.timelineRowKey, matches: Array(rest))) }
       }
-      return rows + found.filter { !nested.contains($0.id) }.map { .record($0) }
+      return rows + standalone
     }
   }
 
@@ -848,7 +941,6 @@ enum SpokenExcerpt {
 }
 
 private struct RecentSearchRow: View {
-  @Environment(\.viewerAccent) private var accent
   let text: String
   let selected: Bool
   let action: () -> Void
@@ -863,8 +955,7 @@ private struct RecentSearchRow: View {
         Spacer(minLength: 0)
       }
       .padding(.horizontal, TimelineReadingLayout.edge + 12).frame(minHeight: 36)
-      .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill : .clear,
-                  in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+      .background { ReadingRowBackground(selected: selected, hovering: hovering) }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -873,10 +964,40 @@ private struct RecentSearchRow: View {
   }
 }
 
-/// 命中的原话，和上面那段共用一条细轴。
+private struct SearchDisclosure: View {
+  @Environment(\.readingScale) private var readingScale
+  let count: Int
+  let expanded: Bool
+  let selected: Bool
+  let action: () -> Void
+  @State private var hovering = false
+
+  static func label(_ count: Int, expanded: Bool) -> String {
+    if expanded { return L10n.text(zh: "收起", en: "Show fewer") }
+    return L10n.text(zh: "另有 \(count) 条匹配", en: count == 1 ? "1 more match" : "\(count) more matches")
+  }
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        PhIcon(expanded ? "caret-down" : "caret-right", size: 12).accessibilityHidden(true)
+        Text(Self.label(count, expanded: expanded)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
+      }
+      .foregroundStyle(hovering || selected ? Palette.ink : Palette.muted)
+      .frame(minHeight: 32).padding(.horizontal, 8)
+      .background { ReadingRowBackground(selected: selected, hovering: hovering) }
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .hoverState($hovering)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+    .padding(.leading, TimelineReadingLayout.contentInset(readingScale) - 8)
+  }
+}
+
+/// 命中的原话沿用上面一段的正文左缘。
 private struct SearchExcerptRow: View {
   @Environment(\.readingScale) private var readingScale
-  @Environment(\.viewerAccent) private var accent
   let snippet: [SearchSnippet.Fragment]
   let selected: Bool
   let action: () -> Void
@@ -885,14 +1006,19 @@ private struct SearchExcerptRow: View {
   var body: some View {
     let inset = TimelineReadingLayout.contentInset(readingScale)
     Button(action: action) {
-      Text(SearchText.attributed(snippet, accent: accent))
-        .readingText(Palette.muted)
+      Text(SearchText.attributed(snippet))
+        .readingText(Palette.readingBody)
         .lineLimit(2).multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .topLeading) {
+          Text("“").font(.system(size: TextSize.scaled(24, readingScale), design: .serif))
+            .foregroundStyle(Palette.muted)
+            .offset(x: -TextSize.scaled(20, readingScale), y: -TextSize.scaled(4, readingScale))
+            .accessibilityHidden(true).allowsHitTesting(false)
+        }
         .padding(.vertical, 8).padding(.leading, inset).padding(.trailing, TimelineReadingLayout.edge)
-        .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill.opacity(0.7) : .clear,
-                    in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+        .background { ReadingRowBackground(selected: selected, hovering: hovering) }
         .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
@@ -900,24 +1026,21 @@ private struct SearchExcerptRow: View {
     .accessibilityAddTraits(selected ? .isSelected : [])
     .accessibilityHint(L10n.goToTimeline)
     .padding(.bottom, 8)
-    .background(alignment: .leading) {
-      Rectangle().fill(Palette.hairline).frame(width: 1)
-        .offset(x: TimelineReadingLayout.axis(readingScale))
-        .accessibilityHidden(true).allowsHitTesting(false)
-    }
   }
 }
 
 enum SearchText {
-  static func attributed(_ fragments: [SearchSnippet.Fragment], accent: Color) -> AttributedString {
+  static func mark(_ value: String) -> AttributedString {
+    var text = AttributedString(value)
+    text.foregroundColor = Palette.ink
+    text.backgroundColor = Palette.searchMark
+    return text
+  }
+
+  static func attributed(_ fragments: [SearchSnippet.Fragment]) -> AttributedString {
     var result = AttributedString()
     for fragment in fragments {
-      var text = AttributedString(fragment.text)
-      if fragment.isMatch {
-        text.foregroundColor = accent
-        text.inlinePresentationIntent = .stronglyEmphasized
-      }
-      result.append(text)
+      result.append(fragment.isMatch ? mark(fragment.text) : AttributedString(fragment.text))
     }
     return result
   }

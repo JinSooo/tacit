@@ -10,8 +10,8 @@ import { words } from "./words";
 import type { TimeRange } from "./timeRanges";
 export type { TimeRange } from "./timeRanges";
 const colors = {
-  screen: ["#88837c", "#918d87"], browser: ["#78736d", "#a29d96"], agent: [],
-  terminal: [], voice: ["#55514c", "#bebab4"], other: [],
+  screen: ["#888680", "#908c85"], browser: ["#757571", "#a39f97"], agent: [],
+  terminal: [], voice: ["#565959", "#c1bdb3"], other: [],
 };
 export type Lane = keyof typeof colors;
 const laneOrder = Object.keys(colors) as Lane[];
@@ -303,7 +303,6 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
   return <div className="day-lanes">
     <div className="lane-labels" style={{ paddingTop: lanesTop }}>
       {sources.map(name => <button key={name} type="button" aria-pressed={source === name}
-        data-dimmed={source !== undefined && source !== name}
         onClick={() => setSource(source === name ? undefined : name)}>{name === "browser" ? copy.browsing : t.lanes[name]}</button>)}
     </div>
     <div className="lane-plot day-lane-plot" tabIndex={0} onKeyDown={onPlotKey} role="group" aria-label={t.lanePlot}

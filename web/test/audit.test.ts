@@ -124,5 +124,6 @@ test("审计筛选和结果显示新增 AI 工具的名称", () => {
   expect(auditToolName("mcp", "en")).toBe("Other AI tool");
   expect(auditToolName("some-client", "en")).toBe("some-client");
   expect(auditToolName("constructor", "en")).toBe("constructor");
-  expect(toolNames).toMatchObject({ antigravity: "Antigravity", "copilot-cli": "Copilot CLI", "kimi-cli": "Kimi CLI" });
+  expect(toolNames).toMatchObject({ antigravity: "Antigravity", "copilot-cli": "Copilot CLI", "kimi-cli": "Kimi Code" });
+  expect(auditToolName("kimi-cli", "zh")).toBe("Kimi Code");
 });

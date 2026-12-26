@@ -138,7 +138,8 @@ export function EvidenceRow({ record, lang, open }: { record: RecordSummary; lan
   return <button type="button" className="evidence-row" onClick={() => open(record.id)}>
     <SourceIcon app={recordSourceApp(record)} lang={lang} size={20} />
     <span className="evidence-text"><span>{recordTitle(record, lang, isSession(record.source))}</span>
-      <time className="mono-numbers" dateTime={record.t_start}>{dayTitle(new Date(record.t_start), lang)} {formatTime(record.t_start, lang)}</time></span>
+      {record.t_start?.includes("T") && Number.isFinite(Date.parse(record.t_start)) &&
+        <time className="mono-numbers" dateTime={record.t_start}>{dayTitle(new Date(record.t_start), lang)} {formatTime(record.t_start, lang)}</time>}</span>
     <ArrowUpRightIcon className="evidence-arrow" size={13} aria-hidden />
   </button>;
 }

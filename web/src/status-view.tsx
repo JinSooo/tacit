@@ -11,7 +11,7 @@ function Since({ at, lang = "zh" }: { at: string | null; lang?: Lang }) {
   return at ? <time dateTime={at} title={formatDateTime(at, undefined, lang)}>{relativeTime(at, undefined, lang)}</time> : <>—</>;
 }
 function Stats({ items }: { items: [string, React.ReactNode][] }) {
-  return <dl className="stats">{items.map(([label, value]) => <div key={label}><dd>{value}</dd><dt>{label}</dt></div>)}</dl>;
+  return <dl className="stats">{items.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
 }
 /** 只列不为 0 的计数。 */
 function Counts({ items, unit = "", lang = "zh" }: { items: { key: string; label: string; count: number }[]; unit?: string; lang?: Lang }) {

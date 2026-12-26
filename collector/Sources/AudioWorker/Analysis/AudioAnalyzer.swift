@@ -70,7 +70,7 @@ package struct SpeakerCache: Codable {
 
   package let segments: [AudioSegment]
   package let windows: [VoiceWindow]
-  package let speakers: [LocalSpeaker]
+  package private(set) var speakers: [LocalSpeaker]
   package var hub: [HubSpeaker]
   /// 2：归并说话人并识别短段；3：扩展扬声器声音；4：会议隐藏需同时有声纹和文字覆盖。旧录音按新规则重认。
   package var version: Int? = nil
@@ -82,6 +82,15 @@ package struct SpeakerCache: Codable {
   // Older caches may contain microphone windows from either side of a meeting.
   package var meetingOnly: Bool? = nil
   package static let current = 4
+
+  // Clustering always starts from the audio. Retries, relabeling and sample
+  // requests only read the final centroid. Keep the legacy array field so
+  // earlier workers can still decode the encrypted cache.
+  package func encodedForStorage() throws -> Data {
+    var stored = self
+    for index in speakers.indices { stored.speakers[index].weightedSum = [] }
+    return try JSONEncoder().encode(stored)
+  }
 
   /// 已按当前规则认过、也没有等本人声纹的会议。每段声音结束都要对全部旧录音问一遍，
   /// 先在原文里找这两个字段，不为此解码几十 KB 的声纹；找不准时返回 false，由调用方完整解码。
@@ -113,17 +122,27 @@ package final class AudioAnalyzer {
   private let decode: (Data) throws -> [Float]
   private var models: (any Inference)?
   private let loadMusicTagger: () throws -> (any MusicTagging)?
-  private lazy var musicTagger: (any MusicTagging)? = {
+  private var loadedTagger: (any MusicTagging)?
+  private var triedTagger = false
+  private var musicTagger: (any MusicTagging)? {
+    if triedTagger { return loadedTagger }
+    triedTagger = true
     do {
-      let tagger = try loadMusicTagger()
-      if tagger == nil { fputs("audio_tagging_model_missing\n", stderr) }
-      return tagger
+      loadedTagger = try loadMusicTagger()
+      if loadedTagger == nil { fputs("audio_tagging_model_missing\n", stderr) }
     } catch {
       fputs("audio_tagging_model_load_failed\n", stderr)
-      return nil
     }
-  }()
+    return loadedTagger
+  }
   package var hasMusicTagger: Bool { musicTagger != nil }
+
+  /// End a batch, including the separate tagging process. Later work loads only what it uses.
+  package func releaseModels() {
+    models = nil
+    loadedTagger = nil
+    triedTagger = false
+  }
 
   package init(store: AudioStore, decode: @escaping (Data) throws -> [Float] = AudioCodec.decode,
                loadMusicTagger: @escaping () throws -> (any MusicTagging)? = { nil },
@@ -347,6 +366,7 @@ package final class AudioAnalyzer {
 
   /// 麦克风那路里其实是扬声器声音的段（和同时播放的系统声音是同一个声音）。
   package func bleedSegments(_ meta: AudioMetadata, clips: [SpeechClip], windows: [VoiceWindow], skipping: Set<Int> = []) throws -> Set<Int> {
+    let system = AudioOverlapIndex(clips, track: .sys, segment: \.segment)
     var sysVoice: [Int: [Float]] = [:], out = Set<Int>()
     func voice(_ i: Int) throws -> [Float]? {
       if let v = sysVoice[i] { return v }
@@ -355,11 +375,8 @@ package final class AudioAnalyzer {
       let v = try inference().embedding(a); sysVoice[i] = v; return v
     }
     for (i, clip) in clips.enumerated() where clip.segment.track == .mic && !skipping.contains(i) {
-      let segment = clip.segment
-      let overlapping = clips.indices.filter { j in
-        let system = clips[j].segment
-        return system.track == .sys && (clip.period == nil || clip.period == clips[j].period) &&
-          AudioPolicy.date(segment.t_start)! < AudioPolicy.date(system.t_end)! && AudioPolicy.date(system.t_start)! < AudioPolicy.date(segment.t_end)!
+      let overlapping = system.overlapping(clip.segment).filter { j in
+        clip.period == nil || clip.period == clips[j].period
       }
       guard !overlapping.isEmpty else { continue }
       let a = try audio(clip, meta)
@@ -386,12 +403,12 @@ package final class AudioAnalyzer {
                           selected: [String: RecoverableRecording.Clip]? = nil, using transcriber: (any Transcription)? = nil,
                           progress: MeetingProgress? = nil) throws -> [TranscriptLine] {
     var lines: [TranscriptLine] = []
-    let segments = clips.map(\.segment)
+    let microphone = AudioOverlapIndex(clips, track: .mic, segment: \.segment)
     let windowsByClip = Dictionary(grouping: windows, by: \.segment)
     for (i, clip) in clips.enumerated() {
       let segment = clip.segment
       // 非会议的系统转写只辅助去回声，不写进记录。
-      if segment.track == .sys && clip.period == nil && !WorkerLogic.overlapsMic(segment, segments) { continue }
+      if segment.track == .sys && clip.period == nil && microphone.overlapping(segment).isEmpty { continue }
       if skipping.contains(i) { continue }
       if let selected, selected[segment.file] == nil { continue }
       let (samples, frames) = try clipAudio(clip, meta, selected: selected?[segment.file])

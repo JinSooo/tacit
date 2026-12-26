@@ -2,13 +2,28 @@ import { useCallback, useState } from "react";
 import { durationText } from "./ActivityRecords";
 import { api, RequestError } from "./api";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { formatTime, type Lang } from "./i18n";
+import { regionalLocale, type Lang } from "./i18n";
 import { noteDiagnosticButton } from "./report/actions";
 import { Segmented } from "./ui/Segmented";
 import { useResource } from "./useResource";
 import { words } from "./words";
 
 const ranges = [15, 60, 180];
+
+export function deletionPeriod(from: string, to: string, lang: Lang, timeZone?: string) {
+  const a = new Date(from), b = new Date(to);
+  if (isNaN(+a) || isNaN(+b)) return from + " – " + to;
+  const locale = regionalLocale(lang);
+  const day = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", timeZone });
+  const offset = new Intl.DateTimeFormat("en", { timeZone, timeZoneName: "longOffset" });
+  const zone = (d: Date) => offset.formatToParts(d).find(p => p.type === "timeZoneName")?.value;
+  const changed = zone(a) !== zone(b);
+  const time = new Intl.DateTimeFormat(locale, {
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: lang === "zh" ? "h23" : undefined, timeZone,
+  });
+  const stamp = (d: Date) => time.format(d) + (changed ? " " + zone(d) : "");
+  return day.format(a) + " " + stamp(a) + " – " + (day.format(a) === day.format(b) ? "" : day.format(b) + " ") + stamp(b);
+}
 
 /** Deletes what was recorded in the last minutes or hours. Opened from the pause menu. */
 export function RecentDeletionDialog({ generation, lang, changed, close }: { generation: number; lang: Lang; changed: (count: number) => void; close: () => void }) {
@@ -41,11 +56,11 @@ export function RecentDeletionDialog({ generation, lang, changed, close }: { gen
 
   function summary() {
     if (!preview) return zh ? "正在读取…" : "Loading…";
-    const from = formatTime(preview.from, lang), count = preview.count;
-    if (!count) return zh ? `从 ${from} 到现在没有记录。` : `Nothing was recorded from ${from} until now.`;
-    if (zh) return `从 ${from} 到现在的 ${count} 条记录会永久删除，相关摘要一起撤下。`;
-    return count === 1 ? `1 record from ${from} until now will be permanently deleted, along with its summaries.`
-      : `${count.toLocaleString("en")} records from ${from} until now will be permanently deleted, along with their summaries.`;
+    const count = preview.count;
+    if (!count) return zh ? "还没收到任何设备在这段时间的记录。" : "No records received from any device for this period.";
+    if (zh) return `各设备已传来的 ${count.toLocaleString("zh")} 条记录会永久删除，相关摘要一起撤下。`;
+    return count === 1 ? "Across all devices, 1 record will be permanently deleted and its summaries withdrawn."
+      : `Across all devices, ${count.toLocaleString("en")} records will be permanently deleted and their summaries withdrawn.`;
   }
 
   return <ConfirmDialog title={zh ? "删除最近的记录" : "Delete recent records"} close={() => { if (!busy) close(); }}>
@@ -62,9 +77,10 @@ export function RecentDeletionDialog({ generation, lang, changed, close }: { gen
         setAttempt(n => n + 1);
       }}>{zh ? "重新预览" : "Refresh preview"}</button></p>
     </> : <div role="status">
+      {preview && <p>{deletionPeriod(preview.from, preview.to, lang)}</p>}
       <p>{summary()}</p>
-      {Boolean(preview?.count) && <p className="muted">{zh ? "跨过这个时刻的会整条删除，备份和还没同步来的记录不会删。"
-        : "Records that overlap this time are deleted in full. Backups and records that haven’t synced yet are kept."}</p>}
+      {Boolean(preview?.count) && <p className="muted">{zh ? "跨过起止时间的记录会整条删除。未同步来的记录和已有备份不受影响。"
+        : "Overlapping records are deleted in full. Unsynced records and existing backups are kept."}</p>}
     </div>}
     <div className="dialog-actions">
       <button type="button" autoFocus className="button" disabled={busy} onClick={close}>{t.cancel}</button>

@@ -1,6 +1,8 @@
 import { act } from "react";
-import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { byText, click, installDom, removeDom, render, settle } from "../testing";
+import { api } from "../api";
+import { SettingsStage } from "./testing";
 import type { UpdateCheck } from "../settingsTypes";
 
 const state = {
@@ -11,29 +13,23 @@ const state = {
   autostart: true,
 };
 
-mock.module("../api", () => ({
-  hubRequest: async () => { throw new Error("not part of this test"); },
-  native: false,
-  auditTarget: () => null,
-  RequestError: class extends Error { constructor(readonly status: number) { super("x"); } },
-  api: {
-    autostart: async () => state.autostart,
-    setAutostart: async (enabled: boolean) => { state.autostart = enabled; },
-    localSpace: async () => ({ bytes: 0, freedBytes: 0, incomplete: false }),
-    incrementalBackupStatus: async () => null,
-    settingsUpdateNotice: async () => null,
-    checkUpdate: async () => { state.checkCalls++; return state.check; },
-    installUpdate: async () => {
-      state.installCalls += 1;
-      if (state.installFails) throw new Error("update_failed");
-    },
-  },
-}));
-
-const { SettingsStage } = await import("./testing");
-
 beforeAll(installDom);
 afterAll(removeDom);
+
+const spies = [
+  spyOn(api, "autostart").mockImplementation(async () => state.autostart),
+  spyOn(api, "setAutostart").mockImplementation(async enabled => { state.autostart = enabled; }),
+  spyOn(api, "localSpace").mockResolvedValue({ bytes: 0, freedBytes: 0, incomplete: false }),
+  spyOn(api, "incrementalBackupStatus").mockResolvedValue(null),
+  spyOn(api, "settingsUpdateNotice").mockResolvedValue(null),
+  spyOn(api, "checkUpdate").mockImplementation(async () => { state.checkCalls++; return state.check; }),
+  spyOn(api, "installUpdate").mockImplementation(async () => {
+    state.installCalls += 1;
+    if (state.installFails) throw new Error("update_failed");
+  }),
+];
+afterAll(() => { for (const spy of spies) spy.mockRestore(); });
+
 beforeEach(() => {
   localStorage.clear();
   state.check = { status: "current" };
@@ -43,13 +39,16 @@ beforeEach(() => {
   state.autostart = true;
 });
 
-test("appearance applies to the entire reader, survives reopening settings and keeps the accent chosen earlier", async () => {
-  localStorage.setItem("tacit.accent", "blue");
+test.each(["jade", "blue", "plum", null])("switching themes preserves the saved accent (%s), including an unset preference", async accent => {
+  if (accent) localStorage.setItem("tacit.accent", accent);
+  localStorage.setItem("tacit.textSize", "19");
   const general = <SettingsStage panel="general" />;
   const view = await render(general);
   await click([...view.container.querySelectorAll('input[name="tacit-appearance"]')][2]);
   expect(document.documentElement.dataset.theme).toBe("dark");
-  expect(document.documentElement.dataset.accent).toBe("blue");
+  expect(document.documentElement.dataset.accent).toBe(accent ?? undefined);
+  expect(localStorage.getItem("tacit.accent")).toBe(accent);
+  expect(localStorage.getItem("tacit.textSize")).toBe("19");
   await view.unmount();
 
   const reopened = await render(general);

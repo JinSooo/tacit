@@ -1,6 +1,7 @@
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CheckIcon, DevicesIcon, MicrophoneIcon } from "@phosphor-icons/react";
 import type { OpenRecord } from "../ActivityRecords";
+import type { DecisionAnchor } from "../projects/decisionEvidence";
 import { api } from "../api";
 import type { DistillRequest, Project, StatusSnapshot, TimelineFocus } from "../backendTypes";
 import { localDayBounds } from "../dates";
@@ -27,7 +28,7 @@ import { coversDraft, isOrganizingNow, OrganizeButton, organizeTitle, useOrganiz
 import { readingGroups, type ReadingGroup, type ReadingRow as Row } from "./reading";
 import { clockOn, foldQuiet, matchesActivityDevice, showsProjects } from "./rows";
 import { listed } from "./recovery";
-import { RecoveryDialog, RecoveryNotice, useRecovery } from "./RecordingRecovery";
+import { RecoveryDialog, RecoveryNotice, useRecovery, useRecoverySheet } from "./RecordingRecovery";
 import { SegmentMenuItems, useSegmentActions } from "./SegmentActions";
 import { SegmentRecords } from "./SegmentRecords";
 import { FoldRow, SegmentRow } from "./SegmentRow";
@@ -41,6 +42,7 @@ const noOmissions: string[] = [];
 interface Props {
   place?: string;
   focus?: TimelineFocus; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
+  openTaskDetail?: (id: string, changed: () => void, anchor: DecisionAnchor) => void;
   day: string; today: string; setDay: (day: string) => void;
   detailed: boolean; setDetailed: (detailed: boolean) => void;
   lang: Lang; projects: Project[]; snapshot?: StatusSnapshot; go: (route: Route) => void; statusError: boolean; onProjectChange: () => void;
@@ -52,7 +54,7 @@ interface Props {
 type Entry = { key: string; row: Row; dim: boolean; member?: boolean } | { key: string; fold: Row[]; group?: ReadingGroup; open: boolean };
 
 export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, canManage, focus,
-  openTask, openRecord, addNote, openWeek, deletedRecords, place = "timeline" }: Props) {
+  openTask, openTaskDetail, openRecord, addNote, openWeek, deletedRecords, place = "timeline" }: Props) {
   const t = timelineWords(lang), common = words(lang);
   const page = useRef<HTMLElement>(null);
   const target = useRef<HTMLButtonElement>(null);
@@ -203,7 +205,12 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     const [start, end] = localDayBounds(day);
     return !!await api.latestRecordDay(new Date(start).toISOString(), new Date(end - 1).toISOString());
   }, [day]);
-  const recovery = useRecovery(day, !!ready, revision);
+  const binding = snapshot?.remote;
+  const recovery = useRecovery(day, !!ready && !binding?.binding_error && !binding?.frozen && !binding?.switching, revision,
+    JSON.stringify([binding?.generation, binding?.mode, binding?.hub_id, binding?.device_id, snapshot?.sourceDevice]));
+  const recoveryDevice = !detailed && loaded ? visibleDevice : device;
+  const localRecovery = !stale && (!recoveryDevice || recoveryDevice === snapshot?.sourceDevice) ? recovery : undefined;
+  const sheet = useRecoverySheet(day, today, localRecovery, canManage && !remote && !statusError);
   const previousRecovery = useRef<{ day: string; data: NonNullable<typeof recovery> }>(undefined);
   useEffect(() => {
     if (!recovery) return;
@@ -221,8 +228,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   const hasRecords = useResource("presence:" + day, readPresence, 20_000, blank && !!ready && !offline, revision).data ?? (rows.length > 0 ? true : undefined);
 
   /** A report about a day covers that day, and today only up to now. */
-  const dayRange = () => {
-    const [start, end] = localDayBounds(day);
+  const dayRange = (date = day) => {
+    const [start, end] = localDayBounds(date);
     return { from: new Date(start), to: new Date(Math.max(start, Math.min(end, Date.now()))) };
   };
   let status: ReactNode = null;
@@ -236,7 +243,6 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   </>;
   else if (blank && !overview) status = <p className="timeline-message">{progress ? t.summarizing : t.noActivity}</p>;
 
-  const [recovering, setRecovering] = useState(false);
   const { first, notices } = useTimelineNotices({ snapshot, statusError, projects, lang, isToday, canManage, onProjectChange,
     openSettings: (panel, open) => go({ page: "settings", panel, open }) });
 
@@ -263,7 +269,9 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       : <p className="muted" role="status">{organizing.notice.text}</p>)}
     {deletedRecords !== undefined && <p className="muted timeline-deleted" role="status"><CheckIcon size={14} aria-hidden />{t.deleted(deletedRecords)}</p>}
     {notices}
-    <RecoveryNotice day={recovery} lang={lang} open={() => setRecovering(true)} range={dayRange} />
+    {sheet.notice && <RecoveryNotice target={sheet.notice} lang={lang}
+      open={() => sheet.open(sheet.notice)} range={() => dayRange(sheet.notice?.day)} />}
+    <RecoveryNotice day={localRecovery} lang={lang} open={() => sheet.open()} range={dayRange} />
   </div>;
 
   return <section ref={page} lang={lang} className={`reading-column${front ? " timeline" : ""}${detailed ? " is-detailed" : ""}`}>
@@ -278,16 +286,18 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
           <MenuItem onSelect={() => setDetailed(true)}>{common.allRecords}</MenuItem>
           {openWeek && !visibleDevice && <MenuItem onSelect={() => openWeek(day)}>{t.week}</MenuItem>}
         </>}
-        {listed(recovery).recordings.length > 0 && <MenuItem onSelect={() => setRecovering(true)}>{t.untranscribed}</MenuItem>}
+        {listed(localRecovery).recordings.length > 0 && <MenuItem onSelect={() => sheet.open()}>{t.untranscribed}</MenuItem>}
       </>} />
-    {recovering && <RecoveryDialog key={day} day={recovery} lang={lang} close={() => setRecovering(false)} changed={changed} />}
+    {sheet.selected && <RecoveryDialog key={sheet.selected.scope} day={sheet.selected} target={sheet.target}
+      lang={lang} close={sheet.close} changed={changed} />}
     {detailed && ready ? <ReadingScope id={day}><DetailedDay key={day} day={day} lang={lang} chapters={data?.chapters} header={header}
       onFilterChange={setDetailedFiltered} device={device} setDevice={setDevice} namesAvailable={!offline} revision={revision}
       focusRecord={focus?.day === day ? focus.record : undefined} searchFocus={focus?.day === day ? focus.search : undefined}
       omitted={data?.omitted ?? noOmissions} changed={changed}
       reviewed={data?.rows.filter(row => !row.draft).map(row => row.item)}
       drafts={data?.rows.filter(row => row.draft).map(row => row.item)}
-      openProject={id => go({ page: "project", id })} openTask={id => openTask(id, changed)} /></ReadingScope> : header()}
+      openProject={id => go({ page: "project", id })} openTask={id => openTask(id, changed)}
+      openTaskDetail={openTaskDetail && ((id, anchor) => openTaskDetail(id, changed, anchor))} /></ReadingScope> : header()}
     {!detailed && <div key={shownDay} className="timeline-content" data-stale={stale}>
       {entries.length > 0 && <ol className="activities">{entries.map(entry => {
         if ("fold" in entry) return <FoldRow key={entry.key} lang={lang} day={shownDay} group={entry.group}

@@ -53,8 +53,18 @@ public final class PCMResampler {
 
   public func convert(_ samples: [Float]) throws -> [Float] {
     guard !samples.isEmpty, samples.count <= Int(UInt32.max) / 4 else { throw PCMInputError.buffers }
-    return try samples.withUnsafeBufferPointer { samples in
-      var input = PCMConversionInput(samples: samples, exhaustedStatus: Self.needsInput)
+    return try read(samples, exhaustedStatus: Self.needsInput)
+  }
+
+  /// End the stream so AudioConverter releases the last frames held in its filter.
+  /// Only call this when retiring the converter, never between input packets.
+  public func finish() throws -> [Float] {
+    try read([], exhaustedStatus: noErr)
+  }
+
+  private func read(_ samples: [Float], exhaustedStatus: OSStatus) throws -> [Float] {
+    try samples.withUnsafeBufferPointer { samples in
+      var input = PCMConversionInput(samples: samples, exhaustedStatus: exhaustedStatus)
       var result: [Float] = []
       while true {
         var count: UInt32 = UInt32(chunk.count)

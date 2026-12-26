@@ -7,9 +7,10 @@ import { BackupEstimate } from "./BackupSpace";
 import { backupPresets, buildCloudBackup, emptyBackupFields, type BackupFields, type BackupPreset } from "./backupProviders";
 import { Row } from "./controls";
 
-export function CloudBackupDialog({ lang, restoring, close, submit, errorText }: {
+export function CloudBackupDialog({ lang, restoring, verifyOnly, close, submit, errorText }: {
   lang: Lang;
   restoring: boolean;
+  verifyOnly?: boolean;
   close: () => void;
   submit: (target: CloudBackup) => Promise<void>;
   errorText: (error: unknown, lang: Lang) => string;
@@ -21,7 +22,8 @@ export function CloudBackupDialog({ lang, restoring, close, submit, errorText }:
   const [failure, setFailure] = useState<string>();
   const { provider, storageBytes, monthlyUploadBytes } = backupPresets[preset];
   const s3 = provider === "s3";
-  const title = restoring ? l("从云端恢复", "Restore from cloud") : l("备份到自己的云存储", "Back up to your storage");
+  const title = verifyOnly ? l("选择云端备份", "Choose cloud backup")
+    : restoring ? l("从云端恢复", "Restore from cloud") : l("备份到自己的云存储", "Back up to your storage");
   const field = (key: keyof BackupFields, label: string, placeholder?: string) => (
     <Row title={label}>
       <input type={key === "password" || (key === "username" && s3) ? "password" : key === "endpoint" ? "url" : "text"}
@@ -92,7 +94,9 @@ export function CloudBackupDialog({ lang, restoring, close, submit, errorText }:
       )}</p>}
       {!restoring && <BackupEstimate key={preset} lang={lang} errorText={errorText}
         storageBytes={storageBytes} monthlyUploadBytes={monthlyUploadBytes} disabled={busy} />}
-      <p className="muted">{restoring ? l("填写备份时用的存储地址和账号，再选择要恢复的日期。", "Enter the original storage address and account, then choose a backup by date.") :
+      <p className="muted">{verifyOnly ? l("先从云端读取恢复点列表，验证时才下载完整文字库，可能产生流量费。",
+        "This lists cloud backups. The full text library downloads only when you choose Verify. Data charges may apply.") :
+        restoring ? l("填写备份时用的存储地址和账号，再选择要恢复的日期。", "Enter the original storage address and account, then choose a backup by date.") :
         l("文字、录音和截图会先加密再上传，包括私密记录。云存储可能收费。请把密钥备份另存到密码管理器。",
           "Tacit encrypts text, recordings and screenshots before upload, including private records. Storage charges may apply. Keep the key backup in a password manager.")}</p>
       {failure && <p className="settings-message attention" role="alert">{failure}</p>}

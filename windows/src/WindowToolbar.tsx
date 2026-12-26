@@ -1,5 +1,6 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { CaretLeftIcon, FolderIcon, GearSixIcon, MagnifyingGlassIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
+import { EnsoMark } from "./ui/EnsoMark";
 import { changeReadingSize, readingSizeLimits } from "./ui/readingSize";
 import { MenuButton, MenuHeading, MenuItem, useContextMenu } from "./ui/Menu";
 import type { ToolbarSlots } from "./ui/Toolbar";
@@ -43,6 +44,7 @@ export function WindowToolbar({ lang, collapsed, toggle, back, go, findRecords, 
   };
 
   return <header className="window-toolbar" data-tauri-drag-region onContextMenu={openZoom}>
+    {!collapsed && <div className="toolbar-brand" aria-hidden><EnsoMark size={20} />Tacit</div>}
     <div className="toolbar-main" data-tauri-drag-region>
       <div className="toolbar-side" data-tauri-drag-region>
         <button type="button" className="icon-button sidebar-toggle" aria-label={sidebarLabel} aria-expanded={!collapsed}

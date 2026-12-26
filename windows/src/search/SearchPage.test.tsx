@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import type { HistoryRecord } from "../backendTypes";
+import scopeCases from "../../../schema/fixtures/desktop-search-scope.json";
+import grouped from "../../../schema/fixtures/desktop-search-groups.json";
 
 if (process.env.TACIT_SEARCH_COMPONENT_TEST === "1") {
   await registerSearchTests();
@@ -55,6 +57,48 @@ async function registerSearchTests() {
 
   const enter = (input: HTMLInputElement, ctrlKey = false) => act(async () => {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey, bubbles: true, cancelable: true }));
+  });
+
+  test("grouped hits keep every original within reach of the search field", async () => {
+    const timeline = spyOn(api, "timeline").mockResolvedValue({ days: grouped.days, next_cursor: null });
+    const records = spyOn(api, "searchRecords").mockResolvedValue({ ...emptyPage, records: grouped.records });
+    const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const view = await mount();
+    try {
+      const field = await input(view.container, grouped.query);
+      await settle(275);
+      const visibleIDs = () => [...view.container.querySelectorAll(".search-day .search-record")]
+        .map(row => row.id.split("-").at(-1));
+      expect(visibleIDs()).toEqual([...grouped.preview, ...grouped.standalone]);
+      const title = view.container.querySelector("#search-record-reference .search-record-heading mark");
+      expect(title?.textContent).toBe(grouped.query);
+      const more = view.container.querySelector<HTMLButtonElement>(".search-day .search-disclosure")!;
+      expect(more.getAttribute("aria-expanded")).toBe("false");
+      expect(more.textContent).toContain(String(grouped.remaining.length));
+      const down = () => act(async () => {
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      });
+      const selected = () => view.container.querySelector("[data-keyboard-picked]");
+      for (let i = 0; i < grouped.preview.length + 2; i++) await down();
+      expect(selected()).toBe(more);
+      await enter(field);
+      expect(more.getAttribute("aria-expanded")).toBe("true");
+      expect(visibleIDs()).toEqual([...grouped.preview, ...grouped.remaining, ...grouped.standalone]);
+      await down();
+      expect(selected()?.id.endsWith("-" + grouped.remaining[0])).toBe(true);
+      await click(more);
+      expect(visibleIDs()).toEqual([...grouped.preview, ...grouped.standalone]);
+      await click(more);
+      // Reopening by pointer after collapsing a keyboard selection must not
+      // reactivate the invisible fourth hit on Enter.
+      expect(selected()).toBeNull();
+      await down();
+      expect(selected()?.id).toBe(view.container.querySelector(".search-day [data-search-choice]")?.id);
+      expect(records).toHaveBeenCalledTimes(1);
+    } finally {
+      await view.unmount();
+      for (const spy of [timeline, records, scroll]) spy.mockRestore();
+    }
   });
 
   test("a partial search keeps readable rows, retries only the missing part and never arms Ask", async () => {
@@ -137,6 +181,121 @@ async function registerSearchTests() {
       expect(view.container.textContent).toContain("No matching activities or records.");
       expect(view.container.textContent).not.toContain("on this PC");
     } finally { await view.unmount(); records.mockRestore(); timeline.mockRestore(); }
+  });
+
+  test("a hit identifies a local-only search only for an explicit offline page, never after revocation", async () => {
+    const { SearchPage } = await import("./SearchPage");
+    const timeline = spyOn(api, "timeline");
+    const records = spyOn(api, "searchRecords");
+    try {
+      for (const sample of scopeCases) {
+        if (sample.timeline === "ok") timeline.mockResolvedValue(emptyTimeline);
+        else timeline.mockRejectedValue(sample.timeline === "unreachable" ? new RequestError(0, "background_unavailable")
+          : new RequestError(sample.timeline === "busy" ? 503 : 403));
+        records.mockResolvedValue({ ...emptyPage, records: [note], offline: sample.offline });
+        const view = await render(<SearchPage query="green aisle" lang="en" ready projects={[]} setQuery={() => {}}
+          open={() => {}} openTask={() => {}} openRecord={() => {}} />);
+        try {
+          expect(!!view.container.querySelector(".search-local-scope"), sample.name).toBe(sample.scope);
+          expect(!!view.container.querySelector(".search-record"), sample.name).toBe(!sample.withdraw);
+          expect(view.container.querySelector(".search-ask")?.getAttribute("data-armed")).toBe("false");
+          if (sample.timeline !== "ok") expect(view.container.querySelector(".load-failed")).not.toBeNull();
+        } finally { await view.unmount(); }
+      }
+    } finally { timeline.mockRestore(); records.mockRestore(); }
+  });
+
+  test("rechecking a local hit starts both searches again, keeping the query, dates, source and project", async () => {
+    const projects = spyOn(api, "projects").mockResolvedValue([{ id: "garden", name: "Seed garden" }]);
+    const timeline = spyOn(api, "timeline").mockResolvedValue(emptyTimeline);
+    const sources = spyOn(api, "recordSources").mockResolvedValue([note.source]);
+    const groups = spyOn(api, "historyGroups").mockResolvedValue({ segments: [{
+      id: "segment", start_ms: Date.parse(note.t_start), apps: [], record_ids: [note.id, "online"],
+      thread: { id: "order", title: "Plan", brief: null, project_id: "garden" },
+    }], conversations: [] });
+    const records = spyOn(api, "searchRecords").mockImplementation(async (_q, _cursor, _filter, preferLive) => preferLive
+      ? { ...emptyPage, records: [{ ...note, id: "online", body: "green aisle confirmed" }, { ...note, id: "elsewhere", body: "green aisle elsewhere" }] }
+      : { records: [note], offline: true, next_cursor: "offline.old" });
+    const ask = spyOn(api, "ask");
+    const view = await mount();
+    try {
+      const field = await input(view.container, "green aisle");
+      await settle(265);
+      const select = async (label: string, value: string) => {
+        const control = view.container.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+        await act(async () => { control.value = value; control.dispatchEvent(new Event("change", { bubbles: true })); });
+      };
+      await click(view.container.querySelector(".record-search-filters button"));
+      await select("Date", "Today");
+      await select("Source", note.source);
+      await select("Project", "garden");
+      expect(view.container.textContent).toContain("Only records on this PC were searched.");
+      expect(view.container.querySelector(".search-record")?.textContent).toContain("The green aisle stays open.");
+      field.focus();
+      await enter(field);
+      expect(ask).not.toHaveBeenCalled();
+      const before = records.mock.calls.at(-1)!;
+      const lastTimeline = timeline.mock.calls.at(-1)!;
+      const timelineReads = timeline.mock.calls.length;
+      await click(byText(view.container, ".search-local-scope button", "Search again"));
+      expect(records.mock.calls.at(-1)).toEqual(["green aisle", undefined, before[2], true]);
+      expect(before[2]).toMatchObject({ source: note.source, from: expect.any(String), to: expect.any(String) });
+      expect(timeline).toHaveBeenCalledTimes(timelineReads + 1);
+      expect(timeline.mock.calls.at(-1)).toEqual(lastTimeline);
+      expect(view.container.querySelector(".search-local-scope")).toBeNull();
+      expect(view.container.querySelectorAll(".search-record")).toHaveLength(1);
+      expect(view.container.querySelector(".search-record")?.textContent).toContain("green aisle confirmed");
+      expect(document.activeElement).toBe(field);
+      expect(view.container.querySelector<HTMLButtonElement>(".search-ask")?.disabled).toBe(true);
+    } finally { await view.unmount(); for (const spy of [projects, timeline, sources, groups, records, ask]) spy.mockRestore(); }
+  });
+
+  test("a late synced preview cannot restore a result after the timeline refused access", async () => {
+    const pending = deferred<{ records: HistoryRecord[]; next_cursor: null; offline: boolean }>();
+    const timeline = spyOn(api, "timeline").mockRejectedValue(new RequestError(403));
+    const records = spyOn(api, "searchRecords").mockReturnValue(pending.promise);
+    const view = await mount();
+    try {
+      await input(view.container, "green aisle");
+      await settle(265);
+      await act(async () => pending.resolve({ ...emptyPage, offline: true, records: [{ ...note, sync_copy: true }] }));
+      expect(view.container.querySelector(".load-failed")).not.toBeNull();
+      expect(view.container.querySelector(".search-record")).toBeNull();
+      expect(view.container.querySelector(".search-local-scope")).toBeNull();
+    } finally { await view.unmount(); timeline.mockRestore(); records.mockRestore(); }
+  });
+
+  test("a shorter search lets the reader pick a later keyword without losing the date or asking a model", async () => {
+    const timeline = spyOn(api, "timeline").mockResolvedValue(emptyTimeline);
+    const records = spyOn(api, "searchRecords").mockImplementation(async q =>
+      q === "garden" ? { ...emptyPage, records: [note] } : emptyPage);
+    const ask = spyOn(api, "ask").mockResolvedValue(answer);
+    const view = await mount();
+    try {
+      const search = view.container;
+      await click(byText(search, ".search-chip", "Date"));
+      const choice = search.querySelector<HTMLSelectElement>('select[aria-label="Date"]')!;
+      await act(async () => { choice.value = "Today"; choice.dispatchEvent(new Event("change", { bubbles: true })); });
+      const field = await input(search, "schedule garden");
+      await settle(285);
+      const before = records.mock.calls.at(-1)!;
+      expect(before[0]).toBe("schedule garden");
+      expect(before[2]?.from).toBeTruthy();
+      expect(records.mock.calls.some(([q]) => q === "garden" || q === "schedule")).toBe(false);
+      expect(search.querySelector(".search-ask")?.getAttribute("data-armed")).toBe("true");
+      const choices = search.querySelectorAll<HTMLButtonElement>(".search-retry-terms button");
+      expect(Array.from(choices, button => button.textContent)).toEqual(["schedule", "garden"]);
+      expect(choices[1].getAttribute("aria-label")).toBe("Search only for “garden”");
+      await click(choices[1]);
+      expect(field.value).toBe("garden");
+      expect(document.activeElement).toBe(field);
+      const after = records.mock.calls.at(-1)!;
+      expect(after[0]).toBe("garden");
+      expect(after[2]).toEqual(before[2]);
+      expect(search.querySelector(".search-record")).not.toBeNull();
+      expect(search.querySelector(".search-retry-terms")).toBeNull();
+      expect(ask).not.toHaveBeenCalled();
+    } finally { await view.unmount(); timeline.mockRestore(); records.mockRestore(); ask.mockRestore(); }
   });
 
   test("an empty complete search preselects Ask and its answer survives opening the exact passage and Settings", async () => {

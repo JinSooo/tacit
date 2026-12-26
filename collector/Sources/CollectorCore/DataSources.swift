@@ -64,6 +64,7 @@ public final class MemorySettings: SettingsStore {
 
 public struct SourceToggles {
   private static let wechatAddedKey = "source.wechat.added"
+  private static let maxMilliseconds: Int64 = 9_007_199_254_740_991
   public let store: SettingsStore
   public init(store: SettingsStore) { self.store = store }
 
@@ -73,12 +74,61 @@ public struct SourceToggles {
   }
 
   public func isEnabled(_ id: String) -> Bool {
-    guard let d = DataSourceCatalog.descriptor(id) else { return id.hasPrefix("ext-") && (store.object(forKey: "source.\(id).enabled") as? Bool ?? false) }
+    guard let d = DataSourceCatalog.descriptor(id) else {
+      return id.hasPrefix("ext-") && (try? extensionState(id).enabled) == true
+    }
     return store.object(forKey: d.defaultsKey) as? Bool ?? d.defaultEnabled
   }
+
+  // Check the saved switch before a new one can conceal a missing stop. Only an absent
+  // history is a legacy install. Foundation also bridges plist booleans and reals to Int64.
+  private func extensionState(_ id: String) throws -> (enabled: Bool, times: [Int64]) {
+    let flag = store.object(forKey: "source.\(id).enabled")
+    let saved = store.object(forKey: "source.\(id).pauses")
+    if flag == nil && saved == nil { return (false, []) }
+    guard let flag = flag as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    guard let saved else { return (flag.boolValue, []) }
+    guard let values = saved as? [NSNumber], values.count.isMultiple(of: 2) == flag.boolValue else {
+      throw CocoaError(.fileReadCorruptFile)
+    }
+    var times: [Int64] = []
+    for number in values {
+      guard CFGetTypeID(number) == CFNumberGetTypeID(), !CFNumberIsFloatType(number),
+            let ms = Int64(exactly: number), ms >= (times.last ?? 0), ms <= Self.maxMilliseconds,
+            times.count.isMultiple(of: 2) || ms != times.last else { throw CocoaError(.fileReadCorruptFile) }
+      times.append(ms)
+    }
+    return (flag.boolValue, times)
+  }
+
+  package func extensionPauses(_ id: String) throws -> [Int64] {
+    try extensionState(id).times
+  }
+
+  package func forgetUninstalledExtension(_ id: String) {
+    guard id.hasPrefix("ext-") else { return }
+    store.set(nil, forKey: "source.\(id).enabled")
+    store.set(nil, forKey: "source.\(id).pauses")
+  }
+
   public func setEnabled(_ id: String, _ on: Bool) {
+    setEnabled(id, on, now: Date())
+  }
+
+  package func setEnabled(_ id: String, _ on: Bool, now: Date) {
     guard let d = DataSourceCatalog.descriptor(id) else {
-      if id.hasPrefix("ext-") { store.set(on, forKey: "source.\(id).enabled") }; return
+      guard id.hasPrefix("ext-"), var times = try? extensionPauses(id) else { return }
+      if times.count.isMultiple(of: 2) != on {
+        // Always record a stop after a clock rollback. A conflicting stop blocks the next read.
+        guard let ms = Int64(exactly: (now.timeIntervalSince1970 * 1000).rounded(.towardZero)),
+              ms >= 0, ms <= Self.maxMilliseconds, !on || ms >= (times.last ?? 0) else { return }
+        if on && times.last == ms { times.removeLast() } else { times.append(ms) }
+        store.set(times, forKey: "source.\(id).pauses")
+      }
+      store.set(on, forKey: "source.\(id).enabled")
+      return
     }
     if id == "wechat" && (on || isEnabled(id)) { store.set(true, forKey: Self.wechatAddedKey) }
     store.set(on, forKey: d.defaultsKey)

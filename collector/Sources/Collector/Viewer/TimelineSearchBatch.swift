@@ -30,10 +30,15 @@ struct TimelineSearchBatch {
     }
     let readTimeline = hasText && needs(.timeline, cursor: previous?.segmentCursor)
     let readRecords = needs(.records, cursor: previous?.recordCursor)
-    async let days = part(readTimeline, cursor: previous?.segmentCursor, read: timeline)
+    async let days = part(readTimeline, cursor: previous?.segmentCursor, timeline: true, read: timeline)
     async let hits = part(readRecords, cursor: previous?.recordCursor, read: records)
     let (a, b) = try await (days, hits)
     try Task.checkCancellation()
+    // 断网时只有原文接口能明确确认这台电脑上的可读范围。其他连接错误仍撤下结果。
+    let local = b.page.map { $0.offline == true } ?? previous?.offline ?? false
+    if let error = a.error, !error.allowsIndependentResults, !local {
+      throw error
+    }
     if previous == nil, a.page == nil, b.page == nil, let error = a.error ?? b.error { throw error }
     let failed: Part? = switch (a.error, b.error) {
     case (.some, .some): .both
@@ -44,11 +49,18 @@ struct TimelineSearchBatch {
     return Self(timeline: a.page, records: b.page, incomplete: failed)
   }
 
-  private static func part<T>(_ needed: Bool, cursor: String?, read: (String?) async throws -> T) async throws -> (page: T?, error: HubError?) {
+  private static func part<T>(_ needed: Bool, cursor: String?, timeline: Bool = false,
+                              read: (String?) async throws -> T) async throws -> (page: T?, error: HubError?) {
     guard needed else { return (nil, nil) }
     do { return (try await read(cursor), nil) }
-    catch let error as HubError where error.allowsIndependentResults {
+    catch let error as HubError where error.allowsIndependentResults || (timeline && error.status == 0 && error.reason == .unreachable) {
       return (nil, error)
+    }
+    catch RemoteDeviceSession.Failure.unavailable where timeline {
+      return (nil, HubError(networkCode: .notConnectedToInternet))
+    }
+    catch RelayMailboxError.transportError where timeline {
+      return (nil, HubError(networkCode: .notConnectedToInternet))
     }
   }
 
@@ -156,7 +168,8 @@ struct TimelineSearchBatch {
     let previews = local.records.filter { $0.syncPreview && !ids.contains($0.id) }
     guard !previews.isEmpty else { return self }
     let merged = (formal + previews).sorted { ($0.start, $0.id) > ($1.start, $1.id) }
-    return .init(timeline: timeline, records: .init(records: merged, nextCursor: records?.nextCursor),
+    return .init(timeline: timeline, records: .init(records: merged, nextCursor: records?.nextCursor,
+                                                  offline: records == nil ? local.offline : records?.offline),
                  incomplete: incomplete)
   }
 
@@ -173,6 +186,6 @@ struct TimelineSearchBatch {
                  labeledProjectDays: labeledDays, records: refreshed + incoming.filter { !knownRecords.contains($0.id) },
                  segmentCursor: timeline == nil ? previous?.segmentCursor : timeline?.nextCursor,
                  recordCursor: records == nil ? previous?.recordCursor : records?.nextCursor, incomplete: incomplete,
-                 offline: previous?.offline == true || records?.offline == true)
+                 offline: records.map { $0.offline == true } ?? previous?.offline ?? false)
   }
 }

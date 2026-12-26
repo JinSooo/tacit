@@ -236,8 +236,8 @@ struct RecordInspector: View {
         VStack(alignment: .leading, spacing: conversation == nil ? 12 : 8) {
           if conversation == nil || docked || compactConversation { header(d) }
           actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
-          if !docked, !r.syncPreview, verifiedMark == nil, r.sensitivity != "private", cur.sensitivity != "private" {
-            RecordTaskLinks(record: r.id).id(r.id)
+          if !r.syncPreview, marked == nil, r.sensitivity != "private", cur.sensitivity != "private" {
+            RecordTaskLinks(record: r.id, project: pendingProject ?? search?.project).id(r.id)
           }
         }
         if cur.id != r.id && !sentenceEdit {
@@ -639,7 +639,6 @@ struct RecordActionStyle: ButtonStyle {
 
 private struct RecordBodyText: View {
   @Environment(\.readingScale) private var readingScale
-  @Environment(\.viewerAccent) private var accent
   let text: String
   let source: String
   let bodyExpired: Bool
@@ -716,7 +715,7 @@ private struct RecordBodyText: View {
     return VStack(alignment: .leading, spacing: 0) {
       if before > 0 { Text(body.substring(to: before)).recordReadingStyle() }
       (Text(body.substring(with: NSRange(location: start, length: range.location - start)))
-        + Text(body.substring(with: range)).foregroundStyle(accent).bold()
+        + Text(SearchText.mark(body.substring(with: range)))
         + Text(body.substring(from: NSMaxRange(range)))).recordReadingStyle()
         .id(RecordTextAnchor.searchHit)
     }
@@ -1240,7 +1239,7 @@ struct ConversationBody: View {
       .init(row: row, height: 68 + (nameEdit.error == nil ? 0 : 18), view: AnyView(aliasEditor(nameEdit)))
     } else { nil }
     var view = ConversationOriginalText(text: original, highlights: rawHighlightRows.sorted().compactMap { ranges[$0] },
-                                    accent: accent, reference: originalView,
+                                    reference: originalView,
                                     intensity: highlighted?.needsOriginal == true ? 1 : 0,
                                     lines: lines, editor: editor, edit: { index in
       guard lineEdit == nil, nameEdit == nil, rows.indices.contains(index) else { return }
@@ -1529,7 +1528,7 @@ struct ConversationBody: View {
         if playing {
           TimelineView(.periodic(from: .now, by: 0.2)) { _ in
             let cue = transcript?.playingRange(turn: index, elapsed: playback.elapsed)
-            ConversationSpellingText(turn: t, ranges: cue.map { [$0] } ?? ranges, accent: accent)
+            ConversationSpellingText(turn: t, ranges: ranges, accent: accent, playing: cue)
           }
         } else {
           ConversationSpellingText(turn: t, ranges: ranges, accent: accent)
@@ -1587,9 +1586,10 @@ struct ConversationSpellingText: View {
   let turn: ConversationDetail.Turn
   let ranges: [NSRange]
   let accent: Color
+  var playing: NSRange? = nil
   @State private var original: String?
 
-  static func annotated(_ turn: ConversationDetail.Turn, ranges: [NSRange] = [], accent: Color = .clear) -> AttributedString {
+  static func annotated(_ turn: ConversationDetail.Turn, ranges: [NSRange] = [], accent: Color = .clear, playing: NSRange? = nil) -> AttributedString {
     var text = AttributedString(turn.text)
     for spelling in turn.validSpellings {
       let range = NSRange(location: spelling.start, length: spelling.end - spelling.start)
@@ -1598,16 +1598,20 @@ struct ConversationSpellingText: View {
       text[target].foregroundColor = Palette.readingBody
       text[target].underlineStyle = Text.LineStyle(pattern: .dot, color: Palette.muted)
     }
+    if let playing, let characters = Range(playing, in: turn.text), let target = Range(characters, in: text) {
+      text[target].backgroundColor = accent.opacity(0.16)
+    }
     for range in ranges {
       if let characters = Range(range, in: turn.text), let target = Range(characters, in: text) {
-        text[target].backgroundColor = accent.opacity(0.13)
+        text[target].backgroundColor = Palette.searchMark
+        text[target].foregroundColor = Palette.ink
       }
     }
     return ConversationReading.readable(text, turn: turn)
   }
 
   var body: some View {
-    Text(Self.annotated(turn, ranges: ranges, accent: accent))
+    Text(Self.annotated(turn, ranges: ranges, accent: accent, playing: playing))
       .recordReadingStyle()
       .environment(\.openURL, OpenURLAction { url in
         guard url.scheme == "tacit-spelling", let start = Int(url.lastPathComponent),

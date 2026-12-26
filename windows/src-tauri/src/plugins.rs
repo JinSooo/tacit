@@ -935,13 +935,16 @@ impl PluginRunner {
 
     fn set_capture_pauses(&self, cmd: &mut Command, name: &str) -> Option<()> {
         cmd.env_remove("RA_CAPTURE_PAUSES");
-        if BUILTIN_PLUGINS.contains(&name) {
+        // plugin-run consumes this in the trusted host. Its QuickJS worker has a separate environment.
+        if BUILTIN_PLUGINS.contains(&name) || extension_id(name) {
             cmd.env("RA_CAPTURE_PAUSES", self.recording_pause.plugin_environment()?);
         }
         Some(())
     }
 
     fn set_extension_environment(cmd: &mut Command, paths: &AppPaths) {
+        // Per-extension history comes from this installation, never from inherited settings.
+        cmd.env_remove("RA_SESSION_PAUSES").env_remove("RA_EXTENSION_PAUSES");
         cmd.env_remove("RA_WINDOWS_PLUGIN_BROKER");
         if let Ok(exe) = std::env::current_exe() {
             cmd.env("RA_WINDOWS_PLUGIN_BROKER", exe);
@@ -1178,7 +1181,7 @@ mod tests {
     }
 
     #[test]
-    fn only_builtin_collectors_receive_the_shared_capture_pause_intervals() {
+    fn trusted_runners_receive_the_shared_capture_pause_intervals() {
         use crate::recording_pause::PauseAction;
         use chrono::{TimeZone, Utc};
 
@@ -1202,9 +1205,14 @@ mod tests {
         }
         Arc::get_mut(&mut runner).unwrap().recording_pause =
             Arc::new(RecordingPause::load(dir.path(), at(expected[3])));
-        for name in BUILTIN_PLUGINS {
+        for name in BUILTIN_PLUGINS.iter().copied().chain(["ext-example"]) {
             let mut cmd = Command::new("fixture");
+            cmd.env("RA_CAPTURE_PAUSES", "[1,2]");
             cmd.env("RA_SESSION_PAUSES", r#"{"codex.session":[150]}"#);
+            if extension_id(name) {
+                cmd.env("RA_EXTENSION_PAUSES", "[3,4]");
+                PluginRunner::set_extension_environment(&mut cmd, &runner.paths);
+            }
             assert_eq!(runner.set_capture_pauses(&mut cmd, name), Some(()));
             let env: HashMap<_, _> = cmd.as_std().get_envs()
                 .map(|(key, value)| (key.to_str().unwrap(), value.and_then(|v| v.to_str())))
@@ -1212,17 +1220,27 @@ mod tests {
             let json = env["RA_CAPTURE_PAUSES"].unwrap();
             let intervals: Vec<i64> = serde_json::from_str(json).unwrap();
             assert_eq!(intervals, expected);
-            assert_eq!(env["RA_SESSION_PAUSES"], Some(r#"{"codex.session":[150]}"#));
+            if extension_id(name) {
+                assert_eq!(env["RA_SESSION_PAUSES"], None);
+                assert_eq!(env["RA_EXTENSION_PAUSES"], None);
+            } else {
+                assert_eq!(env["RA_SESSION_PAUSES"], Some(r#"{"codex.session":[150]}"#));
+            }
             for sample in fixture["cases"].as_array().unwrap() {
                 let at = sample["at"].as_i64().unwrap();
                 let paused = intervals.chunks_exact(2).any(|pair| pair[0] <= at && at < pair[1]);
                 assert_eq!(paused, sample["paused"].as_bool().unwrap());
             }
         }
-        let mut extension = Command::new("fixture");
-        extension.env("RA_CAPTURE_PAUSES", "[1,2]");
-        assert_eq!(runner.set_capture_pauses(&mut extension, "ext-example"), Some(()));
-        assert!(extension.as_std().get_envs().any(|(key, value)| key == "RA_CAPTURE_PAUSES" && value.is_none()));
+        let mut unknown = Command::new("fixture");
+        unknown.env("RA_CAPTURE_PAUSES", "[1,2]");
+        assert_eq!(runner.set_capture_pauses(&mut unknown, "unknown"), Some(()));
+        assert!(unknown.as_std().get_envs().any(|(key, value)| key == "RA_CAPTURE_PAUSES" && value.is_none()));
+
+        std::fs::write(dir.path().join("recording-pause-history.json"), b"invalid JSON").unwrap();
+        Arc::get_mut(&mut runner).unwrap().recording_pause =
+            Arc::new(RecordingPause::load(dir.path(), at(expected[3])));
+        assert_eq!(runner.set_capture_pauses(&mut Command::new("fixture"), "ext-example"), None);
     }
 
     #[cfg(not(windows))]

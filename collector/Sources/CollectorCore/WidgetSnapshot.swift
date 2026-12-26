@@ -30,9 +30,12 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
     public let source: String?
     public let icon: String?
     public let expiresAt: Date?
+    // Keep the marks with their row so an expired draft leaves no activity behind.
+    // A snapshot written by an older host has no confirmed intervals.
+    fileprivate let activeIntervals: [DateInterval]?
 
     public init(start: Date, end: Date, title: String, description: String, source: String? = nil, icon: String? = nil,
-                expiresAt: Date? = nil) {
+                expiresAt: Date? = nil, activeIntervals: [DateInterval]? = nil) {
       self.start = start
       self.end = end
       self.title = title
@@ -40,6 +43,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
       self.source = source
       self.icon = icon
       self.expiresAt = expiresAt
+      self.activeIntervals = activeIntervals ?? (end > start ? [DateInterval(start: start, end: end)] : [])
     }
   }
 
@@ -96,6 +100,10 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
   public func activityRange(at now: Date) -> ClosedRange<Date>? {
     guard let start = segments.map(\.start).min(), let end = segments.map(\.end).max() else { return nil }
     return start...max(start, end, now)
+  }
+
+  public var activityIntervals: [DateInterval] {
+    segments.flatMap { $0.activeIntervals ?? [] }
   }
 
   public static func readToday(from file: URL, now: Date = .now, calendar: Calendar = .current) -> Self? {

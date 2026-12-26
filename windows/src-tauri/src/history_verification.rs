@@ -307,38 +307,64 @@ pub(crate) struct RestoreRequest {
     secret: String,
 }
 
+impl RestoreRequest {
+    // Only the media export path may take an output directory. Neither the
+    // recovery key nor the cloud account belongs in the process arguments.
+    fn command_input(&mut self) -> Result<(Vec<&str>, Vec<u8>), &'static str> {
+        if self.output.is_some() || (self.cloud.is_some() && (self.folder.is_some() || self.point.is_none())) {
+            return Err("backup_bundle_invalid");
+        }
+        let kind = match self.format {
+            BackupKeyFormat::Database => "database",
+            BackupKeyFormat::Sealed => "sealed",
+        };
+        let mut args = vec!["--format", kind];
+        let mut secret = std::mem::take(&mut self.secret).into_bytes();
+        if secret.is_empty() || secret.len() > 4096 {
+            secret.fill(0);
+            return Err("backup_key_invalid");
+        }
+        if let Some(target) = &self.cloud {
+            let input = target.input(Some(std::str::from_utf8(&secret).map_err(|_| "backup_key_invalid")?));
+            secret.fill(0);
+            secret = input?;
+            args.push("--cloud-stdin");
+        } else if let Some(folder) = self.folder.as_deref() {
+            args.extend(["--key-stdin", "--bundle", folder]);
+        } else {
+            secret.fill(0);
+            return Err("backup_destination_unavailable");
+        }
+        if let Some(point) = self.point.as_deref() {
+            args.extend(["--point", point]);
+        }
+        Ok((args, secret))
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn settings_verify_backup_recovery(
+    state: State<'_, Arc<AppState>>,
+    mut request: RestoreRequest,
+) -> Result<serde_json::Value, &'static str> {
+    let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+    let (args, input) = request.command_input()?;
+    backup_command(&state.paths, "verify-recovery", &args, Some(input)).await
+}
+
 #[tauri::command]
 pub(crate) async fn settings_restore_local_backup(
     state: State<'_, Arc<AppState>>,
-    request: RestoreRequest,
+    mut request: RestoreRequest,
 ) -> Result<serde_json::Value, &'static str> {
     // Keep the switch and shutdown lifecycle under native control, even if the dialog is closed.
     let state = state.inner().clone();
     tauri::async_runtime::spawn(async move {
         let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
-        let mut secret = request.secret.into_bytes();
-        if secret.is_empty() || secret.len() > 4096 {
-            secret.fill(0);
-            return Err("backup_key_invalid");
-        }
-        let kind = match request.format {
-            BackupKeyFormat::Database => "database",
-            BackupKeyFormat::Sealed => "sealed",
-        };
-        let mut args = vec!["--format", kind, "--key-stdin"];
-        if let Some(target) = request.cloud {
-            let input = target.input(Some(std::str::from_utf8(&secret).map_err(|_| "backup_key_invalid")?));
-            secret.fill(0);
-            secret = input?;
-            args.push("--cloud-stdin");
-        } else {
-            args.extend(["--bundle", request.folder.as_deref().ok_or("backup_destination_unavailable")?]);
-        }
-        if let Some(point) = &request.point {
-            args.extend(["--point", point.as_str()]);
-        }
+        let output = request.output.take();
+        let (mut args, mut secret) = request.command_input()?;
         // Media extraction writes only to a new folder. Leave capture and the library running.
-        if let Some(output) = request.output.as_deref() {
+        if let Some(output) = output.as_deref() {
             args.extend(["--output", output]);
             return backup_command(&state.paths, "export-media", &args, Some(secret)).await;
         }
@@ -582,6 +608,37 @@ mod tests {
     use super::*;
     #[cfg(windows)]
     use std::env;
+
+    #[test]
+    fn recovery_forwards_the_selected_point_and_never_accepts_an_output_path() {
+        let mut request = RestoreRequest {
+            folder: Some(r"C:\Example\Backup".into()),
+            cloud: None,
+            point: Some("chosen".into()),
+            output: Some("unexpected".into()),
+            format: BackupKeyFormat::Database,
+            secret: "fixture".into(),
+        };
+        assert_eq!(request.command_input().unwrap_err(), "backup_bundle_invalid");
+        request.output = None;
+        let (args, input) = request.command_input().unwrap();
+        assert_eq!(args, ["--format", "database", "--key-stdin", "--bundle", r"C:\Example\Backup", "--point", "chosen"]);
+        assert_eq!(input, b"fixture");
+        assert!(request.secret.is_empty());
+        let mut targets: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../schema/fixtures/cloud-backup.json")).unwrap();
+        let mut target = targets.pop().unwrap();
+        target["username"] = "fixture".into();
+        target["password"] = "synthetic".into();
+        request.cloud = Some(serde_json::from_value(target.clone()).unwrap());
+        request.format = BackupKeyFormat::Sealed;
+        request.secret = "synthetic-backup".into();
+        assert_eq!(request.command_input().unwrap_err(), "backup_bundle_invalid");
+        request.folder = None;
+        let (args, input) = request.command_input().unwrap();
+        assert_eq!(args, ["--format", "sealed", "--cloud-stdin", "--point", "chosen"]);
+        target["secret"] = "synthetic-backup".into();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&input).unwrap(), target);
+    }
 
     #[test]
     fn manual_backups_include_all_media_with_or_without_a_new_destination() {

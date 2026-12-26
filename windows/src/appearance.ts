@@ -25,11 +25,12 @@ export function setInstallationAppearance(existing: boolean) {
   updateWindowTheme(readAppearance().appearance);
 }
 
-export function readAppearance(): { appearance: Appearance; accent: Accent } {
+export function readAppearance(): { appearance: Appearance; accent?: Accent } {
   const savedAppearance = localStorage.getItem(appearanceKey);
   const savedAccent = localStorage.getItem(accentKey);
   const appearance = initialAppearance(savedAppearance, existingInstallation);
-  const accent = accents.find(option => option === savedAccent) ?? "jade";
+  // No saved preference follows the palette. An explicitly chosen jade stays jade.
+  const accent = accents.find(option => option === savedAccent);
   return { appearance, accent };
 }
 
@@ -37,17 +38,19 @@ export function applyAppearance() {
   const { appearance, accent } = readAppearance();
   const root = document.documentElement;
   root.dataset.theme = appearance === "system" ? (matchMedia(darkQuery).matches ? "dark" : "light") : appearance;
-  root.dataset.accent = accent;
+  if (accent) root.dataset.accent = accent;
+  else delete root.dataset.accent;
 }
 
 function updateWindowTheme(appearance: Appearance) {
   if (isTauri()) void getCurrentWindow().setTheme(appearance === "system" ? null : appearance).catch(() => {});
 }
 
-export function saveAppearance(appearance: Appearance, accent: Accent) {
-  if (appearance !== readAppearance().appearance) updateWindowTheme(appearance);
+export function saveAppearance(appearance: Appearance, accent?: Accent) {
+  const saved = readAppearance();
+  if (appearance !== saved.appearance) updateWindowTheme(appearance);
   localStorage.setItem(appearanceKey, appearance);
-  localStorage.setItem(accentKey, accent);
+  if (accent && accent !== saved.accent) localStorage.setItem(accentKey, accent);
   applyAppearance();
 }
 

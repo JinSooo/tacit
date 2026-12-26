@@ -4,6 +4,36 @@ import Testing
 @testable import Collector
 @testable import CollectorCore
 
+@MainActor @Test func activityEngravingPreservesGapsAndClipsBothLayers() {
+  let start = Date(timeIntervalSinceReferenceDate: 0)
+  let range = start...start.addingTimeInterval(100)
+  let size = CGSize(width: 100, height: 32)
+  func marks(_ from: Double, _ to: Double, scale: CGFloat) -> [CGRect] {
+    let span = DateInterval(start: start.addingTimeInterval(from), end: start.addingTimeInterval(to))
+    var result: [CGRect] = []
+    ActivityEngraving.cuts(span, in: range, size: size, scale: scale) { wash, ink in
+      #expect(wash.contains(ink))
+      result.append(wash)
+    }
+    return result
+  }
+  for scale in [CGFloat(1), 2] {
+    for (from, to) in [(-8.0, 23.0), (35.1, 35.45), (55.0, 120.0)] {
+      let strokes = marks(from, to, scale: scale)
+      #expect(!strokes.isEmpty)
+      #expect(strokes == marks(from, to, scale: scale))
+      for rect in strokes {
+        #expect(rect.minX >= max(from, 0) - 0.0001)
+        #expect(rect.maxX <= min(to, 100) + 0.0001)
+        #expect(rect.minY >= 0 && rect.maxY <= size.height)
+      }
+    }
+    #expect(marks(-8, -3, scale: scale).isEmpty)
+    #expect(marks(100, 104, scale: scale).isEmpty)
+    #expect(marks(21, 21, scale: scale).isEmpty)
+  }
+}
+
 @MainActor @Test func searchFiltersWrapInANarrowReadingColumn() {
   _ = NSApplication.shared
   func height(in width: CGFloat) -> CGFloat {

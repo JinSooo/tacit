@@ -1,16 +1,20 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { useCompositionGuard } from "../ui/useCompositionGuard";
 import { CircleIcon, FileIcon, FolderDashedIcon, FolderIcon, LinkIcon, TerminalWindowIcon, UserIcon } from "@phosphor-icons/react";
 import { EvidenceRow, RecordList, type OpenRecord } from "../ActivityRecords";
-import { api } from "../api";
-import type { Fact, Project, RecordSummary, TaskDetail } from "../backendTypes";
+import { api, RequestError } from "../api";
+import type { Fact, Project, TaskDetail } from "../backendTypes";
 import { ConfirmDialog } from "../ConfirmDialog";
 import type { Lang } from "../i18n";
 import { MenuItem, useContextMenu } from "../ui/Menu";
 import { EmptyNote, Loading, LoadFailed } from "../ui/States";
+import { FrontPage } from "../ui/Toolbar";
+import { useReaderVersion } from "../ReaderState";
+import { usePassageScroll } from "../search/focus";
 import { useResource } from "../useResource";
 import { requestErrorMessage, words } from "../words";
 import { DecisionHistoryDisclosure } from "./DecisionHistory";
+import { decisionTarget, evidenceTime, laterRecords, readableEvidence, type DecisionAnchor } from "./decisionEvidence";
 import { StoryUpdates } from "./StoryUpdates";
 import { projectWords } from "./words";
 
@@ -31,26 +35,42 @@ export function TaskStory({ id, lang, openRecord, changed }: {
 
 const kinds = ["next", "open", "decision", "inference", "rejected"] as const;
 
-export function TaskDetailPage({ id, lang, changed, openRecord, projects, currentProject, canManage = true, openProject, historyReady = true }: {
+export function TaskDetailPage({ id, lang, changed, openRecord, projects, currentProject, canManage = true, openProject, historyReady = true, anchor }: {
   id: string; lang: Lang; changed: () => void; openRecord: OpenRecord;
   projects: Project[]; currentProject?: string; openProject: (id: string) => void;
-  historyReady?: boolean; canManage?: boolean;
+  historyReady?: boolean; canManage?: boolean; anchor?: DecisionAnchor;
 }) {
   const t = projectWords(lang);
   const [revision, setRevision] = useState(0);
   const [showRecords, setShowRecords] = useState(false);
-  const [expandedEvidence, setExpandedEvidence] = useState<string>();
+  const [choice, setChoice] = useState<string | null>();
+  const [expandedLater, setExpandedLater] = useState<string>();
   const [edited, setEdited] = useState<{ data: TaskDetail; ids: string[] }>();
   const load = useCallback(() => api.taskDetail(id), [id]);
-  const { data, error } = useResource(id, load, 0, true, revision);
-  const live = (data?.facts ?? []).filter(fact => !fact.invalid_at && !fact.superseded_by
+  const { data, error } = useResource(id, load, 0, !anchor || historyReady, revision);
+  const matches = data && data.id === id && (anchor?.project == null || anchor.project === data.project_id);
+  const live = (matches && !error ? data.facts ?? [] : []).filter(fact => !fact.invalid_at && !fact.superseded_by
     && !(edited && edited.data === data && edited.ids.includes(fact.id))).reverse();
 
   const loadHistory = useCallback(() => api.decisionHistoryLinks(id), [id]);
+  const front = useContext(FrontPage);
+  const key = JSON.stringify([id, revision, useReaderVersion(), historyReady]);
   const canReadHistory = historyReady && live.some(fact => fact.kind === "decision");
-  const history = useResource(`${id}:${revision}`, loadHistory, 30_000, canReadHistory);
-  const loadEvidence = useCallback(() => api.taskEvidence(id), [id]);
-  const evidence = useResource(`${id}:${revision}`, loadEvidence, 0, showRecords || Boolean(expandedEvidence));
+  const history = useResource(key, loadHistory, 30_000, front && canReadHistory);
+  const loadEvidence = useCallback(async () => {
+    if (anchor && (await api.timelineLocation(anchor.record)).thread_id !== id) throw new RequestError(404);
+    const index = await api.taskEvidence(id);
+    if (index.id !== id || (index.project_id ?? null) !== (data?.project_id ?? null)) throw new RequestError(404);
+    return index;
+  }, [id, anchor, data?.project_id]);
+  const followAnchor = !!anchor && canReadHistory;
+  const evidence = useResource(key, loadEvidence, front && historyReady ? 30_000 : 0,
+    !!matches && !error && (followAnchor || showRecords || !!choice) && (!anchor || historyReady));
+  const target = followAnchor && evidence.data && !evidence.error
+    ? decisionTarget(anchor, id, data?.project_id, live, evidence.data, history.error ? [] : history.data ?? []) : undefined;
+  const expandedEvidence = choice === undefined ? target?.id : choice;
+  const header = useRef<HTMLElement>(null);
+  const locate = usePassageScroll(header, matches ? anchor : undefined);
 
   function refresh() {
     setRevision(n => n + 1);
@@ -58,14 +78,18 @@ export function TaskDetailPage({ id, lang, changed, openRecord, projects, curren
   }
 
   if (error) return <LoadFailed lang={lang} retry={() => setRevision(n => n + 1)}>{requestErrorMessage(error, lang)}</LoadFailed>;
+  if (anchor && (!historyReady || evidence.error instanceof RequestError && (
+    [401, 403, 404].includes(evidence.error.status) || ["device_revoked", "permission_denied"].includes(evidence.error.reason ?? "")
+  ))) return <EmptyNote>{words(lang).recordUnavailable}</EmptyNote>;
   if (!data) return <Loading lang={lang} page />;
+  if (!matches) return <EmptyNote>{words(lang).recordUnavailable}</EmptyNote>;
   const project = projects.find(p => p.id === data.project_id && p.id !== currentProject);
   const unconfirmed = project?.confirmed === false || project?.confirmed === 0;
   const Folder = unconfirmed ? FolderDashedIcon : FolderIcon;
   const status = data.status && data.status !== "active" ? t.status[data.status] : undefined;
 
   return <>
-    <header className="task-detail-header">
+    <header ref={header} className="task-detail-header">
       {(project || status) && <div className="task-detail-meta">
         {project && <button className="task-project-tag" type="button" onClick={() => openProject(project.id)}
           aria-description={unconfirmed ? words(lang).unconfirmedProjectStatus : undefined} title={t.projectTag(project.name, unconfirmed)}>
@@ -79,15 +103,21 @@ export function TaskDetailPage({ id, lang, changed, openRecord, projects, curren
     {live.length ? <div className="task-facts">
       {kinds.map(kind => {
         const facts = live.filter(fact => fact.kind === kind);
-        return facts.length > 0 && <FactGroup key={kind} title={t.factKinds[kind]} facts={facts} lang={lang} render={fact =>
+        return facts.length > 0 && <FactGroup key={kind} title={t.factKinds[kind]} facts={facts} lang={lang} reveal={target?.id} render={fact =>
           <FactRow key={fact.id} fact={fact} lang={lang} canManage={canManage}
-            showEvidence={expandedEvidence === fact.id} toggleEvidence={() => setExpandedEvidence(prev => prev === fact.id ? undefined : fact.id)}
-            evidence={expandedEvidence === fact.id && <TaskRecords evidence={evidence} fact={fact} lang={lang} openRecord={openRecord} changed={refresh} />}
+            locate={target?.id === fact.id ? locate : undefined}
+            showEvidence={expandedEvidence === fact.id} toggleEvidence={() => {
+              setChoice(expandedEvidence === fact.id ? null : fact.id);
+              setExpandedLater(undefined);
+            }}
+            evidence={expandedEvidence === fact.id && <TaskRecords evidence={evidence} fact={fact} lang={lang} openRecord={openRecord}
+              changed={refresh} showAll={expandedLater === fact.id} toggleLater={() => setExpandedLater(expandedLater === fact.id ? undefined : fact.id)} />}
             history={kind === "decision" && !history.error && history.data?.includes(fact.id) &&
-              <DecisionHistoryDisclosure thread={id} fact={fact.id} lang={lang} historyIds={history.data} />}
+              <DecisionHistoryDisclosure thread={id} fact={fact.id} lang={lang} historyIds={history.data}
+                revealPrevious={target?.id === fact.id && target.previous} />}
             updated={() => {
               setEdited(previous => ({ data, ids: [...(previous?.data === data ? previous.ids : []), fact.id] }));
-              setExpandedEvidence(prev => prev === fact.id ? undefined : prev);
+              if (expandedEvidence === fact.id) setChoice(null);
               refresh();
             }} />} />;
       })}
@@ -137,15 +167,9 @@ function TaskArtifact({ kind, value, lang }: { kind: keyof typeof artifactIcons;
     : <button type="button" className={className} title={tip} onClick={() => void activate()}>{label}</button>;
 }
 
-function laterRecords(ids: string[], rows: RecordSummary[]) {
-  const supports = rows.filter(row => ids.includes(row.id) && Number.isFinite(Date.parse(row.t_start)));
-  if (!supports.length || supports.length !== new Set(ids).size) return [];
-  const since = Math.max(...supports.map(row => Date.parse(row.t_start)));
-  return rows.filter(row => Date.parse(row.t_start) > since).slice(0, 3);
-}
-
-function TaskRecords({ evidence, fact, lang, openRecord, changed }: {
+function TaskRecords({ evidence, fact, lang, openRecord, changed, showAll, toggleLater }: {
   evidence: { data?: Awaited<ReturnType<typeof api.taskEvidence>>; error?: unknown };
+  showAll?: boolean; toggleLater?: () => void;
   fact?: Fact; lang: Lang; openRecord: OpenRecord; changed: () => void;
 }) {
   const t = projectWords(lang), { data, error } = evidence;
@@ -161,23 +185,29 @@ function TaskRecords({ evidence, fact, lang, openRecord, changed }: {
       ? <RecordList ids={[...ids].join(",")} lang={lang} openRecord={openRecord} changed={changed} />
       : <EmptyNote>{fact ? t.missingEvidence : t.noEvidence}</EmptyNote>}</div>;
   }
-  const records = [...data.records].sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start));
-  const supporting = fact ? records.filter(row => fact.evidence.includes(row.id)) : records;
-  const later = fact?.kind === "decision" ? laterRecords(fact.evidence, records) : [];
+  const supporting = data.records.filter(row => readableEvidence(row) && (!fact || fact.evidence.includes(row.id)))
+    .sort((a, b) => (evidenceTime(b) ?? -Infinity) - (evidenceTime(a) ?? -Infinity));
+  const later = fact?.kind === "decision" ? laterRecords(fact.evidence, data.records) : undefined;
   return <div className="task-evidence">
     {supporting.length ? supporting.map(record => <EvidenceRow key={record.id} record={record} lang={lang} open={id => openRecord(id, changed)} />)
       : <EmptyNote>{fact ? t.missingEvidence : t.noEvidence}</EmptyNote>}
-    {fact?.kind === "decision" && supporting.length > 0 && <>
+    {later && <>
       <p className="muted">{later.length ? t.laterRecords : t.noLaterEvidence}</p>
-      {later.map(record => <EvidenceRow key={record.id} record={record} lang={lang} open={id => openRecord(id, changed)} />)}
+      {(showAll ? later : later.slice(0, 3)).map(record =>
+        <EvidenceRow key={record.id} record={record} lang={lang} open={id => openRecord(id, changed)} />)}
+      {later.length > 3 && <button type="button" className="link" aria-expanded={showAll} onClick={toggleLater}>
+        {showAll ? words(lang).collapse : t.moreRecords(later.length - 3)}
+      </button>}
     </>}
   </div>;
 }
 
-function FactGroup({ title, facts, lang, render }: {
+function FactGroup({ title, facts, lang, reveal, render }: {
+  reveal?: string;
   title: string; facts: Fact[]; lang: Lang; render: (fact: Fact) => ReactNode;
 }) {
-  const [showAll, setShowAll] = useState(false);
+  const [choice, setShowAll] = useState<boolean>();
+  const showAll = choice ?? facts.slice(5).some(fact => fact.id === reveal);
   return <section className="fact-group">
     <h2>{title}</h2>
     {(showAll ? facts : facts.slice(0, 5)).map(render)}
@@ -189,7 +219,8 @@ function FactGroup({ title, facts, lang, render }: {
 
 type Action = "correct" | "detach";
 
-function FactRow({ fact, lang, canManage, updated, showEvidence, toggleEvidence, evidence, history }: {
+function FactRow({ fact, lang, canManage, updated, showEvidence, toggleEvidence, evidence, history, locate }: {
+  locate?: (element: HTMLElement | null) => void;
   fact: Fact; lang: Lang; canManage: boolean; updated: () => void; showEvidence: boolean; toggleEvidence: () => void;
   evidence: ReactNode; history: ReactNode;
 }) {
@@ -239,7 +270,7 @@ function FactRow({ fact, lang, canManage, updated, showEvidence, toggleEvidence,
       {canDetach && <MenuItem onSelect={() => choose("detach")}>{t.detach}…</MenuItem>}
     </>);
   }}>
-    <p>{fact.text}</p>
+    <p ref={locate}>{fact.text}</p>
     {fact.reason && <p className="fact-reason muted">{fact.reason}</p>}
     <div className="fact-actions">
       {fact.kind === "inference" && <span className="fact-annotation muted" title={t.confidenceHelp}>
@@ -254,8 +285,8 @@ function FactRow({ fact, lang, canManage, updated, showEvidence, toggleEvidence,
         {canDetach && <button type="button" className="quiet" onClick={() => choose("detach")}>{t.detach}</button>}
       </span>
     </div>
-    {evidence}
     {history}
+    {evidence}
     {context.menu}
     {action && <ConfirmDialog title={action === "detach" ? t.detachTitle : t.wrong} close={close}>
       <form onSubmit={event => { event.preventDefault(); if (composition.canSubmit()) void submit(); }}>

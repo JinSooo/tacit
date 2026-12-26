@@ -7,6 +7,19 @@ import CollectorCore
   static func main() async {
     do {
       let args = Array(CommandLine.arguments.dropFirst())
+      if args.count == 2, ["--pack-audio", "--unpack-audio"].contains(args[0]) {
+        let directory = URL(fileURLWithPath: args[1], isDirectory: true)
+        let result: (changed: Int, speakers: Int, failed: Int)
+        if args[0] == "--unpack-audio" {
+          result = try AudioStore.unpackAudio(dataDirectory: directory)
+        } else {
+          guard let store = try AudioStore.openExisting(dataDirectory: directory) else { throw WorkerError.arguments }
+          result = try store.rearrangeAudio(unpack: false)
+        }
+        print("changed=\(result.changed) speakers=\(result.speakers) failed=\(result.failed)")
+        if result.failed != 0 { exit(1) }
+        return
+      }
       if args.count == 2, args[0] == "--tag-music" {
         try MusicTaggerProcess.serve(directory: URL(fileURLWithPath: args[1], isDirectory: true))
         return

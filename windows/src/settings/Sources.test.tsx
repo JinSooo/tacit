@@ -1,5 +1,6 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act } from "react";
+import sessionHealth from "../../../schema/fixtures/session-scan-health.json";
 import initialAppearances from "../../../schema/fixtures/initial-appearance.json";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { enabledSourceCount } from "../captureSources";
@@ -438,6 +439,22 @@ test("an exclusion can be added and resumed from the screen and web page linked 
   await click(front.querySelector('button[aria-label="Resume recording private.example"]'));
   expect(front.textContent).not.toContain("private.example");
   await view.unmount();
+});
+
+test.each(["zh", "en"] as const)("session notices distinguish verified read failures and preserve last received (%s)", async lang => {
+  health = { issues: [], session_last_received: sessionHealth.source_health.session_last_received };
+  for (const sample of sessionHealth.cases) {
+    sessions = { scanned: sample.scan !== null, tools: [{
+      source: "codex.session", enabled: !sample.disabled, scan: sample.scan as import("./SourceTypes").SessionScan | null,
+    }] };
+    const device = { ...snapshot(), sourceDevice: "win-sample01", paused: !!sample.paused };
+    const view = await open("sources", device, { page: "source", id: "agent-sessions" }, lang);
+    try {
+      const codex = row(view.container, "Codex");
+      expect(codex.textContent).toContain(lang === "zh" ? "最近记录" : "Last recorded");
+      expect(codex.querySelector(".session-note.attention")?.textContent).toBe(sample[lang]);
+    } finally { await view.unmount(); }
+  }
 });
 
 test("session tool switches keep their order and reports distinguish last recorded, quiet and unreadable", async () => {

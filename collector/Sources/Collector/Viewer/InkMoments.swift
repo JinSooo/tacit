@@ -66,8 +66,6 @@ extension View {
 }
 
 struct InkDot: View {
-  let isDraft: Bool
-  let color: Color
   let accent: Color
   let moment: InkMoment?
 
@@ -87,28 +85,20 @@ struct InkDot: View {
             if moment.reduced {
               let progress = InkMoments.progress(elapsed, over: InkMoments.briefFade, curve: .easeOut)
               ring.opacity(1 - progress)
-                .overlay { solid(color).opacity(progress) }
             } else {
               wetDot(elapsed)
             }
           }
-        } else if isDraft {
-          ring
         } else {
-          solid(color)
+          ring
         }
       }
       .accessibilityHidden(true).allowsHitTesting(false)
   }
 
   private var ring: some View {
-    Circle().fill(Palette.paper)
-      .overlay { Circle().strokeBorder(color, lineWidth: 1) }
+    Circle().strokeBorder(accent, lineWidth: 1.25)
       .frame(width: Self.diameter, height: Self.diameter)
-  }
-
-  private func solid(_ color: Color, diameter: CGFloat = Self.solidDiameter) -> some View {
-    Circle().fill(color).frame(width: diameter, height: diameter)
   }
 
   private func wetDot(_ elapsed: Double) -> some View {
@@ -128,9 +118,8 @@ struct InkDot: View {
         }
       }
       .overlay {
-        solid(color, diameter: Self.diameter)
-          .overlay { solid(accent, diameter: Self.diameter).opacity(1 - dry) }
-          .scaleEffect(scale)
+        Circle().fill(accent).frame(width: Self.diameter, height: Self.diameter)
+          .scaleEffect(scale).opacity(1 - dry)
       }
   }
 }
@@ -180,7 +169,7 @@ struct InkOverviewSnapshot: Equatable {
 
 struct InkOverview<Placeholder: View>: View {
   let snapshot: InkOverviewSnapshot
-  /// 简约档按阅读栏折行；详细档是通栏，概述跟下面的泳道一样宽，不在右边空出一块（2026-12-07 用户报告）。
+  /// 概述和写入动效保持相同的折行宽度。
   var maxWidth: CGFloat = TimelineReadingLayout.headlineWidth
   @ViewBuilder let placeholder: () -> Placeholder
   @State private var onScreen = false
@@ -253,7 +242,7 @@ struct InkOverview<Placeholder: View>: View {
   }
 
   private func label(_ text: String) -> some View {
-    ReviewHeadline(text: text, size: TextSize.title)
+    ReviewHeadline(text: text, size: TextSize.overview)
       .foregroundStyle(Palette.ink)
       .fixedSize(horizontal: false, vertical: true)
   }

@@ -1,14 +1,14 @@
-<!-- source: docs/windows.md @ 3fd8dd26217ad8c91106fab1250f27b573d3424d -->
+<!-- source: docs/windows.md @ f013ce1ca954d97080b7da4edaafd47c2e89cae2 -->
 
 [English](../windows.md) | 简体中文
 
-# Windows 版 Tacit 0.10.0
+# Windows 版 Tacit
 
 ## 安装和打开
 
 需要 x64 版 Windows 10 或 11，以及 Microsoft Edge WebView2 运行时。
 
-1. 从 [GitHub 发布页](https://github.com/JinSooo/tacit/releases/tag/windows-v0.10.0) 下载 `Tacit-0.10.0-setup.exe`。
+1. [下载 Windows 安装包](https://tacit.jinso.top/zh/download/#download-windows)。
 2. 运行安装包。安装包没有 Windows 代码签名。如果 SmartScreen 弹出提示，确认文件来自 Tacit 发布页，再点 **更多信息** 和 **仍要运行**。
 3. 从开始菜单打开 **Tacit**。Tacit 会启动本机后台并打开时间线。想设置整理模型或连接 AI 工具，可以跟着 **准备清单** 操作。
 
@@ -18,7 +18,7 @@
 
 ## Tacit 会记录什么
 
-打开 **设置 › 记录** 选择要记的内容，包括录音、支持的 AI 会话、前台应用，以及 Chrome、Edge、Brave 和 Firefox 的访问记录。**屏幕和网页** 里的屏幕文字可供搜索。截图只在识字时短暂使用，不会保存。[来源与记录](sources-and-recording.md)
+打开 **设置 › 记录** 选择要记的内容，包括录音、支持的 AI 会话、前台应用，以及 Chrome、Edge、Brave 和 Firefox 的访问记录。**屏幕和网页** 里的屏幕文字可供搜索。普通识字只在内存中处理截图。新安装并使用本机后台时，默认还会加密保存前台窗口的关键截图 30 天。升级时沿用原选择，没选过会先询问。开启在线描述会把窗口图片发给所选模型，即使关闭了截图保存。[隐私与数据](privacy-and-data.md) · [来源与记录](sources-and-recording.md)
 
 到 **设置 › 记录 › 录音** 查看麦克风权限和转写状态。时间线问 **这是你的声音吗？** 时，先试听，听到的是自己再确认。到 **设置 › 隐私 › 原始音频保留** 设置录音在这台电脑上留多久。
 

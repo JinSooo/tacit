@@ -4,7 +4,13 @@ package enum TranscriptionQuality: String, CaseIterable, Sendable {
   case fast, precise, high
 
   package struct Model: Decodable {
-    package struct File: Decodable { package let file: String; package let bytes: Int64 }
+    package struct File: Decodable {
+      struct Compact: Decodable { let bytes: Int64 }
+      package let file: String
+      package let bytes: Int64
+      let compact: Compact?
+      package func accepts(_ size: Int64) -> Bool { size == bytes || size == compact?.bytes }
+    }
     package let quality, directory, name: String
     package let files: [File]
   }
@@ -17,7 +23,9 @@ package enum TranscriptionQuality: String, CaseIterable, Sendable {
     let directory = models.appendingPathComponent(model.directory)
     guard model.files.allSatisfy({ file in
       let url = directory.appendingPathComponent(file.file)
-      return (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == Int(file.bytes)
+      guard let size = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+            size.isRegularFile == true, let bytes = size.fileSize else { return false }
+      return file.accepts(Int64(bytes))
     }) else { return nil }
     return directory
   }

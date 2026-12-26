@@ -27,6 +27,41 @@ private struct FakeMusicTagger: MusicTagging {
   func probabilities(_ window: ArraySlice<Float>) throws -> [Int: Float] { try infer(window) }
 }
 
+@Test func workerReleasesFirstPassModelsBeforeBackgroundMaintenance() async throws {
+  final class Tagger: MusicTagging {
+    func probabilities(_ window: ArraySlice<Float>) throws -> [Int: Float] { [:] }
+  }
+  let input = [Float](repeating: 0, count: 96_000)
+  let (root, store, _) = try fixture([input], encode: { _ in Data([0]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  weak var models: FakeModels?
+  weak var tagger: Tagger?
+  var modelLoads = 0, taggerLoads = 0, finished = false
+  let worker = Worker(store: store, hub: FakeHub(), device: "fixture", decode: { _ in input },
+    newRecordingsDone: {
+      finished = true
+      #expect(modelLoads == 1 && taggerLoads == 1)
+      #expect(models == nil)
+      #expect(tagger == nil)
+    }, loadMusicTagger: {
+      let instance = Tagger()
+      tagger = instance
+      taggerLoads += 1
+      return instance
+    }) {
+      let instance = FakeModels()
+      models = instance
+      modelLoads += 1
+      return instance
+    }
+  #expect(try await worker.run() == 0)
+  #expect(finished)
+  // A later job must still be able to use both engines.
+  #expect(worker.analyzer.hasMusicTagger)
+  _ = try worker.analyzer.localTranscription(input)
+  #expect(modelLoads == 2 && taggerLoads == 2)
+}
+
 @Test func musicIsCheckedOnceAtTheCenterOfEachSpeechSegment() throws {
   let long = (0..<96_001).map { Float($0) / 100_000 }
   let short = Array(repeating: Float(0.4), count: 15_000)

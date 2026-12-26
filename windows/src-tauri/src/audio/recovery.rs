@@ -54,11 +54,26 @@ pub(crate) struct Resolved {
     pub selected: HashMap<String, Clip>,
 }
 
-#[derive(Serialize)]
+#[derive(Default, Serialize)]
 pub(crate) struct RecoveryDay {
     scope: String,
     recordings: Vec<Recording>,
     meetings: Vec<PendingMeeting>,
+    expiring: Vec<ExpiringRecording>,
+}
+
+#[derive(Serialize)]
+struct ExpiringRecording {
+    recording: Recording,
+    /// Unix milliseconds, for the local clock in the viewer.
+    deadline: f64,
+}
+
+struct ListingPolicy<'a> {
+    now: f64,
+    days: u32,
+    live: Option<&'a Sync>,
+    keep_pending: bool,
 }
 
 #[derive(Serialize)]
@@ -156,37 +171,43 @@ fn eligible<'a>(
         .collect()
 }
 
-fn scan(
+fn scan_day(
     store: &AudioStore,
     from: f64,
     to: f64,
-    days: u32,
+    policy: ListingPolicy<'_>,
     cache: &mut RecoveryListingCache,
-    meetings: &mut Vec<PendingMeeting>,
-) -> Result<Vec<Recording>, StoreError> {
+) -> Result<RecoveryDay, StoreError> {
     // Keep the last scan only, and never reuse verification performed with another audio key.
     let mut prior = std::mem::take(cache);
     cache.key_fingerprint = fingerprint(store.key());
     if prior.key_fingerprint != cache.key_fingerprint {
         prior = RecoveryListingCache::default();
     }
-    let mut recordings = Vec::new();
-    for meta in store.conversations_in_range(from, to)?.conversations {
-        if store.cut_fenced(&meta) { continue; }
-        if let Some(phase) = meeting_phase(&meta) {
-            if parse_time(&meta.t_start).is_some_and(|start| start < to)
-                && meta.t_end.as_deref().and_then(parse_time).unwrap_or_else(now) >= from {
-                meetings.push(PendingMeeting {
-                    id: meta.id.clone(), start: meta.t_start.clone(), end: meta.t_end.clone(), phase,
-                });
-            }
+    let mut result = RecoveryDay::default();
+    let days = policy.live.map_or(policy.days, |sync| sync.retention_days);
+    let lifetime = f64::from(days) * 86_400.0;
+    let cutoff = policy.now - lifetime;
+    let window = (policy.live.is_some() && !policy.keep_pending && days > 0 && from <= policy.now && policy.now < to)
+        .then_some((cutoff, cutoff + if days == 1 { 21_600.0 } else { 86_400.0 }));
+    cache.metadata = std::mem::take(&mut prior.metadata);
+    for meta in store.conversations_in_range(from, to, window, &mut cache.metadata)?.conversations {
+        let Some(start) = parse_time(&meta.t_start).filter(|&start| start < to) else { continue };
+        if policy.live.is_some_and(|sync| sync.delete_conversations.contains(&meta.id)) { continue; }
+        let end = meta.t_end.as_deref().and_then(parse_time);
+        let meeting = meeting_phase(&meta).filter(|_| end.unwrap_or(policy.now) >= from);
+        let earlier = start < from;
+        let deadline = end.filter(|&at| earlier && meta.status == AudioStatus::Failed
+            && window.is_some_and(|(low, high)| at > low && at <= high)).map(|at| (at + lifetime) * 1000.0);
+        let recoverable = (!earlier || deadline.is_some()) && meta.can_recover_recording()
+            && !should_delete(&meta, policy.now, days, policy.live.and_then(|sync| sync.purge_before), false);
+        if (!recoverable && meeting.is_none()) || store.cut_fenced(&meta) { continue; }
+        if let Some(phase) = meeting {
+            result.meetings.push(PendingMeeting {
+                id: meta.id.clone(), start: meta.t_start.clone(), end: meta.t_end.clone(), phase,
+            });
         }
-        if !meta.can_recover_recording()
-            || should_delete(&meta, now(), days, None, false)
-            || !parse_time(&meta.t_start).is_some_and(|ts| ts >= from && ts < to)
-        {
-            continue;
-        }
+        if !recoverable { continue; }
         let Ok(dir) = store.directory(&meta) else { continue };
         let present = meta
             .segments
@@ -212,22 +233,28 @@ fn scan(
                 .then_with(|| left.segment.file.cmp(&right.segment.file))
         });
         if !clips.is_empty() {
-            recordings.push(Recording {
+            let recording = Recording {
                 id: meta.id.clone(),
                 start: meta.t_start.clone(),
                 end: meta.t_end.clone().unwrap_or_default(),
                 reason: meta.status,
                 version: fingerprint(&meta.encoded()?),
                 clips,
-            });
+            };
+            if let Some(deadline) = deadline {
+                result.expiring.push(ExpiringRecording { recording, deadline });
+            } else {
+                result.recordings.push(recording);
+            }
         }
     }
-    recordings.sort_by(|a, b| {
+    result.recordings.sort_by(|a, b| {
         parse_time(&a.start)
             .partial_cmp(&parse_time(&b.start))
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    Ok(recordings)
+    result.expiring.sort_by(|a, b| a.deadline.total_cmp(&b.deadline).then_with(|| a.recording.id.cmp(&b.recording.id)));
+    Ok(result)
 }
 
 fn locate(id: &str, start: &str) -> Result<AudioMetadata, String> {
@@ -356,76 +383,70 @@ pub(crate) async fn audio_recovery_day(
         .map_err(|_| UNAVAILABLE)?;
     let directory = state.paths.data_dir.clone();
     let audio = Arc::clone(&state.audio);
-    let (mut recordings, mut meetings) = tokio::task::spawn_blocking(move || {
+    let Some(device) = route.device.as_deref() else {
+        return Ok(RecoveryDay { scope: route.scope, ..Default::default() });
+    };
+    let keep_pending = state.remote.is_remote().await;
+    let at = now();
+    // Only a live local policy may justify a warning. Ask once per day refresh,
+    // before choosing older directories, and never contact a remote just for this.
+    let check_expiry = !keep_pending && from <= at && at < to && directory.join("audio").is_dir();
+    let (route_lock, live) = if check_expiry {
+        // An unresponsive policy endpoint must not hold up a backend switch. Pin the
+        // request to the local service and check the binding again before touching files.
+        drop(route_lock);
+        let live = local_recovery_policy(state.inner(), device).await.ok();
+        let (lock, current) = state.remote.audio_cleanup_route().await.map_err(|_| UNAVAILABLE)?;
+        if current != route { return Err(EXPIRED.into()); }
+        (lock, live)
+    } else {
+        (route_lock, None)
+    };
+    let mut result = tokio::task::spawn_blocking(move || {
         let mut cache = audio.recovery_listing.lock().unwrap();
         let Some(store) = AudioStore::open_existing(&directory)? else {
             *cache = RecoveryListingCache::default();
-            return Ok::<_, StoreError>((Vec::new(), Vec::new()));
+            return Ok(RecoveryDay::default());
         };
-        let mut meetings = Vec::new();
-        let recordings = scan(
-            &store,
-            from,
-            to,
-            super::sync::load_retention(AudioStore::state_dir(&directory, store.root())).unwrap_or(7),
-            &mut cache,
-            &mut meetings,
-        )?;
-        Ok((recordings, meetings))
+        let days = super::sync::load_retention(AudioStore::state_dir(&directory, store.root())).unwrap_or(7);
+        scan_day(&store, from, to, ListingPolicy { now: now(), days, live: live.as_ref(), keep_pending }, &mut cache)
     })
     .await
     .map_err(|_| UNAVAILABLE)?
     .map_err(|_| UNAVAILABLE)?;
-    drop(route_lock);
-    if let Some(device) = route.device.as_deref().filter(|_| !recordings.is_empty() || !meetings.is_empty()) {
+    if !check_expiry && (!result.recordings.is_empty() || !result.meetings.is_empty()) {
+        drop(route_lock);
         if let Ok(policy) = recovery_policy(state.inner(), device).await {
-            meetings.retain(|meeting| !policy.delete_conversations.contains(&meeting.id));
-            recordings.retain(|recording| {
+            result.meetings.retain(|meeting| !policy.delete_conversations.contains(&meeting.id));
+            result.recordings.retain(|recording| {
                 !policy.delete_conversations.contains(&recording.id)
                     && parse_time(&recording.end).is_some_and(|end| retained_until(&policy, end))
             });
         }
-        let (_lock, current) = state
-            .remote
-            .audio_cleanup_route()
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        if current != route {
-            return Err(EXPIRED.into());
-        }
+        let (_lock, current) = state.remote.audio_cleanup_route().await.map_err(|_| UNAVAILABLE)?;
+        if current != route { return Err(EXPIRED.into()); }
     }
-    if route.device.is_none() {
-        recordings.clear();
-        meetings.clear();
-    }
-    Ok(RecoveryDay {
-        scope: route.scope,
-        recordings,
-        meetings,
-    })
+    result.scope = route.scope;
+    Ok(result)
+}
+
+async fn local_recovery_policy(state: &crate::AppState, device: &str) -> Result<Sync, String> {
+    let port = state.hub.ready_port().ok_or(UNAVAILABLE)?;
+    let token = crate::config::read_token(&state.paths.data_dir).ok_or(UNAVAILABLE)?;
+    let hub = HttpHub::new(&format!("http://127.0.0.1:{port}"), token).map_err(|_| UNAVAILABLE)?;
+    let value = hub.get(&format!("/v1/audio/sync?device={device}")).await.map_err(|_| UNAVAILABLE)?;
+    parse_sync(&value).map_err(|_| UNAVAILABLE.into())
 }
 
 async fn recovery_policy(state: &crate::AppState, device: &str) -> Result<Sync, String> {
-    let value = if state.remote.is_remote().await {
-        let session = state.remote.session().await.ok_or(UNAVAILABLE)?;
-        let response = session
-            .send("audio.sync", serde_json::json!({}), Duration::from_secs(20))
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        if response.status != 200 {
-            return Err(UNAVAILABLE.into());
-        }
-        response.body
-    } else {
-        let port = state.hub.ready_port().ok_or(UNAVAILABLE)?;
-        let token = crate::config::read_token(&state.paths.data_dir).ok_or(UNAVAILABLE)?;
-        let hub =
-            HttpHub::new(&format!("http://127.0.0.1:{port}"), token).map_err(|_| UNAVAILABLE)?;
-        hub.get(&format!("/v1/audio/sync?device={device}"))
-            .await
-            .map_err(|_| UNAVAILABLE)?
-    };
-    parse_sync(&value).map_err(|_| UNAVAILABLE.into())
+    if !state.remote.is_remote().await { return local_recovery_policy(state, device).await; }
+    let session = state.remote.session().await.ok_or(UNAVAILABLE)?;
+    let response = session
+        .send("audio.sync", serde_json::json!({}), Duration::from_secs(20))
+        .await
+        .map_err(|_| UNAVAILABLE)?;
+    if response.status != 200 { return Err(UNAVAILABLE.into()); }
+    parse_sync(&response.body).map_err(|_| UNAVAILABLE.into())
 }
 
 #[tauri::command]
@@ -579,7 +600,11 @@ mod tests {
     use std::sync::Mutex;
 
     fn scan(store: &AudioStore, from: f64, to: f64, days: u32) -> Result<Vec<Recording>, StoreError> {
-        super::scan(store, from, to, days, &mut RecoveryListingCache::default(), &mut Vec::new())
+        Ok(scan_day(store, from, to, menu(days), &mut RecoveryListingCache::default())?.recordings)
+    }
+
+    fn menu(days: u32) -> ListingPolicy<'static> {
+        ListingPolicy { now: now(), days, live: None, keep_pending: false }
     }
 
     struct FakeHub {
@@ -706,6 +731,109 @@ mod tests {
         }
     }
 
+    fn local_policy(days: u32) -> Sync {
+        Sync { retention_days: days, voiceprint: None, sample_requests: vec![], purge_before: None,
+            delete_conversations: vec![], relisten: false }
+    }
+
+    #[test]
+    fn recovery_expiry_matches_desktop_policy() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case {
+            name: String, days: u32, left: f64, show: bool,
+            today: Option<bool>, spans_midnight: Option<bool>, past_day: Option<bool>,
+            keep_pending: Option<bool>, purge: Option<bool>, deleting: Option<bool>, unavailable: Option<bool>, fenced: Option<bool>,
+            status: Option<AudioStatus>, attempts: Option<u32>,
+        }
+        let cases: Vec<Case> = serde_json::from_str(
+            include_str!("../../../../schema/fixtures/recording-recovery-expiry.json")).unwrap();
+        let today = parse_time("2026-12-18T00:00:00Z").unwrap();
+        for case in cases {
+            let temp = tempfile::tempdir().unwrap();
+            let store = AudioStore::with_key(temp.path(), [7; 32]).unwrap();
+            let at = today + if case.today == Some(true) || case.spans_midnight == Some(true) { 22.0 } else { 12.0 } * 3600.0;
+            let from = if case.past_day == Some(true) { today - 86_400.0 } else { today };
+            let end = at + case.left - f64::from(case.days) * 86_400.0;
+            let start = if case.spans_midnight == Some(true) { today - 120.0 } else { end - 14.0 };
+            let mut meta = conversation(&store, start, false, true);
+            meta.t_end = Some(iso(end));
+            meta.status = case.status.unwrap_or(AudioStatus::Failed);
+            meta.attempts = Some(case.attempts.unwrap_or(3));
+            store.update_metadata(&meta).unwrap();
+            if case.fenced == Some(true) {
+                std::fs::write(store.directory(&meta).unwrap().join(crate::segment_cut::STATE), [1]).unwrap();
+            }
+            let mut sync = local_policy(case.days);
+            if case.purge == Some(true) { sync.purge_before = Some(end + 1.0); }
+            if case.deleting == Some(true) { sync.delete_conversations.push(meta.id.clone()); }
+            let live = (case.unavailable != Some(true)).then_some(&sync);
+            let policy = ListingPolicy { now: at, live, days: 7, keep_pending: case.keep_pending.unwrap_or(false) };
+            let list = scan_day(&store, from, from + 86_400.0, policy, &mut RecoveryListingCache::default()).unwrap();
+            assert_eq!(list.expiring.len(), usize::from(case.show), "{}", case.name);
+            if let Some(due) = list.expiring.first() {
+                assert_eq!(due.recording.id, meta.id);
+                assert_eq!(due.recording.start, meta.t_start);
+                assert_eq!(due.deadline, (at + case.left) * 1000.0, "{}", case.name);
+            }
+            if case.today == Some(true) { assert_eq!(list.recordings[0].id, meta.id); }
+        }
+    }
+
+    #[test]
+    fn recovery_expiry_only_reads_failed_audio_and_withdraws_changed_clips() {
+        use super::super::store::{METADATA_READS, RECOVERY_READS};
+        let temp = tempfile::tempdir().unwrap();
+        let store = AudioStore::with_key(temp.path(), [7; 32]).unwrap();
+        let today = parse_time("2026-12-18T00:00:00Z").unwrap();
+        let at = today + 3600.0;
+        let start = at - 29.0 * 86_400.0 - 3600.0;
+        let skipped = conversation(&store, start, false, false);
+        let audio = codec::encode(&vec![0.2; 64_000]).unwrap();
+        for _ in 1..100 {
+            let mut meta = skipped.clone();
+            meta.id = super::super::logic::ulid();
+            meta.segments.truncate(1);
+            store.write_segment(&meta, &meta.segments[0].file, &audio).unwrap();
+            store.write_metadata(&meta).unwrap();
+        }
+        let mut failed = conversation(&store, start, false, true);
+        let _outside_window = conversation(&store, at - 14.0 * 86_400.0, false, true);
+        let mut cache = RecoveryListingCache::default();
+        let sync = local_policy(30);
+        let mut load = |live| scan_day(&store, today, today + 86_400.0,
+            ListingPolicy { now: at, days: 30, live, keep_pending: false }, &mut cache).unwrap();
+        RECOVERY_READS.set(0);
+        METADATA_READS.set(0);
+        assert!(load(None).expiring.is_empty(), "a saved retention is insufficient without authorization");
+        assert_eq!(METADATA_READS.get(), 0);
+        let first = load(Some(&sync));
+        assert!(first.recordings.is_empty());
+        assert_eq!(first.expiring.len(), 1);
+        assert_eq!(first.expiring[0].recording.id, failed.id);
+        assert_eq!(RECOVERY_READS.get(), 3);
+        assert_eq!(METADATA_READS.get(), 101);
+        assert_eq!(load(Some(&sync)).expiring.len(), 1);
+        assert_eq!(RECOVERY_READS.get(), 3);
+        assert_eq!(METADATA_READS.get(), 101);
+        let row = &first.expiring[0].recording;
+        let selection = select(row, vec![row.clips[0].clone()]);
+        assert!(resolve(&store, &selection).is_ok());
+        let dir = store.directory(&failed).unwrap();
+        // Non-meeting system audio alone cannot be rescued.
+        std::fs::remove_file(dir.join(&failed.segments[0].file)).unwrap();
+        store.write_segment(&failed, &failed.segments[2].file, &[1, 2, 3]).unwrap();
+        assert!(load(Some(&sync)).expiring.is_empty());
+        store.write_segment(&failed, &failed.segments[2].file, &audio).unwrap();
+        assert_eq!(load(Some(&sync)).expiring.len(), 1);
+        let file = dir.join("meta.json");
+        let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+        failed.finish_recovery(at).unwrap();
+        store.update_metadata(&failed).unwrap();
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(modified).unwrap();
+        assert!(load(Some(&sync)).expiring.is_empty());
+    }
+
     #[test]
     fn only_saved_meeting_speech_shows_progress_across_midnight() {
         let temp = tempfile::tempdir().unwrap();
@@ -721,11 +849,10 @@ mod tests {
         }
         meta.status = AudioStatus::Closed;
         store.update_metadata(&meta).unwrap();
-        let mut meetings = Vec::new();
-        let list = super::scan(&store, start + 2.0, now(), 7, &mut RecoveryListingCache::default(), &mut meetings).unwrap();
-        assert!(list.is_empty());
-        assert_eq!(meetings.len(), 1);
-        assert_eq!(meetings[0].id, meta.id);
+        let list = scan_day(&store, start + 2.0, now(), menu(7), &mut RecoveryListingCache::default()).unwrap();
+        assert!(list.recordings.is_empty());
+        assert_eq!(list.meetings.len(), 1);
+        assert_eq!(list.meetings[0].id, meta.id);
         meta.meeting_apps.clear();
         assert!(meeting_phase(&meta).is_none());
     }
@@ -746,9 +873,9 @@ mod tests {
 
         RECOVERY_READS.set(0);
         let mut cache = RecoveryListingCache::default();
-        let cold = super::scan(&store, end - 600.0, end, 7, &mut cache, &mut Vec::new()).unwrap();
+        let cold = scan_day(&store, end - 600.0, end, menu(7), &mut cache).unwrap().recordings;
         let cold_reads = RECOVERY_READS.get();
-        let warm = super::scan(&store, end - 600.0, end, 7, &mut cache, &mut Vec::new()).unwrap();
+        let warm = scan_day(&store, end - 600.0, end, menu(7), &mut cache).unwrap().recordings;
         let warm_reads = RECOVERY_READS.get() - cold_reads;
         eprintln!("Recovery listing fixture: {cold_reads} cold full reads/decodes, {warm_reads} warm full reads/decodes");
         assert_eq!(cold.len(), 8);
@@ -781,7 +908,7 @@ mod tests {
         assert!(resolve_playback(&store, &selection, &policy).is_err());
         assert!(resolve(&store, &selection).is_err());
         let replacement_scan_start = RECOVERY_READS.get();
-        let updated = super::scan(&store, end - 600.0, end, 7, &mut cache, &mut Vec::new()).unwrap();
+        let updated = scan_day(&store, end - 600.0, end, menu(7), &mut cache).unwrap().recordings;
         assert_eq!(RECOVERY_READS.get() - replacement_scan_start, 1);
         assert_ne!(updated[0].clips[0].fingerprint, clip.fingerprint);
         let updated_selection = select(&updated[0], vec![updated[0].clips[0].clone()]);
@@ -793,7 +920,7 @@ mod tests {
         let before = RECOVERY_READS.get();
         assert!(resolve_playback(&store, &updated_selection, &policy).is_err());
         assert_eq!(RECOVERY_READS.get(), before);
-        let remaining = super::scan(&store, end - 600.0, end, 7, &mut cache, &mut Vec::new()).unwrap();
+        let remaining = scan_day(&store, end - 600.0, end, menu(7), &mut cache).unwrap().recordings;
         assert_eq!(remaining[0].clips.len(), 1);
         assert_eq!(remaining[0].clips[0].segment.file, overlapping.segments[2].file);
         let mut worker = worker(store);

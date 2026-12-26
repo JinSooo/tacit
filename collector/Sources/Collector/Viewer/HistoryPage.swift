@@ -584,7 +584,6 @@ struct HourMark: View {
 
 struct RecordRow: View {
   @Environment(\.readingScale) private var readingScale
-  @Environment(\.viewerAccent) private var accent
   static func timeWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(AppLanguage.current == .zh ? 86 : 128, scale) }
   let record: HistoryRecord
   let run: RecordRun?
@@ -592,6 +591,7 @@ struct RecordRow: View {
   let expanded: Bool
   var search = false
   var snippet: [SearchSnippet.Fragment]? = nil
+  var highlight = ""
   var nested = false
   var titleOverride: String? = nil
   var alignsTimeLeading = false
@@ -625,7 +625,7 @@ struct RecordRow: View {
     HStack(alignment: .center, spacing: gap) {
       timeColumn
       Group {
-        if nested { Circle().fill(Palette.faint).frame(width: TextSize.scaled(5, readingScale), height: TextSize.scaled(5, readingScale)) }
+        if nested { Color.clear.frame(height: 1).accessibilityHidden(true) }
         else { SourceGlyph(record: record, readingScale: readingScale) }
       }
       .frame(width: markerWidth)
@@ -654,13 +654,7 @@ struct RecordRow: View {
     }
     .padding(.vertical, nested ? 4 : 8)
     .padding(.horizontal, 8)
-    .background(alignment: .leading) {
-      Rectangle().fill(Palette.hairline).frame(width: 1).padding(.leading, 8 + timeWidth + gap + (markerWidth - 1) / 2)
-    }
-    .background {
-      RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-        .fill(selected ? accent.opacity(0.13) : (hovering ? Palette.fill : .clear))
-    }
+    .background { ReadingRowBackground(selected: selected, hovering: hovering) }
     .animation(Motion.quick, value: selected)
     .contentShape(Rectangle())
   }
@@ -674,7 +668,7 @@ struct RecordRow: View {
       if times == knownTimes { Color.clear.frame(width: timeWidth, height: 1) }
       else { TimelineTimeColumn(times: times, nested: nested) }
     } else {
-      Text(timeText).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)).monospacedDigit()).foregroundStyle(Palette.muted)
+      Text(timeText).font(.clock(TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
         .frame(width: timeWidth, alignment: .trailing)
     }
@@ -689,12 +683,13 @@ struct RecordRow: View {
       VStack(alignment: .leading, spacing: 4) {
         // 搜索结果先给原话：和时间线的描述同一字号、同一行距，标题和出处退到下面一行小字。
         if let snippet {
-          Text(SearchText.attributed(snippet, accent: accent))
+          Text(SearchText.attributed(snippet))
             .readingText(Palette.ink)
             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: 8) {
-          Text(snippet == nil ? title : RecordText.origin(record) ?? title).lineLimit(1)
+          let heading = snippet == nil ? title : RecordText.origin(record) ?? title
+          Text(SearchText.attributed(SearchSnippet.highlight(heading, query: highlight))).lineLimit(1)
             .font(.system(size: TextSize.scaled(snippet == nil ? TextSize.reading : TextSize.meta, readingScale), weight: .medium))
             .foregroundStyle(snippet == nil ? Palette.ink : Palette.muted)
           Spacer(minLength: 0)
@@ -714,8 +709,7 @@ struct RecordRow: View {
     .padding(.horizontal, TimelineReadingLayout.edge)
     .padding(.vertical, 12)
     // 和上面的段一样不画分隔线，靠留白分开；指着、键盘选中时整行圆角底色。
-    .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill.opacity(0.7) : .clear,
-                in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+    .background { ReadingRowBackground(selected: selected, hovering: hovering) }
     .contentShape(Rectangle())
   }
 

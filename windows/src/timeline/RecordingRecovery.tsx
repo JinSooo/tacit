@@ -2,24 +2,68 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CaretRightIcon, MicrophoneIcon, PauseIcon, PlayIcon } from "@phosphor-icons/react";
 import { api, type RecoverableRecording, type RecoveryClip, type RecoveryDay } from "../api";
 import { ConfirmDialog } from "../ConfirmDialog";
+import { formatDateTime, formatReadingDate, localDay } from "../dates";
 import { regionalLocale, type Lang } from "../i18n";
+import { useReadingPlace } from "../ReaderState";
 import { useResource } from "../useResource";
-import { listed, speechSeconds } from "./recovery";
+import { expiringOn, forTarget, listed, speechSeconds, type RecoveryTarget } from "./recovery";
 import { IssueReportButton, noteDiagnosticButton } from "../report/actions";
 
 /** The recordings of one day that stayed audio: the user's voice was not recognized, or transcribing failed for good. */
-export function useRecovery(day: string, enabled: boolean, revision: number) {
+export function useRecovery(day: string, enabled: boolean, revision: number, binding: string) {
   const load = useCallback(() => api.recoveryDay(day), [day]);
-  return useResource("recovery:" + day, load, 30_000, enabled, revision).data;
+  const result = useResource("recovery:" + binding + ":" + day, load, 30_000, enabled, revision);
+  return result.error === undefined ? result.data : undefined;
+}
+
+type Sheet = { scope: string; day: string; target?: RecoveryTarget };
+type Viewed = { scope: string; today: string; ids: ReadonlySet<string> };
+
+export function useRecoverySheet(day: string, today: string, data: RecoveryDay | undefined, allowExpiry: boolean) {
+  const [sheet, setSheet] = useState<Sheet>();
+  // A visit, not a background refresh, acknowledges only the failures the reader could see.
+  const [viewed, setViewed] = useReadingPlace<Viewed | undefined>("recovery-viewed", undefined);
+  const seen = viewed && viewed.today === today && viewed.scope === data?.scope ? viewed.ids : new Set<string>();
+  const [, tick] = useState(0);
+  const now = Date.now();
+  const notice = data && allowExpiry && day === today ? expiringOn(data, today, now, seen) : undefined;
+  const active = sheet && sheet.day === day && sheet.scope === data?.scope
+    && (!sheet.target || (allowExpiry && day === today)) ? sheet : undefined;
+  useEffect(() => { if (sheet && !active) setSheet(undefined); }, [sheet, active]);
+  // Withdraw at the deadline without another disk poll.
+  const deadline = allowExpiry && day === today ? data?.expiring?.reduce((next, item) =>
+    item.deadline > now ? Math.min(next, item.deadline) : next, Infinity) : undefined;
+  useEffect(() => {
+    if (!deadline || !Number.isFinite(deadline)) return;
+    const timer = window.setTimeout(() => tick(n => n + 1), Math.max(1, Math.ceil(deadline - Date.now())));
+    return () => window.clearTimeout(timer);
+  }, [deadline]);
+
+  function open(target?: RecoveryTarget) {
+    if (!data || (target && (!allowExpiry || target.deadline <= Date.now()))) return;
+    const ids = target?.ids ?? listed(data).recordings.filter(r => r.reason === "failed").map(r => r.id);
+    setViewed({ scope: data.scope, today, ids: new Set([...seen, ...ids]) });
+    setSheet({ scope: data.scope, day, target });
+  }
+  const selected = active && data && (active.target ? forTarget(data, active.target, now) : data);
+  return { notice, open, selected, target: active?.target, close: () => setSheet(undefined) };
 }
 
 function recoveryWords(lang: Lang) {
   const l = (zh: string, en: string) => lang === "zh" ? zh : en;
   return {
     failed: (n: number) => l(`${n} 段录音没能转写`, n === 1 ? "1 recording couldn’t be transcribed" : `${n} recordings couldn’t be transcribed`),
+    expiring: ({ day, ids, deadline }: RecoveryTarget) => {
+      const date = formatReadingDate(localDay(day), lang), due = formatDateTime(deadline, lang);
+      return ids.size === 1
+        ? l(`${date} 有 1 段录音没能转写，原声将于 ${due} 到期`, `1 recording from ${date} couldn’t be transcribed. Audio expires ${due}.`)
+        : l(`${date} 有 ${ids.size} 段录音没能转写，原声最早于 ${due} 到期`, `${ids.size} recordings from ${date} couldn’t be transcribed. Audio starts expiring ${due}.`);
+    },
     title: l("没转写的录音", "Recordings not transcribed"),
     about: l("没认出你的声音，或转写没成功。原声只在这台电脑上，到保留期会自动删除。",
       "Your voice wasn’t recognized, or transcription didn’t succeed. The audio stays on this PC and is deleted when its retention period ends."),
+    aboutExpiry: l("这些录音没能转写。原声只在这台电脑上，到期后会自动删除。",
+      "Transcription failed. The audio stays on this PC and is deleted when it expires."),
     loading: l("正在读取…", "Loading…"),
     none: l("这一天没有要处理的录音。", "Nothing left to transcribe for this day."),
     brief: (n: number) => l(`另有 ${n} 段只有几秒的声音，没有列出。`, n === 1 ? "1 more with only a few seconds of sound isn’t listed." : `${n} more with only a few seconds of sound aren’t listed.`),
@@ -56,18 +100,23 @@ function recoveryWords(lang: Lang) {
 }
 
 /** Only a real failure is worth a line at the top. Recordings without the user's voice wait behind the "…" menu. */
-export function RecoveryNotice({ day, lang, open, range }: { day?: RecoveryDay; lang: Lang; open: () => void; range: () => { from: Date; to: Date } }) {
-  const failed = listed(day).recordings.filter(recording => recording.reason === "failed").length;
+export function RecoveryNotice({ day, target, lang, open, range }: {
+  day?: RecoveryDay; target?: RecoveryTarget; lang: Lang; open: () => void; range: () => { from: Date; to: Date };
+}) {
+  const failed = target?.ids.size ?? listed(day).recordings.filter(recording => recording.reason === "failed").length;
+  const words = recoveryWords(lang);
   return failed ? <div className="notice-row">
-    <button type="button" className="notice notice-toggle" onClick={open}><MicrophoneIcon size={14} aria-hidden /><span>{recoveryWords(lang).failed(failed)}</span></button>
+    <button type="button" className="notice notice-toggle" onClick={open}><MicrophoneIcon size={14} aria-hidden /><span>{target ? words.expiring(target) : words.failed(failed)}</span></button>
     <IssueReportButton category="recording_recovery" lang={lang} range={range} />
     <CaretRightIcon size={12} aria-hidden />
   </div> : null;
 }
 
-type Playing = { recording: string; clip: string };
+type Playing = { recording: RecoverableRecording; clip: string };
 
-export function RecoveryDialog({ day, lang, close, changed }: { day?: RecoveryDay; lang: Lang; close: () => void; changed: () => void }) {
+export function RecoveryDialog({ day, target, lang, close, changed }: {
+  day?: RecoveryDay; target?: RecoveryTarget; lang: Lang; close: () => void; changed: () => void;
+}) {
   const t = recoveryWords(lang);
   const [handled, setHandled] = useState<ReadonlySet<string>>(new Set());
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
@@ -77,7 +126,8 @@ export function RecoveryDialog({ day, lang, close, changed }: { day?: RecoveryDa
   const [playing, setPlaying] = useState<Playing>();
   const [feedback, setFeedback] = useState<string>();
   const { recordings, brief } = listed(day);
-  const rows = recordings.filter(recording => !handled.has(recording.id)).sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
+  const rows = recordings.filter(recording => !handled.has(recording.id));
+  if (!target) rows.sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
   const clipKey = (recording: RecoverableRecording, clip: RecoveryClip) => recording.id + "|" + clip.segment.file;
 
   // One clip after the other. A clip that cannot be played is skipped, and said so at the end.
@@ -89,15 +139,20 @@ export function RecoveryDialog({ day, lang, close, changed }: { day?: RecoveryDa
     setPlaying(undefined);
   }
   useEffect(() => stop, []);
-  const present = rows.map(row => row.version).join("|");
-  useEffect(() => { if (playing && !rows.some(row => row.id === playing.recording)) stop(); }, [present]);
+  // Replacing a clip need not change its file name or its recording's metadata version.
+  const present = (original: RecoverableRecording) => rows.some(row => row.id === original.id && row.version === original.version
+    && row.clips.length === original.clips.length && row.clips.every((clip, i) => clip.fingerprint === original.clips[i].fingerprint));
+  useEffect(() => {
+    if (playing && !present(playing.recording)) stop();
+    if (confirming && (day?.scope !== confirming.scope || !present(confirming.recording))) confirm(undefined);
+  }, [day, handled]);
   async function play(recording: RecoverableRecording, clips: RecoveryClip[]) {
     stop();
     setFeedback(undefined);
     const mine = round.current;
     let skipped = 0, reason: unknown;
     for (const clip of clips) {
-      setPlaying({ recording: recording.id, clip: clip.segment.file });
+      setPlaying({ recording, clip: clip.segment.file });
       let url: string | undefined;
       try {
         const { mime, data } = await api.playRecovery(day!.scope, { ...recording, clips: [clip] });
@@ -118,7 +173,7 @@ export function RecoveryDialog({ day, lang, close, changed }: { day?: RecoveryDa
   }
 
   async function transcribe() {
-    if (!confirming || working) return;
+    if (!confirming || working || day?.scope !== confirming.scope || !present(confirming.recording)) return;
     const { scope, recording, clips } = confirming;
     confirm(undefined);
     setWorking(recording.id);
@@ -146,8 +201,8 @@ export function RecoveryDialog({ day, lang, close, changed }: { day?: RecoveryDa
     {on ? <PauseIcon size={12} weight="fill" aria-hidden /> : <PlayIcon size={12} weight="fill" aria-hidden />}</button>;
 
   return <>
-    <ConfirmDialog title={t.title} close={() => { if (!working) close(); }}>
-      <p className="recovery-about">{t.about}</p>
+    <ConfirmDialog title={target ? `${t.title} · ${formatReadingDate(localDay(target.day), lang)}` : t.title} close={() => { if (!working) close(); }}>
+      <p className="recovery-about">{target ? t.aboutExpiry : t.about}</p>
       {!day ? <p role="status">{t.loading}</p> : rows.length ? <ul className="recovery">{rows.map(recording => {
         const expanded = open === recording.id, chosen = recording.clips.filter(clip => !left.has(clipKey(recording, clip)));
         return <li key={recording.id}>
@@ -156,7 +211,7 @@ export function RecoveryDialog({ day, lang, close, changed }: { day?: RecoveryDa
               <CaretRightIcon size={12} aria-hidden /><strong>{range(recording)}</strong>
               <span>{[t.speech(speechSeconds(recording)), t.reason[recording.reason]].join(lang === "zh" ? "，" : ", ")}</span>
             </button>
-            {listen(playing?.recording === recording.id, recording, recording.clips)}
+            {listen(playing?.recording.id === recording.id, recording, recording.clips)}
             <button type="button" className="link" disabled={!!working || !chosen.length} onClick={() => confirm({ scope: day!.scope, recording, clips: chosen })}>
               {working === recording.id ? t.transcribing : t.transcribe}</button>
           </div>
@@ -168,7 +223,7 @@ export function RecoveryDialog({ day, lang, close, changed }: { day?: RecoveryDa
                 if (event.target.checked) next.delete(key); else next.add(key);
                 setLeft(next);
               }} />{exact.format(new Date(t_start))} · {t.seconds(t_start, t_end)} · {t.track[track]}</label>
-              {listen(playing?.recording === recording.id && playing.clip === file, recording, [clip])}
+              {listen(playing?.recording.id === recording.id && playing.clip === file, recording, [clip])}
             </li>;
           })}</ul>}
         </li>;

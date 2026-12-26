@@ -989,13 +989,21 @@ final class AudioCoordinator: @unchecked Sendable {
   struct RecoveryDay: Sendable {
     let route: HubBinding.Route
     let recordings: [RecoverableRecording]
+    var expiring: [ExpiringRecording] = []
   }
 
   func recoverableRecordings(from: Date, to: Date) async throws -> RecoveryDay {
+    // Resolve the live policy before choosing which older folders to inspect. The
+    // saved/default retention is enough for the menu, never for a deletion notice.
+    let route = try config.hubRoute(), now = Date()
+    let checkExpiry = route.remote == nil && from <= now && now < to
+      && FileManager.default.fileExists(atPath: audioDirectory(for: route).appendingPathComponent("audio").path)
+    let live = checkExpiry ? try? await recoveryPolicy(on: route) : nil
+    try Task.checkCancellation()
     let catalog = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(RecoveryDay, RecoveryPolicy), Error>) in
       queue.async { [self] in
         do {
-          let route = try config.hubRoute()
+          guard try config.hubRoute() == route else { throw RecordingRecoveryError.expired }
           let directory = audioDirectory(for: route)
           let storage = cleanupStore(on: route)
           let days = (audioRoute == route ? retentionDays : nil) ?? Self.retention(in: savedAudioState(in: directory)) ?? 7
@@ -1003,15 +1011,16 @@ final class AudioCoordinator: @unchecked Sendable {
                                       deleting: audioRoute == route ? recoveryDeletes : [], device: nil)
           let started = performMaintenance(operation: {
             let storage = try storage ?? AudioStore.openExisting(dataDirectory: directory, allowLegacyKey: false)
-            let recordings = try storage?.recoverableRecordings(from: from, to: to, retentionDays: 0,
-                                                               purgeBefore: nil, deleting: []) ?? []
-            return (storage, recordings)
+            let listing = try storage?.recoveryListing(from: from, to: to, retentionDays: live?.days ?? 0,
+                                                       purgeBefore: live?.purge, deleting: live?.deleting ?? [],
+                                                       includeExpiring: live != nil, preservingPending: route.remote != nil)
+            return (storage, listing ?? RecoveryListing())
           }, completion: { result in
             do {
-              let (storage, recordings) = try result.get()
+              let (storage, listing) = try result.get()
               guard try self.config.hubRoute() == route else { throw RecordingRecoveryError.expired }
               if let storage, self.audioRoute != route { self.inspectionStore = (route, storage) }
-              continuation.resume(returning: (.init(route: route, recordings: recordings), cached))
+              continuation.resume(returning: (.init(route: route, recordings: listing.recordings, expiring: listing.expiring), cached))
             } catch { continuation.resume(throwing: error) }
           })
           if !started { continuation.resume(throwing: AudioError.busy) }
@@ -1019,8 +1028,8 @@ final class AudioCoordinator: @unchecked Sendable {
       }
     }
     let (found, cached) = catalog
-    guard !found.recordings.isEmpty else { return found }
-    let policy = (try? await recoveryPolicy(on: found.route)) ?? cached
+    guard live == nil, !found.recordings.isEmpty else { return found }
+    let policy = checkExpiry ? cached : (try? await recoveryPolicy(on: found.route)) ?? cached
     guard (try? config.hubRoute()) == found.route else { throw RecordingRecoveryError.expired }
     return .init(route: found.route, recordings: found.recordings.filter {
       !policy.deleting.contains($0.id) && policy.permits(end: $0.end)
@@ -1137,15 +1146,20 @@ final class AudioCoordinator: @unchecked Sendable {
 
   private func recoveryPolicy(on route: HubBinding.Route) async throws -> RecoveryPolicy {
     guard (try? config.hubRoute()) == route else { throw RecordingRecoveryError.expired }
+    struct PolicyReply: Decodable {
+      let retention_days: Int
+      let delete_conversations: [String]
+      let purge_before: String?
+    }
     return try await withCheckedThrowingContinuation { continuation in
       requestAudioSync(on: route) { data, device in
-        guard let data, let reply = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let days = Self.retention(in: reply), let deleting = reply["delete_conversations"] as? [String] else {
+        guard let data, let reply = try? JSONDecoder().decode(PolicyReply.self, from: data),
+              (0...365).contains(reply.retention_days) else {
           continuation.resume(throwing: RecordingRecoveryError.unavailable); return
         }
-        let text = reply["purge_before"] as? String, purge = AudioPolicy.date(text)
-        guard text == nil || purge != nil else { continuation.resume(throwing: RecordingRecoveryError.unavailable); return }
-        continuation.resume(returning: .init(days: days, purge: purge, deleting: deleting, device: device))
+        let purge = AudioPolicy.date(reply.purge_before)
+        guard reply.purge_before == nil || purge != nil else { continuation.resume(throwing: RecordingRecoveryError.unavailable); return }
+        continuation.resume(returning: .init(days: reply.retention_days, purge: purge, deleting: reply.delete_conversations, device: device))
       }
     }
   }

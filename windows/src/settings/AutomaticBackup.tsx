@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, native, type BackupPoint, type CloudBackup, type HistoryBackupKeyFormat } from "../api";
+import { api, native, type BackupPoint, type BackupRecovery, type CloudBackup, type HistoryBackupKeyFormat } from "../api";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { formatTime, type Lang } from "../i18n";
 import { EnsoMark } from "../ui/EnsoMark";
@@ -9,6 +9,7 @@ import { settingsWords } from "../words";
 import { LinkRow, Message, Row, Section } from "./controls";
 import { CloudBackupDialog } from "./CloudBackupDialog";
 import { BackupEstimate, BackupSpace } from "./BackupSpace";
+import { BackupRecoveryResult } from "./BackupRecoveryResult";
 import { KeyBackup } from "./KeyBackup";
 import { useSettings } from "./pages";
 import "../panel/welcome.css";
@@ -91,13 +92,14 @@ export function BackupPage() {
 function RestoreBackup() {
   const { lang, resetReader } = useSettings();
   const { l } = settingsWords(lang);
-  const [shown, show] = useState(false);
+  const [action, show] = useState<"verify" | "restore">();
   return <>
-    <Row title={l("从备份恢复", "Restore from backup")}>
-      <button type="button" className="button" disabled={!native} onClick={() => show(true)}>{l("恢复…", "Restore…")}</button>
+    <Row title={l("验证与恢复", "Verify and restore")}>
+      <button type="button" className="button" disabled={!native} onClick={() => show("verify")}>{l("验证…", "Verify…")}</button>
+      <button type="button" className="button" disabled={!native} onClick={() => show("restore")}>{l("恢复…", "Restore…")}</button>
     </Row>
-    {shown && <RestoreBackupDialog lang={lang} close={restored => {
-      show(false);
+    {action && <RestoreBackupDialog lang={lang} verifyOnly={action === "verify"} close={restored => {
+      show(undefined);
       if (restored) resetReader();
     }} />}
   </>;
@@ -173,9 +175,10 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
   </>;
 }
 
-export function RestoreBackupDialog({ lang, close, initial }: {
+export function RestoreBackupDialog({ lang, close, initial, verifyOnly = false }: {
   lang: Lang;
   close: (restored: boolean) => void;
+  verifyOnly?: boolean;
   initial?: { ready: boolean; speechDownload?: boolean; finish: () => Promise<void> };
 }) {
   const { l } = settingsWords(lang);
@@ -187,12 +190,19 @@ export function RestoreBackupDialog({ lang, close, initial }: {
   const point = points[selected];
   const [format, setFormat] = useState<HistoryBackupKeyFormat>("database");
   const [secret, setSecret] = useState("");
-  const [busy, setBusy] = useState<"list" | "restore" | "finish" | "extract">();
+  const [busy, setBusy] = useState<"list" | "restore" | "finish" | "extract" | "verify">();
+  const [verification, setVerification] = useState<BackupRecovery>();
   const [extracted, setExtracted] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [restored, setRestored] = useState<number>();
   const welcome = useRef<HTMLDialogElement>(null);
   const welcoming = Boolean(initial && !point && restored === undefined);
+
+  function changeKey(value: string) {
+    setSecret(value);
+    setVerification(undefined);
+    setFailure(undefined);
+  }
 
   useEffect(() => {
     const dialog = welcome.current;
@@ -211,11 +221,11 @@ export function RestoreBackupDialog({ lang, close, initial }: {
       setCloud(undefined);
       setFolder(path);
       setPoints([]);
+      changeKey("");
       const saved = await api.listBackupPoints(path);
       setPoints(saved);
       setSelected(0);
       setFormat(saved[0]?.sealed ? "sealed" : "database");
-      setSecret("");
       if (!saved.length) setFailure(l("这个文件夹里还没有恢复点。", "This folder has no restore points yet."));
     } catch (error) {
       setFailure(backupErrorText(error, lang));
@@ -225,6 +235,24 @@ export function RestoreBackupDialog({ lang, close, initial }: {
   }
 
   useEffect(() => setExtracted(undefined), [point]);
+  async function verify() {
+    if (!verifyOnly || busy || (!folder && !cloud) || !point || !secret.trim()) return;
+    setBusy("verify");
+    changeKey("");
+    try {
+      const result = await api.verifyBackupRecovery({ folder, cloud, point: point.id, format, secret });
+      if (result.key_verified !== true) throw "backup_key_invalid";
+      if (!Number.isSafeInteger(result.database?.records) || result.database.records < 0 ||
+          !["matched", "none", "unknown"].includes(result.deletions) ||
+          !["verified", "index_only", "none", "failed"].includes(result.media_check)) throw "backup_bundle_invalid";
+      if ((result.media_check === "verified" || result.media_check === "index_only") &&
+          (!result.media || ![result.media.recordings, result.media.frames, result.media.pending]
+            .every(count => Number.isSafeInteger(count) && count >= 0))) throw "backup_bundle_invalid";
+      setVerification(result);
+    } catch (error) { setFailure(backupErrorText(error, lang)); }
+    finally { setBusy(undefined); }
+  }
+
   async function extract() {
     if ((!folder && !cloud) || !point?.id || !secret.trim()) return;
     setBusy("extract");
@@ -264,7 +292,7 @@ export function RestoreBackupDialog({ lang, close, initial }: {
 
   const finished = restored !== undefined;
   const disabled = !!busy || finished;
-  const cloudDialog = connecting && <CloudBackupDialog lang={lang} restoring close={() => connect(false)} errorText={backupErrorText}
+  const cloudDialog = connecting && <CloudBackupDialog lang={lang} restoring verifyOnly={verifyOnly} close={() => connect(false)} errorText={backupErrorText}
     submit={async config => {
       const saved = await api.listBackupPoints(undefined, config);
       if (!saved.length) throw "backup_file_missing";
@@ -273,8 +301,7 @@ export function RestoreBackupDialog({ lang, close, initial }: {
       setPoints(saved);
       setSelected(0);
       setFormat(saved[0]!.sealed ? "sealed" : "database");
-      setSecret("");
-      setFailure(undefined);
+      changeKey("");
     }} />;
   if (welcoming) {
     const title = l("欢迎使用 Tacit", "Welcome to Tacit");
@@ -300,8 +327,11 @@ export function RestoreBackupDialog({ lang, close, initial }: {
       {cloudDialog}
     </dialog>;
   }
-  return <ConfirmDialog title={l("从备份恢复", "Restore from backup")} close={() => { if (!busy && !initial) close(finished); }}>
-    {!finished && <p>{l("请粘贴旧电脑的完整密钥备份。文字只能恢复到空库，可能包含备份后删除的记录。录音和截图可另存为未加密文件。",
+  const title = verifyOnly ? l("验证备份", "Verify backup") : l("从备份恢复", "Restore from backup");
+  return <ConfirmDialog title={title} close={() => { if (!busy && !initial) close(finished); }}>
+    {!finished && <p>{verifyOnly ? l("粘贴单独保存的完整密钥备份，试着在临时库恢复文字，不会改动现有记录。",
+      "Paste the full key backup you saved separately. Tacit tests text recovery in a temporary library without changing your records.") :
+      l("请粘贴旧电脑的完整密钥备份。文字只能恢复到空库，可能包含备份后删除的记录。录音和截图可另存为未加密文件。",
       "Paste the full key backup from your old computer. Restoring text requires an empty library and may bring back records deleted later. You can save recordings and screenshots separately as unencrypted files.")}</p>}
     {cloudDialog}
     {!finished && <Row title={cloud ? cloud.provider === "s3" ? "S3" : "WebDAV" : folder ?? l("备份文件夹", "Backup folder")}>
@@ -314,8 +344,7 @@ export function RestoreBackupDialog({ lang, close, initial }: {
           const next = Number(event.target.value);
           setSelected(next);
           setFormat(points[next]?.sealed ? "sealed" : "database");
-          setSecret("");
-          setFailure(undefined);
+          changeKey("");
         }}>
           {points.map((saved, index) => <option key={saved.id ?? "legacy"} value={index}>{formatDateTimeSeconds(saved.created_at, lang)}</option>)}
         </select>
@@ -323,7 +352,7 @@ export function RestoreBackupDialog({ lang, close, initial }: {
       <Row title={l("密钥类型", "Key type")}>
         <select aria-label={l("密钥类型", "Key type")} value={format} disabled={disabled} onChange={event => {
           setFormat(event.target.value === "sealed" ? "sealed" : "database");
-          setSecret("");
+          changeKey("");
         }}>
           <option value="database">{l("数据库密钥", "Database key")}</option>
           {point.sealed && <option value="sealed">{l("根密钥", "Master key")}</option>}
@@ -331,11 +360,23 @@ export function RestoreBackupDialog({ lang, close, initial }: {
       </Row>
       <Row title={l("粘贴密钥", "Paste key")}>
         <input type="password" autoComplete="off" spellCheck={false} aria-label={l("粘贴密钥", "Paste key")}
-          disabled={disabled} value={secret} onChange={event => setSecret(event.target.value)} />
+          disabled={disabled} value={secret} onChange={event => changeKey(event.target.value)}
+          onPaste={event => {
+            event.preventDefault();
+            changeKey(event.clipboardData.getData("text").replace(/[\r\n]+/g, " ").trim());
+          }} />
       </Row>
     </>}
+    {verifyOnly && cloud && !verification && <p className="muted">{l(
+      "点「验证」会下载这份备份的完整文字库、清单和删除记录，可能产生流量费。不会下载录音和截图。",
+      "Verify downloads the full text library, index and deletion log for this backup. Data charges may apply. Media files stay in cloud storage.")}</p>}
+    {verifyOnly && folder && point?.id && !verification && <p className="muted">{l(
+      "验证会逐个读取备份中的录音和截图。若文件夹由网盘同步，下载文件可能产生流量费。",
+      "Verification reads every backed-up recording and screenshot. A synced folder may download files and incur data charges.")}</p>}
+    {verification && <BackupRecoveryResult lang={lang} result={verification} />}
     {extracted && <p className="row-path" role="status">{l(`录音和截图已另存到 ${extracted}`, `Media saved to ${extracted}`)}</p>}
-    {busy && <p role="status">{busy === "extract" ? l("正在另存素材…", "Saving media…") : busy === "list" ? l("正在读取恢复点…", "Reading restore points…")
+    {busy && <p role="status">{busy === "verify" ? l("正在验证备份…", "Verifying backup…")
+      : busy === "extract" ? l("正在另存素材…", "Saving media…") : busy === "list" ? l("正在读取恢复点…", "Reading restore points…")
       : busy === "restore" ? l("正在恢复…", "Restoring…") : l("正在准备…", "Preparing…")}</p>}
     {initial && !initial.ready && point && !busy && !finished && <p role="status">{l("正在准备后台…", "Preparing the background service…")}</p>}
     {failure && <p className="settings-message attention" role="alert">{failure}</p>}
@@ -346,9 +387,10 @@ export function RestoreBackupDialog({ lang, close, initial }: {
           {finished ? l("开始记录", "Start recording") : l("不恢复，直接开始", "Start without restoring")}
         </button>
         : <button type="button" className="button" disabled={!!busy} onClick={() => close(finished)}>{l("关闭", "Close")}</button>}
-      {!finished && point?.id && <button type="button" className="button" disabled={!!busy || !secret.trim() || initial?.ready === false}
+      {!verifyOnly && !finished && point?.id && <button type="button" className="button" disabled={!!busy || !secret.trim() || initial?.ready === false}
         onClick={() => void extract()}>{l("另存录音和截图…", "Save media as…")}</button>}
-      {!finished && <button type="button" className="button primary" disabled={!!busy || !point || !secret.trim() || initial?.ready === false} onClick={() => void restore()}>{l("恢复", "Restore")}</button>}
+      {!finished && <button type="button" className="button primary" disabled={!!busy || !point || !secret.trim() || initial?.ready === false}
+        onClick={() => verifyOnly ? void verify() : void restore()}>{verifyOnly ? l("验证", "Verify") : l("恢复", "Restore")}</button>}
     </div>
   </ConfirmDialog>;
 }

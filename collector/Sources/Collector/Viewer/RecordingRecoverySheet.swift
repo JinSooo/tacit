@@ -23,12 +23,64 @@ protocol RecordingRecoveryService: AnyObject {
 
 extension AudioCoordinator: RecordingRecoveryService {}
 
+extension ViewerStore {
+  func canShowRecovery(on route: HubBinding.Route, device: String? = nil) -> Bool {
+    if let device, !isOwnDevice(device) { return false }
+    guard let backend = remoteBackend else { return route.remote == nil }
+    return backend.context.binding.route == route && backend.context.binding.phase != .preparing
+      && !backend.frozen && !backend.recovering && !backend.switchingBack
+  }
+}
+
+/// Opening a reminder fixes the date and the identities, never the audio or permission to use it.
+struct RecordingRecoveryTarget: Equatable {
+  let day: Date
+  let ids: Set<String>
+  let deadline: Date
+
+  var title: String {
+    let date = Fmt.date(day), due = Fmt.dateTime(deadline)
+    return L10n.count(ids.count,
+                      one: "%@ recording from \(date) couldn’t be transcribed. Audio expires \(due).",
+                      other: "%@ recordings from \(date) couldn’t be transcribed. Audio starts expiring \(due).",
+                      zh: "\(date) 有 %@ 段录音没能转写，原声\(ids.count == 1 ? "将" : "最早")于 \(due) 到期")
+  }
+}
+
+struct RecordingRecoverySelection: Identifiable {
+  let id = UUID()
+  let day: Date
+  let route: HubBinding.Route
+  let target: RecordingRecoveryTarget?
+}
+
+/// Local to this reading session. Don't persist recording identifiers or acknowledge a mere refresh.
+struct ViewedFailures {
+  private var today: Date?
+  private var route: HubBinding.Route?
+  private var ids = Set<String>()
+
+  mutating func note(_ viewed: Set<String>, today: Date, route: HubBinding.Route) {
+    if self.today != today || self.route != route { ids.removeAll() }
+    self.today = today
+    self.route = route
+    ids.formUnion(viewed)
+  }
+
+  func seen(today: Date, route: HubBinding.Route) -> Set<String> {
+    self.today == today && self.route == route ? ids : []
+  }
+}
+
 @MainActor @Observable final class RecordingRecoveryDay {
   private(set) var found: AudioCoordinator.RecoveryDay? {
     didSet {
       let all = found?.recordings ?? []
       recordings = all.filter { $0.speechSeconds >= Self.minimumSpeech }
       briefCount = all.count - recordings.count
+      expiring = (found?.expiring ?? []).filter { item in
+        item.recording.reason == .failed && item.recording.speechSeconds >= Self.minimumSpeech
+      }
     }
   }
   /// 读到过一次之后才知道有没有；读不到（录音正在处理）时沿用上一次的。
@@ -37,22 +89,58 @@ extension AudioCoordinator: RecordingRecoveryService {}
   /// 只有一两秒声音的（关门、咳嗽、一声“嗯”）不值得转写，不列出来，只在列表底下说一句有几段。
   static let minimumSpeech: TimeInterval = 3
   private(set) var recordings: [RecoverableRecording] = []
+  private(set) var expiring: [ExpiringRecording] = []
   private(set) var briefCount = 0
   var failedCount: Int { recordings.filter { $0.reason == .failed }.count }
+  @ObservationIgnored private var request = 0
+  @ObservationIgnored private var applied = 0
+
+  func expire(at now: Date) { expiring.removeAll { $0.deadline <= now } }
+
+  func notice(today: Date, now: Date, viewed: ViewedFailures, meetings: [MeetingProgress],
+              calendar: Calendar = .current) -> RecordingRecoveryTarget? {
+    guard !expiring.isEmpty, let route = found?.route, route.remote == nil,
+          calendar.isDate(now, inSameDayAs: today) else { return nil }
+    var shown = viewed.seen(today: today, route: route)
+    shown.formUnion(recordings.map(\.id))
+    shown.formUnion(meetings.filter { $0.visible(on: today, now: now, saved: [], calendar: calendar) }.map(\.id))
+    let due = expiring.filter { $0.deadline > now && !shown.contains($0.recording.id)
+      && ($0.recording.startDate ?? .distantFuture) < today }
+    guard let first = due.first, let start = first.recording.startDate else { return nil }
+    let date = calendar.startOfDay(for: start)
+    let ids = Set(due.compactMap { item in
+      item.recording.startDate.map { calendar.isDate($0, inSameDayAs: date) } == true ? item.recording.id : nil
+    })
+    return .init(day: date, ids: ids, deadline: first.deadline)
+  }
+
+  func rows(for selection: RecordingRecoverySelection, now: Date = Date(), calendar: Calendar = .current) -> [RecoverableRecording] {
+    guard selection.route == found?.route else { return [] }
+    guard let target = selection.target else { return recordings }
+    guard selection.route.remote == nil, calendar.isDate(now, inSameDayAs: selection.day) else { return [] }
+    return expiring.compactMap { item in
+      guard item.deadline > now, target.ids.contains(item.recording.id), let start = item.recording.startDate,
+            calendar.isDate(start, inSameDayAs: target.day) else { return nil }
+      return item.recording
+    }
+  }
 
   func reload(_ audio: any RecordingRecoveryService, day: Date) async {
     guard let interval = Calendar.current.dateInterval(of: .day, for: day) else { return }
+    request += 1
+    let mine = request
     do {
       let latest = try await audio.recoverableRecordings(from: interval.start, to: interval.end)
-      guard !Task.isCancelled else { return }
-      if found?.route != latest.route || found?.recordings.map(\.version) != latest.recordings.map(\.version)
-          || found?.recordings.map({ $0.clips.map(\.fingerprint) }) != latest.recordings.map({ $0.clips.map(\.fingerprint) }) {
+      guard !Task.isCancelled, mine > applied else { return }
+      applied = mine
+      if found?.route != latest.route || found?.recordings != latest.recordings || found?.expiring != latest.expiring {
         found = latest
       }
       loaded = true
     } catch AudioError.busy {
     } catch {
-      guard !Task.isCancelled else { return }
+      guard !Task.isCancelled, mine > applied else { return }
+      applied = mine
       found = nil
       loaded = true
     }
@@ -90,6 +178,7 @@ extension RecoverableRecording {
 struct RecordingRecoveryNotice: View {
   let report: () -> IssueReportRequest
   let failed: Int
+  var target: RecordingRecoveryTarget? = nil
   let open: () -> Void
 
   var body: some View {
@@ -97,8 +186,10 @@ struct RecordingRecoveryNotice: View {
       Button(action: open) {
         HStack(spacing: 8) {
           PhIcon("microphone", size: 14)
-          Text(L10n.count(failed, one: "%@ recording couldn’t be transcribed", other: "%@ recordings couldn’t be transcribed",
+          Text(target?.title ?? L10n.count(failed, one: "%@ recording couldn’t be transcribed", other: "%@ recordings couldn’t be transcribed",
                           zh: "\(failed) 段录音没能转写"))
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
             .rollingNumber(failed)
           Spacer(minLength: 0)
         }
@@ -121,7 +212,7 @@ struct RecordingRecoveryNotice: View {
 
 struct RecordingRecoverySheet: View {
   let audio: any RecordingRecoveryService
-  let day: Date
+  let selection: RecordingRecoverySelection
   let state: RecordingRecoveryDay
   let changed: () -> Void
   @Environment(\.dismiss) private var dismiss
@@ -137,33 +228,43 @@ struct RecordingRecoverySheet: View {
   private struct Confirmation: Identifiable {
     let recording: RecoverableRecording
     let request: RecordingRecoveryRequest
-    let route: HubBinding.Route
     var id: String { recording.id }
   }
 
   private var rows: [RecoverableRecording] {
-    state.recordings.filter { !transcribed.contains($0.id) }.sorted { ($0.startDate ?? .distantPast) > ($1.startDate ?? .distantPast) }
+    let visible = state.rows(for: selection).filter { !transcribed.contains($0.id) }
+    return selection.target != nil ? visible : visible.sorted { ($0.startDate ?? .distantPast) > ($1.startDate ?? .distantPast) }
+  }
+
+  private var about: String {
+    if selection.target != nil {
+      return text("这些录音没能转写。原声只在这台 Mac 上，到期后会自动删除。",
+                  "Transcription failed. The audio stays on this Mac and is deleted when it expires.")
+    }
+    return text("没认出你的声音，或转写没成功。原声只在这台 Mac 上，到保留期会自动删除。",
+                "Your voice wasn’t recognized, or transcription didn’t succeed. The audio stays on this Mac and is deleted when its retention period ends.")
   }
 
   var body: some View {
+    let visibleRows = rows
     VStack(alignment: .leading, spacing: 0) {
       VStack(alignment: .leading, spacing: 8) {
-        Text(text("没转写的录音", "Recordings not transcribed")).font(.system(size: TextSize.title, weight: .semibold))
-        Text(text("没认出你的声音，或转写没成功。原声只在这台 Mac 上，到保留期会自动删除。",
-                  "Your voice wasn’t recognized, or transcription didn’t succeed. The audio stays on this Mac and is deleted when its retention period ends."))
+        Text(text("没转写的录音", "Recordings not transcribed") + (selection.target.map { " · " + Fmt.date($0.day) } ?? ""))
+          .font(.system(size: TextSize.title, weight: .semibold))
+        Text(about)
           .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
           .fixedSize(horizontal: false, vertical: true)
       }
       .padding(.horizontal, 24).padding(.top, 24).padding(.bottom, 12)
 
-      if rows.isEmpty {
+      if visibleRows.isEmpty {
         Text(state.loaded ? text("这一天没有要处理的录音。", "Nothing left to transcribe for this day.") : L10n.loading)
           .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
           .frame(maxWidth: .infinity, minHeight: 160)
       } else {
         // 一天可能有上百场，用惰性列表；片段只在展开那一场时才列出来。
         List {
-          ForEach(rows) { recording in
+          ForEach(visibleRows) { recording in
             row(recording)
               .listRowSeparator(.hidden)
               .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
@@ -182,11 +283,11 @@ struct RecordingRecoverySheet: View {
       }
 
       HStack(spacing: 12) {
-        if feedback == nil, state.briefCount > 0 {
+        if feedback == nil, selection.target == nil, state.briefCount > 0 {
           Text(L10n.count(state.briefCount, one: "%@ more with only a few seconds of sound isn’t listed.",
                           other: "%@ more with only a few seconds of sound aren’t listed.",
                           zh: "另有 \(state.briefCount) 段只有几秒的声音，没有列出。"))
-            .font(.system(size: TextSize.meta)).foregroundStyle(Palette.faint)
+            .font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
         }
         if let feedback {
           Text(feedback).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted).lineLimit(2)
@@ -204,21 +305,24 @@ struct RecordingRecoverySheet: View {
     .interactiveDismissDisabled(working != nil)
     .onDisappear { player.stop() }
     // 正在放的那场转写好了、过期删了，或者换了一天，就停下，不让声音对不上列表。
-    .onChange(of: rows.map(\.id)) { _, ids in
-      if let playing = player.selection, !ids.contains(playing) { player.stop() }
+    .onChange(of: visibleRows) { previous, current in
+      if let playing = player.selection, let old = previous.first(where: { $0.id == playing }),
+         !current.contains(old) { player.stop() }
+      if let confirmation, !current.contains(confirmation.recording) { self.confirmation = nil }
     }
-    .task(id: day) {
+    .task(id: selection.id) {
       player.stop()
       expanded = nil
       excluded = [:]
       transcribed = []
-      await state.reload(audio, day: day)
+      await state.reload(audio, day: selection.day)
     }
     .confirmationDialog(text("转写这段录音？", "Transcribe this recording?"), isPresented: Binding(
       get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
     ), titleVisibility: .visible, presenting: confirmation) { confirmed in
       Button(text("转写", "Transcribe")) {
-        guard working == nil, !confirmed.request.clips.isEmpty else { return }
+        guard working == nil, !confirmed.request.clips.isEmpty,
+              store.canShowRecovery(on: selection.route), rows.contains(confirmed.recording) else { return }
         store.noteDiagnosticButton(.retry)
         working = confirmed.recording.id
         Task { await retry(confirmed) }
@@ -261,8 +365,8 @@ struct RecordingRecoverySheet: View {
         .accessibilityLabel(playing ? text("停止试听", "Stop") : text("试听", "Play"))
         .disabled(working != nil)
         Button(working == recording.id ? text("正在转写…", "Transcribing…") : text("转写…", "Transcribe…")) {
-          guard let route = state.found?.route else { return }
-          confirmation = .init(recording: recording, request: recording.request(for: chosen), route: route)
+          guard store.canShowRecovery(on: selection.route) else { return }
+          confirmation = .init(recording: recording, request: recording.request(for: chosen))
         }
         .buttonStyle(.accentLink).font(.system(size: TextSize.body))
         .disabled(working != nil || chosen.isEmpty)
@@ -313,8 +417,10 @@ struct RecordingRecoverySheet: View {
   }
 
   private func fetch(_ clip: RecoverableRecording.Clip, of recording: RecoverableRecording) async throws -> Data {
-    guard let route = state.found?.route else { throw RecordingRecoveryError.expired }
-    return try await audio.playRecovery(recording.request(for: [clip]), on: route)
+    guard store.canShowRecovery(on: selection.route), selection.route == state.found?.route else {
+      throw RecordingRecoveryError.expired
+    }
+    return try await audio.playRecovery(recording.request(for: [clip]), on: selection.route)
   }
 
   private func retry(_ confirmed: Confirmation) async {
@@ -322,14 +428,14 @@ struct RecordingRecoverySheet: View {
     player.stop()
     defer { working = nil }
     do {
-      try await audio.retryRecording(confirmed.request, on: confirmed.route)
+      try await audio.retryRecording(confirmed.request, on: selection.route)
       Motion.animate { _ = transcribed.insert(confirmed.recording.id) }
       feedback = text("转写好了，已加进这一天的记录。", "Transcribed and added to this day.")
       changed()
     } catch {
       feedback = message(error)
     }
-    await state.reload(audio, day: day)
+    await state.reload(audio, day: selection.day)
   }
 
   private func text(_ zh: String, _ en: String) -> String { L10n.text(zh: zh, en: en) }

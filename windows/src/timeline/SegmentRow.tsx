@@ -44,7 +44,7 @@ export function SegmentRow({ item, day, lang, draft = false, dim = false, organi
 
   const times = compact ? readingTimes(Date.parse(item.t_start), lastActivity(item), lang, !member && !open) : segmentTimes(item, day, lang);
   return <li data-member={member || undefined} ref={row} className="activity" data-polish={polish ? "" : undefined} data-draft={draft} data-expanded={open} data-dim={dim} data-focus={item.kind === "focus"}>
-    <button ref={rowRef} type="button" className="activity-button" aria-expanded={open} onClick={toggle}
+    <button ref={rowRef} type="button" className="activity-button" aria-expanded={open} data-preview={compact && !member && !open || undefined} onClick={toggle}
       aria-description={open ? words(lang).collapseOriginalRecords : words(lang).expandOriginalRecords}
       onContextMenu={event => { if (menu) context.open(event, menu); }}>
       <TimeColumn times={times} />
@@ -98,7 +98,6 @@ export function FoldRow({ group, day, count, lang, open, toggle }: {
       </> : t.quiet(count)}</span>
       <CaretDownIcon className="activity-caret" size={12} aria-hidden />
     </button>
-    <i className="activity-dot" aria-hidden />
   </li>;
 }
 

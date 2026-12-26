@@ -157,6 +157,7 @@ struct MenuBarPanel: View {
     }
     .frame(width: Self.width)
     .fixedSize(horizontal: false, vertical: true)
+    .background(Palette.paper.opacity(0.88), in: .rect(cornerRadius: StatusPanel.cornerRadius))
     .onGeometryChange(for: CGSize.self) { $0.size } action: { onSize($0) }
     // 面板变高变矮时窗口边缘在动，内容贴着顶边，不跟着居中跳。
     .frame(maxHeight: .infinity, alignment: .top)
@@ -190,7 +191,7 @@ struct MenuBarPanel: View {
             .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
         }
         VStack(alignment: .leading, spacing: 4) {
-          Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(.primary)
+          Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.ink)
           Group {
             if c.canShowAgentReads, let display = model.readCounter.display {
               // 和侧栏同一条路：点开是隐私页的“AI 读过什么”。
@@ -278,12 +279,12 @@ struct MenuBarPanel: View {
         }
         if let latest {
           Text(latest.title)
-            .font(.serif(TextSize.title)).lineSpacing(TextSize.serifLineSpacing(TextSize.title)).foregroundStyle(.primary)
+            .font(.serif(TextSize.title)).lineSpacing(TextSize.serifLineSpacing(TextSize.title)).foregroundStyle(Palette.ink)
             .lineLimit(2).multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
           if !latest.description.isEmpty {
             Text(latest.description)
-              .font(.system(size: TextSize.body)).foregroundStyle(.secondary)
+              .font(.system(size: TextSize.body)).foregroundStyle(Palette.readingBody)
               .lineLimit(3).multilineTextAlignment(.leading)
               .fixedSize(horizontal: false, vertical: true)
           }
@@ -311,14 +312,14 @@ struct MenuBarPanel: View {
   var hourStrip: some View {
     TimelineView(.everyMinute) { ctx in
       let range = ctx.date.addingTimeInterval(-Self.window)...ctx.date
-      let spans = model.snapshot.hourSpans(within: range)
+      let spans = TimelineActivity.union(model.snapshot.hourSpans(within: range))
       if !spans.isEmpty {
         VStack(alignment: .leading, spacing: 8) {
           HStack(alignment: .firstTextBaseline) {
             Text(L10n.text(zh: "近 1 小时", en: "Past hour")).font(.system(size: TextSize.caption, weight: .semibold)).foregroundStyle(Palette.muted)
             Spacer()
             // 记录时段的并集落在这一小时内的长度，重叠只算一次。
-            let activity = Fmt.duration(TimelineActivity.union(spans).reduce(0) { $0 + $1.duration })
+            let activity = Fmt.duration(spans.reduce(0) { $0 + $1.duration })
             let summary = L10n.text(zh: "活跃 \(activity)", en: "\(activity) active")
             Text(summary)
               .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
@@ -341,7 +342,7 @@ struct MenuBarPanel: View {
     let span = latest.start.addingTimeInterval(-60)...(latest.end ?? latest.start).addingTimeInterval(60)
     let shown = runs.filter { run in
       if run.allSatisfy({ AudioSource.isAudio($0.source) && latest.recordIds.contains($0.id) }) { return false }
-      return RecentRow(run: run, index: 0, last: false) { _ in }.title.trimmingCharacters(in: .whitespaces) != title
+      return RecentRow(run: run, index: 0) { _ in }.title.trimmingCharacters(in: .whitespaces) != title
         || !run.contains { span.contains($0.start) }
     }
     return Array(shown.prefix(5))
@@ -362,7 +363,7 @@ struct MenuBarPanel: View {
         let runs = Self.recentRuns(rows, latest: snapshot.latestSegment)
         VStack(spacing: 0) {
           ForEach(Array(runs.enumerated()), id: \.element[0].id) { index, run in
-            RecentRow(run: run, index: index, last: index == runs.count - 1) { record in
+            RecentRow(run: run, index: index) { record in
               open(.record(record.id, record.start))
             }
           }
@@ -408,17 +409,15 @@ struct MenuBarPanel: View {
   }
 }
 
-/// 最近的一段（见 RecentRuns）：开始时刻、时间轴节点、标题，下面一行最新的内容。微信按聊天合成一行，标题是聊天名。
+/// 最近的一段（见 RecentRuns）：开始时刻、标题，下面一行最新的内容。微信按聊天合成一行，标题是聊天名。
 struct RecentRow: View {
   @Environment(\.viewerAccent) private var accent
   /// 带正文的一行大约的高度，读取前占位用。
   static let height: CGFloat = 46
   let run: [HistoryRecord]
   let index: Int
-  let last: Bool
   let action: (HistoryRecord) -> Void
-  private var timeWidth: CGFloat { AppLanguage.current == .zh ? 34 : 61 }
-  private let columnSpacing: CGFloat = 8
+  private var timeWidth: CGFloat { AppLanguage.current == .zh ? 38 : 66 }
   private let verticalInset: CGFloat = 6
   /// 代表这一行的记录：微信取最新的一条消息，其他取最新的一条。
   var record: HistoryRecord { run.first { $0.contextText("chat") != nil } ?? run[0] }
@@ -427,15 +426,14 @@ struct RecentRow: View {
 
   var body: some View {
     Button { action(record) } label: {
-      HStack(alignment: .top, spacing: columnSpacing) {
+      HStack(alignment: .firstTextBaseline, spacing: 12) {
         Text(ViewerFormat.clock(run.last?.start ?? record.start))
-          .font(.system(size: TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
-          .frame(width: timeWidth, alignment: .leading)
-          .padding(.top, 4)
-        Color.clear.frame(width: 10, height: 0).accessibilityHidden(true)
+          .font(.clock(TextSize.caption)).fontWeight(index == 0 ? .semibold : .regular)
+          .foregroundStyle(index == 0 ? accent : Palette.muted)
+          .fixedSize().frame(width: timeWidth, alignment: .leading)
         VStack(alignment: .leading, spacing: 4) {
           Text(title)
-            .font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
+            .font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Palette.ink).lineLimit(1)
           if let line = detail, line != title {
             Text(line).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineLimit(1)
           }
@@ -443,38 +441,12 @@ struct RecentRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .padding(.vertical, verticalInset)
-      .background { axis }
-      .padding(.horizontal, 12)
-      // 面板圆角 14，行在 6 的内边距里：悬停底色圆角 14 − 6 = 8。
-      .background(RoundedRectangle(cornerRadius: StatusPanel.cornerRadius - 6, style: .continuous).fill(.quaternary.opacity(hovering ? 1 : 0)))
+      .padding(.horizontal, 8)
+      .background { ReadingRowBackground(selected: false, hovering: hovering) }
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .hoverState($hovering)
-  }
-
-  private var axis: some View {
-    Canvas { context, size in
-      let x = timeWidth + columnSpacing + 5
-      let y = verticalInset + 8
-      let top = index == 0 ? y + 4 : 0
-      let bottom = last ? y : size.height
-      if bottom > top {
-        let rail = CGRect(x: x - 0.5, y: top, width: 1, height: bottom - top)
-        context.fill(Path(rail), with: .color(Palette.muted.opacity(0.32)))
-      }
-      if index == 0 {
-        let ring = CGRect(x: x - 3.5, y: y - 3.5, width: 7, height: 7)
-        context.stroke(Path(ellipseIn: ring), with: .color(accent), lineWidth: 1.5)
-        let core = CGRect(x: x - 1, y: y - 1, width: 2, height: 2)
-        context.fill(Path(ellipseIn: core), with: .color(Palette.dynamic(0xB8B0A5, 0xF2EFEA)))
-      } else {
-        let dot = CGRect(x: x - 2, y: y - 2, width: 4, height: 4)
-        let tone = Palette.dynamic(0x6E6860, 0xF2EFEA).opacity(0.86 - Double(index - 1) * 0.16)
-        context.fill(Path(ellipseIn: dot), with: .color(tone))
-      }
-    }
-    .accessibilityHidden(true)
   }
 
   /// 剪贴板记录的标题是复制内容的开头，和下面一行重复，所以改说从哪个应用复制。
@@ -509,25 +481,8 @@ struct HourBar: View {
   let range: ClosedRange<Date>
 
   var body: some View {
-    let span = range.upperBound.timeIntervalSince(range.lowerBound)
-    Canvas { context, size in
-      guard span > 0 else { return }
-      let position = { (date: Date) in
-        CGFloat(min(max(date.timeIntervalSince(range.lowerBound) / span, 0), 1)) * size.width
-      }
-      for activity in spans {
-        let startX = position(activity.start)
-        let width = position(activity.end) - startX
-        let inset = min(1, max(0, width) / 4)
-        let markWidth = max(1.5, width - 2 * inset)
-        let x = max(0, min(startX + inset, size.width - markWidth))
-        let rect = CGRect(x: x, y: 0, width: markWidth, height: size.height)
-        context.fill(Capsule().path(in: rect), with: .color(accent))
-      }
-    }
-    .frame(height: 6)
-    .background(.quaternary, in: Capsule())
-    .accessibilityHidden(true)
+    ActivityEngraving(range: range, intervals: spans, accent: accent)
+      .frame(height: 18)
   }
 }
 

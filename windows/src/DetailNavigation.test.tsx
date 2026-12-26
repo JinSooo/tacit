@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, setSystemTime, spyOn, test } from "bun:test";
 import { act } from "react";
-import type { TimelineItem, HistoryRecord } from "./backendTypes";
+import type { TimelineItem, HistoryRecord, TaskEvidence, DecisionHistory } from "./backendTypes";
 import { localDayBounds, shiftDay, toDayKey } from "./dates";
 import { formatTime } from "./i18n";
 import presence from "../../schema/fixtures/timeline-presence.json";
 import searchExamples from "../../schema/fixtures/record-search-hits.json";
+import decisions from "../../schema/fixtures/desktop-decision-review.json";
 if (process.env.RA_WINDOWS_READER_TEST === "1") {
   await registerNavigationTests();
 } else {
@@ -171,6 +172,9 @@ async function registerNavigationTests() {
   });
 
   test("the simple timeline filters projected segments by device and hides the unscoped overview", async () => {
+    const recovery = spyOn(api, "recoveryDay").mockImplementation(async () => ({
+      scope: "local-PC", recordings: [], expiring: [expiringFailure()],
+    }));
     const days = spyOn(api, "day").mockImplementation(async date => ({
       date,
       day_start: new Date(localDayBounds(date)[0]).toISOString(),
@@ -188,12 +192,14 @@ async function registerNavigationTests() {
     const { container, unmount } = await mount();
     try {
       expect(container.querySelector(".overview")?.textContent).toContain("Combined activity");
+      expect(byText(container, "button.notice", "Audio expires")).toBeDefined();
       await click(container.querySelector('.window-toolbar button[aria-label="Device"]'));
       await click(byText(document, ".menu [role=menuitemradio]", "Phone"));
+      expect(byText(container, "button.notice", "Audio expires")).toBeUndefined();
       expect(container.querySelector(".overview")).toBeNull();
       expect(container.querySelector(".activities")?.textContent).toContain("Phone recording");
       expect(container.querySelector(".activities")?.textContent).not.toContain("Computer work");
-    } finally { days.mockRestore(); await unmount(); }
+    } finally { recovery.mockRestore(); days.mockRestore(); await unmount(); }
   });
 
   test("a shifted timeline activity uses its canonical date when corrected or deleted", async () => {
@@ -273,6 +279,88 @@ async function registerNavigationTests() {
       await settle();
       expect(byText(view.container, "button.notice", "1 recording couldn’t be transcribed")).toBeDefined();
     } finally { recovery.mockRestore(); await view.unmount(); }
+  });
+
+  function recording(id: string, day: string, reason: "failed" | "skipped") {
+    const start = new Date(day + "T12:12:00").toISOString(), end = new Date(day + "T12:12:12").toISOString();
+    return { id, version: id, start, end, reason, clips: [
+      { segment: { file: id + ".enc", track: "mic" as const, t_start: start, t_end: end, dbfs: -22 }, fingerprint: id },
+    ] };
+  }
+
+  function expiringFailure() {
+    return { recording: recording("rescue", shiftDay(toDayKey(), -6), "failed"), deadline: Date.now() + 3600000 };
+  }
+
+  test("today opens only expiring failures from the correct day, with local playback and an explicit retry", async () => {
+    const today = toDayKey(), earlier = shiftDay(today, -6);
+    const skips = Array.from({ length: 100 }, (_, i) => recording("skip-" + i, today, "skipped"));
+    const failed = recording("rescue", earlier, "failed");
+    let due = [failed];
+    const listings = spyOn(api, "recoveryDay").mockImplementation(async () => ({
+      scope: "local-PC", recordings: skips, expiring: due.map(recording => ({ recording, deadline: Date.now() + 3600000 })),
+    }));
+    const play = spyOn(api, "playRecovery").mockRejectedValue("recovery_busy");
+    const retry = spyOn(api, "retryRecovery").mockImplementation(async () => { due = []; });
+    const { container, unmount } = await mount();
+    try {
+      const date = () => container.querySelector(".date-button")?.getAttribute("aria-label");
+      const current = date();
+      const notice = () => byText(container, "button.notice", "Audio expires");
+      expect(notice()?.textContent).toContain("1 recording from Jun 12");
+      await click(notice());
+      expect(document.querySelector("dialog")?.textContent).toContain("Recordings not transcribed · Jun 12");
+      expect(document.querySelectorAll(".recovery > li")).toHaveLength(1);
+      expect(document.querySelector("dialog")?.textContent).not.toContain("Voice not recognized");
+      expect(play).not.toHaveBeenCalled();
+      expect(retry).not.toHaveBeenCalled();
+      await click(document.querySelector('.recovery-row button[aria-label="Play"]'));
+      expect(play).toHaveBeenCalledWith("local-PC", failed);
+      await click(byText(document, ".recovery-row button", "Transcribe…"));
+      expect(retry).not.toHaveBeenCalled();
+      await click(byText(document, "dialog:last-of-type .button.primary", "Transcribe"));
+      await settle();
+      expect(retry).toHaveBeenCalledWith("local-PC", failed);
+      expect(document.querySelector(".recovery-row")).toBeNull();
+      await click(byText(document, "dialog button", "Done"));
+      expect(date()).toBe(current);
+      expect(listings.mock.calls.every(([date]) => date === today)).toBe(true);
+      // Even a delayed inventory must not nag again. A different failure still deserves its own visit.
+      due = [failed];
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await settle();
+      expect(notice()).toBeUndefined();
+      due = [failed, recording("new", earlier, "failed")];
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await settle();
+      expect(notice()?.textContent).toContain("1 recording from Jun 12");
+    } finally { await unmount(); listings.mockRestore(); play.mockRestore(); retry.mockRestore(); }
+  });
+
+  test("a new backend drops pending recovery confirmation and ignores late listings", async () => {
+    const binding = await mockBindingStatus();
+    const local = { scope: "local-PC", recordings: [], expiring: [expiringFailure()] };
+    const late = deferred<typeof local>();
+    let loading = false;
+    const recovery = spyOn(api, "recoveryDay").mockImplementation(async () => loading ? late.promise : local);
+    const retry = spyOn(api, "retryRecovery").mockImplementation(async () => {});
+    const { container, unmount } = await mount();
+    try {
+      await click(byText(container, "button.notice", "Audio expires"));
+      await click(byText(document, ".recovery-row button", "Transcribe…"));
+      expect(byText(document, "dialog", "Transcribe this recording?")).toBeDefined();
+      loading = true;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await binding.emit(1);
+      late.resolve(local);
+      await settle();
+      expect(document.querySelector("dialog")).toBeNull();
+      expect(byText(container, "button.notice", "Audio expires")).toBeUndefined();
+      expect(retry).not.toHaveBeenCalled();
+    } finally {
+      late.resolve(local);
+      await unmount(); binding.restore(); recovery.mockRestore(); retry.mockRestore();
+    }
   });
 
   test("clearing the viewer cache immediately removes sidebar projects while the next read is pending", async () => {
@@ -793,6 +881,78 @@ async function registerNavigationTests() {
     } finally {
       await unmount();
       search.mockRestore(); location.mockRestore(); records.mockRestore(); record.mockRestore();
+    }
+  });
+
+  test("a search original locates its own decision past the first five and opens later records only on request", async () => {
+    const index = decisions.task as TaskEvidence;
+    const first = index.facts!.find(fact => fact.id === "final")!;
+    const others = Array.from({ length: 5 }, (_, i) => ({ ...first, id: "other-" + i, text: "Layout " + i, evidence: ["map"] }));
+    const rows = decisions.task.records.map(row => ({ ...row, body: row.title + "种子袋" }));
+    const search = spyOn(api, "searchRecords").mockResolvedValue({ records: rows.filter(row => ["draft", "change"].includes(row.id)), next_cursor: null });
+    const location = spyOn(api, "timelineLocation").mockImplementation(async id => ({
+      date: toDayKey(new Date(rows.find(row => row.id === id)!.t_start)), segment_id: null, thread_id: index.id,
+    }));
+    const day = spyOn(api, "dayRecords").mockResolvedValue(rows);
+    const record = spyOn(api, "record").mockImplementation(async id => rows.find(row => row.id === id) ?? null);
+    const detail = spyOn(api, "taskDetail").mockResolvedValue({ ...index, facts: [first, ...others] });
+    const evidence = spyOn(api, "taskEvidence").mockResolvedValue(index);
+    const links = spyOn(api, "decisionHistoryLinks").mockResolvedValue([first.id]);
+    const history = spyOn(api, "decisionHistory").mockResolvedValue(decisions.history as DecisionHistory);
+    const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const { container, unmount } = await mount();
+    const back = () => click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
+    try {
+      await click(byText(container, ".navigation button", "Search"));
+      const origin = currentPage(container);
+      await enterText(origin.querySelector<HTMLInputElement>("input[type=search]")!, "种子袋");
+      await settle(265);
+      for (const previous of [false, true]) {
+        await click(byText(origin, ".search-record", previous ? "500" : "300"));
+        const inspector = currentPage(container);
+        expect(inspector.querySelector(".raw-body")?.textContent).toContain(previous ? "500" : "300");
+        scroll.mockClear();
+        await click(byText(inspector, ".record-task-links button", "Decisions and evidence"));
+        const page = currentPage(container), row = byText(page, ".fact-row", first.text)!;
+        expect(scroll).toHaveBeenCalled();
+        expect(row.querySelector(".fact-actions .link")?.getAttribute("aria-expanded")).toBe("true");
+        expect(row.querySelector(".decision-history button")?.getAttribute("aria-expanded")).toBe(String(previous));
+        expect(page.querySelectorAll(".task-evidence")).toHaveLength(1);
+        expect(row.querySelectorAll(".evidence-row")).toHaveLength(4);
+        expect(row.textContent).not.toContain("100");
+        expect(row.textContent).not.toContain("Done");
+        if (previous) expect(row.querySelector("blockquote")?.textContent).toContain("500");
+        else expect(history).not.toHaveBeenCalled();
+        await click(byText(row, ".task-evidence button", "Show 1 more record"));
+        const receipt = byText(row, ".evidence-row", "100")!;
+        expect(row.querySelectorAll(".evidence-row")).toHaveLength(5);
+        expect(row.textContent).not.toContain("同一时刻");
+        expect(row.textContent).not.toContain("没有可靠时刻");
+        await click(receipt);
+        expect(currentPage(container).querySelector(".raw-body")?.textContent).toContain("只签收了 100 个");
+        await back();
+        expect(currentPage(container)).toBe(page);
+        expect(page.querySelector(".task-evidence")?.textContent).toContain("只签收了 100 个");
+        if (previous) {
+          evidence.mockRejectedValue(new RequestError(403));
+          links.mockResolvedValue([]);
+          await act(async () => { window.dispatchEvent(new Event("focus")); });
+          expect(page.querySelector(".task-evidence")).toBeNull();
+          expect(page.textContent).not.toContain("只签收了");
+          expect(page.textContent).not.toContain("500");
+        } else {
+          await click(byText(page, ".task-evidence button", "Collapse"));
+          expect(page.textContent).not.toContain("只签收了");
+        }
+        await back();
+        expect(currentPage(container)).toBe(inspector);
+        await back();
+        expect(currentPage(container)).toBe(origin);
+      }
+      expect(history).toHaveBeenCalledWith(index.id, first.id);
+    } finally {
+      await unmount();
+      for (const spy of [search, location, day, record, detail, evidence, links, history, scroll]) spy.mockRestore();
     }
   });
 

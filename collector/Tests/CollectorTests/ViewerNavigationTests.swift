@@ -707,13 +707,35 @@ private struct PanelAppearanceProbe: NSViewRepresentable {
   func updateNSView(_ nsView: NSView, context: Context) { read(context.environment) }
 }
 
+@MainActor @Test func unsavedAccentUsesTheSameDefaultInTheReaderAndWidgetWithoutWritingPreferences() throws {
+  _ = NSApplication.shared
+  let suite = "test.tacit.reader-appearance.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  var observed: EnvironmentValues?
+  let host = NSHostingView(rootView: ViewerAppearanceScope {
+    PanelAppearanceProbe { observed = $0 }
+  }.defaultAppStorage(preferences))
+  _ = host.fittingSize
+  let environment = try #require(observed)
+  let expected = Palette.accent.resolve(in: environment)
+  #expect(environment.viewerAccent.resolve(in: environment) == expected)
+  #expect(ViewerTheme(preference: nil).accent.resolve(in: environment) == expected)
+  #expect(preferences.persistentDomain(forName: suite)?[ViewerTheme.preferenceKey] == nil)
+}
+
 @MainActor @Test func menuPanelUsesTheSavedModeAndAccentWhenReopened() async throws {
   let suite = "test.tacit.panel-appearance.\(UUID().uuidString)"
   let preferences = try #require(UserDefaults(suiteName: suite))
   defer { preferences.removePersistentDomain(forName: suite) }
   let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 180, height: 60), styleMask: [.borderless], backing: .buffered, defer: false)
   defer { panel.orderOut(nil) }
-  for (mode, theme) in [(ViewerAppearance.dark, ViewerTheme.plum), (.light, .blue), (.system, .jade)] {
+  let saved: [(ViewerAppearance, ViewerTheme, Color)] = [
+    (.dark, .plum, Palette.dynamic(0x80536E, 0xD0A1C0)),
+    (.light, .blue, Palette.dynamic(0x42658B, 0x91B2D8)),
+    (.system, .jade, Palette.dynamic(0x3B7468, 0x7DB8A9)),
+  ]
+  for (mode, theme, expected) in saved {
     preferences.set(mode.rawValue, forKey: ViewerAppearance.preferenceKey)
     preferences.set(theme.rawValue, forKey: ViewerTheme.preferenceKey)
     var observed: EnvironmentValues?
@@ -725,6 +747,7 @@ private struct PanelAppearanceProbe: NSViewRepresentable {
       #expect(environment.colorScheme == scheme)
       #expect(panel.appearance?.name == (scheme == .dark ? .darkAqua : .aqua))
     } else { #expect(panel.appearance == nil) }
-    #expect(environment.viewerAccent.resolve(in: environment) == theme.accent.resolve(in: environment))
+    #expect(environment.viewerAccent.resolve(in: environment) == expected.resolve(in: environment))
+    #expect(preferences.string(forKey: ViewerTheme.preferenceKey) == theme.rawValue)
   }
 }

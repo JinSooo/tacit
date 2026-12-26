@@ -114,6 +114,7 @@ export interface DeviceInfo {
   pending_changes: number;
   role: DeviceRole;
   manage_shared?: boolean;
+  update_required?: boolean;
 }
 
 export interface DeviceSettings {

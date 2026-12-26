@@ -41,7 +41,7 @@
 .decision-history { font-size: var(--text-meta); }
 .decision-history-content { display: grid; gap: 12px; padding-block: 8px; }
 .decision-history-side > p { font-size: var(--text-reading); }
-.decision-history-original { margin-top: 4px; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }
+.decision-history-original { margin-top: 8px; padding-inline-start: 16px; color: var(--reading-ink); line-height: 1.75; }
 .decision-history-original blockquote { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (hover: none), (forced-colors: active) {
   .fact-corrections { opacity: 1; }

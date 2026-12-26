@@ -68,6 +68,13 @@ struct CacheSnapshot {
 
 fn sync_empty(sync: &SyncText) -> bool { !sync.has_state() }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RevisionCheckpoint {
+    version: String,
+    since: u64,
+    pending: Option<u64>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct OfflineHistory {
     owner: String,
@@ -76,6 +83,8 @@ struct OfflineHistory {
     rows: HashMap<String, HistoryRecord>,
     #[serde(default)]
     withdrawn: HashSet<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    revisions: HashMap<String, RevisionCheckpoint>,
     #[serde(skip)]
     pending_checkpoint: bool,
 }
@@ -148,12 +157,33 @@ impl OfflineHistory {
         let through = page["through"].as_u64().filter(|&v| v >= self.since).ok_or(DeviceError::Protocol)?;
         let rows = page["records"].as_array().ok_or(DeviceError::Protocol)?;
         self.next = page["next_cursor"].as_str().map(str::to_owned);
-        if self.next.is_none() { self.since = through; }
         let mut replaced = false;
         for row in rows.iter().filter_map(Self::visible) {
+            if let Some(version) = row.version_id.as_deref().filter(|v| *v != row.id.as_ref()
+                && (self.withdrawn.contains(row.id.as_ref()) || self.withdrawn.contains(*v))) {
+                self.revisions.insert(row.id.to_string(), RevisionCheckpoint {
+                    version: version.to_owned(), since: self.since, pending: None,
+                });
+            }
             replaced |= self.rows.insert(row.id.to_string(), row).is_some();
         }
+        if self.next.is_none() { self.since = through; }
         Ok(replaced)
+    }
+
+    // Real withdrawals clear the checkpoint in withdraw_records. If the
+    // authoritative feed reached this notice without withdrawing that ID,
+    // replay only the affected history range on a direct authorized pull.
+    fn recheck_revisions(&mut self, through: u64) -> bool {
+        let mut replay = false;
+        self.revisions.retain(|_, rev| {
+            if !rev.pending.is_some_and(|seq| seq <= through) { return true; }
+            self.since = self.since.min(rev.since);
+            self.next = None;
+            replay = true;
+            false
+        });
+        replay
     }
 
     fn read<'a>(&self, op: &str, params: &Value, pending: Vec<Value>, synced: impl IntoIterator<Item = &'a Value>) -> Option<Value> {
@@ -678,24 +708,25 @@ impl ProjectionCache {
             ProjectionPush::Invalidate(payload) => {
                 if let Some(items) = payload.get("items").and_then(Value::as_array) {
                     let mut lru = self.records_lru.lock().await;
-                    let already_pulled = payload["epoch"].as_u64() == Some(state.epoch)
-                        && payload["to_seq"].as_u64().is_some_and(|seq| seq <= state.cursor);
-                    let mut withdrew = !already_pulled;
+                    let through = payload["to_seq"].as_u64().filter(|&seq| seq > 0
+                        && state.epoch > 0 && payload["epoch"].as_u64() == Some(state.epoch));
+                    let already_pulled = through.is_some_and(|seq| seq <= state.cursor);
                     let mut gone = HashSet::new();
                     for item in items {
                         let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
                         let id = item.get("id").and_then(Value::as_str).unwrap_or("");
                         if kind == "record_gone" {
-                            withdrew = true;
                             gone.insert(id);
                         } else if !already_pulled {
                             remove_entity(&mut state, kind, id);
                         }
                     }
-                    if withdrew {
+                    if !already_pulled || !gone.is_empty() {
                         state.bump_generation();
-                        withdraw_records(&mut state, &mut lru, &gone);
-                        self.persist(&mut state);
+                        let changed = withdraw_records(&mut state, &mut lru, gone, through);
+                        if !already_pulled || changed || self.unsaved.load(Ordering::SeqCst) {
+                            self.persist(&mut state);
+                        }
                     }
                 }
                 self.wake_sync();
@@ -948,6 +979,11 @@ impl ProjectionCache {
                         && state.pending_ack.is_none() && !self.unsaved.load(Ordering::SeqCst);
                     dirty |= progress || history_more || replaced || observed;
                 }
+                if write_guard && state.history.recheck_revisions(resp_cursor) {
+                    dirty = true;
+                    history_more = true;
+                    defer_additions = false;
+                }
                 if dirty && changes.is_empty() {
                     state.bump_generation();
                 }
@@ -1143,7 +1179,7 @@ fn apply_changes_locked(
             }
         }
     }
-    withdraw_records(state, lru, &gone);
+    withdraw_records(state, lru, gone, None);
 }
 
 // A page may withdraw hundreds of roots and corrections. Check the version
@@ -1151,21 +1187,44 @@ fn apply_changes_locked(
 fn withdraw_records(
     state: &mut CacheSnapshot,
     lru: &mut HashMap<String, MemoryRecord>,
-    gone: &HashSet<&str>,
-) {
-    if gone.is_empty() { return; }
+    mut gone: HashSet<&str>,
+    notice_through: Option<u64>,
+) -> bool {
+    if gone.is_empty() { return false; }
     state.mark_withdrawal(false);
-    state.sync_text.suppress(gone);
-    // Remember missing receipts too, so offline pending rows cannot resurrect a withdrawal.
-    state.history.withdrawn.extend(gone.iter().map(|id| (*id).to_owned()));
-    state.history.rows.retain(|root, row| {
-        if gone.contains(root.as_str()) { return false; }
-        if !row.version_id.as_deref().is_some_and(|v| gone.contains(v)) { return true; }
-        state.history.withdrawn.insert(root.clone());
-        false
-    });
     lru.retain(|key, entry| !gone.contains(key.as_str()) &&
         !entry.correction_ids.iter().any(|version| gone.contains(version.as_str())));
+    // A pull can withdraw old versions and supply their replacements in the same
+    // checkpoint. A delayed notice still expires in-flight reads and memory rows,
+    // but only unseen withdrawals can change that checkpoint.
+    if notice_through.is_some_and(|seq| seq <= state.cursor) {
+        gone.retain(|id| !state.history.withdrawn.contains(*id));
+        if gone.is_empty() { return false; }
+    }
+    state.sync_text.suppress(&gone);
+    let history = &mut state.history;
+    let uncertain = notice_through.filter(|&seq| seq > state.cursor);
+    if uncertain.is_none() {
+        history.revisions.retain(|id, rev| !gone.contains(id.as_str()) && !gone.contains(rev.version.as_str()));
+    }
+    history.rows.retain(|root, row| {
+        let version = row.version_id.as_deref().unwrap_or(root);
+        if !gone.contains(root.as_str()) && !gone.contains(version) { return true; }
+        // Cumulative notices can mix an old correction with a new deletion.
+        // Erase text now. A legacy checkpoint may have no history lower bound.
+        if let Some(seq) = uncertain {
+            if [root.as_str(), version].iter().any(|id| gone.contains(id) && history.withdrawn.contains(*id)) {
+                history.revisions.entry(root.clone()).or_insert_with(|| RevisionCheckpoint {
+                    version: version.to_owned(), since: 0, pending: None,
+                }).pending = Some(seq);
+            }
+        }
+        history.withdrawn.insert(root.clone());
+        false
+    });
+    // Remember missing receipts too, so offline pending rows cannot resurrect a withdrawal.
+    history.withdrawn.extend(gone.iter().map(|id| (*id).to_owned()));
+    true
 }
 
 fn remove_entity(state: &mut CacheSnapshot, kind: &str, id: &str) {
@@ -1735,14 +1794,24 @@ mod tests {
         assert_eq!(memory.keys().collect::<Vec<_>>(), ["c"]);
     }
 
-    #[test]
+    use std::sync::atomic::AtomicUsize;
+    struct Counted(Arc<dyn OutboxCipher>, AtomicUsize);
+    impl OutboxCipher for Counted {
+        fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>, OutboxError> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.encrypt(plain)
+        }
+        fn decrypt(&self, bytes: &[u8]) -> Result<Vec<u8>, OutboxError> { self.0.decrypt(bytes) }
+    }
+
+    #[tokio::test]
     #[ignore = "manual encrypted viewer-cache timing and peak working set"]
-    fn large_viewer_cache_checkpoint() {
+    async fn large_viewer_cache_checkpoint() {
         use crate::transcribe::worker::peak_memory_bytes;
         let dir = tempdir().unwrap();
         let path = dir.path().join(CACHE_FILE);
         let cipher = default_cipher();
-        let mut state = CacheSnapshot { epoch: 1, version: 1, ..Default::default() };
+        let mut state = CacheSnapshot { epoch: 1, version: 1, cursor: 100, ..Default::default() };
         let id = |n: usize| format!("{n:026}");
         let text = "Synthetic garden notes. ".repeat(32);
         for i in 0..500 {
@@ -1767,6 +1836,17 @@ mod tests {
         assert_eq!(reload.history.rows.len(), 99_900);
         assert!(!reload.history.rows.contains_key(&id(99)));
         assert!(reload.history.rows.contains_key(&id(100)));
+        assert!(reload.history.revisions.is_empty());
+        let mut cache = ProjectionCache::open(dir.path(), "desk");
+        *cache.state.write().await = reload;
+        let counter = Arc::new(Counted(cache.cipher.clone(), AtomicUsize::new(0)));
+        cache.cipher = counter.clone();
+        let notice = ProjectionPush::Invalidate(json!({"epoch":1,"to_seq":100,"items":deletes}));
+        let start = Instant::now();
+        cache.handle_push(notice).await;
+        eprintln!("100 repeated withdrawals: {:?}, saves={}", start.elapsed(), counter.1.load(Ordering::SeqCst));
+        assert_eq!(counter.1.load(Ordering::SeqCst), 0);
+        assert_eq!(cache.state.read().await.history.rows.len(), 99_900);
     }
 
     #[test]
@@ -1794,15 +1874,6 @@ mod tests {
 
     #[tokio::test]
     async fn history_only_pages_share_one_checkpoint_and_keep_progress_after_disconnect() {
-        use std::sync::atomic::AtomicUsize;
-        struct Counted(Arc<dyn OutboxCipher>, AtomicUsize);
-        impl OutboxCipher for Counted {
-            fn encrypt(&self, plain: &[u8]) -> Result<Vec<u8>, OutboxError> {
-                self.1.fetch_add(1, Ordering::SeqCst);
-                self.0.encrypt(plain)
-            }
-            fn decrypt(&self, bytes: &[u8]) -> Result<Vec<u8>, OutboxError> { self.0.decrypt(bytes) }
-        }
         for disconnect in [false, true] {
             let dir = tempdir().unwrap();
             let mut cache = ProjectionCache::open(dir.path(), "desk");
@@ -1969,6 +2040,90 @@ mod tests {
             let restart = ProjectionCache::open(dir.path(), "desk");
             assert!(restart.state.read().await.history.rows.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn late_invalidation_preserves_a_pulled_revision_but_a_new_deletion_removes_it() {
+        let f: Value = serde_json::from_str(include_str!("../../../../schema/fixtures/desktop-history-replay.json")).unwrap();
+        let tmp = tempdir().unwrap();
+        let open = || ProjectionCache::open(tmp.path(), "desk");
+        let cache = open();
+        cache.bind_history("viewer").await;
+        let old = &f["initial"]["desktop_history"]["records"][0];
+        let fixed = &f["corrected"]["desktop_history"]["records"][0];
+        let id = old["id"].as_str().unwrap();
+        let params = json!({"id":id});
+        // A legacy cache may have a high cursor but no receipt for this row.
+        let legacy = ProjectionCache::open(tmp.path(), "legacy");
+        legacy.bind_history("viewer").await;
+        legacy.sync_with(|op, _, _| std::future::ready(reply(if op == "projection.pull" {
+            f["initial"].clone()
+        } else { json!({"ok":true}) }))).await.unwrap();
+        legacy.handle_push(ProjectionPush::Invalidate(json!({
+            "epoch":f["initial"]["epoch"],"to_seq":f["initial"]["cursor"],
+            "items":[{"kind":"record_gone","id":id}],
+        }))).await;
+        assert!(legacy.offline_read("viewer", "records.get", &params, vec![old.clone()]).await.is_none());
+        for page in ["initial", "corrected"] {
+            cache.sync_with(|op, _, _| std::future::ready(reply(if op == "projection.pull" {
+                f[page].clone()
+            } else { json!({"ok":true}) }))).await.unwrap();
+        }
+        assert_eq!(cache.offline_read("viewer", "records.get", &params, vec![]).await.as_ref(), Some(fixed));
+        let disk = fs::read(&cache.cache_path).unwrap();
+        let generation = cache.generation().await;
+        assert!(cache.remember_record(generation, id.to_owned(), old).await);
+        cache.handle_push(ProjectionPush::Invalidate(f["late"].clone())).await;
+        assert!(cache.get_cached_record(id, false).await.is_none());
+        assert!(!cache.remember_record(generation, id.to_owned(), old).await);
+        assert_eq!(cache.offline_read("viewer", "records.get", &params, vec![old.clone()]).await.as_ref(), Some(fixed));
+        assert!(fs::read(&cache.cache_path).unwrap() == disk, "a duplicate invalidation must not rewrite history");
+        drop(cache);
+        let cache = open();
+        let calls = std::cell::RefCell::new(Vec::new());
+        cache.sync_with(|op, body, _| {
+            calls.borrow_mut().push(op.to_owned());
+            if op == "projection.ack" {
+                assert_eq!(body["cursor"], f["corrected"]["cursor"]);
+                return std::future::ready(reply(json!({"ok":true})));
+            }
+            assert_eq!(op, "projection.pull");
+            assert_eq!(body["desktop_history"]["since"], f["corrected"]["desktop_history"]["through"]);
+            std::future::ready(reply(f["after"].clone()))
+        }).await.unwrap();
+        assert_eq!(calls.into_inner(), ["projection.ack", "projection.pull"]);
+        assert_eq!(cache.offline_read("viewer", "records.get", &params, vec![]).await.as_ref(), Some(fixed));
+        // The notice includes a new deletion of a different record. Until the
+        // authoritative pull, the two older IDs cannot safely be distinguished.
+        cache.handle_push(ProjectionPush::Invalidate(f["mixed"].clone())).await;
+        assert!(cache.offline_read("viewer", "records.get", &params, vec![old.clone()]).await.is_none());
+        drop(cache);
+        let cache = open();
+        let pulls = std::cell::RefCell::new(Vec::new());
+        cache.sync_with(|op, body, _| {
+            if op == "projection.ack" { return std::future::ready(reply(json!({"ok":true}))); }
+            assert_eq!(op, "projection.pull");
+            assert!(body["desktop_history"]["cursor"].is_null());
+            let mut p = pulls.borrow_mut();
+            p.push((body["cursor"].as_u64().unwrap(), body["desktop_history"]["since"].as_u64().unwrap()));
+            std::future::ready(reply(f[if p.len() == 1 { "next" } else { "recheck" }].clone()))
+        }).await.unwrap();
+        assert_eq!(pulls.into_inner(), [(6, 2), (9, 1)]);
+        assert_eq!(cache.offline_read("viewer", "records.get", &params, vec![old.clone()]).await.as_ref(), Some(fixed));
+        cache.handle_push(ProjectionPush::Invalidate(f["gone"].clone())).await;
+        assert!(cache.offline_read("viewer", "records.get", &params, vec![old.clone()]).await.is_none());
+        drop(cache);
+        let reopened = open();
+        assert!(reopened.offline_read("viewer", "records.get", &params, vec![old.clone()]).await.is_none());
+        assert_eq!(reopened.state.read().await.cursor, f["next"]["cursor"].as_u64().unwrap());
+        reopened.sync_with(|op, body, _| {
+            if op == "projection.ack" { return std::future::ready(reply(json!({"ok":true}))); }
+            assert_eq!(body["desktop_history"]["since"], 3);
+            std::future::ready(reply(f["end"].clone()))
+        }).await.unwrap();
+        assert_eq!(reopened.state.read().await.history.since, 3);
+        assert!(reopened.offline_read("viewer", "records.get", &params, vec![old.clone()]).await.is_none());
+        assert_eq!(reopened.state.read().await.cursor, f["end"]["cursor"].as_u64().unwrap());
     }
 
     #[tokio::test]

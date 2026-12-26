@@ -34,12 +34,15 @@ struct RecentDeletionSheet: View {
         }
       } else {
         VStack(alignment: .leading, spacing: 4) {
-          Text(current.map(summary) ?? L10n.loading)
-          if (current?.count ?? 0) > 0 {
-            Text(L10n.text(zh: "跨过这个时刻的会整条删除，备份和还没同步来的记录不会删。",
-                           en: "Records that overlap this time are deleted in full. Backups and records that haven’t synced yet are kept."))
-              .foregroundStyle(Palette.muted)
-          }
+          if let current {
+            Text(Self.period(from: current.from, to: current.to)).monospacedDigit()
+            Text(summary(current))
+            if current.count > 0 {
+              Text(L10n.text(zh: "跨过起止时间的记录会整条删除。未同步来的记录和已有备份不受影响。",
+                             en: "Overlapping records are deleted in full. Unsynced records and existing backups are kept."))
+                .foregroundStyle(Palette.muted)
+            }
+          } else { Text(L10n.loading) }
         }.fixedSize(horizontal: false, vertical: true)
       }
       HStack {
@@ -69,12 +72,29 @@ struct RecentDeletionSheet: View {
 
   private var current: HubAPI.RecentDeletionPreview? { preview?.minutes == minutes ? preview : nil }
 
+  static func period(from: String, to: String, calendar: Calendar = .current, lang: AppLanguage = .current) -> String {
+    guard let a = ViewerTime.parse(from), let b = ViewerTime.parse(to) else { return "\(from) – \(to)" }
+    let time = DateFormatter()
+    time.locale = lang.locale()
+    time.calendar = calendar
+    time.timeZone = calendar.timeZone
+    if lang == .zh { time.dateFormat = "HH:mm:ss" }
+    else { time.setLocalizedDateFormatFromTemplate("jms") }
+    if calendar.timeZone.secondsFromGMT(for: a) != calendar.timeZone.secondsFromGMT(for: b) {
+      time.dateFormat += " XXXXX"
+    }
+    let first = ViewerFormat.date(a, now: b, calendar: calendar, lang: lang)
+    let last = calendar.isDate(a, inSameDayAs: b) ? "" : ViewerFormat.date(b, now: b, calendar: calendar, lang: lang) + " "
+    return "\(first) \(time.string(from: a)) – \(last)\(time.string(from: b))"
+  }
+
   private func summary(_ preview: HubAPI.RecentDeletionPreview) -> String {
-    let from = ViewerTime.parse(preview.from).map { ViewerFormat.clock($0) } ?? preview.from
-    if preview.count == 0 { return L10n.text(zh: "从 \(from) 到现在没有记录。", en: "Nothing was recorded from \(from) until now.") }
-    return L10n.count(preview.count, one: "%@ record from \(from) until now will be permanently deleted, along with its summaries.",
-                      other: "%@ records from \(from) until now will be permanently deleted, along with their summaries.",
-                      zh: "从 \(from) 到现在的 \(preview.count) 条记录会永久删除，相关摘要一起撤下。")
+    if preview.count == 0 {
+      return L10n.text(zh: "还没收到任何设备在这段时间的记录。", en: "No records received from any device for this period.")
+    }
+    return L10n.count(preview.count, one: "Across all devices, %@ record will be permanently deleted and its summaries withdrawn.",
+                      other: "Across all devices, %@ records will be permanently deleted and their summaries withdrawn.",
+                      zh: "各设备已传来的 \(L10n.number(preview.count)) 条记录会永久删除，相关摘要一起撤下。")
   }
 
   private func remove(_ selected: HubAPI.RecentDeletionPreview) async {

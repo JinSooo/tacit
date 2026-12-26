@@ -578,16 +578,26 @@ final class PluginScheduler {
   var plugins: [String] { DataSourceCatalog.plugins.map(\.id) + installedExtensions().map(\.id) }
   private var active = Set<String>()
   private var process: Process?
+  private var stopReason: OperationRecorder.Code?
   private let settings: SettingsStore
   private var sessions: SessionCapture
   private var globalPause: GlobalCapturePause
   var sessionCapture: SessionCapture { lock.withLock { sessions } }
 
-  private static func readsHistory(_ name: String) -> Bool { name == "browser" || name == "agent-sessions" }
+  private static func readsHistory(_ name: String) -> Bool {
+    name == "browser" || name == "agent-sessions" || name.hasPrefix("ext-")
+  }
+
+  // Called under lock. Resuming a source must not revive requests from the cancelled run.
+  private func stopCurrent(_ reason: OperationRecorder.Code = .interrupted) {
+    guard stopReason == nil else { return }
+    stopReason = reason
+    if let process, process.isRunning { process.terminate() }
+  }
 
   func updateGlobalPause(_ pause: GlobalCapturePause) {
     lock.withLock {
-      if pause.until != nil, let current, Self.readsHistory(current), let process, process.isRunning { process.terminate() }
+      if pause.until != nil, let current, Self.readsHistory(current) { stopCurrent() }
       pause.save(to: settings)
       globalPause = pause
     }
@@ -597,8 +607,8 @@ final class PluginScheduler {
     let refresh = lock.withLock {
       guard AgentTools.session(source: source) != nil, sessions.enabled(source) != on else { return false }
       sessions.set(source, enabled: on, preferences: settings)
-      if current == "agent-sessions", let process, process.isRunning {
-        process.terminate()
+      if current == "agent-sessions" {
+        stopCurrent()
         return true
       }
       return on
@@ -607,7 +617,7 @@ final class PluginScheduler {
   }
   func setActive(_ id: String, _ on: Bool) {
     lock.lock(); defer { lock.unlock() }
-    if on { active.insert(id) } else { active.remove(id); if current == id, let process, process.isRunning { process.terminate() } }
+    if on { active.insert(id) } else { active.remove(id); if current == id { stopCurrent() } }
   }
   private func canRun(_ id: String) -> Bool { lock.withLock { canLaunch(id) } }
   // Called under lock, including immediately before spawning the reader.
@@ -728,7 +738,7 @@ final class PluginScheduler {
     defer { writeGate?.end() }
     guard let repo = config.repo else { return Outcome(ok: false, accepted: 0, text: L10n.Settings.repoMissing, at: Date()) }
     lock.lock(); current = name; lock.unlock()
-    defer { lock.lock(); current = nil; process = nil; lock.unlock() }
+    defer { lock.withLock { current = nil; process = nil; stopReason = nil } }
     guard let route = try? config.hubRoute() else {
       return set(name, Outcome(ok: false, accepted: 0, text: L10n.Settings.backendDeviceUnavailable, at: Date()))
     }
@@ -772,6 +782,8 @@ final class PluginScheduler {
     var env = ProcessInfo.processInfo.environment
     env["RA_DATA_DIR"] = config.dataDir.path
     env["RA_CAPTURE_PAUSES"] = nil
+    env["RA_EXTENSION_PAUSES"] = nil
+    env["RA_SESSION_PAUSES"] = nil
     if name == "agent-sessions" {
       env["LC_ALL"] = AppLanguage.current == .zh ? "zh_CN.UTF-8" : "en_US.UTF-8"
     }
@@ -781,7 +793,7 @@ final class PluginScheduler {
     p.standardOutput = out; p.standardError = FileHandle.nullDevice
     let started = Date()
     lock.lock()
-    guard canLaunch(name) else {
+    guard stopReason == nil, canLaunch(name) else {
       lock.unlock()
       trace?.record(.result, .cancelled, .init(status: .skipped))
       return Outcome(ok: true, accepted: 0, text: L10n.Settings.disabledOrPaused, at: Date())
@@ -793,6 +805,11 @@ final class PluginScheduler {
       }
       if name == "agent-sessions" {
         env["RA_SESSION_PAUSES"] = String(decoding: try JSONEncoder().encode(sessions.pauses), as: UTF8.self)
+      } else if name.hasPrefix("ext-") {
+        // Only the trusted plugin-run process consumes these. The sandbox builds its own environment.
+        let times = try SourceToggles(store: settings).extensionPauses(name)
+        guard times.count.isMultiple(of: 2) else { throw CocoaError(.fileReadCorruptFile) }
+        env["RA_EXTENSION_PAUSES"] = String(decoding: try JSONEncoder().encode(times), as: UTF8.self)
       }
       p.environment = env
       try p.run(); process = p; lock.unlock()
@@ -802,10 +819,12 @@ final class PluginScheduler {
       trace?.record(.result, .failed, .init(code: .unknown))
       return set(name, Outcome(ok: false, accepted: 0, text: L10n.Settings.failedToStart, at: Date()))
     }
-    let timer = DispatchWorkItem {
-      if p.isRunning {
+    let timer = DispatchWorkItem { [weak self] in
+      guard let self else { return }
+      self.lock.withLock {
+        guard self.process === p, self.stopReason == nil, p.isRunning else { return }
         trace?.record(.error, .running, .init(code: .timeout))
-        p.terminate()
+        self.stopCurrent(.timeout)
       }
     }
     DispatchQueue.global().asyncAfter(deadline: .now() + PluginImport.timeout(since: since), execute: timer)
@@ -829,11 +848,19 @@ final class PluginScheduler {
           deviceID: connection.deviceID,
           allowedSources: PluginProxy.allowedSources(for: name)
         ) { op, body in
+          func checkRun() throws {
+            guard self.lock.withLock({ self.process === p && self.stopReason == nil }) else { throw CancellationError() }
+          }
           var request = body
           let count = body["records"]?.arrayValue?.count
-          if let context = await trace?.attempt(.init(status: .sending, recordCount: count)) {
-            request["operation_context"] = context.json
+          if let trace {
+            try checkRun()
+            if let context = await trace.attempt(.init(status: .sending, recordCount: count)) {
+              request["operation_context"] = context.json
+            }
           }
+          // A pause can arrive while reading the pipe or awaiting the trace context.
+          try checkRun()
           do {
             guard let reply = try await deviceSession.send(op: op, body: request, on: connection.route, diagnosticScope: recorder?.scope) else {
               throw DeviceClientError.deviceRemoved(message: nil)
@@ -857,7 +884,8 @@ final class PluginScheduler {
       p.waitUntilExit(); timer.cancel()
       summary = String(data: data, encoding: .utf8)?.split(separator: "\n").last.map(String.init) ?? ""
     }
-    let ok = p.terminationStatus == 0
+    let stopped = lock.withLock { stopReason }
+    let ok = p.terminationStatus == 0 && stopped == nil
     var accepted: Int?, failure: String?, warnings: [String] = []
     if let d = summary.data(using: .utf8), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
       accepted = j["accepted"] as? Int; failure = j["failure"] as? String
@@ -866,14 +894,14 @@ final class PluginScheduler {
         lock.withLock { sessions.scan = scan }
       }
     }
-    let cancelled = lock.withLock { !active.contains(name) }
+    let cancelled = stopped == .interrupted
     let outcome: OperationRecorder.Outcome = ok ? .succeeded : (cancelled ? .cancelled : .failed)
     trace?.record(.result, outcome, .init(duration: Date().timeIntervalSince(started),
                                           accepted: accepted.flatMap { $0 >= 0 ? $0 : nil },
-                                          code: cancelled ? .interrupted : (ok ? nil : .unknown)))
+                                          code: stopped ?? (ok ? nil : .unknown)))
     let exitStatus = p.terminationStatus, elapsed = Date().timeIntervalSince(started)
     return set(name, Outcome(ok: ok, accepted: accepted ?? 0, text: PluginImport.outcomeText(
-      ok: ok, exitStatus: exitStatus, accepted: accepted, elapsed: elapsed, failure: failure, warnings: warnings), at: Date()))
+      ok: ok, exitStatus: exitStatus, accepted: accepted, elapsed: elapsed, failure: cancelled ? "interrupted" : failure, warnings: warnings), at: Date()))
   }
 
   private func set(_ name: String, _ v: Outcome) -> Outcome { lock.lock(); last[name] = v; lock.unlock(); return v }

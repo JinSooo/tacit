@@ -52,16 +52,18 @@ struct DecisionHistoryDisclosure: View {
   let thread: String
   let fact: String
   let checkedAt: Date
-  @State private var expanded = false
+  var revealPrevious = false
+  @State private var choice: Bool?
+  private var expanded: Bool { choice ?? revealPrevious }
   @State private var unavailable = false
 
   var body: some View {
     Group {
       if !unavailable {
-        DisclosureGroup(isExpanded: $expanded) {
+        DisclosureGroup(isExpanded: Binding(get: { expanded }, set: { choice = $0 })) {
           if expanded {
             DecisionHistoryContent(thread: thread, fact: fact) {
-              expanded = false
+              choice = false
               unavailable = true
             }
           }

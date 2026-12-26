@@ -13,6 +13,8 @@ import { detectLang, formatTime, type Lang } from "../i18n";
 import { readLocalTimeline } from "../localTimeline";
 import { overviewText } from "../timeline/week";
 import { ReadsToday } from "../ReadsToday";
+import { unionRanges } from "../timeRanges";
+import { ActivityCuts } from "../ui/ActivityCuts";
 import type { RecordingPauseAction } from "../settingsTypes";
 import { words } from "../words";
 import { activeDuration, activitySpans, capturePresentation, hour, latestActivity, recentActivity } from "./model";
@@ -114,7 +116,7 @@ export function PanelContent({ lang, status, data, pause, open, canDelete, pause
   // Windows has no desktop widget; the panel carries its date and today's overview (once written at night).
   const overview = data.timeline && overviewText(data.timeline.overview, data.timeline.overviewLines, lang);
   const failed = !!data.timeline?.failed;
-  const spans = activitySpans(data.hour ?? [], data.now);
+  const spans = unionRanges(activitySpans(data.hour ?? [], data.now), [data.now - hour, data.now]);
   const rows = recentActivity(data.recent ?? [], current, lang);
   const empty = data.timeline !== undefined && !current && !failed && !data.currentError;
   const hasPause = capture && ["recording", "listening"].includes(capture.kind);
@@ -163,7 +165,7 @@ export function PanelContent({ lang, status, data, pause, open, canDelete, pause
         {current ? <>
           <span className="panel-current-title">{current.title}</span>
           {current.description && <span className="panel-current-description">{current.description}</span>}
-          <small>{current.times.length > 1 ? t.period(current.times[0], current.times[1]) : current.times[0]}</small>
+          <small className="panel-time">{current.times.length > 1 ? t.period(current.times[0], current.times[1]) : current.times[0]}</small>
         </> : empty ? <small data-prominent>{t.noCurrent}</small>
           : data.timeline === undefined && !data.currentError && <i className="panel-skeleton" aria-hidden />}
       </button>
@@ -171,10 +173,12 @@ export function PanelContent({ lang, status, data, pause, open, canDelete, pause
         <div><strong>{t.hour}</strong><span className="panel-duration">
           {lang === "zh" && "活跃 "}<RollingNumber value={seconds >= 60 ? Math.floor(seconds / 60) * 60 : seconds}>{amount}</RollingNumber> {unit}{lang === "en" && " active"}
         </span></div>
-        <div className="panel-capsules" aria-hidden>
-          {spans.map(([start, end], index) => <i key={index} style={{
-            left: `${(start - data.now + hour) / 36_000}%`, width: `${(end - start) / 36_000}%`,
-          }} />)}
+        <div className="panel-intervals" aria-hidden>
+          {spans.map(([start, end]) => <i key={start} style={{
+            left: `${100 * (start - data.now + hour) / hour}%`, width: `${100 * (end - start) / hour}%`,
+          }}>
+            <ActivityCuts width={320 * (end - start) / hour} offset={320 * (start - data.now + hour) / hour} />
+          </i>)}
         </div>
       </div>}
     </section>

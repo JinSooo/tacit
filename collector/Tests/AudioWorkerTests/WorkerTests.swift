@@ -112,6 +112,37 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
   return (root, store, meta)
 }
 
+@Test func savedSpeakerCacheKeepsFinalCentroidsWithoutClusteringScratchSpace() throws {
+  let (root, store, meta) = try fixture([], encode: { _ in Data() })
+  defer { try? FileManager.default.removeItem(at: root) }
+  let models = FakeModels()
+  let worker = Worker(store: store, hub: FakeHub(), device: "mac-test") { models }
+  var speakers = [LocalSpeaker]()
+  for shift in 1...3 {
+    let vector = (0..<512).map { Float(sin(Double(($0 + 1) * shift))) }
+    _ = WorkerLogic.assign(vector: vector, track: .mic, seconds: 3.125, speakers: &speakers)
+  }
+  let cache = SpeakerCache(segments: meta.segments, windows: [], speakers: speakers,
+                           hub: [.init(local: "S1", speaker_id: "synthetic", label: "甲", is_me: true)],
+                           version: SpeakerCache.current)
+  let url = try worker.cacheURL(meta)
+  try store.writePrivateData(JSONEncoder().encode(cache), to: url)
+  let before = try Data(contentsOf: url).count
+  let old = try worker.clustered(meta)
+  #expect(old.speakers.first?.weightedSum.count == 512)
+  try worker.save(old, meta)
+  let after = try Data(contentsOf: url).count
+  print("Encrypted speaker cache fixture \(before) -> \(after) bytes")
+  #expect(after < before / 2)
+  #expect(try SpeakerCache.isSettled(store.readPrivateData(at: url)))
+  let restored = try worker.clustered(meta)
+  #expect(restored.speakers.allSatisfy { $0.weightedSum.isEmpty })
+  #expect(restored.speakers.map(\.centroid) == speakers.map(\.centroid))
+  #expect(restored.speakers.map(\.seconds) == speakers.map(\.seconds))
+  #expect(restored.hub.first?.speaker_id == "synthetic")
+  #expect(models.embeddings == 0)
+}
+
 @Test func savedAudioCleanupRemovesOnlyProvenOriginalFiles() async throws {
   let step = 2.0 * Double.pi * 440.0 / 16_000.0
   let samples = (0..<96_000).map { Float(sin(Double($0) * step) * 0.2) }
@@ -216,7 +247,9 @@ func fixture(_ samples: [[Float]], meetings: [String] = [], age: TimeInterval = 
   #expect(try await otherWorker.run() == 0)
   let originalDir = try otherStore.directory(for: original)
   var partial = try otherStore.readMetadata(at: originalDir)
-  // Simulate interruption after the durable marker and first unlink.
+  // This failure boundary only exists with loose originals. Restore that
+  // layout before simulating interruption after the marker and first unlink.
+  #expect(try otherStore.rearrangeAudio(unpack: true).failed == 0)
   try partial.beginOriginalAudioRemoval()
   try otherStore.updateMetadata(partial)
   try FileManager.default.removeItem(at: originalDir.appendingPathComponent(original.segments[0].file))
@@ -883,6 +916,9 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   let preview = try store.resolveRecovery(request)
   let exact = try #require(preview.selected[listed.clips[1].id])
   #expect(try store.readRecoveryClip(exact, in: preview.original) == Data([2]))
+  // Simulate one missing legacy file after selection. The request must
+  // survive the layout change, and expire only for the missing clip.
+  #expect(try store.rearrangeAudio(unpack: true).failed == 0)
   let removed = try store.directory(for: closed).appendingPathComponent(listed.clips[0].id)
   try FileManager.default.removeItem(at: removed)
   #expect(throws: RecordingRecoveryError.expired) { try store.resolveRecovery(listed.request(for: [listed.clips[0]])) }
@@ -910,6 +946,41 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   #expect(try await worker.run() == 0)
   #expect(models.transcriptions == 0)
   #expect(hub.records.count == 1)
+}
+
+@Test func explicitRecoveryIgnoresUnrelatedUndecodableClipsAndRetainsEchoReferences() async throws {
+  let input = (1...3).map { Array(repeating: Float($0) / 10, count: 64_000) }
+  let (root, store, closed) = try fixture(input, encode: { Data([UInt8(input.firstIndex(of: $0)!)]) })
+  defer { try? FileManager.default.removeItem(at: root) }
+  var failed = closed
+  for _ in 0..<3 { try failed.transition(to: .failed, at: Date(), error: "fixture") }
+  try store.updateMetadata(failed)
+  let hub = FakeHub(), recovery = FakeRecoveryTranscriber()
+  enum DecodeFailure: Error { case unreadable }
+  let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { data in
+    guard data == Data([0]) else { throw DecodeFailure.unreadable }
+    return input[0]
+  }) { FakeModels() }
+  func request() throws -> RecordingRecoveryRequest {
+    let list = try store.recoverableRecordings(from: .distantPast, to: .distantFuture,
+                                               retentionDays: 7, purgeBefore: nil, deleting: [])
+    let entry = try #require(list.first)
+    return try entry.request(for: [#require(entry.clips.first)])
+  }
+  let first = failed.segments[0]
+  let start = try #require(AudioPolicy.date(first.t_start))
+  var overlap = failed
+  overlap.segments[1] = .init(file: failed.segments[1].file, track: .sys, start: start,
+                               end: start.addingTimeInterval(4), dbfs: -20)
+  try store.updateMetadata(overlap)
+  let withEcho = try request()
+  #expect(try store.resolveRecovery(withEcho).context.segments.map(\.file) == [first.file, failed.segments[1].file])
+  await #expect(throws: DecodeFailure.unreadable) { try await worker.recover(withEcho) { recovery } }
+  #expect(hub.records.isEmpty)
+  try store.updateMetadata(failed)
+  try await worker.recover(request()) { recovery }
+  #expect(hub.records.count == 1 && recovery.inputs == [0.1])
+  #expect(try store.readMetadata(at: store.directory(for: closed)).segments == closed.segments)
 }
 
 @Test func explicitRecoveryRequiresTheSameTranscriptOnDuplicateDelivery() async throws {

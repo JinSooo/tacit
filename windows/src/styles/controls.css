@@ -10,7 +10,7 @@
   transition: background-color var(--quick), color var(--quick);
 }
 .icon-button:hover:not(:disabled), .icon-button[aria-haspopup][aria-expanded="true"] { background: var(--fill); color: var(--ink); }
-.icon-button[aria-current] { background: var(--selected); }
+.icon-button[aria-current] { background: var(--selected); color: var(--on-selected, var(--accent)); }
 .button {
   display: inline-flex;
   align-items: center;
@@ -39,6 +39,7 @@
   transition: color var(--quick), background-color var(--quick);
 }
 .link { color: var(--accent); }
+.link:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 3px; }
 .quiet { color: var(--muted); }
 .quiet:hover:not(:disabled) { color: var(--ink); }
 :is(.link, .quiet):active:not(:disabled) { background: none; opacity: .7; }
@@ -81,7 +82,7 @@
   color: var(--ink);
   background: var(--raised);
   border: 1px solid var(--line);
-  border-radius: var(--group);
+  border-radius: var(--floating);
   box-shadow: var(--shadow);
   font: 400 var(--body)/1.5 var(--sans);
   outline: 0;
@@ -92,7 +93,8 @@
 .menu-item.attention { color: var(--attention); }
 .menu-item > svg { color: var(--muted); }
 .menu-item.attention > svg { color: inherit; }
-.menu-item:focus { background: var(--fill); outline: 0; }
+.menu-item:focus { background: var(--selected); outline: 0; }
+.menu-item:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .menu-item:active:not(:disabled) { background: var(--selected); }
 .menu-mark { display: inline-grid; width: 14px; color: var(--accent); }
 .menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

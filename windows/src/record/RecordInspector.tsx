@@ -22,6 +22,7 @@ import { RecordContext } from "./RecordContext";
 import { RecordCorrectionEditor } from "./RecordCorrectionEditor";
 import { RecordLiveAccess, RecordLiveActions } from "./RecordLiveActions";
 import type { ConversationDetail, HistoryRecord, RecordSearchFocus } from "../backendTypes";
+import type { DecisionAnchor } from "../projects/decisionEvidence";
 import { LocatePassage, passageRange, RecordOpenedFromSearch, usePassageScroll, type PassageFocus } from "../search/focus";
 import { recordSourceApp, SourceIcon } from "../SourceIcons";
 import { useQuoteMarkVisibility, type QuoteMarkLink } from "../search/quoteMarks";
@@ -39,7 +40,7 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
   /** A marked quote is checked on a page of its own. Other messages of its chat open on another. */
   openRecord?: (id: string) => void;
   openTask?: (id: string) => void;
-  openTaskDetail?: (id: string) => void;
+  openTaskDetail?: (id: string, anchor: DecisionAnchor) => void;
   pendingProject?: string;
   evidenceReady?: boolean;
   marked?: QuoteMarkLink;
@@ -106,8 +107,10 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
   const [unlink, setUnlink] = useState<{ chat: string; target: string }>();
   const [linkFailed, setLinkFailed] = useState<string>();
   const threadLoad = useCallback(() => api.timelineLocation(recordID), [recordID]);
-  const thread = useResource(recordID, threadLoad, pendingProject ? 30_000 : 0, Boolean(openTask && record && !marked && !readOnly
-    && record.sensitivity !== "private" && record.corrections?.at(-1)?.sensitivity !== "private"));
+  const thread = useResource(JSON.stringify([recordID, generation, access?.revision]), threadLoad, 30_000,
+    Boolean((openTask || openTaskDetail) && front && access?.quote !== false && record && !error && !marked && !readOnly
+      && record.sensitivity !== "private" && record.corrections?.at(-1)?.sensitivity !== "private"));
+  const threadID = !thread.error && thread.data?.thread_id;
   const chatLinkLoad = useCallback(() => api.forwardedChatLink(recordID), [recordID]);
   const chatLink = useResource(`${recordID}:${revision}`, chatLinkLoad, 0, Boolean(access?.edit && record && !pendingProject
     && isWeChatSource(record.source) && record.context?.extra?.import === "forward"));
@@ -245,9 +248,11 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
             setPendingDelete({ target: selectedChat ? record.id : id, version: current.id, generation, correction: deletingCorrection });
           }}>{deletingCorrection ? t.deleteCorrection : t.deleteMenu}</MenuItem>
         </>} />}
-      {thread.data?.thread_id && !thread.error && <div className="record-task-links">
-        <button className="link" onClick={() => openTask?.(thread.data!.thread_id!)}>{t.taskHistory}</button>
-        {openTaskDetail && <button className="link" onClick={() => openTaskDetail(thread.data!.thread_id!)}>{t.evidence}</button>}
+      {threadID && <div className="record-task-links">
+        {openTask && <button className="link" onClick={() => openTask(threadID)}>{t.taskHistory}</button>}
+        {openTaskDetail && <button className="link" onClick={() => openTaskDetail(threadID, {
+          record: recordID, project: pendingProject ?? search?.project,
+        })}>{t.evidence}</button>}
       </div>}
     </header>}
     {!error && record?.source === "windows.screen" && record.context?.extra?.visual_frame === 1 && <VisualPreview key={record.id} id={record.id} lang={lang} />}

@@ -1,36 +1,41 @@
-/* docs/ui.md, sections 2–4. */
+/* Warm paper, charcoal and blue-grey ink. Older explicit accent choices still apply. */
 
 /* Only digits and Latin letters: the first font of a Chinese serif line must not take over its punctuation. */
 @font-face {
   font-family: "Tacit Serif Latin";
-  src: local("Times New Roman"), local("TimesNewRomanPSMT");
+  src: local("Cambria"), local("Times New Roman"), local("TimesNewRomanPSMT");
   unicode-range: U+0020-007E, U+00A0-00B6, U+00B8-024F;
 }
 
-:root {
-  --accent: #3b7468;
+/* The two appearance previews use the same palettes, including saved accent choices. */
+:root, .mini-timeline[data-theme="light"] {
+  --accent: var(--accent-light, #415a68);
   --on-accent: #fff;
   --attention: #9d2933;
-  --ink: #1c1b1a;
-  --reading-ink: #45413c;
-  --muted: #6e6860;
+  --ink: #212629;
+  --reading-ink: #3d4143;
+  --muted: #615f59;
   /* Graphics and separators only, never text. */
-  --faint: #a39d94;
-  --line: #e7e3dc;
-  --paper: #fbfaf7;
-  --raised: #fff;
-  --sidebar: #f3f1ec;
-  --sidebar-native: rgb(243 241 236 / .76);
+  --faint: #888680;
+  --line: #dfdcd3;
+  --paper: #faf7f0;
+  --raised: #fffefa;
+  --sidebar: #f0ede5;
+  --sidebar-native: rgb(240 237 229 / .84);
   /* Ink over whatever is underneath: hover and tracks, neutral buttons, pressed and selected. */
-  --fill: rgb(28 27 26 / .05);
-  --button: rgb(28 27 26 / .06);
-  --button-hover: rgb(28 27 26 / .10);
-  --selected: rgb(28 27 26 / .10);
-  --pressed: rgb(28 27 26 / .14);
+  --fill: rgb(33 38 41 / .045);
+  --button: rgb(33 38 41 / .065);
+  --button-hover: rgb(33 38 41 / .10);
+  --selected: #e4eaeb;
+  --nav-selection: #e2ded5;
+  --search-mark: #f1dfb1;
+  --pressed: rgb(33 38 41 / .14);
   --accent-fill: color-mix(in srgb, var(--accent) 12%, transparent);
-  --card: rgb(28 27 26 / .035);
-  --shadow: 0 8px 28px rgb(0 0 0 / .14), 0 1px 3px rgb(0 0 0 / .08);
+  --card: var(--sidebar);
+  --shadow: 0 8px 28px rgb(33 38 41 / .12), 0 1px 3px rgb(33 38 41 / .08);
+}
 
+:root {
   /* Settings, sidebar, toolbar, dialogs. */
   --caption: 12px;
   --body: 13px;
@@ -39,16 +44,17 @@
   --display: 26px;
   /* Reading pages. They follow the text size chosen with Ctrl + / − / 0. */
   --reading-scale: 1;
-  --text-meta: round(calc(12px * var(--reading-scale)), 1px);
+  --text-meta: round(calc(13px * var(--reading-scale)), 1px);
   --text-body: round(calc(13px * var(--reading-scale)), 1px);
   --text-reading: round(calc(15px * var(--reading-scale)), 1px);
   --text-title: round(calc(17px * var(--reading-scale)), 1px);
+  --text-overview: round(calc(18px * var(--reading-scale)), 1px);
   --text-heading: round(calc(22px * var(--reading-scale)), 1px);
-  --text-display: round(calc(26px * var(--reading-scale)), 1px);
+  --text-display: round(calc(32px * var(--reading-scale)), 1px);
 
   --control: 8px;
   --group: 12px;
-  --floating: 16px;
+  --floating: 14px;
   --quick: 150ms;
   --standard: 260ms;
   --page: 320ms;
@@ -56,41 +62,45 @@
 
   --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
   --sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
-  --serif: Georgia, "Times New Roman", "Noto Serif SC", "SimSun", "Songti SC", serif;
+  --serif: Cambria, Georgia, "Times New Roman", "Noto Serif SC", "Songti SC", SimSun, serif;
+  --numerals: "Tacit Serif Latin", var(--serif);
   color-scheme: light;
   font: var(--body)/1.5 var(--sans);
   background: var(--sidebar);
   color: var(--ink);
 }
 :root:lang(zh) {
-  --serif: "Noto Serif SC", "Source Han Serif SC", "Tacit Serif Latin", "STSong", "SimSun", "Songti SC", serif;
+  --serif: "Tacit Serif Latin", "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, SimSun, serif;
 }
-:root[data-theme="dark"] {
+:root[data-theme="dark"], .mini-timeline[data-theme="dark"] {
   color-scheme: dark;
-  --accent: #7db8a9;
-  --on-accent: #181716;
+  --accent: var(--accent-dark, #a4bac3);
+  --on-accent: #1b1a19;
   --attention: #e58a8f;
-  --ink: #f2efea;
-  --reading-ink: #ccc7c0;
-  --muted: #a8a197;
-  --faint: #5e5953;
-  --line: #2f2c29;
-  --paper: #181716;
-  --raised: #211f1d;
-  --sidebar: #211f1d;
-  --sidebar-native: rgb(33 31 29 / .78);
-  --fill: rgb(242 239 234 / .06);
-  --button: rgb(242 239 234 / .08);
-  --button-hover: rgb(242 239 234 / .12);
-  --selected: rgb(242 239 234 / .12);
-  --pressed: rgb(242 239 234 / .16);
-  --card: rgb(242 239 234 / .05);
-  --shadow: 0 8px 28px rgb(0 0 0 / .4), 0 0 0 1px rgb(242 239 234 / .04);
+  --ink: #f0ece3;
+  --reading-ink: #d5d1c9;
+  --muted: #b3aea5;
+  --faint: #807d77;
+  --line: #403d38;
+  --paper: #1b1a19;
+  --raised: #2b2a28;
+  --sidebar: #252422;
+  --sidebar-native: rgb(37 36 34 / .86);
+  --fill: rgb(240 236 227 / .06);
+  --button: rgb(240 236 227 / .08);
+  --button-hover: rgb(240 236 227 / .12);
+  --selected: #303b40;
+  --nav-selection: #393733;
+  --search-mark: #624d2d;
+  --pressed: rgb(240 236 227 / .16);
+  --shadow: 0 8px 28px rgb(0 0 0 / .36), 0 0 0 1px rgb(240 236 227 / .04);
 }
-:root[data-accent="blue"] { --accent: #42658b; }
-:root[data-accent="plum"] { --accent: #80536e; }
-:root[data-theme="dark"][data-accent="blue"] { --accent: #91b2d8; }
-:root[data-theme="dark"][data-accent="plum"] { --accent: #d0a1c0; }
+:root[data-accent] { --selected: color-mix(in srgb, var(--accent) 13%, var(--paper)); }
+:root[data-accent="jade"] { --accent-light: #3b7468; --accent-dark: #7db8a9; }
+/* Jade text needs a lighter ground when a filter is selected. */
+:root:where([data-theme="light"])[data-accent="jade"] { --selected: #e5efeb; }
+:root[data-accent="blue"] { --accent-light: #42658b; --accent-dark: #91b2d8; }
+:root[data-accent="plum"] { --accent-light: #80536e; --accent-dark: #d0a1c0; }
 
 @media (forced-colors: active) {
   :root[data-theme] {
@@ -107,6 +117,7 @@
     --sidebar: Canvas;
     --sidebar-native: Canvas;
     --selected: Highlight;
+    --nav-selection: Highlight;
     --on-selected: HighlightText;
   }
   :is(.nav-row, .icon-button)[aria-current] { forced-color-adjust: none; color: HighlightText; }

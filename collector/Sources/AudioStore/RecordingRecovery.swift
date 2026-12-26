@@ -2,7 +2,7 @@ import CollectorCore
 import CryptoKit
 import Foundation
 
-public struct RecoverableRecording: Sendable, Identifiable {
+public struct RecoverableRecording: Sendable, Identifiable, Equatable {
   public let id: String
   public let start: String
   public let end: String
@@ -10,7 +10,7 @@ public struct RecoverableRecording: Sendable, Identifiable {
   public let version: String
   public let clips: [Clip]
 
-  public struct Clip: Codable, Sendable, Identifiable {
+  public struct Clip: Codable, Sendable, Identifiable, Equatable {
     public let segment: AudioSegment
     public let fingerprint: String
     public var id: String { segment.file }
@@ -35,23 +35,61 @@ public enum RecordingRecoveryError: Error {
   case expired, unavailable, noSpeech, pending, unconfirmedSelection
 }
 
+package struct ExpiringRecording: Sendable, Equatable {
+  package let recording: RecoverableRecording
+  package let deadline: Date
+}
+
+package struct RecoveryListing: Sendable {
+  package var recordings: [RecoverableRecording] = []
+  package var expiring: [ExpiringRecording] = []
+
+  package init() {}
+}
+
 extension AudioStore {
   public func recoverableRecordings(from: Date, to: Date, retentionDays: Int,
                                     purgeBefore: Date?, deleting: [String]) throws -> [RecoverableRecording] {
-    try withRecoveryListing { listingFingerprint in
-      try recoveryMetadata(from: from, to: to).compactMap { meta in
-        guard try isLegacy(directory(for: meta)), let start = AudioPolicy.date(meta.t_start), start >= from, start < to,
-              let end = meta.t_end, meta.canRecoverRecording, !deleting.contains(meta.id),
-              !AudioPolicy.shouldDelete(meta, now: Date(), retentionDays: retentionDays, purgeBefore: purgeBefore) else { return nil }
-        let retained = try recoveryFingerprints(in: meta, read: listingFingerprint)
+    try recoveryListing(from: from, to: to, retentionDays: retentionDays, purgeBefore: purgeBefore,
+                        deleting: deleting, includeExpiring: false).recordings
+  }
+
+  /// Called by the existing day refresh. The menu and its count always belong to the selected day.
+  package func recoveryListing(from: Date, to: Date, retentionDays: Int, purgeBefore: Date?, deleting: [String],
+                               includeExpiring: Bool, preservingPending: Bool = false, now: Date = Date()) throws -> RecoveryListing {
+    let lifetime = Double(retentionDays) * 86400
+    let window = includeExpiring && !preservingPending && retentionDays > 0 && from <= now && now < to
+      ? DateInterval(start: now.addingTimeInterval(-lifetime), duration: retentionDays == 1 ? 6 * 3600 : 86400)
+      : nil
+    let deleting = Set(deleting)
+    return try withRecoveryListing { listingFingerprint in
+      var result = RecoveryListing()
+      for meta in try recoveryMetadata(from: from, to: to, expiring: window) {
+        guard meta.canRecoverRecording, !deleting.contains(meta.id),
+              let start = AudioPolicy.date(meta.t_start), start < to,
+              let end = meta.t_end, let finished = AudioPolicy.date(end),
+              !AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays, purgeBefore: purgeBefore) else { continue }
+        let earlier = start < from
+        if earlier {
+          guard let window, meta.status == .failed, finished > window.start, finished <= window.end else { continue }
+        }
+        guard (try? isLegacy(directory(for: meta))) == true else { continue }
+        let retained = try recoveryFingerprints(in: meta) { listingFingerprint($0, earlier) }
         let clips = recoveryEligible(meta, retained: Set(retained.keys)).map {
           RecoverableRecording.Clip(segment: $0, fingerprint: retained[$0.file]!)
         }
-        guard !clips.isEmpty else { return nil }
-        return .init(id: meta.id, start: meta.t_start, end: end, reason: meta.status,
-                     version: Self.fingerprint(try meta.encoded()), clips: clips)
+        guard !clips.isEmpty else { continue }
+        let recording = RecoverableRecording(id: meta.id, start: meta.t_start, end: end, reason: meta.status,
+                                             version: Self.fingerprint(try meta.encoded()), clips: clips)
+        if earlier {
+          result.expiring.append(.init(recording: recording, deadline: finished.addingTimeInterval(lifetime)))
+        } else {
+          result.recordings.append(recording)
+        }
       }
-      .sorted { AudioPolicy.date($0.start)! < AudioPolicy.date($1.start)! }
+      result.recordings.sort { AudioPolicy.date($0.start)! < AudioPolicy.date($1.start)! }
+      result.expiring.sort { ($0.deadline, $0.recording.id) < ($1.deadline, $1.recording.id) }
+      return result
     }
   }
 
@@ -76,8 +114,13 @@ extension AudioStore {
       }
       selected[clip.id] = clip
     }
+    // Decode the requested clips and their system echo references only. A broken
+    // AAC stream elsewhere in the recording may have exhausted automatic retries.
+    let microphones = AudioOverlapIndex(request.clips, track: .mic, segment: \.segment)
     var context = meta
-    context.segments = meta.segments.filter { retained[$0.file] != nil }
+    context.segments = meta.segments.filter {
+      selected[$0.file] != nil || ($0.track == .sys && retained[$0.file] != nil && !microphones.overlapping($0).isEmpty)
+    }
     return (meta, context, selected)
   }
 

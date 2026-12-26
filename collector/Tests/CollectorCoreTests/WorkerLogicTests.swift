@@ -47,6 +47,36 @@ import Foundation
   #expect(WorkerLogic.confirmedBleed([0], segments: [echo.segment], lines: [echo, distant], meeting: { _ in true }).isEmpty)
 }
 
+@Test func meetingBleedChecksOnlyNearbySystemLines() {
+  let origin = Date(timeIntervalSince1970: 1_700_000_000)
+  func line(_ track: AudioTrack, _ second: Int) -> TranscriptLine {
+    let at = origin.addingTimeInterval(Double(second))
+    let segment = AudioSegment(file: "\(track)-\(second)", track: track, start: at, end: at.addingTimeInterval(1), dbfs: -20)
+    return TranscriptLine(segment: segment, local: "S1", text: "合成测试")
+  }
+  let mic = line(.mic, 0)
+  let lines = (-40...40).map { line(.sys, 4 * $0) } + [mic]
+  var checked = 0
+  let hidden = WorkerLogic.confirmedBleed([0], segments: [mic.segment], lines: lines, meeting: { _ in true },
+    sameMeeting: { _, _ in checked += 1; return true })
+  #expect(hidden == [0])
+  #expect(checked == 1) // Touching either end of the three-second margin does not count.
+}
+
+@Test func audioOverlapPreservesInputOrderAndNestedSpans() {
+  let origin = Date(timeIntervalSince1970: 1_700_000_000)
+  func clip(_ start: Double, _ end: Double, _ track: AudioTrack = .sys) -> AudioSegment {
+    AudioSegment(file: "fixture", track: track, start: origin.addingTimeInterval(start),
+                 end: origin.addingTimeInterval(end), dbfs: -20)
+  }
+  let clips = [clip(25, 38), clip(0, 60), clip(1, 3), clip(19, 20), clip(0, 60, .mic), clip(30, 44), clip(22, 26)]
+  let index = AudioOverlapIndex(clips, track: .sys, segment: { $0 })
+  #expect(index.overlapping(clip(20, 30)) == [0, 1, 6])
+  #expect(index.overlapping(clip(26, 29)) == [0, 1])
+  #expect(index.overlapping(clip(60, 61)).isEmpty)
+  #expect(index.overlapping(clip(62, 63), margin: 3) == [1])
+}
+
 @Test func windowsAndAACPadding() {
   #expect(WorkerLogic.windows(count: 23999, segment: 0).isEmpty)
   #expect(WorkerLogic.windows(count: 72000, segment: 2).map(\.count) == [48000, 24000])

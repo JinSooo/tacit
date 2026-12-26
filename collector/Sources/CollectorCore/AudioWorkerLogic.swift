@@ -29,6 +29,49 @@ public struct TranscriptLine {
     self.language = language; self.clipSeconds = clipSeconds
   }
 }
+/// Search one track of a recording without parsing timestamps for every pair.
+/// Keep the original indices: the order of text used for echo matching matters.
+package struct AudioOverlapIndex {
+  private struct Span {
+    let index: Int
+    let start: Date
+    let end: Date
+    var latestEnd: Date
+  }
+  private let spans: [Span]
+
+  package init<T>(_ values: [T], track: AudioTrack, segment: (T) -> AudioSegment) {
+    var spans = [Span]()
+    for (index, value) in values.enumerated() {
+      let clip = segment(value)
+      guard clip.track == track else { continue }
+      let end = AudioPolicy.date(clip.t_end)!
+      spans.append(Span(index: index, start: AudioPolicy.date(clip.t_start)!, end: end, latestEnd: end))
+    }
+    spans.sort { $0.start < $1.start }
+    // A short clip can be nested in a longer one. Stop only when the entire prefix has ended.
+    for i in spans.indices.dropFirst() { spans[i].latestEnd = max(spans[i - 1].latestEnd, spans[i].end) }
+    self.spans = spans
+  }
+
+  package func overlapping(_ clip: AudioSegment, margin: TimeInterval = 0) -> [Int] {
+    guard !spans.isEmpty else { return [] }
+    let start = AudioPolicy.date(clip.t_start)!.addingTimeInterval(-margin)
+    let end = AudioPolicy.date(clip.t_end)!.addingTimeInterval(margin)
+    var low = 0, high = spans.count
+    while low < high {
+      let mid = (low + high) / 2
+      if spans[mid].start < end { low = mid + 1 } else { high = mid }
+    }
+    var matches = [Int]()
+    while low > 0 && spans[low - 1].latestEnd > start {
+      low -= 1
+      if spans[low].end > start { matches.append(spans[low].index) }
+    }
+    return matches.sorted()
+  }
+}
+
 public enum WorkerLogic {
   public static func windows(count: Int, segment: Int) -> [VoiceWindow] {
     guard count >= 24000 else { return [] }
@@ -166,14 +209,17 @@ public enum WorkerLogic {
   public static func confirmedBleed(_ candidates: Set<Int>, segments: [AudioSegment], lines: [TranscriptLine],
                                     meeting: (AudioSegment) -> Bool,
                                     sameMeeting: (AudioSegment, AudioSegment) -> Bool = { _, _ in true }) -> Set<Int> {
+    guard !candidates.isEmpty else { return [] }
     let system = lines.filter { $0.segment.track == .sys && meeting($0.segment) }.sorted { $0.segment.t_start < $1.segment.t_start }
+    let index = AudioOverlapIndex(system, track: .sys, segment: \.segment)
+    var first = [AudioSegment: Int]()
+    for i in lines.indices where first[lines[i].segment] == nil { first[lines[i].segment] = i }
     return Set(candidates.filter { i in
       guard meeting(segments[i]) else { return true }
-      guard let mic = lines.first(where: { $0.segment == segments[i] }) else { return false }
-      let start = AudioPolicy.date(mic.segment.t_start)!.addingTimeInterval(-3)
-      let end = AudioPolicy.date(mic.segment.t_end)!.addingTimeInterval(3)
-      let nearby = system.filter { sameMeeting(mic.segment, $0.segment) && start < AudioPolicy.date($0.segment.t_end)! && AudioPolicy.date($0.segment.t_start)! < end }
-      return coverage(mic.text, in: nearby.map(\.text).joined()) >= 0.6
+      guard let j = first[segments[i]] else { return false }
+      let mic = lines[j]
+      let nearby = index.overlapping(mic.segment, margin: 3).filter { sameMeeting(mic.segment, system[$0].segment) }
+      return coverage(mic.text, in: nearby.map { system[$0].text }.joined()) >= 0.6
     })
   }
 
@@ -296,9 +342,6 @@ public enum WorkerLogic {
     }
     return 1 - Double(row[b.count]) / Double(max(a.count, b.count))
   }
-  public static func overlapsMic(_ segment: AudioSegment, _ all: [AudioSegment]) -> Bool {
-    all.contains { $0.track == .mic && AudioPolicy.date($0.t_start)! < AudioPolicy.date(segment.t_end)! && AudioPolicy.date(segment.t_start)! < AudioPolicy.date($0.t_end)! }
-  }
   /// mic 文字有多少按顺序出现在 sys 文字里（不计标点和空格），0–1。
   public static func coverage(_ mic: String, in sys: String) -> Double {
     let a = Array(mic.filter { $0.isLetter || $0.isNumber }), b = Array(sys.filter { $0.isLetter || $0.isNumber })
@@ -318,16 +361,14 @@ public enum WorkerLogic {
   /// 两路切段不一样，所以把同时段的系统声音拼起来比，mic 一句的大部分字出现在里面就算回声
   /// （2026-11-11 实测：放歌时歌词以麦克风那路进了记录，整句相似度够不到 0.6）。短于 4 个字的只按整句相似度算，免得"是""对"被误删。
   public static func removeEcho(_ lines: [TranscriptLine], meeting: (AudioSegment) -> Bool = { _ in false }) -> [TranscriptLine] {
-    lines.filter { mic in
+    let index = AudioOverlapIndex(lines, track: .sys, segment: \.segment)
+    return lines.filter { mic in
       guard mic.segment.track == .mic, !meeting(mic.segment) else { return true }
-      let a = AudioPolicy.date(mic.segment.t_start)!, b = AudioPolicy.date(mic.segment.t_end)!
-      let overlapping = lines.filter { sys in
-        sys.segment.track == .sys && a < AudioPolicy.date(sys.segment.t_end)! && AudioPolicy.date(sys.segment.t_start)! < b
-      }
+      let overlapping = index.overlapping(mic.segment)
       guard !overlapping.isEmpty else { return true }
-      if overlapping.contains(where: { similarity(mic.text, $0.text) >= 0.6 }) { return false }
+      if overlapping.contains(where: { similarity(mic.text, lines[$0].text) >= 0.6 }) { return false }
       let letters = mic.text.filter { $0.isLetter || $0.isNumber }.count
-      return letters < 4 || coverage(mic.text, in: overlapping.map(\.text).joined()) < 0.6
+      return letters < 4 || coverage(mic.text, in: overlapping.map { lines[$0].text }.joined()) < 0.6
     }.sorted { AudioPolicy.date($0.segment.t_start)! < AudioPolicy.date($1.segment.t_start)! }
   }
   public static func clock(_ text: String, seconds: Bool) -> String {

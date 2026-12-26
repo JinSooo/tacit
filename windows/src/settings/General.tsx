@@ -79,11 +79,12 @@ function Look() {
 /** The timeline in small: sidebar, date, the day's activity, and two segments. Change it when the timeline changes. */
 const MiniTimeline = ({ theme }: { theme: string }) => <svg className="mini-timeline" data-theme={theme} viewBox="0 0 68 44" width="68" height="44">
   <rect className="mini-paper" width="68" height="44" /><rect className="mini-sidebar" width="13" height="44" />
-  <rect className="mini-ink" x="21" y="8" width="20" height="3" rx="1.5" />
-  {[[21, 9], [34, 5], [43, 13]].map(([x, width]) => <rect key={x} className="mini-accent" x={x} y="15" width={width} height="2" rx="1" />)}
-  <circle className="mini-ring" cx="23.5" cy="23.5" r="1.85" /><circle className="mini-faint" cx="23.5" cy="34.5" r="2.5" />
-  {[[22, 28], [33, 22]].map(([y, width]) => <g key={y}>
-    <rect className="mini-title" x="30" y={y} width={width} height="2" rx="1" /><rect className="mini-faint" x="30" y={y + 5} width={width - 8} height="1.5" rx=".75" />
+  <rect className="mini-ink" x="20" y="6" width="15" height="3" rx="1" />
+  <path className="mini-accent" d="M20 17v-3m2 3v-5m2 5v-4m2 4v-2M35 17v-2m2 2v-3M47 17v-3m2 3v-5m2 5v-4m2 4v-3m2 3v-4m2 4v-2" />
+  {[[22, 28], [32, 22]].map(([y, width]) => <g key={y}>
+    <rect className="mini-faint" x="20" y={y} width="5" height="1.5" rx=".5" />
+    <rect className="mini-title" x="30" y={y} width={width} height="2" rx=".5" />
+    <rect className="mini-faint" x="30" y={y + 4} width={width - 8} height="1.5" rx=".5" />
   </g>)}
 </svg>;
 

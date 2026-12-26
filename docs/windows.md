@@ -1,12 +1,12 @@
 English | [简体中文](zh/windows.md)
 
-# Tacit for Windows 0.10.0
+# Tacit for Windows
 
 ## Install and open Tacit
 
 You need Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime.
 
-1. Download `Tacit-0.10.0-setup.exe` from [GitHub Releases](https://github.com/JinSooo/tacit/releases/tag/windows-v0.10.0).
+1. [Download the Windows installer](https://tacit.jinso.top/en/download/#download-windows).
 2. Run the installer. It has no Windows code signature. If SmartScreen warns you, check that the file came from the Tacit release, then click **More info** and **Run anyway**.
 3. Open **Tacit** from Start. Tacit starts its local background service and opens the Timeline. Follow the **Setup checklist** if you want to set up summaries or connect an AI tool.
 
@@ -16,7 +16,7 @@ When records come from more than one device, use the device filter above the tim
 
 ## What Tacit records
 
-Open **Settings › Sources** to choose what Tacit records. You can record conversations, supported AI sessions, active apps, and visits in Chrome, Edge, Brave, and Firefox. **Screen and web** includes screen text for search. Screenshots are used briefly to read text and are never saved. [Sources and recording](sources-and-recording.md)
+Open **Settings › Sources** to choose what Tacit records. You can record conversations, supported AI sessions, active apps, and visits in Chrome, Edge, Brave, and Firefox. **Screen and web** includes screen text for search. Text recognition processes images in memory. A new installation using the local background service also saves selected window screenshots in encrypted storage for 30 days by default. Upgrades keep your choice or ask if you have not made one. If you enable online descriptions, window images go to the selected model even when saving is off. [Privacy and data](privacy-and-data.md) · [Sources and recording](sources-and-recording.md)
 
 Check microphone access and transcription under **Settings › Sources › Recording**. When the Timeline asks **Is this your voice?**, listen to the sample and confirm if it is yours. Use **Settings › Privacy › Keep original audio** to choose how long original recordings stay on this computer.
 

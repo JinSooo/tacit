@@ -3,9 +3,21 @@ import SwiftUI
 import CollectorCore
 
 extension SessionCapture {
+  func readWarning(for key: String, recording: Bool, lang: AppLanguage = .current) -> String? {
+    guard recording, enabled(key) else { return nil }
+    switch scan?[key] {
+    case "no_transcript": return L10n.text(zh: "本机没有可读取的对话正文", en: "No readable local transcript", lang: lang)
+    case "unrecognized": return L10n.text(zh: "无法识别最近的会话格式，请检查 Tacit 更新",
+                                          en: "Recent session format not recognized. Check for Tacit updates.", lang: lang)
+    case "unavailable": return L10n.text(zh: "暂时无法读取会话，稍后点“运行”重试",
+                                         en: "Sessions temporarily unavailable. Choose Run to retry.", lang: lang)
+    default: return nil
+    }
+  }
+
   var readFailureHint: String? {
     let names = AgentTools.sessionSources.compactMap { source -> String? in
-      guard enabled(source), let state = scan?[source], ["unrecognized", "unavailable", "no_transcript"].contains(state) else { return nil }
+      guard readWarning(for: source, recording: true) != nil else { return nil }
       return AgentTools.session(source: source)?.label
     }
     guard !names.isEmpty else { return nil }
@@ -59,16 +71,10 @@ struct SessionToolRows: View {
 
   private func warning(_ key: String) -> String? {
     guard recording, sessions.enabled(key) else { return nil }
-    switch sessions.scan?[key] {
-    case "no_transcript": return L10n.text(zh: "本机没有可读取的对话正文", en: "No readable local transcript")
-    case "unrecognized": return L10n.text(zh: "无法识别最近的会话格式", en: "Recent session format not recognized")
-    case "unavailable": return L10n.text(zh: "暂时无法读取会话", en: "Sessions temporarily unavailable")
-    case "waiting": return nil
-    default:
-      guard let minutes = quietMinutes(key) else { return nil }
-      let time = Fmt.duration(Double(minutes * 60))
-      return L10n.text(zh: "近 24 小时内，使用约 \(time) 未记到对话", en: "No chats recorded during \(time) of use in the past 24 hours")
-    }
+    if let error = sessions.readWarning(for: key, recording: recording) { return error }
+    guard sessions.scan?[key] != "waiting", let minutes = quietMinutes(key) else { return nil }
+    let time = Fmt.duration(Double(minutes * 60))
+    return L10n.text(zh: "近 24 小时内，使用约 \(time) 未记到对话", en: "No chats recorded during \(time) of use in the past 24 hours")
   }
 
   private func status(_ key: String) -> String? {

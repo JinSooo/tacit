@@ -115,7 +115,7 @@ test("organize today can be tried again when it fails to start", async () => {
 
 test("only the first summary is missing: one quiet sentence, with a way to connect an AI tool meanwhile", async () => {
   let view = await show();
-  expect(view.text()).toBe("The first summary will be ready within 15 minutes.");
+  expect(view.text()).toBe("You can search and read saved records while you wait for the first summary.");
   await view.unmount();
   state.tools = [{ id: "codex", installed: true, connected: false }];
   view = await show();
@@ -155,11 +155,12 @@ test("a backend that did not start says why and offers to prepare it again and t
 test("a chosen command-line tool that is not installed asks for another model, only for this computer's own backend", async () => {
   state.provider = "codex-cli";
   const local = await show();
+  expect(local.text()).toContain("Try adding a note on the timeline and searching for it.");
   await click(byText(local.container, "button", "Model settings…"));
   expect(opened).toEqual([["ai", { page: "models" }]]);
   await local.unmount();
   const remote = await show({ remote: { mode: "remote" } });
-  expect(remote.text()).toBe("The first summary will be ready within 15 minutes.");
+  expect(remote.text()).toBe("You can search and read saved records while you wait for the first summary.");
   await remote.unmount();
 });
 

@@ -317,7 +317,10 @@ function StatusApp() {
     setToken("");
   }), [token]);
   if (!token) return <div className="token-prompt"><strong>{copy.open}</strong><p className="muted">{statusPath(lang)}</p></div>;
-  return <main><header><div className="heading-row"><h1>{copy.title}</h1></div></header><StatusView api={api} focus={startFocus} fallback={fallback} onLanguage={setStatusLang} /></main>;
+  return <main className="status-page">
+    <header><h1>{copy.title}</h1></header>
+    <StatusView api={api} focus={startFocus} fallback={fallback} onLanguage={setStatusLang} />
+  </main>;
 }
 
 createRoot(document.getElementById("root")!).render(<StatusApp />);

@@ -225,7 +225,7 @@ struct RootView: View {
   @ViewBuilder private func destination(_ route: Route, in stack: ViewerStack) -> some View {
     let location = store.readingLocation(for: route, in: stack)
     switch route {
-    case .thread(let id): ThreadPage(id: id, store: store, location: location)
+    case .thread(let id, let anchor): ThreadPage(id: id, store: store, location: location, anchor: anchor)
     case .project(let id): ProjectPage(id: id, location: location)
     case .threadStory(let id): ThreadStoryPage(id: id, location: location)
     case .reviewRecord(let id):
@@ -394,6 +394,7 @@ struct Sidebar: View {
       else { readingNavigation }
     }
     .listStyle(.sidebar)
+    .background(Palette.fill.opacity(0.64).ignoresSafeArea())
     .safeAreaInset(edge: .bottom, spacing: 0) {
       VStack(alignment: .leading, spacing: 8) {
         if let error = store.projectRemovalError {
@@ -426,7 +427,7 @@ struct Sidebar: View {
         SidebarLabel(title: L10n.search, icon: "magnifying-glass", selected: store.readingPage == .search).tag(Page.search)
       }
       if !store.projects.isEmpty {
-        Section(L10n.projects, isExpanded: $projectsExpanded) {
+        Section(isExpanded: $projectsExpanded) {
           ForEach(recent) { projectRow($0) }
           if !older.isEmpty {
             // 一周没有活动的收进“更早”，有新活动自动回到上面；选中的项目在里面时保持展开。
@@ -443,6 +444,8 @@ struct Sidebar: View {
             .buttonStyle(.plain)
             if open { ForEach(older) { projectRow($0).transition(.reveal) } }
           }
+        } header: {
+          Text(L10n.projects).font(.system(size: TextSize.caption, weight: .medium)).foregroundStyle(Palette.muted)
         }
       }
     }
@@ -494,23 +497,29 @@ struct SidebarLabel: View {
   var body: some View {
     Label {
       Text(title).lineLimit(lines).fixedSize(horizontal: false, vertical: true)
+        .fontWeight(selected ? .semibold : .regular)
+        .foregroundStyle(SidebarInk(selected: selected, icon: false))
     } icon: {
-      PhIcon(icon, size: 16).foregroundStyle(IconStyle()).frame(width: 16)
+      PhIcon(icon, size: 16).foregroundStyle(SidebarInk(selected: selected, icon: true)).frame(width: 16)
     }
     .sidebarRow()
     .background {
       SidebarSelectionStyle(native: contrast == .increased)
       if selected && contrast == .standard {
-        RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(Palette.ink.opacity(0.10))
+        RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(Palette.sidebarSelection)
           .padding(.vertical, -Sidebar.selectionOverhang)
       }
     }
   }
 
   /// 高对比度下保留系统选中底和反白图标。
-  private struct IconStyle: ShapeStyle {
+  private struct SidebarInk: ShapeStyle {
+    let selected: Bool
+    let icon: Bool
+
     func resolve(in env: EnvironmentValues) -> some ShapeStyle {
-      env.backgroundProminence == .increased ? AnyShapeStyle(.primary) : AnyShapeStyle(Palette.muted)
+      if env.colorSchemeContrast == .increased { return AnyShapeStyle(.primary) }
+      return AnyShapeStyle(icon && !selected ? Palette.muted : Palette.ink)
     }
   }
 }

@@ -2,6 +2,7 @@ import type { TimelineItem } from "./backendTypes";
 import { localDayBounds } from "./dates";
 import { formatTime, type Lang } from "./i18n";
 import { unionRanges, type TimeRange } from "./timeRanges";
+import { ActivityCuts } from "./ui/ActivityCuts";
 
 const hour = 3_600_000;
 const isoInstant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i;
@@ -39,6 +40,8 @@ export function DayActivityStrip({ day, items, lang }: { day: string; items: Tim
   const from = ranges[0][0];
   const to = ranges.at(-1)![1];
   const percent = (ms: number) => 100 * ms / (to - from) + "%";
+  // The reading column is 720px wide, less the two clock labels and their margins.
+  const printWidth = lang === "zh" ? 632 : 584;
   const time = (ms: number) => lang === "zh" && ms === endOfDay
     ? "24:00" : formatTime(new Date(ms).toISOString(), lang);
   const ticks: number[] = [];
@@ -53,7 +56,9 @@ export function DayActivityStrip({ day, items, lang }: { day: string; items: Tim
     <span className="day-activity-track" aria-hidden="true">
       {ticks.map(at => <i key={at} style={{ left: percent(at - from) }} />)}
       {[pale, strong].map((list, index) => list.map(([start, end]) => <b key={index + ":" + start} data-light={index === 0} title={time(start) + "–" + time(end)}
-        style={{ left: percent(start - from), width: percent(end - start) }} />))}
+        style={{ left: percent(start - from), width: percent(end - start) }}>
+        <ActivityCuts width={printWidth * (end - start) / (to - from)} offset={printWidth * (start - from) / (to - from)} />
+      </b>))}
     </span>
     <span aria-hidden="true">{time(to)}</span>
   </figure>;

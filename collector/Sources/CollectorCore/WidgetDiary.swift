@@ -26,7 +26,8 @@ extension WidgetSnapshot {
       return (key, Segment(
         start: start, end: TimelinePresence.hasDuration(activeSeconds: item.activeSeconds, start: start, end: end) ? end : start,
         title: title, description: listed.description, source: first?.source, icon: first.flatMap(iconFor),
-        expiresAt: draftKeys.contains(key) ? draftExpiry[key] : nil
+        expiresAt: draftKeys.contains(key) ? draftExpiry[key] : nil,
+        activeIntervals: TimelineActivity.confirmedIntervals(for: [item], on: now, calendar: calendar)
       ))
     }.sorted { ($0.segment.start, $0.id) > ($1.segment.start, $1.id) }
     self.init(day: day, summary: selection.reviewedItems == nil ? nil : diary.summary,

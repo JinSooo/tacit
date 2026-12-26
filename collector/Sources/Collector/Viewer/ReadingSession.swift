@@ -330,6 +330,7 @@ struct ReadingPositionProbe: NSViewRepresentable {
   let securityEvents = TimelineSecurityEventState()
   /// 这一天本机上没转写的录音。换天时换一份。
   private(set) var recovery = RecordingRecoveryDay()
+  var viewedFailures = ViewedFailures()
   var day: Date {
     didSet { if day != oldValue { recovery = RecordingRecoveryDay() } }
   }
@@ -365,6 +366,7 @@ extension ReviewDayReading: ReadingPlace {
     // 准备清单要的状态不是正文，带过去，免得重建时那几行先消失再出现。
     next.setup = setup
     next.setupTools = setupTools
+    next.viewedFailures = viewedFailures
     next.compactPosition = ReadingPosition(at: compactPosition)
     next.detailed = detailed.samePlace(keepingSelection: keepingSelection)
     return next
@@ -435,9 +437,23 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
     let rows: [SearchResultRow]
     var hasMore: Bool { segmentCursor != nil || recordCursor != nil }
     let offline: Bool
-    var noMatches: Bool { rows.isEmpty && incomplete == nil && !offline }
+    var showsLocalScope: Bool { offline && !rows.isEmpty }
+    var noMatches: Bool { rows.isEmpty && !hasMore && incomplete == nil && !offline }
+    var retryTerms: [String] {
+      guard noMatches else { return [] }
+      let parts = query.precomposedStringWithCanonicalMapping.split(maxSplits: 4, whereSeparator: \.isWhitespace)
+      let term = #/\p{L}[\p{L}\p{Nd}]{1,19}/#
+      guard (2...4).contains(parts.count), let first = parts.first, first.wholeMatch(of: term) != nil,
+            parts.allSatisfy({ $0.wholeMatch(of: #/[\p{L}\p{Nd}]{1,20}/#) != nil }),
+            parts.contains(where: { $0.lowercased() != first.lowercased() }) else { return [] }
+      var seen = Set<String>()
+      return parts.compactMap { word in
+        guard word.wholeMatch(of: term) != nil, seen.insert(word.lowercased()).inserted else { return nil }
+        return String(word)
+      }
+    }
     var emptyMessage: String? {
-      guard rows.isEmpty, incomplete == nil else { return nil }
+      guard rows.isEmpty, !hasMore, incomplete == nil else { return nil }
       return offline ? L10n.text(zh: "这台 Mac 上没找到匹配的记录。联网后再试。", en: "No matches on this Mac. Try again when connected.")
         : L10n.noMatchingActivitiesOrRecords
     }
@@ -463,7 +479,19 @@ extension TimelineSegmentRecordsReading: ReadingPlace {
     return result
   }
 
+  /// 重查从两路的第一页开始，不能复用本机游标或被同一次查询的缓存短路。
+  func restartLocalSearch(query: String, revision: Int, binding: HubBinding.Route?) -> Bool {
+    guard !markedOnly, let page = visibleResult(revision: revision, binding: binding),
+          page.offline, page.query == query, page.filter == filter else { return false }
+    result = nil
+    return true
+  }
+
   var expanded: String?
+  // Keep a keyboard return point only while these results are live. Never
+  // carry it or the extra hits across a lock or a change of record version.
+  var revealedMatches: Set<String> = []
+  var returnToHit: String?
   fileprivate(set) var position = ReadingPosition()
 }
 
@@ -607,6 +635,10 @@ extension RecordReading: ReadingPlace {
   var loadedRefresh: Int?
   var evidenceRefresh: Int?
   var showsEvidence = false
+  var locatedDecision = false
+  var followsAnchor = true
+  var openedDecision: String?
+  var expandedFollowUp: String?
 }
 
 extension TaskReading: ReadingPlace {
@@ -614,6 +646,12 @@ extension TaskReading: ReadingPlace {
     let next = TaskReading()
     next.position = .init(at: position)
     next.showsEvidence = showsEvidence
+    next.locatedDecision = locatedDecision
+    if keepingSelection {
+      next.followsAnchor = followsAnchor
+      next.openedDecision = openedDecision
+      next.expandedFollowUp = expandedFollowUp
+    }
     return next
   }
 }

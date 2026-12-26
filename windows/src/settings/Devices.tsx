@@ -184,7 +184,9 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
           </>)}
           title={<>{name}{here && <small className="device-here">{l("本机", "This device")}</small>}</>}
           detail={!here && <>
-            {device.last_seen ? l(`上次连接 ${relativeTime(device.last_seen, lang)}`, `Last connected ${relativeTime(device.last_seen, lang)}`) : l("暂无连接", "No connection yet")}
+            {device.update_required === true
+              ? l("同步已暂停，请更新手机上的 Tacit", "Sync paused. Update Tacit on your phone.")
+              : device.last_seen ? l(`上次连接 ${relativeTime(device.last_seen, lang)}`, `Last connected ${relativeTime(device.last_seen, lang)}`) : l("暂无连接", "No connection yet")}
             {pending > 0 && <span className="device-mailbox">{l(`信箱待取 ${pending} 条`, `${pending} ${pending === 1 ? "item" : "items"} waiting in mailbox`)}</span>}
           </>}>
           {roles.length ? <MenuButton label={l(`${name}的权限`, `Permissions for ${name}`)} className="button" disabled={busy}

@@ -238,6 +238,7 @@ export interface TimelinePage {
 }
 
 export interface RecordSearchFocus {
+  project?: string;
   passage?: import("./search/focus").PassageFocus;
   version: string;
   query: string;

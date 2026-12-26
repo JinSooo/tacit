@@ -153,6 +153,7 @@ extension IncrementalBackup {
 struct CloudBackupForm: View {
   let config: Config
   let restoring: Bool
+  var verifyOnly = false
   let submit: (IncrementalBackup.Source) async throws -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var draft = IncrementalBackup.CloudDraft()
@@ -161,7 +162,8 @@ struct CloudBackupForm: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
-      Text(restoring ? L10n.text(zh: "从云端恢复", en: "Restore from cloud")
+      Text(verifyOnly ? L10n.text(zh: "选择云端备份", en: "Choose cloud backup")
+           : restoring ? L10n.text(zh: "从云端恢复", en: "Restore from cloud")
            : L10n.text(zh: "备份到自己的云存储", en: "Back up to your storage"))
         .font(.system(size: TextSize.title, weight: .semibold))
       Form {
@@ -205,7 +207,9 @@ struct CloudBackupForm: View {
         BackupEstimateRows(config: config, storageBytes: draft.preset.storageBytes, monthlyUploadBytes: draft.preset.monthlyUploadBytes)
           .disabled(busy)
       }
-      Text(restoring ? L10n.text(zh: "填写备份时用的存储地址和账号，再选择要恢复的日期。", en: "Enter the original storage address and account, then choose a backup by date.") :
+      Text(verifyOnly ? L10n.text(zh: "先从云端读取恢复点列表，验证时才下载完整文字库，可能产生流量费。",
+                                 en: "This lists cloud backups. The full text library downloads only when you choose Verify. Data charges may apply.") :
+           restoring ? L10n.text(zh: "填写备份时用的存储地址和账号，再选择要恢复的日期。", en: "Enter the original storage address and account, then choose a backup by date.") :
         L10n.text(zh: "文字（含私密记录）、录音和截图会加密上传，云存储可能收费。",
                   en: "Tacit encrypts and uploads text (including private records), recordings and screenshots. Storage charges may apply."))
         .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)

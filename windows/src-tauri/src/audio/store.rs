@@ -30,6 +30,7 @@ const TAG: usize = 16;
 #[cfg(test)]
 std::thread_local! {
     pub(crate) static RECOVERY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static METADATA_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -130,17 +131,36 @@ pub struct Scan {
     pub unreadable: usize,
 }
 
-type Stamp = (u64, Option<std::time::SystemTime>);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stamp {
+    Inventory(u64, Option<std::time::SystemTime>),
+    Recovery(RecoveryStamp),
+}
 
 #[derive(Default)]
 pub struct MetaCache {
     map: std::collections::HashMap<PathBuf, (Stamp, AudioMetadata)>,
+    verify_identity: bool,
+}
+
+impl MetaCache {
+    fn stamp(&self, dir: &Path) -> Option<Stamp> {
+        let path = dir.join("meta.json");
+        let info = fs::symlink_metadata(&path).ok()?;
+        if !info.is_file() || is_redirected(&info) { return None; }
+        if self.verify_identity {
+            // A replacement with the same size and mtime may have withdrawn the recording.
+            return recovery_stamp(&fs::File::open(path).ok()?).map(Stamp::Recovery);
+        }
+        Some(Stamp::Inventory(info.len(), info.modified().ok()))
+    }
 }
 
 /// Only used by the timeline scan. Playback and transcription reopen and validate every needed file.
 #[derive(Default)]
 pub(crate) struct RecoveryListingCache {
     pub(super) key_fingerprint: String,
+    pub(super) metadata: MetaCache,
     fingerprints: HashMap<PathBuf, (RecoveryStamp, String)>,
 }
 
@@ -454,6 +474,8 @@ impl AudioStore {
     }
 
     pub fn read_metadata(&self, dir: &Path) -> Result<AudioMetadata, StoreError> {
+        #[cfg(test)]
+        METADATA_READS.set(METADATA_READS.get() + 1);
         reject_link(dir)?;
         let file = dir.join("meta.json");
         reject_link(&file)?;
@@ -482,12 +504,20 @@ impl AudioStore {
         self.scan(Some(cache), |_| true, |_| true)
     }
 
-    pub(crate) fn conversations_in_range(&self, from: f64, to: f64) -> Result<Scan, StoreError> {
+    pub(crate) fn conversations_in_range(
+        &self, from: f64, to: f64, expiring: Option<(f64, f64)>, cache: &mut MetaCache,
+    ) -> Result<Scan, StoreError> {
         use super::logic::iso_in;
         // Directory dates use the recorder's time zone. Check adjacent dates if it changed.
-        let first = iso_in(from - 86_400.0, &chrono::Utc);
-        let last = iso_in(to + 86_400.0, &chrono::Utc);
-        self.scan(None, |day| day >= &first[..10] && day <= &last[..10], |_| true)
+        let dates = |from, to| (iso_in(from - 86_400.0, &chrono::Utc), iso_in(to + 86_400.0, &chrono::Utc));
+        let selected = dates(from, to);
+        // Allow overnight recordings. Never widen the scan to the entire retention period.
+        let due = expiring.map(|(start, end)| dates(start - 86_400.0, end));
+        cache.verify_identity = true;
+        self.scan(Some(cache), |day| {
+            let includes = |(first, last): &(String, String)| day >= &first[..10] && day <= &last[..10];
+            includes(&selected) || due.as_ref().is_some_and(includes)
+        }, |_| true)
     }
 
     pub(crate) fn cut_conversations(&self) -> Result<Scan, StoreError> {
@@ -517,7 +547,7 @@ impl AudioStore {
                 if !includes_dir(&dir) || is_link(&dir) || !dir.is_dir() {
                     continue;
                 }
-                let stamp = fs::metadata(dir.join("meta.json")).ok().map(|m| (m.len(), m.modified().ok()));
+                let stamp = cache.as_deref().and_then(|cache| cache.stamp(&dir));
                 if let (Some(cache), Some(stamp)) = (cache.as_deref(), stamp) {
                     if let Some((cached, meta)) = cache.map.get(&dir) {
                         if *cached == stamp {
@@ -530,8 +560,10 @@ impl AudioStore {
                 match self.read_metadata(&dir) {
                     Ok(meta) => {
                         if let (Some(cache), Some(stamp)) = (cache.as_deref_mut(), stamp) {
-                            cache.map.insert(dir.clone(), (stamp, meta.clone()));
-                            seen.insert(dir.clone());
+                            if !cache.verify_identity || cache.stamp(&dir) == Some(stamp) {
+                                cache.map.insert(dir.clone(), (stamp, meta.clone()));
+                                seen.insert(dir.clone());
+                            }
                         }
                         scan.conversations.push(meta);
                     }
@@ -604,7 +636,8 @@ impl AudioStore {
                 return Ok(fingerprint.clone());
             }
         }
-        let (fingerprint, _) = self.read_recovery_segment(&mut file)?;
+        let (fingerprint, samples) = self.read_recovery_segment(&mut file)?;
+        if samples.is_empty() { return Err(CodecError::Invalid.into()); }
         if let Some(before) = before {
             if recovery_stamp(&file).as_ref() == Some(&before) {
                 current.fingerprints.insert(path, (before, fingerprint.clone()));
@@ -881,13 +914,19 @@ mod tests {
     #[test]
     fn native_audio_survives_windows_key_backup_and_cli_restore() {
         let Some(bun) = std::env::var_os("TACIT_TEST_BUN") else { return };
+        restore_fixture(bun, &tone(32_000));
+    }
+
+    #[cfg(windows)]
+    fn restore_fixture(bun: std::ffi::OsString, samples: &[f32]) -> (Vec<f32>, Vec<f32>) {
         let dir = tempdir().unwrap();
         let source = dir.path().join("source");
         let target = dir.path().join("target");
         let store = AudioStore::open(&source).unwrap();
-        let meta = closed_meta(A, NOW - 2.0, NOW);
-        write_conversation(&store, &meta, &tone(32_000));
+        let meta = closed_meta(A, NOW - samples.len() as f64 / 16_000.0, NOW);
+        write_conversation(&store, &meta, samples);
         let original = store.read_segment(&meta, "sys-0001.enc").unwrap();
+        drop(store);
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hub/test/fixtures/windows-audio-restore.ts");
         let status = std::process::Command::new(bun)
             .arg(fixture)
@@ -902,7 +941,37 @@ mod tests {
         fs::rename(source.join("audio"), target.join("audio")).unwrap();
         let recovered = AudioStore::open_existing(&target).unwrap().unwrap();
         let metadata = recovered.read_metadata(&recovered.directory(&meta).unwrap()).unwrap();
-        assert!(original == recovered.read_segment(&metadata, "sys-0001.enc").unwrap());
+        assert_eq!(metadata.status, AudioStatus::Closed);
+        let restored = recovered.read_segment(&metadata, "sys-0001.enc").unwrap();
+        assert!(original == restored);
+        (original, restored)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a synthetic speech WAV, Sherpa DLLs, local speech models and Bun"]
+    fn restored_speech_preserves_local_transcription_and_speaker_embedding() {
+        use crate::transcribe::{sherpa::SherpaInference, worker::Inference};
+        // Use the same fixture paths as the VAD/recorder tests. Only the
+        // downloaded models are shared. Both data directories are disposable.
+        let bun = std::env::var_os("TACIT_TEST_BUN").expect("TACIT_TEST_BUN");
+        let model = PathBuf::from(std::env::var_os("TACIT_VAD_MODEL").expect("TACIT_VAD_MODEL"));
+        let models = model.parent().unwrap();
+        let speech = crate::audio::testwav::from_env_16k().expect("TACIT_TEST_WAV");
+        let (before, after) = restore_fixture(bun, &speech);
+        let evaluate = |audio: &[f32]| {
+            let mut engine = SherpaInference::new(models);
+            let text = engine.transcribe(audio).unwrap().text;
+            let vector = engine.embedding(audio).unwrap();
+            assert!(!text.trim().is_empty());
+            assert_eq!(vector.len(), 512);
+            (text, vector)
+        };
+        let (text, embedding) = evaluate(&before);
+        let (restored, voice) = evaluate(&after);
+        assert!(text == restored);
+        let similarity: f32 = embedding.iter().zip(voice).map(|(a, b)| a * b).sum();
+        assert!(similarity > 0.99999, "speaker similarity {similarity}");
     }
 
     #[test]

@@ -1,11 +1,39 @@
 import { afterAll, beforeAll, expect, mock, test } from "bun:test";
 import { act, useState } from "react";
 import { api, RequestError, type RecentDeletionPreview } from "./api";
-import { RecentDeletionDialog } from "./RecentDeletionDialog";
+import { RecentDeletionDialog, deletionPeriod } from "./RecentDeletionDialog";
+import periods from "../../schema/fixtures/recent-deletion.json";
 import { byText, click, deferred, installDom, removeDom, render } from "./testing";
 
 beforeAll(installDom);
 afterAll(removeDom);
+
+test("preview uses both frozen times, including midnight and the repeated hour", () => {
+  for (const { from, to, zone, times, days, offsets } of periods) {
+    const text = deletionPeriod(from, to, "zh", zone);
+    for (const day of days) expect(text).toContain(day + "日");
+    const parts = text.split(" – ");
+    expect(parts).toHaveLength(2);
+    times.forEach((time, i) => expect(parts[i]).toContain(time));
+    for (const offset of offsets) expect(text).toContain(offset);
+  }
+});
+
+test("an empty preview shows its cutoff, with no implication that every device synced", async () => {
+  const before = api.previewRecentDeletion;
+  const { from, to } = periods[0]!;
+  api.previewRecentDeletion = async minutes => ({ minutes, from, to, count: 0, selection: "none" });
+  const view = await render(<RecentDeletionDialog lang="zh" generation={1} changed={() => {}} close={() => {}} />);
+  try {
+    const message = view.container.querySelector("[role=status]")?.textContent;
+    expect(message).toContain(deletionPeriod(from, to, "zh"));
+    expect(message).toContain("还没收到");
+    expect((byText(view.container, "button", "永久删除") as HTMLButtonElement).disabled).toBe(true);
+  } finally {
+    api.previewRecentDeletion = before;
+    await view.unmount();
+  }
+});
 
 test("cancelling a deletion returns the keyboard to the control that opened it", async () => {
   const preview = api.previewRecentDeletion;
@@ -59,6 +87,8 @@ test("a changed range requires a new preview and a second confirmation", async (
     await click(byText(view.container, "button", "1 hr"));
     await act(async () => { short.resolve({ ...base, minutes: 15, count: 40, selection: "late-preview" }); });
     expect(view.container.querySelector("[role=status]")?.textContent).toContain("2 records");
+    expect(view.container.querySelector("[role=status]")?.textContent).toContain(deletionPeriod(base.from, base.to, "en"));
+    expect(view.container.querySelector("[role=status]")?.textContent).not.toContain("until now");
     await click(confirm());
     expect(remove).toHaveBeenLastCalledWith(base, 4);
     expect(confirm().disabled).toBe(true);

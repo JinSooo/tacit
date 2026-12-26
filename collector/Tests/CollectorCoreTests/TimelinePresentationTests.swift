@@ -121,16 +121,20 @@ func compactActivityStripUsesExactPolishedAndDraftIntervals(draft: Bool) throws 
   func instant(_ clock: String) -> String { "2026-12-02T\(clock):00+08:00" }
   let calendar = try stripCalendar("Asia/Taipei")
   let day = try stripDate(instant("00:00"))
-  let selection = try stripSelection(
+  let diary = try stripDiary(
     draft: draft, activeIntervals: example.activeIntervals.map { ["start": instant($0.start), "end": instant($0.end)] },
     activeSeconds: example.activeSeconds, start: instant(example.tStart), end: instant(example.tEnd)
   )
+  let selection = TimelineDaySelection(diary: diary, isToday: draft)
   let items = (selection.reviewedItems ?? []) + selection.drafts
   #expect(items.map(\.description) == ["Checked the lighthouse log."])
   let expected = try example.expected.map {
     try DateInterval(start: stripDate(instant($0.start)), end: stripDate(instant($0.end)))
   }
   #expect(TimelineActivity.confirmedIntervals(for: items, on: day, calendar: calendar) == expected)
+  let snapshot = WidgetSnapshot(diary: diary, now: day.addingTimeInterval(12 * 3600), calendar: calendar)
+  let encoded = try JSONEncoder().encode(snapshot)
+  #expect(try JSONDecoder().decode(WidgetSnapshot.self, from: encoded).activityIntervals == expected)
 }
 
 @Test(arguments: [false, true])
@@ -141,10 +145,13 @@ func compactActivityStripFallsBackOnlyForMissingIntervals(draft: Bool) throws {
                               end: stripDate("2026-12-02T11:00:00+08:00"))
 
   func rendered(_ value: Any?, activeSeconds: Int) throws -> [DateInterval] {
-    let selection = try stripSelection(draft: draft, activeIntervals: value, activeSeconds: activeSeconds)
+    let diary = try stripDiary(draft: draft, activeIntervals: value, activeSeconds: activeSeconds)
+    let selection = TimelineDaySelection(diary: diary, isToday: draft)
     let items = (selection.reviewedItems ?? []) + selection.drafts
     #expect(items.map(\.description) == ["Checked the lighthouse log."])
-    return TimelineActivity.confirmedIntervals(for: items, on: day, calendar: calendar)
+    let intervals = TimelineActivity.confirmedIntervals(for: items, on: day, calendar: calendar)
+    #expect(WidgetSnapshot(diary: diary, now: day, calendar: calendar).activityIntervals == intervals)
+    return intervals
   }
 
   #expect(try rendered(nil, activeSeconds: 7200) == [full])
@@ -171,7 +178,7 @@ func compactActivityStripFallsBackOnlyForMissingIntervals(draft: Bool) throws {
   let calendar = try stripCalendar("America/Santiago")
   let dayStart = try stripDate("2026-09-06T04:00:00Z")
   let dayEnd = try stripDate("2026-09-07T03:00:00Z")
-  let selection = try stripSelection(
+  let diary = try stripDiary(
     draft: false, activeIntervals: [
       ["start": "2026-09-06T03:59:59.9Z", "end": "2026-09-06T01:00:00.123456-03:00"],
       ["start": "2026-09-07T02:59:59.75Z", "end": "2026-09-07T00:00:00.5-03:00"],
@@ -180,7 +187,7 @@ func compactActivityStripFallsBackOnlyForMissingIntervals(draft: Bool) throws {
     activeSeconds: 1, dayKey: "2026-09-06",
     start: "2026-09-06T04:00:00Z", end: "2026-09-07T02:59:59Z"
   )
-  let items = try #require(selection.reviewedItems)
+  let items = try #require(TimelineDaySelection(diary: diary, isToday: false).reviewedItems)
   let rendered = TimelineActivity.confirmedIntervals(for: items, on: dayStart, calendar: calendar)
   #expect(rendered == [
     DateInterval(start: dayStart, end: dayStart.addingTimeInterval(0.123456)),
@@ -198,10 +205,10 @@ private func stripDate(_ value: String) throws -> Date {
   try #require(ISO8601DateFormatter().date(from: value))
 }
 
-private func stripSelection(
+private func stripDiary(
   draft: Bool, activeIntervals: Any?, activeSeconds: Int = 1200, dayKey: String = "2026-12-02",
   start: String = "2026-12-02T09:00:00+08:00", end: String = "2026-12-02T11:00:00+08:00"
-) throws -> TimelineDaySelection {
+) throws -> DayDiary {
   var item: [String: Any] = [
     "id": "lighthouse", "title": "Lighthouse log", "t_start": start, "t_end": end,
     "active_seconds": activeSeconds, "sources": ["manual.note"], "record_ids": ["note-1"],
@@ -210,6 +217,5 @@ private func stripSelection(
   ]
   item["active_intervals"] = activeIntervals
   let wire: [String: Any] = draft ? ["date": dayKey, "drafts": [item]] : ["date": dayKey, "detail": ["items": [item]]]
-  let diary = try HubJSON.decoder().decode(DayDiary.self, from: JSONSerialization.data(withJSONObject: wire))
-  return TimelineDaySelection(diary: diary, isToday: draft)
+  return try HubJSON.decoder().decode(DayDiary.self, from: JSONSerialization.data(withJSONObject: wire))
 }

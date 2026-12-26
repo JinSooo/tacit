@@ -49,6 +49,7 @@ enum FirstAgentRead {
 /// The date, summary and activity strip provide the anchor even before the notice exists.
 struct FirstAgentReadLine<Header: View>: View {
   @Environment(ViewerStore.self) private var store
+  @Environment(\.shortReadingWindow) private var shortWindow
   let day: Date
   let showingToday: Bool
   /// 页首那一行此刻让给准备清单或待确认：先不出，让开了再出。
@@ -78,7 +79,7 @@ struct FirstAgentReadLine<Header: View>: View {
                           windowVisible: store.momentWindowVisible, anchorInViewport: anchorInViewport, yields: yields)
     let countsAsSeen = onToday && trigger.windowVisible && rowInViewport && presentation != nil
     VStack(alignment: .leading, spacing: 16) {
-      VStack(alignment: .leading, spacing: 16, content: header)
+      VStack(alignment: .leading, spacing: shortWindow ? 8 : 12, content: header)
         .overlay(alignment: .bottom) {
           Color.clear.frame(height: 1).allowsHitTesting(false)
             .onMomentViewportChange { anchorInViewport = $0; update(currentTrigger(anchor: $0)) }
@@ -140,7 +141,7 @@ struct FirstAgentReadLine<Header: View>: View {
   private func line(_ presentation: Presentation) -> some View {
     let read = presentation.read
     return HStack(alignment: .center, spacing: 8) {
-      EnsoMark(size: 30, duration: presentation.writesInk ? Motion.firstReadInkDuration : nil, delay: Motion.firstReadInkDelay)
+      EnsoMark(size: 24, duration: presentation.writesInk ? Motion.firstReadInkDuration : nil, delay: Motion.firstReadInkDelay)
       VStack(alignment: .leading, spacing: 4) {
         Text(L10n.firstAgentRead(AgentTools.auditTool(id: read.tool).label))
           .font(.system(size: TextSize.body, weight: .medium))

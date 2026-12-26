@@ -135,13 +135,15 @@ private func format(_ rate: Double, _ channels: UInt32, planar: Bool = false, in
 }
 
 @Test func pcmResamplingSupportsDeviceRatesAcrossChunks() throws {
-  for rate in [16000.0, 48000.0] {
+  for rate in [8000.0, 16000.0, 24000.0, 44100.0, 48000.0] {
     let converter = try PCMResampler(rate: rate)
     var output: [Float] = []
     for _ in 0..<20 {
       output += try converter.convert([Float](repeating: 0.25, count: Int(rate / 10)))
     }
-    #expect(abs(output.count - 32000) < 1024)
+    output += try converter.finish()
+    #expect(output.count == 32000)
+    #expect(try converter.finish().isEmpty)
     #expect(output.allSatisfy { $0.isFinite })
     #expect(abs((output.dropFirst(512).reduce(0, +) / Float(output.count - 512)) - 0.25) < 0.01)
   }

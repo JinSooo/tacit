@@ -35,7 +35,13 @@ export interface RecoverableRecording extends RecoverySelection { end: string; r
 export interface PendingMeeting {
   id: string; start: string; end: string | null; phase: "recording" | "pending" | "retry" | "failed";
 }
-export interface RecoveryDay { scope: string; recordings: RecoverableRecording[]; meetings?: PendingMeeting[] }
+export interface ExpiringRecording { recording: RecoverableRecording; deadline: number }
+export interface RecoveryDay {
+  scope: string;
+  recordings: RecoverableRecording[];
+  meetings?: PendingMeeting[];
+  expiring?: ExpiringRecording[];
+}
 export interface LocalSpace { bytes: number; freedBytes: number; incomplete: boolean; selection?: AudioSelection }
 export type HistoryBackupKeyFormat = "database" | "sealed";
 export type HistoryBackupVerification = { status: "ok"; count: number; first: string | null; last: string | null }
@@ -51,6 +57,13 @@ export type IncrementalBackupState = {
   path: string; last?: { created_at: string; records: number; media?: BackupMedia }; error?: string;
 };
 export type BackupPoint = { id: string | null; created_at: string; sealed: boolean };
+export type BackupRecovery = {
+  key_verified: boolean;
+  database: { records: number; first: string | null; last: string | null };
+  deletions: "matched" | "none" | "unknown";
+  media_check: "verified" | "index_only" | "none" | "failed";
+  media?: BackupMedia;
+};
 export type BackupSpace = {
   points: number; keep: number; used_bytes: number; estimated_bytes: number | null;
   removable_points: number; reclaimable_bytes: number; plan: string | null;
@@ -273,6 +286,7 @@ export const api = {
   saveIncrementalBackup: (parent?: string, cloud?: CloudBackup) =>
     command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null, cloud: cloud ?? null }),
   listBackupPoints: (folder?: string, cloud?: CloudBackup) => command<BackupPoint[]>("settings_list_backup_points", { folder: folder ?? null, cloud: cloud ?? null }),
+  verifyBackupRecovery: (request: BackupSelection) => command<BackupRecovery>("settings_verify_backup_recovery", { request }),
   extractBackupMedia: (request: BackupSelection & { output: string }) =>
     command<BackupMedia & { folder: string }>("settings_restore_local_backup", { request }),
   restoreLocalBackup: (request: BackupSelection) =>
@@ -390,9 +404,18 @@ export const api = {
   // The remote wire budget can omit a large body, so keep it optional.
   recordSources: async (bounds: { from: string; to: string }) => (await hubRequest<{ sources: string[] }>("/v1/records/sources", { query: bounds })).sources,
   ask: (body: AskInput, signal?: AbortSignal) => hubRequest<AskReply>("/v1/ask", { method: "POST", body, signal }),
-  searchRecords: (q: string, cursor?: string | null, filters?: { from?: string; to?: string; source?: string }) => hubRequest<RecordPage<SearchHit>>("/v1/records", {
-    query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(native && { sync_search: "1" }), ...(cursor ? { cursor } : {}) },
-  }),
+  searchRecords: async (q: string, cursor?: string | null, filters?: { from?: string; to?: string; source?: string }, preferLive = false) => {
+    const read = (previews: boolean) => hubRequest<RecordPage<SearchHit>>("/v1/records", {
+      query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(native && previews && { sync_search: "1" }), ...(cursor ? { cursor } : {}) },
+    });
+    // A matching sync preview short-circuits the native search. An explicit recheck
+    // must reach the service first, but can still read fresh copies if it is offline.
+    if (native && preferLive && !cursor?.startsWith("offline.")) {
+      const page = await read(false);
+      if (!page.offline || cursor) return page;
+    }
+    return read(true);
+  },
   chatRecordCandidates: (query: { from: string; to: string; source: string }) =>
     hubRequest<RecordPage<RecordSummary>>("/v1/records", { query: { ...query, limit: "500" } }),
   panelRecords: (from?: string) => hubRequest<RecordPage<HistoryRecord>>("/v1/records", {

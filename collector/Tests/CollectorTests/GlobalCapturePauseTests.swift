@@ -14,7 +14,7 @@ import Testing
     let cases: [Sample]
   }
 
-  @Test func builtInHistoryReadersReceiveTheSharedPauseIntervalsAfterExpiryAndEarlyResume() async throws {
+  @Test func trustedRunnersReceiveTheSharedPauseIntervalsAfterExpiryAndEarlyResume() async throws {
     let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
       .deletingLastPathComponent().deletingLastPathComponent()
     let fixture = try JSONDecoder().decode(Fixture.self,
@@ -27,7 +27,7 @@ import Testing
       try? FileManager.default.removeItem(at: root)
     }
     let config = Config(dataDir: root, repo: root.path, bun: root.appendingPathComponent("plugin-probe").path)
-    let sources = ["browser", "agent-sessions", "ext-synthetic"]
+    let sources = ["browser", "agent-sessions", "ext-synthetic", "ext-other"]
     func at(_ milliseconds: Int64) -> Date { Date(timeIntervalSince1970: Double(milliseconds) / 1000) }
     try #require(fixture.intervals.count == 4)
     let firstStart = fixture.intervals[0], firstEnd = fixture.intervals[1]
@@ -41,6 +41,14 @@ import Testing
     }
     var sessions = SessionCapture(preferences: settings)
     sessions.set("claude_code.session", enabled: false, preferences: settings, now: now)
+    let toggles = SourceToggles(store: settings)
+    settings.set(false, forKey: "source.ext-other.enabled") // An older install has no dated transitions.
+    toggles.setEnabled("ext-other", true, now: now)
+    for i in fixture.intervals.indices {
+      let on = !i.isMultiple(of: 2)
+      toggles.setEnabled("ext-synthetic", on, now: at(fixture.intervals[i]))
+      toggles.setEnabled("ext-synthetic", on, now: at(fixture.intervals[i] + 1000))
+    }
     var app = try launch()
     app.pause(until: now.addingTimeInterval(1800))
     #expect(await app.answer(.pauseHour) == .done)
@@ -49,7 +57,7 @@ import Testing
     #expect(app.paused)
     #expect(!app.pausedByCommand)
     #expect(await app.answer(.resume) == .refused)
-    #expect(await run(app.plugins, ["browser", "agent-sessions"]).isEmpty)
+    #expect(await run(app.plugins, sources).isEmpty)
     #expect(GlobalCapturePause(preferences: settings, now: now).intervals == [firstStart, firstEnd])
 
     // Restore after the deadline, as after quitting or sleeping. The history ends at the deadline.
@@ -76,12 +84,16 @@ import Testing
         #expect(results[name]?.ok == true)
         let probe = try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8)
           .split(separator: "\n", omittingEmptySubsequences: false)
-        try #require(probe.count >= 3)
+        try #require(probe.count >= 4)
         let pauseJSON = probe[0]
         #expect(probe[2].contains("--since") == (since != nil))
-        if name == "ext-synthetic" {
-          #expect(pauseJSON.isEmpty)
-          continue
+        if name.hasPrefix("ext-") {
+          #expect(probe[2].contains("plugin-run \(name) "))
+          #expect(probe[1].isEmpty)
+          let disabled = try JSONDecoder().decode([Int64].self, from: Data(probe[3].utf8))
+          #expect(disabled == (name == "ext-synthetic" ? fixture.intervals : []))
+        } else {
+          #expect(probe[3].isEmpty)
         }
         let actual = try JSONDecoder().decode([Int64].self, from: Data(pauseJSON.utf8))
         #expect(actual == fixture.intervals)
@@ -121,7 +133,7 @@ import Testing
     #expect(settings.object(forKey: "capture.pausedUntil") == nil)
   }
 
-  @Test func oldDeadlineRetainsOwnershipAndUnreadableHistoryBlocksBothReaders() async throws {
+  @Test func oldDeadlineRetainsOwnershipAndUnreadableHistoryBlocksHistoryReaders() async throws {
     let now = Date(timeIntervalSince1970: 100)
     let deadline = now.addingTimeInterval(3600)
     let settings = MemorySettings(["capture.pausedUntil": deadline, "capture.pausedByCommand": true])
@@ -141,12 +153,128 @@ import Testing
     defer { try? FileManager.default.removeItem(at: root) }
     let config = Config(dataDir: root, repo: root.path, bun: root.appendingPathComponent("plugin-probe").path)
     let scheduler = PluginScheduler(config: config, settings: settings, globalPause: reopened)
-    let readers = ["browser", "agent-sessions"]
+    let readers = ["browser", "agent-sessions", "ext-synthetic"]
     for name in readers { scheduler.setActive(name, true) }
     let results = await run(scheduler, readers)
     for name in readers {
       #expect(results[name]?.ok == false)
       #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent(name).path))
+    }
+  }
+
+  @Test func extensionHistoryMustMatchTheSavedSwitchBeforeAnyChange() throws {
+    let id = "ext-orchard", key = "source.\(id).pauses", flag = "source.\(id).enabled"
+    let now = Date(timeIntervalSince1970: 400)
+    let valid = MemorySettings([flag: false, key: [Int64(100_000), 200_000, 300_000]])
+    SourceToggles(store: valid).setEnabled(id, true, now: Date(timeIntervalSince1970: 250))
+    #expect(!SourceToggles(store: valid).isEnabled(id))
+    #expect(try SourceToggles(store: valid).extensionPauses(id) == [100_000, 200_000, 300_000])
+    SourceToggles(store: valid).setEnabled(id, true, now: now)
+    #expect(try SourceToggles(store: valid).extensionPauses(id) == [100_000, 200_000, 300_000, 400_000])
+    SourceToggles(store: valid).setEnabled(id, false, now: Date(timeIntervalSince1970: 250))
+    #expect(!SourceToggles(store: valid).isEnabled(id))
+    #expect(valid.object(forKey: key) as? [Int64] == [100_000, 200_000, 300_000, 400_000, 250_000])
+    #expect(throws: CocoaError.self) { try SourceToggles(store: valid).extensionPauses(id) }
+
+    // Exercise plist decoding too. Foundation can bridge [false, true] and [0.0, 1.0] to [Int64].
+    let invalid: [(Any?, Any)] = [
+      (false, [100_000, 200_000]), (false, [Int64]()), (true, [100]), (true, [false, true]),
+      (true, [0.0, 1.0]), (true, [1, 1]), (true, [-1, 1]), (false, [100, 200, 150]),
+      (true, [0, 9_007_199_254_740_992]), (true, "bad"), (1, [100, 200]), (nil, [100]),
+    ]
+    for (enabled, history) in invalid {
+      let bytes = try PropertyListSerialization.data(fromPropertyList: history, format: .binary, options: 0)
+      let store = MemorySettings([key: try PropertyListSerialization.propertyList(from: bytes, format: nil)])
+      store.set(enabled, forKey: flag)
+      for on in [true, false, false, true] {
+        let toggles = SourceToggles(store: store)
+        toggles.setEnabled(id, on, now: now)
+        #expect(!toggles.isEnabled(id))
+        #expect(throws: CocoaError.self) { try toggles.extensionPauses(id) }
+      }
+      let raw = try #require(store.object(forKey: key))
+      #expect(try PropertyListSerialization.data(fromPropertyList: raw, format: .binary, options: 0) == bytes)
+      #expect(store.object(forKey: flag) as? NSNumber == enabled as? NSNumber)
+    }
+  }
+
+  @Test func onlySuccessfulUninstallClearsTheRemovedExtensionsHistory() async throws {
+    let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let bun = try #require([
+      ProcessInfo.processInfo.environment["BUN_PATH"],
+      FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".bun/bin/bun").path,
+      "/opt/homebrew/bin/bun", "/usr/local/bin/bun",
+    ].compactMap { $0 }.first { FileManager.default.isExecutableFile(atPath: $0) })
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let folder = root.appendingPathComponent("fixture"), data = root.appendingPathComponent("data")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = "ext-orchard", key = "source.\(id).pauses"
+    let settings = MemorySettings(["capture.pauseHistory": ["completed": [Int64(10), 20]],
+                                   "source.ext-other.enabled": true, "source.ext-other.pauses": [Int64(30), 40]])
+    let config = Config(dataDir: data, fixedPort: "0", repo: repository.path, bun: bun)
+    let app = AppDelegate(config: config, settings: settings)
+    func install(_ version: String, updating: Bool = false) async throws {
+      try Data("""
+        {"schema":1,"id":"\(id)","name":"Orchard \(version)","version":"\(version)","description":"Synthetic",
+         "entry":"main.js","permissions":[],"config":[]}
+        """.utf8).write(to: folder.appendingPathComponent("plugin.json"))
+      try Data().write(to: folder.appendingPathComponent("main.js"))
+      let result = try await app.pluginCommand(.init(action: "prepare", source: folder.path, id: updating ? id : nil))
+      let preview = try #require(result.preview)
+      let installed = try await app.pluginCommand(.init(action: "install", id: id, ticket: preview.ticket))
+      try #require(installed.plugin?.manifest.version == version)
+    }
+    try await install("1")
+    #expect(!app.enabled(id))
+    #expect(try app.toggles.extensionPauses(id).count == 1)
+    let history: [Int64] = [100, 200, 300]
+    settings.set(history, forKey: key)
+    let configured = try await app.pluginCommand(.init(action: "configure", id: id, values: [:]))
+    #expect(configured.error == nil)
+    #expect(try app.toggles.extensionPauses(id) == history)
+    try await install("2", updating: true) // Name change unregisters the old source.
+    #expect(try app.toggles.extensionPauses(id) == history)
+    // No token in the isolated directory, so deleting records fails before any request.
+    let failed = try await app.pluginCommand(.init(action: "uninstall", id: id, deleteRecords: true))
+    #expect(failed.error != nil)
+    #expect(try app.toggles.extensionPauses(id) == history)
+    let removed = try await app.pluginCommand(.init(action: "uninstall", id: id, deleteRecords: false))
+    #expect(removed.error == nil)
+    #expect(app.sources.source(id) == nil)
+    #expect(settings.object(forKey: key) == nil)
+    try await install("3")
+    let restored = SourceToggles(store: settings)
+    #expect(!restored.isEnabled(id))
+    let fresh = try restored.extensionPauses(id)
+    #expect(fresh.count == 1 && fresh[0] > 300)
+    #expect(try restored.extensionPauses("ext-other") == [30, 40])
+    #expect(GlobalCapturePause(preferences: settings, now: Date()).intervals == [10, 20])
+  }
+
+  @Test func stoppedAndUnreadableExtensionHistoriesCannotLaunchOrAffectOtherPlugins() async throws {
+    let root = try makeProbe()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let settings = MemorySettings(["source.ext-bad.pauses": "unreadable",
+      "source.ext-truncated.enabled": false, "source.ext-truncated.pauses": [Int64(100), Int64(200)],
+      "source.ext-bool.enabled": true, "source.ext-bool.pauses": [NSNumber(value: false), NSNumber(value: true)]])
+    let toggles = SourceToggles(store: settings)
+    toggles.setEnabled("ext-bad", true)
+    toggles.setEnabled("ext-truncated", true, now: Date(timeIntervalSince1970: 400))
+    toggles.setEnabled("ext-off", false)
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    toggles.setEnabled("ext-ok", false, now: now)
+    toggles.setEnabled("ext-ok", true, now: now)
+    let config = Config(dataDir: root, repo: root.path, bun: root.appendingPathComponent("plugin-probe").path)
+    let scheduler = PluginScheduler(config: config, settings: settings)
+    let names = ["ext-bad", "ext-off", "ext-truncated", "ext-bool", "ext-ok", "browser", "agent-sessions"]
+    for name in names { scheduler.setActive(name, true) }
+    let result = await run(scheduler, names, since: PluginImport.allHistorySince)
+    for name in names {
+      let allowed = ["ext-ok", "browser", "agent-sessions"].contains(name)
+      #expect(result[name]?.ok == allowed)
+      #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent(name).path) == allowed)
     }
   }
 
@@ -178,7 +306,7 @@ import Testing
     // Record the actual child process environment and never read a real plugin's files.
     try Data("""
       #!/bin/sh
-      printf '%s\\n%s\\n%s\\n' "${RA_CAPTURE_PAUSES-}" "${RA_SESSION_PAUSES-}" "$*" > "$RA_DATA_DIR/$3"
+      printf '%s\\n%s\\n%s\\n%s\\n' "${RA_CAPTURE_PAUSES-}" "${RA_SESSION_PAUSES-}" "$*" "${RA_EXTENSION_PAUSES-}" > "$RA_DATA_DIR/$3"
       printf '%s\\n' '{"accepted":0}'
       """.utf8).write(to: probe)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: probe.path)

@@ -54,25 +54,21 @@ struct TimelineFoldedRow: View {
       .multilineTextAlignment(.leading)
       .padding(.horizontal, TimelineReadingLayout.edge)
       .padding(.vertical, Self.rowPadding)
-      .background(selected ? accent.opacity(0.13) : hovering ? Palette.fill.opacity(0.7) : .clear,
-                  in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+      .background { ReadingRowBackground(selected: selected, hovering: hovering) }
       .contentShape(Rectangle())
     }
     .buttonStyle(TimelineRowStyle())
     .hoverState($hovering)
     // 不另包一层辅助功能元素：那样会丢掉按钮的“按下”动作，旁白展不开这一行。
-    .accessibilityValue(open ? L10n.expanded : L10n.collapsed)
+    .accessibilityValue(TimelineRowStyle.status(draft: draft, expanded: open))
     .accessibilityAddTraits(selected ? .isSelected : [])
-    .background(alignment: .leading) {
-      Rectangle().fill(Palette.hairline).frame(width: 1)
-        .offset(x: TimelineReadingLayout.axis(readingScale))
-        .accessibilityHidden(true).allowsHitTesting(false)
-    }
     .overlay(alignment: .topLeading) {
-      InkDot(isDraft: draft, color: Palette.muted, accent: accent, moment: nil)
-        .scaleEffect(readingScale)
-        .offset(x: TimelineReadingLayout.axis(readingScale) - (InkDot.diameter - 1) / 2,
-                y: Self.rowPadding + TextSize.scaled(9.5, readingScale) - InkDot.diameter / 2)
+      if draft {
+        InkDot(accent: accent, moment: nil)
+          .scaleEffect(readingScale)
+          .offset(x: TimelineReadingLayout.markerCenter(readingScale) - InkDot.diameter / 2,
+                  y: Self.rowPadding + TextSize.scaled(9.5, readingScale) - InkDot.diameter / 2)
+      }
     }
   }
 }

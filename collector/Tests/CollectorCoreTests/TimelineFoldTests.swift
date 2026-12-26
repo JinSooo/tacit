@@ -71,6 +71,19 @@ final class TimelineFoldTests: XCTestCase {
     }
   }
 
+  func testUnrelatedThreadsDoNotRevisitEveryEarlierSegment() throws {
+    let time = "2026-05-10T12:00:00+08:00"
+    let items = try (0..<400).map { n in
+      try item(["id": "s\(n)", "title": "校对", "description": "", "t_start": time, "t_end": time,
+                "thread_id": "thread\(n)", "sources": ["codex.session"]])
+    }
+    let day = DateInterval(start: try XCTUnwrap(items.first?.start), duration: 86400)
+    var reads = 0
+    let groups = TimelineReadingGroup.groups(items, in: day) { reads += 1; return $0 }
+    XCTAssertEqual(groups.count, items.count)
+    XCTAssertLessThanOrEqual(reads, 4 * items.count)
+  }
+
   func testRowsMatchSharedFixture() throws {
     for sample in try load() {
       let items = try sample.segments.map(item)

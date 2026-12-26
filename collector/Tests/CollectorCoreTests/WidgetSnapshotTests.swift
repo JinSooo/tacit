@@ -67,6 +67,27 @@ final class WidgetSnapshotTests: XCTestCase {
     XCTAssertEqual(snapshot, WidgetSnapshot(day: "2026-01-15"))
   }
 
+  func testOldWidgetKeepsRowsWithoutAssumingContinuousActivity() throws {
+    let data = Data("""
+      {"day":"2026-01-15","segments":[{"start":0,"end":7200,"title":"花期","description":"记录花期。"}]}
+      """.utf8)
+    let old = try JSONDecoder().decode(WidgetSnapshot.self, from: data)
+    XCTAssertEqual(old.segments.map(\.title), ["花期"])
+    XCTAssertTrue(old.activityIntervals.isEmpty)
+  }
+
+  func testDraftExpiryAlsoRemovesItsActivityMarks() throws {
+    let now = try XCTUnwrap(ViewerTime.parse("2026-01-15T13:00:00+09:00"))
+    let earlier = DateInterval(start: now.addingTimeInterval(-600), duration: 120)
+    let draft = DateInterval(start: now.addingTimeInterval(-180), duration: 60)
+    let snapshot = WidgetSnapshot(day: "2026-01-15", segments: [
+      .init(start: draft.start, end: now, title: "移栽", description: "", expiresAt: now, activeIntervals: [draft]),
+      .init(start: earlier.start, end: earlier.end, title: "浇水", description: "", activeIntervals: [earlier]),
+    ])
+    XCTAssertEqual(snapshot.removingExpiredDrafts(at: now.addingTimeInterval(-1)).activityIntervals, [draft, earlier])
+    XCTAssertEqual(snapshot.removingExpiredDrafts(at: now).activityIntervals, [earlier])
+  }
+
   func testSnapshotIncludesTodaysPublicDraftsWithOrWithoutReview() throws {
     let now = try XCTUnwrap(ViewerTime.parse("2026-01-15T13:00:00+09:00"))
     let draft: [String: Any] = [

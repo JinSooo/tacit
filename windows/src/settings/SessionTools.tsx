@@ -67,8 +67,8 @@ export function SessionTools({ snapshot, busy, run }: { snapshot: StatusSnapshot
       const last = dateTime(health?.session_last_received?.[tool.source], lang);
       const warning = !recording || !state?.enabled ? undefined
         : scan === "no_transcript" ? l("本机没有可读取的对话正文", "No readable local transcript")
-        : scan === "unrecognized" ? l("无法识别最近的会话格式", "Recent session format not recognized")
-        : scan === "unavailable" ? l("暂时无法读取会话", "Sessions temporarily unavailable")
+        : scan === "unrecognized" ? l("无法识别最近的会话格式，请检查 Tacit 更新", "Recent session format not recognized. Check for Tacit updates.")
+        : scan === "unavailable" ? l("暂时无法读取会话，稍后点“运行”重试", "Sessions temporarily unavailable. Choose Run to retry.")
         : quiet && scan !== "waiting" ? l(`近 24 小时内，使用约 ${quiet} 未记到对话`, `No chats recorded during ${quiet} of use in the past 24 hours`)
         : undefined;
       const status = last ? l(`最近记录 ${last}`, `Last recorded ${last}`)

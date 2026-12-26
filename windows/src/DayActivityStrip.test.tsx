@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { act } from "react";
 import type { TimelineItem } from "./backendTypes";
 import { DayActivityStrip } from "./DayActivityStrip";
 import { installDom, removeDom, render } from "./testing";
@@ -26,6 +27,25 @@ test("simple activity strip merges overlaps and leaves gaps, sparse spans and ev
     expect(bars.map(bar => bar.title)).toEqual(["09:00–09:40", "14:00–14:20"]);
     expect(parseFloat(bars[0].style.width)).toBeCloseTo(12.5);
     expect(parseFloat(bars[1].style.left)).toBeCloseTo(93.75);
+  } finally { await view.unmount(); }
+});
+
+test("a brief visit keeps its true width and the same cuts when input order changes", async () => {
+  const early = { ...item("quiet", "08:00:00", "08:00:20", 20), quiet: true };
+  const late = item("writing", "17:50:00", "18:00:00", 600);
+  const strip = (items: TimelineItem[]) => <DayActivityStrip day={day} lang="zh" items={items} />;
+  const view = await render(strip([early, late]));
+  try {
+    const marks = () => [...view.container.querySelectorAll("b path")].map(path => path.getAttribute("d"));
+    const short = view.container.querySelector<HTMLElement>("b[data-light=true]")!;
+    expect(parseFloat(short.style.width)).toBeCloseTo(100 * 20 / 36_000, 5);
+    expect(short.querySelector("path")?.getAttribute("d")).toMatch(/^M[\d.]+ \d+V\d+$/);
+    expect(view.container.querySelector("figure")?.getAttribute("aria-label")).toContain("08:00 至 08:00、17:50 至 18:00");
+    const before = marks();
+    await act(async () => view.rerender(strip([late, early])));
+    expect(marks()).toEqual(before);
+    await act(async () => view.rerender(strip([item("instant", "12:00:00", "12:00:00", 0)])));
+    expect(view.container.querySelector("figure")).toBeNull();
   } finally { await view.unmount(); }
 });
 
