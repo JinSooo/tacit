@@ -50,8 +50,8 @@ struct TimelineSegmentRow: View {
   @State private var polish: Polish?
 
   private var rowPadding: CGFloat { shortWindow ? 12 : 16 }
-  /// 淡显的零碎段和规则生成的专注块都退到背景里，仍可点开原始记录。
-  private var fade: Double { dim ? 0.6 : item.isFocus ? 0.8 : 1 }
+  /// 零碎段和专注块只降低标题和正文的层级，出处保留完整的次要文字色。
+  private var subdued: Bool { dim || item.isFocus }
 
   private struct Copy: Equatable {
     let day: Date
@@ -119,7 +119,6 @@ struct TimelineSegmentRow: View {
           }
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
-          .opacity(fade)
         }
         .multilineTextAlignment(.leading)
         .padding(.horizontal, TimelineReadingLayout.edge)
@@ -189,7 +188,7 @@ struct TimelineSegmentRow: View {
 
   private func title(_ copy: Copy) -> some View {
     marked(copy.title).font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: copy.isDraft || item.isFocus ? .regular : .medium))
-      .foregroundStyle(item.isFocus ? Palette.muted : Palette.ink).fixedSize(horizontal: false, vertical: true)
+      .foregroundStyle(subdued ? Palette.readingBody : Palette.ink).fixedSize(horizontal: false, vertical: true)
       .contentTransition(.interpolate)
       .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -198,7 +197,7 @@ struct TimelineSegmentRow: View {
     if copy.description.isEmpty {
       Color.clear.frame(height: 0)
     } else {
-      marked(copy.description).readingText()
+      marked(copy.description).readingText(subdued ? Palette.muted : Palette.readingBody)
         .lineLimit(compactPreview && !expanded ? 1 : nil)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 8)

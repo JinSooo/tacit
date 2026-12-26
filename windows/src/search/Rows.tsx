@@ -77,17 +77,18 @@ function Excerpts({ id, scope, records, lang, reveal, opening }: {
     ? all ? "收起" : `另有 ${count} 条匹配`
     : all ? "Show fewer" : `${count} more ${count === 1 ? "match" : "matches"}`;
   const Caret = all ? CaretDownIcon : CaretRightIcon;
+  const excerptId = (record: SearchRecord) => "search-excerpt-" + id + "-" + record.id;
   const excerpt = (record: SearchRecord) => <li key={record.id}>
-    <RecordRow record={record} lang={lang} id={"search-excerpt-" + id + "-" + record.id}
+    <RecordRow record={record} lang={lang} id={excerptId(record)}
       excerpt select={() => reveal(record)} busy={opening === record.id} />
   </li>;
   return <>
-    {records.slice(0, previewCount).map(excerpt)}
+    {(all ? records : records.slice(0, previewCount)).map(excerpt)}
     {count > 0 && <li><button type="button" id={"search-disclosure-" + id} className="search-disclosure"
+      data-search-resume={all ? undefined : excerptId(records[previewCount - 1])}
       data-search-choice data-search-announcement={label} aria-expanded={all} onClick={() => setAll(!all)}>
       <Caret aria-hidden size={13} />{label}
     </button></li>}
-    {all && records.slice(previewCount).map(excerpt)}
   </>;
 }
 

@@ -1262,8 +1262,7 @@ internal fun RecordedConversation(
                     Text(title, titleLayer, style = if (member) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
                         color = if (ownWords) tacitColors.muted else tacitColors.ink,
                         maxLines = if (summary == null) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
-                    if (text != null) Text(text, descriptionLayer, color = tacitColors.readingBody,
-                        style = readingStyle(text), maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (text != null) ReadingText(text, descriptionLayer, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
             scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }

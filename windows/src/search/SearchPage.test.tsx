@@ -83,7 +83,20 @@ async function registerSearchTests() {
       expect(selected()).toBe(more);
       await enter(field);
       expect(more.getAttribute("aria-expanded")).toBe("true");
+      const order = [...view.container.querySelectorAll(".activities .search-record, .activities .search-disclosure")]
+        .map(row => row === more ? "collapse" : row.id.split("-").at(-1));
+      expect(order).toEqual(grouped.expandedOrder);
       expect(visibleIDs()).toEqual([...grouped.preview, ...grouped.remaining, ...grouped.standalone]);
+      for (const id of grouped.remaining) {
+        await down();
+        expect(selected()?.id.endsWith("-" + id)).toBe(true);
+      }
+      await down();
+      expect(selected()).toBe(more);
+      await enter(field);
+      expect(more.getAttribute("aria-expanded")).toBe("false");
+      expect(selected()).toBe(more);
+      await enter(field);
       await down();
       expect(selected()?.id.endsWith("-" + grouped.remaining[0])).toBe(true);
       await click(more);

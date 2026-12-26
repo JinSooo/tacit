@@ -20,7 +20,7 @@ struct TimelineSearchBatchTests {
   @Test func groupedHitsKeepEveryOriginalWithinReach() throws {
     struct Example: Decodable {
       let query: String, days: [HubAPI.TimelineResult.Day], records: [HistoryRecord]
-      let preview: [String], remaining: [String], standalone: [String]
+      let preview: [String], remaining: [String], expandedOrder: [String], standalone: [String]
     }
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
       .appendingPathComponent("../../../schema/fixtures/desktop-search-groups.json")
@@ -41,6 +41,14 @@ struct TimelineSearchBatchTests {
       return nil
     }.first)
     let expanded = SearchResultRow.showingMatches(in: rows, expanded: [segment])
+    let order = expanded.compactMap { row -> String? in
+      switch row {
+      case .excerpt(let record, _, _): record.id
+      case .more: "collapse"
+      default: nil
+      }
+    }
+    #expect(order == sample.expandedOrder)
     let originals = expanded.compactMap { row -> String? in
       switch row {
       case .record(let record), .excerpt(let record, _, _): record.id

@@ -40,5 +40,6 @@
   ],
   "preview": ["first", "second", "third"],
   "remaining": ["fourth", "fifth"],
+  "expandedOrder": ["first", "second", "third", "fourth", "fifth", "collapse"],
   "standalone": ["reference", "aside"]
 }

@@ -286,7 +286,7 @@ internal fun TranscriptWords(
     onLocated: (() -> Unit)? = null,
 ) {
     if (matches.isEmpty()) {
-        Text(text, modifier, color = tacitColors.readingBody, style = readingStyle(text))
+        ReadingText(text, modifier)
         return
     }
     val mark = tacitColors.searchMark
@@ -297,7 +297,7 @@ internal fun TranscriptWords(
         }
     }
     if (onLocated == null) {
-        Text(annotated, modifier, color = tacitColors.readingBody, style = readingStyle(text))
+        ReadingText(annotated, modifier)
         return
     }
     val requester = remember { BringIntoViewRequester() }
@@ -314,8 +314,8 @@ internal fun TranscriptWords(
         requester.bringIntoView(line.copy(bottom = line.bottom + below))
         located.value()
     }
-    Text(
-        annotated, modifier.bringIntoViewRequester(requester), color = tacitColors.readingBody, style = readingStyle(text),
+    ReadingText(
+        annotated, modifier.bringIntoViewRequester(requester),
         onTextLayout = { layout: TextLayoutResult ->
             // A long turn can wrap far below its speaker label. Bring the line containing the phrase into view.
             val line = layout.getLineForOffset(matches.first().first)

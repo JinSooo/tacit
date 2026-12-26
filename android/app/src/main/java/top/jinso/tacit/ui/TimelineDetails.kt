@@ -233,8 +233,8 @@ internal fun ProjectedTimelineRow(
                     color = if (subdued) tacitColors.muted else tacitColors.ink,
                     fontWeight = if (subdued) FontWeight.Normal else null,
                     maxLines = if (quoted == null) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis)
-                if (!description.isNullOrBlank()) Text(description, descriptionLayer,
-                    color = if (subdued) tacitColors.muted else tacitColors.readingBody, style = readingStyle(description),
+                if (!description.isNullOrBlank()) ReadingText(description, descriptionLayer,
+                    color = if (subdued) tacitColors.muted else tacitColors.readingBody,
                     maxLines = if (member) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
             }
         }
@@ -278,8 +278,7 @@ internal fun TimelineActivityRow(
         Text(title, style = if (line.continued) readingTextStyle else MaterialTheme.typography.titleLarge,
             color = if (line.continued) tacitColors.muted else tacitColors.ink)
         if (!line.continued && !line.open && shared != null && shared.quotedTitle == null && shared.description.isNotBlank()) {
-            Text(shared.description, style = readingStyle(shared.description), color = tacitColors.readingBody,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            ReadingText(shared.description, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

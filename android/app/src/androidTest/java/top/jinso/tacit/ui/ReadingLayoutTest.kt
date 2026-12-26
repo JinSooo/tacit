@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.*
@@ -52,6 +53,59 @@ class ReadingLayoutTest {
         val results = mutableListOf<TextLayoutResult>()
         performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
         return results.single()
+    }
+
+    @Test fun shortParagraphsWrapAtAPauseWithoutMovingTheSearchHit() {
+        val summary = "先做省级地图包，下载前显示大小。城市级地图包留到下个版本。"
+        val line = "那张码头照片我想留整页，右边的雾里还能看见旧浮标。"
+        val english = "A short note on the proof copy for the new exhibition."
+        val hit = line.indexOf("右边")
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
+                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.ULTRAMARINE)) {
+                    Column(Modifier.safeDrawingPadding().width(368.dp)) {
+                        ReadingBody(summary)
+                        TranscriptWords(line, matches = listOf(hit until hit + 2))
+                        ReadingBody(english)
+                    }
+                }
+            }
+        }
+        val body = compose.onNodeWithText(summary).layout()
+        val transcript = compose.onNodeWithText(line).layout()
+        assertEquals(2, body.lineCount)
+        assertEquals(2, transcript.lineCount)
+        assertEquals(summary.indexOf("城市级"), body.getLineStart(1))
+        assertEquals(hit, transcript.getLineStart(1))
+        assertEquals(1, transcript.getLineForOffset(hit))
+        val spacing = with(body.layoutInput.density) { readingTextStyle.lineHeight.toPx() }
+        assertEquals(spacing, body.lastBaseline - body.firstBaseline, 1f)
+        assertEquals(spacing, transcript.lastBaseline - transcript.firstBaseline, 1f)
+        val words = transcript.layoutInput.text
+        assertEquals(line, words.text)
+        assertTrue(words.spanStyles.any { it.start == hit && it.end == hit + 2 })
+        val note = compose.onNodeWithText(english).layout()
+        assertEquals(2, note.lineCount)
+        assertEquals(0, note.getLineForOffset(english.indexOf("copy")))
+        assertEquals(1, note.getLineForOffset(english.indexOf("new")))
+    }
+
+    @Test fun aPauseMustNotAddALineOrHideTheEndOfAPreview() {
+        val preview = "请先校对，标题和页码都需要确认。"
+        val oneLine = "核对后，再印。"
+        val manual = "核对后，再印。\nOK"
+        narrow {
+            ReadingText(preview, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            ReadingBody(oneLine)
+            TranscriptWords(manual)
+        }
+        val body = compose.onNodeWithText(preview).layout()
+        assertEquals(2, body.lineCount)
+        assertTrue(body.getLineStart(1) > preview.indexOf('，') + 1)
+        assertFalse(body.isLineEllipsized(1))
+        assertEquals(preview.length, body.getLineEnd(1))
+        assertEquals(1, compose.onNodeWithText(oneLine).layout().lineCount)
+        assertEquals(manual.indexOf("OK"), compose.onNodeWithText(manual).layout().getLineStart(1))
     }
 
     @Test fun aSearchHitIsLegibleOverPlaybackInEachSavedAccent() {

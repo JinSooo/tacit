@@ -343,7 +343,7 @@ struct TimelineSearchPage: View {
     case .more(let key, let matches):
       let expanded = reading.revealedMatches.contains(key)
       SearchDisclosure(count: matches.count, expanded: expanded, selected: selected) {
-        toggleMatches(key)
+        toggleMatches(row)
       }
     case .record(let record):
       RecordRow(record: record, run: nil, selected: selected, expanded: false,
@@ -365,11 +365,20 @@ struct TimelineSearchPage: View {
     SearchResultRow.showingMatches(in: result.rows, expanded: reading.revealedMatches)
   }
 
-  private func toggleMatches(_ key: String) {
+  private func toggleMatches(_ row: SearchResultRow) {
+    guard case .more(let key, let matches) = row else { return }
     let reading = self.reading
-    if !reading.revealedMatches.insert(key).inserted {
-      reading.revealedMatches.remove(key)
-      if let picked, !choices.contains(picked) { self.picked = nil }
+    if reading.revealedMatches.remove(key) != nil {
+      if matches.contains(where: { $0.id == picked }) { picked = nil }
+    } else {
+      reading.revealedMatches.insert(key)
+      // 按钮移到了组尾。键盘留在预览末行，下一次按 ↓ 就是第一条新匹配。
+      if picked == row.id {
+        picked = result?.rows.last { row in
+          if case .excerpt(_, _, let segment) = row { return segment == key }
+          return false
+        }?.id
+      }
     }
   }
 
@@ -440,7 +449,7 @@ struct TimelineSearchPage: View {
     switch row {
     case .day: break
     case .segment(let item, _): Motion.animate { toggle(item) }
-    case .more(let key, _): toggleMatches(key)
+    case .more: toggleMatches(row)
     case .excerpt(let record, _, _), .record(let record):
       if openingRecord == nil { open(record, query: query, returnToHit: id) }
     }
@@ -791,7 +800,7 @@ enum SearchResultRow: Identifiable {
   static func showingMatches(in rows: [SearchResultRow], expanded: Set<String>) -> [SearchResultRow] {
     guard !expanded.isEmpty else { return rows }
     return rows.flatMap { row -> [SearchResultRow] in
-      if case .more(let key, let matches) = row, expanded.contains(key) { return [row] + matches }
+      if case .more(let key, let matches) = row, expanded.contains(key) { return matches + [row] }
       return [row]
     }
   }

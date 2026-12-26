@@ -384,8 +384,16 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
         </div>}
         {shown.length > 0 && <div className="search-days" data-stale={!!held} inert={!!held} aria-hidden={!!held}
           onClickCapture={event => {
+            if (!picked || !(event.target instanceof Element)) return;
+            const selected = event.target.closest<HTMLElement>("[data-keyboard-picked]");
             // Collapsing a group with the pointer can hide the keyboard's current result.
-            if (picked && event.target instanceof Element && !event.target.closest("[data-keyboard-picked]")) setPicked(undefined);
+            if (!selected) setPicked(undefined);
+            // The disclosure moves past the new hits. Down should still reach the first one.
+            else if (selected.dataset.searchResume) {
+              const lastPreview = document.getElementById(selected.dataset.searchResume);
+              setPicked(lastPreview?.id);
+              setAnnouncement(lastPreview?.dataset.searchAnnouncement ?? "");
+            }
           }}>
           {shown.map(([date, group]) => <ResultDay key={date} date={date} group={group} scope={searchInput} query={held?.query ?? submitted} lang={lang} projects={projects}
             expanded={expanded} setExpanded={setExpanded} reveal={record => void reveal(record)} opening={opening} open={open}

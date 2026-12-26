@@ -235,7 +235,7 @@ internal fun DetailInfo(source: String, start: Long, end: Long?, private: Boolea
 
 @Composable
 internal fun ReadingBody(body: String) {
-    SelectionContainer { Text(body, color = tacitColors.readingBody, style = readingStyle(body)) }
+    SelectionContainer { ReadingText(body) }
 }
 
 @Composable

@@ -54,9 +54,6 @@ private val body = caption.copy(fontSize = 16.sp, lineHeight = 24.sp)
 private val title = body.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium, lineBreak = LineBreak.Heading)
 private val heading = title.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
 internal val readingTextStyle = body.copy(lineHeight = 28.sp)
-private val shortTextStyle = readingTextStyle.copy(lineBreak = LineBreak.Heading)
-/** Avoid a single word on a line by itself in a short quotation. Long transcripts keep normal paragraph layout. */
-internal fun readingStyle(text: CharSequence) = if (text.length <= 80) shortTextStyle else readingTextStyle
 internal val dayTitleStyle = title.copy(fontFamily = FontFamily.Serif, fontSize = 32.sp, lineHeight = 40.sp)
 internal val dayOverviewStyle = title.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, lineHeight = 30.sp)
 internal val clockStyle = caption.copy(fontFamily = FontFamily.Serif, fontFeatureSettings = "lnum, tnum")
