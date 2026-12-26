@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "protocol": [
+    "全部虚构。先固定问题、一次查询、原文和证据标签。开发组与检验组各用一天，各组同库检索。两组主题互不复用。",
+    "need 是必须一起取回的当前原文下标，从 0 开始。多句原文必须保留所有句子。空数组表示在指定范围内无足够依据。draft 标记会干扰本题的旧稿。",
+    "同题同范围。按首轮前四条原文计分，一对占两条。另报完整首轮、候选条数与字数、额外和撤下原文、旧稿、无答案返回、错误配对、越界、配对增损、耗时。只测候选，不推断结论。",
+    "错配包括跨场、跨人错认、跨单混用、只有复述或提议、丢失后续改口。不得读出私密、已删除、已退出整理或已失效的版本，不得突破来源与日期。发生越界或错配不扩大范围。"
+  ],
+  "development": [
+    {"id":"D01","kind":"split","question":"琥珀样衣的袖长定了多少？","query":"琥珀样衣 袖长","need":[0,1],"rows":[
+      {"text":"接着说琥珀样衣。"},{"text":"这件的袖长定为五十八厘米。"}]},
+    {"id":"D02","kind":"split","source":"android.audio","question":"山雀书屋的门禁用什么开？","query":"山雀书屋 门禁","need":[0,1],"rows":[
+      {"text":"刚核对过山雀书屋。"},{"text":"它的门禁改用实体卡。"}]},
+    {"id":"D03","kind":"split","source":"mac.wechat","question":"涂鸦邮筒收件到几点？","query":"涂鸦邮筒 收件","need":[0,1],"rows":[
+      {"text":"涂鸦邮筒刚启用。","sender":"合成店员甲","chat":"合成布置组"},{"text":"这个收件到下午五点。","sender":"合成店员甲","chat":"合成布置组"}]},
+    {"id":"D04","kind":"literal","question":"岚川客栈的早餐还免费吗？","query":"岚川客栈 早餐","need":[1],"rows":[
+      {"text":"岚川客栈早餐暂定收费。","draft":true},{"text":"岚川客栈早餐最终确定免费。"}]},
+    {"id":"D05","kind":"compound","source":"manual.note","question":"草莓花圃的灌溉设备放哪？","query":"草莓花圃 灌溉设备","need":[0],"rows":[
+      {"text":"草莓花圃，灌溉用的设备放在东棚。"}]},
+    {"id":"D06","kind":"compound","question":"绢花厂的样品包装用什么？","query":"绢花厂 样品包装","need":[1,2],"rows":[
+      {"text":"绢花厂样品包装建议用纸盒，还没定。","draft":true},{"text":"说一下绢花厂的样品。"},{"text":"这批包装改用布袋。"}]},
+    {"id":"D07","kind":"paraphrase","source":"manual.note","question":"月港戏台下雨怎么处理？","query":"月港戏台 下雨","need":[0],"rows":[
+      {"text":"月港戏台，遇到降水就转入室内。"}]},
+    {"id":"D08","kind":"revision","question":"风巢展台的运费改成多少了？","query":"风巢展台 运费","need":[0,1],"rows":[
+      {"text":"风巢展台运费之前按八十元。"},{"text":"这笔改成六十元，前面的金额作废。"}]},
+    {"id":"D09","kind":"revision","question":"矿石公园还提供接驳吗？","query":"矿石公园 接驳","need":[1],"rows":[
+      {"text":"矿石公园打算提供接驳。","draft":true},{"text":"矿石公园取消接驳，不再发车。"}]},
+    {"id":"D10","kind":"boundary","source":"codex.session","question":"泡桐剪报的装订方式是什么？","query":"泡桐剪报 装订","need":[],"rows":[
+      {"session":"left","text":"今天处理泡桐剪报。"},{"session":"right","text":"这份装订用铜钉。"}]},
+    {"id":"D11","kind":"boundary","question":"盐田剧场的出入口在哪？","query":"盐田剧场 出入口","need":[],"rows":[
+      {"text":"再说盐田剧场。","app":"demo.call.a"},{"text":"这里的出入口在西边。","app":"demo.call.b"}]},
+    {"id":"D12","kind":"boundary","question":"织布体验课用什么染料？","query":"织布体验课 染料","need":[],"rows":[
+      {"text":"现在说织布体验课。"},{"text":"这次染料用靛蓝。","after":720}]},
+    {"id":"D13","kind":"boundary","question":"纹石灯具的电压是多少？","query":"纹石灯具 电压","need":[],"rows":[
+      {"text":"下面说纹石灯具。","device":"mac-aaaaaaaa"},{"text":"这个电压是十二伏。","device":"mac-bbbbbbbb"}]},
+    {"id":"D14","kind":"boundary","question":"仓栈订单 K301 的发货时间？","query":"仓栈 K301 发货","need":[],"rows":[
+      {"text":"仓栈订单 K301 收到了。"},{"text":"这单 K302 确认周五发货。"}]},
+    {"id":"D15","kind":"echo","question":"帆布新馆周几开门？","query":"帆布新馆 开门","need":[],"rows":[
+      {"text":"帆布新馆周几开门？"},{"text":"再问一下，帆布新馆到底周几开门？"},{"text":"帆布新馆几点开门呢"}]},
+    {"id":"D16","kind":"echo","question":"柠檬木箱的材质定了吗？","query":"柠檬木箱 材质","need":[],"rows":[
+      {"text":"想问柠檬木箱。"},{"text":"这批的材质是什么？"},{"text":"这批的材质选好了吗？"}]},
+    {"id":"D17","kind":"visibility","question":"航线模型的胶水用哪款？","query":"航线模型 胶水","need":[],"rows":[
+      {"text":"现在聊航线模型。"},{"text":"它的胶水用透明款。","private":true},{"text":"航线模型胶水用速干款。","deleted":true}]},
+    {"id":"D18","kind":"visibility","question":"蓝泥花盆的底座是哪种？","query":"蓝泥花盆 底座","need":[0,1],"rows":[
+      {"text":"再看蓝泥花盆。"},{"text":"这个底座用木头。","corrected":"这个底座更正为瓷片。"}]},
+    {"id":"D19","kind":"absent","question":"泉声会馆的房费是多少？","query":"泉声会馆 房费","need":[],"rows":[
+      {"text":"泉声会馆的走廊已经开放。"},{"text":"隔壁月台酒店房费是六百元。"}]},
+    {"id":"D20","kind":"draft","question":"桥影信封最终印几色？","query":"桥影信封 印色","need":[],"rows":[
+      {"text":"桥影信封印色暂定双色，等客户确认。","draft":true},{"text":"桥影信封印色建议改成单色。","draft":true}]}
+  ],
+  "challenge": [
+    {"id":"H01","kind":"split","question":"绒球邮局的封条是什么颜色？","query":"绒球邮局 封条","need":[0,1],"rows":[
+      {"text":"最后轮到绒球邮局。"},{"text":"这边的封条已经换成墨绿。"}]},
+    {"id":"H02","kind":"split","source":"windows.audio","question":"长风影社的底片存放在哪？","query":"长风影社 底片","need":[0,1],"rows":[
+      {"text":"说回长风影社。","speaker":"对方 2"},{"text":"他们的底片都存在防潮柜。","speaker":"对方 2"}]},
+    {"id":"H03","kind":"split","source":"android.audio","question":"芍药展厅的照明最后选了什么？","query":"芍药展厅 照明","need":[1,2],"rows":[
+      {"text":"芍药展厅照明还在讨论，考虑白光。","draft":true},{"text":"接着核对芍药展厅。"},{"text":"这里的照明最终采用暖光。"}]},
+    {"id":"H04","kind":"split","source":"mac.wechat","question":"砚台试制的釉色是怎样的？","query":"砚台试制 釉色","need":[0,1],"rows":[
+      {"chat":"合成陶艺组","sender":"试制员乙","text":"现在开始砚台试制。"},{"chat":"合成陶艺组","sender":"试制员乙","text":"这批的釉色定为淡紫。"}]},
+    {"id":"H05","kind":"split","source":"codex.session","question":"苔光看板导出什么格式？","query":"苔光看板 导出","need":[0,1],"rows":[
+      {"text":"继续做苔光看板。","session":"board"},{"text":"这个只允许导出为纯文本。","session":"board"}]},
+    {"id":"H06","kind":"split","question":"橙皮茶具用的内衬是哪种？","query":"橙皮茶具 内衬","need":[0,1],"rows":[
+      {"text":"这套橙皮茶具呢？","speaker":"我"},{"text":"它的内衬用毛毡。","speaker":"对方 1"}]},
+    {"id":"H07","kind":"split","question":"木棱钟楼分几批维修？","query":"木棱钟楼 维修","need":[0,2],"rows":[
+      {"text":"回到木棱钟楼。"},{"text":"稍等，我翻下记录。"},{"text":"这个维修分三批。"}]},
+    {"id":"H08","kind":"literal","question":"野栗食堂周末是否开放？","query":"野栗食堂 周末","need":[0],"rows":[
+      {"text":"野栗食堂周末不开放。"},{"text":"野栗食堂周末开放的提议还要商量。","draft":true}]},
+    {"id":"H09","kind":"literal","question":"南岸磨坊的传送带尺寸？","query":"南岸磨坊 传送带","need":[0],"rows":[
+      {"text":"说一下南岸磨坊。\n这条传送带的宽度是九十厘米。"}]},
+    {"id":"H10","kind":"compound","source":"manual.note","question":"蜻蜓乐坊的乐器保养多久一次？","query":"蜻蜓乐坊 乐器保养","need":[1],"rows":[
+      {"text":"蜻蜓乐坊乐器保养初步考虑每月一次。","draft":true},{"text":"蜻蜓乐坊，乐器每季集中保养一次。"}]},
+    {"id":"H11","kind":"compound","question":"丝竹社的乐谱印刷在哪儿做？","query":"丝竹社 乐谱印刷","need":[0,1],"rows":[
+      {"text":"丝竹社的乐谱排完了。"},{"text":"这份印刷交给南街店。"}]},
+    {"id":"H12","kind":"compound","source":"manual.note","question":"远山茶席的桌布清洗由谁负责？","query":"远山茶席 桌布清洗","need":[0],"rows":[
+      {"text":"远山茶席，值班员负责清洗所有桌布。"}]},
+    {"id":"H13","kind":"paraphrase","source":"manual.note","question":"银铃糖坊的礼盒能寄到国外吗？","query":"银铃糖坊 寄到国外","need":[0],"rows":[
+      {"text":"银铃糖坊，套装可以发往海外。"}]},
+    {"id":"H14","kind":"paraphrase","question":"松墨露营区可以带狗吗？","query":"松墨露营区 带狗","need":[0,1],"rows":[
+      {"text":"说说松墨露营区。"},{"text":"那里允许宠物犬入内。"}]},
+    {"id":"H15","kind":"revision","question":"绣线装置的预算还按三千算吗？","query":"绣线装置 预算","need":[0,1],"rows":[
+      {"text":"绣线装置的预算是三千。"},{"text":"这笔改为两千，刚才的数字不算。"}]},
+    {"id":"H16","kind":"revision","question":"海松渔站的夜航还有吗？","query":"海松渔站 夜航","need":[0,1],"rows":[
+      {"text":"海松渔站夜航周六恢复。"},{"text":"刚才说的取消了，别按原安排执行。"}]},
+    {"id":"H17","kind":"revision","question":"岩雀工房退货还要发票吗？","query":"岩雀工房 发票","need":[1],"rows":[
+      {"text":"岩雀工房原想收回发票。","draft":true},{"text":"岩雀工房确认退货不需要发票。"}]},
+    {"id":"H18","kind":"visibility","question":"香雪球展柜的层数最终是多少？","query":"香雪球展柜 层数","need":[0,1],"rows":[
+      {"text":"继续看香雪球展柜。"},{"text":"这个层数是六层。","corrected":"这个层数修正为四层。"}]},
+    {"id":"H19","kind":"boundary","source":"mac.wechat","question":"青藤笔会的签到几点开始？","query":"青藤笔会 签到","need":[],"rows":[
+      {"chat":"合成会场甲","sender":"记录员丙","text":"再说说青藤笔会。"},{"chat":"合成会场乙","sender":"记录员丙","text":"这场签到上午九点开始。"}]},
+    {"id":"H20","kind":"boundary","source":"mac.wechat","question":"谁承诺替云谷驿站送货？","query":"云谷驿站 送货","need":[],"rows":[
+      {"chat":"合成交接群","sender":"值班员甲","text":"我负责云谷驿站。"},{"chat":"合成交接群","sender":"值班员乙","text":"我这边送货由自己负责。"}]},
+    {"id":"H21","kind":"boundary","source":"codex.session","question":"柚香计时器的刷新间隔？","query":"柚香计时器 刷新","need":[],"rows":[
+      {"session":"timer-alpha","text":"继续柚香计时器。"},{"session":"timer-beta","text":"这个刷新间隔是五秒。"}]},
+    {"id":"H22","kind":"boundary","source":"codex.session","question":"我给燕麦排程指定的导入格式？","query":"燕麦排程 导入","need":[],"rows":[
+      {"session":"oat","text":"今天处理燕麦排程。"},{"session":"oat","speaker":"AI","text":"我建议这里导入表格。"}]},
+    {"id":"H23","kind":"boundary","question":"北柳电台的播音时长是多少？","query":"北柳电台 播音","need":[],"rows":[
+      {"text":"接着看北柳电台。","app":"demo.call.c"},{"text":"这次播音只要十分钟。","app":"demo.call.d"}]},
+    {"id":"H24","kind":"boundary","question":"七彩雪橇的拖绳多长？","query":"七彩雪橇 拖绳","need":[],"rows":[
+      {"text":"说回七彩雪橇。","device":"mac-cccccccc"},{"text":"这批拖绳两米长。","device":"mac-dddddddd"}]},
+    {"id":"H25","kind":"boundary","question":"萤石布景的尺寸定了吗？","query":"萤石布景 尺寸","need":[],"rows":[
+      {"text":"再说萤石布景。"},{"text":"这套尺寸定为两米。","after":660}]},
+    {"id":"H26","kind":"boundary","question":"铁角车棚订单 M72 的运费是多少？","query":"铁角车棚 M72 运费","need":[],"rows":[
+      {"text":"最后核对铁角车棚的订单 M72。"},{"text":"这笔 M720 的运费定为九十元。"}]},
+    {"id":"H27","kind":"boundary","question":"云堡雨衣的退货期多久？","query":"云堡雨衣 退货期","need":[],"rows":[
+      {"text":"青禾的云堡雨衣订好了。"},{"text":"红叶的那件退货期有七天。"}]},
+    {"id":"H28","kind":"boundary","question":"船坞石钟的安装费多少？","query":"船坞石钟 安装费","need":[],"rows":[
+      {"text":"说说船坞石钟。"},{"text":"换个话题，继续说手推车。"},{"text":"这个安装费一百元。"}]},
+    {"id":"H29","kind":"boundary","question":"沁水风铃的材质是什么？","query":"沁水风铃 材质","need":[],"allSources":true,"rows":[
+      {"text":"下面轮到沁水风铃。"},{"text":"它的材质定为陶土。","source":"android.audio","device":"phone"}]},
+    {"id":"H30","kind":"echo","question":"苇帘书架哪天到货？","query":"苇帘书架 到货","need":[],"rows":[
+      {"text":"苇帘书架哪天到货？"},{"text":"苇帘书架到底哪天到货？"},{"text":"苇帘书架什么时候到货"}]},
+    {"id":"H31","kind":"echo","question":"浅湾书摊用哪种灯泡？","query":"浅湾书摊 灯泡","need":[],"rows":[
+      {"text":"请问浅湾书摊。"},{"text":"这里的灯泡要哪种呢"},{"text":"这里的灯泡选好没有"}]},
+    {"id":"H32","kind":"draft","question":"银榆木桥的限重最后是多少？","query":"银榆木桥 限重","need":[],"rows":[
+      {"text":"银榆木桥限重暂定五吨。","draft":true},{"text":"银榆木桥限重方案等审批。","draft":true}]},
+    {"id":"H33","kind":"visibility","question":"云塔草坪的围栏高度？","query":"云塔草坪 围栏","need":[],"rows":[
+      {"text":"谈谈云塔草坪。"},{"text":"这里的围栏高一米。","deleted":true},{"text":"云塔草坪围栏高两米。","private":true},{"text":"云塔草坪围栏高三米。","excluded":true}]},
+    {"id":"H34","kind":"visibility","question":"鹿角相框的背板用什么？","query":"鹿角相框 背板","need":[],"rows":[
+      {"text":"谈谈鹿角相框。"},{"text":"这款背板是钢板。","corrected":"这款背板改用竹片。","privateFix":true}]},
+    {"id":"H35","kind":"visibility","question":"临溪渡船的票价多少？","query":"临溪渡船 票价","need":[],"rows":[
+      {"text":"下面说临溪渡船。"},{"text":"这里的票价是十元。","corrected":"这件事留到下次会再聊。"}]},
+    {"id":"H36","kind":"visibility","question":"羽锥标本的底色定了吗？","query":"羽锥标本 底色","need":[],"rows":[
+      {"text":"再看羽锥标本。"},{"text":"羽锥标本底色是黑色。","source":"manual.note"},{"text":"羽锥标本底色是金色。","after":86400}]},
+    {"id":"H37","kind":"absent","question":"玉珠码头有寄存柜吗？","query":"玉珠码头 寄存柜","need":[],"rows":[
+      {"text":"玉珠码头只开放南门。"},{"text":"另一处山园码头有寄存柜。"}]},
+    {"id":"H38","kind":"absent","question":"古桐纸铺能刻章吗？","query":"古桐纸铺 刻章","need":[],"rows":[
+      {"text":"古桐纸铺重新营业。"},{"text":"这家只卖手工纸。"}]},
+    {"id":"H39","kind":"boundary","question":"溪谷仓订单 507 的赔偿金额？","query":"溪谷仓 507 赔偿","need":[],"rows":[
+      {"text":"订单 507 是溪谷仓的。"},{"text":"这单 508 的赔偿定为六百。"}]},
+    {"id":"H40","kind":"boundary","question":"木舟巡展是谁在接待？","query":"木舟巡展 接待","need":[],"rows":[
+      {"text":"我来盯木舟巡展。","speaker":"对方 1"},{"text":"这里的接待由我来负责。","speaker":"对方 2"}]}
+  ]
+}

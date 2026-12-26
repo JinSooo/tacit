@@ -10,8 +10,11 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
+import stat
 import subprocess
+import tempfile
 import time
 
 FIELDS = "user_time system_time pkg_idle_wkups interrupt_wkups pageins wired_size resident_size phys_footprint proc_start_abstime proc_exit_abstime child_user_time child_system_time child_pkg_idle_wkups child_interrupt_wkups child_pageins child_elapsed_abstime diskio_bytesread diskio_byteswritten".split()
@@ -209,6 +212,63 @@ def append(path, value):
         stream.write(json.dumps(value, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
+def closed_logs(directory, today):
+    # Model snapshots still append to yesterday's file.
+    yesterday = today - dt.timedelta(days=1)
+    for path in sorted(directory.glob("*.jsonl")):
+        match = re.fullmatch(r"(?:cpu|models)-([0-9]{4}-[0-9]{2}-[0-9]{2})\.jsonl", path.name)
+        if not match:
+            continue
+        try:
+            day = dt.date.fromisoformat(match[1])
+        except ValueError:
+            continue
+        if day < yesterday:
+            yield path
+
+
+def full_sync(fd):
+    try:
+        fcntl.fcntl(fd, fcntl.F_FULLFSYNC)
+    except OSError:
+        os.fsync(fd)
+
+
+def compress_log(path):
+    """Use transparent filesystem compression. Keep the original until its copy checks out."""
+    before = path.lstat()
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1 or before.st_uid != os.getuid()
+            or before.st_flags & stat.UF_COMPRESSED or not before.st_size):
+        return 0
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".compress-") as tmp:
+        copy = Path(tmp) / path.name
+        # A normal APFS clone shares the uncompressed blocks.
+        subprocess.run(["/usr/bin/ditto", "--noclone", "--hfsCompression", str(path), str(copy)],
+                       check=True, timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        after = copy.lstat()
+        if (not after.st_flags & stat.UF_COMPRESSED or after.st_blocks >= before.st_blocks
+                or after.st_mode != before.st_mode or after.st_uid != before.st_uid
+                or after.st_mtime_ns != before.st_mtime_ns or after.st_size != before.st_size):
+            return 0
+        with path.open("rb") as original, copy.open("rb") as compressed:
+            full_sync(compressed.fileno())
+            while chunk := original.read(1024 * 1024):
+                if compressed.read(len(chunk)) != chunk:
+                    raise OSError("compressed_log_mismatch")
+            if compressed.read(1):
+                raise OSError("compressed_log_mismatch")
+        current = path.lstat()
+        if not os.path.samestat(before, current) or current.st_ctime_ns != before.st_ctime_ns:
+            return 0
+        os.replace(copy, path)
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            full_sync(parent)
+        finally:
+            os.close(parent)
+        return (before.st_blocks - after.st_blocks) * 512
+
+
 def interval(previous, current, role, *, self_only=False):
     elapsed = current["awake_s"] - previous["awake_s"]
     wall = current["wall_s"] - previous["wall_s"]
@@ -374,6 +434,7 @@ def run(directory, data_dir):
     native = Native()
     run_id = uuid.uuid4().hex
     targets, last_roots, last_models = {}, -1e20, -1e20
+    checked_day, pending_logs = None, iter(())
     core_pid = native.core_audio_pid()
     alive = True
     def stop(*_):
@@ -407,6 +468,12 @@ def run(directory, data_dir):
                 snapshot = json.loads(completed.stdout)
                 for date, tasks in snapshot["days"].items():
                     append(directory / ("models-" + date + ".jsonl"), {"at": snapshot["at"], "timezone": snapshot["timezone"], "date": date, "tasks": tasks})
+            # Spread the initial backlog across sampling intervals.
+            if checked_day != now.date():
+                checked_day = now.date()
+                pending_logs = closed_logs(directory, checked_day)
+            if path := next(pending_logs, None):
+                compress_log(path)
         except Exception as error:
             # Never log subprocess stderr or exception text: these may contain paths/content.
             append(directory / "errors.jsonl", {"at": local_now().isoformat(), "type": type(error).__name__})

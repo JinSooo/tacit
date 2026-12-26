@@ -5,6 +5,7 @@
 - `performance-sample.py` 每 5 秒读取 macOS 进程计数和键鼠空闲时间，每 5 分钟调用 `performance-usage.ts` 只读查询模型计量列。
 - 数据在 `~/Library/Application Support/tacit/performance/`，目录 0700、文件 0600。不记录 History、提示词、转写正文、进程命令参数或密钥。
 - 按运行机器的本地自然日分文件。`sessions.jsonl` 留开始/停止时间；`errors.jsonl` 只留错误类型。
+- 采样器启动及跨日时检查往日的 CPU 和模型用量日志。今天和昨天仍可能写入，保留原样。更早的日志每个采样间隔最多处理一份，用 macOS 文件系统透明压缩，逐字节核对并确认占用变小后才替换。文件名和报告命令不变，查看节省的磁盘空间用 `du -sh`。
 - 中途启动或做过主动导入、批量重整理的日期不作为正常使用日样本。
 
 ## 看结果

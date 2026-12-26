@@ -1,3 +1,4 @@
+import datetime as dt
 import importlib.util
 import json
 import os
@@ -19,6 +20,72 @@ def sample(cpu, awake, wall=None, identity=(100, 10), locked=False):
             "wall_s": awake if wall is None else wall, "locked": locked,
             "processes": {"collector": {"identity": identity, "tree_cpu_s": cpu,
                 "self_cpu_s": cpu, "footprint_mb": 100, "largest_child_footprint_mb": 500}}}
+
+
+class LogCompressionTests(unittest.TestCase):
+    def test_only_closed_daily_logs_are_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            old = ["cpu-2026-12-30.jsonl", "models-2026-12-30.jsonl"]
+            for name in old + ["cpu-2026-12-31.jsonl", "models-2026-12-31.jsonl", "cpu-2027-01-01.jsonl",
+                               "cpu-2027-01-02.jsonl", "cpu-2026-11-31.jsonl", "other-2025-01-01.jsonl",
+                               "errors.jsonl", "sessions.jsonl"]:
+                (folder / name).touch()
+            self.assertEqual([p.name for p in perf.closed_logs(folder, dt.date(2027, 1, 1))], old)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS filesystem compression")
+    def test_compressed_files_keep_the_same_report_and_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cpu, models = (folder / (kind + "-2026-11-13.jsonl") for kind in ("cpu", "models"))
+            cpu.write_text("".join(json.dumps(dict(sample(i, i * 5), type="sample")) + "\n" for i in range(1024)))
+            models.write_text('{"tasks":[{"calls":5}]}\n' * 4096)
+            before = perf.report(folder, "2026-11-13")
+            for path in (cpu, models):
+                path.chmod(0o600)
+                data, info = path.read_bytes(), path.stat()
+                self.assertGreater(perf.compress_log(path), 0)
+                self.assertEqual(path.read_bytes(), data)
+                self.assertLess(path.stat().st_blocks, info.st_blocks)
+                self.assertEqual(path.stat().st_mtime_ns, info.st_mtime_ns)
+                self.assertEqual(path.stat().st_mode, info.st_mode)
+                self.assertEqual(perf.compress_log(path), 0)
+            self.assertEqual(perf.report(folder, "2026-11-13"), before)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS filesystem compression")
+    def test_bad_copy_or_late_write_preserves_the_original(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            path = folder / "cpu-2026-11-13.jsonl"
+            data = b'{"test":1}\n' * 10000
+            path.write_bytes(data)
+            original = path.stat()
+            run = subprocess.run
+
+            def corrupt_copy(args, **kwargs):
+                other = Path(args[-1]).with_name("other")
+                other.write_bytes(data.replace(b"1", b"2"))
+                os.utime(other, ns=(original.st_atime_ns, original.st_mtime_ns))
+                run([*args[:-2], str(other), args[-1]], **kwargs)
+
+            with patch.object(perf.subprocess, "run", side_effect=corrupt_copy):
+                with self.assertRaisesRegex(OSError, "compressed_log_mismatch"):
+                    perf.compress_log(path)
+            self.assertEqual(path.read_bytes(), data)
+            self.assertEqual(list(folder.iterdir()), [path])
+            sync = perf.full_sync
+
+            def late_write(fd):
+                sync(fd)
+                with path.open("ab") as out:
+                    out.write(b"later\n")
+
+            with patch.object(perf, "full_sync", side_effect=late_write):
+                with self.assertRaisesRegex(OSError, "compressed_log_mismatch"):
+                    perf.compress_log(path)
+            self.assertEqual(path.read_bytes(), data + b"later\n")
+            self.assertEqual(path.stat().st_ino, original.st_ino)
+            self.assertEqual(list(folder.iterdir()), [path])
 
 
 class AccountingTests(unittest.TestCase):

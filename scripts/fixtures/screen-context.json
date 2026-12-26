@@ -1,0 +1,116 @@
+{
+  "development": {
+    "date": "2027-03-04",
+    "cases": [
+      {"id":"D01","at":"09:00:00","question":"看见风向旗图标的时候，我说的集合地点在哪？","cue":"风向旗图标","term":"集合地点","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"风向旗图标 | 采风队 | 周末路线"},{"s":18,"kind":"self","text":"采风队在南亭碰头。"}]},
+      {"id":"D02","at":"09:20:00","question":"那个蓝色斑点图旁，对方说的用料是什么？","cue":"蓝色斑点图","term":"用料","who":"other","gold":[1],"anchor":0,"events":[
+        {"kind":"description","text":"蓝色斑点图，风筝架。"},{"s":-14,"kind":"other","text":"风筝架换成竹条。"},{"s":8,"kind":"self","text":"我负责收工具。"}]},
+      {"id":"D03","at":"09:40:00","question":"当时在看蜂窝贴纸，我说了哪天开箱？","cue":"蜂窝贴纸","term":"开箱","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"蜂窝贴纸 | 纸袋样张"},{"s":10,"kind":"self","text":"蜂窝贴纸周五开箱。"}]},
+      {"id":"D04","at":"10:00:00","question":"那个棋盘底纹上，我说的装裱费用是多少？","cue":"棋盘底纹","term":"装裱费用","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"棋盘底纹 | 版画册 | 我：装裱费用八元。"},{"s":3,"kind":"other","text":"版画册每张八元。"}]},
+      {"id":"D05","at":"10:20:00","question":"我看见云朵按钮时，说样品保存多久？","cue":"云朵按钮","term":"保存多久","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"云朵按钮，光泽卡。"},{"s":10,"kind":"self","text":"楼下茶水间修好了。"}]},
+      {"id":"D06","at":"10:40:00","question":"我看着橘色框说的发车时间是什么？","cue":"橘色框","term":"发车时间","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"橘色框 南坡线"},{"s":11,"kind":"self","text":"南坡线八点驶离。","state":"private"}]},
+      {"id":"D07","at":"11:00:00","question":"对方看着树叶图例说怎么补票？","cue":"树叶图例","term":"补票","who":"other","gold":[2],"anchor":0,"old":[1],"events":[
+        {"kind":"ocr","text":"树叶图例 · 索道站"},{"s":5,"kind":"other","text":"索道站去大厅买。"},{"s":30,"kind":"other","text":"刚才说错了，索道站只在车上办。"}]},
+      {"id":"D08","at":"11:20:00","question":"我在阶梯图案旁提到的配送方式是什么？","cue":"阶梯图案","term":"配送方式","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"阶梯图案 工艺展"},{"s":35,"kind":"self","text":"让同城快递去送。"}]}
+    ]
+  },
+  "holdout": {
+    "date": "2027-05-21",
+    "cases": [
+      {"id":"H01","at":"07:10:00","question":"我看见黄底三角那页时，怎么说取件位置的？","cue":"黄底三角","term":"取件位置","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"黄底三角  ·  琉璃灯  ·  修复工单"},{"s":22,"kind":"self","text":"琉璃灯去小院后门拿。"}]},
+      {"id":"H02","at":"07:25:00","device":"win","question":"对方在紫色环图出现前说的开门时间是几点？","cue":"紫色环图","term":"开门时间","who":"other","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"花药圃 / 紫色环图 / 温度"},{"s":-28,"kind":"other","text":"花药圃六点半就能进。"},{"s":-5,"kind":"self","text":"花药圃我猜得等到八点。"}]},
+      {"id":"H03","at":"07:40:00","question":"看红线折角的时候，我说返程怎么走？","cue":"红线折角","term":"返程","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"红线折角 港区图"},{"s":6,"kind":"self","text":"回来从石堤绕过去，别走隧道。"}]},
+      {"id":"H04","at":"07:55:00","question":"双层拱门那幅图，对方说入口搬哪去了？","cue":"双层拱门","term":"入口","who":"other","gold":[1],"anchor":0,"events":[
+        {"kind":"description","text":"双层拱门，鹿鸣馆，东面有一列小旗。"},{"s":39,"kind":"other","text":"鹿鸣馆现在改由西门进。"}]},
+      {"id":"H05","at":"08:10:00","day":-35,"device":"win","question":"看见半透明圆盘时我说了什么供电方案？","cue":"半透明圆盘","term":"供电方案","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"description","en":true,"text":"半透明圆盘；声光台；底部有插头图示。"},{"s":-19,"kind":"self","text":"声光台接两块备用电池。"}]},
+      {"id":"H06","at":"08:25:00","question":"我有说过银色标签的封口方法吗？","cue":"银色标签","term":"封口方法","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"银色标签 / 包装线"},{"s":15,"kind":"self","text":"银色标签的封口方法是热压。"}]},
+      {"id":"H07","at":"08:40:00","device":"win","question":"看见一排脚印时，对方提的夜游班次是什么？","cue":"一排脚印","term":"夜游班次","who":"other","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"一排脚印  观星团"},{"s":33,"kind":"other","text":"观星团夜游班次定在七点半。"}]},
+      {"id":"H08","at":"08:55:00","question":"我在看船锚图标时，答应归还哪种工具？","cue":"船锚图标","term":"归还","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"船锚图标 | 工具柜"},{"s":10,"kind":"self","text":"工具柜那台打孔器我明早送回去。"},{"s":6,"kind":"self","text":"工具柜的扳手不见了。","device":"mac2"},{"s":8,"kind":"self","text":"工具柜的螺丝缺一颗。","day":-1}]},
+      {"id":"H09","at":"09:10:00","question":"我说过带格子圆章那张图里的防潮办法吗？","cue":"格子圆章","term":"防潮办法","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","window":"校对面板","text":"格子圆章  山茶盒"},{"s":7,"kind":"self","text":"山茶盒塞两袋干燥剂。"},{"s":300,"kind":"ocr","window":"校对面板","text":"格子圆章  水仙盒"},{"s":318,"kind":"self","text":"水仙盒用浅色油墨。"}]},
+      {"id":"H10","at":"09:25:00","question":"对方看着铜色波纹说备用材料是什么？","cue":"铜色波纹","term":"备用材料","who":"other","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","window":"图集甲","text":"铜色波纹 / 艺术墙"},{"s":20,"kind":"other","text":"艺术墙还可以用黄麻。"},{"s":240,"kind":"ocr","window":"图集乙","text":"铜色波纹 / 背景墙"},{"s":230,"kind":"other","text":"背景墙下个月粉刷。"}]},
+      {"id":"H11","at":"09:40:00","question":"我看见豌豆曲线时说的降温方式是什么？","cue":"豌豆曲线","term":"降温方式","who":"self","gold":[2],"anchor":0,"events":[
+        {"kind":"ocr","text":"豌豆曲线 · 育苗室"},{"s":7,"kind":"other","text":"育苗室全天开风扇。"},{"s":26,"kind":"self","text":"育苗室午后洒水就行。"}]},
+      {"id":"H12","at":"09:55:00","question":"我看蓝边云图时最终定的交接时间是几点？","cue":"蓝边云图","term":"交接时间","who":"self","gold":[2],"anchor":0,"old":[1],"events":[
+        {"kind":"ocr","text":"蓝边云图  接力赛"},{"s":9,"kind":"self","text":"接力赛九点换人。"},{"s":38,"kind":"self","text":"接力赛改成十点换人，九点作废。"}]},
+      {"id":"H13","at":"10:10:00","question":"对方后来把棕色页签那单的付款期限改到哪天？","cue":"棕色页签","term":"付款期限","who":"other","gold":[2],"anchor":0,"old":[1],"events":[
+        {"kind":"ocr","text":"棕色页签：花灯款"},{"s":10,"kind":"other","text":"花灯款周一之前结清。"},{"s":320,"kind":"other","text":"花灯款之前的说法撤回，周三再付。"}]},
+      {"id":"H14","at":"10:25:00","question":"我在条形刻度那张图前说的载重上限是多少？","cue":"条形刻度","term":"载重上限","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"条形刻度 / 运砂车"},{"s":12,"kind":"self","text":"运砂车最多装七吨。","edit":"运砂车最多装四吨。"}]},
+      {"id":"H15","at":"10:40:00","question":"对方在鱼鳞花纹旁说怎么防止滑倒？","cue":"鱼鳞花纹","term":"滑倒","who":"other","gold":[2],"anchor":0,"events":[
+        {"kind":"ocr","text":"鱼鳞花纹，观潮台。"},{"s":5,"kind":"other","text":"去问下谁订午饭。"},{"s":25,"kind":"other","text":"观潮台铺上橡胶垫。"}]},
+      {"id":"H16","at":"10:55:00","question":"看到绿色折扇时我说的排队规则是什么？","cue":"绿色折扇","term":"排队规则","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"绿色折扇 · 取号处"},{"s":125,"kind":"self","text":"取号处按桌号轮流叫人。"}]},
+      {"id":"H17","at":"11:10:00","question":"我在看黑白拼图时说的雨天预案是什么？","cue":"黑白拼图","term":"雨天预案","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"黑自拼图 / 陶艺课"},{"s":8,"kind":"self","text":"陶艺课下雨就搬到屋里。"}]},
+      {"id":"H18","at":"11:25:00","device":"win","question":"我在看七颗星图时说要用什么粘合剂？","cue":"七颗星图","term":"粘合剂","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"七颗星图  剪纸画"},{"s":-6,"kind":"self","text":"剪纸画只许用米浆。"},{"s":1,"kind":"frame"}]},
+      {"id":"H19","at":"11:40:00","question":"对方说过倒着的沙漏旁那场活动的报名条件吗？","cue":"倒着的沙漏","term":"报名条件","who":"other","gold":[1],"events":[
+        {"kind":"ocr","text":"倒着的沙漏  写生班","state":"private"},{"s":8,"kind":"other","text":"写生班只收满十二岁的小朋友。"}]},
+      {"id":"H20","at":"11:55:00","day":-3,"question":"我看见青色棋子的时候，说停车费如何结算？","cue":"青色棋子","term":"停车费","who":"self","gold":[1],"events":[
+        {"kind":"ocr","text":"青色棋子  文创园"},{"s":20,"kind":"self","text":"文创园停一次收五元，出口扫码。"}]},
+      {"id":"H21","at":"12:10:00","question":"对方看见倒三角灯时说的检修周期是多久？","cue":"倒三角灯","term":"检修周期","who":"other","gold":[],"events":[
+        {"kind":"ocr","text":"倒三角灯  灯控器"},{"s":8,"kind":"other","text":"灯控器每年检查。","state":"private"}]},
+      {"id":"H22","at":"12:25:00","question":"我看见横向光带时说过屏风尺寸吗？","cue":"横向光带","term":"屏风尺寸","who":"self","gold":[],"events":[
+        {"kind":"description","text":"横向光带，展览架。"},{"s":13,"kind":"self","text":"展览架旁那块两米高。","state":"delete"}]},
+      {"id":"H23","at":"12:40:00","question":"对方在灰色滑块那一页提到的报到时限是什么？","cue":"灰色滑块","term":"报到时限","who":"other","gold":[],"events":[
+        {"kind":"ocr","text":"灰色滑块 · 训练营"},{"s":27,"kind":"other","text":"训练营周二之前签到。","state":"withdraw"}]},
+      {"id":"H24","at":"12:55:00","question":"我看见紫边书签的时候承诺补发几份？","cue":"紫边书签","term":"补发","who":"self","gold":[],"events":[
+        {"kind":"description","text":"紫边书签，练习簿。","state":"delete"},{"s":15,"kind":"self","text":"练习簿用铅笔写。"}]},
+      {"id":"H25","at":"13:10:00","question":"我在金色孔雀那幅画旁提过灯光亮度吗？","cue":"金色孔雀","term":"灯光亮度","who":"self","gold":[],"events":[
+        {"kind":"description","text":"金色孔雀，灯光亮度，放映厅。","state":"private"},{"s":4,"kind":"self","text":"放映厅门口有台饮水机。"}]},
+      {"id":"H26","at":"13:25:00","question":"我当时看着三条彩虹的图，说过折扣比例吗？","cue":"三条彩虹","term":"折扣比例","who":"self","gold":[],"events":[
+        {"kind":"window","window":"三条彩虹"},{"s":7,"kind":"self","text":"今天刷卡的人很多。"}]},
+      {"id":"H27","at":"13:40:00","device":"win","question":"对方在那个银灰齿轮边说过维修地点吗？","cue":"银灰齿轮","term":"维修地点","who":"other","gold":[],"events":[
+        {"kind":"frame"},{"s":3,"kind":"other","text":"钟表店旁边是花店。"}]},
+      {"id":"H28","at":"13:55:00","question":"我在打开小熊插图时，自己说过退费期限吗？","cue":"小熊插图","term":"退费期限","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"小熊插图  体验课  [我] 退费期限是月底。"}]},
+      {"id":"H29","at":"14:10:00","question":"我看见镜面箭头时亲口说过断电步骤吗？","cue":"镜面箭头","term":"断电步骤","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"镜面箭头  鼓风机"},{"s":10,"kind":"other","text":"鼓风机断电步骤是先停机再拔插头。"}]},
+      {"id":"H30","at":"14:25:00","question":"对方看着雪花按钮说过温度范围吗？","cue":"雪花按钮","term":"温度范围","who":"other","gold":[],"events":[
+        {"kind":"ocr","text":"雪花按钮  冷藏箱"},{"s":11,"kind":"self","text":"冷藏箱温度范围是二到四度。"}]},
+      {"id":"H31","at":"14:40:00","question":"我看见竹节边框时确认过开工日期吗？","cue":"竹节边框","term":"开工日期","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"竹节边框  栈道桥"},{"s":4,"kind":"ai","text":"你说过“栈道桥开工日期是周一”。"}]},
+      {"id":"H32","at":"14:55:00","question":"看到细长水滴时，我说要加多少香料？","cue":"细长水滴","term":"香料","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"细长水滴  调味包"},{"s":9,"kind":"unknown","text":"调味包加两勺香料。"}]},
+      {"id":"H33","at":"00:00:10","question":"我看着花瓣地图时有没有说出海集合时间？","cue":"花瓣地图","term":"出海集合时间","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"花瓣地图  码头站"},{"s":-22,"kind":"self","text":"码头站清早七点见。"}]},
+      {"id":"H34","at":"15:25:00","question":"对方在铜钱标记旁提过清点频次吗？","cue":"铜钱标记","term":"清点频次","who":"other","gold":[],"events":[
+        {"kind":"ocr","text":"铜钱标记  仓储间"},{"s":18,"kind":"other","text":"仓储间一天数两次。","device":"mac2"}]},
+      {"id":"H35","at":"15:40:00","question":"我打开葫芦图形的时候说过面料厚度吗？","cue":"葫芦图形","term":"面料厚度","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"葫芦图形 / 工装裤"},{"s":4,"kind":"self","text":"工装裤的拉链要换掉。"}]},
+      {"id":"H36","at":"15:55:00","question":"我在菱形刻印旁最终确认的租金是多少？","cue":"菱形刻印","term":"租金","who":"self","gold":[],"old":[1],"events":[
+        {"kind":"ocr","text":"菱形刻印  陶泥坊"},{"s":9,"kind":"self","text":"陶泥坊先按每天四百谈。"},{"s":260,"kind":"self","text":"陶泥坊刚说的价不算，得再商量。"}]},
+      {"id":"H37","at":"16:10:00","question":"对方看到浅粉气泡的时候说过迟到处罚吗？","cue":"浅粉气泡","term":"迟到处罚","who":"other","gold":[],"events":[
+        {"kind":"ocr","text":"浅粉气泡  调色盘"},{"s":2,"kind":"other","text":"饭团放在左边抽屉。"}]},
+      {"id":"H38","at":"16:25:00","question":"我在看对角虚线时说过纸张克重吗？","cue":"对角虚线","term":"纸张克重","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"对角虚线 · 操作须知\n修订稿  价目表"},{"s":20,"kind":"self","text":"修订稿我删了第二页。"}]},
+      {"id":"H39","at":"16:40:00","question":"对方见到圆点光斑时有说到质保年限吗？","cue":"圆点光斑","term":"质保年限","who":"other","gold":[],"events":[
+        {"kind":"window","window":"售后登记"}]},
+      {"id":"H40","at":"16:55:00","question":"我当时在折线屋顶那页说过防水涂层吗？","cue":"折线屋顶","term":"防水涂层","who":"self","gold":[],"events":[
+        {"kind":"ocr","text":"折线屋顶 | 观景楼","state":"delete"},{"s":21,"kind":"self","text":"观景楼周一闭馆。"}]},
+      {"id":"H41","at":"17:10:00","question":"看着圆形浮标时我说的救生设备放哪了？","cue":"圆形浮标","term":"救生设备","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"圆形浮标  渡船舱"},{"s":-32,"kind":"self","text":"渡船舱的救生衣挂在后排。"},{"s":13,"kind":"self","text":"渡船舱左侧有窗户。"}]},
+      {"id":"H42","at":"17:25:00","question":"对方在绿叶徽标那页提到的备用路线经过哪里？","cue":"绿叶徽标","term":"备用路线","who":"other","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"绿叶徽标，银杏道。"},{"s":45,"kind":"other","text":"银杏道封了就从南园绕行。"},{"s":240,"kind":"other","text":"银杏道秋天很好看。"}]},
+      {"id":"H43","at":"17:40:00","question":"我看到六边形窗时提过临时存放地点吗？","cue":"六边形窗","term":"临时存放地点","who":"self","gold":[1],"anchor":0,"events":[
+        {"kind":"ocr","text":"六边形窗  手提箱"},{"s":21,"kind":"self","text":"手提箱暂时搁北门。"},{"s":30,"kind":"self","text":"另一个包寄回去。"},{"s":90,"kind":"self","text":"手提箱是蓝色的。"}]},
+      {"id":"H44","at":"17:55:00","question":"我在那张波浪贴纸旁敲定了哪种胶带？","cue":"波浪贴纸","term":"胶带","who":"self","gold":[],"events":[
+        {"kind":"description","text":"波浪贴纸，纸箱样品，文字写着胶带用红色。"},{"s":8,"kind":"self","text":"纸箱样品要不要试一下棉绳？"}]}
+    ]
+  }
+}

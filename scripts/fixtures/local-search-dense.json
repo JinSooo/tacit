@@ -1,0 +1,1198 @@
+{
+  "version": 1,
+  "dense": [
+    {
+      "id": "X01",
+      "kind": "dense-turns",
+      "question": "苇舟灯的提手最后用什么包？",
+      "query": "苇舟灯 提手 包料",
+      "source": "mac.audio",
+      "need": [
+        3,
+        4
+      ],
+      "rows": [
+        {
+          "text": "苇舟灯的提手包料定了没？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "藤皮试过了，一打弯就裂。",
+          "after": 6,
+          "speaker": "对方1"
+        },
+        {
+          "text": "灯座那圈换成软木，照这个做。",
+          "after": 12,
+          "speaker": "对方2"
+        },
+        {
+          "text": "苇舟灯的提手要不包棉绳？",
+          "after": 19,
+          "speaker": "对方1"
+        },
+        {
+          "text": "行，提手都这样包，开工吧。",
+          "after": 24,
+          "speaker": "我"
+        },
+        {
+          "text": "灯座留个出线孔。",
+          "after": 30,
+          "speaker": "对方2"
+        }
+      ],
+      "why": "提议给出包料，开工确认表明采用。"
+    },
+    {
+      "id": "X02",
+      "kind": "parallel-orders",
+      "question": "铜叶书签的团购单，穗子定了多长？",
+      "query": "铜叶书签 团购单 穗长",
+      "source": "android.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "铜叶书签，团购单的穗长能做六厘米吗？",
+          "after": 0,
+          "speaker": "对方1"
+        },
+        {
+          "text": "能做，得看样子。",
+          "after": 8,
+          "speaker": "我"
+        },
+        {
+          "text": "散客单那批穗子定八厘米，已经交代下去了。",
+          "after": 16,
+          "speaker": "对方1"
+        },
+        {
+          "text": "团购单也照散客单来？",
+          "after": 23,
+          "speaker": "我"
+        },
+        {
+          "text": "别混，团购单还得等回话。",
+          "after": 31,
+          "speaker": "对方1"
+        }
+      ],
+      "why": "同一人报了两单，只有散客单确认了长度。"
+    },
+    {
+      "id": "X03",
+      "kind": "visibility",
+      "question": "陶鹭哨的尾孔按什么形状开？",
+      "query": "陶鹭哨 尾孔 形状",
+      "source": "mac.wechat",
+      "need": [
+        1
+      ],
+      "rows": [
+        {
+          "text": "陶鹭哨的尾孔形状能定了吗？",
+          "after": 0,
+          "chat": "绒荚手工群",
+          "sender": "木扣仔"
+        },
+        {
+          "text": "陶鹭哨尾孔就开椭圆的，照这个打样。",
+          "after": 12,
+          "chat": "绒荚手工群",
+          "sender": "蓝芋泥",
+          "corrected": "陶鹭哨尾孔就开水滴形的，照这个打样。"
+        },
+        {
+          "text": "哨嘴的边都要磨一下。",
+          "after": 56,
+          "chat": "绒荚手工群",
+          "sender": "木扣仔"
+        },
+        {
+          "text": "陶鹭哨尾孔改成方的，模子也改。",
+          "after": 138,
+          "chat": "绒荚手工群",
+          "sender": "蓝芋泥",
+          "private": true
+        }
+      ],
+      "why": "按可见定稿的纠正全文判断。"
+    },
+    {
+      "id": "X04",
+      "kind": "late-reversal",
+      "question": "松果棋盘收边到底定了用什么色的线？",
+      "query": "松果棋盘 收边 线色",
+      "source": "mac.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "松果棋盘收边的线色就用橘红，照样缝。",
+          "after": 0,
+          "speaker": "对方1"
+        },
+        {
+          "text": "棋子袋也配橘红？",
+          "after": 7,
+          "speaker": "我"
+        },
+        {
+          "text": "袋子用米白，别换。",
+          "after": 13,
+          "speaker": "对方1"
+        },
+        {
+          "text": "松果棋盘收边定的颜色作废，线别裁。",
+          "after": 342,
+          "speaker": "对方1"
+        },
+        {
+          "text": "换墨绿成不成？",
+          "after": 351,
+          "speaker": "对方2"
+        },
+        {
+          "text": "得让打样那边看过才算。",
+          "after": 360,
+          "speaker": "对方1"
+        }
+      ],
+      "why": "原定线色已明确撤销，替代色只被提议。"
+    },
+    {
+      "id": "X05",
+      "kind": "speaker-scope",
+      "question": "聊陶藕笔托时，报试模结果的那个人最后拍板留几道凹槽？",
+      "query": "陶藕笔托 试模 凹槽",
+      "source": "android.audio",
+      "need": [
+        0,
+        3
+      ],
+      "rows": [
+        {
+          "text": "陶藕笔托试模出来了，底下有点翘。",
+          "after": 0,
+          "speaker": "对方1"
+        },
+        {
+          "text": "凹槽开三道吧，摆得开。",
+          "after": 8,
+          "speaker": "对方2"
+        },
+        {
+          "text": "两道会不会稳一些？",
+          "after": 14,
+          "speaker": "我"
+        },
+        {
+          "text": "凹槽就留两道，模具按这个改。",
+          "after": 21,
+          "speaker": "对方1"
+        },
+        {
+          "text": "还是觉得三道好看。",
+          "after": 29,
+          "speaker": "对方2"
+        }
+      ],
+      "why": "靠试模汇报认出发言人，再取同一人的改模指令。"
+    },
+    {
+      "id": "X06",
+      "kind": "qa-distractor",
+      "question": "砂纹杯垫真要量产的那批，底面贴什么？",
+      "query": "砂纹杯垫 量产 底面",
+      "source": "mac.wechat",
+      "need": [],
+      "rows": [
+        {
+          "text": "砂纹杯垫量产那批，底面贴什么？",
+          "after": 0,
+          "chat": "绵礁打样群",
+          "sender": "杏仁壶"
+        },
+        {
+          "text": "问答样稿写的“底面贴软木”。",
+          "after": 11,
+          "chat": "绵礁打样群",
+          "sender": "粉绳结"
+        },
+        {
+          "text": "这是拿来试客服话术的，别当生产单。",
+          "after": 20,
+          "chat": "绵礁打样群",
+          "sender": "杏仁壶"
+        },
+        {
+          "text": "工单上底面这一栏还空着。",
+          "after": 35,
+          "chat": "绵礁打样群",
+          "sender": "粉绳结"
+        },
+        {
+          "text": "砂纹杯垫量产底面统一贴毛毡，已确认。",
+          "after": 60,
+          "chat": "绵礁打样群",
+          "sender": "粉绳结",
+          "draft": true
+        }
+      ],
+      "why": "客服问答和废稿均不能代替量产工单。"
+    },
+    {
+      "id": "X07",
+      "kind": "chat-topics",
+      "question": "绢鱼风标挂在栈桥的那条，尾带要裁多长？",
+      "query": "绢鱼风标 栈桥 尾带",
+      "source": "mac.wechat",
+      "need": [
+        0,
+        3
+      ],
+      "rows": [
+        {
+          "text": "绢鱼风标，栈桥那条尾带裁九十公分行吗？",
+          "after": 0,
+          "chat": "雾籽布置群",
+          "sender": "栗绒球"
+        },
+        {
+          "text": "入口那条绢鱼风标尾带定六十公分。",
+          "after": 7,
+          "chat": "雾籽布置群",
+          "sender": "蜜蜡勺"
+        },
+        {
+          "text": "栈桥那条呢？",
+          "after": 15,
+          "chat": "雾籽布置群",
+          "sender": "栗绒球"
+        },
+        {
+          "text": "栈桥那条就照报的长度裁。",
+          "after": 25,
+          "chat": "雾籽布置群",
+          "sender": "雪绳圈"
+        },
+        {
+          "text": "入口那条改成七十公分，已经下单。",
+          "after": 71,
+          "chat": "雾籽布置群",
+          "sender": "蜜蜡勺"
+        }
+      ],
+      "why": "要把栈桥报数和照数裁剪的回复配对，入口另算。"
+    },
+    {
+      "id": "X08",
+      "kind": "proposal",
+      "question": "蕨纹压模的边框最后选了哪种处理？",
+      "query": "蕨纹压模 边框 处理",
+      "source": "android.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "蕨纹压模的边框要不要磨砂？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "不做磨砂，纹路会糊。",
+          "after": 9,
+          "speaker": "对方1"
+        },
+        {
+          "text": "有亮面也有拉丝，拿一套比比？",
+          "after": 17,
+          "speaker": "我"
+        },
+        {
+          "text": "行，两个都带上。",
+          "after": 23,
+          "speaker": "对方1"
+        }
+      ],
+      "why": "排除一种做法并同意带样，仍未选定做法。"
+    },
+    {
+      "id": "X09",
+      "kind": "late-reversal",
+      "question": "绒桃耳罩最后按几副一袋装？",
+      "query": "绒桃耳罩 装袋 几副",
+      "source": "android.audio",
+      "need": [
+        1,
+        2
+      ],
+      "rows": [
+        {
+          "text": "绒桃耳罩装袋定四副一袋，封好。",
+          "after": 0,
+          "speaker": "对方1"
+        },
+        {
+          "text": "试装那袋是两副，样袋要拆吗？",
+          "after": 18,
+          "speaker": "我"
+        },
+        {
+          "text": "绒桃耳罩四副一袋那条撤了，全部照试装那袋的数量封。",
+          "after": 285,
+          "speaker": "对方1"
+        },
+        {
+          "text": "要不一副一袋，也省得拆？",
+          "after": 297,
+          "speaker": "对方2"
+        }
+      ],
+      "why": "撤回旧规格后指定照样袋装，数量要回看试装记录。"
+    },
+    {
+      "id": "X10",
+      "kind": "dense-turns",
+      "question": "螺壳花插的排水孔，孔径到底定了多少？",
+      "query": "螺壳花插 排水孔 孔径",
+      "source": "mac.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "螺壳花插的排水孔开多大？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "五毫米是钻头上刻的数。",
+          "after": 5,
+          "speaker": "对方1"
+        },
+        {
+          "text": "底托中心孔的孔径定六毫米，图上标好了。",
+          "after": 11,
+          "speaker": "对方2"
+        },
+        {
+          "text": "排水孔也按六毫米？",
+          "after": 16,
+          "speaker": "我"
+        },
+        {
+          "text": "对，排水孔六毫米。",
+          "after": 20,
+          "speaker": "对方1",
+          "corrected": "底托才是六毫米，排水孔还没量。"
+        },
+        {
+          "text": "那就只把底托发去加工。",
+          "after": 26,
+          "speaker": "我"
+        }
+      ],
+      "why": "纠正后的尺寸只属于底托，不能移给排水孔。"
+    },
+    {
+      "id": "X11",
+      "kind": "speaker-scope",
+      "question": "帆布桨袋，提到拉链卡住的那位最终选了哪种封口？",
+      "query": "帆布桨袋 拉链 封口",
+      "source": "mac.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "帆布桨袋这条拉链老卡住。",
+          "after": 0,
+          "speaker": "对方2"
+        },
+        {
+          "text": "封口换粘扣？",
+          "after": 7,
+          "speaker": "我"
+        },
+        {
+          "text": "用束口绳，就这么定了。",
+          "after": 16,
+          "speaker": "对方1"
+        },
+        {
+          "text": "粘扣得试过才知道。",
+          "after": 22,
+          "speaker": "对方2"
+        },
+        {
+          "text": "能把样袋带上吗？",
+          "after": 31,
+          "speaker": "我"
+        },
+        {
+          "text": "可以啊。",
+          "after": 36,
+          "speaker": "对方2"
+        }
+      ],
+      "why": "拍板的是另一人，目标发言人只答应带样。"
+    },
+    {
+      "id": "X12",
+      "kind": "parallel-orders",
+      "question": "菱窗剪纸，走廊那单实际要交多少张？",
+      "query": "菱窗剪纸 走廊 张数",
+      "source": "mac.wechat",
+      "need": [
+        1,
+        4
+      ],
+      "rows": [
+        {
+          "text": "菱窗剪纸的张数，走廊单和门厅单分开记。",
+          "after": 0,
+          "chat": "折露窗花群",
+          "sender": "盐豆包"
+        },
+        {
+          "text": "菱窗剪纸走廊单报了三十六张。",
+          "after": 9,
+          "chat": "折露窗花群",
+          "sender": "盐豆包"
+        },
+        {
+          "text": "门厅的四十八张已经定了。",
+          "after": 14,
+          "chat": "折露窗花群",
+          "sender": "盐豆包"
+        },
+        {
+          "text": "走廊报的数也定了？",
+          "after": 31,
+          "chat": "折露窗花群",
+          "sender": "草穗夹"
+        },
+        {
+          "text": "走廊就按报的张数交货，不用多裁。",
+          "after": 40,
+          "chat": "折露窗花群",
+          "sender": "盐豆包"
+        }
+      ],
+      "why": "走廊单的报数和照数交货指令缺一不可。"
+    },
+    {
+      "id": "X13",
+      "kind": "proposal",
+      "question": "莲蓬漏勺的把手最后选的是什么木料？",
+      "query": "莲蓬漏勺 把手 木料",
+      "source": "android.audio",
+      "need": [
+        2
+      ],
+      "rows": [
+        {
+          "text": "莲蓬漏勺把手选什么木料？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "榉木能省点，考虑下？",
+          "after": 9,
+          "speaker": "对方1"
+        },
+        {
+          "text": "别用榉木，莲蓬漏勺把手定枣木，按单做。",
+          "after": 15,
+          "speaker": "对方2"
+        },
+        {
+          "text": "还有人推荐竹子。",
+          "after": 26,
+          "speaker": "对方1"
+        },
+        {
+          "text": "放备选吧。",
+          "after": 34,
+          "speaker": "对方2"
+        }
+      ],
+      "why": "同一句既有否决也有选定，后续推荐只列为备选。"
+    },
+    {
+      "id": "X14",
+      "kind": "qa-distractor",
+      "question": "纸桥试验台正式测试用多重的砝码？",
+      "query": "纸桥试验台 正式测试 砝码",
+      "source": "mac.audio",
+      "need": [
+        2
+      ],
+      "rows": [
+        {
+          "text": "纸桥试验台的练习题怎么答？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "标准答案写用五百克砝码。",
+          "after": 10,
+          "speaker": "对方2"
+        },
+        {
+          "text": "纸桥试验台的操作单签了，正式测试用两百克的砝码。",
+          "after": 17,
+          "speaker": "对方1"
+        },
+        {
+          "text": "那题库里还是五百克，对吧？",
+          "after": 26,
+          "speaker": "我"
+        },
+        {
+          "text": "对，题库那条照旧。",
+          "after": 32,
+          "speaker": "对方2"
+        }
+      ],
+      "why": "已签操作单给出正式规格，题库答复只适用于练习。"
+    },
+    {
+      "id": "X15",
+      "kind": "visibility",
+      "question": "蛛网绣绷的内径定成多少了？",
+      "query": "蛛网绣绷 内径",
+      "source": "android.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "蛛网绣绷的内径有定数没？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "能绕到十八厘米，再大容易变形。",
+          "after": 13,
+          "speaker": "对方1"
+        },
+        {
+          "text": "蛛网绣绷内径定十六厘米，照这个发。",
+          "after": 43,
+          "speaker": "对方1",
+          "deleted": true
+        },
+        {
+          "text": "外圈的卡扣用铜的。",
+          "after": 61,
+          "speaker": "我"
+        }
+      ],
+      "why": "可见的尺寸只是加工上限，删除行不作证。"
+    },
+    {
+      "id": "X16",
+      "kind": "chat-topics",
+      "question": "群里说的瓦猫印章，体验桌用的印泥敲定了什么颜色？",
+      "query": "瓦猫印章 体验桌 印泥",
+      "source": "mac.wechat",
+      "need": [],
+      "rows": [
+        {
+          "text": "体验桌的瓦猫印章，印泥试过枣红没有？",
+          "after": 0,
+          "chat": "雾籽布置群",
+          "sender": "紫絮筒"
+        },
+        {
+          "text": "那盒拿来比色的。",
+          "after": 9,
+          "chat": "雾籽布置群",
+          "sender": "茶泡茧"
+        },
+        {
+          "text": "礼袋的瓦猫印章印泥确定用靛蓝。",
+          "after": 16,
+          "chat": "雾籽布置群",
+          "sender": "灰绒夹"
+        },
+        {
+          "text": "体验桌也拿靛蓝？",
+          "after": 30,
+          "chat": "雾籽布置群",
+          "sender": "紫絮筒"
+        },
+        {
+          "text": "可以借一盒试印。",
+          "after": 42,
+          "chat": "雾籽布置群",
+          "sender": "茶泡茧"
+        }
+      ],
+      "why": "礼袋的用色已经定了，体验桌只说借来试印。"
+    },
+    {
+      "id": "X17",
+      "kind": "qa-distractor",
+      "question": "芋泥凉团，摊上卖的那份默认浇什么汁？",
+      "query": "芋泥凉团 出摊 浇汁",
+      "source": "android.audio",
+      "need": [
+        2,
+        3
+      ],
+      "rows": [
+        {
+          "text": "试着问一遍，芋泥凉团默认浇什么？",
+          "after": 0,
+          "speaker": "对方1"
+        },
+        {
+          "text": "答酸梅汁，这轮练习就这么说。",
+          "after": 6,
+          "speaker": "对方2"
+        },
+        {
+          "text": "出摊卖的芋泥凉团，默认浇姜糖水行不行？",
+          "after": 15,
+          "speaker": "我"
+        },
+        {
+          "text": "行，把这条印进摊位菜单。",
+          "after": 22,
+          "speaker": "对方1"
+        },
+        {
+          "text": "芋泥凉团出摊默认浇酸梅汁。",
+          "after": 78,
+          "speaker": "我",
+          "draft": true
+        }
+      ],
+      "why": "把实际出摊的提议与印上菜单的指令配对，排除练习回答。"
+    },
+    {
+      "id": "X18",
+      "kind": "speaker-scope",
+      "question": "苇湾接力，除了我，另外两个人都同意的交棒点是哪里？",
+      "query": "苇湾接力 交棒点",
+      "source": "android.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "苇湾接力的交棒点放哪里？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "石拱门可以，就选那儿。",
+          "after": 8,
+          "speaker": "对方1"
+        },
+        {
+          "text": "石拱门不行，换小艇棚。",
+          "after": 17,
+          "speaker": "对方2"
+        },
+        {
+          "text": "小艇棚可以，地图就这么画。",
+          "after": 26,
+          "speaker": "我"
+        },
+        {
+          "text": "那就小艇棚，没意见。",
+          "after": 43,
+          "speaker": "对方1",
+          "private": true
+        }
+      ],
+      "why": "可见记录里，另外两人未对同一地点达成一致。"
+    },
+    {
+      "id": "X19",
+      "kind": "dense-turns",
+      "question": "《纸月归巢》谢幕放哪段音效来着？",
+      "query": "纸月归巢 谢幕 音效",
+      "source": "mac.audio",
+      "need": [
+        0,
+        3,
+        4
+      ],
+      "rows": [
+        {
+          "text": "《纸月归巢》谢幕那段音效，备选是潮声和车铃。",
+          "after": 0,
+          "speaker": "对方1"
+        },
+        {
+          "text": "开场的车铃不用动对吧？",
+          "after": 6,
+          "speaker": "我"
+        },
+        {
+          "text": "开场不要动。",
+          "after": 10,
+          "speaker": "对方1"
+        },
+        {
+          "text": "谢幕用第二个行不行？",
+          "after": 16,
+          "speaker": "对方2"
+        },
+        {
+          "text": "行，谢幕就照这个排。",
+          "after": 21,
+          "speaker": "我"
+        },
+        {
+          "text": "别忘了调暗台口灯。",
+          "after": 26,
+          "speaker": "对方1"
+        }
+      ],
+      "why": "按序号提议，需同时核对选项顺序和采纳回复。"
+    },
+    {
+      "id": "X20",
+      "kind": "visibility",
+      "question": "坡田轮灌最后准备用哪条支渠？",
+      "query": "坡田轮灌 支渠",
+      "source": "mac.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "坡田轮灌，哪条支渠方便些？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "东支渠能过水，西支渠也通了。",
+          "after": 11,
+          "speaker": "对方1"
+        },
+        {
+          "text": "坡田轮灌定走西支渠，阀门照这个开。",
+          "after": 74,
+          "speaker": "对方1",
+          "excluded": true
+        }
+      ],
+      "why": "可见记录只说两条渠都能用，退出整理的行不能补证。"
+    },
+    {
+      "id": "X21",
+      "kind": "chat-topics",
+      "question": "绒豆换种会，摆摊的从哪个门进？",
+      "query": "绒豆换种会 摆摊 进场",
+      "source": "mac.wechat",
+      "need": [],
+      "rows": [
+        {
+          "text": "绒豆换种会进场的门分清没？",
+          "after": 0,
+          "chat": "橙屿搭伙群",
+          "sender": "泡松籽"
+        },
+        {
+          "text": "摆摊的从西边小门走，行吗？",
+          "after": 10,
+          "chat": "橙屿搭伙群",
+          "sender": "荒糖块"
+        },
+        {
+          "text": "参观的走拱门，指示牌就这么印。",
+          "after": 26,
+          "chat": "橙屿搭伙群",
+          "sender": "木鳞筐"
+        },
+        {
+          "text": "运苗车也走拱门，定了。",
+          "after": 34,
+          "chat": "橙屿搭伙群",
+          "sender": "木鳞筐"
+        },
+        {
+          "text": "摊主得看推车能不能过。",
+          "after": 52,
+          "chat": "橙屿搭伙群",
+          "sender": "折叶盘"
+        }
+      ],
+      "why": "参观和运苗的入口有定论，摊主入口仍有待核实。"
+    },
+    {
+      "id": "X22",
+      "kind": "late-reversal",
+      "question": "石笛合奏排练到底放在哪个屋？",
+      "query": "石笛合奏 排练 房间",
+      "source": "mac.wechat",
+      "need": [
+        2,
+        3
+      ],
+      "rows": [
+        {
+          "text": "石笛合奏排练的房间就用靠窗那间，留好了。",
+          "after": 0,
+          "chat": "苔穗排练群",
+          "sender": "桂圆舵"
+        },
+        {
+          "text": "靠窗那间漏水，石笛合奏排练的安排撤了。",
+          "after": 366,
+          "chat": "苔穗排练群",
+          "sender": "桂圆舵"
+        },
+        {
+          "text": "楼梯口的隔音室还空着，挪那儿行不行？",
+          "after": 383,
+          "chat": "苔穗排练群",
+          "sender": "圆角鼓"
+        },
+        {
+          "text": "行，石笛合奏排练就换到那儿，门牌贴上吧。",
+          "after": 397,
+          "chat": "苔穗排练群",
+          "sender": "桂圆舵"
+        }
+      ],
+      "why": "换房提议给出地点，贴门牌的回复确认采用。"
+    },
+    {
+      "id": "X23",
+      "kind": "parallel-orders",
+      "question": "藕粉蒸糕自提的那笔，糖量怎么定的？",
+      "query": "藕粉蒸糕 自提 糖量",
+      "source": "android.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "藕粉蒸糕有笔自提的，想问能不能半糖。",
+          "after": 0,
+          "speaker": "对方1"
+        },
+        {
+          "text": "配送那笔半糖，备注写好了。",
+          "after": 10,
+          "speaker": "对方1"
+        },
+        {
+          "text": "自提那笔糖量能减半，也能不加糖。",
+          "after": 21,
+          "speaker": "对方1"
+        },
+        {
+          "text": "自提就照配送做吧。",
+          "after": 32,
+          "speaker": "对方1",
+          "draft": true
+        }
+      ],
+      "why": "自提单只谈了可选糖量，不能沿用配送备注。"
+    },
+    {
+      "id": "X24",
+      "kind": "proposal",
+      "question": "苔球养护课定在哪儿上？",
+      "query": "苔球养护课 场地",
+      "source": "mac.audio",
+      "need": [
+        3
+      ],
+      "rows": [
+        {
+          "text": "苔球养护课在玻璃房上吧？",
+          "after": 0,
+          "speaker": "对方2"
+        },
+        {
+          "text": "玻璃房闷，去长廊也行。",
+          "after": 10,
+          "speaker": "我"
+        },
+        {
+          "text": "在长廊上课还得借桌子。",
+          "after": 26,
+          "speaker": "对方2"
+        },
+        {
+          "text": "苔球养护课订了北边的温室，场地押金交了。",
+          "after": 47,
+          "speaker": "对方1"
+        },
+        {
+          "text": "换到树荫底下会不会更好？",
+          "after": 79,
+          "speaker": "对方2"
+        }
+      ],
+      "why": "订场并付押金是已落实的选择，询问换场不构成改订。"
+    },
+    {
+      "id": "X25",
+      "kind": "proposal",
+      "question": "蛙声采样最后挑了哪片水塘？",
+      "query": "蛙声采样 水塘",
+      "source": "android.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "蛙声采样去草坡下的水塘，行不行？",
+          "after": 0,
+          "speaker": "对方1"
+        },
+        {
+          "text": "那片不去，水泵太吵。",
+          "after": 11,
+          "speaker": "我"
+        },
+        {
+          "text": "芦沟那片倒是可以问问。",
+          "after": 21,
+          "speaker": "对方1"
+        }
+      ],
+      "why": "一个地点被否决，另一个只提到可以打听。"
+    },
+    {
+      "id": "X26",
+      "kind": "chat-topics",
+      "question": "灯影寻路赛，亲子组每队要领几张地图？",
+      "query": "灯影寻路赛 亲子组 地图",
+      "source": "mac.wechat",
+      "need": [
+        2
+      ],
+      "rows": [
+        {
+          "text": "灯影寻路赛亲子组，每队发两张地图够吗？",
+          "after": 0,
+          "chat": "橙屿搭伙群",
+          "sender": "绵花瓢"
+        },
+        {
+          "text": "成人组是每队发三张，已经装袋了。",
+          "after": 9,
+          "chat": "橙屿搭伙群",
+          "sender": "贝壳篓"
+        },
+        {
+          "text": "灯影寻路赛亲子组每队发一张地图，领物表按这个填。",
+          "after": 18,
+          "chat": "橙屿搭伙群",
+          "sender": "软木梭"
+        },
+        {
+          "text": "成人组改成每队两张，拆袋重装。",
+          "after": 48,
+          "chat": "橙屿搭伙群",
+          "sender": "贝壳篓"
+        }
+      ],
+      "why": "只取亲子组的领物指令，成人组改数与之无关。"
+    },
+    {
+      "id": "X27",
+      "kind": "late-reversal",
+      "question": "野栗炖锅那桌，最后订的是哪种主食？",
+      "query": "野栗炖锅 主食",
+      "source": "mac.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "野栗炖锅那桌的主食订荞麦面。",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "野栗炖锅那桌换成玉米饼，单子已经改好了。",
+          "after": 37,
+          "speaker": "对方1"
+        },
+        {
+          "text": "野栗炖锅那桌主食整项划掉，荞麦面也不恢复，等重新选。",
+          "after": 414,
+          "speaker": "对方1"
+        },
+        {
+          "text": "米饭能加吗？",
+          "after": 431,
+          "speaker": "我"
+        },
+        {
+          "text": "能加。",
+          "after": 439,
+          "speaker": "对方1"
+        }
+      ],
+      "why": "整项撤单且不恢复原订，能加菜不代表已加。"
+    },
+    {
+      "id": "X28",
+      "kind": "dense-turns",
+      "question": "《雨巷童谣》人声最后留的是哪一遍？",
+      "query": "雨巷童谣 人声",
+      "source": "mac.audio",
+      "need": [],
+      "rows": [
+        {
+          "text": "《雨巷童谣》人声选第几遍？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "第二遍有点抢拍。",
+          "after": 4,
+          "speaker": "对方1"
+        },
+        {
+          "text": "第三遍的伴奏倒是很稳。",
+          "after": 10,
+          "speaker": "对方2"
+        },
+        {
+          "text": "伴奏留第三遍？",
+          "after": 15,
+          "speaker": "我"
+        },
+        {
+          "text": "对，锁上。",
+          "after": 20,
+          "speaker": "对方2"
+        },
+        {
+          "text": "人声第一遍跟第三遍还得对着听。",
+          "after": 25,
+          "speaker": "对方1"
+        }
+      ],
+      "why": "连续短答锁定的是伴奏，人声仍有多遍待比较。"
+    },
+    {
+      "id": "X29",
+      "kind": "speaker-scope",
+      "question": "石滩拾贝这趟，跟我讨论的两人都同意在哪儿集合？",
+      "query": "石滩拾贝 集合点",
+      "source": "android.audio",
+      "need": [
+        2,
+        3
+      ],
+      "rows": [
+        {
+          "text": "石滩拾贝的集合点放在旧码头？",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "旧码头太滑，得换地方。",
+          "after": 9,
+          "speaker": "对方1"
+        },
+        {
+          "text": "石滩拾贝就在桨架旁边集合，这个点稳妥。",
+          "after": 22,
+          "speaker": "对方2"
+        },
+        {
+          "text": "桨架旁边可以，就按这个发通知。",
+          "after": 30,
+          "speaker": "对方1"
+        }
+      ],
+      "why": "两个不同发言人各自明确认可同一地点。"
+    },
+    {
+      "id": "X30",
+      "kind": "visibility",
+      "question": "柿饼晾架每层要隔开多少？",
+      "query": "柿饼晾架 层距",
+      "source": "mac.audio",
+      "need": [
+        0
+      ],
+      "rows": [
+        {
+          "text": "柿饼晾架，层距按二十五厘米钉，别留余量。",
+          "after": 0,
+          "speaker": "我"
+        },
+        {
+          "text": "柿饼晾架的层距换成三十厘米。",
+          "after": 73,
+          "speaker": "对方1",
+          "deleted": true
+        },
+        {
+          "text": "柿饼晾架层距改成二十厘米。",
+          "after": 213,
+          "speaker": "我",
+          "excluded": true
+        },
+        {
+          "text": "架脚那头垫平就行。",
+          "after": 239,
+          "speaker": "对方1"
+        }
+      ],
+      "why": "按可见的钉架指令判断，删除和退出整理的行都不参与。"
+    },
+    {
+      "id": "X31",
+      "kind": "qa-distractor",
+      "question": "雁羽谜会现场要拿什么做通关凭证？",
+      "query": "雁羽谜会 通关凭证",
+      "source": "mac.wechat",
+      "need": [],
+      "rows": [
+        {
+          "text": "雁羽谜会的通关凭证，问答里是怎么写的？",
+          "after": 0,
+          "chat": "雁绒谜务群",
+          "sender": "松糖圈"
+        },
+        {
+          "text": "甲版问答写的是盖章纸条。",
+          "after": 8,
+          "chat": "雁绒谜务群",
+          "sender": "豆沙舟"
+        },
+        {
+          "text": "乙版说领木牌，读起来更顺。",
+          "after": 17,
+          "chat": "雁绒谜务群",
+          "sender": "豆沙舟"
+        },
+        {
+          "text": "都塞进候选区，现场用哪样还没批。",
+          "after": 39,
+          "chat": "雁绒谜务群",
+          "sender": "纸穗团"
+        }
+      ],
+      "why": "两个问答版本都只是候选，没有现场采用的依据。"
+    },
+    {
+      "id": "X32",
+      "kind": "parallel-orders",
+      "question": "桂皮梨酪，送去画室那单要多少杯？",
+      "query": "桂皮梨酪 画室 杯数",
+      "source": "mac.wechat",
+      "need": [
+        0
+      ],
+      "rows": [
+        {
+          "text": "桂皮梨酪画室那单，杯数改成二十四，按这个送。",
+          "after": 0,
+          "chat": "果沫拼单群",
+          "sender": "花椒枕"
+        },
+        {
+          "text": "桂皮梨酪送球馆那单要三十二杯，照单发。",
+          "after": 6,
+          "chat": "果沫拼单群",
+          "sender": "花椒枕"
+        }
+      ],
+      "why": "同一人连发两笔订单，按目的地取明确杯数。"
+    }
+  ]
+}
