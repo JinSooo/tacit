@@ -1,5 +1,6 @@
 import { InputError } from "./input-error.ts";
 import { cliLanguage, cliText } from "../../packages/i18n/cli.ts";
+import { capturePauses } from "../../packages/record/capture-pauses.ts";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { closeSync, constants, existsSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -133,8 +134,9 @@ async function serve(args: string[] = []): Promise<void> {
   try {
     const localStatusPort = parseLocalStatusPort(args);
     await stampLogs(dataDir, "hub");
-    const [{ loadConfig }, { HubDB }, { startServer }, { startLogRetention }, { officialSyncURL }] = await Promise.all([
+    const [{ loadConfig }, { HubDB }, { startServer }, { startLogRetention }, { officialSyncURL }, { startPollRetention }] = await Promise.all([
       import("./config.ts"), import("./db.ts"), import("./server.ts"), import("./log-retention.ts"), import("./devices/relay.ts"),
+      import("./poll-retention.ts"),
     ]);
     const { config, database } = withHistoryStartup(dataDir, () => {
       const config = loadConfig();
@@ -169,7 +171,12 @@ async function serve(args: string[] = []): Promise<void> {
       settings: { dataDir: config.dataDir, mode: config.mode, restart },
     });
     const stopScreenTextRetention = database.startScreenTextRetention();
-    stopLogs = () => { stopScreenTextRetention(); stopScheduledBackup(); stopRetention(); };
+    const stopPollRetention = startPollRetention(database);
+    const modelMaintenance = setTimeout(() => {
+      void import("./audio-models.ts").then(m => m.compactInstalledTranscription(join(config.dataDir, "models")))
+        .catch(() => console.error(JSON.stringify({ location: "models.compact", category: "storage" })));
+    }, 90_000).unref();
+    stopLogs = () => { clearTimeout(modelMaintenance); stopPollRetention(); stopScreenTextRetention(); stopScheduledBackup(); stopRetention(); };
     try { removeFile(startupFile(config.dataDir), { force: true }); }
     catch { console.error(JSON.stringify({ code: "startup_marker_remove_failed" })); }
     if (config.mode === "server") {
@@ -198,7 +205,7 @@ async function serve(args: string[] = []): Promise<void> {
   }
 }
 
-const usage = () => cliText("用法：bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|restore-local|export-media|disconnect-cloud | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <插件命令...>", "Usage: bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|restore-local|export-media|disconnect-cloud | export --out <dir> [--include-private] | import <dir> | audio consolidate | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <plugin command...>");
+const usage = () => cliText("用法：bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|verify-recovery|restore-local|export-media|disconnect-cloud | export --out <dir> [--include-private] | import <dir> | audio consolidate | history-compact | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <插件命令...>", "Usage: bun hub/src/cli.ts run | serve [--local-status-port <port>] | pair --role <collect|view|admin> [--relay <url>] [--address <origin>] | devices list|set-role|remove | init | open [--print] | keys export|import-db-key | hub-move prepare|stage|release|activate|cancel|status --data-dir <dir> [--bundle <dir> --key-file <file>] | backup create|verify|restore|save|scheduled|status|points|verify-recovery|restore-local|export-media|disconnect-cloud | export --out <dir> [--include-private] | import <dir> | audio consolidate | history-compact | search-index check|rebuild | distill [--once] [--backfill [--from YYYY-MM-DD --to YYYY-MM-DD]] [--slice-only] | run-plugin <name> [--hub <url> | --transport stdio] [--device <id>] -- <plugin command...>");
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const [command, name] = argv;
@@ -209,6 +216,16 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (command === "history-verify") {
     try { return await (await import("./history-verify.ts")).runHistoryVerify(argv.slice(1)); }
     catch { console.log('{"status":"unavailable"}'); return; }
+  }
+  if (command === "history-compact") {
+    if (argv.length !== 1) throw new InputError("history-compact");
+    const directory = dataDirOf();
+    if (!existsSync(join(directory, "history.db"))) throw Object.assign(Error(), { code: "history_unavailable" });
+    const [{ openSecretStore }, { compactHistory }] = await Promise.all([import("./secrets/index.ts"), import("./history-compact.ts")]);
+    const key = process.env.RA_DB_KEY ?? openSecretStore({ dataDir: directory }).read("db-key");
+    if (!key) throw Object.assign(Error(), { code: "db_key_missing" });
+    console.log(JSON.stringify(compactHistory(directory, key)));
+    return;
   }
   if (command === "search-index") {
     const action = argv[1];
@@ -232,7 +249,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   if (command === "history-reconcile") return (await import("./history-reconcile.ts")).historyReconcileCommand(argv.slice(1));
   if (command === "backup") {
-    if (["save", "scheduled", "status", "points", "restore-local", "export-media", "disconnect-cloud", "estimate", "space", "prune"].includes(name ?? "") ||
+    if (["save", "scheduled", "status", "points", "verify-recovery", "restore-local", "export-media", "disconnect-cloud", "estimate", "space", "prune"].includes(name ?? "") ||
         (name === "verify" && argv.slice(2).some(arg => arg === "--point" || arg.startsWith("--point=")))) {
       return (await import("./incremental-backup.ts")).runIncrementalBackupCLI(argv.slice(1));
     }
@@ -375,14 +392,16 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       } else break;
     }
     if (Boolean(hub) === Boolean(transport)) throw new Error(cliText("插件运行参数无效", "Invalid plugin arguments"));
-    const dataDir = dataDirOf(), manager = new PluginManager(dataDir), plugin = manager.installed(name);
+    const dataDir = dataDirOf(), manager = new PluginManager(dataDir), { plugin, pauseHistory } = manager.forRun(name);
     if (process.platform === "win32" && plugin.enabled !== true) {
       console.log(JSON.stringify({ failure: "disabled" }));
       process.exitCode = 1;
       return;
     }
     const code = join(realpathSync(dataDir), "extensions", name, "code");
+    const disabled = process.platform === "win32" ? JSON.stringify(pauseHistory) : process.env.RA_EXTENSION_PAUSES;
     const summary = await runPlugin({ name, dataDir, hub, transport, device, allowedSource: pluginSource(name), manifestName: plugin.manifest.name,
+      extensionPauses: [capturePauses(), capturePauses({ RA_CAPTURE_PAUSES: disabled })],
       sandbox: { code, manifest: plugin.manifest, values: plugin.values },
       command: [process.execPath, "--no-install", "--no-env-file", join(code, plugin.manifest.entry), ...argv.slice(idx)], cwd: code,
       env: { PATH: process.platform === "win32" ? windowsEnvValue(process.env, "PATH") : process.env.PATH,

@@ -67,6 +67,18 @@ test("无效编号被去掉，一个有效出处都没有的句子不显示", as
   expect(calls[1]!.prompt).toContain("[1]");
 });
 
+test("编号正确但地点被改写时只给所引原话，不再调用模型", async () => {
+  const quote = "灯塔活动的集合地点在东门。";
+  const record = note(quote);
+  const { calls, deps } = fakeModel([answer([{ text: "灯塔活动在西门集合。", cites: [1] }])]);
+  const result = await ask(ctx.db, { question: "灯塔活动在东门还是西门集合？" }, deps);
+  expect(result).toMatchObject({
+    status: "answered", sentences: [{ text: `原话是“${quote}”`, cites: [1] }],
+    evidence: [{ n: 1, quote, record_id: record.id }],
+  });
+  expect(calls.map(call => call.schema)).toEqual([PLAN_SCHEMA, ANSWER_SCHEMA]);
+});
+
 test("全部出处无效时返回没找到，并带上查过的查询", async () => {
   note("灯塔项目的合成讨论");
   const { deps } = fakeModel([answer([{ text: "编造的结论。", cites: [7] }])]);

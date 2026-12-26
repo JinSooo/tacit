@@ -288,6 +288,7 @@ function storage(s3: boolean) {
   const names = () => [...objects.keys()].filter(name => name.startsWith(points));
   const state = { deny: false, full: false, redirect: false, redirectList: false, followed: false, requests: 0, uploads: 0,
     reads: 0, deletes: [] as string[], failBlockDelete: false, ignoreDelete: false,
+    onRequest: undefined as ((method: string, name: string) => void) | undefined,
     onBlockRead: undefined as ((name: string) => void) | undefined,
     loseFinalReply: false };
   const base = s3 ? "/sample-library/" : "/dav/files/";
@@ -311,6 +312,7 @@ function storage(s3: boolean) {
     }
     if (!url.pathname.startsWith(base)) return new Response(null, { status: 400 });
     const name = url.pathname.slice(base.length);
+    state.onRequest?.(req.method, name);
     if (!s3 && req.method === "MKCOL") return new Response(null, { status: 201 });
     if (!s3 && req.method === "PROPFIND" && name === points && req.headers.get("Depth") === "1") {
       const items = names().map(key => "<D:response><D:href>" + base + key + "</D:href></D:response>").join("");
@@ -580,6 +582,186 @@ function syntheticMedia(src: ReturnType<typeof desktop>, windows = false) {
   return { audio, key, box, sealed, photo, frame, id, path, dir, clip };
 }
 
+function librarySnapshot(dir: string) {
+  return readdirSync(dir, { recursive: true, withFileTypes: true }).filter(f => f.isFile()).map(f => {
+    const file = join(f.parentPath, f.name);
+    return [file, createHash("sha256").update(readFileSync(file)).digest("hex")];
+  }).sort();
+}
+
+test("recovery verification checks exactly the selected point and leaves a running library and credentials untouched", async () => {
+  const src = desktop(), other = desktop(), parent = mkdtempSync(join(tmpdir(), "tacit-check-"));
+  try {
+    const bundle = join(parent, "full");
+    await src.call("create", undefined, ["--output", bundle]);
+    src.edit("private synthetic text for the first point");
+    const store = (await src.call("save", undefined, ["--output", parent])).path;
+    src.edit("later private synthetic text");
+    await src.call("save");
+    const [latest, old] = await src.call("points", undefined, ["--bundle", parent]);
+    const verify = (id: string, key: string, failure?: string) =>
+      src.call("verify-recovery", undefined, ["--bundle", parent, "--point", id, "--key-stdin", "--format", "sealed"], failure, key);
+    const live = new HubDB(join(src.dir, "history.db"), src.key);
+    try {
+      // Make temporary database cleanup observable on both success and failure.
+      const scratch = join(other.dir, "verification");
+      mkdirSync(scratch);
+      Object.assign(src.env, { TMPDIR: scratch, TEMP: scratch, TMP: scratch });
+      const before = librarySnapshot(src.dir), backup = librarySnapshot(parent);
+      const legacy = await src.call("verify-recovery", undefined, ["--bundle", bundle, "--format", "sealed", "--key-stdin"], undefined, src.master);
+      expect(legacy).toMatchObject({ key_verified: true, database: { records: 0 }, deletions: "unknown", media_check: "none" });
+      expect(await verify(old.id, src.master)).toMatchObject({ database: { records: 1 }, key_verified: true, deletions: "unknown" });
+      expect((await verify(latest.id, src.master)).database.records).toBe(2);
+      const mac = exportKeys(account => ({ status: 0, value: account === "db-key" ? src.key : generate() })).text.replaceAll("\n", "");
+      const macArgs = ["--bundle", parent, "--point", old.id, "--key-stdin"];
+      expect((await src.call("verify-recovery", undefined, macArgs, undefined, mac)).database.records).toBe(1);
+      await src.call("verify-recovery", undefined, macArgs, "backup_key_invalid", mac + " " + mac);
+      const originalCLI = await src.call("verify", undefined, ["--bundle", parent, "--point", latest.id, "--key-stdin"], undefined, src.key);
+      expect(Object.keys(originalCLI).sort()).toEqual(["database", "key_verified"]);
+      await verify(latest.id, other.master, "backup_key_invalid");
+      await src.call("verify-recovery", undefined, ["--bundle", parent, "--point", latest.id], "backup_bundle_invalid");
+      await src.call("verify-recovery", undefined, ["--bundle", parent, "--point", latest.id, "--key-stdin", "--output", parent],
+        "backup_bundle_invalid", src.key);
+      expect(librarySnapshot(parent)).toEqual(backup);
+      const index = JSON.parse(readFileSync(join(store, "points", latest.id + ".json"), "utf8"));
+      const hash = index.blocks.at(-1);
+      const file = join(store, "blocks", hash.slice(0, 2), hash);
+      const block = readFileSync(file);
+      rmSync(file);
+      await verify(latest.id, src.master, "backup_file_missing");
+      writeFileSync(file, Buffer.alloc(block.length));
+      await verify(latest.id, src.master, "backup_file_changed");
+      expect(readdirSync(scratch).filter(name => name.startsWith("tacit-verify-"))).toEqual([]);
+      expect(librarySnapshot(src.dir)).toEqual(before);
+      expect(live.db.prepare("SELECT count(*) FROM records").pluck().get()).toBe(2);
+    } finally { live.close(); }
+  } finally { src.close(); other.close(); rmSync(parent, { recursive: true, force: true }); }
+}, 40_000);
+
+test("recovery verification separates failed local media from a usable text library", async () => {
+  const src = desktop(), parent = mkdtempSync(join(tmpdir(), "tacit-check-media-"));
+  try {
+    const f = syntheticMedia(src);
+    const saved = await saveMedia(src, f.key, parent);
+    const [{ id }] = await src.call("points", undefined, ["--bundle", parent]);
+    const args = ["--bundle", parent, "--point", id, "--key-stdin"];
+    const verify = () => src.call("verify-recovery", undefined, args, undefined, src.key);
+    const before = librarySnapshot(src.dir);
+    expect(await verify()).toMatchObject({ database: { records: 2 }, media_check: "verified", media: saved.media });
+    const root = join(saved.path, "blocks");
+    const block = readdirSync(root).flatMap(group => readdirSync(join(root, group)).map(name => join(root, group, name)))
+      .find(path => readFileSync(path).length === f.audio.length + 28)!;
+    writeFileSync(block, randomBytes(f.audio.length + 28));
+    expect(await verify()).toMatchObject({ database: { records: 2 }, media_check: "failed" });
+    await src.call("verify", undefined, args, "backup_file_changed", src.key);
+    expect(librarySnapshot(src.dir)).toEqual(before);
+  } finally { src.close(); rmSync(parent, { recursive: true, force: true }); }
+}, 25_000);
+
+for (const s3 of [true, false]) test.skipIf(offline)((s3 ? "S3" : "WebDAV") +
+  " recovery verification downloads only the chosen text and ledger, without writes or media reads", async () => {
+  const src = desktop(), dst = desktop(), remote = storage(s3);
+  try {
+    const f = syntheticMedia(src);
+    const saved = await saveMedia(src, f.key, remote.target);
+    const [{ id }] = await dst.call("points", remote.target);
+    src.edit("later synthetic note");
+    await saveMedia(src, f.key, remote.target);
+    const args = ["--point", id, "--format", "sealed"];
+    const verify = (secret: string, error?: string) =>
+      dst.call("verify-recovery", { ...remote.target, secret }, args, error);
+    const index = JSON.parse(remote.objects.get(points + id + ".json")!.toString());
+    const read: string[] = [], methods = new Set<string>();
+    remote.state.onRequest = (method, name) => { methods.add(method); read.push(name); };
+    const before = librarySnapshot(dst.dir), uploads = remote.state.uploads;
+    await verify(dst.master, "backup_key_invalid");
+    expect(read.filter(name => name.startsWith(blocks))).toHaveLength(0);
+    read.length = 0;
+    expect(await verify(src.master)).toMatchObject({
+      key_verified: true, database: { records: 2 }, deletions: "none", media_check: "index_only", media: saved.media,
+    });
+    expect(read.sort()).toEqual(["tacit-backups/store.json", points + id + ".json", ledger, ledger,
+      ...index.blocks.map((hash: string) => blocks + hash)].sort());
+    const key = blocks + index.blocks[0], original = remote.objects.get(key)!;
+    remote.objects.delete(key);
+    await verify(src.master, "backup_file_missing");
+    remote.objects.set(key, Buffer.alloc(original.length));
+    await verify(src.master, "backup_file_changed");
+    remote.objects.set(key, original);
+    remote.objects.delete(ledger);
+    await verify(src.master, "backup_cut_unverified");
+    remote.objects.set(ledger, randomBytes(32));
+    await verify(src.master, "backup_cut_unverified");
+    expect([...methods]).toEqual(["GET"]);
+    expect(remote.state.uploads).toBe(uploads);
+    expect(remote.state.deletes).toHaveLength(0);
+    expect(librarySnapshot(dst.dir)).toEqual(before);
+  } finally { remote.close(); src.close(); dst.close(); }
+}, 30_000);
+
+for (const cloud of [false, true]) test.skipIf(cloud && offline)((cloud ? "cloud" : "folder") +
+  " recovery verification on the original desktop requires both portable cut keys and an independent current ledger", async () => {
+  const x = lab({ public: true }), src = desktop(x.dir, x.secret), dst = desktop();
+  const parent = mkdtempSync(join(tmpdir(), "tacit-check-cuts-"));
+  const remote = cloud ? storage(false) : null;
+  try {
+    x.sql.prepare("INSERT INTO distill_state VALUES('device_hub_id',json_quote(?))").run("lab");
+    const path = (await src.call("save", remote?.target, cloud ? [] : ["--output", parent])).path;
+    const latest = async () => (await src.call("points", remote?.target, cloud ? [] : ["--bundle", parent]))[0].id;
+    const verify = (id: string, secret: string, error?: string, machine = src, action = "verify-recovery") =>
+      machine.call(action, remote ? { ...remote.target, secret } : undefined,
+        ["--point", id, "--format", "sealed", ...(remote ? [] : ["--bundle", parent, "--key-stdin"])],
+        error, remote ? undefined : secret);
+    const old = await latest();
+    const previous = remote?.objects.get(ledger);
+    x.commit();
+    for (const [version, key] of x.keys) src.secrets.create("cut-fingerprint-" + version, key.toString("hex"));
+    src.secrets.create("cut-plan", x.hooks.planKey.toString("hex"));
+    const extra = cutBackupSuffix(x.dir, src.secrets);
+    const full = windowsBackupLines(Buffer.from(src.master, "hex"), randomBytes(32)).join(" ") + extra;
+    const mac = exportKeys(account => ({ status: 0, value:
+      account === "audio-key-hex" || account === "device-key" ? generate() : src.secrets.read(account)! }), new Date(), x.dir);
+    // The disconnected copy still knows nothing about the cut. The source must veto it.
+    await verify(old, src.master, "backup_cut_unverified");
+    // On another machine the full key backup alone reveals that this point is stale.
+    await verify(old, full, "backup_cut_unverified", dst);
+    // The restore command creates a persistent, empty lock file even on failure.
+    const destination = () => librarySnapshot(dst.dir).filter(([file]) => file !== join(dst.dir, ".restore-work-access"));
+    const fresh = destination();
+    await verify(old, full, "backup_cut_unverified", dst, "restore-local");
+    expect(destination()).toEqual(fresh);
+    await src.call("save");
+    const current = await latest(), before = librarySnapshot(src.dir), untouched = librarySnapshot(dst.dir);
+    await verify(old, full, "backup_cut_unverified", dst);
+    await verify(current, src.master, "backup_cut_unverified");
+    await verify(current, src.master, "backup_cut_unverified", src, "verify");
+    await verify(current, full.slice(0, -5), "backup_cut_unverified");
+    expect((await verify(current, full)).deletions).toBe("matched");
+    expect((await verify(current, full, undefined, dst)).deletions).toBe("matched");
+    const macInput = mac.text.replaceAll("\n", "");
+    const result = await src.call("verify-recovery", remote ? { ...remote.target, secret: macInput } : undefined,
+      ["--point", current, ...(remote ? [] : ["--bundle", parent, "--key-stdin"])], undefined, remote ? undefined : macInput);
+    expect(result.deletions).toBe("matched");
+    if (remote) {
+      let reads = 0;
+      remote.state.onRequest = (_method, name) => {
+        if (name === ledger && ++reads === 2) remote.objects.set(ledger, previous!);
+      };
+      await verify(current, full, "backup_cut_unverified");
+      expect(reads).toBe(2);
+    } else {
+      const mirror = join(path, "tacit-cut-ledger.json");
+      writeFileSync(mirror, "damaged");
+      await verify(current, full, "backup_cut_unverified");
+      rmSync(mirror);
+    }
+    await verify(current, full, "backup_cut_unverified");
+    expect(librarySnapshot(src.dir)).toEqual(before);
+    expect(librarySnapshot(dst.dir)).toEqual(untouched);
+    expect(dst.secrets.has("cut-fingerprint-1")).toBe(false);
+  } finally { remote?.close(); x.cleanup(); dst.close(); rmSync(parent, { recursive: true, force: true }); }
+}, 45_000);
+
 test("desktop choices persist and match the actual backed-up files", async () => {
   const src = desktop(), temp = mkdtempSync(join(tmpdir(), "tacit-scope-"));
   try {
@@ -803,10 +985,14 @@ test.skipIf(offline)("media extraction refuses an older point after a committed 
     src.secrets.create("cut-plan", x.hooks.planKey.toString("hex"));
     const secret = exportKeys(account => ({ status: 0, value:
       account === "audio-key-hex" || account === "device-key" ? generate() : src.secrets.read(account)! }), new Date(), x.dir).text;
-    await saveMedia(src, f.key, remote.target);
-    const latest = (await dst.call("points", remote.target))[0].id;
     const extract = async (id: string, input: string, error?: string) => dst.call("export-media",
       { ...remote.target, secret: input }, ["--point", id, "--output", output], error);
+    // A disconnected backup still has the pre-cut ledger. The supplied recovery
+    // material already proves this point cannot safely export its original audio.
+    await extract(old, secret, "backup_cut_unverified");
+    expect(readdirSync(output)).toEqual([]);
+    await saveMedia(src, f.key, remote.target);
+    const latest = (await dst.call("points", remote.target))[0].id;
     await extract(old, secret, "backup_cut_unverified");
     await extract(latest, src.key, "backup_cut_unverified");
     expect(readdirSync(output)).toEqual([]);

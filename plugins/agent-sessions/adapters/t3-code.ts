@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { capturePrefix } from "../../../packages/record/capture-prefix.ts";
 import { cleanUserText } from "../../../packages/record/session-text.ts";
-import { ignored, unknown, type Parsed } from "../session-events.ts";
+import { ignored, unknown, unreadable, type Parsed } from "../session-events.ts";
 import { readOnlyMode, sqliteSchemaChanged, withReadOnlySqlite } from "./sqlite.ts";
 import type { DatabaseScan, DatabaseSessionAdapter } from "./types.ts";
 
@@ -80,7 +80,9 @@ export const t3MessagesQuery = `
 
 function parseMessage(row: Message): Parsed {
   const time = Date.parse(row.created_at);
-  if (!row.valid || !Number.isFinite(time)) return unknown;
+  if (!Number.isFinite(time)) return unknown;
+  // A malformed user payload cannot establish whether it was injected by another agent.
+  if (!row.valid) return row.role === "assistant" ? unreadable(time) : unknown;
   if (row.text === null) return ignored;
   const prefix = capturePrefix(row.text, TEXT_LIMIT, row.text.length > TEXT_LIMIT);
   const content = prefix.length < row.text.length ? prefix + "…[已截断]" : prefix;

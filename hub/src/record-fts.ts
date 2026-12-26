@@ -3,7 +3,9 @@ import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { bigram } from "./record-search.ts";
 
 export const recordFtsSchema = `
-  CREATE VIRTUAL TABLE records_fts USING fts5(title, body, tokenize='unicode61');
+  CREATE VIEW record_search_text AS
+    SELECT rowid AS rid,tacit_bigram(title) AS title,tacit_bigram(body) AS body FROM records;
+  CREATE VIRTUAL TABLE records_fts USING fts5(title, body, tokenize='unicode61', content='record_search_text', content_rowid='rid');
   INSERT INTO records_fts(records_fts, rank) VALUES('secure-delete', 1);
 `;
 export const insertRecordFts = "INSERT INTO records_fts(rowid,title,body) VALUES(?,?,?)";
@@ -46,15 +48,12 @@ export function checkRecordFts(hub: HubDB): void {
 }
 
 /** Rebuild from canonical records, including missing FTS rows, in one rollback-journal transaction. */
-export function rebuildRecordFts(hub: HubDB): void {
+export function rebuildRecordFts(hub: Pick<HubDB, "db">): void {
   hub.db.transaction(() => {
     hub.db.exec("DROP TABLE IF EXISTS records_fts; DROP VIEW IF EXISTS record_search_text");
     hub.db.exec(recordFtsSchema);
-    const insert = hub.db.prepare(insertRecordFts);
-    for (const row of storedTexts(hub)) {
-      insert.run(row.rowid, bigram(row.title), bigram(row.body));
-    }
-    hub.db.exec("INSERT INTO records_fts(records_fts) VALUES('integrity-check')");
+    hub.db.exec("INSERT INTO records_fts(records_fts) VALUES('rebuild')");
+    hub.db.exec("INSERT INTO records_fts(records_fts,rank) VALUES('integrity-check',1)");
   }).immediate();
 }
 

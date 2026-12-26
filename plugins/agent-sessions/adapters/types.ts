@@ -23,6 +23,8 @@ export interface SessionDirectories {
 
 export interface SessionFile {
   path: string;
+  /** History still imports normally, but does not indicate live reader health. */
+  archived?: true;
   cwd?: string;
   fallbackSessionId?: string;
   session?: { id: string; cwd?: string | null; subagent: boolean };
@@ -69,15 +71,28 @@ export interface DatabaseProgress {
   boundary: string[];
   revision?: string;
   visibility?: "empty" | "no_transcript";
+  /** Reply digest to request digests. An empty list means the source had no request ID. */
+  pausedReplies?: Record<string, string[]>;
 }
 
 export interface SessionDatabase extends Pick<SessionFile, "path" | "session"> {
   deferred?: boolean;
+  /** A mutually exclusive representation of this snapshot, e.g. JSON before JSONL. */
+  alternatePath?: string;
 }
+
+type DatabaseResult = Parsed & {
+  /** Another observed timestamp for checking older receipts, never for display or ordering. */
+  alternateTime?: number;
+  /** Observed times still count for pauses, even when they cannot identify a receipt. */
+  reply?: { digest: string; request?: string; times: number[] };
+  /** Exact request and reply, independent of later response metadata. */
+  requestKey?: string;
+};
 
 export interface DatabaseScan {
   progress: DatabaseProgress;
-  rows: { sessionId: string; cwd: string | null; mtime: number; provider?: string; result: Parsed }[];
+  rows: { sessionId: string; cwd: string | null; mtime: number; provider?: string; result: DatabaseResult }[];
   discardedSessions?: string[];
 }
 
@@ -85,7 +100,9 @@ export interface DatabaseSessionAdapter {
   id: string;
   checkpointKey?: string;
   databases(directories: SessionDirectories): Iterable<SessionDatabase>;
-  readDatabase(file: SessionDatabase, previous: DatabaseProgress | undefined, floor: number, rescan: boolean):
+  readDatabase(file: SessionDatabase, previous: DatabaseProgress | undefined, floor: number, rescan: boolean,
+    /** Count earlier turns in a changed session without replaying them or moving its cursor. */
+    observeHistory?: (sessionId: string, result: Parsed) => void):
     DatabaseScan | "format-changed" | null;
 }
 

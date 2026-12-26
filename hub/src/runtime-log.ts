@@ -2,6 +2,7 @@ import { type ModelConfig, type Tier } from "../../packages/model-settings/index
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { constants, openSync, closeSync, fstatSync, lstatSync, readSync } from "node:fs";
 import { join } from "node:path";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { isSafeWindowsChild } from "./file-operations.ts";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
@@ -56,31 +57,45 @@ function replaceKey(hub: HubDB, epoch: number): SnapshotKey {
     .run(SNAPSHOT_KEY, JSON.stringify({ epoch, key: key.toString("base64") }));
   return { epoch, key };
 }
-function seal({ key }: SnapshotKey, text: string | null): string | null {
-  if (text === null) return null;
+// Old rows contain base64 TEXT. SQLite also accepts BLOBs in these columns, so no
+// migration or second copy of the history database is needed. 0xff cannot start UTF-8.
+const DEFLATE_V1 = Buffer.from([0xff, 1]);
+const MAX_COMPRESSED_INPUT = 16 * 1024 * 1024;
+function seal({ key }: SnapshotKey, text: string): Buffer {
+  let bytes = Buffer.from(text);
+  if (bytes.length >= 1024 && bytes.length <= MAX_COMPRESSED_INPUT) {
+    const packed = deflateRawSync(bytes, { level: 1 });
+    if (packed.length + DEFLATE_V1.length < bytes.length) bytes = Buffer.concat([DEFLATE_V1, packed]);
+  }
   const iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, iv);
-  const data = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
-  return Buffer.concat([iv, cipher.getAuthTag(), data]).toString("base64");
+  const data = cipher.update(bytes), end = cipher.final();
+  return Buffer.concat([iv, cipher.getAuthTag(), data, end]);
 }
-function unseal({ key }: SnapshotKey, sealed: string | null): string | null {
+function unseal({ key }: SnapshotKey, sealed: string | Buffer | null): string | null {
   if (sealed === null) return null;
-  const raw = Buffer.from(sealed, "base64"), decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+  const raw = typeof sealed === "string" ? Buffer.from(sealed, "base64") : sealed;
+  const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
   decipher.setAuthTag(raw.subarray(12, 28));
-  return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
+  const data = Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]);
+  if (data[0] !== 0xff) return data.toString("utf8");
+  if (!data.subarray(0, DEFLATE_V1.length).equals(DEFLATE_V1)) throw new Error("Unknown snapshot encoding");
+  return inflateRawSync(data.subarray(DEFLATE_V1.length), { maxOutputLength: MAX_COMPRESSED_INPUT }).toString("utf8");
 }
 /** Must run inside the write transaction that stores the body. */
-function writeBody(hub: HubDB, id: string, body: Partial<Body>) {
+function writeBody(hub: HubDB, id: string, field: keyof Body, value: string) {
   const key = storedKey(hub) ?? replaceKey(hub, 1);
-  const current = readBody(hub, id) ?? { request: null, response: null };
-  const next = { ...current, ...body };
-  hub.db.prepare(`INSERT INTO runtime_call_bodies(id,epoch,request,response) VALUES(?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch,request=excluded.request,response=excluded.response`)
-    .run(id, key.epoch, seal(key, next.request), seal(key, next.response));
+  // A reply must not decrypt and re-encrypt the entire prompt. Never carry a
+  // counterpart sealed under a deleted epoch into the new one.
+  const other = field === "request" ? "response" : "request";
+  hub.db.prepare(`INSERT INTO runtime_call_bodies(id,epoch,${field}) VALUES(?,?,?)
+    ON CONFLICT(id) DO UPDATE SET epoch=excluded.epoch,${field}=excluded.${field},
+      ${other}=CASE WHEN epoch=excluded.epoch THEN ${other} END`)
+    .run(id, key.epoch, seal(key, value));
 }
 /** A body sealed under an earlier key was erased with it. Legacy rows keep their inline columns. */
 export function readBody(hub: HubDB, id: string): Body | null {
   const row = hub.db.prepare("SELECT epoch,request,response FROM runtime_call_bodies WHERE id=?").get(id) as
-    { epoch: number; request: string | null; response: string | null } | undefined;
+    { epoch: number; request: string | Buffer | null; response: string | Buffer | null } | undefined;
   const key = row && storedKey(hub);
   if (!row || !key || row.epoch !== key.epoch) return null;
   return { request: unseal(key, row.request), response: unseal(key, row.response) };
@@ -90,12 +105,29 @@ function snapshotOf(hub: HubDB, row: Row): Body {
   return readBody(hub, row.id) ?? { request: row.request_json ?? null, response: row.response_text ?? null };
 }
 
+// Both the hub and the distiller run the five-second cleanup. Invalidate a clean
+// pass only when bodies can become obsolete, in the same transaction as that
+// change. Ordinary writes (including new live bodies) need no scan.
+const cleanGeneration = new WeakMap<HubDB, string | null>();
+function invalidateBodySweep(hub: HubDB) {
+  hub.db.prepare(`INSERT INTO distill_state(k,v) VALUES('runtime_body_generation',hex(randomblob(16)))
+    ON CONFLICT(k) DO UPDATE SET v=excluded.v`).run();
+}
+
 /** Removes bodies whose key is gone or whose call is no longer available. Never waits for the lock. */
 export function purgeSnapshotBodies(hub: HubDB): boolean {
+  // Sample before scanning. A concurrent commit can cause an extra pass, never a missed one.
+  // Each new connection also checks once for leftovers from older versions or a crash.
+  const generation = hub.db.prepare<[], { v: string }>(
+    "SELECT v FROM distill_state WHERE k='runtime_body_generation'").get()?.v ?? null;
+  if (cleanGeneration.get(hub) === generation) return false;
   const dead = `SELECT b.rowid FROM runtime_call_bodies b LEFT JOIN runtime_calls r ON r.id=b.id
     WHERE b.epoch<>? OR r.content_state IS NOT 'available' LIMIT ?`;
   // Look first without a write lock: an empty pass must not add a synced commit every few seconds.
-  if (!hub.db.prepare(dead).get(storedKey(hub)?.epoch ?? -1, 1)) return false;
+  if (!hub.db.prepare(dead).get(storedKey(hub)?.epoch ?? -1, 1)) {
+    if (!hub.db.inTransaction) cleanGeneration.set(hub, generation);
+    return false;
+  }
   let more = false;
   const written = tryWriteWithoutWaiting(hub, () => {
     const removed = hub.db.prepare(`DELETE FROM runtime_call_bodies WHERE rowid IN (${dead})`)
@@ -149,10 +181,15 @@ export function sanitizeStoredModelErrors(hub: HubDB) {
 }
 
 export function expireSnapshots(hub: HubDB, now = Date.now()) {
-  hub.db.prepare(`UPDATE runtime_calls SET request_json=NULL,response_text=NULL,error=NULL,
-    content_state=CASE WHEN content_state='available' THEN 'expired' ELSE content_state END
-    WHERE at_ms<=? AND (content_state='available' OR error IS NOT NULL)`).run(now - RETENTION);
-  expireAuditQueries(hub, now);
+  const expire = () => {
+    const expired = hub.db.prepare(`UPDATE runtime_calls SET request_json=NULL,response_text=NULL,error=NULL,
+      content_state=CASE WHEN content_state='available' THEN 'expired' ELSE content_state END
+      WHERE at_ms<=? AND (content_state='available' OR error IS NOT NULL)`).run(now - RETENTION);
+    if (expired.changes) invalidateBodySweep(hub);
+    expireAuditQueries(hub, now);
+  };
+  if (hub.db.inTransaction) expire();
+  else hub.db.transaction(expire)();
 }
 /** 与记录删除共用事务。暂不假设摘要具备完整来源链，保守清除所有正文。 */
 export function eraseSnapshots(hub: HubDB) {
@@ -161,7 +198,10 @@ export function eraseSnapshots(hub: HubDB) {
     content_state=CASE WHEN content_state='available' THEN 'deleted' ELSE content_state END
     WHERE content_state='available' OR error IS NOT NULL`).run();
   const key = storedKey(hub);
-  if (key) replaceKey(hub, key.epoch + 1);
+  if (key) {
+    replaceKey(hub, key.epoch + 1);
+    invalidateBodySweep(hub);
+  }
   eraseAuditQueries(hub);
 }
 
@@ -177,7 +217,7 @@ export class RuntimeLog {
       if (revision !== contentRevision(this.hub)) throw new ModelError("unknown");
       this.hub.db.prepare(`INSERT INTO runtime_calls(id,at,at_ms,kind,task,tier,provider,model,revision,redactions)
         VALUES(?,?,?,'model',?,?,?,?,?,?)`).run(id,new Date(now).toISOString(),now,req.task ?? null,req.tier,config.provider,config.model,revision,safe.count);
-      writeBody(this.hub, id, { request: safe.text });
+      writeBody(this.hub, id, "request", safe.text);
       return this.operations.start("model.call", { task:req.task, tier:req.tier, provider:config.provider },
         { component:"distill", parent:req.operation, link:{type:"runtime_call", id} });
     }).immediate();
@@ -190,7 +230,7 @@ export class RuntimeLog {
         // 出队后、真正发送前再检查一次；API 的钥匙串读取、CLI 的初始化也可能耗时。
         this.hub.db.prepare("UPDATE runtime_calls SET transport=?,redactions=?,provider_state='sending' WHERE id=?")
           .run(transport,encoded.count,id);
-        writeBody(this.hub, id, { request: encoded.text });
+        writeBody(this.hub, id, "request", encoded.text);
       }).immediate();
       operation.event("attempt", "running", { transport, attempt: ++attempt });
     };
@@ -213,7 +253,7 @@ export class RuntimeLog {
         this.hub.db.prepare(`UPDATE runtime_calls SET provider_state='returned',
           response_truncated=?,redactions=redactions+? WHERE id=?`)
           .run(Number(body.length > OUTPUT_LIMIT),safe.count + keyRedactions,id);
-        if (current) writeBody(this.hub, id, { response: body.slice(0,OUTPUT_LIMIT) });
+        if (current) writeBody(this.hub, id, "response", body.slice(0,OUTPUT_LIMIT));
       }).immediate();
       operation.event("state", "running", { status: "returned", bytes: Buffer.byteLength(body), redactions: safe.count + keyRedactions });
     };
@@ -227,7 +267,7 @@ export class RuntimeLog {
           .get(id, contentRevision(this.hub)) as Row | undefined;
         if (!row) return;
         this.hub.db.prepare("UPDATE runtime_calls SET redactions=redactions+? WHERE id=?").run(safe.count, id);
-        writeBody(this.hub, id, { response: (snapshotResponse(snapshotOf(this.hub, row).response) ?? "") + FAILURE_MARKER + detail });
+        writeBody(this.hub, id, "response", (snapshotResponse(snapshotOf(this.hub, row).response) ?? "") + FAILURE_MARKER + detail);
       }).immediate();
       operation.event("error", "failed");
     };
@@ -261,7 +301,7 @@ export class RuntimeLog {
       if (revision !== contentRevision(this.hub)) throw new Error("记录已变化");
       this.hub.db.prepare(`INSERT INTO runtime_calls(id,at,at_ms,kind,revision,redactions,provider_state,validation_state,application_state)
         VALUES(?,?,?,'context',?,?,'not_applicable','not_applicable','returned')`).run(id,new Date(now).toISOString(),now,revision,safe.count);
-      writeBody(this.hub, id, { request: safe.text });
+      writeBody(this.hub, id, "request", safe.text);
       const context = this.operations.start("agent.context", { record_count: ids.length },
         { component: "agent", parent, link: {type:"runtime_call", id} });
       context.finish("succeeded");

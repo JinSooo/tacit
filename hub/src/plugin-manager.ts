@@ -100,11 +100,39 @@ function atomic(file: string, value: unknown) {
   try { writeFileSync(tmp, JSON.stringify(value) + "\n", { mode: 0o600, flag: "wx" }); replaceFile(tmp, file); }
   finally { removeFile(tmp, { force: true }); }
 }
+
+// An unmatched boundary means the extension is still off. Check the *saved* switch before
+// a change can make a truncated history look valid. Older installs have no history at all.
+function validHistory(times: number[] | undefined, enabled: boolean | undefined) {
+  if (times === undefined) return enabled === undefined || typeof enabled === "boolean";
+  return Array.isArray(times) && (times.length % 2 === 0) === enabled && times.every((t, i) =>
+    Number.isSafeInteger(t) && t >= 0 && (i === 0 || (i % 2 === 1 ? t > times[i - 1] : t >= times[i - 1])));
+}
+
+function toggleHistory(times: number[] = [], enabled: boolean, now = Date.now()) {
+  if ((times.length % 2 === 0) === enabled) return times;
+  // A clock rollback must not veto a stop. Keep the observed stop and block future reads
+  // if it contradicts an earlier boundary. Never close an open stop before it began.
+  if (!Number.isSafeInteger(now) || now < 0 || (enabled && now < (times.at(-1) ?? 0))) fail("插件开关时间异常，请检查系统时间");
+  return enabled && times.at(-1) === now ? times.slice(0, -1) : [...times, now];
+}
+
 export class PluginManager {
   root: string;
   constructor(readonly dataDir: string) { this.root = join(dataDir, "extensions"); mkdirSync(this.root, { recursive: true, mode: 0o700 }); }
   path(id: string) { return join(this.root, pluginID(id)); }
-  installed(id: string): InstalledPlugin { return JSON.parse(readFileSync(join(this.path(id), "installed.json"), "utf8")); }
+  private readInstalled(id: string) {
+    const { pauseHistory, pauseHistoryInvalid, ...plugin } = JSON.parse(readFileSync(join(this.path(id), "installed.json"), "utf8")) as
+      InstalledPlugin & { pauseHistory?: number[]; pauseHistoryInvalid?: true };
+    return { plugin, pauseHistory, damaged: pauseHistoryInvalid !== undefined || !validHistory(pauseHistory, plugin.enabled) };
+  }
+  forRun(id: string) {
+    const { plugin, pauseHistory, damaged } = this.readInstalled(id);
+    if (damaged) fail("插件停用记录异常，无法继续读取");
+    return { plugin, pauseHistory };
+  }
+  // A damaged extension must not prevent listing the others or removing its own files.
+  installed(id: string): InstalledPlugin { return this.readInstalled(id).plugin; }
   list(): InstalledPlugin[] { return readdirSync(this.root).filter(x => x.startsWith("ext-")).sort().map(id => this.installed(id)); }
   async prepare(source: string, id?: string): Promise<PluginPreview> {
     if (!text(source, 2000) || redactString(source).count) fail("请选择本地目录或不含凭据的 Git 地址");
@@ -152,14 +180,16 @@ export class PluginManager {
     const m = manifestAt(join(stage, "code")), target = this.path(m.id);
     if (id && m.id !== id) fail("插件清单与安装预览不符");
     if (existsSync(target) !== p.updating) fail("安装状态已变化，请重新预览");
-    const omissions = p.updating ? updateOmissions(m, this.installed(m.id)) : undefined;
+    const previous = p.updating ? this.forRun(m.id) : undefined;
+    const omissions = previous && updateOmissions(m, previous.plugin);
     // A preview opened before permissions changed must not submit a path it prefilled.
     if (omissions && Object.keys(p.values).some(key => omissions.has(key))) fail("插件配置或读取范围已变化，请重新预览");
     const values = valuesFor(m, input, true, omissions);
     approvePaths(m, values, this.dataDir);
     const installed = { manifest: m, origin: p.origin, values, revision: p.revision, contentHash: p.hash,
       ...(process.platform === "win32" ? { enabled: false } : {}) };
-    atomic(join(stage, "installed.json"), installed);
+    const pauseHistory = process.platform === "win32" ? toggleHistory(previous?.pauseHistory, false) : undefined;
+    atomic(join(stage, "installed.json"), { ...installed, pauseHistory });
     removeFile(join(stage, "preview.json"));
     const backup = join(this.root, ".previous-" + randomUUID());
     if (p.updating) replaceFile(target, backup);
@@ -168,12 +198,27 @@ export class PluginManager {
     return installed;
   }
   configure(id: string, input: unknown): InstalledPlugin {
-    const p = this.installed(id); p.values = valuesFor(p.manifest, input, true); approvePaths(p.manifest, p.values, this.dataDir); atomic(join(this.path(id), "installed.json"), p); return p;
+    const { plugin, pauseHistory } = this.forRun(id);
+    plugin.values = valuesFor(plugin.manifest, input, true);
+    approvePaths(plugin.manifest, plugin.values, this.dataDir);
+    atomic(join(this.path(id), "installed.json"), { ...plugin, pauseHistory });
+    return plugin;
   }
-  setEnabled(id: string, enabled: boolean): InstalledPlugin {
-    const plugin = this.installed(id);
+  setEnabled(id: string, enabled: boolean, now = Date.now()): InstalledPlugin {
+    const { plugin, pauseHistory, damaged } = this.readInstalled(id);
+    // Windows requests a stop before uninstall, even for an already disabled extension.
+    // Leave its evidence untouched, including a damaged history that cannot be resumed.
+    if (!enabled && plugin.enabled === false && (damaged || pauseHistory !== undefined)) return plugin;
+    if (damaged) {
+      if (enabled || plugin.enabled !== true) fail("插件停用记录异常，无法继续读取");
+      // Stopping can make an odd, truncated history look valid. Never let a later
+      // restart, update or failed uninstall silently authorize that history.
+      plugin.enabled = false;
+      atomic(join(this.path(id), "installed.json"), { ...plugin, pauseHistory, pauseHistoryInvalid: true });
+      return plugin;
+    }
     plugin.enabled = enabled;
-    atomic(join(this.path(id), "installed.json"), plugin);
+    atomic(join(this.path(id), "installed.json"), { ...plugin, pauseHistory: toggleHistory(pauseHistory, enabled, now) });
     return plugin;
   }
   async uninstall(id: string, deleteRecords: boolean, hub?: string) {

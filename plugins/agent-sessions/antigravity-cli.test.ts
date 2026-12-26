@@ -157,3 +157,30 @@ test("Antigravity CLI 锁住时保留游标，步骤列消失时发格式告警"
     expect(changed.state.databases).toEqual(resumed.state.databases);
   } finally { f.close(); }
 });
+
+test("Antigravity CLI 索引失效时只提醒曾读过的近期主会话，隐私排除和未知归属不计", async () => {
+  const f = fixture();
+  try {
+    const cwd = f.file("synthetic/workspace");
+    const main = f.conversation("main");
+    main.user(0, 1, "虚构输入");
+    f.conversation("child").user(0, 2, "虚构子会话");
+    const index = f.summaries();
+    index.run("INSERT INTO conversation_summaries VALUES ('main', ?, '', 0), ('child', '', 'main', 1)",
+      [JSON.stringify([pathToFileURL(cwd).href])]);
+    const scan = (expected: unknown) => (tools: unknown) => expect(tools).toEqual(expected);
+    const normal = { "antigravity.session": "found" };
+    const first = await f.run({ onScan: scan(normal) });
+    expect(first.records).toHaveLength(1);
+    index.exec("ALTER TABLE conversation_summaries RENAME TO unavailable");
+    main.user(1, 6, "虚构的后续输入");
+    await f.run({ onScan: scan({}) });
+    await f.run({ excludeDirs: [cwd], onScan: scan({}) }, first.state);
+    const blocked = await f.run({ onScan: scan({ "antigravity.session": "unavailable" }) }, first.state);
+    expect(blocked.state.databases).toEqual(first.state.databases);
+    expect(blocked.records).toEqual([]);
+    index.exec("ALTER TABLE unavailable RENAME TO conversation_summaries");
+    const resumed = await f.run({ onScan: scan(normal) }, blocked.state);
+    expect(resumed.records.map(r => r.body)).toEqual(["[我] 虚构的后续输入"]);
+  } finally { f.close(); }
+});

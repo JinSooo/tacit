@@ -3,12 +3,13 @@ import type { Lang } from "../../packages/i18n/language.ts";
 import { dataDirOf, repositoryPath, windowsPathContains, workspacePath } from "../../packages/platform/paths.ts";
 import { capturePauses, capturePeriod } from "../../packages/record/capture-pauses.ts";
 import { capturePrefix } from "../../packages/record/capture-prefix.ts";
-import { PENDING_BYTES, PENDING_MESSAGES, receiptHash } from "../../packages/record/session-delivery.ts";
+import { appendTurnClock, PENDING_BYTES, PENDING_MESSAGES, receiptHash, recoverySessionName } from "../../packages/record/session-delivery.ts";
 import { sessionPaused, sessionPauses, type SessionPauses, type SessionScan } from "../../packages/record/session-capture.ts";
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { readEvents } from "./json-lines.ts";
+import type { Parsed } from "./session-events.ts";
 import { clampTitle, parsePluginArgs, toLocalIso, ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { messageBuffer, type BufferedMessage, type Message, type Position } from "./message-buffer.ts";
 import { cleanWindowsSqliteSnapshots } from "./adapters/sqlite.ts";
@@ -26,14 +27,16 @@ const PENDING_LIMIT = "当前会话待保存内容超过上限，关闭后重试
 interface SessionWarnings { unrecognized?: number; damaged?: number }
 interface Bucket { part: number; messages: Message[]; hashes?: (string | null)[]; legacyRecoveryNamespace?: string }
 interface Session { provider: string; id: string; cwd: string | null; providerInstance?: string; seen: { [hour: string]: string[] }; buckets: { [hour: string]: Bucket }; mtime: number; lastActivity?: number }
-interface FileProgress {
+// Only the time of an unresolved format error. Older readers stored an undated true.
+interface ScanProgress { formatIssue?: number | true }
+interface FileProgress extends ScanProgress {
   offset: number; mtime: number; size: number; identity: string; session: string | null; cwd?: string | null;
-  skipped?: true; skipVersion?: number; readerVersion?: number; formatIssue?: true; source?: string;
+  skipped?: true; skipVersion?: number; readerVersion?: number; source?: string;
 }
 export interface RecoveryWindow { start: number; end: number }
 export interface State {
   version: 2; since: number; replaySince: number; files: { [file: string]: FileProgress };
-  sessions: { [id: string]: Session }; databases?: { [file: string]: DatabaseProgress & { source?: string } };
+  sessions: { [id: string]: Session }; databases?: { [file: string]: DatabaseProgress & ScanProgress & { source?: string } };
   recoveryWindows?: RecoveryWindow[]; recovering?: RecoveryWindow; recoveryNamespace?: string;
 }
 export interface SessionReceipt { hour: number; hashes: string[]; stableRef?: true }
@@ -52,6 +55,9 @@ export interface Options extends SessionDirectories {
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const messageHash = ({ time, role, text }: Message) => digest([time, role, text]);
+// Domain-separate these identifiers from delivery receipts. The input is the
+// original pre-redaction hash even when a message waited in the sealed checkpoint.
+const turnKey = (receipt: string) => digest(["session-turn", receipt]).slice(0, 32);
 const hourOf = ({ time }: Pick<Message, "time">) => String(Math.floor(time / HOUR) * HOUR);
 
 type FileAdapter = Extract<(typeof adapters)[number], SessionAdapter>;
@@ -143,13 +149,12 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
   const repo = repoRoot(cwd, paths, options.pathExists ?? fs.existsSync);
   // Leave room within source_ref's 512 characters for the recovery hash, hour and part.
   const replay = bucket.legacyRecoveryNamespace;
-  const sessionRef = (recovered || replay) && session.id.length > 430 && [...session.id].length > 430
-    ? `${shorten(session.id, 397)}~${digest(session.id).slice(0, 32)}`
-    : session.id;
+  const sessionRef = recovered || replay ? recoverySessionName(session.id) : session.id;
   const hourRef = new Date(Number(hour)).toISOString();
   const ref = `${sessionRef}${replay ? `#r${replay}` : ""}#${hourRef}`;
   let body = "", firstUser: string | undefined, start = 0, end = 0, redactions = 0;
   let hashes: string[] = [];
+  const turnClock: number[] = [], turnKeys: string[] = [];
   let appended = false;
   const flush = async () => {
     const part = bucket.part + 1;
@@ -162,7 +167,11 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
       id: ulid(), schema: 1, device: options.device, source,
       source_ref: sourceRef,
       kind: "span", t_start: toLocalIso(start), t_end: toLocalIso(end),
-      context: { app, cwd, repo, ...(session.providerInstance ? { extra: { provider: session.providerInstance } } : {}) },
+      context: { app, cwd, repo, extra: {
+        ...(session.providerInstance ? { provider: session.providerInstance } : {}),
+        session_turn_ms: turnClock.join(","), session_turn_keys: turnKeys.join(","),
+        ...(!recovered && !replay && /#r[0-9a-f]{32}$/.test(sessionRef) ? { session_ref_literal: true } : {}),
+      } },
       title: clampTitle(`${name} · ${paths.basename(repo ?? cwd ?? "未知项目")} · ${firstUser ?? "AI 回复"}`),
       body, capture: { method: "file" }, sensitivity: redactions ? "redacted" : "normal",
       ...(redactions ? { redactions } : {}),
@@ -170,6 +179,7 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
     if (!validateRecord(record).ok) throw new Error("记录不符合契约");
     await options.onRecord?.(record, { hour: Number(hour), hashes, ...(recovered ? { stableRef: true } : {}) });
     bucket.part = part;
+    turnClock.length = turnKeys.length = 0;
     body = ""; firstUser = undefined; redactions = 0; hashes = [];
   };
   for (const { message, hash, appended: afterPrefix } of messages) {
@@ -188,8 +198,13 @@ async function emitBucket(options: Options, session: Session, hour: string, buck
     if (body && body.length + 2 + rendered.length > BODY_LIMIT) await flush();
     if (!body) start = message.time;
     end = message.time;
+    appendTurnClock(turnClock, message.time - Number(hour), rendered);
     redactions += message.redactions ?? 0;
-    if (hash) hashes.push(receiptHash(`${session.provider}:${session.id}`, hash));
+    if (hash) {
+      const receipt = receiptHash(`${session.provider}:${session.id}`, hash);
+      hashes.push(receipt);
+      turnKeys.push(turnKey(receipt) + (message.replayHint ?? ""));
+    } else turnKeys.push("-");
     if (firstUser === undefined && message.role === "user") firstUser = shorten(message.text, 40);
     body += body ? "\n\n" + rendered : rendered;
   }
@@ -231,18 +246,52 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   const active = adapters.filter(adapter => !sessionPaused(pauses, adapter.tool.source));
   const scanStatus: SessionScan = {};
   const sourceOf = (session: Session) => adaptersByCheckpointKey.get(session.provider)!.tool.source;
-  const deferDirectory = (directory: string) => {
-    const prefix = directory + path.sep;
-    deferredDirectories.push(prefix);
-    for (const [file, progress] of Object.entries(state.files)) {
-      if (file.startsWith(prefix) && progress.session) deferredSessions.add(progress.session);
-    }
-  };
   // 已有 state 时再传 --since 表示从该时刻起重新读取（重新导入、导入全部历史）：之后改过的文件从头读，
   // 窗口内已输出过的消息靠 seen 跳过，更早的靠 hub 按 source_ref 去重；state 的增量游标不倒退。
   const rescan = options.state !== undefined && options.since !== undefined;
   const floor = rescan ? options.since! : Math.max(state.since, state.replaySince);
   const repairFloor = Math.max(state.since, state.replaySince, now - 7 * 86400_000);
+  const liveScan = !rescan && !state.recovering;
+  const healthFloor = Math.max(state.since, state.replaySince, now - 86400_000, options.capturePauses?.at(-1) ?? 0);
+  const recent = (source: string, time: number) => time <= now && time >= Math.max(healthFloor, pauses[source]?.at(-1) ?? 0)
+    && !pausedAt(source, time);
+  // 提炼层自己调用 claude/codex 时在 distill-work 里运行；这些会话不是用户的活动，绝不能采回 History（否则会自己记录自己）。
+  const excluded = (options.excludeDirs ?? [path.join(dataDirOf(), "distill-work")])
+    .flatMap(dir => { const all = [repositoryPath(dir, options.platform)]; try { all.push(fs.realpathSync(dir)); } catch {} return all; });
+  const windows = (options.platform ?? process.platform) === "win32";
+  const isExcluded = (cwd: string | null) => !!cwd && excluded.some(dir => windows
+    ? windowsPathContains(dir, cwd) : cwd === dir || cwd.startsWith(dir + path.sep));
+  // An unverifiable index may cover only children or excluded sessions. Never
+  // inspect the protected transcripts. lastActivity can start at a copied file's
+  // mtime, so use the existing message hours to establish recent activity.
+  const knownActive = (source: string, session: Session | undefined) =>
+    liveScan && session && source === sourceOf(session) && !sessionPaused(pauses, source)
+    && !isExcluded(session.cwd) && Object.entries(session.seen).some(([hour, entries]) => entries.length && recent(source, Number(hour)));
+  const deferDirectory = (directory: string) => {
+    const prefix = directory + path.sep;
+    deferredDirectories.push(prefix);
+    for (const [file, progress] of Object.entries(state.files)) {
+      if (!file.startsWith(prefix) || !progress.session) continue;
+      deferredSessions.add(progress.session);
+      const source = progress.source;
+      if (source && progress.offset && knownActive(source, state.sessions[progress.session])) scanStatus[source] = "unavailable";
+    }
+  };
+  const unreadableFiles: FileProgress[] = [];
+  // Track the newest eligible outcome per cursor. A successful prefix, ignored
+  // tools, old copies, and unrelated files cannot clear a later failed read.
+  const observeFormat = (source: string, progress: ScanProgress, mtime?: number) => {
+    let latest = typeof progress.formatIssue === "number" ? progress.formatIssue : 0;
+    return (result: Parsed) => {
+      if (!liveScan || result.inherited) return;
+      const time = result.message?.time ?? (result.unreadableAt === null
+        && !options.capturePauses?.length && !pauses[source]?.length ? mtime : result.unreadableAt);
+      if (time == null || time < latest || !recent(source, time)) return;
+      latest = time;
+      if (result.message) delete progress.formatIssue;
+      else progress.formatIssue = time;
+    };
+  };
   const confirmed = new Set(options.confirmed);
   const knownDelivery = options.suppressed?.length ? new Set([...confirmed, ...options.suppressed]) : confirmed;
   const alreadyHandled = (key: string, hash: string) => knownDelivery.size > 0 && knownDelivery.has(receiptHash(key, hash));
@@ -261,12 +310,45 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     getBuffer().add(id, message, hash, appended);
     return id;
   };
-  const queueMessage = (key: string, session: Session, message: Message | undefined, appended = false, turnComplete = false) => {
-    if (!message || message.time < floor) return;
+  // The two Qwen stores have different clocks. Count distinct occurrences
+  // before applying the import window, incremental cursor or receipts. Only
+  // scoped digests and times are needed while reading the skipped prefix.
+  const pendingTwins = new Map<string, number>();
+  const occurrences = new Map<string, Map<number, number>>();
+  const qwenOccurrence = (key: string, message: Message, database?: string) => {
+    const origin = database && path.basename(database) === "agents.db" ? "d" : "e";
+    const content = digest(["qwenwork-turn", key, message.role, message.text]).slice(0, 32);
+    const group = origin + ":" + content;
+    const copies = occurrences.get(group) ?? new Map<number, number>();
+    occurrences.set(group, copies);
+    if (!copies.has(message.time)) copies.set(message.time, copies.size + 1);
+    return { group, ordinal: copies.get(message.time)! };
+  };
+  const queueMessage = (key: string, session: Session, message: Message | undefined, appended = false, turnComplete = false,
+    database?: string, alternateTime?: number, requestKey?: string) => {
+    if (!message) return;
+    const occurrence = session.provider === "qwenwork" ? qwenOccurrence(key, message, database) : undefined;
+    if (message.time < floor) return;
     session.lastActivity = Math.max(session.lastActivity ?? session.mtime, message.time);
     const hash = messageHash(message);
-    if (alreadyHandled(key, hash)) return;
-    if (seenIn(key, session).has(hash)) return;
+    if (occurrence) {
+      // The desktop store can replace the engine logs for this same session.
+      // Preserve which copy was visible and when, never an absolute path.
+      const { group, ordinal } = occurrence;
+      if (message.time <= (pendingTwins.get(group + ":" + ordinal) ?? -Infinity)) return;
+      message = { ...message, replayHint: ":" + group + ":" + now + ":" + ordinal };
+    }
+    if (alreadyHandled(key, hash) || seenIn(key, session).has(hash)) return;
+    if (session.provider === "vscode-copilot") {
+      let hint = "";
+      if (alternateTime !== undefined && Number.isSafeInteger(alternateTime) && alternateTime !== message.time) {
+        const other = messageHash({ ...message, time: alternateTime });
+        if (alreadyHandled(key, other) || seenIn(key, session).has(other)) return;
+        hint = ":v:" + turnKey(receiptHash(key, other)) + ":" + alternateTime;
+      }
+      if (requestKey) hint += ":c:" + requestKey;
+      if (hint) message = { ...message, replayHint: hint };
+    }
     const hour = hourOf(message);
     const bucket = session.buckets[hour] ??= { part: 0, messages: [] };
     const id = add(bucket, message, hash, appended);
@@ -285,7 +367,12 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
       for (const [index, message] of bucket.messages.entries()) {
         if (pausedAt(sourceOf(session), message.time)) continue;
         const hash = bucket.hashes?.[index] ?? (message.redactions ? null : messageHash(message));
-        if (!hash || !alreadyHandled(key, hash)) add(bucket, message, hash);
+        if (hash && alreadyHandled(key, hash)) continue;
+        add(bucket, message, hash);
+        if (session.provider === "qwenwork" && message.replayHint) {
+          const [, origin, content, time, ordinal = "1"] = message.replayHint.split(":");
+          pendingTwins.set((origin === "d" ? "e:" : "d:") + content + ":" + ordinal, Number(time));
+        }
       }
     }
   }
@@ -312,6 +399,7 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     const fallback = sessionFile.fallbackSessionId;
     const progress: FileProgress = reset ? { offset: 0, mtime: stat.mtimeMs, size: stat.size, identity, session: old?.session ?? (fallback ? `${provider}:${fallback}` : null), cwd: old?.cwd ?? null } : { ...old };
     progress.source = source;
+    if (rescan && old?.identity === identity && typeof old.formatIssue === "number") progress.formatIssue = old.formatIssue;
     // A manual import with a narrower date range must not cancel the next incremental repair.
     if (adapter.readerVersion !== undefined && (!rescan || floor <= repairFloor || old?.readerVersion === adapter.readerVersion)) {
       progress.readerVersion = adapter.readerVersion;
@@ -339,13 +427,18 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     const retryFragments = adapter.readEvents && quiet && progress.offset < stat.size;
     // 未修改文件通常只检查待关闭桶。分片读取器还需要在安静时处理未完成的片段。
     if (!progress.skipped && (reset || stat.size !== old?.size || stat.mtimeMs !== old?.mtime || retryFragments)) {
-      let fileParsed = 0, fileUnknown = 0, invalidMessage = false, readableMessage = false;
+      let fileParsed = 0, fileUnknown = 0;
+      const observe = !repair && !sessionFile.archived && !file.endsWith(".zst")
+        ? observeFormat(source, progress, stat.mtimeMs) : undefined;
+      // A changed Qwen log needs its prefix only for numbering. Never replay
+      // old messages, diagnostics or activity from before the byte cursor.
+      const qwenPrefix = provider === "qwenwork" ? progress.offset : 0;
       const events = adapter.readEvents
         ? adapter.readEvents(file, progress.offset, stat.size, quiet)
-        : readEvents(file, progress.offset, stat.size, adapter.additionalRootFields, adapter.additionalMessageFields, adapter.genaiParts, adapter.skipFileHeader);
+        : readEvents(file, qwenPrefix ? 0 : progress.offset, stat.size, adapter.additionalRootFields, adapter.additionalMessageFields, adapter.genaiParts, adapter.skipFileHeader);
       for await (const line of events) {
         progress.offset = line.end;
-        if (line.damaged) { damaged++; invalidMessage = true; continue; }
+        if (line.damaged) { if (line.end > qwenPrefix) damaged++; continue; }
         const event = line.event;
         if (event === undefined) continue;
         const id = adapter.sessionId?.(event, sessionFile);
@@ -358,8 +451,11 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
           break;
         }
         const result = adapter.parse(event, !!progress.session);
-        if (result.message) readableMessage = true;
-        else if (!result.recognized && event && ["message", "user", "assistant", "user.message", "assistant.message"].includes(event.type)) invalidMessage = true;
+        if (line.end <= qwenPrefix) {
+          if (progress.session && result.message && !pausedAt(source, result.message.time)) qwenOccurrence(progress.session, result.message);
+          continue;
+        }
+        if (progress.session && !event?.forkedFrom) observe?.(result);
         fileParsed++;
         if (!result.recognized) fileUnknown++;
         if (!progress.session || !event || (result.message && pausedAt(source, result.message.time))) continue;
@@ -385,33 +481,45 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
       }
       parsed += fileParsed;
       unrecognized += fileUnknown;
-      if (readableMessage) delete progress.formatIssue;
-      else if (invalidMessage || fileUnknown >= 20 && fileUnknown === fileParsed) progress.formatIssue = true;
       if (fileUnknown >= 20 && fileUnknown === fileParsed) unrecognizedFile = true;
     }
-    if (progress.formatIssue && stat.mtimeMs >= now - 86400_000) scanStatus[source] = "unrecognized";
     progress.mtime = stat.mtimeMs; progress.size = stat.size;
     state.files[file] = progress;
+    if (typeof progress.formatIssue === "number" && !sessionFile.archived) unreadableFiles.push(progress);
   }
   for (const adapter of active) if ("databases" in adapter) for (const database of adapter.databases(options)) {
-    const { path: file, session: metadata, deferred } = database;
+    const { path: file, session: metadata, deferred, alternatePath } = database;
     const source = adapter.tool.source;
+    const provider = adapter.checkpointKey;
+    const sessionKey = metadata && `${provider}:${metadata.id}`;
+    // Keep the reply clocks even if the old file disappeared and the new
+    // representation is still incomplete. Its revision must be checked anew.
+    if (alternatePath && state.databases?.[alternatePath] && !state.databases[file]) {
+      state.databases[file] = { ...state.databases[alternatePath], revision: undefined };
+      delete state.databases[alternatePath];
+    }
+    const previous = state.databases?.[file];
+    const reportFailure = deferred
+      ? sessionKey && previous?.source === source && knownActive(source, state.sessions[sessionKey])
+      : !metadata?.subagent && !isExcluded(metadata?.cwd ?? null);
     try {
       if (!fs.statSync(file, { throwIfNoEntry: false })) continue;
     } catch {
-      scanStatus[source] = "unavailable";
+      if (reportFailure) scanStatus[source] = "unavailable";
       continue;
     }
-    const provider = adapter.checkpointKey;
-    const sessionKey = metadata && `${provider}:${metadata.id}`;
     if (metadata?.subagent && sessionKey) {
       delete state.sessions[sessionKey];
       if (state.databases) delete state.databases[file];
       continue;
     }
-    const scan = deferred ? null : adapter.readDatabase(database, state.databases?.[file], floor, rescan);
+    const observeHistory = provider === "qwenwork" ? (id: string, { message }: Parsed) => {
+      if (message && !pausedAt(source, message.time)) qwenOccurrence(`${provider}:${id}`, message, file);
+    } : undefined;
+    const scan = deferred ? null : adapter.readDatabase(database, previous, floor, rescan, observeHistory);
     if (!scan || scan === "format-changed") {
       if (sessionKey) deferredSessions.add(sessionKey);
+      if (!reportFailure) continue;
     }
     if (!scan) { scanStatus[source] = "unavailable"; continue; }
     if (scan === "format-changed") {
@@ -420,7 +528,12 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
       unrecognizedFile = true;
       continue;
     }
-    (state.databases ??= {})[file] = { ...scan.progress, source };
+    const progress: DatabaseProgress & ScanProgress = { ...scan.progress };
+    // A valid intermediate snapshot may omit a reply before restoring it
+    // without its old clock. Never confuse two explicitly distinct requests.
+    if (previous?.pausedReplies) progress.pausedReplies = previous.pausedReplies;
+    if (previous?.identity === progress.identity && previous.formatIssue) progress.formatIssue = previous.formatIssue;
+    const observe = observeFormat(source, progress);
     if (scan.progress.visibility === "no_transcript") scanStatus[source] ??= "no_transcript";
     else if (!scan.progress.visibility && (!scanStatus[source] || scanStatus[source] === "no_transcript")) scanStatus[source] = "found";
     const existing = sessionKey && state.sessions[sessionKey];
@@ -429,17 +542,27 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     let databaseUnknown = 0;
     for (const { sessionId, cwd, mtime, provider: providerInstance, result } of scan.rows) {
       if (!result.recognized) databaseUnknown++;
-      if (result.message && pausedAt(source, result.message.time)) continue;
+      const reply = result.reply, blocked = reply && progress.pausedReplies?.[reply.digest];
+      if (blocked && (!blocked.length || !reply.request || blocked.includes(reply.request))) continue;
+      if (result.message && (pausedAt(source, result.message.time) || reply?.times.some(t => pausedAt(source, t)))) {
+        if (reply) (progress.pausedReplies ??= {})[reply.digest] = reply.request ? [...(blocked ?? []), reply.request] : [];
+        continue;
+      }
+      if (!isExcluded(cwd)) observe(result);
       const key = `${provider}:${sessionId}`;
       const session = state.sessions[key] ??= { provider, id: sessionId, cwd, seen: {}, buckets: {}, mtime };
       session.cwd = cwd;
       if (providerInstance) session.providerInstance = providerInstance;
       session.mtime = Math.max(session.mtime, mtime);
-      queueMessage(key, session, result.message, false, result.turnComplete);
+      queueMessage(key, session, result.message, false, result.turnComplete, file,
+        result.alternateTime, result.requestKey);
     }
     parsed += scan.rows.length;
     unrecognized += databaseUnknown;
-    if (databaseUnknown && databaseUnknown === scan.rows.length) scanStatus[source] = "unrecognized";
+    if (typeof progress.formatIssue === "number" && recent(source, progress.formatIssue)) scanStatus[source] = "unrecognized";
+    else delete progress.formatIssue;
+    (state.databases ??= {})[file] = { ...progress, source };
+    if (alternatePath) delete state.databases[alternatePath];
     if (databaseUnknown >= 20 && databaseUnknown === scan.rows.length) unrecognizedFile = true;
   }
   // Older cursors have no owner. Leave them alone until all readers are enabled or we know their owner.
@@ -457,12 +580,13 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
     session.mtime = Math.max(session.mtime, progress.mtime);
     progress.cwd = session.cwd;
   }
-  // 提炼层自己调用 claude/codex 时在 distill-work 里运行；这些会话不是用户的活动，绝不能采回 History（否则会自己记录自己）。
-  const excluded = (options.excludeDirs ?? [path.join(dataDirOf(), "distill-work")])
-    .flatMap(dir => { const all = [repositoryPath(dir, options.platform)]; try { all.push(fs.realpathSync(dir)); } catch {} return all; });
-  const windows = (options.platform ?? process.platform) === "win32";
-  const isExcluded = (cwd: string | null) => !!cwd && excluded.some(dir => windows
-    ? windowsPathContains(dir, cwd) : cwd === dir || cwd.startsWith(dir + path.sep));
+  for (const progress of unreadableFiles) {
+    const { source, formatIssue } = progress;
+    if (!source || typeof formatIssue !== "number") continue;
+    if (!progress.skipped && progress.session && !isExcluded(progress.cwd ?? null) && recent(source, formatIssue)) {
+      scanStatus[source] = "unrecognized";
+    } else delete progress.formatIssue;
+  }
   const messagesIn = sessionMessages(state.files, floor, pausedAt);
   // A copy is redundant when its original is already in History, or is leaving or waiting in this same
   // durable checkpoint. A branch of a branch names only the middle session, whose own copy was skipped,

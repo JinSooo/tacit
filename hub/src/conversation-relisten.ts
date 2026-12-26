@@ -108,7 +108,7 @@ export function setConversationRelisten(hub: HubDB, input: unknown, actor: Actor
     hub.db.prepare(`INSERT INTO distill_state(k,v) VALUES (?, '1')
       ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+1`).run(relistenReadRevision);
     if (record.version.sensitivity !== "private") {
-      withdrawProjectionRecord(hub.db, record_id);
+      withdrawProjectionRecord(hub, record_id);
       touchProjectionDay(hub.db, localDateString(Date.parse(record.root.t_start)));
     }
     receiptWritten(hub.db);

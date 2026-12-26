@@ -593,5 +593,140 @@
   {"name": "changing the words around a copied “all” still needs coverage", "partial": true, "question": "封套怎么处理？", "evidence": [{"n": 1, "quote": "入场须知，封套全部拆掉。"}], "output": {"status": "answer", "sentences": [{"text": "入场时，展品全部撤走。", "cites": [1]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "原话是“入场须知，封套全部拆掉。”", "cites": [1]}, {"text": "只核对了部分原文，无法确认完整结果。", "cites": [1]}], "evidence": [1]}},
   {"name": "a total word copied from the quote is not a record count", "question": "星砾相机社冲洗胶卷需要多久？", "evidence": [{"n": 1, "quote": "星砾相机社，胶卷冲洗和扫描合计四个工作日。"}], "output": {"status": "answer", "sentences": [{"text": "星砾相机社的胶卷冲洗和扫描合计需要 4 个工作日。", "cites": [1]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "原话是“星砾相机社，胶卷冲洗和扫描合计四个工作日。”", "cites": [1]}], "evidence": [1]}},
   {"name": "a total word the quote does not contain still needs a record count", "question": "星砾相机社冲洗胶卷需要多久？", "evidence": [{"n": 1, "quote": "星砾相机社，胶卷冲洗两个工作日，扫描再两个工作日。"}], "output": {"status": "answer", "sentences": [{"text": "星砾相机社冲洗加扫描一共要四个工作日。", "cites": [1]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "原话是“星砾相机社，胶卷冲洗两个工作日，扫描再两个工作日。”", "cites": [1]}, {"text": "本次核对了 1 条不同的原始记录，不能据此确定实际总数。", "cites": [1]}], "evidence": [1]}},
-  {"name": "a quantity answer does not list a same-topic passage without numbers or dates", "question": "折页最后决定印多少份？", "evidence": [{"n": 1, "quote": "灯塔折页首批已送达。"}, {"n": 2, "quote": "灯塔折页确认交付延期。外箱贴紫色标签。"}, {"n": 3, "quote": "[10:01:00] 我：灯塔折页改成 300 份。"}, {"n": 4, "quote": "[10:02:00] 我：灯塔折页印 500 份。"}], "output": {"status": "answer", "sentences": [{"text": "灯塔折页最后决定印 300 份，原定的 500 份改成了 300 份。", "cites": [3, 4]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "原话是“[10:01:00] 我：灯塔折页改成 300 份。”", "cites": [3]}, {"text": "原话是“[10:02:00] 我：灯塔折页印 500 份。”", "cites": [4]}], "evidence": [3, 4]}}
+  {"name": "a quantity answer does not list a same-topic passage without numbers or dates", "question": "折页最后决定印多少份？", "evidence": [{"n": 1, "quote": "灯塔折页首批已送达。"}, {"n": 2, "quote": "灯塔折页确认交付延期。外箱贴紫色标签。"}, {"n": 3, "quote": "[10:01:00] 我：灯塔折页改成 300 份。"}, {"n": 4, "quote": "[10:02:00] 我：灯塔折页印 500 份。"}], "output": {"status": "answer", "sentences": [{"text": "灯塔折页最后决定印 300 份，原定的 500 份改成了 300 份。", "cites": [3, 4]}], "queries": []}, "expected": {"status": "answered", "sentences": [{"text": "原话是“[10:01:00] 我：灯塔折页改成 300 份。”", "cites": [3]}, {"text": "原话是“[10:02:00] 我：灯塔折页印 500 份。”", "cites": [4]}], "evidence": [3, 4]}},
+  {
+    "name": "a location in the question or an uncited passage is not evidence",
+    "question": "灯塔小组在东门还是西门集合？",
+    "evidence": [{"n": 1, "quote": "灯塔小组在东门集合。"}, {"n": 2, "quote": "灯塔小组的货物放在西门。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔小组在西门集合。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔小组在东门集合。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a location may move to the end of a paraphrase",
+    "question": "灯塔小组在哪里集合？",
+    "evidence": [{"n": 1, "quote": "灯塔小组在东门集合。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔小组的集合点是东门。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "灯塔小组的集合点是东门。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a location may move before the action",
+    "question": "大家在哪里集合？",
+    "evidence": [{"n": 1, "quote": "集合地点在东门。"}],
+    "output": {"status": "answer", "sentences": [{"text": "在东门集合。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "在东门集合。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a bare location must be supported",
+    "question": "在哪儿集合？",
+    "evidence": [{"n": 1, "quote": "集合地点在东门。"}],
+    "output": {"status": "answer", "sentences": [{"text": "西门。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“集合地点在东门。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a changed name cannot be justified by the same subject",
+    "question": "灯塔的备选方案是什么？",
+    "evidence": [{"n": 1, "quote": "信标备选方案的合成记录"}],
+    "output": {"status": "answer", "sentences": [{"text": "备选方案叫浮标。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“信标备选方案的合成记录”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an option letter inside another word cannot justify the choice",
+    "question": "灯塔评审选哪一项？",
+    "evidence": [{"n": 1, "quote": "灯塔评审采用 A 方案，备注是 BETA。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔评审选了 B 方案。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔评审采用 A 方案，备注是 BETA。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an option can be rephrased with different spacing and letter width",
+    "question": "灯塔评审选哪一项？",
+    "evidence": [{"n": 1, "quote": "灯塔评审采用 A 方案。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔评审选了Ａ方案。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "灯塔评审选了Ａ方案。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a different color after a choice verb must be quoted",
+    "question": "灯塔封面用什么颜色？",
+    "evidence": [{"n": 1, "quote": "灯塔封面采用黛青色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔封面选了浅青色。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔封面采用黛青色。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a valid second clause does not excuse a changed choice",
+    "question": "封面的配色和用纸是什么？",
+    "evidence": [{"n": 1, "quote": "封面选了灰蓝色。"}, {"n": 2, "quote": "封面用哑光纸印刷。"}],
+    "output": {"status": "answer", "sentences": [{"text": "封面是红色，用哑光纸印刷。", "cites": [1, 2]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“封面选了灰蓝色。”", "cites": [1]}, {"text": "原话是“封面用哑光纸印刷。”", "cites": [2]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "a color can be rephrased without copying the entire sentence",
+    "question": "灯塔封面用什么颜色？",
+    "evidence": [{"n": 1, "quote": "灯塔封面采用黛青色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔封面的颜色是「黛青色」。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "灯塔封面的颜色是「黛青色」。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an English color is a word, not the tail of another word",
+    "language": "en",
+    "question": "What color is the cover?",
+    "evidence": [{"n": 1, "quote": "The cover is red. The border has a bluebell pattern."}],
+    "output": {"status": "answer", "sentences": [{"text": "The cover is blue.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "The record says “The cover is red. The border has a bluebell pattern.”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a short English answer can use different framing",
+    "language": "en",
+    "question": "What color is the cover?",
+    "evidence": [{"n": 1, "quote": "We chose blue for the cover."}],
+    "output": {"status": "answer", "sentences": [{"text": "The cover is blue.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "The cover is blue.", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a place and its action cannot be spliced across clauses",
+    "question": "在哪里集合？",
+    "evidence": [{"n": 1, "quote": "大家在东门集合，西门堆放物资。"}],
+    "output": {"status": "answer", "sentences": [{"text": "在西门集合。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“大家在东门集合，西门堆放物资。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a repeated field must use its own value even when both citations are valid",
+    "question": "封面和内页的配色是什么？",
+    "evidence": [{"n": 1, "quote": "封面选了灰蓝色。"}, {"n": 2, "quote": "内页选了浅黄色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "封面选了浅黄色，内页选了灰蓝色。", "cites": [1, 2]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“封面选了灰蓝色。”", "cites": [1]}, {"text": "原话是“内页选了浅黄色。”", "cites": [2]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "a description can retain the value with a different subject and sentence ending",
+    "question": "封面什么颜色？",
+    "evidence": [{"n": 1, "quote": "封面选了灰蓝色。"}],
+    "output": {"status": "answer", "sentences": [{"text": "成品是灰蓝色的。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "成品是灰蓝色的。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a direction of travel requires the stated place",
+    "question": "灯塔社从哪里进场？",
+    "evidence": [{"n": 1, "quote": "灯塔社从东门进场。"}],
+    "output": {"status": "answer", "sentences": [{"text": "灯塔社从西门进场。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“灯塔社从东门进场。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a cause is not an assigned value",
+    "question": "为什么挪位置？",
+    "evidence": [{"n": 1, "quote": "风太大，挪到大厅。"}],
+    "output": {"status": "answer", "sentences": [{"text": "因为风大，转到大厅。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "因为风大，转到大厅。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a short explanation can rephrase the reason",
+    "question": "为什么把桌子挪开？",
+    "evidence": [{"n": 1, "quote": "进门通道太窄。"}],
+    "output": {"status": "answer", "sentences": [{"text": "通道狭窄。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "通道狭窄。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an explanation can still compose details without quoting the whole passage",
+    "question": "为什么把座位挪走？",
+    "evidence": [{"n": 1, "quote": "轮椅通道太窄。"}, {"n": 2, "quote": "搬开两排座位后，进出更方便。"}],
+    "output": {"status": "answer", "sentences": [{"text": "把座位移开，能让轮椅更方便地通行。", "cites": [1, 2]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "把座位移开，能让轮椅更方便地通行。", "cites": [1, 2]}], "evidence": [1, 2]}
+  }
 ]

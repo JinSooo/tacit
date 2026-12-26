@@ -1,4 +1,4 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readdirSync, readSync, realpathSync, statfsSync, writeFileSync, writeSync,
@@ -485,11 +485,11 @@ function unlockPoint(scratch: string, point: StoredPoint, store: Store, secret: 
 }
 
 /** Preserve history and tombstones, while retaining the destination's local identities. */
-function prepareDesktopHistory(file: string, key: string, destination: string, destinationKey: string) {
+function prepareDesktopHistory(file: string, key: string, destination: string | undefined, destinationKey: string) {
   // Reopen using the normal migration path before publishing into the real data directory.
   const staged = new HubDB(file, key, { fileMustExist: true });
   try {
-    const live = exists(destination) ? openHistoryReadOnly(destination, destinationKey) : null;
+    const live = destination && exists(destination) ? openHistoryReadOnly(destination, destinationKey) : null;
     try {
       if (live && (live.prepare("SELECT 1 FROM records LIMIT 1").get() || live.prepare("SELECT 1 FROM tombstones LIMIT 1").get() ||
           live.prepare("SELECT 1 FROM devices WHERE local_only=0 LIMIT 1").get())) throw backupError("backup_target_not_empty");
@@ -520,6 +520,13 @@ function prepareDesktopHistory(file: string, key: string, destination: string, d
   inspectDatabase(file, destinationKey);
   const fd = openSync(file, process.platform === "win32" ? "r+" : "r");
   try { fullSync(fd); } finally { closeSync(fd); }
+}
+
+function validateModels(models: string) {
+  let parsed: unknown;
+  try { parsed = JSON.parse(models); }
+  catch { throw backupError("backup_bundle_invalid"); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw backupError("backup_bundle_invalid");
 }
 
 export function restoreDesktopBackup(selection: string, dataDir: string, id: string | undefined, secret: string, keyFormat: KeyFormat,
@@ -569,6 +576,9 @@ function installPreparedHistory(dataDir: string, scratch: string, path: string, 
     const publish = () => replaceFile(join(pending, "history.db"), destination);
     const result = withCutRestore({ file, key, keyDir: dataDir, directory: id ? path : dirname(path),
       original: id ? undefined : join(path, "history.db") }, context, ({ recheck, warning, reconciled }) => {
+      // The key export proves a later deletion. Only a live ledger that has
+      // already replayed the cuts can make this pre-cut database safe to install.
+      if (recovery === null && !reconciled) throw originalsError("backup_cut_unverified");
       if (reconciled) metadata.database = inspectDatabase(file, key);
       prepareDesktopHistory(file, key, destination, destinationKey);
       const install = join(scratch, "install");
@@ -581,8 +591,7 @@ function installPreparedHistory(dataDir: string, scratch: string, path: string, 
       else hub.timezone = metadata.timezone;
       writeSynced(join(install, "hub.json"), asJson(hub));
       if (metadata.models !== null) {
-        const models = JSON.parse(metadata.models);
-        if (!models || typeof models !== "object" || Array.isArray(models)) throw backupError("backup_bundle_invalid");
+        validateModels(metadata.models);
         writeSynced(join(install, "models.json"), metadata.models);
       }
       replaceFile(file, join(install, "history.db"));
@@ -826,6 +835,7 @@ async function exportMedia(dataDir: string, output: string, scratch: string, pat
   if (!remote) detached(realpathSync(path), folder);
   const media = validateOriginals(metadata.media);
   const file = join(scratch, "history.db"), recovery = cutRecovery(secret, key, file);
+  if (recovery === null) throw originalsError("backup_cut_unverified");
   const db = openHistoryReadOnly(file, key);
   try { if (committedCuts(db) && !recovery) throw originalsError("backup_cut_unverified"); }
   finally { db.close(); }
@@ -885,39 +895,135 @@ async function localMedia(dataDir: string, selection: string, id: string, secret
   } finally { release(); }
 }
 
+async function materializeCloudPoint(remote: CloudStorage, path: string, id: string | undefined, secret: string,
+  keyFormat: KeyFormat, requireMedia = false) {
+  if (!id || !pointPattern.test(id)) throw backupError("backup_bundle_invalid");
+  const store = await remoteStore(remote);
+  const point = validatePoint(jsonBytes(await remote.get("points/" + id + ".json", 128 * 1024 * 1024)), store, id);
+  const { key, metadata } = unlockPoint(path, point, store, secret, keyFormat);
+  if (requireMedia && !metadata.media?.files.length) throw originalsError("backup_media_missing");
+  const file = join(path, "history.db"), fd = openSync(file, "wx", 0o600);
+  try {
+    for (let i = 0; i < point.blocks.length; i += cloudBatch) {
+      const batch = point.blocks.slice(i, i + cloudBatch);
+      const buffers = await Promise.all(batch.map(async (hash, j) => {
+        const bytes = await remote.get("blocks/" + hash, blockSize);
+        if (!bytes || bytes.length !== Math.min(blockSize, point.size - (i + j) * blockSize) ||
+            digest(bytes) !== hash) throw backupError("backup_file_changed");
+        return bytes;
+      }));
+      for (const bytes of buffers) writeAll(fd, bytes);
+    }
+    fullSync(fd);
+  } finally { closeSync(fd); }
+  if (JSON.stringify(inspectDatabase(file, key)) !== JSON.stringify(metadata.database)) throw backupError("backup_database_invalid");
+  return { key, metadata, store };
+}
+
 async function restoreCloud(dataDir: string, target: CloudTarget, id: string, secret: string, keyFormat: KeyFormat, output?: string) {
   requireLocal(dataDir);
-  if (!pointPattern.test(id)) throw backupError("backup_bundle_invalid");
   reapBackupWork(dataDir);
   const release = acquireBackupWork(dataDir, "restore");
   try {
     const remote = new CloudStorage(target);
-    const store = await remoteStore(remote);
-    const point = validatePoint(jsonBytes(await remote.get("points/" + id + ".json", 128 * 1024 * 1024)), store, id);
     const { path, close } = makeBackupWork(dataDir, "restore");
     try {
-      const { key, metadata } = unlockPoint(path, point, store, secret, keyFormat);
-      if (output && !metadata.media?.files.length) throw originalsError("backup_media_missing");
-      const file = join(path, "history.db"), fd = openSync(file, "wx", 0o600);
-      try {
-        for (let i = 0; i < point.blocks.length; i += cloudBatch) {
-          const batch = point.blocks.slice(i, i + cloudBatch);
-          const buffers = await Promise.all(batch.map(async (hash, j) => {
-            const bytes = await remote.get("blocks/" + hash, blockSize);
-            if (!bytes || bytes.length !== Math.min(blockSize, point.size - (i + j) * blockSize) ||
-                digest(bytes) !== hash) throw backupError("backup_file_changed");
-            return bytes;
-          }));
-          for (const bytes of buffers) writeAll(fd, bytes);
-        }
-        fullSync(fd);
-      } finally { closeSync(fd); }
-      if (JSON.stringify(inspectDatabase(file, key)) !== JSON.stringify(metadata.database)) throw backupError("backup_database_invalid");
+      const { key, metadata, store } = await materializeCloudPoint(remote, path, id, secret, keyFormat, !!output);
       await fetchLedger(remote, path, store, key);
       if (output) return await exportMedia(dataDir, output, path, path, store, metadata, key, secret, remote);
       return { database: installPreparedHistory(dataDir, path, path, id, key, metadata, {}, secret) };
     } finally { close(); }
   } finally { release(); }
+}
+
+// The source computer may know about a deletion that has not reached a disconnected
+// backup yet. Its library can veto an old point, never supply a missing key or ledger.
+function checkLocalCuts(dataDir: string, key: string, mirror: ReturnType<typeof readCutMirror>) {
+  requireLocal(dataDir);
+  const path = join(dataDir, "history.db");
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isFile() || stat.nlink !== 1) throw backupError("backup_source_unsafe");
+  const db = openHistoryReadOnly(path, key);
+  try {
+    // Use only the key already verified against the backup. A different library
+    // has its own encryption key, so its deletion history does not apply.
+    const current = db.transaction(() => committedCuts(db))();
+    if (current && asJson(current) !== asJson(mirror)) throw originalsError("backup_cut_unverified");
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "SQLITE_NOTADB") return;
+    if (code === "SQLITE_BUSY") throw fail("backup_database_in_use");
+    throw originalsError("backup_cut_unverified");
+  } finally { db.close(); }
+}
+
+function verifyMedia(index: Originals | undefined, path: string, key: string, cloud: boolean) {
+  if (!index) return { media_check: "none" };
+  const { files, counts: { recordings, frames, pending } } = validateOriginals(index, false);
+  if (!Number.isSafeInteger(pending) || pending < 0 ||
+      recordings !== files.filter(item => item.name.endsWith("/meta.json")).length ||
+      frames !== files.filter(item => /\.(jpg|png)$/.test(item.name)).length) throw backupError("backup_bundle_invalid");
+  const media = { recordings, frames, pending };
+  if (!files.length) return { media_check: "none", media };
+  if (cloud) return { media_check: "index_only", media };
+  const store = readStore(path);
+  for (const item of files) {
+    const group = join(path, "blocks", item.hash.slice(0, 2));
+    if (!directory(group)) throw backupError("backup_file_missing");
+    recoverOriginal(item, readRegular(join(group, item.hash), item.size), key, store.id).fill(0);
+  }
+  return { media_check: "verified", media };
+}
+
+async function verificationLedger(remote: CloudStorage, scratch: string, store: Store, key: string) {
+  try {
+    removeFile(join(scratch, cutMirrorFile), { force: true });
+    return await fetchLedger(remote, scratch, store, key) ?? null;
+  } catch (error) {
+    if ((error as { code?: string }).code?.startsWith("backup_cloud_")) throw error;
+    throw originalsError("backup_cut_unverified");
+  }
+}
+
+async function verifyRecovery(dataDir: string | undefined, source: string | CloudTarget, id: string | undefined,
+  secret: string, keyFormat: KeyFormat, detailed: boolean) {
+  if (dataDir) requireLocal(dataDir);
+  if (!secret) throw backupError("backup_key_invalid");
+  const scratch = mkdtempSync(join(tmpdir(), "tacit-verify-"));
+  try {
+    const remote = typeof source === "string" ? undefined : new CloudStorage(source);
+    const path = typeof source === "string" ? backupSource(source) : scratch;
+    if (!remote && dataDir) detached(realpathSync(path), realpathSync(dataDir));
+    const cloud = remote && await materializeCloudPoint(remote, scratch, id, secret, keyFormat);
+    const { key, metadata } = cloud ?? materializePoint(path, id, scratch, secret, keyFormat);
+    const file = join(scratch, "history.db"), directory = id ? path : dirname(path);
+    const recovery = cutRecovery(secret, key, file);
+    if (recovery === null) throw originalsError("backup_cut_unverified");
+    if (remote && cloud) await verificationLedger(remote, scratch, cloud.store, key);
+    // No keyDir or liveDir: pass exactly the checks available on a fresh machine.
+    // Never install secrets, pause capture, acquire the live writer lock or publish.
+    const { ledger, media } = withCutRestore({ file, key, directory }, { keys: recovery?.keys }, ({ mirror, recheck }) => {
+      if (metadata.models !== null) validateModels(metadata.models);
+      try { prepareDesktopHistory(file, key, undefined, randomBytes(32).toString("hex")); }
+      catch { throw backupError("backup_database_invalid"); }
+      let result;
+      try { result = verifyMedia(metadata.media, path, key, !!remote); }
+      catch (error) {
+        if (!detailed) throw error;
+        result = { media_check: "failed" };
+      }
+      recheck();
+      return { ledger: mirror ?? null, media: result };
+    });
+    if (remote && cloud && asJson(await verificationLedger(remote, scratch, cloud.store, key)) !== asJson(ledger)) {
+      throw originalsError("backup_cut_unverified");
+    }
+    if (dataDir) checkLocalCuts(dataDir, key, ledger);
+    const verified = { database: metadata.database, key_verified: true };
+    if (!detailed) return { ...verified, ...("media" in media ? { media: media.media } : {}) };
+    return { ...verified, deletions: ledger ? "matched" : remote ? "none" : "unknown", ...media };
+  } finally { removeFile(scratch, { recursive: true, force: true }); }
 }
 
 async function cloudCommand(action: string, dataDir: string, id: string | undefined, keyFormat: KeyFormat,
@@ -930,6 +1036,9 @@ async function cloudCommand(action: string, dataDir: string, id: string | undefi
     const remote = new CloudStorage(target);
     await remoteStore(remote);
     return pointNames(await remote.points());
+  }
+  if ((action === "verify-recovery" || action === "verify") && id && typeof input.secret === "string") {
+    return verifyRecovery(dataDir, target, id, input.secret.trim(), keyFormat, action === "verify-recovery");
   }
   if ((action === "restore-local" || action === "export-media") && id && typeof input.secret === "string" && input.secret.trim()) {
     return await restoreCloud(dataDir, target, id, input.secret.trim(), keyFormat, output);
@@ -1223,6 +1332,9 @@ export async function runIncrementalBackupCLI(args: string[]): Promise<void> {
   if (keyFormat !== "database" && keyFormat !== "sealed") throw invalid();
   if (values.media !== undefined && (action !== "save" || !["include", "exclude", "audio", "frames"].includes(values.media))) throw invalid();
   const includeMedia = values.media as MediaScope | undefined;
+  if (action === "verify-recovery" && !dataDir) throw invalid();
+  if ((action === "verify-recovery" || action === "verify") &&
+      (values.output !== undefined || (values["cloud-stdin"] && (!values.point || path !== undefined)))) throw invalid();
   if (action === "export-media" && (!values.point || !values.output || !isAbsolute(values.output))) throw invalid();
   if (action === "disconnect-cloud" && dataDir) {
     requireLocal(dataDir);
@@ -1244,22 +1356,9 @@ export async function runIncrementalBackupCLI(args: string[]): Promise<void> {
     }
     return;
   }
-  if (action === "verify" && path && values.point && values["key-stdin"]) {
-    const scratch = mkdtempSync(join(tmpdir(), "tacit-verify-"));
-    try {
-      const bundle = backupSource(path);
-      const { key, metadata } = materializePoint(bundle, values.point, scratch, await readStdinSecret(), keyFormat);
-      if (metadata.media) {
-        const store = readStore(bundle);
-        for (const item of validateOriginals(metadata.media, false).files) {
-          const group = join(bundle, "blocks", item.hash.slice(0, 2));
-          if (!directory(group)) throw backupError("backup_bundle_invalid");
-          recoverOriginal(item, readRegular(join(group, item.hash), item.size), key, store.id).fill(0);
-        }
-      }
-      console.log(JSON.stringify({ database: metadata.database, key_verified: true,
-        ...(metadata.media ? { media: metadata.media.counts } : {}) }));
-    } finally { removeFile(scratch, { recursive: true, force: true }); }
+  if ((action === "verify" || action === "verify-recovery") && path && values["key-stdin"]) {
+    const result = await verifyRecovery(dataDir, path, values.point, await readStdinSecret(), keyFormat, action === "verify-recovery");
+    console.log(JSON.stringify(result));
   } else if (action === "points" && path) console.log(asJson(listBackupPoints(path)).trimEnd());
   else if (action === "status" && dataDir) console.log(asJson(publicStatus(backupStatus(dataDir))).trimEnd());
   else if ((action === "save" || action === "scheduled") && dataDir) {

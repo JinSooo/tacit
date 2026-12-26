@@ -32,7 +32,7 @@ export const codex: SessionAdapter = {
   *files({ codexDir }) {
     const root = codexDir ?? process.env.RA_CODEX_DIR ?? (process.env.CODEX_HOME || path.join(os.homedir(), ".codex"));
     yield* walkJsonl(path.join(root, "sessions"));
-    yield* walkJsonl(path.join(root, "archived_sessions"));
+    for (const file of walkJsonl(path.join(root, "archived_sessions"))) yield { ...file, archived: true };
   },
   sessionId(event) { return event?.type === "session_meta" ? event.payload?.id : null; },
   cwd(event) { return event.type === "session_meta" ? event.payload?.cwd : null; },

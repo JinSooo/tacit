@@ -1,0 +1,44 @@
+{
+  "query": "灯罩",
+  "days": [
+    {
+      "date": "2026-05-08",
+      "items": [
+        {
+          "id": "lamps",
+          "title": "选灯罩",
+          "description": "试了五种纸。",
+          "t_start": "2026-05-08T08:00:00Z",
+          "t_end": "2026-05-08T08:30:00Z",
+          "active_seconds": 1800,
+          "sources": ["manual.note"],
+          "evidence": [],
+          "record_ids": ["reference", "first", "second", "third", "fourth", "fifth"]
+        },
+        {
+          "id": "drafts",
+          "title": "整理灯罩样稿",
+          "description": "把试样放回抽屉。",
+          "t_start": "2026-05-08T07:55:00Z",
+          "t_end": "2026-05-08T08:18:00Z",
+          "active_seconds": 1380,
+          "sources": ["manual.note"],
+          "evidence": [],
+          "record_ids": ["third", "fourth"]
+        }
+      ]
+    }
+  ],
+  "records": [
+    {"id":"reference","source":"manual.note","title":"灯罩尺寸表","t_start":"2026-05-08T08:28:00Z","body":"图纸在柜台下面。"},
+    {"id":"first","source":"manual.note","title":"样稿 1","t_start":"2026-05-08T08:24:00Z","body":"灯罩太透了。"},
+    {"id":"second","source":"manual.note","title":"样稿 2","t_start":"2026-05-08T08:20:00Z","body":"试试亚麻灯罩。"},
+    {"id":"third","source":"manual.note","title":"样稿 3","t_start":"2026-05-08T08:16:00Z","body":"白灯罩有一道折痕。"},
+    {"id":"fourth","source":"manual.note","title":"样稿 4","t_start":"2026-05-08T08:12:00Z","body":"最后选了米色灯罩。"},
+    {"id":"fifth","source":"manual.note","title":"样稿 5","t_start":"2026-05-08T08:08:00Z","body":"灯罩下沿再收一寸。"},
+    {"id":"aside","source":"manual.note","title":"样稿 6","t_start":"2026-05-08T08:04:00Z","body":"旧灯罩送给街角书店。"}
+  ],
+  "preview": ["first", "second", "third"],
+  "remaining": ["fourth", "fifth"],
+  "standalone": ["reference", "aside"]
+}

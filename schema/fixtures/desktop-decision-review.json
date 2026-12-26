@@ -1,0 +1,29 @@
+{
+  "task": {
+    "id": "order", "project_id": "garden", "title": "春季种子袋",
+    "facts": [
+      { "id": "first", "thread_id": "order", "project_id": "garden", "kind": "decision", "origin": "user", "text": "先订 500 个", "evidence": ["draft"], "invalid_at": "2026-09-02T09:00:00+08:00", "superseded_by": "final" },
+      { "id": "final", "thread_id": "order", "project_id": "garden", "kind": "decision", "origin": "user", "text": "改订 300 个", "evidence": ["change"] },
+      { "id": "check", "thread_id": "order", "project_id": "garden", "kind": "open", "origin": "llm", "text": "剩下的何时送到？", "evidence": ["receipt"] }
+    ],
+    "records": [
+      { "id": "change", "source": "manual.note", "title": "改订 300 个", "t_start": "2026-09-02T09:00:00+08:00" },
+      { "id": "draft", "source": "manual.note", "title": "先订 500 个", "t_start": "2026-09-01T08:00:00Z" },
+      { "id": "map", "source": "manual.note", "title": "摊位地图", "t_start": "2026-09-03T02:00:00Z", "relation": "activity" },
+      { "id": "receipt", "source": "manual.note", "title": "只签收了 100 个", "t_start": "2026-09-02T01:05:00Z", "relation": "support" },
+      { "id": "rain", "source": "manual.note", "title": "周日有雨", "t_start": "2026-09-04T01:00:00Z", "relation": "activity" },
+      { "id": "key", "source": "manual.note", "title": "储物柜钥匙放在门口", "t_start": "2026-09-03T09:00:00+08:00", "relation": "activity" },
+      { "id": "same", "source": "manual.note", "title": "同一时刻", "t_start": "2026-09-02T01:00:00Z" },
+      { "id": "unknown", "source": "manual.note", "title": "没有可靠时刻", "t_start": "2026-09-05" },
+      { "id": "no-zone", "source": "manual.note", "title": "不确定时区", "t_start": "2026-09-05T10:00:00" },
+      { "id": "hidden", "source": "manual.note", "title": "非公开原文", "t_start": "2026-09-05T04:00:00Z", "sensitivity": "private" },
+      { "id": "preview", "source": "manual.note", "title": "只读预览", "t_start": "2026-09-05T05:00:00Z", "sync_copy": true, "sync_preview": true }
+    ]
+  },
+  "other": { "id": "other", "thread_id": "other-order", "project_id": "park", "kind": "decision", "origin": "user", "text": "改订 300 个", "evidence": ["change"] },
+  "history": {
+    "previous": { "at": "2026-09-01T08:00:00Z", "text": "先订 500 个", "evidence": [{ "kind": "record", "id": "draft", "text": "先订 500 个种子袋。", "next_offset": null }] },
+    "current": { "at": "2026-09-02T09:00:00+08:00", "evidence": [{ "kind": "record", "id": "change", "text": "改订 300 个种子袋。", "next_offset": null }] }
+  },
+  "later": ["rain", "map", "key", "receipt"]
+}

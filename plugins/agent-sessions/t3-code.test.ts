@@ -113,6 +113,32 @@ test("T3 发现等待发送的线程已删除时丢弃该批消息", async () =>
   } finally { f.close(); }
 });
 
+test("T3 主会话中新损坏的最终回复独立于上次成功，未完成和子任务不计", async () => {
+  const f = fixture();
+  try {
+    f.thread("main", "MiniMax");
+    f.thread("child", "MiniMax", { parentThreadId: "main" });
+    f.db.run("INSERT INTO orchestration_v2_projection_runs VALUES ('done', ?, 'completed'), ('active', NULL, 'running')", [at(5)]);
+    f.message("main", 1, "user", "第一条虚构输入");
+    f.message("main", 2, "assistant", "过程", { run: "done" });
+    f.message("main", 3, "assistant", "最终回复", { run: "done" });
+    f.message("main", 4, "assistant", "尚未结束", { run: "active" });
+    f.message("child", 5, "user", "子会话");
+    f.message("main", 5, "user", "无法确认是否为注入");
+    f.db.run("UPDATE orchestration_v2_projection_messages SET payload_json='{' WHERE message_id!='main-1'");
+    const scan = (expected: string) => (tools: unknown) => expect(tools).toEqual({ "t3_code.session": expected });
+    const result = await f.run({ onScan: scan("unrecognized") });
+    expect(result.records.map(r => r.body)).toEqual(["[我] 第一条虚构输入"]);
+    await f.run({ capturePauses: [Date.parse(at(3)), Date.parse(at(4))], onScan: scan("found") });
+    await f.run({ excludeDirs: ["/synthetic"], onScan: scan("found") });
+    const quiet = await f.run({ onScan: scan("unrecognized") }, result.state);
+    expect(quiet.records).toEqual([]);
+    f.message("main", 6, "user", "虚构的新输入");
+    const resumed = await f.run({ onScan: scan("found") }, quiet.state);
+    expect(resumed.records.map(r => r.body)).toEqual(["[我] 虚构的新输入"]);
+  } finally { f.close(); }
+});
+
 test("T3 写锁不推进游标，解锁后下轮继续读取", async () => {
   const f = fixture();
   try {

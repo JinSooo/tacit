@@ -14,7 +14,7 @@ import type { DraftItem, ReviewItem } from "../src/distill/day-review.ts";
 import { assignStep, conversationStep, dayStep, distillRound, sliceStep, type LLM } from "../src/distill/run.ts";
 import { conversationReview } from "../src/distill/conversation-review.ts";
 import { excludedDistillRoot, markDistillExclusions } from "../src/distill/segment-exclusion.ts";
-import { projectionWithdrawal } from "../src/devices/projection-store.ts";
+import { projectionInvalidationSince, projectionWithdrawal, touchProjectionDay } from "../src/devices/projection-store.ts";
 import { identityFromRaw, openRequest, readEnvelope, suite, utf8 } from "../src/devices/envelope.ts";
 import type { SettingsDeps } from "../src/settings.ts";
 import { saveConfig } from "../src/llm/config.ts";
@@ -25,6 +25,7 @@ import { ANDROID_WECHAT_SOURCE, WINDOWS_WECHAT_SOURCE } from "../../packages/rec
 import deviceNames from "../../schema/fixtures/device-names.json";
 import phoneHistory from "../../schema/fixtures/phone-shared-text.json";
 import desktop from "../../schema/fixtures/desktop-sync.json";
+import replay from "../../schema/fixtures/desktop-history-replay.json";
 import shared from "../../schema/fixtures/phone-shared-management.json";
 import phoneVersion from "../../schema/fixtures/phone-sync-version.json";
 import vectors from "../../schema/fixtures/device-envelope.json";
@@ -2185,6 +2186,113 @@ test("管理共享记录只能按确认的原文纠错、标重点或删除，�
   } finally { await hub.dispose(); }
 });
 
+test("withdrawals reissue the still-readable history version without moving the ingest checkpoint", () => {
+  const ctx = setup();
+  try {
+    const db = ctx.db, projection = new Projection(db, Date.now());
+    const page: ProjectionPage = { epoch: 1, cursor: 0, reset: false, more: false, changes: [], server_time: new Date().toISOString() };
+    const root = fixture({ source: "manual.note", body: "Blue tray" });
+    const edit = fixture({ source: "manual.correction", corrects: root.id, body: "Amber tray", t_start: "2026-11-09T12:00:00Z" });
+    const older = fixture({ ...edit, id: ulid(), body: "Green tray", t_start: "2026-11-09T11:00:00Z" });
+    let since = 0;
+    function sync(visible?: typeof root) {
+      const history = projection.desktopHistory({ since }, page, 8192)!;
+      const phone = projection.sharedHistory({ kind: "records", epoch: 1, since });
+      const expected = visible ? [{ id: root.id, version_id: visible.id }] : [];
+      expect(history.records).toMatchObject(visible ? [{ ...expected[0], body: visible.body }] : []);
+      expect(phone).toMatchObject({ records: expected, through: history.through, next_cursor: null });
+      since = history.through;
+      expect(projection.desktopHistory({ since }, page, 8192)!.records).toEqual([]);
+    }
+    expect(db.ingest([root, edit]).accepted).toBe(2);
+    sync(edit);
+    const catalog = () => db.db.prepare("SELECT seq,record_id,text_hash FROM record_ingest_seq ORDER BY seq").all();
+    const original = catalog();
+    sliceStep(db);
+    sync(edit);
+    expect(catalog()).toEqual(original);
+    expect(db.ingest([older]).accepted).toBe(1);
+    sync(edit);
+    db.delete(edit.id);
+    sync(older);
+    db.delete(older.id);
+    sync(root);
+    projectionWithdrawal(db.db, () => markDistillExclusions(new DistillStore(db), new Set([root.id]), Date.now()));
+    sync(root);
+    expect(catalog()).toEqual(original.slice(0, 1));
+    const hidden = fixture({ ...edit, id: ulid(), sensitivity: "private", body: "Do not share" });
+    expect(db.ingest([hidden]).accepted).toBe(1);
+    sliceStep(db);
+    sync();
+    expect(projection.desktopHistory({}, page, 8192)!.records).toEqual([]);
+    db.delete(root.id);
+    sync();
+    expect(catalog()).toEqual([]);
+  } finally { ctx.cleanup(); }
+});
+
+test("a v19 upgrade repairs surviving withdrawals once and keeps the current history page bounded", () => {
+  const ctx = setup();
+  try {
+    const originals = ["Elm", "Iris", "Moss"].map(body => fixture({ source: "manual.note", body }));
+    const edit = fixture({ source: "manual.correction", corrects: originals[0]!.id, body: "Oak" });
+    expect(ctx.db.ingest([...originals, edit]).accepted).toBe(4);
+    ctx.db.delete(edit.id);
+    // Simulate the old on-disk catalog and a viewer that acknowledged the edit.
+    ctx.db.db.exec("DROP INDEX record_history_reissued; ALTER TABLE record_ingest_seq DROP COLUMN history_seq");
+    const open = () => {
+      ctx.db.close();
+      ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+    };
+    const read = (since: number, cursor?: string) => new Projection(ctx.db, Date.now())
+      .desktopHistory({ since, cursor, limit: 1 }, { epoch: 1, cursor: 0, reset: false, more: false,
+        changes: [], server_time: new Date().toISOString() }, 8192)!;
+    open();
+    const repaired = read(4);
+    expect(repaired.records).toMatchObject([{ id: originals[0]!.id, body: "Elm" }]);
+    expect(repaired.next_cursor).toBeNull();
+    open();
+    expect(read(repaired.through).through).toBe(repaired.through);
+    const first = read(0);
+    expect(first.next_cursor).toBeTruthy();
+    projectionWithdrawal(ctx.db.db, () => markDistillExclusions(new DistillStore(ctx.db), new Set([originals[1]!.id]), Date.now()));
+    const last = read(0, first.next_cursor!);
+    expect(last).toMatchObject({ through: first.through, next_cursor: null, records: [{ body: "Moss" }] });
+    expect(read(last.through)).toMatchObject({ next_cursor: null, records: [{ body: "Iris" }] });
+  } finally { ctx.cleanup(); }
+});
+
+test("desktop history never loads omitted bodies or superseded root text", () => {
+  const ctx = setup();
+  try {
+    const screen = fixture({ title: "Window", body: "x".repeat(96 * 1024) });
+    const browser = fixture({ source: "windows.browser", source_ref: "browser:fixture", title: "Page", body: "y".repeat(96 * 1024) });
+    const note = fixture({ source: "manual.note", title: "Garden", body: "Discarded draft" });
+    const edit = (id: string, body: string) => fixture({ corrects: id, source: "manual.correction", body,
+      title: "Correction", t_start: "2026-11-08T10:00:01+08:00", capture: { method: "manual" } });
+    const pageEdit = edit(browser.id, "Hidden correction");
+    const noteEdit = edit(note.id, "Water on Friday");
+    const result = ctx.db.ingest([screen, browser, note, pageEdit, noteEdit]);
+    expect(result.rejected).toEqual([]);
+    expect(result.accepted).toBe(5);
+    const full = spyOn(ctx.db, "stored");
+    try {
+      const page: ProjectionPage = { epoch: 1, cursor: 0, reset: false, more: false,
+        changes: [], server_time: new Date().toISOString() };
+      const history = new Projection(ctx.db, Date.now()).desktopHistory({}, page, 4096)!;
+      expect(history.next_cursor).toBeNull();
+      const header = (r: typeof screen) => ({ id: r.id, source: r.source, device: r.device, title: r.title,
+        kind: r.kind, t_start: r.t_start, t_end: null, sensitivity: "normal" });
+      expect(history.records).toEqual([
+        { ...header(note), version_id: noteEdit.id, body: noteEdit.body },
+        { ...header(browser), version_id: pageEdit.id, body_expired: true },
+        { ...header(screen), version_id: screen.id, body_expired: true },
+      ]);
+      for (const row of [screen, browser, pageEdit, note]) expect(full).not.toHaveBeenCalledWith(row.id);
+    } finally { full.mockRestore(); }
+  } finally { ctx.cleanup(); }
+});
+
 test.each(["windows", "mac"])("desktop %s receives only public text via a resumable authorized pull", async platform => {
   const hub = await runningHub();
   try {
@@ -2218,6 +2326,65 @@ test.each(["windows", "mac"])("desktop %s receives only public text via a resuma
     expect((await viewer.send("projection.pull", { cursor: 0 })).body.desktop_history).toBeUndefined();
     const phone = await hub.pair();
     expect((await phone.send("projection.pull", { cursor: 0, desktop_history: {} })).body.desktop_history).toBeUndefined();
+  } finally { await hub.dispose(); }
+});
+
+test("the desktop replay fixture follows a real correction, duplicate notice and later deletion", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("admin", "windows");
+    const root = fixture({ ...desktop.original, capture: { method: "manual" } });
+    const edit = fixture({ source: "manual.correction", corrects: root.id, body: desktop.correction,
+      id: replay.corrected.desktop_history.records[0].version_id, t_start: "2026-11-30T10:29:00Z" });
+    const pull = async (cursor: number, since: number) => {
+      const response = await viewer.send("projection.pull", { cursor, epoch: 1, desktop_history: { since } });
+      expect(response.status).toBe(200);
+      return response.body as typeof replay.corrected;
+    };
+    const notice = (cursor: number) => {
+      const raw = projectionInvalidationSince(hub.db.db, cursor);
+      if (raw.kind !== "projection.invalidate") throw Error("unexpected reset");
+      return { ...raw, items: raw.items.filter(i => i.kind === "record_gone") };
+    };
+    expect(hub.db.ingest([root]).accepted).toBe(1);
+    const before = await pull(0, 0);
+    expect(before.desktop_history).toEqual(replay.initial.desktop_history);
+    expect(hub.db.ingest([edit]).accepted).toBe(1);
+    const page = await pull(before.cursor, before.desktop_history.through);
+    expect(page.desktop_history).toEqual(replay.corrected.desktop_history);
+    // Unrelated day/now updates may move the absolute cursor. What matters is that
+    // the urgent notice arrives for the same coverage as the corrected page.
+    expect(page.changes.filter(c => c.kind === "record_gone").map(c => c.id))
+      .toEqual(replay.corrected.changes.map(c => c.id));
+    const late = notice(before.cursor);
+    expect(replay.late.items).toEqual(late.items);
+    expect(late.to_seq).toBe(page.cursor);
+    expect((await pull(page.cursor, page.desktop_history.through)).desktop_history).toEqual(replay.after.desktop_history);
+    // A lost acknowledgement can cause a later notice to mix old and new IDs.
+    const other = fixture({ ...desktop.original, id: replay.next.changes[0].id, body: "领取指示牌", capture: { method: "manual" } });
+    expect(hub.db.ingest([other]).accepted).toBe(1);
+    expect(hub.db.delete(other.id)).toBeTrue();
+    const mixed = notice(before.cursor);
+    expect(replay.mixed.items).toEqual(mixed.items);
+    expect(mixed.to_seq).toBeGreaterThan(page.cursor);
+    // The next pull can include work queued after the notice was formed.
+    touchProjectionDay(hub.db.db, root.t_start.slice(0, 10));
+    const next = await pull(page.cursor, page.desktop_history.through);
+    expect(next.cursor).toBeGreaterThan(mixed.to_seq);
+    expect(next.changes.find(c => c.kind === "record_gone")?.seq).toBe(mixed.to_seq);
+    expect(next.changes.filter(c => c.kind === "record_gone").map(c => c.id))
+      .toEqual(replay.next.changes.map(c => c.id));
+    expect(next.desktop_history).toEqual(replay.next.desktop_history);
+    const checked = await pull(next.cursor, before.desktop_history.through);
+    expect(checked.desktop_history).toEqual(replay.recheck.desktop_history);
+    expect(hub.db.delete(root.id)).toBeTrue();
+    const gone = notice(next.cursor);
+    expect(replay.gone.items).toEqual(gone.items);
+    expect(gone.to_seq).toBeGreaterThan(next.cursor);
+    const end = await pull(next.cursor, next.desktop_history.through);
+    expect(end.changes.filter(c => c.kind === "record_gone").map(c => c.id))
+      .toEqual(replay.end.changes.map(c => c.id));
+    expect(end.desktop_history).toEqual(replay.end.desktop_history);
   } finally { await hub.dispose(); }
 });
 

@@ -26,7 +26,11 @@ export function parseHistoryBackupKey(input: string, format: "database" | "seale
     return backup?.root ?? null;
   }
   if (DB_KEY_FORMAT.test(text)) return text;
-  const keys = [...text.matchAll(/(?:^|\s)(?:\/usr\/bin\/)?security\s+add-generic-password\s+-U\s+-s\s+(?:tacit|record-anything)\s+-a\s+db-key\s+-w\s+'([0-9a-f]{32,128})'(?=\s|$)/gi)];
+  // A single-line secure field can remove all line breaks from a saved Mac
+  // export. Restore the boundaries between its header and commands only.
+  const copy = text.startsWith("# Tacit 密钥备份（")
+    ? text.replace(/([。'])(?=security add-generic-password )/g, "$1 ") : text;
+  const keys = [...copy.matchAll(/(?:^|\s)(?:\/usr\/bin\/)?security\s+add-generic-password\s+-U\s+-s\s+(?:tacit|record-anything)\s+-a\s+db-key\s+-w\s+'([0-9a-f]{32,128})'(?=\s|$)/gi)];
   return keys.length === 1 ? keys[0]![1]! : null;
 }
 

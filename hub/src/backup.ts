@@ -383,6 +383,7 @@ function usage(): string {
   return "用法：backup create --data-dir <目录> --output <备份目录> | backup verify --bundle <备份目录> [--data-dir <目录>] [--format database|sealed] [--key-stdin] | backup restore --bundle <备份目录> --data-dir <新目录> [--format database|sealed] --key-stdin"
     + "\nbackup save --data-dir <数据目录> [--output <已有文件夹>] | backup status --data-dir <数据目录>"
     + "\nbackup points --bundle <备份目录> | backup verify --bundle <备份目录> --point <恢复点> [--format database|sealed] --key-stdin"
+    + "\nbackup verify-recovery --data-dir <本机数据目录> [--format database|sealed] (--bundle <备份目录> [--point <恢复点>] --key-stdin | --cloud-stdin --point <恢复点>)"
     + "\nbackup restore-local --bundle <备份目录> --data-dir <本机数据目录> [--point <恢复点>] [--format database|sealed] --key-stdin";
 }
 

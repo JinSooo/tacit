@@ -20,6 +20,8 @@ import { WireError } from "./devices/envelope.ts";
 import { localDateString, localDayStart } from "./local-date.ts";
 import { ulid, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { redactRecord, redactString } from "./redact.ts";
+import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
+import { rememberDeletedSession, sessionDeletionSchema, sessionReplayFilter } from "./session-deletion.ts";
 import { AUDIO_SOURCES, deviceAllowsSource, isWeChatSource, localAudioCaptureSchema, requiresSourceRef, SCREEN_SOURCES } from "./record-sources.ts";
 import { bigram, recordListCursor, recordSearchIndexes, selectRecordPage, type RecordListOptions } from "./record-search.ts";
 import { checkRecordFts, insertRecordFts, rebuildRecordFts, recordFtsSchema, startRecordFtsMaintenance } from "./record-fts.ts";
@@ -97,6 +99,10 @@ export function openExistingHistory(file: string, key: string | null, readonly: 
 }
 
 export const openHistoryReadOnly = (file: string, key: string) => openExistingHistory(file, key, true);
+
+export function operationOutboxKey(key: string) {
+  return createHash("sha256").update("tacit.operation-outbox.v1\0").update(key).digest("hex");
+}
 
 /** A restored file retains its encryption while adopting the destination's key. */
 export function rekeyHistory(file: string, source: string, target: string): void {
@@ -226,6 +232,7 @@ export class HubDB {
         this.hasCutSchema = !!this.db.prepare("SELECT 1 FROM sqlite_schema WHERE name='cut_keys'").get();
         return;
       }
+      if (version === 0) this.db.pragma("auto_vacuum=INCREMENTAL");
       this.db.pragma("secure_delete=ON");
       this.db.pragma(`journal_mode=${rollbackJournal}`);
       // 必须先拿写锁再读取版本，等待另一进程迁移完成后才能决定迁移步骤。
@@ -310,6 +317,7 @@ export class HubDB {
         ensureHistoryExclusionChanges(this.db);
         if (version < 19) this.db.pragma("user_version=19");
         this.db.exec(summaryExclusionSyncSchema);
+        this.db.exec(sessionDeletionSchema);
         this.db.exec(participantAliasSchema);
         this.db.exec(conversationRelistenSchema);
         this.db.exec(cutSchema);
@@ -362,7 +370,7 @@ export class HubDB {
       }
       registerAgentAudit(this, key);
       const spool = file === ":memory:" ? file : file + ".operations-pending";
-      const spoolKey = createHash("sha256").update("tacit.operation-outbox.v1\0").update(key).digest("hex");
+      const spoolKey = operationOutboxKey(key);
       registerOperationOutbox(this, spool, () => {
         const db = new Database(spool);
         try {
@@ -439,6 +447,7 @@ export class HubDB {
         UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source=? AND source_ref=?)
         ${this.hasCutSchema ? "UNION ALL SELECT 2 FROM cut_keys" : ""} LIMIT 1`).pluck();
       const deletedTarget = this.db.prepare("SELECT 1 FROM tombstones WHERE id=?");
+      let filterSession: ReturnType<typeof sessionReplayFilter> | undefined;
       const screenNow = this.screenTextClock();
       const matchingAudio = options.verifyAudioDuplicate && this.db.prepare(`SELECT 1 FROM records
         WHERE id=? AND device=? AND source=? AND source_ref=? AND t_start=? AND t_end IS ? AND body=? AND sensitivity=?`);
@@ -484,7 +493,7 @@ export class HubDB {
           const root = this.rootId(record.id);
           correction.run(record.id, record.t_received, record.corrects, root);
           if (root) this.withdrawChangedConversationRelisten(root, record.id);
-          projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id));
+          projectionWithdrawal(this.db, () => new DistillStore(this).correctRecord(record.id, true));
         }
         if (AUDIO_SOURCES.has(record.source)) transcripts++;
         if (record.source === "manual.note") {
@@ -562,7 +571,9 @@ export class HubDB {
           if (!supported) { reject(400, ["/distill_excluded 需要已退出整理的录音原文"]); return; }
         }
         const found = exists.get(r.id, r.source, r.source_ref ?? null, r.id, r.source, r.source_ref ?? null);
-        if (found === 1) {
+        const restart = found === 1 && !options.cutImport && !!r.source_ref && AGENT_SESSION_SOURCES.has(r.source)
+          && typeof r.context?.extra?.session_turn_ms === "string" && !deletedTarget.get(r.id) && !this.stored(r.id);
+        if (found === 1 && !restart) {
           if (carriedExclusion && r.source === "android.audio") {
             const existing = this.stored(r.id);
             if (existing) {
@@ -627,6 +638,20 @@ export class HubDB {
           if (!lineEditApplies(current, metadata, record.body, before, android)) { invalidLine(); return; }
         } else {
           record = { ...redactRecord(r), t_received: now };
+        }
+        if (record.source_ref && AGENT_SESSION_SOURCES.has(record.source)) {
+          const kept = (filterSession ??= sessionReplayFilter(this))(record, restart);
+          if (kept !== record && options.cutImport) {
+            // A historical correction can contain the entire unfiltered body.
+            // Never attach that chain to a different, partial original.
+            result.rejected.push({ index: i, status: 409, errors: ["needs_review"] });
+            return;
+          }
+          if (!kept) { result.duplicates++; return; }
+          if (restart && exists.get(kept.id, kept.source, kept.source_ref, kept.id, kept.source, kept.source_ref) === 1) {
+            result.duplicates++; return;
+          }
+          record = kept;
         }
         if (found === 2 && (AUDIO_SOURCES.has(record.source) || record.source === "manual.correction" && record.source_ref)) {
           const decision = replayDecision(this,record,options.cutImport ?? "upload");
@@ -918,7 +943,9 @@ export class HubDB {
         r.source === "manual.correction" ? r.corrects : null, roots.get(r.id) ?? null);
       for (const r of rows) {
         if (!cut && rememberAudioDeletion && r.source === "android.audio" && r.corrects === null) rememberAudioDeletion.run(r.device, r.id);
-        const contentHash = cut?.get(r.id) ?? createHash("sha256").update(JSON.stringify(decode(r))).digest("hex");
+        const original = decode(r);
+        if (!cut) rememberDeletedSession(this, original);
+        const contentHash = cut?.get(r.id) ?? createHash("sha256").update(JSON.stringify(original)).digest("hex");
         tombstone.run(r.id,r.source,cut ? null : r.source_ref,contentHash,at); fts.run(r.rowid); record.run(r.id);
       }
       for (const scope of aliasScopes) pruneParticipantAliases(this, scope);

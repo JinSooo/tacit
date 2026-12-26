@@ -1,22 +1,23 @@
 import { receiptTransaction } from "../history-durability.ts";
 import { createHash } from "node:crypto";
-import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, createReadStream, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
-import { validateRecord } from "../../../packages/record/index.ts";
+import { isDeepStrictEqual } from "node:util";
+import { validateRecord, type RecordV1 } from "../../../packages/record/index.ts";
+import { lineEditMetadata } from "../conversation-line-correction.ts";
 import { HubDB, type StoredRecord } from "../db.ts";
 import { bindCutVerifier, type CutVerifier } from "../segment-cut-replay.ts";
 import { isDatabaseBusy } from "../db-busy.ts";
 import { acquireHistoryAccess } from "../history-access.ts";
 import { pluginRecordPolicy } from "../plugin-policy.ts";
-import { redactString } from "../redact.ts";
+import { redactRecord, redactString } from "../redact.ts";
 import { importedScreenDigest, screenDigestMatches, screenTextExpired } from "../screen-text-retention.ts";
 import { SCREEN_SOURCES } from "../record-sources.ts";
 import { dayPath, exportError, manifestFile, readmeFile, recordsFile, type ExportManifest } from "./format.ts";
 
 const recordId = "[0-9A-HJKMNP-TV-Z]{26}";
-const withdrawalKey = new RegExp(`^history-private:${recordId}:(${recordId})$`);
+const withdrawalKey = new RegExp(`^history-private:(${recordId}):(${recordId})$`);
 const datePattern = /^\d{4}-\d{2}-\d{2}$/;
 const validDate = (date: unknown): date is string => typeof date === "string" && datePattern.test(date) &&
   Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date;
@@ -24,6 +25,9 @@ const validTimestamp = (value: unknown): value is string => typeof value === "st
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
 type Counts = { imported: number; skipped: number; rejected: number };
 type ImportedRecord = { record: StoredRecord; digest?: Buffer };
+type LineRange = { offset: number; size: number };
+type ImportLine = LineRange & { entry: ImportedRecord | null };
+const batchRows = 32, batchBytes = 1024 * 1024;
 
 function directory(path: string) {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw exportError("import_invalid_directory");
@@ -104,84 +108,188 @@ function recordForImport(line: string, manifest: ExportManifest): ImportedRecord
   return { record: { ...record, source_ref, t_received }, digest };
 }
 
+// Split on the bytes counted by verifyFiles. CRLF, multibyte text and JSON strings containing
+// Unicode line separators must not shift the byte range of a deferred correction.
+async function* importLines(file: string, manifest: ExportManifest): AsyncGenerator<ImportLine> {
+  const parts: Buffer[] = [];
+  let offset = 0;
+  for await (const chunk of createReadStream(file)) {
+    const bytes = chunk as Buffer;
+    let start = 0;
+    for (let end = bytes.indexOf(10); end !== -1; end = bytes.indexOf(10, start)) {
+      const tail = bytes.subarray(start, end);
+      const line = parts.length ? Buffer.concat([...parts, tail]) : tail;
+      parts.length = 0;
+      yield { offset, size: line.length, entry: recordForImport(line.toString(), manifest) };
+      offset += line.length + 1;
+      start = end + 1;
+    }
+    if (start < bytes.length) parts.push(bytes.subarray(start));
+  }
+  if (parts.length) throw exportError("import_checksum_mismatch");
+}
+
+function readDeferred(fd: number, { offset, size }: LineRange, manifest: ExportManifest): ImportLine {
+  const bytes = Buffer.allocUnsafe(size);
+  for (let at = 0; at < size;) {
+    const count = readSync(fd, bytes, at, size - at, offset + at);
+    if (!count) throw exportError("import_invalid_file");
+    at += count;
+  }
+  return { offset, size, entry: recordForImport(bytes.toString(), manifest) };
+}
+
+// A duplicate may be a tombstone, a replay, or another device's record with the same key.
+// Only a matching version under the exported ID can serve as a parent on retry. Media and
+// receipt times are local. Expired screen text has already passed the digest comparison.
+function sameVersion(hub: HubDB, incoming: RecordV1) {
+  const stored = hub.stored(incoming.id);
+  if (!stored) return false;
+  const { media, t_received, body_expired, ...original } = stored;
+  const record = redactRecord(incoming);
+  if (body_expired || screenTextExpired(record)) {
+    for (const version of [original, record]) {
+      const { extra, ...context } = version.context ?? {};
+      const { body_expired_at, ...retained } = extra ?? {};
+      version.body = "";
+      version.context = Object.keys(retained).length ? { ...context, extra: retained }
+        : Object.keys(context).length ? context : undefined;
+    }
+  }
+  // Stored rows return null for optional fields omitted on the wire.
+  return isDeepStrictEqual(original, { ...record, source_ref: record.source_ref ?? null,
+    t_end: record.t_end ?? null, corrects: record.corrects ?? null });
+}
+
 async function importVerified(hub: HubDB, file: string, manifest: ExportManifest): Promise<Counts> {
   const { db } = hub;
   db.pragma("busy_timeout=150");
+  // Connection-local, transactional state: a busy commit rolls back both the admission
+  // and its dependents. Only IDs, outcomes and positions in the private verified file can spill.
+  db.exec(`
+    CREATE TEMP TABLE import_versions(id TEXT PRIMARY KEY, state TEXT NOT NULL) WITHOUT ROWID;
+    CREATE TEMP TABLE import_pending(offset INTEGER PRIMARY KEY, size INTEGER NOT NULL, parent TEXT);
+    CREATE INDEX import_pending_parent ON import_pending(parent);
+  `);
+  type State = "available" | "skipped" | "rejected";
+  const version = db.prepare<[string], State>("SELECT state FROM import_versions WHERE id=?").pluck();
+  const remember = db.prepare("INSERT OR IGNORE INTO import_versions VALUES(?,?)");
+  const defer = db.prepare("INSERT INTO import_pending VALUES(?,?,?)");
+  const wake = db.prepare("UPDATE import_pending SET parent=NULL WHERE parent=?");
+  const ready = db.prepare<[], LineRange>("SELECT offset,size FROM import_pending WHERE parent IS NULL ORDER BY offset LIMIT 1");
+  const remove = db.prepare("DELETE FROM import_pending WHERE offset=?");
+  const deleted = db.prepare("SELECT 1 FROM tombstones WHERE id=?");
   const received = db.prepare("UPDATE records SET t_received=?, source_ref=? WHERE id=?");
   const screenMatches = db.prepare<[string, string, string | null], { id: string; text_hash: Buffer | null }>(`
     SELECT r.id,c.text_hash FROM records r LEFT JOIN record_ingest_seq c ON c.record_id=r.id
     WHERE r.id=? OR (r.source=? AND r.source_ref=?)`);
   const duplicate = db.prepare(`SELECT 1 FROM records WHERE id=? OR (source='manual.correction' AND source_ref=?)
     UNION ALL SELECT 1 FROM tombstones WHERE id=? OR (source='manual.correction' AND source_ref=?) LIMIT 1`);
-  const write = (records: (ImportedRecord | null)[]) => receiptTransaction(db, () => {
-    const counts: Counts = { imported: 0, skipped: 0, rejected: 0 };
-    for (const entry of records) {
-      if (!entry) { counts.rejected++; continue; }
-      const { t_received, ...record } = entry.record;
-      if (SCREEN_SOURCES.has(record.source)) {
-        const matches = screenMatches.all(record.id, record.source, record.source_ref ?? null);
-        const conflict = matches.some(({id, text_hash}) => {
-          const stored = hub.stored(id)!;
-          return (stored.body_expired || screenTextExpired(record)) &&
-            !screenDigestMatches(stored, text_hash, record, entry.digest);
-        });
-        if (conflict) { counts.rejected++; continue; }
-      }
-      const special = record.source === "manual.correction" && record.source_ref?.startsWith("history-private:");
-      if (special) {
-        // Only replay the precise reserved shape produced by a historical privacy withdrawal.
-        // Ordinary ingest forbids minting this source ref, so validate via ingest without it.
-        if (record.sensitivity !== "private" || record.kind !== "event" || record.capture.method !== "manual" ||
-            withdrawalKey.exec(record.source_ref!)?.[1] !== record.id || !record.corrects) {
-          counts.rejected++;
-          continue;
-        }
-        if (duplicate.get(record.id, record.source_ref, record.id, record.source_ref)) { counts.skipped++; continue; }
-      }
-      const result = hub.ingest([special ? { ...record, source_ref: null } : record], undefined, undefined,
-        { importedScreenDigest: entry.digest, cutImport: "file" });
-      if (result.accepted) {
-        received.run(t_received, record.source_ref ?? null, record.id);
-      }
-      counts.imported += result.accepted;
-      counts.skipped += result.duplicates;
-      counts.rejected += result.rejected.length;
+
+  function admit({ entry, offset, size }: ImportLine): keyof Counts | "existing" | undefined {
+    if (!entry) return "rejected";
+    const { t_received, ...record } = entry.record;
+    if (SCREEN_SOURCES.has(record.source)) {
+      const matches = screenMatches.all(record.id, record.source, record.source_ref ?? null);
+      const conflict = matches.some(({id, text_hash}) => {
+        const stored = hub.stored(id)!;
+        return (stored.body_expired || screenTextExpired(record)) &&
+          !screenDigestMatches(stored, text_hash, record, entry.digest);
+      });
+      if (conflict) return "rejected";
     }
-    return counts;
+    const special = record.source === "manual.correction" && record.source_ref?.startsWith("history-private:");
+    if (record.source === "manual.correction") {
+      if (!record.corrects) return "rejected";
+      // A withdrawal copies the previous version, and a sentence edit names it in metadata.
+      // Both still point corrects at the root, unlike a nested ordinary correction.
+      const withdrawal = special ? withdrawalKey.exec(record.source_ref!) : null;
+      if (special && (record.sensitivity !== "private" || record.kind !== "event" ||
+          record.capture.method !== "manual" || withdrawal?.[2] !== record.id)) return "rejected";
+      const revision = withdrawal?.[1] ?? lineEditMetadata(record)?.expected_revision_id;
+      const parent = revision ?? record.corrects;
+      const state = version.get(parent);
+      if (!state) {
+        if (deleted.get(parent)) return "skipped";
+        defer.run(offset, size, parent);
+        return;
+      }
+      if (state !== "available") return state;
+      // A live writer may have removed the family since its batch committed.
+      const root = hub.rootId(parent);
+      if (!root) return "skipped";
+      if (revision && root !== record.corrects) return "rejected";
+      if (special && duplicate.get(record.id, record.source_ref, record.id, record.source_ref)) {
+        return sameVersion(hub, record) ? "existing" : "skipped";
+      }
+    }
+    // Ordinary ingest forbids minting the reserved withdrawal key. Validate without it.
+    const result = hub.ingest([special ? { ...record, source_ref: null } : record], undefined, undefined,
+      { importedScreenDigest: entry.digest, cutImport: "file" });
+    if (result.accepted) {
+      received.run(t_received, record.source_ref ?? null, record.id);
+      return "imported";
+    }
+    if (result.duplicates) return sameVersion(hub, record) ? "existing" : "skipped";
+    return "rejected";
+  }
+
+  const fd = openFile(file);
+  const write = (batch: ImportLine[]) => receiptTransaction(db, () => {
+    const counts: Counts = { imported: 0, skipped: 0, rejected: 0 };
+    let consumed = 0, bytes = 0;
+    for (let n = 0; n < batchRows && bytes < batchBytes; n++) {
+      const waiting = ready.get();
+      if (!waiting && consumed === batch.length) break;
+      const line = waiting ? readDeferred(fd, waiting, manifest) : batch[consumed++]!;
+      if (waiting) remove.run(waiting.offset);
+      bytes += line.size;
+      const outcome = admit(line);
+      if (!outcome) continue;
+      counts[outcome === "existing" ? "skipped" : outcome]++;
+      if (!line.entry) continue;
+      const id = line.entry.record.id;
+      remember.run(id, outcome === "existing" || outcome === "imported" ? "available" : outcome);
+      wake.run(id);
+    }
+    return { counts, consumed, more: !!ready.get() };
   });
 
   const totals: Counts = { imported: 0, skipped: 0, rejected: 0 };
-  async function flush(batch: (ImportedRecord | null)[]) {
-    for (let attempt = 0; ; attempt++) {
+  async function flush(batch: ImportLine[]) {
+    for (let attempt = 0; ; ) {
       try {
-        const result = write(batch);
-        totals.imported += result.imported;
-        totals.skipped += result.skipped;
-        totals.rejected += result.rejected;
-        return;
+        const { counts, consumed, more } = write(batch);
+        totals.imported += counts.imported;
+        totals.skipped += counts.skipped;
+        totals.rejected += counts.rejected;
+        batch.splice(0, consumed);
+        if (!batch.length && !more) return;
+        attempt = 0;
+        await Bun.sleep(0);
       } catch (error) {
         if (!isDatabaseBusy(error) || attempt >= 5) throw error;
-        await Bun.sleep(50 * (attempt + 1));
+        await Bun.sleep(50 * ++attempt);
       }
     }
   }
-  let batch: (ImportedRecord | null)[] = [], bytes = 0;
-  const input = createReadStream(file);
-  const lines = createInterface({ input, crlfDelay: Infinity });
+  const batch: ImportLine[] = [];
+  let bytes = 0;
   try {
-    for await (const line of lines) {
-      batch.push(recordForImport(line, manifest));
-      bytes += Buffer.byteLength(line);
-      if (batch.length < 32 && bytes < 1024 * 1024) continue;
+    for await (const line of importLines(file, manifest)) {
+      batch.push(line);
+      bytes += line.size;
+      if (batch.length < batchRows && bytes < batchBytes) continue;
       await flush(batch);
-      batch = [];
       bytes = 0;
       // Give the live writer a chance to acquire its next lock between import batches.
       await Bun.sleep(0);
     }
     if (batch.length) await flush(batch);
-  } finally { lines.close(); input.destroy(); }
-  return totals;
+    // Only missing/invalid targets and cycles are still waiting. Each line counts once.
+    totals.rejected += db.prepare<[], number>("SELECT count(*) FROM import_pending").pluck().get()!;
+    return totals;
+  } finally { closeSync(fd); }
 }
 
 export async function readUserExport(directoryPath: string, dataDir: string, key: string, verifier?: CutVerifier) {

@@ -344,6 +344,8 @@ function shorterLookup(question: string, queries: AskQuery[]): AskQuery | undefi
 
 const pair = guard("pair"), proposal = guard("proposal"), decision = guard("decision"), heading = guard("heading");
 const clause = guard("clause"), all = guard("all"), recordScope = guard("recordScope"), generic = guard("generic");
+const valueClause = guard("valueClause"), valuePrefix = guard("valuePrefix");
+const shortValue = guard("shortValue"), bareValue = guard("bareValue"), asksReason = guard("asksReason");
 const preliminary = (item: AskEvidence) => proposal.test(item.quote) && !decision.test(item.quote);
 const content = (item: AskEvidence) => item.quote.replace(speechMarker, "").trim().toLowerCase();
 
@@ -491,6 +493,33 @@ function states(quote: string, claim: string) {
   return intro.test(prefix) && !negative.test(prefix) && !proposal.test(prefix);
 }
 
+/** Check short values, not the surrounding paraphrase. Only this line's
+ * citations count. A letter choice must be a whole word even next to Han. */
+function unsupportedValue(claim: string, quotes: string[], question: string) {
+  const split = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[「」『』“”"‘’']/gu, "")
+    .split(valueClause).map(part => part.trim()).filter(Boolean);
+  const words = (s: string) => s.replace(/[a-z]+/gu, " $& ").replace(/ +/gu, " ");
+  const parts = split(claim), sources = quotes.flatMap(split).map(words);
+  return parts.some(part => {
+    const prefix = valuePrefix.exec(part);
+    const value = prefix ? part.slice(prefix[0].length).replace(/的$/u, "") : part;
+    const check = prefix ? shortValue.test(value) : parts.length === 1 && !asksReason.test(question) && bareValue.test(value);
+    if (!check) return false;
+    const key = words(value);
+    // If a field was copied, a value attached to another field is not enough.
+    const sameField = prefix && prefix[1].trim().length >= 2 ? sources.filter(source => source.includes(words(prefix[0]))) : [];
+    return !(sameField.length ? sameField : sources).some(source => {
+      if (source.includes(key)) return true;
+      // A place and an action can switch order. Don't stitch a name out of
+      // individual characters or pieces taken from different passages.
+      if (topic.test(value)) for (let i = 2; i <= value.length - 2; i++) {
+        if (source.includes(value.slice(0, i)) && source.includes(value.slice(i))) return true;
+      }
+      return false;
+    });
+  });
+}
+
 /** Bound risky claims to the actual wording. This is a conservative guard, not semantic verification. */
 export function checkAskAnswer(
   raw: AnswerOutput["sentences"], evidence: AskEvidence[], queries: AskQuery[],
@@ -585,8 +614,10 @@ export function checkAskAnswer(
         .some(word => claim.includes(word) && quotes.some(quote => quote.includes(word)));
     // A bare compound copied from the search box may only match in part (录音 vs 录音带).
     const partialTopic = topic.test(question) && claim.includes(question) && !quotes.some(quote => quote.includes(question));
-    const risky = partialTopic || rewrittenOnly || sensitive.test(input.question) || [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
-      .some(value => sensitive.test(value) || negative.test(value) || change.test(value) || proposal.test(value));
+    const risky = partialTopic || rewrittenOnly || sensitive.test(input.question) ||
+      [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
+        .some(value => sensitive.test(value) || negative.test(value) || change.test(value) || proposal.test(value)) ||
+      !direct && unsupportedValue(claim, quotes, question);
     if (!newer && !onlyDrafts && !refs.some(ref => ref.n <= quoteOnlyThrough) && (!risky || direct)) {
       sentences.push(line);
       continue;

@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "id": "ext-qoder-cli",
+  "name": "Qoder CLI",
+  "version": "0.1.0",
+  "description": "Experimental. Captures completed turns from new Qoder CLI sessions in one project after the first scan.",
+  "entry": "main.mjs",
+  "permissions": ["Read one selected Qoder projects/<project> directory. Only top-level session UUID .jsonl files are processed."],
+  "access": { "readDirectories": ["path"] },
+  "config": [
+    {
+      "key": "path",
+      "type": "string",
+      "label": "Qoder CLI project session directory",
+      "description": "Select one non-private projects/<project> folder. Leave blank and run once to revoke access and reset the start point."
+    }
+  ]
+}

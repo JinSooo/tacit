@@ -339,10 +339,12 @@ function verifyMirrored(file: string, key: string, keys: CutKeys) {
 }
 
 type RestoreSource = {
-  file: string; key: string; directory: string; keyDir: string;
+  file: string; key: string; directory: string;
+  /** Omit for a portable check. Only the supplied recovery material can verify the ledger. */
+  keyDir?: string;
   original?: string; frozen?: boolean;
 };
-type Checked = { file: string; recheck: () => void; reconciled?: boolean; warning?: string };
+type Checked = { file: string; recheck: () => void; reconciled?: boolean; warning?: string; mirror?: Watermark };
 type Publication = Checked & {
   /** Windows cannot replace a file that is still open. A caller that holds exclusive history access
    * ends the reservation here, after its last recheck and right before replacing the live library. */
@@ -383,8 +385,8 @@ export function withCutRestore<T>(source: RestoreSource, options: CutRestore,
           return { file, recheck: () => check(!readCutMirror(directory,key)), warning };
         }
         check(typeof hub === "string" && hub);
-        const keys = options.keys ?? restoreKeys(hub, local ? options.liveDir! : keyDir);
-        check(keys.hub === hub, "wrong_hub");
+        const keys = options.keys ?? (keyDir ? restoreKeys(hub, local ? options.liveDir! : keyDir) : undefined);
+        check(keys && keys.hub === hub, "wrong_hub");
         let stage = file;
         if (frozen) {
           scratch = mkdtempSync(join(dirname(file), ".cut-restore-"));
@@ -400,7 +402,7 @@ export function withCutRestore<T>(source: RestoreSource, options: CutRestore,
         }
         check(saved && mirror && JSON.stringify(saved) === JSON.stringify(mirror), "stale_head");
         verifyMirrored(stage, key, keys);
-        return { file: stage, recheck: () => check(JSON.stringify(readCutMirror(directory,key)) === JSON.stringify(mirror)) };
+        return { file: stage, mirror, recheck: () => check(JSON.stringify(readCutMirror(directory,key)) === JSON.stringify(mirror)) };
       });
       const result = publish({ ...ready, recheck: () => trusted<void>(ready.recheck), releaseLive });
       if (ready.history && live) finishFrozen(live, ready.history.session);

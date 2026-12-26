@@ -235,7 +235,10 @@ test.skipIf(bindDenied)("every unfinished task is listed, one page at a time, in
     };
     const first = await run(["--limit", "2"]);
     expect(first.tasks.map((task: { id: string }) => task.id)).toEqual(["t1", "t2"]);
-    expect(first.tasks[0]).toEqual({ id: "t1", title: "事项t1", status: "active", summary: "t1 的进展", last_activity: expect.any(String), project: { id: "p", name: "枫叶账本" } });
+    expect(first.tasks[0]).toEqual({ id: "t1", title: "事项t1", status: "active", summary: "t1 的进展",
+      summary_updated_at: null, summary_pending: true, has_new_records: true,
+      last_activity: expect.any(String), project: { id: "p", name: "枫叶账本" } });
+    expect(first.tasks[1]).not.toHaveProperty("summary_updated_at");
     expect(first.total).toBe(3);
     expect(await run(["--limit", "2", "--cursor", first.next_cursor])).toMatchObject({ tasks: [{ id: "t3", status: "paused" }], total: 3, next_cursor: null });
     expect((await run(["--all"])).tasks.map((task: { id: string }) => task.id)).toEqual(["t1", "t2", "t5", "t3"]);

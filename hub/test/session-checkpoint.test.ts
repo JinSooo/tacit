@@ -7,6 +7,8 @@ import type { RecordV1 } from "../../packages/record/index.ts";
 import { sessionDirectories } from "../../plugins/agent-sessions/adapter-fixture.ts";
 import type { State } from "../../plugins/agent-sessions/main.ts";
 import { HubDB, type IngestResult } from "../src/db.ts";
+import { AgentReads } from "../src/agent.ts";
+import { fixture } from "./helpers.ts";
 import * as fileOperations from "../src/file-operations.ts";
 import { jsonLines } from "../src/jsonl.ts";
 import { runPlugin, type PluginStdioTransport } from "../src/run-plugin.ts";
@@ -418,6 +420,108 @@ test.each(["lost key", "damaged delivery database"] as const)("after a %s, a lat
   expect(s.stored()).toEqual(kept);
 });
 
+test.each(["missing", "damaged"] as const)("repacked turns keep no withdrawn, private or duplicate version when progress is %s", async damage => {
+  const s = setup();
+  const seen = (word: string) => new AgentReads(s.db).askRead("search", new URLSearchParams({ q: word })).ids;
+  const delivered = () => s.db.db.prepare("SELECT id FROM records WHERE source!='manual.correction' ORDER BY t_start_ms")
+    .pluck().all() as string[];
+  s.append("鹤影剧场旧地址\nA3z7SyntheticLine", 1);
+  expect(await s.run(5)).toMatchObject({ accepted: 1 });
+  const first = delivered()[0]!;
+  s.append("白羽研讨会场地计划", 6);
+  expect(await s.run(10)).toMatchObject({ accepted: 1 });
+  const second = delivered()[1]!;
+  expect(seen("白羽研讨会")).toContain(second);
+  expect(s.db.ingest([fixture({ source: "manual.correction", corrects: second, sensitivity: "private",
+    title: "留给本人", body: "个人计划", capture: { method: "manual" } })]).accepted).toBe(1);
+  expect(s.db.delete(first)).toBe(true);
+  expect(seen("白羽研讨会")).toEqual([]);
+  const restart = () => {
+    fs.rmSync(join(s.stateDir, "delivery.sqlite"));
+    if (damage === "missing") fs.rmSync(s.stateFile);
+    else fs.writeFileSync(s.stateFile, "damaged");
+  };
+  restart();
+  collectLogs();
+  s.append("密码不写在便笺上。石英花园改到周六。", 11);
+  expect(await s.run(15)).toMatchObject({ accepted: 1, rejected: 0, stateWritten: true });
+  expect(seen("鹤影剧场")).toEqual([]);
+  expect(seen("白羽研讨会")).toEqual([]);
+  expect(seen("石英花园")).toHaveLength(1);
+  const third = delivered()[1]!;
+  expect(s.db.stored(third)?.body).toBe("[我] 密码不写在便笺上。石英花园改到周六。");
+  expect(s.db.delete(third)).toBe(true);
+  restart();
+  s.append("海星港口下次再去", 16);
+  expect(await s.run(21)).toMatchObject({ accepted: 1 });
+  expect(seen("石英花园")).toEqual([]);
+  expect(seen("海星港口")).toHaveLength(1);
+  expect(delivered()).toHaveLength(2);
+});
+
+test("a redaction introduced by a later turn cannot revive a deletion under a different reference", async () => {
+  const s = setup();
+  s.append("小鹭山旧计划\nA3z7SyntheticLine", 1);
+  expect(await s.run(5)).toMatchObject({ accepted: 1 });
+  const previous = s.db.db.prepare("SELECT id,body FROM records").get() as { id: string; body: string };
+  expect(previous.body).toContain("A3z7SyntheticLine");
+  expect(s.db.delete(previous.id)).toBe(true);
+  fs.rmSync(join(s.stateDir, "delivery.sqlite"));
+  fs.writeFileSync(s.stateFile, "corrupt");
+  collectLogs();
+  s.append("密码应该妥善保管", 6);
+  expect(await s.run(10)).toMatchObject({ accepted: 1 });
+  expect(s.stored()).toMatchObject([{ body: "[我] 密码应该妥善保管" }]);
+  expect(s.db.list(new URLSearchParams({ q: "小鹭山" })).records).toEqual([]);
+});
+
+test("a long reply remains deleted when it was first redacted while waiting and clipped on replay", async () => {
+  const s = setup();
+  const text = "风铃谷样稿 " + syntheticToken + " " + "虚构片段".repeat(1200);
+  fs.writeFileSync(s.source, JSON.stringify({ type: "assistant", sessionId: "synthetic-session",
+    timestamp: new Date(hour + MINUTE).toISOString(), message: { role: "assistant", content: [{ type: "text", text }] } }) + "\n");
+  fs.utimesSync(s.source, (hour + MINUTE) / 1000, (hour + MINUTE) / 1000);
+  expect(await s.run(2)).toMatchObject({ accepted: 0 });
+  expect(await s.run(6)).toMatchObject({ accepted: 1 });
+  const first = s.db.db.prepare("SELECT id FROM records").pluck().get() as string;
+  expect(s.db.stored(first)?.body).not.toContain(syntheticToken);
+  expect(s.db.delete(first)).toBe(true);
+  fs.rmSync(join(s.stateDir, "delivery.sqlite"));
+  fs.writeFileSync(s.stateFile, "corrupt");
+  collectLogs();
+  expect(await s.run(9)).toMatchObject({ accepted: 0, duplicates: 1 });
+  expect(s.stored()).toEqual([]);
+});
+
+test.each(["local", "stdio"] as const)("deleted turns stay out after losing both the checkpoint and receipts (%s)", async transport => {
+  const s = setup();
+  const run = (minute: number) => s.run(minute, transport === "local" ? {} :
+    { ...receiver(rows => s.db.ingest(rows, "win-abcd2345", "windows")).options, platform: "win32", device: "win-abcd2345" });
+  s.append("雪松馆旧址\n\n[AI] 这是原话中的标记", 1);
+  s.append("取消那张旧票", 2);
+  expect(await run(6)).toMatchObject({ accepted: 1 });
+  const { id } = s.db.db.prepare("SELECT id FROM records").get() as { id: string };
+  expect(s.db.delete(id)).toBe(true);
+  // The source remains in the external app. No receipt survives to suppress the two deleted turns.
+  fs.rmSync(join(s.stateDir, "delivery.sqlite"));
+  fs.writeFileSync(s.stateFile, "unreadable");
+  collectLogs();
+  expect(await run(8)).toMatchObject({ accepted: 0, duplicates: 1, stateWritten: true });
+  expect(s.db.list(new URLSearchParams({ q: "雪松馆" })).records).toEqual([]);
+  // A second rebuild repacks all the turns together. Equal text at a different time or in another session is independent.
+  fs.rmSync(join(s.stateDir, "delivery.sqlite"));
+  fs.writeFileSync(s.stateFile, "unreadable");
+  s.append("改到青石馆", 3);
+  s.append("取消那张旧票", 4);
+  s.append("取消那张旧票", 2, 4, "another-event");
+  expect(await run(10)).toMatchObject({ accepted: 2, stateWritten: true });
+  expect(s.stored().map(r => (r as { body: string }).body).sort()).toEqual(
+    ["[我] 改到青石馆\n\n[我] 取消那张旧票", "[我] 取消那张旧票"].sort());
+  expect(JSON.stringify(s.stored())).not.toContain("雪松馆");
+  expect(s.db.list(new URLSearchParams({ q: "雪松馆" })).records).toEqual([]);
+  expect(await run(12)).toMatchObject({ accepted: 0 });
+});
+
 test("parts sent after a reset stay deleted when the hour is imported again later", async () => {
   const s = setup();
   s.append("synthetic baseline note", -90);
@@ -551,6 +655,32 @@ test("a damaged suffix is rebuilt after acknowledged frames and a concurrent sou
   ]);
   expect(log.mock.calls.filter(([line]) => line === restartLog)).toHaveLength(1);
   expect(fs.existsSync(s.pendingFile)).toBe(false);
+});
+
+test.each(["pending", "rejected"] as const)("interrupting a busy %s delivery leaves it available for the next run", async queue => {
+  const s = setup();
+  s.append(pendingText, 1);
+  const first = receiver(() => queue === "pending" ? undefined
+    : { accepted: 0, duplicates: 0, rejected: [{ index: 0, errors: ["synthetic rejection"] }] });
+  expect(await s.run(5, first.options)).toMatchObject({ rejected: 1, stateWritten: queue === "rejected" });
+  fs.unlinkSync(s.source); // Only the frozen batch or the encrypted retry queue can restore this record.
+  const attempts: RecordV1[][] = [];
+  const stdio: PluginStdioTransport = {
+    write(line) { attempts.push(JSON.parse(line).records); },
+    input: (async function* () {
+      setTimeout(() => process.emit("SIGTERM", "SIGTERM"), 20);
+      yield JSON.stringify({ type: "ingest_result", id: 1, ok: false, status: 503 }) + "\n";
+      yield JSON.stringify({ type: "ingest_result", id: 2, ok: true, result: s.db.ingest(attempts[1]!) }) + "\n";
+    })(),
+  };
+  const cancelled = await s.run(6, { db: undefined, transport: "stdio", stdio });
+  expect(attempts).toEqual(first.requests);
+  expect(cancelled).toMatchObject({ exitCode: 143, failure: "interrupted", accepted: 0, stateWritten: false });
+  expect(s.stored()).toEqual([]);
+  const resumed = receiver(records => s.db.ingest(records));
+  expect(await s.run(7, resumed.options)).toMatchObject({ exitCode: 0, accepted: 1, stateWritten: true });
+  expect(resumed.requests).toEqual(first.requests);
+  expect(await s.run(8)).toMatchObject({ accepted: 0, duplicates: 0 });
 });
 
 test("an interrupted runner seeks past acknowledged frames on the next run", async () => {

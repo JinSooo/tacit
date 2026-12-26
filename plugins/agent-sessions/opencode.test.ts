@@ -179,6 +179,31 @@ test("OpenCode 未完成消息挡住游标，稍后提交的早时间戳消息�
   }
 });
 
+test("OpenCode 游标为流式回复停留期间，只报告确认读坏的正文，恢复后撤下", async () => {
+  const s = setup();
+  const db = s.database(true);
+  try {
+    const read = (scan: "found" | "unrecognized", state?: State) => collect({
+      device: "test", now: at(40), state, ...s.directories,
+      onScan: tools => expect(tools).toEqual({ "opencode.session": scan }),
+    });
+    message(db, "first", 1, "user");
+    part(db, "first-part", "first", { type: "text", text: "合成输入" }, at(1));
+    message(db, "streaming", 2, "assistant");
+    message(db, "later", 3, "user");
+    part(db, "tool", "later", { type: "tool" }, at(3));
+    part(db, "hidden", "later", { type: "text", ignored: true }, at(3));
+    const waiting = await read("found");
+    expect(waiting.databases?.[s.file]?.updated).toBe(at(1));
+    part(db, "visible", "later", { type: "text", text: null }, at(4));
+    const failed = await read("unrecognized", waiting);
+    expect(failed.databases?.[s.file]?.updated).toBe(at(1));
+    db.run("UPDATE part SET data=?, time_updated=? WHERE id='visible'", [JSON.stringify({ type: "text", text: "已恢复" }), at(5)]);
+    const recovered = await read("found", failed);
+    expect(recovered.databases?.[s.file]?.updated).toBe(at(1));
+  } finally { db.close(); fs.rmSync(s.root, { recursive: true, force: true }); }
+});
+
 test("OpenCode 用 --since 重扫遇到历史未完成消息时，增量游标不倒退", async () => {
   const s = setup();
   let db: Database | undefined;

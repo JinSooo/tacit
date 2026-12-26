@@ -1,12 +1,13 @@
 // 录音用的本机语音模型：第一次开启录音时下载到数据目录，逐个校验 sha256 后原子替换。
 import localTranscription from "../../packages/model-settings/local-transcription.json";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, statSync } from "node:fs";
+import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, statSync } from "node:fs";
 import { replaceFile, removeFile } from "./file-operations.ts";
 import { open } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
 import { proxiedFetch } from "./net/system-proxy.ts";
+import { compactTiedWeights, type WeightDigest } from "./tied-weights.ts";
 
 const GITHUB = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
 // 我们自己 Release 上的原样副本，排在上游前面：上游重传文件（2026-11-19 换了声纹模型）不会再挡住新安装。
@@ -24,6 +25,7 @@ const OCR_HUGGINGFACE = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_
 export interface Model {
   file: string;
   bytes?: number;
+  compact?: WeightDigest;
   /** 认可的 sha256；上游重新导出、效果一致的版本一并列上。 */
   sha256: string[];
   /** 候选下载地址，分属至少两个主机名时才测速。 */
@@ -229,8 +231,10 @@ export interface Options {
 }
 
 async function matchesModel(path: string, model: Model): Promise<boolean> {
-  return existsSync(path) && (model.bytes === undefined || statSync(path).size === model.bytes) &&
-    model.sha256.includes(await sha256(path));
+  if (!existsSync(path)) return false;
+  const bytes = statSync(path).size;
+  if (model.compact && model.compact.bytes === bytes) return model.compact.sha256 === await sha256(path);
+  return (model.bytes === undefined || bytes === model.bytes) && model.sha256.includes(await sha256(path));
 }
 
 async function ensureModels(dir: string, options: Options, defaultModels: Model[], checksumMessage: string): Promise<void> {
@@ -313,14 +317,29 @@ function clearOldDownloads(dir: string, prefix = ".download-") {
   }
 }
 
+/** Also runs on upgrade. Never downloads a model, changes a preset or blocks capture. */
+export async function compactInstalledTranscription(dir: string, quality?: string) {
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  for (const entry of localTranscription) {
+    if (quality && entry.quality !== quality) continue;
+    const root = join(dir, entry.directory);
+    if (!entry.files.some(f => f.compact) || !lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) continue;
+    clearOldDownloads(root, ".tied-");
+    for (const f of entry.files) {
+      if (f.compact) await compactTiedWeights(join(root, f.file), f, f.compact);
+    }
+  }
+}
+
 export async function ensureLocalTranscription(dir: string, quality: string, options: Options = {}): Promise<void> {
   const entry = localTranscription.find(m => m.quality === quality);
   if (!entry) throw new Error("Unknown transcription quality");
   const models = entry.files.map(f => ({
-    file: f.file, bytes: f.bytes, sha256: [f.sha256], urls: entry.sources.map(base => base + "/" + f.file),
+    file: f.file, bytes: f.bytes, sha256: [f.sha256], compact: f.compact, urls: entry.sources.map(base => base + "/" + f.file),
   }));
   clearOldDownloads(join(dir, entry.directory));
   await ensureModels(join(dir, entry.directory), options, models, "语音识别模型校验失败");
+  await compactInstalledTranscription(dir, quality).catch(() => { /* Full-size weights are already usable. */ });
 }
 
 export async function ensureRecoveryModels(dir: string, options: Options = {}): Promise<void> {

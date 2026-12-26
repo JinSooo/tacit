@@ -90,6 +90,8 @@ CREATE TABLE IF NOT EXISTS operation_runs (
   process_instance TEXT NOT NULL, owner_host TEXT NOT NULL, owner_pid INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS operation_runs_time ON operation_runs(started_ms DESC,trace_id DESC);
+CREATE INDEX IF NOT EXISTS operation_runs_recent_time ON operation_runs(started_ms,trace_id)
+  WHERE operation IN ${recentOperationSQL};
 CREATE INDEX IF NOT EXISTS operation_runs_active ON operation_runs(owner_host,owner_pid) WHERE status='running';
 CREATE TABLE IF NOT EXISTS operation_events (
   sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT,
@@ -130,8 +132,10 @@ export function pruneOperationLog(db: HubDB["db"], now = Date.now()) {
   }).immediate();
 }
 
-/** Called inside a transaction. A crash between committing a replay and acknowledging it is harmless. */
-export function insertEvents(db: HubDB["db"], events: JournalEvent[], now = Date.now()) {
+// During outbox replay the native statements from thousands of short batches
+// can otherwise accumulate until the next GC. Keep just one set per connection.
+const journalWriters = new WeakMap<HubDB["db"], ReturnType<typeof prepareJournal>>();
+function prepareJournal(db: HubDB["db"]) {
   const insert = db.prepare(`INSERT INTO operation_events(event_id,trace_id,span_id,parent_span_id,operation,component,device,
     event_ms,received_ms,process_instance,producer_seq,build,phase,outcome,attrs_json)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`);
@@ -140,6 +144,22 @@ export function insertEvents(db: HubDB["db"], events: JournalEvent[], now = Date
     ON CONFLICT(trace_id) DO UPDATE SET started_ms=excluded.started_ms,attrs_json=excluded.attrs_json
     WHERE ? OR (excluded.started_ms<operation_runs.started_ms AND NOT EXISTS (
       SELECT 1 FROM operation_events WHERE trace_id=excluded.trace_id AND span_id=excluded.span_id AND phase='intent'))`);
+  const start = db.prepare(`INSERT OR IGNORE INTO operation_runs(trace_id,span_id,operation,component,device,started_ms,status,attrs_json,process_instance,owner_host,owner_pid)
+    VALUES(?,?,?,?,?,?,'running',?,?,?,?)`);
+  const result = db.prepare("SELECT event_ms,outcome FROM operation_events WHERE trace_id=? AND span_id=? AND phase='result' ORDER BY sequence LIMIT 1");
+  const finish = db.prepare("UPDATE operation_runs SET ended_ms=?,status=? WHERE trace_id=? AND status='running'");
+  const link = db.prepare("INSERT OR IGNORE INTO operation_links(entity_type,entity_id,trace_id,span_id,event_id) VALUES(?,?,?,?,?)");
+  return { insert, ensureOrigin, start, result, finish, link };
+}
+
+/** Called inside a transaction. A crash between committing a replay and acknowledging it is harmless. */
+export function insertEvents(db: HubDB["db"], events: JournalEvent[], now = Date.now()) {
+  let writer = journalWriters.get(db);
+  if (!writer) {
+    writer = prepareJournal(db);
+    journalWriters.set(db, writer);
+  }
+  const { insert, ensureOrigin, start, result, finish, link } = writer;
   for (const e of events) {
     if (e.started_ms <= now - (isRecentOperation(e.operation) ? recentRetentionMs : retentionMs)) continue;
     const attrs = JSON.stringify(e.attrs);
@@ -152,16 +172,13 @@ export function insertEvents(db: HubDB["db"], events: JournalEvent[], now = Date
       ensureOrigin.run(span.trace_id,span.span_id,span.operation,span.component,span.device,span.started_ms,
         startsRun ? attrs : "{}",process_instance,owner_host,Number(startsRun));
     } else if (!e.parent_span_id && e.phase === "intent") {
-      db.prepare(`INSERT OR IGNORE INTO operation_runs(trace_id,span_id,operation,component,device,started_ms,status,attrs_json,process_instance,owner_host,owner_pid)
-        VALUES(?,?,?,?,?,?,'running',?,?,?,?)`).run(e.trace_id,e.span_id,e.operation,e.component,e.device,e.started_ms,attrs,e.process_instance,e.owner_host,e.owner_pid);
+      start.run(e.trace_id,e.span_id,e.operation,e.component,e.device,e.started_ms,attrs,e.process_instance,e.owner_host,e.owner_pid);
     }
     if (!e.parent_span_id && (e.phase === "result" || e.phase === "intent")) {
       // A queued intent and terminal result can arrive on different connections in either order.
-      const terminal = db.prepare("SELECT event_ms,outcome FROM operation_events WHERE trace_id=? AND span_id=? AND phase='result' ORDER BY sequence LIMIT 1")
-        .get(e.trace_id, e.span_id) as {event_ms: number; outcome: Outcome} | undefined;
-      if (terminal) db.prepare("UPDATE operation_runs SET ended_ms=?,status=? WHERE trace_id=? AND status='running'").run(terminal.event_ms,terminal.outcome,e.trace_id);
+      const terminal = result.get(e.trace_id, e.span_id) as {event_ms: number; outcome: Outcome} | undefined;
+      if (terminal) finish.run(terminal.event_ms,terminal.outcome,e.trace_id);
     }
-    if (e.link) db.prepare("INSERT OR IGNORE INTO operation_links(entity_type,entity_id,trace_id,span_id,event_id) VALUES(?,?,?,?,?)")
-      .run(e.link.type,e.link.id,e.trace_id,e.span_id,e.event_id);
+    if (e.link) link.run(e.link.type,e.link.id,e.trace_id,e.span_id,e.event_id);
   }
 }

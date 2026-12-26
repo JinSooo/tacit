@@ -120,6 +120,9 @@ ZIP 里取 `聊天记录.txt`、`Chat History.txt` 或 `聊天記錄.txt`，优�
 - **stdout**：每行一个 JSON，两种：
   - `{"type":"record","record":{…RecordV1}}`
   - `{"type":"checkpoint","state":{…任意 JSON},"release":["/abs/path", …]}`，最后输出一次，代表"处理到这里了"。`release` 可选，列出这次已经完整读完、可以删除的缓冲文件。
+  - 内置 `agent-sessions` 的记录可带 `context.extra.session_turn_ms`，用逗号分隔每个说话人标记相对 `source_ref` 所在 UTC 整点的毫秒数，正文里引用的标记用 `-1`。后台用它核对恢复时重新分批的已删除消息，不把引用拆成独立消息。旧记录可省略。
+  - 同一批可带内部字段 `context.extra.session_turn_keys`，按真实消息顺序用逗号分隔，不给引用标记分配键。每项是来源与会话范围内、在截断和脱敏前生成的 32 位十六进制摘要，旧待发送消息缺键时用 `-`。Copilot 可附带已核实的另一时刻、对应摘要和请求答复摘要，千问办公可附带存储来源、同文摘要、扫描时间和同文序号。仅原始会话名本身以恢复后缀结尾时写 `session_ref_literal: true`。这些字段不替代记录 ID，也不用于对外查询。
+  - 内置会话恢复时按已存原文和删除标记逐条排除重放，保留其余消息并重建时间、标题、标记。历史迁移和文件导入遇到需要拆分的原文时整条拒收，避免在剩余内容上套用旧版整条修正。
   - 内置 `agent-sessions` 的 checkpoint 可带 `"sessionWarnings":{"unrecognized":50,"damaged":2}`。两项均可省略，分别计数未识别的合法 JSON 行和损坏行。某个文件至少有 20 行未识别且无已识别行，或本轮至少 50 行未识别且占非空合法 JSON 行的一半以上时，报告本轮未识别总数。runner 将计数转成运行摘要的可选 `warnings: string[]`，摘要不含日志原文或路径。
 - **stderr**：日志。**exit 0** 表示成功；非 0 时 runner 丢弃这次的 checkpoint，记录已发的照常入库（靠 `source_ref` 去重）。
 - **state 文件插件只读不写**。runner 在 hub 接收成功后把最后一个 checkpoint 写进 state 文件，下次传回来。这样采集失败不会丢数据。HTTP 模式下 hub 返回 503（库忙）时，runner 退避重试 5 次（合计约 8 秒），仍失败才算这次运行失败。
@@ -451,6 +454,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 #### 查询范围与来源状态
 
 - `POST /v1/ask` 和设备操作 `ask` 接受可选 `scope` 对象。非空筛选由带时区的闭区间 `from` 和 `to`、单一来源 `source`、`marked_only: true` 组合而成。省略整个对象沿用无筛选行为。日期必须成对，非法或未知字段拒绝。可单独传 `time_zone`（查看设备的 IANA 时区）用于解释自然日和显示首尾时间，缺省沿用后台时区。Mac 0.17.0 及更早的后台不认识 `scope`、整条回 400；手机的 `scope` 只含 `time_zone` 时，遇到 400 去掉 `scope` 重问一次（按后台时区算日期），带任何筛选字段时不重试，免得旧后台放宽范围。各轮查询都取交集，交集为空就不读。限定重点时证据可带 `mark_id`，只发选区。证据上限和两端处理规则见 `hub/src/ask-contract.json`。
+- 问一问按关键词取证时在分页前排除事项和项目摘要。外部 `search` 仍先列摘要。后台和手机本机问答都按句核对简短的地点、选项等取值。若在本句所引原话中找不到对应取值，就展示原话。问题、搜索词和其他未引段落不作依据。这只检查可辨认的短语，无法证明整句意思正确。共用正反例见 `schema/fixtures/ask-answers.json`。
 - 明确提问记录条数、总时长、最早和最晚时间时，按可见根记录计算全量统计。条数和首尾按原始开始时间筛选。时长取与范围相交的区间并集，跨起点的记录只作元数据引用，缺少有效结束时间时不声称完整时长。返回的首尾出处用于核对，不能据其数量推算总条数。没有可用记录、超时或追问范围不明时不根据样本编造总数。
 - `GET /v1/status` 的 `source_health` 按设备独立计算。本机请求可传 `source_device` 只看指定设备，未指定时汇总。设备操作 `status.get` 自动限定为发起设备，其他状态字段不受影响。
 
@@ -465,7 +469,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 | GET | `/v1/agent/get?tool&id&level&version_id&cursor` | `{ notice, kind, item, next_cursor?, truncated? }`。可读取事项、项目、日期、活动段和公开原文。原文支持固定版本并按 Unicode 码点续读。私密记录只返回 `{ "kind": "private_record" }` |
 | GET | `/v1/agent/search?tool&q&from&to&source&device&limit&cursor&scope&cwd&remote` | `{ notice, threads, projects, records, next_cursor }`，三类合计受 `limit` 限制，线程、项目排在记录前面（各自按时间倒序，2026-11-12 起），`records` 不带正文，不列私密记录 |
 | GET | `/v1/agent/timeline?tool&from&to&device&source&limit&cursor&scope&cwd&remote` | `{ notice, days: [{ date, summary?, segments }], next_cursor }` |
-| GET | `/v1/agent/tasks?tool&limit&cursor&scope&cwd&remote` | `{ notice, tasks: [{ id, title, status, summary?, last_activity?, project?: { id, name } }], total, next_cursor }`（2026-12-17，`tacit tasks` 用）。列进行中和已暂停的事项，按最近活动倒序，`total` 是全部件数。限定项目时不含生活事项。不列含私密依据的事项，项目名不能给 AI 看时省去 `project` |
+| GET | `/v1/agent/tasks?tool&limit&cursor&scope&cwd&remote` | `{ notice, tasks: [{ id, title, status, summary?, summary_updated_at?, summary_pending, has_new_records, last_activity?, project?: { id, name } }], total, next_cursor }`（2026-12-17，`tacit tasks` 用）。列进行中和已暂停的事项，按最近活动倒序，`total` 是全部件数。限定项目时不含生活事项。不列含私密依据的事项，项目名不能给 AI 看时省去 `project` |
 | POST | `/v1/agent/append?tool` | 正文 `{ title, body, source_ref?, occurred_at?, url?, project?, tags?, sensitivity? }`，返回 `{ result, id, … }`，见下 |
 | GET | `/v1/agent/status?tool` | `{ checked_at, last_record_received_at, recordings, summaries }`，只有时间、数量和固定的状态词，不含设备名、路径、模型设置和私密记录的任何信息 |
 | POST | `/v1/agent/<task_status \| project_rename \| summarize \| pause \| resume>?tool&session&cwd` | 替用户改动，见下面的“操作” |
@@ -474,6 +478,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - 用 `--tool mcp` 启动的服务在 MCP `initialize` 时读取客户端自报的 `clientInfo.name`。去掉首尾空白、转小写、把连续的非 `[a-z0-9]` 字符换成一个 `-`，然后截到 32 个字符。若匹配工具清单中的 id 或同样规范化后的 label，使用该工具 id。缺少名称或结果为空时记录 `mcp`。其他 `--tool` 值直接沿用启动参数。
 
 - `limit` 默认 20，最大 100。`notice` 提醒调用方把内容当作数据。空结果给出查询建议。限定项目的搜索和时间线说明未归类的记录可能尚未出现，不返回这些记录的数量或内容。
+- `tasks` 的 `last_activity` 是最近活动时间。有摘要时另给 `summary_updated_at`，表示简略版更新时间，旧数据时间未知时为 `null`。`has_new_records` 表示发现简略版尚未覆盖的公开主体记录，包括迟到记录。优先按简略版覆盖的片段核对，旧数据缺少该清单时按已有整理进度、收件时间和待整理状态保守判断。摘要待重新生成或有上述记录时 `summary_pending` 为 `true`。可用事项编号调用 `get` 的 `evidence` 核对。
 - 从 2026-12-13 起，stdio MCP 在进程内记住最近一次 `project` 或限定项目的 `search`、`timeline` 使用的绝对目录。后两者省略 `cwd` 时沿用它，向中枢发送 `scope=project`、`cwd` 及可用的 `remote`。目录未匹配、查询失败也保留这个限制。显式 `scope="project"` 且尚无目录时用进程的工作目录。新进程未指定过项目且不传范围时沿用全库查询。
 - 跨项目请求要在 MCP 的每次查询（含翻页）传 `scope="all"`，不能同时传 `cwd`，不改变记住的项目。MCP 向中枢发送普通全库请求，审计用的进程目录本身不代表查项目。直接 HTTP 请求不继承其他请求的范围。按编号读取和 `now` 不受目录继承影响。
 - 限定项目搜索时，关键词也可匹配同一条仍有效、有项目内依据的决定或否决。带时间筛选时，事项按最后活动时间过滤，决定摘录还要在生效时间范围内。事项时间不是决定时间。核对时用 `get` 的 `detail` 读取 `facts[].valid_at` 和 `evidence`，再打开依据。已移出、属于生活或其他项目的依据不能靠旧引用重新加入。
@@ -484,12 +489,15 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 - `search` 的原文命中用 `id`（`v:<version_id>`）定位具体版本。严格命中、`approximate_records`、按条件列举和参与者行匹配都在分页前排除私密记录。调用 `get` 时原样传入该 ID 即可固定版本。命中的版本已被后来的修正取代时，该条另带 `record_id`（原始条目）和 `superseded: true`，用 `record_id` 调 `get` 读当前正文（2026-12-12）。问一问取证时改用有效版本的正文，按来源或时间只命中原版时也不丢这条记录。原文详情带 `record_id`（原始条目）、`version_id`（命中版本）和 `content_hash`（所存标题与正文组成的 JSON 数组的 UTF-8 SHA-256）。也可以用 `get(id=record_id, version_id=version_id)` 固定这一版，续读时传同样的参数和游标。仅传原始 ID 时沿用有效修正，续读中发生公开修正返回 409，已删除的版本返回 404。
 - 屏幕正文到期后，`search` 和 `get` 返回 `body: ""`、`body_expired: true`。`get` 保留原来的版本 ID 和正文过期前的 `content_hash`。旧正文游标返回 409，从第一页重新读取即可得到过期标记。
 - 每页序列化后的 JSON 包含游标在内最多 40,000 个 UTF-8 字节和 12,000 个估算 token。列表先减少条数，单条元数据过大才标记 `truncated`。原文正文通过 `body_range` 和 `next_cursor` 完整续读。项目进展保留单独的 800 token 预算。
+- 事项和项目的 `get(level=evidence)` 需要裁剪原文列表时，优先保留事实依据和最近可见的活动，标记 `truncated`，在 `notice` 说明列出几条、共有几条可见记录。用 `item.records[].id` 调 `get(level=detail)` 打开原文。其余记录可在原范围内按日期或关键词搜索，事项和项目不接受原文续读游标。
 - MCP 的 `get` 返回原文正文时，`citation_ref` 为本次 MCP 会话内的页编号，如 `p3`。引用时同时选择该页正文中的连续原话。长期定位沿用 `record_id`、`version_id` 和按 Unicode 码点计的原文范围。检索片段和摘要不发页编号。旧中枢返回的满页若没有页编号，评测接受 `version_id@body_range.start`。
 - 成功返回原文版本的查询把本页的结果 ID、版本 ID 和内容指纹写入读取审计。被拦截的私密记录不进入本次审计的 `result_ids` 和 `result_versions`。删除记录或修正时撤下对应版本索引。旧审计保留原有证明范围，索引升级不会猜测旧请求读了哪个版本。
 - 主动查询项目进展时，返回当前项目进行中的事项，以及近 3 天内有活动的暂停事项。排除生活事项和全私密事项，只给可公开核对的未决事实和原文入口。优先保留最近活动，逐项标注摘要截至时间及待整理状态。在预算内附可核对的待整理原文 ID，并说明未归类的变化可能尚未收录。预算沿用 `inject_tokens`（默认 800 估算 token，2026-11-27 起不在设置页开放）。找不到项目或没有合适内容时留空，AI 仍可用 `search` 和 `get` 查询公开记录。审计的 `result_ids` 对应给出的事项和原文 ID。
 - 未识别出项目时返回 `text: ""`、`project_id: null` 和 `tokens_est: 0`，MCP 提醒核对项目目录。限定项目的查询不回退到全库。
 - Agent 搜索先按可见性和时间范围筛选，再从命中的公开屏幕记录里按设备、应用、窗口、页面和标题选最新一条，选完再分页。
 - `bun hub/src/cli.ts search-index check` 核对原文、摘要与全文索引。维护时可运行 `search-index rebuild` 从权威表重建两个索引，校验通过后一起提交。两项操作会占用写锁，耗时随库大小增长。
+- 新建库和重建后的原文索引从原记录读取分词内容。升级不强制重建旧索引。需要读写新索引时使用支持 `tacit_bigram` 的后台，旧版后台无法安全维护它。
+- `bun hub/src/cli.ts history-compact` 只用于已停服的本机 v19 加密库。需有原库大小三倍另加 128 MiB 的可用空间。程序在同盘私有目录里对加密副本清理到期轮询、重建原文索引并收缩文件，核对完整性、原文行号和两类索引后，仅用更小的文件原子替换原库。库在用、迁移中、有未完成的恢复或校验失败时不会替换。新库和收缩过的库会分批归还空闲页。旧库可以先复用空闲页。
 - **追加（`append`）**：写一条 `source=manual.agent`、`kind=event` 的记录，旧令牌接口的 `device=mac`，设备操作的 `device` 为调用方的设备 ID，`source_ref` 取 Agent 给的外部标识（如 Notion 页面 URL / ID），没给就用脱敏后标题和正文的 `sha256:<hex>`；`t_start` 取 `occurred_at`（须带时区），默认现在；`context.app` = `tool`，`context.url` 取 `url`（没给且 `source_ref` 是 http(s) 链接时用它），`project`、`tags` 进 `context.extra`；`sensitivity` 只能是 `normal` / `private`。同一事务里按 `(manual.agent, source_ref)` 判断：
   - 有墓碑 → `result: "deleted"`，不写；
   - 不存在 → 走 ingest（校验、拦密钥）写入，`result: "created"`；
@@ -588,10 +596,15 @@ Android 另有一个可选的音乐识别模型（ced-tiny，AudioSet 527 类）
 
 ```
 <数据目录>/audio/<YYYY-MM-DD>/<conversation_id>/   # conversation_id 是 ULID，也是记录的 source_ref
-  meta.json        # 明文元数据，不含任何文字内容
+  meta.json        # 加密元数据，旧明文在首次可写读取时迁移
   mic-0001.enc …   # 每个 VAD 人声段一个文件：16kHz 单声道 AAC（或 Opus），整段 AES-GCM 加密（CryptoKit combined 格式）
   sys-0001.enc …
+  audio.pack       # 已结束的场次可合并上述密文和对应 .timing
 ```
+
+- Mac 转写进程只合并已完成或跳过、没有待发送转写、没有删除状态的场次。原密文顺序拼接，末尾是加密的 JSON 数组（每项为文件名 `name`、字节数 `bytes`、SHA-256 的 Base64 `digest`）和 4 字节大端索引密文长度。索引用设备音频密钥 AES-GCM 加密，AAD 为 `tacit/audio-cut/1/<conversation_id>/pack-v1`。整包最多 64 MiB，索引最多 4 MiB。未节省分配空间时沿用散文件。共用样例见 `schema/fixtures/audio-pack.json`。
+- 发布前重新读取并校验，落盘后逐项与旧文件比较，相同才逐个移除重复文件。中断时认正式包，包损坏时拒读。逐句删除先在独占锁内完整还原、逐项核验并移除正式包。备份继续使用原 AAC 和时间信息。Mac 的 `speakers.json` 保留原加密外层，内部可存 `00 53 50 5a 01`、4 字节大端原长及 DEFLATE 字节，解压上限 8 MiB。
+- 离线维护先停止采集和转写，再用新版应用包内的 `Contents/MacOS/ra-audio-worker --pack-audio <数据目录>`。回退到不支持合并的版本前，用同一程序运行 `--unpack-audio <数据目录>`，确认成功且 `failed=0` 后再更换应用。还原会检查本机和所有远端绑定留在这台 Mac 上的各代录音。裁切未完成或状态不可读时会报告失败，先在新版处理后重试。还原需要临时空间，失败时保留尚未还原的正式包。
 
 - 密钥：钥匙串 service `tacit`（兼容旧 `record-anything`）、account `audio-key-hex`，32 字节的十六进制，首次使用时生成。只通过 `/usr/bin/security` 读写（和 hub 的 `db-key` 一样），10 秒超时；写入经 `security -i` 从标准输入传命令，密钥不出现在进程参数里，以读回为准（`CollectorCore/SecurityCLI.swift`，查看缓存的 `viewer-cache-key` 同样）；旧版 account `audio-key`（SecItem 存的二进制）在第一次读取时迁移过来并删除。安全边界：由于采用 `/usr/bin/security` 避免自签名重装反复弹窗，同用户下其他本机进程也可调用该工具读取这些条目，这不构成本机同用户恶意程序的权限隔离。
 - `meta.json`：`{ id, t_start, t_end（未结束为 null）, segments: [{ file, track: "mic"|"sys", t_start, t_end, dbfs }], meeting_apps: [bundle id], status, updated_at }`。
@@ -749,6 +762,7 @@ Mac 和 Windows 的「设置 › 数据与维护 › 诊断信息 › 报告问�
 - 事件记录固定动作、阶段、计数、错误类别和不透明编号。正文、错误原文、文件路径、搜索词、项目名和用户填写的模型名不进账本。已接入的边界包括 Hub 启动、Agent 读写、设备同步、转写状态上报和转写结果入库。转写引擎内部和外部 CLI 只以实际观测到的调用边界为据。
 - 每个包最多 50 条链、240 个事件。筛选窗口内有失败事件的链优先。达到上限会标明截断；尚在执行、缺少父步骤、队列丢弃或进程已中断时标明证据不完整。失败原因引用同一条链下最具体的失败事件，成功重试可消除同一步之前的失败。独立操作不会仅凭发生时间相近而串联。
 - Hub 写锁竞争时，事件由旁路加密 SQLite 队列暂存，最多 1024 批。取得写锁后按事件 ID 去重提交，确认后清除。队列满时记丢失时段与数量；若存储本身不可写，进程只能暂存在内存里。操作自开始时起最长保留 30 天，诊断包随其最早依据到期。模型正文和原文删除仍按上节执行。
+- 普通成功轮询自请求开始 24 小时后不再可查，后台分批清理，包括升级前的明细。仅限白名单中的只读查询，要求步骤完整、成功返回且无重试、子操作、缺口或业务关联。其余操作、录音处理、AI 读取审计和用户记录仍按各自期限保留。
 - `all` 和 `capture` 类别按时段生成的报告带 `capture_history.before`（每台设备、每个开关或权限在开始前最后一次观测，最多 50 条）和 `during`（时段内观测，含起止时刻）。记录带 `at_ms,device,control,target,value,trace_id,uncertain`，扩展来源另带 `source_ref`。观测按设备时间比较，设备重连后可重新生成报告。已知缺口跨过先前观测、覆盖到区间起点前时，该项标记存疑。同一来源在同一毫秒的观测冲突则显示未知。诊断包到期时间计入先前观测，观测与普通操作事件合计最多 240 项，截断时会注明。汇总里的 `capture_count` 单独计观测条数。按 `trace_ids` 限定时仅返回所选操作。
 
 - 新增录音状态、读麦克风故障、同步结果和按钮操作按原发生时间滚动保留 7 天。查询时剔除已到第七天的事件，后台维护时清理落盘数据；事件晚到、重放、换设备或重新生成报告都不改原到期时间。诊断包取所有依据的最早到期时间。30 天运行元数据和 7 天加密快照沿用原期限。独立观测可以出现在操作经过里，按钮的时间与故障接近也不能据此认定因果。
@@ -1222,7 +1236,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 
 - `projection.pull` 可带 `shared_history: 1`。支持的中枢只在 Android 直连回复里回显该能力。旧端忽略新字段，不发新操作。原来 30 天的快速加载和失效机制保留。历史的清单、正文、旧日页、续传位置和搜索索引都在原文加密库，按配对隔离，随该库清理。手机自己的转写仍由本机库负责。
 - `history.shared` 只允许直连的 Android 查看设备，沿用设备加密信封，不能请求私密数据。两种请求都要带 `epoch`，窗口已重置返回 409。先处理紧急撤回，再按页取最近文字和旧日页，保存后才推进各自游标。中枢与权限变更、原文撤回和重置都能使在途结果失效。
-  - `{ kind: "records", epoch, since?, cursor?, limit? }`，每页 1–500 条，默认 200。按入库顺序倒序，返回 `{ records: [{ id, version_id, device, source, date }], through, next_cursor }`。第一轮从 0 开始，一轮内保持相同的 `since`，末页成功后才用 `through` 作为下一轮起点。这样补录的旧内容也能进入下一轮。日期按中枢归日。清单只含可见根记录和当前版本 ID，不给正文。
+  - `{ kind: "records", epoch, since?, cursor?, limit? }`，每页 1–500 条，默认 200。按同步序号倒序，返回 `{ records: [{ id, version_id, device, source, date }], through, next_cursor }`。第一轮从 0 开始，一轮内保持相同的 `since`，末页成功后才用 `through` 作为下一轮起点。补录的旧内容也能进入下一轮。撤回后仍可见的记录按当前版本重新排入增量，不改变原入库顺序。日期按中枢归日。清单只含可见根记录和当前版本 ID，不给正文。
   - 版本缺失、截断或不一致时，用 `records.get` 取完整文字，带修正并排除屏幕、网页正文，不设预览字数上限。再检查 `cacheable`、来源设备和删除状态。原声不传。旧版在 `record_gone` 到达时先撤下，直连重新核实后才可以保存新版。
   - `{ kind: "days", epoch, before?, limit? }` 从中枢日期 `before` 之前向前取，或用 `dates` 指定要重新核实的日期，每次至多 4 天。返回 `{ days, next_cursor }`，按原 `day` 规则过滤、裁剪过大的展示内容。日期组过大返回 413，拆开重试。正文独立分页。
 - 手机仍是 `view`。中枢本机通过现有设备权限接口以 `role: "view", manage_shared: true` 单独授予，改回查看传 `false`。旧配对、旧邀请和升级默认不授予。支持该操作的本机设备列表给 Android 行返回布尔值 `manage_shared`，缺字段时不能授予。授权生效后，`relay` 和 Android 的 `projection.pull` 回复中才有正整数 `shared_revision`。撤销再授权也会换版本。
@@ -1258,12 +1272,13 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 - 可选的 `metadata.media` 是加密索引的一部分。只收录本机已结束录音里登记的音轨、对应时间信息和库中仍有记录的窗口截图。设备密钥只用于在来源机上解密。每个素材对象使用按备份库区分的独立子密钥和随机 nonce 做 AES-256-GCM 封装，认证数据为对象编号。编号由数据库密钥对用途、备份库编号、相对文件名及明文做 HMAC-SHA256 得出，存放在同一 `blocks` 目录。重复使用时验证已认证的强版本标记或解密核对内容。文件名、时间和录音轨道不会以明文出现在存储服务。录制中、切除尚未完成和本机代次落后的录音留待下次。已切除的音轨按生效版本生成，绝不回退到残留的旧文件。
 - `backup export-media --data-dir <本机目录> --point <恢复点> --output <另存位置> --format database|sealed` 通过 `--bundle <位置> --key-stdin` 或 `--cloud-stdin` 解锁。先校验文字库与独立删除记录，再核验素材，发布前复核删除记录。不能通过重放文字删除来放行旧素材。只在用户选择的位置新建独立目录，写出未加密的音轨、截图和时间信息。可在有历史的电脑上执行，不改录音目录、配对或文字库。文字恢复仍可独立执行。
 
-- 自带存储使用同一套本机命令。`backup save|points|restore-local|export-media --data-dir <数据目录> --cloud-stdin` 从标准输入读取单个 UTF-8 JSON 对象（最多 16 KiB），字段为 `provider`（`s3` 或 `webdav`）、`endpoint`、`username`、`password`。S3 用访问密钥 ID 和访问密钥作为用户名与密码，另带 `bucket` 和 `region`。恢复时另传 `--point`、`--format`，JSON 中的 `secret` 是原电脑的完整密钥备份。凭据不进参数、状态和日志。正式地址只允许 HTTPS，本机回环允许 HTTP 测试。
+- 自带存储使用同一套本机命令。`backup save|points|verify-recovery|restore-local|export-media --data-dir <数据目录> --cloud-stdin` 从标准输入读取单个 UTF-8 JSON 对象（最多 16 KiB），字段为 `provider`（`s3` 或 `webdav`）、`endpoint`、`username`、`password`。S3 用访问密钥 ID 和访问密钥作为用户名与密码，另带 `bucket` 和 `region`。验证、恢复或另存素材时另传 `--point`、`--format`，JSON 中的 `secret` 是原电脑的完整密钥备份。凭据不进参数、状态和日志。正式地址只允许 HTTPS，本机回环允许 HTTP 测试。
 - 云端 `tacit-backups/` 下的 `store.json` 标识库，`blocks/<密文 SHA-256>` 复用已有文字库数据块，新上传块读回核验后才发布 `points/<恢复点>.json`。独立的 `deletions.enc` 保存加密删除水位。有新删除时立即调度，先更新水位再上传数据块，上传结束后复核。恢复时校验索引、每个块、数据库和删除记录，缺失或校验失败不发布。本机只在首次成功后加密保存连接，`backup disconnect-cloud --data-dir <数据目录>` 仅解除该连接。
 - 发生过单段删除时，桌面 `keys export` 在 Mac 数据库密钥行或 Windows 密钥行末尾附加 `# TACIT_CUT_V1_SECRET=…`，用数据库密钥派生的独立子密钥封装版本化的删除指纹密钥和操作校验密钥。云端恢复点和水位均不含该材料。恢复时用库里的验证值和独立水位核对，保留原指纹使用的后台编号，配对身份仍由目标机管理。校验材料不得替换目标机已有的不同密钥。未删过片段的库继续接受旧格式。
 
 - Mac、Windows 在本机绑定下通过本机命令管理备份。选好文件夹后，`backup save --data-dir <数据目录> --output <备份位置>` 创建首个恢复点。以后的 `save` 复用已保存的位置。中枢定时运行 `scheduled`，距离上次成功满一天时才保存。`status` 返回位置、最近成功时间或当前错误。
 - `Tacit Backups` 下的 `points` 保存每次恢复所需的完整索引，`blocks` 按密文哈希共享 256 KiB 文字库数据块，最后一块可以更短。先取得一致的加密快照，剔除试听音频，再写数据块，最后发布经过认证的索引。恢复密钥单独保存。
+- 桌面 `backup verify-recovery --data-dir <本机目录> --format database|sealed` 接受 `--bundle <位置> --key-stdin` 或 `--cloud-stdin`，通过 `--point` 指定恢复点，旧版整库包省略。仅用传入的密钥，在临时目录重建、迁移和换钥，不安装密钥或替换本机库。已发生片段删除时必须同时核对密钥备份中的校验材料和独立删除记录。本机记录只用于拦截过期恢复点。结果见 `schema/fixtures/backup-recovery.json`。本地逐个解密核对清单中的素材，用户主动验证云备份时只下载完整文字库和验证所需的索引、删除记录。素材失败单独报告。原有 `backup verify --point` 保留原返回格式，素材验证失败仍报错。
 - `backup points --bundle <位置>` 可列出恢复点。桌面恢复使用 `restore-local --bundle <位置> --data-dir <目标> --point <恢复点> --format database|sealed --key-stdin`。源密钥从标准输入读取。旧版整库包省略 `--point`。在独占目标库后检查原文、墓碑和远端配对，核验备份并用目标本机保护的密钥存储。切换时保留本机身份，旧设备需重新配对。崩溃重启后按数据库更名的提交点完成或撤销未发布的步骤。
 
 **Android 手机独立备份**
@@ -1585,9 +1600,10 @@ Mac 和 Windows 均可在「设置 › 后台服务」粘贴服务器或另一�
 - 6.8.10 的手机临时副本只进入本机加密查看缓存。搜索和详情按根 ID 合并，正式历史及撤回优先。临时文字不进入 AI、提炼、共享编辑、删除、备份或交接。换代、失权、过期或撤回链不完整时舍弃。正式历史仍按原保留规则处理。
 
 - 远端桌面在发送前加密保留新记录。队列满时保护已经落盘的待发项，新内容进入有界重试，容量耗尽时仍可能丢失新内容。签收按原 ID 核对。离线转写预览仅供本机查看，重连先获取删除指令和当前认声条件，再按原 ID 处理。无可靠声纹或本机模型时继续等待。
-- 直连的远端 Mac / Windows 管理设备在 `projection.pull` 附带 `desktop_history: { since, cursor?, limit? }`。中枢先给投影和撤回。仅非重置的最后一页可附 `desktop_history: { through, records, next_cursor }`。按入库序号倒序翻页，首轮 `since=0`，每轮冻结上界。和本页数据一起保存续页游标，最后一页才把 `since` 推到 `through`，补录旧日期也能追上。信箱不传该字段中的正文。
+- 直连的远端 Mac / Windows 管理设备在 `projection.pull` 附带 `desktop_history: { since, cursor?, limit? }`。中枢先给投影和撤回。仅非重置的最后一页可附 `desktop_history: { through, records, next_cursor }`。按同步序号倒序翻页，首轮 `since=0`，每轮冻结上界。和本页数据一起保存续页游标，最后一页才把 `since` 推到 `through`，补录旧日期也能追上。撤回后只重发仍有权限的当前版本，例如撤销修正后恢复显示的原文。信箱不传该字段中的正文。
 - 每条只含根 ID、有效版本 ID、来源、设备、时间、类型、标题和可见正文。排除私密链、旧版本、上下文、文件定位和音频，屏幕、浏览器及过期正文只留骨架。Mac 用查看缓存密钥逐条加密，Windows 用当前用户 DPAPI 保护缓存。只供人离线搜索、查看，结果标为 `offline`，翻页用本机游标。不能把未补齐的空页当作中枢没有记录。权限拒绝和密钥失败不触发网络降级。
 - `record_gone` 按根或版本撤回，落盘后才确认投影。离线设备要等下一次连上才知道撤回。重置、移除、失权或换绑定时清理旧查看副本。共享改删校验见 6.9，冲突不自动用最新版本覆盖。
+- 同一代投影已处理过的撤回通知晚到时，保留中枢随后下发的有效修订。通知混有新撤回且无法逐条判定时，先移除所涉正文。对照投影后，只有需要复核的修订才回退历史读取进度，直连中枢重新取证。投影游标不回退，待发副本也不会重新显示。两端共用 `schema/fixtures/desktop-history-replay.json` 验证。
 - 更换中枢用 `hub-move`，操作步骤见 [部署指南](zh/server-deployment.md#6-从旧-mac-后台迁移到服务器)。旧端冻结并校验备份，新端在空目录验证并出具唯一接收凭据。旧端先封存再签发该接收端的激活凭据。放行前可取消，之后只能在同一接收目录续办。旧版程序不认识封存标记，两端都要升级并停用旧版自启。迁移不合并两个活动数据库。
 
 ### 6.13 单段删除的后台存储

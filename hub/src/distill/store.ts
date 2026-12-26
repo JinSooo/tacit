@@ -1013,7 +1013,7 @@ export class DistillStore {
   }
 
   /** 修正不另起一段活动；已有整理必须回到原活动，用新正文重建。 */
-  correctRecord(id: string) {
+  correctRecord(id: string, newlyIngested = false) {
     const root = this.hub.rootId(id);
     if (!root) return;
     const original = this.hub.stored(root)!;
@@ -1024,13 +1024,14 @@ export class DistillStore {
     if (factIds.length) this.sql.prepare(`UPDATE facts SET invalid_at=? WHERE origin='llm' AND invalid_at IS NULL
       AND id IN (SELECT value FROM json_each(?))`).run(new Date().toISOString(), JSON.stringify(factIds));
     this.clearReviewEvidence(ids);
-    if (this.hub.effective(root)?.sensitivity === "private") this.clearTimelineCorrections(ids);
+    const current = this.hub.effective(root);
+    if (current?.sensitivity === "private") this.clearTimelineCorrections(ids);
     this.clearDerived(threads, projects, [original.t_start], { preserveIncrementalDays: true });
     removeSummariesOf(this.hub, root);
     const date = localDateString(Date.parse(original.t_start));
     this.sql.prepare("UPDATE days SET needs_regen=1 WHERE date=?").run(date);
     // Withdraw first: a viewer drops every day that references a withdrawn record, so the day must follow.
-    for (const recordId of ids) withdrawProjectionRecord(this.sql, recordId);
+    for (const recordId of ids) withdrawProjectionRecord(this.hub, recordId, recordId !== root || (newlyIngested && current?.id === id));
     touchProjectionDay(this.sql, date);
     this.touchSpanningProjectionDrafts(original, Date.now());
   }
@@ -1212,7 +1213,7 @@ export class DistillStore {
     for (const id of projects) this.setState(`project_evidence_at:${id}`, null);
     for (const summary of summaries) for (const id of JSON.parse(summary.record_ids) as string[]) ids.add(id);
     // Withdraw first: a viewer drops every day that references a withdrawn record, so those days must follow.
-    for (const id of ids) withdrawProjectionRecord(this.sql, id);
+    for (const id of ids) withdrawProjectionRecord(this.hub, id);
     const summarized = [...ids].flatMap(id => {
       const record = this.hub.stored(id);
       return record ? [localDateString(Date.parse(record.t_start))] : [];

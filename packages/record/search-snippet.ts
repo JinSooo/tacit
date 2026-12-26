@@ -7,6 +7,17 @@ export interface RecordSearchSnippet { before: string; match: string; after: str
 
 export interface SearchHitRange { start: number; end: number }
 
+/** Offer the reader individual words, without running another search. */
+export function shorterSearchTerms(query: string): string[] {
+  const parts = query.trim().normalize("NFC").split(/\s+/u, 5);
+  const term = /^\p{L}[\p{L}\p{Nd}]{1,19}$/u;
+  if (parts.length < 2 || parts.length > 4 || !term.test(parts[0])) return [];
+  if (!parts.every(word => /^[\p{L}\p{Nd}]{1,20}$/u.test(word))) return [];
+  const keys = parts.map(word => word.toLowerCase());
+  if (keys.every(key => key === keys[0])) return [];
+  return parts.filter((word, i) => term.test(word) && keys.indexOf(keys[i]) === i);
+}
+
 export function originalSearchRange(text: string, folded: string, hit: SearchHitRange): SearchHitRange {
   let { start, end } = hit;
   if (folded !== text) {

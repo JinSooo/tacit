@@ -3,6 +3,7 @@ import { parseTranscript } from "../conversations.ts";
 import { recordChat } from "../chat.ts";
 import { isAgentSessionRecord, AUDIO_SOURCES } from "../record-sources.ts";
 import { redactString } from "../redact.ts";
+import { sessionMaterial } from "../../../packages/record/session-dialogue.ts";
 import { materialBody } from "./material.ts";
 import { excerpt } from "./prompts.ts";
 
@@ -45,7 +46,8 @@ export function showTitleReferences(title: string): string {
 }
 
 const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
-const sessionMessages = (body: string) => [...body.matchAll(/(?:^|\n\n)\[(我|AI)\] ([\s\S]*?)(?=\n\n\[(?:我|AI)\] |$)/g)];
+const sessionMessages = ({ body, context }: Pick<RecordV1, "body" | "context">) =>
+  [...sessionMaterial(body, context?.extra?.session_turn_ms).matchAll(/(?:^|\n\n)\[(我|AI)\] ([\s\S]*?)(?=\n\n\[(?:我|AI)\] |$)/g)];
 /** 一条会话消息清掉包装后还剩的内容；整条是工具自动发的就为空。 */
 function messageText(record: Pick<RecordV1, "source" | "body" | "context">, role: string, value: string) {
   // Only remove the assistant's complete machine appendix. A pasted example,
@@ -55,7 +57,8 @@ function messageText(record: Pick<RecordV1, "source" | "body" | "context">, role
     if (start >= 0 && /^<oai-mem-citation>\s*<citation_entries>[\s\S]*?<\/citation_entries>\s*<rollout_ids>[\s\S]*?<\/rollout_ids>\s*<\/oai-mem-citation>\s*$/u.test(value.slice(start)))
       value = value.slice(0, start).trimEnd();
   }
-  const prefix = `[${role}] `, text = materialBody({ ...record, body: prefix + value });
+  const prefix = `[${role}] `, text = materialBody({ ...record,
+    context: record.context?.extra?.session_turn_ms === undefined ? record.context : undefined, body: prefix + value });
   return text.startsWith(prefix) ? showReferences(text.slice(prefix.length)) : "";
 }
 
@@ -68,7 +71,7 @@ export function sessionOpening(record: Pick<RecordV1, "source" | "title" | "body
   const parts = record.title.split(" · ");
   if (parts.length < 3) return;
   const topic = collapse(parts.slice(2).join(" · ")).replace(/…$/, "");
-  for (const [i, message] of sessionMessages(record.body).filter(message => message[1] === "我").entries()) {
+  for (const [i, message] of sessionMessages(record).filter(message => message[1] === "我").entries()) {
     const shown = collapse(messageText(record, "我", message[2]!));
     if (!shown) continue;
     if (!i && !collapse(message[2]!).startsWith(topic)) return;
@@ -81,7 +84,7 @@ function spoken(record: Pick<RecordV1, "source" | "body" | "context">, original:
   const at = original.t_start;
   if (isAgentSessionRecord(record.source, record.context)) {
     const finish = original.t_end ?? at;
-    const messages = sessionMessages(record.body);
+    const messages = sessionMessages(record);
 
     if (Date.parse(finish) >= end) return [];
     return messages.map((message, i) => {

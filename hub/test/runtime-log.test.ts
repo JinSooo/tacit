@@ -33,6 +33,31 @@ test("v10 加密文件真实迁移到 v11，旧记录保留，完整性通过后
   expect(log.detail(id)!.request.prompt).toBe(req.prompt);
 });
 
+test("新密文无损压缩，追加回复不重写请求，混合旧 base64 行重开仍可读", () => {
+  const id = ulid(), prompt = "虚构的记录，核对进度。🌱\n".repeat(3000);
+  const observer = log.begin(id, { ...req, prompt }, config);
+  const request = () => (ctx.db.db.prepare("SELECT request FROM runtime_call_bodies WHERE id=?").get(id) as { request: Buffer }).request;
+  const encrypted = request();
+  expect(Buffer.isBuffer(encrypted)).toBe(true);
+  expect(encrypted.length).toBeLessThan(Buffer.byteLength(prompt) / 10);
+  observer.response("合成返回".repeat(200));
+  expect(request()).toEqual(encrypted);
+  const old = ulid(), legacy = log.begin(old, req, config);
+  const before = ctx.db.db.prepare("SELECT request FROM runtime_call_bodies WHERE id=?").get(old) as {request: Buffer};
+  ctx.db.db.prepare("UPDATE runtime_call_bodies SET request=? WHERE id=?").run(before.request.toString("base64"), old);
+  legacy.response("合成返回");
+  ctx.db.close();
+  ctx.db = new HubDB(ctx.file, ctx.config.dbKey);
+  log = new RuntimeLog(ctx.db);
+  expect(log.detail(id)?.request.prompt).toBe(prompt);
+  expect(readBody(ctx.db, id)?.response).toBe("合成返回".repeat(200));
+  expect(log.detail(old)?.request.prompt).toBe(req.prompt);
+  expect(readBody(ctx.db, old)?.response).toBe("合成返回");
+  encrypted[encrypted.length - 1] = encrypted[encrypted.length - 1]! ^ 1;
+  ctx.db.db.prepare("UPDATE runtime_call_bodies SET request=? WHERE id=?").run(encrypted, id);
+  expect(() => readBody(ctx.db, id)).toThrow();
+});
+
 test("快照存真实请求/schema/短编号，脱敏加密；返回、校验、采用分别记录", () => {
   const id = ulid(), secret = "sk-" + "SyntheticKey0123456789abcdef";
   const observer = log.begin(id,{ ...req, prompt: `${req.prompt} ${secret}`, refs: { r1: "record-id" } },config);
@@ -258,7 +283,7 @@ test("删除记录不在事务里重写快照正文，旧正文立即读不出�
   const ids = Array.from({ length: 20 }, () => ulid());
   for (const id of ids) { log.begin(id, req, config).response("合成回复".repeat(200)); log.finish(usage(id), true); }
   expect(readBody(ctx.db, ids[0]!)?.response).toContain("合成回复");
-  const sealed = () => (ctx.db.db.prepare("SELECT group_concat(request || response) v FROM runtime_call_bodies").get() as { v: string }).v;
+  const sealed = () => (ctx.db.db.prepare("SELECT group_concat(hex(request) || hex(response)) v FROM runtime_call_bodies").get() as { v: string }).v;
   const before = sealed();
   ctx.db.deleteMany([record.id]);
   // 删除不碰正文表，正文却已经解不开、也不再展示。
@@ -273,6 +298,39 @@ test("删除记录不在事务里重写快照正文，旧正文立即读不出�
   const fresh = ulid(); log.begin(fresh, req, config).response("新的合成回复");
   expect(purgeSnapshotBodies(ctx.db)).toBe(false);
   expect(log.detail(fresh)?.response).toBe("新的合成回复");
+});
+
+test("空闲清理不再碰正文表，其他连接的过期、删除仍会唤起清理", () => {
+  const other = new HubDB(ctx.file, ctx.config.dbKey);
+  const record = fixture(), expired = ulid(), live = ulid();
+  const bodies = () => ctx.db.db.prepare("SELECT id FROM runtime_call_bodies ORDER BY id").all();
+  try {
+    ctx.db.ingest([record]);
+    log.begin(expired, req, config);
+    expect(purgeSnapshotBodies(ctx.db)).toBe(false);
+    new RuntimeLog(other).begin(live, req, config);
+    const reads = spyOn(ctx.db.db, "prepare");
+    try {
+      for (let i = 0; i < 10; i++) expect(purgeSnapshotBodies(ctx.db)).toBe(false);
+      expect(reads.mock.calls.filter(([sql]) => sql.includes("runtime_call_bodies"))).toHaveLength(0);
+    } finally { reads.mockRestore(); }
+    const now = Date.now();
+    other.db.prepare("UPDATE runtime_calls SET at_ms=? WHERE id=?").run(now - 7 * 86400_000, expired);
+    expireSnapshots(other, now);
+    // The writer may exit after committing. A lock collision must not lose its cleanup.
+    other.db.transaction(() => {
+      expect(purgeSnapshotBodies(ctx.db)).toBe(false);
+      expect(bodies()).toHaveLength(2);
+    }).immediate();
+    purgeSnapshotBodies(ctx.db);
+    expect(bodies()).toEqual([{ id: live }]);
+    expect(log.detail(live)?.request.prompt).toBe(req.prompt);
+    purgeSnapshotBodies(ctx.db);
+    other.delete(record.id);
+    expect(readBody(ctx.db, live)).toBeNull();
+    purgeSnapshotBodies(ctx.db);
+    expect(bodies()).toEqual([]);
+  } finally { other.close(); }
 });
 
 test("运行日志错误字段跟随过期和真删，迟到结果也不回填", () => {

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { capturePrefix } from "../../../packages/record/capture-prefix.ts";
 import { readEvents } from "../json-lines.ts";
-import { ignored, parseMessage, unknown, type Json } from "../session-events.ts";
+import { ignored, parseMessage, unknown, unreadable, type Json } from "../session-events.ts";
 import { directoryEntries, type SessionAdapter } from "./types.ts";
 
 const fields = new Set(["data"]);
@@ -47,7 +47,11 @@ function parseCopilotEvent(event: Json | null, hasSession: boolean) {
   if (metadata.has(event.type)) return ignored;
   if (event.type !== "user.message" && event.type !== "assistant.message") return unknown;
   if (isInjected(event)) return ignored;
-  if (typeof event.data?.content !== "string") return unknown;
+  if (typeof event.data?.content !== "string") {
+    const time = typeof event.timestamp === "string" ? Date.parse(event.timestamp) : NaN;
+    return hasSession && event.type === "user.message" && event.data?.content != null && Number.isFinite(time)
+      ? unreadable(time) : unknown;
+  }
   const role = event.type === "user.message" ? "user" : "assistant";
   return parseMessage(event, { role, content: event.data.content }, hasSession);
 }

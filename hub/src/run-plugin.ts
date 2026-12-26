@@ -7,6 +7,7 @@ import { readWindowsDevice } from "./windows-device.ts";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { HubDB, type IngestResult } from "./db.ts";
 import { pluginRecordPolicy } from "./plugin-policy.ts";
 import { isPluginAgentSessionRecord } from "./record-sources.ts";
@@ -15,6 +16,7 @@ import { openSessionCheckpoint, SessionCheckpointError } from "./session-checkpo
 import type { OpenSecretStoreOptions } from "./secrets/index.ts";
 import { parsePluginArgs, validateRecord, type RecordV1 } from "../../packages/record/index.ts";
 import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
+import { capturePeriod } from "../../packages/record/capture-pauses.ts";
 import { scanStates, sessionPaused, sessionPauses, type SessionScan } from "../../packages/record/session-capture.ts";
 
 /** 中枢返回 503（库忙）时每次重试前等待的毫秒数，合计约 7.75 秒。 */
@@ -54,6 +56,8 @@ export async function runPlugin(options: {
   db?: HubDB; hub?: string; tokenFile?: string; transport?: "stdio"; stdio?: PluginStdioTransport;
   dataDir: string; name: string; command: string[]; device?: string;
   allowedSource?: string; manifestName?: string; sandbox?: PluginSandbox; env?: NodeJS.ProcessEnv; cwd?: string;
+  /** Validated [off, on) pairs for the trusted runner only. Never part of the plugin launch. */
+  extensionPauses?: readonly (readonly number[])[];
   report?: (summary: PluginSummary) => void; platform?: NodeJS.Platform;
   /** Inject OS secret-store commands in tests. */
   sessionSecrets?: Pick<OpenSecretStoreOptions, "run" | "runDpapi">;
@@ -74,10 +78,15 @@ export async function runPlugin(options: {
   const writeStdio = options.stdio?.write ?? ((line: string) => new Promise<void>((resolve, reject) => {
     process.stdout.write(line, err => err ? reject(err) : resolve());
   }));
+  const cancellation = new AbortController();
+  const { signal } = cancellation;
   let stdioSeq = 0;
   const ingest = async (records: unknown[]): Promise<IngestResult> => {
-    if (isStdio) {
-      for (let attempt = 0; ; attempt++) {
+    const body = options.hub ? JSON.stringify({ device, records }) : undefined;
+    for (let attempt = 0; ; attempt++) {
+      // A receipt for an in-flight batch still counts. Never start another attempt after cancellation.
+      signal.throwIfAborted();
+      if (isStdio) {
         const id = ++stdioSeq;
         await writeStdio(JSON.stringify({ type: "ingest", id, records }) + "\n");
         const next = await stdioLines!.next();
@@ -89,28 +98,20 @@ export async function runPlugin(options: {
           throw new Error("宿主响应无效");
         }
         if (reply.ok === true) return validateIngestResult(reply.result, records.length);
-        if (reply.status === 503 && attempt < BUSY_RETRY_MS.length) {
-          await Bun.sleep(BUSY_RETRY_MS[attempt]!);
-          continue;
-        }
-        throw new Error(reply.status === 503 ? "Hub 数据库忙，稍后重试" : "Hub 接收失败");
-      }
+        if (reply.status !== 503) throw new Error("Hub 接收失败");
+      } else if (options.hub) {
+        const response = await fetch(new URL("/v1/ingest", options.hub), {
+          method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body, signal: AbortSignal.timeout(30_000), redirect: "error",
+        });
+        if (response.ok) return validateIngestResult(await response.json(), records.length);
+        if (response.status !== 503) throw new Error("Hub 接收失败");
+        await response.body?.cancel();
+      } else return options.db!.ingest(records);
+      const wait = BUSY_RETRY_MS[attempt];
+      if (wait === undefined) throw new Error("Hub 数据库忙，稍后重试");
+      await delay(wait, undefined, { signal });
     }
-    if (!options.hub) return options.db!.ingest(records);
-    const body = JSON.stringify({ device, records });
-    let response: Response;
-    // 503 是中枢撞上写锁、不等锁直接返回；runner 是独立进程，在这里退避重试不会卡住中枢，免得整次运行白跑。
-    for (let attempt = 0; ; attempt++) {
-      response = await fetch(new URL("/v1/ingest", options.hub), {
-        method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-        body, signal: AbortSignal.timeout(30_000), redirect: "error",
-      });
-      if (response.status !== 503 || attempt === BUSY_RETRY_MS.length) break;
-      await response.body?.cancel();
-      await Bun.sleep(BUSY_RETRY_MS[attempt]!);
-    }
-    if (!response.ok) throw new Error(response.status === 503 ? "Hub 数据库忙，稍后重试" : "Hub 接收失败");
-    return validateIngestResult(await response.json(), records.length);
   };
   const dir = join(options.dataDir, "plugins", options.name);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -123,14 +124,13 @@ export async function runPlugin(options: {
   let exited: Promise<number> | undefined;
   let windowsSandbox: ReturnType<typeof windowsSandboxLaunch> | undefined;
   let diagnostic = "";
-  let interrupted = false;
   const kill = (signal: NodeJS.Signals) => {
     if (!child) return;
     try { if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal); else child.kill(signal); } catch {}
   };
   let forceStop: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {
-    interrupted = true; kill("SIGTERM");
+    cancellation.abort(); kill("SIGTERM");
     forceStop ??= setTimeout(() => kill("SIGKILL"), 2000); forceStop.unref();
   };
   process.once("SIGTERM", stop); process.once("SIGINT", stop);
@@ -150,6 +150,8 @@ export async function runPlugin(options: {
       summary.rejected += result.rejected.length;
       return result;
     } catch (error) {
+      // No receipt: keep the encrypted batch or retry entry for a later run.
+      if (signal.aborted) return;
       logFailure("plugin.ingest", error);
       storageFailed = true;
       summary.rejected += records.length;
@@ -157,7 +159,7 @@ export async function runPlugin(options: {
   };
   const flush = async () => {
     if (!batch.length) return;
-    if (!interrupted) await send(batch);
+    if (!signal.aborted) await send(batch);
     batch = [];
     batchBytes = 0;
   };
@@ -172,7 +174,7 @@ export async function runPlugin(options: {
     batch.push(record);
     if (batch.length === batchLimit) await flush();
   };
-  const running = () => !interrupted && !storageFailed;
+  const running = () => !signal.aborted && !storageFailed;
   let loggedRejection = false;
   let loggedRestart = false;
   let loggedDiscard = false;
@@ -218,8 +220,8 @@ export async function runPlugin(options: {
       await sessionOperation(() => sessionState!.retryRejected(sessionDelivery));
       if (running()) summary.stateWritten = await sessionOperation(deliver);
       if (!running()) {
-        summary.exitCode = interrupted ? 143 : 0;
-        summary.failure = interrupted ? "interrupted" : "storage";
+        summary.exitCode = signal.aborted ? 143 : 0;
+        summary.failure = signal.aborted ? "interrupted" : "storage";
         return report();
       }
       priorRejections = summary.rejected;
@@ -254,7 +256,7 @@ export async function runPlugin(options: {
     await started;
     for await (const line of jsonLines(processChild.stdout!)) {
       try {
-        if (interrupted) continue;
+        if (signal.aborted) continue;
         const message = JSON.parse(line);
         if (!message || typeof message !== "object") throw new Error();
         if (message.type === "record" && Object.hasOwn(message, "record")) {
@@ -268,10 +270,19 @@ export async function runPlugin(options: {
             await sessionOperation(() => staged!.record(message.record as RecordV1, message.receipt));
           } else {
             const record = message.record as RecordV1;
-            // Persist the installed name so a remote Hub can display it without reading the plugin directory.
-            if (options.manifestName && isPluginAgentSessionRecord(record.source, record.context)) {
+            if ((options.manifestName || options.extensionPauses) && isPluginAgentSessionRecord(record.source, record.context)) {
               if (!validateRecord(record).ok) { summary.rejected++; continue; }
-              record.context = { ...record.context, extra: { ...record.context?.extra, plugin_name: options.manifestName } };
+              const start = Date.parse(record.t_start), end = record.t_end == null ? start : Date.parse(record.t_end);
+              if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) { summary.rejected++; continue; }
+              // Both timestamps can carry text. Keep only turns entirely within one enabled period.
+              if (options.extensionPauses?.some(times => {
+                const period = capturePeriod(times, start);
+                return period % 2 === 1 || period !== capturePeriod(times, end);
+              })) { summary.filtered++; continue; }
+              // Persist the installed name so a remote Hub can display it without reading the plugin directory.
+              if (options.manifestName) {
+                record.context = { ...record.context, extra: { ...record.context?.extra, plugin_name: options.manifestName } };
+              }
             }
             await queue(record);
           }
@@ -308,11 +319,11 @@ export async function runPlugin(options: {
     await flush();
     summary.exitCode = await exited;
     child = undefined;
-    if (interrupted) summary.exitCode = 143;
+    if (signal.aborted) summary.exitCode = 143;
     if (summary.exitCode === 0 && running() && summary.rejected === priorRejections && !summary.protocolErrors && hasCheckpoint && staged) {
       const written = await sessionOperation(() => staged!.publish(checkpoint));
       summary.stateWritten = written || await sessionOperation(deliver) || summary.stateWritten;
-      if (interrupted) summary.exitCode = 143;
+      if (signal.aborted) summary.exitCode = 143;
       if (running() && summary.stateWritten && !summary.rejected) await sessionOperation(() => sessionState!.completeRun());
     } else if (summary.exitCode === 0 && running() && !summary.rejected && !summary.protocolErrors && hasCheckpoint && !isSession) {
       const tempFile = join(dir, `.state-${process.pid}-${randomBytes(8).toString("hex")}.tmp`);
@@ -365,7 +376,7 @@ export async function runPlugin(options: {
   if (summary.exitCode !== 0) summary.failure = sandboxFailed ? "sandbox" : /EACCES|EPERM|permission denied/i.test(diagnostic) ? "permission"
     : /ENOENT|no such file/i.test(diagnostic) ? "missing_file"
     : /ETIMEDOUT|ECONNREFUSED|ENOTFOUND|fetch failed/i.test(diagnostic) ? "network"
-    : interrupted ? "interrupted" : "process";
+    : signal.aborted ? "interrupted" : "process";
   else if (storageFailed) summary.failure = "storage";
   else if (summary.protocolErrors) summary.failure = "protocol";
   else if (summary.rejected) summary.failure = "rejected";

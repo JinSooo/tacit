@@ -7,8 +7,8 @@ import { QuoteMarks } from "../src/quote-marks.ts";
 import { InputError } from "../src/input-error.ts";
 import type { LLM } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
-import { distillExclusionPrefix } from "../src/distill/segment-exclusion.ts";
-import { fixture, setup, weChatMessage } from "./helpers.ts";
+import { distillExclusionPrefix, markDistillExclusions } from "../src/distill/segment-exclusion.ts";
+import { fixture, reviewEvidence, setup, weChatMessage } from "./helpers.ts";
 
 let ctx: ReturnType<typeof setup>;
 beforeEach(() => { ctx = setup(); });
@@ -42,6 +42,85 @@ test("拒绝非法筛选，不把未知字段、缺少边界或无时区的日�
     expect(() => parseAskInput({ question: "灯塔", scope }, "zh")).toThrow(InputError);
   }
   expect(parseAskInput({ question: "灯塔" }, "zh").scope).toBeUndefined();
+});
+
+for (const count of [0, 23, 24, 80]) {
+  test(`问问分页不让 ${count} 个同词公开事项挤掉原文，外部搜索仍先列事项`, async () => {
+    const reads = new AgentReads(ctx.db), term = "羽织集章";
+    const target = fixture({ source: "manual.note", t_start: dates.from, body: term + "在东门。" });
+    expect(ctx.db.ingest([target]).accepted).toBe(1);
+    const ids: string[] = [];
+    ctx.db.db.transaction(() => {
+      for (let i = 0; i < count; i++) {
+        const id = "task-" + i, time = Date.parse(dates.from) + i;
+        reads.store.upsertThread({ id, status: "active", title: term, brief: "只有摘要提到" + term, last_ms: time });
+        reviewEvidence(reads.store, id, time);
+        ids.unshift(id);
+      }
+    })();
+    expect(ctx.db.list(new URLSearchParams({ q: term })).records.map(row => row.id)).toEqual([target.id]);
+    const params = new URLSearchParams({ q: term, limit: "6", tool: "test" });
+    type Page = { threads: { id: string }[]; records: { id: string }[]; next_cursor: string | null };
+    const first = reads.read("search", params).body as Page;
+    expect(first.threads.map(t => t.id)).toEqual(ids.slice(0, 6));
+    expect(first.records.map(r => r.id)).toEqual(count ? [] : ["v:" + target.id]);
+    if (count === 24) {
+      // The fifth public page must still work. Only Ask bypasses the summaries.
+      let page = first;
+      for (let start = 6; start <= count; start += 6) {
+        expect(page.next_cursor).toBeString();
+        const next = new URLSearchParams(params);
+        next.set("cursor", page.next_cursor!);
+        page = reads.read("search", next).body as Page;
+        expect(page.threads.map(t => t.id)).toEqual(ids.slice(start, start + 6));
+      }
+      expect(page.records.map(r => r.id)).toEqual(["v:" + target.id]);
+      expect(page.next_cursor).toBeNull();
+    }
+    const { result, prompts } = await run(undefined, [q(term)], [], null, term + "在哪里？", target.body);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(target.body);
+    expect(prompts[0]).not.toContain("只有摘要");
+    expect(result).toMatchObject({ status: "answered", evidence: [{ record_id: target.id, quote: target.body }] });
+    expect(reads.askRead("search", params).value).toMatchObject({
+      threads: [], projects: [], records: [{ id: "v:" + target.id }], next_cursor: null,
+    });
+  });
+}
+
+test("同词项目和私密、退出整理的原文不能成问答依据，日期和来源分别生效", async () => {
+  const reads = new AgentReads(ctx.db), term = "苇岸展签";
+  const note = (suffix: string, extra: Partial<ReturnType<typeof fixture>> = {}) =>
+    fixture({ source: "manual.note", t_start: dates.from, body: term + suffix, ...extra });
+  const target = note("放在展架。"), hidden = note("私密", { sensitivity: "private" }), withdrawn = note("撤下");
+  const otherDay = note("另一天", { t_start: "2026-12-09T04:59:59.999Z" }), otherSource = note("另一来源", { source: "manual.agent" });
+  expect(ctx.db.ingest([target, hidden, withdrawn, otherDay, otherSource]).accepted).toBe(5);
+  expect(markDistillExclusions(reads.store, new Set([withdrawn.id]), Date.now())).toBe(1);
+  reads.store.upsertProject({ id: "pz", name: term, keys: { repos: [], hosts: [], chats: [] } });
+  reads.store.upsertThread({ id: "tz", project_id: "pz", status: "active", title: "展陈" });
+  reviewEvidence(reads.store, "tz");
+  const params = new URLSearchParams({ q: term, tool: "test", limit: "1" });
+  expect(reads.read("search", params).body).toMatchObject({ projects: [{ id: "pz" }], records: [] });
+  expect(reads.askRead("search", params).value.projects).toEqual([]);
+  for (const [scope, expected] of [
+    [dates, [target, otherSource]], [{ source: target.source }, [target, otherDay]],
+    [{ ...dates, source: target.source }, [target]],
+  ] as const) {
+    const { prompts } = await run(scope, [q(term)], [], null, term + "在哪里？", target.body);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toMatch(/私密|撤下/);
+    for (const row of [target, otherDay, otherSource]) {
+      expect(prompts[0]!.includes(row.body)).toBe(expected.some(r => r.id === row.id));
+    }
+  }
+  expect(markDistillExclusions(reads.store, new Set([target.id]), Date.now())).toBe(1);
+  const { result, prompts } = await run({ ...dates, source: target.source }, [q(term)]);
+  expect(prompts[0]).not.toContain(target.body);
+  expect(result.status).toBe("not_found");
+  const audit = JSON.stringify(ctx.db.db.prepare("SELECT result_ids FROM agent_reads WHERE kind='ask'").all());
+  expect(audit).toContain(target.id);
+  expect(audit).not.toContain(hidden.id);
+  expect(audit).not.toContain(withdrawn.id);
 });
 
 test("远端问答沿用搜索所在时区的闭区间，追问、补查和时间线均不能引入另一天或另一来源", async () => {

@@ -1,0 +1,21 @@
+[
+  {"name":"seven days, exactly one day left","days":7,"left":86400,"show":true},
+  {"name":"seven days, one second too early","days":7,"left":86401,"show":false},
+  {"name":"custom retention, last second","days":30,"left":1,"show":true},
+  {"name":"retained for one day, exactly six hours left","days":1,"left":21600,"show":true},
+  {"name":"retained for one day, one second too early","days":1,"left":21601,"show":false},
+  {"name":"the deadline has arrived","days":7,"left":0,"show":false},
+  {"name":"cleanup has not caught up yet","days":7,"left":-1,"show":false},
+  {"name":"automatic cleanup off for an older failure","days":0,"left":-518400,"show":false},
+  {"name":"live policy unavailable","days":7,"left":7200,"unavailable":true,"show":false},
+  {"name":"remote backend keeps pending audio","days":7,"left":7200,"keepPending":true,"show":false},
+  {"name":"already selected by the day list","days":1,"left":21600,"today":true,"show":false},
+  {"name":"viewing an earlier day","days":7,"left":3600,"pastDay":true,"show":false},
+  {"name":"ordinary skip","days":7,"left":3600,"status":"skipped","show":false},
+  {"name":"another retry remains","days":7,"left":3600,"attempts":2,"show":false},
+  {"name":"manual transcription succeeded","days":7,"left":3600,"status":"done","show":false},
+  {"name":"queued for deletion","days":7,"left":3600,"deleting":true,"show":false},
+  {"name":"interrupted segment deletion","days":7,"left":3600,"fenced":true,"show":false},
+  {"name":"purge includes the recording","days":7,"left":3600,"purge":true,"show":false},
+  {"name":"started before midnight, deadline follows end","days":1,"left":10800,"spansMidnight":true,"show":true}
+]

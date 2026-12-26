@@ -57,8 +57,10 @@ export function cutRecovery(input: string, key: string, file: string) {
     const db = openHistoryReadOnly(file, key);
     const accounts = new Map<string, string>();
     try {
+      // A valid suffix is itself evidence of a deletion. Distinguish a point
+      // predating that deletion from a key backup with no suffix (undefined).
       if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='cut_ops'").get() ||
-          !db.prepare("SELECT 1 FROM cut_ops WHERE state='committed'").get()) return;
+          !db.prepare("SELECT 1 FROM cut_ops WHERE state='committed'").get()) return null;
       if (!hub || cutIdentity(db) !== hub) throw blocked();
       const known = checkedKeys({ db }, keys);
       if (!known.size) throw blocked();

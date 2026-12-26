@@ -7,6 +7,7 @@ import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.sync.DeviceStatus
+import java.text.Normalizer
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -122,6 +123,14 @@ private val proposal = AskContract.guard("proposal")
 private val decision = AskContract.guard("decision")
 private val heading = AskContract.guard("heading")
 private val clause = AskContract.guard("clause")
+private val valueClause = AskContract.guard("valueClause")
+private val valuePrefix = AskContract.guard("valuePrefix")
+private val asksReason = AskContract.guard("asksReason")
+private val shortValue = AskContract.guard("shortValue")
+private val bareValue = AskContract.guard("bareValue")
+private val quoteMarks = Regex("""[「」『』“”"‘’']""")
+private val latinWords = Regex("[a-z]+")
+private val spaces = Regex(" +")
 private val all = AskContract.guard("all")
 private val recordScope = AskContract.guard("recordScope")
 private val generic = AskContract.guard("generic")
@@ -280,6 +289,31 @@ private fun states(quote: String, claim: String): Boolean {
     return intro.containsMatchIn(prefix) && !negative.containsMatchIn(prefix) && !proposal.containsMatchIn(prefix)
 }
 
+/** Keep the shared short-value check local to each sentence's citations, as in Hub. */
+private fun unsupportedValue(claim: String, quotes: List<String>, question: String): Boolean {
+    fun split(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase().replace(quoteMarks, "")
+        .split(valueClause).map { it.trim() }.filter { it.isNotEmpty() }
+    fun words(s: String) = s.replace(latinWords, " $0 ").replace(spaces, " ")
+    val parts = split(claim)
+    val sources = quotes.flatMap(::split).map(::words)
+    return parts.any { part ->
+        val prefix = valuePrefix.find(part)
+        val value = if (prefix != null) part.drop(prefix.value.length).removeSuffix("的") else part
+        val check = if (prefix != null) shortValue.matches(value)
+            else parts.size == 1 && !asksReason.containsMatchIn(question) && bareValue.matches(value)
+        if (!check) return@any false
+        val key = words(value)
+        val sameField = if (prefix != null && prefix.groupValues[1].trim().length >= 2) {
+            sources.filter { words(prefix.value) in it }
+        } else emptyList()
+        sameField.ifEmpty { sources }.none { source ->
+            key in source || askTopic.matches(value) && (2..value.length - 2).any { i ->
+                value.take(i) in source && value.drop(i) in source
+            }
+        }
+    }
+}
+
 /** Applies only to local model output. The computer already checked against its full set of passages. */
 internal fun checkAskAnswer(
     raw: JSONArray, evidence: List<AskEvidence>, queries: List<AskQuery>, question: String, language: AppLang, partial: Boolean,
@@ -367,9 +401,10 @@ internal fun checkAskAnswer(
         val rewrittenOnly = request.isNotBlank() && keywords.any(::supported) &&
             questionTerm.findAll(request.lowercase()).none { supported(it.groupValues[1]) }
         val partialTopic = askTopic.matches(request) && request in claim && quotes.none { request in it }
-        val risky = partialTopic || rewrittenOnly || sensitive.containsMatchIn(question) || (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
-            sensitive.containsMatchIn(it) || negative.containsMatchIn(it) || change.containsMatchIn(it) || proposal.containsMatchIn(it)
-        }
+        val risky = partialTopic || rewrittenOnly || sensitive.containsMatchIn(question) ||
+            (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
+                sensitive.containsMatchIn(it) || negative.containsMatchIn(it) || change.containsMatchIn(it) || proposal.containsMatchIn(it)
+            } || !direct && unsupportedValue(claim, quotes, request)
         if (newer == null && !onlyDrafts && refs.none { it.n <= quoteOnlyThrough } && (!risky || direct)) {
             sentences += line
             continue

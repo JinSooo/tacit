@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { capturePrefix } from "../../../packages/record/capture-prefix.ts";
 import { cleanUserText } from "../../../packages/record/session-text.ts";
-import { ignored, unknown, type Json, type Parsed } from "../session-events.ts";
+import { ignored, unknown, unreadable, type Json, type Parsed } from "../session-events.ts";
 import { readOnlyMode, withReadOnlySqlite } from "./sqlite.ts";
 import type { DatabaseScan, DatabaseSessionAdapter } from "./types.ts";
 
@@ -25,7 +25,7 @@ const ignoredParts = new Set([
 ]);
 const TEXT_LIMIT = 150_064;
 
-function parse(row: MessageRow, parts: () => Iterable<PartRow>): Parsed | null {
+function parse(row: Pick<MessageRow, "created" | "data">, parts: () => Iterable<PartRow>): Parsed | null {
   let data: Json | null;
   try { data = JSON.parse(row.data); } catch { return unknown; }
   const role = data?.role;
@@ -38,19 +38,21 @@ function parse(row: MessageRow, parts: () => Iterable<PartRow>): Parsed | null {
   // time_created 是上游逐条写入的 Unix 毫秒，与 data.time.created 一致。
   if (!Number.isFinite(row.created)) return unknown;
   const texts: string[] = [];
-  let recognized = true;
+  let recognized = true, brokenText = false;
   let hasParts = false;
   for (const part of parts()) {
     hasParts = true;
     if (role === "user" && part.type === "compaction") return ignored;
     if (ignoredParts.has(part.type ?? "") || part.synthetic === 1 || part.ignored === 1) continue;
-    if (part.type !== "text" || typeof part.text !== "string") { recognized = false; continue; }
+    if (part.type !== "text") { recognized = false; continue; }
+    if (typeof part.text !== "string") { recognized = false; brokenText = true; continue; }
     const prefix = capturePrefix(part.text, TEXT_LIMIT, part.text.length > TEXT_LIMIT);
     const content = prefix.length < part.text.length ? prefix + "…[已截断]" : prefix;
     const text = role === "user" ? cleanUserText(content) : content.trim();
     if (text) texts.push(text);
   }
   if (role === "user" && !hasParts) return null;
+  if (!texts.length && brokenText) return unreadable(row.created);
   return { recognized, message: texts.length ? { role, time: row.created, text: texts.join("\n") } : undefined };
 }
 
@@ -63,7 +65,7 @@ export const opencode: DatabaseSessionAdapter = {
     const filename = (override === undefined && process.env.OPENCODE_DB) || "opencode.db";
     if (filename !== ":memory:") yield { path: path.isAbsolute(filename) ? filename : path.resolve(root, filename) };
   },
-  readDatabase({ path: file }, previous, floor, rescan) {
+  readDatabase({ path: file }, previous, floor, rescan, observeHistory) {
     try {
       const stat = fs.statSync(file, { throwIfNoEntry: false });
       if (!stat?.isFile()) return null;
@@ -78,6 +80,7 @@ export const opencode: DatabaseSessionAdapter = {
         let blocked = false;
         const boundary = new Set(old?.updated === updated ? old.boundary : []);
         const rows: DatabaseScan["rows"] = [];
+        const changedSessions = new Map<string, number>(), parsed = new Map<string, Parsed>();
         const messages = db.query<MessageRow, [number, number, number]>(`
           WITH changed AS (
             SELECT id FROM message WHERE time_updated >= ?
@@ -113,7 +116,21 @@ export const opencode: DatabaseSessionAdapter = {
             boundary.clear();
           }
           if (row.updated === updated) boundary.add(row.id);
+          if (observeHistory) {
+            parsed.set(row.id, result);
+            if (result.message) changedSessions.set(row.session_id, Math.max(row.created, changedSessions.get(row.session_id) ?? 0));
+          }
           rows.push({ sessionId: row.session_id, cwd: row.directory, mtime: Math.max(row.session_updated, row.updated), result });
+        }
+        // QwenWork identifies a repeated turn by its position in the original
+        // conversation. Updates can arrive out of order or after the read cursor.
+        if (observeHistory && changedSessions.size) {
+          const history = db.query<Pick<MessageRow, "id" | "created" | "data">, [string, number]>(
+            "SELECT id,time_created AS created,data FROM message WHERE session_id=? AND time_created<=? ORDER BY time_created,id");
+          for (const [id, through] of changedSessions) for (const row of history.iterate(id, through)) {
+            const result = parsed.get(row.id) ?? parse(row, () => parts.iterate(row.id));
+            if (result?.message) observeHistory(id, result);
+          }
         }
         if (mode.immutable && (fs.statSync(file + "-wal", { throwIfNoEntry: false })?.size ?? 0) > 0) return null;
         // 重扫（--since）时游标从更早处开始，任何情况下都不让增量游标倒退。

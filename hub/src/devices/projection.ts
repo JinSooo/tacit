@@ -478,7 +478,7 @@ export class Projection {
     return { days, next_cursor: null };
   }
 
-  // Ingest sequence, not record time: an import from last year must appear on the next delta.
+  // Both late imports and a still-visible version after withdrawal advance the same cursor.
   // Freeze the high-water mark until the page chain has been durably consumed on the phone.
   private historyBatch(body: Record<string, unknown>) {
     const since = integer(body.since ?? 0, 0, Number.MAX_SAFE_INTEGER, "since");
@@ -497,7 +497,11 @@ export class Projection {
     const batch = this.sql.prepare<[number, number, number], {
       seq: number; id: string; version_id: string; device: string; source: string; t_start_ms: number;
     }>(`SELECT s.seq,root.id,r.id AS version_id,root.device,root.source,root.t_start_ms
-      FROM record_ingest_seq s CROSS JOIN records r ON r.id=s.record_id
+      FROM (
+        SELECT seq,record_id FROM record_ingest_seq WHERE history_seq IS NULL
+        UNION ALL
+        SELECT history_seq,record_id FROM record_ingest_seq WHERE history_seq IS NOT NULL
+      ) s CROSS JOIN records r ON r.id=s.record_id
       CROSS JOIN records root ON root.id=(${recordRoot("r")})
       WHERE s.seq>? AND s.seq<=? AND r.id=coalesce(${newestCorrection("root.id")},root.id) AND ${publicRecord}
       ORDER BY s.seq DESC LIMIT ?`).all(since, before, limit + 1);
@@ -516,15 +520,18 @@ export class Projection {
   desktopHistory(request: Record<string, unknown>, page: ProjectionPage, max: number) {
     if (page.more || page.reset) return;
     const { batch, since, through, limit } = this.historyBatch(request);
+    // The public batch already identifies each root and its visible revision. For omitted
+    // sources and superseded roots, keep the body and other JSON columns out of JS entirely.
+    const header = this.sql.prepare<[string], Pick<StoredRecord, "kind" | "t_start" | "t_end" | "title">>(
+      "SELECT kind,t_start,t_end,title FROM records WHERE id=?");
     const records: object[] = [];
     let used = bytes(page) + 2048;
     for (const row of batch.slice(0, limit)) {
-      const root = this.hub.stored(row.id)!;
-      const current = row.version_id === row.id ? root : this.hub.stored(row.version_id)!;
-      const skeleton = SKELETON_SOURCES.has(root.source);
-      const record = { id: root.id, device: root.device, source: root.source, kind: root.kind,
+      const current = SKELETON_SOURCES.has(row.source) ? null : this.hub.stored(row.version_id)!;
+      const root = current && row.version_id === row.id ? current : header.get(row.id)!;
+      const record = { id: row.id, device: row.device, source: row.source, kind: root.kind,
         t_start: root.t_start, t_end: root.t_end, title: root.title, sensitivity: "normal",
-        version_id: row.version_id, ...(skeleton || current.body_expired ? { body_expired: true } : { body: current.body }) };
+        version_id: row.version_id, ...(!current || current.body_expired ? { body_expired: true } : { body: current.body }) };
       const size = bytes(record) + 1;
       if (used + size > max) {
         if (records.length) break;

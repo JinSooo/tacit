@@ -4,8 +4,8 @@ import { isAgentSessionRecord } from "../record-sources.ts";
 import { parseAndroidTranscript } from "../conversations.ts";
 import { approvalReview } from "./session-purpose.ts";
 
-export function sessionDialogue(body: string) {
-  return approvalReview(body) ? [] : splitSession(body).turns;
+export function sessionDialogue(body: string, context?: RecordContext) {
+  return approvalReview(body) ? [] : splitSession(body, context?.extra?.session_turn_ms).turns;
 }
 
 /** 只读取已有发言标记，null 表示没有可用的角色约定。 */
@@ -13,7 +13,7 @@ export function knownUserTexts(source: string, body: string, context?: RecordCon
   if (source === "android.notification") return [];
   if (source === "android.audio") return parseAndroidTranscript(body).filter(turn => turn.label === "我").map(turn => turn.text);
   if (!isAgentSessionRecord(source, context)) return null;
-  return sessionDialogue(body).filter(t => t.role === "我" && t.text).map(t => t.text);
+  return sessionDialogue(body, context).filter(t => t.role === "我" && t.text).map(t => t.text);
 }
 
 export function withUserStatements<T extends { source: string; excerpt: string; context?: RecordContext }>({ context, ...record }: T) {

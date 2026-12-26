@@ -220,6 +220,7 @@ test("项目摘要仍是旧排期时，指向迟到的会议决定，直至新�
     },
   });
   const digest = (brief: string | null, at: number) => digestStep({ db: ctx.db, llm: model(brief) }, store, at);
+  const task = async () => (await read("/v1/agent/tasks?tool=test&cwd=/synthetic/foo")).tasks[0];
   expect((await digest("原计划周五开放展厅", now + 1_000)).updated).toBe(1);
 
   // Installed digest checkpoints can predate brief_frames.
@@ -229,6 +230,9 @@ test("项目摘要仍是旧排期时，指向迟到的会议决定，直至新�
     source: "mac.audio", t_start: toLocalIso(now - 5 * 60_000), body: "[10:05:00] 我：会议决定周一开放展厅。",
   });
   ctx.db.db.prepare("UPDATE records SET t_received=t_start WHERE id=?").run(meeting.id);
+  const stale = { summary: "原计划周五开放展厅", summary_updated_at: toLocalIso(now + 1_000),
+    summary_pending: true, has_new_records: true };
+  expect(await task()).toMatchObject(stale);
   const before = await context();
   expect(before.text).toContain("原计划周五开放展厅");
   expect(before.text).toContain("按下面的参数用 get 读取原文");
@@ -241,8 +245,11 @@ test("项目摘要仍是旧排期时，指向迟到的会议决定，直至新�
   }));
 
   expect((await digest(null, now + 2_000)).failed).toBe(1);
+  expect(await task()).toMatchObject(stale);
   expect((await context()).text).toContain(`"id":"${meeting.id}"`);
   expect((await digest("会议改定周一开放展厅", now + 3_000)).updated).toBe(1);
+  expect(await task()).toMatchObject({ summary: "会议改定周一开放展厅", summary_updated_at: toLocalIso(now + 3_000),
+    summary_pending: false, has_new_records: false });
   const after = await context();
   expect(after.text).toContain("会议改定周一开放展厅");
   expect(after.text).not.toContain(meeting.id);
@@ -257,6 +264,62 @@ test("事项合并后，早已入库但未进目标摘要的原话仍可读取",
   ctx.db.db.prepare("UPDATE records SET t_received=t_start WHERE id=?").run(r.id);
   store.mergeThreads("source", "target");
   expect((await context()).text).toContain(r.id);
+});
+
+test("旧事项没有摘要覆盖清单时按公开原文时间检查，不能仅依赖待整理标记或最近活动", async () => {
+  const at = (day: number) => toLocalIso(Date.UTC(2026, 10, day, 1));
+  thread("legacy", { project_id: null, brief: "开放东厅。", updated_at: at(2) });
+  const old = assignEvidence("legacy", { t_start: at(1) });
+  ctx.db.db.prepare("UPDATE records SET t_received=t_start WHERE id=?").run(old.id);
+  assignEvidence("legacy", { t_start: at(5), sensitivity: "private" });
+  assignEvidence("legacy", { source: "mac.screen", t_start: at(6) });
+  const task = async () => {
+    store.upsertThread({ ...store.thread("legacy")!, needs_regen: 0 });
+    return (await read("/v1/agent/tasks?tool=test")).tasks[0];
+  };
+  expect(await task()).toMatchObject({ last_activity: at(6), summary_updated_at: at(2), has_new_records: false });
+  assignEvidence("legacy", { t_start: at(3), body: "开放时间另行通知。" });
+  expect(await task()).toMatchObject({ last_activity: at(6), summary_updated_at: at(2), summary_pending: true, has_new_records: true });
+});
+
+test("tasks 区分摘要时间、最近活动和未进摘要的公开原文，包含迟到记录", async () => {
+  project();
+  const at = (day: number) => toLocalIso(Date.UTC(2026, 10, day, 1));
+  thread("release", { domain: "work", brief: "沿用原排期。", updated_at: at(2), needs_regen: 0 });
+  const old = assignEvidence("release", { t_start: at(1), body: "按原排期。" });
+  const frame = (id: string) => ctx.db.db.prepare<[string], string>(
+    "SELECT frame_id FROM frame_records WHERE record_id=?").pluck().get(id)!;
+  const covered = [frame(old.id)];
+  const publish = () => {
+    store.setState("digest:release", { frames: covered, brief_frames: covered, records: covered.length });
+    store.upsertThread({ ...store.thread("release")!, needs_regen: 0 });
+  };
+  publish();
+  const list = async (scope = "") => (await read("/v1/agent/tasks?tool=test" + scope)).tasks[0];
+  expect(await list()).toMatchObject({ id: "release", summary: "沿用原排期。", summary_updated_at: at(2),
+    last_activity: at(1), summary_pending: false, has_new_records: false });
+  const latest = assignEvidence("release", { t_start: at(3), body: "暂缓开放展厅。" });
+  const stale = await list("&cwd=/synthetic/foo");
+  expect(stale).toMatchObject({ summary: "沿用原排期。", summary_updated_at: at(2), last_activity: at(3),
+    summary_pending: true, has_new_records: true });
+  expect(JSON.stringify(stale)).not.toContain(latest.body);
+  covered.push(frame(latest.id));
+  store.upsertThread({ ...store.thread("release")!, updated_at: at(4), brief: "暂缓开放展厅。" });
+  publish();
+  // An activity timestamp alone is not evidence, even after the task has been quiet for days.
+  assignEvidence("release", { source: "mac.screen", t_start: at(5), body: "浏览排期" });
+  assignEvidence("release", { source: "codex.session", source_ref: "fixture#test", t_start: at(6), body: "[tacit-tool-session:test]" });
+  store.upsertThread({ ...store.thread("release")!, status: "paused", needs_regen: 0 });
+  expect(await list()).toMatchObject({ summary_updated_at: at(4), last_activity: at(6),
+    summary_pending: false, has_new_records: false });
+  // Rebuilding an existing brief is not itself evidence of another visible record.
+  store.upsertThread({ ...store.thread("release")!, needs_regen: 1 });
+  expect(await list()).toMatchObject({ summary_pending: true, has_new_records: false });
+  assignEvidence("release", { t_start: at(1), body: "会后补录的说明。" });
+  store.upsertThread({ ...store.thread("release")!, status: "paused", needs_regen: 0 });
+  expect(await list()).toMatchObject({ status: "paused", summary_updated_at: at(4), last_activity: at(6),
+    summary_pending: true, has_new_records: true });
+  expect(store.wantedDigests().size).toBe(0);
 });
 
 test("项目先覆盖每个有新依据的事项，再用更新时间补足三个入口", async () => {
@@ -805,6 +868,58 @@ test("长事项先省去重复信息，保留靠后决定的依据、来源和�
     expect(large.item.facts.length).toBeLessThan(135);
     expect(large.item.facts[0]).toMatchObject({ id: last, text: "保留夜场名额", evidence: [note.id] });
   }
+});
+
+test("长事项及项目的 evidence 保留支持和最近可见原文，说明裁剪并只审计返回的编号", async () => {
+  project(); thread("long", { domain: "work" });
+  const start = Date.parse("2026-11-01T00:00:00Z");
+  const notes = Array.from({ length: 401 }, (_, i) => fixture({ source: "manual.note",
+    title: "展馆安排 " + i, t_start: toLocalIso(start + i * 1000), body: "虚构展馆的安排 " + i }));
+  expect(ctx.db.ingest(notes).accepted).toBe(notes.length);
+  const support = notes[0]!, recent = notes.at(-1)!;
+  // Arrival order is not chronology. The last entry in the frame was written much earlier.
+  store.createFrame({ id: "batch", key: "manual:fixture", record_ids: [...notes.slice(1), support].map(r => r.id),
+    t_start_ms: start, t_end_ms: Date.parse(recent.t_start), chars: 5000, private: 0, status: "new" });
+  store.assign("batch", "long", "user", 1);
+  const activityOnly = await read("/v1/agent/get?tool=test&level=evidence&id=long");
+  expect(activityOnly.item.records[0]).toMatchObject({ id: recent.id, relation: "activity" });
+  expect(activityOnly.notice).toContain("of 401");
+  store.writeFact({ id: "choice", origin: "user", thread_id: "long", project_id: "p", kind: "decision",
+    text: "沿用原排期", evidence: [support.id], valid_at: support.t_start, created_at: support.t_start });
+  const hidden = assignEvidence("long", { t_start: toLocalIso(start + 500_000), sensitivity: "private", title: "私密补录" });
+  for (const id of ["long", "p"]) {
+    const page = await read("/v1/agent/get?tool=test&level=evidence&id=" + id);
+    expect(page.truncated).toBe(true);
+    expect(page.item.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(40_000);
+    expect(estimateTokens(JSON.stringify(page))).toBeLessThanOrEqual(12_000);
+    const rows = page.item.records as { id: string; t_start: string; source: string; relation: string }[];
+    expect(rows.length).toBeLessThan(notes.length);
+    expect(rows.find(r => r.id === support.id)).toMatchObject({ relation: "support", t_start: support.t_start });
+    expect(rows.find(r => r.id === recent.id)).toMatchObject({ relation: "activity", t_start: recent.t_start, source: recent.source });
+    expect(rows.some(r => r.id === notes[1]!.id)).toBe(false);
+    expect(page.notice).toContain(`${rows.length} of 401`);
+    expect(page.notice).toContain("records[].id");
+    expect(JSON.stringify(page)).not.toContain(hidden.id);
+    expect(JSON.stringify(page)).not.toContain(hidden.title);
+    const audit = new AgentReads(ctx.db).audit(new URLSearchParams()).reads.find(r => r.args.id === id)!;
+    expect(new Set(audit.result_ids)).toEqual(new Set([id, "choice", ...rows.map(r => r.id)]));
+    expect(audit.bytes).toBe(Buffer.byteLength(JSON.stringify(page)));
+  }
+  for (const row of [support, recent]) {
+    expect((await read("/v1/agent/get?tool=test&level=detail&id=" + row.id)).item.body).toBe(row.body);
+  }
+  // Even if almost every record supports a fact, don't lose the only newer
+  // activity or the old source of the most recent decision.
+  store.writeFact({ id: "earlier", origin: "user", thread_id: "long", project_id: "p", kind: "decision",
+    text: "早期排期汇总", evidence: notes.slice(1, -1).map(r => r.id),
+    valid_at: toLocalIso(start - 1000), created_at: toLocalIso(start - 1000) });
+  const crowded = await read("/v1/agent/get?tool=test&level=evidence&id=long");
+  expect(crowded.item.facts[0]).toMatchObject({ id: "choice", evidence: [support.id] });
+  expect(crowded.item.records).toContainEqual(expect.objectContaining({ id: support.id, relation: "support" }));
+  expect(crowded.item.records).toContainEqual(expect.objectContaining({ id: recent.id, relation: "activity" }));
+  expect(Buffer.byteLength(JSON.stringify(crowded))).toBeLessThanOrEqual(40_000);
+  expect(estimateTokens(JSON.stringify(crowded))).toBeLessThanOrEqual(12_000);
 });
 
 test("私密修正后，严格和近似搜索都找不到历史版本", async () => {

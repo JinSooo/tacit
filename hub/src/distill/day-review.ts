@@ -16,6 +16,7 @@ import { redactString } from "../redact.ts";
 import { conflictsWithRelease, contradictsSession, dayDisplayName, leaksActivityKey, overstatesRecovery,
   readDayEvidence, releaseReceipt, sampleDayEvidence, sessionOpening, showTitleReferences,
   type DayReference, type UnnumberedEvidence } from "./day-evidence.ts";
+import { sessionDialogue } from "./quotes.ts";
 import { sessionProjectCheck } from "./session-project.ts";
 import { agentSessionSql, AUDIO_SOURCES, SKELETON_SOURCES, WECHAT_SOURCES, audioDeviceGroup, isAgentSessionRecord, isWeChatSource, pluginSessionName, sourceList } from "../record-sources.ts";
 import { excludedSession, notApprovalReviewSql, requestOnly } from "./session-purpose.ts";
@@ -483,7 +484,7 @@ function readWindow(hub: HubDB, start: number, end: number, lang: Lang, initial:
       start: from, end: to,
       key, lastActivity: to, thread: row.thread_id, projectId: row.project_id, projectName: row.project_name, session, isSession, evidence,
       userAssigned: row.assignment === "user",
-      replyOnly: isSession && !/^\[我\] /m.test(row.body ?? ""),
+      replyOnly: isSession && !sessionDialogue(row.body ?? "", context).some(turn => turn.role === "我"),
       ...(opening ? { opening } : {}), ...(threadTitle ? { threadTitle } : {}),
       ...(isSession ? { batch: batchClaim(row) } : {}),
       app: context?.app ? label(context.app) : null, chat: label(recordChat(original) ?? "") || null,

@@ -1,0 +1,212 @@
+{
+  "initial": {
+    "epoch": 1,
+    "reset": false,
+    "changes": [],
+    "cursor": 2,
+    "more": false,
+    "server_time": "2026-11-30T10:30:00.000Z",
+    "write_guard": true,
+    "desktop_history": {
+      "records": [
+        {
+          "id": "01JV0000000000000000000011",
+          "device": "mac",
+          "source": "manual.note",
+          "kind": "event",
+          "t_start": "2026-11-08T10:00:00+08:00",
+          "t_end": null,
+          "title": "展馆",
+          "sensitivity": "normal",
+          "version_id": "01JV0000000000000000000011",
+          "body": "标牌放在东厅。"
+        }
+      ],
+      "through": 1,
+      "next_cursor": null
+    }
+  },
+  "corrected": {
+    "epoch": 1,
+    "reset": false,
+    "changes": [
+      {
+        "seq": 4,
+        "rev": 4,
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000011",
+        "op": "delete"
+      },
+      {
+        "seq": 5,
+        "rev": 5,
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000031",
+        "op": "delete"
+      }
+    ],
+    "cursor": 6,
+    "more": false,
+    "server_time": "2026-11-30T10:30:00.000Z",
+    "write_guard": true,
+    "desktop_history": {
+      "records": [
+        {
+          "id": "01JV0000000000000000000011",
+          "device": "mac",
+          "source": "manual.note",
+          "kind": "event",
+          "t_start": "2026-11-08T10:00:00+08:00",
+          "t_end": null,
+          "title": "展馆",
+          "sensitivity": "normal",
+          "version_id": "01JV0000000000000000000031",
+          "body": "标牌移到南厅。"
+        }
+      ],
+      "through": 2,
+      "next_cursor": null
+    }
+  },
+  "late": {
+    "kind": "projection.invalidate",
+    "epoch": 1,
+    "to_seq": 6,
+    "items": [
+      {
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000011"
+      },
+      {
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000031"
+      }
+    ]
+  },
+  "after": {
+    "epoch": 1,
+    "reset": false,
+    "changes": [],
+    "cursor": 6,
+    "more": false,
+    "server_time": "2026-11-30T10:30:00.000Z",
+    "write_guard": true,
+    "desktop_history": {
+      "records": [],
+      "through": 2,
+      "next_cursor": null
+    }
+  },
+  "gone": {
+    "kind": "projection.invalidate",
+    "epoch": 1,
+    "to_seq": 14,
+    "items": [
+      {
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000011"
+      },
+      {
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000031"
+      }
+    ]
+  },
+  "mixed": {
+    "kind": "projection.invalidate",
+    "epoch": 1,
+    "to_seq": 9,
+    "items": [
+      {
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000011"
+      },
+      {
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000031"
+      },
+      {
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000034"
+      }
+    ]
+  },
+  "next": {
+    "epoch": 1,
+    "reset": false,
+    "changes": [
+      {
+        "seq": 9,
+        "rev": 9,
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000034",
+        "op": "delete"
+      }
+    ],
+    "cursor": 9,
+    "more": false,
+    "server_time": "2026-11-30T10:30:00.000Z",
+    "write_guard": true,
+    "desktop_history": {
+      "records": [],
+      "through": 3,
+      "next_cursor": null
+    }
+  },
+  "recheck": {
+    "epoch": 1,
+    "reset": false,
+    "changes": [],
+    "cursor": 9,
+    "more": false,
+    "server_time": "2026-11-30T10:30:00.000Z",
+    "write_guard": true,
+    "desktop_history": {
+      "records": [
+        {
+          "id": "01JV0000000000000000000011",
+          "device": "mac",
+          "source": "manual.note",
+          "kind": "event",
+          "t_start": "2026-11-08T10:00:00+08:00",
+          "t_end": null,
+          "title": "展馆",
+          "sensitivity": "normal",
+          "version_id": "01JV0000000000000000000031",
+          "body": "标牌移到南厅。"
+        }
+      ],
+      "through": 3,
+      "next_cursor": null
+    }
+  },
+  "end": {
+    "epoch": 1,
+    "reset": false,
+    "changes": [
+      {
+        "seq": 13,
+        "rev": 13,
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000011",
+        "op": "delete"
+      },
+      {
+        "seq": 14,
+        "rev": 14,
+        "kind": "record_gone",
+        "id": "01JV0000000000000000000031",
+        "op": "delete"
+      }
+    ],
+    "cursor": 14,
+    "more": false,
+    "server_time": "2026-11-30T10:30:00.000Z",
+    "write_guard": true,
+    "desktop_history": {
+      "records": [],
+      "through": 3,
+      "next_cursor": null
+    }
+  }
+}

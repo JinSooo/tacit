@@ -134,6 +134,73 @@ accept("Windows native file and chat plugins import through the Hub, preserve st
   });
 }, 240_000);
 
+accept("Windows plugin-run keeps pauses through an update and reimport without sharing them with QuickJS", async () => {
+  await isolated(async ({ root, context, install, manage, runPlugin }) => {
+    const folder = join(root, "orchard"), file = join(root, "turns.json");
+    mkdirSync(folder);
+    writeFileSync(file, "[]");
+    const id = "ext-paper-orchard", source = "plugin.ext_paper_orchard";
+    writeFileSync(join(folder, "plugin.json"), JSON.stringify({
+      schema: 1, id, name: "Paper Orchard", version: "1", description: "Synthetic notes",
+      entry: "main.mjs", permissions: [], access: { readFiles: ["path"] },
+      config: [{ key: "path", label: "Input", type: "string", required: true }],
+    }));
+    writeFileSync(join(folder, "main.mjs"), `
+      import { readFileSync } from "node:fs";
+      import { join } from "node:path";
+      const config = JSON.parse(process.env.RA_PLUGIN_CONFIG);
+      if (Object.keys(process.env).join() !== "RA_PLUGIN_CONFIG" || Object.keys(config).join() !== "path") throw Error();
+      let denied = false;
+      try { readFileSync(join(process.cwd(), "..", "installed.json")); } catch (e) { denied = e.code === "EACCES"; }
+      if (!denied) throw Error();
+      for (const record of JSON.parse(readFileSync(config.path, "utf8"))) console.log(JSON.stringify({ type: "record", record }));
+      console.log(JSON.stringify({ type: "checkpoint", state: { done: true } }));`);
+    await install(folder, { path: file });
+    const toggle = async (enabled: boolean) => {
+      const response = await manage("enable", { id, enabled });
+      expect(response.code).toBe(0);
+      expect(response.value.plugin).not.toHaveProperty("pauseHistory");
+    };
+    await toggle(true);
+    await toggle(false);
+    const stopped = new Date().toISOString();
+    const { value: { preview } } = await manage("prepare", { source: folder, id });
+    expect((await manage("install", { id, ticket: preview.ticket, values: { path: file } })).code).toBe(0);
+    await toggle(true);
+    const contextAI = { extra: { ai_session: 1 } };
+    const during = fixture({ source, source_ref: "disabled", t_start: stopped, context: contextAI });
+    const global = fixture({ source, source_ref: "global", t_start: "2025-01-01T00:00:00Z", context: contextAI });
+    const after = fixture({ source, source_ref: "after", t_start: new Date().toISOString(), context: contextAI });
+    const note = fixture({ source, source_ref: "note", t_start: stopped });
+    writeFileSync(file, JSON.stringify([during, global, after, note]));
+    const from = Date.parse(global.t_start), env = { RA_CAPTURE_PAUSES: JSON.stringify([from, from + 1000]) };
+    expect(await runPlugin(id, [], env)).toMatchObject({ code: 0, value: { accepted: 2, filtered: 2, stateWritten: true } });
+    rmSync(join(context.dir, "plugins", id, "state.json"));
+    expect(await runPlugin(id, ["--since", global.t_start], env)).toMatchObject({
+      code: 0, value: { accepted: 0, duplicates: 2, filtered: 2, stateWritten: true },
+    });
+    for (const record of [during, global]) expect(context.db.get(record.id)).toBeNull();
+    for (const record of [after, note]) expect(context.db.get(record.id)?.body).toBe(record.body);
+
+    // Damage the enabled extension's history. Stopping it before uninstall must
+    // not turn the unmatched boundary into permission to resume.
+    const settings = join(context.dir, "extensions", id, "installed.json");
+    const saved = JSON.parse(readFileSync(settings, "utf8"));
+    writeFileSync(settings, JSON.stringify({ ...saved, pauseHistory: [from] }));
+    expect((await runPlugin(id)).code).not.toBe(0);
+    await toggle(false);
+    const stoppedPlugin = (await manage("get", { id })).value.plugin;
+    expect(stoppedPlugin.enabled).toBe(false);
+    expect(stoppedPlugin).not.toHaveProperty("pauseHistoryInvalid");
+    expect((await manage("uninstall", { id, deleteRecords: true })).code).not.toBe(0);
+    expect((await manage("enable", { id, enabled: true })).code).not.toBe(0);
+    await toggle(false);
+    expect((await manage("uninstall", { id, deleteRecords: false })).code).toBe(0);
+    expect(existsSync(settings)).toBe(false);
+    for (const record of [after, note]) expect(context.db.get(record.id)?.body).toBe(record.body);
+  });
+}, 240_000);
+
 accept("Windows native isolation denies outside reads, link aliases, writes, subprocesses and network; missing isolation fails closed", async () => {
   await isolated(async ({ root, context, manage, runPlugin, install }) => {
     const allowed = join(root, "grant"), elsewhere = join(root, "outside"), source = join(root, "source");

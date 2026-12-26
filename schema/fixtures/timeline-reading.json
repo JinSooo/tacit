@@ -1,6 +1,12 @@
 {
   "zone": "Asia/Taipei",
   "items": [
+    {"id":"first-run","title":"选择纸张","t_start":"2026-05-10T07:00:00+08:00","t_end":"2026-05-10T07:00:00+08:00","active_seconds":0,"reading_group":"paper","thread_id":"alpha","sources":["codex.session"]},
+    {"id":"second-run","title":"列出选项","t_start":"2026-05-10T07:01:00+08:00","t_end":"2026-05-10T07:01:00+08:00","active_seconds":0,"thread_id":"beta","sources":["claude_code.session"]},
+    {"id":"both","title":"两个候选","t_start":"2026-05-10T07:02:00+08:00","t_end":"2026-05-10T07:02:00+08:00","active_seconds":0,"reading_group":"paper","thread_id":"beta","sources":["codex.session"]},
+    {"id":"new-tail","title":"变化的分组","t_start":"2026-05-10T07:03:00+08:00","t_end":"2026-05-10T07:03:00+08:00","active_seconds":0,"thread_id":"beta","sources":["codex.session"]},
+    {"id":"older-run","title":"比较纸张","t_start":"2026-05-10T07:04:00+08:00","t_end":"2026-05-10T07:04:00+08:00","active_seconds":0,"reading_group":"paper","thread_id":"gamma","sources":["codex.session"]},
+    {"id":"separate-thread","title":"另起讨论","t_start":"2026-05-10T07:05:00+08:00","t_end":"2026-05-10T07:05:00+08:00","active_seconds":0,"thread_id":"alpha","sources":["codex.session"]},
     {"id":"sample","title":"校验样张","t_start":"2026-05-10T10:00:00+08:00","t_end":"2026-05-10T10:00:00+08:00","active_seconds":0,"reading_group":"proof-run","sources":["codex.session"],"evidence":[{"id":"answer","source":"codex.session","at":"2026-05-10T11:00:00+08:00","title":"样张已收到"}]},
     {"id":"separate","title":"校验样张","t_start":"2026-05-10T10:15:00+08:00","t_end":"2026-05-10T11:02:00+08:00","active_seconds":180,"sources":["codex.session"]},
     {"id":"compare","title":"对比印刷效果","t_start":"2026-05-10T11:05:00+08:00","t_end":"2026-05-10T11:12:00+08:00","active_seconds":420,"thread_id":"ink","reading_group":"proof-run","sources":["codex.session"]},
@@ -20,7 +26,7 @@
     {"id":"next","title":"清点库存","t_start":"2026-05-11T00:30:00+08:00","t_end":"2026-05-11T00:32:00+08:00","active_seconds":120,"sources":["codex.session"]}
   ],
   "days": {
-    "2026-05-10": [["before","after"],["night"],["voice1","voice2"],["talk"],["receipt"],["proof","print"],["other"],["idle"],["sample","compare","finish"],["separate"],["old"]],
+    "2026-05-10": [["before","after"],["night"],["voice1","voice2"],["talk"],["receipt"],["proof","print"],["other"],["idle"],["sample","compare","finish"],["separate"],["old"],["separate-thread"],["first-run","older-run"],["second-run","both","new-tail"]],
     "2026-05-11": [["next"],["before","after"],["night"],["voice1","voice2"]]
   }
 }

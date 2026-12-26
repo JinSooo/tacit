@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { cleanUserText } from "../../../packages/record/session-text.ts";
-import { ignored, unknown, type Json, type Parsed } from "../session-events.ts";
+import { ignored, unknown, unreadable, type Json, type Parsed } from "../session-events.ts";
 import { cliReader, conversationDatabases } from "./antigravity-cli.ts";
 import { withReadOnlySqlite } from "./sqlite.ts";
 import type { DatabaseSessionAdapter, SessionAdapter, SessionDirectories, SessionFile } from "./types.ts";
@@ -87,7 +87,8 @@ function parseAntigravityEvent(event: Json | null, hasSession: boolean): Parsed 
   if (role === "user" && event.source !== "USER_EXPLICIT") return ignored;
   if (role === "assistant" && event.content == null) return ignored;
   const time = typeof event.created_at === "string" ? Date.parse(event.created_at) : NaN;
-  if (!hasSession || !Number.isFinite(time) || typeof event.content !== "string") return unknown;
+  if (!hasSession || !Number.isFinite(time)) return unknown;
+  if (typeof event.content !== "string") return event.content == null ? unknown : unreadable(time);
   const text = role === "user" ? cleanUserText(userRequest(event.content)) : event.content.trim();
   return text ? { recognized: true, message: { role, time, text } } : ignored;
 }

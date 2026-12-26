@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test, spyOn } from "bun:test";
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { jsonLines } from "../src/jsonl.ts";
 import { runPlugin as runPluginForPlatform } from "../src/run-plugin.ts";
 import { createHandler, startServer } from "../src/server.ts";
 import { fixture, setup, networkDenied } from "./helpers.ts";
@@ -241,6 +242,62 @@ test.skipIf(bindDenied)("HTTP 中枢库忙返回 503 时退避重试，恢复后
   }
 }, 15_000);
 
+test.skipIf(bindDenied)("HTTP 503 退避期间取消，保留原游标和待发缓冲，恢复后再入库", async () => {
+  await run(fakePlugin([checkpoint]));
+  const state = join(ctx.dir, "plugins/fake/state.json"), file = bufferFile(), record = fixture();
+  const command = fakePlugin([{ type: "record", record }, { type: "checkpoint", state: { offset: 43 }, release: [file] }]);
+  let attempts = 0;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const { records } = await request.json() as { records: unknown[] };
+    if (++attempts === 1) {
+      setTimeout(() => process.emit("SIGINT", "SIGINT"), 20);
+      return new Response(null, { status: 503 });
+    }
+    return Response.json(ctx.db.ingest(records));
+  } });
+  try {
+    const retry = () => runPlugin({ hub: server.url.href, dataDir: ctx.dir, name: "fake", command });
+    const result = await retry();
+    expect(attempts).toBe(1);
+    expect(result).toMatchObject({ exitCode: 143, failure: "interrupted", accepted: 0, stateWritten: false, released: 0 });
+    expect(ctx.db.get(record.id)).toBeNull();
+    expect(JSON.parse(readFileSync(state, "utf8"))).toEqual(checkpoint.state);
+    expect(existsSync(file)).toBe(true);
+    expect(await retry()).toMatchObject({ exitCode: 0, accepted: 1, stateWritten: true, released: 1 });
+    expect(ctx.db.get(record.id)).not.toBeNull();
+    expect(existsSync(file)).toBe(false);
+  } finally { await server.stop(true); }
+});
+
+test.skipIf(process.platform === "win32")("stdio 返回 503 后收到 SIGTERM 不再投递，也不提交游标", async () => {
+  const record = fixture(), file = bufferFile();
+  const command = fakePlugin([{ type: "record", record }, { ...checkpoint, release: [file] }]);
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "run-plugin", "fake",
+    "--transport", "stdio", "--", ...command], {
+    env: { HOME: ctx.dir, TMPDIR: ctx.dir, PATH: process.env.PATH, RA_DATA_DIR: ctx.dir },
+    stdin: "pipe", stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(5_000),
+  });
+  let attempts = 0, summary;
+  try {
+    for await (const line of jsonLines(child.stdout)) {
+      const request = JSON.parse(line);
+      if (request.type !== "ingest") { summary = request; continue; }
+      const reply = ++attempts === 1 ? { ok: false, status: 503 } : { ok: true, result: ctx.db.ingest(request.records) };
+      child.stdin.write(JSON.stringify({ type: "ingest_result", id: request.id, ...reply }) + "\n");
+      await child.stdin.flush();
+      if (attempts === 1) child.kill("SIGTERM");
+    }
+    expect(await child.exited).toBe(1);
+    expect(attempts).toBe(1);
+    expect(summary).toMatchObject({ exitCode: 143, failure: "interrupted", accepted: 0, stateWritten: false });
+    expect(ctx.db.get(record.id)).toBeNull();
+    expect(existsSync(join(ctx.dir, "plugins/fake/state.json"))).toBe(false);
+    expect(existsSync(file)).toBe(true);
+  } finally {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    await child.exited;
+  }
+}, 10_000);
 
 test("插件 stderr 持续排空，诊断只保留固定类别，不回显路径或正文", async () => {
   const file = join(ctx.dir, "diagnostic.ts");

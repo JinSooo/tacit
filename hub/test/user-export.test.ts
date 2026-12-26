@@ -4,13 +4,16 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { expireScreenTextBatch } from "../src/screen-text-retention.ts";
 import { versionReferences } from "../src/record-catalog.ts";
 import { join } from "node:path";
+import type { RecordV1 } from "../../packages/record/index.ts";
 import { openHistoryReadOnly, type StoredRecord } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import type { ExportManifest } from "../src/export/format.ts";
+import { readUserExport } from "../src/export/read.ts";
 import { writeUserExport } from "../src/export/write.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { startServer } from "../src/server.ts";
 import { fixture, setup } from "./helpers.ts";
+import { lab } from "./segment-delete-fixture.ts";
 
 const day = "2026-06-08";
 const read = (file: string) => readFileSync(file, "utf8");
@@ -22,6 +25,18 @@ const target = (base: string, name: string) => {
   mkdirSync(dir, { mode: 0o700 });
   return dir;
 };
+
+function replaceRecords(path: string, rows: RecordV1[], eol = "\n") {
+  const details = manifest(path);
+  const wire = rows.map(row => JSON.stringify({ t_received: details.exported_at, ...row })).join(eol) + eol;
+  details.record_count = rows.length;
+  details.sha256["records.jsonl"] = sha256(wire);
+  writeFileSync(join(path, "records.jsonl"), wire);
+  writeFileSync(join(path, "manifest.json"), JSON.stringify(details));
+}
+
+const correctionOf = (parent: RecordV1, body: string, overrides: Partial<RecordV1> = {}) =>
+  fixture({ source: "manual.correction", corrects: parent.id, capture: { method: "manual" }, body, ...overrides });
 
 async function cli(ctx: ReturnType<typeof setup>, ...args: string[]) {
   const child = Bun.spawn([process.execPath, "--no-env-file", "hub/src/cli.ts", ...args], {
@@ -214,6 +229,178 @@ test("import validates and applies the capture blacklist, credential redaction, 
     expect(destination.db.stored(replacement.id)).toMatchObject({ body: "password: [已脱敏:密码]", sensitivity: "redacted", redactions: 1 });
   } finally { source.cleanup(); destination.cleanup(); }
 }, 15_000);
+
+test("a deleted recording with the same natural key and a different ID also blocks its exported corrections", async () => {
+  const source = setup(), destination = setup();
+  try {
+    const root = fixture({ source: "mac.audio", source_ref: "paper-harbour", capture: { method: "asr" },
+      kind: "span", t_end: "2026-11-08T10:01:00+08:00", body: "搭建纸码头。" });
+    const edit = correctionOf(root, "搭建纸码头。蓝帆模型移到南岸。");
+    const next = correctionOf(edit, "搭建纸码头。蓝帆模型移到北岸。");
+    expect(source.db.ingest([root, edit, next]).accepted).toBe(3);
+    const matching = (ctx: typeof source) => ctx.db.list(new URLSearchParams({ q: "蓝帆模型" })).records;
+    expect(matching(source)).toHaveLength(2);
+    const bundle = await writeUserExport(source.db.db, target(source.dir, "export"), true);
+    const local = { ...root, id: fixture().id };
+    expect(destination.db.ingest([local]).accepted).toBe(1);
+    expect(destination.db.delete(local.id)).toBe(true);
+    const result = await readUserExport(bundle.path, destination.dir, destination.config.dbKey);
+    expect(destination.db.stored(root.id)).toBeNull();
+    expect(matching(destination)).toEqual([]);
+    expect(destination.db.stored(edit.id)).toBeNull();
+    expect(destination.db.stored(next.id)).toBeNull();
+    expect(result).toEqual({ imported: 0, skipped: 3, rejected: 0 });
+
+    const waiting = Array.from({ length: 205 }, () => correctionOf(root, edit.body));
+    replaceRecords(bundle.path, [next, ...waiting, edit, root]);
+    expect(await readUserExport(bundle.path, destination.dir, destination.config.dbKey))
+      .toEqual({ imported: 0, skipped: waiting.length + 3, rejected: 0 });
+    expect(matching(destination)).toEqual([]);
+  } finally { source.cleanup(); destination.cleanup(); }
+});
+
+test("a recording held for segment deletion review cannot leak through a later full-text correction", async () => {
+  const source = setup(), destination = lab({ public: true });
+  try {
+    const root = { ...destination.records[0]!, id: fixture().id, source_ref: "reassembled-harbour" };
+    const edit = correctionOf(root, root.body + "\n虚构的海港标记");
+    expect(source.db.ingest([root, edit]).accepted).toBe(2);
+    const { path } = await writeUserExport(source.db.db, target(source.dir, "export"), true);
+    destination.commit();
+    // With no verifier the real cut replay check returns needs_review, without an ID tombstone.
+    expect(await readUserExport(path, destination.dir, destination.secret))
+      .toEqual({ imported: 0, skipped: 0, rejected: 2 });
+    expect(destination.db.stored(root.id)).toBeNull();
+    expect(destination.db.stored(edit.id)).toBeNull();
+    expect(destination.db.list(new URLSearchParams({ q: "海港标记" })).records).toEqual([]);
+  } finally { source.cleanup(); destination.cleanup(); }
+});
+
+test("only an identical existing parent can accept new versions, even when the author uses another device", async () => {
+  const source = setup(), destination = setup();
+  try {
+    const roots = ["same-ref", "same-id", "same-title", "same-text", "retry"].map(source_ref =>
+      fixture({ source: "manual.note", device: "mac-original", source_ref, title: "海港模型" }));
+    const local = [{ ...roots[0]!, id: fixture().id, body: "同名的另一个模型" },
+      { ...roots[1]!, device: "mac-other" }, { ...roots[2]!, body: "不同正文" },
+      { ...roots[3]!, context: { chat: "另一个模型小组" } }, roots[4]!];
+    const edits = roots.map(root => correctionOf(root, "纸船改用绿帆。", { device: "mac-editor" }));
+    expect(source.db.ingest([...roots, ...edits]).accepted).toBe(10);
+    expect(destination.db.ingest(local).accepted).toBe(5);
+    const { path } = await writeUserExport(source.db.db, target(source.dir, "export"), false);
+    expect(await readUserExport(path, destination.dir, destination.config.dbKey))
+      .toEqual({ imported: 1, skipped: 9, rejected: 0 });
+    expect(destination.db.list(new URLSearchParams({ q: "绿帆" })).records.map(r => r.id)).toEqual([edits.at(-1)!.id]);
+    for (const root of local.slice(0, -1)) expect(destination.db.effective(root.id)?.body).toBe(root.body);
+  } finally { source.cleanup(); destination.cleanup(); }
+});
+
+test("missing, rejected and cyclic ancestry is rejected once per line without affecting unrelated records", async () => {
+  const source = setup(), destination = setup();
+  try {
+    const ok = fixture({ source: "manual.note" });
+    expect(source.db.ingest([ok]).accepted).toBe(1);
+    const { path } = await writeUserExport(source.db.db, target(source.dir, "export"), true);
+    const blocked = fixture({ source: "manual.note", context: { app: "com.apple.Passwords" } });
+    const refused = fixture({ source: "mac.browser", source_ref: null });
+    const before = correctionOf(refused, "虚构的拒收修正");
+    const missing = correctionOf(fixture(), "虚构的孤儿修正");
+    const cycle = correctionOf(ok, "虚构的循环修正"), other = correctionOf(cycle, cycle.body);
+    cycle.corrects = other.id;
+    const bad = [before, blocked, correctionOf(blocked, "虚构的屏蔽修正"), refused, correctionOf(before, before.body),
+      missing, correctionOf(missing, missing.body), cycle, other];
+    replaceRecords(path, [...bad, ok]);
+    expect(await readUserExport(path, destination.dir, destination.config.dbKey))
+      .toEqual({ imported: 1, skipped: 0, rejected: bad.length });
+    expect(destination.db.list(new URLSearchParams()).records.map(r => r.id)).toEqual([ok.id]);
+  } finally { source.cleanup(); destination.cleanup(); }
+});
+
+test("already expired screen parents still need matching retained metadata and an original digest", async () => {
+  const source = setup(), destination = setup();
+  try {
+    const roots = ["matching", "wrong-window", "wrong-digest"].map(source_ref => fixture({
+      source_ref, t_start: "2020-01-01T00:00:00Z", context: { window: "模型工坊", extra: { view: 2 } },
+    }));
+    const edits = roots.map(root => correctionOf(root, "工坊活动的补充说明"));
+    expect(source.db.ingest([...roots, ...edits]).accepted).toBe(6);
+    expect(destination.db.ingest([roots[0], { ...roots[1], context: { window: "其他窗口" } },
+      { ...roots[2], body: "另一份屏幕文字" }]).accepted).toBe(3);
+    expect(expireScreenTextBatch(destination.db, Date.now())).toBe(3);
+    const { path } = await writeUserExport(source.db.db, target(source.dir, "export"), true);
+    expect(await readUserExport(path, destination.dir, destination.config.dbKey))
+      .toEqual({ imported: 1, skipped: 3, rejected: 2 });
+    expect(destination.db.list(new URLSearchParams({ q: "补充说明" })).records.map(row => row.id)).toEqual([edits[0]!.id]);
+    for (const root of roots) expect(destination.db.stored(root.id)?.body).toBe("");
+  } finally { source.cleanup(); destination.cleanup(); }
+});
+
+test("out-of-order corrections wait across batches for the exact version copied by edits and privacy withdrawals", async () => {
+  const source = setup(), destination = setup();
+  try {
+    const root = fixture({ source: "mac.audio", source_ref: "paper-gate", capture: { method: "asr" },
+      kind: "span", t_end: "2026-11-08T10:01:00+08:00", body: "我：纸门" });
+    const edit = correctionOf(root, "旧稿\u2028纸门⛵".repeat(6200));
+    const nested = correctionOf(edit, "我：红纸门");
+    const line = correctionOf(root, "我：蓝纸门", { context: { extra: { conversation_line_correction:
+      { expected_revision_id: nested.id, line_index: 0, original_text: "红纸门" } } } });
+    const speaker = correctionOf(root, "对方：蓝纸门", { context: { extra: { conversation_speaker_correction:
+      { expected_revision_id: line.id, line_index: 0, original_text: "蓝纸门", original_speaker: "我" } } } });
+    const filler = Array.from({ length: 211 }, () => fixture({ source: "manual.note" }));
+    const input = [root, ...filler, edit, nested, line, speaker];
+    expect(source.db.ingest(input).accepted).toBe(input.length);
+    source.db.withdrawHistoryPrivacy(root.id, source.db.effective(root.id)!);
+    const withdrawal = source.db.effective(root.id)!;
+    expect(withdrawal.source_ref).toBe(`history-private:${speaker.id}:${withdrawal.id}`);
+    const { path, record_count } = await writeUserExport(source.db.db, target(source.dir, "export"), true);
+    replaceRecords(path, records(path).reverse(), "\r\n");
+    const restore = () => readUserExport(path, destination.dir, destination.config.dbKey);
+    expect(await restore()).toEqual({ imported: record_count, skipped: 0, rejected: 0 });
+    expect(destination.db.get(root.id)).toEqual(source.db.get(root.id));
+    expect(destination.db.effective(root.id)).toEqual(withdrawal);
+    expect(await restore()).toEqual({ imported: 0, skipped: record_count, rejected: 0 });
+  } finally { source.cleanup(); destination.cleanup(); }
+}, 20_000);
+
+test("a privacy withdrawal cannot restore a deleted intermediate version while its root survives", async () => {
+  const source = setup(), destination = setup();
+  try {
+    const root = fixture({ source: "manual.note" }), edit = correctionOf(root, "纸门底部的秘密刻纹");
+    expect(source.db.ingest([root, edit]).accepted).toBe(2);
+    source.db.withdrawHistoryPrivacy(root.id, source.db.effective(root.id)!);
+    const { path } = await writeUserExport(source.db.db, target(source.dir, "export"), true);
+    expect(destination.db.ingest([root, edit]).accepted).toBe(2);
+    expect(destination.db.delete(edit.id)).toBe(true);
+    expect(await readUserExport(path, destination.dir, destination.config.dbKey))
+      .toEqual({ imported: 0, skipped: 3, rejected: 0 });
+    expect(destination.db.get(root.id)?.corrections).toEqual([]);
+    expect(destination.db.list(new URLSearchParams({ q: "秘密刻纹" })).records).toEqual([]);
+  } finally { source.cleanup(); destination.cleanup(); }
+});
+
+test("retry after a rolled-back deferred correction can use earlier committed versions", async () => {
+  const source = setup(), destination = setup();
+  try {
+    const root = fixture({ source: "manual.note" }), first = correctionOf(root, "模型初稿");
+    const second = correctionOf(first, "模型二稿"), final = correctionOf(second, "模型终稿");
+    const filler = Array.from({ length: 40 }, () => fixture({ source: "manual.note" }));
+    const input = [final, root, first, ...filler, second];
+    expect(source.db.ingest(input).accepted).toBe(input.length);
+    const { path } = await writeUserExport(source.db.db, target(source.dir, "export"), true);
+    const restore = () => readUserExport(path, destination.dir, destination.config.dbKey);
+    const sql = destination.db.db;
+    sql.exec(`CREATE TRIGGER interrupt_import BEFORE INSERT ON records WHEN new.id='${final.id}'
+      BEGIN SELECT raise(ABORT, 'synthetic interruption'); END`);
+    await expect(restore()).rejects.toThrow("synthetic interruption");
+    expect(destination.db.stored(first.id)).toEqual(source.db.stored(first.id));
+    expect(destination.db.stored(second.id)).toBeNull();
+    expect(destination.db.stored(final.id)).toBeNull();
+    sql.exec("DROP TRIGGER interrupt_import");
+    const committed = sql.prepare<[], number>("SELECT count(*) FROM records").pluck().get()!;
+    expect(await restore()).toEqual({ imported: input.length - committed, skipped: committed, rejected: 0 });
+    expect(destination.db.get(root.id)).toEqual(source.db.get(root.id));
+  } finally { source.cleanup(); destination.cleanup(); }
+});
 
 test("live writes can commit between pages and a concurrent deletion cancels publication", async () => {
   const ctx = setup();

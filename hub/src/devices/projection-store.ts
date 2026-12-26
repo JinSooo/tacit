@@ -1,4 +1,5 @@
 import { receiptTransaction } from "../history-durability.ts";
+import { refreshHistoryVersion } from "../record-catalog.ts";
 import type { HubDB } from "../db.ts";
 import { localDateString, localDayStartAt } from "../local-date.ts";
 
@@ -188,8 +189,9 @@ export function touchUnreviewedProjectionDays(sql: SQL, start: number, end: numb
   for (const { date } of days) touchProjectionDay(sql, date);
 }
 
-export function withdrawProjectionRecord(sql: SQL, id: string) {
-  sql.prepare(enqueue("record_gone", "@id", "'delete'", "", "1", "1")).run({ id });
+export function withdrawProjectionRecord(hub: HubDB, id: string, alreadyQueued = false) {
+  hub.db.prepare(enqueue("record_gone", "@id", "'delete'", "", "1", "1")).run({ id });
+  if (!alreadyQueued) refreshHistoryVersion(hub, id);
 }
 
 export const projectionDraftDelayMs = 30_000;

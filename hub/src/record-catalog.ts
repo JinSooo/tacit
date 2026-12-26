@@ -24,6 +24,14 @@ export function ensureRecordCatalog(db: HubDB["db"]) {
         FROM distill_state WHERE k IN ('last_rowid','correction_rowid');
     `);
   }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('record_ingest_seq') WHERE name='history_seq'").get()) {
+    db.exec(`
+      ALTER TABLE record_ingest_seq ADD COLUMN history_seq INTEGER;
+      CREATE UNIQUE INDEX record_history_reissued ON record_ingest_seq(history_seq) WHERE history_seq IS NOT NULL;
+      -- Repair earlier withdrawals on upgrade while the notice still exists.
+      ${reissueHistory("projection_changes c JOIN records root ON root.id=c.entity_id", "c.kind='record_gone'")}
+    `);
+  }
   db.exec(`
     -- The common case (an unedited, non-private original) needs no encrypted body page.
     CREATE INDEX IF NOT EXISTS records_visibility_exceptions ON records(id) WHERE ${visibilityException("")};
@@ -46,6 +54,20 @@ export function ensureRecordCatalog(db: HubDB["db"]) {
       DELETE FROM record_ingest_seq WHERE record_id=old.id;
     END;
   `);
+}
+
+// Reserve a fresh AUTOINCREMENT position for the version a viewer must check
+// again. Preserve the original seq and text_hash used by ingestion and slicing.
+// A newly inserted effective correction already has a fresh position.
+function reissueHistory(from: string, where: string) {
+  return `INSERT INTO record_ingest_seq(record_id)
+    SELECT coalesce(${newestCorrection("root.id")},root.id)
+    FROM ${from} WHERE root.source<>'manual.correction' AND ${where}
+    ON CONFLICT(record_id) DO UPDATE SET history_seq=excluded.seq;`;
+}
+
+export function refreshHistoryVersion(hub: HubDB, id: string) {
+  if (!hub.frozen) hub.db.prepare(reissueHistory("records root", "root.id=?")).run(id);
 }
 
 /** A correction may target another correction in existing databases. UNION also terminates corrupt cycles. */

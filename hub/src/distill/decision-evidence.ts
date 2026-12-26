@@ -49,14 +49,15 @@ function userTurns(record: StoredRecord, evidence: StoredRecord[]): DecisionExce
   const start = Date.parse(record.t_start), end = Date.parse(record.t_end ?? record.t_start);
   if (isAgentSessionRecord(record.source, record.context)) {
     // Parse before cleaning: a stripped machine turn must never join two unrelated messages.
-    const turns = sessionDialogue(record.body);
+    const turns = sessionDialogue(record.body, record.context);
     return turns.flatMap((turn, i) => {
       if (turn.role !== "我") return [];
       const text = spokenByUser(turn.text);
       if (!text || !record.body.includes(text) || !Number.isFinite(start) || !(end >= start)) return [];
       const result: DecisionExcerpt = { text: redactString(text).text, start, end };
       if (agrees.test(text.replace(/[。.!！\s]+$/u, ""))) {
-        const before = i ? turns[i - 1] : sessionDialogue(previousPart(record, evidence)?.body ?? "").at(-1);
+        const previous = i ? undefined : previousPart(record, evidence);
+        const before = i ? turns[i - 1] : previous && sessionDialogue(previous.body, previous.context).at(-1);
         const proposal = before?.role === "AI" && proposalText(before.text);
         if (proposal) result.confirmed_proposal = proposal;
       }

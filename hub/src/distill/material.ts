@@ -1,6 +1,7 @@
 import { MAC_SCREEN_SOURCE } from "../../../packages/record/desktop-sources.ts";
 import { isAgentSessionRecord, SKELETON_SOURCES } from "../record-sources.ts";
 import type { RecordV1 } from "../../../packages/record/index.ts";
+import { sessionMaterial } from "../../../packages/record/session-dialogue.ts";
 import { spokenByUser } from "../../../packages/record/session-text.ts";
 import { redactString } from "../redact.ts";
 import { approvalReview } from "./session-purpose.ts";
@@ -18,6 +19,7 @@ export function materialBody(record: Pick<RecordV1, "source" | "body" | "context
   }
   if (isAgentSessionRecord(record.source, record.context)) {
     if (approvalReview(body)) return "";
+    body = sessionMaterial(body, record.context?.extra?.session_turn_ms);
     body = body.replace(/(^|\n\n)\[我\] ([\s\S]*?)(?=\n\n\[(?:我|AI)\] |$)/g, (_all, prefix: string, value: string) => {
       const cleaned = spokenByUser(value);
       return cleaned ? `${prefix}[我] ${cleaned}` : "";

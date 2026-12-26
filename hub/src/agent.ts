@@ -210,6 +210,37 @@ const assignedSource = `records r JOIN frame_records fr ON fr.record_id=r.id
   AND t.domain IS NOT 'life' AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}`;
 const evidenceRoot = `r.id=(SELECT ${recordRoot("v")} FROM records v WHERE v.id=e.value)`;
 
+// Only the published brief checkpoint proves which frames it includes. A newer
+// detail, a late arrival or activity on a screen can make the two timestamps misleading.
+function pendingSummaryRecords(scope: "project" | "task") {
+  // With one task bound, SQLite can build the membership set just once, even
+  // when the published digest contains thousands of frames.
+  const uncovered = (field: "brief_frames" | "frames") => scope === "task"
+    ? `a.frame_id NOT IN (SELECT j.value FROM distill_state s CROSS JOIN json_each(s.v,'$.${field}') j
+        WHERE s.k='digest:' || @id AND j.value IS NOT NULL)`
+    : `NOT EXISTS (SELECT 1 FROM json_each(d.v,'$.${field}') WHERE value=a.frame_id)`;
+  // Legacy digests may checkpoint only the detail. Tasks report pending work
+  // separately, so a known brief timestamp can identify later receipts even
+  // after the scheduling flag was cleared. Keep project context's prior rule.
+  const later = "julianday(r.t_received)>julianday(t.updated_at) OR julianday(r.t_start)>julianday(t.updated_at)";
+  const legacy = scope === "task"
+    ? `(t.updated_at IS NULL AND t.needs_regen=1) OR ${later}`
+    : `t.needs_regen=1 AND (json_type(d.v,'$.frames') IS NULL OR t.updated_at IS NULL OR ${later})`;
+  return `FROM threads t JOIN assignments a ON a.thread_id=t.id JOIN frame_records fr ON fr.frame_id=a.frame_id
+JOIN records r ON r.id=fr.record_id
+LEFT JOIN distill_state d ON d.k='digest:' || t.id
+WHERE ${publicRecord} AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
+  AND (r.source IN (${projectEvidenceSources})
+    OR ${agentSessionSql("r")}
+    OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
+      AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
+  AND CASE
+    WHEN json_type(d.v,'$.brief_frames')='array' THEN ${uncovered("brief_frames")}
+    WHEN COALESCE(trim(t.brief),'')='' THEN 1
+    ELSE (json_type(d.v,'$.frames')='array' AND ${uncovered("frames")}) OR (${legacy})
+  END`;
+}
+
 // No new global index. A user's explicit decision survives transcript edits. An
 // inferred decision must still cite the current version. shareableSummary checks
 // the visibility of all versions, including later privacy changes, before LIMIT.
@@ -259,6 +290,35 @@ function clip(text: string, limit: number) {
     value += ch;
   }
   return value;
+}
+
+/** Size only the evidence already cleared by summaryView. Assignment order can
+ * differ from both the time of an utterance and the decision it supports. */
+function fitSummaryEvidence(value: Item) {
+  const { item, notice } = value;
+  type RecordLink = { id: string; t_start: string; source: string; title: string; relation: "support" | "activity" };
+  const rows = (item.records as RecordLink[]).map(r => ({ ...r, source: clip(r.source, 128), title: clip(r.title, 120) }));
+  rows.sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || b.id.localeCompare(a.id));
+  const supports = rows.filter(r => r.relation === "support");
+  const primary = new Set<string>(item.facts?.[0]?.evidence);
+  const first = supports.find(r => primary.has(r.id)) ?? supports[0];
+  // Reserve a link to the latest fact and to the newest activity even when
+  // hundreds of supports or a large legacy detail would consume the whole page.
+  const reserve = new Set([first, rows[0], rows.find(r => r.relation === "activity")].filter(r => r !== undefined));
+  const ordered = [...new Set([...reserve, ...supports, ...rows])];
+  const guide = (count: number) => `${notice} Shortened response showing ${count} of ${rows.length} visible records. Supporting records and recent activity take priority. Use get with item.records[].id at level detail. For other records, search by date or keyword within the same scope.`;
+  const fits = (count: number) => fitsResponse({ ...value, notice: guide(count), item: { ...item, records: ordered.slice(0, count) } });
+  // Keep the reserved records outside fitItem's generic array trimming.
+  delete item.records;
+  item.truncated = true;
+  fitItem(item, () => fits(reserve.size));
+  let low = reserve.size, high = rows.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (fits(mid)) low = mid; else high = mid - 1;
+  }
+  item.records = ordered.slice(0, low);
+  value.notice = guide(low);
 }
 
 // A root ULID by itself means "latest" to get. The prefix pins even an uncorrected
@@ -366,7 +426,7 @@ export class AgentReads {
 
   /** What the user has not finished and an AI tool may read, latest activity first. */
   private unfinishedTasks(project?: string | null) {
-    return this.hub.db.prepare<unknown[], Thread>(`SELECT id,title,brief,status,project_id,last_ms FROM threads
+    return this.hub.db.prepare<unknown[], Thread>(`SELECT id,title,brief,status,project_id,last_ms,updated_at,needs_regen FROM threads
       WHERE status IN ('active','paused') ${project ? "AND project_id=? AND domain IS NOT 'life'" : ""} AND ${shareableSummary("threads", this.hub)}
       ORDER BY COALESCE(last_ms,0) DESC,id DESC`).all(...(project ? [project] : []));
   }
@@ -381,26 +441,9 @@ export class AgentReads {
     type Evidence = { id: string; source: string; t_start_ms: number; thread_id: string; source_name?: string };
     const rows = this.hub.db.prepare<[string, number], Evidence & { is_session: number }>(`SELECT DISTINCT r.id,r.source,r.t_start_ms,t.id AS thread_id,
         ${agentSessionSql("r")} AS is_session
-      FROM threads t JOIN assignments a ON a.thread_id=t.id JOIN frame_records fr ON fr.frame_id=a.frame_id
-      JOIN records r ON r.id=fr.record_id
-      LEFT JOIN distill_state d ON d.k='digest:' || t.id
-      WHERE t.project_id=? AND t.domain='work'
-        AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?))
-        AND ${publicRecord} AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
-        AND (r.source IN (${projectEvidenceSources})
-          OR ${agentSessionSql("r")}
-          OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
-            AND json_type(r.context,'$.chat')='text' AND json_extract(r.context,'$.extra.from_me') IN (0,1)))
-        AND CASE
-          WHEN json_type(d.v,'$.brief_frames')='array' THEN NOT EXISTS (
-            SELECT 1 FROM json_each(d.v,'$.brief_frames') WHERE value=a.frame_id)
-          WHEN COALESCE(trim(t.brief),'')='' OR (json_type(d.v,'$.frames') IS NULL AND t.needs_regen=1) THEN 1
-          -- Older digests only checkpointed the detailed version. Receipt time covers late arrivals.
-          ELSE (json_type(d.v,'$.frames')='array' AND NOT EXISTS (
-            SELECT 1 FROM json_each(d.v,'$.frames') WHERE value=a.frame_id))
-            OR (t.needs_regen=1 AND (t.updated_at IS NULL OR
-              julianday(r.t_received)>julianday(t.updated_at) OR julianday(r.t_start)>julianday(t.updated_at)))
-        END
+      ${pendingSummaryRecords("project")}
+      AND t.project_id=? AND t.domain='work'
+      AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?))
       ORDER BY r.t_start_ms DESC,r.id DESC,t.id DESC`).iterate(projectId, now - PAUSED_CONTEXT_MS);
     const firstByThread = new Map<string, Evidence>();
     const firstIds = new Set<string>();
@@ -526,6 +569,7 @@ export class AgentReads {
     const value = { notice: this.notice, tasks: [] as Item[], total: 0, next_cursor: null as string | null };
     if (project === null) return { value: { ...value, notice: NO_PROJECT }, ids: [] };
     value.notice += ` paused only means no recent activity. Tacit archives a task after ${readGeneral(this.hub).archive_days} days of use without activity and leaves it out here. search still finds it.`;
+    value.notice += " Check summary_updated_at separately from last_activity. When summary_pending is true, use get with the task ID at level evidence and check the original records at level detail.";
     const all = this.unfinishedTasks(project);
     value.total = all.length;
     const rest = after ? all.filter(({ id, last_ms }) => (last_ms ?? 0) < after[0] || (last_ms ?? 0) === after[0] && id < after[1]) : all;
@@ -537,12 +581,28 @@ export class AgentReads {
       }
       return names.get(id);
     };
-    for (const [index, { id, title, status, brief, project_id, last_ms }] of rest.entries()) {
+    // Check only this page. Unlike project context, tasks also lists older
+    // paused tasks and can include tasks with no project.
+    const pending = this.hub.db.prepare<{ id: string }, { id: string; is_session: number }>(`SELECT r.id,${agentSessionSql("r")} AS is_session
+      ${pendingSummaryRecords("task")} AND t.id=@id
+      AND NOT EXISTS (SELECT 1 FROM frame_rejections x WHERE x.frame_id=a.frame_id AND x.thread_id=t.id)`);
+    const hasNewRecords = (id: string) => {
+      for (const row of pending.iterate({ id })) {
+        if (!row.is_session) return true;
+        const record = this.hub.stored(row.id);
+        if (record && !excludedSession(record.body, record.context)) return true;
+      }
+      return false;
+    };
+    for (const [index, { id, title, status, brief, project_id, last_ms, updated_at, needs_regen }] of rest.slice(0, limit).entries()) {
       const name = project_id && nameOf(project_id);
-      value.tasks.push({ id, title: clip(title, 120), status, ...(brief?.trim() && { summary: clip(line(brief), 240) }),
+      const has_new_records = hasNewRecords(id);
+      value.tasks.push({ id, title: clip(title, 120), status, ...(brief?.trim() && {
+        summary: clip(line(brief), 240), summary_updated_at: updated_at ?? null,
+      }), summary_pending: !!needs_regen || has_new_records, has_new_records,
         ...(last_ms != null && { last_activity: toLocalIso(last_ms) }), ...(name && { project: { id: project_id, name } }) });
       const next = index + 1 < rest.length ? encode([last_ms ?? 0, id]) : null;
-      if (value.tasks.length > limit || !fitsResponse({ ...value, next_cursor: next })) { value.tasks.pop(); break; }
+      if (!fitsResponse({ ...value, next_cursor: next })) { value.tasks.pop(); break; }
       value.next_cursor = next;
     }
     return { value, ids: value.tasks.map(task => task.id), project };
@@ -618,7 +678,8 @@ export class AgentReads {
             ...(kind === "project" && { thread_id: f.thread_id }),
             ...(f.invalid_at && { invalid_at: f.invalid_at, superseded_by: f.superseded_by }) }));
       }
-      fitItem(item, () => fitsResponse(value));
+      if (kind !== "day" && item.records?.length && !fitsResponse(value)) fitSummaryEvidence(value);
+      else fitItem(item, () => fitsResponse(value));
     }
     const ids = new Set<string>([id]);
     for (const r of value.item.records ?? []) ids.add(r.id);
@@ -722,7 +783,7 @@ export class AgentReads {
     } else if (level !== "brief" && isAgentSessionRecord(r.source, r.context)) {
       // A real conversation may put a quoted goal in the assistant's reply to
       // an unrelated user question. Preserve the original text and page offsets.
-      const turns = sessionDialogue(r.body);
+      const turns = sessionDialogue(r.body, r.context);
       if (turns.some(t => t.role === "AI")) {
         value.notice += turns.some(t => t.role === "我" && spokenByUser(t.text))
           ? " Check the exact [我] user turn before attributing a goal."
@@ -874,7 +935,9 @@ export class AgentReads {
       candidates.push({ kind: "records", ms: Date.parse(r.t_start!), id: r.id!, item });
     }
     let more = records.next_cursor !== null || records.records.length > limit;
-    const includeSummaries = !!q && source === null && device === null;
+    // Ask can cite only source records. A page of summaries would spend its
+    // bounded lookups without giving it a single usable passage.
+    const includeSummaries = !ask && !!q && source === null && device === null;
     for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
       const { where: matches, args } = summaryMatches(kind, terms);
       const decisions = kind === "threads" && project;

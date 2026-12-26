@@ -1,0 +1,9 @@
+[
+  { "name": "local hit", "offline": true, "timeline": "ok", "scope": true },
+  { "name": "local hit while disconnected", "offline": true, "timeline": "unreachable", "scope": true },
+  { "name": "local hit with partial failure", "offline": true, "timeline": "busy", "scope": true },
+  { "name": "online hit", "offline": false, "timeline": "ok", "scope": false },
+  { "name": "partial hit without a local signal", "offline": false, "timeline": "busy", "scope": false },
+  { "name": "connection lost without a local signal", "offline": false, "timeline": "unreachable", "scope": false, "withdraw": true },
+  { "name": "permission withdrawn", "offline": true, "timeline": "forbidden", "scope": false, "withdraw": true }
+]

@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { isDatabaseBusy } from "./db-busy.ts";
+import { pollRetentionMs, visiblePollSQL } from "./poll-retention.ts";
 import { isObservation, recentCutoffSQL, recentRetentionMs } from "./recent-operation-events.ts";
 import { hasPendingEvents, writeEvents } from "./operation-outbox.ts";
 import { casePattern, localHost, makeEvent, newSpan, newTrace, outcomes, processInstance, retentionMs, safeDevice, tracePattern,
@@ -247,8 +248,8 @@ export class OperationLog {
     const limit = Number(params.get("limit") ?? 50);
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new InputError("limit 必须是 1–200");
     const now = Date.now();
-    const where: string[] = ["started_ms>?", recentCutoffSQL()];
-    const args: (number | string)[] = [now-retentionMs, now-recentRetentionMs];
+    const where: string[] = ["started_ms>?", recentCutoffSQL(), visiblePollSQL];
+    const args: (number | string)[] = [now-retentionMs, now-recentRetentionMs, now-pollRetentionMs];
     for (const key of ["operation", "trace_id", "status"] as const) {
       const value = params.get(key);
       if (value === null) continue;
@@ -267,7 +268,7 @@ export class OperationLog {
       if (!Array.isArray(c) || c.length !== 2 || !Number.isSafeInteger(c[0]) || typeof c[1] !== "string" || !tracePattern.test(c[1])) throw new InputError("cursor 无效");
       where.push("(started_ms,trace_id)<(?,?)"); args.push(c[0], c[1]);
     }
-    const rows = this.hub.db.prepare(`SELECT ${runFields} FROM operation_runs WHERE ${where.join(" AND ")} ORDER BY started_ms DESC,trace_id DESC LIMIT ?`).all(...args, limit+1) as RunRow[];
+    const rows = this.hub.db.prepare(`SELECT ${runFields} FROM operation_runs r WHERE ${where.join(" AND ")} ORDER BY started_ms DESC,trace_id DESC LIMIT ?`).all(...args, limit+1) as RunRow[];
     const runs = rows.slice(0,limit).map(decodeRun), last = runs.at(-1);
     return { runs, next_cursor: rows.length > limit && last ? Buffer.from(JSON.stringify([last.started_ms,last.trace_id])).toString("base64url") : null };
   }
@@ -276,7 +277,7 @@ export class OperationLog {
     if (!tracePattern.test(id)) throw new InputError("trace_id 无效");
     return this.hub.db.transaction(() => {
       const now = Date.now(), cutoff = now-retentionMs;
-      const row = this.hub.db.prepare(`SELECT ${runFields} FROM operation_runs WHERE trace_id=? AND started_ms>? AND ${recentCutoffSQL()}`).get(id,cutoff,now-recentRetentionMs) as RunRow | undefined;
+      const row = this.hub.db.prepare(`SELECT ${runFields} FROM operation_runs r WHERE trace_id=? AND started_ms>? AND ${recentCutoffSQL()} AND ${visiblePollSQL}`).get(id,cutoff,now-recentRetentionMs,now-pollRetentionMs) as RunRow | undefined;
       if (!row) return {run:null, events:[], links:[], root_causes:[], incomplete:true, truncated:false};
       const run = decodeRun(row);
       const from = range?.from ?? cutoff, to = range?.to ?? Number.MAX_SAFE_INTEGER, limit = range?.limit ?? 500;

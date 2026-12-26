@@ -5,6 +5,7 @@ import { casePattern, retentionMs, tracePattern } from "./operation-events.ts";
 import { OperationLog, timeBound } from "./operation-log.ts";
 import { hasPendingEvents } from "./operation-outbox.ts";
 import { isRecentOperation, recentCutoffSQL, recentRetentionMs } from "./recent-operation-events.ts";
+import { plainPollSQL, pollRetentionMs, visiblePollSQL } from "./poll-retention.ts";
 import { captureHistory } from "./capture-history.ts";
 
 const maxTraces = 50;
@@ -44,11 +45,11 @@ export class DiagnosticCases {
     const log = new OperationLog(this.hub);
     // The report is an immutable snapshot. New attempts and later retries cannot change what someone previewed.
     return this.hub.db.transaction(() => {
-      const rows = this.hub.db.prepare(`SELECT e.trace_id FROM operation_events e JOIN operation_runs r ON r.trace_id=e.trace_id
-        WHERE r.started_ms>? AND ${recentCutoffSQL("r.")} AND e.event_ms BETWEEN ? AND ?
+      const rows = this.hub.db.prepare(`SELECT e.trace_id, ${plainPollSQL} AS poll FROM operation_events e JOIN operation_runs r ON r.trace_id=e.trace_id
+        WHERE r.started_ms>? AND ${recentCutoffSQL("r.")} AND e.event_ms BETWEEN ? AND ? AND ${visiblePollSQL}
           ${showCaptureHistory ? "AND r.operation!='capture.state'" : ""}
           ${names.length ? "AND (" + names.map(() => "(r.operation GLOB ? OR e.operation GLOB ?)").join(" OR ") + ")" : ""} ${wanted.length ? `AND e.trace_id IN (${wanted.map(()=>"?").join(",")})` : ""}
-        GROUP BY e.trace_id ORDER BY MAX(e.outcome='failed') DESC,MAX(e.event_ms) DESC,MAX(e.sequence) DESC LIMIT ?`).all(now-retentionMs,now-recentRetentionMs,from,to,...names.flatMap(pattern=>[pattern,pattern]),...wanted,maxTraces+1) as { trace_id: string }[];
+        GROUP BY e.trace_id ORDER BY MAX(e.outcome='failed') DESC,MAX(e.event_ms) DESC,MAX(e.sequence) DESC LIMIT ?`).all(now-retentionMs,now-recentRetentionMs,from,to,now-pollRetentionMs,...names.flatMap(pattern=>[pattern,pattern]),...wanted,maxTraces+1) as { trace_id: string; poll: number }[];
       if (wanted.length && wanted.length !== rows.length) throw new InputError("所选操作在该时间段没有可用事件");
       const traces: ReturnType<OperationLog["trace"]>[] = [];
       let remaining = maxEvents, oldest = now, earliestRecentExpiry = Infinity, truncated = rows.length > maxTraces;
@@ -57,6 +58,7 @@ export class DiagnosticCases {
         const trace = log.trace(row.trace_id, { from,to,limit:remaining });
         if (!trace.run) continue;
         oldest = Math.min(oldest, trace.run.started_ms, ...trace.events.map(e => e.event_ms));
+        if (row.poll) earliestRecentExpiry = Math.min(earliestRecentExpiry, trace.run.started_ms + pollRetentionMs);
         if (isRecentOperation(trace.run.operation)) earliestRecentExpiry = Math.min(earliestRecentExpiry, trace.run.started_ms + recentRetentionMs);
         remaining -= trace.events.length;
         truncated ||= trace.truncated;
@@ -96,7 +98,12 @@ export class DiagnosticCases {
 
   get(id: string): object | null {
     if (!casePattern.test(id)) throw new InputError("诊断编号无效");
-    const row = this.hub.db.prepare("SELECT report_json FROM diagnostic_cases WHERE id=? AND expires_ms>?").get(id,Date.now()) as {report_json: string} | undefined;
+    const now = Date.now();
+    // Reports written before the polling limit may have a later expiry.
+    const row = this.hub.db.prepare(`SELECT report_json FROM diagnostic_cases
+      WHERE id=? AND expires_ms>? AND NOT EXISTS (
+        SELECT 1 FROM json_each(report_json,'$.trace_ids') t JOIN operation_runs r ON r.trace_id=t.value
+        WHERE r.started_ms<=? AND ${plainPollSQL})`).get(id,now,now-pollRetentionMs) as {report_json: string} | undefined;
     return row ? JSON.parse(row.report_json) : null;
   }
 }

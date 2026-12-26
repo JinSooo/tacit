@@ -1,0 +1,28 @@
+{
+  "local": {
+    "key_verified": true,
+    "database": { "user_version": 19, "records": 1234, "first": "2026-01-03T12:00:00.000Z", "last": "2026-05-07T12:00:00.000Z" },
+    "deletions": "matched",
+    "media_check": "verified",
+    "media": { "recordings": 1, "frames": 1, "pending": 1 }
+  },
+  "cloud": {
+    "key_verified": true,
+    "database": { "user_version": 19, "records": 1, "first": "2026-05-07T12:00:00.000Z", "last": "2026-05-07T12:00:00.000Z" },
+    "deletions": "none",
+    "media_check": "index_only",
+    "media": { "recordings": 1, "frames": 0, "pending": 0 }
+  },
+  "legacy": {
+    "key_verified": true,
+    "database": { "user_version": 19, "records": 0, "first": null, "last": null },
+    "deletions": "unknown",
+    "media_check": "none"
+  },
+  "damaged_media": {
+    "key_verified": true,
+    "database": { "user_version": 19, "records": 1, "first": "2026-05-07T12:00:00.000Z", "last": "2026-05-07T12:00:00.000Z" },
+    "deletions": "unknown",
+    "media_check": "failed"
+  }
+}

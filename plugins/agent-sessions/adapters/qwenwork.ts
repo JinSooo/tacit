@@ -33,7 +33,7 @@ function visibleText(message: Json) {
   return text.join("\n");
 }
 
-const readDesktop: DatabaseSessionAdapter["readDatabase"] = ({ path: file }, previous, floor, rescan) =>
+const readDesktop: DatabaseSessionAdapter["readDatabase"] = ({ path: file }, previous, floor, rescan, observeHistory) =>
   sqliteSnapshot(file, previous, rescan, db => {
     const rows: Rows = [];
     const chats = db.query<{ id: string; session_id: string | null; cwd: string | null; messages: string }, []>(`
@@ -56,7 +56,12 @@ const readDesktop: DatabaseSessionAdapter["readDatabase"] = ({ path: file }, pre
         if (message.role === "user") direct = !!text?.trim() && !!time;
         if (!direct || !time || !text) return;
         readable = true;
-        appendText(rows, id, chat.cwd, message.role, time, text, floor, message.role === "assistant");
+        const index = rows.length;
+        appendText(rows, id, chat.cwd, message.role, time, text, 0, message.role === "assistant");
+        const row = rows[index];
+        if (!row) return;
+        observeHistory?.(id, row.result);
+        if (time < floor) rows.pop();
       };
       if (messages) for (const m of messages.iterate(chat.id)) {
         found = true;
@@ -105,9 +110,10 @@ export const qwenWork: SessionAdapter & DatabaseSessionAdapter = {
       yield { path: path.join(runtime, "qwenwork", "qwenwork.db") };
     }
   },
-  readDatabase(file, previous, floor, rescan) {
-    if (path.basename(file.path) === "agents.db") return readDesktop(file, previous, floor, rescan);
-    const scan = opencode.readDatabase(file, previous, floor, rescan);
+  readDatabase(file, previous, floor, rescan, observeHistory) {
+    if (path.basename(file.path) === "agents.db") return readDesktop(file, previous, floor, rescan, observeHistory);
+    const scan = opencode.readDatabase(file, previous, floor, rescan,
+      observeHistory && ((id, result) => observeHistory(id, withoutContext(result))));
     if (scan && scan !== "format-changed") {
       for (const row of scan.rows) row.result = withoutContext(row.result);
     }
