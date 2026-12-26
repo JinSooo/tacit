@@ -170,7 +170,8 @@ switching=0
 setup_started=0
 trap 'finish_install "$?"' EXIT
 trap 'exit 1' HUP INT TERM
-ditto "collector/build/Tacit.app" "$staging/Tacit.app"
+# 让 APFS 透明压缩安装副本。默认的同卷克隆会直接沿用未压缩的数据块。
+ditto --noclone --hfsCompression "collector/build/Tacit.app" "$staging/Tacit.app"
 codesign --verify --deep --strict "$staging/Tacit.app"
 snapshot_services
 backup=""

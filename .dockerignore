@@ -2,8 +2,15 @@
 .gitignore
 .DS_Store
 .env*
+.local-archive
+.codex-tasks
+.claude
+.agents
+dist
 node_modules
 android
+ios
+windows
 collector
 web
 site

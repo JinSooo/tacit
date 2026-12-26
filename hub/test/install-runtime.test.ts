@@ -318,6 +318,11 @@ test("打包运行目录独立启动真实数据库与 MCP，修改源码副本�
     }
   }
   expect(existsSync(join(runtime, "node_modules/vite"))).toBe(false);
+  for (const path of ["schema/fixtures", "node_modules/react", "node_modules/react-dom",
+    "node_modules/ajv-formats/node_modules/ajv", "node_modules/ajv/dist/ajv.js.map", "node_modules/ajv/dist/ajv.d.ts"]) {
+    expect(existsSync(join(runtime, path))).toBe(false);
+  }
+  expect(existsSync(join(runtime, "node_modules/ajv/dist/ajv.js"))).toBe(true);
   expect(readFileSync(join(runtime, "web/dist/index.html"), "utf8")).toBe("<title>Fixture status</title>");
   const sqliteDir = join(runtime, "node_modules/better-sqlite3-multiple-ciphers");
   expect(readdirSync(join(sqliteDir, "prebuilds"))).toEqual([`${process.platform}-${process.arch}.node`]);
@@ -325,6 +330,31 @@ test("打包运行目录独立启动真实数据库与 MCP，修改源码副本�
   expect(existsSync(join(sqliteDir, "src"))).toBe(false);
   expect(existsSync(join(sqliteDir, "binding.gyp"))).toBe(false);
 }, 30_000);
+
+test("运行目录复用顶层依赖，同时保留调用方私有版本", () => {
+  const source = temp(), runtime = join(temp(), "runtime");
+  for (const part of ["hub/src", "packages", "schema", "plugins", "web/dist"]) {
+    mkdirSync(join(source, part), { recursive: true });
+  }
+  write(join(source, "bun.lock"), "");
+  write(join(source, "package.json"), { dependencies: { a: "1", b: "1", c: "1" } });
+  for (const name of ["a", "b", "c"]) {
+    const path = join(source, "node_modules", name);
+    write(join(path, "package.json"), { name, dependencies: { shared: name === "b" ? "2" : "1" } });
+    write(join(path, "index.js"), "module.exports = require('shared')");
+  }
+  for (const [path, version] of [["shared", "1"], ["b/node_modules/shared", "2"]] as const) {
+    write(join(source, "node_modules", path, "package.json"), { name: "shared", version });
+    write(join(source, "node_modules", path, "index.js"), `module.exports = ${version}`);
+  }
+  stageRuntime(source, runtime);
+  expect(existsSync(join(runtime, "node_modules/a/node_modules/shared"))).toBe(false);
+  expect(existsSync(join(runtime, "node_modules/c/node_modules/shared"))).toBe(false);
+  const run = spawnSync(process.execPath, ["-e", "console.log(require('a'), require('b'), require('c'))"],
+    { cwd: runtime, encoding: "utf8" });
+  expect(run.status).toBe(0);
+  expect(run.stdout.trim()).toBe("1 2 1");
+});
 
 test("缺少当前平台 SQLite 原生模块时打包失败", () => {
   const root = temp(), source = join(root, "source"), runtime = join(root, "runtime");

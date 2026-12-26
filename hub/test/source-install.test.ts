@@ -32,7 +32,7 @@ tacit_stop_processes() { :; }
     for (const file of [join(root, "scripts/fetch-audio-lib.sh"), join(root, "collector/build.sh"),
       ...["xcode-select", "bun", "codesign"].map(name => join(bin, name))]) executable(file, "exit 0");
     executable(join(bin, "bun"), 'if [ "$1" = --no-env-file ]; then exec "$TEST_BUN" "$@"; fi');
-    executable(join(bin, "ditto"), 'cp -R "$1" "$2"');
+    executable(join(bin, "ditto"), 'test "$1" = --noclone && test "$2" = --hfsCompression && cp -R "$3" "$4"');
     executable(join(bin, "launchctl"), `
 case "$1" in
   print) test -f "$TEST_STATE/$(basename "$2")" ;;

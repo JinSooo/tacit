@@ -30,7 +30,7 @@ export function stageRuntime(source: string, destination: string, options: { pre
   mkdirSync(destination, { recursive: true });
   for (const part of ["hub/src", "packages", "schema", "plugins", "web/dist", "package.json", "bun.lock"]) {
     cpSync(join(source, part), join(destination, part), { recursive: true, dereference: true,
-      filter: p => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(p) });
+      filter: p => p !== join(source, "schema", "fixtures") && !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(p) });
   }
   const prebuild = options.prebuild ?? `${process.platform}-${process.arch}.node`;
   const copied = new Set<string>();
@@ -42,7 +42,11 @@ export function stageRuntime(source: string, destination: string, options: { pre
       const parent = dirname(root); if (parent === root) break; root = parent;
     }
     if (!found) throw new Error(`缺少生产依赖：${name}`);
-    const target = join(into, "node_modules", name);
+    // Match the source install's hoisting. Share the same package across callers, but
+    // preserve a dependency's private version when it resolves to a different directory.
+    const shared = join(source, "node_modules", name);
+    const target = existsSync(shared) && realpathSync(shared) === found
+      ? join(destination, "node_modules", name) : join(into, "node_modules", name);
     if (copied.has(target)) return;
     copied.add(target);
     let keepPrebuild: string | null = null;
@@ -58,6 +62,8 @@ export function stageRuntime(source: string, destination: string, options: { pre
       filter: p => {
         const parts = p === found ? [] : p.slice(found!.length + 1).split(/[\\/]/);
         if (parts.includes("node_modules")) return false;
+        if (/\.(?:d\.[cm]?ts|[cm]?js\.map|tsbuildinfo)$/.test(p)) return false;
+        if ((name === "ajv" || name === "ajv-formats") && parts[0] === "lib") return false;
         if (keepPrebuild) {
           if (SQLITE_SKIP.has(parts[0]!)) return false;
           if (parts[0] === "prebuilds" && parts.length > 1 && parts[1] !== keepPrebuild) return false;
