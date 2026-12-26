@@ -3,7 +3,6 @@ package top.jinso.tacit.audio
 import android.app.ActivityManager
 import android.os.Process
 import android.os.SystemClock
-import org.json.JSONObject
 import top.jinso.tacit.core.editableTranscriptLine
 import top.jinso.tacit.core.Secrets
 import java.util.concurrent.CompletableFuture
@@ -51,22 +50,7 @@ internal class PhoneRelistenWorker(private val runtime: AudioRuntime) {
         val memory = runtime.context.getSystemService(ActivityManager::class.java)
         val scenes = synchronized(runtime.lock) {
             if (busy()) return
-            val rows = runtime.store.transcripts().groupBy { it.getString("conversationId") }
-            val indexed = rows.values.flatten().filter { row ->
-                row.getJSONArray("utterances").objects().any { it.has("language") }
-            }.map { it.getString("recordId") }
-            val unsettled = vault.unsettledPhoneRelisten(indexed)
-            val ends = runtime.ledger.conversationEnds()
-            val waiting = runtime.store.clips().filter { clip ->
-                microphoneClip(clip) && clip.canAttemptAudio() &&
-                    (!clip.getBoolean("analyzed") || clip.getJSONArray("utterances").objects().any { !it.optBoolean("done") })
-            }.mapTo(HashSet()) { it.optString("conversation") }
-            rows.mapNotNull { (id, members) ->
-                if (id.isEmpty() || id in waiting) return@mapNotNull null
-                val roots = members.map { it.getString("recordId") }.filterTo(HashSet()) { it in unsettled }
-                if (roots.isEmpty()) return@mapNotNull null
-                Scene(roots, members, ends.getValue(id) + AudioPolicy.CONVERSATION_GAP_MS)
-            }
+            runtime.ledger.pendingRelistenScenes(vault::unsettledPhoneRelisten)
         }
         for (scene in scenes) {
             if (busy()) return
@@ -81,7 +65,7 @@ internal class PhoneRelistenWorker(private val runtime: AudioRuntime) {
                 relistenMemoryAvailable(info.lowMemory, info.availMem)
             }, ::busy, { line ->
                 targets[line.segment.id]?.let(::readSamples)
-            }, { language -> LocalSpeechEngine.openRelistener(model, language) }) ?: return
+            }, { language -> LocalSpeechEngine.openRelistener(runtime.context, model, language) }) ?: return
 
             val changed = synchronized(runtime.lock) {
                 if (busy()) return
@@ -98,17 +82,17 @@ internal class PhoneRelistenWorker(private val runtime: AudioRuntime) {
     }
 
     /** One-shot local pass. Recheck retention and edits after inference, before publishing. */
-    fun refine(roots: Set<String>): CompletableFuture<Int> = CompletableFuture.supplyAsync({
+    fun refine(roots: Set<String>, model: PreparedPreciseModel): CompletableFuture<Int> = CompletableFuture.supplyAsync({
         runtime.requireInitialized()
         runtime.store.preloadIndex()
         val (lines, targets) = synchronized(runtime.lock) {
             val rows = runtime.store.transcripts().filter { it.getString("recordId") in roots }
-            candidates(Scene(roots, rows, 0))
+            candidates(RelistenScene(roots, rows, 0))
         }
         if (targets.isEmpty()) return@supplyAsync 0
         var updated = 0
         val vocabulary = runtime.transcriptionVocabulary()
-        PreciseSession.open(runtime.context).use { decoder ->
+        PreciseSession.open(runtime.context, model.temporary).use { decoder ->
             for ((root, group) in lines.groupBy { it.root }) {
                 val originals = vault.get(root)?.body?.lines() ?: continue
                 val edits = mutableMapOf<Int, String?>()
@@ -141,9 +125,7 @@ internal class PhoneRelistenWorker(private val runtime: AudioRuntime) {
         updated
     }, executor)
 
-    private data class Scene(val roots: Set<String>, val rows: List<JSONObject>, val closedAt: Long)
-
-    private fun candidates(scene: Scene): Pair<List<RelistenCandidate>, Map<String, TranscriptAudio>> {
+    private fun candidates(scene: RelistenScene): Pair<List<RelistenCandidate>, Map<String, TranscriptAudio>> {
         val now = System.currentTimeMillis()
         val clips = runtime.store.clips().associateBy { it.audioClipId() }
         val lines = mutableListOf<RelistenCandidate>()

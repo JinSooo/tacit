@@ -21,9 +21,10 @@ internal data class RecordedRoot(val record: HistoryRecord, val clip: String, va
 internal data class SegmentRecording(
     val origin: String, val start: Long, val blocks: List<SegmentDeleteBlock>, val anchors: List<SegmentAnchor>,
     val roots: List<RecordedRoot>,
+    private val originals: Map<String, String> = emptyMap(),
 ) {
     val manifest: String = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256")
-        .digest(blocks.joinToString("|") { "${it.id}:${it.first}:${it.count}:${it.ciphertext}" }.toByteArray()))
+        .digest(blocks.joinToString("|") { "${it.id}:${it.first}:${it.count}:${originals[it.id] ?: it.ciphertext}" }.toByteArray()))
     fun registration(root: RecordedRoot): JSONObject {
         fun SegmentSpan.pair() = JSONArray(listOf(start, until()))
         val points = anchors.filter { it.us in root.span.start..root.span.until() }
@@ -74,12 +75,15 @@ internal class SegmentRecordings(
             frames.add(frame)
             return frame * 1_000_000 / SAMPLE_RATE
         }
+        val originals = mutableMapOf<String, String>()
         val blocks = clips.map { clip ->
             check(microphoneClip(clip) && clip.getBoolean("analyzed") && !clip.optBoolean("segmentSplit"))
             val id = clip.audioClipId()
             val from = clip.getLong("cutFirst") - first.getLong("cutFirst")
             check(time(from) == (clip.getLong("start") - start) * 1000)
-            val block = SegmentDeleteBlock(id, from, clip.getInt("samples"), files.original("$id.pcm.enc").cutDigest())
+            val (current, original) = store.cutDigests(files.original("$id.pcm.enc"))
+            originals[id] = original
+            val block = SegmentDeleteBlock(id, from, clip.getInt("samples"), current)
             frames.add(block.end)
             block
         }
@@ -117,6 +121,6 @@ internal class SegmentRecordings(
         }
         check(roots.isNotEmpty() && roots.size == transcripts.size)
         // Keep every line boundary as an anchor. An odd 16 kHz frame falls between two integer microseconds.
-        return SegmentRecording(origin, start, blocks, frames.map { SegmentAnchor(it * 1_000_000 / SAMPLE_RATE, it) }, roots)
+        return SegmentRecording(origin, start, blocks, frames.map { SegmentAnchor(it * 1_000_000 / SAMPLE_RATE, it) }, roots, originals)
     }
 }

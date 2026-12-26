@@ -3,7 +3,7 @@
     <string name="trial_title">Auto-record calls and meetings</string>
     <string name="trial_guide">View official guide</string>
     <string name="trial_access">Pairing gives Tacit broad debugging access on this phone.</string>
-    <string name="trial_pair_hint">Tap Pair device with pairing code. Keep the dialog open, swipe down and enter the six digits in the Tacit notification.</string>
+    <string name="trial_pair_hint">Tap Pair device with pairing code and keep the dialog open. Send the six digits in the Tacit notification or enter them in split screen.</string>
     <string name="trial_developer_options">Open developer options</string>
     <string name="trial_open_manually">Open developer options in system settings.</string>
     <string name="trial_pair_port">Pairing port</string>
@@ -19,6 +19,7 @@
     <string name="trial_connecting">Connecting… Tap to cancel.</string>
     <string name="trial_port_needed">Use the port shown at the end of IP address and port in Wireless debugging.</string>
     <string name="trial_connect_failed">Couldn’t connect to this phone</string>
+    <string name="trial_check_pairing">If Tacit isn’t listed under Paired devices, tap Pair again.</string>
     <string name="trial_need_recorder">Turn on Recording at the top of Settings, then turn on call recording.</string>
     <string name="trial_need_notification">Allow recording notifications for Tacit in system settings, then return and turn on the switch.</string>
     <string name="trial_need_apps">Turn on the switch again so Tacit can find newly installed apps.</string>
@@ -42,9 +43,12 @@
     <string name="trial_reminder_body">Tap to review call recording in Settings.</string>
     <string name="trial_dismiss_reminder">Dismiss</string>
     <string name="trial_notice_title">Pair Tacit on this phone</string>
-    <string name="trial_notice_text">Leave the pairing dialog open and enter its six-digit code in this notification.</string>
-    <string name="trial_manual_hint">In split screen, enter the port and code from the pairing dialog.</string>
-    <string name="trial_pair_by_notice">Open settings to pair</string>
+    <string name="trial_notice_text">Expand this notification and send the six digits. Can’t reply? Tap here to use split screen in Tacit.</string>
+    <string name="trial_manual_hint">In the other window, open Wireless debugging, tap Pair device with pairing code and keep the dialog open. If needed, use Recents to split the screen between Settings and Tacit.</string>
+    <string name="trial_manual_port_hint">Couldn’t find the pairing port. Enter the digits after the colon in the pairing dialog, then the six-digit code.</string>
+    <string name="trial_pair_by_notice">Pair via notification</string>
+    <string name="trial_split_pair">Enter code in split screen</string>
+    <string name="trial_open_split">Open Settings in split screen</string>
     <string name="trial_pair_port_needed">Return to Tacit to enter the pairing port and code.</string>
     <string name="trial_stop_all">Stop all recording</string>
     <string name="trial_next">Tacit will save this recording separately and wait for the next call or meeting.</string>
@@ -61,7 +65,7 @@
     <string name="trial_notice_port_text">Couldn’t find the pairing port. Enter the port after the colon in the pairing dialog, a space, then the six-digit code.</string>
     <string name="trial_code_with_port">Pairing port and code</string>
     <string name="trial_wifi_step">In Developer options, turn on Wireless debugging.</string>
-    <string name="trial_code_title">Enter the code in the notification</string>
+    <string name="trial_code_title">Enter the six-digit code</string>
     <string name="trial_return_title">Return to Tacit</string>
     <string name="trial_return_step">After pairing, tap Turn on auto-recording.</string>
     <string name="trial_paired_title">Phone paired</string>

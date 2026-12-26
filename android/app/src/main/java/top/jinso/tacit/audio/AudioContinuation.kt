@@ -117,6 +117,7 @@ internal class PendingAudioWrites(maxClips: Int = 12) {
     private val capacity = Semaphore(maxClips)
     @Volatile private var deleted = emptyList<LongRange>()
 
+    val hasPendingWrites get() = synchronized(this) { writes.isNotEmpty() }
     val hasCapacity get() = capacity.availablePermits() > 0
 
     inner class Reservation : AutoCloseable {

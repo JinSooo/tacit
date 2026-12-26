@@ -1,8 +1,11 @@
 package top.jinso.tacit.ui
 
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.unit.Density
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -31,17 +34,21 @@ class CallTrialSettingsDeviceTest {
     private val approvals = mutableListOf<Pair<Int?, List<CallApp>>>()
     private var openedGuide = false
     private var openedSettings = false
+    private var openedSplit = false
+    private var retried = 0
+    private var replacements = 0
     private var openedNotifications = false
     private var wifi = true
     private var openedWifi = false
 
     private fun render(
         dark: Boolean = false, requirement: () -> TrialStage? = { null },
+        restoration: StateRestorationTester? = null,
         request: () -> Boolean = { fail(); false },
-        pair: (Int, String) -> Unit = { _, _ -> fail() },
+        pair: (Int?, String) -> Unit = { _, _ -> fail() },
         start: (Int?) -> TrialStage = { TrialStage.Waiting },
     ) {
-        compose.setContent {
+        val content: @Composable () -> Unit = {
             ProvideUiLocalization {
                 TacitTheme(Appearance(if (dark) DisplayMode.DARK else DisplayMode.LIGHT, ThemeAccent.JADE)) {
                     strings = uiStrings()
@@ -49,12 +56,23 @@ class CallTrialSettingsDeviceTest {
                         CallRecordingRow(stage, paired, { installed }, request, pair,
                             onEnable = { port, apps -> approvals += port to apps; stage = start(port) },
                             recovery = recovery,
-                            onCancel = { recovery = null; stage = TrialStage.Idle }, onSettings = { openedSettings = true },
+                            onCancel = { recovery = null; stage = TrialStage.Idle },
+                            onRetryRecovery = { retried++; recovery = CallRestore.Connecting },
+                            onReplacePairing = { replacements++; recovery = null; stage = TrialStage.Idle; true },
+                            onSettings = { if (it) openedSplit = true else openedSettings = true },
+                            onSwitchFromNotice = {
+                                assertEquals(TrialStage.EnterCode, stage)
+                                stage = TrialStage.ManualPair
+                            },
                             onNotifications = { openedNotifications = true }, onGuide = { openedGuide = true },
                             requirement = requirement, wifiConnected = { wifi }, onWifi = { openedWifi = true })
                     }
                 }
             }
+        }
+        if (restoration == null) compose.setContent(content) else restoration.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density * 1.35f, 1.45f), content = content)
         }
         compose.waitForIdle()
     }
@@ -143,9 +161,69 @@ class CallTrialSettingsDeviceTest {
         toggle().assertIsOn().assert(hasText(strings.text(R.string.trial_restore_pair)))
         action(R.string.trial_pair_by_notice).assertDoesNotExist()
         action(R.string.trial_pair_again).performClick()
-        toggle().assertIsOff()
+        toggle().assertIsOn()
         action(R.string.trial_pair_by_notice).assertExists()
+        dismiss()
+        toggle().assertIsOn().assert(hasText(strings.text(R.string.trial_restore_pair)))
         compose.runOnIdle { assertFalse(openedSettings); assertTrue(approvals.isEmpty()) }
+    }
+
+    @Test fun aFailedReconnectDoesNotDiscardConsentWhenTheGuideIsClosed() {
+        paired = true
+        recovery = CallRestore.Connection
+        stage = TrialStage.ConnectionFailed
+        render()
+        action(R.string.trial_pair_again).performClick()
+        tap(R.string.trial_split_pair)
+        compose.runOnIdle { recovery = CallRestore.Connecting; stage = TrialStage.Connecting }
+        compose.runOnIdle { recovery = CallRestore.Connection; stage = TrialStage.ConnectionFailed }
+        action(R.string.trial_open_split).assertExists()
+        dismiss()
+        toggle().assertIsOn().assert(hasText(strings.text(R.string.trial_restore_failed)))
+        action(R.string.retry).assertIsDisplayed().performClick()
+        assertEquals(1, retried)
+        assertEquals(0, replacements)
+        compose.runOnIdle { stage = TrialStage.Waiting; recovery = null }
+        toggle().assertIsOn()
+        action(R.string.trial_done).assertDoesNotExist()
+        assertTrue(approvals.isEmpty())
+    }
+
+    @Test fun automaticRecoveryClosesTheRepairFormEvenIfTheReminderClearsLast() {
+        paired = true
+        recovery = CallRestore.Connection
+        stage = TrialStage.ConnectionFailed
+        render()
+        action(R.string.trial_pair_again).performClick()
+        tap(R.string.trial_split_pair)
+        compose.runOnIdle { recovery = CallRestore.Connecting; stage = TrialStage.Connecting }
+        action(R.string.trial_open_split).assertExists()
+        compose.runOnIdle { stage = TrialStage.Waiting }
+        compose.runOnIdle { recovery = null }
+        toggle().assertIsOn()
+        action(R.string.trial_open_split).assertDoesNotExist()
+        action(R.string.trial_done).assertDoesNotExist()
+        assertEquals(0, replacements)
+        assertTrue(approvals.isEmpty())
+    }
+
+    @Test fun requestingANewCodeEndsRecoveryAndPairingAloneNeverStartsRecording() {
+        paired = true
+        recovery = CallRestore.Pair
+        stage = TrialStage.PairFailed
+        render(request = { stage = TrialStage.EnterCode; true })
+        action(R.string.trial_pair_again).performClick()
+        assertEquals(0, replacements)
+        tap(R.string.trial_pair_by_notice)
+        toggle().assertIsOff()
+        compose.runOnIdle {
+            assertEquals(1, replacements)
+            assertNull(recovery)
+            stage = TrialStage.Paired
+        }
+        action(R.string.trial_paired_title).assertExists()
+        toggle().assertIsOff()
+        assertTrue(approvals.isEmpty())
     }
 
     @Test fun theGuideShowsTheSequenceBeforeSendingAnyoneToAndroidAndCannotStartRecording() {
@@ -170,6 +248,78 @@ class CallTrialSettingsDeviceTest {
         tap(R.string.trial_enable)
         toggle().assertIsOn()
         assertEquals(listOf(null to listOf(voice)), approvals)
+    }
+
+    @Test fun aPostedNoticeWithoutAReplyCanBeReplacedByInAppPairing() {
+        render(request = { stage = TrialStage.EnterCode; true }, pair = { port, code ->
+            assertNull(port)
+            assertEquals("001234", code)
+            paired = true
+            stage = TrialStage.Paired
+        })
+        toggle().performClick()
+        tap(R.string.trial_pair_by_notice)
+        compose.runOnIdle { assertTrue(openedSettings); assertEquals(TrialStage.EnterCode, stage) }
+        action(R.string.trial_split_pair).assertIsDisplayed().performClick()
+        tap(R.string.trial_open_split)
+        assertTrue(openedSplit)
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields.assertCountEquals(1)
+        fields[0].performTextInput("00123")
+        action(R.string.trial_pair).assertIsNotEnabled()
+        fields[0].performTextInput("4")
+        tap(R.string.trial_pair)
+        fields.assertCountEquals(0)
+        action(R.string.trial_paired_title).assertExists()
+        toggle().assertIsOff()
+        assertTrue(approvals.isEmpty())
+    }
+
+    @Test fun splitPairingDoesNotNeedToPostANotificationFirst() {
+        render(dark = true, pair = { port, _ -> assertNull(port); stage = TrialStage.PairPortNeeded })
+        toggle().performClick()
+        tap(R.string.trial_split_pair)
+        action(R.string.trial_open_split).assertExists()
+        assertFalse(openedSettings)
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields.assertCountEquals(1)
+        fields[0].performTextInput("002345")
+        tap(R.string.trial_pair)
+        action(R.string.trial_manual_port_hint).assertExists()
+        fields.assertCountEquals(2)
+        fields[0].performTextInput("34567")
+        action(R.string.trial_pair).assertIsNotEnabled()
+        dismiss()
+        toggle().assertIsOff()
+        assertTrue(approvals.isEmpty())
+    }
+
+    @Test fun resizingForSplitScreenRestoresTheFormButNeverThePairingDetails() {
+        val restoration = StateRestorationTester(compose)
+        stage = TrialStage.PairPortNeeded
+        render(dark = true, restoration = restoration)
+        val fields = compose.onAllNodes(hasSetTextAction())
+        fields[0].performScrollTo().assertIsDisplayed().performTextInput("32109")
+        fields[1].performScrollTo().assertIsDisplayed().performTextInput("001234")
+        action(R.string.trial_pair).performScrollTo().assertIsDisplayed().assertIsEnabled()
+        restoration.emulateSavedInstanceStateRestore()
+        fields.assertCountEquals(2)
+        fields[0].assertTextContains("")
+        fields[1].assertTextContains("")
+        action(R.string.trial_pair).performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+        assertTrue(approvals.isEmpty())
+    }
+
+    @Test fun staleAuthorizationCanBeRepairedWithoutTryingTheConnectionPort() {
+        paired = true
+        render(start = { TrialStage.ConnectionFailed })
+        toggle().performClick()
+        action(R.string.trial_check_pairing).assertExists()
+        tap(R.string.trial_pair_again)
+        tap(R.string.trial_split_pair)
+        compose.onAllNodes(hasSetTextAction()).assertCountEquals(1)
+        toggle().assertIsOff()
+        assertEquals(listOf(null), approvals.map { it.first })
     }
 
     @Test fun pairingDoesNotAuthorizeRecordingOrReuseThePairingPort() {
@@ -331,6 +481,7 @@ class CallTrialSettingsDeviceTest {
         compose.runOnIdle { stage = TrialStage.PairFailed }
         action(R.string.trial_pair_failed).assertExists()
         compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+        action(R.string.trial_split_pair).assertExists()
         dismiss()
         toggle().assertIsOff()
         assertTrue(approvals.isEmpty())

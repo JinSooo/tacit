@@ -59,6 +59,9 @@ internal class SegmentDeleteAudio(
         val prior = journal.status(plan.opId)
         if (prior == null) {
             check(!files.stage.exists())
+            // Registration survives packing, but the prepared plan binds the current ciphertext.
+            // Reject an outdated snapshot before persisting STAGING or fencing any recording.
+            verifySources(plan)
             journal.begin(plan)
             store.segmentFence(plan.blocks.map { it.id }, true)
             probe("staging")
@@ -110,8 +113,12 @@ internal class SegmentDeleteAudio(
         journal.manifest(plan.opId, entries.filter { it.kind == "pcm" } + files.stageIndex(plan))
     }
 
-    private fun verifyPrepared(plan: SegmentDeletePlan) {
+    private fun verifySources(plan: SegmentDeletePlan) {
         for (block in plan.blocks) check(files.original(block.name).cutDigest() == block.ciphertext)
+    }
+
+    private fun verifyPrepared(plan: SegmentDeletePlan) {
+        verifySources(plan)
         for (entry in journal.files(plan.opId)) {
             if (entry.kind == "rows") { rows().verifyPrepared(plan, entry); continue }
             check(files.original(entry.name).cutDigest() == entry.old)

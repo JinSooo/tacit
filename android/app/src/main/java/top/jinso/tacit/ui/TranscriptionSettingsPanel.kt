@@ -79,10 +79,10 @@ internal fun TranscriptionSettingsPanel(
         saved = settings,
         installed = { LocalTranscription.ready(app) },
         preparation = preparation,
-        choosePrecise = {
+        choosePrecise = { allowDownload ->
             if (preparation.target == SpeechModelTarget.Precise && preparation.phase == SpeechPreparationPhase.ERROR)
                 app.recentOperations.record(DiagnosticButton.RETRY)
-            runCatching { audio.usePrecise() }.onFailure { notify(strings.text(R.string.models_preparing)) }
+            runCatching { audio.usePrecise(allowDownload) }.onFailure { notify(strings.text(R.string.models_preparing)) }
         },
         cancel = audio::cancelModelDownload,
         onSave = { value ->
@@ -108,7 +108,7 @@ private fun TranscriptionForm(
     notify: (String) -> Unit,
     installed: () -> Boolean = { false },
     preparation: SpeechPreparationState = SpeechPreparationState(),
-    choosePrecise: () -> Unit = {},
+    choosePrecise: (Boolean) -> Unit = {},
     cancel: () -> Unit = {},
     copyRow: @Composable (Boolean, (suspend () -> Unit) -> Unit) -> Unit = { _, _ -> },
 ) {
@@ -161,7 +161,7 @@ private fun TranscriptionForm(
         confirmButton = { TextAction(strings.text(R.string.asr_download), {
             confirmDownload = false
             result = null
-            choosePrecise()
+            choosePrecise(true)
         }) },
         dismissButton = { TextAction(strings.text(R.string.cancel), { confirmDownload = false }) },
     )
@@ -176,11 +176,12 @@ private fun TranscriptionForm(
         }
         if (!saved.cloud) {
             GroupDivider()
-            TranscriptionQuality(saved.precise, !busy, preparation, cancel, choosePrecise) { choice ->
+            val usePrecise = { if (installed()) choosePrecise(false) else confirmDownload = true }
+            TranscriptionQuality(saved.precise, !busy, preparation, cancel, usePrecise) { choice ->
                 if (choice == 0 && saved.precise) act { onSave(saved.copy(quality = "fast")) }
                 if (choice == 1 && !saved.precise) {
                     result = null
-                    if (installed()) choosePrecise() else confirmDownload = true
+                    usePrecise()
                 }
             }
         }

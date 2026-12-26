@@ -17,6 +17,7 @@ import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.data.ReclaimedSpace
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.data.RecordingStopResult
 import top.jinso.tacit.data.operationScope
@@ -40,6 +41,7 @@ class AudioController internal constructor(
     constructor(context: Context) : this(lazy { AudioRuntime.get(context) })
 
     private val runtime by runtimeProvider
+    internal val packing get() = runtime.packing
     fun start(activity: Activity) = start(activity, restoring = false)
 
     internal fun resume(activity: Activity) = start(activity, restoring = true)
@@ -52,7 +54,7 @@ class AudioController internal constructor(
         check(runtime.allowed()) { "录音未开启" }
         // Never runtime.lock on main: the worker can hold it for seconds (the one-time index migration).
         synchronized(runtime.control) {
-            if (restoring && !runtime.app.prefs.audioCaptureWanted) return
+            if (restoring && (!runtime.app.prefs.audioCaptureWanted || runtime.clearingAudio)) return
             if (runtime.requested) return
             check(!runtime.recording) { "录音正在停止，请稍后重试" }
             runtime.requested = true
@@ -117,10 +119,14 @@ class AudioController internal constructor(
         runtime.changed()
     }
     internal fun modelsReady() = runtime.models.current() != null
+    /** Wait for migrated settings without scanning or pruning recordings on every home row refresh. */
+    internal fun savedRetentionDays() = runtime.read { runtime.retentionDays() }
     /** The phone's own retention (editable at any time, 0 = forever) and what is stored now. */
     internal fun retentionSettings(): CompletableFuture<Pair<Int, AudioStorageUsage>> = runtime.read {
         synchronized(runtime.lock) {
-            runtime.retentionDays() to runtime.queries.storageUsage()
+            runtime.retentionDays() to runtime.queries.storageUsage().copy(
+                packedModels = runtime.models.current()?.let(PackedSpeechModels::packed) == true ||
+                    LocalTranscription.packed(runtime.app))
         }
     }
     /** Completes once the one-time upgrade to phone-owned retention and "me" is durable; failures are not success. */
@@ -180,8 +186,10 @@ class AudioController internal constructor(
     fun renderTranscript(recordId: String, fallbackBody: String): CompletableFuture<String> = runtime.read {
         synchronized(runtime.lock) { runtime.ledger.render(recordId, fallbackBody, runtime.voiceprint()) }
     }
-    internal fun refineRecording(roots: Set<String>) = runtime.preparePrecise(roots)
-    internal fun usePrecise() = runtime.preparePrecise(null)
+    internal fun refineRecording(roots: Set<String>, allowDownload: Boolean) = runtime.preparePrecise(roots, allowDownload)
+    internal fun usePrecise(allowDownload: Boolean) = runtime.preparePrecise(null, allowDownload)
+    internal fun preciseModelPreview() = runtime.preciseModelPreview()
+    internal fun releasePreciseModel(preview: PreciseModelPreview) = runtime.releasePreciseModel(preview)
     internal fun takeRefineResult(state: SpeechPreparationState) = runtime.preparation.takeRefineResult(state)
     internal fun transcriptDetails(records: Map<String, String>, includeAudio: Boolean = true) = runtime.read {
         synchronized(runtime.lock) {
@@ -265,13 +273,29 @@ class AudioController internal constructor(
      * Afterwards no pairing or sync can bring a seeded voice back; "me" can only be confirmed again on the phone.
      */
     fun clearAudio(): CompletableFuture<Unit> {
-        stop(discardPending = true); stopPlayback()
-        runtime.invalidatePolicy()
-        return runtime.change {
-            synchronized(runtime.lock) {
-                runtime.playback.stop()
-                runtime.store.clear()
-            }
+        synchronized(runtime.control) {
+            check(!runtime.clearingAudio)
+            runtime.clearingAudio = true
+        }
+        fun finished() {
+            runtime.clearingAudio = false
+            AudioRuntime.completedClears.update { it + 1 }
+        }
+        return try {
+            stop(discardPending = true)
+            stopPlayback()
+            runtime.invalidatePolicy()
+            runtime.change {
+                synchronized(runtime.lock) {
+                    runtime.playback.stop()
+                    runtime.store.clear()
+                }
+            }.whenComplete { _, _ -> finished() }
+                // Cancelling the caller's wait must never cancel cleanup of the recording gate.
+                .thenApply { it }
+        } catch (error: Throwable) {
+            finished()
+            throw error
         }
     }
     /** Call before/with Vault deletion. Purges entire containing clip so backfill cannot recreate it. */
@@ -438,6 +462,15 @@ internal class AudioRuntime private constructor(val context: Context) {
                 }
                 if (retryDaily) { changed(); schedule() }
             }.onFailure { android.util.Log.w("TacitAudio", "Audio file reconcile failed: ${it.javaClass.simpleName}") }
+            // Never run multi-GB model maintenance on the recording or daily write queue.
+            modelWorker.execute {
+                // A crash during downgrade leaves legacy mode enabled, so the charging worker
+                // will not run model compression. Reclaim only unpublished model stages here.
+                runCatching { models.current()?.let(PackedSpeechModels::clearPartial) }
+                    .onFailure { android.util.Log.w("TacitAudio", "Model cleanup deferred: ${it.javaClass.simpleName}") }
+                runCatching { LocalTranscription.compactInstalled(app) { packing.legacy } }
+                    .onFailure { android.util.Log.w("TacitAudio", "Model maintenance failed: ${it.javaClass.simpleName}") }
+            }
         }, FILE_RECONCILE_DELAY_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
     }
 
@@ -449,13 +482,13 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
 
     /** Called under [lock]; the capture buffer may still join the last conversation. */
-    fun cleanupProtection() = AudioCleanupProtection(
+    fun cleanupProtection(forPacking: Boolean = false) = AudioCleanupProtection(
         activeSince = if (recording || requested) {
             System.currentTimeMillis() - AudioPolicy.CONVERSATION_GAP_MS - AUDIO_CLIP_SECONDS * 1000L
         } else null,
         playingClip = playback.playingClip(includeTranscript = false),
         playingTail = playback.playingTail(),
-        busyConversations = manualTranscriptions.value.keys + pendingDeletes,
+        busyConversations = protectedConversations(manualTranscriptions.value, pendingDeletes, forPacking),
     )
     /** This phone's stored print for "me", or null. Caller holds [lock]. */
     fun voiceprint(): Voiceprint? = store.localVoiceprint()
@@ -572,12 +605,13 @@ internal class AudioRuntime private constructor(val context: Context) {
         playback.stop()
         invalidatePolicy()
         return change {
-            synchronized(lock) {
+            val complete = synchronized(lock) {
                 playback.stopTranscript { true }
-                store.deleteBetween(from, until)
-                reconcileManualStatusesLocked()
+                store.deleteBetween(from, until).also { reconcileManualStatusesLocked() }
             }
+            // A damaged, unindexed stop-time file must not strand the other transcripts.
             app.sync.withdrawTimelineRecords(app.vault.deleteRecordings(from, until))
+            if (!complete) throw CorruptAudioFile()
         }
     }
 
@@ -638,11 +672,29 @@ internal class AudioRuntime private constructor(val context: Context) {
     val preparation = SpeechModelPreparation(modelWorker)
     val modelPreparation get() = preparation.state
 
-    fun preparePrecise(roots: Set<String>?) = preparation.preparePrecise(
+    private val preciseFiles by lazy { PreciseModelFiles(LocalTranscription.directory(app)) }
+
+    fun preciseModelPreview() = if (modelPreparation.value.busy) null
+        else preciseFiles.preview(app.vault.transcriptionSettings())
+
+    // Share the download/compaction executor, not the capture queue. Recheck the local quality
+    // under the same lock used for settings changes, even if the dialog has been open a while.
+    fun releasePreciseModel(preview: PreciseModelPreview): CompletableFuture<ReclaimedSpace> {
+        check(!modelPreparation.value.busy)
+        return CompletableFuture.supplyAsync({
+            check(!modelPreparation.value.busy)
+            PreciseSession.whileIdle {
+                val vault = app.vault
+                synchronized(vault) { preciseFiles.release(preview, vault.transcriptionSettings()) }
+            }
+        }, modelWorker)
+    }
+
+    fun preparePrecise(roots: Set<String>?, allowDownload: Boolean) = preparation.preparePrecise(
         roots,
         prepare = { token, progress ->
             if (!LocalTranscription.hasMemory(app)) throw SpeechModelProblem(R.string.asr_memory)
-            LocalTranscription.prepare(app, token, progress)
+            LocalTranscription.prepare(app, token, progress, oneOff = roots != null, allowDownload = allowDownload) { packing.legacy }
         },
         select = {
             PreciseSession.open(app).use { }
@@ -654,7 +706,7 @@ internal class AudioRuntime private constructor(val context: Context) {
                 vault.saveTranscriptionSettings(current.copy(quality = "precise"))
             }
         },
-        refine = { relistenWorker.refine(it).get() },
+        refine = { selected, model -> relistenWorker.refine(selected, model).get() },
     )
 
     // Use the recording worker so a download never races an ASR write or resurrects a removed clip.
@@ -757,6 +809,14 @@ internal class AudioRuntime private constructor(val context: Context) {
     }
     private val pendingDeletes = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val pendingWrites = PendingAudioWrites()
+    val packing by lazy {
+        AudioPacking(store, lock, ::requireInitialized, ::changed,
+            { pendingWrites.hasPendingWrites || dailyWrites.hasPendingWrites },
+            {
+                models.current()?.let(PackedSpeechModels::restore)
+                LocalTranscription.restoreInstalled(app)
+            }, { cleanupProtection(forPacking = true) })
+    }
     private data class StoragePause(val generation: Long, val discardEpoch: Long, val start: Long)
     @Volatile private var storagePause: StoragePause? = null
     val storagePaused get() = storagePause != null
@@ -804,6 +864,7 @@ internal class AudioRuntime private constructor(val context: Context) {
     val retryTranscriptionRejected = MutableSharedFlow<Int>(extraBufferCapacity = 1)
     fun changed() = changes.update { it + 1 }
     @Volatile var activeCaptureRun: String? = null
+    @Volatile var clearingAudio = false
     @Volatile var recording = false
         set(value) { field = value; changed() }
     @Volatile var silenced = false
@@ -1041,7 +1102,7 @@ internal class AudioRuntime private constructor(val context: Context) {
         }
         if (!allowed()) return AudioDrainOutcome()
         val dir = models.current() ?: return AudioDrainOutcome()
-        val local = engine ?: AcceleratedSpeechEngine(LocalSpeechEngine(dir), context, qnnModels.current()) { status ->
+        val local = engine ?: AcceleratedSpeechEngine(LocalSpeechEngine(context, dir), context, qnnModels.current()) { status ->
             accelerationFallback = status == QNN_UNAVAILABLE || status == QNN_INTERRUPTED
         }.also { engine = it }
         val quality = LocalQualityEngine(local,
@@ -1124,6 +1185,10 @@ internal class AudioRuntime private constructor(val context: Context) {
     companion object {
         private const val FILE_RECONCILE_DELAY_SECONDS = 60L
         @Volatile private var instance: AudioRuntime? = null
+        // An in-app clear stops the old service without changing the user's recording intent.
+        // Notify the foreground Activity even if it stayed resumed throughout the operation.
+        val completedClears = MutableStateFlow(0L)
+        fun stopping() = instance?.let { !it.requested && it.recording } == true
         /** Tacit is on screen. Set without creating the runtime. */
         @Volatile var watched = false
         fun invalidateTranscript(recordId: String) {

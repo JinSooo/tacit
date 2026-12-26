@@ -167,6 +167,7 @@ internal class DailyAudioJournal(
 /** The recorder never waits for storage, transcription, or a migration. Only copy new samples. */
 internal class DailyAudioWrites(private val worker: Executor) {
     private val capacity = Semaphore(BLOCK * 2)
+    val hasPendingWrites get() = capacity.availablePermits() < BLOCK * 2
 
     inner class Draft(val block: DailyBlock) {
         private var queued = 0 // capture thread only

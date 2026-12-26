@@ -10,7 +10,7 @@ android {
     compileSdk = 35
     ndkVersion = "28.2.13676358"
     externalNativeBuild.cmake {
-        path = file("../../native/qwen/CMakeLists.txt")
+        path = file("src/main/cpp/CMakeLists.txt")
         version = "3.22.1"
     }
     sourceSets.getByName("main").assets.srcDir("../../native/qwen/licenses")
@@ -29,7 +29,12 @@ android {
         }
     }
     buildTypes {
-        getByName("release") { signingConfig = signingConfigs.findByName("release") }
+        getByName("release") {
+            signingConfig = signingConfigs.findByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
         getByName("debug") {
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }

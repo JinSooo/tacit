@@ -77,7 +77,7 @@ internal object CallTrial {
 
     fun opensRecovery(intent: Intent) = reminder?.opensRecovery(intent) == true ||
         intent.action == REVIEW_PAIRING && PhoneTrial.window.state.value in setOf(
-            TrialStage.Paired, TrialStage.PairFailed, TrialStage.PairPortNeeded, TrialStage.CodeNoticeFailed)
+            TrialStage.EnterCode, TrialStage.Paired, TrialStage.PairFailed, TrialStage.PairPortNeeded, TrialStage.ManualPair)
     fun onResume() {
         if (reminder?.waiting?.value != null) recovery?.onResume()
         else reminder?.remindIfAllowed()
@@ -90,6 +90,23 @@ internal object CallTrial {
     }
 
     fun stopAll() = cancel(dailyStop = true)
+
+    /** Only an explicit new pairing may replace the old opt-in. An automatic reconnect
+     * can finish while its guide is open. A stale tap must never stop a live call. */
+    fun replaceFailedPairing(): Boolean = synchronized(PhoneTrial.window) {
+        val alerts = reminder ?: return false
+        when (alerts.recovery.value) {
+            CallRestore.Pair, CallRestore.Connection -> Unit
+            else -> return false
+        }
+        when (PhoneTrial.window.state.value) {
+            TrialStage.Waiting, TrialStage.Recording, TrialStage.Connecting,
+            TrialStage.EnterCode, TrialStage.Pairing -> return false
+            else -> Unit
+        }
+        cancel()
+        !alerts.needed.value
+    }
 
     fun cancel(dailyStop: Boolean = false) {
         val window = PhoneTrial.window

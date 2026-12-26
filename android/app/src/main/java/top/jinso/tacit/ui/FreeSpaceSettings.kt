@@ -15,6 +15,7 @@ import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.audio.PreciseModelPreview
 import top.jinso.tacit.audio.PublishedAudioPreview
 import top.jinso.tacit.data.ReclaimedSpace
 import top.jinso.tacit.sync.TimelineCacheUsage
@@ -30,6 +31,10 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
     var busy by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
     var confirm by remember { mutableStateOf<PublishedAudioPreview?>(null) }
+    val preparing by audio.modelPreparation.collectAsState()
+    val model by produceState<Result<PreciseModelPreview?>?>(null, audio, resumed, refresh, preparing.busy) {
+        value = storageRead { withContext(Dispatchers.IO) { audio.preciseModelPreview() } }
+    }
     val cache by produceState<Result<TimelineCacheUsage>?>(null, app, resumed, refresh) {
         app.sync.timelineSnapshots.collectLatest {
             value = storageRead { app.sync.timelineCacheUsage() }
@@ -67,10 +72,12 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
 
     val cacheUsage = cache?.getOrNull()
     val audioPreview = recordings?.getOrNull()
+    val precise = model?.getOrNull()
     // Only what can actually be cleared gets a row; with nothing to clear, one line says so.
     val showCache = cache == null || cache?.isFailure == true || cacheUsage?.canClear == true
+    val showModel = !preparing.busy && (model?.isFailure == true || precise != null)
     val showAudio = recordings == null || recordings?.isFailure == true || (audioPreview?.bytes ?: 0L) > 0L
-    if (!showCache && !showAudio) {
+    if (!showCache && !showAudio && !showModel && model != null) {
         Text(strings.text(R.string.nothing_to_free), Modifier.padding(horizontal = GroupTextInset),
             color = tacitColors.muted, style = readingTextStyle)
         return
@@ -87,7 +94,14 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
                     color = tacitColors.accent)
             }
         }
-        if (showCache && showAudio) GroupDivider()
+        if (showCache && showModel) GroupDivider()
+        if (showModel) PreciseModelCleanup(precise, busy, retry = {
+            app.recentOperations.record(DiagnosticButton.RETRY)
+            refresh++
+        }) { shown ->
+            reclaim { withContext(Dispatchers.IO) { audio.releasePreciseModel(shown).get() } }
+        }
+        if ((showCache || showModel) && showAudio) GroupDivider()
         if (showAudio) SettingsRow(strings.text(R.string.transcribed_recordings), status = strings.text(R.string.audio_cleanup_hint),
             value = audioPreview?.bytes?.let(::size)) {
             if (recordings?.isFailure == true) TextAction(strings.text(R.string.retry), {
@@ -98,7 +112,7 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
                 TextAction(strings.text(R.string.delete), { confirm = audioPreview }, enabled = !busy, color = tacitColors.attention)
             }
         }
-        if (busy || cache == null || recordings == null) ProgressLine()
+        if (busy || cache == null || model == null || recordings == null) ProgressLine()
     }
 
     confirm?.let { preview ->
@@ -113,6 +127,30 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
             dismissButton = { TextAction(strings.text(R.string.cancel), { confirm = null }) },
         )
     }
+}
+
+@Composable
+internal fun PreciseModelCleanup(
+    preview: PreciseModelPreview?, busy: Boolean, retry: () -> Unit, release: (PreciseModelPreview) -> Unit,
+) {
+    val strings = uiStrings()
+    val context = LocalContext.current
+    var confirm by remember(preview) { mutableStateOf(false) }
+    val size = preview?.let { Formatter.formatFileSize(context, it.bytes) }
+    SettingsRow(strings.text(R.string.precise_model), status = strings.text(R.string.precise_cleanup_hint), value = size) {
+        if (preview == null) TextAction(strings.text(R.string.retry), retry, enabled = !busy, color = tacitColors.accent)
+        else TextAction(strings.text(R.string.delete), { confirm = true }, enabled = !busy, color = tacitColors.attention)
+    }
+    if (confirm && preview != null) TacitDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(strings.text(R.string.confirm_precise_cleanup)) },
+        text = { Text(strings.text(R.string.confirm_precise_cleanup_message, checkNotNull(size))) },
+        dismissButton = { TextAction(strings.text(R.string.cancel), { confirm = false }) },
+        confirmButton = { TextAction(strings.text(R.string.delete), {
+            confirm = false
+            release(preview)
+        }, enabled = !busy, color = tacitColors.attention) },
+    )
 }
 
 private suspend fun <T> storageRead(read: suspend () -> T): Result<T> = try {

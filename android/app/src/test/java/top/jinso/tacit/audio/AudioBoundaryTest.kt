@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.data.OperationJournal
 import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
@@ -45,7 +46,7 @@ class AudioBoundaryTest {
         }
     }
 
-    private fun process(store: AudioStore = disk, publish: (AudioPublication) -> String? = {
+    private fun process(store: AudioStore = disk, log: OperationJournal? = null, publish: (AudioPublication) -> String? = {
         published += it
         "record:${it.clipId}"
     }): DeferredAudioAnalysis? {
@@ -65,7 +66,7 @@ class AudioBoundaryTest {
                 }
             }
         }
-        return AudioProcessor(store, Any(), engine, pendingWrites = pendingWrites).drain({ true },
+        return AudioProcessor(store, Any(), engine, pendingWrites = pendingWrites, journal = { log?.it() }).drain({ true },
             waitForNext = { pendingWrites.deadline(it, run, 1, elapsed) }, publish = publish)
     }
 
@@ -173,11 +174,50 @@ class AudioBoundaryTest {
         assertTrue(published.single().body.endsWith("amber notebook"))
     }
 
+    private fun trackReads(reads: MutableList<FloatArray>) = object : AudioStore by disk {
+        override fun pcm(id: String) = disk.pcm(id).also { reads += it }
+    }
+
+    @Test fun aSilentLiveBlockIsReadOnlyOnceAndCleared() {
+        capture(at, FloatArray(block), captured = elapsed)
+        val reads = mutableListOf<FloatArray>()
+        assertNull(process(trackReads(reads)))
+        assertEquals(1, reads.size)
+        assertTrue(published.isEmpty())
+    }
+
+    @Test fun deletionBetweenTheTailProbeAndAnalysisDiscardsAndClearsTheSamples() {
+        val first = capture(at, FloatArray(block).apply { fill(1f, 0, SAMPLE_RATE) }, captured = elapsed)
+        val reads = mutableListOf<FloatArray>()
+        val store = object : AudioStore by disk {
+            override fun pcm(id: String) = disk.pcm(id).also {
+                reads += it
+                disk.dropPcm(id)
+            }
+        }
+        assertNull(process(store))
+        assertFalse(first.getBoolean("analyzed"))
+        assertTrue(published.isEmpty())
+        assertTrue(reads.single().all { it == 0f })
+    }
+
+    @Test fun anOpenSentenceNeverKeepsTheDecodedProbeWhileWaitingForTheNextBlock() {
+        val first = first()
+        val reads = mutableListOf<FloatArray>()
+        val wait = process(trackReads(reads))
+        assertEquals(first.audioClipId(), wait?.clipId)
+        assertTrue(reads.single().all { it == 0f })
+        assertTrue(published.isEmpty())
+    }
+
     // 2026-12-17: 30 of the 37 seconds between a saved block and its text were spent waiting for the next block,
     // even when the speaker had already finished.
     @Test fun aBlockThatEndsInSilenceIsTranscribedWithoutWaitingForItsSuccessor() {
         val first = capture(at, FloatArray(block).apply { fill(1f, 20 * SAMPLE_RATE, 25 * SAMPLE_RATE) }, captured = elapsed)
-        assertNull(process())
+        val reads = mutableListOf<FloatArray>()
+        assertNull(process(trackReads(reads)))
+        assertEquals("One read for VAD and one for publication", 2, reads.size)
+        assertTrue(reads.all { block -> block.all { it == 0f } })
         assertEquals(first.audioClipId(), published.single().clipId)
         assertEquals(5 * SAMPLE_RATE, decoded.single().size)
 
@@ -304,9 +344,9 @@ class AudioBoundaryTest {
         val first = first()
         val next = next()
         val interrupted = object : AudioStore by disk {
-            override fun commit(clips: Collection<JSONObject>, speakers: Collection<JSONObject>) {
-                if (clips.any { it.audioClipId() == first.audioClipId() }) throw IOException("fixture interruption")
-                disk.commit(clips, speakers)
+            override fun saveAnalysis(clip: JSONObject, voices: Set<JSONObject>, attached: JSONObject?) {
+                if (clip.audioClipId() == first.audioClipId()) throw IOException("fixture interruption")
+                disk.saveAnalysis(clip, voices, attached)
             }
         }
         assertThrows(IOException::class.java) { process(interrupted) }
@@ -509,6 +549,28 @@ class AudioBoundaryTest {
         assertEquals(AudioContinuation(later.audioClipId(), 4800), audio.continuation)
         assertArrayEquals(FloatArray(9600) { if (it < 4800) 1f else 2f },
             disk.joinAudio(disk.pcm(audio.clipId), audio.startSample, audio.endSample, audio.continuation), 0f)
+    }
+
+    @Test fun retainedContinuationWithoutUtterancesDoesNotReopenCompletedWork() {
+        val scope = "fixture scope"
+        first()
+        val tail = next(keepRecording = false).put("operationScope", scope).put("capturedAt", at + 60_000)
+        disk.saveClip(tail)
+        process()
+        assertTrue(tail.getBoolean("analyzed"))
+        assertEquals(0, tail.getJSONArray("utterances").length())
+        disk.reload()
+        val evicted = OperationJournal(null, scope, at + 61_000)
+        process(log = evicted)
+        assertNull(evicted.batch())
+        // A crash between saving the analysis and its result must close the existing trace just once.
+        val interrupted = OperationJournal(null, scope, at + 61_000)
+        interrupted.audioCaptured(tail.audioClipId(), 30_000, scope, at + 60_000)
+        repeat(2) { process(log = interrupted) }
+        val result = interrupted.batch()!!.events.single { it.getString("phase") == "result" }
+        assertEquals("skipped", result.getJSONObject("attrs").getString("status"))
+        assertTrue(disk.exists(tail.audioClipId()))
+        assertEquals(1, published.size)
     }
 
     @Test fun remoteCleanupRemovesAnAnalyzedTailOnlyBlockEvenIfItsOwnerHasAlreadyExpired() {

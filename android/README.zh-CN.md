@@ -1,4 +1,4 @@
-<!-- source: android/README.md @ 3c8334dd0fd14ecd72b936725361262b6f98299f -->
+<!-- source: android/README.md @ e71dd176020b134e73d7e347e880c89ccdf08d7f -->
 
 [English](README.md) | 简体中文
 
@@ -10,7 +10,7 @@ Tacit Android 端用于在离开电脑时录下包含你声音的对话，在本
 
 第一次打开时点“开启”授权并开始录音，手机重启或录音被系统停止后，需要重新打开 Tacit 才会继续录音。在设置第一行或通知栏可以关掉。首次使用时试听并确认“这是我”。语音模型（约 280 MB）可在首页直接下载，也可在“设置 › 语音转写”下载或从已校验的本地模型目录导入。转写使用 SenseVoice CPU 模型，支持的骁龙 8 Gen 3 设备可选 QNN 加速并回退到 CPU。部分定制系统（如 HyperOS）的自启动和电量管理入口见“设置 › 后台运行”。
 
-历史保存在 SQLCipher 数据库中，密钥由 Android Keystore 保护，写入前会脱敏。录音和声音文件用一把随机数据密钥加密，数据密钥由 Android Keystore 包裹。未连接后台时，记录保存在手机本地；若在设置中开启“手机对话总结”，非私密对话的转写文本会发送给你配置的 OpenAI 兼容模型服务（默认关闭）。安装包 `Tacit-<版本>.apk` 随 GitHub Releases 提供，只支持 arm64 手机（Android 9 或更新）。更新时，在 **设置 › 软件更新** 点 **检查更新**，也可以点首页的更新提示。手动更新时，下载官方 APK 覆盖安装，需沿用同一正式签名和 `top.jinso.tacit` 包名，见 [安装说明](../docs/zh/installation.md#发布安装包)。内置第三方组件及模型（`sherpa-onnx`、ONNX Runtime、FunASR、Qualcomm QNN、Phosphor、LobeHub Icons）的许可证见 `app/src/main/assets/licenses/`。
+历史保存在 SQLCipher 数据库中，密钥由 Android Keystore 保护，写入前会脱敏。录音和声音文件用一把随机数据密钥加密，数据密钥由 Android Keystore 包裹。未连接后台时，记录保存在手机本地；若在设置中开启“手机对话总结”，非私密对话的转写文本会发送给你配置的 OpenAI 兼容模型服务（默认关闭）。安装包 `Tacit-<版本>.apk` 随 GitHub Releases 提供，只支持 arm64 手机（Android 9 或更新）。更新时，在 **设置 › 软件更新** 点 **检查更新**，也可以点首页的更新提示。手动更新时，下载官方 APK 覆盖安装，需沿用同一正式签名和 `top.jinso.tacit` 包名，见 [安装说明](../docs/zh/installation.md#发布安装包)。内置第三方组件及模型（libFLAC、`sherpa-onnx`、ONNX Runtime、FunASR、Qualcomm QNN、Phosphor、LobeHub Icons）的许可证见 `app/src/main/assets/licenses/`。
 
 ## 连接电脑
 
@@ -18,11 +18,17 @@ Tacit Android 端用于在离开电脑时录下包含你声音的对话，在本
 2. 在手机上打开“设置 → 连接电脑”，扫描二维码或粘贴邀请链接。同一页的「Tailscale」介绍跨网连接，「直连地址」可填后台的地址和设备端口，「中转信箱」显示电脑分配的配置。
 3. 配对后，手机会把仍可同步的旧转写和新转写发给这台电脑。如果开启了手机总结，电脑确认收到相应转写后再同步总结，删除和修正双向同步；查看权限下还会下推后台整理的时间线。相机只在点击“扫码”时申请权限。
 
-原始音频仍保存在手机。电脑上确认过“我”的声音时，手机会优先用该声纹判断是否有“我”；电脑尚无声纹时，继续用手机上已确认的标记。配对后，原始音频保留期跟随后台设置。**断开连接** 会移除电脑同步来的时间线和认声资料。手机的原始音频、转写文字和在手机上确认过的声音会保留。如果只在电脑上确认过你的声音，需要回手机首页重新确认，才会继续自动转写。
+原始音频仍保存在手机。电脑上确认过“我”的声音时，手机会优先用该声纹判断是否有“我”；电脑尚无声纹时，继续用手机上已确认的标记。配对后，录音保留期仍由这台手机的设置决定。**断开连接** 会移除电脑同步来的时间线和认声资料。手机的原始音频、转写文字和在手机上确认过的声音会保留。如果只在电脑上确认过你的声音，需要回手机首页重新确认，才会继续自动转写。
+
+## 本机录音格式
+
+使用快速转写时，可在 **设置 › 清理空间** 删除已有的精细转写模型。下次精细转写需确认下载约 1.88 GB。只为单场重转下载的临时模型用完会自动删除，设为默认的精细模型可离线使用。
+
+Tacit 会尝试用 FLAC 无损压缩新录音，再加密保存。充电时，手机会分批尝试用无损预测编码压缩旧录音，包括已有的 FLAC 文件。只有文件更小、逐个采样点核对一致时才替换。手机还会压缩加密时间线缓存和离线搜索索引。Android 11 及以上版本可以直接从无损压缩包加载通过校验的快速转写和声纹模型。回退旧版前，请先阅读[录音和模型存储及回退说明](../docs/zh/privacy-and-data.md#清理本机空间)。
 
 ## 构建与验证
 
-Android SDK 35、NDK 28.2.13676358、CMake 3.22.1、Git、JDK 17、已缓存的 Gradle 依赖，以及 `app/libs/` 下的两份 sherpa-onnx AAR。应用打包 arm64-v8a 的 QNN 兼容 AAR。CPU AAR 是生成它时使用的上游依赖。首次构建原生库会从 GitHub 拉取固定版本的 qwen-asr 源码。只有在应用里主动选择后才下载相应权重。
+Android SDK 35、NDK 28.2.13676358、CMake 3.22.1、Git、JDK 17、已缓存的 Gradle 依赖，以及 `app/libs/` 下的两份 sherpa-onnx AAR。应用打包 arm64-v8a 的 QNN 兼容 AAR。CPU AAR 是生成它时使用的上游依赖。首次构建原生库会拉取固定版本的 qwen-asr 和 libFLAC 源码。CMake 会核对 libFLAC 压缩包的 SHA-256。只有在应用里主动选择后才下载相应权重。
 
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@17
@@ -30,4 +36,4 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 ./scripts/verify.sh
 ```
 
-离线验证需要本地已有两份 AAR，且所选构建变体已缓存 qwen-asr 源码。缺少 AAR 时，`scripts/prepare-speech.sh` 从固定的上游产物准备并校验依赖，这一步需要网络或已填充的产物缓存。语音模型在应用内单独准备。
+离线验证需要本地已有两份 AAR，且所选构建变体已缓存 qwen-asr 和 libFLAC 源码。缺少 AAR 时，`scripts/prepare-speech.sh` 从固定的上游产物准备并校验依赖，这一步需要网络或已填充的产物缓存。语音模型在应用内单独准备。

@@ -17,8 +17,9 @@ import androidx.annotation.RequiresApi
 import java.io.Closeable
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import top.jinso.tacit.BuildConfig
 
-private const val AUTHORITY = "top.jinso.tacit.calltrial"
+private const val AUTHORITY = BuildConfig.APPLICATION_ID + ".calltrial"
 private const val METHOD = "call-session"
 private const val PIPE = "pipe"
 private const val TARGETS = "targets"
@@ -83,7 +84,7 @@ internal fun connectRecorder(block: (TrialPipe, Set<Int>) -> Unit) {
                     }
                 }
                 val info = holder.javaClass.getField("info").get(holder) as ProviderInfo
-                check(info.packageName == "top.jinso.tacit" && info.name == CallTrialProvider::class.java.name)
+                check(info.packageName == BuildConfig.APPLICATION_ID && info.name == CallTrialProvider::class.java.name)
                 val provider = holder.javaClass.getField("provider").get(holder)
                 val source = android.content.AttributionSource.Builder(Process.myUid())
                     .setPackageName("com.android.shell").build()

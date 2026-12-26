@@ -518,6 +518,13 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
         if (busy) ProgressLine()
     }
     GroupNote(strings.text(R.string.retention_hint))
+    val restoration by audio.packing.status.collectAsState()
+    LaunchedEffect(audio) { audio.packing.load() }
+    if (storage != null && (storage!!.clips > 0 || storage!!.packedModels || restoration.phase != RestorePhase.NORMAL)) {
+        RecordingFormatSettings(restoration, busy,
+            restore = { work { audio.packing.restore() } },
+            resume = { work { audio.packing.resumePacking() } })
+    }
     if (storage?.canClear == true) {
         Row(Modifier.fillMaxWidth().padding(top = 16.dp), horizontalArrangement = Arrangement.End) {
             TextAction(strings.text(R.string.delete_local_audio), { clear = true }, enabled = !busy, color = tacitColors.attention)
@@ -574,4 +581,45 @@ private fun RetentionChoice(label: String, selected: Boolean, enabled: Boolean, 
             colors = RadioButtonDefaults.colors(selectedColor = tacitColors.accent))
         Text(label, style = MaterialTheme.typography.bodyLarge)
     }
+}
+
+@Composable
+internal fun RecordingFormatSettings(state: AudioRestore, busy: Boolean, restore: () -> Unit, resume: () -> Unit) {
+    if (state.phase == RestorePhase.LOADING) return
+    val strings = uiStrings()
+    var confirm by remember { mutableStateOf(false) }
+    val running = state.phase == RestorePhase.RESTORING
+    val normal = state.phase == RestorePhase.NORMAL
+    val ready = state.phase == RestorePhase.READY
+    val note = when (state.phase) {
+        RestorePhase.NORMAL -> R.string.audio_format_packing
+        RestorePhase.READY -> R.string.audio_format_ready
+        RestorePhase.SPACE -> R.string.audio_format_space
+        RestorePhase.INCOMPLETE -> R.string.audio_format_incomplete
+        else -> null
+    }
+    Spacer(Modifier.height(16.dp))
+    GroupCard {
+        SettingsRow(strings.text(R.string.audio_format),
+            status = note?.let { strings.text(it) }
+                ?: strings.text(R.string.audio_format_progress, state.checked, state.total)) {
+            if (!running && !ready) TextAction(
+                strings.text(if (normal) R.string.audio_format_restore else R.string.retry),
+                { if (normal) confirm = true else restore() }, enabled = !busy, color = tacitColors.accent)
+        }
+        if (running) ProgressLine()
+        if (!normal && !running) {
+            GroupDivider()
+            SettingsRow(strings.text(R.string.audio_format_resume), onClick = resume.takeUnless { busy })
+        }
+    }
+    if (confirm && normal) TacitDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(strings.text(R.string.audio_format_title)) },
+        text = { Text(strings.text(R.string.audio_format_message)) },
+        confirmButton = {
+            TextAction(strings.text(R.string.audio_format_restore), { confirm = false; restore() }, enabled = !busy)
+        },
+        dismissButton = { TextAction(strings.text(R.string.cancel), { confirm = false }) },
+    )
 }

@@ -18,8 +18,8 @@ class SpeechPreparationStateTest {
         val selection = mutableSetOf("example-A")
         var processed: Set<String>? = null
         var defaultChanged = false
-        jobs.preparePrecise(selection, { _, progress -> progress(12_000) },
-            select = { defaultChanged = true }, refine = { processed = it; 1 })
+        jobs.preparePrecise(selection, { _, progress -> progress(12_000); PreparedPreciseModel() },
+            select = { defaultChanged = true }, refine = { roots, _ -> processed = roots; 1 })
         selection.clear()
         selection.add("example-B")
         val state = jobs.state.value
@@ -39,10 +39,10 @@ class SpeechPreparationStateTest {
         val jobs = SpeechModelPreparation { it.run() }
         var switches = 0
         fun run(prepare: (ModelDownloadCancellation, (Long) -> Unit) -> Unit) {
-            jobs.preparePrecise(null, prepare, select = {
+            jobs.preparePrecise(null, { token, progress -> prepare(token, progress); PreparedPreciseModel() }, select = {
                 check(!jobs.state.value.canCancel)
                 switches++
-            }, refine = { error("Unexpected one-off transcription") })
+            }, refine = { _, _ -> error("Unexpected one-off transcription") })
         }
         run { _, progress ->
             progress(4_096)

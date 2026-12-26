@@ -184,6 +184,7 @@ private class CachedDay(private val date: LocalDate, val data: JSONObject) {
 internal interface TimelineDisk {
     fun read(owner: String): JSONObject?
     fun write(owner: String, state: JSONObject)
+    fun compact(owner: String) {}
     fun clear()
     fun storedBytes(): Long
     fun discard(): ReclaimedSpace
@@ -195,19 +196,32 @@ internal data class TimelineCacheUsage(val bytes: Long, val canClear: Boolean)
 internal class EncryptedTimelineDisk(context: Context) : TimelineDisk {
     private val file = AtomicFile(File(context.noBackupFilesDir, "timeline.cache"))
 
-    override fun read(owner: String): JSONObject? {
+    override fun read(owner: String): JSONObject? = payload(owner)?.let(TimelinePacking::decode)
+
+    private fun payload(owner: String): ByteArray? {
         val data = try { file.readFully() } catch (_: FileNotFoundException) { return null }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, timelineKey("tacit.timeline.v1", create = false), GCMParameterSpec(128, data.copyOfRange(0, 12)))
         cipher.updateAAD(owner.toByteArray())
-        return JSONObject(cipher.doFinal(data, 12, data.size - 12).toString(Charsets.UTF_8))
+        return cipher.doFinal(data, 12, data.size - 12)
     }
 
-    override fun write(owner: String, state: JSONObject) {
+    override fun write(owner: String, state: JSONObject) = store(owner, TimelinePacking.encode(state))
+
+    override fun compact(owner: String) {
+        val raw = payload(owner) ?: return
+        if (raw.first() == 0.toByte()) return
+        val packed = TimelinePacking.pack(raw)
+        if (packed.size >= raw.size) return
+        check(TimelinePacking.unpack(packed).contentEquals(raw))
+        store(owner, packed)
+    }
+
+    private fun store(owner: String, payload: ByteArray) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, timelineKey("tacit.timeline.v1", create = true))
         cipher.updateAAD(owner.toByteArray())
-        val data = cipher.iv + cipher.doFinal(state.toString().toByteArray())
+        val data = cipher.iv + cipher.doFinal(payload)
         val output = file.startWrite()
         try {
             output.write(data)
@@ -307,26 +321,35 @@ internal class TimelineCache(
         val result = linkedMapOf<String, T>()
         var after: OriginalCursor? = null
         var published = 0
-        while (true) {
+        val window = OriginalSearch.window(phrase)
+        pages@ while (true) {
             currentCoroutineContext().ensureActive()
-            val (records, next) = synchronized(this) {
+            val rows = synchronized(this) {
                 if (!current()) return emptyMap()
-                val rows = originals?.candidates(device, phrase, after) ?: return emptyMap()
-                val batch = rows.take(TIMELINE_ORIGINAL_BATCH)
-                val requested = batch.mapNotNullTo(linkedSetOf()) { it.id.takeUnless(exclude::contains) }
-                val visible = readOriginals(device, requested, TimelineOriginalAccess.DETAIL).associateBy { it.id }
-                requested.mapNotNull(visible::get) to batch.lastOrNull()?.takeIf { rows.size > batch.size }
+                originals?.candidates(device, phrase, after) ?: return emptyMap()
             }
-            for (record in records) {
+            val count = minOf(rows.size, window)
+            for (offset in 0 until count step TIMELINE_ORIGINAL_BATCH) {
                 currentCoroutineContext().ensureActive()
-                match(record)?.let { result[record.id] = it }
+                val end = minOf(offset + TIMELINE_ORIGINAL_BATCH, count)
+                val requested = rows.subList(offset, end).mapNotNullTo(linkedSetOf()) { it.id.takeUnless(exclude::contains) }
+                val records = synchronized(this) {
+                    if (!current()) return emptyMap()
+                    readOriginals(device, requested, TimelineOriginalAccess.DETAIL).associateBy { it.id }
+                }
+                for (id in requested) {
+                    currentCoroutineContext().ensureActive()
+                    val record = records[id] ?: continue
+                    match(record)?.let { result[id] = it }
+                }
+                if (!current()) return emptyMap()
+                if (end < rows.size && result.size - published >= TIMELINE_ORIGINAL_BATCH) {
+                    if (!more(result.toMap())) break@pages
+                    published = result.size
+                }
             }
-            if (next == null || !current()) break
-            if (result.size - published >= TIMELINE_ORIGINAL_BATCH) {
-                if (!more(result.toMap())) break
-                published = result.size
-            }
-            after = next
+            if (rows.size <= window) break
+            after = rows[count - 1]
         }
         return if (current()) result else emptyMap()
     }
@@ -559,6 +582,14 @@ internal class TimelineCache(
         clearMemory()
         disk.clear()
         check(!discardOriginals().incomplete)
+    }
+
+    /** Only recompress what is currently on disk. Never restore an earlier snapshot
+     * after the user has withdrawn a record, disconnected or cleared the cache. */
+    @Synchronized fun compactNext(device: String, first: Boolean): Boolean {
+        if (retired || originalsBlocked || (bound && owner != device)) return true
+        if (first) disk.compact(device)
+        return originals?.compactNext() ?: true
     }
 
     @Synchronized fun usage(): TimelineCacheUsage {

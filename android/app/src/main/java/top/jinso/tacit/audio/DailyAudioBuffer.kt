@@ -22,6 +22,9 @@ internal class DailyAudioBuffer(
     private val cancel: () -> Unit = {},
 ) {
     private val pcm = ShortArray(SAMPLE_RATE * AUDIO_CLIP_SECONDS)
+    private val levels = DoubleArray(pcm.size / LEVEL_SAMPLES)
+    private var levelOffset = 0
+    private var levelCount = 0
     private var run: String? = null
     private var firstFrame = 0L
     private var used = 0
@@ -64,15 +67,26 @@ internal class DailyAudioBuffer(
     private fun paused(): Boolean {
         // Deleting one sentence needs every block to start on a whole millisecond.
         if (used < MIN_WATCHED_SAMPLES || used % (SAMPLE_RATE / 1000) != 0) return false
-        val levels = DoubleArray(used / LEVEL_SAMPLES) { n ->
-            val from = used - (n + 1) * LEVEL_SAMPLES
+        // Windows are anchored at the verified end. Reuse complete windows only
+        // while short reads haven't shifted the grid within this block.
+        val offset = used % LEVEL_SAMPLES
+        if (levelOffset != offset) {
+            levelOffset = offset
+            levelCount = 0
+        }
+        while (levelCount < used / LEVEL_SAMPLES) {
+            val from = offset + levelCount * LEVEL_SAMPLES
             var sum = 0.0
             for (i in from until from + LEVEL_SAMPLES) sum += pcm[i].toDouble() * pcm[i]
-            sqrt(sum / LEVEL_SAMPLES)
+            levels[levelCount++] = sqrt(sum / LEVEL_SAMPLES)
         }
-        val quiet = levels.take(QUIET_LEVELS).max()
-        val sound = levels.sortedDescending()[MIN_VOICE_SAMPLES / LEVEL_SAMPLES - 1]
-        return sound >= MIN_SOUND_LEVEL && quiet * 3 <= sound
+        var quiet = 0.0
+        for (i in levelCount - QUIET_LEVELS until levelCount) quiet = maxOf(quiet, levels[i])
+        val threshold = maxOf(MIN_SOUND_LEVEL, quiet * 3)
+        // The fifth loudest window meets the threshold iff five windows do.
+        var needed = MIN_VOICE_SAMPLES / LEVEL_SAMPLES
+        for (i in 0 until levelCount) if (levels[i] >= threshold && --needed == 0) return true
+        return false
     }
 
     fun interrupt() = close(verified)
@@ -97,6 +111,8 @@ internal class DailyAudioBuffer(
 
     private fun reset() {
         pcm.fill(0, 0, used)
+        levels.fill(0.0)
+        levelCount = 0
         used = 0
         verified = 0
     }

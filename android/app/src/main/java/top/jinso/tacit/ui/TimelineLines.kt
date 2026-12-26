@@ -29,15 +29,38 @@ internal val TimelineItem.lastActivity: Instant get() = maxOf(lastPresence, cite
 
 private val PhoneTimelineEntry.item get() = (this as? PhoneTimelineEntry.Shared)?.segment?.item
 
-private fun PhoneTimelineEntry.continues(previous: PhoneTimelineEntry, crossesDay: Boolean): Boolean {
+private val TimelineItem.sessionThread: String?
+    get() = threadId?.takeIf { !quiet && !focus && sources.any { it in agentSessionTools } }
+
+private fun PhoneTimelineEntry.continuesOvernight(previous: PhoneTimelineEntry): Boolean {
     val current = item ?: return false
     val other = previous.item ?: return false
     if (current.quiet || current.focus || other.quiet || other.focus) return false
     val sameThread = current.threadId != null && current.threadId == other.threadId
-    if (sameThread && current.sources.any { it in agentSessionTools } && other.sources.any { it in agentSessionTools }) return true
-    if (!crossesDay || (!sameThread && current.threadId != null && other.threadId != null)) return false
+    if (sameThread && current.sessionThread != null && other.sessionThread != null) return true
+    if (!sameThread && current.threadId != null && other.threadId != null) return false
     if (sameThread && current.sources.any { (it.endsWith(".audio") || it.endsWith(".wechat")) && it in other.sources }) return true
     return current.recordIds.any { it in other.recordIds }
+}
+
+// Grow long conversations in place. Only expose the completed list to the reader.
+private class ReadingRun(val index: Int, val first: PhoneTimelineEntry) {
+    private var joined: ArrayList<PhoneTimelineEntry>? = null
+    val tail get() = joined?.last() ?: first
+    var latest = first
+    var presence = first.lastPresence
+    var activity = first.item?.lastActivity ?: presence
+    fun append(entry: PhoneTimelineEntry) {
+        val members = joined ?: arrayListOf(first).also { joined = it }
+        members.add(entry)
+        val last = entry.item?.lastActivity ?: entry.lastPresence
+        if (last >= activity) {
+            latest = entry
+            activity = last
+        }
+        presence = maxOf(presence, entry.lastPresence)
+    }
+    fun finish() = ReadingGroup(joined ?: listOf(first), latest, activity, presence)
 }
 
 internal fun LocalConversationDays.groupsFor(
@@ -58,29 +81,58 @@ internal fun LocalConversationDays.groupsFor(
 
 internal fun readingGroups(entries: List<PhoneTimelineEntry>, date: LocalDate, zone: ZoneId): List<ReadingGroup> {
     val day = date.timelineRange(zone)
-    val groups = mutableListOf<ReadingGroup>()
-    // A delayed answer changes the order, but it must not bridge hours of inactivity.
+    val groups = mutableListOf<ReadingRun>()
+    // Index tails, not previews. If both keys match, retain the last-created group.
+    val runs = hashMapOf<String, MutableList<ReadingRun>>()
+    val sessions = hashMapOf<String, MutableList<ReadingRun>>()
+    val overnight = mutableListOf<ReadingRun>()
+    var section = -1
     for (entry in entries.sortedBy { it.start }) {
-        val index = if (entry is PhoneTimelineEntry.Local) -1 else groups.indexOfLast { group ->
-            val previous = group.members.last()
-            val crosses = (previous.start < day.start && entry.start >= day.start) ||
-                (previous.start < day.end && entry.start >= day.end)
-            val run = entry.item?.readingGroup
-            (!crosses && run != null && run == previous.item?.readingGroup) ||
-                (entry.start <= group.lastPresence.plusSeconds(30 * 60) && entry.continues(previous, crosses))
+        if (entry is PhoneTimelineEntry.Local) {
+            groups.add(ReadingRun(groups.size, entry))
+            continue
         }
-        val presence = entry.lastPresence
-        val last = entry.item?.lastActivity ?: presence
-        if (index < 0) groups += ReadingGroup(listOf(entry), entry, last, presence)
-        else {
-            val old = groups[index]
-            groups[index] = ReadingGroup(old.members + entry, if (last >= old.lastActivity) entry else old.latest,
-                maxOf(last, old.lastActivity), maxOf(presence, old.lastPresence))
+        val part = if (entry.start < day.start) -1 else if (entry.start < day.end) 0 else 1
+        val thread = entry.item?.sessionThread
+        if (part != section) {
+            section = part
+            runs.clear()
+            sessions.clear()
+            overnight.clear()
+            groups.filterTo(overnight) { it.tail is PhoneTimelineEntry.Shared }
+        }
+        val run = entry.item?.readingGroup
+        var index = runs[run]?.maxOfOrNull { it.index } ?: -1
+        val candidates = sessions[thread]
+        if (candidates != null || overnight.isNotEmpty()) {
+            val earliest = entry.start.minusSeconds(30 * 60)
+            for (group in candidates.orEmpty()) {
+                if (group.index > index && group.presence >= earliest) index = group.index
+            }
+            for (i in overnight.indices.reversed()) {
+                val group = overnight[i]
+                if (group.presence < earliest) overnight.removeAt(i)
+                else if (group.index > index && entry.continuesOvernight(group.tail)) index = group.index
+            }
+        }
+        val group = groups.getOrNull(index)
+        val previous = group?.tail?.item
+        val carried = group != null && overnight.remove(group)
+        val target = if (group == null) ReadingRun(groups.size, entry).also(groups::add)
+            else group.apply { append(entry) }
+        if (carried || previous?.readingGroup != run) {
+            runs[previous?.readingGroup]?.remove(target)
+            if (run != null) runs.getOrPut(run) { ArrayList(1) }.add(target)
+        }
+        if (carried || previous?.sessionThread != thread) {
+            sessions[previous?.threadId]?.remove(target)
+            if (thread != null) sessions.getOrPut(thread) { ArrayList(1) }.add(target)
         }
     }
-    return groups.filter { group ->
-        group.start < day.end && (group.start >= day.start || group.lastActivity > day.start ||
-            group.members.any { it.start == day.start })
+    return groups.mapNotNull { group ->
+        val start = group.first.start
+        if (start >= day.end || (start < day.start && group.activity <= day.start && group.tail.start != day.start)) null
+        else group.finish()
     }.sortedWith(compareByDescending<ReadingGroup> { it.lastActivity }.thenByDescending { it.start })
 }
 

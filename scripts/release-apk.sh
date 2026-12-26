@@ -18,6 +18,7 @@ APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)"
 android/gradlew -p android --offline -q assembleRelease
 
 APK=android/app/build/outputs/apk/release/app-release.apk
+python3 android/scripts/speech_abi.py android/app/libs/sherpa-onnx-2.0.1-qnn-arm64.aar "$APK"
 CERTS="$("$APKSIGNER" verify --print-certs "$APK")"
 [ "$(printf '%s\n' "$CERTS" | grep -c 'certificate SHA-256 digest')" = 1 ] \
   && printf '%s\n' "$CERTS" | grep -q "certificate SHA-256 digest: $CERT_SHA256" \

@@ -22,6 +22,18 @@ class AudioMaintenanceWorker(context:Context,params:WorkerParameters):CoroutineW
         fun schedule(context:Context) {
             val work=WorkManager.getInstance(context)
             work.enqueueUniquePeriodicWork("tacit-audio-retention",ExistingPeriodicWorkPolicy.KEEP,PeriodicWorkRequestBuilder<AudioMaintenanceWorker>(1,TimeUnit.DAYS).build())
+            work.enqueueUniquePeriodicWork("tacit-pcm-pack", ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<AudioPackingWorker>(1, TimeUnit.DAYS)
+                    .setConstraints(Constraints.Builder().setRequiresCharging(true).build())
+                    // A large library spans multiple six-minute slices. Do not
+                    // exponentially back off after every successful slice.
+                    .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
+                    .setInitialDelay(2, TimeUnit.MINUTES).build())
+            work.enqueueUniquePeriodicWork("tacit-offline-storage", ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<OfflineStorageWorker>(1, TimeUnit.DAYS)
+                    .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).build())
+                    .setInitialDelay(30, TimeUnit.SECONDS)
+                    .setBackoffCriteria(BackoffPolicy.LINEAR, 1, TimeUnit.MINUTES).build())
             scheduleTagging(context)
         }
 

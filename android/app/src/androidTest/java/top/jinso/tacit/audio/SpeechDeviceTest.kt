@@ -25,7 +25,7 @@ class SpeechDeviceTest {
         assumeTrue("Provide the synthetic speech fixture",fixture.isFile)
         val bytes=fixture.readBytes();val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val pcm=FloatArray(bytes.size/2){buffer.short/32768f}
-        LocalSpeechEngine(directory!!).use { engine ->
+        LocalSpeechEngine(context, directory!!).use { engine ->
             engine.validate()
             val segments=engine.segments(pcm)
             assertTrue("VAD must detect synthetic speech",segments.isNotEmpty())
@@ -66,7 +66,7 @@ class SpeechDeviceTest {
         val fixture=File(context.filesDir,"speech-fixture.pcm");assumeTrue("Provide the synthetic speech fixture",fixture.isFile)
         val bytes=fixture.readBytes();val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val pcm=FloatArray(SAMPLE_RATE+bytes.size/2+SAMPLE_RATE).also{for(i in 0 until bytes.size/2)it[SAMPLE_RATE+i]=buffer.short/32768f}
-        LocalSpeechEngine(directory!!).use { engine ->
+        LocalSpeechEngine(context, directory!!).use { engine ->
             fun spans(vararg cuts:Int):List<DetectedSpeech> {
                 val found=mutableListOf<DetectedSpeech>()
                 StreamingSpeech(engine.detector()).use { stream ->
@@ -99,15 +99,17 @@ class SpeechDeviceTest {
         val audio=ByteBuffer.wrap(fixture.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
         val pad=3*SAMPLE_RATE
         val noise=java.util.Random(7)
-        LocalSpeechEngine(directory!!).use { engine ->
+        LocalSpeechEngine(context, directory!!).use { engine ->
             // A syllable starting in the last frame cannot yet satisfy the two-frame detector.
             val onset = FloatArray(SAMPLE_RATE)
             for (i in onset.size - VAD_FRAME_SAMPLES until onset.size) {
                 onset[i] = (.1 * kotlin.math.sin(2 * Math.PI * 200 * i / SAMPLE_RATE)).toFloat()
             }
             assertFalse("wait for the next file on a sudden onset", engine.detector().endsQuietly(onset))
+            assertFalse("A sudden onset should not open the full-stream VAD", engine.mainDetectorLoaded)
             onset.fill(0f)
             assertTrue(engine.detector().endsQuietly(onset))
+            assertFalse("A quiet-tail check should only open the tail VAD", engine.mainDetectorLoaded)
             for(level in listOf(0f,.003f)) {
                 val pcm=FloatArray(pad+audio.limit()+pad){ i ->
                     (if(i-pad in 0 until audio.limit())audio[i-pad]/32768f else 0f)+level*noise.nextGaussian().toFloat()

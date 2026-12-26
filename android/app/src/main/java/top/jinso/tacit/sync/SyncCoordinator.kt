@@ -108,6 +108,20 @@ internal class SyncCoordinator(
 
     suspend fun timelineCacheUsage() = withContext(Dispatchers.IO) { timelineCache.usage() }
 
+    /** Each database transaction is independent. Release the cache monitor between batches
+     * so foreground search, deletion and sync can continue without waiting for the full scan. */
+    suspend fun compactTimelineCache(active: () -> Boolean): Boolean {
+        val data = vault.syncConnection()?.takeUnless { it.optBoolean("removed") } ?: return true
+        val owner = timelineOwner(data)
+        var first = true
+        while (active()) {
+            if (timelineCache.compactNext(owner, first)) return true
+            first = false
+            kotlinx.coroutines.delay(15)
+        }
+        return false
+    }
+
     suspend fun discardTimelineCache() = withContext(Dispatchers.IO) {
         mutex.withLock {
             val connection = vault.syncConnection()

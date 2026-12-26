@@ -10,6 +10,13 @@ class LocalTranscriptionTest {
     private val readings = MandarinReadings(File("../../hub/src/data/mandarin-readings.tsv").readLines())
     private val fixture = JSONObject(File("../../schema/fixtures/transcription-quality.json").readText())
 
+    @Test fun fullAndCompactWeightsStayReadyAcrossUpgrades() {
+        val weights = LocalTranscription.resources.single { it.path == "model.safetensors" }
+        for (row in fixture.getJSONArray("preciseWeights").objects()) {
+            assertEquals(row.getBoolean("accepted"), weights.acceptsSize(row.getLong("bytes")))
+        }
+    }
+
     @Test fun oldSettingsStayFastAndCloudCannotActivateALocalUpgrade() {
         for (row in fixture.getJSONArray("choices").objects()) {
             val settings = TranscriptionSettings.fromVault(row)

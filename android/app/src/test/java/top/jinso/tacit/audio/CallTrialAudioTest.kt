@@ -614,6 +614,26 @@ class CallTrialAudioTest {
         assertEquals(CallLevels.PlaybackOnly, levels)
     }
 
+    @Test fun standbyDoesNotAllocateAThirtySecondCallBuffer() {
+        // Host-only probe. Android's compile classpath intentionally omits JMX.
+        val api = runCatching { Class.forName("com.sun.management.ThreadMXBean") }.getOrNull()
+        org.junit.Assume.assumeNotNull(api)
+        val meter = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
+        org.junit.Assume.assumeTrue(checkNotNull(api).isInstance(meter) &&
+            api.getMethod("isThreadAllocatedMemoryEnabled").invoke(meter) == true)
+        val bytes = api.getMethod("getThreadAllocatedBytes", Long::class.javaPrimitiveType)
+        val receiver = CallTrialAudio({ true }, { fail() }) { _, _, _ -> fail() }
+        val id = Thread.currentThread().id
+        fun allocation(): Long {
+            val wire = ByteArray(16) { WAITING.toByte() }.inputStream()
+            val before = bytes.invoke(meter, id) as Long
+            assertThrows(EOFException::class.java) { receiver.receive(wire) }
+            return (bytes.invoke(meter, id) as Long) - before
+        }
+        val least = List(4) { allocation() }.min()
+        assertTrue("Standby allocated $least bytes", least < SAMPLE_RATE * AUDIO_CLIP_SECONDS * Short.SIZE_BYTES)
+    }
+
     @Test fun separatesRingingAndPreservesBothVoicesAndTailAcrossThirtySeconds() {
         val wire = ByteArrayOutputStream()
         repeat(7) { wire.write(WAITING) }

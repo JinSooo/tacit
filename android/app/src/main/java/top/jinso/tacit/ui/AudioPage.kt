@@ -179,15 +179,6 @@ import java.util.concurrent.CompletableFuture
         microphoneBlocked = !activity.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
     }) { state = audio.state() }
     LaunchedEffect(owner, resumed) {
-        // Opening Tacit picks recording back up after a reboot or a system stop, unless the user turned it off.
-        if (app.prefs.audioCaptureWanted && !audio.state().recording &&
-            activity.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        ) owner?.lifecycle?.withResumed {
-            runCatching { audio.resume(activity) }
-            state = audio.state()
-        }
-    }
-    LaunchedEffect(owner, resumed) {
         owner?.lifecycle?.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             audio.changes.collect { state = audio.state() }
         }

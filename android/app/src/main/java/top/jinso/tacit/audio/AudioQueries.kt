@@ -2,7 +2,7 @@ package top.jinso.tacit.audio
 
 import org.json.JSONObject
 
-internal data class AudioStorageUsage(val clips: Int, val hasVoiceprints: Boolean) {
+internal data class AudioStorageUsage(val clips: Int, val hasVoiceprints: Boolean, val packedModels: Boolean = false) {
     val canClear: Boolean get() = clips > 0 || hasVoiceprints
 }
 

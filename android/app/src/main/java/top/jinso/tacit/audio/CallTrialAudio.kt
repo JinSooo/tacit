@@ -287,8 +287,8 @@ internal class CallTrialAudio(
         val input = DataInputStream(stream)
         val packet = ByteArray(CALL_BYTES)
         val pcm = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        val clip = ShortArray(SAMPLE_RATE * AUDIO_CLIP_SECONDS)
-        var connected = false
+        // The receiver can wait all day. Allocate the recording block only for an accepted call.
+        var clip: ShortArray? = null
         var mode = CallChannels.Duplex
         var gap = 0
         var pendingGap = 0
@@ -299,12 +299,12 @@ internal class CallTrialAudio(
         var received = 0L
         var used = 0
         var first = 0L
-        fun flushFull() {
-            if (used != clip.size) return
+        fun flushFull(block: ShortArray) {
+            if (used != block.size) return
             used = 0
-            save(clip, first, false)
-            first += clip.size
-            clip.fill(0)
+            save(block, first, false)
+            first += block.size
+            block.fill(0)
         }
         try {
             while (enabled()) {
@@ -312,41 +312,41 @@ internal class CallTrialAudio(
                 if (!enabled()) break
                 when (op) {
                     WAITING, PREPARE -> {
-                        check(!connected)
+                        check(clip == null)
                         val source = if (op == PREPARE) input.readInt().also { check(it > 0) } else null
                         if (enabled()) waiting(source)
                     }
                     OFFER -> {
-                        check(!connected)
+                        check(clip == null)
                         val request = ListenOffer(input.readInt(), input.readInt())
                         check(request.uid > 0 && request.playerId > 0 && enabled())
                         offer(request)
                     }
                     BEGIN -> {
-                        check(!connected)
+                        check(clip == null)
                         val uid = input.readInt()
                         check(uid > 0 && enabled())
                         begin(uid)
-                        connected = true
+                        clip = ShortArray(SAMPLE_RATE * AUDIO_CLIP_SECONDS)
                     }
-                    HOLD -> check(connected)
+                    HOLD -> check(clip != null)
                     MIC_RELEASED -> {
-                        check(connected)
+                        check(clip != null)
                         mode = CallChannels.MicReleased
                         channels(mode)
                     }
                     INPUT_LOST -> {
-                        check(connected)
+                        check(clip != null)
                         inputLost = true
                     }
                     GAP -> {
-                        check(connected && pendingGap == 0)
+                        check(clip != null && pendingGap == 0)
                         val length = input.readUnsignedShort()
                         check(length in 1..MAX_GAP_FRAMES)
                         pendingGap = length
                     }
                     SAMPLES, LISTEN_SAMPLES -> {
-                        check(connected)
+                        val block = checkNotNull(clip)
                         if (used == 0) beforeBlock(first)
                         input.readFully(packet)
                         if (!enabled()) break
@@ -357,7 +357,7 @@ internal class CallTrialAudio(
                             if (received > 0) repeat(pendingGap) {
                                 if (used == 0) beforeBlock(first)
                                 used += CALL_FRAME
-                                flushFull()
+                                flushFull(block)
                             }
                             pendingGap = 0
                             if (used == 0) beforeBlock(first)
@@ -377,13 +377,13 @@ internal class CallTrialAudio(
                         playback.compare(far, near)
                         for (i in 0 until CALL_FRAME) {
                             val sum = (if (remoteOnly) 0 else pcm[i].toInt()) + pcm[CALL_FRAME + i]
-                            clip[used++] = sum.coerceIn(-32768, 32767).toShort()
+                            block[used++] = sum.coerceIn(-32768, 32767).toShort()
                         }
                         packet.fill(0)
-                        flushFull()
+                        flushFull(block)
                     }
                     END, CUT -> {
-                        check(connected)
+                        check(clip != null)
                         lost = op == CUT
                         break
                     }
@@ -395,10 +395,10 @@ internal class CallTrialAudio(
             // As with the microphone, a complete frame in a short tail can finish an earlier word.
             try {
                 if (used > 0 && (first > 0L || received >= MIN_VOICE_SAMPLES) && keepTail()) {
-                    val tail = clip.copyOf(used)
+                    val tail = checkNotNull(clip).copyOf(used)
                     try { save(tail, first, true) } finally { tail.fill(0) }
                 }
-            } finally { clip.fill(0) }
+            } finally { clip?.fill(0) }
         }
         return when {
             received < MIN_VOICE_SAMPLES -> CallLevels.TooShort

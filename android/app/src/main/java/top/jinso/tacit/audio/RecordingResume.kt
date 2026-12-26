@@ -29,12 +29,16 @@ class RecordingResumeReceiver : BroadcastReceiver() {
     }
 }
 
+internal fun shouldResumeRecording(context: Context): Boolean {
+    val app = context.applicationContext as TacitApp
+    return !AudioRuntime.capturing() && app.prefs.audioCaptureWanted && app.prefs.enabled(AUDIO_SOURCE) &&
+        context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+}
+
 /** Posts the reminder when the user had recording on and nothing is capturing now. Returns whether it posted. */
 internal fun offerRecordingResume(context: Context): Boolean {
+    if (!shouldResumeRecording(context)) return false
     val app = context.applicationContext as TacitApp
-    if (!app.prefs.audioCaptureWanted || !app.prefs.enabled(AUDIO_SOURCE) || AudioRuntime.capturing() ||
-        context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-    ) return false
     val strings = AppLocale.strings(context)
     val manager = context.getSystemService(NotificationManager::class.java)
     manager.createNotificationChannel(

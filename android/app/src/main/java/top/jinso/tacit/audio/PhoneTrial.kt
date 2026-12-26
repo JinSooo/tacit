@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 internal enum class TrialStage {
     Idle, EnterCode, Pairing, Paired, Connecting, Waiting, Recording,
     PairFailed, PortNeeded, ConnectionFailed, RecorderNeeded, NotificationNeeded,
-    AppsNeeded, Interrupted, PairPortNeeded, CodeNoticeFailed, StartNotSaved,
+    AppsNeeded, Interrupted, PairPortNeeded, ManualPair, StartNotSaved,
 }
 
 internal enum class TrialEvent { Ready, Stopped, Interrupted }
@@ -33,6 +33,7 @@ internal class TrialWindow(
     private var current: Attempt? = null
 
     class Attempt(val owner: Any?, started: Long, val replyId: String?, val apps: List<CallApp>,
+        val withPort: Boolean,
         val close: () -> Unit) {
         internal val expires = started + if (replyId != null) CODE_TIMEOUT else CONNECTION_TIMEOUT
         internal var armed = false
@@ -40,12 +41,12 @@ internal class TrialWindow(
     }
 
     @Synchronized fun begin(owner: Any?, replyId: String? = null, apps: List<CallApp> = emptyList(),
-        close: () -> Unit): Attempt? {
+        withPort: Boolean = false, close: () -> Unit): Attempt? {
         if (current != null) return null
         require(replyId == null || owner == null)
         require(apps.isEmpty() || owner != null && apps.distinctBy { it.uid }.size == apps.size &&
             apps.distinctBy { it.packageName }.size == apps.size)
-        return Attempt(owner, now(), replyId, apps.toList(), close).also {
+        return Attempt(owner, now(), replyId, apps.toList(), withPort, close).also {
             current = it
             mutable.value = when {
                 replyId != null -> TrialStage.EnterCode
@@ -56,6 +57,14 @@ internal class TrialWindow(
     }
 
     @Synchronized fun selectedApps() = current?.apps.orEmpty()
+
+    // The system can accept a notification but never present its reply control.
+    // Retire just that pending reply. A racing reply or a live recorder wins.
+    @Synchronized fun switchToManualPairing() {
+        val attempt = current ?: return
+        if (attempt.replyId != null && mutable.value == TrialStage.EnterCode)
+            finish(attempt, if (attempt.withPort) TrialStage.PairPortNeeded else TrialStage.ManualPair)
+    }
 
     @Synchronized fun takeReply(id: String, stage: TrialStage): Boolean {
         val attempt = current ?: return false
@@ -116,7 +125,7 @@ internal class TrialWindow(
     /** An already reviewed pairing notice should not reopen on every visit to Settings. */
     @Synchronized fun dismissPairingResult(stage: TrialStage) {
         if (current == null && stage in setOf(TrialStage.Paired, TrialStage.PairFailed,
-                TrialStage.PairPortNeeded, TrialStage.CodeNoticeFailed)) {
+                TrialStage.PairPortNeeded, TrialStage.ManualPair)) {
             mutable.compareAndSet(stage, TrialStage.Idle)
         }
     }
@@ -190,9 +199,9 @@ internal object PhoneTrial {
     @RequiresApi(34)
     fun requestCode(context: Context, withPort: Boolean = false): Boolean {
         val notice = PairingNotice(context.applicationContext, withPort)
-        val attempt = window.begin(null, replyId = notice.id, close = notice::dismiss) ?: return false
+        val attempt = window.begin(null, replyId = notice.id, withPort = withPort, close = notice::dismiss) ?: return false
         if (!runCatching { notice.show() }.getOrDefault(false)) {
-            window.finish(attempt, TrialStage.CodeNoticeFailed)
+            window.finish(attempt, if (withPort) TrialStage.PairPortNeeded else TrialStage.ManualPair)
             return false
         }
         scope.launch {

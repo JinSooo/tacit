@@ -257,6 +257,12 @@ class CallReminderDeviceTest {
         }
     }
 
+    @Test fun aLateRepairTapCannotStopARecoveredRecorder() = isolated {
+        assertTrue(window.ready(claim()))
+        assertFalse(CallTrial.replaceFailedPairing())
+        assertEquals(TrialStage.Waiting, window.state.value)
+    }
+
     @Test fun theLegacyReminderAloneCanWarnButCannotOptIn() = isolated { reminder ->
         assertTrue(window.ready(claim()))
         // Only the marker survives. Recreate the reader just as Application.onCreate does.

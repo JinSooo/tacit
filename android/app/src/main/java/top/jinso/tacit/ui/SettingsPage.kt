@@ -271,7 +271,7 @@ private fun SettingsHome(
     val retention by produceState<Int?>(null, audio) {
         audio.changes.collect {
             try {
-                value = withContext(Dispatchers.IO) { audio.retentionSettings().get().first }
+                value = withContext(Dispatchers.IO) { audio.savedRetentionDays().get() }
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

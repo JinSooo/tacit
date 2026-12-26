@@ -27,6 +27,13 @@ private const val DISMISS = "tacit.pair.dismiss"
 private const val REPLY_WITH_PORT = "tacit.pair.withPort"
 internal const val REVIEW_PAIRING = "top.jinso.tacit.REVIEW_CALL_PAIRING"
 
+// Opening either notification only navigates to settings. It cannot submit a
+// code, replace the pending request, or turn on recording.
+private fun reviewPairing(app: Context) = PendingIntent.getActivity(app, NOTICE, Intent(app, MainActivity::class.java)
+    .setAction(REVIEW_PAIRING)
+    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+    PendingIntent.FLAG_IMMUTABLE)
+
 /** Only the system inline reply needs a mutable PendingIntent. Its destination,
  * action and single-use request id are fixed before it leaves the app. */
 @RequiresApi(34)
@@ -58,12 +65,13 @@ internal class PairingNotice(private val app: Context, private val withPort: Boo
         manager.createNotificationChannel(NotificationChannel(CHANNEL, title, NotificationManager.IMPORTANCE_DEFAULT))
         val input = RemoteInput.Builder(PAIR_REPLY).setLabel(label).build()
         val enter = Notification.Action.Builder(null, label, reply).addRemoteInput(input)
+            .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
             .setAllowGeneratedReplies(false).setAuthenticationRequired(true).build()
         return Notification.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_stat_tacit)
             .setContentTitle(title).setContentText(text).setStyle(Notification.BigTextStyle().bigText(text))
             .setVisibility(Notification.VISIBILITY_SECRET).setLocalOnly(true)
             .setAllowSystemGeneratedContextualActions(false).setTimeoutAfter(CODE_TIMEOUT)
-            .setDeleteIntent(dismiss).addAction(enter).build()
+            .setContentIntent(reviewPairing(app)).setDeleteIntent(dismiss).addAction(enter).build()
     }
 
     fun dismiss() {
@@ -86,13 +94,9 @@ internal fun showPairingResult(app: Context, stage: TrialStage) {
         val manager = app.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled() || PhoneTrial.window.state.value != stage) return
         val strings = AppLocale.strings(app)
-        val open = PendingIntent.getActivity(app, NOTICE, Intent(app, MainActivity::class.java)
-            .setAction(REVIEW_PAIRING)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE)
         manager.notify(NOTICE, Notification.Builder(app, CHANNEL).setSmallIcon(R.drawable.ic_stat_tacit)
             .setContentTitle(strings.text(R.string.trial_notice_title)).setContentText(strings.text(status))
-            .setContentIntent(open).setVisibility(Notification.VISIBILITY_SECRET).setLocalOnly(true)
+            .setContentIntent(reviewPairing(app)).setVisibility(Notification.VISIBILITY_SECRET).setLocalOnly(true)
             .setAllowSystemGeneratedContextualActions(false).setTimeoutAfter(30_000).setAutoCancel(true).build())
     }
 }

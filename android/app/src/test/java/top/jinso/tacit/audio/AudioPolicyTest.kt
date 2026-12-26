@@ -2,10 +2,32 @@ package top.jinso.tacit.audio
 
 import java.io.File
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class AudioPolicyTest {
+    @Test fun phoneRecordingContract() {
+        val fixture = JSONObject(File("../../schema/fixtures/phone-recording.json").readText())
+        fun cases(key: String, check: (JSONObject) -> Unit) {
+            val rows = fixture.getJSONArray(key)
+            for (i in 0 until rows.length()) check(rows.getJSONObject(i))
+        }
+        cases("prompt") {
+            assertEquals(it.getBoolean("ask"), AudioPolicy.candidate(it.getInt("talks"), it.getDouble("seconds")))
+        }
+        cases("entry") {
+            assertEquals(it.getBoolean("admit"), AudioPolicy.mePresent(it.getDouble("seconds")))
+        }
+        cases("grouping") {
+            val next = if (it.getBoolean("sameSession")) "first" else "second"
+            assertEquals(it.getBoolean("join"), AudioPolicy.adjacent(0, it.getLong("gapMs"), "first", next))
+        }
+        cases("retention") {
+            assertEquals(it.getBoolean("remove"), AudioPolicy.expired(0, it.getLong("ageMs"), it.getInt("days")))
+        }
+    }
+
     @Test fun musicDecisionMatchesMacFixtures() {
         val fixtures = JSONArray(File("../../schema/fixtures/audio-music-policy.json").readText())
         for (i in 0 until fixtures.length()) {

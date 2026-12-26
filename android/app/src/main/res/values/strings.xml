@@ -26,6 +26,10 @@
     <string name="nothing_to_free">Nothing to clear right now</string>
     <string name="timeline_cache">Timeline cache</string>
     <string name="timeline_cache_cleanup_hint">Downloads again the next time this phone syncs.</string>
+    <string name="precise_model">Precise transcription model</string>
+    <string name="precise_cleanup_hint">The next use of Precise requires a new download.</string>
+    <string name="confirm_precise_cleanup">Delete the Precise model?</string>
+    <string name="confirm_precise_cleanup_message">Free %1$s and keep your recordings, transcripts, and offline Fast transcription. Using Precise again requires a download of about 1.88 GB.</string>
     <string name="device_filter">Filter by device</string>
     <string name="all_devices">All devices</string>
     <string name="device_other">Other devices</string>
@@ -309,6 +313,16 @@
     <string name="relay_status_off">Off</string>
     <string name="removed">Removed</string>
     <string name="retention_days">Days to keep</string>
+    <string name="audio_format">Recording format</string>
+    <string name="audio_format_packing">Lossless compression. Older recordings are compressed while charging.</string>
+    <string name="audio_format_restore">Restore for older versions</string>
+    <string name="audio_format_title">Restore recordings and speech models for an older version?</string>
+    <string name="audio_format_message">Restoring takes more space and pauses compression. Audio, transcripts and retention stay the same. Wait for “Restored” before downgrading. The older version may need to sync the timeline cache again. Retry if interrupted.</string>
+    <string name="audio_format_progress">Checking %1$d of %2$d</string>
+    <string name="audio_format_incomplete">Restoration has not been verified. Retry after recording, playback or processing stops. Wait before downgrading.</string>
+    <string name="audio_format_space">Free up space and retry before downgrading.</string>
+    <string name="audio_format_ready">Restored. New recordings also use the older format.</string>
+    <string name="audio_format_resume">Resume lossless compression</string>
     <string name="retention_hint">Transcripts stay available when original audio expires.</string>
     <string name="retention_range">Enter a number of days from 1 to %1$d</string>
     <string name="retention_shorten_confirm">Save and delete</string>
@@ -379,7 +393,7 @@
     <string name="asr_fast">Fast · SenseVoice</string>
     <string name="asr_precise">Precise · Qwen3-ASR 0.6B</string>
     <string name="asr_download_title">Download the Precise model?</string>
-    <string name="asr_download_text">The first download is about 1.88 GB. Audio stays on this phone. When memory is low, Tacit uses Fast.</string>
+    <string name="asr_download_text">Download about 1.88 GB and keep the model on this phone for offline use. Audio stays on this phone. When memory is low, Tacit uses Fast.</string>
     <string name="asr_download">Download and use</string>
     <string name="asr_verifying">Verifying the Precise model</string>
     <string name="asr_connecting">Connecting to download the Precise model</string>
@@ -391,7 +405,7 @@
     <string name="asr_refine">Transcribe again</string>
     <string name="asr_refine_title">Transcribe again with Precise?</string>
     <string name="asr_refine_text">Only unedited parts with audio on this phone will be processed. The original transcript and your default settings stay the same.</string>
-    <string name="asr_refine_size">The first download is about 1.88 GB.</string>
+    <string name="asr_refine_size">This requires a download of about 1.88 GB. Tacit removes the temporary model when the task ends.</string>
     <string name="asr_start">Transcribe</string>
     <string name="asr_running">Transcribing again…</string>
     <string name="asr_done">Reading copy updated</string>

@@ -18,8 +18,8 @@ open class QnnService : Service() {
             try {
                 when (request.what) {
                     LOAD -> if (this is PreciseService) {
-                        check(LocalTranscription.ready(this))
-                        PreciseDecoder.load(this, LocalTranscription.directory(this).path)
+                        val model = File(requireNotNull(request.data.getString("model")))
+                        PreciseDecoder.load(this, LocalTranscription.requireModel(this, model).path)
                         result.putBoolean("ready", true)
                     } else {
                         check(QnnCatalog.supported())

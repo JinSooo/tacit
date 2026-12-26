@@ -3,8 +3,11 @@ package top.jinso.tacit.audio
 import android.app.ActivityManager
 import android.content.Context
 import org.json.JSONObject
+import top.jinso.tacit.R
 import top.jinso.tacit.core.Secrets
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
 internal object LocalTranscription {
     private val term = Regex("""[\p{L}\p{N}][\p{L}\p{N} ._+-]{1,31}""")
@@ -21,15 +24,104 @@ internal object LocalTranscription {
         .takeIf { '\u0000' !in it && it.any(Char::isLetterOrDigit) }
 
     private val entry = JSONObject(LOCAL_TRANSCRIPTION_JSON)
-    private val resources = entry.getJSONArray("files").objects().map { file ->
+    val resources = entry.getJSONArray("files").objects().map { file ->
         val name = file.getString("file")
         val sources = entry.getJSONArray("sources")
         val urls = List(sources.length()) { sources.getString(it) + "/" + name }
-        SpeechModelResource(name, urls.first(), file.getLong("bytes"), file.getString("sha256"), urls.drop(1))
+        val compact = file.optJSONObject("compact")?.let { it.getLong("bytes") to it.getString("sha256") }
+        SpeechModelResource(name, urls.first(), file.getLong("bytes"), file.getString("sha256"), urls.drop(1),
+            alternates = listOfNotNull(compact))
     }
     val bytes = resources.sumOf { it.bytes }
     fun directory(context: Context) = File(context.noBackupFilesDir, entry.getString("directory"))
-    fun ready(context: Context) = resources.all { File(directory(context), it.path).length() == it.bytes }
+    private fun downloads(context: Context) = File(context.noBackupFilesDir, "transcription-download")
+    fun ready(context: Context) = ready(directory(context))
+    fun ready(dir: File) = Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS) && resources.all {
+        val file = File(dir, it.path)
+        Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) && it.acceptsSize(file.length())
+    }
+
+    /** Both ends of the private decoder connection must agree on the exact model being opened. */
+    fun requireModel(context: Context, model: File): File {
+        require(model == directory(context) || isStage(downloads(context), model))
+        check(ready(model))
+        return model
+    }
+
+    fun packed(context: Context): Boolean {
+        val dir = directory(context)
+        return Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS) && resources.any { resource ->
+            val file = File(dir, resource.path)
+            resource.alternates.isNotEmpty() && Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS) &&
+                resource.alternates.any { it.first == file.length() }
+        }
+    }
+
+    // A stopped conversion may have left a nearly complete second copy, even on battery.
+    private fun clearPartial(dir: File) {
+        if (!Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)) return
+        for (resource in resources) if (resource.alternates.isNotEmpty()) {
+            val part = TiedWeights.partial(File(dir, resource.path))
+            if (Files.isRegularFile(part.toPath(), NOFOLLOW_LINKS)) check(part.delete())
+        }
+    }
+
+    @Synchronized fun restoreInstalled(context: Context) {
+        val dir = directory(context)
+        clearPartial(dir)
+        if (!packed(context)) return
+        PreciseSession.whileIdle {
+            check(ready(dir))
+            for (resource in resources) {
+                val file = File(dir, resource.path)
+                if (file.length() != resource.bytes) check(TiedWeights.restore(file, resource))
+            }
+            check(ready(dir) && !packed(context))
+        }
+    }
+
+    private fun compact(dir: File, cancellation: ModelDownloadCancellation) {
+        for (resource in resources) {
+            if (resource.alternates.isNotEmpty()) TiedWeights.compact(File(dir, resource.path), resource, cancellation)
+        }
+    }
+
+    private val downloadStage = Regex("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")
+    private const val ONE_OFF = ".single-recording"
+    private fun isStage(work: File, dir: File) = dir.parentFile == work && downloadStage.matches(dir.name) &&
+        Files.isDirectory(work.toPath(), NOFOLLOW_LINKS) && Files.isDirectory(dir.toPath(), NOFOLLOW_LINKS)
+
+    fun removeStage(dir: File) {
+        val work = dir.parentFile ?: return
+        if (work.name != "transcription-download" || !isStage(work, dir)) return
+        // All three files are direct children. Never follow a nested directory or symlink.
+        resources.forEach { File(dir, it.path).delete() }
+        if (resources.none { File(dir, it.path).exists() }) File(dir, ONE_OFF).delete()
+        dir.delete()
+    }
+
+    // Runs on the single model worker, after the previous decoder has closed. A marked
+    // temporary model left by a process death need not wait for the partial-download timeout.
+    fun clearAbandonedDownloads(work: File) {
+        work.listFiles()?.filter { isStage(work, it) }?.forEach { stage ->
+            if (File(stage, ONE_OFF).isFile) removeStage(stage)
+            else {
+                val files = stage.listFiles() ?: return@forEach
+                if (files.all { Files.isRegularFile(it.toPath(), NOFOLLOW_LINKS) } && SpeechModels.abandonedStage(stage)) {
+                    files.forEach { it.delete() }
+                    stage.delete()
+                }
+            }
+        }
+    }
+
+    @Synchronized fun compactInstalled(context: Context, legacy: () -> Boolean) {
+        clearAbandonedDownloads(downloads(context))
+        clearPartial(directory(context))
+        if (!legacy() && ready(context) && context.getSystemService(android.os.BatteryManager::class.java)?.isCharging == true) {
+            compact(directory(context), ModelDownloadCancellation())
+        }
+    }
 
     // The native decoder has its own, short-lived process. Leave room for ongoing capture.
     fun hasMemory(context: Context): Boolean {
@@ -39,19 +131,33 @@ internal object LocalTranscription {
     }
 
     @Synchronized fun prepare(context: Context, cancellation: ModelDownloadCancellation,
-                              progress: (Long) -> Unit) {
-        if (ready(context)) return
-        val work = File(context.noBackupFilesDir, "transcription-download").apply { mkdirs() }
-        work.listFiles()?.filter { it.isDirectory && SpeechModels.abandonedStage(it) }?.forEach { it.deleteRecursively() }
-        val staged = SpeechModelDownload(resources).prepare(work, cancellation) { received, _ -> progress(received) }
+                              progress: (Long) -> Unit, oneOff: Boolean, allowDownload: Boolean,
+                              legacy: () -> Boolean): PreparedPreciseModel {
+        clearPartial(directory(context))
+        if (ready(context)) {
+            if (!oneOff && !legacy()) compact(directory(context), cancellation)
+            return PreparedPreciseModel()
+        }
+        // A stale confirmation of a cached model must never become an unannounced download.
+        if (!allowDownload) throw SpeechModelProblem(R.string.asr_failed)
+        val work = downloads(context).apply { mkdirs() }
+        check(Files.isDirectory(work.toPath(), NOFOLLOW_LINKS))
+        clearAbandonedDownloads(work)
+        val staged = SpeechModelDownload(resources).prepare(work, cancellation, onStage = { dir ->
+            // Leave evidence of ownership before receiving the first byte, including on process death.
+            if (oneOff) check(File(dir, ONE_OFF).createNewFile())
+        }) { received, _ -> progress(received) }
+        if (oneOff) return PreparedPreciseModel(staged)
         try {
+            if (!legacy()) compact(staged, cancellation)
             cancellation.commit {
                 val target = directory(context)
                 if (!ready(context)) {
-                    if (target.exists()) check(target.deleteRecursively())
+                    PreciseModelFiles(target).discardIncomplete()
                     check(staged.renameTo(target))
                 }
             }
+            return PreparedPreciseModel()
         } finally { if (staged.exists()) staged.deleteRecursively() }
     }
 }
@@ -113,15 +219,25 @@ internal class PreciseSession private constructor(private val client: QnnClient)
 
     companion object {
         private val permit = java.util.concurrent.Semaphore(1)
-        fun open(context: Context): PreciseSession {
-            check(LocalTranscription.ready(context) && LocalTranscription.hasMemory(context))
+        fun <T> whileIdle(block: () -> T): T {
             check(permit.tryAcquire())
-            val client = QnnClient(context, LocalTranscription.directory(context), precise = true)
+            try { return block() } finally { permit.release() }
+        }
+
+        fun open(context: Context, temporary: File? = null): PreciseSession {
+            check(permit.tryAcquire())
             return try {
-                client.validate()
-                PreciseSession(client)
+                val dir = LocalTranscription.requireModel(context, temporary ?: LocalTranscription.directory(context))
+                check(LocalTranscription.hasMemory(context))
+                val client = QnnClient(context, dir, precise = true)
+                try {
+                    client.validate()
+                    PreciseSession(client)
+                } catch (error: Throwable) {
+                    client.close()
+                    throw error
+                }
             } catch (error: Throwable) {
-                client.close()
                 permit.release()
                 throw error
             }

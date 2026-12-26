@@ -66,8 +66,8 @@ In builds after 0.25.0, **Tacit automatically transcribes newly recorded, confir
 #### First use
 
 1. Turn on daily recording in Tacit, allow microphone access and recording notifications, and connect to trusted Wi-Fi.
-2. Tap **Auto-record calls and meetings**, then **Open settings to pair**. In Developer options, turn on **Wireless debugging** and allow only a trusted network. Pairing grants Tacit broad debugging access to your phone. Proceed only if you accept this access.
-3. Tap the **Wireless debugging** row to open its settings. Choose **Pair device with pairing code**. Leave the system dialog open, swipe down and enter the six digits in the Tacit notification. Enter the code only on this phone.
+2. Tap **Auto-record calls and meetings**. Pairing grants Tacit broad debugging access to your phone. If you accept this access, tap **Pair via notification** or **Enter code in split screen**. For split screen, tap **Open Settings in split screen**. If Settings opens full screen, use Recents to put Tacit and Settings side by side.
+3. In Developer options, turn on **Wireless debugging** for a trusted network. Tap the **Wireless debugging** row, then **Pair device with pairing code**. Leave the dialog open. Expand the Tacit notification, enter the six digits and send the reply. In split screen, enter the code directly in Tacit and tap **Pair this phone**. Enter the code only on this phone.
 4. Return to Tacit. When **Phone paired** appears, tap **Turn on auto-recording**. Pairing alone leaves recording off.
 5. When you see **Call and meeting recording is on**, tap **Done**. You can disconnect from Wi-Fi and lock the screen. Make calls and join meetings as usual. Afterward, open the date in Tacit to review each recording. No computer or separate Shizuku app is required.
 
@@ -75,7 +75,7 @@ In builds after 0.25.0, **Tacit automatically transcribes newly recorded, confir
 
 Upgrading from 0.25.0? **Turn the switch on once in the new version.** The old version saved only an interruption reminder. If the phone is still paired, you can skip pairing.
 
-- After an update or an unexpected app exit, Tacit tries to reconnect when daily recording resumes. After restarting your phone, open Tacit once. If Android asks you to open Tacit to resume daily recording, tap that notification.
+- An in-place update keeps the pairing on Tacit’s side. When daily recording resumes after an update or an unexpected app exit, Tacit tries to reconnect. After restarting your phone, open Tacit once. If Android asks you to open Tacit to resume daily recording, tap that notification.
 - Reconnecting needs trusted Wi-Fi and **Wireless debugging**. If Wi-Fi is unavailable, Tacit waits and tries again when it connects. You can leave Wi-Fi again once recording is ready.
 - **The switch remembers your choice.** While the status says recording is paused or reconnecting, calls are not recorded. Tacit can only record new calls after reconnecting. It cannot recover missed audio.
 
@@ -99,9 +99,11 @@ Results depend on your phone, app version and audio device. Daily recording may 
 #### Stopping and troubleshooting
 
 - **Developer options is missing.** Find **Build number** in your phone’s settings and tap it seven times. The [Android guide](https://developer.android.com/studio/debug/dev-options) lists locations by model. On the [Xiaomi 14T](https://www.mi.com/global/support/faq/details/KA-503361/), tap **Settings › About phone › OS version** seven times, then open **Settings › Additional settings › Developer options**.
-- **The code or notification expired.** Tacit waits up to three minutes for a reply. If the notification is gone, return to Tacit and tap **Open settings to pair** again. In Wireless debugging, open a new pairing dialog and use the new code.
+- **The notification won’t accept a reply.** Tap the notification or go back to Tacit settings. Tap **Enter code in split screen** under the call recording switch. This cancels the pending reply. If the system dialog closed, open it again for a new code. If Tacit can’t find the pairing port, enter the digits after the colon in that dialog and re-enter the code.
+- **The code or notification expired.** Tacit waits up to three minutes for a notification reply. Return to Tacit and choose either pairing method again. Open a new pairing dialog in Wireless debugging and use its new code.
 - **To stop**, turn the switch off or tap **Stop auto-recording** in the ongoing notification. Swiping the notification away keeps recording on. Daily recording continues. To revoke debugging access, forget Tacit in **Wireless debugging**, then disable wireless debugging.
-- **If recording is interrupted**, tap the notification to check the switch. If needed, allow microphone access and recording notifications. For wireless debugging, wait until **IP address and port** appears, then return to Tacit. If you’re turning the switch on manually, tap **Retry and turn on auto-recording**. If you removed Tacit from paired devices, select **Pair again**.
+- **If recording is interrupted**, tap the notification to check the switch. If needed, allow microphone access and recording notifications. Wait for **IP address and port** in Wireless debugging and return to Tacit. If reconnection failed, tap **Retry** to reuse the apps you previously approved. If you’re turning the switch on manually, tap **Retry and turn on auto-recording**.
+- **If Android no longer lists Tacit under Paired devices**, choose **Pair again**. Opening and closing the guide keeps your previous choice. Once you request a new pairing code notification or submit a code in Tacit, you’ll need to turn on auto-recording again after pairing.
 - **If a port cannot be found**, check trusted Wi-Fi and wireless debugging. If the notification asks for a pairing port, keep the pairing dialog open. Reply with the number after the colon in that dialog, a space and the six-digit code. Use split screen if the notification is unavailable. For a connection, choose **Enter port manually** and use the number at the end of **IP address and port** on the main Wireless debugging page. The two ports serve different purposes.
 - **If there’s no transcript**, check **Untranscribed recordings** for that day. If Tacit detected speech but got no readable words, you can still play the retained clip there. If it detected no speech at all, you may see a notification without a playable clip. Calls recorded in 0.25.0 still need 20 seconds of speech recognized as yours or a manual request to transcribe.
 

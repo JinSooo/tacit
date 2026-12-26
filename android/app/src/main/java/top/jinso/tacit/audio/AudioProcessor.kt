@@ -96,7 +96,11 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 for (clip in clips) {
                     val id = clip.getString("id")
                     val utterances = clip.getJSONArray("utterances").objects()
-                    if (utterances.isNotEmpty() && utterances.all { it.optBoolean("done") }) {
+                    if (utterances.isEmpty() && clip.optBoolean("analyzed")) {
+                        // A retained tail belongs to the previous clip. saveAnalysis already skipped
+                        // this clip's own work, even if the process stopped before logging the result.
+                        audioFinished(id, AudioOperationResult.SKIPPED)
+                    } else if (utterances.isNotEmpty() && utterances.all { it.optBoolean("done") }) {
                         audioFinished(id, if (utterances.any { it.has("record") }) AudioOperationResult.RECOVERED
                             else AudioOperationResult.UNKNOWN)
                     } else if (clip.has("operationScope")) {
@@ -148,10 +152,10 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         }
     }
 
-    private fun readPcm(clip: JSONObject): FloatArray? = synchronized(lock) {
+    private fun readPcm(clip: JSONObject, decoded: FloatArray? = null): FloatArray? = synchronized(lock) {
         val id = clip.audioClipId()
         if (!store.exists(id)) return@synchronized null
-        store.pcm(id).also {
+        (decoded ?: store.pcm(id)).also {
             if (it.size != clip.getInt("samples")) {
                 it.fill(0f)
                 throw CorruptAudioFile()
@@ -188,18 +192,27 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             while (end < clips.size && clips[end].canAttemptAudio() && !clips[end].getBoolean("analyzed") &&
                 continuousAudio(clips[end - 1], clips[end])) end++
             // Only a sentence still being spoken at the end can run on into the next file.
-            val wait = if (end == clips.size) waitForNext(clips[end - 1])?.takeUnless { endsQuietly(clips[end - 1]) } else null
-            val deferred = wait?.let { DeferredAudioAnalysis(clips[end - 1].audioClipId(), it) }
+            val last = clips[end - 1]
+            val wait = if (end == clips.size) waitForNext(last) else null
+            val quiet = if (wait != null) quietTail(last) else null
+            val deferred = if (wait != null && quiet == null) DeferredAudioAnalysis(last.audioClipId(), wait) else null
             if (deferred != null) waitStage(clips[end - 1], AudioStage.NEXT_CLIP)
             if (deferred?.clipId == id) return deferred
-            val detector = if (clip.has("captureRun")) speech.detector() else null
-            if (detector == null) {
-                analyzeSingle(clip, ledger, allowed)
-                index++
-                continue
-            }
-            val skipThrough = StreamingSpeech(detector).use { stream ->
-                analyzeRun(clips.subList(index, end), byId, ledger, allowed, stream, deferred)
+            // Reuse only an immediately consumed block. Never retain a later block while
+            // processing a backlog, or carry decrypted audio across analysis passes.
+            val probed = if (end == index + 1) quiet else { quiet?.fill(0f); null }
+            val skipThrough = try {
+                val detector = if (clip.has("captureRun")) speech.detector() else null
+                if (detector == null) {
+                    analyzeSingle(clip, ledger, allowed)
+                    index++
+                    continue
+                }
+                StreamingSpeech(detector).use { stream ->
+                    analyzeRun(clips.subList(index, end), byId, ledger, allowed, stream, deferred, probed)
+                }
+            } finally {
+                probed?.fill(0f)
             }
             if (skipThrough != null) {
                 index += skipThrough + 1
@@ -212,10 +225,18 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
     }
 
     /** A failure here keeps the old wait. The analysis itself meets and records the same failure later. */
-    private fun endsQuietly(clip: JSONObject): Boolean = try {
-        val pcm = readPcm(clip)
-        try { pcm != null && speech.detector()?.endsQuietly(pcm) == true } finally { pcm?.fill(0f) }
-    } catch (_: Exception) { false }
+    private fun quietTail(clip: JSONObject): FloatArray? {
+        val pcm = try { readPcm(clip) } catch (_: Exception) { null } ?: return null
+        var quiet = false
+        try {
+            quiet = speech.detector()?.endsQuietly(pcm) == true
+            return if (quiet) pcm else null
+        } catch (_: Exception) {
+            return null
+        } finally {
+            if (!quiet) pcm.fill(0f)
+        }
+    }
 
     private fun analyzeSingle(clip: JSONObject, ledger: AudioLedger, allowed: () -> Boolean) {
         val id = clip.audioClipId()
@@ -246,7 +267,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
 
     private fun analyzeRun(
         clips: List<JSONObject>, byId: Map<String, JSONObject>, ledger: AudioLedger, allowed: () -> Boolean,
-        stream: StreamingSpeech, deferred: DeferredAudioAnalysis?,
+        stream: StreamingSpeech, deferred: DeferredAudioAnalysis?, probed: FloatArray?,
     ): Int? {
         val pending = ArrayDeque<AnalysisClip>()
         // The successor's prefix is staged before the owner commits. A restart before that
@@ -311,7 +332,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             val keepWaiting = current.id == deferred?.clipId
             if (keepWaiting && pending.isEmpty()) return null
             if (!keepWaiting) beginAttempt(clip)
-            val pcm = try { readPcm(clip) } catch (error: Exception) {
+            val pcm = try { readPcm(clip, probed) } catch (error: Exception) {
                 if (keepWaiting) beginAttempt(clip)
                 recordFailure(clip, ledger, error)
                 // Flush usable speech up to the damaged file and restart the detector past the gap.
@@ -332,7 +353,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                     if (keepWaiting && pending.first === current) return null
                 }
                 if (index == clips.lastIndex && !keepWaiting && !finishPending()) return clips.lastIndex
-            } finally { pcm.fill(0f) }
+            } finally { if (pcm !== probed) pcm.fill(0f) }
         }
         return null
     }
@@ -362,7 +383,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         clip.moveAudioStage(if (spans.isEmpty()) AudioStage.NO_TEXT else AudioStage.QUEUE, clock())
         clearAudioFailure(clip)
         if (incoming != null) clip.put("conversation", incoming.getString("conversation"))
-        ledger.prepare(listOf(clip), voices)
+        ledger.saveAnalysis(clip, voices)
         if (spans.isEmpty()) journal { audioFinished(id, AudioOperationResult.SKIPPED) }
     }
 

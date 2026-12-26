@@ -53,8 +53,12 @@ class SegmentWireDeviceTest {
         val run = UUID.randomUUID().toString()
         try {
             vault.pairSyncConnection(connection)
-            val a = store.add(ShortArray(480000) { 42 }, start, captureRun = run, firstFrame = 960000)
+            // Register the exact v2 files an existing installation would have recorded.
+            store.formats.setLegacy(true)
+            val source = varyingLevel(480000)
+            val a = store.add(source, start, captureRun = run, firstFrame = 960000)
             val b = store.add(ShortArray(96000) { 37 }, start + 30000, captureRun = run, firstFrame = 1440000)
+            store.formats.setLegacy(false)
             fun row(from: Int, length: Int, text: String) = JSONObject().put("speaker", "voice")
                 .put("start", from).put("length", length).put("text", text)
             fun publish(id: String, rows: List<JSONObject>): String {
@@ -148,6 +152,22 @@ class SegmentWireDeviceTest {
             channel().register()
             channel().register()
             assertEquals(listOf(first, first, last), sent)
+            // Migrate one block. The already registered manifest is stable, while preparation
+            // and restart must check the new physical ciphertext and the still-raw neighbour.
+            assertTrue(store.formats.rewrite(lock, a, 480000, false, cutCapable = true) > 0)
+            assertEquals(PackedPcm.ARCHIVE, store.versionOf("$a.pcm.enc"))
+            val migrated = recordings.read(destination, first)
+            assertEquals(manifest, migrated.manifest)
+            assertNotEquals(recording.blocks.first().ciphertext, migrated.blocks.first().ciphertext)
+            assertEquals(recording.blocks.last(), migrated.blocks.last())
+            // Simulate packing between the first read and journal creation. The next poll must
+            // be free to use the new ciphertext, without waiting for cancellation from the hub.
+            assertThrows(IllegalStateException::class.java) {
+                SegmentDeleteSync(engine, destination.hub).prepare(decision, device, recording)
+            }
+            assertNull(engine.pending())
+            assertTrue(vault.segmentFences.value.isEmpty())
+            assertTrue(store.exists(a) && store.exists(b))
             val draft = vault.correctConversationLine(first, TranscriptLineCorrection(first, 1, "纸船"), "草稿")
             assertEquals(listOf(draft), vault.uploadBatch(destination).map { it.first })
             vault.applyReceipt(destination, listOf(draft), mapOf(0 to LINE_CORRECTION_CONFLICT))
@@ -185,7 +205,7 @@ class SegmentWireDeviceTest {
             assertTrue(vault.list("纸船").isEmpty())
             assertTrue(vault.get(fragments[0])!!.body.contains("竹篮"))
             assertTrue(vault.get(fragments[1])!!.body.contains("月亮"))
-            assertTrue(store.pcm(a).withIndex().all { (n, v) -> (v == 0f) == (n >= 464000) })
+            assertArrayEquals(FloatArray(source.size) { if (it < 464000) source[it] / 32768f else 0f }, store.pcm(a), 0f)
             assertTrue(store.pcm(b).withIndex().all { (n, v) -> (v == 0f) == (n < 48000) })
             timeline.apply(2, 2, JSONArray())
             channel().poll(true)

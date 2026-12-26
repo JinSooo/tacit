@@ -26,6 +26,10 @@
     <string name="nothing_to_free">现在没有可以清理的</string>
     <string name="timeline_cache">时间线缓存</string>
     <string name="timeline_cache_cleanup_hint">下次和电脑同步时会重新下载。</string>
+    <string name="precise_model">精细转写模型</string>
+    <string name="precise_cleanup_hint">下次使用精细转写时需重新下载。</string>
+    <string name="confirm_precise_cleanup">删除精细转写模型？</string>
+    <string name="confirm_precise_cleanup_message">可释放 %1$s，保留录音、文字和离线快速转写。下次使用精细转写时需下载约 1.88 GB。</string>
     <string name="device_filter">按设备筛选</string>
     <string name="all_devices">全部设备</string>
     <string name="device_other">其他设备</string>
@@ -307,6 +311,16 @@
     <string name="relay_status_off">未启用</string>
     <string name="removed">已移除</string>
     <string name="retention_days">保留天数</string>
+    <string name="audio_format">录音格式</string>
+    <string name="audio_format_packing">无损压缩。充电时分批处理旧录音。</string>
+    <string name="audio_format_restore">为旧版还原</string>
+    <string name="audio_format_title">为旧版还原录音和语音模型？</string>
+    <string name="audio_format_message">还原会占用更多空间，并暂停压缩。原声、文字和保留期不变。请等到显示「已还原」再回退。旧版可能需要重新同步时间线缓存。中断后可重试。</string>
+    <string name="audio_format_progress">正在检查 %1$d / %2$d</string>
+    <string name="audio_format_incomplete">尚未确认全部还原。请在录音、回听或处理结束后重试，暂勿回退。</string>
+    <string name="audio_format_space">空间不足。请腾出空间后重试，暂勿回退。</string>
+    <string name="audio_format_ready">已还原。新录音继续使用旧格式。</string>
+    <string name="audio_format_resume">恢复无损压缩</string>
     <string name="retention_hint">转写文字在原始音频清除后仍会保留。</string>
     <string name="retention_range">请输入 1 至 %1$d 天</string>
     <string name="retention_shorten_confirm">保存并删除</string>
@@ -376,7 +390,7 @@
     <string name="asr_fast">快速 · SenseVoice</string>
     <string name="asr_precise">精细 · Qwen3-ASR 0.6B</string>
     <string name="asr_download_title">下载精细转写模型？</string>
-    <string name="asr_download_text">首次下载约 1.88 GB。录音留在手机上，内存不足时自动使用快速转写。</string>
+    <string name="asr_download_text">需下载约 1.88 GB，模型会保留在手机上供离线使用。录音留在手机上，内存不足时自动使用快速转写。</string>
     <string name="asr_download">下载并使用</string>
     <string name="asr_verifying">正在校验精细模型</string>
     <string name="asr_connecting">正在连接精细模型下载源</string>
@@ -388,7 +402,7 @@
     <string name="asr_refine">重新转写</string>
     <string name="asr_refine_title">用精细模型重新转写？</string>
     <string name="asr_refine_text">只处理这台手机上仍有原声、未经手动修改的部分。只更新可读稿，原文和默认设置不变。</string>
-    <string name="asr_refine_size">首次使用需下载约 1.88 GB。</string>
+    <string name="asr_refine_size">本次需下载约 1.88 GB，结束后自动删除临时模型。</string>
     <string name="asr_start">开始转写</string>
     <string name="asr_running">正在重新转写…</string>
     <string name="asr_done">可读稿已更新</string>

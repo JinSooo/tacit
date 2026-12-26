@@ -29,7 +29,7 @@ class MusicTaggingProbe {
                 .map { it.getString("id") to (it.optBoolean("ignored") to it.optDouble("seconds")) } to
                 runtime.store.clips().filter { runtime.store.exists(it.getString("id")) }
         }
-        LocalSpeechEngine(dir!!).use { engine ->
+        LocalSpeechEngine(context, dir!!).use { engine ->
             speakers.forEachIndexed { rank, (id, info) ->
                 val buckets = IntArray(10); var tagged = 0; var songs = 0; val pairs = StringBuilder()
                 loop@ for (clip in clips) {
@@ -69,7 +69,7 @@ class MusicTaggingProbe {
         }
         var seconds = 0L; var kept = 0; var peak = 0L; var clips = 0
         val cpu0 = android.os.Process.getElapsedCpuTime(); val began = SystemClock.elapsedRealtime()
-        LocalSpeechEngine(dir!!).use { engine ->
+        LocalSpeechEngine(context, dir!!).use { engine ->
             for (id in ids) {
                 if (SystemClock.elapsedRealtime() - began > 150_000) break
                 val pcm = synchronized(runtime.lock) { runtime.store.pcm(id) }

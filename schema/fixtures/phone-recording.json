@@ -1,0 +1,33 @@
+{
+  "prompt": [
+    {"talks":1,"seconds":44.99,"ask":false},
+    {"talks":1,"seconds":45,"ask":true},
+    {"talks":2,"seconds":14.99,"ask":false},
+    {"talks":2,"seconds":15,"ask":true}
+  ],
+  "entry": [
+    {"seconds":19.99,"admit":false},
+    {"seconds":20,"admit":true}
+  ],
+  "grouping": [
+    {"gapMs":-1,"sameSession":true,"join":false},
+    {"gapMs":0,"sameSession":true,"join":true},
+    {"gapMs":600000,"sameSession":true,"join":true},
+    {"gapMs":600001,"sameSession":true,"join":false},
+    {"gapMs":1,"sameSession":false,"join":false}
+  ],
+  "expirationWarnings": [
+    {"days":7, "ageMs":518400000, "warn":false},
+    {"days":7, "ageMs":518400001, "warn":true},
+    {"days":7, "ageMs":604800000, "warn":true},
+    {"days":7, "ageMs":604800001, "warn":false},
+    {"days":1, "ageMs":64800000, "warn":false},
+    {"days":1, "ageMs":64800001, "warn":true},
+    {"days":0, "ageMs":64800001, "warn":false}
+  ],
+  "retention": [
+    {"ageMs":604800000,"days":7,"remove":false},
+    {"ageMs":604800001,"days":7,"remove":true},
+    {"ageMs":604800001,"days":0,"remove":false}
+  ]
+}

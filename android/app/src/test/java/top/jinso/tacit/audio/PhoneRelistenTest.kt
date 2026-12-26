@@ -1,6 +1,7 @@
 package top.jinso.tacit.audio
 
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -13,6 +14,55 @@ import java.io.File
 import java.io.IOException
 
 class PhoneRelistenTest {
+    private fun transcript(id: String, scene: String, end: Long, tagged: Boolean = true) =
+        JSONObject().put("recordId", id).put("conversationId", scene).put("end", end)
+            .put("utterances", JSONArray().put(JSONObject().apply { if (tagged) put("language", "zh") }))
+
+    @Test fun aSettledLibraryNeverEnumeratesRecordingsOrLoadsTranscriptsTwice() {
+        val disk = UntranscribedConversationTest.FakeAudioStore()
+        var reads = 0
+        val ledger = AudioLedger(object : AudioStore by disk {
+            override fun transcripts() = disk.transcripts().also { reads++ }
+            override fun clips(): List<JSONObject> = error("No pending conversations")
+        })
+        disk.addTranscript(transcript("legacy", "before", 0, tagged = false))
+        assertTrue(ledger.pendingRelistenScenes { error("No tagged rows") }.isEmpty())
+        repeat(7000) { disk.addTranscript(transcript("root-$it", "scene-$it", it.toLong())) }
+        val scenes = ledger.pendingRelistenScenes {
+            assertEquals(7000, it.size)
+            emptySet()
+        }
+        assertTrue(scenes.isEmpty())
+        assertEquals(2, reads)
+    }
+
+    @Test fun pendingScenesKeepTheirWholeContextOrderAndWaitForTheLastSpokenSample() {
+        val disk = UntranscribedConversationTest.FakeAudioStore()
+        val older = transcript("legacy", "one", 1_000, tagged = false)
+        val current = transcript("pending", "one", 2_000)
+        val context = transcript("already-done", "one", 3_000)
+        val other = transcript("other", "two", 6_000)
+        val busy = transcript("processing", "three", 4_000)
+        val unassigned = transcript("no-scene", "", 7_000)
+        listOf(older, other, busy, current, context, unassigned).forEach(disk::addTranscript)
+        val tail = JSONObject().put("conversation", "one").put("start", 3_000).put("analyzed", true)
+            .put("utterances", JSONArray().put(JSONObject().put("start", 0).put("length", SAMPLE_RATE)
+                .put("done", true)))
+        val working = JSONObject().put("conversation", "three").put("analyzed", false)
+        var scans = 0
+        val ledger = AudioLedger(object : AudioStore by disk {
+            override fun clips() = listOf(tail, working).also { scans++ }
+        })
+        val scenes = ledger.pendingRelistenScenes { it.toSet() - "already-done" }
+        assertEquals(1, scans)
+        assertEquals(listOf(
+            RelistenScene(setOf("pending"), listOf(older, current, context), 4_000 + AudioPolicy.CONVERSATION_GAP_MS),
+            RelistenScene(setOf("other"), listOf(other), 6_000 + AudioPolicy.CONVERSATION_GAP_MS),
+        ), scenes)
+        tail.getJSONArray("utterances").getJSONObject(0).put("done", false)
+        assertEquals(listOf(scenes.last()), ledger.pendingRelistenScenes { it.toSet() - "already-done" })
+    }
+
     private val root = Ids.next()
     private val body = "[10:00:00] 我：温室的记录表放在桌上。\n[10:00:10] 对方 1：あお\n[10:00:11] 我：明早再浇水。"
     private val lines = listOf(

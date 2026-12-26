@@ -1,4 +1,10 @@
 {
+  "preciseWeights": [
+    {"bytes": 1876091704, "accepted": true},
+    {"bytes": 1564926776, "accepted": true},
+    {"bytes": 1564926775, "accepted": false},
+    {"bytes": 0, "accepted": false}
+  ],
   "choices": [
     {"quality": null, "cloud": false, "mac": "fast", "android": "fast"},
     {"quality": "fast", "cloud": false, "mac": "fast", "android": "fast"},

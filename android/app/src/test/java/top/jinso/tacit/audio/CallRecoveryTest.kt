@@ -143,6 +143,21 @@ class CallRecoveryTest {
         noLaunch()
     }
 
+    @Test fun retryAfterConnectionFailureKeepsTheOriginalScope() = onPhone {
+        results.addAll(List(3) { TrialStage.ConnectionFailed })
+        pending.value = selection
+        wifi.value = true
+        recovery.recorder(owner)
+        await(CallRestore.Connection)
+        repeat(3) { assertEquals(owner to listOf(voice), launches.receive()) }
+        assertSame(selection, pending.value)
+        noLaunch()
+        recovery.onResume()
+        live()
+        assertEquals(owner to listOf(voice), launches.receive())
+        noLaunch()
+    }
+
     @Test fun lostPairingWaitsForUserActionWithoutRepeatedBackgroundAttempts() = onPhone {
         results.add(TrialStage.PairFailed)
         pending.value = selection

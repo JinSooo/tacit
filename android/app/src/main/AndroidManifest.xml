@@ -47,7 +47,7 @@
         <receiver android:name=".audio.PairingReply" android:exported="false" />
         <provider
             android:name=".audio.CallTrialProvider"
-            android:authorities="top.jinso.tacit.calltrial"
+            android:authorities="${applicationId}.calltrial"
             android:exported="true"
             android:permission="android.permission.DUMP" />
         <!-- Expose the vendor DSP transport to the QNN backend on supported devices. -->

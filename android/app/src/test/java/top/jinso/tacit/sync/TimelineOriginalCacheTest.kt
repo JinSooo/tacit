@@ -65,6 +65,27 @@ class TimelineOriginalCacheTest {
         assertTrue(withdrawn.isEmpty())
     }
 
+    @Test fun dispersedLongPhraseHitsShareKeyWindowsButRecheckVisibilityEveryBodyBatch() = runBlocking {
+        val phrase = "蓝色风铃"
+        val size = OriginalSearch.window(phrase) + 103
+        val rows = (1..size).map { original("key-" + it.toString().padStart(5, '0')).copy(
+            body = if (it == 1) phrase else "蓝色风向标和银色风铃") }
+        val ids = rows.mapTo(linkedSetOf()) { it.id }
+        addDay(rows.first().id)
+        originals.replace(owner, ids, rows, shared = true)
+        var reads = 0
+        originals.beforeRead = { reads++ }
+        val result = cache.searchOriginals(owner, phrase, emptySet()) { it.body.takeIf { text -> phrase in text } }
+        assertEquals(mapOf(rows.first().id to phrase), result)
+        assertEquals(2, originals.candidateReads)
+        assertEquals((size + TIMELINE_ORIGINAL_BATCH - 1) / TIMELINE_ORIGINAL_BATCH, reads)
+        val interrupted = cache.searchOriginals(owner, phrase, emptySet(), more = {
+            cache.withdrawRecords(setOf(rows.first().id))
+            true
+        }) { it.body }
+        assertTrue(interrupted.isEmpty())
+    }
+
     @Test fun originalSearchFollowsTheCurrentPermissionAndStopsAtAWithdrawal() = runBlocking {
         val second = first.copy(id = "second")
         addDay(first.id, second.id)
@@ -426,11 +447,14 @@ internal class TestOriginalDisk : TimelineOriginalDisk {
         beforeRead()
         return ids.mapNotNull { records[owner to it] }
     }
-    override fun candidates(owner: String, phrase: String, after: OriginalCursor?): List<OriginalCursor> =
-        records.filterKeys { it.first == owner }.values.map { OriginalCursor(it.retentionTime().toEpochMilli(), it.id) }
+    var candidateReads = 0
+    override fun candidates(owner: String, phrase: String, after: OriginalCursor?): List<OriginalCursor> {
+        candidateReads++
+        return records.filterKeys { it.first == owner }.values.map { OriginalCursor(it.retentionTime().toEpochMilli(), it.id) }
             .sortedWith(compareByDescending<OriginalCursor> { it.until }.thenByDescending { it.id })
             .filter { after == null || it.until < after.until || it.until == after.until && it.id < after.id }
-            .take(TIMELINE_ORIGINAL_BATCH + 1)
+            .take(OriginalSearch.window(phrase) + 1)
+    }
     override fun present(owner: String, ids: Set<String>) = ids.filterTo(mutableSetOf()) { (owner to it) in records }
     private val scans = mutableMapOf<String, TextScan>()
     private val history = mutableMapOf<Pair<String, String>, Boolean>()

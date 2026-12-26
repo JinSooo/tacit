@@ -183,13 +183,13 @@ internal class AudioLedger(private val store: AudioStore) {
 
     /**
      * Migrates legacy indexes conservatively; legacy VAD counts never qualify as conversation counts.
-     * Persists the head and the clips and voices it changed, plus [clips] and [speakers] the caller changed.
+     * Reconcile the whole index once at the start of a drain. Later analysis commits just its new rows.
      * Writes nothing when nothing changed.
      */
-    fun prepare(clips: Collection<JSONObject> = emptyList(), speakers: Collection<JSONObject> = emptyList()): Boolean {
+    fun prepare(): Boolean {
         var changed = false
-        val changedClips = clips.toMutableSet()
-        val changedSpeakers = speakers.toMutableSet()
+        val changedClips = mutableSetOf<JSONObject>()
+        val changedSpeakers = mutableSetOf<JSONObject>()
         val observed = mutableMapOf<String, MutableSet<String>>()
         val published = store.transcripts().mapTo(mutableSetOf()) { it.getString("recordId") }
         val retained = store.clips()
@@ -235,8 +235,20 @@ internal class AudioLedger(private val store: AudioStore) {
                 changed = true
             }
         }
-        if (changed || changedClips.isNotEmpty() || changedSpeakers.isNotEmpty()) store.commit(changedClips, changedSpeakers)
+        if (changed) store.commit(changedClips, changedSpeakers)
         return changed
+    }
+
+    /** Called under the audio lock after assigning every span of one new block. A continuation
+     * already has a conversation and an empty tail must not create one or count as a new voice. */
+    fun saveAnalysis(clip: JSONObject, voices: Set<JSONObject>) {
+        val attached = if (voices.isNotEmpty() && clip.optString("conversation").isEmpty()) attach(clip) else null
+        for (speaker in voices) {
+            val id = clip.getString("conversation")
+            val ids = speaker.optJSONArray("conversations") ?: JSONArray().also { speaker.put("conversations", it) }
+            if ((0 until ids.length()).none { ids.getString(it) == id }) ids.put(id)
+        }
+        store.saveAnalysis(clip, voices, attached)
     }
 
     fun attach(clip: JSONObject): JSONObject {
@@ -666,6 +678,43 @@ internal class AudioLedger(private val store: AudioStore) {
         val clip = clips[target.clipId] ?: return null
         return retainedTranscriptAudio(clip, row, days, System.currentTimeMillis(), store::exists, hasLocalRecord, clips::get)
             .get(target.utterance)?.takeIf { it.audio == target }
+    }
+
+    /** Check the text queue before touching any audio. Keep the whole conversation as language
+     * context, but only the unsettled roots can be rewritten. Caller holds the audio lock. */
+    fun pendingRelistenScenes(unsettled: (Collection<String>) -> Set<String>): List<RelistenScene> {
+        val rows = store.transcripts()
+        val indexed = rows.mapNotNull { row ->
+            val utterances = row.getJSONArray("utterances")
+            if ((0 until utterances.length()).any { utterances.getJSONObject(it).has("language") })
+                row.getString("recordId") else null
+        }
+        if (indexed.isEmpty()) return emptyList()
+        val pending = unsettled(indexed)
+        if (pending.isEmpty()) return emptyList()
+        val roots = HashMap<String, MutableSet<String>>()
+        for (row in rows) {
+            val root = row.getString("recordId")
+            if (root !in pending) continue
+            val id = row.getString("conversationId")
+            if (id.isNotEmpty()) roots.getOrPut(id) { HashSet() }.add(root)
+        }
+        if (roots.isEmpty()) return emptyList()
+        val clipEnds = HashMap<String, Long>()
+        for (clip in store.clips()) {
+            val id = clip.optString("conversation")
+            if (id !in roots) continue
+            if (microphoneClip(clip) && clip.canAttemptAudio() &&
+                (!clip.getBoolean("analyzed") || utterances(clip).any { !it.optBoolean("done") })) {
+                roots.remove(id)
+            } else clipEnds.merge(id, end(clip), ::maxOf)
+        }
+        if (roots.isEmpty()) return emptyList()
+        return rows.asSequence().filter { it.getString("conversationId") in roots }
+            .groupBy { it.getString("conversationId") }.map { (id, members) ->
+                val last = maxOf(clipEnds[id] ?: Long.MIN_VALUE, members.maxOf { it.getLong("end") })
+                RelistenScene(roots.getValue(id), members, last + AudioPolicy.CONVERSATION_GAP_MS)
+            }
     }
 
     /** When each conversation was last heard, without building the full conversation list. */

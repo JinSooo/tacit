@@ -48,6 +48,10 @@ class PairingNoticeDeviceTest {
             val old = previous.build().actions.single().actionIntent
             val request = current.build()
             val action = request.actions.single()
+            assertNotNull("Tapping a notice without inline reply must lead back to pairing", request.contentIntent)
+            assertTrue(request.contentIntent.isImmutable)
+            assertTrue(request.contentIntent.isActivity)
+            assertEquals(Notification.Action.SEMANTIC_ACTION_REPLY, action.semanticAction)
             assertEquals(Notification.VISIBILITY_SECRET, request.visibility)
             assertTrue(request.flags and Notification.FLAG_LOCAL_ONLY != 0)
             assertEquals(CODE_TIMEOUT, request.timeoutAfter)
@@ -73,6 +77,30 @@ class PairingNoticeDeviceTest {
             window.cancel()
             previous.dismiss()
             current.dismiss()
+        }
+    }
+
+    @Test fun aSplitScreenRequestCancelsBothSystemActionsAndRejectsLateReplies() {
+        if (Build.HARDWARE != "ranchu" || Build.VERSION.SDK_INT < 34) return
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val window = PhoneTrial.window
+        val notice = PairingNotice(app)
+        try {
+            val request = notice.build()
+            val review = Intent(REVIEW_PAIRING)
+            val pending = checkNotNull(window.begin(null, replyId = notice.id, close = notice::dismiss))
+            assertTrue(CallTrial.opensRecovery(review))
+            assertEquals(TrialStage.EnterCode, window.state.value)
+            window.switchToManualPairing()
+            assertThrows(PendingIntent.CanceledException::class.java) { request.actions.single().actionIntent.send() }
+            assertThrows(PendingIntent.CanceledException::class.java) { request.deleteIntent.send() }
+            assertFalse(window.finish(pending, TrialStage.PairFailed))
+            assertEquals(TrialStage.ManualPair, window.state.value)
+            window.dismissPairingResult(TrialStage.ManualPair)
+            assertFalse(CallTrial.opensRecovery(review))
+        } finally {
+            window.cancel()
+            notice.dismiss()
         }
     }
 

@@ -1,6 +1,8 @@
 package top.jinso.tacit.ui
 
+import java.io.File
 import java.time.LocalDate
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.audio.AudioConversation
@@ -17,6 +19,16 @@ class AudioExpirationTest {
     private val day = 86_400_000L
     private val midnight = date.toEpochDay() * day
     private val strings = TestStrings(AppLang.ZH)
+
+    @Test fun pendingAudioMatchesTheSharedPhoneWarningWindow() {
+        val cases = JSONObject(File("../../schema/fixtures/phone-recording.json").readText())
+            .getJSONArray("expirationWarnings")
+        for (i in 0 until cases.length()) {
+            val row = cases.getJSONObject(i)
+            val warning = audioExpirations(emptyMap(), midnight, row.getInt("days"), midnight + row.getLong("ageMs"))
+            assertEquals(row.getBoolean("warn"), warning.first != null)
+        }
+    }
 
     private fun row(id: String, state: State, start: Long, heard: Long = 0L): AudioConversationRow {
         val scene = AudioConversation(id, start, start + 23_000, listOf(id), emptyList(),

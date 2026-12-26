@@ -6,6 +6,7 @@ API class shipped in the APK. Compose's synthetic static $stable is irrelevant.
 """
 import io
 import struct
+import sys
 import zipfile
 
 PREFIX = "Lcom/k2fsa/sherpa/onnx/"
@@ -127,7 +128,10 @@ def apk_declarations(path):
 
 
 def check_api(classes, apk):
-    expected, actual = apk_declarations(apk), jar_declarations(classes)
+    return check_declarations(apk_declarations(apk), jar_declarations(classes))
+
+
+def check_declarations(expected, actual):
     differences = []
     for name, wanted in expected.items():
         # APK-specific demo classes are outside the API package and never enter this comparison.
@@ -140,3 +144,14 @@ def check_api(classes, apk):
     if differences:
         raise ValueError("Sherpa JNI/API ABI mismatch:\n" + "\n".join(differences))
     return len(expected)
+
+
+if __name__ == "__main__":
+    # At release time check in the other direction. Every class in our verified
+    # AAR must survive R8. D8 may add resource or synthetic lambda classes.
+    with zipfile.ZipFile(sys.argv[1]) as aar:
+        expected = jar_declarations(aar.read("classes.jar"))
+    if not expected:
+        raise ValueError("Empty Sherpa JNI API")
+    count = check_declarations(expected, apk_declarations(sys.argv[2]))
+    print(f"Verified {count} Sherpa JNI classes in the release APK")

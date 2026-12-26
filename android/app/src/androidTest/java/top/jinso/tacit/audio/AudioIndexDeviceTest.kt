@@ -124,6 +124,41 @@ class AudioIndexDeviceTest {
         assertThrows(Exception::class.java) { SqlCipherAudioIndex.open(file, ByteArray(32) { 1 }).read() }
     }
 
+    @Test fun aFailedAnalysisCommitRollsBackTheVoiceAndClipAndCanRetryWithoutRestarting() = isolated { dir ->
+        lateinit var live: SqlCipherAudioIndex
+        val original = EncryptedAudioStore(dir, ::openAudioKeystoreKey, openIndex = { file, key, building ->
+            SqlCipherAudioIndex.open(file, key, rollbackJournal = building).also { if (!building) live = it }
+        })
+        val id = original.add(ShortArray(SAMPLE_RATE) { 42 }, System.currentTimeMillis() - 30_000)
+        val speech = object : SpeechEngine {
+            override fun segments(pcm: FloatArray) = listOf(VoiceSegment(0, pcm.copyOf(), floatArrayOf(1f, 0f)))
+            override fun transcribe(samples: FloatArray): String = error("No voice has been approved")
+        }
+        fun drain() = AudioProcessor(original, Any(), speech).drain({ true }) { error("Unexpected publication") }
+        try {
+            // Clip and speaker have both been written when SQLite reaches the new conversation.
+            live.db.execSQL("""CREATE TRIGGER reject_analysis BEFORE INSERT ON conversations
+                BEGIN SELECT RAISE(ABORT, 'synthetic analysis failure'); END""")
+            val failure = assertThrows(Exception::class.java) { drain() }
+            assertTrue(failure.toString(), failure.toString().contains("synthetic analysis failure"))
+            live.db.execSQL("DROP TRIGGER reject_analysis")
+            assertFalse(checkNotNull(original.clip(id)).getBoolean("analyzed"))
+            assertTrue(original.speakers().isEmpty())
+            assertTrue(original.conversations().isEmpty())
+            assertTrue(original.exists(id))
+            drain()
+        } finally { live.close() }
+        val reopened = store(dir)
+        val clip = checkNotNull(reopened.clip(id))
+        assertTrue(clip.getBoolean("analyzed"))
+        val room = reopened.conversations().single().getString("id")
+        assertEquals(room, clip.getString("conversation"))
+        val speaker = reopened.speakers().single()
+        assertEquals(1, speaker.getInt("segments"))
+        assertEquals(room, speaker.getJSONArray("conversations").getString(0))
+        assertFalse(AudioLedger(reopened).prepare())
+    }
+
     @Test fun aFailedParticipantWriteRollsBackTheWholePublicationAndRetryUsesPreparedText() =
         retryAfterPublicationFailure(restart = true)
 

@@ -14,6 +14,7 @@ internal fun relistenMemoryAvailable(lowMemory: Boolean, bytes: Long) =
 
 internal data class SpeechRecognition(val text: String, val language: String? = null)
 internal data class RelistenCandidate(val root: String, val lineIndex: Int, val segment: ConversationLanguage.Segment)
+internal data class RelistenScene(val roots: Set<String>, val rows: List<JSONObject>, val closedAt: Long)
 internal interface RelistenDecoder : AutoCloseable {
     fun decode(samples: FloatArray): SpeechRecognition
 }

@@ -31,7 +31,7 @@ internal enum class CallSetup {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun CallSetupSheet(
     step: CallSetup, stage: TrialStage, busy: Boolean, onDismiss: () -> Unit, onGuide: () -> Unit,
-    onSettings: () -> Unit, onNotifications: () -> Unit, onCode: () -> Unit, onPair: (Int, String) -> Unit,
+    onSettings: (split: Boolean) -> Unit, onNotifications: () -> Unit, onCode: () -> Unit, onPair: (Int?, String) -> Unit,
     onRetry: (Int?) -> Unit, changeStep: (CallSetup) -> Unit, onWifi: () -> Unit,
 ) {
     val strings = uiStrings()
@@ -93,7 +93,10 @@ internal enum class CallSetup {
                         SetupStep(2, R.string.trial_code_title, R.string.trial_pair_hint)
                         SetupStep(3, R.string.trial_return_title, R.string.trial_return_step)
                         Caption(strings.text(R.string.trial_access))
-                        PrimaryButton(strings.text(R.string.trial_pair_by_notice), onCode, modifier = Modifier.fillMaxWidth())
+                        PrimaryButton(strings.text(R.string.trial_pair_by_notice), onCode, enabled = !busy,
+                            modifier = Modifier.fillMaxWidth())
+                        TextAction(strings.text(R.string.trial_split_pair), { changeStep(CallSetup.ManualPair) },
+                            color = tacitColors.accent)
                     }
                     CallSetup.Paired -> {
                         Text(strings.text(R.string.trial_paired_hint))
@@ -103,7 +106,8 @@ internal enum class CallSetup {
                     CallSetup.Connect -> {
                         SetupStep(1, R.string.trial_wifi_title, R.string.trial_wifi_step)
                         SetupStep(2, R.string.trial_return_title, R.string.trial_reconnect_step)
-                        PrimaryButton(strings.text(R.string.trial_developer_options), onSettings,
+                        if (stage == TrialStage.ConnectionFailed) Caption(strings.text(R.string.trial_check_pairing))
+                        PrimaryButton(strings.text(R.string.trial_developer_options), { onSettings(false) },
                             modifier = Modifier.fillMaxWidth())
                         TextAction(strings.text(R.string.trial_retry_enable), { if (!busy) onRetry(null) })
                     }
@@ -113,8 +117,15 @@ internal enum class CallSetup {
                         Caption(strings.text(R.string.trial_mute_hint))
                         PrimaryButton(strings.text(R.string.trial_done), onDismiss, modifier = Modifier.fillMaxWidth())
                     }
-                    CallSetup.ManualPair, CallSetup.ManualConnect ->
-                        ManualEntry(step == CallSetup.ManualPair, busy, onPair, onRetry)
+                    CallSetup.ManualPair, CallSetup.ManualConnect -> {
+                        val pairing = step == CallSetup.ManualPair
+                        if (pairing) {
+                            Text(strings.text(R.string.trial_manual_hint))
+                            TextAction(strings.text(R.string.trial_open_split), { onSettings(true) },
+                                color = tacitColors.accent)
+                        }
+                        ManualEntry(pairing, stage == TrialStage.PairPortNeeded, busy, onPair, onRetry)
+                    }
                     CallSetup.Notifications -> {
                         Text(strings.text(R.string.trial_need_notification))
                         PrimaryButton(strings.text(R.string.go_to_system_settings), onNotifications,
@@ -161,19 +172,23 @@ internal enum class CallSetup {
     }
 }
 
-@Composable private fun ManualEntry(pairing: Boolean, busy: Boolean, onPair: (Int, String) -> Unit, onRetry: (Int?) -> Unit) {
+@Composable private fun ManualEntry(pairing: Boolean, needsPairPort: Boolean, busy: Boolean,
+    onPair: (Int?, String) -> Unit, onRetry: (Int?) -> Unit) {
     val strings = uiStrings()
     // Never put the port or the six digits in saved instance state.
     var port by remember(pairing) { mutableStateOf("") }
     var digits by remember(pairing) { mutableStateOf("") }
     val number = port.toIntOrNull()?.takeIf { it in 1024..65535 }
-    Text(strings.text(if (pairing) R.string.trial_manual_hint else R.string.trial_port_needed))
-    NumberField(strings.text(if (pairing) R.string.trial_pair_port else R.string.trial_connect_port),
-        port, 5, false) { port = it }
+    if (!pairing || needsPairPort) {
+        Text(strings.text(if (pairing) R.string.trial_manual_port_hint else R.string.trial_port_needed))
+        NumberField(strings.text(if (pairing) R.string.trial_pair_port else R.string.trial_connect_port),
+            port, 5, false) { port = it }
+    }
     if (pairing) NumberField(strings.text(R.string.trial_code), digits, 6, true) { digits = it }
     PrimaryButton(strings.text(if (pairing) R.string.trial_pair else R.string.retry),
-        onClick = { if (pairing) onPair(checkNotNull(number), digits) else onRetry(number) },
-        enabled = !busy && if (pairing) number != null && digits.length == 6 else port.isEmpty() || number != null,
+        onClick = { if (pairing) onPair(number, digits) else onRetry(number) },
+        enabled = !busy && if (pairing) (!needsPairPort || number != null) && digits.length == 6
+            else port.isEmpty() || number != null,
         modifier = Modifier.fillMaxWidth())
 }
 

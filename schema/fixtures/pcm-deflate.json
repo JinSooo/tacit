@@ -1,0 +1,21 @@
+{
+  "samples": [
+    0,
+    -32768,
+    32767,
+    -1,
+    0,
+    1,
+    -1,
+    1024,
+    -1000,
+    255,
+    256,
+    32500,
+    -32768,
+    0,
+    17
+  ],
+  "repeat": 247,
+  "deflateV1": "8hwAAO3UIQ6AQBADwG5yEoPjsyT3WyQGgWL5xMmRtU07Safqq+OqZ8t+i9owBl9AAQlJSEISkpCEJCQhCZdKmNkz6fGOnDXTojaMwRdQQEISkpCEJCQhCUlIwqUS/g=="
+}

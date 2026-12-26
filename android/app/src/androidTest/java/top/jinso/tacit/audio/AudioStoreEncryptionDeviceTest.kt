@@ -56,6 +56,21 @@ class AudioStoreEncryptionDeviceTest {
         assertTrue(File(dir, "data-key.wrap").isFile)
     }
 
+    @Test fun packedRecordingReopensForBackupAndRejectsCodecDowngrade() = isolated { context, dir ->
+        val samples = ShortArray(SAMPLE_RATE * 30) { (it % 701 - 350).toShort() }
+        val id = EncryptedAudioStore(context).add(samples, System.currentTimeMillis())
+        val file = File(dir, "$id.pcm.enc")
+        val reopened = EncryptedAudioStore(context)
+        assertEquals(PackedPcm.FLAC, reopened.versionOf(file.name))
+        assertTrue(file.length() < samples.size * 2 / 10)
+        val expected = java.nio.ByteBuffer.allocate(samples.size * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        expected.asShortBuffer().put(samples)
+        assertArrayEquals(expected.array(), reopened.backupPcm(id, samples.size))
+        assertArrayEquals(FloatArray(samples.size) { samples[it] / 32768f }, reopened.pcm(id), 0f)
+        file.writeBytes(file.readBytes().apply { this[0] = 2 })
+        assertThrows(CorruptAudioFile::class.java) { reopened.pcm(id) }
+    }
+
     @Test fun deletingAPeriodRemovesItsAudioTextAndVoicesForGood() = isolated { context, dir ->
         val now = System.currentTimeMillis()
         val store = EncryptedAudioStore(context)

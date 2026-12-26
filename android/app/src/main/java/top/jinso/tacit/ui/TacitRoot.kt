@@ -2,9 +2,11 @@ package top.jinso.tacit.ui
 
 import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.R
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 
 import android.view.ViewTreeObserver
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
@@ -24,6 +26,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.withResumed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -31,6 +34,8 @@ import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.audio.AudioRuntime
+import top.jinso.tacit.audio.shouldResumeRecording
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.liveDestination
@@ -166,6 +171,19 @@ internal fun TacitRoot(
             throw error
         } catch (_: Exception) {
             locked = true
+        }
+    }
+    // A notification, task restore or permission round trip can resume directly in Settings.
+    // Only the unlocked, resumed activity may restart an already requested recording.
+    if (vault != null && !locked && activity is ComponentActivity) {
+        val cleared by AudioRuntime.completedClears.collectAsState()
+        LaunchedEffect(activity, resumed, cleared) {
+            val audio = AudioController(app)
+            // The clear worker and the old microphone thread can finish in either order.
+            if (cleared > 0 && AudioRuntime.stopping()) audio.changes.first { !AudioRuntime.stopping() }
+            activity.lifecycle.withResumed {
+                if (shouldResumeRecording(activity)) runCatching { audio.resume(activity) }
+            }
         }
     }
     LaunchedEffect(vault) { vault?.segmentWithdrawals?.collect { reading.withdrawSegment(it) } }

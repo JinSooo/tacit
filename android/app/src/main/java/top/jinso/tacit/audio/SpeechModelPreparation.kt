@@ -64,9 +64,9 @@ internal class SpeechModelPreparation(private val worker: Executor) {
     /** A single recording and a change of default share the files, never the effect of finishing. */
     fun preparePrecise(
         roots: Set<String>?,
-        prepare: (ModelDownloadCancellation, (Long) -> Unit) -> Unit,
+        prepare: (ModelDownloadCancellation, (Long) -> Unit) -> PreparedPreciseModel,
         select: () -> Unit,
-        refine: (Set<String>) -> Int,
+        refine: (Set<String>, PreparedPreciseModel) -> Int,
     ) {
         require(roots == null || roots.isNotEmpty())
         val target = if (roots == null) SpeechModelTarget.Precise else SpeechModelTarget.Recording(roots.toSet())
@@ -76,17 +76,18 @@ internal class SpeechModelPreparation(private val worker: Executor) {
             prepare(token) { bytes ->
                 val label = if (bytes == 0L) R.string.model_connecting_download else R.string.asr_downloading
                 update(SpeechPreparationPhase.DOWNLOADING, bytes, UiMessage(label))
-            }
-            val label = if (roots == null) R.string.asr_preparing else R.string.asr_running
-            update(SpeechPreparationPhase.APPLYING, LocalTranscription.bytes, UiMessage(label))
-            token.check() // Also covers the cached path, which skips the atomic file commit.
-            if (target is SpeechModelTarget.Recording) {
-                val count = refine(target.roots)
-                if (count == 0) throw SpeechModelProblem(R.string.asr_failed)
-                UiMessage(if (count == target.roots.size) R.string.asr_done else R.string.asr_partial)
-            } else {
-                select()
-                null
+            }.use { model ->
+                val label = if (roots == null) R.string.asr_preparing else R.string.asr_running
+                update(SpeechPreparationPhase.APPLYING, LocalTranscription.bytes, UiMessage(label))
+                token.check() // Also covers the cached path, which skips the atomic file commit.
+                if (target is SpeechModelTarget.Recording) {
+                    val count = refine(target.roots, model)
+                    if (count == 0) throw SpeechModelProblem(R.string.asr_failed)
+                    UiMessage(if (count == target.roots.size) R.string.asr_done else R.string.asr_partial)
+                } else {
+                    select()
+                    null
+                }
             }
         }, worker).whenComplete { result, error -> finish(error, result) }
     }

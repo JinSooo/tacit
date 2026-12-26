@@ -40,7 +40,7 @@ class QnnDeviceTest {
         assumeTrue("Stage the approved CPU models first",cpu!=null)
         val pcm=fixture(context.filesDir)
         val states=mutableListOf<String>()
-        AcceleratedSpeechEngine(LocalSpeechEngine(cpu!!),context,File(context.noBackupFilesDir,"qnn-models/not-installed")){states+=it}.use { engine ->
+        AcceleratedSpeechEngine(LocalSpeechEngine(context, cpu!!),context,File(context.noBackupFilesDir,"qnn-models/not-installed")){states+=it}.use { engine ->
             assertEquals(listOf("使用 CPU"),states)
             val text=engine.transcribe(pcm)
             assertTrue(text.contains("本地")||text.contains("记录"))
@@ -79,7 +79,7 @@ class QnnDeviceTest {
         val pcm=fixture(context.filesDir)
         val states=mutableListOf<String>()
         try {
-            AcceleratedSpeechEngine(LocalSpeechEngine(cpu!!),context,model){states+=it}.use { engine ->
+            AcceleratedSpeechEngine(LocalSpeechEngine(context, cpu!!),context,model){states+=it}.use { engine ->
                 assertFalse("NPU must stay unloaded while the app only analyzes voices",states.contains("NPU 加速已启用"))
                 assertTrue(engine.segments(pcm).isNotEmpty())
                 assertFalse(states.contains("NPU 加速已启用"))

@@ -9,6 +9,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import java.security.KeyStore
+import java.security.MessageDigest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -21,7 +23,8 @@ import top.jinso.tacit.i18n.AppLocale
 
 /**
  * Select the three methods by name, in order, with verify-device.py on an empty Android 14+
- * emulator. Each install -r stops the previous process. No real pairing or supported apps.
+ * emulator. Each install -r stops the previous process. A disposable Android Keystore
+ * identity exercises the production key path, without authorizing a real pairing or any app.
  */
 class CallRecoveryUpgradeProbe {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -29,6 +32,16 @@ class CallRecoveryUpgradeProbe {
     private val prefs = app.getSharedPreferences("local_call_trial", Context.MODE_PRIVATE)
     private val source = CallApp("test.conference", 10091, "Conference", 37)
     private val alerts get() = checkNotNull(CallTrial.reminder)
+    private val alias = "tacit.test.call.upgrade"
+
+    private fun fingerprint(identity: TrialIdentity) = MessageDigest.getInstance("SHA-256")
+        .digest(identity.certificate.encoded).joinToString("") { "%02x".format(it) }
+
+    private fun checkIdentity() {
+        val recovered = checkNotNull(TrialIdentity.load(alias))
+        check(fingerprint(recovered) == prefs.getString("probeIdentity", null))
+        recovered.tlsSignature() // The private key is still usable, not just the public certificate.
+    }
 
     private fun selected(method: String): Boolean {
         if (InstrumentationRegistry.getArguments().getString("class") != "${javaClass.name}#$method") return false
@@ -46,7 +59,9 @@ class CallRecoveryUpgradeProbe {
                 instrumentation.uiAutomation.grantRuntimePermission(app.packageName, permission)
             }
         }
-        check(prefs.edit().putBoolean("paired", true).commit())
+        check(TrialIdentity.load(alias) == null && !prefs.contains("probeIdentity"))
+        val identity = TrialIdentity.forPairing(alias)
+        check(prefs.edit().putString("probeIdentity", fingerprint(identity)).putBoolean("paired", true).commit())
         val owner = Any()
         val window = PhoneTrial.window
         val attempt = checkNotNull(window.begin(owner, apps = listOf(source)) {})
@@ -61,6 +76,7 @@ class CallRecoveryUpgradeProbe {
 
     @Test fun openingAfterReplacementRestoresTheRecorderAndChecksTheOriginalApps() {
         if (!selected("openingAfterReplacementRestoresTheRecorderAndChecksTheOriginalApps")) return
+        checkIdentity()
         check(PhoneTrial.paired(app) && app.prefs.audioCaptureWanted)
         val offline = !localWifiConnected(app)
         val manager = app.getSystemService(NotificationManager::class.java)
@@ -91,7 +107,6 @@ class CallRecoveryUpgradeProbe {
         } finally {
             AudioController(app).stop()
             app.prefs.setEnabled(AUDIO_SOURCE, false)
-            check(prefs.edit().remove("paired").commit())
         }
     }
 
@@ -106,10 +121,15 @@ class CallRecoveryUpgradeProbe {
 
     @Test fun aSecondReplacementDoesNotUndoTheExplicitStop() {
         if (!selected("aSecondReplacementDoesNotUndoTheExplicitStop")) return
+        checkIdentity()
+        assertTrue(PhoneTrial.paired(app))
         assertNull(alerts.waiting.value)
         assertFalse(alerts.needed.value)
         assertNull(alerts.recovery.value)
         assertEquals(TrialStage.Idle, PhoneTrial.window.state.value)
         assertFalse(app.prefs.audioCaptureWanted)
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(alias) }
+        check(prefs.edit().remove("probeIdentity").remove("paired").commit())
+        check(TrialIdentity.load(alias) == null)
     }
 }

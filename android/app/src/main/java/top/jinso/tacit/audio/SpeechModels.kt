@@ -22,7 +22,7 @@ internal class SpeechModels(private val context: Context) {
     @Synchronized fun current(): File? = runCatching {
         val name = String(pointer.readFully(), Charsets.UTF_8)
         require(Regex("[a-f0-9-]{36}").matches(name))
-        File(root, name).takeIf { dir -> required.all { File(dir, it).isFile } }
+        File(root, name).takeIf(PackedSpeechModels::ready)
     }.getOrNull()
     /** Stage all four resources, load real native sessions, then atomically switch one pointer. */
     fun import(tree: Uri): File {
@@ -85,7 +85,7 @@ internal class SpeechModels(private val context: Context) {
     fun supplementTagging() { current()?.let { installTagging(it) } }
 
     fun activate(stage: File, cancellation: ModelDownloadCancellation = ModelDownloadCancellation()): File =
-        activatePreparedSpeechModels(stage, cancellation, { LocalSpeechEngine(it).use { engine -> engine.validate() } }) {
+        activatePreparedSpeechModels(stage, cancellation, { LocalSpeechEngine(context, it).use { engine -> engine.validate() } }) {
             synchronized(this) {
                 val previous = current()
                 val stream = pointer.startWrite()
@@ -113,7 +113,7 @@ internal data class VoiceSegment(val start: Int, val samples: FloatArray, val ve
 private const val VOICEPRINT_CHUNK = 3 * SAMPLE_RATE
 private const val TAGGING_WINDOW = 3 * SAMPLE_RATE
 private const val TAIL_SAMPLES = 3 * SAMPLE_RATE
-internal class LocalSpeechEngine(private val dir: File, private val language: String = "auto") : AutoCloseable, SpeechEngine {
+internal class LocalSpeechEngine(private val context: Context, private val dir: File, private val language: String = "auto") : AutoCloseable, SpeechEngine {
     private var vad: Vad? = null
     private var tailVad: Vad? = null
     private var speaker: SpeakerEmbeddingExtractor? = null
@@ -151,14 +151,22 @@ internal class LocalSpeechEngine(private val dir: File, private val language: St
     private fun tailVad() = tailVad ?: loadSession { Vad(config = VadModelConfig(sileroVadModelConfig = SileroVadModelConfig(
         model = File(dir, "silero_vad.onnx").path, threshold = .35f, minSilenceDuration = .6f,
         minSpeechDuration = .03f, maxSpeechDuration = 30f))) }.also { tailVad = it }
-    private fun speaker() = speaker ?: loadSession { SpeakerEmbeddingExtractor(config = SpeakerEmbeddingExtractorConfig(
-        model = File(dir, SpeechModels.required[3]).path, numThreads = 2, debug = false, provider = "cpu")) }
-        .also { speaker = it }
-    private fun recognizer() = recognizer ?: loadSession { OfflineRecognizer(config = OfflineRecognizerConfig(
-        modelConfig = OfflineModelConfig(senseVoice = OfflineSenseVoiceModelConfig(
-            model = File(dir, "sense-voice/model.int8.onnx").path, language = language),
-            tokens = File(dir, "sense-voice/tokens.txt").path, numThreads = 2, debug = false, provider = "cpu"))) }
-        .also { recognizer = it }
+    private fun speaker() = speaker ?: loadSession {
+        PackedSpeechModels.load(context, dir, SpeechModels.required[3]) { assets, path ->
+            SpeakerEmbeddingExtractor(assets, SpeakerEmbeddingExtractorConfig(model = path, numThreads = 2,
+                debug = false, provider = "cpu"))
+        }
+    }.also { speaker = it }
+
+    private fun recognizer() = recognizer ?: loadSession {
+        PackedSpeechModels.load(context, dir, SpeechModels.required[0]) { assets, path ->
+            val tokens = if (assets != null) PackedSpeechModels.tokens() else File(dir, SpeechModels.required[1]).path
+            OfflineRecognizer(assets, OfflineRecognizerConfig(modelConfig = OfflineModelConfig(
+                senseVoice = OfflineSenseVoiceModelConfig(model = path, language = language),
+                tokens = tokens, numThreads = 2, debug = false, provider = "cpu")))
+        }
+    }.also { recognizer = it }
+
     // Loading sessions validates model graph/schema; this never decodes user audio.
     fun validate() {
         try { vad(); speaker() } finally { finishAnalysis() }
@@ -187,18 +195,19 @@ internal class LocalSpeechEngine(private val dir: File, private val language: St
         return sum?.let { AudioPolicy.unit(it) }
     }
     override fun detector(): SpeechDetector {
-        val native = vad()
         return object : SpeechDetector {
-            override val speaking get() = native.isSpeechDetected()
-            override fun accept(frame: FloatArray) = native.acceptWaveform(frame)
+            // A tail probe can defer the whole clip. Only open the main session when streaming starts.
+            override val speaking get() = vad().isSpeechDetected()
+            override fun accept(frame: FloatArray) = vad().acceptWaveform(frame)
             override fun next(): DetectedSpeech? {
+                val native = vad()
                 if (native.empty()) return null
                 val segment = native.front()
                 native.pop()
                 return DetectedSpeech(segment.start, segment.samples)
             }
-            override fun reset() = native.reset()
-            override fun flush() = native.flush()
+            override fun reset() = vad().reset()
+            override fun flush() = vad().flush()
             override fun endsQuietly(pcm: FloatArray): Boolean {
                 // The tail detector needs two frames. A sudden onset in the last 32 ms
                 // can still be the start of a word, so keep waiting for the next clip.
@@ -215,12 +224,18 @@ internal class LocalSpeechEngine(private val dir: File, private val language: St
                 }
                 val tail = tailVad().apply { reset() }
                 val frames = minOf(pcm.size, TAIL_SAMPLES) / VAD_FRAME_SAMPLES
-                for (n in frames downTo 1) {
-                    val from = pcm.size - n * VAD_FRAME_SAMPLES
-                    val frame = pcm.copyOfRange(from, from + VAD_FRAME_SAMPLES)
-                    try { tail.acceptWaveform(frame) } finally { frame.fill(0f) }
+                val frame = FloatArray(VAD_FRAME_SAMPLES)
+                try {
+                    for (n in frames downTo 1) {
+                        val from = pcm.size - n * VAD_FRAME_SAMPLES
+                        pcm.copyInto(frame, 0, from, from + VAD_FRAME_SAMPLES)
+                        tail.acceptWaveform(frame)
+                    }
+                    return !tail.isSpeechDetected()
+                } finally {
+                    frame.fill(0f)
+                    tail.reset()
                 }
-                return !tail.isSpeechDetected().also { tail.reset() }
             }
         }
     }
@@ -267,11 +282,12 @@ internal class LocalSpeechEngine(private val dir: File, private val language: St
     }
     internal val transcriberLoaded get() = recognizer != null
     internal val voiceprintLoaded get() = speaker != null
+    internal val mainDetectorLoaded get() = vad != null
     override fun close() { finishAnalysis(); finishTranscription() }
 
     companion object {
-        fun openRelistener(dir: File, language: String): RelistenDecoder {
-            val engine = LocalSpeechEngine(dir, language)
+        fun openRelistener(context: Context, dir: File, language: String): RelistenDecoder {
+            val engine = LocalSpeechEngine(context, dir, language)
             try {
                 engine.recognizer()
             } catch (error: Exception) {

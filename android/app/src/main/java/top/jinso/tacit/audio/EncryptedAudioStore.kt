@@ -1,6 +1,8 @@
 package top.jinso.tacit.audio
 
 import android.content.Context
+import android.system.Os
+import android.system.OsConstants
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -30,10 +32,10 @@ import top.jinso.tacit.data.storedBytes
 /**
  * Both PCM and the metadata/voiceprint index are authenticated ciphertext before disk I/O.
  *
- * Files are version 2: AES-256-GCM under a random data key, which is itself wrapped by the Keystore key
+ * Raw files use version 2: AES-256-GCM under a random data key, which is itself wrapped by the Keystore key
  * in `data-key.wrap`. One Keystore operation per process instead of one per file: decrypting ~1900 item
  * files through Keystore took ~24 s on a real phone and held [AudioRuntime.lock] the whole time
- * (2026-11-23). Version 1 files (Keystore key directly) still read; PCM keeps its version until retention deletes it.
+ * (2026-11-23). Versions 1 (Keystore) and 3 (DEFLATE) remain readable. Only PCM uses v4/v5.
  *
  * The index (clip metadata, voices, transcripts, conversations, "me") lives in [AudioIndexDb], keyed from the
  * same data key. Older installs kept it in `index.enc` plus one `<id>.meta.enc` per clip and one
@@ -74,6 +76,8 @@ internal interface AudioStore {
     fun discard(clipId: String)
     fun prune(days: Int)
     fun save(vararg clips: JSONObject)
+    /** Persist one new analysis together with assigned voices and the conversation changed by attach. */
+    fun saveAnalysis(clip: JSONObject, voices: Set<JSONObject>, attached: JSONObject?) = commit(listOf(clip), voices)
     /** Persist one clip's new transcript and participant labels together under the audio lock. */
     fun savePublication(clip: JSONObject, recordId: String?) = save(clip)
     /** Persists conversations, transcripts and "me" as they are in memory, plus the listed clips and voices. */
@@ -119,8 +123,8 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         // an in-process lock is enough to mint exactly one key. Android forbids link() in app data.
         synchronized(KEY_CREATION) {
             if (!wrapped.isFile) {
-                // A store with version 2 files but no wrapped key cannot decrypt them; never mint a replacement.
-                check(!dbFile.exists() && !hasPendingDailyAudio(dir) && dir.listFiles().orEmpty().none { (it.name.endsWith(".enc") || it.name.endsWith(".bak")) && version(it) == 2 }) {
+                // Raw and packed clips use the same wrapped key. Never replace a missing one.
+                check(!dbFile.exists() && !hasPendingDailyAudio(dir) && dir.listFiles().orEmpty().none { (it.name.endsWith(".enc") || it.name.endsWith(".bak")) && version(it) in 2..PackedPcm.ARCHIVE }) {
                     "录音密钥不可用，原文件已保留"
                 }
                 val raw = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
@@ -148,13 +152,34 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
 
     /** A failed index commit can leave an unlisted, longer stop-time file beside the checked prefix.
      * Delete them together by recording time, not by the time a delayed worker finally wrote the file. */
-    private fun forgetDailyAudio(from: Long, until: Long) = dailyJournal.removeBefore(until) { id, start, checked ->
-        val target = file(id)
-        val size = atomicCopyPaths(target).maxOf { it.storedBytes() }
-        val samples = maxOf(checked.toLong(), (size - AUDIO_SEAL_BYTES) / 2)
-        val overlaps = start + (samples * 1000L / SAMPLE_RATE).coerceAtLeast(1) > from
-        if (overlaps && size > 0 && clip(id) == null) removeUnindexedDailyAudio(id)
-        overlaps
+    private fun forgetDailyAudio(from: Long, until: Long): Boolean {
+        var complete = true
+        dailyJournal.removeBefore(until) { id, start, checked ->
+            // A valid checkpoint and the maximum daily block duration often decide overlap
+            // without opening a potentially torn stop-time file (always for retention).
+            fun overlaps(samples: Long) = start + (samples * 1000L / SAMPLE_RATE).coerceAtLeast(1) > from
+            if (!overlaps(SAMPLE_RATE.toLong() * AUDIO_CLIP_SECONDS)) return@removeBefore false
+            val target = file(id)
+            val copies = atomicCopyPaths(target).filter { it.isFile }
+            var uncertain = false
+            val matches = overlaps(checked.toLong()) || copies.any { copy ->
+                try {
+                    val samples = if (version(copy) in 3..PackedPcm.ARCHIVE) {
+                        val bytes = decrypt(target, copy.readBytes(), migrate = false)
+                        try { bytes.size / 2L } finally { bytes.fill(0) }
+                    } else (copy.storedBytes() - AUDIO_SEAL_BYTES) / 2
+                    overlaps(samples)
+                } catch (_: Exception) {
+                    uncertain = true
+                    false
+                }
+            }
+            if (matches) {
+                if (copies.isNotEmpty() && clip(id) == null) removeUnindexedDailyAudio(id)
+            } else if (uncertain) complete = false
+            matches
+        }
+        return complete
     }
 
     private fun removeUnindexedDailyAudio(id: String) {
@@ -607,12 +632,39 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             headChanges(head)
         }
     }
-    override fun savePublication(clip: JSONObject, recordId: String?) {
+    override fun saveAnalysis(clip: JSONObject, voices: Set<JSONObject>, attached: JSONObject?) = commitPrepared {
+        val head = index
+        val known = persisted ?: return@commitPrepared commit(listOf(clip), voices)
+        val id = attached?.getString("id")
+        val rooms = head.optJSONArray("conversations")
+        val added = id != null && id !in known.conversations
+        // A legacy or partially saved head still needs reconciliation. Ordinary first-pass
+        // analysis only updates this conversation or appends one at the end, never a transcript.
+        if ((head.optJSONArray("transcripts")?.length() ?: 0) != known.transcripts.size ||
+            (rooms?.length() ?: 0) != known.conversations.size + (if (added) 1 else 0) ||
+            (added && rooms?.optJSONObject(known.conversations.size) !== attached) ||
+            (id != null && id != clip.optString("conversation"))) {
+            return@commitPrepared commit(listOf(clip), voices)
+        }
+        writeDb {
+            clip(clipRow(clip))
+            voices.forEach { speaker(SpeakerRow(it)) }
+            if (id != null) {
+                val json = attached.toString()
+                if (known.conversations[id] != json) conversation(ConversationRow(id, json))
+            }
+        }
+    }
+    override fun savePublication(clip: JSONObject, recordId: String?) = commitPrepared {
+        if (recordId == null) save(clip) else appendPublication(clip, recordId)
+    }
+
+    private inline fun commitPrepared(write: () -> Unit) {
         try {
-            if (recordId == null) save(clip) else appendPublication(clip, recordId)
+            write()
         } catch (error: Exception) {
-            // The caller already marked the live clip done. On rollback, re-read its durable
-            // prepared text and labels before another drain can mistake it for a success.
+            // Live rows already reflect the attempted write. On rollback, re-read durable
+            // samples, speaker counts and prepared text before another drain can use them.
             synchronized(indexLoadLock) { forgetIndex() }
             throw error
         }
@@ -929,7 +981,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val committed = File(file.path + ".bak").takeIf { it.isFile } ?: file.takeIf { it.isFile } ?: return null
         val encrypted = committed.readBytes()
         // Cleanup reads cannot create a wrapping key even when the directory has been damaged.
-        if (encrypted.firstOrNull() == 2.toByte()) check(File(dir, WRAP).isFile)
+        if (encrypted.firstOrNull()?.toInt() in 2..PackedPcm.ARCHIVE) check(File(dir, WRAP).isFile)
         return decrypt(file, encrypted, migrate = false)
     }
 
@@ -978,6 +1030,8 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val indexed = clips().mapTo(HashSet()) { it.audioClipId() }
         unindexedPcm.removeAll { id ->
             if (id in cutGate.ids || id in indexed) return@removeAll true
+            // A journal owns its final copy. A recent write time must not override its capture time.
+            if (File(dir, "$PENDING_DAILY/$id.enc").exists()) return@removeAll false
             val pcm = File(dir, "$id.pcm.enc")
             val committed = File(pcm.path + ".bak").takeIf { it.isFile } ?: pcm.takeIf { it.isFile }
             if (committed == null) true
@@ -988,6 +1042,28 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             } else false
         }
         return unreadable || removed
+    }
+
+    /** Called with the writer lock held during a requested rollback. A first AtomicFile write
+     * can die before rename. Never touch either side of a recoverable commit or a journal. */
+    internal fun discardUncommittedPcm() {
+        check(formats.legacy && migrationAllowed())
+        val indexed = clips().mapTo(HashSet()) { it.audioClipId() }
+        val names = checkNotNull(dir.list()).toSet()
+        var discarded = false
+        for (name in names) {
+            if (!name.endsWith(".pcm.enc.new")) continue
+            val id = name.removeSuffix(".pcm.enc.new")
+            if (!clipIdPattern.matches(id) || id in indexed || id in unreadableClipIds ||
+                "$id.pcm.enc" in names || "$id.pcm.enc.bak" in names || "$id$META" in names ||
+                "$id$META.bak" in names || "$id$META.new" in names || File(dir, "$PENDING_DAILY/$id.enc").exists()) continue
+            val stage = File(dir, name)
+            if (!stage.isFile || !OsConstants.S_ISREG(Os.lstat(stage.path).st_mode)) continue
+            check(stage.delete())
+            unindexedPcm.remove(id)
+            discarded = true
+        }
+        if (discarded) syncAudioDirectory()
     }
 
     /** Refreshes which PCM files no clip refers to; deletes nothing. */
@@ -1100,15 +1176,18 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         check(db().checkpoint()) { "录音索引日志未清空" }
     }
 
-    fun deleteBetween(from: Long, until: Long) {
+    /** False means a torn final file has uncertain overlap. Finish withdrawing the selected
+     * transcripts before reporting that partial failure to the user. */
+    fun deleteBetween(from: Long, until: Long): Boolean {
         saveGaps.forget(from, until)
         beforeDeletion()
-        forgetDailyAudio(from, until)
+        val complete = forgetDailyAudio(from, until)
         // A whole-file cleanup can remove even PCM that cannot be opened to scrub a continuation.
         cleanUnreadableClips(rescan = true) { it >= from && it < until }
         erasePeriod(from, until)
         dropUnusedSpeakers()
         flushDeletes()
+        return complete
     }
 
     /**
@@ -1129,7 +1208,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         flushDeletes()
     }
 
-    /** Overwrite only the selected PCM bytes, preserving exact sample positions and the file's length. */
+    /** Overwrite only the selected PCM bytes, preserving exact sample positions and duration. */
     override fun silenceSamples(id: String, ranges: List<IntRange>): Boolean {
         checkReadable(id)
         dailyJournal.remove(id)
@@ -1144,7 +1223,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
 
     // Only the isolated cut writer may bypass the ordinary index (loading it can migrate or sweep files).
     internal fun segmentFiles(probe: (String) -> Unit = {}) = SegmentDeleteFiles(
-        dir, { name, plain -> sealWith(dataKey, 2, name, plain) },
+        dir, ::sealFile,
         { file -> EncryptedAudioStore(dir, openKeystoreKey).decrypt(file, file.readBytes(), migrate = false) },
         probe,
     )
@@ -1221,7 +1300,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         loaded = cleared
         if (persisted == null) save() else writeDb { clearClips = true; clearSpeakers = true; headChanges(cleared) }
         checkNotNull(dir.listFiles()) { "录音目录无法读取" }
-            .filter { f -> listOf(".pcm.enc", META, SPEAKER).any { f.name.endsWith(it) || f.name.endsWith("$it.bak") } }
+            .filter { f -> listOf(".pcm.enc", META, SPEAKER).any { f.name.endsWith(it) || f.name.endsWith("$it.bak") || f.name.endsWith("$it.new") } }
             .forEach { check(it.delete()) { "Audio cleanup failed" } }
         unreadableClipIds.clear()
         unindexedPcm.clear()
@@ -1248,6 +1327,12 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     /** Writes the legacy Keystore-encrypted layout; only for tests that need version 1 files on disk. */
     @androidx.annotation.VisibleForTesting
     internal fun writeVersion1(name: String, plain: ByteArray) { loaded = null; preparedIndex = null; persisted = null; atomicWrite(File(dir, name), sealWith(keystoreKey, 1, name, plain)) }
+    @androidx.annotation.VisibleForTesting
+    internal fun writeVersion3(name: String, plain: ByteArray) {
+        val packed = checkNotNull(PcmDeflate.pack(plain))
+        try { atomicWrite(File(dir, name), sealWith(dataKey, 3, "pcm-deflate-v1/$name", packed)) }
+        finally { packed.fill(0) }
+    }
     /** Whether the index is read from the database (true) or from the legacy files (false). */
     @androidx.annotation.VisibleForTesting
     internal fun usesIndexDb(): Boolean { index; return persisted != null }
@@ -1255,7 +1340,64 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     internal fun indexDbOrNull(): AudioIndexDb? = if (dbFile.exists()) db().also(::finishLegacyCleanup) else null
     @androidx.annotation.VisibleForTesting
     internal fun versionOf(name: String) = version(File(dir, name))
-    private fun write(file: File, plain: ByteArray) = atomicWrite(file, sealWith(dataKey, 2, file.name, plain))
+    internal val formats = AudioFileFormats(dir, indexLoadLock, ::migrationAllowed, ::syncAudioDirectory, ::convertPcm,
+        { file, bytes -> decrypt(file, bytes, migrate = false) })
+
+    private fun syncAudioDirectory() = syncDirectory(dir)
+
+    private fun packedPayload(file: File, all: ByteArray): ByteArray {
+        if (!file.name.endsWith(".pcm.enc")) throw CorruptAudioFile()
+        val version = all[0].toInt()
+        return openFile(readKey { dataKey }, all, version, PackedPcm.binding(version, file.name))
+    }
+
+    // Existing registrations bind the original v2 ciphertext. Preparation and crash recovery
+    // separately require the exact file currently on disk, even after a storage-only conversion.
+    internal fun cutDigests(file: File): Pair<String, String> {
+        val sealed = file.readBytes()
+        val actual = java.util.Base64.getEncoder().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(sealed))
+        if (sealed.firstOrNull()?.toInt() !in PackedPcm.versions) return actual to actual
+        val payload = packedPayload(file, sealed)
+        try { return actual to java.util.Base64.getEncoder().encodeToString(PackedPcm.originalDigest(payload)) }
+        finally { payload.fill(0) }
+    }
+
+    private fun convertPcm(file: File, old: ByteArray, pcm: ByteArray, restore: Boolean): ByteArray? {
+        val version = old[0].toInt()
+        if (restore) {
+            if (version == 3) return sealWith(dataKey, 2, file.name, pcm)
+            val payload = packedPayload(file, old)
+            try { return PackedPcm.restoreOriginal(version, payload, dataKey, file.name) }
+            finally { payload.fill(0) }
+        }
+        val raw = when (version) {
+            PackedPcm.FLAC -> null
+            2 -> old
+            else -> sealWith(dataKey, 2, file.name, pcm)
+        }
+        val flac = if (raw == null) packedPayload(file, old) else PackedPcm.pack(pcm, raw)
+        try {
+            val smaller = PackedPcm.smallerArchive(pcm, flac, raw)
+            if (smaller != null) {
+                try { return sealPacked(file.name, PackedPcm.ARCHIVE, smaller).takeIf { it.size < old.size } }
+                finally { smaller.fill(0) }
+            }
+            // Already FLAC and no further gain: keep the exact old ciphertext.
+            if (raw == null || flac == null || flac.size + AUDIO_SEAL_BYTES >= old.size) return null
+            return sealPacked(file.name, PackedPcm.FLAC, flac)
+        } finally { flac?.fill(0) }
+    }
+
+    private fun sealPacked(name: String, version: Int, payload: ByteArray) =
+        sealWith(dataKey, version, PackedPcm.binding(version, name), payload)
+
+    private fun sealFile(name: String, plain: ByteArray): ByteArray {
+        val raw = sealWith(dataKey, 2, name, plain)
+        if (!name.endsWith(".pcm.enc") || formats.legacy) return raw
+        val packed = PackedPcm.pack(plain, raw) ?: return raw
+        return try { sealPacked(name, PackedPcm.FLAC, packed) } finally { packed.fill(0) }
+    }
+    private fun write(file: File, plain: ByteArray) = atomicWrite(file, sealFile(file.name, plain))
     private fun atomicWrite(file: File, sealed: ByteArray) {
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
@@ -1266,6 +1408,15 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
 
     private fun decrypt(file: File, all: ByteArray, migrate: Boolean): ByteArray =
         when (all.firstOrNull()) {
+            PackedPcm.FLAC.toByte(), PackedPcm.ARCHIVE.toByte() -> {
+                val payload = packedPayload(file, all)
+                try { PackedPcm.unpack(all[0].toInt(), payload) } finally { payload.fill(0) }
+            }
+            3.toByte() -> {
+                if (!file.name.endsWith(".pcm.enc")) throw CorruptAudioFile()
+                val packed = openFile(readKey { dataKey }, all, 3, "pcm-deflate-v1/${file.name}")
+                try { PcmDeflate.unpack(packed) } finally { packed.fill(0) }
+            }
             2.toByte() -> openFile(readKey { dataKey }, all, 2, file.name)
             1.toByte() -> openFile(readKey { keystoreKey }, all, 1, file.name).also { plain ->
                 // Rewriting costs one in-process encryption; the Keystore decryption above was the slow part.

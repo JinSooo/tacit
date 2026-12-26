@@ -37,7 +37,7 @@ class PhoneRelistenMeasurementTest {
                 }
             }
         } else {
-            LocalSpeechEngine(models).also { engine ->
+            LocalSpeechEngine(context, models).also { engine ->
                 try { engine.transcribe(pcm) } catch (error: Exception) {
                     engine.close()
                     throw error
@@ -104,7 +104,7 @@ class PhoneRelistenMeasurementTest {
         try {
             assertTrue(started.await(1, TimeUnit.SECONDS))
             Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
-            LocalSpeechEngine.openRelistener(models, "zh").use { relistener ->
+            LocalSpeechEngine.openRelistener(InstrumentationRegistry.getInstrumentation().targetContext, models, "zh").use { relistener ->
                 loaded = SystemClock.elapsedRealtime()
                 measurements += sample()
                 repeat(count) {

@@ -78,32 +78,39 @@ internal interface TimelineOriginalDisk : SharedTextDisk {
     fun replace(owner: String, ids: Set<String>, records: List<TimelineOriginal>, shared: Boolean = false)
     fun remove(owner: String, ids: Set<String>)
     fun prune(owner: String, oldest: Instant)
+    fun compactNext(): Boolean = true
     fun storedBytes(): Long
     fun discard(): ReclaimedSpace
 }
 
 /** Access is serialized by TimelineCache, including key creation, writes and file removal. */
-internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOriginalDisk {
+internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOriginalDisk, AutoCloseable {
     private val directory = File(context.noBackupFilesDir, "sync")
     private val file = File(directory, "timeline-originals.db")
     private val wrappedKey = AtomicFile(File(directory, "timeline-originals.key"))
     private val files = listOf(File(file.path + "-journal"), File(file.path + "-wal"), File(file.path + "-shm"), file) +
         atomicCopyPaths(wrappedKey.baseFile)
     private var db: SQLiteDatabase? = null
+    private lateinit var storage: OriginalStorage
+
+    override fun compactNext(): Boolean {
+        if (open(create = false) == null) return true
+        return storage.compactNext(file)
+    }
 
     override fun read(owner: String, ids: Set<String>): List<TimelineOriginal> {
         if (ids.isEmpty()) return emptyList()
         val database = open(create = false) ?: return emptyList()
-        val records = database.rawQuery("SELECT id,data FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
+        val records = database.rawQuery("SELECT id,CAST(data AS BLOB) FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
             arrayOf(owner, JSONArray(ids).toString())).use { rows ->
-                buildMap { while (rows.moveToNext()) put(rows.getString(0), decodeOriginal(JSONObject(rows.getString(1)))) }
+                buildMap { while (rows.moveToNext()) put(rows.getString(0), decodeOriginal(TimelinePacking.decode(rows.getBlob(1)))) }
             }
         return ids.mapNotNull(records::get)
     }
 
     override fun candidates(owner: String, phrase: String, after: OriginalCursor?): List<OriginalCursor> {
         val database = open(create = false) ?: return emptyList()
-        val (sql, args) = OriginalSearch.query(owner, phrase, after)
+        val (sql, args) = OriginalSearch.query(owner, phrase, after, storage.legacy)
         return database.rawQuery(sql, args).use { rows ->
             buildList { while (rows.moveToNext()) add(OriginalCursor(rows.getLong(1), rows.getString(0))) }
         }
@@ -122,18 +129,15 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
         val database = open(create = records.isNotEmpty()) ?: return
         database.beginTransaction()
         try {
-            // REPLACE can skip the delete trigger. Erase the old search terms in the same transaction.
-            val args = arrayOf(owner, JSONArray(ids).toString())
-            database.execSQL("DELETE FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))", args)
+            storage.remove(owner, ids)
             val lost = ids - records.map { it.id }.toSet()
             // A foreground read may occur between a withdrawal and its direct repair. Only
             // the archive fetch can decide that an old, now unreferenced record is really gone.
             if (lost.isNotEmpty()) database.execSQL(
                 "DELETE FROM original_history WHERE owner=? AND id IN (SELECT value FROM json_each(?)) AND (ready=1 OR ?=1)",
                 arrayOf<Any>(owner, JSONArray(lost).toString(), if (shared) 1 else 0))
-            for (record in records) database.execSQL("INSERT INTO originals VALUES (?,?,?,?)",
-                arrayOf<Any>(owner, record.id, record.retentionTime().toEpochMilli(), record.encode().toString()))
-            if (shared) promote(owner, ids)
+            for (record in records) storage.insert(owner, record)
+            if (shared) markReady(database, owner, records.filterNot { it.bodyTruncated }.map { it.id })
             database.setTransactionSuccessful()
         } finally {
             database.endTransaction()
@@ -147,7 +151,7 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
         try {
             val args = arrayOf(owner, JSONArray(ids).toString())
             database.execSQL("UPDATE original_history SET ready=0 WHERE owner=? AND id IN (SELECT value FROM json_each(?))", args)
-            database.execSQL("DELETE FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))", args)
+            storage.remove(owner, ids)
             database.setTransactionSuccessful()
         } finally {
             database.endTransaction()
@@ -155,9 +159,12 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
     }
 
     override fun prune(owner: String, oldest: Instant) {
-        open(create = false)?.execSQL("DELETE FROM originals WHERE owner=? AND until < ? AND NOT EXISTS " +
-            "(SELECT 1 FROM original_history h WHERE h.owner=originals.owner AND h.id=originals.id AND h.ready=1)",
-            arrayOf<Any>(owner, oldest.toEpochMilli()))
+        val database = open(create = false) ?: return
+        database.atomic {
+            storage.remove("owner=? AND until < CAST(? AS INTEGER) AND NOT EXISTS " +
+                "(SELECT 1 FROM original_history h WHERE h.owner=originals.owner AND h.id=originals.id AND h.ready=1)",
+                arrayOf(owner, oldest.toEpochMilli().toString()))
+        }
     }
 
     override fun shared(owner: String, ids: Set<String>): Set<String> {
@@ -185,25 +192,45 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
 
     override fun promote(owner: String, ids: Set<String>) {
         if (ids.isEmpty()) return
-        open(create = false)?.execSQL("INSERT OR REPLACE INTO original_history(owner,id,ready) " +
-            "SELECT owner,id,1 FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?)) " +
-            "AND NOT coalesce(json_extract(data,'$.bodyTruncated'),0)", arrayOf(owner, JSONArray(ids).toString()))
+        val database = open(create = false) ?: return
+        val complete = mutableListOf<String>()
+        forEachComplete(database, owner, ids) { id, _ -> complete.add(id) }
+        markReady(database, owner, complete)
+    }
+
+    private fun markReady(database: SQLiteDatabase, owner: String, complete: List<String>) {
+        if (complete.isNotEmpty()) database.execSQL("INSERT OR REPLACE INTO original_history(owner,id,ready) " +
+            "SELECT owner,id,1 FROM originals WHERE owner=? AND id IN (SELECT value FROM json_each(?))",
+            arrayOf(owner, JSONArray(complete).toString()))
+    }
+
+    // An interrupted scan can retry 200 large records. Keep only their headers, not hundreds
+    // of expanded bodies and revision maps. Legacy TEXT and migrated BLOB rows may coexist.
+    private fun forEachComplete(database: SQLiteDatabase, owner: String, ids: Set<String>,
+                                visit: (String, String?) -> Unit) {
+        database.rawQuery("SELECT id,CAST(data AS BLOB) FROM originals WHERE owner=? " +
+            "AND id IN (SELECT value FROM json_each(?))", arrayOf(owner, JSONArray(ids).toString())).use { rows ->
+            while (rows.moveToNext()) {
+                val data = TimelinePacking.decode(rows.getBlob(1))
+                val id = rows.getString(0)
+                check(id == data.getString("id"))
+                if (!data.optBoolean("bodyTruncated")) visit(id, data.optionalString("versionId"))
+            }
+        }
     }
 
     override fun versions(owner: String, ids: Set<String>): Map<String, String> {
         if (ids.isEmpty()) return emptyMap()
         val database = open(create = false) ?: return emptyMap()
-        return database.rawQuery("SELECT id,json_extract(data,'$.versionId') FROM originals WHERE owner=? " +
-            "AND id IN (SELECT value FROM json_each(?)) AND NOT coalesce(json_extract(data,'$.bodyTruncated'),0)",
-            arrayOf(owner, JSONArray(ids).toString())).use { rows ->
-            buildMap { while (rows.moveToNext()) rows.getString(1)?.let { put(rows.getString(0), it) } }
+        return buildMap {
+            forEachComplete(database, owner, ids) { id, version -> if (version != null) put(id, version) }
         }
     }
 
     override fun archivedDays(owner: String): Map<LocalDate, JSONObject> {
         val database = open(create = false) ?: return emptyMap()
-        return database.rawQuery("SELECT date,data FROM shared_days WHERE owner=?", arrayOf(owner)).use { rows ->
-            buildMap { while (rows.moveToNext()) put(LocalDate.parse(rows.getString(0)), JSONObject(rows.getString(1))) }
+        return database.rawQuery("SELECT date,CAST(data AS BLOB) FROM shared_days WHERE owner=?", arrayOf(owner)).use { rows ->
+            buildMap { while (rows.moveToNext()) put(LocalDate.parse(rows.getString(0)), TimelinePacking.decode(rows.getBlob(1))) }
         }
     }
 
@@ -215,7 +242,7 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
             for ((date, data) in rows) {
                 if (data == null) database.execSQL("DELETE FROM shared_days WHERE owner=? AND date=?", arrayOf(owner, date.toString()))
                 else database.execSQL("INSERT OR REPLACE INTO shared_days VALUES (?,?,?)",
-                    arrayOf(owner, date.toString(), data.toString()))
+                    arrayOf<Any>(owner, date.toString(), TimelinePacking.encode(data)))
             }
             database.setTransactionSuccessful()
         } finally {
@@ -237,9 +264,13 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
 
     override fun storedBytes() = files.sumOf { it.storedBytes() }
 
-    override fun discard(): ReclaimedSpace {
+    override fun close() {
         db?.close()
         db = null
+    }
+
+    override fun discard(): ReclaimedSpace {
+        close()
         return reclaimFiles(files)
     }
 
@@ -271,17 +302,7 @@ internal class EncryptedTimelineOriginalDisk(context: Context) : TimelineOrigina
                 "since INTEGER NOT NULL, before TEXT, days_done INTEGER NOT NULL)")
             database.execSQL("CREATE TABLE IF NOT EXISTS shared_days (owner TEXT NOT NULL, date TEXT NOT NULL, " +
                 "data TEXT NOT NULL, PRIMARY KEY(owner,date))")
-            val indexed = database.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='original_fts'",
-                emptyArray<String>()).use { it.moveToFirst() }
-            if (!indexed) {
-                database.beginTransaction()
-                try {
-                    OriginalSearch.create { database.execSQL(it) }
-                    database.setTransactionSuccessful()
-                } finally {
-                    database.endTransaction()
-                }
-            }
+            storage = OriginalStorage(database)
         } catch (error: Exception) {
             database.close()
             throw error

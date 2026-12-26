@@ -97,6 +97,28 @@ class DailyRecordingTest {
         assertEquals(listOf(30, 30, 30).map { it * SAMPLE_RATE }, clips.map { it.pcm.size })
     }
 
+    @Test fun pauseWindowsFollowTheLastVerifiedSampleAfterAShortRead() {
+        // Five loud windows sit exactly at the inclusive threshold. A short read
+        // shifts their boundaries so only four full windows are still loud enough.
+        input(83, 40)
+        input(5, 300)
+        input(12, 101, checked = false)
+        recorder.checkpoint(watched = true)
+        assertTrue(clips.isEmpty())
+        val half = ShortArray(SAMPLE_RATE / 20) { 100 }
+        repeat(25) {
+            now += 50
+            recorder.append(half, half.size, now)
+        }
+        recorder.checkpoint(watched = true)
+        assertTrue(clips.isEmpty())
+        recorder.append(half, half.size, now + 50)
+        recorder.checkpoint(watched = true)
+        assertEquals(listOf(113 * SAMPLE_RATE / 10), clips.map { it.pcm.size })
+        watched(100, 40)
+        assertEquals(1, clips.size)
+    }
+
     @Test fun validStopKeepsShortTailOfFullFileAndDiscardDoesNotFlush() {
         input(302, 4)
         recorder.finish()

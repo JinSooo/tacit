@@ -42,6 +42,20 @@ class SpeechModelDownloadTest {
         }
         override fun getInputStream() = stream ?: ByteArrayInputStream(body)
     }
+    @Test fun oneOffStageIsOwnedBeforeTheFirstTransferAndReclaimedImmediatelyOnRestart() {
+        val work = temp.newFolder("transcription-download")
+        val item = resource("model.safetensors")
+        val stage = SpeechModelDownload(listOf(item)) { url ->
+            check(work.listFiles()!!.single().resolve(".single-recording").isFile)
+            Connection(url, bytes)
+        }.prepare(work, ModelDownloadCancellation(), onStage = {
+            check(it.resolve(".single-recording").createNewFile())
+        }) { _, _ -> }
+        stage.resolve(item.path).writeBytes(bytes.take(2).toByteArray())
+        LocalTranscription.clearAbandonedDownloads(work)
+        assertFalse(stage.exists())
+    }
+
     @Test fun fixedCatalogMatchesSharedContractHashesAndSize() {
         assertEquals(279787350L, SpeechModelCatalog.totalBytes)
         assertEquals(4, SpeechModelCatalog.resources.size)

@@ -83,7 +83,7 @@ class AudioPipelineDeviceTest {
         val minSamples = SAMPLE_RATE * ((ME_PRESENT / 2) + 4)
         val pcm = if (raw.size >= minSamples) raw else ShortArray(minSamples) { raw[it % raw.size] }
         val t = System.currentTimeMillis() - 90_000
-        LocalSpeechEngine(checkNotNull(directory)).use { engine ->
+        LocalSpeechEngine(context, checkNotNull(directory)).use { engine ->
             val ledger = AudioLedger(store)
             val first = store.add(pcm, t, initialStage = AudioStage.QUEUE)
             val processor = AudioProcessor(store, Any(), object : SpeechEngine by engine {
@@ -147,7 +147,7 @@ class AudioPipelineDeviceTest {
         store.saveCallOutcome(run, result)
         val fresh = EncryptedAudioStore(context)
         val published = mutableListOf<AudioPublication>()
-        LocalSpeechEngine(checkNotNull(models)).use { local ->
+        LocalSpeechEngine(base, checkNotNull(models)).use { local ->
             AudioProcessor(fresh, Any(), local).drain({ true }) {
                 published += it
                 "record-" + it.clipId

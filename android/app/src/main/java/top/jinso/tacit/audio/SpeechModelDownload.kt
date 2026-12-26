@@ -216,12 +216,17 @@ internal class SpeechModelDownload(
     private val sourceProbes: ((List<String>, Long, ModelDownloadCancellation) -> Map<String, Double>)? = null,
     private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
 ) {
-    fun prepare(root: File, cancellation: ModelDownloadCancellation, progress: (Long, String) -> Unit): File {
+    fun prepare(root: File, cancellation: ModelDownloadCancellation, progress: (Long, String) -> Unit): File =
+        prepare(root, cancellation, {}, progress)
+
+    fun prepare(root: File, cancellation: ModelDownloadCancellation, onStage: (File) -> Unit,
+                progress: (Long, String) -> Unit): File {
         cancellation.check()
         if (root.usableSpace < resources.sumOf { it.maxBytes } + 32L * 1024 * 1024) throw SpeechModelProblem(R.string.model_storage)
         val stage = File(root, UUID.randomUUID().toString())
         if (!stage.mkdirs()) throw SpeechModelProblem(R.string.model_storage_write)
         try {
+            onStage(stage)
             var received = 0L
             for (resource in resources) {
                 cancellation.check()

@@ -3,7 +3,7 @@
     <string name="trial_title">自动录制通话和会议</string>
     <string name="trial_guide">查看官方文档</string>
     <string name="trial_access">配对会授予 Tacit 本机的高级调试权限。</string>
-    <string name="trial_pair_hint">点“使用配对码配对设备”，保持弹窗打开。下拉通知栏，在 Tacit 的通知里输入六位码。</string>
+    <string name="trial_pair_hint">点“使用配对码配对设备”，保持弹窗打开。展开“Tacit 本机配对”通知发送六位码，或用分屏输入。</string>
     <string name="trial_developer_options">打开开发者选项</string>
     <string name="trial_open_manually">请在手机系统设置中手动打开开发者选项。</string>
     <string name="trial_pair_port">配对端口</string>
@@ -19,6 +19,7 @@
     <string name="trial_connecting">正在连接，点按可取消。</string>
     <string name="trial_port_needed">填写无线调试页面“IP 地址和端口”末尾的数字。</string>
     <string name="trial_connect_failed">暂时无法连接本机</string>
+    <string name="trial_check_pairing">如果“已配对的设备”中没有 Tacit，请点“重新配对”。</string>
     <string name="trial_need_recorder">在设置顶部打开“录音”，再开启通话和会议录音。</string>
     <string name="trial_need_notification">请在系统设置中允许 Tacit 显示录音通知，再回来打开开关。</string>
     <string name="trial_need_apps">请重新打开开关，以便识别新安装的应用。</string>
@@ -42,9 +43,12 @@
     <string name="trial_reminder_body">点此查看通话录音设置。</string>
     <string name="trial_dismiss_reminder">忽略提醒</string>
     <string name="trial_notice_title">Tacit 本机配对</string>
-    <string name="trial_notice_text">保持系统配对弹窗打开，在通知里输入六位码。</string>
-    <string name="trial_manual_hint">请在分屏中填写系统配对弹窗里的端口和六位码。</string>
-    <string name="trial_pair_by_notice">前往设置配对</string>
+    <string name="trial_notice_text">展开通知，输入六位码并发送。无法回复时，点此返回 Tacit 用分屏输入。</string>
+    <string name="trial_manual_hint">在另一半屏幕打开“无线调试”，点“使用配对码配对设备”，保持弹窗打开。若未自动分屏，可从最近任务将设置和 Tacit 分屏。</string>
+    <string name="trial_manual_port_hint">没找到配对端口。请填写配对弹窗里冒号后的数字，再输入六位码。</string>
+    <string name="trial_pair_by_notice">用通知配对</string>
+    <string name="trial_split_pair">分屏输入配对码</string>
+    <string name="trial_open_split">分屏打开设置</string>
     <string name="trial_pair_port_needed">请回到 Tacit 输入配对端口和配对码。</string>
     <string name="trial_stop_all">停止所有录音</string>
     <string name="trial_next">结束后单独保存，继续等待下一场</string>
@@ -63,7 +67,7 @@
     <string name="trial_recording_app">正在录制%1$s</string>
     <string name="trial_no_apps">未找到支持的应用</string>
     <string name="trial_purpose">录下微信通话和在线会议，按你的设置自动转写。</string>
-    <string name="trial_setup_title">首次开启通话录音</string>
+    <string name="trial_setup_title">设置通话录音</string>
     <string name="trial_wifi_title">连接可信 Wi-Fi</string>
     <string name="trial_wifi_needed">配对和重连需要可信 Wi-Fi。通话录音就绪后就能断开。</string>
     <string name="trial_wifi_settings">打开 Wi-Fi 设置</string>
@@ -73,7 +77,7 @@
     <string name="trial_notice_port_text">没找到配对端口。请在此输入弹窗中冒号后的端口，空一格，再输入六位码。</string>
     <string name="trial_code_with_port">配对端口和六位码</string>
     <string name="trial_wifi_step">在手机的“开发者选项”中打开“无线调试”。</string>
-    <string name="trial_code_title">在通知里输入配对码</string>
+    <string name="trial_code_title">输入六位配对码</string>
     <string name="trial_return_title">回到 Tacit</string>
     <string name="trial_return_step">配对成功后，点“开启自动录音”。</string>
     <string name="trial_paired_title">本机配对成功</string>
@@ -86,7 +90,7 @@
     <string name="trial_review_step">每场单独保存，没发言也会按现有设置转写。使用云端服务时会发送语音。</string>
     <string name="trial_mute_hint">在通话应用里静音后，手机麦克风仍可能录到身边的声音。</string>
     <string name="trial_done">完成</string>
-    <string name="trial_waiting_code">请在 Tacit 通知里输入配对码，点按此行可取消。</string>
+    <string name="trial_waiting_code">等待通知回复。无法回复时可改用分屏，点按此行可取消。</string>
     <string name="trial_recorder_title">先开启日常录音</string>
     <string name="trial_notifications_title">允许录音通知</string>
     <string name="trial_no_apps_hint">安装微信、钉钉等支持的应用后，再回来打开开关。</string>

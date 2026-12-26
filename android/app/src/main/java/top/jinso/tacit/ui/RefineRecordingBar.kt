@@ -27,9 +27,9 @@ internal fun RefineRecordingBar(
     val failed = mine && task.phase == SpeechPreparationPhase.ERROR
     var confirm by remember(roots) { mutableStateOf(false) }
 
-    fun start() {
+    fun start(allowDownload: Boolean) {
         stop()
-        runCatching { audio.refineRecording(roots) }.onFailure { notify(strings.text(R.string.models_preparing)) }
+        runCatching { audio.refineRecording(roots, allowDownload) }.onFailure { notify(strings.text(R.string.models_preparing)) }
     }
 
     PageBar("", onBack) {
@@ -42,7 +42,7 @@ internal fun RefineRecordingBar(
     if (mine && (task.busy || failed)) {
         SpeechPreparationStatus(task, audio::cancelModelDownload, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
             app.recentOperations.record(DiagnosticButton.RETRY)
-            start()
+            if (LocalTranscription.ready(app)) start(false) else confirm = true
         }
     }
     if (mine && task.phase == SpeechPreparationPhase.READY && LocalContentActive.current) {
@@ -59,7 +59,7 @@ internal fun RefineRecordingBar(
             confirmButton = {
                 TextAction(strings.text(R.string.asr_start), {
                     confirm = false
-                    start()
+                    start(download)
                 })
             },
         )

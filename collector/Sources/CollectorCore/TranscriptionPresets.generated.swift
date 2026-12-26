@@ -52,7 +52,11 @@ public enum TranscriptionPresetCatalog {
       {
         "file": "model.safetensors",
         "bytes": 1876091704,
-        "sha256": "79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea"
+        "sha256": "79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea",
+        "compact": {
+          "bytes": 1564926776,
+          "sha256": "e1ba9768ea554e199f49b2bfa4b3146454216402fb3ae558cf15cb2c4c7a004d"
+        }
       },
       {
         "file": "vocab.json",

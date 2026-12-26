@@ -189,6 +189,35 @@ class PhoneTrialTest {
         assertFalse(window.startCall(pending))
     }
 
+    @Test fun switchingToSplitScreenRetiresOnlyTheUnansweredNotice() {
+        val window = TrialWindow { 10L }
+        var dismissed = 0
+        val notice = checkNotNull(window.begin(null, replyId = "pending") { dismissed++ })
+        window.switchToManualPairing()
+        assertEquals(TrialStage.ManualPair, window.state.value)
+        assertEquals(1, dismissed)
+        assertFalse(window.takeReply("pending", TrialStage.Pairing))
+        val manual = checkNotNull(window.begin(null) {})
+        assertFalse(window.finish(notice, TrialStage.PairFailed))
+        window.switchToManualPairing()
+        assertTrue(window.active(manual))
+        window.finish(manual, TrialStage.Paired)
+        val owner = Any()
+        val recording = checkNotNull(window.begin(owner) {})
+        window.switchToManualPairing()
+        assertTrue(window.active(recording))
+        assertEquals(TrialStage.Connecting, window.state.value)
+    }
+
+    @Test fun switchingAfterDiscoveryFailedKeepsThePortPromptAndRetiresTheNotice() {
+        var dismissed = false
+        checkNotNull(window.begin(null, replyId = "port", withPort = true) { dismissed = true })
+        window.switchToManualPairing()
+        assertEquals(TrialStage.PairPortNeeded, window.state.value)
+        assertTrue(dismissed)
+        assertFalse(window.takeReply("port", TrialStage.Pairing))
+    }
+
     @Test fun notificationReplyMustBelongToTheCurrentUnlockedPairingFlowAndCannotArmACall() {
         var dismissed = 0
         val pending = window.begin(null, replyId = "first") { dismissed++ }!!

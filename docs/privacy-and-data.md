@@ -157,6 +157,14 @@ Tacit also excludes private records from Ask evidence, summaries, daily overview
 
 On Mac, open **Settings › General › Free up space on this Mac**. On Windows, open **Settings › General › Free up space on this computer**. On Android, open **Settings › Free up space**. You’ll see how much space you can reclaim from each of two sources. You can clear the local viewing cache and download it again the next time this device syncs. To remove recordings, review the size and confirm. Only recordings with saved transcripts qualify. You can still read the transcripts, and any recordings awaiting transcription stay on this device.
 
+On Android, when you use Fast transcription, you can also remove the downloaded Precise model here. Your recordings, transcripts, and offline Fast transcription stay available. Next time you need Precise, Tacit asks before downloading about 1.88 GB. A temporary model downloaded for a single conversation is removed when the task ends. Selecting Precise as the default keeps the model on the phone for offline use.
+
+On Android, Tacit tries lossless FLAC compression before encrypting new recordings on the phone. While charging, it checks older recordings in batches, including files already compressed with FLAC. It replaces a local file only if the new file saves space and every decoded sample matches the original. Transcripts, expiry dates and cloud backups stay unchanged.
+
+Android compresses the encrypted timeline cache and offline search index. On Android 11 or later, Tacit also checks the fast transcription and speaker models against known files and compresses matching models without changing their contents. A cold start may take longer. Offline use needs no new download.
+
+**Before returning to an older Android version**, open **Settings › Original audio retention › Restore for older versions** in the newer app. Stop recording and playback, leave the page open and wait for **Restored**. Restoring needs extra space. If interrupted, retry in the newer version. It keeps saving new recordings in the older format until you select **Resume lossless compression**. This tool restores local recordings and speech models. After a downgrade, the timeline cache may need to sync again from the computer. Do not uninstall the app, as that would delete your data.
+
 ### True deletion
 
 A hub administrator can choose **Delete recent records** (under **Settings › Privacy**, or in the pause menu of the sidebar, the Mac menu bar panel, and the Windows tray panel) and select the last 15 minutes, 1 hour or 3 hours. The preview shows the exact period and number of records across all devices, including corrections. Overlapping records are deleted in full. If the selection changes before confirmation, review the new preview. Records that have yet to sync can arrive later. Existing backup copies are separate.

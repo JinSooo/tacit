@@ -144,6 +144,59 @@ class DailyAudioJournalDeviceTest {
         open(dir).apply { assertTrue(resume()); assertTrue(clips().isEmpty()) }
     }
 
+    @Test fun tornStopFileCannotBlockOtherRecordingsOrOverrideTheCaptureClock() = isolated { dir ->
+        val store = failingIndex(dir)
+        store.dailyJournal.append(first, 0, seconds(1, 7))
+        assertThrows(IOException::class.java) { store.add(seconds(2, 7), first.start, id = first.id) }
+        val audio = dir.resolve("${first.id}.pcm.enc")
+        assertTrue(audio.readBytes().first().toInt() in PackedPcm.versions)
+        RandomAccessFile(audio, "rw").use { it.setLength(12) }
+        val next = open(dir)
+        val later = next.add(seconds(1, 3), second.start)
+        check(audio.setLastModified(second.start))
+        next.deleteBetween(second.start, second.start + 1_000)
+        assertFalse(next.exists(later))
+        assertTrue(audio.exists() && dir.pending(first).isFile)
+        val alsoLater = next.add(seconds(1, 3), second.start)
+        assertFalse(next.deleteBetween(first.start + 1_500, second.start + 1_000))
+        assertFalse(next.exists(alsoLater))
+        assertTrue(audio.exists() && dir.pending(first).isFile)
+        next.applyExplicitCleanup(first.start + 1, emptySet()) { it }
+        assertFalse(audio.exists() || dir.pending(first).exists())
+    }
+
+    @Test fun partialAudioDeletionStillWithdrawsSavedTextAndReportsFailure() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        if (android.os.Build.HARDWARE != "ranchu" || !context.packageName.startsWith("top.jinso.tacit.testclear.")) return
+        val app = context.applicationContext as top.jinso.tacit.TacitApp
+        val runtime = AudioRuntime.get(app)
+        check(!AudioRuntime.capturing() && !app.prefs.audioCaptureWanted && app.vault.syncConnection() == null)
+        val dir = context.noBackupFilesDir.resolve("audio")
+        val broken = dir.resolve(first.id + ".pcm.enc")
+        val enabled = app.prefs.enabled(AUDIO_SOURCE)
+        try {
+            app.prefs.setEnabled(AUDIO_SOURCE, true)
+            val good = runtime.change {
+                synchronized(runtime.lock) {
+                    runtime.store.dailyJournal.append(first, 0, seconds(1, 7))
+                    broken.writeBytes(byteArrayOf(PackedPcm.FLAC.toByte(), 0))
+                    runtime.store.add(seconds(1, 3), second.start)
+                }
+            }.get()
+            val id = checkNotNull(app.vault.ingest(top.jinso.tacit.core.Draft(AUDIO_SOURCE, "Fixture", "Museum",
+                start = second.start, end = second.start + 1_000, sourceRef = "audio:$good", method = "asr")))
+            val result = assertThrows(java.util.concurrent.ExecutionException::class.java) {
+                runtime.deleteSince(first.start + 1_500).get()
+            }
+            assertTrue(result.cause is CorruptAudioFile)
+            assertFalse(runtime.store.exists(good))
+            assertNull(app.vault.get(id))
+            assertTrue(broken.exists() && dir.pending(first).exists())
+            runtime.deleteSince(first.start).get()
+            assertFalse(broken.exists() || dir.pending(first).exists())
+        } finally { app.prefs.setEnabled(AUDIO_SOURCE, enabled) }
+    }
+
     @Test fun aRetryCannotPublishANewRecordingInProgress() = isolated { dir ->
         val initial = open(dir)
         initial.dailyJournal.append(first, 0, seconds(1, 2))

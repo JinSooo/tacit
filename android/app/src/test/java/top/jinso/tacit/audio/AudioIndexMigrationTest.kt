@@ -143,6 +143,41 @@ class AudioIndexMigrationTest {
         assertFalse(File(dir, "$damaged.pcm.enc").exists())
     }
 
+    @Test fun analyzingABacklogDoesNotSerializeOldConversationsOrRescanAllTranscriptsPerBlock() {
+        val dir = temp.newFolder()
+        val disk = jvmAudioStore(dir, key)
+        var serialized = 0
+        repeat(64) { i ->
+            disk.addConversation(object : JSONObject() {
+                override fun toString(): String { serialized++; return super.toString() }
+            }.put("id", "previous-$i").put("labels", JSONObject()))
+        }
+        disk.save()
+        assertTrue(serialized >= 64)
+        val ids = List(12) { i -> disk.add(ShortArray(SAMPLE_RATE) { 42 }, 1_000L + i * 2_000L) }
+        var scans = 0
+        val counted = object : AudioStore by disk {
+            override fun transcripts() = disk.transcripts().also { scans++ }
+        }
+        val speech = object : SpeechEngine {
+            override fun segments(pcm: FloatArray) = listOf(VoiceSegment(0, pcm.copyOf(), floatArrayOf(1f, 0f)))
+            override fun transcribe(samples: FloatArray): String = error("No voice has been approved")
+        }
+        serialized = 0
+        AudioProcessor(counted, Any(), speech).drain({ true }) { error("No transcription expected") }
+        assertEquals("Transcript scans, unrelated conversation serializations", 1 to 0, scans to serialized)
+        val reopened = jvmAudioStore(dir, key)
+        assertEquals(65, reopened.conversations().size)
+        val room = reopened.conversations().last()
+        val speaker = reopened.speakers().single()
+        assertTrue(room.getJSONObject("labels").has(speaker.getString("id")))
+        assertEquals(12, speaker.getInt("segments"))
+        assertEquals(1, speaker.getJSONArray("conversations").length())
+        assertEquals(room.getString("id"), speaker.getJSONArray("conversations").getString(0))
+        assertTrue(ids.all { reopened.clip(it)?.getString("conversation") == room.getString("id") })
+        assertFalse(AudioLedger(reopened).prepare())
+    }
+
     /** Regression (2026-12-14): every commit rewrote the whole head, every transcript included. */
     @Test fun aCommitWritesOnlyWhatChanged() {
         val dir = temp.newFolder()
