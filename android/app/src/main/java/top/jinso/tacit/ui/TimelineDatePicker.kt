@@ -11,7 +11,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -137,13 +136,9 @@ internal fun TimelineDatePickerSheet(
     val reduceMotion = LocalReduceMotion.current
     val (shiftIn, shiftOut) = with(LocalDensity.current) { 24.dp.roundToPx() to 16.dp.roundToPx() }
 
-    ModalBottomSheet(
+    TacitSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        containerColor = tacitColors.paper,
-        contentColor = tacitColors.ink,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding()) {
             val inset = calendarInset(maxWidth.value.toInt()).dp
@@ -277,7 +272,7 @@ private fun CalendarDaySlot(
         Spacer(modifier.height(48.dp))
         return
     }
-    val diameter = with(LocalDensity.current) { maxOf(32.dp, MaterialTheme.typography.bodyLarge.lineHeight.toDp()) }
+    val diameter = with(LocalDensity.current) { maxOf(32.dp, MaterialTheme.typography.bodyLarge.lineHeight.toDp() + 8.dp) }
     val circleModifier = when {
         cell.isSelected -> Modifier.background(tacitColors.accent, CircleShape)
         cell.isToday -> Modifier.border(1.dp, tacitColors.accent, CircleShape)
@@ -303,7 +298,7 @@ private fun CalendarDaySlot(
         verticalArrangement = Arrangement.Center,
     ) {
         Box(
-            Modifier.size(diameter).then(circleModifier),
+            Modifier.widthIn(max = diameter).fillMaxWidth().aspectRatio(1f).then(circleModifier),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -311,6 +306,7 @@ private fun CalendarDaySlot(
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = if (cell.isSelected || cell.isToday) FontWeight.Medium else FontWeight.Normal,
                 color = numberColor,
+                maxLines = 1,
                 textAlign = TextAlign.Center,
             )
         }

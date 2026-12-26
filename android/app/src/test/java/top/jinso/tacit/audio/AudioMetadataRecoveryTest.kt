@@ -7,11 +7,152 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.security.InvalidKeyException
+import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
 
 class AudioMetadataRecoveryTest {
     @get:Rule val temp = TemporaryFolder()
+    private val openKey: (File) -> SecretKeySpec = { SecretKeySpec(ByteArray(32) { 1 }, "AES") }
+
+    private fun failedSave(dir: File, start: Long, withPcm: Boolean = true): DailyBlock {
+        val store = EncryptedAudioStore(dir, openKey, openIndex = { file, _, _ ->
+            val db = JsonFileAudioIndex(file)
+            object : AudioIndexDb by db {
+                override fun write(change: AudioIndexChange) {
+                    if (change.clips.isNotEmpty()) throw IOException("Synthetic full volume")
+                    db.write(change)
+                }
+            }
+        }, syncDirectory = {})
+        val block = DailyBlock(start, "run", 0, "session", null)
+        store.dailyJournal.append(block, 0, ShortArray(SAMPLE_RATE))
+        if (withPcm) assertThrows(IOException::class.java) {
+            store.add(ShortArray(2 * SAMPLE_RATE), start, id = block.id)
+        }
+        return block
+    }
+
+    @Test fun unreadableOrUnknownStopFormatRequiresRetryBeforeReportingRecentDeletion() {
+        val dir = temp.newFolder()
+        val now = 1_800_000_000_000L
+        val from = now - 15 * 60_000L
+        val block = failedSave(dir, from - 1_500)
+        val store = jvmAudioStore(dir, openKey)
+        val pending = dir.resolve("daily-pending/${block.id}.enc")
+        val audio = dir.resolve("${block.id}.pcm.enc")
+        // The JVM can generate real v3 compressed PCM without the device's native FLAC library.
+        store.writeVersion3(audio.name, ByteArray(4 * SAMPLE_RATE))
+        val packed = audio.readBytes()
+        assertTrue(packed.size < SAMPLE_RATE * 2)
+        assertTrue(audio.setReadable(false, false))
+        val unreadable = try {
+            assertThrows(IOException::class.java) { audio.readBytes() }
+            store.deleteBetween(from, now)
+        } finally { assertTrue(audio.setReadable(true)) }
+        assertTrue(pending.isFile && audio.isFile)
+        audio.writeBytes(packed.copyOf().apply { this[0] = 99 })
+        val unknown = store.deleteBetween(from, now)
+        assertTrue(pending.isFile && audio.isFile)
+        audio.writeBytes(packed.copyOf().apply { this[0] = 2 })
+        assertFalse("A raw version byte alone cannot establish duration", store.deleteBetween(from, now))
+        audio.writeBytes(packed)
+        assertTrue(store.deleteBetween(from, now))
+        assertFalse(pending.exists() || audio.exists())
+        val reopened = jvmAudioStore(dir, openKey)
+        assertTrue(reopened.recoverDailyAudio(0, now) { AudioStage.QUEUE })
+        assertTrue(reopened.clips().isEmpty())
+        assertEquals(false to false, unreadable to unknown)
+    }
+
+    @Test fun shorteningCountsPendingAudioWithoutAFinalFile() = checkShortening(withPcm = false)
+    @Test fun shorteningCountsPendingAudioWithALaterFinalFileOnce() = checkShortening(withPcm = true)
+
+    private fun checkShortening(withPcm: Boolean) {
+        val now = 1_800_000_000_000L
+        val cutoff = now - 3 * DAY
+        val dir = temp.newFolder()
+        val block = failedSave(dir, cutoff - 10_000, withPcm)
+        val pending = dir.resolve("daily-pending/${block.id}.enc")
+        val audio = dir.resolve("${block.id}.pcm.enc")
+        assertTrue(pending.setLastModified(cutoff + 10_000))
+        if (withPcm) assertTrue(audio.setLastModified(cutoff + 10_000))
+        val store = jvmAudioStore(dir, openKey)
+        assertTrue(store.clips().isEmpty())
+        val times = store.retentionTimes()
+        assertEquals(times, store.retentionTimes())
+        assertTrue(pending.isFile)
+        assertEquals(withPcm, audio.isFile)
+        store.prune(3, now)
+        assertFalse(pending.exists() || audio.exists())
+        val reopened = jvmAudioStore(dir, openKey)
+        assertTrue(reopened.recoverDailyAudio(0, now) { AudioStage.QUEUE })
+        assertTrue(reopened.clips().isEmpty())
+        assertEquals(1, AudioPolicy.shorteningDeletionCount(0, 3, now, times.asSequence()))
+        assertEquals(listOf(block.start), times)
+    }
+
+    @Test fun pendingRecordingAtCutoffIgnoresAnOlderFileTimeAndAnIndexedCopyDoesNotCountTwice() {
+        val dir = temp.newFolder()
+        val now = 1_800_000_000_000L
+        val cutoff = now - 3 * DAY
+        val block = failedSave(dir, cutoff)
+        val audio = dir.resolve("${block.id}.pcm.enc")
+        assertTrue(audio.setLastModified(cutoff - 10_000))
+        val store = jvmAudioStore(dir, openKey)
+        val committed = block.copy(start = cutoff - 1, id = UUID.randomUUID().toString())
+        store.dailyJournal.append(committed, 0, ShortArray(SAMPLE_RATE))
+        store.add(ShortArray(SAMPLE_RATE), committed.start, id = committed.id)
+        assertEquals(listOf(committed.start, block.start), store.retentionTimes().sorted())
+        store.prune(3, now)
+        assertFalse(store.exists(committed.id))
+        assertTrue(audio.isFile)
+        assertTrue(store.recoverDailyAudio(3, now) { AudioStage.QUEUE })
+        assertEquals(block.id, store.clips().single().audioClipId())
+    }
+
+    @Test fun tornFirstCheckpointUsesTheSameFileTimeForPreviewAndPruning() {
+        val dir = temp.newFolder()
+        val now = 1_800_000_000_000L
+        val cutoff = now - 3 * DAY
+        val block = failedSave(dir, cutoff + 10_000)
+        val pending = dir.resolve("daily-pending/${block.id}.enc")
+        val audio = dir.resolve("${block.id}.pcm.enc")
+        pending.writeBytes(byteArrayOf(0))
+        assertTrue(pending.setLastModified(cutoff - 10_000))
+        assertTrue(audio.setLastModified(cutoff + 10_000))
+        val store = jvmAudioStore(dir, openKey)
+        assertEquals(listOf(pending.lastModified()), store.retentionTimes())
+        store.prune(3, now)
+        assertFalse(pending.exists() || audio.exists())
+    }
+
+    @Test fun formatSettingsFindUnindexedCompressedAudioWithoutRescanningOnEachRead() {
+        val dir = object : File(temp.newFolder().path) {
+            var scans = 0
+            override fun list(): Array<String>? = super.list().also { scans++ }
+            override fun listFiles(): Array<File>? = super.listFiles().also { scans++ }
+        }
+        val id = UUID.randomUUID().toString()
+        jvmAudioStore(dir, openKey).writeVersion3("$id.pcm.enc", ByteArray(4 * SAMPLE_RATE))
+        val store = jvmAudioStore(dir, openKey)
+        val read = AudioQueries(store, AudioLedger(store), { 0 })
+        val onlyFile = read.storageUsage()
+        assertEquals(0, onlyFile.clips)
+        assertFalse(onlyFile.packedModels)
+        assertTrue(onlyFile.canRestore)
+        val scans = dir.scans
+        assertTrue(scans > 0)
+        repeat(5) { assertTrue(read.storageUsage().canRestore) }
+        assertEquals(scans, dir.scans)
+        store.clear()
+        val empty = read.storageUsage()
+        assertFalse(empty.canRestore)
+        assertTrue(empty.copy(packedModels = true).canRestore)
+        store.add(ShortArray(SAMPLE_RATE), 1_800_000_000_000L)
+        assertTrue(read.storageUsage().canRestore)
+    }
 
     @Test fun expiredUnreadableMetadataAndPcmAreRemovedAndUnusedSpeakersAreCleaned() {
         val (dir, store) = audioStore()
@@ -88,7 +229,6 @@ class AudioMetadataRecoveryTest {
 
     private fun audioStore(): Pair<File, EncryptedAudioStore> {
         val dir = temp.newFolder()
-        val openKey: (File) -> SecretKeySpec = { SecretKeySpec(ByteArray(32) { 1 }, "AES") }
         jvmAudioStore(dir, openKey).clear() // Initialize the wrapped key before adding test files.
         return dir to jvmAudioStore(dir, openKey)
     }

@@ -31,16 +31,30 @@ private val recentMinutes = listOf(15, 60, 180)
 @Composable
 internal fun RecentRecordingDeletion(app: TacitApp, audio: AudioController, connected: Boolean, notify: (String) -> Unit) {
     val strings = uiStrings()
+    RecentRecordingDeletionButton(connected, onOpen = {
+        app.recentOperations.record(DiagnosticButton.RECENT_DELETE_OPEN)
+        System.currentTimeMillis()
+    }) { from ->
+        app.recentOperations.record(DiagnosticButton.RECENT_DELETE_CONFIRM)
+        withContext(Dispatchers.IO) { audio.deleteSince(from).get() }
+        notify(strings.text(R.string.deleted))
+    }
+}
+
+@Composable
+internal fun RecentRecordingDeletionButton(connected: Boolean, onOpen: () -> Long, delete: suspend (Long) -> Unit) {
+    val strings = uiStrings()
     val scope = rememberCoroutineScope()
     var opened by remember { mutableStateOf<Long?>(null) }
+    var retryFrom by remember { mutableStateOf<Long?>(null) }
     var busy by remember { mutableStateOf(false) }
     TextButton(
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         enabled = !busy,
         onClick = {
             if (!busy) {
-                app.recentOperations.record(DiagnosticButton.RECENT_DELETE_OPEN)
-                opened = System.currentTimeMillis()
+                retryFrom = null
+                opened = onOpen()
             }
         },
     ) {
@@ -48,18 +62,20 @@ internal fun RecentRecordingDeletion(app: TacitApp, audio: AudioController, conn
             style = MaterialTheme.typography.bodyLarge, color = tacitColors.attention)
     }
     val now = opened ?: return
-    RecentRecordingDialog(now, connected, onDismiss = { opened = null }) { from ->
-        app.recentOperations.record(DiagnosticButton.RECENT_DELETE_CONFIRM)
-        opened = null
+    if (busy) return
+    RecentRecordingDialog(now, connected, retryFrom, onDismiss = { opened = null }) { from ->
+        if (busy) return@RecentRecordingDialog
         busy = true
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { audio.deleteSince(from).get() }
-                notify(strings.text(R.string.deleted))
+                delete(from)
+                opened = null
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                notify(strings.text(R.string.delete_retry))
+                // A fresh rolling window could miss the very tail that failed to delete.
+                // Show the original start and ask again before deleting through the new "now".
+                retryFrom = from
             } finally {
                 busy = false
             }
@@ -68,19 +84,22 @@ internal fun RecentRecordingDeletion(app: TacitApp, audio: AudioController, conn
 }
 
 @Composable
-internal fun RecentRecordingDialog(now: Long, connected: Boolean, onDismiss: () -> Unit, onConfirm: (Long) -> Unit) {
+internal fun RecentRecordingDialog(now: Long, connected: Boolean, retryFrom: Long? = null,
+                                   onDismiss: () -> Unit, onConfirm: (Long) -> Unit) {
     val strings = uiStrings()
     val format = uiFormat()
     var minutes by remember(now) { mutableIntStateOf(recentMinutes.first()) }
-    val from = now - minutes * 60_000L
+    val from = retryFrom ?: (now - minutes * 60_000L)
     val clock = format.clock(from).replace(' ', '\u00a0')
     TacitDialog(
         onDismissRequest = onDismiss,
-        title = { Text(strings.text(R.string.delete_recent_recordings)) },
+        title = { Text(strings.text(if (retryFrom == null) R.string.delete_recent_recordings else R.string.delete_retry)) },
         text = {
             Column {
-                val labels = recentMinutes.map { strings.text(R.string.last_duration, format.durationLabel(it * 60_000L)) }
-                RecentPeriodChoices(labels, recentMinutes.indexOf(minutes)) { minutes = recentMinutes[it] }
+                if (retryFrom == null) {
+                    val labels = recentMinutes.map { strings.text(R.string.last_duration, format.durationLabel(it * 60_000L)) }
+                    RecentPeriodChoices(labels, recentMinutes.indexOf(minutes)) { minutes = recentMinutes[it] }
+                }
                 Text(strings.text(if (connected) R.string.delete_recent_recordings_connected else R.string.delete_recent_recordings_message, clock),
                     Modifier.padding(top = 12.dp), style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Heading))
             }

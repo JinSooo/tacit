@@ -2,8 +2,6 @@ package top.jinso.tacit.ui.components
 
 import top.jinso.tacit.ui.uiStrings
 import top.jinso.tacit.R
-import top.jinso.tacit.i18n.AppLang
-import top.jinso.tacit.ui.uiFormat
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -26,7 +24,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
@@ -42,12 +39,13 @@ internal fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
         color = tacitColors.raised,
         contentColor = tacitColors.ink,
         shape = MaterialTheme.shapes.medium,
-        border = androidx.compose.foundation.BorderStroke(1.dp, tacitColors.line),
     ) { Column(content = content) }
 }
 
 @Composable
-internal fun GroupDivider() = HorizontalDivider(color = tacitColors.line)
+internal fun GroupDivider() = HorizontalDivider(
+    Modifier.padding(horizontal = GroupTextInset), thickness = 0.5.dp, color = tacitColors.line,
+)
 
 /** A bar under scrolling reading text: 16dp of paper fading in above it instead of a rule. */
 internal fun Modifier.paperFadeAbove(paper: Color): Modifier = drawBehind {
@@ -102,7 +100,7 @@ internal fun SettingsRow(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val english = uiFormat().lang == AppLang.EN
+    val secondary = if (problem) tacitColors.attention else tacitColors.muted
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
@@ -117,16 +115,17 @@ internal fun SettingsRow(
         } else leading?.invoke()
         // 两行的行（标题加一句说明）上下也留 12dp，和单行的行在 48dp 里居中时一样，不显得顶着边。
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            // Keep the full model, device or status visible. Wrap the value below the title if it cannot fit beside it.
+            if (value == null) Text(title, style = MaterialTheme.typography.titleSmall)
+            else FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.padding(end = 12.dp), style = MaterialTheme.typography.titleSmall)
+                Caption(value, color = secondary)
+            }
             status?.let {
                 Text(it, style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
-                    color = if (problem) tacitColors.attention else tacitColors.muted)
+                    color = secondary)
             }
-        }
-        if (value != null) {
-            Text(value, Modifier.widthIn(max = 160.dp), style = MaterialTheme.typography.bodySmall,
-                color = if (problem) tacitColors.attention else tacitColors.muted,
-                maxLines = if (english) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
         }
         if (trailing != null) trailing()
         else if (onClick != null) {

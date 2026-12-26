@@ -26,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -218,17 +219,23 @@ internal fun EmptyState(title: String, message: String, action: (@Composable () 
 @Composable
 internal fun DetailInfo(source: String, start: Long, end: Long?, private: Boolean) {
     val format = uiFormat()
-    val label = format.detailTimeLabel(start, end, format.inAnotherYear(start))
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SourceIcon(source)
-        Caption("${format.sourceName(source)} · $label", Modifier.weight(1f, fill = false))
-        if (private) PrivacyLock()
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            SourceIcon(source, modifier = Modifier.clearAndSetSemantics {})
+            Caption(format.sourceName(source))
+            if (private) PrivacyLock()
+        }
+        Text(format.detailTimeRange(start, end, format.inAnotherYear(start)), style = clockStyle, color = tacitColors.muted)
+        if (end != null) Caption(format.durationLabel(end - start))
     }
 }
 
 @Composable
 internal fun ReadingBody(body: String) {
-    SelectionContainer { Text(body, color = tacitColors.readingBody, style = readingTextStyle) }
+    SelectionContainer { Text(body, color = tacitColors.readingBody, style = readingStyle(body)) }
 }
 
 @Composable

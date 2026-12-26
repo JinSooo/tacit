@@ -1,0 +1,5 @@
+<resources>
+    <string name="timeline_presence">有记录的时段</string>
+    <string name="timeline_presence_periods">从 %1$s 到 %2$s，共 %3$s 个时段</string>
+    <string name="timeline_draft">草稿</string>
+</resources>

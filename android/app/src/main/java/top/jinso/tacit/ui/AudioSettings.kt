@@ -520,7 +520,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
     GroupNote(strings.text(R.string.retention_hint))
     val restoration by audio.packing.status.collectAsState()
     LaunchedEffect(audio) { audio.packing.load() }
-    if (storage != null && (storage!!.clips > 0 || storage!!.packedModels || restoration.phase != RestorePhase.NORMAL)) {
+    if (storage?.let { it.canRestore || restoration.phase != RestorePhase.NORMAL } == true) {
         RecordingFormatSettings(restoration, busy,
             restore = { work { audio.packing.restore() } },
             resume = { work { audio.packing.resumePacking() } })

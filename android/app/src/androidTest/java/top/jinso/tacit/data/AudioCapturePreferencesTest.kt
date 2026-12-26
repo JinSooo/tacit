@@ -42,9 +42,13 @@ class AudioCapturePreferencesTest {
         }
         try {
             val stored = context.getSharedPreferences(name, Context.MODE_PRIVATE)
-            assertEquals(ThemeAccent.JADE, Preferences(context).appearance.value.accent)
+            assertEquals(ThemeAccent.ULTRAMARINE, Preferences(context).appearance.value.accent)
             assertFalse(stored.contains("appearance.accent"))
             // A previous version let the user pick a color.
+            stored.edit().putString("appearance.accent", "jade").commit()
+            assertEquals(ThemeAccent.JADE, Preferences(context).appearance.value.accent)
+            stored.edit().putString("appearance.accent", "blue").commit()
+            assertEquals(ThemeAccent.BLUE, Preferences(context).appearance.value.accent)
             stored.edit().putString("appearance.accent", "plum").commit()
             val prefs = Preferences(context)
             assertEquals(Appearance(DisplayMode.SYSTEM, ThemeAccent.PLUM), prefs.appearance.value)

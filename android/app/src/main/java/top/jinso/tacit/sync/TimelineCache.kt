@@ -44,6 +44,8 @@ internal data class TimelineItem(
     val activeUntil: Instant? = null,
     val citedAnswer: Instant? = null,
     val readingGroup: String? = null,
+    /** Retain the already supplied spans for drawing. Null is a legacy day, empty is explicitly no presence. */
+    val activeIntervals: List<TimelineDayRange>? = null,
 ) {
     /** A conversation no model has titled yet. The computer sends this one placeholder in every language. */
     val untitled get() = draft && title == "一场对话"
@@ -97,6 +99,14 @@ internal fun JSONArray.objects() = (0 until length()).map(::getJSONObject)
 
 internal fun List<JSONObject>.items(draft: Boolean = false): List<TimelineItem> = map { item ->
     val start = OffsetDateTime.parse(item.getString("t_start")).toInstant()
+    val intervals = item.optJSONArray("active_intervals")?.let { spans ->
+        (0 until spans.length()).mapNotNull { index ->
+            val span = spans.optJSONObject(index) ?: return@mapNotNull null
+            val from = span.offsetTime("start")?.toInstant() ?: return@mapNotNull null
+            val to = span.offsetTime("end")?.toInstant() ?: return@mapNotNull null
+            TimelineDayRange(from, to).ordered()
+        }
+    }
     TimelineItem(
         item.getString("id"), start,
         item.getString("title"), (item.optionalString("description") ?: item.optionalString("excerpt")).orEmpty(),
@@ -105,16 +115,12 @@ internal fun List<JSONObject>.items(draft: Boolean = false): List<TimelineItem> 
         item.offsetTime("t_end")?.toInstant(), item.optDouble("active_seconds", 0.0), item.optBoolean("late"),
         item.optBoolean("quiet"), item.optString("kind") == "focus",
         (item.opt("thread_id") as? String)?.takeIf { it.isNotBlank() },
-        item.optJSONArray("active_intervals")?.let { intervals ->
-            intervals.latestTime { interval ->
-                val from = interval.offsetTime("start")?.toInstant() ?: return@latestTime null
-                interval.offsetTime("end")?.toInstant()?.takeIf { it > from }
-            } ?: start
-        },
+        intervals?.let { it.maxOfOrNull(TimelineDayRange::end) ?: start },
         item.optJSONArray("evidence")?.latestTime { ref ->
             if (ref.optString("source").endsWith(".session")) ref.offsetTime("at")?.toInstant() else null
         },
         item.optionalString("reading_group")?.takeIf { it.isNotBlank() },
+        intervals,
     )
 }
 

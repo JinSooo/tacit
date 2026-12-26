@@ -72,6 +72,7 @@ internal interface AudioStore {
     /** Replaces the "me" state in memory; the next [save] or [commit] persists it. */
     fun setLocalVoiceState(state: JSONObject?)
     fun exists(id: String): Boolean
+    fun hasUnindexedAudio(): Boolean = false
     fun pcm(id: String): FloatArray
     fun discard(clipId: String)
     fun prune(days: Int)
@@ -164,11 +165,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             var uncertain = false
             val matches = overlaps(checked.toLong()) || copies.any { copy ->
                 try {
-                    val samples = if (version(copy) in 3..PackedPcm.ARCHIVE) {
-                        val bytes = decrypt(target, copy.readBytes(), migrate = false)
-                        try { bytes.size / 2L } finally { bytes.fill(0) }
-                    } else (copy.storedBytes() - AUDIO_SEAL_BYTES) / 2
-                    overlaps(samples)
+                    // A missing or damaged format byte can make a compressed tail look like short raw PCM.
+                    // Only an authenticated copy can settle overlap beyond the last checkpoint.
+                    check(copy.storedBytes() <= AUDIO_SEAL_BYTES + PackedPcm.MAX_PCM)
+                    val bytes = decrypt(target, copy.readBytes(), migrate = false)
+                    try { overlaps(bytes.size / 2L) } finally { bytes.fill(0) }
                 } catch (_: Exception) {
                     uncertain = true
                     false
@@ -232,6 +233,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         loaded = null
         preparedIndex = null
         persisted = null
+        unindexedPcmScanned = false
     }
 
     /**
@@ -252,6 +254,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
      * alone: only the retention period (by file time), a period cleanup or "clear all" remove it (2026-12-14).
      */
     private val unindexedPcm = mutableSetOf<String>()
+    private var unindexedPcmScanned = false
     /**
      * In memory the index keeps every clip under "clips", every voice under "speakers", and transcripts,
      * conversations and "me" beside them. A save writes only the listed clips and voices plus what changed.
@@ -1007,6 +1010,10 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (drop.isNotEmpty() || removedUnreadable || now - voicesSweptAt >= AudioPolicy.CONVERSATION_GAP_MS) dropUnusedSpeakers(now)
     }
 
+    /** AtomicFile's backup takes precedence over a replacement that may not have committed. */
+    private fun committedTime(file: File) =
+        (File(file.path + ".bak").takeIf { it.isFile } ?: file.takeIf { it.isFile })?.lastModified()
+
     /**
      * The committed metadata file's modification time is the fallback when its capture time is unreadable, and
      * the PCM file's own time when no metadata exists at all. [rescan] lists the directory first (explicit
@@ -1018,9 +1025,9 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (rescan) scanUnindexedPcm()
         val unreadable = unreadableClipIds.removeAll { id ->
             val meta = File(dir, "$id$META")
-            val committed = File(meta.path + ".bak").takeIf { it.isFile } ?: meta.takeIf { it.isFile }
-            if (committed == null) true
-            else if (matches(committed.lastModified())) {
+            val time = committedTime(meta)
+            if (time == null) true
+            else if (matches(time)) {
                 removeAtomic(File(dir, "$id.pcm.enc"))
                 removeAtomic(meta)
                 true
@@ -1033,9 +1040,9 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             // A journal owns its final copy. A recent write time must not override its capture time.
             if (File(dir, "$PENDING_DAILY/$id.enc").exists()) return@removeAll false
             val pcm = File(dir, "$id.pcm.enc")
-            val committed = File(pcm.path + ".bak").takeIf { it.isFile } ?: pcm.takeIf { it.isFile }
-            if (committed == null) true
-            else if (matches(committed.lastModified())) {
+            val time = committedTime(pcm)
+            if (time == null) true
+            else if (matches(time)) {
                 removeAtomic(pcm)
                 removed = true
                 true
@@ -1072,19 +1079,38 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             .mapTo(HashSet()) { it.name.substringBefore(".pcm.enc") }
         unindexedPcm.clear()
         unindexedPcm += found
+        unindexedPcmScanned = true
+    }
+
+    /** Settings can open before the background reconcile. Reuse its inventory on subsequent refreshes. */
+    override fun hasUnindexedAudio(): Boolean {
+        if (!unindexedPcmScanned) scanUnindexedPcm()
+        return (unindexedPcm.asSequence() + unreadableClipIds.asSequence()).any {
+            clipIdPattern.matches(it) && exists(it)
+        }
     }
 
     /**
-     * When each recording that a shorter retention period would delete was made: clips by start, unindexed PCM
-     * and unreadable metadata by file time. The settings confirmation counts these.
+     * Count each recording once. Until its index commit, the journal owns the stop-time file too.
+     * Only standalone PCM and unreadable metadata follow file time.
      */
     fun retentionTimes(): List<Long> {
         val clips = clips()
-        scanUnindexedPcm(clips.mapTo(HashSet()) { it.audioClipId() })
-        fun fileTime(file: File) = (File(file.path + ".bak").takeIf { it.isFile } ?: file.takeIf { it.isFile })?.lastModified()
-        return clips.filterNot { it.optBoolean("pendingImport") }.map { it.getLong("start") } +
-            unindexedPcm.mapNotNull { fileTime(File(dir, "$it.pcm.enc")) } +
-            unreadableClipIds.mapNotNull { fileTime(File(dir, "$it$META")) }
+        val indexed = clips.mapTo(HashSet()) { it.audioClipId() }
+        scanUnindexedPcm(indexed)
+        val unindexedTimes = mutableMapOf<String, Long>()
+        dailyJournal.forEachBlock { id, start, _ ->
+            if (id !in indexed && id !in cutGate.ids) unindexedTimes[id] = start
+        }
+        for (id in unindexedPcm) if (id !in unindexedTimes) {
+            committedTime(File(dir, "$id.pcm.enc"))?.let { unindexedTimes[id] = it }
+        }
+        for (id in unreadableClipIds) {
+            val time = committedTime(File(dir, "$id$META")) ?: continue
+            // Either the unreadable metadata or an expired checkpoint can remove the same file.
+            unindexedTimes[id] = minOf(time, unindexedTimes[id] ?: time)
+        }
+        return clips.filterNot { it.optBoolean("pendingImport") }.map { it.getLong("start") } + unindexedTimes.values
     }
 
     /** Forgets clips without PCM and rescans unindexed PCM; deletes no PCM. */

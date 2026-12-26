@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -61,12 +60,9 @@ internal fun AppearanceRow(prefs: Preferences) {
         onClick = { showing = true },
     )
     if (!showing) return
-    ModalBottomSheet(
+    TacitSheet(
         onDismissRequest = { showing = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        containerColor = tacitColors.paper, contentColor = tacitColors.ink,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
     ) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
@@ -166,21 +162,14 @@ private fun DisplayModeChoice(
 // Coordinates are in the 68 × 44 design space, scaled together on narrow screens.
 private fun DrawScope.drawTimelinePreview(colors: TacitPalette) {
     drawRect(colors.paper, size = Size(previewWidth, previewHeight))
-    drawRect(colors.fill, size = Size(13f, previewHeight))
-
-    drawPreviewBar(colors.ink, x = 20f, y = 7f, width = 20f, height = 3f)
-    drawPreviewBar(colors.accent, x = 20f, y = 15f, width = 9f, height = 2f)
-    drawPreviewBar(colors.accent, x = 31f, y = 15f, width = 5f, height = 2f)
-    drawPreviewBar(colors.accent, x = 38f, y = 15f, width = 13f, height = 2f)
-
-    drawCircle(colors.accent, radius = 1.85f, center = Offset(22.5f, 24.75f), style = Stroke(1.3f))
-    drawCircle(colors.faint, radius = 2.5f, center = Offset(22.5f, 35.25f))
-
-    val segmentInk = colors.ink.copy(alpha = 0.7f)
-    drawPreviewBar(segmentInk, x = 29f, y = 22f, width = 28f, height = 2f)
-    drawPreviewBar(colors.faint, x = 29f, y = 26f, width = 20f, height = 1.5f)
-    drawPreviewBar(segmentInk, x = 29f, y = 32.5f, width = 22f, height = 2f)
-    drawPreviewBar(colors.faint, x = 29f, y = 36.5f, width = 14f, height = 1.5f)
+    drawPreviewBar(colors.ink, x = 7f, y = 6f, width = 19f, height = 3f)
+    drawPreviewBar(colors.muted, x = 7f, y = 12f, width = 46f, height = 1.5f)
+    drawCircle(colors.accent, radius = 1.25f, center = Offset(8.5f, 20f), style = Stroke(.9f))
+    drawPreviewBar(colors.muted, x = 13f, y = 19.25f, width = 14f, height = 1.5f)
+    drawPreviewBar(colors.readingBody, x = 7f, y = 24f, width = 54f, height = 2f)
+    drawCircle(colors.accent, radius = 1.5f, center = Offset(8.5f, 32f))
+    drawPreviewBar(colors.muted, x = 13f, y = 31.25f, width = 19f, height = 1.5f)
+    drawPreviewBar(colors.readingBody, x = 7f, y = 36f, width = 41f, height = 2f)
 }
 
 private fun DrawScope.drawPreviewBar(color: Color, x: Float, y: Float, width: Float, height: Float) =

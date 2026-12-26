@@ -15,6 +15,15 @@ import java.time.LocalDate
 
 /** The phone also searches the computer timeline it already shows (2026-12-11), without listing a phone recording twice. */
 class TimelineSearchTest {
+    @Test fun aHistoryGapOnlyAppliesToTheCurrentComputerAndPairing() {
+        val reader = SyncDestination("hub", "phone")
+        assertEquals(true, searchHistoryPending(reader, "hub:phone"))
+        assertEquals(false, searchHistoryPending(reader, "hub:previous"))
+        assertEquals(false, searchHistoryPending(reader, "old:phone"))
+        assertEquals(false, searchHistoryPending(null, "hub:phone"))
+        assertEquals(false, searchHistoryPending(reader, null))
+    }
+
     @Test fun aMissDescribesOnlyTheCurrentPhoneAndTheComputerItCanRead() {
         val reader = SyncDestination("hub", "phone")
         val pending = "hub:phone"

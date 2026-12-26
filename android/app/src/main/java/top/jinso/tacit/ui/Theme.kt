@@ -5,6 +5,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -12,11 +13,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import top.jinso.tacit.data.Appearance
 import top.jinso.tacit.data.ThemeAccent
 
@@ -24,27 +31,40 @@ internal data class TacitPalette(
     val paper: Color, val raised: Color, val ink: Color, val readingBody: Color,
     val muted: Color, val faint: Color, val line: Color, val fill: Color,
     val accent: Color, val onAccent: Color, val accentContainer: Color, val attention: Color,
+    val searchPaper: Color,
 )
 
 private val light = TacitPalette(
-    Color(0xFFFBFAF7), Color.White, Color(0xFF1C1B1A), Color(0xFF45413C),
-    Color(0xFF6E6860), Color(0xFFA39D94), Color(0xFFE7E3DC), Color(0xFF1C1B1A).copy(alpha = .05f),
-    Color(0xFF3B7468), Color.White, Color(0xFFE5EFEB), Color(0xFF9D2933),
+    Color(0xFFFAF7F0), Color(0xFFF0EDE5), Color(0xFF212629), Color(0xFF3D4143),
+    Color(0xFF615F59), Color(0xFF888680), Color(0xFFDFDCD3), Color(0xFF212629).copy(alpha = .055f),
+    Color(0xFF415A68), Color.White, Color(0xFFE4EAEB), Color(0xFF9D2933),
+    searchPaper = Color(0xFFF1DFB1),
 )
 private val dark = TacitPalette(
-    Color(0xFF181716), Color(0xFF211F1D), Color(0xFFF2EFEA), Color(0xFFCCC7C0),
-    Color(0xFFA8A197), Color(0xFF5E5953), Color(0xFF2F2C29), Color(0xFFF2EFEA).copy(alpha = .06f),
-    Color(0xFF7DB8A9), Color(0xFF181716), Color(0xFF274F46), Color(0xFFE58A8F),
+    Color(0xFF1B1A19), Color(0xFF252422), Color(0xFFF0ECE3), Color(0xFFD5D1C9),
+    Color(0xFFB3AEA5), Color(0xFF807D77), Color(0xFF403D38), Color(0xFFF0ECE3).copy(alpha = .075f),
+    Color(0xFFA4BAC3), Color(0xFF1B1A19), Color(0xFF303B40), Color(0xFFE58A8F),
+    searchPaper = Color(0xFF624D2D),
 )
 private val localPalette = staticCompositionLocalOf { light }
 internal val tacitColors: TacitPalette @Composable get() = localPalette.current
 
-private val caption = TextStyle(fontSize = 12.sp, lineHeight = 18.sp, fontFeatureSettings = "tnum")
-private val body = caption.copy(fontSize = 15.sp, lineHeight = 24.sp)
+private val caption = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, fontFeatureSettings = "tnum")
+private val body = caption.copy(fontSize = 16.sp, lineHeight = 24.sp)
 private val title = body.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium, lineBreak = LineBreak.Heading)
 private val heading = title.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
-/** Reading prose (a segment's summary, originals, what was said): 15sp on a 26sp line, about 1.75, so Chinese paragraphs don't crowd. Same step as the Mac's reading text. */
-internal val readingTextStyle = body.copy(lineHeight = 26.sp)
+internal val readingTextStyle = body.copy(lineHeight = 28.sp)
+private val shortTextStyle = readingTextStyle.copy(lineBreak = LineBreak.Heading)
+/** Avoid a single word on a line by itself in a short quotation. Long transcripts keep normal paragraph layout. */
+internal fun readingStyle(text: CharSequence) = if (text.length <= 80) shortTextStyle else readingTextStyle
+internal val dayTitleStyle = title.copy(fontFamily = FontFamily.Serif, fontSize = 32.sp, lineHeight = 40.sp)
+internal val dayOverviewStyle = title.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, lineHeight = 30.sp)
+internal val clockStyle = caption.copy(fontFamily = FontFamily.Serif, fontFeatureSettings = "lnum, tnum")
+
+/** An opaque word mark survives playback while leaving spelling links and glyph offsets intact. */
+internal val TacitPalette.searchMark: SpanStyle get() =
+    SpanStyle(color = ink, background = searchPaper)
+
 private val tacitTypography = Typography(
     displayLarge = heading, displayMedium = heading, displaySmall = heading,
     headlineLarge = heading, headlineMedium = heading, headlineSmall = heading,
@@ -54,15 +74,17 @@ private val tacitTypography = Typography(
 )
 private val tacitShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp), small = RoundedCornerShape(8.dp),
-    medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(14.dp),
+    extraLarge = RoundedCornerShape(14.dp),
 )
 
 internal fun paletteFor(accent: ThemeAccent, isDark: Boolean): TacitPalette {
     val base = if (isDark) dark else light
     return when (accent) {
-        ThemeAccent.JADE -> base
-        ThemeAccent.BLUE -> if (isDark) base.copy(accent = Color(0xFF91B2D8), accentContainer = Color(0xFF304662))
+        ThemeAccent.ULTRAMARINE -> base
+        ThemeAccent.JADE -> if (isDark) base.copy(accent = Color(0xFF7DB8A9), accentContainer = Color(0xFF21433D))
+            else base.copy(accent = Color(0xFF3B7468), accentContainer = Color(0xFFE5EFEB))
+        ThemeAccent.BLUE -> if (isDark) base.copy(accent = Color(0xFF91B2D8), accentContainer = Color(0xFF2B415D))
             else base.copy(accent = Color(0xFF42658B), accentContainer = Color(0xFFE4ECF4))
         ThemeAccent.PLUM -> if (isDark) base.copy(accent = Color(0xFFD0A1C0), accentContainer = Color(0xFF543A4B))
             else base.copy(accent = Color(0xFF80536E), accentContainer = Color(0xFFF3E7EF))
@@ -78,6 +100,33 @@ internal fun ComponentActivity.applyTacitBars(dark: Boolean?) {
     val clear = android.graphics.Color.TRANSPARENT
     val bars = if (dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
     enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+}
+
+/** A Material sheet owns a separate window whose bar colors otherwise only follow the system theme. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TacitSheet(
+    onDismissRequest: () -> Unit, sheetState: SheetState,
+    properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest, sheetState = sheetState, properties = properties,
+        shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp),
+        containerColor = tacitColors.paper, contentColor = tacitColors.ink,
+        dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
+    ) {
+        val view = LocalView.current
+        val lightPaper = tacitColors.paper.luminance() > .5f
+        LaunchedEffect(view, lightPaper) {
+            val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = lightPaper
+                isAppearanceLightNavigationBars = lightPaper
+            }
+        }
+        content()
+    }
 }
 
 @Composable

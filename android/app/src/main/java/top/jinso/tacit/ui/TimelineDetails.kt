@@ -39,20 +39,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
@@ -86,14 +82,9 @@ import androidx.compose.ui.semantics.semantics
 import java.util.concurrent.atomic.AtomicReference
 
 @Composable
-internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean, visible: Boolean, muted: Boolean = false): Modifier {
-    val format = uiFormat()
-    val axisX = (format.timelineInset - 8).dp
-    val firstLine = if (format.stackTimes) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleLarge
-    val axisY = with(LocalDensity.current) { 12.dp + firstLine.lineHeight.toDp() / 2 }
-    val line = tacitColors.faint
-    val dot = if (muted) tacitColors.muted else tacitColors.accent
-    val paper = tacitColors.paper
+private fun ActivityMark(draft: Boolean, visible: Boolean) {
+    val dot = tacitColors.accent
+    val draftLabel = uiStrings().text(R.string.timeline_draft)
     val animate = visible && !LocalReduceMotion.current
     val end = Motion.INK_RIPPLE_DELAY_MS + Motion.INK_RIPPLE_MS
     // Reset the baseline when the row leaves the viewport or its page stops being visible.
@@ -103,16 +94,13 @@ internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean
             label = "ink time",
         ) { if (it) 0f else end.toFloat() }
     }
-    return drawBehind {
-        val x = axisX.toPx()
-        val y = axisY.toPx()
-        val center = Offset(x, y)
-        val stroke = Stroke(1.dp.toPx())
-        drawLine(line, Offset(x, if (first) y else 0f), Offset(x, if (last) y else size.height), stroke.width)
+    Spacer(Modifier.size(8.dp).semantics {
+        if (draft) contentDescription = draftLabel
+    }.drawBehind {
+        val stroke = Stroke(1.25.dp.toPx())
         val time = if (draft) 0f else if (animate) elapsed else end.toFloat()
         val ring = 1f - Motion.MomentEase.at(time, Motion.INK_RING_OUT_DELAY_MS, Motion.INK_RING_OUT_MS)
         if (ring > 0f) {
-            drawCircle(paper, 3.5.dp.toPx(), center, alpha = ring)
             drawCircle(dot, 3.dp.toPx(), center, alpha = ring, style = stroke)
         }
         if (!draft) {
@@ -124,7 +112,7 @@ internal fun Modifier.timelineAxis(first: Boolean, last: Boolean, draft: Boolean
                 drawCircle(dot, lerp(3.5.dp, 12.5.dp, ripple).toPx(), center, alpha = 0.55f * (1f - ripple), style = stroke)
             }
         }
-    }
+    })
 }
 
 private data class DraftText(val title: String, val description: String?, val draft: Boolean)
@@ -187,29 +175,32 @@ private fun draftTextTiming(
     else -> tween(Motion.INK_TEXT_IN_MS, delayMillis = delayMs, easing = Motion.MomentEase)
 }
 
-/** Keep time and title readable together when large type leaves too little room beside the axis. */
+/** Metadata wraps as complete units. Neither a long source name nor the lock takes space from the title. */
 @Composable
-internal fun TimelineRowLayout(
-    modifier: Modifier, from: String, to: String?, muted: Boolean = false, onAxis: Boolean = true,
-    content: @Composable RowScope.() -> Unit,
+internal fun ActivityByline(
+    from: String, to: String? = null, sources: List<String> = emptyList(), private: Boolean = false,
+    draft: Boolean? = null, visible: Boolean = false, trailing: @Composable () -> Unit = {},
 ) {
     val format = uiFormat()
-    val range = listOfNotNull(from, to).joinToString("–")
-    val ink = if (muted) tacitColors.muted else tacitColors.ink
-    if (format.stackTimes) {
-        Column(modifier.padding(start = if (onAxis) format.timelineInset.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (range.isNotEmpty()) Text(range, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = ink)
-            Row(Modifier.fillMaxWidth(), content = content)
+    FlowRow(
+        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (draft != null) ActivityMark(draft, visible)
+            Text(listOfNotNull(from, to).joinToString("–"), style = clockStyle, color = tacitColors.readingBody)
         }
-    } else {
-        Row(modifier) {
-            Column(Modifier.width(format.timelineInset.dp).then(if (onAxis) Modifier.padding(top = 4.dp) else Modifier.alignByBaseline())
-                .clearAndSetSemantics { contentDescription = range }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(from, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = ink)
-                if (to != null) Caption(to)
-            }
-            content()
+        val distinct = sources.distinct()
+        for (source in distinct) {
+            if (distinct.size == 1) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SourceIcon(source, modifier = Modifier.clearAndSetSemantics {})
+                    Caption(format.sourceName(source))
+                }
+            } else SourceIcon(source)
         }
+        if (private) PrivacyLock()
+        trailing()
     }
 }
 
@@ -222,36 +213,29 @@ internal fun ProjectedTimelineRow(
     var menu by remember(editable) { mutableStateOf(false) }
     val interaction = if (editable == null) Modifier.clickable(onClick = onClick) else Modifier.combinedClickable(
         onClick = onClick, onLongClickLabel = uiStrings().text(R.string.activity_actions), onLongClick = { menu = true })
-    // 零碎段和专注块退到背景里，仍可点开原始记录（共用样例 schema/fixtures/timeline-quiet-focus.json）。
-    val fade = if (dim) 0.6f else if (item.focus) 0.8f else 1f
+    val subdued = dim || item.focus
     val (from, to) = if (member) uiFormat().readingTimes(item.start, item.lastActivity)
         else uiFormat().recentTime(item.start, item.lastActivity)
-    TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
-        .padding(top = 12.dp, bottom = 12.dp, end = 12.dp), from, to) {
-        Column(Modifier.weight(1f).alpha(fade)) {
-            if (menu && editable != null) SharedSegmentMenu(editable) { menu = false }
-            // A draft's sentence gives way to the written title and description with a cross-fade, in place.
-            val quoted = item.quotedTitle
-            DraftTextSwap(quoted ?: uiFormat().segmentTitle(item), item.description.takeIf { quoted == null }, item.draft, visible,
-            ) { title, description, titleLayer, descriptionLayer ->
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    // Sources sit at the end of the title's first line; the description below uses the full
-                    // width, so every row wraps at the same edge (same as the Mac timeline).
-                    Row {
-                        Text(title, Modifier.weight(1f).pageOrigin(item.id).then(titleLayer),
-                            style = MaterialTheme.typography.titleLarge,
-                            color = if (item.focus) tacitColors.muted else Color.Unspecified,
-                            fontWeight = if (item.focus) FontWeight.Normal else null,
-                            maxLines = if (quoted == null) Int.MAX_VALUE else if (uiFormat().stackTimes) 4 else 2,
-                            overflow = TextOverflow.Ellipsis)
-                        if (item.sources.isNotEmpty()) TitleLineMarks {
-                            item.sources.distinct().forEach { SourceIcon(it, 16.dp) }
-                        }
-                    }
-                    if (!description.isNullOrBlank()) Text(description, descriptionLayer,
-                        color = if (item.focus) tacitColors.muted else tacitColors.readingBody, style = readingTextStyle,
-                        maxLines = if (member) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
-                }
+    Column(
+        modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
+            .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (menu && editable != null) SharedSegmentMenu(editable) { menu = false }
+        ActivityByline(from, to, item.sources, draft = item.draft, visible = visible)
+        // A draft's sentence gives way to the written title and description with a cross-fade, in place.
+        val quoted = item.quotedTitle
+        DraftTextSwap(quoted ?: uiFormat().segmentTitle(item), item.description.takeIf { quoted == null }, item.draft, visible,
+        ) { title, description, titleLayer, descriptionLayer ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(title, Modifier.fillMaxWidth().pageOrigin(item.id).then(titleLayer),
+                    style = if (member) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
+                    color = if (subdued) tacitColors.muted else tacitColors.ink,
+                    fontWeight = if (subdued) FontWeight.Normal else null,
+                    maxLines = if (quoted == null) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis)
+                if (!description.isNullOrBlank()) Text(description, descriptionLayer,
+                    color = if (subdued) tacitColors.muted else tacitColors.readingBody, style = readingStyle(description),
+                    maxLines = if (member) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -259,38 +243,43 @@ internal fun ProjectedTimelineRow(
 
 /** Present the most recent result. Only the expanded members own edit and delete actions. */
 @Composable
-internal fun TimelineActivityRow(line: TimelineLine.Activity, recorded: RecordedConversations?, toggle: () -> Unit) {
+internal fun TimelineActivityRow(
+    line: TimelineLine.Activity, recorded: RecordedConversations?, visible: Boolean = false, toggle: () -> Unit,
+) {
     val format = uiFormat()
     val strings = uiStrings()
     val group = line.group
     val latest = group.latest
     val shared = (latest as? PhoneTimelineEntry.Shared)?.segment?.item
     val local = (latest as? PhoneTimelineEntry.Local)?.row
+    val summary = local?.let { recorded?.summaries?.get(it.key) }
     val title = when {
         shared != null -> shared.quotedTitle ?: format.segmentTitle(shared)
-        local != null -> recorded?.summaries?.get(local.key)?.title ?: format.conversationTitle(local.private)
+        local != null -> summary?.title ?: format.conversationTitle(local.private)
         else -> return
     }
     val (from, to) = if (line.continued) format.clock(group.lastActivity.toEpochMilli()) to null
         else format.recentTime(group.start, group.lastActivity)
     val state = strings.text(if (line.open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
-    TimelineRowLayout(Modifier.fillMaxWidth().heightIn(min = 56.dp)
-        .clickable(role = Role.Button, onClick = toggle).semantics { stateDescription = state }
-        .padding(vertical = 12.dp).padding(end = 12.dp), from, to, muted = line.continued) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(title, Modifier.weight(1f), style = if (line.continued) readingTextStyle else MaterialTheme.typography.titleLarge,
-                    color = if (line.continued) tacitColors.muted else tacitColors.ink,
-                    maxLines = if (line.continued) 1 else 2, overflow = TextOverflow.Ellipsis)
-                if (local?.private == true) PrivacyLock()
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .clickable(role = Role.Button, onClick = toggle).semantics { stateDescription = state }
+            .padding(vertical = 12.dp).padding(end = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ActivityByline(from, to, shared?.sources ?: listOf(Sources.AUDIO), private = local?.private == true,
+            draft = shared?.draft ?: (summary == null), visible = visible) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Caption(if (line.continued) strings.text(R.string.timeline_continued)
-                    else strings.text(R.string.timeline_parts, countLabel(group.members.size)))
-                ExpandChevron(line.open, tacitColors.muted, Modifier.size(16.dp))
+                    else strings.text(R.string.timeline_parts, countLabel(group.members.size)), color = tacitColors.accent)
+                ExpandChevron(line.open, tacitColors.accent, Modifier.size(16.dp))
             }
-            if (!line.continued && !line.open && shared != null && shared.quotedTitle == null && shared.description.isNotBlank()) {
-                Text(shared.description, style = readingTextStyle, color = tacitColors.readingBody,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+        }
+        Text(title, style = if (line.continued) readingTextStyle else MaterialTheme.typography.titleLarge,
+            color = if (line.continued) tacitColors.muted else tacitColors.ink)
+        if (!line.continued && !line.open && shared != null && shared.quotedTitle == null && shared.description.isNotBlank()) {
+            Text(shared.description, style = readingStyle(shared.description), color = tacitColors.readingBody,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -302,26 +291,17 @@ internal fun TimelineFoldedRow(count: Int, open: Boolean, modifier: Modifier, on
     val sentence = strings.text(R.string.minor_items_count, number)
     val state = strings.text(if (open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
     val action = strings.text(if (open) R.string.minor_items_collapse else R.string.minor_items_expand, number)
-    TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
         .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)
         .clearAndSetSemantics {
             contentDescription = sentence
             stateDescription = state
             role = Role.Button
             onClick(action) { onToggle(); true }
-        }, "", null, muted = true) {
-        Text(sentence, Modifier.weight(1f).padding(top = 4.dp),
-            color = tacitColors.muted, style = readingTextStyle)
-        ExpandChevron(open, tacitColors.muted, Modifier.padding(start = 12.dp, top = 4.dp).size(16.dp))
+        }, verticalAlignment = Alignment.CenterVertically) {
+        Text(sentence, Modifier.weight(1f), color = tacitColors.muted, style = readingTextStyle)
+        ExpandChevron(open, tacitColors.muted, Modifier.padding(start = 12.dp).size(16.dp))
     }
-}
-
-/** 16dp marks (source icons, the privacy lock) centred on the first line of an 18/26 title, whatever the font scale. */
-@Composable
-internal fun TitleLineMarks(content: @Composable RowScope.() -> Unit) {
-    val line = with(LocalDensity.current) { MaterialTheme.typography.titleLarge.lineHeight.toDp() }
-    Row(Modifier.padding(start = 12.dp).height(line), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
 @Composable
@@ -516,7 +496,7 @@ internal fun TimelineDetailHeading(
                     ?.let { format.durationLabel(it.toEpochMilli() - start) }
                 val where = headed?.chat ?: headed?.first?.let { sessionProject(it) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SourceIcon(source)
+                    SourceIcon(source, modifier = if (name != null) Modifier.clearAndSetSemantics {} else Modifier)
                     Caption(listOfNotNull(name, time, length, where?.takeIf { it != item.title }).joinToString(" · "),
                         Modifier.weight(1f))
                     headed?.records?.singleOrNull()?.takeIf { headed.chat == null }?.let { SharedActionsButton(it) }
@@ -539,7 +519,8 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
     val format = uiFormat()
     val speaker = chatOf(record.source, record.title)?.second.orEmpty()
     val name = speakerDisplayName(speaker, format.lang, uiStrings())
-    TimelineRowLayout(modifier.fillMaxWidth(), format.clock(record.start.toEpochMilli()), null, muted = true, onAxis = false) {
+    val time = format.clock(record.start.toEpochMilli())
+    val content: @Composable RowScope.() -> Unit = {
         SelectionContainer(Modifier.weight(1f).alignByBaseline()) {
             Text(buildAnnotatedString {
                 withStyle(SpanStyle(color = if (speaker == SPEAKER_ME) tacitColors.accent else tacitColors.muted)) { append(name) }
@@ -548,6 +529,15 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
             }, color = tacitColors.readingBody, style = readingTextStyle)
         }
         SharedActionsButton(record, modifier = Modifier.alignByBaseline())
+    }
+    if (format.stackTimes) {
+        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Caption(time)
+            Row(Modifier.fillMaxWidth(), content = content)
+        }
+    } else Row(modifier.fillMaxWidth()) {
+        Caption(time, Modifier.width(format.timeColumnWidth.dp).alignByBaseline())
+        content()
     }
 }
 

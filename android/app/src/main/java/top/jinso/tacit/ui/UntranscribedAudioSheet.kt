@@ -5,7 +5,6 @@ import top.jinso.tacit.ui.components.PhIcons
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -55,13 +54,9 @@ internal fun UntranscribedAudioSheet(
         audio.retryTranscriptionRejected.collect { retryRejection = it }
     }
 
-    ModalBottomSheet(
+    TacitSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        containerColor = tacitColors.paper,
-        contentColor = tacitColors.ink,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
     ) {
         Column(
             Modifier

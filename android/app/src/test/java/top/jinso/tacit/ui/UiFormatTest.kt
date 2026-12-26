@@ -16,7 +16,7 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 
 class UiFormatTest {
-    @Test fun timesMoveAboveTheTitleOnlyWhenSpaceIsTight() {
+    @Test fun chatClocksMoveAboveTheMessageOnlyWhenSpaceIsTight() {
         fun phone(width: Int, scale: Float, lang: AppLang = AppLang.ZH) =
             UiFormat(TestStrings(lang), lang, false, fontScale = scale, screenWidthDp = width)
         assertFalse(phone(320, 1f).stackTimes)

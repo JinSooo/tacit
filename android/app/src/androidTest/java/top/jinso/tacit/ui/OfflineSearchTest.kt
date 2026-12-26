@@ -99,7 +99,7 @@ class OfflineSearchTest {
 
     private fun query(text: String) = compose.onNode(hasSetTextAction()).performTextReplacement(text)
 
-    private fun searchWithInterruptedHistory(phrase: String) {
+    private fun startInterruptedSearch(phrase: String) {
         // Reopen after negotiating history but losing the connection before saving its first page.
         val data = requireNotNull(vault.syncConnection())
         val owner = data.getString("hub") + ":" + data.getString("device")
@@ -109,6 +109,10 @@ class OfflineSearchTest {
         runBlocking { sync.refreshTimeline() }
         openSearch()
         query(phrase)
+    }
+
+    private fun searchWithInterruptedHistory(phrase: String) {
+        startInterruptedSearch(phrase)
         visible(hasText(labels.text(R.string.search_history_incomplete)))
         compose.onNodeWithText(labels.text(R.string.search_no_results)).assertDoesNotExist()
         hub.offerHistory = true
@@ -258,6 +262,21 @@ class OfflineSearchTest {
         assertEquals(data.getString("device"), paired.getString("device"))
         assertFalse("A phone without read access cannot keep its edit grant", paired.has("shared_revision"))
         assertTrue("An edit queued under the revoked grant cannot be replayed", vault.pendingSharedWrites().isEmpty())
+    }
+
+    @Test fun partialResultsKeepTheWarningUntilHistoryCatchesUp() {
+        startInterruptedSearch("松林展览")
+        val partial = hasText(labels.text(R.string.search_history_partial))
+        val match = hasContentDescription("松林展览", substring = true)
+        visible(match)
+        visible(partial)
+        compose.onNodeWithText(labels.text(R.string.search_no_results)).assertDoesNotExist()
+        compose.onNodeWithText(labels.text(R.string.search_history_incomplete)).assertDoesNotExist()
+        hub.offerHistory = true
+        runBlocking { sync.refreshTimeline() }
+        compose.waitUntil(15_000) { compose.onAllNodes(partial).fetchSemanticsNodes().isEmpty() }
+        visible(match)
+        assertTrue(hub.questions.isEmpty())
     }
 
     @Test fun anOldMatchReplacesTheWarningWithoutRetyping() {

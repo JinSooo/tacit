@@ -1,0 +1,5 @@
+<resources>
+    <string name="timeline_presence">Recorded activity</string>
+    <string name="timeline_presence_periods">%3$s periods between %1$s and %2$s</string>
+    <string name="timeline_draft">Draft</string>
+</resources>

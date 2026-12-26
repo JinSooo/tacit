@@ -98,7 +98,7 @@ internal fun TranscriptHeading(showRaw: Boolean, onSwitch: () -> Unit) {
         maxOf(80.dp, labels.maxOf { measure.measure(it, style).size.width }.toDp() + 28.dp)
     }
     val colors = tacitColors
-    val thumb = if (colors.paper.luminance() < 0.5f) colors.ink.copy(alpha = .14f) else colors.raised
+    val thumb = if (colors.paper.luminance() < 0.5f) colors.ink.copy(alpha = .14f) else colors.paper
     val shape = MaterialTheme.shapes.small
     DisableSelection {
         // Keep the two targets equally wide. Wrap whole tabs before breaking a word at large font sizes.

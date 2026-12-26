@@ -21,6 +21,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
@@ -537,7 +538,9 @@ private fun ConversationReading(
                     .takeIf { it >= 0 && it + 1 < listState.layoutInfo.totalItemsCount }?.plus(1)
             }.filterNotNull().first()
             if (index < 0) return@LaunchedEffect
-            if (reduceMotion) listState.scrollToItem(index) else listState.animateScrollToItem(index)
+            // Keep the exchange before the source visible, including with large text.
+            val offset = -listState.layoutInfo.viewportSize.height / 4
+            if (reduceMotion) listState.scrollToItem(index, offset) else listState.animateScrollToItem(index, offset)
             val opacity = Animatable(1f)
             highlight = ConversationHighlight(current, targets.toSet(), opacity.asState())
             delay(SOURCE_HIGHLIGHT_HOLD_MS)
@@ -595,11 +598,7 @@ private fun ConversationReading(
                             if (conversationPointIsSelectable(sources)) {
                                 SummaryPointText(point)
                             } else DisableSelection {
-                                SummaryPointText(point, Modifier.fillMaxWidth().clickable(
-                                    enabled = LocalContentActive.current,
-                                    onClickLabel = strings.text(R.string.conversation_jump_to_source),
-                                    role = Role.Button,
-                                ) { jump = ConversationJump(summary.id, index, sources) })
+                                SummaryPointText(point) { jump = ConversationJump(summary.id, index, sources) }
                             }
                         }
                     }
@@ -869,6 +868,19 @@ internal fun originalSourceText(raw: String, lang: AppLang, strings: UiStrings, 
 internal fun conversationPointIsSelectable(sources: List<ConversationPointSource>): Boolean = sources.isEmpty()
 
 @Composable
-private fun SummaryPointText(point: String, modifier: Modifier = Modifier) {
-    Text("· $point", modifier.padding(top = 8.dp), color = tacitColors.readingBody, style = readingTextStyle)
+private fun SummaryPointText(point: String, onSource: (() -> Unit)? = null) {
+    if (onSource == null) {
+        Text("· $point", Modifier.padding(top = 8.dp), color = tacitColors.readingBody, style = readingTextStyle)
+        return
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(
+            enabled = LocalContentActive.current, role = Role.Button,
+            onClickLabel = uiStrings().text(R.string.conversation_jump_to_source), onClick = onSource,
+        ).padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("· $point", Modifier.weight(1f), color = tacitColors.readingBody, style = readingTextStyle)
+        Icon(PhIcons.Back, null, Modifier.size(18.dp).rotate(-135f), tint = tacitColors.accent)
+    }
 }

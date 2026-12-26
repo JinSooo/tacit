@@ -276,7 +276,7 @@
     <string name="recording_mic_busy">麦克风正由其他应用使用，等待系统恢复</string>
     <string name="recording_mic_revoked">麦克风权限已撤销</string>
     <string name="recording_models_missing">语音模型未准备，录音暂时不能转写</string>
-    <string name="recording_notification_body">原始音频仅加密保存在本机</string>
+    <string name="recording_notification_body">录音在这部手机上加密保存</string>
     <string name="recording_storage_paused">正在保存已有录音，录音已暂停</string>
     <string name="recording_storage_pause_body">暂停期间的声音不会录下。</string>
     <string name="recording_notification_mic_busy">麦克风被占用</string>
@@ -345,6 +345,7 @@
     <string name="search">搜索</string>
     <string name="search_no_results">这台手机上没找到</string>
     <string name="search_history_incomplete">手机上暂未找到，历史记录还没同步完</string>
+    <string name="search_history_partial">只查了这台手机已有的记录，部分历史还没同步过来</string>
     <string name="ask">问</string>
     <string name="ask_looking">正在查…</string>
     <string name="ask_follow_up">接着问</string>

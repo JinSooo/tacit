@@ -195,7 +195,7 @@ internal fun TranscriptTurnReading(
             }
             TranscriptWords(text, matches = matches, onLocated = onLocated)
         }
-        if (canExpand && player != null) Reveal(expanded) {
+        if (canExpand) Reveal(expanded) {
             ActiveScope(expanded) {
                 Column(Modifier.padding(start = 12.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (index in source) {
@@ -221,7 +221,9 @@ private fun TranscriptByline(
 ) {
     DisableSelection {
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically,
+            Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = if (playing != null && speaker.isNotBlank()) Arrangement.SpaceBetween else Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             TranscriptSpeaker(speaker, named)
             if (clock != null || playing != null) Row(
@@ -231,13 +233,17 @@ private fun TranscriptByline(
                     val label = uiStrings().text(if (playing) R.string.transcript_stop_audio else R.string.transcript_play_audio)
                     Icon(
                         if (playing) PhIcons.Stop else PhIcons.Play, label,
-                        Modifier.size(28.dp).background(if (playing) tacitColors.accent else tacitColors.accentContainer, CircleShape)
+                        Modifier.size(28.dp).background(if (playing) tacitColors.accent else tacitColors.fill, CircleShape)
                             .padding(5.dp),
-                        tint = if (playing) tacitColors.onAccent else tacitColors.accent,
+                        tint = if (playing) tacitColors.onAccent else tacitColors.ink,
                     )
                 }
-                if (clock != null) Text(clock, style = MaterialTheme.typography.bodySmall,
-                    color = if (playing == null) tacitColors.muted else tacitColors.accent,
+                if (clock != null) Text(clock, style = clockStyle,
+                    color = when (playing) {
+                        true -> tacitColors.accent
+                        false -> tacitColors.readingBody
+                        null -> tacitColors.muted
+                    },
                     fontWeight = if (playing == null) FontWeight.Normal else FontWeight.Medium)
             }
             actions()
@@ -280,20 +286,18 @@ internal fun TranscriptWords(
     onLocated: (() -> Unit)? = null,
 ) {
     if (matches.isEmpty()) {
-        Text(text, modifier, color = tacitColors.readingBody, style = readingTextStyle)
+        Text(text, modifier, color = tacitColors.readingBody, style = readingStyle(text))
         return
     }
-    val accent = tacitColors.accent
-    val annotated = remember(text, matches, accent) {
+    val mark = tacitColors.searchMark
+    val annotated = remember(text, matches, mark) {
         buildAnnotatedString {
             append(text)
-            // Same mark as the search result list, readable in both themes.
-            val style = SpanStyle(color = accent, background = accent.copy(alpha = 0.14f))
-            matches.forEach { addStyle(style, it.first, it.last + 1) }
+            matches.forEach { addStyle(mark, it.first, it.last + 1) }
         }
     }
     if (onLocated == null) {
-        Text(annotated, modifier, color = tacitColors.readingBody, style = readingTextStyle)
+        Text(annotated, modifier, color = tacitColors.readingBody, style = readingStyle(text))
         return
     }
     val requester = remember { BringIntoViewRequester() }
@@ -311,7 +315,7 @@ internal fun TranscriptWords(
         located.value()
     }
     Text(
-        annotated, modifier.bringIntoViewRequester(requester), color = tacitColors.readingBody, style = readingTextStyle,
+        annotated, modifier.bringIntoViewRequester(requester), color = tacitColors.readingBody, style = readingStyle(text),
         onTextLayout = { layout: TextLayoutResult ->
             // A long turn can wrap far below its speaker label. Bring the line containing the phrase into view.
             val line = layout.getLineForOffset(matches.first().first)

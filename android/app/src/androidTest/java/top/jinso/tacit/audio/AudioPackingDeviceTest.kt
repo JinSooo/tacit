@@ -337,6 +337,26 @@ class AudioPackingDeviceTest {
         assertArrayEquals(oldNoise, dir.resolve("$noisy.pcm.enc").readBytes())
     }
 
+    @Test fun onlyUnindexedPackedAudioStillOffersAndCompletesRestore() = isolated { dir, store ->
+        val id = UUID.randomUUID().toString()
+        store.writeLegacy("$id.pcm.enc", pcm)
+        val fresh = open(dir)
+        val task = maintenance(fresh)
+        runBlocking { task.load() }
+        assertEquals(RestorePhase.NORMAL, task.status.value.phase)
+        assertTrue(fresh.formats.packed(id))
+        val usage = AudioQueries(fresh, AudioLedger(fresh), { 0 }).storageUsage()
+        assertEquals(0, usage.clips)
+        assertFalse(usage.packedModels)
+        assertTrue(usage.canRestore)
+        runBlocking { task.restore() }
+        assertEquals(RestorePhase.READY, task.status.value.phase)
+        val restored = open(dir)
+        assertEquals(2, restored.formats.format(id))
+        assertArrayEquals(FloatArray(samples.size) { samples[it] / 32768f }, restored.pcm(id), 0f)
+        assertTrue(restored.clips().isEmpty())
+    }
+
     @Test fun oldKeystoreAndDeflateFilesRemainReadableAndRestoreToCompatibleVersions() = isolated { dir, store ->
         val first = store.add(samples, now)
         val third = store.add(samples, now + 30_000)

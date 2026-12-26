@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -52,15 +51,11 @@ internal enum class CallSetup {
     // The public instructions contain no credentials. Give entry its own secure window
     // before creating either field, including when switching from automatic discovery.
     key(input) {
-        ModalBottomSheet(
+        TacitSheet(
             onDismissRequest = onDismiss,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             properties = ModalBottomSheetProperties(securePolicy =
                 if (input) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit),
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-            containerColor = tacitColors.paper,
-            contentColor = tacitColors.ink,
-            dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
         ) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding()
                 .verticalScroll(key(step) { rememberScrollState() }).padding(start = 20.dp, end = 20.dp, bottom = 16.dp),

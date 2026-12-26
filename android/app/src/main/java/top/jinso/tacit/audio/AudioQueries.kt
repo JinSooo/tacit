@@ -2,8 +2,12 @@ package top.jinso.tacit.audio
 
 import org.json.JSONObject
 
-internal data class AudioStorageUsage(val clips: Int, val hasVoiceprints: Boolean, val packedModels: Boolean = false) {
+internal data class AudioStorageUsage(
+    val clips: Int, val hasVoiceprints: Boolean, val packedModels: Boolean = false,
+    private val hasUnindexedAudio: Boolean = false,
+) {
     val canClear: Boolean get() = clips > 0 || hasVoiceprints
+    val canRestore: Boolean get() = clips > 0 || packedModels || hasUnindexedAudio
 }
 
 /** Query paths shared by AudioController and isolated storage tests. */
@@ -15,7 +19,9 @@ internal class AudioQueries(private val store: AudioStore, private val ledger: A
     fun hasLocalVoice(): Boolean = voiceprint() != null || store.hasMarkedMe()
     fun storageUsage(): AudioStorageUsage {
         store.prune(retentionDays())
-        return AudioStorageUsage(store.clips().size, voiceprint() != null || store.speakers().isNotEmpty())
+        val count = store.clips().size
+        return AudioStorageUsage(count, voiceprint() != null || store.speakers().isNotEmpty(),
+            hasUnindexedAudio = count == 0 && store.hasUnindexedAudio())
     }
 
     fun listClips(): List<AudioClip> {

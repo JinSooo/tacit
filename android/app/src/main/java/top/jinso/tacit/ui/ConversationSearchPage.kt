@@ -23,7 +23,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -55,7 +55,7 @@ import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.summary.SummaryFailure
 import top.jinso.tacit.ui.components.Caption
-import top.jinso.tacit.ui.components.PrivacyLock
+import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.components.ReadRetryRow
 import java.time.ZoneId
 import androidx.compose.animation.AnimatedVisibility
@@ -68,7 +68,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.ui.graphics.SolidColor
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.SyncCoordinator
-import top.jinso.tacit.ui.components.SourceIcon
 import top.jinso.tacit.ui.components.TextAction
 import java.time.LocalDate
 
@@ -79,8 +78,11 @@ internal fun askScopeText(viewer: SyncDestination?, answeredBy: AskScope? = null
     null -> if (viewer != null) R.string.search_ask_computer else R.string.search_ask_phone
 }
 
+internal fun searchHistoryPending(reader: SyncDestination?, pendingHistory: String?) =
+    reader != null && pendingHistory == "${reader.hub}:${reader.device}"
+
 internal fun emptySearchText(reader: SyncDestination?, pendingHistory: String?, upToDate: Boolean): Int? = when {
-    reader != null && pendingHistory == "${reader.hub}:${reader.device}" -> R.string.search_history_incomplete
+    searchHistoryPending(reader, pendingHistory) -> R.string.search_history_incomplete
     // The last page may contain the first match. Check it before announcing a definitive miss.
     reader != null && !upToDate -> null
     else -> R.string.search_no_results
@@ -387,14 +389,20 @@ internal fun ConversationSearchPage(
             },
                 Modifier.padding(horizontal = 20.dp, vertical = 24.dp))
         }
+        val pending by sync.pendingHistory.collectAsState()
         if (days.isEmpty() && timelineHits.isEmpty()) {
             if (failed || visible == null || configured == null || (hasShared && shared == null)) return@Column
-            val pending by sync.pendingHistory.collectAsState()
             EmptySearchResults(reader, pending, emptyAt == latest,
                 if (canAsk) askScopeText(viewer) else null, validAskQuestion(phrase), ::submitAsk)
         } else LazyColumn(
             state = state.list, contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 32.dp),
         ) {
+            if (!failed && searchHistoryPending(reader, pending)) {
+                item(key = "history-coverage") {
+                    Text(strings.text(R.string.search_history_partial), Modifier.padding(top = 12.dp),
+                        style = MaterialTheme.typography.bodySmall, color = tacitColors.muted)
+                }
+            }
             val phoneByDay = days.associate { it.date to it.hits }
             val timelineByDay = timelineHits.groupBy(TimelineSearchHit::date)
             val dates = (phoneByDay.keys + timelineByDay.keys).sortedDescending()
@@ -506,43 +514,64 @@ internal fun ConversationSearchInput(
     }
 }
 
-/** A computer timeline segment found in search: the words that matched first, the segment's title under them. */
+/** Keep the actual hit visible even when a long title or larger type pushes it past the second line. */
+@Composable
+internal fun SearchExcerpt(snippet: ConversationSnippet) {
+    val mark = tacitColors.searchMark
+    val text = remember(snippet, mark) {
+        buildAnnotatedString {
+            append(snippet.text)
+            addStyle(mark, snippet.highlight.first, snippet.highlight.last + 1)
+        }
+    }
+    val measure = rememberTextMeasurer()
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val layout = measure.measure(text, readingTextStyle, overflow = TextOverflow.Ellipsis,
+            maxLines = 2, constraints = constraints.copy(minWidth = 0))
+        val end = layout.getLineEnd(layout.lineCount - 1, visibleEnd = true)
+        val excerpt = if (end > snippet.highlight.last || snippet.highlight.first == 0) text
+            else AnnotatedString("…") + text.subSequence(snippet.highlight.first, text.length)
+        Text(excerpt, style = readingTextStyle, color = tacitColors.ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun SearchResult(
+    time: String, sources: List<String>, lead: ConversationSnippet, supporting: AnnotatedString?,
+    accessibility: String, onClick: () -> Unit, private: Boolean = false, count: String? = null,
+) {
+    Column(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics { contentDescription = accessibility }.padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ActivityByline(time, sources = sources, private = private) { if (count != null) Caption(count) }
+        SearchExcerpt(lead)
+        if (!supporting.isNullOrBlank()) Text(supporting, style = MaterialTheme.typography.bodySmall,
+            color = tacitColors.muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Put the matched words first. A window title matching its own snippet only needs to appear once. */
 @Composable
 private fun SearchTimelineRow(hit: TimelineSearchHit, onClick: () -> Unit) {
     val format = uiFormat()
-    val accent = tacitColors.accent
-    fun marked(text: String, range: IntRange?) = buildAnnotatedString {
-        append(text)
-        if (range != null) addStyle(SpanStyle(color = accent, background = accent.copy(alpha = 0.14f)), range.first, range.last + 1)
-    }
-    // A window's title is both the match and the result's title. Whole and once is enough.
     val snippet = hit.snippet?.takeUnless { hit.titleMatch != null && it.text.trim('…') in hit.title }
-    val lead = snippet?.let { marked(it.text, it.highlight) } ?: marked(hit.title, hit.titleMatch)
+    val lead = snippet ?: ConversationSnippet(hit.title, requireNotNull(hit.titleMatch))
+    val mark = tacitColors.searchMark
     val under = when {
-        hit.segment == null && hit.original?.bodyRange == null -> AnnotatedString("")
-        snippet != null -> marked(hit.title, hit.titleMatch)
-        else -> marked(hit.description, null)
-    }
-    TimelineRowLayout(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics { contentDescription = listOfNotNull(format.clock(hit.start.toEpochMilli()), hit.title, hit.original?.snippet?.text ?: hit.description)
-                .filter(String::isNotBlank).joinToString(", ") }
-            .padding(vertical = 12.dp),
-        from = format.clock(hit.start.toEpochMilli()), to = null, onAxis = false,
-    ) {
-        Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(lead, Modifier.weight(1f), color = tacitColors.readingBody, style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (under.isBlank()) hit.source?.let { SourceIcon(it) }
-            }
-            if (under.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(under, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                    color = if (snippet != null) tacitColors.ink else tacitColors.muted,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                hit.source?.let { SourceIcon(it) }
-            }
+        hit.segment == null && hit.original?.bodyRange == null -> null
+        snippet != null -> buildAnnotatedString {
+            append(hit.title)
+            hit.titleMatch?.let { addStyle(mark, it.first, it.last + 1) }
         }
+        else -> AnnotatedString(hit.description)
     }
+    val time = format.clock(hit.start.toEpochMilli())
+    val sources = hit.original?.let { listOf(it.source) } ?: hit.segment?.item?.sources.orEmpty()
+    val accessibility = (listOf(time) + sources.distinct().map(format::sourceName) + listOfNotNull(lead.text, under?.text))
+        .filter(String::isNotBlank).distinct().joinToString(", ")
+    SearchResult(time, sources, lead, under, accessibility, onClick)
 }
 
 @Composable
@@ -552,34 +581,11 @@ private fun SearchConversationRow(hit: ConversationSearchHit, onClick: () -> Uni
     val title = hit.title.ifBlank { format.conversationTitle(hit.conversation.private) }
     val start = hit.conversation.start
     val count = hit.count.takeIf { it > 1 }?.let { strings.quantity(R.plurals.search_match_count, it, countLabel(it)) }
-    val accent = tacitColors.accent
-    val excerpt = remember(hit.snippet, accent) {
-        buildAnnotatedString {
-            append(hit.snippet.text)
-            addStyle(SpanStyle(color = accent, background = accent.copy(alpha = 0.14f)),
-                hit.snippet.highlight.first, hit.snippet.highlight.last + 1)
-        }
-    }
     val distinctTitle = title.takeUnless { it == hit.snippet.text }
     val accessibility = listOfNotNull(
-        format.dateAndClock(start, year = true), distinctTitle, hit.snippet.text, count,
-        strings.text(R.string.private_record).takeIf { hit.conversation.private },
+        format.dateAndClock(start, year = true), format.sourceName(Sources.AUDIO),
+        strings.text(R.string.private_record).takeIf { hit.conversation.private }, count, hit.snippet.text, distinctTitle,
     ).joinToString(", ")
-    TimelineRowLayout(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
-            .clearAndSetSemantics { contentDescription = accessibility }.padding(vertical = 12.dp),
-        from = format.clock(start), to = null, onAxis = false,
-    ) {
-        Column(Modifier.weight(1f).alignByBaseline(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(excerpt, color = tacitColors.readingBody, style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (distinctTitle != null || hit.conversation.private || count != null) Row(
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (distinctTitle != null) Text(distinctTitle, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (hit.conversation.private) PrivacyLock()
-                if (count != null) Caption(count)
-            }
-        }
-    }
+    SearchResult(format.clock(start), listOf(Sources.AUDIO), hit.snippet, distinctTitle?.let(::AnnotatedString), accessibility, onClick,
+        private = hit.conversation.private, count = count)
 }

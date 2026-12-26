@@ -144,6 +144,45 @@ class DailyAudioJournalDeviceTest {
         open(dir).apply { assertTrue(resume()); assertTrue(clips().isEmpty()) }
     }
 
+    @Test fun ambiguousCompressedTailRequiresRetryAndCannotReturnAfterDeletion() = isolated { dir ->
+        val store = failingIndex(dir)
+        val from = now - 15 * 60_000L
+        val block = first.copy(start = from - 1_500)
+        store.dailyJournal.append(block, 0, seconds(1, 7))
+        assertThrows(IOException::class.java) { store.add(seconds(2, 7), block.start, id = block.id) }
+        val audio = dir.resolve("${block.id}.pcm.enc")
+        val packed = audio.readBytes()
+        assertTrue(packed.first().toInt() in PackedPcm.versions)
+        // No version byte, an unknown version, or a damaged byte that now looks like raw PCM.
+        for (bad in listOf(byteArrayOf(), packed.copyOf().apply { this[0] = 99 }, packed.copyOf().apply { this[0] = 2 })) {
+            audio.writeBytes(bad)
+            assertFalse(store.deleteBetween(from, now))
+            assertTrue(dir.pending(block).isFile && audio.isFile)
+        }
+        audio.writeBytes(packed)
+        assertTrue(store.deleteBetween(from, now))
+        assertFalse(dir.pending(block).exists() || audio.exists())
+        open(dir).apply { assertTrue(resume(0)); assertTrue(clips().isEmpty()) }
+    }
+
+    @Test fun shorteningPreviewsTheSamePendingAudioThatPruningRemoves() = isolated { dir ->
+        val cutoff = now - 3 * 86_400_000L
+        val store = failingIndex(dir)
+        val block = first.copy(start = cutoff - 10_000)
+        store.dailyJournal.append(block, 0, seconds(1, 7))
+        val audio = dir.resolve("${block.id}.pcm.enc")
+        assertTrue(dir.pending(block).setLastModified(cutoff + 10_000))
+        fun preview() = AudioPolicy.shorteningDeletionCount(0, 3, now, store.retentionTimes().asSequence())
+        assertEquals(1, preview())
+        assertThrows(IOException::class.java) { store.add(seconds(2, 7), block.start, id = block.id) }
+        assertTrue(audio.setLastModified(cutoff + 10_000))
+        assertEquals(1, preview())
+        assertTrue(dir.pending(block).isFile && audio.isFile)
+        store.prune(3, now)
+        assertFalse(dir.pending(block).exists() || audio.exists())
+        open(dir).apply { assertTrue(resume(0)); assertTrue(clips().isEmpty()) }
+    }
+
     @Test fun tornStopFileCannotBlockOtherRecordingsOrOverrideTheCaptureClock() = isolated { dir ->
         val store = failingIndex(dir)
         store.dailyJournal.append(first, 0, seconds(1, 7))

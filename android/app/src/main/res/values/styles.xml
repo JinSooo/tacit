@@ -1,4 +1,15 @@
-<resources><style name="Theme.Tacit" parent="android:style/Theme.Material.Light.NoActionBar"><item name="android:fontFamily">sans</item><item name="android:windowLightStatusBar">true</item><item name="android:windowActionModeOverlay">true</item><item name="android:colorAccent">#3B7468</item><item name="android:windowBackground">#FBFAF7</item></style>
+<resources>
+    <color name="tacit_window">#FAF7F0</color>
+    <color name="tacit_accent">#415A68</color>
+    <bool name="tacit_light_bars">true</bool>
+    <style name="Theme.Tacit" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">@bool/tacit_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/tacit_light_bars</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">@color/tacit_accent</item>
+        <item name="android:windowBackground">@color/tacit_window</item>
+    </style>
     <style name="Theme.Tacit.Share">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>

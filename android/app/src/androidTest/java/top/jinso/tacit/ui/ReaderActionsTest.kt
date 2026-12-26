@@ -29,6 +29,7 @@ import top.jinso.tacit.R
 import top.jinso.tacit.data.Appearance
 import top.jinso.tacit.data.DisplayMode
 import top.jinso.tacit.data.ThemeAccent
+import top.jinso.tacit.i18n.UiStrings
 
 /** Isolated composables. No microphone, device data, real deletion callbacks or service connections. */
 class ReaderActionsTest {
@@ -185,6 +186,44 @@ class ReaderActionsTest {
         compose.onNodeWithText(confirm).performScrollTo().assertIsDisplayed().performClick()
         assertEquals(now - 180 * 60_000, confirmed)
         assertFalse(dismissed)
+    }
+
+    @Test fun failedRecentDeletionKeepsTheConfirmedStartUntilCancelled() {
+        var now = 1_800_000_000_000L
+        val from = now - 60 * 60_000L
+        val starts = mutableListOf<Long>()
+        lateinit var strings: UiStrings
+        lateinit var oneHour: String
+        lateinit var warning: String
+        render {
+            strings = uiStrings()
+            oneHour = strings.text(R.string.last_duration, uiFormat().durationLabel(60 * 60_000L))
+            warning = strings.text(R.string.delete_recent_recordings_message, uiFormat().clock(from).replace(' ', '\u00a0'))
+            Box(Modifier.safeDrawingPadding()) {
+                RecentRecordingDeletionButton(connected = false, onOpen = { now }) { start ->
+                    starts += start
+                    if (starts.size <= 2) {
+                        now += 60_000L
+                        error("Synthetic partial deletion")
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        fun tap(id: Int) = compose.onNodeWithText(strings.text(id)).performScrollTo().performClick()
+        compose.onNodeWithText(strings.text(R.string.delete_recent_recordings)).performClick()
+        compose.onNodeWithText(oneHour).performScrollTo().performClick()
+        repeat(2) {
+            tap(R.string.delete_permanently)
+            compose.onNodeWithText(strings.text(R.string.delete_retry)).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(warning).performScrollTo().assertIsDisplayed()
+        }
+        compose.runOnIdle { assertEquals(listOf(from, from), starts) }
+        tap(R.string.cancel)
+        compose.onNodeWithText(strings.text(R.string.delete_recent_recordings)).performClick()
+        tap(R.string.delete_permanently)
+        compose.onNodeWithText(strings.text(R.string.delete_retry)).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(listOf(from, from, now - 15 * 60_000L), starts) }
     }
 
     @Test fun landscapeKeyboardLeavesAnEntireLineAndBothActions() {

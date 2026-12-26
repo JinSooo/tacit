@@ -17,6 +17,7 @@ import top.jinso.tacit.audio.isMeSpeaker
 import top.jinso.tacit.audio.objects
 import top.jinso.tacit.audio.putVector
 import top.jinso.tacit.core.Draft
+import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
@@ -28,6 +29,7 @@ private const val DEMO_PREFIX = "tacit-docs-demo-"
 private const val DEMO_RECORD_APP = "tacit-docs-demo"
 private const val DEMO_SELF = "${DEMO_PREFIX}self"
 private const val CLIP_SECONDS = 20
+private const val TURNS_PER_CLIP = 2
 
 /** Opt-in fixture for screenshots of the installed debug app. */
 @RunWith(AndroidJUnit4::class)
@@ -105,7 +107,7 @@ class DocsDemoSeed {
         store.addConversation(JSONObject().put("id", conversationId).put("labels", labels))
 
         // Model the surviving transcript index after raw audio has expired. Each published clip has two turns.
-        val chunks = scene.turns.chunked(2)
+        val chunks = scene.turns.chunked(TURNS_PER_CLIP)
         val recordIds = chunks.mapIndexed { index, turns ->
             val clipStart = start + (end - start - CLIP_SECONDS * 1_000L) * index / chunks.lastIndex
             val utterances = turns.mapIndexed { turnIndex, (person, text) ->
@@ -125,14 +127,27 @@ class DocsDemoSeed {
             record
         }
         store.commit()
-        scene.summary?.let {
-            check(vault.saveOwnSummary(ConversationSummary(conversationId, recordIds, start, end, it.title, it.body, it.points),
-                checkNotNull(vault.summaryInputRevisions(recordIds))))
+        scene.summary?.let { summary ->
+            val sources = summary.sourceTurns?.map { turns ->
+                turns.map { turn ->
+                    require(turn in scene.turns.indices)
+                    val id = recordIds[turn / TURNS_PER_CLIP]
+                    ConversationPointSource(id, id, turn % TURNS_PER_CLIP)
+                }
+            }
+            check(vault.saveOwnSummary(ConversationSummary(conversationId, recordIds, start, end,
+                summary.title, summary.body, summary.points, sources), checkNotNull(vault.summaryInputRevisions(recordIds))))
         }
     }
 }
 
-private data class DemoSummary(val title: String, val body: String, val points: List<String>)
+private data class DemoSummary(
+    val title: String, val body: String, val points: List<String>,
+    val sourceTurns: List<List<Int>>? = null,
+)
+
+// Both languages exercise a pair of supporting sentences, a single one, and an uncited point.
+private val harborSources = listOf(listOf(4, 5), listOf(6), emptyList())
 
 private data class DemoScene(
     val key: String,
@@ -158,6 +173,7 @@ private fun demoScenes(language: String): List<DemoScene> = if (language == "zh"
         "老码头访谈册改按话题编排",
         "潮声计划把老码头的访谈分成渡船、绳结和夜班三节。码头照片留整页，夜班一节的新页码是十八。",
         listOf("核对照片图注和目录页码。", "周四看印刷样张。", "保留三处待核对的地名。"),
+        sourceTurns = harborSources,
     )),
     // The same recording as docs-map-call in schema/fixtures/docs-demo/day.json.
     DemoScene("maps", 0, 13, 10, 7, listOf(
@@ -191,6 +207,7 @@ private fun demoScenes(language: String): List<DemoScene> = if (language == "zh"
         "The harbor booklet gets a new layout",
         "Tide Notes split the old harbor interviews into ferries, ropework, and the night shift. The harbor photo gets a full page, and the night shift now starts on page eighteen.",
         listOf("Check the photo caption and contents.", "Review the print proof on Thursday.", "Keep three place names on the proofing list."),
+        sourceTurns = harborSources,
     )),
     // The same recording as docs-map-call in schema/fixtures/docs-demo/day.json.
     DemoScene("maps", 0, 13, 10, 7, listOf(

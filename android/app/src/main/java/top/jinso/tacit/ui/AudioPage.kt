@@ -34,7 +34,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -54,6 +53,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.platform.LocalDensity
@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -332,7 +333,8 @@ import java.util.concurrent.CompletableFuture
             )
             val groups = if (visibleDevice == null && day == selectedDate) allGroups else
                 remember(localDays, day, timeline, localRoots, visibleDevice, phone, zone) { localDays.groupsFor(day, timeline, localRoots, visibleDevice, phone, zone) }
-            val entries = groups.flatMap { it.members }
+            val entries = remember(groups) { groups.flatMap { it.members } }
+            val presence = remember(entries, day, zone) { dayActivity(entries, day, zone) }
             val withOwnWords = remember(localDays, timeline, visibleDevice) { localDays.withOwnWords(timeline, visibleDevice) }
             LazyColumn(Modifier.fillMaxSize().background(tacitColors.paper), state = listState,
                 contentPadding = PaddingValues(start = 20.dp, end = 8.dp, bottom = 32.dp)) {
@@ -434,6 +436,9 @@ import java.util.concurrent.CompletableFuture
                     modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
             }
         }
+        if (presence.all.isNotEmpty()) item(key = "activity-strip") {
+            DayActivityStrip(presence, day, zone, Modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
+        }
         if (candidate != null) item(key = "voice-${candidate.id}") {
                     Column(Modifier.itemMotion(this).padding(top = 12.dp, end = 12.dp)) {
                 VoiceConfirmation(
@@ -500,29 +505,22 @@ import java.util.concurrent.CompletableFuture
         val hintKey = lines.firstOrNull { line ->
             line is TimelineLine.Row && !line.focus && (line.entry as? PhoneTimelineEntry.Local)?.row?.records?.isEmpty() != true
         }?.key
-        lines.forEachIndexed { index, line ->
+        lines.forEach { line ->
             item(key = line.key) {
                 val entry = (line as? TimelineLine.Row)?.entry
                 val summary = (entry as? PhoneTimelineEntry.Local)?.row?.key?.let { recorded?.summaries?.get(it) }
-                // 还没整理的段（草稿、手机上还没写总结的对话）用空心点。
-                val draft = when (entry) {
-                    is PhoneTimelineEntry.Local -> summary == null
-                    is PhoneTimelineEntry.Shared -> entry.segment.item.draft
-                    null -> ((line as? TimelineLine.Activity)?.group?.latest as? PhoneTimelineEntry.Shared)?.segment?.item?.draft == true
-                }
                 val rowInViewport by remember(listState, line.key) {
                     derivedStateOf { listState.layoutInfo.visibleItemsInfo.any { it.key == line.key } }
                 }
                 val visible = dayVisible && rowInViewport
-                val axis = Modifier.itemMotion(this)
-                    .timelineAxis(index == 0, index == lines.lastIndex, draft, visible, muted = line is TimelineLine.Fold)
-                Column(axis) {
+                val member = (line as? TimelineLine.Row)?.member == true
+                Column(Modifier.itemMotion(this).padding(start = if (member) 16.dp else 0.dp)) {
                     val toggle = {
                         reading.openFolds = if (line.key in reading.openFolds) reading.openFolds - line.key else reading.openFolds + line.key
                     }
                     when {
                         line is TimelineLine.Fold -> TimelineFoldedRow(line.entries.size, line.open, Modifier, toggle)
-                        line is TimelineLine.Activity -> TimelineActivityRow(line, recorded, toggle)
+                        line is TimelineLine.Activity -> TimelineActivityRow(line, recorded, visible, toggle)
                         entry is PhoneTimelineEntry.Local -> RecordedConversation(
                             // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
                             entry.row, summary, { records ->
@@ -535,23 +533,23 @@ import java.util.concurrent.CompletableFuture
                             showsSource = dayTimeline != null, visible = visible,
                             description = recorded?.activityDescriptions?.get(entry.row.key),
                             target = entry.editableActivity(localRoots, mixedRoots),
-                            actions = activityActions,
+                            actions = activityActions, member = member,
                         )
                         entry is PhoneTimelineEntry.Shared -> ProjectedTimelineRow(
-                            entry.segment.item, Modifier, visible, dim = (line as TimelineLine.Row).dim, member = line.member, segment = entry.segment,
+                            entry.segment.item, Modifier, visible, dim = (line as TimelineLine.Row).dim, member = member, segment = entry.segment,
                         ) { onTimelineItem(entry, entry.start.atZone(zone).toLocalDate(), visibleDevice) }
                     }
                     if (entry is PhoneTimelineEntry.Shared) {
                         entry.localRows.mapNotNull { it.callWarning }.distinct().forEach { warning ->
                             Caption(strings.text(warning.message),
-                                Modifier.padding(start = format.timelineInset.dp, end = 12.dp, bottom = 12.dp),
+                                Modifier.padding(end = 12.dp, bottom = 12.dp),
                                 color = tacitColors.attention)
                         }
                     }
                     if (line.key == hintKey && editHints.shouldShow(EditHints.Kind.TIMELINE, hasEditableActivity)) {
                         EditHintLabel(
                             editHints, EditHints.Kind.TIMELINE, dayVisible,
-                            Modifier.padding(start = format.timelineInset.dp, end = 12.dp, bottom = 12.dp),
+                            Modifier.padding(end = 12.dp, bottom = 12.dp),
                         )
                     }
                 }
@@ -575,7 +573,7 @@ import java.util.concurrent.CompletableFuture
         // Reading to the end of a day goes on to the one before, where the thumb already is.
         closing.earlierAtEnd?.let { before ->
             item(key = "read-earlier") {
-                Box(Modifier.itemMotion(this).padding(top = 16.dp, start = (format.timelineInset - 12).dp)) {
+                Box(Modifier.itemMotion(this).padding(top = 8.dp).offset(x = (-12).dp)) {
                     TextAction(readDayLabel(before, today), { onDay(before) },
                         color = tacitColors.accent)
                 }
@@ -1020,15 +1018,14 @@ private fun DayTitle(day: LocalDate, today: LocalDate) {
     val locale = if (zh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
     val pattern = if (day.year != today.year) R.string.day_heading_year else R.string.day_heading
     val date = day.format(DateTimeFormatter.ofPattern(strings.text(pattern), locale))
-    val unit = MaterialTheme.typography.titleLarge.fontSize
+    val unit = 20.sp
     val text = if (!zh) AnnotatedString(date) else buildAnnotatedString {
         date.replace(" ", "").forEach { c ->
             if (c.isDigit()) append(c) else withStyle(SpanStyle(fontSize = unit)) { append(c) }
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(text, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.headlineMedium,
-            fontFamily = FontFamily.Serif, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(text, Modifier.weight(1f, fill = false).semantics { heading() }, style = dayTitleStyle, color = tacitColors.ink)
         Icon(PhIcons.Down, null, Modifier.size(20.dp), tint = tacitColors.muted)
     }
 }
@@ -1143,10 +1140,10 @@ private fun rememberOverviewWrite(text: String?, eligible: Boolean, inViewport: 
 
 @Composable
 private fun OverviewText(text: String, write: OverviewWrite?, modifier: Modifier) {
-    val style = MaterialTheme.typography.titleLarge
+    val style = dayOverviewStyle
     val ink = tacitColors.ink
     if (write == null) {
-        Text(text, modifier, style = style, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = ink)
+        Text(text, modifier, style = style, color = ink)
         return
     }
 
@@ -1193,14 +1190,14 @@ private fun OverviewText(text: String, write: OverviewWrite?, modifier: Modifier
                     )
                 }
             },
-            style = style, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = ink,
+            style = style, color = ink,
             onTextLayout = { layout = it },
         )
         if (showPrevious) write.previous?.let {
             Text(it, Modifier.matchParentSize().wrapContentHeight(Alignment.Top, unbounded = true)
                 .graphicsLayer { alpha = 1f - Motion.MomentEaseOut.at(elapsed.value, 0, oldFade) }
                 .clearAndSetSemantics {},
-                style = style, fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = ink)
+                style = style, color = ink)
         }
     }
 }
@@ -1214,9 +1211,7 @@ internal fun UntranscribedAction(count: Int, hasText: Boolean, modifier: Modifie
             .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.width(uiFormat().timelineInset.dp)) {
-            Box(Modifier.width(16.dp).height(1.dp).background(tacitColors.faint))
-        }
+        Box(Modifier.padding(end = 8.dp).width(16.dp).height(1.dp).background(tacitColors.faint))
         Caption(uiStrings().quantity(caption, count, countLabel(count)), Modifier.weight(1f))
         Icon(PhIcons.Next, null, Modifier.size(16.dp), tint = tacitColors.muted)
     }
@@ -1226,7 +1221,7 @@ internal fun UntranscribedAction(count: Int, hasText: Boolean, modifier: Modifie
 internal fun RecordedConversation(
     scene: AudioConversationRow, summary: ConversationSummary?, onConversation: (List<HistoryRecord>) -> Unit,
     modifier: Modifier, showsSource: Boolean, visible: Boolean, description: String?,
-    target: LocalActivityTarget?, actions: LocalActivityMenuActions,
+    target: LocalActivityTarget?, actions: LocalActivityMenuActions, member: Boolean = false,
 ) {
     val format = uiFormat()
     val strings = uiStrings()
@@ -1255,29 +1250,23 @@ internal fun RecordedConversation(
         )
     Box {
         val (from, to) = format.readingTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end))
-        TimelineRowLayout(modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
-            .padding(top = 12.dp, bottom = 12.dp, end = 12.dp), from, to) {
-            Column(Modifier.weight(1f).alpha(if (ownWords) 0.6f else 1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                // A phone-only draft uses its excerpt or rewritten description in the main text slot.
-                DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row {
-                            val excerpt = format.stackTimes && summary == null && !showsSource
-                            Text(title, Modifier.weight(1f).then(titleLayer),
-                                style = if (excerpt) MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium)
-                                    else MaterialTheme.typography.titleLarge,
-                                maxLines = if (format.stackTimes) 4 else 2, overflow = TextOverflow.Ellipsis)
-                            if (showsSource || scene.private) TitleLineMarks {
-                                if (showsSource) SourceIcon(AUDIO_SOURCE, 16.dp)
-                                if (scene.private) PrivacyLock()
-                            }
-                        }
-                        if (text != null) Text(text, descriptionLayer, color = tacitColors.readingBody,
-                            style = readingTextStyle, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
+        Column(
+            modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
+                .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            ActivityByline(from, to, if (showsSource) listOf(AUDIO_SOURCE) else emptyList(),
+                private = scene.private, draft = summary == null, visible = visible)
+            DraftTextSwap(title, text, summary == null, visible) { title, text, titleLayer, descriptionLayer ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, titleLayer, style = if (member) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
+                        color = if (ownWords) tacitColors.muted else tacitColors.ink,
+                        maxLines = if (summary == null) 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+                    if (text != null) Text(text, descriptionLayer, color = tacitColors.readingBody,
+                        style = readingStyle(text), maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
-                scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }
             }
+            scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }
         }
         if (target != null) TacitMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(strings.text(R.string.activity_rewrite)) }, onClick = {

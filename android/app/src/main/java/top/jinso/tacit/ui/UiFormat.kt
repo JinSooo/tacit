@@ -28,9 +28,8 @@ internal class UiFormat(
     private val locale = if (lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
     private val clockWidth = if (lang == AppLang.EN && !use24Hour) 76 else 56
     val timeColumnWidth = kotlin.math.ceil(clockWidth * fontScale.coerceIn(1f, 2f) / 4).toInt() * 4
-    // Leave space for eight title characters, page margins and the trailing source mark.
+    // A chat line has a compact time column when the message and actions still fit.
     val stackTimes = screenWidthDp - timeColumnWidth - 64 < 8 * 18 * fontScale
-    val timelineInset = if (stackTimes) 16 else timeColumnWidth
 
     private fun date(time: Long, pattern: String): String = Instant.ofEpochMilli(time)
         .atZone(zone).format(DateTimeFormatter.ofPattern(pattern, locale))
@@ -62,7 +61,10 @@ internal class UiFormat(
     fun dateAndClock(time: Long, year: Boolean = false): String =
         strings.text(R.string.date_and_time, calendarDate(time, year), clock(time))
 
-    fun detailTimeLabel(start: Long, end: Long?, includeYear: Boolean): String {
+    fun detailTimeLabel(start: Long, end: Long?, includeYear: Boolean): String =
+        detailTimeRange(start, end, includeYear) + if (end != null) " · " + durationLabel(end - start) else ""
+
+    fun detailTimeRange(start: Long, end: Long?, includeYear: Boolean): String {
         val startLabel = dateAndClock(start, includeYear)
         if (end == null) return startLabel
         val endLabel = when {
@@ -71,7 +73,7 @@ internal class UiFormat(
                 "–" + dateAndClock(end, includeYear || date(start, "yyyy") != date(end, "yyyy"))
             else -> "–" + clock(end)
         }
-        return "$startLabel$endLabel · ${durationLabel(end - start)}"
+        return startLabel + endLabel
     }
 
     fun timeRangeLabel(start: Long, end: Long): String {
@@ -104,8 +106,7 @@ internal class UiFormat(
         val (from, to) = segmentTimes(start, last, 1.0)
         val next = start.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
         if (last <= next) return from to to
-        val separator = if (stackTimes) " " else "\n"
-        return from to (strings.text(R.string.timeline_next_day) + separator + clock(last.toEpochMilli()))
+        return from to (strings.text(R.string.timeline_next_day) + " " + clock(last.toEpochMilli()))
     }
 
     internal fun sourceName(source: String): String = strings.text(agentSessionTools[source]?.label ?: when (source) {

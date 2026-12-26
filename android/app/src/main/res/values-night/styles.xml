@@ -1,0 +1,5 @@
+<resources>
+    <color name="tacit_window">#1B1A19</color>
+    <color name="tacit_accent">#A4BAC3</color>
+    <bool name="tacit_light_bars">false</bool>
+</resources>

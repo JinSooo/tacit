@@ -278,7 +278,7 @@
     <string name="recording_mic_busy">Another app is using the microphone. Recording will resume when it\'s free.</string>
     <string name="recording_mic_revoked">Microphone access was revoked</string>
     <string name="recording_models_missing">Prepare the speech models to transcribe recordings</string>
-    <string name="recording_notification_body">Encrypted audio stays on this phone</string>
+    <string name="recording_notification_body">Recordings are encrypted on this phone</string>
     <string name="recording_storage_paused">Recording paused while saving audio</string>
     <string name="recording_storage_pause_body">Audio during the pause will be missing.</string>
     <string name="recording_notification_mic_busy">Microphone in use</string>
@@ -348,6 +348,7 @@
     <string name="search">Search</string>
     <string name="search_no_results">No results on this phone</string>
     <string name="search_history_incomplete">No matches on this phone yet. Some history hasn’t synced.</string>
+    <string name="search_history_partial">Searched records on this phone. Some history hasn’t synced yet.</string>
     <string name="ask">Ask</string>
     <string name="ask_looking">Looking…</string>
     <string name="ask_follow_up">Ask a follow-up</string>

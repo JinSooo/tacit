@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -149,11 +148,8 @@ private fun SummaryPickerSheet(
     val placeholder = strings.text(hint)
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
-    ModalBottomSheet(
+    TacitSheet(
         onDismissRequest = dismiss, sheetState = state,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        containerColor = tacitColors.paper, contentColor = tacitColors.ink,
-        dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
     ) {
         val focus = LocalFocusManager.current
         val height = if (fitContent) Modifier.wrapContentHeight() else Modifier.fillMaxHeight(.85f)

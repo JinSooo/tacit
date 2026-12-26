@@ -254,8 +254,8 @@ class AudioController internal constructor(
         synchronized(runtime.lock) {
             val prefs = runtime.app.prefs
             val now = System.currentTimeMillis()
-            // Unindexed PCM and unreadable metadata expire by file time and count too.
-            val clipStarts = runtime.store.retentionTimes().asSequence()
+            // Only a shorter period needs to open pending journals for the deletion preview.
+            val clipStarts = sequence { yieldAll(runtime.store.retentionTimes()) }
             val deletions = AudioPolicy.shorteningDeletionCount(prefs.retentionDays, days, now, clipStarts)
             if (deletions > approvedDeletions) return@synchronized deletions
 

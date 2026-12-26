@@ -78,15 +78,19 @@ internal class DailyAudioJournal(
 
     fun clear() = files().forEach { remove(it.nameWithoutExtension) }
 
-    /** Use the same file-time fallback as unreadable PCM when the first record itself was torn. */
-    fun removeBefore(until: Long, matches: (id: String, start: Long, samples: Int) -> Boolean) {
-        if (oldest >= until) return
-        var earliest = Long.MAX_VALUE
+    /** Preview and deletion use the same clock, including a torn first record's file-time fallback. */
+    fun forEachBlock(visit: (id: String, start: Long, samples: Int) -> Unit) {
         for (file in files()) {
             var size = 0
             val block = read(file) { size += it.remaining() / 2 }
-            val start = block?.start ?: file.lastModified()
-            val id = file.nameWithoutExtension
+            visit(file.nameWithoutExtension, block?.start ?: file.lastModified(), size)
+        }
+    }
+
+    fun removeBefore(until: Long, matches: (id: String, start: Long, samples: Int) -> Boolean) {
+        if (oldest >= until) return
+        var earliest = Long.MAX_VALUE
+        forEachBlock { id, start, size ->
             if (start < until && matches(id, start, size)) remove(id)
             else earliest = minOf(earliest, start)
         }

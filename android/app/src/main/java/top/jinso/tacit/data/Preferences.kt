@@ -18,7 +18,7 @@ internal enum class DisplayMode(val dark: Boolean?) {
             if (saved == null && !existing) LIGHT else entries.find { it.name.equals(saved, true) } ?: SYSTEM
     }
 }
-internal enum class ThemeAccent { JADE, BLUE, PLUM }
+internal enum class ThemeAccent { ULTRAMARINE, JADE, BLUE, PLUM }
 internal data class Appearance(val mode: DisplayMode, val accent: ThemeAccent)
 
 class Preferences(context: Context) {
@@ -32,8 +32,8 @@ class Preferences(context: Context) {
 
     private val appearanceState = MutableStateFlow(Appearance(
         DisplayMode.initial(prefs.getString("appearance.mode", null), existing = true),
-        // An existing color stays in use when switching display modes. New installs always use jade.
-        ThemeAccent.entries.find { it.name.equals(prefs.getString("appearance.accent", null), true) } ?: ThemeAccent.JADE,
+        // An explicit preference (including jade) survives a change of the default palette.
+        ThemeAccent.entries.find { it.name.equals(prefs.getString("appearance.accent", null), true) } ?: ThemeAccent.ULTRAMARINE,
     ))
     internal val appearance = appearanceState.asStateFlow()
 
