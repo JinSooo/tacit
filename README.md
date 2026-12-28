@@ -7,84 +7,89 @@
 
 <p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 
-<h3 align="center">想起一个词，找回那句话。</h3>
+<h2 align="center">一条时间线，找回原话</h2>
 
-<p align="center">聊天、录音转写和 AI 对话，汇成一条时间线。搜到原话，点开就能读前后文。记录在本机加密保存。</p>
+<p align="center">同时搜索录音、AI 对话和聊天。<br>用 MCP 连接 Claude Code 或 Codex，新对话也能查到过去的记录。</p>
 
 <p align="center">
   <a href="https://tacit.jinso.top/zh/download/"><b>下载</b></a> ·
-  <a href="https://tacit.jinso.top/zh/#film">▶ 39 秒了解 Tacit</a> ·
+  <a href="https://tacit.jinso.top/zh/#film">▶ 39 秒演示</a> ·
   <a href="https://tacit.jinso.top/zh/">官网</a> ·
   <a href="https://tacit.jinso.top/zh/docs/">快速开始</a>
 </p>
 
 <p align="center">
-  <a href="https://tacit.jinso.top/zh/#film">
-    <picture>
-      <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/readme/excerpt-zh-dark.png">
-      <source media="(max-width: 600px)" srcset="assets/readme/excerpt-zh-light.png">
-      <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-zh-dark.png">
-      <img src="assets/readme/hero-zh-light.png" width="752" alt="观看 Tacit 短片。Mac 时间线里 15:23 的访谈原话是“开会时，字幕得跟上。会后看稿，人名可别写错。”">
-    </picture>
-  </a>
+  <picture>
+    <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="assets/readme/excerpt-zh-dark.png">
+    <source media="(max-width: 600px)" srcset="assets/readme/excerpt-zh-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/readme/hero-zh-dark.png">
+    <img src="assets/readme/hero-zh-light.png" width="860" alt="Mac 时间线展开 15:23 的手机访谈，受访者解释为什么会后文稿里的人名不能写错。">
+  </picture>
 </p>
 
 ## 为什么做 Tacit
 
-短片里的「回声」是一款虚构的会议应用。团队要给实时字幕选模型。上午的测试结果写在 Claude Code 里，下午的用户访谈录在手机上。
+会议应用「回声」该用哪个模型做实时字幕？上午的测试结果在 Claude Code 里，下午的访谈录在手机上。
 
-在 Tacit 里搜 **字幕**，两处原话就能一起找到。
+在 Tacit 里搜 **字幕**，就能对照两处原话。
 
-> **09:36 · Claude Code · 我的测试记录**<br>
+> **09:36 至 09:47 · Claude Code**<br>
 > 同一段录音，小模型出字幕快了两秒。大模型认人名更准。
 >
-> **15:23 · 手机录音 · 受访者**<br>
+> **15:23 至 15:24 · 手机录音**<br>
 > 开会时，字幕得跟上。会后看稿，人名可别写错。
 
-点开任一条记录，都能读到前后的对话。Mac 和 Windows 能记录 Claude Code、Codex 等工具的会话。微信记录默认关闭，开启后只记当前聊天。
+点开下午的录音，往下读两句，就知道为什么人名这么重要。受访者说，「谁来跟进这件事，就说不清了。」
 
 ## 开始使用
 
-| 设备 | 安装与第一次使用 |
-| --- | --- |
-| [下载 Mac 版](https://tacit.jinso.top/zh/download/#download-mac) · Apple 芯片，macOS 14+ | 打开 DMG，把 Tacit 拖进「应用程序」。打开后点 **开始记录**，按需授权。首次打开被系统拦住时，见 [Mac 快速上手](docs/zh/trial-guide.md)。 |
-| [下载 Windows 版](https://tacit.jinso.top/zh/download/#download-windows) · x64，Windows 10 或 11 | 运行安装包，从开始菜单打开 Tacit。遇到 SmartScreen 提示时，见 [Windows 使用指南](docs/zh/windows.md)。 |
-| [下载 Android 版](https://tacit.jinso.top/zh/download/#download-android) · arm64，Android 9+ | 安装 APK，开启录音，下载语音模型并确认自己的声音。手机能[独立录音和转写](docs/zh/android-and-sync.md#手机单独使用)。 |
+Tacit 免费开源，无需注册。记录、搜索和回看原文都不依赖整理模型。
 
-在 Mac 上打开今天的时间线，点一段活动就能回看原文。还没有记录时，按 **⌘N** 补写一句话，保存后点开试试。想在两端看同一条时间线，再[配对手机](docs/zh/android-and-sync.md#配对手机)。
+**换电脑要恢复旧记录？** 首次打开时先选 **从备份恢复…**。开始记录或配对后，不能直接把备份恢复到这个库里。
+
+| 下载 | 第一次使用 |
+| --- | --- |
+| [Mac](https://tacit.jinso.top/zh/download/#download-mac) · Apple 芯片，macOS 14+ | 把 Tacit 拖进「应用程序」。首次打开可能提示无法验证开发者，见 [Mac 安装与授权](docs/zh/trial-guide.md)。 |
+| [Windows](https://tacit.jinso.top/zh/download/#download-windows) · x64，Windows 10 或 11 | 运行安装包，从开始菜单打开。安装包没有 Windows 代码签名，见 [Windows 安装说明](docs/zh/windows.md)。 |
+| [Android](https://tacit.jinso.top/zh/download/#download-android) · arm64，Android 9+ | 安装 APK，开启录音，下载语音模型并确认自己的声音。[手机可以单独使用](docs/zh/android-and-sync.md#手机单独使用)，也可以[连接电脑](docs/zh/android-and-sync.md#配对手机)。 |
+
+**在电脑上试一次。** 全新使用时，先了解下方的[录音和隐私设置](#记录放在哪里)，再点 **开始记录**，按需授权。在时间线按 **⌘N**（Windows 按 **Ctrl+N**），写下「周五试试实时字幕」并保存。打开搜索，输入 **字幕**，点开结果就能读到刚写下的那句话。
 
 [国内下载](https://tacit.jinso.top/zh/download/) · [升级与更新日志](docs/zh/changelog.md#如何升级) · [常见问题](docs/zh/faq.md) · [故障排查](docs/zh/troubleshooting.md)
 
 ## 让 AI 查记录
 
-在 Mac 或 Windows 的 **设置 › AI** 里连接支持 MCP 的工具。短片里，新对话从这句话开始。
+在 Mac 或 Windows 的 **设置 › AI** 里[连接支持 MCP 的工具](docs/zh/ai-tools-and-models.md)。接着上面的例子，你在新对话里问了一句。
 
 > 实时字幕，咱们用哪个模型？
 
-Agent 查到上面两条记录后，给出了建议。
+如果 AI 查到了测试和访谈，它就有依据把两个场景分开考虑。
 
 > 会中用小模型出字幕，跟上发言。会后用大模型，把人名再核一遍。
 
-是否查询由 Agent 决定。你可以在 **设置 › 隐私 › AI 读过什么** 查看记录。你开口时，它可以追加记录、把事项标成完成或改项目名，不能改写或删除原来的记录。[连接指南](docs/zh/ai-tools-and-models.md)
+是否查询由 AI 工具决定。你可以在 **设置 › 隐私 › AI 读过什么** 核对它查过的记录。MCP 还支持追加记录。能运行本机 `tacit` 命令的工具还可以把事项标为完成、给项目改名。授权前请核对具体操作。
 
 ## 记录放在哪里
 
-- 记录和音频加密保存在设备上。在 Mac 或 Windows 上新安装并使用本机后台时，屏幕记录会加密保存当前窗口的截图，默认保留 30 天。将截图发给所选模型生成描述需另行授权。写入前会拦截已识别的密钥，仍可能有遗漏。
-- 录音默认在本机转写。选择云端转写时，需要处理的人声片段会发给服务商。云端整理会发送相关文字，AI 工具查到的记录会进入它的对话。模型服务可能收费。
-- 配对设备之间端到端加密同步，首次配对后默认启用官方 Tacit Sync，只中转加密消息，可自建或关闭。Tacit 不收集遥测。检查更新不带设备信息，托管方可以看到请求的 IP 地址。
+- **录音和聊天。** Mac 和 Windows 默认开启录音，首次使用会下载约 280 MB 的语音模型。录音前请先征得对方同意。录音默认在本机转写，选择云端转写会把人声片段发给服务商。微信记录默认关闭，开启后只记录当前打开的聊天。
+- **本机存储。** 记录和录音在设备上加密保存。新装桌面版并在本机运行后台时，屏幕记录默认加密保存当前窗口截图 30 天。在线图片描述需单独授权，开启后即使不保存截图也会发送图片。写入前会遮盖识别出的密钥，仍可能遗漏。
+- **AI 服务。** 电脑上的自动整理可能使用已登录的 Claude Code 或 Codex，把相关文字发给服务商并消耗额度。它与 MCP 连接各自独立。AI 工具查到的内容会进入它的对话。
+- **同步和备份。** 首次配对后默认启用官方 Tacit Sync，只中转端到端加密的消息，可自建或关闭。开启云备份后，加密备份可包含私密记录和录音。请只与可信设备配对，并单独保管恢复密钥。
 
-[数据与隐私](docs/zh/privacy-and-data.md) · [自行部署后台](docs/zh/server-deployment.md) · [Windows 使用指南](docs/zh/windows.md)
+Tacit 不收集遥测。检查更新不带设备信息，托管方能看到请求的 IP 地址。
+
+[记录范围](docs/zh/sources-and-recording.md) · [数据与隐私](docs/zh/privacy-and-data.md) · [自行部署后台](docs/zh/server-deployment.md)
 
 ## 参与开发
 
 | 目录 | 内容 |
 | --- | --- |
-| [`collector/`](collector/) | Mac 应用（Swift / SwiftUI）：采集、录音、本机转写和桌面小组件 |
-| [`android/`](android/README.zh-CN.md) | Android 应用（Kotlin）：录音、转写、加密同步和时间线 |
-| [`hub/`](hub/README.zh-CN.md) | 后台服务（Bun）：加密数据库、整理和 MCP |
+| [`collector/`](collector/) | Mac 应用，Swift 与 SwiftUI |
+| [`windows/`](windows/) | Windows 应用，Tauri、Rust 与 React |
+| [`android/`](android/README.zh-CN.md) | Android 应用，Kotlin 与 Jetpack Compose |
+| [`hub/`](hub/README.zh-CN.md) | Bun 后台服务，负责加密存储、整理和 MCP |
 | [`relay/`](relay/README.zh-CN.md) | 中转信箱，支持 Cloudflare Workers 或 Docker |
-| [`site/`](site/README.zh-CN.md) | [官网](https://tacit.jinso.top/zh/)，零依赖静态页 |
-| [`windows/`](windows/) | Windows 应用（Tauri） |
+| [`site/`](site/README.zh-CN.md) | [官网](https://tacit.jinso.top/zh/)和双语文档 |
 | `packages/`、`plugins/`、`schema/` | 共享记录类型、内置数据源和跨端测试样例 |
 
 在 Apple 芯片 Mac 上从源码安装需要 [Bun](https://bun.sh) 和 Xcode 命令行工具。安装脚本会替换本机应用并重启相关服务。

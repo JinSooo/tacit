@@ -35,7 +35,7 @@ Ask the assistant to find a record you know exists. Check the read history under
 
 ### Other MCP-compatible AI tools
 
-Connected tools can look up non-private records, add entries, and [act for you in Tacit](#acting-for-you-in-tacit). Their model providers may receive query results.
+MCP clients can look up non-private records and append entries. Results enter the client’s conversation and may reach its model provider. Tools that can run local commands can also [act for you in Tacit](#acting-for-you-in-tacit).
 
 **Other AI tools** can open the official install prompt in [TRAE China](https://docs.trae.cn/ide_mcp-server-install-links) or [VS Code](https://code.visualstudio.com/api/extension-guides/ai/mcp) for the bundled local runtime. Review the paths and confirm in the client. Opening a link does not confirm installation. For manual setup, choose **MCP JSON** or **Command and arguments**.
 
@@ -50,7 +50,7 @@ Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **Ope
 | `search` | Searches tasks, projects, and raw records by whitespace-separated keywords (all terms must match). Within a project, a current decision can also lead to its task. Verify it against the linked source. Tasks and projects rank first, followed by primary records (AI sessions, chats, recordings) before screen and browser records. Query in the language the records were written in. |
 | `timeline` | Lists recent activity from newest to oldest, with optional time range and device filters. |
 | `get` | Reads a specific task, project, day, or raw record by ID at `brief`, `detail`, or `evidence` level, with cursor pagination for long records. |
-| `history_append` | Appends a new record to History **only when you explicitly ask** (for example, "save this discussion to my history"). Deduplicates repeated imports, attaches corrections when content changes, and blocks detected secrets before writing. |
+| `history_append` | Adds a record, for example when you ask to save a decision. Identical content from the same source is deduplicated. Changes are saved as corrections alongside the original. Recognized secrets are masked before saving. |
 
 If a search returns no matches, try a shorter phrase or a known date within the same scope. If Tacit reports that the library is empty, open Tacit and start recording. If the service is unreachable, open Tacit or check the direct connection to the remote service before retrying. Once connected, try asking your AI tool:
 
@@ -87,13 +87,13 @@ On Mac and Windows, AI tools that can run terminal commands, such as Claude Code
 
 Deleting stays with you. An AI tool can open **Delete recent records**. You pick the last 15 minutes, 1 hour, or 3 hours there, then confirm. If you paused recording yourself, only you can resume it. Settings, sources, and private records are out of reach.
 
-Everything a tool changes is listed under **Settings › Privacy › What AI has read**. If something looks wrong, ask the tool to undo it.
+Review actions under **Settings › Privacy › What AI has read**. Some actions are reversible, such as reopening a completed task. Activity missed during a pause can’t be recovered.
 
-Codex runs commands in a sandbox that can’t reach Tacit. When it asks to run a `tacit` command outside the sandbox, approve the request.
+Tacit instructs assistants to write only when you explicitly ask. Your client and its permissions control whether you see a confirmation prompt. If Codex asks to run `tacit` outside its sandbox, check the command, the records involved and what will change.
 
 ### Permissions and audit trail
 
-AI tools connect using an automatically issued restricted identity. They can query history, append records, and make the changes above when asked. They cannot rewrite existing records, delete data, or change settings. Every query and change is recorded in **Settings › Data & Maintenance › Run log**, including the client name and project context. **Settings › Privacy › What AI has read** opens the read history directly.
+MCP and the local `tacit` command use a restricted identity. They can’t rewrite or delete source records, read private records or change settings. **Settings › Data & Maintenance › Run log** lists queries and changes with the client name and project.
 
 > [!NOTE]
 > When your Mac or Windows PC is connected to a remote background service, AI tools communicate with it directly over encrypted HTTP. If your connection currently works only through a relay mailbox (no direct route), AI tool queries are unavailable until direct connectivity is restored.
@@ -131,7 +131,7 @@ On Mac and Windows, choose a preset in **Settings › AI › AI processing**. On
 
 On Android, tap **Configure service** and search by service or model name. Choose a service, then tap the model to pick a suggestion or enter a name. Tap **Save and enable** the first time. To make changes later, tap the current service, then **Test and save**. If the test fails, your previous settings stay in place.
 
-On first launch, if no model is configured yet, Tacit automatically checks your computer and defaults to Claude Code if installed, or Codex if only Codex is installed. If neither is present, the Setup checklist tells you right away so you can enter an API key or install a CLI.
+On first launch, if no model is configured yet, Tacit automatically checks your computer and defaults to Claude Code if installed, or Codex if only Codex is installed. If neither is present, the Setup checklist tells you right away so you can enter an API key or install a CLI. Automatic summaries can use an existing sign-in, send relevant text to that provider and use your quota independently of any MCP connection.
 
 ### Unified vs. per-task model setup
 

@@ -59,7 +59,7 @@ How session capture works:
 
 ## Recording & local transcription
 
-Tacit records and transcribes conversations locally on Mac, Windows, and Android.
+Mac, Windows and Android record audio on the device. Transcription runs locally by default.
 
 > [!IMPORTANT]
 > Recording is enabled by default on Mac and Windows. Follow applicable local laws and inform participants before recording in-person conversations or meetings. You can turn it off anytime in **Settings › Sources › Recording**.
@@ -103,7 +103,7 @@ Adjacent speech segments separated by no more than 10 minutes within the same me
 
 ### Speech models
 
-On Mac, Tacit downloads the basic local speech models for voice activity detection, speaker recognition, and SenseVoice transcription (about 280 MB in total) on first use and verifies every file with SHA-256. Before downloading, Tacit checks the speed of ModelScope, the project's GitHub Release mirror (`models-v1`), and upstream sources, then picks the fastest one.
+On Mac and Windows, Tacit downloads the basic local speech models for voice activity detection, speaker recognition, and SenseVoice transcription (about 280 MB in total) on first use and verifies every file with SHA-256. On Mac, before downloading, Tacit checks the speed of ModelScope, the project's GitHub Release mirror (`models-v1`), and upstream sources, then picks the fastest one.
 
 On Android, [download the speech models from the home screen](android-and-sync.md#3-download-the-speech-models). The download is about 280 MB.
 
@@ -117,7 +117,9 @@ Confirm the download to start using a new model. The choice applies to future lo
 
 For one conversation, open it on the device that recorded it and choose **Transcribe again**. Only unedited parts with retained audio and reliable sentence timings are eligible. This updates the reading view. You can still switch back to the original transcript.
 
-By default, transcription runs on the device that recorded the audio. To use a cloud service instead, open **Settings › Sources › Recording › Transcription** on Mac and Windows or **Settings › Speech transcription › Transcription** on Android, choose **Cloud**, then pick Alibaba Cloud Model Studio, SiliconFlow, or an OpenAI-compatible service and enter its API key. Click **Test connection** to check it. Only the speech clips that need transcribing are uploaded to that provider; recognizing your voice and telling speakers apart still happen on the device, and the computer's background service never receives audio. If the provider can't be reached or returns an error, that clip is transcribed with the local model.
+By default, transcription runs on the recording device. To use a cloud service, choose **Cloud** in **Settings › Sources › Recording › Transcription** on Mac or Windows, or **Settings › Speech transcription › Transcription** on Android. Select Alibaba Cloud Model Studio, SiliconFlow or an OpenAI-compatible provider. Enter the API key and use **Test connection**. The provider receives only the speech clips that need transcription. If the service fails or can’t be reached, Tacit uses the on-device model for that clip.
+
+Speaker identification and separation run locally. Desktop apps send voice features to the hub and may send short samples for confirmation. A remote hub receives these too. Pairing a phone doesn’t copy the full recordings to the computer.
 
 When a few lines in a conversation come out in another language (say, a stray English or Japanese word in Mandarin), Tacit listens to those lines again in the conversation's main language after it ends. Lines it now hears clearly are replaced in the readable view, lines that still don't make a sentence are collapsed, and the original transcript stays as first written. Mac and Android both do this.
 

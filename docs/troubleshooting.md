@@ -51,7 +51,7 @@ In **Settings › Data & Maintenance › Run log**, open the search entry to see
 ## Summaries aren't updating
 
 1. Check the **Setup checklist** at the top of the Timeline. It opens automatically on first launch and shows what needs attention, such as neither Claude Code nor Codex being installed, an invalid key, or a usage limit. You can click **Test connection** right from the checklist.
-2. Click the current service under **Settings › AI › Summarize records**. If an error appears, click **View reason** under the error message (shown only locally on this computer) to see the details. Click **Test connection** to verify your model; if you made changes and see **Connection successful. Save to apply.**, click **Save** so they take effect.
+2. Select the current service under **Settings › AI › AI processing**. For an error, click **View reason** to see details locally. Use **Test connection** when available. The checklist hides this button while waiting for the first summary. Click **Save** after changing models.
 3. On Mac, if you use a proxy, Tacit uses the macOS HTTP/HTTPS system proxy automatically. PAC auto-proxy isn't supported yet—switch your proxy app to System Proxy / Global or TUN mode and test again.
 
 Use **Report** beside a summary failure on the Timeline. If it’s unavailable, use the local diagnostics preview in **Settings › Data & Maintenance › Diagnostics**. Keep the details from **View reason** on your computer.

@@ -4,13 +4,11 @@ English | [简体中文](zh/android-and-sync.md)
 
 To record a conversation, [turn on recording](#2-turn-on-recording) and [confirm your voice](#4-confirm-your-voice). Already have a transcript? [Find a line you remember](#6-find-a-line-you-remember).
 
-You can record, transcribe, search, and share conversations on your phone without a computer. Pair it with Tacit on a computer if you want a shared timeline. Original audio stays on the phone.
-
-**Sync requires Android 0.28.0 or later. On your computer, use at least Mac 0.30.0 or Windows 0.5.0.** Windows 0.4.1 cannot sync with Android 0.28.0. Update the computer first, then the phone. Both keep recording locally while sync is paused. Once both are up to date, pending records sync automatically. You can keep the existing pairing.
+You can record, transcribe, search and share on your phone alone. To connect a computer, [review what pairing shares](#pair-your-phone), including which settings can contain API keys.
 
 ## Use Android on its own
 
-These steps describe the current development build. See the [changelog](changelog.md) for changes in released versions.
+If you’re upgrading or pairing an older device, check [how to update](changelog.md#how-to-update) first.
 
 ### 1. Install Tacit
 
@@ -121,14 +119,19 @@ On the phone that recorded a conversation, expand a speaker's turn and tap a sen
 
 ## Connect to a computer
 
-With the default **View** permission, your paired phone can read timeline entries received from the computer and show them alongside its locally saved conversations.
+Your phone sends eligible transcripts and conversation summaries to the computer. New phones get **View** access by default, so they can keep permitted text on the phone and search it offline.
 
 ### Pair your phone
 
-1. On a Mac or Windows PC with admin access, open **Settings › Devices › Add device**. Choose **Phone**. The single-use invite lasts 10 minutes.
-2. On Android, open **Settings › Connect to a computer**. Scan the code or paste the invite link.
-3. The connection page now shows the host name and last sync. With the default **View** permission, the phone also shows the host’s timeline alongside its own recordings.
-4. If the computer uses an OpenAI-compatible model for conversation summaries or cloud transcription, the phone asks once whether to use the computer's settings. Choosing **Use** copies them, API keys included, over the encrypted connection. Later you can do the same from **Use computer settings** on the conversation summary or speech transcription page. After copying, each device keeps its own settings.
+> [!IMPORTANT]
+> **Pair only with devices you trust.** When you switch computers, the new one also receives older transcripts still eligible for sync. Original audio stays on your phone. Your previous computer keeps the copies it already received.
+>
+> After pairing, a phone with View access automatically retrieves eligible settings over an encrypted connection. These may include API keys. The phone receives them before it asks whether to save and use them. If you don’t want this phone to receive keys, stop before pairing.
+
+1. On a Mac or Windows PC with admin access, open **Settings › Devices › Add device** and choose **Phone**. If Windows shows **Allow connections**, click it and approve the administrator prompt first.
+2. On Android, open **Settings › Connect to a computer** and scan the QR code. Alternatively, paste the invitation link and tap **Connect**. Invitations expire after 10 minutes and work once.
+3. Check the service name and last sync time. Open the home screen to see phone recordings alongside the shared timeline. Official Tacit Sync starts by default after the first pairing and relays end-to-end encrypted messages.
+4. If prompted, tap **Use** to save the available settings or **Don’t use** to keep your current ones. You can copy OpenAI-compatible conversation summary settings. A Mac running its own hub can also share cloud transcription settings. To copy again later, tap **Use computer settings** on the corresponding page. Each device manages its own copy.
 
 <img src="../site/src/assets/product/android-paired-en-light.png" width="280" alt="The Android home screen shows AI sessions and chats from the computer alongside a phone conversation">
 
@@ -136,7 +139,9 @@ With the default **View** permission, your paired phone can read timeline entrie
 
 When an already paired phone upgrades, it keeps the last retention period it used and the computer's most recently synced **Me** voice, if it received one. From then on, manage both on the phone.
 
-**Switching computers?** The new host receives eligible past transcripts. A transcript with a private original or correction stays within its original pairing. The previous host keeps copies it already received. To correct an earlier upload, open it on the host that received it.
+Transcripts with a private original or correction sync only within the original pairing. To correct an earlier upload, open it on the computer that received it.
+
+**Upgrading paired devices?** The phone requires Android app version 0.28.0 or later. The computer requires Mac app version 0.30.0 or Windows app version 0.5.0 or later. Update the computer first, then the phone. Recording can continue on both devices. Pending records sync when both are up to date. Keep the existing pairing.
 
 ### How devices connect
 
@@ -163,7 +168,8 @@ Once the phone has delivered a new shareable transcript, the second computer can
 | Permission | Devices | What it allows |
 | --- | --- | --- |
 | **Collect** | Phone, Mac, Windows | Upload its own records and eligible conversation summaries. Receive corrections and deletions. |
-| **View** | Phone (default), Mac, Windows | Also read the shared timeline, day overview, projects and today’s drafts. Open a record to fetch its non-private text. |
+| **View** | Phone (default), Mac, Windows | Adds the shared timeline, daily overview, projects and drafts. Over a direct connection the phone fills in permitted older text and stores an encrypted copy for offline use. This excludes private records, screen and web page text, and original audio. |
+| **Manage shared records** | Phone with View access, granted separately | Rewrite, correct, highlight or delete shared records. This doesn’t grant device management, access to private records or the ability to clear all audio. Revoking it keeps View access. |
 | **Admin** | Mac, Windows | Manage devices, models and settings. View private records temporarily in memory. Requires an admin invite from the host that expires in five minutes. |
 
 Change a phone’s permission or remove it in **Settings › Devices** on the computer. To disconnect from the phone, open the connection page in Settings and tap **Disconnect**. Disconnecting removes the shared timeline and access to records on the computer. Your phone keeps its settings, voice confirmations, recordings, transcripts, and the summaries it wrote. Records already delivered stay on the computer.

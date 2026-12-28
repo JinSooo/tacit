@@ -31,7 +31,7 @@ You can control cost under **Settings › AI › Schedule and usage** by choosin
 
 ### Why do new activities start with a hollow dot and change later?
 
-As soon as records arrive, Tacit creates a draft activity immediately using deterministic rules and zero model calls, marked with a hollow dot. It shows the time, source icons, a title, and the most informative quote from the activity. Once an activity has been quiet for 30 minutes and its boundaries settle, a configured summary model can update its title and description in place. See [how the basic Timeline works in the current Mac development build](timeline-and-projects.md#how-activities-are-grouped-and-updated).
+As soon as records arrive, Tacit creates a draft activity immediately using deterministic rules and zero model calls, marked with a hollow dot. It shows the time, source icons, a title, and the most informative quote from the activity. Once an activity has been quiet for 30 minutes and its boundaries settle, a configured summary model can update its title and description in place. See [how the basic timeline works on Mac](timeline-and-projects.md#how-activities-are-grouped-and-updated).
 
 ### Why aren't all apps or webpages I opened shown on the Simple timeline?
 
@@ -66,7 +66,9 @@ Shared timeline and project summaries follow the app language set by the compute
 
 ### Does recording send my audio to the cloud?
 
-Not by default. Each device transcribes its own audio using on-device speech models, and original audio stays on the device where it was recorded. If you switch transcription to [a cloud provider](sources-and-recording.md#speech-models), only the speech clips that need transcribing are sent to that provider; the computer's background service never receives audio. When you pair Android with a computer, the phone syncs transcripts and eligible summaries and keeps its voice data on the phone.
+Transcription runs on the recording device by default. Pairing syncs phone transcripts and eligible summaries without sending the original audio to the computer. For speaker identification, desktop apps send voice features and sometimes short confirmation samples to the hub. This also applies to a remote hub.
+
+[Cloud transcription](sources-and-recording.md#speech-models) sends speech clips to your provider. Cloud backups can also place encrypted audio in the storage you choose.
 
 ### Will Tacit transcribe music, videos, or nearby conversations?
 
@@ -106,7 +108,7 @@ Earlier versions used session-start hooks to inject a summary block into new pro
 
 ### Can AI tools modify or delete my records?
 
-No. AI tools connect with a restricted identity. They can read and search. When you explicitly ask, they can append new records (`history_append`) and [make small changes you can undo](ai-tools-and-models.md#acting-for-you-in-tacit), such as finishing a task or renaming a project. They cannot rewrite or delete records, or change settings. Appended text is checked for secrets before writing, and every read and write is logged under **Settings › Data & Maintenance › Run log**.
+MCP clients can query non-private records and append a record with `history_append`. They can’t rewrite or delete the source through MCP. A tool that can run the local `tacit` command can also [mark tasks done, rename projects or pause recording](ai-tools-and-models.md#acting-for-you-in-tacit). Check the command and permissions in your client. You can undo some changes, but you can’t recover what happened during a pause.
 
 ## Platforms, sync & privacy
 
@@ -116,7 +118,7 @@ No. AI tools connect with a restricted identity. They can read and search. When 
 - **Windows**: Windows 10 or 11 (x64) with Microsoft Edge WebView2 Runtime. You can host the shared timeline on this PC or connect it to an existing Background service. See [Tacit for Windows](windows.md).
 - **Android**: arm64 phones running Android 9 or later.
 - **Standalone background service**: Docker image (`ghcr.io/jinsooo/tacit-hub`) for `linux/amd64` and `linux/arm64` on Linux servers or Windows PCs with Docker Desktop (for Mac, Windows, and Android).
-- **Unsupported / exploring**: Intel Macs are not supported. iOS is still being explored.
+- **Other devices.** Intel Macs aren’t supported. The iPhone app is in development and has no public release yet.
 
 ### Can I use the Android app without a Mac?
 
@@ -124,22 +126,28 @@ Yes. Android can record, transcribe, search, and share conversations on its own.
 
 ### Why does macOS or Windows block Tacit on first launch?
 
-- **On Mac**: Tacit is signed with a fixed self-signed certificate and is not notarized by Apple. Allow it once under **System Settings › Privacy & Security › Open Anyway** (or clear quarantine as shown on the download page). See [Mac upgrade instructions](installation.md#mac) if you are updating an older version.
-- **On Windows**: The installer has no Windows code signature, so SmartScreen may block it. Verify the file came from the Tacit release and choose **More info › Run anyway**.
+- **Mac.** The app is self-signed and hasn’t been notarized by Apple. [Verify the download](trial-guide.md#install-on-mac) before opening. Already have Tacit? See [how to update](changelog.md#how-to-update).
+- **Windows.** The installer is unsigned, so SmartScreen may warn you. [Check its source and the file](windows.md) before deciding whether to run it.
 
 ### What data can leave my device?
 
-Tacit stores your history locally. Here are the ways data can leave your device.
-
-1. **Summary model calls**: When using a cloud API or cloud-backed CLI for summaries, the text needed for summarization is sent to your configured provider.
-2. **AI tool queries**: Records retrieved by an AI tool through MCP enter that tool's conversation context.
-3. **Device sync (optional)**. Paired devices can exchange end-to-end encrypted records directly over the local network or Tailscale. If you enable a relay mailbox, it handles only ciphertext and can see delivery times and message sizes. You can self-host the mailbox or turn it off.
-4. **Sharing from Android**. When you use **Share** on a conversation, Android passes readable text to the app you choose.
-5. **Update check**: Mac, Windows, and Android fetch `https://tacit.jinso.top/latest.json` once a day with no cookies or device identifiers (Windows also fetches `windows-update.json` when installing a signed update). The static host can see the requesting IP address.
+| Action | What goes where |
+| --- | --- |
+| Automatic summaries or questions in Tacit | The model provider receives relevant text. A fresh desktop installation may use an existing Claude Code or Codex sign-in even without MCP. |
+| AI assistant searches | Retrieved content enters the assistant’s conversation and may reach its model provider. |
+| Cloud transcription or online image descriptions | Transcription providers receive speech clips. If you separately authorize image descriptions, the model can receive active-window images even when screenshot storage is off. |
+| Device pairing or a remote hub | Devices exchange authorized records. A phone can cache permitted text by default and may receive settings including API keys during pairing. Desktop voice identification sends voice features and any necessary confirmation clips to the hub. |
+| Official Tacit Sync | Enabled by default after first pairing. It relays end-to-end encrypted messages and sees delivery times and sizes. You can disable it or run your own relay. |
+| Cloud backups | Your storage provider receives encrypted backups that can include private records, recordings and screenshots. |
+| Sharing or exporting | The destination app or folder receives the content you choose. Exported text and WAV files are unencrypted. |
+| Update checks | All three apps fetch the [version list](https://tacit.jinso.top/latest.json) daily without cookies or device information. The host sees the request’s IP address. |
 
 See [Privacy & data](privacy-and-data.md) for encryption, exclusion rules, and deletion behavior.
 
 ### What happens when I delete a record, or if I lose my encryption key?
 
-- **Deleting a record** removes the original content from the database, leaves a content-free tombstone so re-imports won't bring it back, immediately withdraws affected summaries and Run log bodies, and propagates the deletion to paired devices.
-- **Losing your key**: Database and audio keys are stored in macOS Keychain, Windows DPAPI, or Android Keystore. Export a key backup from **Settings › General › Automatic backup** and store it safely offline. If the key is lost and you have no backup, encrypted records cannot be recovered.
+- **Deleting a record** removes its text and immediately withdraws affected summaries. A deletion marker contains no record content. Paired devices receive the change when they sync. Manage exports and older backups separately. Clearing only audio keeps the transcript.
+- **Mac and Windows.** Export the key backup in **Settings › General › Automatic backup**.
+- **Android.** Use **Settings › Cloud backup › Copy phone recovery key**. Your computer’s key cannot unlock a phone backup.
+
+Keep your keys separate from the backups. If you lose both a device’s key and its backup, Tacit can’t decrypt the corresponding data. [Backups and recovery](privacy-and-data.md)

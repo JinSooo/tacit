@@ -1,4 +1,4 @@
-<!-- source: docs/server-deployment.md @ fc01f05d26a9068edc01a74fd823993983020df7 -->
+<!-- source: docs/server-deployment.md @ 8b571072e7cc58a927abd33cef6891862952cad0 -->
 
 [English](../server-deployment.md) | 简体中文
 
@@ -266,4 +266,4 @@ Windows 10/11 可以用 Docker Desktop（WSL 2 后端）运行同一个镜像。
    docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824
    ```
 
-5. 连上后在 Mac 的“设置 › AI › 整理记录”里配置 API 模型和 Key，写入的是这台服务器。
+5. 连上后在 Mac 的“设置 › AI › AI 处理”里配置 API 模型和 Key，写入的是这台服务器。

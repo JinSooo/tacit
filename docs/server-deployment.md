@@ -250,4 +250,4 @@ Windows 10 and 11 can run the same Linux image in Docker Desktop with the WSL 2 
    docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824
    ```
 
-5. Once connected, configure your API model and key in **Settings › AI › Summarize records** on the Mac. Tacit saves the settings to the server.
+5. Once connected, configure your API model and key in **Settings › AI › AI processing** on the Mac. Tacit saves the settings to the server.

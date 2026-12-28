@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- Used by scripts/render-readme-images.ts at two device pixels per point.
-     The two README cutouts use the same Mac window and never rescale the text. -->
+     The desktop image and the mobile transcript use the same native Mac window. -->
 <html lang="zh-CN">
 <meta charset="utf-8">
 <title>Tacit</title>
@@ -13,7 +13,7 @@
 async function render(canvas, kind, lang, theme, doc, assets) {
   const zh = lang === 'zh';
   const dark = theme === 'dark';
-  const [w,h] = {card: [1200,630], mark: [320,88], hero: [752,184], excerpt: [zh ? 448 : 620,120]}[kind];
+  const [w,h] = {card: [1200,630], mark: [320,88], hero: [1264,884], excerpt: [352,96]}[kind];
   canvas.width = w * 2;
   canvas.height = h * 2;
   canvas.style.width = w + 'px';
@@ -29,8 +29,35 @@ async function render(canvas, kind, lang, theme, doc, assets) {
   });
   if (kind === 'hero' || kind === 'excerpt') {
     const shot = await image('film/mac-timeline-expanded-' + lang + '-' + theme + '.png');
-    const [x,y] = kind === 'hero' ? [336,zh ? 410 : 436] : [zh ? 404 : 415,zh ? 478 : 504];
-    c.drawImage(shot, x*2,y*2,w*2,h*2,0,0,w*2,h*2);
+    c.scale(2,2);
+    // The English opening sentence is wider than most phone screens. Show
+    // the two complete follow-up lines, at their native size in both languages.
+    const compact = kind === 'excerpt';
+    const x = compact ? (zh ? 423 : 448) : 0;
+    const y = compact ? (zh ? 516 : 542) : 0;
+    const sw = compact ? 336 : 1200;
+    // The Chinese capture just shows the top of the next row at the bottom.
+    const sh = compact ? 80 : (zh ? 812 : 820);
+    const left = (w - sw) / 2, top = (h - sh) / 2;
+    const backdrop = c.createLinearGradient(0,h,w,0);
+    const colors = dark
+      ? ['#401729','#231b26','#15161d','#442433','#883a2e']
+      : ['#f4bda6','#f7e3d9','#efebea','#eed8db','#efaaa7'];
+    colors.forEach((color,i) => backdrop.addColorStop(i/(colors.length-1),color));
+    c.fillStyle = backdrop;
+    c.beginPath();
+    c.roundRect(0,0,w,h,compact ? 14 : 24);
+    c.fill();
+    c.shadowColor = dark ? '#000b' : '#5a291d40';
+    c.shadowBlur = compact ? 12 : 38;
+    c.shadowOffsetY = compact ? 3 : 12;
+    c.beginPath();
+    c.roundRect(left,top,sw,sh,compact ? 8 : 13);
+    c.fillStyle = dark ? '#101012' : '#fafafa';
+    c.fill();
+    c.clip();
+    c.shadowColor = 'transparent';
+    c.drawImage(shot,x*2,y*2,sw*2,sh*2,left,top,sw,sh);
     return;
   }
   const ink = dark ? '#f5f5f6' : '#121215';

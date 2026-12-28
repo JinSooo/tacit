@@ -55,8 +55,8 @@
           {{MAC_MIRROR_LINK}}
         </div>
         <p class="prose">打开 DMG，把 Tacit 拖进「应用程序」，再从那里打开。</p>
-        <p class="prose" id="download-open">Mac 版使用自签名证书。首次打开如被拦截，请在「系统设置 › 隐私与安全性」中点「仍要打开」。</p>
-        <p class="prose">要迁移旧记录，先选「从备份恢复…」。要从头开始，请先征得在场所有人的同意，再选「开始记录」。首次录音会下载约 280 MB 的语音模型，在这台 Mac 上转写。</p>
+        <p class="prose" id="download-open">Mac 版使用自签名证书，未经 Apple 公证。首次打开被拦截时，<a class="link" href="../docs/trial-guide/#在-mac-上安装">先核对 SHA-256</a>，再到「系统设置 › 隐私与安全性」点「仍要打开」。</p>
+        <p class="prose">换电脑先选「从备份恢复…」。全新使用选「开始记录」。录音默认开启，首次会下载约 280 MB 的语音模型，在本机转写。录下他人的声音前，请先征得对方同意。</p>
         <ul class="download-links" role="list">
           <li><a class="link" href="../docs/trial-guide/">Mac 安装与首次打开</a></li>
           <li><a class="link" href="../docs/changelog/#如何升级">Mac 升级说明</a></li>
@@ -70,7 +70,7 @@
           <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>下载 Tacit-{{ANDROID_VERSION}}.apk</a>
           {{ANDROID_MIRROR_LINK}}
         </div>
-        <p class="prose">打开 APK，按系统提示允许浏览器或文件管理器安装应用。</p>
+        <p class="prose">打开 APK，按提示允许浏览器或文件管理器安装应用。升级请直接覆盖安装，不要先卸载。</p>
         <p class="prose">开启录音后，在首页的语音模型提示里点「下载」（约 280 MB）。模型就绪后，累计说话约 45 秒，按提示确认自己的声音。</p>
         <p class="prose">等第一段录音转好，在首页点「搜索」，输入还记得的几个字，点开结果看原话。</p>
         <ul class="download-links" role="list">
@@ -87,23 +87,22 @@
         <article class="download-card" id="download-windows">
           <h3 class="title"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>Windows</h3>
           <p class="caption num">Windows 10 或 11（x64）· WebView2</p>
-          <p class="prose upgrade-note">升级前请备份数据和密钥，单独保存录音。从 0.5.3 起，屏幕正文只保留 48 小时，已有记录也适用。需要留存的旧屏幕正文请先另存。</p>
           <div class="download-actions">
             <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>下载 Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
             {{WINDOWS_MIRROR_LINK}}
           </div>
-          <p class="prose" id="download-windows-open">如果 SmartScreen 拦截安装，请确认文件来自 Tacit 发布页，再选「更多信息 › 仍要运行」。</p>
-          <p class="prose">要迁移旧记录，先选「从备份恢复…」。请先征得在场所有人的同意，再选「开始记录」。允许使用麦克风且语音模型就绪后，Tacit 会自动录音。</p>
+          <p class="prose" id="download-windows-open">安装包没有 Windows 代码签名。若 SmartScreen 提示风险，<a class="link" href="../docs/windows/">先核对来源和 SHA-256</a>，确认无误后再点「更多信息 › 仍要运行」。</p>
+          <p class="prose">换电脑先选「从备份恢复…」。全新使用选「开始记录」。允许使用麦克风且语音模型就绪后，Tacit 会自动录音。录下他人的声音前，请先征得对方同意。</p>
           <ul class="download-links" role="list">
             <li><a class="link" href="../docs/windows/">Windows 使用指南</a></li>
-            <li><a class="link" href="../docs/windows/#更新找数据和卸载">更新 Windows 版</a></li>
+            <li><a class="link" href="../docs/windows/#更新找数据和卸载">升级前备份与旧版注意事项</a></li>
           </ul>
         </article>
 
         <article class="download-card" id="download-server">
           <h3 class="title"><svg aria-hidden="true"><use href="assets/sources.svg#server"/></svg>自建服务端</h3>
           <p class="caption num">Docker · linux/amd64 或 linux/arm64 · v{{HUB_VERSION}}</p>
-          <p class="prose">如果希望 Mac 关机时后台服务也能用，可以把它部署到自己的服务器上。</p>
+          <p class="prose">想在电脑关机时继续使用后台，可以把它部署到自己的服务器上。</p>
           <a class="link" href="../docs/server-deployment/">服务端部署指南</a>
         </article>
       </div>

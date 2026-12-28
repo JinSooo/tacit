@@ -1,4 +1,4 @@
-<!-- source: site/README.md @ bf6f2c8605f5f06897e83f3e860c9e0d0590885a -->
+<!-- source: site/README.md @ 440c55e4c8f099ac7659cfe402b7ebfa691afe61 -->
 
 [English](README.md) | 简体中文
 
@@ -23,7 +23,7 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 | `/en/`、`/zh/` | `en/index.html`、`zh/index.html` | 产品首页。主要按钮随设备调整。窄屏优先试搜，Android 优先下载。Windows 链接到下载页的对应小节 |
 | `/en/download/`、`/zh/download/` | `en/download/index.html`、`zh/download/index.html` | Mac 和 Android 安装包与上手指南，「其他版本」提供 Windows 安装包和自建 Docker 服务端 |
 | `/en/docs/`、`/zh/docs/` | `en/docs/index.html`、`zh/docs/index.html` | 分组展示的文档首页概览，带零依赖站内关键词搜索 |
-| `/en/docs/<slug>/`、`/zh/docs/<slug>/` | `en/docs/<slug>/index.html`、`zh/docs/<slug>/index.html` | 直接由仓库 `docs/` Markdown 构建的文档子页（快速上手、Windows 版指南、产品使用指南、产品常见问题、故障排查、服务端部署、安装与发布、插件说明） |
+| `/en/docs/<slug>/`、`/zh/docs/<slug>/` | `en/docs/<slug>/index.html`、`zh/docs/<slug>/index.html` | 由 `site/build.ts` 的 `DOCS` 列表逐篇生成。导航与检索使用同一份列表。 |
 | `/en/docs/<slug>.md`、`/zh/docs/<slug>.md` | `en/docs/<slug>.md`、`zh/docs/<slug>.md` | 去除顶部注释、相对链接转为绝对地址的纯 Markdown 文档端点，方便 AI 助手读取与直接复制 |
 | `/en/docs/search-index.json`、`/zh/docs/search-index.json` | `en/docs/search-index.json`、`zh/docs/search-index.json` | 构建时生成的纯静态文档搜索索引 |
 | `/llms.txt`、`/llms-full.txt` | `llms.txt`、`llms-full.txt` | 根目录 `llms.txt` 索引（默认英文）与单文件完整文档合集，供大模型与 AI 工具抓取 |
@@ -44,10 +44,12 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 
 - 首页和仓库 README 用同一个虚构案例「给实时字幕选模型」。短片、波形、检索结果和 Agent 的建议都能回到 `site/film-day.json` 中的模型对比、用户访谈和补写。指南和客户端的练习数据仍用 `schema/fixtures/docs-demo/day.json` 中的离线地图案例。
 - 在声环上拖动，或点下方波形的五个时刻。每条记录有对应的来源图标、时间、原话和搜索词。悬停或键盘聚焦时保留原话。点「展开 5 句」可按顺序读完，收起前不再轮换。声环使用 WebGL 2 绘制。开启减少动态效果后，视角固定，游标直接定位。显卡不支持或上下文丢失时，在 `src/assets/` 的深浅色静帧上用圆点标出位置，仍可在原来的位置拖动。
-- 文档从 Mac、Android、配对三条路径开始。中英文标题顺序与层级保持一致，构建时据此配对章节并保留原有公开锚点。新增文章时同步更新侧栏和检索入口。
+- 文档从 Mac、Windows、Android、配对四条路径开始。中英文标题顺序与层级保持一致，构建时据此配对章节并保留原有公开锚点。新增文章时同步更新侧栏和检索入口。
 - 手动选择的语言优先于浏览器语言。默认浅色，外观选择保存在本机。切换时声环的两道反光相遇，底色随之变化，再次点按从当前位置返回。正文始终正立。间距用 4px 的倍数，时间用等宽数字。
 - 标题和引文使用系统无衬线字体。在中英文和备用字体下检查换行。切换宽度时，波形上选中的时刻和显示的原话应始终对应。
-- 官网与分享卡共用首页标题。GitHub 简介建议写作“在时间线上回看 AI 对话、聊天与录音，支持 MCP 查询。 | Revisit conversations and recordings on a daily timeline. Connect an assistant over MCP.”
+- 官网与分享卡共用首页标题。GitHub 简介保留中英文，中文在前。
+
+  从录音、AI 对话和聊天里找回原话。在本机加密保存，通过 MCP 让 AI 查阅上下文。 | Search your recordings, AI sessions and chats on one encrypted timeline. Give AI assistants context over MCP.
 
 ## 更新图片
 
@@ -56,7 +58,7 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 3. 用 `bun scripts/docs-demo-seed.ts --check` 核对指南中的双语搜索和原话。
 4. 首页素材单独放在 `site/src/assets/film/`。每种语言保留一份 1080p 的 MP4、一张 JPG 封面和 Mac、Windows、Android 三组深浅色截图。用 `site/film-day.json` 的虚构记录重拍。Mac 展开 15:23:50 的手机访谈，Windows 与 Android 打开这场访谈的对话详情。核对 21 秒的 Windows 镜头、34 秒的三端同框和片尾三个系统名。切换桌面系统和主题，分别放大原图。
 5. 修改声环的形状或着色器后，用 `src/scripts/reel.js` 中的 `prepareReel` 重画 1600×1600 的两张静帧。固定视角为 `(0, .03)`，位置为 `-1`，曝光值在浅色下为 `1`、深色下为 `0`，流光位置为 `-.25`，脉冲强度为 `0`。当前游标由页面单独画。关闭 WebGL 验证五个定位点。
-6. 运行 `bun scripts/render-readme-images.ts` 从首页生成字标和 1200×630 分享卡，并从 Mac 原图截取 README 的桌面和手机画面。界面布局改变后逐张检查裁切。最后重新构建官网。
+6. 运行 `bun scripts/render-readme-images.ts` 生成字标、1200×630 分享卡和 README 图。桌面显示 Mac 窗口，小屏显示同一次截图里的原话局部。核对两种语言和深浅色后，重新构建官网。
 
 ## 文案
 

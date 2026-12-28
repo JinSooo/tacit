@@ -190,12 +190,16 @@ function parseReleaseVersions(source: string): ReleaseVersions {
 }
 
 export function applyDownloadTokens(html: string, versions: ReleaseVersions, locale: Locale): string {
-  const label = locale === "zh" ? "国内下载" : "Download from ModelScope (China)";
-  const link = (url?: string) => url ? `<a class="link" href="${escapeHtml(url)}">${label}</a>` : "";
+  const label = locale === "zh" ? "国内下载" : "ModelScope mirror";
+  const link = (platform: "Mac" | "Android" | "Windows", url?: string) => {
+    if (!url) return "";
+    const name = locale === "zh" ? `${label} · ${platform} 版（魔搭）` : `${label} for ${platform} (China)`;
+    return `<a class="link" href="${escapeHtml(url)}" aria-label="${name}">${label}</a>`;
+  };
   return applyReleaseTokens(html, versions)
-    .replace("{{MAC_MIRROR_LINK}}", () => link(versions.mac.mirror))
-    .replace("{{ANDROID_MIRROR_LINK}}", () => link(versions.android.mirror))
-    .replace("{{WINDOWS_MIRROR_LINK}}", () => link(versions.windows.mirror));
+    .replace("{{MAC_MIRROR_LINK}}", () => link("Mac", versions.mac.mirror))
+    .replace("{{ANDROID_MIRROR_LINK}}", () => link("Android", versions.android.mirror))
+    .replace("{{WINDOWS_MIRROR_LINK}}", () => link("Windows", versions.windows.mirror));
 }
 
 export function applyReleaseTokens(html: string, versions: ReleaseVersions): string {
@@ -219,8 +223,8 @@ export const DOC_GROUPS: readonly DocGroupMeta[] = [
     id: "start",
     title: { en: "Getting started", zh: "入门" },
     description: {
-      en: "Install Tacit on a Mac or an Android phone and get your first records.",
-      zh: "在 Mac 或 Android 手机上装好 Tacit，拿到第一条记录。",
+      en: "Get started on Mac, Windows or Android, then pair your devices.",
+      zh: "在 Mac、Windows 或 Android 上查看第一条记录，或连接已有设备。",
     },
   },
   {
@@ -246,10 +250,10 @@ export const DOC_GROUPS: readonly DocGroupMeta[] = [
   },
   {
     id: "advanced",
-    title: { en: "Advanced topics", zh: "其他版本与开发" },
+    title: { en: "Advanced topics", zh: "自建与开发" },
     description: {
-      en: "Tacit for Windows, self-hosting with Docker, app bundle internals, and source plugins.",
-      zh: "Windows 版、用 Docker 自建后台、安装包结构和数据源插件。",
+      en: "Self-hosting with Docker, app bundles and source plugins.",
+      zh: "用 Docker 自建后台，了解安装包结构和数据源插件。",
     },
   },
 ] as const;
@@ -262,6 +266,15 @@ export const DOCS: readonly DocMeta[] = [
     summary: {
       en: "Install on a Mac, open your first record, then set up what you need next.",
       zh: "在 Mac 上安装并打开第一条记录，再按需设置。",
+    },
+  },
+  {
+    slug: "windows",
+    group: "start",
+    navTitle: { en: "Get started on Windows", zh: "Windows 快速上手" },
+    summary: {
+      en: "Install on Windows 10 or 11 (x64), choose sources, record WeChat, connect AI tools, and update.",
+      zh: "在 Windows 10 或 11（x64）上安装、选择来源、记录微信、接入 AI 工具和更新。",
     },
   },
   {
@@ -287,8 +300,8 @@ export const DOCS: readonly DocMeta[] = [
     group: "guides",
     navTitle: { en: "Sources & recording", zh: "数据源与录音" },
     summary: {
-      en: "Which of 10 AI tools are recorded, how recordings are transcribed on the device, and what WeChat and the screen add.",
-      zh: "会记下哪 10 款 AI 工具、录音怎么在设备上转写、微信和屏幕记下什么。",
+      en: "Check which AI sessions and chats Tacit can capture, when audio is transcribed and what screen capture saves.",
+      zh: "了解支持的 AI 会话和聊天来源、什么时候会转写录音，以及屏幕记录保存哪些内容。",
     },
   },
   {
@@ -334,15 +347,6 @@ export const DOCS: readonly DocMeta[] = [
     summary: {
       en: "What changed in each release of Tacit for Mac, Windows and Android.",
       zh: "Mac、Windows 和 Android 各版的更新内容及升级方法。",
-    },
-  },
-  {
-    slug: "windows",
-    group: "advanced",
-    navTitle: { en: "Tacit for Windows", zh: "Windows 版 Tacit" },
-    summary: {
-      en: "Install on Windows 10 or 11 (x64), choose sources, record WeChat, connect AI tools, and update.",
-      zh: "在 Windows 10 或 11（x64）上安装、选择来源、记录微信、接入 AI 工具和更新。",
     },
   },
   {
@@ -663,7 +667,9 @@ export function rewriteDocHref(href: string, sourceRepoRelPath: string, docSlugs
 
   const docMatch = /^docs\/(?:(?:en|zh)\/)?([a-z0-9-]+)\.md$/i.exec(resolved);
   if (docMatch && docSlugs.has(docMatch[1]!)) {
-    return `../${docMatch[1]!}/${hash}`;
+    // GitHub keeps a hyphen for each space around a removed symbol such as "&".
+    // Our heading IDs collapse those runs. Keep repository links unchanged.
+    return `../${docMatch[1]!}/${hash.replace(/-{2,}/g, "-")}`;
   }
 
   return `${REPO_BLOB_BASE}/${resolved}${hash}`;
@@ -1575,16 +1581,18 @@ function renderDocsIndexPage(locale: Locale): string {
   const isZh = locale === "zh";
   const pageTitle = isZh ? "第一次使用 Tacit" : "Get started with Tacit";
   const description = isZh
-    ? "Tacit 使用文档：Mac 与 Android 快速上手、AI 工具与模型、时间线与项目、数据源与录音、隐私安全、常见问题与排障，以及 Windows 版和自建后台。"
-    : "Tacit documentation: getting started on Mac and Android, AI tools & models, timeline & projects, sources & recording, privacy, FAQ, troubleshooting, Tacit for Windows, and self-hosting.";
+    ? "在 Mac、Windows 或 Android 上开始使用 Tacit。了解录音和转写、时间线、AI 工具、隐私与备份，查找排障和自建指南。"
+    : "Set up Tacit on Mac, Windows or Android. Explore recording, transcription, the timeline, AI tools, privacy, backups, troubleshooting and self-hosting.";
   const routes = isZh ? [
-    ["desktop", "trial-guide/", "在 Mac 上回看记录", "打开 Tacit，点「开始记录」。选一段时间线上的活动，看当时的原话。"],
-    ["mobile", "android-and-sync/#手机单独使用", "在 Android 上录音", "允许使用麦克风，下载语音模型并确认自己的声音。只用手机也能转写。"],
-    ["pair", "android-and-sync/#配对手机", "连接手机和电脑", "用手机扫描电脑上的配对码，两端就能看同一条时间线。"],
+    ["desktop", "trial-guide/", "Mac 快速上手", "换电脑先恢复备份。全新使用时，用 ⌘N 补写一句，再搜索原话。"],
+    ["windows", "windows/", "Windows 快速上手", "核对安装包，选择记录来源。用 Ctrl+N 写下第一条记录。"],
+    ["mobile", "android-and-sync/#手机单独使用", "Android 录音", "下载语音模型，确认自己的声音。手机单独使用也能转写。"],
+    ["pair", "android-and-sync/#配对手机", "连接手机和电脑", "先了解会共享哪些记录和设置，再扫码配对。"],
   ] : [
-    ["desktop", "trial-guide/", "Open your first record on Mac", "Open Tacit in Applications and click Start recording. Select an activity on the timeline to read the original."],
-    ["mobile", "android-and-sync/#use-android-on-its-own", "Record on Android", "Allow microphone access, download the speech models and confirm your voice. You can transcribe on the phone."],
-    ["pair", "android-and-sync/#pair-your-phone", "Pair your devices", "Scan the pairing code on your computer to see both devices on one timeline."],
+    ["desktop", "trial-guide/", "Start on Mac", "Moving to a new Mac? Restore first. Otherwise press ⌘N to save a note and find it."],
+    ["windows", "windows/", "Start on Windows", "Verify the installer, choose what to record and press Ctrl+N to add a note."],
+    ["mobile", "android-and-sync/#use-android-on-its-own", "Record on Android", "Download the speech models and confirm your voice. No computer needed."],
+    ["pair", "android-and-sync/#pair-your-phone", "Pair your devices", "Check which records and settings you’ll share before scanning the code."],
   ];
   const groupsHtml = DOC_GROUPS.filter(group => group.id !== "start").map(group => {
     const links = DOCS.filter(doc => doc.group === group.id)

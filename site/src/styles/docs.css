@@ -395,7 +395,7 @@
 .doc-index-head p { color: var(--reading); line-height: 1.75; text-wrap: pretty; }
 .doc-index-head .link { white-space: nowrap; margin-left: 4px; }
 .doc-start, .doc-index-groups {
-  display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 36px 5%;
+  display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 32px 4%;
 }
 .doc-start {
   position: relative; isolation: isolate; padding-block: clamp(36px, 3.6vw, 56px);
@@ -404,7 +404,7 @@
   content: ""; position: absolute; z-index: -1; inset: 0 calc(50% - 50vw); background: var(--band);
 }
 .doc-start a { display: block; position: relative; }
-.doc-start svg { width: clamp(148px, 13vw, 196px); height: auto; aspect-ratio: 216 / 156; margin: -14px 0 18px -5%; }
+.doc-start svg { width: min(100%, clamp(148px, 13vw, 196px)); height: auto; aspect-ratio: 216 / 156; margin: -14px 0 18px -4%; }
 .doc-start h2 { font: 600 clamp(20px,1.68vw,24px)/1.45 var(--sans); text-wrap: balance; }
 .doc-start h2:lang(en) { letter-spacing: -.025em; }
 @media (hover:hover) and (prefers-reduced-motion:no-preference) {
@@ -412,11 +412,10 @@
   .doc-start a:hover svg { transform: translateY(-4px) rotate(-2deg); }
 }
 .doc-start h2::after {
-  content: " ↗"; white-space: nowrap; color: var(--accent); font: 500 .85em var(--sans);
+  content: " →"; white-space: nowrap; color: var(--accent); font: 500 .85em var(--sans);
 }
 .doc-start p { color: var(--reading); line-height: 1.8; margin-top: 12px; text-wrap: pretty; }
 .doc-start a:is(:hover, :focus-visible) h2 { color: var(--highlight); }
-.doc-index-groups { grid-template-columns: repeat(4,minmax(0,1fr)); gap: 32px 4%; }
 .doc-index-group h2 {
   font: 600 21px/1.5 var(--sans); margin-bottom: 12px;
   padding-bottom: 12px; border-bottom: 1px solid var(--line);
@@ -426,8 +425,7 @@
 .doc-index-foot .link { text-decoration-color: var(--line); }
 .doc-index-foot .link:hover { text-decoration-color: var(--accent); }
 @media (max-width: 960px) {
-  .doc-index-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 8%; }
-  .doc-start { gap: 28px 4%; }
+  .doc-start, .doc-index-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px 8%; }
   .doc-start p { font-size: 15px; }
 }
 @media (max-width: 760px) {

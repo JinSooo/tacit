@@ -21,7 +21,7 @@ The build writes to `site/dist/`. Every page inlines shared styles, scripts, and
 | `/en/`, `/zh/` | `en/index.html`, `zh/index.html` | Product homepages. The main action follows the platform. On narrow screens a sample search comes first unless an Android download is available. Windows links to its section on the download page. |
 | `/en/download/`, `/zh/download/` | `en/download/index.html`, `zh/download/index.html` | Mac and Android installers and setup guides. The Windows installer and self-hosted Docker service appear under Other versions. |
 | `/en/docs/`, `/zh/docs/` | `en/docs/index.html`, `zh/docs/index.html` | Grouped documentation indexes with client-side keyword search. |
-| `/en/docs/<slug>/`, `/zh/docs/<slug>/` | `en/docs/<slug>/index.html`, `zh/docs/<slug>/index.html` | Guides built from Markdown in `docs/` covering getting started, Windows, product guides, product FAQ, troubleshooting, server deployment, installation, and plugins. |
+| `/en/docs/<slug>/`, `/zh/docs/<slug>/` | `en/docs/<slug>/index.html`, `zh/docs/<slug>/index.html` | One page per guide in the `DOCS` list in `site/build.ts`. The same list drives navigation and search. |
 | `/en/docs/<slug>.md`, `/zh/docs/<slug>.md` | `en/docs/<slug>.md`, `zh/docs/<slug>.md` | Clean Markdown version of each guide with preambles stripped and relative links resolved to absolute URLs for AI assistants and direct copying. |
 | `/en/docs/search-index.json`, `/zh/docs/search-index.json` | `en/docs/search-index.json`, `zh/docs/search-index.json` | Static search index generated at build time for zero-dependency docs search. |
 | `/llms.txt`, `/llms-full.txt` | `llms.txt`, `llms-full.txt` | Root `llms.txt` index (English default) and single-file full documentation bundle for LLMs and AI agents. |
@@ -44,12 +44,12 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 
 - The homepage and the repository README follow the same fictional team choosing a model for live captions. The film, wave, search results and agent’s recommendation use the model comparison, interview and note in `site/film-day.json`. The guides and in-app exercises still use the offline map example in `schema/fixtures/docs-demo/day.json`.
 - Drag the recording around the ring or choose a timestamp on the waveform. The source, time, quote, keyword and search action belong to the same record. Hover or focus to read at your own pace. “All 5 quotes” keeps the full list still. The ring uses WebGL 2. Reduced motion stops the camera and advances the playhead directly. Without WebGL or while the context is lost, the light and dark WebP images in `src/assets/` use the same drag targets and a small position marker.
-- The guides start with Mac, Android and pairing. Keep the heading order and levels aligned between languages. The build pairs translated sections by outline and retains each public anchor. Update navigation and search when adding guides.
+- The guides start with Mac, Windows, Android and pairing. Keep the heading order and levels aligned between languages. The build pairs translated sections by outline and retains each public anchor. Update navigation and search when adding guides.
 - Explicit language and appearance choices persist locally. Start in light mode. Reflections meet on the ring as the paper changes tone, and another click reverses the transition. Text stays upright. Check reading contrast during both directions. Use 4px spacing increments and tabular numerals for times.
 - Headlines and quotations use the system sans-serif stack. Keep both languages readable with fallback fonts. The clock on the waveform and the selected quote must agree at every breakpoint.
-- The website and share cards use the same headline. Suggested bilingual GitHub description below.
+- The site and share cards use the same headline. Keep the GitHub description bilingual, Chinese first.
 
-  在时间线上回看 AI 对话、聊天与录音，支持 MCP 查询。 | Revisit conversations and recordings on a daily timeline. Connect an assistant over MCP.
+  从录音、AI 对话和聊天里找回原话。在本机加密保存，通过 MCP 让 AI 查阅上下文。 | Search your recordings, AI sessions and chats on one encrypted timeline. Give AI assistants context over MCP.
 
 ## Refresh the artwork
 
@@ -58,7 +58,7 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 3. Run `bun scripts/docs-demo-seed.ts --check` to verify the guides’ bilingual search results and quotations.
 4. Keep the homepage assets in `site/src/assets/film/`. Each language has one 1080p MP4, a JPG poster and light and dark screenshots for Mac, Windows and Android. Load the fictional records from `site/film-day.json` in isolation. Expand the 15:23:50 phone interview on Mac and open the conversation on Windows and Android. Check the Windows shot at 21 seconds, the three devices at 34 seconds and the three platform names on the end card. Switch desktops and themes and zoom each image.
 5. If you change the ring geometry or shader, render both fallback images at 1600×1600 with `prepareReel` in `src/scripts/reel.js`. Use the fixed camera `(0, .03)`, position `-1`, exposure `1` for day or `0` for night, flow `-.25` and pulse `0`. Leave the current position to the interactive marker. Verify all five timestamps with WebGL disabled.
-6. Run `bun scripts/render-readme-images.ts` to render the wordmark and 1200×630 share cards from the site and crop the desktop and phone README views from the native Mac window. Review each crop after layout changes and rebuild the site.
+6. Run `bun scripts/render-readme-images.ts` for the wordmark, 1200×630 share cards and README images. The desktop README shows the Mac window. Narrow screens show an excerpt from the same capture. Check both languages and themes before rebuilding the site.
 
 ## Copy
 

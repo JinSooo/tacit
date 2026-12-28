@@ -1,15 +1,22 @@
 English | [简体中文](zh/windows.md)
 
-# Tacit for Windows
+# Get started on Windows
 
 ## Install and open Tacit
 
 You need Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime.
 
+> [!IMPORTANT]
+> **Moving to a new PC?** Choose **Restore from backup…** before recording or pairing. [Prepare your backup and keys](privacy-and-data.md#daily-backups-and-moving-to-a-new-computer)
+
 1. [Download the Windows installer](https://tacit.jinso.top/en/download/#download-windows).
-2. Run the installer. It has no Windows code signature. If SmartScreen warns you, check that the file came from the Tacit release, then click **More info** and **Run anyway**.
-3. If Tacit doesn’t open after installation, open it from Start. On a new computer, choose **Restore from backup…** to bring over your records, or **Start recording** to start fresh. If your records are already on this computer, Tacit opens your timeline.
-4. The first time you record, Tacit downloads about 280 MB of speech models. Recording starts automatically when the models are ready and microphone access is allowed. Get everyone’s consent first. Use the **Setup checklist** to configure summaries or connect an AI tool.
+2. The installer has no Windows code signature. Verify its source and compare it with the same version on [GitHub Releases](https://github.com/JinSooo/tacit/releases?q=windows-v). In PowerShell, type `Get-FileHash -Algorithm SHA256 ` followed by a space, drag the installer into the window, then press Enter. Compare the result with the published SHA-256. If they differ, don’t run the installer. If SmartScreen warns you, choose **More info › Run anyway** only after verifying the file and its source.
+3. Open Tacit from Start if it didn’t open automatically. If you already have records here, you’ll see your timeline. On a new computer, choose **Restore from backup…** to bring your records over.
+4. Starting fresh? Get consent before recording others. **Start recording** turns on recording by default. Tacit downloads about 280 MB of speech models and starts once they’re ready and you grant microphone access.
+
+With a local hub, screen capture keeps encrypted images of the active window for 30 days by default. Automatic summaries may use your Claude Code or Codex sign-in, sending text to the provider and using your quota. [Review data and privacy](privacy-and-data.md)
+
+**Try a search.** Press **Ctrl+N** on the timeline, save a note saying “Try live captions on Friday”, then search for **captions** and open the result.
 
 Closing the main window leaves Tacit recording in the notification area. Change this account’s sign-in behavior under **Settings › General › Start at sign-in**. It is on by default.
 
@@ -31,7 +38,7 @@ Right-click the icon for the menu, including microphone selection and quitting T
 
 ## Use Tacit on several devices
 
-- **Phone.** On this computer, open **Settings › Devices › Add device** and choose **Phone**. On Android, open **Settings › Connect to a computer** and scan the QR code. If Tacit shows **Allow connections**, click it and approve the Windows administrator prompt to allow the device port on the local subnet. [Android pairing and sync](android-and-sync.md)
+- **Phone.** On the computer, open **Settings › Devices › Add device** and choose **Phone**. If you see **Allow connections**, click it and approve the Windows administrator prompt to allow connections from the local subnet. Once the QR code appears, [review what pairing shares](android-and-sync.md#pair-your-phone). On Android, open **Settings › Connect to a computer** and scan the code, or paste the invitation link and tap **Connect**.
 - **Another computer.** On the computer with the timeline you want to use, open **Settings › Devices › Add device** and generate a computer invite. On the computer joining it, open **Settings › Devices › Use invite link**, paste the link, and follow the prompts. Review what will move before confirming. The same entry also accepts an administrator invite from a server. [Connecting to a standalone server](android-and-sync.md#connecting-a-computer-to-a-standalone-server)
 
 An administrator can rename a computer or phone in **Settings › Devices**. Choose **… › Rename** next to the device. Both computers see the new name when they connect to the same hub. The system name, pairing and ownership of earlier records stay the same.
@@ -48,7 +55,7 @@ The app includes `bin\tacit.exe` in its installation folder. A connected AI tool
 
 ## Record WeChat conversations
 
-To record the open chat, go to **Settings › Sources › Source plugins** and click **Add and enable** next to **WeChat conversations**. Tacit reads the conversation that is open in WeChat, also while you use other apps. [What gets recorded](sources-and-recording.md#wechat-conversations-mac-windows-optional)
+To record the open chat, go to **Settings › Sources › Source plugins** and click **Add and enable** next to **WeChat conversations**. Tacit reads the conversation that is open in WeChat, also while you use other apps. [What gets recorded](sources-and-recording.md#wechat-conversations-mac--windows-optional)
 
 You can also open a merge-forwarded chat `.zip` from File Explorer using **Open with › Tacit**, or drop the file onto the main window. Review the chat and follow the import prompts. This works with automatic WeChat recording turned off. [How forwarded chats are imported](sources-and-recording.md#save-wechat-chats-you-forward-to-tacit)
 

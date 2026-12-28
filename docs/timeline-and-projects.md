@@ -43,7 +43,7 @@ Detailed view shows the full day’s records. Choose **All records for this day*
 
 ## How activities are grouped and updated
 
-In the current Mac development build, past days with records can show a basic timeline even when you haven't set up a summary model. Hollow dots mark activities grouped from your records using built-in rules. If a model later summarizes them successfully, the summaries replace those entries in place. A paired phone's shared timeline shows the entries it has received through sync.
+On Mac, past days with records can show a basic timeline even when you haven't set up a summary model. Hollow dots mark activities grouped from your records using built-in rules. If a model later summarizes them successfully, the summaries replace those entries in place. A paired phone's shared timeline shows the entries it has received through sync.
 
 - **Parallel work stays separate**: If you talk on a call while typing in two AI coding tools, each activity keeps its own overlapping time span instead of breaking one session into repeated slices. Unreplied incoming chat messages will not split an active session.
 - **Continuous spans**: A pause or interruption shorter than 10 minutes stays part of the same activity. AI sessions and chats made of short bursts with long pauses start a new activity on the hour after at least 50 minutes; steady work stays in one. Segments up to 30 minutes apart also merge when there is enough recorded activity in between. Work you resume later becomes a separate activity, so the real sequence of your day stays visible.

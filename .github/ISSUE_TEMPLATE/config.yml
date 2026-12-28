@@ -1,1 +1,8 @@
 blank_issues_enabled: true
+contact_links:
+  - name: 安装与升级 / Install and update
+    url: https://tacit.jinso.top/zh/download/
+    about: 三端下载、系统要求和升级说明 / Downloads, system requirements and upgrade guides
+  - name: 故障排查 / Troubleshooting
+    url: https://tacit.jinso.top/zh/docs/troubleshooting/
+    about: 按现象检查录音、转写、同步和 AI 处理 / Check recording, transcription, sync and AI processing

@@ -55,7 +55,7 @@
 .download-actions .btn svg { width: 20px; height: 20px; }
 .download-actions .link { display: inline-flex; align-items: center; font-size: 15px; min-height: 42px; }
 .download-links { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-top: 24px; font-size: 15px; }
-.download-card :is(#download-open, #download-windows-open, .upgrade-note) {
+.download-card :is(#download-open, #download-windows-open) {
   padding-left: 16px; border-left: 2px solid color-mix(in srgb, var(--accent) 45%, transparent);
   margin-block: 20px; color: var(--reading); font-size: 15px;
 }

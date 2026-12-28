@@ -323,12 +323,13 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     };
     const feedPath = join(root, "site/src/latest.json");
     writeFileSync(feedPath, JSON.stringify(feed));
-    for (const [locale, label] of [["en", "Download from ModelScope (China)"], ["zh", "国内下载"]] as const) {
+    for (const [locale, label] of [["en", "ModelScope mirror"], ["zh", "国内下载"]] as const) {
       const template = readFileSync(join(siteDir, "src", locale, "download.html"), "utf8");
       const html = applyDownloadTokens(template, readReleaseVersions(root), locale);
-      expect(html).toContain(`<a class="link" href="${mac.replace("&", "&amp;")}">${label}</a>`);
-      expect(html).toContain(`<a class="link" href="${android}">${label}</a>`);
-      expect(html).toContain(`<a class="link" href="${windows}">${label}</a>`);
+      for (const [platform, url] of [["Mac", mac], ["Android", android], ["Windows", windows]] as const) {
+        const name = locale === "zh" ? `${label} · ${platform} 版（魔搭）` : `${label} for ${platform} (China)`;
+        expect(html).toContain(`<a class="link" href="${url.replace("&", "&amp;")}" aria-label="${name}">${label}</a>`);
+      }
       expect(html).not.toContain("example.com/unused/");
     }
     writeFileSync(feedPath, JSON.stringify({
@@ -487,6 +488,11 @@ describe("Markdown 清洗、链接重写与渲染辅助函数", () => {
   test("rewriteDocHref 正确重写站内文档路由与仓库 GitHub 链接", () => {
     expect(rewriteDocHref("troubleshooting.md", "docs/en/trial-guide.md")).toBe("../troubleshooting/");
     expect(rewriteDocHref("troubleshooting.md#sync", "docs/trial-guide.md")).toBe("../troubleshooting/#sync");
+    const gitAnchor = "wechat-conversations-mac--windows-optional";
+    const siteAnchor = slugifyHeading("WeChat conversations (Mac &amp; Windows, optional)");
+    expect(rewriteDocHref(`sources-and-recording.md#${gitAnchor}`, "docs/windows.md"))
+      .toBe(`../sources-and-recording/#${siteAnchor}`);
+    expect(rewriteDocHref(`../README.md#${gitAnchor}`, "docs/windows.md")).toEndWith(`#${gitAnchor}`);
     expect(rewriteDocHref("../contracts.md#2-插件协议", "docs/en/plugins.md")).toBe(
       "https://github.com/JinSooo/tacit/blob/main/docs/contracts.md#2-插件协议",
     );
@@ -743,6 +749,30 @@ describe("发布页与文档的用户路径", () => {
         }
       } finally {
         await window.happyDOM.close();
+      }
+    });
+
+    test(`${lang} — 入门页可直达三端与配对，换机用户在开始记录前能找到恢复入口`, () => {
+      const isZh = lang === "zh";
+      const paths: string[] = [];
+      new HTMLRewriter().on(".doc-start a", {
+        element(el) { paths.push(decodeURIComponent(el.getAttribute("href") ?? "")); },
+      }).transform(page("docs"));
+      expect(paths).toHaveLength(4);
+      for (const path of ["trial-guide/", "windows/", ...(
+        isZh ? ["手机单独使用", "配对手机"] : ["use-android-on-its-own", "pair-your-phone"]
+      ).map(anchor => `android-and-sync/#${anchor}`)]) {
+        expect(paths).toContain(path);
+      }
+      const restore = isZh ? "从备份恢复" : "Restore from backup";
+      const start = isZh ? "开始记录" : "Start recording";
+      for (const slug of ["trial-guide", "windows"]) {
+        let body = "";
+        new HTMLRewriter().on("article strong", {
+          text(chunk) { body += chunk.text; },
+        }).transform(page(`docs/${slug}`));
+        expect(body.indexOf(restore)).toBeGreaterThanOrEqual(0);
+        expect(body.indexOf(start)).toBeGreaterThan(body.indexOf(restore));
       }
     });
 

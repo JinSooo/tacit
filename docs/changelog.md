@@ -6,9 +6,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## How to update
 
-- **Mac**. Open **Settings › General › Check for updates**. For 0.7.10 or earlier, follow the [installation guide](installation.md#first-launch-and-upgrades) to replace the app from the DMG and grant permissions again.
-- **Windows**. [Back up your data, keys and recordings](windows.md) and save any older screen text you need. Then open **Settings › General › Check for updates**.
-- **Android**. Open **Settings › Check for updates** and confirm installation when Android asks. From 0.7.6 or earlier, install the latest APK over the existing app. If you have a paired phone running 0.9.0 or earlier, update Tacit on the computer first. For manual installation, see the [Android installation guide](android-and-sync.md#use-android-on-its-own).
+**Phone paired with a computer?** Update the computer or self-hosted hub first, then the phone. The phone sync protocol changed in Mac 0.30.0, Windows 0.5.0 and Android 0.28.0. Both ends must be at or above their respective versions to pair or sync. Keep your records and pairing in place during the update.
+
+- **Mac** users can open **Settings › General › Check for updates**. On 0.7.10 or earlier, quit Tacit, open the [new DMG](https://tacit.jinso.top/en/download/#download-mac), drag Tacit into Applications and choose Replace. Reopen the app and grant permissions again in the setup checklist. [Help with a blocked first launch](trial-guide.md#install-on-mac)
+- **Windows** users should [back up data, keys and audio](windows.md#update-find-your-data-or-uninstall) before opening **Settings › General › Check for updates**. If you’re on a version older than 0.5.3, save any older screen text you need first. The new version clears that text 48 hours after the activity ends.
+- **Android** users can tap **Check for updates** in the **Software update** row in **Settings**. For the first in-app update, Android may ask you to allow **Tacit** to install unknown apps. Grant access and return to the app. On 0.7.6 or earlier, install the [official APK](https://tacit.jinso.top/en/download/#download-android) over the existing app. **Don’t uninstall first** or you’ll lose local records and pairing.
 
 ## Mac
 

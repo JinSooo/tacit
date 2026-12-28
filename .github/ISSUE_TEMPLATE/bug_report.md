@@ -1,30 +1,31 @@
 ---
-name: Bug report / 问题反馈
-about: "Report a problem with installation, updates, capture, sync, or summaries / 反馈安装、升级、记录、同步或整理中遇到的问题"
+name: 问题反馈 / Bug report
+about: "反馈安装、升级、记录、搜索或同步中的问题 / Report a problem with installation, updates, recording, search or sync"
 title: ""
 labels: ""
 assignees: ""
 ---
 
-<!-- Keep record text, key backups, original audio, and private screenshots out of the issue. -->
-<!-- 请勿附上原始记录正文、密钥备份、原始音频或包含他人隐私的截图。 -->
+<!-- 这里会公开显示。请用虚构内容复现，不要粘贴真实记录、录音、密钥、邀请链接或含私人内容的截图。用中文或英文填写即可。 -->
+<!-- Issues are public. Please use fictional examples and omit personal records, recordings, keys, invitation links and private screenshots. Reply in either language. -->
 
-## What happened? / 发生了什么？
+## 发生了什么？ / What happened?
 
-Describe what you saw and roughly when it happened.
+<!-- 写下你期待的结果、实际看到的现象和大致时间（含时区）。 -->
+<!-- What did you expect, what did you see, and roughly when did it happen? Include the time zone. -->
 
-简要描述看到的问题和大概发生的时间。
-
-## Steps to reproduce, if known / 复现步骤（如能复现）
+## 如何复现？ / How can we reproduce it?
 
 1.
 2.
 
-## Environment and diagnostics / 环境与诊断信息
+## 使用环境 / Environment
 
-On Mac, use **Report** beside the error on the Timeline. You can also open **Settings › Advanced › Diagnostics**, choose **Preview and copy…**, then paste the reviewed information below. On Android, include your phone model, Android version, and Tacit version.
+- 设备与系统版本 / Device and OS version
+- Tacit 版本 / Tacit version
+- 如涉及同步，请列出两端的版本 / For sync issues, include both versions
 
-Mac 端可点时间线出错行旁边的**报告**。也可以打开 **设置 › 高级 › 诊断信息**，选**预览并复制…**，确认后粘贴到下面。Android 端请注明机型、系统版本和 Tacit 版本号。
+## 诊断信息（可选） / Diagnostics (optional)
 
-```text
-```
+<!-- Mac 和 Windows 打开「设置 › 数据与维护 › 诊断信息 › 预览并复制…」。只附上你检查过、愿意公开的部分。Android 请注明手机型号，录音问题请说明当时是日常对话、通话还是会议。 -->
+<!-- On Mac or Windows, open Settings › Data & Maintenance › Diagnostics › Preview and copy…. Share only details you reviewed and want to make public. On Android, include the phone model. For audio issues, say whether it was a conversation, a call or a meeting. -->
