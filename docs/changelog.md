@@ -14,6 +14,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 1.0.1 (2026-12-28)
+
+- The menu bar now uses Tacit’s sound ring for recording, pause and warning states.
+- In **Settings › General › Appearance**, each preview shows a centered timeline. The empty strip on the left is gone, and the labels stay in place as you switch themes.
+
 ### 1.0.0 (2026-12-28)
 
 - Look for the new red and orange sound ring in the Dock. Marks on the timeline show when you have records, and the current sentence stands out during playback. Contrast has been adjusted in light and dark mode.
@@ -373,6 +378,12 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 1.0.1 (2026-12-28)
+
+- The status bar and notifications now use Tacit’s sound ring for recording, call reminders and pairing.
+- Start times stand out on the timeline. If the full time range won’t fit on one line, the end time moves to the next. Both times stay readable with larger text and a 12-hour clock.
+- The arrows stay in place as you move between today and earlier days.
+
 ### 1.0.0 (2026-12-28)
 
 - Look for the new sound ring on your home screen. The timeline, conversation reader, share preview and settings make better use of small screens and larger text sizes.
@@ -634,6 +645,11 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 1.0.1 (2026-12-28)
+
+- The taskbar tray now shows Tacit’s sound ring while recording, paused, summarizing or waiting for your attention.
+- In **Settings › General › Appearance**, the three previews now show a centered timeline without the empty strip on the left.
 
 ### 1.0.0 (2026-12-28)
 
