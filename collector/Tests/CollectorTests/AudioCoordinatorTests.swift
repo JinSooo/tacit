@@ -31,7 +31,7 @@ struct RelistenWorkerProbe {
   func prime() async throws {
     // 首次盘点后再检查一次，让调度读到清理前的重听索引。目录中没有连接凭据。
     for _ in 0..<2 {
-      audio.update(enabled: false, authorized: true)
+      audio.update(enabled: false, access: .granted)
       try await drain()
     }
     try #require(!FileManager.default.fileExists(atPath: marker.path))
@@ -442,7 +442,7 @@ private func recorderKeepsLateMeetingCoverageWhenClosingOrRecovering(_ ending: M
     }
   )
 
-  coordinator.update(enabled: true)
+  coordinator.update(enabled: true, access: .granted)
   #expect(entered.wait(timeout: .now() + 2) == .success)
 
   let started = Date()
@@ -483,6 +483,46 @@ private func recorderKeepsLateMeetingCoverageWhenClosingOrRecovering(_ ending: M
   try FileManager.default.createDirectory(at: existing, withIntermediateDirectories: true)
   #expect(try await coordinator.reclaimableAudio() == nil)
   #expect(try FileManager.default.contentsOfDirectory(atPath: existing.path).isEmpty)
+}
+
+@Test func microphoneDenialSurvivesModelDownloadFailureAndRetryDelay() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let bun = root.appendingPathComponent("bun-fixture")
+  let script = """
+  #!/bin/sh
+  for i in $(seq 1 250); do
+    [ -f "$RA_DATA_DIR/fail" ] && exit 1
+    sleep 0.02
+  done
+  exit 2
+  """
+  try script.write(to: bun, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bun.path)
+  let gate = RemoteSwitchWriteGate()
+  gate.setPaused(true)
+  let coordinator = AudioCoordinator(config: Config(dataDir: root, repo: root.path, bun: bun.path),
+                                     writeGate: gate, initialStorage: (.local, store))
+  defer { coordinator.shutdown() }
+  func update(_ access: CaptureStateObservation.Permission) async -> AudioCaptureReport {
+    coordinator.update(enabled: true, access: access)
+    _ = await coordinator.isSettledForSwitch()
+    return coordinator.captureReport()
+  }
+  #expect(await update(.undetermined).mic.phase == .preparing)
+  let pending = await update(.denied)
+  #expect(pending.mic.phase == .denied && pending.sys.phase == .preparing)
+  #expect(await update(.granted).mic.phase == .preparing)
+  #expect(await update(.denied).mic.phase == .denied)
+  try Data().write(to: root.appendingPathComponent("fail"))
+  for _ in 0..<200 where coordinator.captureReport().sys.phase != .unavailable {
+    try await Task.sleep(for: .milliseconds(10))
+  }
+  let failed = coordinator.captureReport()
+  #expect(failed.sys.phase == .unavailable && failed.mic.phase == .denied)
+  #expect(await update(.granted).mic.phase == .unavailable)
+  #expect(await update(.denied).mic.phase == .denied)
 }
 
 @Test func optionalMusicDownloadUsesItsOwnCommandAndRetriesAfterAMinute() async throws {

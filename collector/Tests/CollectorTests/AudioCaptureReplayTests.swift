@@ -74,11 +74,22 @@ func replaySyntheticSpeechThroughDevicesWakePauseVADAndEncryptedStorage() async 
   let coordinator = AudioCoordinator(config: Config(dataDir: directory, bun: ""), writeGate: gate,
                                      openStore: { _ in secondStore }, initialStorage: (.local, store), inputs: hardware.provider)
   defer { coordinator.shutdown() }
-  func update(_ enabled: Bool, authorized: Bool = true, wake: Bool = false) async {
-    coordinator.update(enabled: enabled, authorized: authorized, afterWake: wake)
+  func update(_ enabled: Bool, access: CaptureStateObservation.Permission = .granted, wake: Bool = false) async {
+    coordinator.update(enabled: enabled, access: access, afterWake: wake)
     _ = await coordinator.isSettledForSwitch()
   }
+  // Waiting for the first permission prompt must not open a silent microphone.
+  await update(true, access: .undetermined)
+  hardware.triggers?.devices()
+  _ = await coordinator.isSettledForSwitch()
+  #expect(hardware.microphones.isEmpty)
+  #expect(coordinator.captureReport().mic.phase == .preparing)
+  #expect(hardware.taps.count == 1 && store.allowsRelisten)
+  await update(true, access: .denied)
+  #expect(hardware.microphones.isEmpty && coordinator.captureReport().mic.phase == .denied)
+  #expect(hardware.taps.first?.stopped == false && !store.allowsRelisten)
   await update(true)
+  #expect(store.allowsRelisten)
   let originalMic = try #require(hardware.microphones.first)
   let originalTap = try #require(hardware.taps.first)
   #expect(hardware.processIDs == [[30]])
@@ -94,7 +105,7 @@ func replaySyntheticSpeechThroughDevicesWakePauseVADAndEncryptedStorage() async 
   hardware.triggers?.devices()
   _ = await coordinator.isSettledForSwitch()
   #expect(!replacement.stopped && originalTap.stopped)
-  await update(true, authorized: false)
+  await update(true, access: .denied)
   #expect(replacement.stopped && coordinator.captureReport().mic.phase == .denied)
   #expect(hardware.taps.last?.stopped == false)
   await update(true, wake: true)

@@ -458,7 +458,7 @@ private func withTempSwitchDirectory(_ run: (URL) async throws -> Void) async th
 }
 
 private func runAudioMaintenance(_ audio: AudioCoordinator) async throws {
-  audio.update(enabled: false)
+  audio.update(enabled: false, access: .denied)
   // shutdown rejects queued updates. First cross the audio queue so maintenance
   // can start, then let shutdown drain it and publish the inventory.
   _ = await audio.isSettledForSwitch()

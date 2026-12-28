@@ -96,6 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   lazy var audio = AudioCoordinator(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, diagnostics: true)
   private var sleeping = false
   private var audioWarning = false
+  private var requestingMicrophone = false
   lazy var plugins = PluginScheduler(config: config, deviceSession: deviceSession, writeGate: switchWriteGate,
                                      settings: toggles.store, globalPause: capturePause) { [config] scope in
     OperationPublishing.recorder(config: config, scope: scope)
@@ -677,8 +678,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       s.onEnable = { [weak self] user in
         guard user, let self else { return }
         audio.allowManualStart()
-        // 手动开启时接住系统弹窗的结果。只靠 Core Audio 启动时隐式申请，界面收不到回调。
-        if !paused { requestMicrophone(openSettingsIfDenied: false) }
       }
       s.onApply = { [weak self] _ in self?.updateAudio() }
       s.describe = { [weak self] in
@@ -885,8 +884,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   // MARK: 录音
 
   private func requestMicrophone(openSettingsIfDenied: Bool) {
-    SystemPermissions.requestMicrophone(openSettingsIfDenied: openSettingsIfDenied) { [weak self] in
+    guard !requestingMicrophone else { return }
+    requestingMicrophone = SystemPermissions.requestMicrophone(openSettingsIfDenied: openSettingsIfDenied) { [weak self] in
       guard let self, !terminating else { return }
+      // Recheck on the regular tick if the system has not published its decision yet.
+      defer { requestingMicrophone = false }
+      updateAudio()
       viewer.store.refreshCapture()
       observeCaptureState()
     }
@@ -897,7 +900,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let cpu = CPUMeter.now(); defer { CPUMeter.add("audio.control", since: cpu) }
     let recording = enabled("audio")
     let active = recording && !paused && !sleeping
-    audio.update(enabled: active, authorized: recording && SystemPermissions.microphoneAccess() != .denied, afterWake: afterWake)
+    let access = recording ? SystemPermissions.microphoneAccess() : .denied
+    // Core Audio 的隐式申请被拒后，本次进程仍可能读到“未决定”和全零样本。
+    // 首次开始、手动启用和恢复记录都等同一个明确的权限答复。
+    if active && access == .undetermined { requestMicrophone(openSettingsIfDenied: false) }
+    audio.update(enabled: active, access: access, afterWake: afterWake)
     let warning = active && audio.captureReport().interrupted
     if warning != audioWarning {
       audioWarning = warning

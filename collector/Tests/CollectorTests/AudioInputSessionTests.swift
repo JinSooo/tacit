@@ -91,6 +91,25 @@ func stoppingInputDrainsQueuedPCMAndPartialTailOnlyOnce(track: AudioTrack) throw
   fixture.queue.sync { #expect(pipeline.received == pcm) }
 }
 
+@Test func microphoneRevokedAgainBeforeTheFirstFrameStillStopsTheDevice() throws {
+  let fixture = InputFixture()
+  defer { fixture.cleanup() }
+  try fixture.queue.sync {
+    let mic = fixture.mic
+    #expect(!mic.enforceMicrophoneAccess(.undetermined, at: fixture.now))
+    #expect(!mic.running && mic.report.phase == .preparing)
+    #expect(!mic.enforceMicrophoneAccess(.denied, at: fixture.now))
+    #expect(mic.report.phase == .denied)
+    #expect(mic.enforceMicrophoneAccess(.granted, at: fixture.now))
+    let (device, _) = try fixture.open(mic)
+    #expect(mic.running && mic.report.phase == .denied)
+    #expect(!mic.enforceMicrophoneAccess(.denied, at: fixture.now))
+    #expect(!mic.running && device.stops == 1)
+    #expect(!mic.enforceMicrophoneAccess(.denied, at: fixture.now))
+    #expect(device.stops == 1)
+  }
+}
+
 @Test func failedTapAndStalledMicRecoverSeparatelyWithoutLosingWorkingTrack() throws {
   let fixture = InputFixture()
   defer { fixture.cleanup() }

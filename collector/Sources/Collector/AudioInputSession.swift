@@ -261,6 +261,15 @@ final class AudioInputSession: @unchecked Sendable {
     return problem
   }
 
+  func enforceMicrophoneAccess(_ access: CaptureStateObservation.Permission, at now: Date) -> Bool {
+    if access == .granted { return true }
+    let phase: Phase = access == .undetermined ? .preparing : .denied
+    // A reopened input still reports its previous interruption until audio
+    // arrives. Another denial in that interval must stop the actual device.
+    if running || report.phase != phase { suspend(phase, at: now) }
+    return false
+  }
+
   func suspend(_ phase: Phase, at now: Date) {
     let error = finish()
     failures = 0

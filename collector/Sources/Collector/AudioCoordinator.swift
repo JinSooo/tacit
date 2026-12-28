@@ -12,7 +12,7 @@ final class AudioCoordinator: @unchecked Sendable {
   private let microphone: AudioInputSession
   private let system: AudioInputSession
   private var report = AudioCaptureReport()
-  private var micAuthorized = true
+  private var micAccess: CaptureStateObservation.Permission = .undetermined
   private var prepared = false
   private var selectedInput: UInt32?
   private var selectedOutput: UInt32?
@@ -157,7 +157,7 @@ final class AudioCoordinator: @unchecked Sendable {
     guard !microphone.speechActive else { return }
     snapshotLock.lock(); quietLevels.observe(dbfs: dbfs, duration: duration); snapshotLock.unlock()
   }
-  func update(enabled: Bool, authorized: Bool? = nil, afterWake: Bool = false) {
+  func update(enabled: Bool, access: CaptureStateObservation.Permission, afterWake: Bool = false) {
     guard !isShuttingDown else { return }
     queue.async { [self] in
       guard !shuttingDown else { return }
@@ -170,7 +170,7 @@ final class AudioCoordinator: @unchecked Sendable {
         lastInitialize = .distantPast
         self.enabled = true
       }
-      micAuthorized = authorized ?? enabled
+      micAccess = access
       if !initialized {
         // Keep the keychain and the audio directory untouched until first use.
         guard enabled else { return }
@@ -193,9 +193,10 @@ final class AudioCoordinator: @unchecked Sendable {
           return
         }
       }
-      if let store, store.allowsRelisten != (authorized ?? enabled) {
+      let relistenAllowed = access != .denied
+      if let store, store.allowsRelisten != relistenAllowed {
         do {
-          try store.setRelistenAllowed(authorized ?? enabled)
+          try store.setRelistenAllowed(relistenAllowed)
           lastMaintenance = .distantPast
         } catch { fputs("relisten_authorization_write_failed\n", stderr) }
       }
@@ -384,12 +385,21 @@ final class AudioCoordinator: @unchecked Sendable {
     if process.isRunning { kill(process.processIdentifier, SIGKILL) }
   }
   private func maintainInputs(at now: Date) {
+    // The permission prompt can finish while the speech models are still
+    // downloading. A failed download must not mask a denied microphone.
+    let micAllowed = microphone.enforceMicrophoneAccess(micAccess, at: now)
     if !prepared {
-      guard now >= modelRetry || modelRetry.timeIntervalSince(now) > 60 else { return }
+      guard now >= modelRetry || modelRetry.timeIntervalSince(now) > 60 else {
+        // After approval both inputs share the same model wait / retry state.
+        if micAllowed, microphone.report.phase != system.report.phase {
+          microphone.suspend(system.report.phase, at: now)
+        }
+        return
+      }
       guard models.ready else {
         modelRetry = now.addingTimeInterval(60)
         modelIssue = L10n.Settings.downloadingSpeechModel(lang: .zh)
-        microphone.suspend(.preparing, at: now)
+        if micAllowed { microphone.suspend(.preparing, at: now) }
         system.suspend(.preparing, at: now)
         models.start { [weak self] ok in
           guard let self else { return }
@@ -398,7 +408,7 @@ final class AudioCoordinator: @unchecked Sendable {
             if ok { self.modelIssue = nil; self.modelRetry = .distantPast }
             else {
               self.modelIssue = self.models.lastFailure
-              self.microphone.suspend(.unavailable, at: Date())
+              if self.micAccess == .granted { self.microphone.suspend(.unavailable, at: Date()) }
               self.system.suspend(.unavailable, at: Date())
             }
             self.publish()
@@ -419,11 +429,11 @@ final class AudioCoordinator: @unchecked Sendable {
     } else {
       sampleMeetingMicrophone(enabled: true, at: now, read: readMeeting)
     }
-    microphone.tick(at: now, expectingFrames: true)
     system.tick(at: now, expectingFrames: meeting == nil ? inputs.playing(selectedOutput) : meetingPlaying)
-    if !micAuthorized {
-      if microphone.report.phase != .denied { microphone.suspend(.denied, at: now) }
-    } else if !microphone.running { openMicrophone(at: now) }
+    if micAllowed {
+      microphone.tick(at: now, expectingFrames: true)
+      if !microphone.running { openMicrophone(at: now) }
+    }
     ensureSystemInput(at: now)
     if microphone.running || system.running { models.prepareMusicTaggingIfNeeded(at: now) }
   }
@@ -516,7 +526,7 @@ final class AudioCoordinator: @unchecked Sendable {
     guard enabled, prepared, !shuttingDown, !isShuttingDown else { return }
     let now = Date()
     // Our own aggregate device also emits device-list notifications.
-    if micAuthorized, !microphone.blocked {
+    if micAccess == .granted, !microphone.blocked {
       let selection = try? inputs.selection(micSetting)
       if selection?.device != selectedInput {
         selectedInput = selection?.device
