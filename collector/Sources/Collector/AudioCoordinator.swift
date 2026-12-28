@@ -629,14 +629,22 @@ final class AudioCoordinator: @unchecked Sendable {
     conversation.meta = meta
     conversations[scope] = conversation
     let file = String(format: "%@-%04d.enc", track.rawValue, meta.segments.filter { $0.track == track }.count + 1)
-    try store.capture(samples, file: file, meta: meta, start: start, end: end)
+    do { try store.capture(samples, file: file, meta: meta, start: start, end: end) }
+    catch {
+      // A failed write can be retried only if no clip was published. If
+      // publication is uncertain, reserve the ID for startup recovery.
+      if (try? store.unlistedAudio(in: meta).isEmpty) != true { conversations[scope] = nil }
+      throw error
+    }
     meta.segments.append(AudioSegment(file: file, track: track, start: start, end: end, dbfs: AudioPipeline.dbfs(samples)))
     _ = conversation.boundary.observe(start: start, end: end)
     updateMeetingPeriods(in: &meta, scope: scope, through: conversation.boundary.lastSpeechEnd ?? end)
     meta.updated_at = LocalTime.iso(now)
-    try store.writeMetadata(meta)
+    // Once the clip is durable, reserve its number even if saving the index
+    // fails. The next append or close can publish both clips together.
     conversation.meta = meta
     conversations[scope] = conversation
+    try store.writeMetadata(meta)
     if !meta.meeting_apps.isEmpty && (!hadMeeting || previousStart != meta.t_start) { publish() }
   }
 
@@ -694,7 +702,7 @@ final class AudioCoordinator: @unchecked Sendable {
   @discardableResult
   static func protectCapture(_ meta: inout AudioMetadata, from purge: Date, in store: AudioStore) throws -> Bool {
     var next = meta
-    guard let start = AudioPolicy.date(next.t_start), start < purge, next.noteCaptureActive(through: purge) else { return false }
+    guard next.needsCaptureProtection(before: purge), next.noteCaptureActive(through: purge) else { return false }
     try store.updateMetadata(next)
     meta = next
     return true

@@ -51,6 +51,13 @@ public struct AudioMetadata: Codable, Equatable, Sendable {
   /// Old recordings have only their audio blocks. No migration or clock inference on reopen.
   fileprivate var captureActiveThrough: Date?
 
+  /// A live recorder saves its exclusion before acknowledging a purge.
+  /// A stranded open file, by itself, is not evidence of ongoing capture.
+  package func needsCaptureProtection(before cutoff: Date) -> Bool {
+    status == .open && (AudioPolicy.date(t_start) ?? .distantPast) < cutoff &&
+      (captureActiveThrough ?? .distantPast) < cutoff
+  }
+
   @discardableResult
   package mutating func noteCaptureActive(through date: Date) -> Bool {
     guard status == .open, date > (captureActiveThrough ?? .distantPast) else { return false }

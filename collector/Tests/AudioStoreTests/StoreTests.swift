@@ -69,6 +69,134 @@ import CollectorCore
   #expect(older.purgeComplete && older.deleted.isEmpty)
 }
 
+@Test(arguments: [false, true])
+func startupRecoversOnlyTheAuthenticatedTailOfAnOpenRecording(afterEarlierSpeech: Bool) throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  func reopen() throws -> AudioStore { try AudioStore(dataDirectory: root, key: key) }
+  let writer = try reopen()
+  let start = Date(timeIntervalSince1970: 1_800_000_000)
+  let pcm = (0..<16_000).map { Float(sin(Double($0) * 0.17) * 0.18) }
+  var meta = AudioMetadata(start: start)
+  meta.meeting_periods = []
+  try writer.writeMetadata(meta)
+  if afterEarlierSpeech {
+    try writer.capture(pcm, file: "mic-0001.enc", meta: meta, start: start, end: start.addingTimeInterval(1))
+    meta.segments.append(.init(file: "mic-0001.enc", track: .mic, start: start, end: start.addingTimeInterval(1), dbfs: -18))
+    try writer.writeMetadata(meta)
+  }
+  let next = afterEarlierSpeech ? "mic-0002.enc" : "mic-0001.enc"
+  let began = afterEarlierSpeech ? start.addingTimeInterval(2) : start
+  let ended = began.addingTimeInterval(1)
+  // Crash after the audio and its timing proof, before adding it to meta.json.
+  try writer.capture(pcm, file: next, meta: meta, start: began, end: ended)
+  let bytes = try writer.readSegment(next, meta: meta)
+  let store = try reopen()
+  try store.recoverInterrupted()
+  try store.recoverInterrupted()
+  let restored = try #require(store.conversations(readOnly: true).first)
+  #expect(restored.status == .closed && restored.id == meta.id)
+  #expect(restored.segments.map(\.file) == meta.segments.map(\.file) + [next])
+  #expect(restored.meeting_periods == [] && restored.meeting_apps.isEmpty)
+  #expect(AudioPolicy.date(restored.t_end) == ended)
+  #expect(try store.readSegment(next, meta: restored) == bytes)
+}
+
+@Test(arguments: [false, true])
+func startupRecoversOutOfOrderTracksAndConsecutiveInterruptedSaves(earlierMic: Bool) throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  func open() throws -> AudioStore { try AudioStore(dataDirectory: root, key: key) }
+  let writer = try open()
+  let start = Calendar.current.startOfDay(for: Date()).addingTimeInterval(1200)
+  let pcm = (0..<16_000).map { Float(sin(Double($0) * 0.15) * 0.19) }
+  var meta = AudioMetadata(start: start)
+  func append(_ file: String, _ offset: TimeInterval) throws {
+    try writer.capture(pcm, file: file, meta: meta, start: start.addingTimeInterval(offset),
+                       end: start.addingTimeInterval(offset + 1))
+  }
+  try append("sys-0001.enc", 0)
+  meta.segments = [.init(file: "sys-0001.enc", track: .sys, start: start, end: start.addingTimeInterval(1), dbfs: -15)]
+  try writer.writeMetadata(meta)
+  if earlierMic {
+    // A late callback can extend the start without changing the storage day.
+    try append("mic-0001.enc", -3)
+  } else {
+    // The first index update failed. The process died before the retry.
+    try append("sys-0002.enc", 2)
+    try append("sys-0003.enc", 4)
+  }
+  let reader = try open()
+  try reader.recoverInterrupted()
+  try reader.recoverInterrupted()
+  let restored = try #require(reader.conversations().first)
+  #expect(restored.status == .closed && restored.id == meta.id)
+  #expect(restored.segments.map(\.file) == (earlierMic ? ["sys-0001.enc", "mic-0001.enc"]
+                                                     : ["sys-0001.enc", "sys-0002.enc", "sys-0003.enc"]))
+  #expect(AudioPolicy.date(restored.t_start) == start.addingTimeInterval(earlierMic ? -3 : 0))
+  #expect(AudioPolicy.date(restored.t_end) == start.addingTimeInterval(earlierMic ? 1 : 5))
+}
+
+@Test(arguments: [false, true])
+func recoveryNeverPublishesAPartialTailWhenAnEncryptedClipIsMissing(last: Bool) throws {
+  let fm = FileManager.default
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  let store = try AudioStore(dataDirectory: root, key: key)
+  let start = Date().addingTimeInterval(-120)
+  let meta = AudioMetadata(start: start)
+  try store.writeMetadata(meta)
+  let files = ["mic-0001.enc", "mic-0002.enc", "mic-0003.enc"]
+  for (index, file) in files.enumerated() {
+    let began = start.addingTimeInterval(Double(index))
+    try store.capture(Array(repeating: 0.12, count: 16000), file: file, meta: meta, start: began,
+                      end: began.addingTimeInterval(1))
+  }
+  let dir = try store.directory(for: meta)
+  let missing = dir.appendingPathComponent(files[last ? 2 : 1])
+  let saved = root.appendingPathComponent("held-clip")
+  try fm.moveItem(at: missing, to: saved)
+  try store.recoverInterrupted()
+  #expect(try store.readMetadata(at: dir) == meta)
+  let cleanup = try store.cleanupForSync(now: Date(), retentionDays: 0, purgeBefore: Date(), deleting: [meta.id])
+  #expect(cleanup.deleted.isEmpty && !cleanup.purgeComplete)
+  try fm.moveItem(at: saved, to: missing)
+  try store.recoverInterrupted()
+  let closed = try store.readMetadata(at: dir)
+  #expect(closed.status == .closed && closed.segments.map(\.file) == files)
+}
+
+@Test(arguments: [false, true])
+func startupPreservesUnverifiedAudioWithoutPublishingOrAcknowledgingIt(mismatchedProof: Bool) throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  let writer = try AudioStore(dataDirectory: root, key: key)
+  let start = Date().addingTimeInterval(-100)
+  let meta = AudioMetadata(start: start)
+  let file = "sys-0001.enc"
+  try writer.writeMetadata(meta)
+  if mismatchedProof {
+    try writer.capture(Array(repeating: 0.2, count: 16_000), file: file, meta: meta,
+                       start: start, end: start.addingTimeInterval(1))
+  }
+  let bytes = Data("unlisted synthetic segment".utf8)
+  try writer.writeSegment(bytes, file: file, meta: meta)
+  let empty = AudioMetadata(start: start)
+  try writer.writeMetadata(empty)
+  let store = try AudioStore(dataDirectory: root, key: key)
+  try store.recoverInterrupted()
+  #expect(try store.conversations() == [meta])
+  let receipt = try store.cleanupForSync(now: Date(), retentionDays: 0, purgeBefore: Date(), deleting: [meta.id])
+  #expect(receipt.deleted.isEmpty && !receipt.purgeComplete)
+  #expect(try store.readSegment(file, meta: meta) == bytes)
+  #expect(try store.readMetadata(at: store.directory(for: meta)) == meta)
+  #expect(try !FileManager.default.fileExists(atPath: store.directory(for: empty).path))
+}
+
 #if DEBUG
 @Test func recoveryListingReusesFingerprintsAcrossRefreshes() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -355,15 +483,21 @@ private func populatedStore(_ n: Int) throws -> (root: URL, store: AudioStore, m
   let (root, store, metas) = try populatedStore(6)
   defer { try? FileManager.default.removeItem(at: root) }
   #expect(try store.conversations().count == 6)
+  #if DEBUG
   let first = store.metadataReads
+  #endif
   #expect(try store.conversations(readOnly: true).count == 6)
+  #if DEBUG
   #expect(store.metadataReads == first)
+  #endif
   var changed = metas[2]
   changed.t_end = LocalTime.iso(AudioPolicy.date(changed.t_start)!.addingTimeInterval(1))
   try changed.transition(to: .closed, at: Date())
   try store.updateMetadata(changed)
   #expect(try store.conversations(readOnly: true).filter { $0.status == .closed }.map(\.id) == [changed.id])
+  #if DEBUG
   #expect(store.metadataReads == first + 1)
+  #endif
 }
 
 @Test func warmInventoryStillSeesNewRecordingsAndInPlaceChanges() throws {
@@ -373,9 +507,13 @@ private func populatedStore(_ n: Int) throws -> (root: URL, store: AudioStore, m
   func visible() throws -> Set<String> { Set(try store.conversations(readOnly: true).map(\.id)) }
   let initial = Set(metas.map(\.id))
   #expect(try visible() == initial)
+  #if DEBUG
   let first = store.metadataReads
+  #endif
   #expect(try visible() == initial)
+  #if DEBUG
   #expect(store.metadataReads == first)
+  #endif
   let dir = try store.directory(for: metas[1])
   let fence = dir.appendingPathComponent(".cut-fence")
   try Data().write(to: fence)
@@ -428,14 +566,20 @@ private func populatedStore(_ n: Int) throws -> (root: URL, store: AudioStore, m
   let (root, store, metas) = try populatedStore(5)
   defer { try? FileManager.default.removeItem(at: root) }
   #expect(try store.cutDirectories().isEmpty)
+  #if DEBUG
   let first = store.cutFolderChecks
+  #endif
   #expect(try store.cutDirectories().isEmpty)
+  #if DEBUG
   #expect(store.cutFolderChecks == first)
+  #endif
 
   let dir = try store.directory(for: metas[3]), fence = dir.appendingPathComponent(".cut-fence")
   try Data().write(to: fence)
   #expect(try store.cutDirectories().map(\.lastPathComponent) == [metas[3].id])
+  #if DEBUG
   #expect(store.cutFolderChecks == first + 1)
+  #endif
   try FileManager.default.removeItem(at: fence)
   #expect(try store.cutDirectories().isEmpty)
 

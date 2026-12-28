@@ -292,6 +292,81 @@ func queuedSyncChecksRelistenRemovalBeforeLaunchingWorker(clear: Bool) async thr
   try AudioCoordinator.recoveryResult(reason: .exit, status: 0).get()
 }
 
+@Test(arguments: [false, true])
+func anotherUtteranceCannotOverwriteASavedClipOnIndexFailure(clipAlreadyPresent: Bool) throws {
+  let fm = FileManager.default
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store))
+  let start = Date(timeIntervalSince1970: 1_800_000_000)
+  let audio = (0..<16000).map { Float(sin(Double($0) * 0.17) * 0.2) }
+  func speak(_ at: TimeInterval) throws {
+    try coordinator.save(audio, track: .sys, start: start.addingTimeInterval(at),
+                         end: start.addingTimeInterval(at + 1), otherSpeechStart: nil)
+  }
+  try speak(0)
+  let first = try #require(store.conversations().first)
+  let dir = try store.directory(for: first)
+  let index = dir.appendingPathComponent("meta.json")
+  let clip = dir.appendingPathComponent("sys-0002.enc")
+  if clipAlreadyPresent {
+    try store.capture(audio, file: clip.lastPathComponent, meta: first,
+                      start: start.addingTimeInterval(1), end: start.addingTimeInterval(2))
+  } else {
+    // A directory at the target makes rename fail even when running as root.
+    try fm.moveItem(at: index, to: root.appendingPathComponent("old-index"))
+    try fm.createDirectory(at: index, withIntermediateDirectories: false)
+  }
+  let original = try clipAlreadyPresent ? Data(contentsOf: clip) : nil
+  #expect(throws: (any Error).self) { try speak(2) }
+  let saved = try Data(contentsOf: clip)
+  if let original { #expect(saved == original) }
+  if !clipAlreadyPresent {
+    try fm.removeItem(at: index)
+    try fm.moveItem(at: root.appendingPathComponent("old-index"), to: index)
+  }
+  try speak(4)
+  #expect(try Data(contentsOf: clip) == saved)
+  try store.recoverInterrupted()
+  let recovered = try store.conversations()
+  #expect(recovered.count == (clipAlreadyPresent ? 2 : 1))
+  #expect(recovered.flatMap(\.segments).count == 3)
+  #expect(recovered.allSatisfy { $0.status == .closed })
+}
+
+@Test func failedAppendBeforePublicationKeepsTheLiveRecordingAndCannotAcknowledgeAnOldPurge() throws {
+  let fm = FileManager.default
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? fm.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let coordinator = AudioCoordinator(config: Config(dataDir: root, bun: ""), initialStorage: (.local, store))
+  let start = Date().addingTimeInterval(-120)
+  let cutoff = start.addingTimeInterval(30)
+  let samples = (0..<16000).map { Float(sin(Double($0) * 0.17) * 0.2) }
+  func speak(_ at: TimeInterval) throws {
+    try coordinator.save(samples, track: .sys, start: start.addingTimeInterval(at),
+                         end: start.addingTimeInterval(at + 1), otherSpeechStart: nil)
+  }
+  try speak(0)
+  let first = try #require(store.conversations().first)
+  let dir = try store.directory(for: first)
+  // The store rejects a fenced write before publishing the new clip.
+  let fence = dir.appendingPathComponent(".cut-fence")
+  try Data().write(to: fence)
+  #expect(throws: (any Error).self) { try speak(2) }
+  try fm.removeItem(at: fence)
+  #expect(!fm.fileExists(atPath: dir.appendingPathComponent("sys-0002.enc").path))
+  let early = try store.cleanupForSync(now: Date(), retentionDays: 0, purgeBefore: cutoff, deleting: [first.id])
+  #expect(early.deleted.isEmpty && !early.purgeComplete)
+  try speak(4)
+  let live = try store.conversations()
+  #expect(live.map(\.id) == [first.id] && live.first?.segments.count == 2)
+  var current = try store.readMetadata(at: dir)
+  #expect(try AudioCoordinator.protectCapture(&current, from: cutoff, in: store))
+  #expect(try store.cleanupForSync(now: Date(), retentionDays: 0, purgeBefore: cutoff).purgeComplete)
+}
+
 @Test(arguments: [55.0, 65.0])
 func recorderSplitsOnlyWhenNeitherTrackBridgesTheGap(systemStart: Double) throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

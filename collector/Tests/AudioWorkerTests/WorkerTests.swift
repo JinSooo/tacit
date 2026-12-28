@@ -1162,10 +1162,14 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   }
   let hub = FakeHub(); hub.supportsRelisten = true
   let worker = Worker(store: store, hub: hub, device: "mac-test", decode: { _ in samples }) { FakeModels() }
+  #if DEBUG
   let before = store.metadataReads
+  #endif
   #expect(try await worker.run() == 0)
   // 新的那段存完状态后还要再读；旧的每段只读一次。
+  #if DEBUG
   #expect(store.metadataReads - before < saved * 2)
+  #endif
   #expect(try store.conversations(readOnly: true).first { $0.id == meta.id }?.status == .done)
 }
 

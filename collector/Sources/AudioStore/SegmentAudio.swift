@@ -123,12 +123,16 @@ extension AudioStore {
   /// Keep the original encrypted AAC and legacy transcription behavior. If the
   /// optional proof cannot be saved, recording still works but cutting must fail.
   package func capture(_ samples: [Float], file: String, meta: AudioMetadata, start: Date, end: Date) throws {
+    try validateFile(file)
+    let disk = try disk(for: meta)
+    let dir = disk.directory
+    // The capture queue is the sole writer. A previous rename may have
+    // succeeded even if the subsequent directory sync returned an error.
+    guard try !disk.exists(dir.appendingPathComponent(file)) else { throw AudioError.busy }
     let (aac, d) = try AudioCodec.encodeWithFrameCount(samples)
     try writeSegment(aac, file: file, meta: meta)
     guard let p = AudioCodec.measuredPriming else { return }
     do {
-      let dir = try directory(for: meta)
-      let disk = CutDisk(directory: dir, key: key)
       let encrypted = try disk.bytes(dir.appendingPathComponent(file))
       // Round a shared boundary the same way on both blocks, without shortening the final block.
       let rounding: FloatingPointRoundingRule = .up
@@ -149,6 +153,45 @@ extension AudioStore {
           info.configuration == AudioCodec.configuration, info.leading == AudioCodec.measuredPriming,
           info.startUs < info.endUs, info.input > 0 else { throw SegmentCutError.needsReview }
     return info
+  }
+
+  /// Recover only a contiguous tail of a never edited recording. Each proof
+  /// binds the recording ID, file, bytes and clock. Never publish a subset.
+  func recoverCapturedSegments(_ files: [String], in meta: AudioMetadata) throws -> AudioMetadata {
+    guard meta.status == .open, let began = AudioPolicy.date(meta.t_start) else { throw AudioError.invalidMetadata }
+    let disk = try disk(for: meta)
+    return try disk.locked {
+      guard try !disk.exists(disk.stateURL), try !disk.exists(disk.fenceURL),
+            try !disk.exists(disk.packURL) else { throw SegmentCutError.blocked }
+      var result = meta, earliest = began
+      var counts = Dictionary(grouping: meta.segments, by: \.track).mapValues(\.count)
+      var tail: [(Date, AudioSegment)] = []
+      for file in files.sorted(by: { $0.compare($1, options: .numeric) == .orderedAscending }) {
+        guard let track = AudioTrack(rawValue: String(file.prefix(3))) else { throw AudioError.invalidMetadata }
+        let next = counts[track, default: 0] + 1
+        guard file == String(format: "%@-%04d.enc", track.rawValue, next) else { throw AudioError.invalidMetadata }
+        let proof = try timing(file, on: disk)
+        let bytes = try disk.bytes(disk.directory.appendingPathComponent(file))
+        guard CutDisk.digest(bytes) == proof.ciphertext else { throw AudioError.invalidMetadata }
+        let samples = try proof.validSamples(AudioCodec.decode(decryptSegment(bytes)), priming: AudioCodec.measuredPriming)
+        let start = Date(timeIntervalSince1970: Double(proof.startUs) / 1_000_000)
+        let end = Date(timeIntervalSince1970: Double(proof.endUs) / 1_000_000)
+        earliest = min(start, earliest)
+        tail.append((start, AudioSegment(file: file, track: track, start: start, end: end,
+                                         dbfs: max(-160, WorkerLogic.dbfs(samples[...])))))
+        counts[track] = next
+      }
+      if earliest < began {
+        // A second track can arrive late. Older writers only persisted an
+        // earlier start immediately when moving to another day's directory.
+        let offset = meta.t_start.hasSuffix("Z") ? "GMT" : "GMT" + meta.t_start.suffix(6)
+        guard let zone = TimeZone(identifier: String(offset)) else { throw AudioError.invalidMetadata }
+        result.t_start = LocalTime.iso(earliest, timeZone: zone)
+        guard result.t_start.prefix(10) == meta.t_start.prefix(10) else { throw AudioError.invalidMetadata }
+      }
+      result.segments += tail.sorted { $0.0 < $1.0 }.map(\.1)
+      return result
+    }
   }
 }
 

@@ -134,7 +134,7 @@ public final class AudioStore {
   public func moveOpenConversation(from old: AudioMetadata, to new: AudioMetadata) throws {
     guard old.status == .open, new.status == .open, old.id == new.id else { throw AudioError.invalidTransition }
     let source = try directory(for: old), target = try directory(for: new)
-    guard source != target else { return }
+    guard source != target else { return try writeMetadata(new) }
     try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     try fm.moveItem(at: source, to: target)
     do { try writeMetadata(new) }
@@ -631,7 +631,14 @@ public final class AudioStore {
       if kept.isSubset(of: fragments) { whole[disk.id] = asked } else { held.formUnion(asked) }
     }
     let all = try conversations(readOnly: true, onBlocked: deferRecording)
-    for meta in all where meta.status != .open {
+    for meta in all {
+      if meta.status == .open {
+        if purgeBefore.map({ meta.needsCaptureProtection(before: $0) }) == true ||
+            (try? unlistedAudio(in: meta).isEmpty) != true {
+          deferRecording(try directory(for: meta))
+        }
+        continue
+      }
       if originals.contains(meta.id) || whole[meta.id] != nil || AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays,
         purgeBefore: purgeBefore, preservingPending: preservingPending) {
         let disk = try disk(for: meta)
@@ -651,10 +658,40 @@ public final class AudioStore {
     let absent = originals.filter { id in !blocked.contains(id) && !all.contains { $0.id == id && $0.status == .open } }
     return (Array(Set(deleted + gone + absent)), purgeComplete)
   }
+  package func unlistedAudio(in meta: AudioMetadata) throws -> [String] {
+    let dir = try directory(for: meta)
+    let listed = Set(meta.segments.map(\.file))
+    let names = Set(try fm.contentsOfDirectory(atPath: dir.path))
+    guard !names.contains("audio.pack") else { throw AudioError.invalidMetadata }
+    // A proof without its clip can be the only evidence of a missing last
+    // segment. A gap in the middle is also caught by the sequence check.
+    for proof in names where proof.hasSuffix(".enc.timing") {
+      guard names.contains(String(proof.dropLast(".timing".count))) else { throw AudioError.invalidMetadata }
+    }
+    let pending = names.filter { !listed.contains($0) && isSegmentFile($0) }
+    // Metadata-only stores still close previously indexed conversations
+    // during a hub switch. Never append a new tail across a missing clip.
+    guard pending.isEmpty || listed.isSubset(of: names) else { throw AudioError.invalidMetadata }
+    return Array(pending)
+  }
+
   public func recoverInterrupted() throws {
     for var meta in try conversations() where meta.status == .open {
+      // Capture publishes a clip, its timing proof, then the revised index.
+      // Only startup can finish that last step. Leave any uncertain case open.
+      guard let pending = try? unlistedAudio(in: meta) else { continue }
+      if !pending.isEmpty {
+        guard let recovered = try? recoverCapturedSegments(pending, in: meta) else { continue }
+        meta = recovered
+      }
       guard let end = meta.segments.compactMap({ AudioPolicy.date($0.t_end) }).max() else {
-        try fm.removeItem(at: directory(for: meta)); continue
+        // Never recursively remove an apparently empty recording directory.
+        let dir = try directory(for: meta)
+        if try fm.contentsOfDirectory(atPath: dir.path) == ["meta.json"] {
+          try fm.removeItem(at: dir.appendingPathComponent("meta.json"))
+          _ = Darwin.rmdir(dir.path)
+        }
+        continue
       }
       meta.t_end = LocalTime.iso(end); try meta.transition(to: .closed, at: Date()); try writeMetadata(meta)
     }
@@ -726,8 +763,11 @@ public final class AudioStore {
     guard let encrypted = box.combined else { throw AudioError.invalidMetadata }
     return Self.documentHeader + encrypted
   }
+  private func isSegmentFile(_ file: String) -> Bool {
+    file.range(of: "^(mic|sys)-[0-9]{4,}\\.enc$", options: .regularExpression) != nil
+  }
   func validateFile(_ file: String) throws {
-    guard file.range(of: "^(mic|sys)-[0-9]{4,}\\.enc$", options: .regularExpression) != nil else { throw AudioError.invalidPath }
+    guard isSegmentFile(file) else { throw AudioError.invalidPath }
   }
   func rejectLink(_ url: URL) throws { try rejectLink(path: url.path) }
   private func rejectLink(path: String) throws {
