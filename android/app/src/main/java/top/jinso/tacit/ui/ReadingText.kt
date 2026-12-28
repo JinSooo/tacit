@@ -48,16 +48,16 @@ internal fun AnnotatedString.continuedWith(rest: String?): AnnotatedString {
     }
 }
 
-/** Short passages use normal prose wrapping. Prefer a pause when both clauses still fit in two lines. */
+/** Prefer a pause for two-line prose. An explicit boundary can also separate a longer range. */
 @Composable
 internal fun ReadingText(
     text: CharSequence, modifier: Modifier = Modifier, color: Color = tacitColors.readingBody,
     maxLines: Int = Int.MAX_VALUE, overflow: TextOverflow = TextOverflow.Clip,
-    style: TextStyle = readingTextStyle, continuation: String? = null,
+    style: TextStyle = readingTextStyle, continuation: String? = null, breakAt: Int? = null,
     onTextLayout: (TextLayoutResult) -> Unit = {},
 ) {
     val words = remember(text) { text as? AnnotatedString ?: AnnotatedString(text.toString()) }
-    val pause = remember(words) { words.preferredBreak() }
+    val pause = remember(words, breakAt) { breakAt ?: words.preferredBreak() }
     if (pause == null || maxLines < 2) {
         Text(remember(words, continuation) { words.continuedWith(continuation) }, modifier, color = color, style = style, maxLines = maxLines,
             overflow = overflow, onTextLayout = onTextLayout)
@@ -65,11 +65,12 @@ internal fun ReadingText(
     }
     val measure = rememberTextMeasurer()
     BoxWithConstraints(modifier) {
-        fun layout(value: AnnotatedString) = measure.measure(value, style, maxLines = 2, constraints = constraints)
+        val limit = if (breakAt == null) 2 else maxLines
+        fun layout(value: AnnotatedString) = measure.measure(value, style, maxLines = limit, constraints = constraints)
         val normal = layout(words)
         // Balanced headings can break a word just *before* a comma. Prefer either side of
         // the natural wrap for a clause, but move English words only to fix a lone final word.
-        val display = if (normal.lineCount == 2 && !normal.hasVisualOverflow &&
+        val display = if (normal.lineCount >= 2 && !normal.hasVisualOverflow &&
             (normal.getLineStart(1) > pause || normal.getLineStart(1) < pause && words[pause - 1] != ' ')) {
             // A paragraph boundary changes only layout. Selection, playback and search use the original offsets.
             val split = buildAnnotatedString {

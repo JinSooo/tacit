@@ -1,6 +1,7 @@
 package top.jinso.tacit.ui
 
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.data.DiagnosticCategory
 import top.jinso.tacit.R
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -178,6 +180,29 @@ private fun draftTextTiming(
     else -> tween(Motion.INK_TEXT_IN_MS, delayMillis = delayMs, easing = Motion.MomentEase)
 }
 
+/** Preserve a single spoken range, including AM/PM and the next-day label. */
+@Composable
+private fun TimelineClock(from: String, to: String?) {
+    val colors = tacitColors
+    if (to == null) {
+        // A collapsed group supplies just its most recent time.
+        Text(from, style = timelineClockStyle, color = colors.ink)
+        return
+    }
+    val label = buildAnnotatedString {
+        append(from)
+        withStyle(SpanStyle(color = colors.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)) {
+            append("–")
+            append(to)
+        }
+    }
+    if (' ' in from || ' ' in to) {
+        ReadingText(label, style = timelineClockStyle, color = colors.ink, breakAt = from.length + 1)
+    } else {
+        Text(label, style = timelineClockStyle, color = colors.ink)
+    }
+}
+
 /** Metadata wraps as complete units. Neither a long source name nor the lock takes space from the title. */
 @Composable
 internal fun ActivityByline(
@@ -189,9 +214,15 @@ internal fun ActivityByline(
         Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (draft != null) ActivityMark(draft, visible)
-            Text(listOfNotNull(from, to).joinToString("–"), style = clockStyle, color = tacitColors.readingBody)
+        if (draft == null) {
+            Text(if (to == null) from else "$from–$to", style = clockStyle, color = tacitColors.readingBody)
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Anchor the dot to the first line even at accessibility text sizes.
+                val line = with(LocalDensity.current) { timelineClockStyle.lineHeight.toDp() }
+                Box(Modifier.height(line), contentAlignment = Alignment.Center) { ActivityMark(draft, visible) }
+                TimelineClock(from, to)
+            }
         }
         val distinct = sources.distinct()
         for (source in distinct) {

@@ -8,11 +8,15 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
 import top.jinso.tacit.i18n.AppLang
@@ -141,9 +145,22 @@ internal fun DayActivityStrip(activity: DayActivity, day: LocalDate, zone: ZoneI
                 drawPath(ink, colors.accent)
             }
         })
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        // Measure both clocks before placing either. At large sizes a time with
+        // seconds can otherwise push the other clock apart at a colon.
+        Layout(modifier = Modifier.fillMaxWidth(), content = {
             Text(startLabel, style = clockStyle, color = colors.muted)
-            Text(endLabel, style = clockStyle, color = colors.muted)
+            Text(endLabel, style = clockStyle, color = colors.muted, textAlign = TextAlign.End)
+        }) { labels, constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            val left = labels.first().measure(loose)
+            val right = labels.last().measure(loose)
+            val needed = left.width + 8.dp.roundToPx() + right.width
+            val width = constraints.constrainWidth(needed)
+            val height = constraints.constrainHeight(if (needed <= width) maxOf(left.height, right.height) else left.height + right.height)
+            layout(width, height) {
+                left.placeRelative(0, 0)
+                right.placeRelative(width - right.width, height - right.height)
+            }
         }
     }
 }

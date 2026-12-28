@@ -42,6 +42,36 @@ import Testing
   #expect(AgentToolRows.listed(tools).map(\.id) == ["claude-code", "claude-desktop", "antigravity"])
 }
 
+@Test @MainActor func appearanceSamplesCenterTheTimelineAndSplitOnlyAtTheMidpoint() throws {
+  func render(_ mode: ViewerAppearance) throws -> NSBitmapImageRep {
+    let renderer = ImageRenderer(content: AppearanceThumbnail(mode: mode, theme: .ultramarine)
+      .frame(width: 68, height: 44))
+    renderer.scale = 2
+    return NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+  }
+  let light = try render(.light), dark = try render(.dark), system = try render(.system)
+  // A blank sidebar used to shift the drawing on all three samples.
+  for bitmap in [light, dark] {
+    let paper = try #require(bitmap.colorAt(x: bitmap.pixelsWide - 1, y: 0))
+    let ink = (0..<bitmap.pixelsWide).filter { x in
+      (0..<bitmap.pixelsHigh).contains { y in bitmap.colorAt(x: x, y: y) != paper }
+    }
+    let left = try #require(ink.first), right = bitmap.pixelsWide - 1 - (try #require(ink.last))
+    #expect(left > 0 && abs(left - right) <= 1)
+  }
+  for y in 0..<system.pixelsHigh {
+    let matches = (0..<system.pixelsWide).allSatisfy { x in
+      let reference = x < system.pixelsWide / 2 ? light : dark
+      guard let a = system.colorAt(x: x, y: y), let b = reference.colorAt(x: x, y: y) else { return false }
+      // Compositing the mask can round a capsule's antialiased edge by one 8-bit level.
+      let delta = max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent),
+                      abs(a.blueComponent - b.blueComponent), abs(a.alphaComponent - b.alphaComponent))
+      return (delta * 255).rounded() <= 1
+    }
+    #expect(matches, "Follow system diverged from the two standalone previews at row \(y)")
+  }
+}
+
 @Test @MainActor func sessionToolsHaveDistinctLocalIconsInBothAppearances() throws {
   for scheme in [ColorScheme.light, .dark] {
     func rendered(_ id: String) throws -> Data {

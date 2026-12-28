@@ -84,7 +84,7 @@ struct ExportIcons {
     }
     let group = fitTile ? "<g transform=\"translate(512 512) scale(\(scale)) translate(-50 -49.5)\">" : "<g>"
     func point(_ p: CGPoint) -> String { String(format: "%.3f %.3f", p.x, p.y) }
-    let marks = AppIconArt.etching(compact: compact)
+    let marks = AppIconArt.etching(compact ? .compact : .standard)
     let lines = marks.bars.map { "M\(point($0.0))L\(point($0.1))" }.joined()
     let etching = "<path d=\"\(lines)\" stroke=\"#fff\" stroke-width=\"\(marks.width)\" stroke-linecap=\"round\" fill=\"none\"/>"
     if layer == .etching { return group + etching + "</g>" }
@@ -98,8 +98,24 @@ struct ExportIcons {
 
   static func hex(_ color: UInt32) -> String { String(format: "#%06X", color) }
 
-  static func status(_ state: StatusIconArt.State, in rect: CGRect, white: Bool = false, radiusRatio: CGFloat = 0.27) {
-    StatusIconArt.draw(state, in: rect.insetBy(dx: rect.width * 0.05, dy: rect.height * 0.05), radiusRatio: radiusRatio)
+  /// Closed subpaths for even-odd fills in Compose, SVG and forced-colors mode.
+  /// Cut through the finished silhouette so the writing animation reveals the bars in place.
+  static func cutouts(_ style: Enso.Style) -> String {
+    let marks = AppIconArt.etching(style)
+    let radius = marks.width / 2
+    let cap = "A\(radius) \(radius) 0 0 1 "
+    return marks.bars.map { a, b in
+      let length = hypot(b.x - a.x, b.y - a.y)
+      let dx = radius * (b.y - a.y) / length, dy = radius * (a.x - b.x) / length
+      func point(_ p: CGPoint, _ side: CGFloat) -> String {
+        String(format: "%.3f %.3f", p.x + dx * side, p.y + dy * side)
+      }
+      return "M\(point(a, 1))L\(point(b, 1))\(cap)\(point(b, -1))L\(point(a, -1))\(cap)\(point(a, 1))Z"
+    }.joined()
+  }
+
+  static func status(_ state: StatusIconArt.State, in rect: CGRect, white: Bool = false) {
+    StatusIconArt.draw(state, in: rect.insetBy(dx: rect.width * 0.05, dy: rect.height * 0.05))
     if white {
       NSColor.white.setFill()
       NSGraphicsContext.current!.cgContext.setBlendMode(.sourceIn)
@@ -209,6 +225,20 @@ struct ExportIcons {
     let viewBox = "\(box.minX) \(box.minY) \(box.width) \(box.height)"
     try text("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"\(viewBox)\">\(tileMark(fitTile: false))</svg>\n",
              "windows/src/assets/tacit.svg")
+    let wave = cutouts(.standard)
+    try text("""
+    {
+      "standard": "\(wave)",
+      "compact": "\(cutouts(.compact))"
+    }
+
+    """, "windows/src/assets/tacit-etch.json")
+    try text("""
+    <resources>
+      <string name="tacit_etch" translatable="false">\(wave)</string>
+    </resources>
+
+    """, "\(base)/android/res/values/tacit_etch.xml")
     let traySize = 32
     var appIcons: [(Int, Data)] = []
     for size in [16, 24, 32, 48, 64, 96, 128, 256, 512] {
@@ -266,7 +296,7 @@ struct ExportIcons {
           androidMark(rect, monochrome: mono)
         }
       }
-      try png("\(dir)/drawable-\(density)/ic_stat_tacit.png", size: Int(24 * scale)) { status(.recording, in: $0, white: true, radiusRatio: 0.32) }
+      try png("\(dir)/drawable-\(density)/ic_stat_tacit.png", size: Int(24 * scale)) { status(.recording, in: $0, white: true) }
     }
     try text("""
     <?xml version="1.0" encoding="utf-8"?>
@@ -328,7 +358,7 @@ struct ExportIcons {
     try text(svg(tileMark(withPlate: true, dark: true), size: 120), "\(site)/mark-dark.svg")
     try text(svg(tileMark(compact: true, withPlate: true), size: 120), "\(site)/mark-compact.svg")
     let glyph = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"9 8.5 82 82\">"
-      + "<path fill=\"currentColor\" d=\"\(Enso.svgPath())\"/></svg>\n"
+      + "<path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"\(Enso.svgPath())\(wave)\"/></svg>\n"
     try text(glyph, "\(site)/enso.svg")
     var siteFavicons: [(Int, Data)] = []
     for size in [16, 32, 48] {
@@ -375,6 +405,8 @@ struct ExportIcons {
         NSGraphicsContext.restoreGraphicsState()
       }
       label("Android / adaptive masks", 590, 230)
+      label("Status", 915, 230, size: 14)
+      status(.recording, in: CGRect(x: 987, y: 229, width: 24, height: 24))
       for i in 0..<3 {
         let tile = CGRect(x: 590 + i * 170, y: 70, width: 120, height: 120)
         NSGraphicsContext.saveGraphicsState()

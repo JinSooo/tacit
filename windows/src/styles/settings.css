@@ -149,20 +149,21 @@
 .appearance-choices label { position: relative; display: grid; justify-items: center; min-width: 80px; gap: 4px; color: var(--muted); font-size: var(--caption); cursor: pointer; }
 .appearance-choices input { position: absolute; inset: 0; z-index: 1; opacity: 0; margin: 0; cursor: pointer; }
 /* A gap of 2 px between picture and ring: the inner corner is the outer one less the gap. */
-.appearance-choices i { position: relative; display: flex; padding: 4px; border: 2px solid transparent; border-radius: 14px; }
+.appearance-choices i { position: relative; display: flex; padding: 3px; border: 2px solid transparent; border-radius: calc(var(--control) + 5px); }
 .appearance-choices label:hover i { background: var(--button); }
 .appearance-choices label:has(:checked) { color: var(--ink); font-weight: 600; }
 .appearance-choices :checked + i { border-color: var(--accent); }
 .appearance-choices :focus-visible + i { outline: 2px solid var(--accent); outline-offset: 2px; }
-.mini-timeline { border-radius: var(--control); box-shadow: 0 0 0 1px var(--line); }
+/* Clip and outline both halves once. Each sample keeps its own colors inside the frame. */
+.appearance-sample { position: relative; display: flex; overflow: hidden; border-radius: var(--control); box-shadow: 0 0 0 1px var(--line); }
 /* "Follow system" is light on the left and dark on the right. */
-.mini-timeline + .mini-timeline { position: absolute; clip-path: inset(0 0 0 50%); }
+.mini-timeline + .mini-timeline { position: absolute; inset: 0; clip-path: inset(0 0 0 50%); }
 .mini-paper { fill: var(--paper); }
-.mini-sidebar { fill: var(--sidebar); }
+.mini-time { fill: var(--muted); }
 .mini-ink { fill: var(--ink); }
 .mini-title { fill: var(--ink); opacity: .7; }
 .mini-faint { fill: var(--faint); }
-.mini-accent { stroke: var(--accent); }
+.mini-accent { fill: var(--accent); }
 /* Mirror a highlight around the selection ring. Fade the real surfaces together
    without freezing or copying the window. A second click continues from the
    current shade. Keep the text on the contrasting side of the crossover. */
@@ -202,6 +203,7 @@
 @keyframes mirror-edge { to { background-position: 0 0; } }
 @keyframes mirror-light { from, to { opacity: 0; } 25%, 75% { opacity: 1; } }
 @media (forced-colors: active) {
+  .appearance-choices :not(:checked) + i { border-color: Canvas; }
   .appearance-choices :checked + i { border-color: Highlight; }
   .appearance-choices :focus-visible + i { outline-color: CanvasText; }
   .mini-timeline { forced-color-adjust: none; }

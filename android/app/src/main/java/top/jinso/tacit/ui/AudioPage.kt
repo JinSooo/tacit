@@ -8,6 +8,7 @@ import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.UiStrings
 import java.util.Locale
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
@@ -295,24 +296,18 @@ import java.util.concurrent.CompletableFuture
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp)) {
             TimelineDateBar(day, today, devices, activeDevice, onDevice = { selectedDevice = it },
                 onDate = { showDatePicker = true }, onSearch = onOpenSearch, onSettings = { onOpenSettings(null) })
-            // Keep search/settings and the day arrows in separate, full-height touch targets.
-            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Reserve the height of “Today” even when it disappears. Large text can make
+            // the button taller than the 48 dp arrows, but their hit areas must stay put.
+            val todayLabel = strings.text(R.string.today)
+            val actionPadding = ButtonDefaults.TextButtonContentPadding
+            val actionHeight = with(LocalDensity.current) { MaterialTheme.typography.labelLarge.lineHeight.toDp() } +
+                actionPadding.calculateTopPadding() + actionPadding.calculateBottomPadding()
+            Row(Modifier.fillMaxWidth().heightIn(min = maxOf(48.dp, actionHeight)), verticalAlignment = Alignment.CenterVertically) {
                 Crossfade(day, Modifier.weight(1f), animationSpec = Motion.quick(), label = "day-note") {
-                    val full = dayNote(it, today)
-                    val measure = rememberTextMeasurer()
-                    val style = MaterialTheme.typography.bodySmall
-                    BoxWithConstraints {
-                        val fits = measure.measure(full, style, softWrap = false).size.width <= constraints.maxWidth
-                        val short = when (it) {
-                            today -> strings.text(R.string.today)
-                            today.minusDays(1) -> strings.text(R.string.yesterday)
-                            else -> full
-                        }
-                        Caption(if (fits) full else short, Modifier.clearAndSetSemantics { contentDescription = full })
-                    }
+                    TimelineDayNote(it, today)
                 }
                 // Left of the arrows: between them it would slide under a finger that taps "previous day" twice.
-                if (day != today) TextAction(strings.text(R.string.today), { onDay(today) })
+                if (day != today) TextAction(todayLabel, { onDay(today) })
                 // With nowhere to go (the first day) the arrows would only be grey placeholders.
                 if (earlier != null || later != null) {
                     val earlierTint by animateColorAsState(if (earlier != null) tacitColors.muted else tacitColors.faint, Motion.quick(), label = "earlier")
@@ -1186,7 +1181,7 @@ private fun dayLabel(date: String, zh: Boolean): AnnotatedString {
 
 /** "Today, Friday" under the date; earlier years are already in the date itself. */
 @Composable
-private fun dayNote(day: LocalDate, today: LocalDate): String {
+internal fun TimelineDayNote(day: LocalDate, today: LocalDate) {
     val strings = uiStrings()
     val locale = if (uiFormat().lang == AppLang.ZH) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
     val weekday = day.format(DateTimeFormatter.ofPattern(strings.text(R.string.weekday_pattern), locale))
@@ -1195,7 +1190,20 @@ private fun dayNote(day: LocalDate, today: LocalDate): String {
         today.minusDays(1) -> strings.text(R.string.yesterday)
         else -> null
     }
-    return which?.let { strings.text(R.string.day_heading_note, it, weekday) } ?: weekday
+    val full = which?.let { strings.text(R.string.day_heading_note, it, weekday) } ?: weekday
+    val measure = rememberTextMeasurer()
+    val style = MaterialTheme.typography.bodySmall
+    BoxWithConstraints {
+        // Keep the arrow row steady even when “Yesterday” no longer fits at large text sizes.
+        fun fits(label: String) = measure.measure(label, style, softWrap = false).size.width <= constraints.maxWidth
+        val label = when {
+            fits(full) -> full
+            which != null && fits(which) -> which
+            else -> day.dayOfWeek.getDisplayName(TextStyle.SHORT, locale).takeIf(::fits)
+                ?: day.dayOfWeek.getDisplayName(TextStyle.NARROW, locale)
+        }
+        Caption(label, Modifier.clearAndSetSemantics { contentDescription = full })
+    }
 }
 
 @Composable

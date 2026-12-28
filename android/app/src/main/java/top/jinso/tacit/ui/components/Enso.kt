@@ -9,7 +9,9 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.center
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -19,7 +21,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import top.jinso.tacit.R
 import top.jinso.tacit.ui.Motion
 import top.jinso.tacit.ui.at
 import top.jinso.tacit.ui.feedbackEnabled
@@ -56,6 +61,7 @@ internal object Enso {
 @Composable
 internal fun PairingEnso(color: Color, elapsed: () -> Float) {
     val animate = feedbackEnabled
+    val wave = stringResource(R.string.tacit_etch)
     Spacer(Modifier.size(60.dp).drawWithCache {
         val scale = size.minDimension / Enso.viewBox.width
         val origin = size.center - Enso.viewBox.center * scale
@@ -67,7 +73,14 @@ internal fun PairingEnso(color: Color, elapsed: () -> Float) {
             moveTo(x(start[0]), y(start[1]))
             for (c in points.drop(1)) cubicTo(x(c[0]), y(c[1]), x(c[2]), y(c[3]), x(c[4]), y(c[5]))
         }
-        val finished = contour(Enso.curves).apply { close() }
+        val cuts = PathParser().parsePathString(wave).toPath().apply {
+            transform(Matrix().apply { scale(scale, scale) })
+        }
+        val finished = contour(Enso.curves).apply {
+            close()
+            fillType = PathFillType.EvenOdd
+            addPath(cuts, origin)
+        }
         val pen = PathMeasure().apply { setPath(contour(Enso.spine), false) }
         val mask = Path()
         val bridge = Path()

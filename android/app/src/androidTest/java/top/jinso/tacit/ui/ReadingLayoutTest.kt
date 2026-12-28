@@ -136,6 +136,55 @@ class ReadingLayoutTest {
         assertTrue(words.spanStyles.any { it.start == hit && it.end == hit + match.length })
     }
 
+    @Test fun theDayNoteFitsOneLineBesideTheArrowsAndStillSpeaksTheFullWeekday() {
+        val wednesday = LocalDate.of(2026, 5, 13)
+        narrow {
+            Column(Modifier.width(60.dp)) {
+                TimelineDayNote(wednesday, wednesday.plusDays(1))
+                TimelineDayNote(wednesday, wednesday.plusDays(2))
+            }
+        }
+        val yesterday = compose.onNode(hasContentDescription("Yesterday, Wednesday") or hasContentDescription("昨天，星期三"))
+        val earlier = compose.onNode(hasContentDescription("Wednesday") or hasContentDescription("星期三"))
+        for (note in listOf(yesterday, earlier)) {
+            val bounds = note.getUnclippedBoundsInRoot()
+            assertTrue(bounds.bottom - bounds.top <= 40.dp)
+        }
+    }
+
+    @Test fun aTimeRangeWrapsBetweenClocksAndTheDraftDotStaysWithTheStart() {
+        val start = "11:05 AM"
+        val end = "11:09 AM"
+        lateinit var draft: String
+        narrow {
+            draft = uiStrings().text(R.string.timeline_draft)
+            Column(Modifier.width(210.dp)) { ActivityByline(start, end, draft = true) }
+        }
+        val clock = compose.onNodeWithText("$start–$end", useUnmergedTree = true)
+        val range = clock.layout()
+        assertFalse(range.hasVisualOverflow)
+        assertEquals(2, range.lineCount)
+        assertEquals(0, range.getLineForOffset(start.lastIndex))
+        assertEquals(1, range.getLineForOffset(start.length + 1))
+        val dot = compose.onNodeWithContentDescription(draft, useUnmergedTree = true)
+        val bounds = clock.getUnclippedBoundsInRoot()
+        assertTrue(dot.getUnclippedBoundsInRoot().bottom < (bounds.top + bounds.bottom) / 2)
+    }
+
+    @Test fun aCrossMidnightRangeKeepsBothClocksReadableInANarrowColumn() {
+        val from = "11:57 PM"
+        val to = "Next day 12:10 AM"
+        val text = "$from–$to"
+        narrow { Column(Modifier.width(182.dp)) { ActivityByline(from, to, draft = false) } }
+        val range = compose.onNodeWithText(text, useUnmergedTree = true).layout()
+        assertFalse(range.hasVisualOverflow)
+        assertTrue(range.lineCount >= 2)
+        for (part in listOf(from, "Next day", "12:10 AM")) {
+            val start = text.indexOf(part)
+            assertEquals(part, range.getLineForOffset(start), range.getLineForOffset(start + part.lastIndex))
+        }
+    }
+
     @Test fun theDraftAndSourcesLeaveTheEntireLineForALongTitle() {
         val title = "核对印刷样张中的插图、页码和说话人姓名，并把两份版本的差异写在校对表里"
         val item = TimelineItem("proof", start, title, "", listOf("mac.browser", "codex.session"),
@@ -178,9 +227,20 @@ class ReadingLayoutTest {
             label = uiStrings().text(R.string.timeline_presence)
             value = format.clock(start.toEpochMilli(), true) + "–" + format.clock(start.plusSeconds(10).toEpochMilli(), true)
             DayActivityStrip(DayActivity(emptyList(), emptyList()), day, zone)
-            DayActivityStrip(DayActivity(ranges, ranges), day, zone)
+            DayActivityStrip(DayActivity(ranges, ranges), day, zone, Modifier.width(168.dp))
         }
         compose.onNodeWithContentDescription(label).assertIsDisplayed().assert(hasStateDescription(value))
+        val (from, to) = value.split('–').map { compose.onNodeWithText(it, useUnmergedTree = true) }
+        for (clock in listOf(from, to)) {
+            val line = clock.layout()
+            assertEquals(1, line.lineCount)
+            assertEquals(line.layoutInput.text.length, line.getLineEnd(0, visibleEnd = true))
+            // The semantic paragraph can span the entire strip. Check the actual glyph run.
+            assertTrue(line.getLineRight(0) - line.getLineLeft(0) <= line.size.width)
+        }
+        val first = from.getUnclippedBoundsInRoot()
+        val last = to.getUnclippedBoundsInRoot()
+        assertTrue(last.top >= first.bottom && last.right > first.right)
     }
 
     @Test fun aBusyDayAnnouncesItsExtentWithoutReadingOutEveryClip() {

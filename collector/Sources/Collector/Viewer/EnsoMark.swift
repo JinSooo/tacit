@@ -46,7 +46,7 @@ struct EnsoMark: View {
     if gathersInk {
       Image(nsImage: Self.ribbon).resizable()
     } else {
-      artwork.fill(accent)
+      artwork.fill(accent, style: FillStyle(eoFill: true))
     }
   }
 
@@ -55,8 +55,8 @@ struct EnsoMark: View {
     AppIconArt.drawMark(in: rect.insetBy(dx: -margin, dy: -margin))
     return true
   }
-  private static let small = Seal(path: Path(Enso.path(.compact)))
-  private static let standard = Seal(path: Path(Enso.path()))
+  private static let small = Seal(path: Path(AppIconArt.inkPath(.compact)))
+  private static let standard = Seal(path: Path(AppIconArt.inkPath(.standard)))
 
   private struct Seal: Shape {
     let path: Path

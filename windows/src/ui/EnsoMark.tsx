@@ -1,4 +1,5 @@
 import { type CSSProperties, useId, useState } from "react";
+import etch from "../assets/tacit-etch.json";
 import { enso } from "./enso";
 import { canAnimate } from "./motion";
 
@@ -16,7 +17,7 @@ export function EnsoMark({ size, duration, delay = 0, join = false }: { size: nu
     <g mask={write ? `url(#${mask})` : undefined}>
       {size >= 48
         ? <image href={new URL("../assets/tacit.svg", import.meta.url).href} x="8" y="7.5" width="84" height="84" />
-        : <path d={size <= 32 ? enso.compact : enso.stroke} />}
+        : <path fillRule="evenodd" d={size <= 32 ? enso.compact + etch.compact : enso.stroke + etch.standard} />}
     </g>
   </svg>;
 }

@@ -101,6 +101,10 @@ struct TimelineByline<Source: View>: View {
   var showsDate = false
   @ViewBuilder var source: () -> Source
 
+  // The undated rows belong to a single day. Dated search and detail metadata stay compact.
+  private var startFont: Font { (showsDate ? Font.footnote : .body.bold()).monospacedDigit() }
+  private var endFont: Font { (showsDate ? Font.footnote : .subheadline.weight(.medium)).monospacedDigit() }
+
   var body: some View {
     ViewThatFits(in: .horizontal) {
       HStack(spacing: 8) {
@@ -116,9 +120,9 @@ struct TimelineByline<Source: View>: View {
           VStack(alignment: .leading, spacing: 4) {
             startTime
             if let stop {
-              SwiftUI.Text(words("至 \(stop)", "to \(stop)"))
+              SwiftUI.Text(words("至 \(stop)", "to \(stop)")).font(endFont)
             }
-          }.monospacedDigit()
+          }
         }
         source()
       }
@@ -137,17 +141,17 @@ struct TimelineByline<Source: View>: View {
         Image(systemName: draft ? "circle" : "circle.fill").font(.system(size: 7)).foregroundStyle(Paper.accent)
           .accessibilityLabel(draft ? words("草稿", "Draft") : words("已整理", "Organized"))
       }
-      SwiftUI.Text(start.clock).foregroundStyle(Paper.ink)
+      SwiftUI.Text(start.clock).font(startFont).foregroundStyle(Paper.ink)
     }
   }
 
   private var time: some View {
-    HStack(spacing: 6) {
+    HStack(alignment: .firstTextBaseline, spacing: showsDate ? 6 : 3) {
       startTime
       if let stop {
-        SwiftUI.Text("–").accessibilityHidden(true)
-        SwiftUI.Text(stop)
+        SwiftUI.Text("–").font(endFont).accessibilityHidden(true)
+        SwiftUI.Text(stop).font(endFont)
       }
-    }.monospacedDigit()
+    }
   }
 }

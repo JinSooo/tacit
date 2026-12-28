@@ -85,6 +85,10 @@ struct ViewerAppearanceScope<Content: View>: View {
   }
 }
 
+private extension EnvironmentValues {
+  @Entry var sampleCaptionBrightness: Double = 0
+}
+
 /// Change the lighting on the live view, never capture the window. At the
 /// crossover swap the ink and keep both backgrounds at the same luminance.
 private struct PaperLight: ViewModifier, Animatable {
@@ -100,6 +104,8 @@ private struct PaperLight: ViewModifier, Animatable {
     content
       .transaction { if night > 0 && night < 1 { $0.animation = nil } }
       .environment(\.colorScheme, dark ? .dark : .light)
+      // Move caption ink with the paper so the muted labels stay legible at mid-gray.
+      .environment(\.sampleCaptionBrightness, dark ? gray : gray - 1)
       .overlayPreferenceValue(SampleBounds.self) { samples in
         if night > 0 && night < 1 {
           GeometryReader { proxy in
@@ -151,8 +157,8 @@ struct AppearanceSettingsRow: View {
   @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.sampleCaptionBrightness) private var captionBrightness
   @State private var lastScheme: ColorScheme?
-  @Namespace private var selection
 
   var body: some View {
     SettingsRow(L10n.Settings.appearance, icon: "sun-horizon", alignment: .top) {
@@ -195,21 +201,30 @@ struct AppearanceSettingsRow: View {
                   SampleMirror().id(mode)
                 }
               }
-              .matchedGeometryEffect(id: "appearance", in: selection)
+              .transition(.opacity)
               .allowsHitTesting(false)
           }
         }
-        .animation(reduced || Motion.keyboardInput ? nil : Motion.standard, value: selected)
-      Text(mode.title)
-        .font(.system(size: TextSize.caption, weight: selected ? .semibold : .regular))
-        .foregroundStyle(selected ? Palette.ink : Palette.muted)
+      // “Follow system” is wider when selected. Reserve its bold width so
+      // changing the caption weight never moves the sample or its hit area.
+      ZStack {
+        Text(mode.title).fontWeight(.semibold).hidden().accessibilityHidden(true)
+        Text(mode.title)
+          .fontWeight(selected ? .semibold : .regular)
+          .foregroundStyle(selected ? Palette.ink : Palette.muted)
+      }
+      .font(.system(size: TextSize.caption))
+      .brightness(captionBrightness)
+      .fixedSize()
     }
+    // Keep the outline and caption on the same sample, even when skipping over the middle one.
+    .animation(reduced || Motion.keyboardInput ? nil : Motion.quick, value: selected)
     .contentShape(Rectangle())
   }
 }
 
 /// 外观缩略图：跟随系统是左浅右深，和系统设置里的“自动”一样。
-private struct AppearanceThumbnail: View {
+struct AppearanceThumbnail: View {
   let mode: ViewerAppearance
   let theme: ViewerTheme
 
@@ -231,36 +246,33 @@ private struct AppearanceThumbnail: View {
   }
 }
 
-/// 外观示意图中的侧栏、日期、刻线和两段文字。
+/// 外观示意图只取时间线正文，日期、刻线和两段文字共用左边缘。
 /// 时间线改版时这里跟着改，不然缩略图会和真实界面对不上。
 private struct MiniTimeline: View {
   let accent: Color
-  private static let hatching: [CGFloat] = [3, 5, 6, 4, 3, 0, 0, 4, 2, 0, 0, 3, 5, 4, 6, 3, 0, 3]
+  private static let hatching: [CGFloat] = [
+    3, 5, 6, 4, 2, 0, 0, 2, 4, 3, 0, 0, 0, 3, 5, 4, 6, 3, 4, 2, 0, 0, 2, 5, 4, 2,
+  ]
 
   var body: some View {
-    HStack(spacing: 0) {
-      Palette.fill.frame(width: 13)
-      VStack(alignment: .leading, spacing: 3) {
-        Capsule().fill(Palette.ink).frame(width: 17, height: 3)
-        HStack(spacing: 1) {
-          ForEach(Self.hatching.indices, id: \.self) { index in
-            Rectangle().fill(accent).frame(width: 1, height: Self.hatching[index])
-          }
+    VStack(alignment: .leading, spacing: 3) {
+      Capsule().fill(Palette.ink).frame(width: 20, height: 3)
+      HStack(spacing: 1) {
+        ForEach(Self.hatching.indices, id: \.self) { index in
+          Rectangle().fill(accent).frame(width: 1, height: Self.hatching[index])
         }
-        segment(width: 28)
-        segment(width: 22)
       }
-      .padding(.leading, 8)
-      .padding(.top, 6)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-      .background(Palette.paper)
+      segment(width: 40)
+      segment(width: 31)
     }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(Palette.paper)
   }
 
   private func segment(width: CGFloat) -> some View {
     HStack(alignment: .top, spacing: 4) {
-      Capsule().fill(Palette.muted).frame(width: 6, height: 1.5)
-      VStack(alignment: .leading, spacing: 2) {
+      Capsule().fill(Palette.muted).frame(width: 8, height: 1.5)
+      VStack(alignment: .leading, spacing: 1.5) {
         Capsule().fill(Palette.ink.opacity(0.7)).frame(width: width, height: 2)
         Capsule().fill(Palette.faint).frame(width: width - 8, height: 1.5)
       }

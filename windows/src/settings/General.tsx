@@ -77,7 +77,9 @@ function Look() {
           setMirroring(previous !== paper.theme && canAnimate());
         }} />
         <i aria-hidden>
-          {(option === "system" ? ["light", "dark"] : [option]).map(theme => <MiniTimeline key={theme} theme={theme} />)}
+          <span className="appearance-sample">
+            {(option === "system" ? ["light", "dark"] : [option]).map(theme => <MiniTimeline key={theme} theme={theme} />)}
+          </span>
           {chosen.appearance === option && mirroring && <span className="appearance-mirror" onAnimationEnd={event => {
             if (event.target === event.currentTarget) setMirroring(false);
           }}>
@@ -90,15 +92,17 @@ function Look() {
   </div>;
 }
 
-/** The timeline in small: sidebar, date, the day's activity, and two segments. Change it when the timeline changes. */
+/** Crop to the timeline itself. Keep the same 8-point margins in both halves of Follow system. */
+const activityTicks = [3, 5, 6, 4, 2, 0, 0, 2, 4, 3, 0, 0, 0, 3, 5, 4, 6, 3, 4, 2, 0, 0, 2, 5, 4, 2];
 const MiniTimeline = ({ theme }: { theme: string }) => <svg className="mini-timeline" data-theme={theme} viewBox="0 0 68 44" width="68" height="44">
-  <rect className="mini-paper" width="68" height="44" /><rect className="mini-sidebar" width="13" height="44" />
-  <rect className="mini-ink" x="20" y="6" width="15" height="3" rx="1" />
-  <path className="mini-accent" d="M20 17v-3m2 3v-5m2 5v-4m2 4v-2M35 17v-2m2 2v-3M47 17v-3m2 3v-5m2 5v-4m2 4v-3m2 3v-4m2 4v-2" />
-  {[[22, 28], [32, 22]].map(([y, width]) => <g key={y}>
-    <rect className="mini-faint" x="20" y={y} width="5" height="1.5" rx=".5" />
-    <rect className="mini-title" x="30" y={y} width={width} height="2" rx=".5" />
-    <rect className="mini-faint" x="30" y={y + 4} width={width - 8} height="1.5" rx=".5" />
+  <rect className="mini-paper" width="68" height="44" />
+  <rect className="mini-ink" x="8" y="8" width="20" height="3" rx="1.5" />
+  {activityTicks.map((height, i) => height > 0 &&
+    <rect key={i} className="mini-accent" x={8 + i * 2} y={17 - height / 2} width="1" height={height} />)}
+  {[[23, 40], [31, 31]].map(([y, width]) => <g key={y}>
+    <rect className="mini-time" x="8" y={y} width="8" height="1.5" rx=".75" />
+    <rect className="mini-title" x="20" y={y} width={width} height="2" rx="1" />
+    <rect className="mini-faint" x="20" y={y + 3.5} width={width - 8} height="1.5" rx=".75" />
   </g>)}
 </svg>;
 

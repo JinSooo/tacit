@@ -45,6 +45,24 @@ final class ComputerTimelineTests: XCTestCase {
   private static func nowString() -> String { Date().formatted(.iso8601) }
 
   #if canImport(UIKit)
+  @MainActor func testTimelineClocksMoveAboveTheSourceWhenDynamicTypeNeedsMoreSpace() {
+    let start = Date(timeIntervalSinceReferenceDate: 46_800)
+    func size(_ type: DynamicTypeSize, width: CGFloat) -> CGSize {
+      let row = TimelineByline(start: start, end: start.addingTimeInterval(900), draft: true) {
+        SwiftUI.Text("Mac · Windows")
+      }.environment(\.dynamicTypeSize, type)
+      let host = UIHostingController(rootView: row)
+      return host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude))
+    }
+    let regular = size(.large, width: 360)
+    let narrow = size(.large, width: 160)
+    let accessible = size(.accessibility3, width: 280)
+    XCTAssertGreaterThan(narrow.height, regular.height)
+    XCTAssertLessThanOrEqual(narrow.width, 160)
+    XCTAssertGreaterThan(accessible.height, narrow.height)
+    XCTAssertLessThanOrEqual(accessible.width, 280)
+  }
+
   @MainActor func testSharedOnlyDayAndSearchStartBeforeTheyHaveAnyRows() async throws {
     let (vault, _) = try vault()
     let now = Date()

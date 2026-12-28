@@ -61,6 +61,9 @@ internal val readingTextStyle = body.copy(lineHeight = 28.sp)
 internal val dayTitleStyle = title.copy(fontWeight = FontWeight.SemiBold, fontSize = 32.sp, lineHeight = 40.sp, fontFeatureSettings = "tnum")
 internal val dayOverviewStyle = title.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, lineHeight = 30.sp)
 internal val clockStyle = caption.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "lnum, tnum")
+internal val timelineClockStyle = clockStyle.copy(
+    fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, lineBreak = LineBreak.Heading,
+)
 
 /** An opaque word mark survives playback while leaving spelling links and glyph offsets intact. */
 internal val TacitPalette.searchMark: SpanStyle get() =

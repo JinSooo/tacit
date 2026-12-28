@@ -49,14 +49,14 @@ enum Enso {
         [40, 75, 40, 78, 40, 80],
       ]
     case .status:
-      // 菜单栏需为暂停、告警与三行写入标记留空。
+      // 上弧加厚以容纳声纹，内圈仍给暂停、告警与三行写入标记留空。
       return [
         [41, 81],
         [41, 89, 33, 90, 24, 82], [14, 73, 10, 62, 10, 49],
         [10, 27, 28, 10, 51, 10], [73, 10, 90, 27, 90, 49],
         [90, 70, 73, 89, 55, 89], [52, 89, 51, 83, 56, 80],
-        [69, 73, 77, 64, 77, 49], [77, 34, 65, 23, 50, 23],
-        [35, 23, 24, 34, 24, 49], [24, 66, 41, 70, 41, 81],
+        [68, 73, 75, 64, 75, 51], [75, 37, 64, 28, 50, 28],
+        [36, 28, 26, 38, 26, 51], [26, 66, 41, 70, 41, 81],
       ]
     }
   }
@@ -73,15 +73,6 @@ enum Enso {
     }
     if closed { p.closeSubpath() }
     return p
-  }
-
-  /// 底板与菜单栏使用同一比例尺，AppKit 的 y 向上。
-  static func fit(in rect: CGRect, fraction: CGFloat, style: Style = .standard) -> (path: NSBezierPath, center: CGPoint) {
-    let scale = min(rect.width, rect.height) * fraction / 80
-    var transform = CGAffineTransform(a: scale, b: 0, c: 0, d: -scale,
-                                      tx: rect.midX - 50 * scale, ty: rect.midY + 49.5 * scale)
-    let scaled = path(style).copy(using: &transform)!
-    return (NSBezierPath(cgPath: scaled), CGPoint(x: rect.midX, y: rect.midY))
   }
 
   static func svgPath(_ style: Style = .standard) -> String {
@@ -134,16 +125,34 @@ enum AppIconArt {
 
   /// Keep the rhythm visible below 32 px. More, thinner marks merge into a
   /// single dash when the system reduces the icon to a toolbar or favicon.
-  static func etching(compact: Bool) -> (width: CGFloat, bars: [(CGPoint, CGPoint)]) {
-    let lengths: [CGFloat] = compact ? [2.45, 9.4, 4.15] : [1.23, 5.1, 9.25, 4.1, 0.95]
-    let radius: CGFloat = compact ? 29.75 : 30.55
-    let spread: CGFloat = compact ? 0.62 : 1.036
+  static func etching(_ style: Enso.Style) -> (width: CGFloat, bars: [(CGPoint, CGPoint)]) {
+    let lengths: [CGFloat], radius: CGFloat, spread: CGFloat, width: CGFloat
+    switch style {
+    case .standard: (lengths, radius, spread, width) = ([1.23, 5.1, 9.25, 4.1, 0.95], 30.55, 1.036, 3.28)
+    case .compact: (lengths, radius, spread, width) = ([2.45, 9.4, 4.15], 29.75, 0.62, 4.4)
+    case .status: (lengths, radius, spread, width) = ([2, 6, 3], 31.5, 0.7, 6)
+    }
+    // Center the cuts between pixel edges in the 18 px status template.
+    let angle: CGFloat = style == .status ? -2.02 : -2.07
     let bars = lengths.enumerated().map { i, length in
-      let a = -2.07 + spread * (CGFloat(i) / CGFloat(lengths.count - 1) - 0.5)
+      let a = angle + spread * (CGFloat(i) / CGFloat(lengths.count - 1) - 0.5)
       func at(_ r: CGFloat) -> CGPoint { CGPoint(x: 50 + r * cos(a), y: 50 + r * sin(a)) }
       return (at(radius - length / 2), at(radius + length / 2))
     }
-    return (compact ? 4.4 : 3.28, bars)
+    return (width, bars)
+  }
+
+  /// A tintable silhouette. Use even-odd fill so the waveform stays transparent on any surface.
+  static func inkPath(_ style: Enso.Style) -> CGPath {
+    let marks = etching(style)
+    let bars = CGMutablePath()
+    for (a, b) in marks.bars {
+      bars.move(to: a)
+      bars.addLine(to: b)
+    }
+    let ring = Enso.path(style).mutableCopy()!
+    ring.addPath(bars.copy(strokingWithWidth: marks.width, lineCap: .round, lineJoin: .round, miterLimit: 1))
+    return ring
   }
 
   static func image(size: CGFloat) -> NSImage {
@@ -258,7 +267,7 @@ enum AppIconArt {
   }
 
   private static func drawEtching(in ctx: CGContext, compact: Bool) {
-    let marks = etching(compact: compact)
+    let marks = etching(compact ? .compact : .standard)
     ctx.setLineWidth(marks.width)
     ctx.setLineCap(.round)
     ctx.setStrokeColor(NSColor.white.cgColor)
@@ -290,12 +299,20 @@ enum AppIconArt {
   }
 }
 
-/// 菜单栏与通知的单色模板图：正常是圆相；暂停在圈里加两道竖线，缺权限加一个感叹号。
+/// 菜单栏、托盘和通知使用同一个镂空声环，状态标记只占内圈。
 enum StatusIconArt {
   enum State { case recording, paused, warning }
 
-  /// 菜单栏的笔画比应用图标重一档，收笔不收成尖，18pt 下也不糊。
-  static let style = Enso.Style.status
+  private static let outline = AppIconArt.inkPath(.status)
+
+  private static func ring(in rect: CGRect) -> NSBezierPath {
+    let scale = min(rect.width, rect.height) / 80
+    var transform = CGAffineTransform(a: scale, b: 0, c: 0, d: -scale,
+                                      tx: rect.midX - 50 * scale, ty: rect.midY + 49.5 * scale)
+    let path = NSBezierPath(cgPath: outline.copy(using: &transform)!)
+    path.windingRule = .evenOdd
+    return path
+  }
 
   static func image(_ state: State, size: CGFloat = 18) -> NSImage {
     let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
@@ -310,12 +327,12 @@ enum StatusIconArt {
     let ring = menuRing
     let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
       NSColor.black.setFill()
-      ring.path.fill()
+      ring.fill()
       NSColor.black.withAlphaComponent(opacity).setStroke()
       for (index, width) in [CGFloat(4.65), 5.15, 3.24].enumerated() {
         let t = min(1, lines - CGFloat(index))
         guard t > 0 else { break }
-        let p = CGPoint(x: ring.center.x - 2.35, y: ring.center.y + CGFloat(1 - index) * 2.38)
+        let p = CGPoint(x: 9 - 2.35, y: 9 + CGFloat(1 - index) * 2.38)
         let line = NSBezierPath()
         line.lineWidth = 1.38
         line.lineCapStyle = .round
@@ -329,15 +346,12 @@ enum StatusIconArt {
     return image
   }
 
-  private static let menuRing = Enso.fit(in: CGRect(x: 0.9, y: 0.9, width: 16.2, height: 16.2),
-                                         fraction: 1, style: style)
+  private static let menuRing = ring(in: CGRect(x: 0.9, y: 0.9, width: 16.2, height: 16.2))
 
-  static func draw(_ state: State, in rect: CGRect, radiusRatio: CGFloat = 0.27) {
-    _ = radiusRatio
+  static func draw(_ state: State, in rect: CGRect) {
     NSColor.black.setFill()
-    let ring = Enso.fit(in: rect, fraction: 1, style: style)
-    ring.path.fill()
-    let s = rect.width, c = ring.center
+    ring(in: rect).fill()
+    let s = rect.width, c = CGPoint(x: rect.midX, y: rect.midY)
     switch state {
     case .recording:
       break

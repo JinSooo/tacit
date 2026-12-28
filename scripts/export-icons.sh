@@ -22,6 +22,7 @@ fi
 if [ "${1:-}" = --check ]; then
   diff -r "$ROOT/assets/icons/generated" "$OUT/assets/icons/generated"
   cmp "$ROOT/windows/src/assets/tacit.svg" "$OUT/windows/src/assets/tacit.svg"
+  cmp "$ROOT/windows/src/assets/tacit-etch.json" "$OUT/windows/src/assets/tacit-etch.json"
   diff -r "$ROOT/windows/src-tauri/icons" "$OUT/windows/src-tauri/icons"
   diff -r "$ROOT/web/public/icons" "$OUT/web/public/icons"
   diff -r "$ROOT/collector/Resources/AppIcon.icon" "$OUT/collector/Resources/AppIcon.icon"
