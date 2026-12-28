@@ -70,11 +70,13 @@ export function Sidebar({ route, go, projects, lang, settings, projectMenu, foot
       {projects.length > 0 && <div className="project-group">
         <button type="button" className="nav-row sidebar-group" aria-expanded={open} onClick={() => setOpen(!open)}>
           <span>{t.projects}</span><CaretRightIcon size={12} className={open ? "down" : ""} aria-hidden />
+          {projects.length > 1 && <i className="paper-stack" aria-hidden />}
         </button>
         {open && <>
           {recent.map(projectRow)}
           {older.length > 0 && <button type="button" className="nav-row sidebar-earlier" aria-expanded={earlierOpen} onClick={() => setEarlierOpen(!earlierExpanded)}>
             <CaretRightIcon size={16} className={earlierOpen ? "down" : ""} aria-hidden /><span>{t.earlier}</span>
+            {older.length > 1 && <i className="paper-stack" aria-hidden />}
           </button>}
           {earlierOpen && older.map(projectRow)}
         </>}

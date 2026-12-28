@@ -6,7 +6,7 @@ import { api, native } from "../api";
 import { setInstallationAppearance } from "../appearance";
 import { confirmCutWithdrawal } from "../segment-delete/withdrawal";
 import type { StatusSnapshot } from "../backendTypes";
-import { CaptureMenu } from "../CaptureFooter";
+import { CaptureMark, CaptureMenu, useCaptureActionFocus } from "../CaptureFooter";
 import { pairingExpired } from "../captureStatus";
 import { formatDayHeader, localDay, toDayKey } from "../dates";
 import { detectLang, formatTime, type Lang } from "../i18n";
@@ -112,6 +112,7 @@ export function PanelContent({ lang, status, data, pause, open, canDelete, pause
   const common = words(lang), t = panelWords(lang);
   const expired = pairingExpired(status?.remote);
   const capture = capturePresentation(status, lang);
+  const action = useCaptureActionFocus();
   const current = data.day ? latestActivity(data.day, data.timeline, lang) : undefined;
   // Windows has no desktop widget; the panel carries its date and today's overview (once written at night).
   const overview = data.timeline && overviewText(data.timeline.overview, data.timeline.overviewLines, lang);
@@ -119,7 +120,7 @@ export function PanelContent({ lang, status, data, pause, open, canDelete, pause
   const spans = unionRanges(activitySpans(data.hour ?? [], data.now), [data.now - hour, data.now]);
   const rows = recentActivity(data.recent ?? [], current, lang);
   const empty = data.timeline !== undefined && !current && !failed && !data.currentError;
-  const hasPause = capture && ["recording", "listening"].includes(capture.kind);
+  const hasPause = capture?.kind === "recording" || capture?.kind === "listening";
   const seconds = Math.floor(activeDuration(spans, data.now) / 1_000);
   const amount = seconds === 3_600 ? 1 : seconds >= 60 ? Math.floor(seconds / 60) : seconds;
   const unit = seconds === 3_600 ? t.hours : seconds >= 60 ? t.minutes : t.seconds;
@@ -128,18 +129,18 @@ export function PanelContent({ lang, status, data, pause, open, canDelete, pause
   return <>
     {capture && <header className="panel-status" data-state={capture.kind}>
       <div className="panel-state">
-        {capture.kind === "listening"
-          ? <ListeningMark />
-          : <i className="panel-dot" aria-hidden />}
+        <CaptureMark recording={hasPause} paused={capture.kind === "paused"} attention={capture.attention}>
+          {capture.kind === "listening" && <ListeningMark />}
+        </CaptureMark>
         <div className="panel-status-text">
-          <strong>{capture.title}</strong>
+          <strong aria-live="polite" aria-atomic="true">{capture.title}</strong>
           {capture.settled && data.reads > 0 ? <ReadsToday count={data.reads} scope={routeKey(status)} lang={lang} className="panel-reads" open={() => open({ page: "agentReads" })} />
             : capture.detail && <small className={capture.attention ? "attention" : undefined}>{capture.detail}</small>}
         </div>
       </div>
-      {capture.kind === "paused" && <button type="button" className="button" onClick={() => pause("resume")}>{common.resume}</button>}
+      {capture.kind === "paused" && <button ref={action} type="button" className="button" onClick={() => pause("resume")}>{common.resume}</button>}
       {micBlocked && <button type="button" className="button" onClick={openMicrophoneSettings}>{t.grantPermission}</button>}
-      {hasPause && <CaptureMenu snapshot={status} pause={pause} lang={lang} label={t.pause} className="button panel-pause"
+      {hasPause && <CaptureMenu ref={action} snapshot={status} pause={pause} lang={lang} label={t.pause} className="button panel-pause"
         icon={<>{t.pause}<CaretDownIcon size={10} aria-hidden /></>}
         deleteRecent={canDelete ? () => open({ page: "recentDeletion", generation: status?.remote?.generation ?? 0 }) : undefined} />}
     </header>}
@@ -159,7 +160,8 @@ export function PanelContent({ lang, status, data, pause, open, canDelete, pause
         <h2>{formatDayHeader(localDay(data.day), lang)}</h2>
         {overview && <p>{overview}</p>}
       </div>}
-      <button type="button" className="panel-current" aria-label={current ? undefined : t.now} onClick={() => open({ page: "timeline" })}>
+      <button type="button" className="panel-current" aria-label={current || empty || failed || data.currentError ? undefined : t.now}
+        onClick={() => open({ page: "timeline" })}>
         {data.currentError && <small title={data.currentError} data-prominent={!current}>{current ? t.currentStale : t.currentError}</small>}
         {failed && <small data-prominent={!current}>{t.failed}</small>}
         {current ? <>

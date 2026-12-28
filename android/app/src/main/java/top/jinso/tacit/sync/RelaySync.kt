@@ -1,7 +1,11 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.audio.AudioPoll
 import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
 import top.jinso.tacit.core.optionalString
+import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.data.SyncDestination
+import top.jinso.tacit.data.Vault
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -20,11 +24,13 @@ internal class RelayJournal(
     val disabled get() = data.optBoolean("relayDisabled")
 
     data class Delivery(val nonce: String, val box: String, val op: String, val ids: List<String>, val guarded: Set<String>,
-        val atomicPending: Boolean = false)
+        val atomicPending: Boolean = false, val cursor: Long? = null, val legacyAudioPoll: Boolean = false)
 
     private fun delivery(nonce: String, entry: JSONObject) =
         Delivery(nonce, entry.getString("box"), entry.getString("op"), entry.getJSONArray("ids").strings(),
-            entry.optJSONArray("guarded")?.strings()?.toSet().orEmpty(), entry.optBoolean("atomicPending"))
+            entry.optJSONArray("guarded")?.strings()?.toSet().orEmpty(), entry.optBoolean("atomicPending"),
+            entry.optLong("cursor").takeUnless { entry.isNull("cursor") },
+            entry.optString("op") == "audio.sync" && !entry.optBoolean("pinsAudio"))
 
     fun deliveries(): List<Delivery> = entries.keys().asSequence().map { delivery(it, entries.getJSONObject(it)) }.toList()
 
@@ -99,6 +105,7 @@ internal class RelayJournal(
         entries.put(request.nonce, JSONObject().put("box", box).put("op", op).put("ids", JSONArray(ids))
             .put("guarded", guarded.takeIf { it.isNotEmpty() }?.let { JSONArray(it) })
             .put("cursor", cursor).put("bodyHash", bodyHash)
+            .put("pinsAudio", true.takeIf { op == "audio.sync" })
             .put("at", now()).put("atomicPending", true.takeIf { atomic })
             .put("wire", if (atomic) null else request.json.toString(Charsets.UTF_8)))
         save()
@@ -127,7 +134,50 @@ internal class RelayJournal(
         val entry = entries.getJSONObject(nonce)
         entry.remove("wire")
         entry.put("reply", reply)
+        if (entry.optString("op") in setOf("sync", "audio.sync")) entry.put("audioChecked", true)
         save()
+    }
+
+    /**
+     * Before 0.33 the phone could persist an authenticated reply and exit
+     * before applying it. Fence those originals before opening the first export
+     * or resuming a write. The normal sync path still owns erasure and ACKs.
+     */
+    fun recoverAudioHolds(vault: Vault, destination: SyncDestination) {
+        val box = data.optJSONObject("relay")?.optString("down")?.takeIf { it.isNotBlank() } ?: return
+        var changed = false
+        for (nonce in entries.keys().asSequence().toList()) {
+            val entry = entries.optJSONObject(nonce) ?: continue
+            if (entry.optBoolean("audioChecked") || entry.optBoolean("legacy") || entry.optString("box") != box ||
+                entry.optJSONArray("ids")?.length() != 0) continue
+            val reply = entry.optJSONObject("reply") ?: continue
+            if (runCatching { reply.integer("status") }.getOrNull() != 200L || reply.requiresMacUpdate()) continue
+            // Discard only a malformed cached read, never a pending write. A new
+            // poll can fetch the unacknowledged page. Storage failures must surface.
+            when (entry.optString("op")) {
+                "sync" -> {
+                    val page = runCatching {
+                        val cursor = if (entry.isNull("cursor")) 0L else entry.integer("cursor")
+                        readChangePage(reply.getJSONObject("body"), cursor)
+                    }.getOrNull()
+                    if (page == null) entries.remove(nonce)
+                    else vault.prepareAudioDeletions(destination, page.changes.filterIsInstance<RecordChange.Delete>())
+                }
+                "audio.sync" -> {
+                    val cleanup = runCatching {
+                        val request = ExplicitCleanup.parse(reply.getJSONObject("body"))
+                        request.cutoff?.toEpochMilli() to request.physicalRefs
+                    }.getOrNull()
+                    // A previous direct attempt may have succeeded before this GET was sent.
+                    if (cleanup == null) entries.remove(nonce)
+                    else vault.receiveExplicitAudio(destination.hub, cleanup.first, cleanup.second, now(), AudioPoll.LEGACY)
+                }
+                else -> continue
+            }
+            entry.put("audioChecked", true)
+            changed = true
+        }
+        if (changed) save()
     }
 
     fun request(box: String, op: String, cursor: Long?, bodyHash: String? = null): String? {
@@ -282,6 +332,14 @@ internal class RelayExchange(
                 journal.remove(nonce)
             }
         } else {
+            // A mailbox DELETE can fail after complete() has persisted this authenticated
+            // reply. Bind the phone cutoff and protect withdrawn uploads before either step.
+            if (status == 200L && (delivery.op == "audio.sync" || delivery.op == "sync")) {
+                val body = message.getJSONObject("body")
+                if (delivery.op == "audio.sync" || body.optJSONArray("changes")?.length()?.let { it > 0 } == true) {
+                    applyReceipt(delivery, body)
+                }
+            }
             // Store vocabulary in its own cache, never with the replayable relay reply.
             if (delivery.op == "conversations" && status == 200L) {
                 val body = message.getJSONObject("body")

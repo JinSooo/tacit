@@ -11,7 +11,7 @@ python3 "$base/scripts/test-verify-device.py"
 # The app's icons are copies of the shared export; a stale copy made the HyperOS ring touch the tile edge (2026-11-23).
 generated="$base/../assets/icons/generated/android/res"
 (cd "$generated" && find . -type f) | while read -r file; do
-    cmp -s "$generated/$file" "$base/app/src/main/res/$file" || { echo "Android 图标与 assets/icons/generated 不一致: $file（运行 scripts/export-icons.sh 后复制）" >&2; exit 1; }
+    cmp -s "$generated/$file" "$base/app/src/main/res/$file" || { echo "Android 图标与 assets/icons/generated 不一致: $file（运行 scripts/export-icons.sh 即可同步）" >&2; exit 1; }
 done
 python3 "$base/scripts/generate-summary-contract.py" --check
 python3 "$base/scripts/generate-ask-contract.py" --check

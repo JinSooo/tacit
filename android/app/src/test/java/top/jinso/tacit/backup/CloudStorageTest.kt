@@ -51,6 +51,8 @@ class CloudStorageTest {
         val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         val requests = AtomicInteger()
         val audioHeads = AtomicInteger()
+        val indexWrites = AtomicInteger()
+        val b2Rechecks = AtomicInteger()
         val data = ConcurrentHashMap<String, ByteArray>()
         val worker = thread(isDaemon = true) {
             while (!server.isClosed) {
@@ -77,6 +79,8 @@ class CloudStorageTest {
                         path.startsWith("/dav/files/") -> auth == basic
                         else -> false
                     }
+                    if (method == "HEAD" && path.startsWith("/b2-sample/") && path.endsWith("-index"))
+                        b2Rechecks.incrementAndGet()
                     val old = data[path]
                     val tag = old?.let { "\"" + sha256(it).hexText() + "\"" }
                     fun respond(status: Int, body: ByteArray = byteArrayOf()) {
@@ -100,6 +104,7 @@ class CloudStorageTest {
                             if ((!path.startsWith("/b2-sample/") && headers["if-match"] != tag) ||
                                 (headers["if-none-match"] == "*" && old != null)) respond(412)
                             else {
+                                if (path.endsWith("-index")) indexWrites.incrementAndGet()
                                 data[path] = bytes
                                 respond(if (old == null) 201 else 204)
                             }
@@ -137,6 +142,43 @@ class CloudStorageTest {
                 PhoneBackup(remote, key).use { client ->
                     assertEquals(first, client.points().last())
                     assertArrayEquals(text, client.restoreText(tmp.root, first, { "clean.zero" }) { it.readBytes() })
+                }
+                if (account === b2) {
+                    // Reducing the history is also an index publication, but it
+                    // must never acquire a new restore point's rollback receipt.
+                    PhoneBackup(remote, key).use { client ->
+                        val plan = client.preview(1, epoch, 60)
+                        val previous = b2Rechecks.get()
+                        val before = indexWrites.get()
+                        val failure = assertThrows(CloudFailure::class.java) {
+                            client.cleanup(plan, epoch, 60) {
+                                cloudCheck(b2Rechecks.get() == previous, CloudIssue.CHANGED)
+                            }
+                        }
+                        assertEquals(CloudIssue.CHANGED, failure.issue)
+                        assertEquals(previous + 1, b2Rechecks.get())
+                        assertEquals(before, indexWrites.get())
+                        assertEquals(2, client.points().size)
+                    }
+                    // The first conditional write is rejected. A deletion during the following
+                    // HEAD must suppress the second PUT, even if a later rollback would succeed.
+                    for (secret in listOf(key, newPhoneBackupKey())) {
+                        val previous = b2Rechecks.get()
+                        val before = indexWrites.get()
+                        PhoneBackup(remote, secret).use { client ->
+                            val failure = assertThrows(CloudFailure::class.java) {
+                                client.save(PhoneScope(false, true), epoch, { it.write(text) },
+                                    { listOf(PhoneClip(70) { ByteArray(1202) }) }, {
+                                        cloudCheck(b2Rechecks.get() == previous, CloudIssue.CHANGED)
+                                    }, 70)
+                            }
+                            assertEquals(CloudIssue.CHANGED, failure.issue)
+                            assertEquals(before, indexWrites.get())
+                            assertEquals(previous + 1, b2Rechecks.get())
+                            if (secret == key) assertEquals(2, client.points().size)
+                            else assertEquals(CloudIssue.MISSING, assertThrows(CloudFailure::class.java) { client.points() }.issue)
+                        }
+                    }
                 }
                 val name = "tacit-phone-v1-" + "a".repeat(32) + "-point-" + "b".repeat(64)
                 remote.put(name, text)

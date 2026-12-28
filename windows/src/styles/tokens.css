@@ -1,4 +1,4 @@
-/* Warm paper, charcoal and blue-grey ink. Older explicit accent choices still apply. */
+/* Porcelain and graphite. Older explicit accent choices still apply. */
 
 /* Only digits and Latin letters: the first font of a Chinese serif line must not take over its punctuation. */
 @font-face {
@@ -7,32 +7,49 @@
   unicode-range: U+0020-007E, U+00A0-00B6, U+00B8-024F;
 }
 
+:root {
+  --paper-day: #fafafa;
+  --paper-night: #111114;
+  --sidebar-day: #f0f0f2;
+  --sidebar-night: #1d1d21;
+  --sidebar-native-day: rgb(240 240 242 / .84);
+  --sidebar-native-night: rgb(29 29 33 / .92);
+  --line-day: #e1e1e5;
+  --line-night: #323237;
+  --nav-selection-day: #e6e6ea;
+  --nav-selection-night: #303036;
+  --ink-day: #121215;
+  --ink-night: #f5f5f6;
+  --muted-day: #616169;
+  --muted-night: #acacb5;
+}
+
 /* The two appearance previews use the same palettes, including saved accent choices. */
 :root, .mini-timeline[data-theme="light"] {
-  --accent: var(--accent-light, #415a68);
+  --accent: var(--accent-light, #b8350b);
   --on-accent: #fff;
-  --attention: #9d2933;
-  --ink: #212629;
-  --reading-ink: #3d4143;
-  --muted: #615f59;
+  --attention: #b11b48;
+  --ink: var(--ink-day);
+  --reading-ink: #38383e;
+  --muted: var(--muted-day);
   /* Graphics and separators only, never text. */
-  --faint: #888680;
-  --line: #dfdcd3;
-  --paper: #faf7f0;
-  --raised: #fffefa;
-  --sidebar: #f0ede5;
-  --sidebar-native: rgb(240 237 229 / .84);
+  --faint: #888890;
+  --line: var(--line-day);
+  --paper: var(--paper-day);
+  --raised: #ffffff;
+  --sidebar: var(--sidebar-day);
+  --sidebar-native: var(--sidebar-native-day);
   /* Ink over whatever is underneath: hover and tracks, neutral buttons, pressed and selected. */
-  --fill: rgb(33 38 41 / .045);
-  --button: rgb(33 38 41 / .065);
-  --button-hover: rgb(33 38 41 / .10);
-  --selected: #e4eaeb;
-  --nav-selection: #e2ded5;
-  --search-mark: #f1dfb1;
-  --pressed: rgb(33 38 41 / .14);
+  --fill: rgb(18 18 21 / .045);
+  --button: rgb(18 18 21 / .065);
+  --button-hover: rgb(18 18 21 / .10);
+  --selected: #ffece3;
+  --nav-selection: var(--nav-selection-day);
+  --search-mark: #ffdaa8;
+  --pressed: rgb(18 18 21 / .14);
   --accent-fill: color-mix(in srgb, var(--accent) 12%, transparent);
   --card: var(--sidebar);
-  --shadow: 0 8px 28px rgb(33 38 41 / .12), 0 1px 3px rgb(33 38 41 / .08);
+  --shadow: 0 8px 28px rgb(18 18 21 / .12), 0 1px 3px rgb(18 18 21 / .08);
 }
 
 :root {
@@ -54,16 +71,17 @@
 
   --control: 8px;
   --group: 12px;
-  --floating: 14px;
+  --floating: 16px;
   --quick: 150ms;
   --standard: 260ms;
   --page: 320ms;
   --ease: cubic-bezier(.2, .7, .2, 1);
+  --settle: cubic-bezier(.2, 1.7, .4, 1);
 
   --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
   --sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   --serif: Cambria, Georgia, "Times New Roman", "Noto Serif SC", "Songti SC", SimSun, serif;
-  --numerals: "Tacit Serif Latin", var(--serif);
+  --numerals: var(--sans);
   color-scheme: light;
   font: var(--body)/1.5 var(--sans);
   background: var(--sidebar);
@@ -74,26 +92,26 @@
 }
 :root[data-theme="dark"], .mini-timeline[data-theme="dark"] {
   color-scheme: dark;
-  --accent: var(--accent-dark, #a4bac3);
-  --on-accent: #1b1a19;
-  --attention: #e58a8f;
-  --ink: #f0ece3;
-  --reading-ink: #d5d1c9;
-  --muted: #b3aea5;
-  --faint: #807d77;
-  --line: #403d38;
-  --paper: #1b1a19;
-  --raised: #2b2a28;
-  --sidebar: #252422;
-  --sidebar-native: rgb(37 36 34 / .86);
-  --fill: rgb(240 236 227 / .06);
-  --button: rgb(240 236 227 / .08);
-  --button-hover: rgb(240 236 227 / .12);
-  --selected: #303b40;
-  --nav-selection: #393733;
-  --search-mark: #624d2d;
-  --pressed: rgb(240 236 227 / .16);
-  --shadow: 0 8px 28px rgb(0 0 0 / .36), 0 0 0 1px rgb(240 236 227 / .04);
+  --accent: var(--accent-dark, #ff8c5d);
+  --on-accent: #111114;
+  --attention: #ff889f;
+  --ink: var(--ink-night);
+  --reading-ink: #d4d4da;
+  --muted: var(--muted-night);
+  --faint: #898992;
+  --line: var(--line-night);
+  --paper: var(--paper-night);
+  --raised: #242428;
+  --sidebar: var(--sidebar-night);
+  --sidebar-native: var(--sidebar-native-night);
+  --fill: rgb(245 245 246 / .06);
+  --button: rgb(245 245 246 / .08);
+  --button-hover: rgb(245 245 246 / .12);
+  --selected: #41271f;
+  --nav-selection: var(--nav-selection-night);
+  --search-mark: #66371e;
+  --pressed: rgb(245 245 246 / .16);
+  --shadow: 0 8px 28px rgb(0 0 0 / .36), 0 0 0 1px rgb(245 245 246 / .04);
 }
 :root[data-accent] { --selected: color-mix(in srgb, var(--accent) 13%, var(--paper)); }
 :root[data-accent="jade"] { --accent-light: #3b7468; --accent-dark: #7db8a9; }

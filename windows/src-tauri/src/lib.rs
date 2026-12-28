@@ -126,7 +126,7 @@ impl AppState {
         // Messages written before a language change are shown in the language chosen now.
         let local = |message: String| locale::localize_known(&message, lang);
         let remote = self.remote.snapshot().await;
-        let mut hub = if remote.binding_error.is_some() {
+        let hub = if remote.binding_error.is_some() {
             HubState::Failed {
                 message: lang
                     .pick(
@@ -155,7 +155,6 @@ impl AppState {
             }
             local_hub
         };
-        let _ = &mut hub;
         let mut agent_sessions: SourceRun = self.plugins.status("agent-sessions").await.into();
         let mut browser: SourceRun = self.plugins.status("browser").await.into();
         let ocr_language = tokio::task::spawn_blocking(screen_text::ocr_language)
@@ -287,22 +286,17 @@ pub(crate) async fn stop_services(app: &AppHandle) -> bool {
         return false;
     }
     state.ocr_models.shutdown();
-    // Audio close (8s) + capture stop (2s) + backend grace (5s) + process-tree kill (2s) must fit.
-    // The installer waits longer than this before it stops Tacit itself (windows/hooks.nsh).
-    let total_budget = std::time::Duration::from_secs(20);
+    // The recorder owns the current audio files. A Tokio timeout only detaches
+    // a blocking task, so exiting after it would truncate slow final writes.
+    // The installer can back out if we are still waiting for the audio thread.
+    let audio = Arc::clone(&state.audio);
+    let _ = tokio::task::spawn_blocking(move || audio.shutdown()).await;
+    let total_budget = std::time::Duration::from_secs(12);
     #[cfg(windows)]
     if let Some(thread) = state.capture_shared.wechat_thread.get() {
         thread.unpark();
     }
     let _ = tokio::time::timeout(total_budget, async {
-        // Close the conversation in progress and stop both tracks before anything else goes away.
-        // Writing the end of a long one to a slow disk takes seconds; cutting it short loses the last words.
-        let audio = Arc::clone(&state.audio);
-        let _ = tokio::time::timeout(
-            std::time::Duration::from_secs(8),
-            tokio::task::spawn_blocking(move || audio.shutdown()),
-        )
-        .await;
         let cap = state.capture_handle.lock().ok().and_then(|mut g| g.take());
         if let Some(mut cap) = cap {
             let _ = tokio::time::timeout(
@@ -413,29 +407,10 @@ pub(crate) fn language_changed(app: &AppHandle) {
     emit_status_changed(app);
 }
 
-/// Builds that rehearse the installer run next to an installed Tacit. Their folders are fixed when they are built,
-/// because the installer starts Tacit again without our environment. `e2e.env` there can set further variables.
 #[cfg(feature = "test-update-base")]
-pub fn isolate_test_build() {
-    let home = std::path::Path::new(env!("TACIT_E2E_HOME", "set TACIT_E2E_HOME to a throwaway folder"));
-    let local = home.join("AppData").join("Local");
-    for (name, dir) in [
-        ("RA_DATA_DIR", home.join("data")),
-        ("LOCALAPPDATA", local),
-        ("APPDATA", home.join("AppData").join("Roaming")),
-        ("USERPROFILE", home.to_path_buf()),
-        ("HOME", home.to_path_buf()),
-    ] {
-        let _ = std::fs::create_dir_all(&dir);
-        std::env::set_var(name, dir);
-    }
-    std::env::set_var("TACIT_NO_AUTOSTART", "1");
-    for line in std::fs::read_to_string(home.join("e2e.env")).unwrap_or_default().lines() {
-        if let Some((name, value)) = line.split_once('=') {
-            std::env::set_var(name.trim(), value.trim());
-        }
-    }
-}
+mod test_env;
+#[cfg(feature = "test-update-base")]
+pub use test_env::isolate_test_build;
 
 pub fn run() {
     let startup_args: Vec<_> = std::env::args().collect();
@@ -639,7 +614,7 @@ pub fn run() {
                     Err(()) => std::process::exit(0),
                 }
             };
-            updater::start(app.handle(), &paths.data_dir, &paths.runtime_dir);
+            updater::start(app.handle(), &paths.data_dir);
             let mut settings = load_collector_settings(&paths.data_dir);
 
             // Enable login autostart by default on first run unless disabled for isolated tests.

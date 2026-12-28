@@ -101,7 +101,7 @@ private fun CopySettingsDialog(labels: CopyLabels, onDismiss: () -> Unit, onAcce
 @Preview(name = "Pairing · Use computer settings", widthDp = 393, heightDp = 400, locale = "zh-rCN")
 @Composable
 internal fun PairingCopySettingsPreview() {
-    TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+    TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.ULTRAMARINE)) {
         CopySettingsDialog(CopyLabels(
             stringResource(R.string.copy_computer_settings_question), null,
             stringResource(R.string.copy_computer_settings_use), stringResource(R.string.copy_computer_settings_skip),
@@ -112,7 +112,7 @@ internal fun PairingCopySettingsPreview() {
 @Preview(name = "Settings · Use computer settings", widthDp = 393, locale = "zh-rCN")
 @Composable
 internal fun CopySettingsRowPreview() {
-    TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+    TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.ULTRAMARINE)) {
         Box(Modifier.background(tacitColors.paper).padding(16.dp)) {
             GroupCard {
                 CopySettingsRow(stringResource(R.string.copy_computer_settings), enabled = true, onClick = {})

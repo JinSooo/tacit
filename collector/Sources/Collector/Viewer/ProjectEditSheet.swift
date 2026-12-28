@@ -53,6 +53,9 @@ struct ProjectEditSheet: View {
       switch edit.kind {
       case .rename:
         TextField(L10n.projectName, text: $name).focused($nameFocused)
+          .textFieldStyle(.plain)
+          .padding(.horizontal, 12).padding(.vertical, 8)
+          .readingField(focused: nameFocused)
           .onSubmit { if validName { submit(trimmedName) } }
         if !validName { Text(L10n.keepProjectNameLength).foregroundStyle(Palette.muted) }
       case .merge:

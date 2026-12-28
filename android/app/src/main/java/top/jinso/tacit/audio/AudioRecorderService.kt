@@ -37,20 +37,22 @@ class AudioRecorderService : Service() {
     override fun attachBaseContext(newBase: Context) = super.attachBaseContext(AppLocale.wrapLegacy(newBase))
 
     private lateinit var runtime: AudioRuntime
-    @Volatile private var running = false
+    @Volatile private var runningToken: Long? = null
     private val recorderLock = Any()
     private var recorder: AudioRecord? = null
-    internal val microphoneHandoff = if (Build.VERSION.SDK_INT >= 34) MicrophoneHandoff(
-        stopRead = ::stopInput,
-        callerStillRecording = {
-            // An app can leave communication mode set after hanging up. Don't
-            // let a stale mode alone block daily recording indefinitely.
-            runCatching {
-                val audio = getSystemService(AudioManager::class.java)
-                audio.mode == AudioManager.MODE_IN_COMMUNICATION && audio.activeRecordingConfigurations.isNotEmpty()
-            }.getOrDefault(false)
-        },
-    ) else null
+    internal val microphoneHandoff by lazy {
+        if (Build.VERSION.SDK_INT < 34) null else MicrophoneHandoff(
+            stopRead = ::stopInput,
+            yielded = runtime.microphoneYielded,
+            callerStillRecording = {
+                // A stale communication mode alone must not prevent recording after hangup.
+                runCatching {
+                    val audio = getSystemService(AudioManager::class.java)
+                    audio.mode == AudioManager.MODE_IN_COMMUNICATION && audio.activeRecordingConfigurations.isNotEmpty()
+                }.getOrDefault(false)
+            },
+        )
+    }
     @Volatile private var stopRequested: CountDownLatch? = null
     // A queued update must not repost the notification after the capture thread removes it.
     private val notificationLock = Any()
@@ -95,7 +97,7 @@ class AudioRecorderService : Service() {
         runtime.app.captureState.microphoneChanged()
         if (!runtime.requested || token != runtime.generation) {
             if (!runtime.requested) stopSelf()
-            return if (running && runtime.requested) START_STICKY else START_NOT_STICKY
+            return if (runningToken != null && runtime.requested) START_STICKY else START_NOT_STICKY
         }
         val permission = microphoneGranted()
         if (!runtime.allowed() || !permission) {
@@ -104,20 +106,22 @@ class AudioRecorderService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (running) return START_STICKY
+        if (runningToken == token) return START_STICKY
         try {
-            notificationTitle = R.string.recording_notification_starting
+            retireNotificationOwner()
+            notificationTitle = runtime.startingMessage()
             val notification = recordingNotification(notificationTitle)
             if (Build.VERSION.SDK_INT >= 30) {
                 startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } else startForeground(NOTIFICATION_ID, notification)
             // The service may outlive its capture thread. Never reuse an already opened latch.
             val stop = CountDownLatch(1)
+            stopRequested?.countDown()
             stopRequested = stop
-            running = true
+            runningToken = token
             Thread({ capture(token, stop) }, "tacit-microphone").start()
         } catch (e: Exception) {
-            running = false
+            runningToken = null
             runtime.requested = false
             // A refused background restart is not the user's failure: opening Tacit resumes without a message.
             if (intent != null) runtime.report(R.string.recording_start_failed)
@@ -128,7 +132,7 @@ class AudioRecorderService : Service() {
 
     /** The OS restarted this sticky service after the process died; pick up again only if the user still wants it. */
     private fun resumeAfterRestart(): Long = synchronized(runtime.control) {
-        if (!runtime.app.prefs.audioCaptureWanted || !runtime.allowed() ||
+        if (runtime.clearingAudio || !runtime.app.prefs.audioCaptureWanted || !runtime.allowed() ||
             checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return -1
         if (!runtime.requested) { runtime.requested = true; runtime.newSession() }
         runtime.generation
@@ -138,10 +142,17 @@ class AudioRecorderService : Service() {
         updateNotification(force = true)
     }
 
+    // A call must update its notification before acknowledging capture. Drain any
+    // in-flight post before this service or its replacement reuses the same ID.
+    private fun retireNotificationOwner() = synchronized(notificationLock) { runningToken = null }
+
     private fun updateNotification(force: Boolean = false): Unit = synchronized(notificationLock) {
-        if (!running || !runtime.requested) return@synchronized
-        val title = if (runtime.storagePaused) R.string.recording_storage_paused
-            else recordingNotificationTitle(runtime.recording, runtime.silenced, runtime.playingOut)
+        if (runningToken != runtime.generation || !runtime.requested) return@synchronized
+        val title = when {
+            runtime.storagePaused -> R.string.recording_storage_paused
+            !runtime.recording -> runtime.startingMessage()
+            else -> recordingNotificationTitle(true, runtime.silenced, runtime.playingOut)
+        }
         if (force || title != notificationTitle) {
             getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, recordingNotification(title))
             notificationTitle = title
@@ -176,7 +187,7 @@ class AudioRecorderService : Service() {
     private fun microphoneGranted() =
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun captureWanted(token: Long) = running && runtime.requested && token == runtime.generation
+    private fun captureWanted(token: Long) = runningToken == token && runtime.requested && token == runtime.generation
 
     private fun capture(token: Long, stop: CountDownLatch) {
         fun wanted() = captureWanted(token) && runtime.allowed() && microphoneGranted()
@@ -218,16 +229,19 @@ class AudioRecorderService : Service() {
                 })
             }
         } finally {
-            running = false
             runtime.finishStoragePause(token)
-            synchronized(notificationLock) { stopForeground(STOP_FOREGROUND_REMOVE) }
-            synchronized(runtime.control) {
-                runtime.silenced = false
-                runtime.playingOut = false
-                runtime.processingProblem = null
-                if (token == runtime.generation) runtime.requested = false
-                runtime.recording = false
-                stopSelf()
+            runtime.microphoneStopped(token)
+            // Serialize service teardown with onStartCommand. An older worker
+            // cannot remove a new recorder's foreground notification.
+            mainExecutor.execute {
+                if (runningToken == token && stopRequested === stop) {
+                    runningToken = null
+                    stopRequested = null
+                    if (!runtime.requested) {
+                        synchronized(notificationLock) { stopForeground(STOP_FOREGROUND_REMOVE) }
+                        stopSelf()
+                    }
+                }
             }
             runtime.requestRelisten()
         }
@@ -302,7 +316,7 @@ class AudioRecorderService : Service() {
                     runtime.silenced = it
                     observed.started(it)
                 }
-                runtime.recording = true
+                runtime.microphoneStarted(token)
             }
             runtime.finishStoragePause(token)
             mainExecutor.execute {
@@ -355,7 +369,6 @@ class AudioRecorderService : Service() {
                 }
                 val now = System.currentTimeMillis()
                 when {
-                    segments.overlaps(runtime::isForgotten, now) -> segments.discard()
                     silence.drop(lastRevision) || CallTrial.receiving || wasPlaying || runtime.playingOut -> {
                         segments.interrupt()
                         if (runtime.silenced != silence.silenced) {
@@ -388,8 +401,7 @@ class AudioRecorderService : Service() {
                 observed.transition(RecordingObservation.STOPPED)
                 runtime.app.captureState.microphoneChanged()
                 when {
-                    !microphoneGranted() || !runtime.allowed() ||
-                        segments.overlaps(runtime::isForgotten, System.currentTimeMillis()) -> segments.discard()
+                    !microphoneGranted() || !runtime.allowed() -> segments.discard()
                     // Yield immediately to the caller. Do not query the media system during a handoff.
                     microphoneHandoff?.yieldDaily == true || silence.drop(lastRevision) ||
                         CallTrial.receiving || runtime.playingOut ||
@@ -418,7 +430,7 @@ class AudioRecorderService : Service() {
     }
 
     override fun onDestroy() {
-        running = false
+        retireNotificationOwner()
         runtime.stopMicrophone = null
         stopCaptureInput()
         if (Build.VERSION.SDK_INT >= 34) CallTrial.unbind()

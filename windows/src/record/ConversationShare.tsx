@@ -70,13 +70,14 @@ export function ConversationShare({ id, detail, lang, origins, close }: {
     }
   }
 
-  return <ConfirmDialog title={t.sharePreview} close={close}>
-    {content === null ? <p role="alert">{t.shareChanged}</p> : content ? <>
-      {content.full && <Segmented label={t.shareContent} value={mode} change={setMode} options={[
-        { value: "brief", label: content.summary ? t.summaryOnly : t.firstParagraph }, { value: "full", label: t.fullConversation },
-      ]} />}
-      <p className="conversation-share-preview">{content[mode]}</p>
-    </> : <Loading lang={lang} label={t.readingRecords} />}
+  const scope = content?.full && <Segmented label={t.shareContent} value={mode} change={setMode} options={[
+    { value: "brief", label: content.summary ? t.summaryOnly : t.firstParagraph }, { value: "full", label: t.fullConversation },
+  ]} />;
+  return <ConfirmDialog title={t.sharePreview} titleAction={scope} close={close}>
+    {content === null ? <p role="alert">{t.shareChanged}</p> : content ?
+      <p key={mode} className="conversation-share-preview" data-switchable={!!content.full}
+        tabIndex={0} aria-label={t.sharePreview}>{content[mode]}</p> :
+      <Loading lang={lang} label={t.readingRecords} />}
     {content && shareFailed && <p className="attention" role="alert">{t.shareUnavailable}</p>}
     <div className="dialog-actions">
       <button className="button" onClick={close}>{t.cancel}</button>

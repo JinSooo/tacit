@@ -18,6 +18,7 @@
       "nsis": {
         "installMode": "currentUser",
         "installerIcon": "icons/icon.ico",
+        "sidebarImage": "icons/welcome.bmp",
         "compression": "lzma",
         "languages": ["SimpChinese", "English"],
         "displayLanguageSelector": false,

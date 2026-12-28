@@ -64,4 +64,29 @@
   <symbol id="check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
     <path d="m5 12.5 4.5 4.5L19 7.5"/>
   </symbol>
+  <!-- 记录范围的插图。宽画幅与小号来源图标分开绘制。 -->
+  <symbol id="plate-voice" viewBox="0 0 88 64" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="31" cy="31" r="26" fill="currentColor" fill-opacity=".08" stroke="none"/>
+    <path d="M1 33h10m48 0h11M15 28v10m5-18v26m5-34v42m5-33v24m5-19v14m5-22v30m5-39v48m5-34v20m5-16v12"/>
+    <path d="M62 15a25 25 0 0 1 0 36m5-41a32 32 0 0 1 0 46" stroke-width="1"/>
+  </symbol>
+  <symbol id="plate-ai" viewBox="0 0 88 64" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="32" cy="32" r="26" fill="currentColor" fill-opacity=".08" stroke="none"/>
+    <path d="M33 4Q35 30 61 32Q35 34 33 60Q31 34 5 32Q31 30 33 4Z"/>
+    <path d="m17 16 5 5m-5 27 5-5m22 0 5 5m-5-27 5-5M62 5q1 10 11 11-10 1-11 11-1-10-11-11 10-1 11-11Z" stroke-width="1.4"/>
+    <path d="M65 40v11m-5-5.5h10"/>
+  </symbol>
+  <symbol id="plate-chat" viewBox="0 0 88 64" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="32" cy="32" r="26" fill="currentColor" fill-opacity=".08" stroke="none"/>
+    <path d="M28 9C13 9 3 17 3 28c0 7 4 12 11 16l-3 10 13-7h4c15 0 26-8 26-19S43 9 28 9Z"/>
+    <path d="M43 47c4 4 9 5 16 5l10 6-2-9c6-3 9-8 9-13 0-8-7-14-18-16" stroke-width="1.4"/>
+    <path d="M16 24h24M16 32h15"/>
+  </symbol>
+  <symbol id="plate-screen" viewBox="0 0 88 64" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="32" cy="32" r="26" fill="currentColor" fill-opacity=".08" stroke="none"/>
+    <path d="M59 18v-4q0-4-4-4H7q-4 0-4 4v27q0 4 4 4h35M3 20h43M31 46v9m-13 0h24"/>
+    <path d="M10 15h.4m4 0h.4m4 0h.4"/>
+    <circle cx="61" cy="38" r="17"/>
+    <path d="M44 38h34M61 21c-10 8-10 26 0 34 10-8 10-26 0-34ZM48 28q13 6 26 0M48 48q13-6 26 0" stroke-width="1.1"/>
+  </symbol>
 </svg>

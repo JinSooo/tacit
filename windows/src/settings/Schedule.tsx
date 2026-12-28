@@ -1,3 +1,4 @@
+import { TimerIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { api } from "../api";
 import { Loading } from "../ui/States";
@@ -6,7 +7,7 @@ import type { GeneralSettings, ModelUsage, TimelineSettings } from "../settingsT
 import { useResource } from "../useResource";
 import { settingsWords } from "../words";
 import { LinkRow, Row, Section, Select, SettingsError } from "./controls";
-import { DirectNotice } from "./Models";
+import { ManagementNotice } from "./Models";
 import { modelWords } from "./ModelWords";
 import { useSettings } from "./pages";
 
@@ -17,7 +18,7 @@ export function ScheduleLink({ usage }: { usage?: ModelUsage }) {
   const today = usage?.today_tokens ?? 0;
   const value = today <= 0 ? undefined : lang === "zh"
     ? `今天已用 ${today < 10_000 ? count(today, lang) : units(today) + " 万"} token` : `${count(today, lang)} tokens today`;
-  return <LinkRow title={modelWords(lang).schedule} value={value} open={() => open({ page: "schedule" })} />;
+  return <LinkRow icon={<TimerIcon size={19} />} title={modelWords(lang).schedule} value={value} open={() => open({ page: "schedule" })} />;
 }
 
 export function Schedule() {
@@ -31,14 +32,18 @@ export function Schedule() {
   const resource = useResource(`schedule:${generation}`, api.generalSettings, 30_000, ready && canManage, revision);
   const data = patch?.generation === generation && patch.base === resource.data ? patch.saved : resource.data;
   if (!ready) return <SettingsError lang={lang} message={t.unavailable} />;
-  if (!canManage) return <Section><DirectNotice /></Section>;
+  if (!canManage) return <Section><ManagementNotice /></Section>;
   if (!data) return resource.error ? <SettingsError lang={lang} /> : <Loading lang={lang} />;
   const savedLimit = data.daily_token_limit === null ? null : String(data.daily_token_limit / 10_000);
   const input = limit?.generation === generation ? limit.value : savedLimit;
   const usage = data.model_usage;
+  const usageValue = (n: number) => lang === "zh" && n >= 10_000 ? `${units(n)} 万` : count(n, lang);
   const summary = usage.days_with_usage > 0 && usage.average_daily_tokens != null && usage.average_daily_timeline_tokens != null
-    ? l(`最近 7 天平均每天约 ${units(usage.average_daily_tokens)} 万 token，其中时间线约 ${units(usage.average_daily_timeline_tokens)} 万；今天已用 ${units(usage.today_tokens)} 万`,
-        `7-day average: ${count(usage.average_daily_tokens, lang)} tokens per day, including ${count(usage.average_daily_timeline_tokens, lang)} for the timeline. Today: ${count(usage.today_tokens, lang)} tokens.`)
+    ? <dl className="token-usage">
+        <div><dt>{l("今天已用", "Today")}</dt><dd>{usageValue(usage.today_tokens)} {l("token", "tokens")}</dd></div>
+        <div><dt>{l("近 7 天日均", "7-day average")}</dt><dd>{usageValue(usage.average_daily_tokens)} {l("token", "tokens")}</dd></div>
+        <div><dt>{l("其中时间线日均", "Timeline, daily avg.")}</dt><dd>{usageValue(usage.average_daily_timeline_tokens)} {l("token", "tokens")}</dd></div>
+      </dl>
     : undefined;
   async function save(values: Partial<TimelineSettings>) {
     const base = resource.data;
@@ -61,12 +66,12 @@ export function Schedule() {
       setError(l("用量上限请填大于 0 的数字，最多四位小数。", "Enter a limit greater than 0 with up to four decimal places."));
     } else void save({ daily_token_limit: input === null ? null : tokens });
   }
-  return <Section title={l("整理", "Summaries")} footer={(summary || !remote) && <div className="ai-footer">
-    <span>{summary}</span>{!remote && <button type="button" className="link"
+  return <Section title={l("整理", "Summaries")} footer={(summary || !remote) && <div className="usage-footer">
+    {summary}{!remote && <button type="button" className="link"
       onClick={() => void api.openStatus("usage").catch(() => setError(t.failed))}>{l("查看详细用量", "View usage details")}</button>}
   </div>}>
     <Row title={l("整理时间线", "Summarize timeline")}
-      detail={l("越晚整理用量越少，草稿始终实时出现。", "Summarizing later uses fewer tokens, and drafts still appear as you go.")}>
+      detail={l("晚些整理更省用量。草稿仍会实时显示。", "Later summaries use fewer tokens. Drafts still appear right away.")}>
       <Select label={l("整理时间线", "Summarize timeline")} disabled={busy} value={data.timeline_polish} change={timeline_polish => void save({ timeline_polish })}
         options={[{ value: "after_segment", label: l("每段结束后", "After each activity") }, { value: "hourly", label: l("每小时", "Hourly") }, { value: "nightly", label: l("只在晚上", "Only at night") }]} />
     </Row>

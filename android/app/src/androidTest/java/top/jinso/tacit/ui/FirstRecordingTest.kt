@@ -25,6 +25,41 @@ import top.jinso.tacit.i18n.UiStrings
 class FirstRecordingTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun pendingCleanupExplainsALongPressButLeavesTheTranscriptReadable() {
+        val sentence = "册子改在周三取。"
+        val record = HistoryRecord("page", "android.audio", "对话", "我：$sentence",
+            1000L, 61_000L, null, "normal", null, 0)
+        val scene = AudioConversation("local", 1000, 61_000, listOf("clip"), listOf(record.id))
+        val row = phoneConversationRows(listOf(scene), mapOf(record.id to record)).single()
+        var pending by mutableStateOf(true)
+        var opens = 0
+        var explanations = 0
+        lateinit var labels: UiStrings
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+                    labels = uiStrings()
+                    RecordedConversation(row, null, { opens++ }, Modifier, false, true, null, row.activityTarget(),
+                        LocalActivityMenuActions({ _, _ -> fail() }, { fail() }, { fail() },
+                            explainBlockedEdit = if (pending) ({ explanations++ }) else null))
+                }
+            }
+        }
+        val item = compose.onNode(hasClickAction() and hasText(sentence, substring = true))
+        item.performTouchInput { click() }
+        item.performTouchInput { longClick() }
+        compose.waitForIdle()
+        assertEquals(1, opens)
+        assertEquals(1, explanations)
+        compose.onNodeWithText(labels.text(R.string.activity_delete)).assertDoesNotExist()
+        compose.runOnIdle { pending = false }
+        item.performTouchInput { longClick() }
+        compose.onNodeWithText(labels.text(R.string.activity_rewrite)).assertIsDisplayed()
+        compose.onNodeWithText(labels.text(R.string.activity_delete)).assertIsDisplayed()
+        compose.runOnIdle { pending = true }
+        compose.onNodeWithText(labels.text(R.string.activity_delete)).assertDoesNotExist()
+    }
+
     @Test fun grantedMicrophoneToFirstTranscriptWithNotificationsDeclined() {
         val sentence = "蓝色导览册改到周一交付。"
         val followUp = "我会去北门取。"
@@ -66,7 +101,7 @@ class FirstRecordingTest {
                                 else phoneConversationRows(listOf(scene), emptyMap()).single()
                                 if (row.hasUntranscribedClips) UntranscribedAction(1, false, Modifier) {}
                                 else RecordedConversation(row, null, { opened = it }, Modifier, false, true, null,
-                                    null, LocalActivityMenuActions({ _, _ -> error("Edit") }, { error("Delete") }))
+                                    null, LocalActivityMenuActions({ _, _ -> error("Edit") }, { error("Delete") }, { error("Cleanup") }))
                             }
                         }
                     }

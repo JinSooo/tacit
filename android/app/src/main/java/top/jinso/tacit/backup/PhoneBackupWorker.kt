@@ -22,6 +22,7 @@ import org.json.JSONObject
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioPolicy
 import top.jinso.tacit.audio.AudioRuntime
+import top.jinso.tacit.audio.EncryptedAudioStore
 import top.jinso.tacit.audio.audioClipId
 import top.jinso.tacit.data.InvalidPhoneArchive
 import top.jinso.tacit.data.PhoneArchiveChanged
@@ -45,11 +46,18 @@ internal class PhoneProfile(
 
     fun json(): JSONObject = JSONObject().put("account", account.localJson()).put("key", key)
         .put("audio", scope.audio).put("private", scope.privateText).put("last", last)
-        .put("clips", clips).put("issue", issue?.name).put("month", month).put("uploaded", uploaded)
+        .put("clips", clips).put("month", month).put("uploaded", uploaded)
+        // Older apps parse "issue" with valueOf. Keep the saved profile readable on downgrade.
+        .put("issue", if (issue == CloudIssue.AUDIO_CLEANUP) CloudIssue.CHANGED.name else issue?.name)
+        .apply { if (issue == CloudIssue.AUDIO_CLEANUP) put("audioCleanup", true) }
     companion object {
+        private fun savedIssue(data: JSONObject): CloudIssue? {
+            val issue = data.optString("issue").takeIf { it.isNotBlank() }?.let(CloudIssue::valueOf)
+            return if (issue == CloudIssue.CHANGED && data.optBoolean("audioCleanup")) CloudIssue.AUDIO_CLEANUP else issue
+        }
         fun from(data: JSONObject) = PhoneProfile(CloudAccount.fromLocal(data.getJSONObject("account")),
             data.getString("key"), PhoneScope(data.getBoolean("private"), data.getBoolean("audio")),
-            data.getLong("last"), data.getInt("clips"), data.optString("issue").takeIf { it.isNotBlank() }?.let(CloudIssue::valueOf),
+            data.getLong("last"), data.getInt("clips"), savedIssue(data),
             data.optString("month"), data.optLong("uploaded"))
     }
 }
@@ -61,11 +69,66 @@ internal fun Exception.cloudIssue() = when (this) {
     else -> CloudIssue.LOCAL
 }
 
+/** A kept file may still contain the end of a deleted sentence. Check the whole
+ * selection under the audio lock, including after the last PCM read. */
+internal class PhoneRecordings(
+    private val lock: Any, private val store: EncryptedAudioStore,
+    private val retentionDays: () -> Int, private val checkPending: () -> Unit,
+) {
+    private val revision: Long
+    private var earliest: Long? = null
+    val clips: List<PhoneClip>
+
+    init {
+        synchronized(lock) {
+            revision = store.audioDeleteRevision
+            verifyLocked()
+            val now = System.currentTimeMillis()
+            val days = retentionDays()
+            clips = store.clips().mapNotNull { clip ->
+                val id = clip.audioClipId()
+                val start = clip.getLong("start")
+                val samples = clip.getInt("samples")
+                if (!store.exists(id) || AudioPolicy.expired(start, now, days)) return@mapNotNull null
+                earliest = minOf(earliest ?: start, start)
+                PhoneClip(start) {
+                    synchronized(lock) {
+                        verifyLocked()
+                        if (AudioPolicy.expired(start, System.currentTimeMillis(), retentionDays()) ||
+                            !store.exists(id)) throw PhoneArchiveChanged()
+                        store.backupPcm(id, samples)
+                    }
+                }
+            }
+        }
+    }
+
+    fun verify() = synchronized(lock) { verifyLocked() }
+
+    fun commit(write: () -> Unit) = synchronized(lock) {
+        verifyLocked()
+        write()
+    }
+
+    private fun verifyLocked() {
+        checkPending()
+        cloudCheck(!store.conversationDeletePending, CloudIssue.AUDIO_CLEANUP)
+        cloudCheck(store.audioDeleteRevision == revision, CloudIssue.CHANGED)
+        earliest?.let { cloudCheck(!AudioPolicy.expired(it, System.currentTimeMillis(), retentionDays()), CloudIssue.CHANGED) }
+    }
+}
+
 // The same serialization boundary is used by foreground actions and WorkManager.
 // Never wait for the network while holding a recorder lock or a database cursor.
-internal class PhoneBackupService(private val app: TacitApp) {
+internal class PhoneBackupService(
+    private val app: TacitApp,
+    private val storage: (CloudAccount) -> PhoneStorage = { HttpPhoneStorage(it) },
+) {
     private val vault get() = app.vault
     fun profile() = vault.backupProfile()?.let(PhoneProfile::from)
+
+    private fun client(account: CloudAccount?, key: String, active: () -> Unit, onEmptyCatalog: () -> Unit = {}) =
+        PhoneBackup(account?.let(storage), key, active, onEmptyCatalog, vault.backupJournal, vault::backupEpoch)
 
     private suspend fun <T> exclusive(block: (() -> Unit) -> T): T = withContext(Dispatchers.IO) {
         if (!mutex.tryLock()) throw CloudFailure(CloudIssue.BUSY)
@@ -85,9 +148,8 @@ internal class PhoneBackupService(private val app: TacitApp) {
         val old = profile()
         val p = request ?: old ?: return@exclusive null
         cloudCheck(old == null || old.key == p.key, CloudIssue.CHANGED)
-        val store = HttpPhoneStorage(p.account)
         var saved = old ?: p
-        val backup = PhoneBackup(store, p.key, active, onEmptyCatalog = {
+        val backup = client(p.account, p.key, active, onEmptyCatalog = {
             if (old != null && saved.last != 0L) {
                 // A revocation is durable before the replacement upload, which can fail or be cancelled.
                 saved = saved.withoutRestorePoint()
@@ -98,19 +160,37 @@ internal class PhoneBackupService(private val app: TacitApp) {
             val point = backup.use {
                 val epoch = vault.backupEpoch()
                 val snapshot = vault.phoneExportSnapshot(cloud = true)
+                val audio by lazy { recordings() }
                 val check = {
                     active()
                     vault.verifyPhoneExport(snapshot)
                     cloudCheck(vault.backupEpoch() == epoch, CloudIssue.CHANGED)
                 }
+                var published = false
                 try {
-                    it.save(p.scope, epoch, archive = archive(snapshot, p.scope, active), recordings = { recordings() }, verify = check).also { check() }
-                } finally {
+                    it.save(p.scope, epoch, archive = archive(snapshot, p.scope, active),
+                        recordings = { audio.clips }, verify = check, verifyAudio = {
+                            audio.verify()
+                            // A request may have been received during the remote block lookup,
+                            // even before a single local sample has changed.
+                            vault.verifyPhoneExport(snapshot)
+                        },
+                        cleanupJournal = cleanupJournal(backup),
+                        commit = { created, receipt ->
+                            published = true
+                            val profile = saved.updated(backup.uploaded, created).json()
+                            val complete = {
+                                active()
+                                vault.completePhoneBackup(epoch, snapshot, profile, receipt)
+                            }
+                            if (p.scope.audio) audio.commit(complete) else complete()
+                        })
+                } catch (failure: Exception) {
                     val latest = vault.backupEpoch()
-                    if (epoch != latest) it.revokeStale(latest)
+                    if (published || epoch != latest) it.revokeStale(latest)
+                    throw failure
                 }
             }
-            vault.saveBackupProfile(saved.updated(backup.uploaded, point).json())
             PhoneBackupWorker.schedule(app)
             point
         } catch (e: CancellationException) { throw e }
@@ -122,6 +202,8 @@ internal class PhoneBackupService(private val app: TacitApp) {
 
     private fun archive(snapshot: Vault.ExportSnapshot, scope: PhoneScope,
                         active: () -> Unit): (OutputStream) -> Unit = { out ->
+        // Let prepareCatalog revoke an older generation before checking the local queue.
+        cloudCheck(!vault.hasPendingRemoteAudio(), CloudIssue.AUDIO_CLEANUP)
         writePhoneArchive({ out }, {}, app.prefs.device, scope.privateText, ZoneId.systemDefault(),
             Instant.now(), { byDay -> vault.phoneExportRows(snapshot, byDay) }, active,
             { vault.verifyPhoneExport(snapshot) }, cloudSnapshot = true)
@@ -131,9 +213,13 @@ internal class PhoneBackupService(private val app: TacitApp) {
         val saved = p?.let { configured(it) }
         val epoch = vault.backupEpoch()
         val snapshot = vault.phoneExportSnapshot(cloud = true)
-        PhoneBackup(saved?.let { HttpPhoneStorage(it.account) }, saved?.key ?: newPhoneBackupKey(), active).use {
+        client(saved?.account, saved?.key ?: newPhoneBackupKey(), active, onEmptyCatalog = {
+            if (saved != null && saved.last != 0L) vault.saveBackupProfile(saved.withoutRestorePoint().json())
+        }).use {
+            val audio by lazy { recordings() }
             val usage = it.estimate(PhoneScope.All, epoch, archive(snapshot, PhoneScope.All, active),
-                ::recordings, first = saved == null)
+                { audio.clips }, first = saved == null)
+            audio.verify()
             vault.verifyPhoneExport(snapshot)
             cloudCheck(epoch == vault.backupEpoch(), CloudIssue.CHANGED)
             usage
@@ -147,12 +233,27 @@ internal class PhoneBackupService(private val app: TacitApp) {
     }
 
     private fun journal(backup: PhoneBackup) = AtomicFile(File(app.noBackupFilesDir, backup.cleanupName))
-    private fun receipt(file: AtomicFile) = try { file.readFully() } catch (_: FileNotFoundException) { null }
+    private fun receipt(file: AtomicFile) = try { file.readFully() } catch (e: FileNotFoundException) {
+        if (file.baseFile.exists()) throw e
+        null
+    }
+
+    private fun cleanupJournal(backup: PhoneBackup): PhoneCleanupJournal {
+        val file = journal(backup)
+        return PhoneCleanupJournal({ receipt(file) }) { data ->
+            val stream = file.startWrite()
+            try {
+                stream.write(data)
+                file.finishWrite(stream)
+            } catch (e: Exception) { file.failWrite(stream); throw e }
+            cloudCheck(file.readFully().contentEquals(data), CloudIssue.LOCAL)
+        }
+    }
 
     suspend fun preview(p: PhoneProfile, keep: Int) = exclusive { active ->
         val saved = configured(p)
         val epoch = vault.backupEpoch()
-        PhoneBackup(HttpPhoneStorage(saved.account), saved.key, active).use {
+        client(saved.account, saved.key, active).use {
             val file = journal(it)
             val pending = receipt(file)
             val result = it.preview(keep, epoch, saved.last, pending)
@@ -165,59 +266,54 @@ internal class PhoneBackupService(private val app: TacitApp) {
     suspend fun cleanup(p: PhoneProfile, preview: CleanupPreview) = exclusive { active ->
         val saved = configured(p)
         val epoch = vault.backupEpoch()
-        PhoneBackup(HttpPhoneStorage(saved.account), saved.key, active).use {
-            val file = journal(it)
-            it.cleanup(preview, epoch, saved.last, receipt(file), persist = { data ->
-                val stream = file.startWrite()
-                try {
-                    stream.write(data)
-                    file.finishWrite(stream)
-                } catch (e: Exception) { file.failWrite(stream); throw e }
-                cloudCheck(file.readFully().contentEquals(data), CloudIssue.LOCAL)
-            }) {
+        client(saved.account, saved.key, active).use {
+            val pending = cleanupJournal(it)
+            it.cleanup(preview, epoch, saved.last, pending.read(), persist = pending.persist) {
                 active()
                 cloudCheck(epoch == vault.backupEpoch(), CloudIssue.CHANGED)
             }
-            file.delete()
+            journal(it).delete()
             vault.saveBackupProfile(saved.updated(it.uploaded, failure = saved.issue).json())
         }
     }
 
-    private fun recordings(): List<PhoneClip> {
+    private fun recordings(): PhoneRecordings {
         val audio = AudioRuntime.get(app)
-        audio.requireInitialized()
+        // Keep this check inside the recording supplier. A stale restore point must be revoked
+        // before an audio failure, and text-only backups do not need to open the recording store.
         return synchronized(audio.lock) {
-            if (audio.segmentDelete.pending() != null || vault.pendingActivityAudio().isNotEmpty()) throw PhoneArchiveChanged()
-            val now = System.currentTimeMillis()
-            val days = audio.retentionDays()
-            audio.store.clips().mapNotNull { clip ->
-                val id = clip.audioClipId()
-                val start = clip.getLong("start")
-                val samples = clip.getInt("samples")
-                if (!audio.store.exists(id) || AudioPolicy.expired(start, now, days)) return@mapNotNull null
-                PhoneClip(start) {
-                    synchronized(audio.lock) {
-                        if (AudioPolicy.expired(start, System.currentTimeMillis(), audio.retentionDays()) ||
-                            audio.segmentDelete.pending() != null || !audio.store.exists(id)) throw PhoneArchiveChanged()
-                        audio.store.backupPcm(id, samples)
-                    }
-                }
+            try {
+                audio.requireInitialized()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                if (audio.cleanupProblem.value != null) throw CloudFailure(CloudIssue.AUDIO_CLEANUP)
+                throw failure
+            }
+            cloudCheck(!audio.explicitCleanupAffectsBackup(), CloudIssue.AUDIO_CLEANUP)
+            PhoneRecordings(audio.lock, audio.store, audio::retentionDays) {
+                if (audio.segmentDelete.pending() != null) throw PhoneArchiveChanged()
+                cloudCheck(vault.pendingActivityAudio().isEmpty() && !vault.hasPendingRemoteAudio(), CloudIssue.AUDIO_CLEANUP)
             }
         }
     }
 
     suspend fun list(account: CloudAccount, secret: String) = exclusive { active ->
-        val points = PhoneBackup(HttpPhoneStorage(account), secret, active).use { it.points() }
-        if (points.isEmpty()) profile()?.let { p ->
+        val result = client(account, secret, active).use { it.restoreList() }
+        if (result.points.isEmpty()) profile()?.let { p ->
             if (p.key == secret && p.last != 0L && p.account.provider == account.provider &&
                 p.account.endpoint == account.endpoint && p.account.user == account.user && p.account.bucket == account.bucket
             ) vault.saveBackupProfile(p.withoutRestorePoint().json())
         }
-        points
+        result
+    }
+
+    suspend fun withdrawUnconfirmed(account: CloudAccount, secret: String, expected: String) = exclusive { active ->
+        client(account, secret, active).use { it.withdrawUnconfirmed(expected) }
     }
 
     suspend fun restore(account: CloudAccount, key: String, point: PhonePoint): PhoneImportResult = exclusive { active ->
-        PhoneBackup(HttpPhoneStorage(account), key, active).use { backup ->
+        client(account, key, active).use { backup ->
             backup.restoreText(app.cacheDir, point, vault::backupEpoch) { input ->
                 readCloudPhoneArchive({ input }, app.cacheDir, active, publish = { insert ->
                     // A large archive may take minutes to verify. Check again just before the
@@ -234,7 +330,7 @@ internal class PhoneBackupService(private val app: TacitApp) {
     }
 
     suspend fun audioZip(account: CloudAccount, key: String, point: PhonePoint, open: () -> OutputStream) = exclusive { active ->
-        PhoneBackup(HttpPhoneStorage(account), key, active).use { backup ->
+        client(account, key, active).use { backup ->
             backup.exportAudio(app.cacheDir, point, vault::backupEpoch, open)
         }
     }
@@ -248,7 +344,8 @@ class PhoneBackupWorker(context: Context, params: WorkerParameters) : CoroutineW
         Result.success()
     } catch (e: CancellationException) { throw e }
     catch (error: Exception) {
-        if (error.cloudIssue() in setOf(CloudIssue.OFFLINE, CloudIssue.LIMITED, CloudIssue.BUSY, CloudIssue.CHANGED, CloudIssue.LOCAL))
+        if (error.cloudIssue() in setOf(CloudIssue.OFFLINE, CloudIssue.LIMITED, CloudIssue.BUSY,
+                CloudIssue.CHANGED, CloudIssue.LOCAL, CloudIssue.AUDIO_CLEANUP))
             Result.retry() else Result.failure()
     }
 

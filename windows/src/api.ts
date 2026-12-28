@@ -19,6 +19,7 @@ import type { RecordV1 } from "../../packages/record/index";
 import type { DecisionHistory, DecisionHistoryOriginalPage, ProjectEvidence, RecordAgentReadPage, RecordQuote } from "./backendTypes";
 
 import type { CutCommit, CutPreviewReply, CutRequest, CutStatusReply } from "./segment-delete/model";
+import { cutResourceEpoch } from "./segment-delete/withdrawal";
 
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 type Query = Record<string, string>;
@@ -161,6 +162,19 @@ export async function auditTarget(id: string, signal: AbortSignal): Promise<Audi
 const generationQuery = ({ generation }: SegmentTarget) => ({ backend_generation: String(generation) });
 const confirmed = ({ t_start, record_ids, description }: SegmentTarget) => ({ t_start, record_ids, expected_description: description });
 
+// The sidebar and timeline can share a synchronous read, but a withdrawal
+// may remount them before the next microtask. Never share across that reset.
+let statusRead: { epoch: number; response: Promise<ServiceStatus> } | undefined;
+function serviceStatus() {
+  const epoch = cutResourceEpoch();
+  if (statusRead?.epoch !== epoch) {
+    const response = hubRequest<ServiceStatus>("/v1/status");
+    statusRead = { epoch, response };
+    queueMicrotask(() => { if (statusRead?.response === response) statusRead = undefined; });
+  }
+  return statusRead.response;
+}
+
 export const api = {
   status: () => command<StatusSnapshot>("get_status"),
   sessionTools: () => command<SessionState>("session_tools"),
@@ -295,7 +309,7 @@ export const api = {
   verifyHistoryBackup: (request: { file: string; format: HistoryBackupKeyFormat; secret: string }) =>
     command<HistoryBackupVerification>("settings_verify_history_backup", { request }),
   openStatus: (section?: "usage") => command<void>("settings_open_status", { section }),
-  serviceStatus: () => hubRequest<ServiceStatus>("/v1/status"),
+  serviceStatus,
   hubTimeZone: async () => (await api.serviceStatus()).timezone?.current,
   models: () => hubRequest<ModelSettings>("/v1/settings/models"),
   saveModels: (tiers: ModelTiers, credentials?: Partial<Record<ModelTask, string>>, revision?: string) =>
@@ -387,7 +401,6 @@ export const api = {
   pending: async () => (await hubRequest<{ pending: Pending[] }>("/v1/pending")).pending,
   resolve: (id: string, action: string, values?: { name?: string; target?: string }) =>
     hubRequest(entry("/v1/pending", id), { method: "POST", body: { action, ...values } }),
-  backendStatus: () => hubRequest<ServiceStatus>("/v1/status"),
   organizeNow: () => {
     void noteButton("summary.run");
     return hubRequest<{ request: DistillRequest | null; already_organizing: boolean; cooldown: { kind?: string | null; until: string } | null }>(

@@ -1,9 +1,35 @@
 import Foundation
-import CollectorCore
+@testable import CollectorCore
 import Testing
 @testable import Collector
 
 struct CaptureSaveStatusTests {
+  @Test func screenAuthorizationDoesNotHideControlsForOtherSources() {
+    var capture = CaptureSnapshot()
+    capture.sources = [.init(id: "screen", title: "Screen", kind: .builtin, enabled: true,
+                             permission: .granted, permissionName: nil, lastRun: nil, detail: "",
+                             ok: true, canRunNow: false)]
+    capture.state = .noPermission
+    #expect(capture.needsScreenAccess && !capture.canPause)
+    let permissionOnly = capture.statusTitle
+    capture.sources.append(.init(id: "audio", title: "Audio", kind: .builtin, enabled: true,
+                                 permission: .granted, permissionName: nil, lastRun: nil, detail: "",
+                                 ok: true, canRunNow: false))
+    capture.audioCapture.mic.phase = .receiving
+    #expect(capture.needsScreenAccess && capture.canPause && capture.showsListeningMark)
+    #expect(capture.statusTitle != permissionOnly)
+    capture.audioCapture.sys.phase = .stalled
+    #expect(capture.audioInterrupted && !capture.showsListeningMark)
+    #expect(capture.audioGuidance != nil && capture.statusTitle == capture.audioCapture.headline())
+    capture.state = .paused(Date(timeIntervalSince1970: 1_800_000_000))
+    #expect(!capture.canPause && capture.isPaused && !capture.audioInterrupted && !capture.needsScreenAccess)
+    capture.state = .notStarted
+    #expect(!capture.canPause && !capture.isPaused && !capture.canShowAgentReads && !capture.showsListeningMark)
+    #expect(!capture.audioInterrupted && !capture.needsScreenAccess)
+    AppLanguage.$scopedLanguage.withValue(.en) { #expect(capture.statusTitle == "Not recording yet") }
+    AppLanguage.$scopedLanguage.withValue(.zh) { #expect(capture.statusTitle == "还没开始记录") }
+  }
+
   @Test func storageIssuesReplaceTheRecordingHeadlineOnBothSurfaces() {
     var capture = CaptureSnapshot()
     capture.sources = [.init(id: "screen", title: "Example source", kind: .builtin, enabled: true,

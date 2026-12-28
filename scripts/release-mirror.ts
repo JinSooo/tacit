@@ -1,6 +1,7 @@
 import { mkdtempSync, copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { sha256, type Download } from "./release-asset.ts";
 
 export const MODELSCOPE_REPO = "JinSoo/tacit-releases";
 const ORIGIN = "https://www.modelscope.cn";
@@ -37,22 +38,21 @@ export function releaseMirrorRepo(args: readonly string[], repo = MODELSCOPE_REP
   return repo;
 }
 
-async function sha256(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const hash = new Bun.CryptoHasher("sha256");
-  for await (const chunk of stream) hash.update(chunk);
-  return hash.digest("hex");
+export interface ReleaseServices {
+  checkAsset?: Download;
+  publishMirror?: typeof publishReleaseMirror;
 }
 
 export async function publishReleaseMirror(
   platform: Platform, version: string, artifact: string, repo: string,
-  { execute = run, download = fetch }: { execute?: Run; download?: (url: string, init: RequestInit) => Promise<Response> } = {},
+  { execute = run, download = fetch, verifiedSha }: { execute?: Run; download?: Download; verifiedSha?: string } = {},
 ): Promise<string> {
   releaseMirrorRepo([], repo);
   if (!VERSION.test(version)) throw new Error("魔搭安装包版本号须为 x.y.z。");
   const suffix = ARTIFACT_SUFFIX[platform];
   const prefix = `${platform}/Tacit-`;
   const path = `${prefix}${version}${suffix}`;
-  const expectedSha = await sha256(Bun.file(artifact).stream());
+  const expectedSha = verifiedSha ?? await sha256(Bun.file(artifact).stream());
 
   const credentials = await execute(["security", "find-generic-password", "-s", CREDENTIAL_SERVICE, "-w"])
     .catch(() => undefined);
@@ -99,7 +99,11 @@ export async function publishReleaseMirror(
     if (oldFiles.includes(path)) throw new Error("魔搭只保留最新三个版本，该安装包版本过旧。");
 
     mkdirSync(join(checkout, platform), { recursive: true });
-    copyFileSync(artifact, join(checkout, path));
+    const staged = join(checkout, path);
+    copyFileSync(artifact, staged);
+    if (await sha256(Bun.file(staged).stream()) !== expectedSha) {
+      throw new Error("安装包在核对后发生变化，已停止发布魔搭副本。");
+    }
     await git("暂存安装包", ["add", "--", ".gitattributes", path]);
     if (oldFiles.length) await git("删除旧版安装包", ["rm", "--", ...oldFiles]);
     if (await git("核对待提交的改动", ["diff", "--cached", "--name-only"])) {

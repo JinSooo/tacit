@@ -107,8 +107,8 @@ final class Phone {
 
   var downloadNotice: String? {
     guard speechSetup == .idle, speechDownloadMB > 0 else { return nil }
-    return words("首次处理录音会自动下载约 \(speechDownloadMB) MB 的模型，可先离线录音。",
-                 "First use downloads about \(speechDownloadMB) MB of speech models automatically. You can record offline.")
+    return words("录音可离线。首次处理需下载约 \(speechDownloadMB) MB 的语音模型。",
+                 "Record offline. Tacit downloads about \(speechDownloadMB) MB of models to process the first recording.")
   }
 
   func restoreLocal(_ prepared: StoragePreparedRestore) async throws -> StorageImportResult {
@@ -386,6 +386,7 @@ struct TacitApp: App {
       }
       .environment(phone)
       .tint(Paper.accent)
+      .modifier(PhonePaperLight(appearance: appearance))
       .preferredColorScheme(appearance.scheme)
       .task(id: phase) {
         guard phase == .active else { return }

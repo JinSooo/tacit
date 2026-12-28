@@ -7,12 +7,15 @@ struct TranscriptRetention: View {
 
   var body: some View {
     if talk.excludedFromSummary == true {
-      SwiftUI.Text(words("已退出整理", "Excluded from summaries")).font(.footnote).foregroundStyle(Paper.muted)
+      SwiftUI.Text(words("已撤下，不再参与整理", "Removed from summaries")).font(.footnote).foregroundStyle(Paper.muted)
     } else if talk.isPrivate != true {
-      Button(words("退出整理…", "Exclude from summaries…")) { confirming = true }
-        .confirmationDialog(words("让这场对话退出整理？", "Exclude this conversation?"),
+      Button { confirming = true } label: {
+        SwiftUI.Text(words("撤下这段…", "Remove from summaries…"))
+          .font(.footnote).foregroundStyle(Paper.muted).frame(minHeight: 48).contentShape(Rectangle())
+      }
+        .confirmationDialog(words("撤下这段？", "Remove this conversation from summaries?"),
                             isPresented: $confirming, titleVisibility: .visible) {
-          Button(words("退出整理", "Exclude"), role: .destructive) {
+          Button(words("撤下", "Remove from summaries"), role: .destructive) {
             Task {
               guard let library = phone.library else { return }
               do {

@@ -4,6 +4,9 @@ import java.security.SecureRandom
 import java.time.Instant
 import java.util.Base64
 
+/** The initial wait shared by record scheduling and local queue diagnostics. */
+internal const val NEW_RECORD_DELAY_MS = 30_000L
+
 data class Draft(
     val source: String, val title: String, val body: String,
     val start: Long = System.currentTimeMillis(), val end: Long? = null,

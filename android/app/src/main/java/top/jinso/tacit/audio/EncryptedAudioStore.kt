@@ -11,8 +11,10 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.file.Files
 import java.security.KeyStore
 import java.time.LocalDate
 import java.util.TreeSet
@@ -24,6 +26,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import top.jinso.tacit.BuildConfig
+import top.jinso.tacit.data.ExplicitAudioHold
 import top.jinso.tacit.data.ReclaimedSpace
 import top.jinso.tacit.data.atomicCopyPaths
 import top.jinso.tacit.data.reclaimFiles
@@ -57,6 +60,8 @@ internal interface AudioStore {
     /** Holds a new voice in memory; [saveSpeakers] or [commit] persists it. */
     fun addSpeaker(speaker: JSONObject)
     fun transcripts(): List<JSONObject>
+    /** Live ID set for duplicate checks under the audio lock. Null when the index is incomplete. */
+    fun indexedTranscriptIds(): Set<String>? = null
     /** The transcript with this record ID, or null when there is none or more than one (callers then refuse). */
     fun transcript(recordId: String): JSONObject? = transcripts().singleOrNull { it.getString("recordId") == recordId }
     fun transcriptsOf(conversationId: String): List<JSONObject> =
@@ -72,7 +77,12 @@ internal interface AudioStore {
     /** Replaces the "me" state in memory; the next [save] or [commit] persists it. */
     fun setLocalVoiceState(state: JSONObject?)
     fun exists(id: String): Boolean
-    fun hasUnindexedAudio(): Boolean = false
+    /** A selected file is hidden temporarily, but may hold the end of another clip's sentence. */
+    val deletingClips: Set<String> get() = emptySet()
+    /** Unavailable PCM still owns its continuation. Never reclaim it based on playback eligibility. */
+    fun hasStoredPcm(id: String): Boolean = exists(id)
+    fun unindexedAudioCount(): Int = 0
+    fun hasResidualAudioFiles(): Boolean = false
     fun pcm(id: String): FloatArray
     fun discard(clipId: String)
     fun prune(days: Int)
@@ -85,13 +95,28 @@ internal interface AudioStore {
     fun commit(clips: Collection<JSONObject> = emptyList(), speakers: Collection<JSONObject> = emptyList())
     fun saveClip(clip: JSONObject)
     fun saveSpeakers(speakers: Collection<JSONObject>)
-    fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult
+    fun deleteConversationAudio(conversationId: String, clipIds: Set<String>): DeleteConversationAudioResult
 }
 
 /** The file operations used by explicit record deletion, under the runtime audio lock. */
 internal interface AudioErasureStore : AudioStore {
+    /** A null origin identifies a legacy pending deletion whose physical link was retired early. */
+    fun fragmentClips(): Map<String, String?> = emptyMap()
+    fun hasUnattributedPcm(): Boolean = unindexedAudioCount() > 0
+    /** Files selected by the fallback clock, before removing any shared speech. */
+    fun unindexedBetween(from: Long, until: Long, matchRef: (String) -> Boolean): Set<String> = emptySet()
+    /** Check the exact committed samples without promoting a backup or replacing a damaged file. */
+    fun inspectPcm(id: String): FloatArray = pcm(id)
     fun silenceSamples(id: String, ranges: List<IntRange>): Boolean
     fun erase(clipIds: Set<String>, removeConversation: (JSONObject) -> Boolean, removeTranscript: (JSONObject) -> Boolean)
+    /** Stores that only remove whole clips must never silently discard a partial rewrite. */
+    fun erase(clipIds: Set<String>, removeConversation: (JSONObject) -> Boolean,
+        removeTranscript: (JSONObject) -> Boolean, rewritten: List<JSONObject>) {
+        check(rewritten.isEmpty())
+        erase(clipIds, removeConversation, removeTranscript)
+    }
+    fun eraseScene(scene: String, clips: Set<String>, removeScene: Boolean, rewritten: List<JSONObject>) =
+        erase(clips, { removeScene && it.getString("id") == scene }, { false }, rewritten)
 }
 
 internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constructor(
@@ -108,13 +133,18 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private val syncDirectory: (File) -> Unit = ::fsyncDirectory,
     /** Test hook: called at each migration step, so a test can stop there as if power were lost. */
     private val migrationProbe: (String) -> Unit = {},
+    private val finishExplicitClear: ((Long?, Set<String>) -> Unit)? = null,
+    private val readFragmentClips: () -> Map<String, String?> = { emptyMap() },
 ) : AudioErasureStore {
     constructor(
         context: Context,
         beforeRemoveClip: (String) -> Unit = {},
         voiceSweepAllowed: () -> Boolean = { true },
         segmentIdle: () -> Boolean = { true },
-    ) : this(File(context.noBackupFilesDir, "audio"), ::openAudioKeystoreKey, beforeRemoveClip, voiceSweepAllowed, segmentIdle)
+        finishExplicitClear: ((Long?, Set<String>) -> Unit)? = null,
+        readFragmentClips: () -> Map<String, String?> = { emptyMap() },
+    ) : this(File(context.noBackupFilesDir, "audio"), ::openAudioKeystoreKey, beforeRemoveClip, voiceSweepAllowed, segmentIdle,
+        finishExplicitClear = finishExplicitClear, readFragmentClips = readFragmentClips)
 
     init { dir.mkdirs() }
     private val keystoreKey: SecretKey by lazy { openKeystoreKey(dir) }
@@ -141,27 +171,90 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
     private val indexFile = File(dir, "index.enc")
     private val gapFile = File(dir, "save-gaps.enc")
+    // The encrypted head owns the file list until unlink is durable. This empty marker
+    // covers the final WAL checkpoint, including clears begun by an older version.
+    private val clearMarker = File(dir, "clear.checkpoint")
+    val clearPending: Boolean get() = clearMarker.isFile || index.has(CLEAR_FILES)
+    // The encrypted head owns the exact selection until the PCM and metadata agree.
+    // The empty marker alone can only request a WAL checkpoint.
+    private val deleteMarker = File(dir, "delete.checkpoint")
+    override var deletingClips = emptySet<String>()
+        private set
+    val conversationDeletePending get() = deleteMarker.isFile || index.has(DELETE_SCENE)
+    // Under the audio lock. A backup can outlive both the deletion and its retry
+    // in this process. After a restart the durable plan alone guards new reads.
+    internal var audioDeleteRevision = 0L
+        private set
+    val expiryCleanupPending get() = index.has(EXPIRED_FILES)
+    // A failed commit and an unreadable index give no evidence either way. Stop the old
+    // input, then resolve its queued writes against the first durable head, before retryClear
+    // can remove the proof. A later microphone session has a higher generation.
+    private var undecidedClear: Long? = null
+    private var discardedThrough = -1L
+    val clearOutcomeUnknown get() = undecidedClear != null
+
+    fun resolveClearOutcome() {
+        if (clearOutcomeUnknown) index
+    }
+
+    fun acceptsCapture(generation: Long): Boolean {
+        // A newer input is outside the inventory. Its live journal does not need the DB.
+        if (generation <= (undecidedClear ?: -1L)) resolveClearOutcome()
+        return generation > discardedThrough
+    }
     internal val dailyJournal = DailyAudioJournal(File(dir, PENDING_DAILY),
         { binding, plain -> sealWith(dataKey, 2, binding, plain) },
         { binding, record ->
             if (record.firstOrNull() != 2.toByte()) throw CorruptAudioFile()
             openFile(readKey { dataKey }, record, 2, binding)
-        })
+        }, correctionsSaved = ::flushGapCorrections, heldDrafts = { deletionBoundaries().keys },
+        recordDiscard = { recordBlockedExpiry("$PENDING_DAILY/$it") })
+
+    /** An expired recording without a committed row can outlive its only timestamp.
+     * Remember the exact name before discarding the journal that identified it. */
+    private fun recordBlockedExpiry(name: String) {
+        val head = index
+        val previous = head.storedIds(EXPIRED_FILES)
+        if (name in previous || name in head.clearFiles()) return
+        commitPrepared {
+            if (previous.isNotEmpty()) head.removePages(EXPIRED_FILES)
+            head.storePages(EXPIRED_FILES, previous + name)
+            if (persisted == null) writeHead(head, verify = true) else writeDb { headChanges(head) }
+        }
+    }
 
     /** A nearly full phone should still have space for the ordinary PCM and index commit. */
     fun canStageDailyAudio() = dir.usableSpace >= 16L * 1024 * 1024
 
     /** A failed index commit can leave an unlisted, longer stop-time file beside the checked prefix.
      * Delete them together by recording time, not by the time a delayed worker finally wrote the file. */
-    private fun forgetDailyAudio(from: Long, until: Long): Boolean {
+    private fun forgetDailyAudio(from: Long, until: Long, expiry: Boolean = false): Boolean {
         var complete = true
-        dailyJournal.removeBefore(until) { id, start, checked ->
+        dailyJournal.removeBefore(until, expiry) { id, start, checked ->
             // A valid checkpoint and the maximum daily block duration often decide overlap
             // without opening a potentially torn stop-time file (always for retention).
             fun overlaps(samples: Long) = start + (samples * 1000L / SAMPLE_RATE).coerceAtLeast(1) > from
             if (!overlaps(SAMPLE_RATE.toLong() * AUDIO_CLIP_SECONDS)) return@removeBefore false
             val target = file(id)
             val copies = atomicCopyPaths(target).filter { it.isFile }
+            // An earlier failed cut may leave the journal starting before this window.
+            // A local deletion still has to preserve checked samples past confirmation.
+            if (from != Long.MIN_VALUE && until - start < AUDIO_CLIP_SECONDS * 1000L && clip(id) == null) {
+                val skip = samplesThrough(start, until, SAMPLE_RATE * AUDIO_CLIP_SECONDS)
+                val stop = if (copies.isEmpty()) null else try {
+                    checkedStopSamples(target, copies)
+                } catch (_: Exception) {
+                    complete = false
+                    return@removeBefore false
+                }
+                try {
+                    if (skip < maxOf(checked, stop?.size ?: 0)) {
+                        val kept = dailyJournal.keepSuffix(id, skip, stop) { removeUnindexedDailyAudio(id) }
+                        if (!kept) complete = false
+                        return@removeBefore false
+                    }
+                } finally { stop?.fill(0) }
+            }
             var uncertain = false
             val matches = overlaps(checked.toLong()) || copies.any { copy ->
                 try {
@@ -176,25 +269,73 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
                 }
             }
             if (matches) {
-                if (copies.isNotEmpty() && clip(id) == null) removeUnindexedDailyAudio(id)
+                if ((expiry || copies.isNotEmpty()) && clip(id) == null) removeUnindexedDailyAudio(id, expiry)
             } else if (uncertain) complete = false
             matches
         }
         return complete
     }
 
-    private fun removeUnindexedDailyAudio(id: String) {
-        removeAtomic(file(id))
+    /** Never use the byte length or an unauthenticated copy to decide what follows confirmation. */
+    private fun checkedStopSamples(target: File, copies: List<File>): ShortArray {
+        var longest = ShortArray(0)
+        try {
+            for (copy in copies) {
+                check(copy.storedBytes() <= AUDIO_SEAL_BYTES + PackedPcm.MAX_PCM)
+                val bytes = decrypt(target, copy.readBytes(), migrate = false)
+                try {
+                    val pcm = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+                    check(bytes.size % 2 == 0 && pcm.limit() in 1..SAMPLE_RATE * AUDIO_CLIP_SECONDS)
+                    check((0 until minOf(longest.size, pcm.limit())).all { pcm[it] == longest[it] })
+                    if (pcm.limit() > longest.size) {
+                        longest.fill(0)
+                        longest = ShortArray(pcm.limit()).also { pcm.get(it) }
+                    }
+                } finally { bytes.fill(0) }
+            }
+            return longest
+        } catch (failure: Throwable) {
+            longest.fill(0)
+            throw failure
+        }
+    }
+
+    private fun removeUnindexedDailyAudio(id: String, expiry: Boolean = false) {
+        val target = file(id)
+        try {
+            removeAtomic(target)
+        } catch (failure: AudioUnlinkFailure) {
+            if (!expiry) throw failure
+            recordBlockedExpiry(target.name)
+        }
         unindexedPcm.remove(id)
     }
-    val saveGaps = AudioSaveGaps(
+    /** Gap timestamps are not identities (the clock can move backwards). Match only
+     * encrypted copies present at confirmation, before AtomicFile can promote a backup. */
+    private fun removeClearedGaps(head: JSONObject) {
+        val retired = head.optJSONArray(CLEAR_GAPS) ?: return
+        val digests = (0 until retired.length()).map { retired.getString(it) }
+        for (copy in atomicCopyPaths(gapFile)) {
+            if (copy.isFile && copy.cutDigest() in digests) check(copy.delete()) { "Recording gap cleanup failed" }
+        }
+    }
+
+    val saveGaps: AudioSaveGaps = AudioSaveGaps(
         read = {
-            if (gapFile.exists() || File(dir, "save-gaps.enc.bak").exists()) read(gapFile).decodeToString() else null
+            val backup = File(dir, "save-gaps.enc.bak")
+            if (gapFile.isFile || backup.isFile) removeClearedGaps(index)
+            if (Files.notExists(gapFile.toPath()) && Files.notExists(backup.toPath())) null
+            else read(gapFile).decodeToString()
         },
         write = { text ->
-            if (text == null) AtomicFile(gapFile).delete() else write(gapFile, text.encodeToByteArray())
+            check(!clearOutcomeUnknown)
+            if (text == null) removeAtomic(gapFile) else write(gapFile, text.encodeToByteArray())
         },
     )
+    private fun flushGapCorrections(): Boolean {
+        saveGaps.flush()
+        return saveGaps.persisted
+    }
     private val dbFile = File(dir, AUDIO_INDEX_DB)
     private val cutGate = SegmentGate.forDirectory(dir)
     private val indexLoadLock = cutGate
@@ -264,12 +405,20 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         loaded?.let { return it }
         val prepared = synchronized(indexLoadLock) {
             val prepared = preparedIndex ?: readIndex()
+            deletingClips = prepared.head.storedIds(DELETE_CLIPS)
             loaded = prepared.head
             persisted = prepared.persisted
             preparedIndex = null
             prepared
         }
         val head = prepared.head
+        undecidedClear?.let { generation ->
+            if (head.has(CLEAR_FILES)) {
+                discardedThrough = generation
+                saveGaps.clearedByIndex()
+            }
+            undecidedClear = null
+        }
         val voices = head.getJSONArray("speakers").length()
         val dropped = dropUnusedSpeakers()
         loadStats = "voices=$voices loadMs=${prepared.loadMs} dropped=$dropped " +
@@ -595,7 +744,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
                 Log.w("TacitAudio", "Unreadable legacy audio metadata at item $n")
                 continue
             }
-            if (!exists(id)) continue
+            if (id in cutGate.ids || !hasStoredPcm(id)) continue
             // Keep even invalid clip metadata identifiable by file ID. Item loading will report and skip it.
             try { compactClip(clip) } catch (_: JSONException) { } catch (_: IllegalArgumentException) { }
             writeItem(META, clip)
@@ -603,19 +752,26 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         legacySpeakers?.forEachIndexed { n, it -> compactVector(it); if (!it.has("order")) it.put("order", n); writeItem(SPEAKER, it) }
         if (legacyClips != null || legacySpeakers != null) writeHead(head)
         unreadableClipIds.clear()
-        val clips = items(META) { unreadableClipIds += it }.filter { clip ->
-            if (clip.audioClipId() in cutGate.ids) return@filter false
-            exists(clip.getString("id")).also { if (!it) removeMeta(clip.getString("id")) }
+        // The legacy layout enumerates item files on each restart. Never import a voice or
+        // recording whose removal already committed in the head, even during migration.
+        val clearing = head.clearFiles() + head.storedIds(EXPIRED_FILES)
+        val shared = deletionBoundaries(head).keys
+        val clips = items(META, clearing) { unreadableClipIds += it }.filter { clip ->
+            val id = clip.audioClipId()
+            if (id in cutGate.ids) return@filter false
+            (id in shared || hasStoredPcm(id)).also { if (!it) removeMeta(id) }
         }.sortedBy { it.getLong("start") }
         // Restore in memory only. The next ordinary metadata save will persist the new interval.
         val now = System.currentTimeMillis()
         clips.forEach { it.recoverAudioTiming(now) }
         scanUnindexedPcm(clips.mapTo(HashSet()) { it.getString("id") })
-        val speakers = items(SPEAKER).sortedWith(compareBy({ it.optLong("order") }, { it.getString("id") }))
+        val speakers = items(SPEAKER, clearing).sortedWith(compareBy({ it.optLong("order") }, { it.getString("id") }))
         return head.put("clips", JSONArray(clips)).put("speakers", JSONArray(speakers))
     }
-    private fun items(suffix: String, onCorrupt: (String) -> Unit = {}): List<JSONObject> =
-        readAudioItems(checkNotNull(dir.listFiles()).filterNot { it.name.substringBefore('.') in cutGate.ids }.toTypedArray(), suffix, { read(it, migrate = true) }) { id, error ->
+    private fun items(suffix: String, clearing: Set<String>, onCorrupt: (String) -> Unit = {}): List<JSONObject> =
+        readAudioItems(checkNotNull(dir.listFiles()).filterNot {
+            it.name.substringBefore('.') in cutGate.ids || it.name.audioBaseName() in clearing
+        }.toTypedArray(), suffix, { read(it, migrate = true) }) { id, error ->
             onCorrupt(id)
             logCorruptAudioItem(id, error)
         }
@@ -666,8 +822,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         try {
             write()
         } catch (error: Exception) {
-            // Live rows already reflect the attempted write. On rollback, re-read durable
-            // samples, speaker counts and prepared text before another drain can use them.
+            // A write can fail before or after commit. Let the next reader use the durable version.
             synchronized(indexLoadLock) { forgetIndex() }
             throw error
         }
@@ -750,7 +905,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         for ((name, json) in entries) if (known.state[name] != json) state[name] = json
         (known.state.keys - entries.keys).forEach { state[it] = null }
     }
-    private fun writeHead(source: JSONObject) {
+    private fun writeHead(source: JSONObject, verify: Boolean = false) {
         val names = source.keys().asSequence().filter { it != "clips" && it != "speakers" }.toList().toTypedArray()
         val head = JSONObject(source, names)
         if (cutGate.ids.isNotEmpty()) {
@@ -761,12 +916,12 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             head.put("transcripts", JSONArray(visible + hidden))
         }
         val plain = head.toString().toByteArray(Charsets.UTF_8)
-        try { write(indexFile, plain) } finally { plain.fill(0) }
+        try { write(indexFile, plain, verify) } finally { plain.fill(0) }
     }
-    private fun writeItem(suffix: String, item: JSONObject) {
+    private fun writeItem(suffix: String, item: JSONObject, verify: Boolean = false) {
         checkReadable(item.getString("id"))
         val plain = item.toString().toByteArray(Charsets.UTF_8)
-        try { write(itemFile(item.getString("id"), suffix), plain) } finally { plain.fill(0) }
+        try { write(itemFile(item.getString("id"), suffix), plain, verify) } finally { plain.fill(0) }
     }
     private fun compactClip(clip: JSONObject) = clip.optJSONArray("utterances")?.objects()?.forEach(::compactVector)
     private fun compactVector(row: JSONObject) { row.vectorOrNull("vector")?.let { row.putVector("vector", it) } }
@@ -774,6 +929,11 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     override fun speakers(): List<JSONObject> = index.getJSONArray("speakers").objects()
     override fun addSpeaker(speaker: JSONObject) { index.getJSONArray("speakers").put(speaker) }
     override fun transcripts(): List<JSONObject> = index.optJSONArray("transcripts")?.objects().orEmpty()
+    override fun indexedTranscriptIds(): Set<String>? {
+        // Only appends can be awaiting a commit. Legacy files and unsaved appends need the live rows.
+        val count = index.optJSONArray("transcripts")?.length() ?: 0
+        return persisted?.transcripts?.takeIf { it.size == count }
+    }
     override fun addTranscript(row: JSONObject) { index.array("transcripts").put(row) }
     override fun conversations(): List<JSONObject> = index.optJSONArray("conversations")?.objects().orEmpty()
     override fun addConversation(conversation: JSONObject) { index.array("conversations").put(conversation) }
@@ -785,28 +945,38 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     fun add(samples: ShortArray, start: Long, operationScope: String? = null,
         captureRun: String? = null, captureElapsed: Long? = null, id: String = UUID.randomUUID().toString(),
         initialStage: AudioStage? = null, firstFrame: Long? = null, call: CallRun? = null,
-        dailySession: String? = null): String {
+        dailySession: String? = null, captureStamp: String? = null): String {
         require(samples.isNotEmpty() && samples.size <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
         require(call == null || call.id == captureRun)
         // Load first: the load-time orphan scan must never see this PCM before its metadata exists.
         val clips = index.getJSONArray("clips")
         checkReadable(id)
-        check(!exists(id)) { "Audio clip already exists" }
-        val bytes = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-        samples.forEach { bytes.putShort(it) }
-        try { write(file(id), bytes.array()) } finally { bytes.array().fill(0) }
+        check(!hasStoredPcm(id)) { "Audio clip already exists" }
+        if (dailySession != null && firstFrame != null && call == null) {
+            dailyJournal.prepareStop(id, firstFrame, samples)
+        }
+        writePcm(id, samples)
         return indexPcm(clips, id, samples.size, start, operationScope, captureRun, captureElapsed,
-            initialStage, firstFrame, call, dailySession)
+            initialStage, firstFrame, call, dailySession, captureStamp)
+    }
+
+    private fun writePcm(id: String, samples: ShortArray, length: Int = samples.size) {
+        check(samples.size in 1..length && length <= SAMPLE_RATE * AUDIO_CLIP_SECONDS)
+        val bytes = ByteBuffer.allocate(length * 2).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.asShortBuffer().put(samples)
+        try { write(file(id), bytes.array()) } finally { bytes.array().fill(0) }
     }
 
     private fun indexPcm(clips: JSONArray, id: String, count: Int, start: Long, operationScope: String?,
         captureRun: String?, captureElapsed: Long?, initialStage: AudioStage?, firstFrame: Long?,
-        call: CallRun?, dailySession: String?): String {
+        call: CallRun?, dailySession: String?, captureStamp: String?, previous: AudioContinuation? = null): String {
         val clip = JSONObject().put("id", id).put("start", start)
             .put("samples", count).put("analyzed", false).put("utterances", JSONArray())
+        previous?.let { clip.put("previousAudio", it.json()) }
         if (firstFrame != null) clip.put("cutFirst", firstFrame)
         if (captureRun != null) clip.put("captureRun", captureRun)
         if (call == null && dailySession != null) clip.put("dailySession", dailySession)
+        if (captureStamp != null) clip.put(CAPTURE_DURING_ERASURE, captureStamp)
         call?.stamp(clip)
         if (captureElapsed != null) clip.put("captureElapsed", captureElapsed)
         val capturedAt = System.currentTimeMillis()
@@ -827,21 +997,28 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     /** First called under the startup barrier, before accepting any new journal writes. */
-    fun recoverDailyAudio(days: Int, now: Long, stage: () -> AudioStage): Boolean =
-        dailyJournal.recover { block, samples ->
+    fun recoverDailyAudio(days: Int, now: Long, stage: () -> AudioStage): Boolean {
+        val clearing by lazy(LazyThreadSafetyMode.NONE) { index.clearFiles() }
+        val expired by lazy(LazyThreadSafetyMode.NONE) { index.storedIds(EXPIRED_FILES) }
+        return dailyJournal.recover { block, samples ->
             val id = block.id
             checkReadable(id)
+            // A killed clear can leave a checked draft and its final PCM side by side.
+            if ("$PENDING_DAILY/$id" in clearing || id in deletingClips ||
+                "$PENDING_DAILY/$id" in expired || "$id.pcm.enc" in expired)
+                return@recover false
             val committed = clip(id)
-            if (AudioPolicy.expired(block.start, now, days)) {
-                if (committed == null) removeUnindexedDailyAudio(id)
-                return@recover
+            val start = committed?.getLong("start") ?: block.start
+            if (AudioPolicy.expired(start, now, days)) {
+                if (committed == null) removeUnindexedDailyAudio(id, expiry = true)
+                return@recover false
             }
             val count = when {
                 committed != null -> committed.getInt("samples")
                 exists(id) -> {
                     // A crash between the ordinary PCM write and its database commit. A normal
                     // stop may have saved more than the last checkpoint. Keep that entire file.
-                    val bytes = read(file(id))
+                    val bytes = readPcm(id)
                     val size = try {
                         val pcm = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
                         check(bytes.size % 2 == 0 && pcm.limit() in samples.size..SAMPLE_RATE * AUDIO_CLIP_SECONDS)
@@ -849,33 +1026,54 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
                         pcm.limit()
                     } finally { bytes.fill(0) }
                     indexPcm(index.getJSONArray("clips"), id, size, block.start, block.scope, block.run,
-                        null, stage(), block.firstFrame, null, block.session)
+                        null, stage(), block.firstFrame, null, block.session, block.captureStamp)
                     unindexedPcm.remove(id)
                     size
                 }
                 else -> {
                     add(samples, block.start, block.scope, block.run, id = id, initialStage = stage(),
-                        firstFrame = block.firstFrame, dailySession = block.session)
+                        firstFrame = block.firstFrame, dailySession = block.session, captureStamp = block.captureStamp)
                     samples.size
                 }
             }
-            saveGaps.restored(block.start, block.start + count * 1000L / SAMPLE_RATE)
+            saveGaps.restored(start, start + count * 1000L / SAMPLE_RATE)
+            true
         }
-    /** A microphone clip without any voice has nothing to keep; remove its audio and metadata right away. */
-    override fun discard(clipId: String) = erase(setOf(clipId), { false }, { false })
+    }
+
+    /** A missing live utterance is not proof of silence. Reopening after a deletion can leave
+     * only the saved transcript to identify a published sentence or its continuation. */
+    override fun discard(clipId: String) {
+        val candidate = clip(clipId)
+        if (candidate?.optBoolean("analyzed") == true) {
+            // An unavailable backup is still an owner. Do not promote it to check for speech.
+            val previous = candidate.audioContinuation("previousAudio")
+            if (previous != null && hasStoredPcm(previous.clipId)) return
+            for (saved in transcripts()) {
+                val source = saved.getString("clipId")
+                if (source == clipId) return
+                val rows = saved.optJSONArray("utterances") ?: continue
+                if (rows.objects().any { it.audioContinuation()?.clipId == clipId } && hasStoredPcm(source)) return
+            }
+        }
+        eraseClips(setOf(clipId), { false }, { false }, emptyList(), retireDrafts = true)
+    }
     // The recorder has already committed this 16-bit little endian PCM block. Never
     // walk the directory or read unindexed, in-progress or fenced audio.
     internal fun backupPcm(id: String, samples: Int): ByteArray {
         checkReadable(id)
-        check(samples in 1..SAMPLE_RATE * 31 && segmentIdle())
-        val bytes = read(file(id))
+        check(samples in 1..SAMPLE_RATE * 31 && segmentIdle() && !conversationDeletePending)
+        val bytes = readPcm(id)
         if (bytes.size != samples * 2) { bytes.fill(0); throw CorruptAudioFile() }
         return bytes
     }
 
-    override fun pcm(id: String): FloatArray {
+    override fun pcm(id: String) = decodedPcm(id, restore = true)
+    override fun inspectPcm(id: String) = decodedPcm(id, restore = false)
+
+    private fun decodedPcm(id: String, restore: Boolean): FloatArray {
         checkReadable(id)
-        val bytes = read(file(id))
+        val bytes = readPcm(id, restore)
         try {
             if (bytes.isEmpty() || bytes.size > SAMPLE_RATE * 31 * 2 || bytes.size % 2 != 0) {
                 throw CorruptAudioFile()
@@ -884,7 +1082,71 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             return FloatArray(bytes.size / 2) { buf.short / 32768f }
         } finally { bytes.fill(0) }
     }
-    override fun exists(id: String) = !cutGate.unknown && id !in cutGate.ids && file(id).isFile
+    override fun hasStoredPcm(id: String): Boolean {
+        checkReadable(id)
+        val target = file(id)
+        return target.isFile || File(target.path + ".bak").isFile
+    }
+
+    override fun exists(id: String): Boolean {
+        if (cutGate.unknown || id in cutGate.ids || id in deletingClips) return false
+        val target = file(id)
+        val backup = File(target.path + ".bak")
+        // A legacy interrupted write can leave a partial main file. Match readPcm's precedence.
+        if (!backup.isFile) return target.isFile
+        return try {
+            verifiedBackup(id, target, backup, restore = false).fill(0)
+            true
+        } catch (_: Exception) { false }
+    }
+
+    private fun readPcm(id: String, restore: Boolean = true): ByteArray {
+        val target = file(id)
+        val backup = File(target.path + ".bak")
+        if (backup.isFile) return verifiedBackup(id, target, backup, restore)
+        if (restore) return read(target)
+        check(target.storedBytes() <= AUDIO_SEAL_BYTES + PackedPcm.MAX_PCM)
+        return decrypt(target, target.readBytes(), migrate = false)
+    }
+
+    /**
+     * AtomicFile would immediately rename a .bak over the main file, even before authentication.
+     * Consult the committed row, never the mutable in-memory index (speaker queries run outside the lock).
+     * A split or a continuation prefix may have been scrubbed without changing the file ID or length.
+     * There is no proof of the backup's generation in those cases, so leave it untouched.
+     */
+    private fun verifiedBackup(id: String, target: File, backup: File, restore: Boolean): ByteArray {
+        check(!cutGate.unknown && id !in cutGate.ids && segmentIdle() && !File(target.path + ".new").exists())
+        val clip = if (dbFile.isFile) db().clips(listOf(id))[id]?.let { JSONObject(it.json) }
+            else readCleanupJson(itemFile(id, META))
+        check(clip != null && clip.audioClipId() == id && !clip.optBoolean("pendingImport") &&
+            !clip.optBoolean("segmentSplit") && !clip.has("previousAudio"))
+        validateClipMetadata(clip)
+        check(backup.storedBytes() <= AUDIO_SEAL_BYTES + PackedPcm.MAX_PCM)
+        val encrypted = backup.readBytes()
+        val bytes = decrypt(target, encrypted, migrate = false)
+        try {
+            check(bytes.size == clip.getInt("samples") * 2)
+            // Period deletion can also trim an unpublished utterance without marking a split.
+            // After analysis, unowned non-silent samples could belong to such an older version.
+            val rows = clip.getJSONArray("utterances").objects()
+            if (!clip.getBoolean("analyzed")) check(rows.isEmpty()) else {
+                var end = 0
+                for (row in rows.sortedBy { it.getInt("start") }) {
+                    val start = row.getInt("start")
+                    check((end * 2 until start * 2).all { bytes[it] == 0.toByte() })
+                    end = maxOf(end, start + row.getInt("length"))
+                }
+                check((end * 2 until bytes.size).all { bytes[it] == 0.toByte() })
+            }
+            check(!cutGate.unknown && id !in cutGate.ids)
+            if (restore) check(AtomicFile(target).readFully().contentEquals(encrypted))
+            return bytes
+        } catch (failure: Throwable) {
+            bytes.fill(0)
+            throw failure
+        }
+    }
 
     /** Read the committed files directly. Normal index loading also migrates files and sweeps orphans. */
     private fun publishedClipIds(protection: AudioCleanupProtection,
@@ -948,6 +1210,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         var incomplete = false
         val removed = HashSet<String>()
         for (id in publishedClipIds(protection, hasLocalRecord).intersect(preview.clipIds)) {
+            audioDeleteRevision++
             dailyJournal.remove(id)
             beforeRemoveClip(id)
             val audio = reclaimFiles(atomicCopyPaths(file(id)))
@@ -994,18 +1257,53 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     fun prune(days: Int, now: Long) {
         if (days > 0) {
             val before = now - days * 86_400_000L
-            forgetDailyAudio(Long.MIN_VALUE, before)
+            forgetDailyAudio(Long.MIN_VALUE, before, expiry = true)
             saveGaps.forget(Long.MIN_VALUE, before)
         }
-        // An unfinished legacy import has no committed recording.
-        val (drop, keep) = clips().partition { it.optBoolean("pendingImport") || AudioPolicy.expired(it.getLong("start"), now, days) }
-        if (drop.isNotEmpty()) {
-            // Published text lives in the head, not in retained PCM metadata, so dropping clip files is enough.
-            index.put("clips", JSONArray(keep))
-            drop.forEach { removePcm(it.audioClipId()) }
-            forgetClips(drop.map { it.audioClipId() })
+        // A blocked replacement must not hold the recording list or transcription
+        // hostage. Keep the exact file names in the same commit that retires the rows.
+        val head = index
+        val retry = head.storedIds(EXPIRED_FILES)
+        val (drop, keep) = clips().partition {
+            it.optBoolean("pendingImport") || AudioPolicy.expired(it.getLong("start"), now, days) ||
+                (retry.isNotEmpty() && "${it.audioClipId()}$META" in retry)
         }
-        val removedUnreadable = cleanUnreadableClips { AudioPolicy.expired(it, now, days) }
+        val removed = drop.map { it.audioClipId() }
+        if (removed.isNotEmpty()) audioDeleteRevision++
+        removed.forEach(dailyJournal::discard)
+        val previous = head.storedIds(EXPIRED_FILES)
+        val remaining = linkedSetOf<String>()
+        fun expire(target: File) {
+            try { removeAtomic(target) } catch (_: AudioUnlinkFailure) { remaining += target.name }
+        }
+        for (name in previous) {
+            if (name.startsWith("$PENDING_DAILY/")) {
+                try { dailyJournal.remove(name.substringAfter('/')) } catch (_: AudioUnlinkFailure) { remaining += name }
+            } else {
+                check(name.isAudioItem())
+                expire(File(dir, name))
+            }
+        }
+        for (id in removed) {
+            beforeRemoveClip(id)
+            expire(file(id))
+            if (persisted == null) expire(itemFile(id, META))
+        }
+        val unreadable = unreadableClipIds.size
+        val standalone = matchingUnindexedClips(rescan = false) { AudioPolicy.expired(it, now, days) }
+        standalone.forEach { removeUnindexedClip(it, ::expire) }
+        val removedUnreadable = standalone.isNotEmpty() || unreadableClipIds.size < unreadable
+        if (removed.isNotEmpty() || remaining != previous) commitPrepared {
+            if (removed.isNotEmpty()) head.put("clips", JSONArray(keep))
+            if (remaining != previous) {
+                if (previous.isNotEmpty()) head.removePages(EXPIRED_FILES)
+                if (remaining.isNotEmpty()) head.storePages(EXPIRED_FILES, remaining)
+            }
+            if (persisted != null) writeDb {
+                removedClips += removed
+                if (remaining != previous) headChanges(head)
+            } else if (remaining != previous) writeHead(head, verify = true)
+        }
         // Conversations end by time passing, not by an event: look again once per capture gap.
         if (drop.isNotEmpty() || removedUnreadable || now - voicesSweptAt >= AudioPolicy.CONVERSATION_GAP_MS) dropUnusedSpeakers(now)
     }
@@ -1019,36 +1317,53 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
      * the PCM file's own time when no metadata exists at all. [rescan] lists the directory first (explicit
      * cleanups); retention uses the last scan, which the background reconcile refreshes.
      */
-    private fun cleanUnreadableClips(rescan: Boolean = false, matches: (Long) -> Boolean): Boolean {
+    private fun matchingUnindexedClips(rescan: Boolean, matches: (Long) -> Boolean): Set<String> {
         // A time-range cleanup can be the first operation to open the store.
         index
         if (rescan) scanUnindexedPcm()
-        val unreadable = unreadableClipIds.removeAll { id ->
-            val meta = File(dir, "$id$META")
-            val time = committedTime(meta)
-            if (time == null) true
-            else if (matches(time)) {
-                removeAtomic(File(dir, "$id.pcm.enc"))
-                removeAtomic(meta)
-                true
-            } else false
+        val selected = LinkedHashSet<String>()
+        unreadableClipIds.removeAll { id ->
+            val time = committedTime(File(dir, "$id$META")) ?: return@removeAll true
+            if (matches(time)) selected += id
+            false
         }
-        var removed = false
         val indexed = clips().mapTo(HashSet()) { it.audioClipId() }
         unindexedPcm.removeAll { id ->
             if (id in cutGate.ids || id in indexed) return@removeAll true
             // A journal owns its final copy. A recent write time must not override its capture time.
             if (File(dir, "$PENDING_DAILY/$id.enc").exists()) return@removeAll false
-            val pcm = File(dir, "$id.pcm.enc")
-            val time = committedTime(pcm)
-            if (time == null) true
-            else if (matches(time)) {
-                removeAtomic(pcm)
-                removed = true
-                true
-            } else false
+            val time = committedTime(File(dir, "$id.pcm.enc")) ?: return@removeAll true
+            if (matches(time)) selected += id
+            false
         }
-        return unreadable || removed
+        return selected
+    }
+
+    override fun unindexedBetween(from: Long, until: Long, matchRef: (String) -> Boolean) =
+        matchingUnindexedClips(rescan = true) { it >= from && it < until }.also {
+            // A matched ref may be the last evidence of an interrupted publication. Wait for its index.
+            check(unindexedPcm.none(matchRef) && unreadableClipIds.none(matchRef)) { "Missing recording metadata" }
+        }
+
+    private fun unindexedIds(): Sequence<String> {
+        if (!unindexedPcmScanned) scanUnindexedPcm()
+        return (unindexedPcm.asSequence() + unreadableClipIds.asSequence()).filter(clipIdPattern::matches)
+    }
+
+    // A damaged backup can be unplayable and still contain the samples being deleted.
+    override fun hasUnattributedPcm() = unindexedIds().any(::hasStoredPcm)
+
+    /** With neither clip nor transcript, a matching source still identifies live audio, not its boundaries. */
+    private fun checkUnindexedSource(matchRef: (String) -> Boolean) {
+        if (unindexedIds().any { id -> matchRef(id) && hasStoredPcm(id) &&
+            transcripts().none { it.getString("clipId") == id } }) throw UnknownAudioRange("Missing recording metadata")
+    }
+
+    private fun removeUnindexedClip(id: String, remove: (File) -> Unit = ::removeAtomic) {
+        remove(File(dir, "$id.pcm.enc"))
+        if (id in unreadableClipIds) remove(File(dir, "$id$META"))
+        unreadableClipIds.remove(id)
+        unindexedPcm.remove(id)
     }
 
     /** Called with the writer lock held during a requested rollback. A first AtomicFile write
@@ -1083,12 +1398,13 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     /** Settings can open before the background reconcile. Reuse its inventory on subsequent refreshes. */
-    override fun hasUnindexedAudio(): Boolean {
-        if (!unindexedPcmScanned) scanUnindexedPcm()
-        return (unindexedPcm.asSequence() + unreadableClipIds.asSequence()).any {
-            clipIdPattern.matches(it) && exists(it)
-        }
-    }
+    override fun unindexedAudioCount(): Int = unindexedIds().distinct().count(::hasStoredPcm)
+
+    // Only queried for an otherwise empty library. A skipped voice or torn staging file
+    // needs an explicit clear, but is neither a playable recording nor a restore candidate.
+    override fun hasResidualAudioFiles(): Boolean =
+        expiryCleanupPending || listNames().any { it.audioBaseName().isAudioItem() && File(dir, it).isFile } ||
+            dailyJournal.hasResidualFiles()
 
     /**
      * Count each recording once. Until its index commit, the journal owns the stop-time file too.
@@ -1120,11 +1436,13 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     }
 
     /**
-     * Forgets clips whose PCM is gone and deletes PCM no clip refers to. Both only follow a crash between two
+     * Forgets clips whose PCM is gone and inventories PCM no clip refers to. Both can follow a crash between two
      * writes, so this runs in the background after startup (and on explicit cleanup), never on the first screen's
      * path. Caller holds the runtime lock, like every writer of this store.
      */
     fun reconcileFiles() {
+        // Also retry notices on idle phones that keep audio indefinitely.
+        saveGaps.flush()
         index
         if (persisted == null || cutGate.unknown) return
         // An unreadable directory is not an empty one: skip this pass rather than forget every clip.
@@ -1133,7 +1451,12 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
             Log.w("TacitAudio", "Audio reconcile skipped: directory unreadable")
             return
         }
-        val missing = clips().map { it.audioClipId() }.filter { "$it.pcm.enc" !in names && "$it.pcm.enc.bak" !in names }
+        // The journal may be the remaining copy of a shared block. Its index still
+        // identifies the two owners and must survive until the selected part is gone.
+        val held = deletionBoundaries().keys
+        val missing = clips().map { it.audioClipId() }.filter {
+            it !in held && "$it.pcm.enc" !in names && "$it.pcm.enc.bak" !in names
+        }
         if (missing.isNotEmpty()) {
             index.put("clips", JSONArray(clips().filterNot { it.audioClipId() in missing }))
             forgetClips(missing)
@@ -1142,7 +1465,7 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         scanUnindexedPcm()
     }
     /** Deletes voices [unusedVoices] no longer needs; returns how many. Transcripts keep their "对方 N" numbers. */
-    private fun dropUnusedSpeakers(now: Long = System.currentTimeMillis()): Int {
+    internal fun dropUnusedSpeakers(now: Long = System.currentTimeMillis()): Int {
         // A skipped clip may still refer to otherwise unreferenced voices.
         if (cutGate.ids.isNotEmpty() || unreadableClipIds.isNotEmpty() || !voiceSweepAllowed()) return 0
         voicesSweptAt = now
@@ -1169,16 +1492,31 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         else writeDb { removedSpeakers += ids }
         index.put("speakers", JSONArray(remaining))
     }
+
+    override fun fragmentClips() = readFragmentClips()
+
+    fun deleteRecord(deletion: AudioRecordDeletion, wireRef: (String) -> String) =
+        deleteRecord(deletion.id) { deletion.sourceRef != null && wireRef(it) == deletion.sourceRef }
+
     fun deleteRecord(recordId: String, matchRef: (String) -> Boolean = { false }) {
         beforeDeletion()
+        checkUnindexedSource(matchRef)
         eraseRecord(recordId, matchRef)
         dropUnusedSpeakers()
         flushDeletes()
     }
 
+    /** A preview cannot erase records or acknowledge a request. I/O failures still stop confirmation. */
+    fun hasUnknownRecordingRange(recordIds: Set<String>, matchRef: (String) -> Boolean): Boolean = try {
+        checkUnindexedSource(matchRef)
+        planRecordErasure(recordIds, matchRef)
+        false
+    } catch (_: UnknownAudioRange) { true }
+
     /** Local activity deletion: like [deleteRecord] for several records, without the voice sweep. */
     fun deleteRecords(recordIds: Set<String>, matchRef: (String) -> Boolean) {
         beforeDeletion()
+        checkUnindexedSource(matchRef)
         eraseRecords(recordIds, matchRef)
         flushDeletes()
     }
@@ -1188,6 +1526,9 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
      * any legacy cleanup. Either failing leaves every file and row as it was.
      */
     private fun beforeDeletion() {
+        // A range can be silenced in place, without changing a clip's length
+        // or leaving a text tombstone. Invalidate any PCM read before this lock.
+        audioDeleteRevision++
         index
         if (persisted != null) finishLegacyCleanup()
     }
@@ -1198,19 +1539,22 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
      * Throws when a reader blocked it, so the caller retries; the retry checkpoints again even if nothing is left.
      */
     private fun flushDeletes() {
-        if (!dbFile.exists()) return
-        check(db().checkpoint()) { "录音索引日志未清空" }
+        if (dbFile.exists()) check(db().checkpoint()) { "录音索引日志未清空" }
+        if (clearMarker.isFile) check(clearMarker.delete()) { "Pending audio checkpoint cleanup failed" }
+        if (deleteMarker.isFile) check(deleteMarker.delete()) { "Pending deletion checkpoint cleanup failed" }
     }
 
     /** False means a torn final file has uncertain overlap. Finish withdrawing the selected
      * transcripts before reporting that partial failure to the user. */
-    fun deleteBetween(from: Long, until: Long): Boolean {
-        saveGaps.forget(from, until)
+    fun deleteBetween(from: Long, until: Long, publishedIds: Set<String> = emptySet(),
+        matchRef: (String) -> Boolean = { false }, beforeErase: () -> Unit = {}): Boolean {
         beforeDeletion()
-        val complete = forgetDailyAudio(from, until)
-        // A whole-file cleanup can remove even PCM that cannot be opened to scrub a continuation.
-        cleanUnreadableClips(rescan = true) { it >= from && it < until }
-        erasePeriod(from, until)
+        var complete = true
+        erasePeriod(from, until, publishedIds, matchRef) {
+            beforeErase()
+            check(saveGaps.forget(from, until)) { "Recording gap cleanup incomplete" }
+            complete = forgetDailyAudio(from, until)
+        }
         dropUnusedSpeakers()
         flushDeletes()
         return complete
@@ -1220,13 +1564,19 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
      * Only what the authenticated computer explicitly asked for: recordings started before [before] and the
      * conversations in [refs]. Never applies a retention period; running it again gives the same result.
      */
-    fun applyExplicitCleanup(before: Long?, refs: Set<String>, wireRef: (String) -> String) {
-        if (before != null) saveGaps.forget(Long.MIN_VALUE, before)
+    fun applyExplicitCleanup(before: Long?, refs: Set<String>, beforeErase: () -> Unit = {}, wireRef: (String) -> String) {
         if (before == null && refs.isEmpty()) return
         beforeDeletion()
-        if (before != null) forgetDailyAudio(Long.MIN_VALUE, before)
-        if (before != null) cleanUnreadableClips(rescan = true) { it < before }
-        eraseRemoteRecords(refs, wireRef)
+        val expired = if (before == null) emptySet() else matchingUnindexedClips(rescan = true) { it < before }
+        if (refs.isNotEmpty()) checkUnindexedSource { it !in expired && wireRef(it) in refs }
+        eraseRemoteRecords(refs, beforeErase = {
+            beforeErase()
+            if (before != null) {
+                check(saveGaps.forget(Long.MIN_VALUE, before)) { "Recording gap cleanup incomplete" }
+                forgetDailyAudio(Long.MIN_VALUE, before)
+            }
+        }, wireRef = wireRef)
+        expired.forEach { removeUnindexedClip(it) }
         if (before != null) {
             erase(clips().filter { it.getLong("start") < before }.mapTo(HashSet()) { it.audioClipId() }, { false }, { false })
         }
@@ -1234,15 +1584,44 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         flushDeletes()
     }
 
+    /** Only needed when a previous version did not persist the exact time of a reply. */
+    internal fun hasAudioBefore(until: Long): Boolean {
+        if (clips().any { it.getLong("start") < until && hasStoredPcm(it.audioClipId()) }) return true
+        if (matchingUnindexedClips(rescan = true) { it < until }.any(::hasStoredPcm)) return true
+        var found = false
+        dailyJournal.forEachBlock { _, start, samples -> if (start < until && samples > 0) found = true }
+        return found
+    }
+
     /** Overwrite only the selected PCM bytes, preserving exact sample positions and duration. */
     override fun silenceSamples(id: String, ranges: List<IntRange>): Boolean {
         checkReadable(id)
         dailyJournal.remove(id)
+        // Stop already decoded playback just as we do when removing a whole file.
+        beforeRemoveClip(id)
         val target = file(id)
-        val bytes = read(target)
+        // If the index is lost, retention and time-range deletion still use the recording's file time.
+        val modified = checkNotNull(committedTime(target))
+        val bytes = readPcm(id)
         try {
             silencePcm(bytes, ranges)
-            write(target, bytes)
+            // Older AtomicFile moves the good copy to .bak before writing. After a crash we cannot
+            // safely promote an undated backup of a split recording. Keep the main file until rename.
+            val sealed = sealFile(target.name, bytes)
+            val staged = File(target.path + ".new")
+            if (staged.isFile) check(staged.delete())
+            check(staged.createNewFile())
+            try {
+                staged.outputStream().use {
+                    it.write(sealed)
+                    check(staged.setLastModified(modified))
+                    it.fd.sync()
+                }
+                check(staged.renameTo(target)) { "Audio replacement failed" }
+            } finally { staged.delete() }
+            check(!File(target.path + ".bak").exists() && !staged.exists() &&
+                target.readBytes().contentEquals(sealed)) { "Audio replacement incomplete" }
+            syncDirectory(dir)
             return bytes.all { it == 0.toByte() }
         } finally { bytes.fill(0) }
     }
@@ -1255,41 +1634,136 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     )
 
     /** Removes retained untranscribed clips of a conversation; never deletes published transcripts. */
-    override fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult =
-        beforeDeletion().let { eraseConversationAudio(conversationId) }.also {
-            if (it == DeleteConversationAudioResult.DELETED) dropUnusedSpeakers()
-            flushDeletes()
+    override fun deleteConversationAudio(conversationId: String, clipIds: Set<String>): DeleteConversationAudioResult {
+        beforeDeletion()
+        if (conversationDeletePending) return DeleteConversationAudioResult.PREVIOUS_PENDING
+        val result = eraseConversationAudio(conversationId, clipIds) { prefixes ->
+            // No files have changed yet. A crash after the first scrub must not let
+            // prepared text be published from the old database or legacy metadata.
+            val head = index
+            commitPrepared {
+                head.put(DELETE_SCENE, conversationId)
+                head.storePages(DELETE_CLIPS, clipIds)
+                val byId = if (prefixes.isEmpty()) emptyMap() else clips().associateBy { it.audioClipId() }
+                head.storePages(DELETE_PREFIXES, prefixes.map { (id, prefix) ->
+                    val start = byId[id]?.getLong("start") ?: byId[prefix.clipId]?.audioEnd()
+                    prefix.json().put("target", id).put("start", start)
+                })
+                saveDeletionHead(head)
+            }
+            deletingClips = clipIds.toSet()
         }
+        if (result == DeleteConversationAudioResult.CHANGED) return result
+        if (result == DeleteConversationAudioResult.DELETED) dropUnusedSpeakers()
+        else if (persisted == null) syncDirectory(dir) // A previous attempt may have failed its last sync.
+        flushDeletes()
+        return result
+    }
+
+    private fun saveDeletionHead(head: JSONObject) {
+        if (persisted == null) {
+            writeHead(head, verify = true)
+            syncDirectory(dir)
+        } else writeDb { headChanges(head) }
+    }
+
+    override fun eraseScene(scene: String, clips: Set<String>, removeScene: Boolean, rewritten: List<JSONObject>) {
+        check(index.getString(DELETE_SCENE) == scene)
+        eraseClips(clips, { removeScene && it.getString("id") == scene }, { false }, rewritten,
+            retireDrafts = false, completeScene = true)
+        deletingClips = emptySet()
+    }
+
+    override fun erase(clipIds: Set<String>, removeConversation: (JSONObject) -> Boolean,
+        removeTranscript: (JSONObject) -> Boolean) = erase(clipIds, removeConversation, removeTranscript, emptyList())
 
     override fun erase(
         clipIds: Set<String>,
         removeConversation: (JSONObject) -> Boolean,
         removeTranscript: (JSONObject) -> Boolean,
+        rewritten: List<JSONObject>,
+    ) = eraseClips(clipIds, removeConversation, removeTranscript, rewritten, retireDrafts = false)
+
+    private fun eraseClips(
+        clipIds: Set<String>,
+        removeConversation: (JSONObject) -> Boolean,
+        removeTranscript: (JSONObject) -> Boolean,
+        rewritten: List<JSONObject>,
+        retireDrafts: Boolean,
+        completeScene: Boolean = false,
     ) {
         val previous = index
-        val retainedText = transcripts().filterNot(removeTranscript)
+        val (removedText, retainedText) = transcripts().partition(removeTranscript)
         val existingConversations = previous.optJSONArray("conversations")?.objects()
         val retainedConversations = existingConversations?.filterNot(removeConversation)
         val conversationsChanged = existingConversations != null && retainedConversations != null &&
             retainedConversations.size != existingConversations.size
-        if (clipIds.isEmpty() && retainedText.size == transcripts().size && !conversationsChanged) return
-        clipIds.forEach(::removePcm)
-        // Keep the index's IDs available for retry if any file cleanup fails.
-        if (persisted == null) clipIds.forEach(::removeMeta)
-        // Only top-level arrays are replaced, so a shallow copy is enough to roll back on a failed write.
+        if (!completeScene && clipIds.isEmpty() && rewritten.isEmpty() && retainedText.size == transcripts().size && !conversationsChanged) {
+            // A previous attempt may have replaced the legacy head but failed its final directory sync.
+            if (persisted == null) syncDirectory(dir)
+            return
+        }
+        val replacements = rewritten.associateBy { it.audioClipId() }
+        val retainedClips = clips().mapNotNull { clip ->
+            val id = clip.audioClipId()
+            if (id in clipIds) null else replacements[id] ?: clip
+        }
+        if (previous.has(CLEAR_FILES) && removedText.isNotEmpty()) {
+            // An interrupted clear may have removed the PCM before the journal. A saved
+            // sentence can still identify both its origin and a tail with no transcript.
+            // Only retire copies already covered by that clear, before forgetting the links.
+            val clearing = previous.clearFiles()
+            val linked = buildSet {
+                for (row in removedText) {
+                    add(row.getString("clipId"))
+                    for (line in row.optJSONArray("utterances")?.objects().orEmpty()) {
+                        line.audioContinuation()?.let { add(it.clipId) }
+                    }
+                }
+            }
+            for (id in linked) if ("$PENDING_DAILY/$id" in clearing) dailyJournal.remove(id)
+        }
+        val (unindexed, indexed) = clipIds.partition { it in unindexedPcm || it in unreadableClipIds }
+        // A committed clear can already have removed the row while both audio copies remain.
+        // Keep the transcript and the pending activity if either unlink fails.
+        unindexed.forEach { id ->
+            dailyJournal.remove(id)
+            removeUnindexedClip(id)
+        }
+        indexed.forEach { removePcm(it, retireDraft = retireDrafts) }
+        // Discarding an inaccessible draft may have recorded a cleanup in this head.
         val names = previous.keys().asSequence().toList().toTypedArray()
         val updated = JSONObject(previous, names)
-            .put("clips", JSONArray(clips().filterNot { it.getString("id") in clipIds }))
+            .put("clips", JSONArray(retainedClips))
             .put("transcripts", JSONArray(retainedText))
         if (retainedConversations != null) updated.put("conversations", JSONArray(retainedConversations))
-        loaded = updated
-        try {
-            if (persisted == null) writeHead(updated)
-            else writeDb { removedClips += clipIds; headChanges(updated) }
-        } catch (error: Exception) {
-            loaded = previous
-            throw error
+        if (completeScene) {
+            // Retire the plan in the SAME index write as its replacements. A lost
+            // commit response then leaves either the full plan or just a checkpoint.
+            if (persisted != null) {
+                check(deleteMarker.createNewFile() || deleteMarker.isFile)
+                syncDirectory(dir)
+            }
+            updated.remove(DELETE_SCENE)
+            updated.removePages(DELETE_CLIPS)
+            updated.removePages(DELETE_PREFIXES)
         }
+        commitPrepared {
+            if (persisted == null) {
+                // Old metadata could recreate a removed transcript. Make its replacement durable first.
+                rewritten.forEach { writeItem(META, it, verify = true) }
+                indexed.forEach(::removeMeta)
+                // On retry the replacements may already be visible, but their sync may have failed.
+                syncDirectory(dir)
+                writeHead(updated, verify = true)
+                syncDirectory(dir)
+            } else writeDb {
+                removedClips += indexed
+                rewritten.forEach { clip(clipRow(it)) }
+                headChanges(updated)
+            }
+        }
+        loaded = updated
     }
 
     /** Clip metadata only; the caller already removed their PCM. */
@@ -1298,8 +1772,8 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         if (persisted == null) ids.forEach(::removeMeta) else writeDb { removedClips += ids }
     }
 
-    private fun removePcm(id: String) {
-        dailyJournal.remove(id)
+    private fun removePcm(id: String, retireDraft: Boolean = false) {
+        if (retireDraft) dailyJournal.discard(id) else dailyJournal.remove(id)
         // The player may already hold decoded samples, even if the request has not started playing yet.
         beforeRemoveClip(id)
         removeAtomic(file(id))
@@ -1307,29 +1781,163 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
     private fun removeMeta(id: String) = removeAtomic(itemFile(id, META))
     internal fun removeAtomic(target: File) {
         checkReadable(target.name.substringBefore('.'))
-        listOf(target, File(target.path + ".bak"), File(target.path + ".new")).forEach {
-            if (it.exists()) check(it.delete()) { "Audio cleanup failed" }
-        }
+        listOf(target, File(target.path + ".bak"), File(target.path + ".new")).forEach(::unlinkAudioFile)
     }
-    fun clear() {
+    fun clear(captureGeneration: Long = 0, pending: ExplicitAudioHold? = null, beforeErase: () -> Unit = {}) {
+        require(pending == null || finishExplicitClear != null)
         check(cutGate.ids.isEmpty())
         beforeDeletion()
-        dailyJournal.clear()
-        saveGaps.clear()
-        // Save durable text/labels first; failed PCM deletion must not erase already saved History metadata.
-        val text = JSONArray(transcripts())
-        val groups = index.optJSONArray("conversations") ?: JSONArray()
-        // "Me" goes with the voices, and no later pairing, replayed receipt or sync may bring a seed back.
+        check(!clearPending && !index.has(DELETE_SCENE)) { "An earlier audio deletion is still pending" }
+        // Bind the exact file inventory to the same commit as the removal of the clip and
+        // voice rows. A reader can never see both an empty index and a lost cleanup request.
+        val names = listNames().mapTo(LinkedHashSet()) { it.audioBaseName() }
+        names.retainAll { it.isAudioItem() }
+        dailyJournal.idsForClear().mapTo(names) { "$PENDING_DAILY/$it" }
         val cleared = JSONObject().put("clips", JSONArray()).put("speakers", JSONArray())
-            .put("transcripts", text).put("conversations", groups)
+            .put("transcripts", JSONArray(transcripts()))
+            .put("conversations", index.optJSONArray("conversations") ?: JSONArray())
             .put(LOCAL_VOICE, JSONObject().put("seed", "settled"))
-        loaded = cleared
-        if (persisted == null) save() else writeDb { clearClips = true; clearSpeakers = true; headChanges(cleared) }
-        checkNotNull(dir.listFiles()) { "录音目录无法读取" }
-            .filter { f -> listOf(".pcm.enc", META, SPEAKER).any { f.name.endsWith(it) || f.name.endsWith("$it.bak") || f.name.endsWith("$it.new") } }
-            .forEach { check(it.delete()) { "Audio cleanup failed" } }
+        cleared.storePages(CLEAR_FILES, names)
+        // A retry may run in a new process after new cleanup requests have
+        // arrived. Only this snapshot is covered by the committed inventory.
+        if (pending != null) {
+            cleared.storePages(CLEAR_REFS, pending.refs)
+            cleared.put(CLEAR_BEFORE, pending.before)
+        }
+        val gaps = atomicCopyPaths(gapFile).filter { it.isFile }.map { it.cutDigest() }
+        if (gaps.isNotEmpty()) cleared.put(CLEAR_GAPS, JSONArray(gaps))
+        val database = if (persisted == null) null else db()
+        try {
+            commitPrepared {
+                if (database == null) writeHead(cleared, verify = true)
+                else writeDb { clearClips = true; clearSpeakers = true; headChanges(cleared) }
+                loaded = cleared
+            }
+        } catch (failure: Exception) {
+            // A full disk may reject the transaction, or the write may fail after commit.
+            // Only the second case owns the old capture. If the narrow probe fails, read
+            // the durable head, never the pre-transaction in-memory snapshot.
+            val committed = try {
+                if (database != null) database.state(CLEAR_FILES) != null
+                else readCleanupJson(indexFile)?.has(CLEAR_FILES) == true
+            } catch (probe: Exception) {
+                failure.addSuppressed(probe)
+                try {
+                    index.has(CLEAR_FILES)
+                } catch (reload: Exception) {
+                    failure.addSuppressed(reload)
+                    synchronized(indexLoadLock) { forgetIndex() }
+                    undecidedClear = captureGeneration
+                    throw failure
+                }
+            }
+            if (committed) {
+                saveGaps.clearedByIndex()
+                beforeErase()
+            }
+            throw failure
+        }
+        saveGaps.clearedByIndex()
+        beforeErase()
         unreadableClipIds.clear()
-        unindexedPcm.clear()
+        unindexedPcmScanned = false
+        retryClear()
+    }
+
+    private data class Boundary(val prefix: AudioContinuation, val start: Long?)
+
+    private fun deletionBoundaries(head: JSONObject = index): Map<String, Boundary> {
+        if (!head.has(DELETE_SCENE)) return emptyMap()
+        val selected = head.storedIds(DELETE_CLIPS)
+        return buildMap {
+            head.forEachPage(DELETE_PREFIXES) { page ->
+                for (entry in page.objects()) {
+                    val target = entry.getString("target")
+                    val prefix = AudioContinuation(entry.getString("clipId"), entry.getInt("samples"))
+                    check((target in selected || prefix.clipId in selected) && prefix.clipId != target)
+                    check(prefix.samples in 1..SAMPLE_RATE * AUDIO_CLIP_SECONDS)
+                    val start = if (entry.has("start")) entry.getLong("start") else null
+                    check(put(target, Boundary(prefix, start)) == null)
+                }
+            }
+        }
+    }
+
+    /** Only recover a shared file if its final copy vanished while deletion was interrupted.
+     * Silence the selected samples before writing, even if the next index write also fails. */
+    private fun restoreSharedDraft(id: String, boundary: Boundary) {
+        val prefix = boundary.prefix
+        val deleteStart = prefix.clipId in deletingClips
+        if ((deleteStart && id in deletingClips) || hasStoredPcm(id)) return
+        dailyJournal.readForDeletion(id) { block, samples ->
+            check(block.start == boundary.start)
+            val original = clip(id)
+            if (original != null) {
+                check(original.getLong("start") == block.start && original.audioContinuation("previousAudio") == prefix)
+            } else check(deleteStart)
+            val length = original?.getInt("samples") ?: maxOf(samples.size, prefix.samples)
+            check(prefix.samples <= length)
+            val split = minOf(prefix.samples, samples.size)
+            if (deleteStart) samples.fill(0, 0, split) else samples.fill(0, split)
+            // Preserve the original time axis even when the last checkpoint was short.
+            val missingFrom = if (deleteStart) maxOf(samples.size, prefix.samples) else samples.size
+            val missingTo = if (deleteStart) length else prefix.samples
+            if (missingFrom < missingTo) saveGaps.failed(block.start + missingFrom * 1000L / SAMPLE_RATE,
+                block.start + (missingTo * 1000L + SAMPLE_RATE - 1) / SAMPLE_RATE)
+            writePcm(id, samples, length)
+            if (original == null) {
+                indexPcm(index.getJSONArray("clips"), id, length, block.start, block.scope, block.run, null,
+                    AudioStage.QUEUE, block.firstFrame, null, block.session, block.captureStamp, prefix)
+                unindexedPcm.remove(id)
+            }
+        }
+    }
+
+    /** Never re-run clear() on retry. New clips, journal blocks, gaps and voices can now exist. */
+    fun retryClear() {
+        // The first gap read may have failed while the index was unavailable.
+        resolveClearOutcome()
+        saveGaps.load()
+        if (index.has(DELETE_SCENE)) {
+            beforeDeletion()
+            val boundaries = deletionBoundaries()
+            for ((id, boundary) in boundaries) restoreSharedDraft(id, boundary)
+            val erased = boundaries.filterValues { it.prefix.clipId in deletingClips }.mapValues { it.value.prefix }
+            resumeConfirmedSpeech(index.getString(DELETE_SCENE), deletingClips, erased)
+        }
+        if (deleteMarker.isFile) dropUnusedSpeakers()
+        val head = index
+        if (head.has(CLEAR_FILES)) {
+            check(cutGate.ids.isEmpty())
+            removeClearedGaps(head)
+            val current = clips().mapTo(HashSet()) { it.audioClipId() }
+            speakers().mapTo(current) { it.getString("id") }
+            // Never leave a journal as the only copy of a continuation after a partial clear.
+            val (drafts, items) = head.clearFiles().partition { it.startsWith("$PENDING_DAILY/") }
+            for (name in drafts) dailyJournal.remove(name.substringAfter('/'))
+            if (drafts.isNotEmpty()) File(dir, PENDING_DAILY).takeIf { it.isDirectory }?.let(syncDirectory)
+            for (name in items) {
+                check(name.isAudioItem())
+                if (name.substringBefore('.') !in current) removeAtomic(File(dir, name))
+            }
+            if (persisted != null) check(clearMarker.createNewFile() || clearMarker.isFile)
+            syncAudioDirectory()
+            unindexedPcmScanned = false
+            // The files are durably gone. Keep both checkpoints until the Vault
+            // confirms, so interruption on either side is safe to repeat.
+            if (head.has(CLEAR_REFS)) {
+                val before = if (head.has(CLEAR_BEFORE)) head.getLong(CLEAR_BEFORE) else null
+                checkNotNull(finishExplicitClear)(before, head.storedIds(CLEAR_REFS))
+            }
+            commitPrepared {
+                head.removePages(CLEAR_FILES)
+                if (head.has(CLEAR_REFS)) head.removePages(CLEAR_REFS)
+                head.remove(CLEAR_BEFORE)
+                head.remove(CLEAR_GAPS)
+                if (persisted == null) writeHead(head, verify = true) else writeDb { headChanges(head) }
+            }
+        }
+        if (!clearMarker.isFile && !conversationDeletePending) return
         flushDeletes()
     }
     private fun file(id: String): File {
@@ -1423,7 +2031,13 @@ internal class EncryptedAudioStore @androidx.annotation.VisibleForTesting constr
         val packed = PackedPcm.pack(plain, raw) ?: return raw
         return try { sealPacked(name, PackedPcm.FLAC, packed) } finally { packed.fill(0) }
     }
-    private fun write(file: File, plain: ByteArray) = atomicWrite(file, sealFile(file.name, plain))
+    private fun write(file: File, plain: ByteArray, verify: Boolean = false) {
+        val sealed = sealFile(file.name, plain)
+        atomicWrite(file, sealed)
+        // AtomicFile can report a failed rename only in the log. Neither sibling may undo a deletion.
+        if (verify) check(!File(file.path + ".bak").exists() && !File(file.path + ".new").exists() &&
+            file.readBytes().contentEquals(sealed)) { "Audio index replacement incomplete" }
+    }
     private fun atomicWrite(file: File, sealed: ByteArray) {
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
@@ -1496,10 +2110,56 @@ internal fun openAudioKeystoreKey(dir: File): SecretKey {
             .setKeySize(256).build())
     }.generateKey()
 }
+
+private class AudioUnlinkFailure(cause: IOException) : IllegalStateException("Audio cleanup failed", cause)
+
+// File.exists() also returns false for EACCES. A failed lookup cannot count as erasure.
+internal fun unlinkAudioFile(file: File) {
+    try {
+        Files.deleteIfExists(file.toPath())
+    } catch (e: IOException) {
+        throw AudioUnlinkFailure(e)
+    }
+}
+
 internal fun JSONArray.objects(): List<JSONObject> = (0 until length()).map { getJSONObject(it) }
 internal fun JSONArray.vector(): FloatArray = FloatArray(length()) { getDouble(it).toFloat() }
 internal const val META = ".meta.enc"
 private const val SPEAKER = ".speaker.enc"
+private const val CLEAR_FILES = "pendingAudioClear"
+private const val CLEAR_GAPS = "pendingAudioClearGaps"
+private const val CLEAR_REFS = "pendingAudioClearRefs"
+private const val CLEAR_BEFORE = "pendingAudioClearBefore"
+private const val EXPIRED_FILES = "pendingExpiredAudio"
+private const val DELETE_SCENE = "pendingAudioDeletionScene"
+private const val DELETE_CLIPS = "pendingAudioDeletionClips"
+private const val DELETE_PREFIXES = "pendingAudioDeletionPrefixes"
+private fun String.audioBaseName() = removeSuffix(".bak").removeSuffix(".new")
+private fun String.isAudioItem() = '/' !in this && (endsWith(".pcm.enc") || endsWith(META) || endsWith(SPEAKER))
+private fun JSONObject.clearFiles() = storedIds(CLEAR_FILES)
+// Bound each encrypted state entry to fit an Android CursorWindow, even for a large selection.
+private fun JSONObject.storePages(key: String, entries: Collection<*>) {
+    val parts = entries.chunked(1024)
+    put(key, parts.size)
+    parts.forEachIndexed { i, values -> put("$key.$i", JSONArray(values)) }
+}
+private fun JSONObject.removePages(key: String) {
+    repeat(getInt(key)) { remove("$key.$it") }
+    remove(key)
+}
+private inline fun JSONObject.forEachPage(key: String, visit: (JSONArray) -> Unit) {
+    val pages = getInt(key)
+    check(pages >= 0)
+    repeat(pages) { visit(getJSONArray("$key.$it")) }
+}
+private fun JSONObject.storedIds(key: String): Set<String> {
+    if (!has(key)) return emptySet()
+    return buildSet {
+        forEachPage(key) { part ->
+            for (j in 0 until part.length()) add(part.getString(j))
+        }
+    }
+}
 private const val WRAP = "data-key.wrap"
 private val INDEX_ARRAYS = setOf("clips", "speakers", "transcripts", "conversations")
 /** Set in the migrated database until the legacy files it replaced are deleted. */

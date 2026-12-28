@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 export function ConfirmDialog({ title, titleAction, initialFocus, children, close }: {
-  title: string; titleAction?: ReactNode; initialFocus?: RefObject<HTMLElement | null>; children: ReactNode; close: () => void;
+  title: string; titleAction?: ReactNode; initialFocus?: RefObject<HTMLElement | null>; children: ReactNode; close?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   // Remember the trigger before React mounts an autoFocus field. A menu has already
@@ -20,7 +20,13 @@ export function ConfirmDialog({ title, titleAction, initialFocus, children, clos
       });
     };
   }, [opener, initialFocus]);
-  return <dialog ref={dialog} aria-label={title} onCancel={event => { event.preventDefault(); close(); }}>
+  // A browser can issue a non-cancelable close request, including on a second
+  // Escape. A required choice must opt out before the request is dispatched.
+  return <dialog ref={dialog} aria-label={title} closedby={close ? undefined : "none"} onCancel={event => {
+    if (event.target !== event.currentTarget) return;
+    event.preventDefault();
+    close?.();
+  }}>
     {titleAction ? <header className="dialog-heading"><h2>{title}</h2>{titleAction}</header> : <h2>{title}</h2>}
     {children}
   </dialog>;

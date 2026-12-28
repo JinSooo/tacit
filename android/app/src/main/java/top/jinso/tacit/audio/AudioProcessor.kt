@@ -78,6 +78,8 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         waitForNext: (JSONObject) -> Long? = { null },
         publish: (AudioPublication) -> String?,
     ): DeferredAudioAnalysis? {
+        // A deletion can queue during initialization, before the processor's policy snapshot.
+        if (pendingWrites?.hasQueuedDeletion == true) return null
         val ledger = AudioLedger(store)
         val clips = synchronized(lock) {
             ledger.prepare()
@@ -111,10 +113,12 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                 }
             }
         }
-        val analysis = try { analyze(clips, ledger, allowed, waitForNext) } finally { speech.finishAnalysis() }
+        // Both passes use the same clip IDs. Analysis updates their utterances in place.
+        val byId = clips.associateBy { it.audioClipId() }
+        val analysis = try { analyze(clips, byId, ledger, allowed, waitForNext) } finally { speech.finishAnalysis() }
         if (!allowed()) return null
         try {
-            publishTranscripts(clips, ledger, allowed, skipConversation, onManualStatus, publish)
+            publishTranscripts(clips, byId, ledger, allowed, skipConversation, onManualStatus, publish)
         } finally {
             speech.finishTranscription()
         }
@@ -164,24 +168,26 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
     }
 
     private fun previousMetadataUnavailable(clip: JSONObject, byId: Map<String, JSONObject>): Boolean =
-        clip.audioContinuation("previousAudio")?.clipId?.let { it !in byId && store.exists(it) } == true
+        clip.audioContinuation("previousAudio")?.clipId?.let { it !in byId && store.hasStoredPcm(it) } == true
 
-    private fun analyze(clips: List<JSONObject>, ledger: AudioLedger, allowed: () -> Boolean,
-        waitForNext: (JSONObject) -> Long?): DeferredAudioAnalysis? {
-        val byId = clips.associateBy { it.audioClipId() }
+    private fun analyze(clips: List<JSONObject>, byId: Map<String, JSONObject>, ledger: AudioLedger,
+        allowed: () -> Boolean, waitForNext: (JSONObject) -> Long?): DeferredAudioAnalysis? {
         var index = 0
-        while (index < clips.size && allowed()) {
+        while (index < clips.size) {
             val clip = clips[index]
-            val id = clip.audioClipId()
-            if (!clip.canAttemptAudio()) {
+            // Finished clips are still boundaries and possible continuation owners. Walking past
+            // them does not need a settings read. Recheck before any cleanup or analysis.
+            if (!clip.canAttemptAudio() || clip.getBoolean("analyzed") && clip.getJSONArray("utterances").length() > 0) {
                 index++
                 continue
             }
+            if (!allowed()) return null
+            val id = clip.audioClipId()
             if (clip.getBoolean("analyzed")) {
                 // Empty legacy clips and orphaned continuation-only clips have no speech to keep.
-                if (clip.getJSONArray("utterances").length() == 0) synchronized(lock) {
+                synchronized(lock) {
                     if (store.exists(id) && !previousMetadataUnavailable(clip, byId) &&
-                        clip.continuationOwner(byId)?.audioClipId()?.let(store::exists) != true) {
+                        clip.continuationOwner(byId)?.audioClipId()?.let(store::hasStoredPcm) != true) {
                         store.discard(id)
                     }
                 }
@@ -396,6 +402,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
 
     private fun publishTranscripts(
         clips: List<JSONObject>,
+        byId: Map<String, JSONObject>,
         ledger: AudioLedger,
         allowed: () -> Boolean,
         skipConversation: (String) -> Boolean,
@@ -416,7 +423,6 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             }
             if (playable) AudioStage.CONFIRMATION else AudioStage.VOICE_SAMPLE
         }
-        val byId = clips.associateBy { it.audioClipId() }
         fun tail(clip: JSONObject, utterance: JSONObject): AudioContinuation? =
             retainedContinuation(clip, utterance, byId, store::exists)
         fun eligible(clip: JSONObject): Boolean {
@@ -430,8 +436,14 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         val ready = ArrayList<JSONObject>()
         val belowGate = ArrayList<JSONObject>()
         for (clip in clips) {
+            if (!clip.canAttemptAudio()) continue
+            val rows = clip.getJSONArray("utterances")
+            if ((0 until rows.length()).all { rows.getJSONObject(it).optBoolean("done") }) continue
+            // A temporarily hidden continuation can still belong to an unselected
+            // sentence. Wait for the delete to settle before deciding it was lost.
+            if (store.deletingClips.isNotEmpty() &&
+                rows.objects().any { it.audioContinuation()?.clipId in store.deletingClips }) continue
             if (!allowed()) return
-            if (!clip.canAttemptAudio() || clip.getJSONArray("utterances").objects().all { it.optBoolean("done") }) continue
             val conv = clip.optString("conversation")
             if (conv.isNotEmpty() && skipConversation(conv)) continue
             if (synchronized(lock) { batch.candidate(clip, allowed()) }) {

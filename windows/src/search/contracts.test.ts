@@ -5,7 +5,7 @@ import replies from "../../../schema/fixtures/reply-text.json";
 import { askQuoteLead, askQuoteTurns } from "./askText";
 import { citationRange } from "./focus";
 import { replyRuns } from "../ui/ReplyText";
-import { recordSnippet, withoutSpeakerMarkers } from "./snippet";
+import { browsingSnippet, recordSnippet, withoutSpeakerMarkers } from "./snippet";
 
 for (const example of quotes) {
   test(example.name, () => {
@@ -57,4 +57,25 @@ test("a screen-text snippet shows only the line that matched", () => {
 test("a marked fragment starting mid-turn keeps literal bracketed text", () => {
   const text = "[AI] was the caption.";
   expect(withoutSpeakerMarkers(text, "codex.session", false, false, false)).toBe(text);
+});
+
+test("previews stop at 120 complete graphemes and only longer text gets an ellipsis", () => {
+  const sample = "👩🏽‍🔬e\u0301".repeat(60);
+  expect(browsingSnippet(" \n ")).toBeUndefined();
+  expect(browsingSnippet("  " + sample + "\n")).toEqual([{ text: sample, isMatch: false }]);
+  expect(browsingSnippet(sample + "后文".repeat(10_000))).toEqual([{ text: sample + "…", isMatch: false }]);
+  const record = { source: "windows.audio", id: "speaker", title: "", t_start: "2026-02-03T09:00:00Z" };
+  expect(recordSnippet({ ...record, body: "[09:00:00] 我：第一行\n[09:00:01] 其他人：第二行" }, ""))
+    .toEqual([{ text: "第一行 第二行", isMatch: false }]);
+});
+
+test("spoken hits keep 24 leading graphemes, then show only the nearest 18", () => {
+  const glyph = "🧑🏽‍🌾";
+  const snippet = (count: number) => recordSnippet({
+    id: "speaker", source: "windows.audio", title: "", t_start: "2026-02-03T09:00:00Z",
+    body: "[09:00:00] 我：" + glyph.repeat(count) + "展品\n[09:00:01] 其他人：说明",
+  }, "展品")?.map(part => part.text).join("");
+  expect(snippet(24)).toBe(glyph.repeat(24) + "展品");
+  expect(snippet(25)).toBe("…" + glyph.repeat(18) + "展品");
+  expect(snippet(5_000)).toBe(snippet(25));
 });

@@ -113,6 +113,25 @@ test("setting help opens on hover, focus or click and closes when dismissed", as
   await view.unmount();
 });
 
+test("a long settings explanation fits above the last row and follows it on scroll", async () => {
+  const view = await render(<SettingsStage panel="general" lang="en" />);
+  try {
+    const button = view.container.querySelector<HTMLButtonElement>('.settings-help-button')!;
+    const bubble = button.parentElement!.querySelector<HTMLElement>(".settings-help-text")!;
+    let bottom = window.innerHeight - 4;
+    button.getBoundingClientRect = () => ({ left: window.innerWidth - 32, top: bottom - 24, bottom } as DOMRect);
+    Object.defineProperties(bubble, { scrollHeight: { value: 136 }, offsetWidth: { value: 240 } });
+    await click(button);
+    expect(bubble.hidden).toBe(false);
+    expect(parseFloat(bubble.style.bottom)).toBeGreaterThanOrEqual(28);
+    expect(parseFloat(bubble.style.left) + bubble.offsetWidth).toBeLessThan(window.innerWidth);
+    bottom = 64;
+    window.dispatchEvent(new Event("scroll"));
+    expect(parseFloat(bubble.style.top)).toBeGreaterThan(bottom);
+    expect(parseFloat(bubble.style.maxHeight) + parseFloat(bubble.style.top)).toBeLessThan(window.innerHeight);
+  } finally { await view.unmount(); }
+});
+
 test("background recovery hides Report a problem while leaving diagnostics preview available", async () => {
   const view = await render(<SettingsStage panel="advanced" snapshot={{ hub: { state: "running" }, remote: { recovery: "switch" } } as never} />);
   try {

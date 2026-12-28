@@ -4,12 +4,19 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.data.Preferences
+import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.sources.Sources
+import top.jinso.tacit.sync.SegmentChannel
+import top.jinso.tacit.sync.pullRecordingChanges
+import top.jinso.tacit.sync.syncExplicitCleanup
+import top.jinso.tacit.sync.uploadBatch
 import java.io.IOException
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -128,20 +135,22 @@ class SegmentDeleteAudioDeviceTest {
     private val expected = recovery.getJSONObject("expectedAfterResume")
     private class Interruption : RuntimeException()
 
-    private inner class Lab(val context: Context) : AutoCloseable {
+    private inner class Lab(val context: Context, val scene: String? = null) : AutoCloseable {
         val prefs = Preferences(context).apply { setEnabled(Sources.AUDIO, true) }
         var vault = Vault(context, prefs)
         val stopped = mutableListOf<String>()
-        var store = EncryptedAudioStore(context, beforeRemoveClip = { stopped.add(it) })
+        private fun recordings() = EncryptedAudioStore(context, beforeRemoveClip = { stopped.add(it) },
+            readFragmentClips = { vault.audioFragmentClips() })
+        var store = recordings()
         val lock = Any()
         val blocks = List(2) { block(store, 0 until audio.getInt("validFrames")) }
         val roots = blocks.mapIndexed { number, block ->
             val lines = listOf("竹篮装好。", "薄荷蜜罐", "领取纸箱。")
             val body = lines.joinToString("\n") { "对方：$it" }
             val id = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "合成", body, 100000, 106000,
-                sourceRef = "audio:${block.id}", method = "asr", private = number == 0)))
+                sourceRef = "audio:${block.id}", method = "asr", private = number == 0, conversationScene = scene)))
             val clip = store.clips().single { it.audioClipId() == block.id }
-            clip.put("analyzed", true).put("conversation", "lab")
+            clip.put("analyzed", true).put("conversation", scene ?: "lab")
             val saved = JSONArray()
             val endpoints = listOf(0, cut.first.toInt(), (cut.last + 1).toInt(), block.count)
             for ((i, line) in lines.withIndex()) {
@@ -150,7 +159,7 @@ class SegmentDeleteAudioDeviceTest {
                 saved.put(JSONObject(row.toString()).put("text", line).put("label", 1))
                 clip.getJSONArray("utterances").put(row.put("record", id).put("done", true))
             }
-            store.addTranscript(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", "lab")
+            store.addTranscript(JSONObject().put("recordId", id).put("clipId", block.id).put("conversationId", scene ?: "lab")
                 .put("start", 100000).put("end", 106000).put("utterances", saved))
             store.save(clip)
             SegmentRoot(id, block.id, listOf(0, 2).map { SegmentFragment(Ids.next(), Ids.next(), listOf(it)) })
@@ -161,7 +170,23 @@ class SegmentDeleteAudioDeviceTest {
         fun reopen() {
             vault.close()
             vault = Vault(context, prefs)
-            store = EncryptedAudioStore(context, beforeRemoveClip = { stopped.add(it) })
+            store = recordings()
+        }
+
+        fun loseIndex(): () -> Unit {
+            val index = File(context.noBackupFilesDir, "audio/$AUDIO_INDEX_DB")
+            val saved = File(context.noBackupFilesDir, "saved-index")
+            fun closeIndex() = checkNotNull(store.indexDbOrNull()).use { check(it.checkpoint()) }
+            closeIndex()
+            check(index.renameTo(saved))
+            reopen()
+            assertTrue(store.clips().isEmpty() && store.transcripts().isEmpty())
+            assertTrue(blocks.all { store.hasStoredPcm(it.id) })
+            return {
+                closeIndex()
+                check(saved.renameTo(index))
+                reopen()
+            }
         }
         override fun close() = vault.close()
 
@@ -212,7 +237,368 @@ class SegmentDeleteAudioDeviceTest {
         }
     }
 
-    private fun lab(test: Lab.() -> Unit) = isolated { context -> Lab(context).use { it.test() } }
+    private fun lab(scene: String? = null, test: Lab.() -> Unit) =
+        isolated { context -> Lab(context, scene).use { it.test() } }
+
+    private fun Lab.pair(with: SyncDestination) {
+        vault.pairSyncConnection(JSONObject().put("hub", with.hub).put("device", with.device))
+    }
+
+    private fun Lab.assignments() = roots.associate { root ->
+        root.id to root.fragments.map { Ids.next() to "cut-${Ids.next()}" }
+    }
+
+    private fun Lab.editHistory(edit: (net.zetetic.database.sqlcipher.SQLiteDatabase) -> Unit) {
+        vault.close()
+        val key = top.jinso.tacit.data.Keys(context).databaseKey(true)
+        try {
+            net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(
+                File(context.noBackupFilesDir, "history.db"), key, null,
+                net.zetetic.database.DatabaseErrorHandler { _, error -> throw error }
+            ).use(edit)
+        } finally { key.fill(0) }
+        vault = Vault(context, prefs)
+    }
+
+    // 0.32.0 persisted the cut and the local clip link, but no per-fragment delivery receipt.
+    private fun upgradedCut(test: Lab.(SyncDestination, List<String>) -> Unit) =
+        lab(UUID.randomUUID().toString()) {
+            val computer = SyncDestination(plan.hub, "android-aaaaaaaa")
+            pair(computer)
+            val assigned = assignments()
+            val registered = plan.copy(origin = segmentOrigin(checkNotNull(scene)), oldGeneration = 0, newGeneration = 1)
+            val engine = engine()
+            engine.acknowledge(engine.installReceipt(engine.prepare(registered), 1, assigned))
+            editHistory { db ->
+                db.execSQL("UPDATE sync_records SET reason=NULL WHERE reason='cut_receipt'")
+                assertEquals(0L, db.compileStatement("SELECT count(*) FROM record_deliveries").use { it.simpleQueryForLong() })
+            }
+            assertTrue(vault.uploadBatch(computer).isEmpty())
+            test(computer, assigned.getValue(roots.last().id).map { it.first })
+        }
+
+    @Test fun recentDeletionOfAnUpgradedCutReachesTheAssigningComputerOnly() = upgradedCut { computer, publicIds ->
+        assertTrue(publicIds.all { vault.get(it) != null })
+        val removed = vault.deleteRecordings(99000, 107000) { ids, matches ->
+            assertTrue(ids.containsAll(publicIds))
+            assertTrue(store.deleteBetween(99000, 107000, ids, matches) {})
+        }
+        reopen()
+        assertTrue(removed.containsAll(publicIds))
+        assertTrue(publicIds.none { vault.get(it) != null })
+        assertEquals(publicIds.toSet(), vault.pendingDeletes(computer).toSet())
+        assertTrue(vault.uploadBatch(computer).isEmpty())
+    }
+
+    @Test fun aStalePairingWrittenByOldRecoveryCannotAuthorizeDeletion() = upgradedCut { computer, ids ->
+        val other = SyncDestination("other", "android-bbbbbbbb")
+        vault.saveSyncConnection(null)
+        pair(other)
+        editHistory { db -> db.execSQL("UPDATE records SET sync_hub=?", arrayOf(other.hub)) }
+        assertEquals(1, vault.delete(ids.first()))
+        assertTrue(vault.pendingDeletes(other).isEmpty())
+        vault.saveSyncConnection(null)
+        val pairedAgain = computer.copy(device = "android-cccccccc")
+        pair(pairedAgain)
+        vault.deleteLocalActivityRecords(setOf(ids.last()))
+        assertEquals(listOf(ids.last()), vault.pendingDeletes(pairedAgain))
+    }
+
+    @Test fun aClipLinkAndAnOldPairingAloneDoNotAuthorizeDeletion() = upgradedCut { computer, ids ->
+        editHistory { db -> db.execSQL("UPDATE segment_cut_ops SET origin=?", arrayOf(Ids.next())) }
+        assertEquals(1, vault.delete(ids.first()))
+        assertTrue(vault.pendingDeletes(computer).isEmpty())
+        assertNotNull(vault.get(ids.last()))
+    }
+
+    @Test fun anUpgradedCutCanProveItsOwnerBeforeAckWithoutAnOldPairingHint() = upgradedCut { computer, ids ->
+        editHistory { db ->
+            db.execSQL("UPDATE records SET sync_hub=NULL")
+            db.execSQL("UPDATE segment_cut_ops SET phase='CLEANED'")
+        }
+        assertEquals(1, vault.delete(ids.first()))
+        reopen()
+        assertEquals(listOf(ids.first()), vault.pendingDeletes(computer))
+        assertNotNull(vault.get(ids.last()))
+    }
+
+    @Test fun legacyFragmentsNeedBothTheInstallationLinkAndAnUnambiguousReceipt() = upgradedCut { computer, ids ->
+        editHistory { db -> db.execSQL("DELETE FROM segment_cut_refs WHERE root=?", arrayOf(ids.first())) }
+        assertEquals(1, vault.delete(ids.first()))
+        editHistory { db ->
+            db.execSQL("""INSERT INTO segment_cut_ops
+                SELECT ?,'other',origin,generation,version,phase,seq,NULL,NULL FROM segment_cut_ops""", arrayOf(Ids.next()))
+        }
+        assertEquals(1, vault.delete(ids.last()))
+        assertTrue(vault.pendingDeletes(computer).isEmpty())
+    }
+
+    @Test fun lostIndexHoldsBothAcksAndLocalDeletesUntilTheSharedBlockCanBeRead() = lab {
+        val hub = SyncDestination(plan.hub, "android-aaaaaaaa")
+        pair(hub)
+        val assigned = assignments()
+        engine().installReceipt(engine().prepare(plan), 1, assigned)
+        val (left, right) = assigned.getValue(roots.last().id)
+        val clip = roots.last().clip
+        val file = store.segmentFiles().original("$clip.pcm.enc")
+        val pcm = file.readBytes()
+        val modified = file.lastModified()
+        val restore = loseIndex()
+        val acks = mutableListOf<String>()
+        fun ordinary() = pullRecordingChanges({ op, _ ->
+            when (op) {
+                "sync" -> JSONObject().put("cursor", 1).put("more", false).put("changes", JSONArray().put(
+                    JSONObject().put("seq", 1).put("kind", "delete").put("id", left.first)
+                        .put("source", Sources.AUDIO).put("source_ref", left.second)))
+                "sync.ack" -> JSONObject().put("ok", true).also { acks += op }
+                else -> error(op)
+            }
+        }, defer = { vault.awaitingAudioCut(hub, it) }, withdraw = {}) { page ->
+            for (request in vault.audioDeletionsFor(page)) store.deleteRecord(request, vault::audioSourceRef)
+            vault.applyChanges(hub, page)
+        }
+        fun cleanup() = runBlocking {
+            syncExplicitCleanup({ op, _ ->
+                when (op) {
+                    "audio.sync" -> JSONObject().put("delete_conversations", JSONArray().put(left.second))
+                    "audio.sync.ack" -> JSONObject().put("acknowledged", true).also { acks += op }
+                    else -> error(op)
+                }
+            }, erased = vault::erasedAudioRef, receive = { time, _ -> assertNull(time); null }) { _, refs -> assertTrue(refs.isEmpty()) }
+        }
+        fun period(from: Long) = vault.deleteRecordings(from, from + 1) { ids, matches ->
+            check(store.deleteBetween(from, from + 1, ids, matches))
+        }
+        assertThrows(IllegalStateException::class.java) { ordinary() }
+        cleanup()
+        assertTrue(acks.isEmpty())
+        assertThrows(IllegalStateException::class.java) {
+            store.deleteRecord(vault.localAudioDeletion(right.first), vault::audioSourceRef)
+            vault.delete(right.first)
+        }
+        assertThrows(IllegalStateException::class.java) { period(100_000) }
+        assertThrows(IllegalStateException::class.java) { period(modified) }
+        reopen()
+        assertArrayEquals(pcm, file.readBytes())
+        for ((root, ref) in listOf(left, right)) {
+            assertTrue(vault.hasLocalAudioTranscript(clip, root))
+            assertFalse(vault.erasedAudioRef(ref))
+            assertFalse(vault.isRecordDeleted(root))
+        }
+        assertTrue(vault.pendingDeletes(hub).isEmpty())
+        restore()
+        ordinary()
+        cleanup()
+        reopen()
+        assertEquals(listOf("sync.ack", "audio.sync.ack"), acks)
+        assertTrue(vault.erasedAudioRef(left.second))
+        assertTrue(vault.hasLocalAudioTranscript(clip, right.first))
+        assertNotNull(store.transcript(right.first))
+        assertArrayEquals(FloatArray(blocks.last().count) { if (it <= cut.last) 0f else signal(it) / 32768f },
+            store.pcm(clip), 0f)
+    }
+
+    @Test fun upgradedPendingFragmentWithoutPhysicalLinkCannotAcknowledgeALostIndex() = lab {
+        val hub = SyncDestination(plan.hub, "android-aaaaaaaa")
+        pair(hub)
+        val assigned = assignments()
+        engine().installReceipt(engine().prepare(plan), 1, assigned)
+        val (left, right) = assigned.getValue(roots.last().id)
+        val clip = roots.last().clip
+        val before = store.pcm(clip)
+        vault.deleteLocalActivityRecords(setOf(right.first))
+        // The old records trigger retired the link as soon as the deletion entered the queue.
+        editHistory { db -> assertEquals(1, db.delete("segment_cut_refs", "root=?", arrayOf(right.first))) }
+        val restore = loseIndex()
+        fun retry() {
+            val pending = vault.pendingActivityAudio()
+            assertEquals(listOf(AudioRecordDeletion(right.first, right.second)), pending)
+            val ids = pending.mapTo(HashSet()) { it.id }
+            store.deleteRecords(ids) { vault.audioSourceRef(it) == right.second }
+            vault.finishActivityAudioDeletion(ids)
+        }
+        repeat(2) {
+            assertThrows(IllegalStateException::class.java) { retry() }
+            reopen()
+            assertFalse(vault.erasedAudioRef(right.second))
+            assertArrayEquals(before, store.pcm(clip), 0f)
+        }
+        restore()
+        retry()
+        reopen()
+        assertTrue(vault.pendingActivityAudio().isEmpty())
+        assertTrue(vault.erasedAudioRef(right.second))
+        assertEquals(clip, vault.audioFragmentClips()[left.first])
+        assertNotNull(store.transcript(left.first))
+        assertArrayEquals(FloatArray(before.size) { if (it < cut.first) signal(it) / 32768f else 0f }, store.pcm(clip), 0f)
+    }
+
+    @Test fun queuedActivityKeepsItsPhysicalLinkAcrossIndexLossAndReleasesItAfterErasure() = lab {
+        val hub = SyncDestination(plan.hub, "android-aaaaaaaa")
+        pair(hub)
+        val assigned = assignments()
+        engine().installReceipt(engine().prepare(plan), 1, assigned)
+        val (left, right) = assigned.getValue(roots.last().id)
+        val clip = roots.last().clip
+        val before = store.pcm(clip)
+        vault.deleteLocalActivityRecords(setOf(right.first))
+        val restore = loseIndex()
+        fun finish() {
+            val pending = vault.pendingActivityAudio()
+            assertEquals(listOf(AudioRecordDeletion(right.first, right.second)), pending)
+            val ids = pending.mapTo(HashSet()) { it.id }
+            store.deleteRecords(ids) { vault.audioSourceRef(it) == right.second }
+            vault.finishActivityAudioDeletion(ids)
+        }
+        assertThrows(IllegalStateException::class.java) { finish() }
+        reopen()
+        assertEquals(clip, vault.audioFragmentClips()[right.first])
+        assertFalse(vault.erasedAudioRef(right.second))
+        assertArrayEquals(before, store.pcm(clip), 0f)
+        restore()
+        finish()
+        reopen()
+        assertTrue(vault.pendingActivityAudio().isEmpty())
+        assertTrue(vault.erasedAudioRef(right.second))
+        assertNull(vault.audioFragmentClips()[right.first])
+        assertEquals(clip, vault.audioFragmentClips()[left.first])
+        assertArrayEquals(FloatArray(before.size) { if (it < cut.first) signal(it) / 32768f else 0f }, store.pcm(clip), 0f)
+    }
+
+    @Test fun aRecoveredReceiptOnlyQueuesFragmentDeletesForTheAssigningComputer() = lab {
+        val original = SyncDestination(plan.hub, "android-aaaaaaaa")
+        val other = SyncDestination("other", "android-bbbbbbbb")
+        pair(original)
+        val prepared = engine().prepare(plan)
+        val assigned = assignments()
+        val (left, right) = assigned.getValue(roots.last().id)
+        val interrupted = engine { if (it == "manifestSwapped") throw Interruption() }
+        assertThrows(Interruption::class.java) { interrupted.installReceipt(prepared, 1, assigned) }
+        reopen()
+        vault.saveSyncConnection(null)
+        pair(other)
+        engine().recover { error("The original receipt was already committed") }
+        reopen()
+        assertTrue(vault.uploadBatch(other).isEmpty())
+        store.deleteRecord(left.first)
+        assertEquals(1, vault.delete(left.first))
+        assertTrue(vault.pendingDeletes(other).isEmpty())
+        assertNotNull(store.transcript(right.first))
+
+        vault.saveSyncConnection(null)
+        val again = original.copy(device = "android-cccccccc")
+        pair(again)
+        assertTrue(vault.uploadBatch(again).isEmpty())
+        assertFalse(vault.erasedAudioRef(right.second))
+        val removed = vault.deleteLocalActivityRecords(setOf(right.first))
+        reopen()
+        assertEquals(listOf(right.first), vault.pendingDeletes(again))
+        assertFalse(vault.erasedAudioRef(right.second))
+        store.deleteRecords(removed) { false }
+        vault.finishActivityAudioDeletion(removed)
+        reopen()
+        assertTrue(vault.erasedAudioRef(right.second))
+        assertFalse(store.hasStoredPcm(roots.last().clip))
+        assertTrue(store.hasStoredPcm(roots.first().clip))
+        assertEquals(listOf(right.first), vault.pendingDeletes(again))
+    }
+
+    @Test fun anEarlyFragmentDeletionWaitsWithoutTombstoningTheCommittedIds() = lab {
+        val hub = SyncDestination(plan.hub, "android-aaaaaaaa")
+        pair(hub)
+        val prepared = engine().prepare(plan)
+        val assigned = assignments()
+        val (left, right) = assigned.getValue(roots.last().id)
+        val deletion = RecordChange.Delete(left.first, Sources.AUDIO, left.second)
+        reopen()
+        assertTrue(vault.awaitingAudioCut(hub, deletion))
+        assertThrows(IllegalStateException::class.java) { vault.applyChanges(hub, listOf(deletion)) }
+        assertFalse(vault.isRecordDeleted(left.first))
+        assertFalse(vault.erasedAudioRef(left.second))
+        assertEquals(SegmentPhase.CLEANED, engine().installReceipt(prepared, 1, assigned).phase)
+        reopen()
+        assertFalse(vault.awaitingAudioCut(hub, deletion))
+        assertNotNull(vault.get(left.first))
+        val clip = roots.last().clip
+        repeat(2) {
+            val retired = RecordChange.Delete(roots.last().id, Sources.AUDIO, vault.audioSourceRef(clip))
+            val changes = listOf(retired, deletion)
+            val deletes = vault.audioDeletionsFor(changes)
+            assertNull(deletes.first().sourceRef)
+            assertEquals(left.second, deletes.last().sourceRef)
+            for (item in deletes) store.deleteRecord(item.id) { vault.audioSourceRef(it) == item.sourceRef }
+            vault.applyChanges(hub, changes)
+            reopen()
+            assertTrue(vault.isRecordDeleted(left.first))
+            assertTrue(vault.erasedAudioRef(left.second))
+            assertNull(store.transcript(left.first))
+            assertNotNull(store.transcript(right.first))
+            val pcm = store.pcm(clip)
+            assertArrayEquals(FloatArray(pcm.size) { if (it <= cut.last) 0f else signal(it) / 32768f }, pcm, 0f)
+        }
+    }
+
+    @Test fun recentDeletionRejectsHiddenAudioAndRetriesAfterTheCutIsReleased() = lab {
+        val prepared = engine().prepare(plan)
+        reopen()
+        var attempts = 0
+        fun remove(from: Long, until: Long) = vault.deleteRecordings(from, until) { ids, matchRef ->
+            attempts++
+            check(store.deleteBetween(from, until, ids, matchRef))
+        }
+        assertThrows(IllegalStateException::class.java) { remove(105_999, 108_000) }
+        assertEquals(0, attempts)
+        assertTrue(remove(106_000, 108_000).isEmpty())
+        assertEquals(1, attempts)
+        engine().decide(prepared, SegmentDecision.Abort)
+        original()
+        assertEquals(roots.map { it.id }.toSet(), remove(105_999, 108_000))
+        reopen()
+        assertTrue(store.transcripts().isEmpty())
+        assertTrue(blocks.none { store.hasStoredPcm(it.id) })
+    }
+
+    @Test fun aNewPairingCanStillSyncWhileAnotherHubOwnsThePreparation() = lab {
+        pair(SyncDestination(plan.hub, "android-aaaaaaaa"))
+        val prepared = engine().prepare(plan)
+        vault.saveSyncConnection(null)
+        val other = SyncDestination("other", "android-bbbbbbbb")
+        pair(other)
+        val calls = mutableListOf<String>()
+        val channel = SegmentChannel(other, vault, engine(), SegmentRecordings(store, vault, lock) { null },
+            { error("No withdrawals") }, { error("No replacement") }) { op, _ ->
+            calls += op
+            val task = JSONObject().put("ticket", "ticket").put("owner", other.device).put("root", Ids.next())
+            JSONObject().put("head", 0).put("more", false).put("decision", JSONObject().put("state", "preview")
+                .put("op", Ids.next()).put("prepare", JSONArray().put(task)))
+        }
+        runBlocking { channel.poll(false) }
+        assertEquals(listOf("audio.cut.pull"), calls)
+        assertTrue(vault.segmentCursors(other.hub).isEmpty())
+        assertEquals(prepared, engine().pending())
+        val id = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "合成", "另一段", 200000, 201000,
+            sourceRef = "audio:other", method = "asr")))
+        vault.applyChanges(other, listOf(RecordChange.Delete(id, Sources.AUDIO, vault.audioSourceRef("other"))))
+        assertTrue(vault.isRecordDeleted(id))
+        engine().decide(prepared, SegmentDecision.Abort)
+        original()
+    }
+
+    @Test fun withdrawingARevisionIncludesItsRootAndSubsequentCorrections() = lab {
+        val hub = SyncDestination(plan.hub, "android-aaaaaaaa")
+        pair(hub)
+        fun correct(id: String, body: String) = checkNotNull(vault.ingest(
+            Draft(Sources.CORRECTION, "合成", body, method = "manual", corrects = id)))
+        val root = roots.last().id
+        val first = correct(root, "第一条修正")
+        val second = correct(first, "第二条修正")
+        val affected = setOf(root, first, second)
+        assertEquals(affected, vault.timelineIdsForDeletion(setOf(first)))
+        vault.applyChanges(hub, listOf(RecordChange.Delete(first, Sources.CORRECTION, null)))
+        assertNotNull(vault.get(root))
+        assertTrue(vault.isRecordDeleted(first))
+        assertTrue(vault.isRecordDeleted(second))
+    }
 
     @Test fun SegmentDeleteSync_captureWhilePrepared() = lab {
         val earlier = store.add(shortArrayOf(42), 90000)
@@ -410,20 +796,33 @@ class SegmentDeleteAudioDeviceTest {
         }
     }
 
+    @Test fun retiredOriginalRefCannotWithdrawFragmentsAfterTheirPcmExpires() = lab {
+        val committed = engine().decide(engine().prepare(plan), SegmentDecision.Commit(1))
+        engine().acknowledge(committed)
+        reopen()
+        cleaned()
+        val ids = store.transcripts().map { it.getString("recordId") }.toSet()
+        val physicalRef = vault.audioSourceRef(blocks.first().id)
+        store.prune(1, 200_000_000L)
+        reopen()
+        assertTrue(store.clips().isEmpty())
+        assertEquals(ids, store.transcripts().map { it.getString("recordId") }.toSet())
+        repeat(2) {
+            val current = vault.currentAudioCleanupRefs(setOf(physicalRef, "other-conversation"))
+            assertEquals(setOf("other-conversation"), current)
+            store.applyExplicitCleanup(null, current, wireRef = vault::audioSourceRef)
+            reopen()
+            assertEquals(ids, store.transcripts().map { it.getString("recordId") }.toSet())
+        }
+        assertEquals(setOf("lab"), vault.currentAudioCleanupRefs(setOf(physicalRef, "lab")))
+    }
+
     @Test fun A03_upgradeKeepsExistingHistoryAndAudio() = lab {
-        vault.close()
-        val key = top.jinso.tacit.data.Keys(context).databaseKey(true)
-        try {
-            val db = net.zetetic.database.sqlcipher.SQLiteDatabase.openOrCreateDatabase(
-                File(context.noBackupFilesDir, "history.db"), key, null,
-                net.zetetic.database.DatabaseErrorHandler { _, error -> throw error })
-            try {
-                db.execSQL("DROP TRIGGER remove_segment_cut_ref")
-                db.execSQL("DROP TABLE segment_cut_refs")
-                db.execSQL("DROP TABLE segment_cut_ops")
-            } finally { db.close() }
-        } finally { key.fill(0) }
-        vault = Vault(context, prefs)
+        editHistory { db ->
+            db.execSQL("DROP TRIGGER remove_segment_cut_ref")
+            db.execSQL("DROP TABLE segment_cut_refs")
+            db.execSQL("DROP TABLE segment_cut_ops")
+        }
         original()
         assertNull(engine().pending())
         val prepared = engine().prepare(plan)

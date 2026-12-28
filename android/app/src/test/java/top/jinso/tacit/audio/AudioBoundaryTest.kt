@@ -261,7 +261,7 @@ class AudioBoundaryTest {
             assertTrue(b.getBoolean("analyzed"))
             assertTrue(disk.exists(b.audioClipId()))
             if (transcribed) disk.eraseRemoteRecords(setOf("wire-${a.audioClipId()}")) { "wire-$it" }
-            else assertEquals(DeleteConversationAudioResult.DELETED, disk.deleteConversationAudio(a.getString("conversation")))
+            else assertEquals(DeleteConversationAudioResult.DELETED, disk.deleteConversationAudio(a.getString("conversation"), setOf(a.audioClipId())))
             disk.reload()
             assertFalse(disk.exists(a.audioClipId()))
             assertFalse(disk.exists(b.audioClipId()))
@@ -507,7 +507,7 @@ class AudioBoundaryTest {
         assertEquals(1, rows.map { it.getString("conversationId") }.distinct().size)
         val failingStore = object : AudioErasureStore by disk {
             override fun erase(clipIds: Set<String>, removeConversation: (JSONObject) -> Boolean,
-                removeTranscript: (JSONObject) -> Boolean) {
+                removeTranscript: (JSONObject) -> Boolean, rewritten: List<JSONObject>) {
                 assertEquals(owners, clipIds)
                 throw IOException("Injected file cleanup failure")
             }
@@ -621,7 +621,7 @@ class AudioBoundaryTest {
         assertEquals(prefix, b.audioContinuation("previousAudio"))
         assertTrue(decoded.isEmpty())
 
-        assertEquals(DeleteConversationAudioResult.DELETED, disk.deleteConversationAudio(a.getString("conversation")))
+        assertEquals(DeleteConversationAudioResult.DELETED, disk.deleteConversationAudio(a.getString("conversation"), setOf(a.audioClipId())))
         disk.reload()
         assertFalse(disk.exists(a.audioClipId()))
         assertArrayEquals(bPcm.apply { fill(0f, 0, 4800) }, disk.pcm(b.audioClipId()), 0f)
@@ -649,7 +649,7 @@ class AudioBoundaryTest {
         assertFalse(b.getBoolean("analyzed"))
         assertTrue(disk.exists(b.audioClipId()))
 
-        assertEquals(DeleteConversationAudioResult.DELETED, disk.deleteConversationAudio(a.getString("conversation")))
+        assertEquals(DeleteConversationAudioResult.DELETED, disk.deleteConversationAudio(a.getString("conversation"), setOf(a.audioClipId())))
         disk.reload()
         assertFalse(disk.exists(a.audioClipId()))
         assertFalse(disk.exists(b.audioClipId()))

@@ -1,8 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { act } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import { mockIPC, clearMocks } from "@tauri-apps/api/mocks";
-import { byText, click, render, settle } from "../testing";
+import { byText, click, deferred, render, settle, waitForPage } from "../testing";
+import { ReaderState } from "../ReaderState";
 import type { StatusSnapshot } from "../backendTypes";
 import type { WindowTarget } from "./target";
 import { localDay, shiftDay, toDayKey } from "../dates";
@@ -12,8 +13,9 @@ global.isTauri = true;
 const { default: App } = await import("../App");
 const { default: PanelApp } = await import("./PanelApp");
 const { mockCommand } = await import("../mock");
+const { frontPage } = await import("../settings/testing");
 const { SegmentCutProvider } = await import("../segment-delete/SegmentCutSheet");
-const { useResource } = await import("../useResource");
+const { setResourceWindowVisible, useResource } = await import("../useResource");
 const { api } = await import("../api");
 const { noteDiagnosticButton } = await import("../report/actions");
 
@@ -23,6 +25,119 @@ function readerCommand(command: string, args: unknown) {
 }
 
 afterEach(() => clearMocks());
+
+test("first-run restore can diagnose and retry startup without starting capture or losing the chosen backup", async () => {
+  const original = mockCommand("get_status", {}) as StatusSnapshot;
+  const message = "The background service couldn't open the database.";
+  let snapshot: StatusSnapshot = { ...original, paused: true, initialHistoryChoice: true, hub: { state: "failed", message } };
+  const calls: string[] = [];
+  let attempts = 0;
+  const change = (hub: StatusSnapshot["hub"]) => act(async () => {
+    snapshot = { ...snapshot, hub };
+    await emit("status-changed", snapshot);
+  });
+  mockIPC((command, args) => {
+    switch (command) {
+      case "get_status": return snapshot;
+      case "settings_pick_backup_destination": return "C:\\Example\\Backup";
+      case "settings_list_backup_points": return [{ id: "sample", created_at: "2026-02-10T13:12:00Z", sealed: true }];
+      case "open_logs_folder": calls.push("logs"); return;
+      case "prepare_backend_again":
+        calls.push("retry");
+        if (++attempts === 1) throw "fixture_command_error";
+        return;
+      case "settings_restore_local_backup": calls.push("restore"); return { database: { records: 3 } };
+      case "settings_finish_initial_history_choice": calls.push("start"); return original;
+      case "set_recording_pause": calls.push("pause change"); return snapshot;
+      default: return readerCommand(command, args);
+    }
+  }, { shouldMockEvents: true });
+  const view = await render(<App />);
+  const button = (text: string) => byText(view.container, "dialog button", text) as HTMLButtonElement;
+  const choose = async () => {
+    await click(button("Restore from backup…"));
+    await click(byText(view.container, '[role="menuitem"]', "Choose backup folder…"));
+    const key = view.container.querySelector<HTMLInputElement>('input[aria-label="Paste key"]')!;
+    expect(key.value).toBe("");
+    await act(async () => {
+      const paste = new Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(paste, "clipboardData", { value: { getData: () => "sample-key" } });
+      key.dispatchEvent(paste);
+    });
+    return key;
+  };
+  try {
+    await choose();
+    expect(view.container.querySelector('dialog [role="alert"]')?.textContent).toContain(message);
+    expect(view.container.textContent).not.toContain("Preparing the background service");
+    expect(button("Start without restoring")).toBeUndefined();
+    expect(view.container.querySelector("dialog")?.getAttribute("closedby")).toBe("none");
+    await click(button("Open log folder"));
+    await click(button("Back to welcome"));
+    expect(view.container.querySelector(".restore-welcome[open]")).toBeTruthy();
+    expect(calls).toEqual(["logs"]);
+    const key = await choose();
+    await click(button("Prepare again"));
+    expect(view.container.textContent).toContain("Try again");
+    expect(view.container.textContent).not.toContain("fixture_command_error");
+    await click(button("Prepare again"));
+    expect(calls).toEqual(["logs", "retry", "retry"]);
+    await change({ state: "starting" });
+    expect(view.container.textContent).toContain("Preparing the background service");
+    expect(button("Restore").disabled).toBe(true);
+    expect(button("Start without restoring").disabled).toBe(true);
+    await change({ state: "running" });
+    expect(view.container.textContent).not.toContain(message);
+    expect(key.isConnected && key.value).toBe("sample-key");
+    expect(button("Restore").disabled).toBe(false);
+    expect(button("Start without restoring").disabled).toBe(false);
+    await click(button("Restore"));
+    expect(view.container.textContent).toContain("Restored 3 records.");
+    expect(calls).toEqual(["logs", "retry", "retry", "restore"]);
+    await click(button("Start recording"));
+    expect(calls.at(-1)).toBe("start");
+    expect(view.container.querySelector(".welcome-surface")).toBeNull();
+  } finally { await view.unmount(); }
+});
+
+test("a live demotion explains view access in AI and on the remote service, even while directly connected", async () => {
+  localStorage.clear();
+  const original = mockCommand("get_status", {}) as StatusSnapshot;
+  const remote = { ...original.remote!, mode: "remote" as const, generation: 3, role: "admin",
+    hub_name: "Study PC", channel: { kind: "direct" as const, origin: "https://fixture.invalid" } };
+  let snapshot = { ...original, remote };
+  mockIPC((command, args) => command === "get_status" ? snapshot : readerCommand(command, args), { shouldMockEvents: true });
+  const view = await render(<App />);
+  const page = () => frontPage(view.container);
+  const button = (text: string) => byText(page(), "button", text) as HTMLButtonElement;
+  const changeRole = (role: string) => act(async () => {
+    snapshot = { ...original, remote: { ...remote, role } };
+    await emit("status-changed", snapshot);
+  });
+  try {
+    await click(view.container.querySelector('button[aria-label="Settings"]'));
+    await click(byText(view.container, ".settings-groups button", "AI"));
+    expect(button("Change service…")).toBeDefined();
+    await changeRole("view");
+    expect(page().textContent?.match(/view access only/g)).toHaveLength(1);
+    expect(page().textContent).not.toContain("Connect directly");
+    expect(button("Change service…")).toBeUndefined();
+    await click(button("Open Background service"));
+    expect(page().textContent).toContain("Direct connection");
+    expect(page().textContent).toContain("new management invite");
+    expect(page().textContent).not.toContain("Connect directly");
+    expect(button("Set up models").disabled).toBe(true);
+    await changeRole("admin");
+    expect(button("Set up models").disabled).toBe(false);
+    expect(page().textContent).not.toContain("new management invite");
+    await click(button("Set up models"));
+    expect(button("Test connection")).toBeDefined();
+    await changeRole("view");
+    expect(button("Test connection")).toBeUndefined();
+    expect(page().textContent).toContain("view access only");
+    expect(page().textContent).not.toContain("Connect directly");
+  } finally { await view.unmount(); }
+});
 
 test("the reader and the tray both lead to re-pairing when the remote rejects this computer", async () => {
   const original = mockCommand("get_status", {}) as StatusSnapshot;
@@ -150,6 +265,7 @@ test("tray actions open the selected date, check updates twice in General and cl
     const today = toDayKey();
     const date = shiftDay(today, -1);
     await open({ page: "record", id: "fixture-record", date });
+    await waitForPage(view.container, ".timeline .detailed-day");
     expect(view.container.querySelector(".date-button")?.getAttribute("aria-label"))
       .toContain(new Intl.DateTimeFormat("en", { dateStyle: "full" }).format(localDay(date)));
     expect(view.container.querySelector(".timeline.is-detailed")).not.toBeNull();
@@ -312,6 +428,122 @@ test("an open record becomes read-only over relay and deletion sends the confirm
       path: "/v1/records/today-seed", query: { expected_version_id: "today-seed", backend_generation: "4" },
     })]);
   } finally { await view.unmount(); }
+});
+
+test("status readers agree even when native events run microtasks between listeners", async () => {
+  let reads = 0;
+  mockIPC(() => ({ status: 200, body: { agent_reads_today: ++reads } }));
+  function Readers() {
+    const sidebar = useResource("reads", api.serviceStatus, 60_000);
+    const timeline = useResource("backend", api.serviceStatus, 30_000);
+    return <span>{sidebar.data?.agent_reads_today}/{timeline.data?.agent_reads_today}</span>;
+  }
+  const windowEvents = spyOn(window, "addEventListener");
+  const documentEvents = spyOn(document, "addEventListener");
+  const view = await render(<Readers />);
+  // dispatchEvent runs all listeners on the same JS stack. Native events can
+  // drain the microtask queue after each callback, before the next one starts.
+  const nativeEvent = (type: "focus" | "visibilitychange") => act(async () => {
+    const events = type === "focus" ? windowEvents : documentEvents;
+    for (const [name, listener] of events.mock.calls) {
+      if (name !== type || typeof listener !== "function") continue;
+      listener.call(type === "focus" ? window : document, new Event(type));
+      await Promise.resolve();
+    }
+  });
+  try {
+    expect(view.container.textContent).toBe("1/1");
+    await nativeEvent("focus");
+    expect(view.container.textContent).toBe("2/2");
+    await nativeEvent("visibilitychange");
+    expect(view.container.textContent).toBe("3/3");
+    expect(reads).toBe(3);
+  } finally {
+    await view.unmount();
+    windowEvents.mockRestore();
+    documentEvents.mockRestore();
+  }
+});
+
+test("a withdrawal in the same event as focus cannot restore the previous status", async () => {
+  const { confirmCutWithdrawal, withdrawCutOwners } = await import("../segment-delete/withdrawal");
+  let count = 41;
+  mockIPC(() => ({ status: 200, body: { agent_reads_today: count } }), { shouldMockEvents: true });
+  function Reader() {
+    const status = useResource("reads", api.serviceStatus, 60_000);
+    return <span>{status.data?.agent_reads_today}</span>;
+  }
+  const view = await render(<Reader />);
+  try {
+    expect(view.container.textContent).toBe("41");
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      count = 53;
+      await confirmCutWithdrawal("fixture-status", () => withdrawCutOwners({ all: true, roots: [], origins: [] }));
+    });
+    expect(view.container.textContent).toBe("53");
+  } finally { await view.unmount(); }
+});
+
+test("a pending focus refresh expires on hide, reader replacement or unmount", async () => {
+  const pending = Array.from({ length: 3 }, () => deferred<number>());
+  let reads = 0;
+  const load = () => pending[reads++].promise;
+  function Reader() {
+    const { data } = useResource("status", load, 60_000);
+    return <span>{data}</span>;
+  }
+  const page = (version: string) => <ReaderState version={version}><Reader /></ReaderState>;
+  const focus = () => act(async () => { window.dispatchEvent(new Event("focus")); });
+  const view = await render(page("a"));
+  try {
+    await focus();
+    await act(async () => setResourceWindowVisible(false));
+    await act(async () => pending[0].resolve(1));
+    expect(reads).toBe(1);
+    await act(async () => setResourceWindowVisible(true));
+    await focus();
+    await act(async () => view.rerender(page("b")));
+    await act(async () => pending[1].resolve(2));
+    expect(reads).toBe(3);
+    expect(view.container.textContent).not.toBe("2");
+    await focus();
+  } finally {
+    await view.unmount();
+    setResourceWindowVisible(true);
+  }
+  await act(async () => pending[2].resolve(3));
+  expect(reads).toBe(3);
+});
+
+test("slow polls skip timer ticks and a queued refresh schedules only the next adaptive delay", async () => {
+  const fixed = deferred<number>(), adaptive = deferred<number>();
+  let fixedReads = 0, adaptiveReads = 0;
+  const readFixed = () => ++fixedReads === 1 ? fixed.promise : Promise.resolve(fixedReads);
+  const readAdaptive = () => ++adaptiveReads === 1 ? adaptive.promise : Promise.resolve(adaptiveReads);
+  const delay = (value?: number) => value === 2 ? 30_002 : 30_001;
+  function Readers() {
+    useResource("fixed", readFixed, 30_000);
+    const { data } = useResource("adaptive", readAdaptive, delay);
+    return <span>{data}</span>;
+  }
+  const intervals = spyOn(window, "setInterval");
+  const timeouts = spyOn(window, "setTimeout");
+  const view = await render(<Readers />);
+  try {
+    const tick = intervals.mock.calls.find(([, ms]) => ms === 30_000)![0] as () => void;
+    await act(async () => { tick(); tick(); fixed.resolve(1); });
+    expect(fixedReads).toBe(1);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await act(async () => adaptive.reject(new Error("previous read failed")));
+    expect(fixedReads).toBe(2);
+    expect(view.container.textContent).toBe("2");
+    expect(timeouts.mock.calls.map(([, ms]) => ms).filter(ms => ms === 30_001 || ms === 30_002)).toEqual([30_002]);
+  } finally {
+    await view.unmount();
+    intervals.mockRestore();
+    timeouts.mockRestore();
+  }
 });
 
 test("periodic reads start on visibility, pause while hidden and refresh on focus or reveal", async () => {

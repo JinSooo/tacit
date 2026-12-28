@@ -6,23 +6,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -160,27 +153,9 @@ private fun SummaryPickerSheet(
                     Icon(PhIcons.Close, strings.text(R.string.close), Modifier.size(20.dp), tint = tacitColors.muted)
                 }
             }
-            BasicTextField(
-                query, { query = it.filter { ch -> !ch.isISOControl() }.take(limit) },
-                Modifier.fillMaxWidth().semantics { contentDescription = placeholder },
-                singleLine = true, textStyle = MaterialTheme.typography.bodyLarge.copy(color = tacitColors.ink),
-                cursorBrush = SolidColor(tacitColors.accent),
-                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
-                decorationBox = { field ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .background(tacitColors.fill, MaterialTheme.shapes.medium).padding(start = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Icon(PhIcons.Search, null, Modifier.size(20.dp), tint = tacitColors.muted)
-                        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
-                            if (query.isEmpty()) Text(placeholder, color = tacitColors.muted)
-                            field()
-                        }
-                        if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
-                            Icon(PhIcons.Close, strings.text(R.string.clear_search), Modifier.size(18.dp), tint = tacitColors.muted)
-                        }
-                    }
-                },
+            SearchField(
+                query, { query = it.filter { ch -> !ch.isISOControl() }.take(limit) }, placeholder,
+                onSearch = { focus.clearFocus() }, modifier = Modifier.fillMaxWidth(), autoCorrect = false,
             )
             key(query) {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = !fitContent), contentPadding = PaddingValues(vertical = 8.dp)) {

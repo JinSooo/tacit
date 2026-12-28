@@ -3,6 +3,7 @@ import drafts from "../../../schema/fixtures/day-drafts.json";
 import folding from "../../../schema/fixtures/timeline-quiet-focus.json";
 import times from "../../../schema/fixtures/segment-times.json";
 import { deviceDirectory } from "../deviceNames";
+import { formatTime, regionalLocale } from "../i18n";
 import labels from "../../../schema/fixtures/device-display-names.json";
 import { clockOn, foldQuiet, listedText, matchesActivityDevice, readingTimes, segmentTimes } from "./rows";
 
@@ -27,6 +28,35 @@ test("shared segment times", () => {
     expect([clockOn("2026-11-03", Date.parse("2026-11-03T09:06:00+08:00"), "zh"), clockOn("2026-11-03", Date.parse("2026-11-03T09:33:00+08:00"), "zh")])
       .toEqual([folded.start, folded.end]);
   } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
+test("a list reuses each clock only for the current render and follows a time zone change", async () => {
+  const previous = process.env.TZ;
+  const original = Intl.DateTimeFormat;
+  let created = 0;
+  const instant = "2026-03-08T07:30:00Z";
+  try {
+    process.env.TZ = "America/New_York";
+    await Promise.resolve();
+    Intl.DateTimeFormat = new Proxy(original, { construct(target, args) {
+      created++;
+      return Reflect.construct(target, args);
+    } });
+    expect(formatTime("invalid", "zh")).toBe("");
+    expect(formatTime("2026-03-08T06:30:00Z", "zh")).toBe("01:30");
+    expect(formatTime(instant, "zh")).toBe("03:30");
+    const english = new original(regionalLocale("en"), { hour: "2-digit", minute: "2-digit" });
+    expect(formatTime(instant, "en")).toBe(english.format(new Date(instant)));
+    expect(formatTime(instant, "zh")).toBe("03:30");
+    expect(created).toBe(2);
+    await Promise.resolve();
+    process.env.TZ = "Asia/Taipei";
+    expect(formatTime(instant, "zh")).toBe("15:30");
+  } finally {
+    Intl.DateTimeFormat = original;
     if (previous === undefined) delete process.env.TZ;
     else process.env.TZ = previous;
   }

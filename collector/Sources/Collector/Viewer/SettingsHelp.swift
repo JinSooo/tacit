@@ -59,18 +59,18 @@ struct SettingsHelpContent: View {
   let close: () -> Void
 
   var body: some View {
-    HStack(alignment: .firstTextBaseline, spacing: 12) {
-      Text(text).fixedSize(horizontal: false, vertical: true)
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Text(text).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
       Button(action: close) {
         Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
-          .frame(width: 16, height: 16).contentShape(Rectangle())
+          .foregroundStyle(Palette.muted).frame(width: 20, height: 20).contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .accessibilityLabel(L10n.Settings.close)
     }
     .font(.system(size: TextSize.body))
-    .padding(12)
-    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    .padding(14)
+    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
   }
 }
 
@@ -160,7 +160,9 @@ final class HelpBubbleAnchor: NSView {
     let useAbove = screen.map { below < $0.minY && above + size.height <= $0.maxY } ?? false
     let x = anchor.midX - size.width / 2
     let left = screen.map { min(max(x, $0.minX + 8), $0.maxX - size.width - 8) } ?? x
-    let frame = NSRect(origin: NSPoint(x: left, y: useAbove ? above : below), size: size)
+    let preferredY = useAbove ? above : below
+    let bottom = screen.map { max($0.minY + 8, min(preferredY, $0.maxY - size.height - 8)) } ?? preferredY
+    let frame = NSRect(origin: NSPoint(x: left, y: bottom), size: size)
     if panel.frame != frame { panel.setFrame(frame, display: true) }
     if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
   }

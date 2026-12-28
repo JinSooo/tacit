@@ -5,7 +5,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.audio.AudioPurge
+import top.jinso.tacit.audio.SAMPLE_RATE
+import top.jinso.tacit.audio.SegmentCleanupFence
+import top.jinso.tacit.audio.SegmentDeleteBlock
+import top.jinso.tacit.audio.SegmentDeletePlan
+import top.jinso.tacit.audio.SegmentFragment
+import top.jinso.tacit.audio.SegmentRoot
 import top.jinso.tacit.audio.canonicalJson
+import top.jinso.tacit.audio.segmentOrigin
 import top.jinso.tacit.audio.voiceprint
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.ConversationSummary
@@ -71,8 +79,8 @@ class DeviceLocalSyncTest {
                 }
                 else -> error(op)
             }
-        }) { cutoff, refs ->
-            assertEquals(expected.cutoff, cutoff)
+        }, receive = { time, _ -> time?.let { AudioPurge(it, it) } }) { purge, refs ->
+            assertEquals(expected.cutoff?.toEpochMilli(), purge?.before)
             assertEquals(expected.deleted.toSet(), refs)
             steps += "save"
             if (failSave) throw java.io.IOException("fixture: disk full")
@@ -92,11 +100,65 @@ class DeviceLocalSyncTest {
         assertEquals(timestamp, cleanup.ack().getString("purged_at"))
     }
 
+    @Test fun aPreparedRunHoldsOnlyItsRefsAndOverlappingTimeAndReleasesThemOnRetry() = runBlocking {
+        val scene = "00000000-0000-4000-8000-000000000000"
+        val blocks = (1..3).map { n ->
+            SegmentDeleteBlock(scene.dropLast(1) + n, (n - 1L) * SAMPLE_RATE, SAMPLE_RATE, "test")
+        }
+        val root = SegmentRoot("0".repeat(26), blocks[1].id, listOf(SegmentFragment("1".repeat(26), "provisional", listOf(0))))
+        val plan = SegmentDeletePlan("hub", "op", segmentOrigin(scene), "manifest", 0, 1,
+            SAMPLE_RATE.toLong() until SAMPLE_RATE + 10L, blocks, listOf(root))
+        val pending = SegmentCleanupFence(plan, 2_000) { "wire-$it" }
+        val physical = "wire-${blocks[0].id}"
+        assertFalse(pending.overlaps(0, 1_000))
+        assertTrue(pending.overlaps(999, 1_001))
+        assertTrue(pending.overlaps(3_999, 4_000))
+        assertFalse(pending.overlaps(4_000, 4_001))
+        assertTrue(pending.defers("hub", root.id, null) { _, _ -> true })
+        assertTrue(pending.defers("hub", "different", physical) { _, _ -> true })
+        assertTrue(pending.defers("hub", "new", "cut-new") { _, _ -> false })
+        assertFalse(pending.defers("hub", "old", "cut-old") { _, _ -> true })
+        assertFalse(pending.defers("other-hub", "other", "cut-other") { _, _ -> false })
+
+        val acks = mutableListOf<JSONObject>()
+        val applied = mutableListOf<Pair<Instant?, Set<String>>>()
+        suspend fun round(fence: SegmentCleanupFence?, before: String?, vararg refs: String) =
+            syncExplicitCleanup({ op, body ->
+                when (op) {
+                    "audio.sync" -> JSONObject().put("purge_before", before).put("delete_conversations", JSONArray(refs.toList()))
+                    "audio.sync.ack" -> {
+                        acks += body
+                        JSONObject().put("acknowledged", true)
+                    }
+                    else -> error(op)
+                }
+            }, fence, erased = { it == "cut-erased" }, receive = { time, _ -> time?.let { AudioPurge(it, it) } }) { purge, ready ->
+                applied += purge?.before?.let(Instant::ofEpochMilli) to ready
+            }
+
+        val overlap = "1970-01-01T00:00:01.001Z"
+        val earlier = "1970-01-01T00:00:01Z"
+        round(pending, overlap, physical, scene, "cut-new")
+        assertTrue(applied.isEmpty())
+        assertTrue(acks.isEmpty())
+        round(pending, overlap, physical, scene, "cut-new", "other", "cut-erased")
+        assertEquals(null to setOf("other"), applied.single())
+        assertFalse(acks.single().has("purged_at"))
+        assertEquals(listOf("other", "cut-erased"), acks.single().getJSONArray("deleted").strings())
+        round(pending, earlier, physical)
+        assertEquals(Instant.parse(earlier) to emptySet<String>(), applied.last())
+        assertEquals(earlier, acks.last().getString("purged_at"))
+        round(null, overlap, physical, scene)
+        assertEquals(Instant.parse(overlap) to setOf(physical, scene), applied.last())
+        assertEquals(overlap, acks.last().getString("purged_at"))
+        assertEquals(listOf(physical, scene), acks.last().getJSONArray("deleted").strings())
+    }
+
     @Test fun cleanupNeverFallsBackToAnUnversionedRequest() = runBlocking {
         for (error in listOf(DeviceStatus(400, "audio.sync"), DeviceStatus(403, "audio.sync"), DeviceRemoved())) {
             var calls = 0
             val thrown = runCatching {
-                syncExplicitCleanup({ _, _ -> calls++; throw error }) { _, _ -> fail() }
+                syncExplicitCleanup({ _, _ -> calls++; throw error }, receive = { _, _ -> error("No request") }) { _, _ -> fail() }
             }.exceptionOrNull()
             assertSame(error, thrown)
             assertEquals(1, calls)

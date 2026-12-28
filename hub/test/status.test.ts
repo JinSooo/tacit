@@ -154,9 +154,9 @@ test("最近错误只有同一档位和用途的后续调用成功才显示恢�
   expect(snapshot().distill.last_error).toMatchObject({ error: "unknown", recovered: false });
   expect(JSON.stringify(snapshot())).not.toContain(privateError);
   save(600_000, "hour", "assign");
-  expect(snapshot().distill.last_error?.recovered).toBe(false);
+  expect(snapshot().distill.last_error).toMatchObject({ recovered: false, tier_last_ok_at: toLocalIso(now - 7_200_000) });
   save(480_000, "minute", "other");
-  expect(snapshot().distill.last_error?.recovered).toBe(false);
+  expect(snapshot().distill.last_error).toMatchObject({ recovered: false, tier_last_ok_at: toLocalIso(now - 480_000) });
   save(120_000, "minute", "assign");
   save(60_000, "day", "other");
   expect(snapshot().distill.last_error?.recovered).toBe(true);

@@ -36,18 +36,17 @@ import top.jinso.tacit.ask.AskReply
 import top.jinso.tacit.ask.AskTurn
 import top.jinso.tacit.ask.askComputer
 import top.jinso.tacit.ask.askViewer
-import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.SegmentRecordings
+import top.jinso.tacit.audio.AudioPoll
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
 import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
 import top.jinso.tacit.data.Keys
-import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.RecordChange
+import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.SyncObservation
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.liveDestination
-import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.summary.SummaryWorker
 import top.jinso.tacit.wechat.WeChatChatMatch
 import top.jinso.tacit.wechat.WeChatMessage
@@ -75,10 +74,11 @@ internal class SyncCoordinator(
     originalDisk: TimelineOriginalDisk = EncryptedTimelineOriginalDisk(app),
 ) {
     private val mutex = Mutex()
+    private var recordingScan = RecordingReadAhead()
     private data class PendingPair(val invite: Invitation, val keys: AsymmetricCipherKeyPair, val relay: RelayPairRequest)
     private var pendingPair: PendingPair? = null
     private val vault get() = openVault()
-    private val timelineCache = TimelineCache(timelineDisk, deletedRecords = { vault.deletedRecordIds(it) },
+    private val timelineCache = TimelineCache(timelineDisk, deletedRecords = { vault.withdrawnTimelineIds(it) },
         originals = originalDisk)
     private val timeline = TimelineSync(timelineCache)
     private val relayBackoff = RelayRateLimit(SystemClock::elapsedRealtime)
@@ -153,20 +153,17 @@ internal class SyncCoordinator(
             val manual = parseAddress(address)
             val last = previous?.takeIf { it.optString("hub") == invite.hubId }?.optionalString("last")
             val pending = pendingPair?.takeIf { it.invite == invite }
-            val previousKey = vault.pairingKey(invite.hubId)?.let { (public, wrapped) ->
-                runCatching { restoreKeys(public, wrapped) }.getOrNull()
-            }
             val keys = pending?.keys ?: DeviceEnvelope.generate()
             val public = DeviceEnvelope.public(keys).base64url()
-            val continuity = previousKey?.let { DeviceEnvelope.audioContinuity(invite, it, public) }
+            val continuity = pairingContinuity(invite, public, vault.pairingKey(invite.hubId), ::restoreKeys)
             val secret = DeviceEnvelope.secret(keys)
             val wrapped = try { Keys(app).wrapDeviceKey(secret, public).base64url() } finally { secret.fill(0) }
             val customName = runCatching { Settings.Global.getString(app.contentResolver, Settings.Global.DEVICE_NAME) }.getOrNull()
             val phoneName = pairingDeviceName(customName, Build.MODEL, Build.BRAND, AppLocale.strings(app))
             pairWithAvailableTransport(invite, keys, phoneName, findMac = {
                 MacDiscovery(app).find(invite.hubId, last, invite.addresses, manual)
-            }, rateLimit = relayBackoff, pendingRelay = pending?.relay, continuity = continuity, relayRequest = {
-                RelayPairRequest(invite, keys, phoneName, continuity).also { pendingPair = PendingPair(invite, keys, it) }
+            }, rateLimit = relayBackoff, pendingRelay = pending?.relay, continuity = continuity.proof, relayRequest = {
+                RelayPairRequest(invite, keys, phoneName, continuity.proof).also { pendingPair = PendingPair(invite, keys, it) }
             }, onRelayWaiting = onRelayWaiting) { paired, origin ->
                 vault.pairSyncConnection(JSONObject().put("device", paired.id).put("hub", invite.hubId)
                     .put("name", invite.macName).put("hubKey", invite.publicKey).put("private", wrapped)
@@ -174,7 +171,7 @@ internal class SyncCoordinator(
                     .put("addresses", JSONArray(invite.addresses)).put("last", origin).put("manual", manual)
                     .put("relay", paired.relay?.json()).put("role", paired.role)
                     // Kept with this pairing until the phone has used it, so a crash cannot lose or repeat it.
-                    .put(PENDING_AUDIO_SEED, pendingSeed(paired.initialVoiceprint)), replaceContinuityKey = previousKey == null)
+                    .put(PENDING_AUDIO_SEED, pendingSeed(paired.initialVoiceprint)), replaceContinuityKey = continuity.replaceStoredKey)
                 // A failure here leaves the receipt for offline startup or the next pairing action or sync.
                 runCatching { audio.consumePendingSeed() }
                 app.captureState.sample()
@@ -316,7 +313,6 @@ internal class SyncCoordinator(
     private fun segmentChannel(data: JSONObject, send: TimelineRequest): SegmentChannel {
         val destination = checkNotNull(data.liveDestination())
         val runtime = audio
-        runtime.requireInitialized()
         return SegmentChannel(destination, vault, runtime.segmentDelete,
             SegmentRecordings(runtime.store, vault, runtime.lock) { runtime.activeCaptureRun }, { ids ->
                 // The sync mutex serializes projection writes. Invalidate late original reads even on an empty day.
@@ -331,15 +327,23 @@ internal class SyncCoordinator(
     private fun segmentViewer(data: JSONObject) =
         (data.optJSONObject("relayTimeline")?.optionalString("role") ?: data.optString("role")) in setOf("view", "admin")
 
-    private suspend fun pollSegments(data: JSONObject, send: TimelineRequest) {
+    private fun pendingCut(destination: SyncDestination): Boolean {
+        val engine = audio.segmentDelete
+        return RecorderCursors(destination, vault.segmentCursors(destination.hub), engine::pending, engine::status).hasPending()
+    }
+
+    private suspend fun pollSegments(data: JSONObject, send: TimelineRequest, recorderReady: Boolean = true) {
+        // A local deletion can commit while a previous network request is in flight.
+        val ready = recorderReady && audio.readyForAudioSync()
         try {
-            segmentChannel(data, send).poll(segmentViewer(data))
+            segmentChannel(data, send).poll(segmentViewer(data), ready)
         } catch (error: DeviceStatus) {
-            if (error.status !in setOf(400, 404) || audio.segmentDelete.pending() != null) throw error
+            if (error.status !in setOf(400, 404) || audio.segmentDelete.pending()?.hub == data.getString("hub")) throw error
         }
     }
 
     private suspend fun registerSegments(data: JSONObject, send: TimelineRequest) {
+        if (!audio.readyForAudioSync()) return
         try { segmentChannel(data, send).register() }
         catch (error: Exception) {
             if (error is CancellationException || error is DeviceRemoved) throw error
@@ -354,6 +358,7 @@ internal class SyncCoordinator(
                 check(data.liveDestination() == expected)
                 val journal = RelayJournal(data, {})
                 withTimelineTransport(data, journal.active?.takeUnless { journal.disabled }) { send ->
+                    audio.requireInitialized()
                     action(segmentChannel(data, send), send)
                 }
             }
@@ -396,11 +401,15 @@ internal class SyncCoordinator(
         }
         val destination = requireNotNull(data.liveDestination())
         timelineCache.bind(timelineOwner(data))
+        if (recordingScan.destination != destination) recordingScan = RecordingReadAhead(destination)
         val ctx = currentCoroutineContext()
         var recovered = false
         var transfer: Job? = null
         var publishAfterRound: (() -> Unit)? = null
         try {
+            // New local edits can have appeared since the last pull. The mailbox sends before it reads.
+            if (recordingScan.held.isNotEmpty()) recordingScan.held += vault.correctionsOf(recordingScan.held)
+            recordingScan.held += vault.pendingAudioWithdrawals()
             val journal = RelayJournal(data, { vault.saveSyncConnection(data) })
             var unavailable: MacUnavailable? = null
             val origin = try { findOrigin(data, budget = if (fromForeground) networkBudget() else null, forceProbe = fromForeground) } catch (error: MacUnavailable) {
@@ -415,18 +424,24 @@ internal class SyncCoordinator(
             val hubKey = data.getString("hubKey")
             val protocol = DeviceMessages(hubKey, keys, device)
             val startingRelay = journal.active
-            runTextSync(data, destination, keys, protocol, journal, offline = origin == null)
+            // Explicit withdrawals can still run if startup failed. Ordinary sync must see that
+            // failure, and a missing boundary must not trigger a full erasure scan for every write.
+            val storage by lazy { runCatching { audio.readyForAudioSync() } }
+            runTextSync(data, destination, keys, protocol, journal, offline = origin == null) {
+                storage.isSuccess && !pendingCut(destination)
+            }
             if (repeatRound) {
                 // A full round just finished; only the direct timeline is worth refreshing, no mailbox traffic.
                 if (origin == null) return@withLock null
                 val client = deviceClient(data, origin, networkBudget())
-                pollSegments(data, client::send)
+                pollSegments(data, client::send, storage.getOrThrow())
                 return@withLock refreshDirectTimeline(client, refreshRelay(data, client, journal), data, origin)
             }
             fun exchange(mailbox: RelayMailbox) = RelayExchange(protocol, journal, mailbox,
                 { delivery, reply -> applyRelayReceipt(data, delivery, reply) },
                 canResubmit = { it.op != "ingest" || it.ids.all { id ->
-                    vault.canRetryUpload(destination, id) && (id in it.guarded || !vault.carriesSummaryExclusion(id))
+                    id !in recordingScan.held && vault.canRetryUpload(destination, id) &&
+                        (id in it.guarded || !vault.carriesSummaryExclusion(id))
                 } },
                 onResubmit = { delivery ->
                     if (delivery.op == "ingest") vault.withOperationJournal(destination) {
@@ -443,17 +458,18 @@ internal class SyncCoordinator(
                 if (retry) SyncWorker.retry(app, wait.coerceAtMost(MAX_RETRY))
                 return@withLock null
             }
+            val recorderReady = storage.getOrThrow()
             // A recorder cannot be committed until it has durably prepared. An idle collector can therefore
             // deposit new audio while the Mac sleeps. Viewers and pending recorders must check before replay.
             val checkedCuts = when {
                 origin != null -> {
-                    pollSegments(data, deviceClient(data, origin)::send)
+                    pollSegments(data, deviceClient(data, origin)::send, recorderReady)
                     true
                 }
                 startingRelay != null && !journal.disabled && wait <= 0 &&
-                    (segmentViewer(data) || vault.segmentCursors(destination.hub).any { it.pending != null }) -> {
+                    (segmentViewer(data) || pendingCut(destination)) -> {
                     val relay = exchange(RelayMailbox(startingRelay, rateLimit = relayBackoff))
-                    pollSegments(data) { op, body -> relay.sendTransient(op, body, originalRequests) }
+                    pollSegments(data, { op, body -> relay.sendTransient(op, body, originalRequests) }, recorderReady)
                     true
                 }
                 else -> false
@@ -491,7 +507,7 @@ internal class SyncCoordinator(
                 journal.finishRound()
                 val wasViewer = segmentViewer(data)
                 val role = refreshRelay(data, client, journal)
-                if (!wasViewer && role == "view") pollSegments(data, client::send)
+                if (!wasViewer && role == "view") pollSegments(data, client::send, recorderReady)
                 if (foregroundRecovery) {
                     directSyncRecovered(data, origin, vault::saveSyncConnection)
                     recovered = true
@@ -506,9 +522,9 @@ internal class SyncCoordinator(
                 }
                 publishAfterRound = { publishOperations(data, destination, protocol, origin, null) }
                 data.put("last", origin)
-                val capabilities = pullFromMac(data, destination, client::send)
+                val capabilities = pullFromMac(recorderReady, destination, client::send)
                 sendDirect(destination, client, journal)
-                registerSegments(data, client::send)
+                if (recorderReady) registerSegments(data, client::send)
                 if (capabilities.aliases) sendParticipantAliases(destination, client::send)
                 sendRelisten(destination, capabilities.relisten, client::send)
                 syncSummaries(data, destination, System.currentTimeMillis(), client::send)
@@ -532,10 +548,10 @@ internal class SyncCoordinator(
                     sendThroughRelay(destination, protocol, journal, mailbox, relay)
                     // Different cut pages and roles share the operation name. Never reuse the regular op-only journal.
                     val cutSend: TimelineRequest = { op, body -> relay.sendTransient(op, body, originalRequests) }
-                    if (!checkedCuts || config != startingRelay) pollSegments(data, cutSend)
-                    registerSegments(data, cutSend)
+                    if (!checkedCuts || config != startingRelay) pollSegments(data, cutSend, recorderReady)
+                    if (recorderReady) registerSegments(data, cutSend)
                     flushSharedWrites(data, cutSend)
-                    val capabilities = pullFromMac(data, destination, relay::send)
+                    val capabilities = pullFromMac(recorderReady, destination, relay::send, AudioPoll.CACHED)
                     if (capabilities.aliases) sendParticipantAliases(destination, relay::send, limit = 1)
                     sendRelisten(destination, capabilities.relisten, relay::send, limit = 1)
                     syncSummaries(data, destination, journal.roundTime(), relay::send, mailbox)
@@ -620,7 +636,7 @@ internal class SyncCoordinator(
                         if (segmentViewer(data)) {
                             val relay = RelayExchange(protocol, journal,
                                 RelayMailbox(config, remainingMillis = budget, rateLimit = relayBackoff), { _, _ -> })
-                            pollSegments(data) { op, body -> relay.sendTransient(op, body, originalRequests) }
+                            pollSegments(data, { op, body -> relay.sendTransient(op, body, originalRequests) })
                         }
                         pollRelayTimeline(data, journal, config, protocol, postDue = true, budget = budget)
                     }
@@ -1140,19 +1156,14 @@ internal class SyncCoordinator(
 
     private fun runTextSync(
         data: JSONObject, destination: SyncDestination, keys: AsymmetricCipherKeyPair,
-        protocol: DeviceMessages, journal: RelayJournal, offline: Boolean,
+        protocol: DeviceMessages, journal: RelayJournal, offline: Boolean, captureUnlocked: () -> Boolean,
     ) {
         val publisher = textSyncPublisher(data, destination, keys, protocol, journal) ?: return
         val now = System.currentTimeMillis()
         // Let the ordinary cooldown expire without delaying a newly queued privacy withdrawal.
         val canWrite = data.optLong("textSyncRetryAt") <= now
         val finished = try {
-            publisher.run(offline, writesDue = canWrite, captureUnlocked = {
-                runCatching {
-                    audio.requireInitialized()
-                    audio.segmentDelete.pending() == null && vault.segmentCursors(destination.hub).none { it.pending != null }
-                }.getOrDefault(false)
-            })
+            publisher.run(offline, writesDue = canWrite, captureUnlocked = captureUnlocked)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -1173,6 +1184,17 @@ internal class SyncCoordinator(
         val destination = data.liveDestination() ?: return
         if (!vault.isActive(destination)) return
         when (delivery.op) {
+            "audio.sync" -> {
+                val cleanup = ExplicitCleanup.parse(reply)
+                audio.receiveExplicitCleanup(destination.hub, cleanup.cutoff?.toEpochMilli(), cleanup.physicalRefs,
+                    poll = if (delivery.legacyAudioPoll) AudioPoll.LEGACY else AudioPoll.LIVE)
+                return
+            }
+            "sync" -> {
+                val changes = readChangePage(reply, delivery.cursor ?: 0L).changes
+                prepareAudioDeletes(destination, changes.filterIsInstance<RecordChange.Delete>())
+                return
+            }
             "ingest" -> vault.applyUploadReceipt(destination, delivery.ids, reply, delivery.guarded)
             "delete" -> confirmDeletes(destination, delivery.ids, reply)
             "conversations" -> return vault.receiveSummaryKnownTerms(destination, reply.optJSONArray("known_terms"))
@@ -1256,32 +1278,61 @@ internal class SyncCoordinator(
         return role
     }
 
+    private fun prepareAudioDeletes(destination: SyncDestination, deletes: List<RecordChange.Delete>): Set<String> {
+        if (deletes.isEmpty()) return emptySet()
+        val waiting = vault.prepareAudioDeletions(destination, deletes)
+        if (waiting.isNotEmpty()) withdrawTimelineRecords(vault.timelineIdsForDeletion(waiting))
+        return waiting
+    }
+
     private data class AudioCapabilities(val aliases: Boolean, val relisten: Boolean)
 
-    private suspend fun pullFromMac(data: JSONObject, destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject): AudioCapabilities {
+    private suspend fun pullFromMac(recorderReady: Boolean, destination: SyncDestination, send: TimelineRequest,
+        poll: AudioPoll = AudioPoll.LIVE): AudioCapabilities {
         val runtime = audio
-        runtime.requireInitialized()
+        val audioReady = recorderReady && runtime.readyForAudioSync()
         var aliases = false
         var relisten = false
-        pullChanges({ op, body -> send(op, body) }, onLanguage = { app.prefs.hubLanguage = it }, onAliases = { aliases = it },
-            onRelisten = if (PHONE_RELISTEN_ENABLED) { supported -> relisten = supported } else null) { page ->
-            val audioDeletes = page.filterIsInstance<RecordChange.Delete>()
-                .filter { it.source == Sources.AUDIO }
-                .map { AudioRecordDeletion(it.id, it.ref) }
-            if (audioDeletes.isEmpty()) vault.applyChanges(destination, page)
-            else runtime.applyRecordDeletions(audioDeletes) { vault.applyChanges(destination, page) }
+        pullRecordingChanges({ op, body -> send(op, body) }, onLanguage = { app.prefs.hubLanguage = it },
+            onAliases = { aliases = it }, onRelisten = if (PHONE_RELISTEN_ENABLED) { supported -> relisten = supported } else null,
+            defer = { vault.awaitingAudioCut(destination, it) },
+            deferredAudio = { deletes ->
+                val protected = prepareAudioDeletes(destination, deletes)
+                if (audioReady) emptySet() else protected
+            },
+            readAhead = recordingScan, fenced = vault.pendingAudioCut()?.recordIds.orEmpty(),
+            correctionsOf = vault::correctionsOf,
+            withdraw = { withdrawTimelineRecords(vault.timelineIdsForDeletion(it)) },
+            audio = if (!audioReady) null else RecordingPageAudio(runtime.lock, { page ->
+                check(vault.isActive(destination))
+                vault.audioDeletionsFor(page)
+            }, vault.textSyncOutbox(destination)::withdraw, runtime::applyRecordDeletions)) { page ->
+            check(vault.isActive(destination))
+            vault.applyChanges(destination, page)
         }
-        syncExplicitCleanup(send, runtime::applyExplicitCleanup)
+        if (audioReady) syncExplicitCleanup(send, vault.pendingAudioCut(), vault::erasedAudioRef, receive = { requested, refs ->
+            check(vault.isActive(destination))
+            runtime.receiveExplicitCleanup(destination.hub, requested, refs, poll)
+        }) { purge, refs ->
+            check(vault.isActive(destination))
+            runtime.applyExplicitCleanup(purge, refs)
+        }
         return AudioCapabilities(aliases, relisten)
     }
 
     private suspend fun sendRelisten(destination: SyncDestination, supported: Boolean,
         send: suspend (String, JSONObject) -> JSONObject, limit: Int = 20,
     ) = pushConversationRelisten(PHONE_RELISTEN_ENABLED, supported,
-        { vault.pendingPhoneRelisten(destination, limit) }, send, { vault.finishPhoneRelistenDelivery(destination, it) })
+        {
+            val held = recordingScan.held
+            vault.pendingPhoneRelisten(destination, limit + minOf(held.size, SYNC_PAGE_SIZE))
+                .filterNot { it.first.root in held }.take(limit)
+        }, send, { vault.finishPhoneRelistenDelivery(destination, it) })
 
     private suspend fun sendParticipantAliases(destination: SyncDestination, send: suspend (String, JSONObject) -> JSONObject, limit: Int = 20) {
-        for (write in vault.pendingParticipantAliases(destination, limit)) {
+        val held = recordingScan.held
+        val pending = vault.pendingParticipantAliases(destination, if (held.isEmpty()) limit else SYNC_PAGE_SIZE)
+        for (write in pending.asSequence().filterNot { it.recordId in held || it.revisionId in held }.take(limit)) {
             if (!vault.isActive(destination)) return
             val reply = send("conversation.alias.set", write.wire())
             vault.confirmParticipantAlias(destination, write, reply)
@@ -1295,7 +1346,7 @@ internal class SyncCoordinator(
             confirmDeletes(destination, ids, client.send("delete", deleteBody(ids)))
         }
         val deferred = mutableSetOf<String>()
-        val held = journal.directUploadHolds(vault::correctionsOf)
+        val held = journal.directUploadHolds(vault::correctionsOf) + recordingScan.held
         while (true) {
             val batch = vault.uploadBatch(destination, held + deferred)
             if (batch.isEmpty()) break
@@ -1332,7 +1383,7 @@ internal class SyncCoordinator(
         val deferred = mutableSetOf<String>()
         var messageLimit: Int? = null
         while (true) {
-            val batch = vault.uploadBatch(destination, journal.inFlight("ingest") + deferred)
+            val batch = vault.uploadBatch(destination, journal.inFlight("ingest") + recordingScan.held + deferred)
             if (batch.isEmpty()) break
             val limit = messageLimit ?: mailbox.messageBytes.also { messageLimit = it }
             val upload = relayUpload(protocol, batch, limit) { selected, body -> attachUploadContexts(destination,selected,body) }
@@ -1370,7 +1421,7 @@ internal class SyncCoordinator(
     private fun deleteBody(ids: List<String>) = JSONObject().put("ids", JSONArray(ids))
 
     private fun confirmDeletes(destination: SyncDestination, ids: List<String>, reply: JSONObject) {
-        require(reply.integer("deleted") in 0..ids.size.toLong())
+        checkDeleteReceipt(reply, ids.size)
         if (!vault.isActive(destination)) return
         withdrawTimelineRecords(ids.toSet())
         vault.confirmDeletes(destination, ids)
@@ -1386,7 +1437,7 @@ internal class SyncCoordinator(
             // Summaries a computer wrote for this phone are not kept; only its limit and optional terms are.
             receiveSummaries = { reply -> vault.receiveSummaryKnownTerms(destination, reply.optJSONArray("known_terms")) },
             uploadSummaries = { limits, request ->
-                vault.pushOwnSummaries(destination, connection, limits, mailbox?.messageBytes ?: MAX_ENVELOPE, request)
+                vault.pushOwnSummaries(destination, connection, limits, mailbox?.messageBytes ?: MAX_ENVELOPE, recordingScan.held, request)
             },
         )
     }

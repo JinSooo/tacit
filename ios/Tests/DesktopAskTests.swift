@@ -157,6 +157,25 @@ final class DesktopAskTests: XCTestCase {
     XCTAssertNil(DesktopAskQuote.range(of: "…", in: body))
   }
 
+  func testSharedOriginalsKeepClocksAndSearchMatchesWhenLayingOutSpeakers() throws {
+    let speech = "[11:06:52] 我：🗺️ 按省下载。\n[11:16:16] 对方 1：地图多大？"
+    let turns = try XCTUnwrap(DesktopAskQuote.readingTurns(speech, source: "mac.audio", matching: "地图"))
+    XCTAssertEqual(turns.map(\.speaker), ["我", "对方 1"])
+    XCTAssertEqual(turns.map(\.time), ["11:06:52", "11:16:16"])
+    XCTAssertEqual(turns.map(\.text), ["🗺️ 按省下载。", "地图多大？"])
+    XCTAssertNil(DesktopAskQuote.readingTurns(speech, source: "mac.audio", matching: "11:16"))
+    XCTAssertNil(DesktopAskQuote.readingTurns(speech, source: "manual.note", matching: ""))
+
+    let session = "[我] 生成地图\n\n[AI] 已生成。"
+    let messages = try XCTUnwrap(DesktopAskQuote.readingTurns(session, source: "t3_code.session", matching: ""))
+    XCTAssertEqual(messages.map(\.speaker), ["我", "AI"])
+    XCTAssertEqual(messages.map(\.text), ["生成地图", "已生成。"])
+    XCTAssertEqual(messages.map(\.time), [nil, nil])
+    XCTAssertNil(DesktopAskQuote.readingTurns(session, source: "t3_code.session", matching: "[AI]"))
+    XCTAssertNil(DesktopAskQuote.readingTurns("我：他提到 我：这句有疑问", source: "mac.audio", matching: ""))
+    XCTAssertNil(DesktopAskQuote.readingTurns("我：还在写\n对方：", source: "ios.audio", matching: ""))
+  }
+
   func testSharedQuoteLayoutFixtures() throws {
     struct Fixture: Decodable {
       let name: String

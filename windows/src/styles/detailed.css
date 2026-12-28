@@ -20,16 +20,24 @@
 }
 .day-lanes { --lane-label-width: 84px; display: grid; grid-template-columns: min(var(--lane-label-width), 30%) minmax(0, 1fr); padding-inline-end: 6px; }
 .day-lanes:lang(zh) { --lane-label-width: 60px; }
-.lane-labels { display: grid; grid-auto-rows: 16px; gap: 4px; min-width: 0; padding-inline-end: 8px; }
+.lane-labels { display: grid; min-width: 0; padding-inline-end: 8px; }
 .lane-labels button {
   color: var(--muted); font-size: var(--caption); line-height: 16px; padding: 0;
   text-align: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.lane-labels button:focus-visible { outline-offset: -2px; }
 .lane-labels button:hover { color: var(--ink); background: var(--fill); }
 .lane-labels button[aria-pressed="true"] { color: var(--accent); font-weight: 600; }
-.lane-plot { --tick-half: 26px; position: relative; min-width: 0; }
-.lane-plot:lang(zh) { --tick-half: 15px; }
+.lane-plot { position: relative; min-width: 0; }
 .lane-plot canvas { display: block; width: 100%; touch-action: pan-y; cursor: crosshair; }
+.lane-now {
+  position: absolute; bottom: 0; width: 1px; background: var(--accent); pointer-events: none;
+}
+/* Let the dot extend into the plot gutter at either edge without moving the time it represents. */
+.lane-now::before {
+  content: ""; position: absolute; left: -3px; top: -3px; width: 6px; height: 6px;
+  border-radius: 50%; background: inherit;
+}
 .lane-plot:has(canvas:hover)::after {
   content: ""; position: absolute; inset: 18px auto 0 var(--lane-hover, -1px); pointer-events: none;
   border-left: 1px dashed color-mix(in srgb, var(--ink) 25%, transparent);
@@ -39,7 +47,7 @@
   color: var(--muted); font-size: var(--caption); line-height: 16px; white-space: nowrap;
 }
 .lane-ticks span { position: absolute; transform: translateX(-50%); }
-.lane-chapters { position: absolute; inset: 22px 0 auto; height: 22px; pointer-events: none; }
+.lane-chapters { position: absolute; inset: 22px 0 auto; height: 24px; pointer-events: none; }
 .lane-chapters button {
   position: absolute; min-width: 1px; height: 100%; padding: 0;
   color: var(--ink); font-size: var(--caption); pointer-events: auto;
@@ -54,12 +62,12 @@
   position: relative; display: block; padding-inline: 6px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: start;
 }
-.lane-chapters button[data-compact="true"] span { opacity: 0; }
+.lane-chapters button[data-compact="true"] span { display: none; }
 .lane-tools {
-  position: absolute; inset: -4px 0 auto auto; display: flex; gap: 4px; padding: 2px 4px;
+  position: absolute; inset: -8px 0 auto auto; display: flex; gap: 4px; padding: 2px 4px;
   color: var(--muted); background: var(--raised); border: 1px solid var(--line); border-radius: var(--control);
 }
-.lane-tools button { width: 22px; height: 20px; display: grid; place-items: center; padding: 0; }
+.lane-tools button { width: 24px; height: 24px; display: grid; place-items: center; padding: 0; }
 .lane-tools button:hover { background: var(--fill); }
 .history-filter-chips { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: var(--caption); }
 .history-filter-chip {
@@ -89,9 +97,10 @@
 .history-count > * { grid-area: 1 / 1; }
 .history-count-space { visibility: hidden; }
 .history-caret { margin-inline-start: 4px; }
+.history-count .history-caret, .history-minor-row .history-caret { transition: rotate var(--standard) var(--ease); }
 [aria-expanded="true"] .history-caret { rotate: 90deg; }
-.history-block .record-caption { gap: 2px; min-width: 0; line-height: 1.35; }
-.history-row-title { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.history-block .record-caption { gap: 3px; min-width: 0; line-height: 1.5; }
+.history-row-title { display: flex; align-items: baseline; gap: 2px 8px; flex-wrap: wrap; }
 .history-row-title strong {
   min-width: 0; font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical;
   -webkit-line-clamp: 1; overflow: hidden;
@@ -108,14 +117,18 @@
 .history-members { padding: 0; margin: 0; list-style: none; }
 .history-members .record-row { padding-block: 4px; color: var(--muted); }
 .history-members .record-caption strong { font-weight: 400; }
-.history-block .record-row[aria-current] { background: var(--selected); }
+.history-block .record-row[aria-current] { background: color-mix(in srgb, var(--accent) 9%, var(--paper)); }
 .history-block .record-row[aria-current] .history-time { color: var(--accent); }
+@media (forced-colors: active) {
+  .lane-now, .lane-now::before { forced-color-adjust: none; background: Highlight; }
+  .history-block .record-row[aria-current] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 .timeline.is-detailed { container: detailed-timeline / inline-size; }
 @container detailed-timeline (max-width: 720px) {
   .detailed-day.has-inspector { grid-template-columns: minmax(0, 1fr); }
-  .history-inspector { position: relative; top: auto; max-height: none; grid-row: 1; border-left: 0; border-bottom: 1px solid var(--line); padding-inline: 0; }
+  .history-inspector { position: relative; top: auto; max-height: none; grid-row: 1; padding-inline: 0; }
 }
-@container (max-width: 460px) {
+@container (max-width: 520px) {
   .history-block .record-row { grid-template-columns: min(var(--time-column), 35%) 34px minmax(0, 1fr); }
   .history-time { overflow: hidden; text-overflow: ellipsis; }
   .history-row-meta { grid-column: 3; justify-content: start; padding-inline-start: 0; }

@@ -43,63 +43,60 @@ struct ExportIcons {
     NSError(domain: "IconExport", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
   }
 
-  /// 满底的方图（Apple touch、maskable、商店图）：和 Mac 图标同一比例，圆相约占 65%。
+  /// 满底的方图（Apple touch、maskable、商店图）：和 Mac 图标同一比例，圆相约占 68.5%。
   static func fullBleed(_ rect: CGRect) {
     AppIconArt.drawBackground(in: rect)
     AppIconArt.drawMark(in: rect)
   }
 
+  /// The launcher crops 108 dp to 72 dp. Keep the optical center and
+  /// proportions identical whether the mask is round or square.
   static func androidMark(_ layer: CGRect, monochrome: Bool = false) {
-    // 108dp 图层裁到桌面可见的 72dp 后，圆相约占 66%（约 47dp），落在 66dp 安全圆里；按外形边界居中。
-    (monochrome ? NSColor.white : AppIconArt.rgb(AppIconArt.ink)).setFill()
-    Enso.fit(in: layer, fraction: 0.44).path.fill()
+    let tile = layer.insetBy(dx: layer.width / 6, dy: layer.height / 6)
+    AppIconArt.drawMark(in: tile, monochrome: monochrome)
   }
 
-  /// 官网和 macOS 26 图标用的 SVG：同一组圆相参数。
   static func svg(_ body: String, size: Int = 1024) -> String {
     "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(size)\" height=\"\(size)\" viewBox=\"0 0 1024 1024\">\(body)</svg>\n"
   }
 
-  /// 官网正文里内联的单色圆相：fill 跟着 currentColor（网页深浅色切换时一起变），
-  /// viewBox 是包住笔画的正方形，轮廓按 Douglas–Peucker 抽稀，不到 2 KB。
-  static func glyph(_ style: Enso.Style, tolerance: CGFloat = 0.5) -> String {
-    let shapes = Enso.outlines(style)
-    let all = shapes.flatMap { $0 }
-    let minX = all.map(\.x).min()!, maxX = all.map(\.x).max()!, minY = all.map(\.y).min()!, maxY = all.map(\.y).max()!
-    let side = (max(maxX - minX, maxY - minY) + 8).rounded(.up)
-    let x = ((minX + maxX - side) / 2).rounded(.down), y = ((minY + maxY - side) / 2).rounded(.down)
-    let d = shapes.map { shape in
-      "M" + simplify(shape, tolerance: tolerance).map { String(format: "%.0f %.0f", $0.x, $0.y) }.joined(separator: "L") + "Z"
+  static func ramp(_ id: String, _ colors: [UInt32], _ start: CGPoint, _ end: CGPoint) -> String {
+    let stops = colors.enumerated().map { index, color in
+      let at = Double(index) / Double(colors.count - 1)
+      return "<stop offset=\"\(at)\" stop-color=\"\(hex(color))\"/>"
     }.joined()
-    return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"\(Int(x)) \(Int(y)) \(Int(side)) \(Int(side))\">"
-      + "<path fill=\"currentColor\" fill-rule=\"evenodd\" d=\"\(d)\"/></svg>\n"
+    return "<linearGradient id=\"\(id)\" x1=\"\(start.x)\" y1=\"\(start.y)\" x2=\"\(end.x)\" y2=\"\(end.y)\">\(stops)</linearGradient>"
   }
 
-  /// 只留离弦超过 tolerance 的点。首尾重合（闭合轮廓）时按到起点的距离算。
-  static func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
-    guard points.count > 2 else { return points }
-    var keep = [Bool](repeating: false, count: points.count)
-    keep[0] = true
-    keep[points.count - 1] = true
-    var spans = [(0, points.count - 1)]
-    while let (a, b) = spans.popLast() {
-      guard b > a + 1 else { continue }
-      let p = points[a], q = points[b]
-      let dx = q.x - p.x, dy = q.y - p.y, length = hypot(dx, dy)
-      var worst: CGFloat = 0, index = a
-      for i in (a + 1)..<b {
-        let d = length < 1e-6 ? hypot(points[i].x - p.x, points[i].y - p.y)
-          : abs((points[i].x - p.x) * dy - (points[i].y - p.y) * dx) / length
-        if d > worst { worst = d; index = i }
-      }
-      if worst > tolerance {
-        keep[index] = true
-        spans.append((a, index))
-        spans.append((index, b))
-      }
+  enum MarkLayer { case all, ring, etching }
+
+  static func tileMark(compact: Bool = false, withPlate: Bool = false, fitTile: Bool = true,
+                       dark: Bool = false, layer: MarkLayer = .all) -> String {
+    let scale = (compact ? AppIconArt.compactCoverage : AppIconArt.coverage) * 1024 / 80
+    let facets = AppIconArt.facets(compact: compact)
+    var defs = facets.map { ramp($0.name, $0.colors, $0.start, $0.end) }.joined()
+    var body = ""
+    if withPlate {
+      let colors: [UInt32] = dark ? [0x3D3E45, 0x27282D, AppIconArt.darkBackground] : AppIconArt.plate
+      let edge = dark ? "#5A5B62" : "#CACBD1"
+      defs += ramp("plate", colors, .zero, CGPoint(x: 0, y: 1))
+      body = "<rect x=\"1\" y=\"1\" width=\"1022\" height=\"1022\" rx=\"240\" stroke=\"\(edge)\" stroke-width=\"2\" fill=\"url(#plate)\"/>"
     }
-    return points.indices.filter { keep[$0] }.map { points[$0] }
+    let group = fitTile ? "<g transform=\"translate(512 512) scale(\(scale)) translate(-50 -49.5)\">" : "<g>"
+    func point(_ p: CGPoint) -> String { String(format: "%.3f %.3f", p.x, p.y) }
+    let marks = AppIconArt.etching(compact: compact)
+    let lines = marks.bars.map { "M\(point($0.0))L\(point($0.1))" }.joined()
+    let etching = "<path d=\"\(lines)\" stroke=\"#fff\" stroke-width=\"\(marks.width)\" stroke-linecap=\"round\" fill=\"none\"/>"
+    if layer == .etching { return group + etching + "</g>" }
+    body += group
+    for facet in facets {
+      body += "<path fill=\"url(#\(facet.name))\" d=\"\(Enso.svgPath(facet.curves))\"/>"
+    }
+    if layer == .all { body += etching }
+    return "<defs>\(defs)</defs>\(body)</g>"
   }
+
+  static func hex(_ color: UInt32) -> String { String(format: "#%06X", color) }
 
   static func status(_ state: StatusIconArt.State, in rect: CGRect, white: Bool = false, radiusRatio: CGFloat = 0.27) {
     StatusIconArt.draw(state, in: rect.insetBy(dx: rect.width * 0.05, dy: rect.height * 0.05), radiusRatio: radiusRatio)
@@ -126,12 +123,66 @@ struct ExportIcons {
     return data
   }
 
+  /// NSIS fits the same text-free sidebar to both the welcome and finish pages.
+  static func installerSidebar() throws -> Data {
+    let pixels = try png(nil, size: 164, height: 314) { rect in
+      let paper: [UInt32] = [0xFBFBFC, 0xF5F4F7, 0xE4E3E8]
+      NSGradient(colors: paper.map { AppIconArt.rgb($0) })!.draw(in: rect, angle: -84)
+      AppIconArt.drawMark(in: CGRect(x: 18, y: 145, width: 128, height: 128))
+
+      func stroke(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint,
+                  _ color: UInt32, _ alpha: CGFloat) {
+        let path = NSBezierPath()
+        path.move(to: a)
+        path.curve(to: d, controlPoint1: b, controlPoint2: c)
+        path.lineWidth = 0.7
+        AppIconArt.rgb(color, alpha).setStroke()
+        path.stroke()
+      }
+      for i in 0...25 {
+        let t = CGFloat(i) / 25
+        stroke(CGPoint(x: -6, y: 70 + 57*t), CGPoint(x: 58, y: 64 + 92*t),
+               CGPoint(x: 75, y: -3 - 12*t), CGPoint(x: 174, y: 30 + 103*t), 0x7D7481, 0.18)
+      }
+      for front in [false, true] {
+        for i in 0...25 {
+          let t = CGFloat(i) / 25
+          stroke(CGPoint(x: -6, y: 87 - (front ? 65 : 18)*t), CGPoint(x: 60, y: 153 - 90*t),
+                 CGPoint(x: 62, y: 11 + 35*t), CGPoint(x: 175, y: 30 + (front ? 21 : 89)*t),
+                 front ? 0xE82912 : 0xFF5319, 0.44 + 0.42*t)
+        }
+      }
+    }
+    // AppKit's top-down, 32-bit BMP is rejected by makensis (warning 5040).
+    // Write a bottom-up, uncompressed 24-bit Windows DIB with padded BGR rows.
+    guard let image = NSBitmapImageRep(data: pixels) else { throw failure("无法生成 Windows 安装图") }
+    let width = image.pixelsWide, height = image.pixelsHigh
+    let stride = (width * 3 + 3) & ~3
+    var bmp = Data("BM".utf8)
+    func word(_ n: Int) {
+      var v = UInt32(n).littleEndian
+      withUnsafeBytes(of: &v) { bmp.append(contentsOf: $0) }
+    }
+    word(54 + stride * height); word(0); word(54)
+    word(40); word(width); word(height); word(1 | (24 << 16))
+    word(0); word(stride * height); word(0); word(0); word(0); word(0)
+    var rgba = [Int](repeating: 0, count: 4)
+    for y in (0..<height).reversed() {
+      for x in 0..<width {
+        image.getPixel(&rgba, atX: x, y: y)
+        bmp.append(UInt8(rgba[2])); bmp.append(UInt8(rgba[1])); bmp.append(UInt8(rgba[0]))
+      }
+      bmp.append(Data(count: stride - width * 3))
+    }
+    return bmp
+  }
+
   // Windows doesn't tint template icons. Keep the ring legible on both taskbar themes.
   static func trayIcon(_ image: NSImage, in rect: CGRect) {
     let tile = NSBezierPath(roundedRect: rect.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6)
-    AppIconArt.rgb(0xF7F5F1).setFill()
+    AppIconArt.rgb(AppIconArt.background).setFill()
     tile.fill()
-    AppIconArt.rgb(0x5A5550).setStroke()
+    AppIconArt.rgb(0x46474F).setStroke()
     tile.lineWidth = 1
     tile.stroke()
     image.draw(in: rect.insetBy(dx: 3, dy: 3), from: .zero, operation: .sourceOver, fraction: 1)
@@ -151,6 +202,10 @@ struct ExportIcons {
       }
     }
     let windows = "windows/src-tauri/icons"
+    let box = Enso.viewBox
+    let viewBox = "\(box.minX) \(box.minY) \(box.width) \(box.height)"
+    try text("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"\(viewBox)\">\(tileMark(fitTile: false))</svg>\n",
+             "windows/src/assets/tacit.svg")
     let traySize = 32
     var appIcons: [(Int, Data)] = []
     for size in [16, 24, 32, 48, 64, 96, 128, 256, 512] {
@@ -161,6 +216,7 @@ struct ExportIcons {
       if size <= 256 { appIcons.append((size, data)) }
     }
     try write(ico(appIcons), "\(windows)/icon.ico")
+    try write(installerSidebar(), "\(windows)/welcome.bmp")
     for (name, state) in [("recording", StatusIconArt.State.recording), ("paused", .paused), ("warning", .warning)] {
       for size in [18, 36, 54] {
         try png("\(base)/menubar/\(name)-\(size).png", size: size) { status(state, in: $0) }
@@ -212,7 +268,7 @@ struct ExportIcons {
     try text("""
     <?xml version="1.0" encoding="utf-8"?>
     <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-      <solid android:color="#F6F3EC" />
+      <gradient android:angle="270" android:startColor="#FFFFFF" android:centerColor="\(hex(AppIconArt.background))" android:endColor="#ECEEF2" />
     </shape>
     """, "\(base)/android/res/drawable/ic_launcher_background.xml")
     for version in [26, 33] {
@@ -229,43 +285,48 @@ struct ExportIcons {
     }
     try png("\(base)/android/play-store-512.png", size: 512, draw: fullBleed)
 
-    // macOS 26 起的应用图标（Icon Composer 格式）：浅色纸底墨笔，深色炭底象牙白笔；系统负责光泽、染色和透明样式。
+    // A single tint fill would merge the waveform with the ring. Keep the two
+    // layers in the same glass group, with the etching in front (first).
     func srgb(_ v: UInt32) -> String {
       String(format: "srgb:%.5f,%.5f,%.5f,1.00000", Double((v >> 16) & 0xff) / 255, Double((v >> 8) & 0xff) / 255, Double(v & 0xff) / 255)
     }
-    func fill(_ light: UInt32, _ dark: UInt32, tinted: UInt32? = nil) -> String {
-      let tint = tinted.map { ", { \"appearance\" : \"tinted\", \"value\" : { \"solid\" : \"\(srgb($0))\" } }" } ?? ""
-      return "[ { \"value\" : { \"solid\" : \"\(srgb(light))\" } }, { \"appearance\" : \"dark\", \"value\" : { \"solid\" : \"\(srgb(dark))\" } }\(tint) ]"
-    }
-    let icon = "collector/Resources/AppIcon.icon"
-    try text(svg("<path fill=\"#000000\" fill-rule=\"evenodd\" d=\"\(Enso.svgPath())\"/>"), "\(icon)/Assets/enso.svg")
-    try text("""
-    {
-      "fill-specializations" : \(fill(AppIconArt.background, AppIconArt.darkBackground)),
-      "groups" : [
-        {
-          "layers" : [
-            { "fill-specializations" : \(fill(AppIconArt.ink, AppIconArt.darkInk, tinted: 0xFFFFFF)), "glass" : true, "image-name" : "enso.svg", "name" : "enso" }
-          ],
-          "shadow" : { "kind" : "neutral", "opacity" : 0.35 },
-          "specular" : true,
-          "translucency" : { "enabled" : false, "value" : 0 }
-        }
-      ],
-      "supported-platforms" : { "squares" : [ "macOS" ] }
-    }
+    for (icon, platform) in [("collector/Resources/AppIcon.icon", "macOS"), ("ios/Tacit/AppIcon.icon", "iOS")] {
+      try text(svg(tileMark(layer: .ring)), "\(icon)/Assets/enso.svg")
+      try text(svg(tileMark(layer: .etching)), "\(icon)/Assets/etch.svg")
+      try text("""
+      {
+        "fill-specializations" : [
+          { "value" : { "solid" : "\(srgb(AppIconArt.background))" } },
+          { "appearance" : "dark", "value" : { "solid" : "\(srgb(AppIconArt.darkBackground))" } }
+        ],
+        "groups" : [
+          {
+            "layers" : [
+              { "fill-specializations" : [ { "appearance" : "tinted", "value" : { "solid" : "\(srgb(0x1A1A1A))" } } ], "glass" : false, "image-name" : "etch.svg", "name" : "etch" },
+              { "fill-specializations" : [ { "appearance" : "tinted", "value" : { "solid" : "\(srgb(0xFFFFFF))" } } ], "glass" : true, "image-name" : "enso.svg", "name" : "enso" }
+            ],
+            "shadow" : { "kind" : "neutral", "opacity" : 0.28 },
+            "specular" : true,
+            "translucency" : { "enabled" : false, "value" : 0 }
+          }
+        ],
+        "supported-platforms" : { "squares" : [ "\(platform)" ] }
+      }
 
-    """, "\(icon)/icon.json")
+      """, "\(icon)/icon.json")
+    }
 
     // 官网：标志、favicon 和 Apple touch 图标与应用图标同源。
     let site = "site/src/assets"
-    let mark = { (style: Enso.Style) in
-      svg("<rect width=\"1024\" height=\"1024\" rx=\"230\" fill=\"#F6F3EC\"/><path fill=\"#1C1B1A\" fill-rule=\"evenodd\" d=\"\(Enso.svgPath(style))\"/>", size: 120)
-    }
-    try text(mark(.init()), "\(site)/mark.svg")
-    try text(mark(.init(weight: 1.45, tailFloor: 0.3, dryBrush: false)), "\(site)/mark-compact.svg")
-    // 页面里的标志（顶栏、页脚、首屏、结尾）：和应用图标同一笔，含飞白，不带底色，跟着网页深浅色走。
-    try text(glyph(.init()), "\(site)/enso.svg")
+    let signal = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"84\" height=\"84\" viewBox=\"8 7.5 84 84\">\(tileMark(fitTile: false))</svg>\n"
+    try text(signal, "ios/Tacit/Art.xcassets/Signal.imageset/Signal.svg")
+    try text(signal, "\(site)/signal.svg")
+    try text(svg(tileMark(withPlate: true), size: 120), "\(site)/mark.svg")
+    try text(svg(tileMark(withPlate: true, dark: true), size: 120), "\(site)/mark-dark.svg")
+    try text(svg(tileMark(compact: true, withPlate: true), size: 120), "\(site)/mark-compact.svg")
+    let glyph = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"9 8.5 82 82\">"
+      + "<path fill=\"currentColor\" d=\"\(Enso.svgPath())\"/></svg>\n"
+    try text(glyph, "\(site)/enso.svg")
     var siteFavicons: [(Int, Data)] = []
     for size in [16, 32, 48] {
       let data = try png(size == 32 ? "\(site)/favicon-32.png" : "\(base)/site/favicon-\(size).png", size: size) { rect in
@@ -280,20 +341,20 @@ struct ExportIcons {
 
     // 预览由同一绘图源产生，不使用生图稿；菜单栏按实际像素显示。
     try png("\(base)/preview.png", size: 1200, height: 670) { rect in
-      AppIconArt.rgb(0xFBFAF7).setFill(); rect.fill()
+      AppIconArt.rgb(0xF6F6F8).setFill(); rect.fill()
       AppIconArt.draw(in: CGRect(x: 30, y: 100, width: 500, height: 500))
       func label(_ text: String, _ x: CGFloat, _ y: CGFloat, size: CGFloat = 18) {
         (text as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: [
-          .font: NSFont.systemFont(ofSize: size), .foregroundColor: AppIconArt.rgb(0x1C1B1A)])
+          .font: NSFont.systemFont(ofSize: size), .foregroundColor: AppIconArt.rgb(0x131316)])
       }
       label("Tacit", 80, 595, size: 30)
-      label("Continuing context", 80, 66)
+      label("Tacit   /   声环", 80, 66)
       label("Web / favicon", 80, 25, size: 14)
       for (i, size) in [16, 32, 48].enumerated() {
         NSImage(contentsOf: root.appendingPathComponent("web/public/icons/favicon-\(size).png"))?
           .draw(in: CGRect(x: 220 + i * 80, y: 20, width: size, height: size))
       }
-      label("macOS / Web", 590, 590)
+      label("macOS  ·  Windows  ·  Web", 590, 590)
       for (i, size) in [128, 64, 32, 16].enumerated() {
         AppIconArt.draw(in: CGRect(x: 580 + i * 145, y: 420, width: size, height: size), compact: size <= 32)
         label("\(size) px", CGFloat(590 + i * 145), 390, size: 14)

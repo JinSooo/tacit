@@ -132,6 +132,7 @@ class ReaderActionsTest {
         compose.mainClock.autoAdvance = false
         try {
             compose.runOnIdle { day = today.minusDays(1) }
+            compose.waitForIdle()
             compose.mainClock.advanceTimeBy(50)
             compose.onNodeWithText("13 mac").assertExists()
             compose.onNodeWithText("12 all").assertExists()
@@ -275,6 +276,38 @@ class ReaderActionsTest {
         assertEquals(1, cancelled)
     }
 
+    // The scope and actions stay outside the text viewport when the screen is tall enough.
+    private fun SemanticsNodeInteraction.revealInPreview() = if (isDisplayed()) this else performScrollTo()
+
+    @Test fun aLongSharePreviewKeepsTheScopeAndTheSendButtonInReach() {
+        val preview = ConversationPreview("Brief.", true, List(160) { "Line $it." })
+        lateinit var all: String
+        lateinit var brief: String
+        lateinit var cancel: String
+        lateinit var confirm: String
+        var tall = false
+        render {
+            val strings = uiStrings()
+            all = strings.text(R.string.share_readable_all)
+            brief = strings.text(R.string.share_summary_only)
+            cancel = strings.text(R.string.cancel)
+            confirm = strings.text(R.string.share)
+            tall = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp >= 720
+            ConversationShareDialog(preview, false, {}) { error("Switching the preview must never send it") }
+        }
+        compose.onNodeWithText(brief).assertIsSelected()
+        compose.onNodeWithText(all).revealInPreview().performClick()
+        compose.onNodeWithText(all).assertIsSelected()
+        if (tall) {
+            compose.onNodeWithText(cancel).assertIsDisplayed()
+            compose.onNodeWithText(confirm).assertIsDisplayed()
+        } else {
+            compose.onNodeWithText(confirm).revealInPreview().assertIsDisplayed()
+        }
+        compose.onNodeWithText(brief).revealInPreview().performClick()
+        compose.onNodeWithText("Brief.").revealInPreview().assertIsDisplayed()
+    }
+
     @Test fun shareSendsOnlyTheVisibleChoiceAfterConfirmation() {
         val preview = ConversationPreview("Brief.", true, listOf("Longer original.", "Final line."))
         var shared: String? = null
@@ -285,12 +318,12 @@ class ReaderActionsTest {
             confirm = uiStrings().text(R.string.share)
             ConversationShareDialog(preview, false, { error("dismissed") }) { shared = it }
         }
-        compose.onNodeWithText("Brief.").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(all).performScrollTo().performClick()
+        compose.onNodeWithText("Brief.").revealInPreview().assertIsDisplayed()
+        compose.onNodeWithText(all).revealInPreview().performClick()
         assertNull(shared)
         compose.onNodeWithText("Brief.").assertDoesNotExist()
-        compose.onNodeWithText(preview.text(true)).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(confirm).performScrollTo().performClick()
+        compose.onNodeWithText(preview.text(true)).revealInPreview().assertIsDisplayed()
+        compose.onNodeWithText(confirm).revealInPreview().performClick()
         assertEquals(preview.text(true), shared)
     }
 }

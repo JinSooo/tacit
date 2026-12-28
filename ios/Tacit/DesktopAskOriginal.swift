@@ -107,6 +107,39 @@ enum DesktopAskQuote {
     var id: Int { content.location }
   }
 
+  struct Turn: Identifiable {
+    let id: Int
+    let speaker: String?
+    let time: String?
+    let text: String
+  }
+
+  /// The reader can lay out complete turns. Keep the source intact when a match needs the marker itself.
+  static func readingTurns(_ text: String, source: String, matching query: String) -> [Turn]? {
+    guard source.hasSuffix(".audio") || source.hasSuffix(".session") else { return nil }
+    let parts = segments(text, source: source)
+    guard parts.contains(where: { $0.speaker != nil }) else { return nil }
+    let raw = text as NSString
+    var previous = 0
+    var turns: [Turn] = []
+    for part in parts {
+      let marker = raw.substring(with: NSRange(location: previous, length: part.content.location - previous))
+      // A quoted “我：” inside a sentence isn't the start of a new turn.
+      guard previous == 0 || marker.first?.isNewline == true else { return nil }
+      let line = raw.substring(with: part.content).trimmingCharacters(in: .newlines)
+      guard !line.isEmpty else { return nil }
+      let time = source.hasSuffix(".audio") ? marker.firstIndex(of: "[").flatMap { start in
+        marker.firstIndex(of: "]").map { String(marker[marker.index(after: start)..<$0]) }
+      } : nil
+      turns.append(Turn(id: previous, speaker: part.speaker, time: time, text: line))
+      previous = NSMaxRange(part.content)
+    }
+    guard previous == raw.length else { return nil }
+    if !query.isEmpty, text.range(of: query, options: [.literal, .caseInsensitive]) != nil,
+       !turns.contains(where: { $0.text.range(of: query, options: [.literal, .caseInsensitive]) != nil }) { return nil }
+    return turns
+  }
+
   private static let session = try! NSRegularExpression(pattern: #"(?:^|\s)\[(我|AI)] "#)
   private static let recording = try! NSRegularExpression(
     pattern: #"(?:^|\s)(?:\[\d\d:\d\d(?::\d\d)?] *)?(对方(?: *\d+)?|其他人|我|Speaker(?: *\d+)?|Me) *[：:] *"#

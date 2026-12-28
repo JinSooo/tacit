@@ -1,5 +1,8 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
@@ -11,7 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
@@ -35,18 +39,18 @@ internal data class TacitPalette(
 )
 
 private val light = TacitPalette(
-    Color(0xFFFAF7F0), Color(0xFFF0EDE5), Color(0xFF212629), Color(0xFF3D4143),
-    Color(0xFF615F59), Color(0xFF888680), Color(0xFFDFDCD3), Color(0xFF212629).copy(alpha = .055f),
-    Color(0xFF415A68), Color.White, Color(0xFFE4EAEB), Color(0xFF9D2933),
-    searchPaper = Color(0xFFF1DFB1),
+    Color(0xFFFAFAFA), Color(0xFFF0F0F2), Color(0xFF121215), Color(0xFF38383E),
+    Color(0xFF616169), Color(0xFF888890), Color(0xFFE1E1E5), Color(0xFF121215).copy(alpha = .055f),
+    Color(0xFFB8350B), Color.White, Color(0xFFFFECE3), Color(0xFFB11B48),
+    searchPaper = Color(0xFFFFDAA8),
 )
 private val dark = TacitPalette(
-    Color(0xFF1B1A19), Color(0xFF252422), Color(0xFFF0ECE3), Color(0xFFD5D1C9),
-    Color(0xFFB3AEA5), Color(0xFF807D77), Color(0xFF403D38), Color(0xFFF0ECE3).copy(alpha = .075f),
-    Color(0xFFA4BAC3), Color(0xFF1B1A19), Color(0xFF303B40), Color(0xFFE58A8F),
-    searchPaper = Color(0xFF624D2D),
+    Color(0xFF111114), Color(0xFF1D1D21), Color(0xFFF5F5F6), Color(0xFFD4D4DA),
+    Color(0xFFACACB5), Color(0xFF898992), Color(0xFF323237), Color(0xFFF5F5F6).copy(alpha = .075f),
+    Color(0xFFFF8C5D), Color(0xFF111114), Color(0xFF41271F), Color(0xFFFF889F),
+    searchPaper = Color(0xFF66371E),
 )
-private val localPalette = staticCompositionLocalOf { light }
+private val localPalette = compositionLocalOf { light }
 internal val tacitColors: TacitPalette @Composable get() = localPalette.current
 
 private val caption = TextStyle(fontSize = 13.sp, lineHeight = 20.sp, fontFeatureSettings = "tnum")
@@ -54,9 +58,9 @@ private val body = caption.copy(fontSize = 16.sp, lineHeight = 24.sp)
 private val title = body.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium, lineBreak = LineBreak.Heading)
 private val heading = title.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
 internal val readingTextStyle = body.copy(lineHeight = 28.sp)
-internal val dayTitleStyle = title.copy(fontFamily = FontFamily.Serif, fontSize = 32.sp, lineHeight = 40.sp)
+internal val dayTitleStyle = title.copy(fontWeight = FontWeight.SemiBold, fontSize = 32.sp, lineHeight = 40.sp, fontFeatureSettings = "tnum")
 internal val dayOverviewStyle = title.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, lineHeight = 30.sp)
-internal val clockStyle = caption.copy(fontFamily = FontFamily.Serif, fontFeatureSettings = "lnum, tnum")
+internal val clockStyle = caption.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "lnum, tnum")
 
 /** An opaque word mark survives playback while leaving spelling links and glyph offsets intact. */
 internal val TacitPalette.searchMark: SpanStyle get() =
@@ -88,6 +92,31 @@ internal fun paletteFor(accent: ThemeAccent, isDark: Boolean): TacitPalette {
     }
 }
 
+/** Both windows use the same paper while the small preview turns.
+ * Invert the ink once, when even the faintest labels can use either black or white.
+ * Interpolate sRGB channels directly so the two surfaces reach that shade together. */
+internal fun paletteAt(accent: ThemeAccent, night: Float): TacitPalette {
+    val facingDark = night >= .57f
+    val base = paletteFor(accent, facingDark)
+    if (night <= 0f || night >= 1f) return base
+    val towardMiddle = if (facingDark) (1 - night) / .43f else night / .57f
+    fun fade(from: Color, to: Color, amount: Float = towardMiddle): Color = Color(
+        red = from.red + (to.red - from.red) * amount,
+        green = from.green + (to.green - from.green) * amount,
+        blue = from.blue + (to.blue - from.blue) * amount,
+    )
+    val middle = Color(0xFF767676)
+    val contrast = if (facingDark) Color.White else Color.Black
+    val boost = (2 * towardMiddle - 1).coerceIn(0f, 1f)
+    return base.copy(
+        paper = fade(base.paper, middle), raised = fade(base.raised, middle),
+        line = fade(base.line, middle), ink = fade(base.ink, contrast),
+        muted = fade(base.muted, contrast), readingBody = fade(base.readingBody, contrast),
+        accent = fade(base.accent, contrast, boost), faint = fade(base.faint, contrast, boost),
+        accentContainer = fade(base.accentContainer, middle),
+    )
+}
+
 /** Apply the saved appearance before the first frame and again on a live theme change. */
 internal fun ComponentActivity.applyTacitBars(dark: Boolean?) {
     if (dark == null) {
@@ -114,7 +143,7 @@ internal fun TacitSheet(
         dragHandle = { BottomSheetDefaults.DragHandle(color = tacitColors.faint) },
     ) {
         val view = LocalView.current
-        val lightPaper = tacitColors.paper.luminance() > .5f
+        val lightPaper = tacitColors.ink.luminance() < .5f
         LaunchedEffect(view, lightPaper) {
             val window = (view.parent as? DialogWindowProvider)?.window ?: return@LaunchedEffect
             WindowCompat.getInsetsController(window, view).apply {
@@ -128,8 +157,16 @@ internal fun TacitSheet(
 
 @Composable
 internal fun TacitTheme(appearance: Appearance, content: @Composable () -> Unit) {
-    val isDark = appearance.mode.dark ?: isSystemInDarkTheme()
-    val palette = paletteFor(appearance.accent, isDark)
+    val systemDark = isSystemInDarkTheme()
+    val target = if (appearance.mode.dark ?: systemDark) 1f else 0f
+    val reduce = rememberReduceMotion()
+    // A system change or a first composition starts in the final palette.
+    val night = if (reduce || !feedbackEnabled) target else key(systemDark) {
+        animateFloatAsState(target, tween(Motion.APPEARANCE_MIRROR_MS, easing = CubicBezierEasing(.28f, .11f, .72f, .89f)),
+            label = "paper").value
+    }
+    val palette = paletteAt(appearance.accent, night)
+    val isDark = palette.ink.luminance() > .5f
     val activity = LocalActivity.current as? ComponentActivity
     LaunchedEffect(activity, isDark) {
         activity?.applyTacitBars(isDark)
@@ -146,7 +183,7 @@ internal fun TacitTheme(appearance: Appearance, content: @Composable () -> Unit)
             inverseSurface = ink, inverseOnSurface = paper, inversePrimary = onAccent,
         )
     }
-    CompositionLocalProvider(localPalette provides palette, LocalReduceMotion provides rememberReduceMotion()) {
+    CompositionLocalProvider(localPalette provides palette, LocalReduceMotion provides reduce) {
         MaterialTheme(colorScheme = colors, typography = tacitTypography, shapes = tacitShapes, content = content)
     }
 }

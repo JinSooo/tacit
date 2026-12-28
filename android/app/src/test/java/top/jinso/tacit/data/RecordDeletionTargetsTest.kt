@@ -1,11 +1,30 @@
 package top.jinso.tacit.data
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import top.jinso.tacit.core.LINE_CORRECTION_KEY
 import top.jinso.tacit.core.SPEAKER_CORRECTION_KEY
 
 class RecordDeletionTargetsTest {
+    @Test fun committedDeletionReachesReadersAndSyncEvenWhenCompactionFails() {
+        val changes = MutableStateFlow(7L)
+        val steps = mutableListOf<String>()
+        publishDeletion(changes, notifySync = {
+            steps += "sync at ${changes.value}"
+            throw java.io.IOException("Fixture scheduler unavailable")
+        }, withdraw = {
+            steps += "withdraw at ${changes.value}"
+        }, compact = {
+            steps += "compact at ${changes.value}"
+            throw java.io.IOException("Fixture disk full")
+        })
+        assertEquals(listOf("withdraw at 8", "sync at 8", "compact at 8"), steps)
+        assertEquals(8L, changes.value)
+        publishDeletion(changes, notifySync = null)
+        assertEquals(9L, changes.value)
+    }
+
     @Test fun collectsTransitiveCorrectionsWithOnePassOverManualRevisionLinks() {
         // Exercise the production SQL on host SQLite. SQLCipher itself requires Android.
         val script = """

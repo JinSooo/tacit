@@ -15,7 +15,7 @@ if (process.env.RA_WINDOW_TIMELINE_TEST === "1") {
 }
 
 async function register() {
-  const { click, byText, installDom, removeDom, render, settle } = await import("../testing");
+  const { click, byText, deferred, installDom, removeDom, render, settle, waitForPage } = await import("../testing");
   const { toDayKey, localDayBounds, shiftDay } = await import("../dates");
   const { default: App } = await import("../App");
   const { api } = await import("../api");
@@ -31,7 +31,7 @@ async function register() {
   const { InkOverview } = await import("./InkOverview");
   const { useOrganize, OrganizeButton, coversDraft, isOrganizingNow } = await import("./organize");
   setSystemTime(new Date(2026, 5, 18, 18));
-  await import("../mock");
+  const bridge = await import("../mock");
 
   beforeAll(() => {
     installDom();
@@ -43,6 +43,65 @@ async function register() {
   const item = (day: string, title = "Seed inventory"): TimelineItem => ({
     id: title, title, t_start: day + "T13:06:00", t_end: day + "T13:18:00", active_seconds: 720,
     sources: ["manual.note"], record_ids: [],
+  });
+
+  test("the sidebar and timeline share one status read on open and get a fresh one on focus", async () => {
+    // Old drafts without bounds may independently need the service time zone after the day loads.
+    const zone = spyOn(api, "hubTimeZone").mockResolvedValue(undefined);
+    const calls = spyOn(bridge, "mockCommand");
+    const statusReads = () => calls.mock.calls.filter(([name, args]) => name === "hub_request" && args?.path === "/v1/status");
+    const view = await render(<App />);
+    try {
+      await settle();
+      expect(statusReads()).toHaveLength(1);
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      await settle();
+      expect(statusReads()).toHaveLength(2);
+    } finally { await view.unmount(); calls.mockRestore(); zone.mockRestore(); }
+  });
+
+  test("refocusing during the opening status read picks up the new count without another focus", async () => {
+    const opening = deferred<void>();
+    const zone = spyOn(api, "hubTimeZone").mockResolvedValue(undefined);
+    const shown = spyOn(api, "readsShown").mockResolvedValue(null);
+    const command = bridge.mockCommand;
+    let reads = 0;
+    const calls = spyOn(bridge, "mockCommand").mockImplementation((name, args) => {
+      if (name !== "hub_request" || args?.path !== "/v1/status") return command(name, args);
+      if (++reads === 1) return opening.promise.then(() => ({ status: 200, body: { agent_reads_today: 2 } }));
+      return { status: 200, body: { agent_reads_today: 7 } };
+    });
+    const view = await render(<App />);
+    try {
+      await settle();
+      expect(reads).toBe(1);
+      for (let i = 0; i < 2; i++) await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(reads).toBe(1);
+      await act(async () => opening.resolve());
+      await settle();
+      expect(view.container.querySelector(".reads-today")?.textContent).toBe("7 AI reads today");
+      expect(reads).toBe(2);
+    } finally {
+      await view.unmount();
+      calls.mockRestore();
+      shown.mockRestore();
+      zone.mockRestore();
+    }
+  });
+
+  test("a pending status read cannot delay or replace the next refresh", async () => {
+    const earlier = deferred<{ status: number; body: unknown }>();
+    const calls = spyOn(bridge, "mockCommand").mockReturnValueOnce(earlier.promise)
+      .mockReturnValueOnce({ status: 200, body: { timezone: { current: "Asia/Tokyo" } } });
+    try {
+      const first = api.serviceStatus();
+      await Promise.resolve();
+      const next = api.serviceStatus();
+      expect(next).not.toBe(first);
+      expect((await next).timezone?.current).toBe("Asia/Tokyo");
+      earlier.resolve({ status: 503, body: {} });
+      await expect(first).rejects.toMatchObject({ status: 503 });
+    } finally { calls.mockRestore(); }
   });
 
   test("sidebar round trips keep a page's expanded segment, reading position and search filter", async () => {
@@ -72,6 +131,7 @@ async function register() {
       expect(document.title).toBe("Search");
 
       await click(view.container.querySelector('button[aria-label="Settings"]'));
+      await waitForPage(view.container, ".settings-groups, .settings-picker");
       expect(document.title).toBe("Settings");
       expect(byText(view.container, ".settings-back", "Back to Search")).toBeDefined();
       await press("KeyS", { shiftKey: true });
@@ -109,6 +169,7 @@ async function register() {
       expect(byText(view.container, '[role="menuitem"]', "Delete recent records…")).toBeUndefined();
       await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
       await click(view.container.querySelector('button[aria-label="Settings"]'));
+      await waitForPage(view.container, ".settings-groups, .settings-picker");
       await click(byText(view.container, ".settings-groups button", "Privacy"));
       expect(byText(view.container, "button", "Delete recent records…")).toBeUndefined();
     } finally { status.mockRestore(); await view.unmount(); }
@@ -182,6 +243,59 @@ async function register() {
       expect(rows()[0].textContent).toContain("Next day");
       expect(rows()[0].textContent).toContain(after.description);
     } finally { read.mockRestore(); await view.unmount(); }
+  });
+
+  test("a blank day distinguishes a pending records check, an error, no records and records without activities", async () => {
+    const day = shiftDay(toDayKey(), -1);
+    const [start, end] = localDayBounds(day);
+    const from = new Date(start).toISOString(), to = new Date(end - 1).toISOString();
+    const pending = deferred<{ status: number; body: unknown }>();
+    const command = bridge.mockCommand;
+    let probes = 0, days = 0;
+    const calls = spyOn(bridge, "mockCommand").mockImplementation((name, args) => {
+      if (name === "hub_request" && args?.path === "/v1/days/" + day) {
+        days++;
+        return { status: 200, body: { date: day, day_start: from, day_end: new Date(end).toISOString(), detail: { items: [] } } };
+      }
+      const query = args?.query as Record<string, string> | undefined;
+      if (name === "hub_request" && args?.path === "/v1/records" && query?.limit === "1" && query.from === from && query.to === to) {
+        probes++;
+        if (probes === 1) return pending.promise;
+        if (probes === 2) return { status: 200, body: { records: [] } };
+        if (probes === 3) throw "timed_out";
+        return { status: 200, body: { records: [{ t_start: from }] } };
+      }
+      return command(name, args);
+    });
+    const view = await render(<App />);
+    const header = () => view.container.querySelector(".timeline-header")!;
+    const retry = () => click(byText(header(), ".load-failed button", "Retry"));
+    try {
+      await click(view.container.querySelector('button[aria-label="Previous day"]'));
+      await settle(380);
+      expect(probes).toBe(1);
+      expect(header().querySelector('[aria-label="Loading timeline…"]')).toBeTruthy();
+      const dayReads = days;
+      await act(async () => pending.resolve({ status: 503, body: { error: "fixture_detail" } }));
+      expect(header().textContent).toContain("The background service encountered an error");
+      expect(header().textContent).not.toContain("fixture_detail");
+      expect(header().querySelector(".loading")).toBeNull();
+      await retry();
+      expect(days).toBe(dayReads);
+      expect(header().textContent).toContain("No records for this day");
+      expect(header().querySelector(".empty-day-steps")).toBeTruthy();
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(header().textContent).toContain("The background service didn't respond");
+      expect(header().textContent).not.toContain("No records for this day");
+      await retry();
+      expect(probes).toBe(4);
+      expect(header().textContent).toContain("This day has records but no activity summaries yet.");
+      expect(header().querySelector(".load-failed")).toBeNull();
+      expect(header().querySelector(".empty-day-steps")).toBeNull();
+      await click(byText(view.container, ".timeline-footer button", "All records for this day"));
+      await waitForPage(view.container, ".timeline.is-detailed");
+      expect(view.container.querySelector(".timeline.is-detailed")).toBeTruthy();
+    } finally { await view.unmount(); calls.mockRestore(); }
   });
 
   test("Ctrl+R updates a failed empty reviewed day in place", async () => {

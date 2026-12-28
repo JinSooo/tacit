@@ -3,14 +3,15 @@ package top.jinso.tacit.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import java.time.Instant
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
@@ -18,6 +19,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+import top.jinso.tacit.R
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.SegmentRecording
 import top.jinso.tacit.audio.SegmentSpan
@@ -48,7 +50,7 @@ internal fun SegmentRecording.request(selection: SegmentSelection): PreviewReque
 
 private fun JSONObject.device(target: String, role: String): CopyTarget {
     val name = (optJSONObject("devices")?.opt(target) as? String)?.trim()
-    return CopyTarget(target, role, name.takeUnless { it.isNullOrEmpty() } ?: "另一台设备")
+    return CopyTarget(target, role, name.orEmpty())
 }
 
 internal fun SegmentRecording.preview(owner: String, request: PreviewRequest, reply: JSONObject): PhonePreview {
@@ -164,9 +166,9 @@ internal class SegmentDeleteSession(private val selection: SegmentSelection, val
         } catch (error: Exception) {
             if (host.phase != SegmentDeleteHost.Phase.RECEIPT && host.phase != SegmentDeleteHost.Phase.FAILED) {
                 host.fail(when {
-                    error is DeviceStatus && error.status == 403 -> "请在有管理权限的电脑上删除"
-                    error is java.io.IOException && error !is DeviceStatus -> "等待连接"
-                    else -> "待核对"
+                    error is DeviceStatus && error.status == 403 -> R.string.segment_delete_manage
+                    error is java.io.IOException && error !is DeviceStatus -> R.string.segment_delete_waiting
+                    else -> R.string.segment_delete_review
                 })
             }
         }
@@ -181,14 +183,11 @@ internal class SegmentDeleteSession(private val selection: SegmentSelection, val
         LaunchedEffect(session) { close() }
         return
     }
-    Dialog(onDismissRequest = { if (done) close() else host.cancel() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.padding(16.dp).widthIn(max = 520.dp)) {
-            if (host.phase == SegmentDeleteHost.Phase.SELECT) {
-                androidx.compose.material3.Surface(shape = androidx.compose.material3.MaterialTheme.shapes.large,
-                    color = tacitColors.paper) { Text("正在核对原文…", Modifier.padding(24.dp), color = tacitColors.muted) }
-            } else SegmentDeleteSheet(host, if (done) close else null)
-        }
+    TacitDialogSurface(onDismissRequest = { if (done) close() else host.cancel() }) { inset ->
+        if (host.phase == SegmentDeleteHost.Phase.SELECT) {
+            Text(uiStrings().text(R.string.segment_delete_checking),
+                Modifier.verticalScroll(rememberScrollState()).padding(inset), color = tacitColors.muted)
+        } else SegmentDeleteSheet(host, inset, if (done) close else null)
     }
 }
 
@@ -228,9 +227,11 @@ internal fun Modifier.cancelOnBlank(selection: SegmentLineSelection?): Modifier 
 
 @Composable internal fun SegmentSelectionBar(selection: SegmentLineSelection, mixed: Boolean) {
     BackHandler(enabled = LocalContentActive.current) { selection.clear() }
-    Row(Modifier.fillMaxWidth().cancelOnBlank(selection).padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-        TextButton(onClick = selection::clear) { Text("取消", color = tacitColors.ink) }
-        Text(if (mixed) "请在有管理权限的电脑上删除" else "选择最后一句", color = tacitColors.muted)
+    val strings = uiStrings()
+    FlowRow(Modifier.fillMaxWidth().cancelOnBlank(selection).padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = selection::clear) { Text(strings.text(R.string.cancel), color = tacitColors.ink) }
+        Text(strings.text(if (mixed) R.string.segment_delete_manage else R.string.segment_delete_select_end),
+            color = tacitColors.muted)
     }
 }

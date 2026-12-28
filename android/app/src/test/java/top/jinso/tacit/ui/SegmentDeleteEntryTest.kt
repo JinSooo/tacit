@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.R
 import top.jinso.tacit.audio.*
 import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.Ids
@@ -51,14 +52,37 @@ class SegmentDeleteEntryTest {
         assertEquals("花", plan.hits.single().text)
         assertEquals("unverified", plan.copies.single().role)
         assertEquals("随身手机", plan.recorder.name)
-        assertEquals("另一台设备", plan.copies.single().name)
+        // Resolve a missing device name in the current UI language, never from its wire ID.
+        assertEquals("", plan.copies.single().name)
+        reply.getJSONObject("devices").put("desk", "另一台设备")
+        assertEquals("另一台设备", recording.preview("phone", request, reply).copies.single().name)
         reply.remove("devices")
-        assertEquals("另一台设备", recording.preview("phone", request, reply).recorder.name)
+        assertEquals("", recording.preview("phone", request, reply).recorder.name)
         val body = plan.commit.json()
         assertEquals(setOf("v", "request", "planMac", "cut"), body.keys().asSequence().toSet())
         assertEquals(request.json().toString(), body.getJSONObject("request").toString())
         assertThrows(IllegalStateException::class.java) { recording.preview("other", request, reply) }
         target.put("removed", JSONArray())
         assertThrows(IllegalStateException::class.java) { recording.preview("phone", request, reply) }
+    }
+
+    @Test fun receiptKeepsUnverifiedCopiesSeparateFromCleanedCopiesWithTheSameName() {
+        val device = CopyTarget("phone", "recorder", "Studio")
+        val viewer = CopyTarget("tablet", "viewer", "Studio")
+        val unverified = CopyTarget("other", "unverified", "Studio")
+        val request = recording.request(selection)
+        val line = Utterance(point, "我", "花", recording.roots.single().lines[1])
+        val plan = PhonePreview(Commit(request, "test", listOf(2_400_000L, 3_600_000L)), device,
+            listOf(line), setOf(point), listOf(viewer, unverified), false, emptyList(), true)
+        val host = SegmentDeleteHost(emptyList(), true, true, true, { _, _ -> null }) {}
+        host.show(plan)
+        host.status(request.op, "committed", delivery = listOf(Delivery(device, "cleaned"),
+            Delivery(viewer, "blocked", "key_unavailable"), Delivery(unverified, "cleaned")))
+        assertNull(host.plan)
+        assertEquals(listOf(R.string.segment_delete_cleaned, R.string.segment_delete_failed,
+            R.string.segment_delete_review), host.receipt.map { it.label })
+        host.status(request.op, "committed", delivery = listOf(Delivery(viewer, "cleaned"), Delivery(unverified, "cleaned")))
+        assertEquals(listOf(R.string.segment_delete_cleaned, R.string.segment_delete_cleaned,
+            R.string.segment_delete_review), host.receipt.map { it.label })
     }
 }

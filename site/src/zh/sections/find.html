@@ -1,51 +1,66 @@
 <section class="chapter" id="find" aria-labelledby="find-title">
   <header>
-    <h2 id="find-title">试搜这一天</h2>
+    <h2 id="find-title">只记得一个词？</h2>
+    <p>在这组虚构记录里搜一搜。点开结果，回到说出那句话的时刻。</p>
     <div class="interactive-hint">
-      <span>换个词</span>
+      <span>试试这些词</span>
       <button type="button" aria-controls="app-search">字幕</button>
       <button type="button" aria-controls="app-search">人名</button>
       <button type="button" aria-controls="app-search">跟进</button>
     </div>
   </header>
-  <div class="views" data-app>
-    <div role="tablist" aria-label="浏览示例记录">
-      <button type="button" role="tab" id="app-tab-search" aria-controls="app-search" aria-selected="true">搜索</button>
-      <button type="button" role="tab" id="app-tab-ask" aria-controls="app-ask" aria-selected="false" tabindex="-1">问一问</button>
-      <button type="button" role="tab" id="app-tab-timeline" aria-controls="app-timeline" aria-selected="false" tabindex="-1">时间线</button>
-      <button type="button" role="tab" id="app-tab-tide" aria-controls="app-tide" aria-selected="false" tabindex="-1">项目</button>
+  <div class="studio">
+    <img class="spool" src="assets/tape.webp" alt="" loading="lazy" width="2820" height="1200">
+    <div class="views" data-app>
+      <div class="demo-nav">
+        <div class="demo-label"><img alt="" width="21" height="21" src="assets/signal.svg">Tacit</div>
+        <div class="tabs" role="tablist" aria-label="浏览示例记录">
+          <button type="button" role="tab" id="app-tab-search" aria-controls="app-search" aria-selected="true"><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg>搜索</button>
+          <button type="button" role="tab" id="app-tab-ask" aria-controls="app-ask" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg>问一问</button>
+          <button type="button" role="tab" id="app-tab-timeline" aria-controls="app-timeline" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5v5h5M3.5 10A9 9 0 1 1 5 17M12 7v5l3.3 1.9"/></svg>时间线</button>
+          <button type="button" role="tab" id="app-tab-tide" aria-controls="app-tide" aria-selected="false" tabindex="-1"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M3 8V6a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.6.8L12.5 7H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg>项目</button>
+        </div>
+        <span class="demo-date">12 月 13 日</span>
+      </div>
+      <div class="workspace">
+        <section role="tabpanel" id="app-search" aria-labelledby="app-tab-search" tabindex="0">
+          <h3 data-label="搜索示例记录" data-results="{n} 条记录" data-empty="没有匹配的示例。试试「字幕」或「人名」。"><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg>字幕</h3>
+          <ol class="records">
+            <li data-lines="note"><span>12 月 13 日　17:02　补写</span>给<mark>字幕</mark>模型再测一段圆桌讨论。</li>
+            <li data-lines="152350 152401 152407"><span>12 月 13 日　15:23:50　手机录音</span>开会时，<mark>字幕</mark>得跟上。会后看稿，人名可别写错。</li>
+            <li data-lines="0936 0947"><span>12 月 13 日　09:36　Claude Code</span>同一段录音，小模型出<mark>字幕</mark>快了两秒。大模型认人名更准。</li>
+          </ol>
+        </section>
+        <section role="tabpanel" id="app-ask" aria-labelledby="app-tab-ask" tabindex="0" hidden>
+          <span class="section-label"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg>问一问 · 示例</span>
+          <h3>人名写错会有什么影响？</h3>
+          <p>看会后文字稿的人会弄不清该由谁跟进。</p>
+          <a class="link" href="#follow-up">核对 15:24:07 的转写原文</a>
+        </section>
+        <section role="tabpanel" id="app-timeline" aria-labelledby="app-tab-timeline" tabindex="0" hidden>
+          <h3>12 月 13 日　星期日</h3>
+          <ol class="day-list">
+            <li id="note-1702" tabindex="-1"><time>17:02</time>给字幕模型再测一段圆桌讨论。</li>
+            <li><a href="#line-1523"><time>15:23:50</time>开会时，字幕得跟上。会后看稿，人名可别写错。</a></li>
+            <li><a href="#line-0936"><time>09:36</time>同一段录音，小模型出字幕快了两秒。大模型认人名更准。</a></li>
+          </ol>
+        </section>
+        <section role="tabpanel" id="app-tide" aria-labelledby="app-tab-tide" tabindex="0" hidden>
+          <span class="section-label"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M3 8V6a2 2 0 0 1 2-2h4.2a2 2 0 0 1 1.6.8L12.5 7H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 10h18"/></svg>项目</span>
+          <h3>回声 · 实时字幕</h3>
+          <ol class="records">
+            <li><span>模型对比</span>这次测试中，小模型出字幕快了两秒，大模型认人名更准。</li>
+            <li><span>下一步</span>再测一段圆桌讨论，看看几个人同时说话时字幕能不能跟上。</li>
+          </ol>
+        </section>
+        <div class="readback">
+          <a class="back" data-label="返回{tab}" href="#find"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5m6-6-6 6 6 6"/></svg>返回搜索</a>
+          <!-- include: originals.html -->
+        </div>
+      </div>
     </div>
-    <section role="tabpanel" id="app-search" aria-labelledby="app-tab-search" tabindex="0">
-      <h3 data-label="搜索示例记录" data-results="{n} 条匹配" data-empty="没有匹配的示例。试试「字幕」或「人名」。"><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg>字幕</h3>
-      <ol class="records">
-        <li data-lines="note"><span>12 月 13 日　17:02　补写</span>给<mark>字幕</mark>模型再测一段圆桌讨论。</li>
-        <li data-lines="1523 1524 1529"><span>12 月 13 日　15:23　手机录音</span>开会时，<mark>字幕</mark>得跟上。会后看稿，人名可别写错。</li>
-        <li data-lines="0936 0947"><span>12 月 13 日　09:36　Claude Code</span>同一段录音，小模型出<mark>字幕</mark>快了两秒。大模型认人名更准。</li>
-      </ol>
-    </section>
-    <section role="tabpanel" id="app-ask" aria-labelledby="app-tab-ask" tabindex="0" hidden>
-      <h3>人名写错会有什么影响？</h3>
-      <p>看会后文字稿的人会弄不清该由谁跟进。</p>
-      <a class="link" href="#follow-up">核对 15:29 的转写原文</a>
-    </section>
-    <section role="tabpanel" id="app-timeline" aria-labelledby="app-tab-timeline" tabindex="0" hidden>
-      <h3>12 月 13 日　星期日</h3>
-      <ol class="day-list">
-        <li id="note-1702" tabindex="-1"><time>17:02</time>给字幕模型再测一段圆桌讨论。</li>
-        <li><time>15:23</time>开会时，字幕得跟上。会后看稿，人名可别写错。</li>
-        <li><time>09:36</time>同一段录音，小模型出字幕快了两秒。大模型认人名更准。</li>
-      </ol>
-    </section>
-    <section role="tabpanel" id="app-tide" aria-labelledby="app-tab-tide" tabindex="0" hidden>
-      <h3>回声 · 实时字幕</h3>
-      <ol class="records">
-        <li><span>模型对比</span>这次测试中，小模型出字幕快了两秒，大模型认人名更准。</li>
-        <li><span>下一步</span>再测一段圆桌讨论，看看几个人同时说话时字幕能不能跟上。</li>
-      </ol>
-    </section>
   </div>
   <div class="find-more">
-    <p>想不起关键词？配好模型后，试试「问一问」。点开答案里的出处，就能核对原话。</p>
-    <a class="link" href="docs/timeline-and-projects/">了解时间线与项目</a>
+    <a class="link" href="docs/timeline-and-projects/">了解时间线和项目</a>
   </div>
 </section>

@@ -12,26 +12,39 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import kotlinx.coroutines.delay
+import top.jinso.tacit.R
 import kotlin.math.PI
 import kotlin.math.cos
 
 /**
- * Tacit's one motion language, shared with the Mac (Motion.swift) and the site: three tempos, no bounce, nothing
- * decorative. Every animation in the app takes its timing from here.
+ * Shared tempos with the Mac (Motion.swift) and the site. Only a small confirmation can overshoot.
  *
  * - quick: press release, small icon or text swaps, arrow turns, colour changes.
  * - standard: opening and closing, notices coming and going, loading → content, draft → summary.
@@ -55,13 +68,16 @@ internal object Motion {
     const val COPY_CHECK_DELAY_MS = 50
     const val COPY_REVERT_MS = 1500L
 
-    const val ENSO_MS = 1100
-    const val SMALL_ENSO_MS = 900
+    const val CHECK_SETTLE_MS = 180
+    const val PREPARATION_EDGE_MS = 680
+    const val APPEARANCE_MIRROR_MS = 280
 
     const val PAIR_SUCCESS_IN_DELAY_MS = 60
     const val PAIR_SUCCESS_IN_MS = 200
-    const val PAIR_ENSO_DELAY_MS = 140
-    const val PAIR_ENSO_MS = 1000
+    const val PAIR_DROP_DELAY_MS = 100
+    const val PAIR_DROP_MS = 300
+    const val PAIR_ENSO_DELAY_MS = 320
+    const val PAIR_ENSO_MS = 840
     const val PAIR_TITLE_DELAY_MS = 820
     const val PAIR_NAME_DELAY_MS = 940
     const val PAIR_TEXT_MS = 340
@@ -76,6 +92,8 @@ internal object Motion {
     const val INK_RING_OUT_MS = 260
     const val INK_RIPPLE_DELAY_MS = 60
     const val INK_RIPPLE_MS = 900
+    const val INK_SPECK_DELAY_MS = 140
+    const val INK_SPECK_MS = 490
     const val INK_TEXT_OUT_MS = 140
     const val INK_TITLE_DELAY_MS = 120
     const val INK_DESCRIPTION_DELAY_MS = 190
@@ -101,12 +119,12 @@ internal object Motion {
     /** Something appearing or opening. */
     fun <T> enter(): FiniteAnimationSpec<T> = tween(ENTER_MS, easing = EmphasizedDecelerate)
 
+    // Text on either side of a disclosure needs a slower first frame than a page pushing in.
+    fun unfold(open: Boolean): FiniteAnimationSpec<IntSize> =
+        tween(if (open) ENTER_MS else EXIT_MS, easing = FastOutSlowInEasing)
+
     /** Something leaving or closing; a fifth quicker than it came. */
     fun <T> exit(): FiniteAnimationSpec<T> = tween(EXIT_MS, easing = EmphasizedAccelerate)
-
-    /** Rows making room in a list: critically damped, never overshoots. */
-    val place: FiniteAnimationSpec<IntOffset> =
-        spring(Spring.DampingRatioNoBouncy, 450f, IntOffset.VisibilityThreshold)
 
     fun <T> pagePush(): FiniteAnimationSpec<T> = tween(PAGE_PUSH_MS, easing = EmphasizedDecelerate)
     fun <T> pageReturn(): FiniteAnimationSpec<T> = tween(PAGE_RETURN_MS, easing = EmphasizedDecelerate)
@@ -142,6 +160,21 @@ internal fun rememberMomentPageVisible(): Boolean {
  */
 internal val LocalReduceMotion = compositionLocalOf { false }
 
+/** Decorative parts never delay the state change. Keyboard navigation and an outgoing page stay still. */
+internal val feedbackEnabled: Boolean
+    @Composable get() = !LocalReduceMotion.current && LocalContentActive.current &&
+        LocalInputModeManager.current.inputMode != InputMode.Keyboard
+
+/** A zero-duration animator can still lag by one frame. An inactive mark reads the new value directly. */
+@Composable
+internal fun feedbackProgress(
+    active: Boolean, spec: FiniteAnimationSpec<Float>, label: String, visible: Boolean = true,
+): State<Float> {
+    val target = if (active) 1f else 0f
+    return if (visible && feedbackEnabled) animateFloatAsState(target, spec, label = label)
+    else rememberUpdatedState(target)
+}
+
 @Composable
 internal fun rememberReduceMotion(): Boolean {
     val resolver = LocalContext.current.applicationContext.contentResolver
@@ -157,7 +190,7 @@ internal fun rememberReduceMotion(): Boolean {
     return reduce
 }
 
-private fun fadeOnly() = ContentTransform(fadeIn(Motion.enter()), fadeOut(Motion.exit()), sizeTransform = null)
+internal fun fadeOnly() = ContentTransform(fadeIn(Motion.enter()), fadeOut(Motion.exit()), sizeTransform = null)
 
 /** Same depth (or reduced motion) just fades; deeper pushes in from the right, back slides the top page away. */
 internal fun pageTransform(from: Int, to: Int, reduce: Boolean): ContentTransform = when {
@@ -175,7 +208,18 @@ internal fun pageTransform(from: Int, to: Int, reduce: Boolean): ContentTransfor
     )
 }
 
-/** A later day comes in from the right, an earlier one from the left; the outgoing day eases the other way. */
+/** The small date beside the calendar trigger rolls a fraction of a line while the day fades in place. */
+internal fun dateRoll(later: Boolean, animate: Boolean): ContentTransform {
+    if (!animate) return ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
+    val sign = if (later) 1 else -1
+    return ContentTransform(
+        slideInVertically(Motion.enter()) { sign * it / 4 } + fadeIn(Motion.quick()),
+        slideOutVertically(Motion.quick()) { -sign * it / 4 } + fadeOut(Motion.quick()),
+        sizeTransform = null,
+    )
+}
+
+/** Small horizontal slide between calendar months. */
 internal fun dayTransform(later: Boolean, shiftIn: Int, shiftOut: Int, reduce: Boolean): ContentTransform {
     if (reduce) return fadeOnly()
     val sign = if (later) 1 else -1
@@ -186,16 +230,69 @@ internal fun dayTransform(later: Boolean, shiftIn: Int, shiftOut: Int, reduce: B
     )
 }
 
-/** Content that opens below its control: fades in while the space below makes room, and the reverse on close. */
+/** Let the new transcript settle with the switch. Never keep the previous words over it, even for one frame. */
 @Composable
-internal fun Reveal(visible: Boolean, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    val reduce = LocalReduceMotion.current
+internal fun Modifier.transcriptInk(original: Boolean): Modifier {
+    if (!feedbackEnabled) return this
+    val paper = tacitColors.paper
+    val fraction = feedbackProgress(original, Motion.quick(), "transcriptInk")
+    return remember(this, original, paper, fraction) {
+        drawWithContent {
+            drawContent()
+            val remaining = if (original) 1f - fraction.value else fraction.value
+            if (remaining > 0f) drawRect(paper, alpha = remaining * .28f)
+        }
+    }
+}
+
+/** Only the paper next to the hinge turns. Never put a transcript, a list or a text field in a rotating layer. */
+@Composable
+internal fun Reveal(
+    visible: Boolean, modifier: Modifier = Modifier, resize: Boolean = false, content: @Composable ColumnScope.() -> Unit,
+) {
+    val animate = feedbackEnabled
     AnimatedVisibility(
         visible, modifier,
-        enter = if (reduce) fadeIn(Motion.enter()) else fadeIn(Motion.enter()) + expandVertically(Motion.enter(), Alignment.Top),
-        exit = if (reduce) fadeOut(Motion.exit()) else fadeOut(Motion.exit()) + shrinkVertically(Motion.exit(), Alignment.Top),
+        enter = when {
+            !animate -> EnterTransition.None
+            resize -> fadeIn(Motion.enter()) + expandVertically(Motion.unfold(true), Alignment.Top)
+            else -> fadeIn(Motion.enter())
+        },
+        exit = when {
+            !animate -> ExitTransition.None
+            resize -> fadeOut(Motion.quick()) + shrinkVertically(Motion.unfold(false), Alignment.Top)
+            else -> fadeOut(Motion.exit())
+        },
         label = "reveal",
-    ) { Column(content = content) }
+    ) {
+        val fold by transition.animateFloat(
+            transitionSpec = {
+                when {
+                    !animate -> snap()
+                    targetState == EnterExitState.Visible -> tween(Motion.ENTER_MS, easing = Motion.StandardEasing)
+                    else -> Motion.exit()
+                }
+            }, label = "paper hinge",
+        ) { if (it == EnterExitState.Visible) 0f else 1f }
+        Box {
+            Column(content = content)
+            if (animate && transition.currentState != transition.targetState) {
+                val ink = tacitColors.ink
+                Spacer(Modifier.matchParentSize().wrapContentHeight(Alignment.Top).height(28.dp)
+                    .graphicsLayer {
+                        transformOrigin = TransformOrigin(.5f, 0f)
+                        cameraDistance = 160.dp.toPx()
+                        rotationX = -72f * fold
+                        alpha = 4f * fold * (1f - fold)
+                    }.drawWithCache {
+                        val crease = Brush.verticalGradient(listOf(
+                            ink.copy(alpha = .12f), ink.copy(alpha = .04f), ink.copy(alpha = 0f),
+                        ))
+                        onDrawBehind { drawRect(crease) }
+                    })
+            }
+        }
+    }
 }
 
 /** Something that appears in place without moving anything else (a button at the end of a row). */
@@ -257,19 +354,43 @@ internal fun DelayedAppearance(modifier: Modifier = Modifier, content: @Composab
     Box(modifier.graphicsLayer { this.alpha = alpha }) { content() }
 }
 
-/** The one expand arrow: a single chevron that turns half a circle, so it reads as the same control opening. */
 @Composable
-internal fun ExpandChevron(expanded: Boolean, tint: Color, modifier: Modifier = Modifier.size(16.dp)) {
-    val reduce = LocalReduceMotion.current
-    val turn by animateFloatAsState(
-        if (expanded) 180f else 0f, if (reduce) snap() else Motion.quick(), label = "chevron",
-    )
-    Icon(PhIcons.Down, null, modifier.graphicsLayer { rotationZ = turn }, tint = tint)
+internal fun Modifier.disclosureState(expanded: Boolean): Modifier {
+    val state = uiStrings().text(if (expanded) R.string.minor_items_expanded else R.string.minor_items_collapsed)
+    return semantics { stateDescription = state }
+}
+
+/** A single turning chevron. Only actual groups have one or two fine paper edges beneath it. */
+@Composable
+internal fun ExpandChevron(expanded: Boolean, tint: Color, modifier: Modifier = Modifier.size(16.dp), count: Int = 1) {
+    val turn by feedbackProgress(expanded, Motion.quick(), "chevron")
+    val paper = if (count < 2) modifier else modifier.drawWithCache {
+        val stroke = Stroke(1.dp.toPx(), cap = StrokeCap.Round)
+        val edge = Path()
+        onDrawBehind {
+            val closed = 1f - turn
+            if (closed <= 0f) return@onDrawBehind
+            for (layer in 1..minOf(2, count - 1)) {
+                val inset = (layer + 1).dp.toPx()
+                val y = size.height * .6f + layer * 2.5.dp.toPx() * closed
+                val lip = 1.5.dp.toPx() * closed
+                edge.reset()
+                edge.moveTo(inset, y)
+                edge.lineTo(size.width - inset - lip, y)
+                edge.quadraticTo(size.width - inset, y, size.width - inset, y - lip)
+                drawPath(edge, tint, alpha = closed * if (layer == 1) .60f else .36f, style = stroke)
+            }
+        }
+    }
+    Icon(PhIcons.Down, null, paper.graphicsLayer {
+        rotationZ = turn * 180f
+        if (count > 1) translationY = -2.dp.toPx() * (1f - turn)
+    }, tint = tint)
 }
 
 /**
  * The last non-null value, so content that is animating out still has something to show after its state has
- * already moved on (a closing error line, a page being left).
+ * already moved on (a page being left).
  */
 @Composable
 internal fun <T : Any> rememberLatest(value: T?): T? {
@@ -277,16 +398,4 @@ internal fun <T : Any> rememberLatest(value: T?): T? {
     if (value != null) holder[0] = value
     @Suppress("UNCHECKED_CAST")
     return holder[0] as T?
-}
-
-/**
- * A list row that fades in when it is added, fades out when removed, and glides when rows above it come or go.
- * Rows only scrolled into view are not new and do not animate.
- */
-@Composable
-internal fun Modifier.itemMotion(scope: androidx.compose.foundation.lazy.LazyItemScope): Modifier {
-    val reduce = LocalReduceMotion.current
-    return with(scope) {
-        animateItem(fadeInSpec = Motion.enter(), placementSpec = if (reduce) null else Motion.place, fadeOutSpec = Motion.exit())
-    }
 }

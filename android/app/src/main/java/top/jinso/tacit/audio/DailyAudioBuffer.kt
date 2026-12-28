@@ -32,7 +32,6 @@ internal class DailyAudioBuffer(
     private var start = 0L
     val remaining get() = pcm.size - used
     val full get() = remaining == 0
-    fun overlaps(deleted: (Long, Long) -> Boolean, until: Long) = run != null && deleted(start, until)
 
     fun append(block: ShortArray, count: Int, end: Long) {
         require(count in 1..remaining)

@@ -242,9 +242,9 @@ export function timelineSourceApps(item: Pick<TimelineItem, "apps" | "sources">,
   return [...unique].map(([key, app]) => ({ key, app }));
 }
 
-export function SourceIcons({ item, lang }: { item: TimelineItem; lang: Lang }) {
+export function SourceIcons({ item, lang, decorative }: { item: TimelineItem; lang: Lang; decorative?: boolean }) {
   const unique = timelineSourceApps(item, lang);
-  return <span className="source-icons" title={unique.map(({ app }) => sourceLabel(app, lang)).join(lang === "zh" ? "、" : ", ")}>
+  return <span className="source-icons" aria-hidden={decorative} title={unique.map(({ app }) => sourceLabel(app, lang)).join(lang === "zh" ? "、" : ", ")}>
     {unique.slice(0, 3).map(({ key, app }) => <SourceIcon key={key} app={app} lang={lang} />)}
   </span>;
 }

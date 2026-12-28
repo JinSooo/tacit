@@ -845,7 +845,11 @@ function readConversationDetail(db: HubDB, recordId: string, now: number, lang: 
   const turns = groupTurns(db, g, true, names);
   const summary = storedSummary(db, g);
   // 原文：每条记录现在的正文（有修正时用修正），给"查看原文"用。
-  const registered = db.frozen ? undefined : db.db.prepare("SELECT 1 FROM cut_roots WHERE root=?");
+  // The preview service installs cut_tracks. A retained root alone has no sample mapping.
+  const registered = !db.frozen && db.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cut_tracks'").get()
+    ? db.db.prepare(`SELECT 1 FROM cut_roots JOIN cut_origins USING(owner,origin) JOIN cut_tracks USING(root)
+        WHERE root=? AND manifest<>'' AND tracks<>''`)
+    : undefined;
   const read = db.db.prepare<[string], RecordRow>("SELECT id,t_start,t_start_ms,t_end,context,sensitivity,body FROM records WHERE id=?");
   const records = g.record_ids.flatMap(id => {
     const row = read.get(id);

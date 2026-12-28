@@ -4,6 +4,26 @@ import XCTest
 @testable import Tacit
 
 final class TranscriptTests: XCTestCase {
+  func testSearchKeepsCorrectionsSeparateFromOriginalLabelsAndOtherTalks() {
+    var talk = Conversation(id: UUID(), session: UUID())
+    talk.admitted = true
+    var first = line("展柜", number: 1)
+    first.speakerGroup = "sample"
+    var stale = line("展台", number: 4)
+    stale.speakerGroup = "sample"
+    var corrected = line("入口", number: 2)
+    corrected.speakerCorrection = .numbered(participant: "sample", number: 4)
+    talk.lines = [first, stale, corrected, line("出口", number: 2)]
+    let query = talk.speakerLabel(talk.originalSpeaker(for: first))
+    XCTAssertEqual(talk.matchingLines(in: talk.transcript, query: query).map(\.id), [first.id, corrected.id])
+    var another = talk
+    another.speakerNames = ["sample": "合成讲解员"]
+    let book = Daybook(talks: [talk, another])
+    XCTAssertEqual(book.search(query).map(\.count), [2])
+    XCTAssertEqual(book.search(" 合成讲解员 ").map(\.count), [3])
+    XCTAssertTrue(book.search("   ").isEmpty)
+  }
+
   func testUpgradeFrom011KeepsEncryptedTextPrivacyVoiceAndAudioAfterEditing() async throws {
     // Encode the 0.1.1 schema independently of the current model and its CodingKeys.
     struct SavedLine: Encodable {
@@ -93,7 +113,7 @@ final class TranscriptTests: XCTestCase {
     XCTAssertEqual(phrase.me, first.me)
     XCTAssertEqual(saved.originalSpeaker(for: phrase), talk.originalSpeaker(for: first))
     XCTAssertEqual(saved.effectiveSpeaker(for: phrase), reassigned)
-    XCTAssertEqual(reading.searchTranscript("小岚").first?.count, 2)
+    XCTAssertEqual(reading.search("小岚").first?.count, 2)
     XCTAssertEqual(TranscriptPreview(saved)?.first, "找北辰秒表，展柜在右边")
     XCTAssertEqual(TranscriptPreview(saved)?.whole, "小岚\n找北辰秒表，展柜在右边")
 
@@ -205,6 +225,13 @@ final class TranscriptTests: XCTestCase {
     }
   }
 
+  func testSummaryFoldsAtACompletePhraseWithoutBreakingWords() throws {
+    let samples = try JSONDecoder().decode([[String]].self, from: fixture("conversation-summary-preview"))
+    for sample in samples {
+      XCTAssertEqual(IntelligenceSummary.compactPreview(sample[0]), sample[1])
+    }
+  }
+
   func testReadingAndShareFollowSharedFixtures() throws {
     for fixtureName in ["conversation-reading-repeats", "conversation-reading-pauses"] {
       let samples = try JSONDecoder().decode([[String]].self, from: fixture(fixtureName))
@@ -225,6 +252,10 @@ final class TranscriptTests: XCTestCase {
     for sample in samples {
       let preview = TranscriptPreview(summary: sample.summary, paragraphs: sample.turns.map { ($0.speaker, $0.text) })
       XCTAssertEqual(preview?.first, sample.preview)
+      if let preview {
+        let displayed = preview.turns.map { $0.speaker.isEmpty ? $0.text : $0.speaker + "\n" + $0.text }
+        XCTAssertEqual(displayed.joined(separator: "\n\n"), preview.whole)
+      }
       if let second = sample.turns.last?.text, let preview, second != sample.preview,
          !second.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         XCTAssertTrue(preview.whole.contains(second))

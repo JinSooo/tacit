@@ -111,23 +111,42 @@ struct TimelineByline<Source: View>: View {
       }
       VStack(alignment: .leading, spacing: 4) {
         if showsDate { SwiftUI.Text(start.calendarLabel) }
-        time
+        ViewThatFits(in: .horizontal) {
+          time.fixedSize()
+          VStack(alignment: .leading, spacing: 4) {
+            startTime
+            if let stop {
+              SwiftUI.Text(words("至 \(stop)", "to \(stop)"))
+            }
+          }.monospacedDigit()
+        }
         source()
       }
     }
     .font(.footnote).foregroundStyle(Paper.muted)
   }
 
-  private var time: some View {
+  private var stop: String? {
+    guard let end, end > start, end.clock != start.clock else { return nil }
+    return end.clock
+  }
+
+  private var startTime: some View {
     HStack(spacing: 6) {
       if let draft {
         Image(systemName: draft ? "circle" : "circle.fill").font(.system(size: 7)).foregroundStyle(Paper.accent)
           .accessibilityLabel(draft ? words("草稿", "Draft") : words("已整理", "Organized"))
       }
       SwiftUI.Text(start.clock).foregroundStyle(Paper.ink)
-      if let end, end > start, end.clock != start.clock {
+    }
+  }
+
+  private var time: some View {
+    HStack(spacing: 6) {
+      startTime
+      if let stop {
         SwiftUI.Text("–").accessibilityHidden(true)
-        SwiftUI.Text(end.clock)
+        SwiftUI.Text(stop)
       }
     }.monospacedDigit()
   }

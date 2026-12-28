@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="640" height="188" viewBox="0 0 640 188" fill="none" role="img" aria-labelledby="title">
   <title id="title">Android · LAN / Tailscale · Tacit</title>
   <style>
-    svg { --paper:#f2f2ed; --card:#fdfcf9; --edge:#887f72; --direct:#386f63; --relay:#857969; --ink:#413b34 }
+    svg { --paper:#f2f2f5; --card:#fff; --edge:#55555d; --direct:#b8350b; --relay:#67676e; --ink:#121215 }
     @media (prefers-color-scheme: dark) {
-      svg { --paper:#282622; --card:#211f1d; --edge:#c3bbae; --direct:#8dc0b3; --relay:#afa18e; --ink:#e0d9ce }
+      svg { --paper:#1d1d21; --card:#111114; --edge:#cfcfd6; --direct:#ff8c5d; --relay:#acacb5; --ink:#f5f5f6 }
     }
   </style>
   <rect width="640" height="188" rx="16" fill="var(--paper)"/>

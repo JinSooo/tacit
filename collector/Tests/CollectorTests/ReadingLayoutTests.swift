@@ -4,6 +4,19 @@ import Testing
 @testable import Collector
 @testable import CollectorCore
 
+@MainActor @Test func recentClockKeepsRowsAlignedWithoutReservingAnUnusedDayPeriod() {
+  _ = NSApplication.shared
+  func measure(_ value: String, latest: Bool) -> CGSize {
+    NSHostingView(rootView: RecentClock(value: value, latest: latest, accent: Palette.accent)).fittingSize
+  }
+  let compact = measure("17:40", latest: true)
+  let extended = measure("11:55\u{202f}AM", latest: false)
+  #expect(measure("9:05", latest: false).width == compact.width)
+  #expect(measure("4:10 PM", latest: true).width == extended.width)
+  #expect(compact.width < extended.width)
+  #expect(compact.height == extended.height)
+}
+
 @MainActor @Test func activityEngravingPreservesGapsAndClipsBothLayers() {
   let start = Date(timeIntervalSinceReferenceDate: 0)
   let range = start...start.addingTimeInterval(100)
@@ -100,7 +113,7 @@ import Testing
 
   for language in AppLanguage.allCases {
     AppLanguage.$scopedLanguage.withValue(language) {
-      func width(records: [HistoryRecord], largestRecordCount: Int) -> CGFloat {
+      @MainActor func width(records: [HistoryRecord], largestRecordCount: Int) -> CGFloat {
         let block = SegmentBlock(segment: activity, records: records)
         let row = SegmentRow(block: block, selected: false, expanded: false,
                              largestRecordCount: largestRecordCount, action: {})

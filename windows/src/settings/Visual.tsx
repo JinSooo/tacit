@@ -6,7 +6,7 @@ import { settingsWords } from "../words";
 import { Message, Row, Section, Switch } from "./controls";
 
 import type { ModelConfig, ModelTiers } from "../settingsTypes";
-import { keyAddress } from "./ServicePicker";
+import { keyAddress } from "./keyAddress";
 
 type Options = { save: boolean | null; selected: string; days: number; revision: number;
   local: boolean; models: { id: string; model: string; base: string; provider: string }[]; failed: boolean };

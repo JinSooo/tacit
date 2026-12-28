@@ -132,6 +132,8 @@ test("the signed expansion shows its neighbors, waits for ready and checks a los
     expect(sheet.textContent).toContain("Waiting to connect");
     expect(sheet.textContent).toContain("Overlapping");
     expect(sheet.textContent).toContain("Audio already removed");
+    expect(sheet.textContent).toContain("Unverified · kept");
+    expect(sheet.textContent).toContain("separate backups and copies on unpaired devices will remain");
     expect(sheet.querySelectorAll(".cut-line")).toHaveLength(6);
     expect([...sheet.querySelectorAll('.cut-line[data-removed="true"]')].map(row => row.children[1]?.textContent)).toEqual(
       fixture.scene.lines.filter(line => fixture.scene.expected.removedLines.includes(line.id)).map(line => line.text),

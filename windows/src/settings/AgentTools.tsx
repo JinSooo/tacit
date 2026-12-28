@@ -11,7 +11,7 @@ import { Segmented } from "../ui/Segmented";
 import { useResource } from "../useResource";
 import { requestErrorMessage, settingsWords } from "../words";
 import { dateTime, Help, LinkRow, Message, Row, Section, SettingsError } from "./controls";
-import { DirectNotice } from "./Models";
+import { ManagementNotice } from "./Models";
 import { modelWords } from "./ModelWords";
 import { ServiceIcon } from "../ui/ServiceIcon";
 import { useSettings } from "./pages";
@@ -51,7 +51,7 @@ export function AgentTools() {
     "AI 工具能查非私密记录，也能按你说的标完成、改项目名、暂停记录，但删不了东西。每一次都记在「AI 读过什么」里。",
     "AI tools can look up non-private records and, when you ask, finish tasks, rename projects, or pause recording. They can’t delete anything. Every lookup and change is listed in What AI has read.",
   )}</Help>}>
-    {!ready ? <SettingsError lang={lang} message={unavailable} /> : !canManage ? <DirectNotice agents /> : data.data ? <>
+    {!ready ? <SettingsError lang={lang} message={unavailable} /> : !canManage ? <ManagementNotice agents /> : data.data ? <>
       {data.data.tools.filter(listed).map(tool => {
         const detail = () => open({ page: "agentTool", id: tool.id });
         const icon = <ServiceIcon id={tool.id} />;
@@ -73,7 +73,7 @@ export function AgentTool({ id }: { id?: string }) {
   const [revision, refresh] = useState(0);
   const data = useResource(`agent-tool:${generation}`, api.agentSettings, 10_000, ready && canManage, revision);
   if (!ready) return <SettingsError lang={lang} message={settingsWords(lang).unavailable} />;
-  if (!canManage) return <Section><DirectNotice agents /></Section>;
+  if (!canManage) return <Section><ManagementNotice agents /></Section>;
   if (!data.data) return data.error ? <SettingsError lang={lang} /> : <Loading lang={lang} />;
   const tool = data.data.tools.find(tool => tool.id === id);
   return tool ? <ToolDetail key={`${generation}:${tool.id}`} tool={tool} refresh={() => refresh(value => value + 1)} /> : <Message attention>{t.unavailable}</Message>;
@@ -190,7 +190,7 @@ export function AgentInstructions() {
   const [mode, setMode] = useState<"json" | "command">("json");
   const [message, setMessage] = useState<{ text: string; failed: boolean }>();
   if (!ready) return <SettingsError lang={lang} message={settingsWords(lang).unavailable} />;
-  if (!canManage) return <Section><DirectNotice agents /></Section>;
+  if (!canManage) return <Section><ManagementNotice agents /></Section>;
   if (!data.data?.other_mcp) return data.error ? <SettingsError lang={lang} /> : <Loading lang={lang} />;
   const config = data.data.other_mcp;
   const json = JSON.stringify({ mcpServers: { tacit: config } }, null, 2);

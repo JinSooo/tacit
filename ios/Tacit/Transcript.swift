@@ -2,7 +2,7 @@ import Foundation
 
 /// A display attribution. The participant identifier is independent of the
 /// current display number and never replaces the speech worker's cluster.
-enum TranscriptSpeaker: Codable, Equatable {
+enum TranscriptSpeaker: Codable, Hashable {
   case me
   case other
   case numbered(participant: String, number: Int)
@@ -76,9 +76,24 @@ extension Conversation {
       .sorted { $0.sortOrder < $1.sortOrder }
   }
 
-  func matchesTranscript(_ line: SpokenLine, query: String) -> Bool {
-    !query.isEmpty && [line.effectiveText ?? "", speakerLabel(effectiveSpeaker(for: line))]
-      .contains { $0.range(of: query, options: [.literal, .caseInsensitive]) != nil }
+  func matchingLines(in transcript: [SpokenLine], query: String) -> [SpokenLine] {
+    guard !query.isEmpty else { return [] }
+    // A correction resolves the participant's current number, whereas an
+    // original label keeps its own number. Cache only for this talk and query.
+    enum Attribution: Hashable {
+      case original(TranscriptSpeaker)
+      case corrected(TranscriptSpeaker)
+    }
+    var matches: [Attribution: Bool] = [:]
+    let options: String.CompareOptions = [.literal, .caseInsensitive]
+    return transcript.filter { line in
+      if line.effectiveText?.range(of: query, options: options) != nil { return true }
+      let key = line.speakerCorrection.map(Attribution.corrected) ?? .original(originalSpeaker(for: line))
+      if let hit = matches[key] { return hit }
+      let hit = speakerLabel(effectiveSpeaker(for: line)).range(of: query, options: options) != nil
+      matches[key] = hit
+      return hit
+    }
   }
 
   var transcriptParagraphs: [TranscriptParagraph] {
@@ -144,11 +159,11 @@ func searchPreview(_ value: String, matching query: String, leading: Int) -> Str
 }
 
 extension Daybook {
-  func searchTranscript(_ query: String) -> [SearchHit] {
+  func search(_ query: String) -> [SearchHit] {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !needle.isEmpty else { return [] }
     return talks.compactMap { talk in
-      let matches = talk.transcript.filter { talk.matchesTranscript($0, query: needle) }
+      let matches = talk.matchingLines(in: talk.transcript, query: needle)
       guard let first = matches.first else { return nil }
       return SearchHit(id: talk.id, line: first, count: matches.count)
     }
@@ -189,10 +204,34 @@ struct TranscriptParagraph: Identifiable {
   }
 }
 
+extension IntelligenceSummary {
+  static func compactPreview(_ summary: String) -> String {
+    guard summary.count > 38 else { return summary }
+    let head = summary.prefix(52)
+    if let stop = head.firstIndex(where: { "。！？!?\n".contains($0) }) {
+      return String(head[...stop]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    if let stop = head.range(of: ". ") { return String(head[...stop.lowerBound]) }
+    if head.endIndex == summary.endIndex { return summary }
+    // Do not fold away just one or two short words, or cut a word in half.
+    if let space = head.lastIndex(of: " ") {
+      let word = summary[summary.index(after: space)...]
+      if word.utf8.count <= 24, word.wholeMatch(of: #/[A-Za-z][A-Za-z'’-]*(?: [A-Za-z][A-Za-z'’-]*)?[.!?]?/#) != nil {
+        return summary
+      }
+      if head[space...].wholeMatch(of: #/ [A-Za-z'’-]{1,20}/#) != nil, summary[head.endIndex].isLetter {
+        return String(head[..<space]) + "…"
+      }
+    }
+    return String(head).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+  }
+}
+
 struct TranscriptPreview {
   let first: String
   let fromSummary: Bool
   let whole: String
+  let turns: [(speaker: String, text: String)]
 
   init?(_ talk: Conversation, summary: String? = nil) {
     self.init(summary: summary, paragraphs: talk.transcriptParagraphs.map { (talk.speakerLabel($0.speaker), $0.text) })
@@ -211,6 +250,7 @@ struct TranscriptPreview {
       first = lead
       fromSummary = false
     } else { return nil }
+    turns = blocks
     whole = blocks.map { $0.speaker.isEmpty ? $0.text : $0.speaker + "\n" + $0.text }.joined(separator: "\n\n")
   }
 }

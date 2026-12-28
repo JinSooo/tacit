@@ -328,6 +328,9 @@ extension AudioStore {
         guard try source(meta, disk, state.active).mapping.fileVersion == plan.fileVersion else {
           throw SegmentCutError.conflict
         }
+        // A failed directory sync can leave the prepared rename visible. Prove durability again
+        // before telling the hub it may commit, including after reopening the store.
+        try disk.sync(disk.directory)
         return current
       }
       let (mapping, input) = try source(meta, disk, state.active)
@@ -483,6 +486,8 @@ extension AudioStore {
       }
     }
     var meta = try cutMetadata(disk)
+    // The old inventory is unsafe as soon as the replacement can be published, even on a failed directory sync.
+    recordRelistenRemoval([meta.id])
     if meta.relisten != nil {
       meta.relisten = nil
       try disk.publish(encryptedDocument(meta.encoded(), name: "meta.json"), to: dir.appendingPathComponent("meta.json"))
@@ -496,17 +501,23 @@ extension AudioStore {
   public func recoverSegmentCuts(decide: (SegmentProgress) throws -> SegmentDecision,
                                  barriers: SegmentCutBarriers) throws -> [SegmentProgress] {
     var results: [SegmentProgress] = []
+    var failure: Error?
     for dir in try cutDirectories(includeUnpublished: true) {
       let disk = CutDisk(directory: dir, key: key)
-      try disk.locked(exclusive: true) {
-        try disk.remove(dir.appendingPathComponent(".cut-write"))
+      do {
+        try disk.locked(exclusive: true) {
+          try disk.remove(dir.appendingPathComponent(".cut-write"))
+        }
+        try? removePieces([], on: disk)
+        guard let progress = try disk.journal().progress else { continue }
+        let decision: SegmentDecision = try progress.seq == nil ? decide(progress) : .unknown
+        results.append(try resolve(progress, decision: decision, barriers: barriers, on: disk))
+      } catch {
+        // Keep the failed recording fenced. Report the failure after unrelated recordings have recovered.
+        if failure == nil { failure = error }
       }
-      // A failure stays fenced for the next cleanup and must not hold up the other recordings.
-      try? removePieces([], on: disk)
-      guard let progress = try disk.journal().progress else { continue }
-      let decision: SegmentDecision = try progress.seq == nil ? decide(progress) : .unknown
-      results.append(try resolve(progress, decision: decision, barriers: barriers, on: disk))
     }
+    if let failure { throw failure }
     return results
   }
 
@@ -537,8 +548,16 @@ extension AudioStore {
           #endif
           // 先取记号再看文件：看的同时有变化，下次记号对不上会重看。
           let disk = CutDisk(directory: dir, key: key)
-          scan.recordings[i].published = try disk.exists(disk.stateURL) || disk.exists(disk.fenceURL)
-          scan.recordings[i].unpublished = try disk.exists(dir.appendingPathComponent(".cut-write", isDirectory: false))
+          // A marker that cannot be inspected is never evidence of absence. Let the locked reader
+          // reject it on that recording. Directory identities above still have to be verified.
+          do {
+            scan.recordings[i].published = try disk.exists(disk.stateURL) || disk.exists(disk.fenceURL)
+            scan.recordings[i].unpublished = try disk.exists(dir.appendingPathComponent(".cut-write", isDirectory: false))
+          } catch {
+            dirs.append(dir)
+            scan.recordings[i].stamp = nil
+            continue
+          }
           scan.recordings[i].stamp = stamp
         }
         if scan.recordings[i].published || (includeUnpublished && scan.recordings[i].unpublished) { dirs.append(dir) }

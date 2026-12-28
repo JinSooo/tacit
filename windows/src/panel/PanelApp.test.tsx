@@ -247,7 +247,7 @@ test("links target the proper reader destination", async () => {
 
 test("the welcome defaults to starting immediately and starts only upon the user's choice", async () => {
   const steps: string[] = [];
-  const view = await render(<RestoreBackupDialog lang="en" initial={{ ready: true, speechDownload: true,
+  const view = await render(<RestoreBackupDialog lang="en" initial={{ hub: { state: "running" }, speechDownload: true,
     finish: async () => { steps.push("start"); } }} close={() => steps.push("close")} />);
   views.push(view);
   const dialog = view.container.querySelector("dialog")!;
@@ -255,9 +255,17 @@ test("the welcome defaults to starting immediately and starts only upon the user
   expect(dialog.textContent).toContain("Welcome to Tacit");
   expect(dialog.textContent).toContain("speech model");
   expect(dialog.textContent).toContain("Restore from backup…");
+  expect(document.activeElement).toBe(dialog.querySelector('[type="submit"]'));
+  expect(dialog.getAttribute("closedby")).toBe("none");
+  await click(byText(dialog, "button", "Restore from backup…"));
+  const menu = dialog.querySelector<HTMLElement>('[role="menu"]')!;
+  expect(menu.querySelectorAll('[role="menuitem"]')).toHaveLength(2);
+  await act(async () => { menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+  expect(dialog.querySelector('[role="menu"]')).toBeNull();
+  expect(document.activeElement).toBe(dialog.querySelector('[aria-haspopup="menu"]'));
+  expect(dialog.open).toBe(true);
   expect(steps).toEqual([]);
   expect(dialog.querySelector('[type="submit"]')?.textContent?.trim()).toBe("Start recording");
-  expect(document.activeElement).toBe(dialog.querySelector('[type="submit"]'));
   await act(async () => { dialog.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
   expect(steps).toEqual(["start", "close"]);
 });

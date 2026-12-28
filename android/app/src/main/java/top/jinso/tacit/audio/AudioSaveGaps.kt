@@ -28,6 +28,24 @@ internal class AudioSaveGaps(
         private set
     private var loaded = false
     private var dirty = false
+    val persisted get() = loaded && !dirty
+    // During an outage pending describes only the new failures. Apply repairs to
+    // those immediately, and to the old file once, before merging the two.
+    private val beforeLoad = ArrayList<Removal>()
+
+    private data class Removal(val from: Long, val until: Long, val restored: Boolean) {
+        fun apply(gaps: List<AudioSaveGap>): List<AudioSaveGap> {
+            if (until <= from || gaps.none { it.start < until && it.end > from }) return gaps
+            if (!restored) return gaps.filterNot { it.start < until && it.end > from }
+            return gaps.flatMap { gap ->
+                if (gap.end <= from || gap.start >= until) listOf(gap)
+                else listOfNotNull(
+                    if (gap.start < from) AudioSaveGap(gap.start, from) else null,
+                    if (gap.end > until) AudioSaveGap(until, gap.end) else null,
+                )
+            }.takeLast(64)
+        }
+    }
 
     fun load() {
         if (loaded) return
@@ -35,7 +53,10 @@ internal class AudioSaveGaps(
             read()?.let { text -> JSONArray(text).objects().map { AudioSaveGap(it.getLong("from"), it.getLong("to")) } }
         }.getOrElse { return }.orEmpty()
         loaded = true
-        pending = merge(previous + pending)
+        val repaired = beforeLoad.fold(previous) { gaps, removal -> removal.apply(gaps) }
+        beforeLoad.clear()
+        pending = merge(repaired + pending)
+        dirty = dirty || repaired != previous
         flush()
     }
 
@@ -46,15 +67,7 @@ internal class AudioSaveGaps(
 
     /** An interrupted commit may leave only part of a previously reported interval missing. */
     fun restored(start: Long, end: Long) {
-        load()
-        if (end <= start || pending.none { it.start < end && it.end > start }) return
-        update(pending.flatMap { gap ->
-            if (gap.end <= start || gap.start >= end) listOf(gap)
-            else listOfNotNull(
-                if (gap.start < start) AudioSaveGap(gap.start, start) else null,
-                if (gap.end > end) AudioSaveGap(end, gap.end) else null,
-            )
-        }.takeLast(64))
+        remove(Removal(start, end, restored = true))
     }
 
     /** Don't acknowledge an additional failure that arrived while the user was reading the notice. */
@@ -62,22 +75,37 @@ internal class AudioSaveGaps(
         update(pending.filterNot { it in seen })
     }
 
-    fun forget(from: Long, until: Long) {
-        load()
-        update(pending.filterNot { it.start < until && it.end > from })
+    /** Explicit cleanup may acknowledge only a durable removal. Routine expiry can retry. */
+    fun forget(from: Long, until: Long): Boolean {
+        remove(Removal(from, until, restored = false))
+        return persisted
     }
 
-    fun clear() {
+    private fun remove(removal: Removal) {
+        load()
+        if (!loaded) {
+            // Repeated retention sweeps while offline need only the furthest cutoff.
+            val last = beforeLoad.lastOrNull()
+            if (last != null && !last.restored && !removal.restored && last.from == removal.from) {
+                beforeLoad[beforeLoad.lastIndex] = last.copy(until = maxOf(last.until, removal.until))
+            } else if (last != removal) beforeLoad += removal
+        }
+        update(removal.apply(pending))
+    }
+
+    /** The committed clear owns the old files. Its inventory, not a delayed flush of
+     * this in-memory list, decides which copy can be removed after a restart. */
+    fun clearedByIndex() {
+        beforeLoad.clear()
         loaded = true
         pending = emptyList()
-        dirty = true
-        flush()
+        dirty = false
     }
 
     /** A full volume may reject even this tiny marker. Keep it in memory and retry after the next save. */
     fun flush() {
-        if (!dirty) return
         if (!loaded) { load(); return }
+        if (!dirty) return
         val text = pending.takeIf { it.isNotEmpty() }?.let { list ->
             JSONArray(list.map { JSONObject().put("from", it.start).put("to", it.end) }).toString()
         }
@@ -85,10 +113,11 @@ internal class AudioSaveGaps(
     }
 
     private fun update(gaps: List<AudioSaveGap>) {
-        if (gaps == pending) return
-        pending = gaps
-        dirty = true
-        flush()
+        if (gaps != pending) {
+            pending = gaps
+            dirty = true
+        }
+        if (loaded && dirty) flush()
     }
 
     private fun merge(gaps: List<AudioSaveGap>): List<AudioSaveGap> {

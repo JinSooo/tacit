@@ -15,7 +15,7 @@ if (process.env.RA_WINDOWS_SETUP_TEST === "1") {
 }
 
 async function registerSetupTest() {
-  const { byText, click, installDom, removeDom, render, settle } = await import("./testing");
+  const { byText, click, installDom, removeDom, render, settle, waitForPage } = await import("./testing");
   window.history.replaceState(null, "", "/?mock=setup&lang=en");
   const { default: App } = await import("./App");
   await import("./mock");
@@ -32,6 +32,7 @@ async function registerSetupTest() {
     try {
       await settle();
       await click(sidebarSettings());
+      await waitForPage(container, ".settings-groups, .settings-picker");
       expect(selectedPanel()).toBe("General");
       await click(byText(container, ".settings-groups button", "Privacy"));
       await click(backToReading());
@@ -54,6 +55,7 @@ async function registerSetupTest() {
       }
 
       await click(sidebarSettings());
+      await waitForPage(container, ".settings-groups, .settings-picker");
       expect(selectedPanel()).toBe("Privacy");
     } finally {
       await unmount();

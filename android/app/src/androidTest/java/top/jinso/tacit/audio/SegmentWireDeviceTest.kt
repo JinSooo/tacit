@@ -14,6 +14,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.core.*
 import top.jinso.tacit.data.*
+import top.jinso.tacit.openPhoneLibrary
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.EncryptedTimelineDisk
 import top.jinso.tacit.sync.RelayJournal
@@ -194,11 +195,15 @@ class SegmentWireDeviceTest {
             try { channel().poll(true); fail() } catch (_: IOException) {}
             assertFalse(player.isActive(queued))
             assertEquals(0L, timeline.usage().bytes)
+            vault.saveBackupProfile(JSONObject())
             vault.close()
-            vault = Vault(context, prefs)
             store = EncryptedAudioStore(context, player::stopClip)
-            engine = SegmentDeleteAudio(store, vault, lock)
-            assertEquals(SegmentPhase.CLEANED, engine.recover { error("committed") }?.phase)
+            var deletionQueued = false
+            val recovered = openPhoneLibrary(context, prefs, store, lock, onBackupDeletion = { deletionQueued = true })
+            vault = recovered.vault
+            engine = recovered.segments
+            assertEquals(SegmentPhase.CLEANED, engine.status(op)?.phase)
+            assertTrue("Replaying a committed cut must schedule cloud revocation", deletionQueued)
             assertNull(vault.get(first))
             assertNull(vault.get(draft))
             assertTrue(vault.conflictedConversationLines(first).isEmpty())

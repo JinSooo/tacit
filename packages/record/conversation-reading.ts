@@ -28,7 +28,14 @@ export function summaryPreview(summary: string, compact: boolean) {
   const head = characters.slice(0, compact ? 52 : 96).join("");
   const stop = /[。！？!?\n]/u.exec(head) ?? /\.(?= )/.exec(head);
   if (stop) return head.slice(0, stop.index + 1).trim();
-  return head === summary ? summary : head + "…";
+  if (head === summary) return summary;
+  const space = head.lastIndexOf(" ");
+  if (space >= 0) {
+    const tail = summary.slice(space + 1);
+    if (tail.length <= 24 && /^[A-Za-z][A-Za-z'’-]*(?: [A-Za-z][A-Za-z'’-]*)?[.!?]?$/.test(tail)) return summary;
+    if (/^ [A-Za-z'’-]{1,20}$/.test(head.slice(space)) && /\p{L}/u.test(summary[head.length]!)) return head.slice(0, space) + "…";
+  }
+  return head.trim() + "…";
 }
 
 export function chapterStarts(starts: number[]) {

@@ -21,8 +21,13 @@ enum TimelineReadingLayout {
   static func contentInset(_ scale: CGFloat) -> CGFloat { edge + timeWidth(scale) + gutter(scale) }
 }
 
+private extension EnvironmentValues {
+  @Entry var excerptQuery = ""
+}
+
 struct TimelineSegmentRow: View {
   @Environment(\.readingScale) private var readingScale
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(\.viewerAccent) private var accent
   @Environment(\.shortReadingWindow) private var shortWindow
   let day: Date
@@ -140,7 +145,7 @@ struct TimelineSegmentRow: View {
           .padding(.bottom, 12)
       }
       if let detail {
-        detail.padding(.bottom, 16).transition(.identity)
+        detail.environment(\.excerptQuery, highlight).padding(.bottom, 16).transition(.identity)
       }
     }
     .overlay(alignment: .topLeading) {
@@ -149,7 +154,7 @@ struct TimelineSegmentRow: View {
           .background {
             if polish != nil { Color.clear.onInkWindowHide { polish = nil } }
           }
-          .scaleEffect(polish == nil ? readingScale : 1)
+          .scaleEffect(readingScale)
           .offset(x: TimelineReadingLayout.markerCenter(readingScale) - InkDot.diameter / 2,
                   y: rowPadding + TextSize.scaled(9.5, readingScale) - InkDot.diameter / 2)
       }
@@ -161,11 +166,12 @@ struct TimelineSegmentRow: View {
     .onChange(of: copy) { old, new in
       if InkMoments.shouldPolish(wasDraft: old.isDraft, isDraft: new.isDraft, sameDay: old.day == new.day,
                                  visible: onScreen && WindowVisibility.visible) {
-        polish = Polish(previous: old, moment: InkMoment(reduced: Motion.reduced))
+        polish = Polish(previous: old, moment: InkMoment(reduced: reduceMotion || Motion.reduced))
       } else {
         polish = nil
       }
     }
+    .onChange(of: reduceMotion) { if reduceMotion { polish = nil } }
     .onDisappear { polish = nil }
     .task(id: polish?.moment) {
       guard let moment = polish?.moment else { return }
@@ -542,6 +548,7 @@ struct ChatExcerpt: View {
 }
 
 private struct ChatLine: View {
+  @Environment(\.excerptQuery) private var excerptQuery
   @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
   let message: HistoryRecord
@@ -590,6 +597,10 @@ private struct ChatLine: View {
   private var speaker: String? { ChatMessage.speaker(message) }
 
   private var words: SwiftUI.Text {
+    if focus == nil, !excerptQuery.isEmpty {
+      return Text(SearchText.excerpt(AttributedString(message.body ?? ""), query: excerptQuery))
+        .foregroundStyle(Palette.readingBody)
+    }
     let text = (focus?.text ?? message.body ?? "") as NSString
     let hit = focus?.hit ?? NSRange(location: 0, length: 0)
     return Text(text.substring(to: hit.location)).foregroundStyle(Palette.readingBody)
@@ -624,6 +635,7 @@ struct TimelineRecordDisclosureStyle: DisclosureGroupStyle {
 
 /// 说话人和原话按首行对齐，连续发言只标一次名字。合并了录音行时由原话承接打开记录的动作。
 struct SpeechExcerpt: View {
+  @Environment(\.excerptQuery) private var excerptQuery
   @Environment(\.readingScale) private var readingScale
   @State private var hovering = false
   struct Turn: Hashable {
@@ -671,7 +683,7 @@ struct SpeechExcerpt: View {
               Color.clear.frame(width: 0, height: 0).accessibilityHidden(true)
             }
           }
-          (turn.reply ? Text(ReplyText.attributed(turn.text)) : Text(turn.text))
+          words(turn)
             .readingText(Palette.ink).lineLimit(6)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -680,6 +692,12 @@ struct SpeechExcerpt: View {
     }
     .multilineTextAlignment(.leading)
     .padding(.vertical, 8)
+  }
+
+  private func words(_ turn: Turn) -> SwiftUI.Text {
+    if !turn.reply && excerptQuery.isEmpty { return Text(turn.text) }
+    let text = turn.reply ? ReplyText.attributed(turn.text) : AttributedString(turn.text)
+    return Text(SearchText.excerpt(text, query: excerptQuery))
   }
 
   /// 整场只有一句，而且标题写的就是这一句。标点是整理时补的，不算不同。

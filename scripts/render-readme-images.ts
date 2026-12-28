@@ -1,6 +1,6 @@
 // 用本机 Chrome 无头模式把 assets/readme/card.html 渲染成 README 和官网分享卡用到的图片，按 2 倍输出。
 // 字标和分享卡来自官网，README 主图裁自真实的 Mac 截图。用法（仓库根目录）：bun scripts/render-readme-images.ts
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -42,12 +42,17 @@ for (const [kind, lang, theme, out] of targets) {
   }
   const profile = mkdtempSync(join(tmpdir(), "tacit-readme-"));
   try {
+    const shot = join(profile, "capture.png");
     const result = Bun.spawnSync([chrome, "--headless=new", `--user-data-dir=${profile}`, "--disable-gpu", "--hide-scrollbars",
       "--allow-file-access-from-files", "--force-device-scale-factor=2", `--window-size=${width},${height}`,
       ...(kind === "card" ? [] : ["--default-background-color=00000000"]),
-      "--virtual-time-budget=3000", `--screenshot=${join(root, out)}`, `${page}?lang=${lang}&theme=${theme}&kind=${kind}`],
+      "--virtual-time-budget=3000", "--dump-dom", `--screenshot=${shot}`, `${page}?lang=${lang}&theme=${theme}&kind=${kind}`],
       { stdout: "pipe", stderr: "pipe" });
-    if (result.exitCode !== 0) throw new Error(`${out} 渲染失败：${result.stderr.toString().slice(-400)}`);
+    // Chrome also exits 0 when a script dies midway through drawing the canvas.
+    if (result.exitCode !== 0 || !result.stdout.toString().includes('data-rendered="true"') || !existsSync(shot)) {
+      throw new Error(`${out} 渲染未完成，请检查模板和截图素材。\n${result.stderr.toString().slice(-400)}`);
+    }
+    copyFileSync(shot, join(root, out));
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }

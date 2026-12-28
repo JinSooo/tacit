@@ -95,7 +95,8 @@ struct PhoneDiagnostics: View {
   @Environment(\.openURL) private var openURL
   @Environment(\.scenePhase) private var phase
   @State private var events: [PhoneEvent] = []
-  @State private var copied = false
+  @State private var showDiagnostic = false
+  @State private var copied: UUID?
   @State private var permission = AVAudioApplication.shared.recordPermission
 
   private var access: String {
@@ -123,8 +124,12 @@ struct PhoneDiagnostics: View {
   var body: some View {
     Form {
       Section {
-        LabeledContent(words("麦克风", "Microphone"), value: access)
-        LabeledContent(words("录音", "Recording"), value: phone.status.message)
+        LabeledContent {
+          SwiftUI.Text(access).foregroundStyle(permission == .denied ? Paper.warning : Paper.muted)
+        } label: { PreferenceLabel(words("麦克风", "Microphone"), "mic") }
+        LabeledContent {
+          SwiftUI.Text(phone.status.message).foregroundStyle(phone.status.needsAttention ? Paper.warning : Paper.muted)
+        } label: { PreferenceLabel(words("录音", "Recording"), "waveform") }
         if phone.processingError {
           Button(words("重试转写", "Retry transcription")) { phone.record(.retry); phone.schedule() }
         }
@@ -137,7 +142,7 @@ struct PhoneDiagnostics: View {
           Button(words("恢复录音", "Resume recording")) { phone.resume() }
         }
       } footer: {
-        SwiftUI.Text(words("录音中可以锁屏。若系统结束应用，请重新打开。停止期间的声音无法补录。",
+        PreferenceNote(words("录音中可以锁屏。若系统结束应用，请重新打开。停止期间的声音无法补录。",
                          "You can lock the screen while recording. Reopen Tacit if it is terminated. Audio from a gap cannot be recovered."))
       }
       Section(words("最近运行记录", "Recent activity")) {
@@ -146,14 +151,24 @@ struct PhoneDiagnostics: View {
           LabeledContent(events[i].code.title, value: events[i].time.formatted(date: .abbreviated, time: .standard))
         }
       }
-      Section(words("诊断信息", "Diagnostics")) {
-        SwiftUI.Text(diagnostic).font(.footnote.monospaced()).textSelection(.enabled)
-        Button(copied ? words("已复制", "Copied") : words("复制诊断信息", "Copy diagnostics")) {
-          UIPasteboard.general.setItems([["public.utf8-plain-text": diagnostic]], options: [
-            .localOnly: true, .expirationDate: Date().addingTimeInterval(120)
-          ])
-          copied = true
+      Section {
+        DisclosureGroup(isExpanded: $showDiagnostic) {
+          SwiftUI.Text(diagnostic).font(.footnote.monospaced()).lineSpacing(4)
+            .foregroundStyle(Paper.text).textSelection(.enabled).padding(.vertical, 4)
+          Button {
+            UIPasteboard.general.setItems([["public.utf8-plain-text": diagnostic]], options: [
+              .localOnly: true, .expirationDate: Date().addingTimeInterval(120)
+            ])
+            copied = UUID()
+          } label: {
+            PaperCopyLabel(title: words("复制诊断信息", "Copy diagnostics"), copied: $copied)
+          }.buttonStyle(PaperActionStyle())
+        } label: {
+          PreferenceLabel(words("预览诊断信息", "Preview diagnostics"), "doc.text.magnifyingglass")
         }
+      } footer: {
+        PreferenceNote(words("只含版本、运行状态和事件次数，不含录音或转写内容。",
+                             "Includes versions, status and event counts. Recordings and transcripts are excluded."))
       }
     }
     .scrollContentBackground(.hidden).page(words("运行状况", "App health"))

@@ -88,7 +88,8 @@ mod windows {
         }
         let root = bin.parent()?;
         let runtime = root.join("runtime");
-        (root.join("Tacit.exe").is_file() && runtime.join("bun.exe").is_file()).then_some(runtime)
+        let binary = if cfg!(feature = "e2e") { "TacitE2E.exe" } else { "Tacit.exe" };
+        (root.join(binary).is_file() && runtime.join("bun.exe").is_file()).then_some(runtime)
     }
 
     fn registered_runtime() -> Option<PathBuf> {
@@ -147,8 +148,14 @@ mod windows {
     }
 }
 
+#[cfg(all(windows, feature = "e2e"))]
+#[path = "../../src/test_env.rs"]
+mod test_env;
+
 #[cfg(windows)]
 fn main() {
+    #[cfg(feature = "e2e")]
+    test_env::isolate_test_build();
     match windows::run() {
         Ok(code) => std::process::exit(code as i32),
         Err(error) => {

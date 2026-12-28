@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// 主窗口、菜单栏面板和小组件共用同一张纸和同一组墨色。
+/// 主窗口、菜单栏和小组件共用中性底色。朱橙用于定位和操作，胭脂色留给提醒。
 enum Palette {
   static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
     Color(nsColor: NSColor(name: nil) { a in
@@ -10,24 +10,24 @@ enum Palette {
     })
   }
 
-  static let accent = dynamic(0x415A68, 0xA4BAC3)
+  static let accent = dynamic(0xB8350B, 0xFF8C5D)
   /// Sidebar selection is stationary. A word mark stays legible inside a selected or playing row.
-  static let sidebarSelection = dynamic(0xE2DED5, 0x393733)
-  static let searchMark = dynamic(0xF1DFB1, 0x624D2D)
-  static let onAccent = dynamic(0xFFFFFF, 0x1B1A19)
+  static let sidebarSelection = dynamic(0xE6E6EA, 0x303036)
+  static let searchMark = dynamic(0xFFDAA8, 0x66371E)
+  static let onAccent = dynamic(0xFFFFFF, 0x111114)
   /// 错误、缺权限、录音中：只染文字和小图标，不铺大面积底色。
-  static let attention = dynamic(0x9D2933, 0xE58A8F)
-  static let readingBody = dynamic(0x3D4143, 0xD5D1C9)
-  static let ink = dynamic(0x212629, 0xF0ECE3)
+  static let attention = dynamic(0xB11B48, 0xFF889F)
+  static let readingBody = dynamic(0x38383E, 0xD4D4DA)
+  static let ink = dynamic(0x121215, 0xF5F5F6)
   /// 次要文字，对比度 ≥ 4.5。
-  static let muted = dynamic(0x615F59, 0xB3AEA5)
+  static let muted = dynamic(0x616169, 0xACACB5)
   /// 只用于图形和分隔，不用于文字。
-  static let faint = dynamic(0x888680, 0x807D77)
-  static let paper = dynamic(0xFAF7F0, 0x1B1A19)
-  static let paperRaised = dynamic(0xFFFEFA, 0x252422)
-  static let hairline = dynamic(0xDFDCD3, 0x403D38)
+  static let faint = dynamic(0x888890, 0x898992)
+  static let paper = dynamic(0xFAFAFA, 0x111114)
+  static let paperRaised = dynamic(0xFFFFFF, 0x1D1D21)
+  static let hairline = dynamic(0xE1E1E5, 0x323237)
   /// 时间轴轨道、输入框、悬停。
-  static let fill = dynamic(0xF0EDE5, 0x252422)
+  static let fill = dynamic(0xF0F0F2, 0x1D1D21)
   // 来源、项目、事实类型不再各配一种颜色：时间轴每行写了来源名，项目和事实类型有文字和图标。
 }
 
@@ -50,7 +50,7 @@ enum ViewerTheme: String {
   /// 当前选项、播放键和聚焦原话的浅底。
   var container: Color {
     switch self {
-    case .ultramarine: Palette.dynamic(0xE4EAEB, 0x303B40)
+    case .ultramarine: Palette.dynamic(0xFFECE3, 0x41271F)
     case .jade: Palette.dynamic(0xE5EFEB, 0x21433D)
     case .blue: Palette.dynamic(0xE4ECF4, 0x2B415D)
     case .plum: Palette.dynamic(0xF3E7EF, 0x543A4B)
@@ -77,6 +77,21 @@ enum TextSize {
   /// 阅读正文的行距。系统字体的行高按西文算，只有字号的 1.2 倍左右，汉字借用苹方也不会撑高；
   /// 再加 0.5 倍，合起来约 1.75 倍，15pt 时两行基线相距约 26pt。
   static func readingLineSpacing(_ size: CGFloat = reading) -> CGFloat { (size * 0.5).rounded() }
+}
+
+/// 菜单栏和小组件的时间列。英文也可能用 24 小时制，只有实际显示上下午标记时才留宽。
+struct RecentClock: View {
+  let value: String
+  let latest: Bool
+  let accent: Color
+
+  var body: some View {
+    Text(value)
+      .font(.system(size: TextSize.caption, weight: latest ? .semibold : .regular, design: .serif).monospacedDigit())
+      .foregroundStyle(latest ? accent : Palette.muted)
+      .fixedSize()
+      .frame(minWidth: value.contains(where: \.isLetter) ? 66 : 38, alignment: .leading)
+  }
 }
 
 /// 共享给主窗口、菜单栏和小组件。横坐标只由区间决定，刻痕的深浅和长短只表达版画肌理。

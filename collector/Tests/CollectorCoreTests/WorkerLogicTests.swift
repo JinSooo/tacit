@@ -216,10 +216,10 @@ import Foundation
   for text in ["2026-11-09T16:23:06+09:00", "2026-11-09T07:23:06Z", "2026-11-09T07:23:06.123Z", "2024-02-29T23:59:59-05:30",
                "2000-03-01T00:00:00+00:00", "1970-01-01T00:00:00Z", "2100-12-31T12:00:00.5+14:00"] {
     let expected = plain.date(from: text) ?? frac.date(from: text)!
-    #expect(abs(AudioPolicy.fastRFC3339(text)!.timeIntervalSince(expected)) < 0.001, "\(text)")
+    #expect(abs(LocalTime.fastRFC3339(text)!.timeIntervalSince(expected)) < 0.001, "\(text)")
   }
   for text in ["2026-02-30T00:00:00Z", "2026-13-01T00:00:00Z", "2026-11-09 16:23:06Z", "2026-11-09T16:23:06", "2026-11-09T16:23:06+0900", "2026-11-09T16:23:06.Z", "2026-11-09T24:00:00Z", "0001-01-01T09:18:59+09:18"] {
-    #expect(AudioPolicy.fastRFC3339(text) == nil, "\(text)")
+    #expect(LocalTime.fastRFC3339(text) == nil, "\(text)")
   }
 }
 

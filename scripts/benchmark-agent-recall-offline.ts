@@ -49,6 +49,8 @@ try {
   }
   let handler: ReturnType<typeof createHandler>;
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => handler(request) });
+  // Keep the synthetic trace for diagnosing failures without flooding successful runs.
+  const trace: { call: number; name: string; args: Record<string, string>; reply: unknown; ms: number }[] = [];
   try {
     handler = createHandler({ db: ctx.db, token: ctx.config.token, agentToken: ctx.config.agentToken,
       port: server.port, env: { RA_DATA_DIR: ctx.dir } });
@@ -56,8 +58,9 @@ try {
     const env = { RA_DATA_DIR: ctx.dir, RA_PORT: String(server.port) };
     let sequence = 0;
     async function mcp<T>(name: string, args: Record<string, string>): Promise<T> {
+      const start = performance.now();
       const reply = await callTool({ name, arguments: args }, "accuracy-eval", session, "accuracy-eval", `p${++sequence}`, { env });
-      console.log(JSON.stringify({ call: sequence, name, args, reply }));
+      trace.push({ call: sequence, name, args, reply, ms: performance.now() - start });
       assert("result" in reply && !reply.result.isError);
       const text = reply.result.content[0]!.text;
       return (name === "project" ? text : JSON.parse(text)) as T;
@@ -113,11 +116,19 @@ try {
       warning: historical.notice.includes("a newer correction"),
       current: current.item.version_id === fixed.id && current.item.body === fixed.body,
     };
-    console.log(JSON.stringify({ cases: cases.length, wrongCitationCases: cases.length * 3, ...counts, correction }));
     for (const [metric, count] of Object.entries(counts)) {
       assert.equal(count, cases.length * (metric === "wrongCitationsRejected" ? 3 : 1), metric);
     }
     assert.deepEqual(correction, { historical: true, warning: true, current: true });
+    const tools = Object.fromEntries(["project", "search", "get"].map(name => {
+      const times = trace.filter(row => row.name === name).map(row => row.ms).sort((a, b) => a - b);
+      const percentile = (p: number) => +times[Math.ceil(times.length * p) - 1]!.toFixed(2);
+      return [name, { calls: times.length, p50_ms: percentile(.5), p95_ms: percentile(.95) }];
+    }));
+    console.log(JSON.stringify({ cases: cases.length, wrongCitationCases: cases.length * 3, ...counts, correction, tools }));
+  } catch (error) {
+    for (const row of trace) console.error(JSON.stringify(row));
+    throw error;
   } finally {
     await server.stop(true);
   }

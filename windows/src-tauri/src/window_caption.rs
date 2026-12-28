@@ -136,9 +136,9 @@ unsafe fn draw_buttons(hwnd: HWND, dc: HDC, bounds: RECT) {
             GetSysColor(COLOR_WINDOWTEXT),
         )
     } else if dark != 0 {
-        (0x161718, 0x2f3132, 0xeaeff2)
+        (0x141111, 0x32322e, 0xf6f5f5)
     } else {
-        (0xf7fafb, 0xe1e4e5, 0x1a1b1c)
+        (0xfafafa, 0xe5e1e1, 0x151212)
     };
     let width = scale(hwnd, BUTTON_WIDTH);
     let half = scale(hwnd, 5);

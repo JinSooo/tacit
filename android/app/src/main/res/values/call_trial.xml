@@ -54,7 +54,7 @@
     <string name="trial_next">Tacit will save this recording separately and wait for the next call or meeting.</string>
     <string name="trial_recording_app">Recording %1$s</string>
     <string name="trial_no_apps">No supported apps found</string>
-    <string name="trial_purpose">Record WeChat calls and online meetings and transcribe them using your settings.</string>
+    <string name="trial_purpose">Record WeChat calls and online meetings and transcribe them as configured.</string>
     <string name="trial_setup_title">Set up call recording</string>
     <string name="trial_wifi_title">Connect to trusted Wi-Fi</string>
     <string name="trial_wifi_needed">Wi-Fi is needed for pairing and reconnecting. You can disconnect when recording is ready.</string>

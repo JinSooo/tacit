@@ -952,15 +952,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.removeAllItems()
     updateIcon()
-    let state: String
-    // 和主窗口底部一致：暂停优先，其次缺权限，数据源全关时写“未在记录”。
-    if awaitingHistoryChoice { state = L10n.text(zh: "还没开始记录", en: "Not recording yet") }
-    else if let p = pausedUntil, paused { state = CaptureFooterStatus.title(state: .paused(p), enabledSources: 0) }
-    else if missingAX { state = L10n.text(zh: "需要辅助功能权限", en: "Accessibility permission required") }
-    else if enabled("audio"), let headline = audio.captureReport().headline() { state = headline }
-    else if !sources.sources.contains(where: { enabled($0.descriptor.id) }) { state = L10n.text(zh: "未在记录", en: "Not recording") }
-    else { state = L10n.text(zh: "正在记录", en: "Recording") }
-    menu.addItem(disabled(state))
+    let capture = captureSnapshot()
+    menu.addItem(disabled(capture.statusTitle))
     let pending = hub.pendingCount
     let queued = L10n.text(zh: "\(pending) 条记录等待保存", en: L10n.Menu.queued(pending))
     if let e = hub.lastError {
@@ -971,8 +964,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     if dropped > 0 { menu.addItem(disabled(L10n.count(dropped, one: "Discarded the oldest pending record", other: "Discarded the %@ oldest pending records", zh: "已丢弃 \(dropped) 条最旧的待保存记录"))) }
     menu.addItem(.separator())
 
-    if paused { menu.addItem(item(L10n.Menu.resume, #selector(resume))) }
-    else if sources.sources.contains(where: { enabled($0.descriptor.id) }) {
+    if capture.isPaused { menu.addItem(item(L10n.Menu.resume, #selector(resume))) }
+    else if capture.canPause {
       menu.addItem(item(L10n.Menu.pauseHour, #selector(pauseHour)))
       menu.addItem(item(L10n.Menu.pauseTomorrow, #selector(pauseTomorrow)))
     }
@@ -996,7 +989,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         grant.representedObject = s.id; target.addItem(grant)
       }
     }
-    let statuses = sources.statuses()
+    let statuses = capture.sources
     for s in statuses where s.kind == .builtin {
       sourceItems(s, into: menu)
       if s.id == "audio" {
@@ -1062,10 +1055,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
   }
   @objc func pauseHour() {
+    guard !awaitingHistoryChoice else { return }
     OperationPublishing.recordButton(.pauseCapture, config: config)
     pause(until: pauseClock().addingTimeInterval(3600))
   }
   @objc func pauseTomorrow() {
+    guard !awaitingHistoryChoice else { return }
     OperationPublishing.recordButton(.pauseCapture, config: config)
     pause(until: ViewerTime.dayBounds(pauseClock(), calendar: pauseCalendar).end)
   }
@@ -1428,7 +1423,9 @@ extension AppDelegate: CaptureControlling {
 
   func captureSnapshot() -> CaptureSnapshot {
     var c = CaptureSnapshot()
-    if let p = pausedUntil, paused { c.state = .paused(p) } else if missingAX { c.state = .noPermission }
+    if awaitingHistoryChoice { c.state = .notStarted }
+    else if let p = pausedUntil, paused { c.state = .paused(p) }
+    else if missingAX { c.state = .noPermission }
     let delivery = hub.captureDelivery
     c.queue = delivery.pending
     c.sent = hub.sent

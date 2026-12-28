@@ -148,6 +148,7 @@ final class ConversationOriginalTextView: NSTextView {
   private var currentText = ""
   private var currentFontSize = TextSize.reading
   private let storage = NSTextStorage()
+  private static let timestamps = try? NSRegularExpression(pattern: #"(?m)^\[[0-9]{2}:[0-9]{2}:[0-9]{2}\]"#)
   private var lines: [ConversationOriginalText.Line] = []
   private var byRow: [Int: ConversationOriginalText.Line] = [:]
   private var editorRow: Int?
@@ -234,18 +235,25 @@ final class ConversationOriginalTextView: NSTextView {
     }
   }
 
+  private func paragraphStyle() -> NSMutableParagraphStyle {
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.lineSpacing = TextSize.readingLineSpacing(currentFontSize)
+    paragraph.paragraphSpacing = ceil(currentFontSize * 0.45)
+    return paragraph
+  }
+
   func setTranscript(_ text: String, fontSize: CGFloat = TextSize.reading) {
     let textChanged = !ConversationLine.exactly(currentText, text)
     guard textChanged || currentFontSize != fontSize else { return }
     currentText = text
     currentFontSize = fontSize
-    let paragraph = NSMutableParagraphStyle()
-    paragraph.lineSpacing = TextSize.readingLineSpacing(fontSize)
+    let paragraph = paragraphStyle()
     let attributes: [NSAttributedString.Key: Any] = [
       .font: NSFont.systemFont(ofSize: fontSize),
       .foregroundColor: NSColor(Palette.readingBody),
       .paragraphStyle: paragraph,
     ]
+    storage.beginEditing()
     if textChanged {
       highlighted = []
       highlightColor = nil
@@ -254,18 +262,27 @@ final class ConversationOriginalTextView: NSTextView {
       // Relayout in place when only the font changes, preserving the selected range.
       storage.setAttributes(attributes, range: NSRange(location: 0, length: storage.length))
     }
+    // Keep the transcript as one selectable string. Editor and source anchors
+    // always refer to the same UTF-16 offsets, even across blank lines.
+    let timeStyle: [NSAttributedString.Key: Any] = [
+      .font: NSFont.monospacedDigitSystemFont(ofSize: max(TextSize.meta, fontSize - 2), weight: .medium),
+      .foregroundColor: NSColor(Palette.muted),
+    ]
+    Self.timestamps?.enumerateMatches(in: text, range: NSRange(location: 0, length: storage.length)) { [storage] match, _, _ in
+      if let match { storage.addAttributes(timeStyle, range: match.range) }
+    }
+    storage.endEditing()
     invalidateIntrinsicContentSize()
   }
 
   private func applyEditorSpacing() {
     guard storage.length > 0 else { return }
-    let paragraph = NSMutableParagraphStyle()
-    paragraph.lineSpacing = TextSize.readingLineSpacing(currentFontSize)
+    let paragraph = paragraphStyle()
     storage.beginEditing()
     storage.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: storage.length))
     if let editorRow, let range = byRow[editorRow]?.range, range.length > 0 {
       let edited = paragraph.mutableCopy() as! NSMutableParagraphStyle
-      edited.paragraphSpacing = editorHeight
+      edited.paragraphSpacing += editorHeight
       let line = (currentText as NSString).lineRange(for: range)
       storage.addAttribute(.paragraphStyle, value: edited, range: line)
     }

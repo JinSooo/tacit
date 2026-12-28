@@ -6,7 +6,7 @@
 //
 // Bun tests follow the import graph; Swift tests follow the declared names of each changed file;
 // Android scopes presentation and unit-test edits. Unknown and sensitive changes keep the full suite.
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runtimeRoot } from "./runtime-imports.ts";
@@ -25,13 +25,14 @@ const paths = (...args: string[]) => git(...args, "-z").split("\0").filter(Boole
 
 const base = baseArg ?? git("merge-base", "HEAD", "main").trim();
 // Symlinked build inputs in a worktree (scripts/worktree-links.sh) are not changes.
-const isChange = (file: string) => !existsSync(join(root, file)) || lstatSync(join(root, file)).isFile();
+const isChange = (file: string) => file.startsWith("ios/") || !existsSync(join(root, file)) || lstatSync(join(root, file)).isFile();
 const changed = [...new Set([
   ...paths("diff", "--name-only", "--no-renames", `${base}...HEAD`),
   ...paths("diff", "--name-only", "--no-renames", "HEAD"),
   ...paths("ls-files", "--others", "--exclude-standard"),
 ])].filter(isChange).sort();
-const tracked = paths("ls-files", "--cached", "--others", "--exclude-standard").filter(file => existsSync(join(root, file)));
+const listed = paths("ls-files", "--cached", "--others", "--exclude-standard");
+const tracked = listed.filter(file => existsSync(join(root, file)));
 const isAgentRule = (file: string) =>
   file === "AGENTS.md" || file.startsWith("docs/rules/") || file.startsWith(".claude/rules/");
 
@@ -92,7 +93,18 @@ function bunTestsFor(files: string[]): string[] | "all" {
       : [name];
   });
   for (const ts of tsFiles) {
-    const source = readFileSync(join(root, ts), "utf8");
+    // This suite builds a throwaway repository. Only these two scripts are
+    // copied from the checkout. All other paths are fixtures or expected commands.
+    if (ts === "scripts/test-affected.test.ts") {
+      if (changedPaths.has("scripts/test-affected.ts") || changedPaths.has("scripts/runtime-imports.ts")) visit(ts);
+      continue;
+    }
+    // Windows modules cite the matching Swift source in standalone comments.
+    // Keep trailing code, including real reads on the same line as a comment.
+    let source = readFileSync(join(root, ts), "utf8");
+    if (ts.startsWith("windows/src/") && source.includes(".swift")) {
+      source = source.replace(/^[ \t]*(?:\/\/.*|\/\*\*(?:(?!\*\/).)*\*\/[ \t]*)$/gm, "");
+    }
     if (needles.some(needle => source.includes(needle))) visit(ts);
     for (const target of references(ts, source, changedPaths)) {
       if (!dependents.has(target)) dependents.set(target, new Set());
@@ -140,12 +152,11 @@ function declaredNames(file: string, text: string): string[] {
 }
 
 /** Suite types and free @Test functions, which is what `swift test --filter` matches on. */
-function swiftTestIds(file: string): string[] {
-  const text = readFileSync(join(root, file), "utf8");
+function swiftTestIds(text: string): string[] {
   const ids = new Set<string>();
   // @MainActor can precede or follow the test attribute. Arguments can span multiple
   // lines, but a declaration must not consume the following function body.
-  const suite = /^(?:@MainActor\s+)?(?:@Suite(?:\([^{}]*?\))?\s+)?(?:@MainActor\s+)?(?:final\s+)?(?:struct|class|enum|actor)\s+([A-Za-z_][A-Za-z0-9_]*)/gm;
+  const suite = /^(?:@MainActor\s+)?(?:@Suite(?:\([^{}]*?\))?\s+(?:@MainActor\s+)?(?:(?:private|fileprivate)\s+)?)?(?:final\s+)?(?:struct|class|enum|actor)\s+([A-Za-z_][A-Za-z0-9_]*)/gm;
   const test = /^(?:@MainActor\s+)?@Test(?:\([^{}]*?\))?\s+(?:@MainActor\s+)?(?:(?:private|fileprivate)\s+)?func\s+([A-Za-z_][A-Za-z0-9_]*)/gm;
   for (const pattern of [suite, test]) {
     for (const match of text.matchAll(pattern)) ids.add(match[1]!);
@@ -157,6 +168,12 @@ function swiftTestsFor(files: string[]): { filter: string[] } | "all" | "build" 
   const relevant = files.filter(file => file.startsWith(`${swiftDir}/`) || file.startsWith("schema/fixtures/"));
   if (!relevant.length) return null;
   if (relevant.some(swiftGlobal)) return "all";
+  // Several changed sources can select the same target. Read each test at most once.
+  const contents = new Map<string, string>();
+  function testSource(file: string) {
+    if (!contents.has(file)) contents.set(file, readFileSync(join(root, file), "utf8"));
+    return contents.get(file)!;
+  }
   const selected = new Set<string>();
   let build = false;
   for (const file of relevant) {
@@ -170,13 +187,13 @@ function swiftTestsFor(files: string[]): { filter: string[] } | "all" | "build" 
     }
     if (file.startsWith("schema/fixtures/")) {
       const name = basename(file);
-      for (const test of swiftTests) if (readFileSync(join(root, test), "utf8").includes(name)) selected.add(test);
+      for (const test of swiftTests) if (testSource(test).includes(name)) selected.add(test);
       continue;
     }
     const source = /^collector\/Sources\/([^/]+)\/.+\.swift$/.exec(file);
     if (!source) {
       // Resources, the share and widget extensions, and scripts: tests that name the file, else a build.
-      const hits = swiftTests.filter(test => readFileSync(join(root, test), "utf8").includes(basename(file)));
+      const hits = swiftTests.filter(test => testSource(test).includes(basename(file)));
       for (const test of hits) selected.add(test);
       if (!hits.length) build = true;
       continue;
@@ -187,12 +204,31 @@ function swiftTestsFor(files: string[]): { filter: string[] } | "all" | "build" 
     const pattern = new RegExp(`\\b(${names.map(name => name.replace(/[^A-Za-z0-9_]/g, "")).join("|")})\\b`);
     const targets = Object.entries(swiftTargetDeps).filter(([, deps]) => deps.includes(source[1]!)).map(([target]) => target);
     const candidates = swiftTests.filter(test => targets.some(target => test.includes(`/Tests/${target}/`)));
-    const hits = candidates.filter(test => pattern.test(readFileSync(join(root, test), "utf8")));
+    const hits = candidates.filter(test => pattern.test(testSource(test)));
     // No test names anything this file declares: run every target that can see it.
     for (const test of hits.length ? hits : candidates) selected.add(test);
   }
-  const ids = [...new Set([...selected].flatMap(swiftTestIds))].sort();
+  const ids = [...new Set([...selected].flatMap(file => swiftTestIds(testSource(file))))].sort();
   return ids.length ? { filter: ids } : build ? "build" : null;
+}
+
+// ---------- iPhone ----------
+function affectsPhone(files: string[]) {
+  if (files.some(file => /^ios\/(Tacit\/|Tests\/|Tacit\.xcodeproj\/|Info\.plist$|prepare\.sh$)/.test(file))) return true;
+  const project = join(root, "ios/Tacit.xcodeproj/project.pbxproj");
+  if (!files.length || !existsSync(project)) return false;
+  const sources = readFileSync(project, "utf8");
+  if (files.some(file => sources.includes('"../' + file + '"'))) return true;
+  // Git can check out a link as a plain file on Windows. Use its index
+  // mode and read the target path even when the shared fixture is gone.
+  return git("ls-files", "--stage", "-z", "--", "ios").split("\0").some(entry => {
+    if (!entry.startsWith("120000 ")) return false;
+    const file = entry.slice(entry.indexOf("\t") + 1);
+    const path = join(root, file);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    const target = stat?.isSymbolicLink() ? readlinkSync(path) : stat?.isFile() ? readFileSync(path, "utf8") : "";
+    return !!target && files.includes(posix.join(posix.dirname(file), target));
+  });
 }
 
 // ---------- Android ----------
@@ -287,7 +323,8 @@ if (bun === "all") {
   const desktop = bun.filter(file => file.startsWith("windows/"));
   const core = bun.filter(file => !file.startsWith("windows/"));
   if (core.length) {
-    const parallel = core.length > 6 ? ["--parallel=6"] : [];
+    // Use the same slowest-first schedule as test:all when files share workers.
+    const parallel = core.length > 6 ? ["--parallel=6", "--timings=scripts/test-timings.json"] : [];
     steps.push({ label: `bun (${core.length} files)`, cmd: ["bun", "test", ...parallel, "--timeout=20000", ...core.map(file => `./${file}`)] });
   }
   if (desktop.length) {
@@ -305,6 +342,11 @@ else if (swift === "build") steps.push({ label: "swift build", cmd: ["./swift.sh
 else if (swift) {
   steps.push({ label: `swift (${swift.filter.length} suites/tests)`, cwd: swiftDir,
     cmd: ["./swift.sh", "test", "--filter", `\\.(${swift.filter.join("|")})\\b`] });
+}
+const ios = affectsPhone(changed);
+if (ios && process.platform === "darwin") {
+  steps.push({ label: "iOS (compile tests only)", cmd: ["xcodebuild", "-project", "ios/Tacit.xcodeproj", "-scheme", "Tacit",
+    "-derivedDataPath", "ios/.build/Xcode", "-destination", "generic/platform=iOS Simulator", "CODE_SIGNING_ALLOWED=NO", "build-for-testing"] });
 }
 const android = androidTestsFor(changed);
 const deviceTests = changed.filter(file => file.startsWith(deviceSource) && !file.endsWith(".md"));
@@ -327,7 +369,11 @@ if (android || deviceTests.length) {
 
 console.log(`base ${base.slice(0, 10)}, ${changed.length} changed file(s)`);
 if (windowsNotice) console.log("- Windows Rust (run on Windows from the repository root): bun run --cwd windows build && cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib");
-if (!steps.length && !windowsNotice) { console.log("nothing to check"); process.exit(0); }
+if (ios) console.log("- iOS simulator tests (separate, on macOS): see ios/README.md for preparation and test commands.");
+if (!steps.length) {
+  if (!windowsNotice && !ios) console.log("nothing to check");
+  process.exit(0);
+}
 for (const step of steps) {
   const shown = step.cmd.length > 12 ? [...step.cmd.slice(0, 12), `… ${step.cmd.length - 12} more`] : step.cmd;
   console.log(`- ${step.label}: ${step.cwd ? `(cd ${step.cwd}) ` : ""}${shown.join(" ")}`);

@@ -3,6 +3,7 @@ import SwiftUI
 struct CloudSpeechActions: View {
   @Environment(Phone.self) private var phone
   let talk: Conversation
+  let finding: Bool
   @State private var confirmation: CloudSpeechRework?
   @State private var operation: Task<Void, Never>?
   @State private var message: String?
@@ -15,14 +16,20 @@ struct CloudSpeechActions: View {
           ProgressView()
           SwiftUI.Text(words("正在重新转写…", "Transcribing again…")).foregroundStyle(Paper.muted)
           Spacer()
-          Button(words("取消", "Cancel")) { operation?.cancel() }.frame(minHeight: 48)
+          Button { operation?.cancel() } label: {
+            SwiftUI.Text(words("取消", "Cancel")).frame(minHeight: 48).contentShape(Rectangle())
+          }
         }
-      } else {
+      } else if !finding {
         if talk.lines.contains(where: talk.mayRedoSpeech) {
-          Button(words("重新转写…", "Transcribe again…"), action: prepare).frame(minHeight: 48)
+          Button(action: prepare) {
+            SwiftUI.Text(words("重新转写…", "Transcribe again…")).frame(minHeight: 48).contentShape(Rectangle())
+          }
         }
         if talk.lines.contains(where: { talk.speechReadingText(for: $0) != nil }) {
-          Button(words("恢复转写原稿", "Restore original transcript"), action: undo).frame(minHeight: 48)
+          Button(action: undo) {
+            SwiftUI.Text(words("恢复转写原稿", "Restore original transcript")).frame(minHeight: 48).contentShape(Rectangle())
+          }
         }
       }
       if let message {

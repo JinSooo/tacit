@@ -26,9 +26,8 @@ public struct ModelUsageSummary: Decodable, Equatable {
 
   public var todayDescription: String? {
     guard todayTokens > 0 else { return nil }
-    let count = L10n.number(todayTokens)
-    let chinese = todayTokens < 10_000 ? count : "\(units(Double(todayTokens))) 万"
-    return L10n.text(zh: "今天已用 \(chinese) token", en: "\(count) tokens today")
+    let count = quantity(Double(todayTokens))
+    return L10n.text(zh: "今天已用 \(count) token", en: "\(count) tokens today")
   }
 
   // 十万以上取整数，以下最多一位小数，只用来感受量级。
@@ -37,8 +36,16 @@ public struct ModelUsageSummary: Decodable, Equatable {
     return units.formatted(.number.precision(.fractionLength(units >= 10 ? 0...0 : 0...1)))
   }
 
+  public func quantity(_ tokens: Double, lang: AppLanguage = .current) -> String {
+    if lang == .zh, tokens >= 10_000 { return "\(units(tokens)) 万" }
+    return tokens.formatted(.number.precision(.fractionLength(0)).locale(lang.locale()))
+  }
+
   public var line: String? {
     guard daysWithUsage > 0, let averageDailyTokens, let averageDailyTimelineTokens else { return nil }
-    return "最近 7 天平均每天约 \(units(averageDailyTokens)) 万 token，其中时间线约 \(units(averageDailyTimelineTokens)) 万；今天已用 \(units(Double(todayTokens))) 万"
+    let daily = quantity(averageDailyTokens, lang: .zh)
+    let timeline = quantity(averageDailyTimelineTokens, lang: .zh)
+    let today = quantity(Double(todayTokens), lang: .zh)
+    return "近 7 天日均 \(daily) token，其中时间线日均 \(timeline) token。今天已用 \(today) token。"
   }
 }

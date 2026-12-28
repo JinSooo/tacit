@@ -214,9 +214,11 @@ struct DayStrata: View {
   // MARK: 绘制
 
   /// 刻度：主刻度标时间，次刻度只画淡线。按可见宽度挑最细的一档。
-  static let tickSteps: [TimeInterval] = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800]
-  static func ticks(span: TimeInterval, width: CGFloat) -> (major: TimeInterval, minor: TimeInterval?) {
-    let major = tickSteps.first { span / $0 <= Double(width) / 72 } ?? tickSteps.last!
+  static let tickSteps: [TimeInterval] = [60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 14400, 21600, 28800, 43200, 86400]
+  static func ticks(span: TimeInterval, width: CGFloat, lang: AppLanguage = .current) -> (major: TimeInterval, minor: TimeInterval?) {
+    // At the trailing edge the final time moves half a label to the left.
+    let spacing = lang == .en ? 104.0 : 72.0
+    let major = tickSteps.first { span / $0 <= Double(width) / spacing } ?? tickSteps.last!
     let minor = tickSteps.last { $0 < major && major.truncatingRemainder(dividingBy: $0) == 0 && span / $0 <= Double(width) / 12 }
     return (major, minor)
   }
@@ -238,10 +240,10 @@ struct DayStrata: View {
 
   // 名称标识来源，灰阶表示阅读优先级。只给当前选中项和时间指针用主题色。
   private static let laneColors: [Lane: Color] = [
-    .screen: Palette.dynamic(0x888680, 0x908C85),
-    .browser: Palette.dynamic(0x757571, 0xA39F97),
+    .screen: Palette.dynamic(0x85858F, 0x92929B),
+    .browser: Palette.dynamic(0x71717B, 0xA0A0AB),
     .agent: Palette.readingBody,
-    .voice: Palette.dynamic(0x565959, 0xC1BDB3),
+    .voice: Palette.dynamic(0x585863, 0xC7C7CF),
   ]
 
   func draw(_ ctx: GraphicsContext, plot: CGRect, domain d: ClosedRange<Date>) {

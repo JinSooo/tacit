@@ -1,7 +1,11 @@
 /* A recorded conversation: summary, the readable version, and the transcript it was made from. */
-.conversation { display: grid; gap: 20px; font-size: var(--text-reading); }
-.conversation-summary { display: grid; justify-items: start; gap: 12px; margin-block-end: 12px; }
-.conversation-summary > p { color: var(--reading-ink); line-height: 1.75; }
+.conversation { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; font-size: var(--text-reading); }
+.conversation-summary { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 8px; }
+.conversation-summary[data-long="false"] > p {
+  text-wrap: balance; font: 400 var(--text-overview)/1.65 var(--serif); max-width: 34em;
+}
+.conversation[data-compact="true"] .conversation-summary[data-long="false"] > p { font-size: var(--text-reading); }
+.conversation-summary > p { color: var(--reading-ink); overflow-wrap: anywhere; line-height: 1.75; }
 .summary-expand { display: flex; gap: 6px; align-items: center; min-height: 24px; margin-inline: 0; padding-inline: 0; font-size: var(--text-meta); }
 .summary-expand svg { transition: rotate var(--standard); }
 .summary-expand[aria-expanded="true"] svg { rotate: 90deg; }
@@ -9,21 +13,30 @@
 .conversation-summary li::marker { color: var(--muted); font-size: var(--text-meta); font-variant-numeric: tabular-nums; }
 .conversation-summary li button { width: 100%; margin: 0; padding: 0; color: inherit; font: inherit; line-height: inherit; text-align: start; border-radius: var(--control); }
 .conversation-summary li button:hover { background: var(--fill); }
-.conversation-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: var(--body); }
-.conversation-tools { display: flex; align-items: center; gap: 16px; margin-inline-start: auto; font-size: var(--text-meta); }
+.conversation-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: var(--text-meta); }
+.conversation-controls .segmented { flex-wrap: wrap; white-space: normal; }
+.conversation-controls .segmented button { min-height: 28px; padding-inline: 14px; }
+.conversation-controls .segmented button[aria-pressed="true"] { font-weight: 600; }
+.conversation-tools:empty { display: none; }
+.conversation-tools { order: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-inline-start: auto; font-size: var(--text-meta); }
 .conversation-tools :is(.link, .refining) { display: inline-flex; align-items: center; gap: 6px; margin-inline: 0; padding-inline: 0; font-size: inherit; }
 .refining { color: var(--muted); }
-.conversation > .edit-hint { margin-block-start: -12px; }
+.conversation-controls .edit-hint { flex: 1 1 auto; text-wrap: pretty; }
 
 /* Speaker and time stand beside the words, above them when there is little room. */
-.turns { display: grid; gap: 20px; list-style: none; margin: 0; padding: 0; }
-.turn { display: grid; grid-template-columns: calc(84px * var(--reading-scale)) minmax(0, 1fr) 24px; column-gap: 16px; align-items: baseline; border-radius: var(--control); }
-.turn-meta { display: grid; justify-items: start; gap: 2px; font-size: var(--text-meta); color: var(--muted); }
-.turn-meta strong { font-weight: 600; overflow-wrap: anywhere; }
+.turns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; list-style: none; margin: 0; padding: 0; }
+.turn { display: grid; grid-template-columns: calc(96px * var(--reading-scale)) minmax(0, 1fr) 24px; column-gap: 16px; align-items: baseline; border-radius: var(--control); }
+.turn:lang(en) { grid-template-columns: calc(120px * var(--reading-scale)) minmax(0, 1fr) 24px; }
+.turn-meta { display: grid; min-width: 0; justify-items: start; gap: 4px; font-size: var(--text-meta); color: var(--muted); }
+.turn-meta strong { color: var(--ink); font-weight: 600; overflow-wrap: anywhere; }
 .turn-meta time, .conversation-time { font-family: var(--numerals); font-variant-numeric: tabular-nums lining-nums; }
-.conversation-time { display: flex; align-items: center; gap: 4px; margin: 0; padding: 0; color: var(--accent); font-size: inherit; }
-.conversation-time svg { box-sizing: content-box; padding: 4px; border-radius: 50%; background: var(--fill); }
-.conversation-time:hover svg { background: var(--button-hover); }
+.conversation-time {
+  display: inline-flex; align-items: center; gap: .42em; min-height: 24px; padding: 0; margin: 0;
+  font-size: inherit; color: var(--muted); white-space: nowrap;
+}
+.conversation-time svg { box-sizing: content-box; width: .85em; height: .85em; padding: .34em; border-radius: 50%; background: var(--fill); }
+.conversation-time:is(:hover, :focus-visible), .turn[data-playing="true"] .conversation-time { color: var(--accent); }
+.conversation-time:is(:hover, :focus-visible) svg, .turn[data-playing="true"] .conversation-time svg { background: var(--accent); color: var(--on-accent); }
 .turn-text { display: grid; gap: 4px; min-width: 0; color: var(--reading-ink); line-height: 1.75; overflow-wrap: anywhere; }
 .turn[data-playing="true"] { background: color-mix(in srgb, var(--accent) 9%, transparent); box-shadow: 0 0 0 8px color-mix(in srgb, var(--accent) 9%, transparent); }
 .conversation[data-compact="true"] .turn { grid-template-columns: minmax(0, 1fr) 24px; row-gap: 4px; align-items: center; }
@@ -38,26 +51,46 @@
   .conversation-spelling-original { margin: 4px 0; position-area: block-end; position-try-fallbacks: flip-block; }
 }
 .conversation-more { justify-self: start; padding-inline: 0; }
-.transcript { display: grid; }
+.transcript { display: grid; grid-template-columns: minmax(0, 1fr); row-gap: 8px; }
 .transcript-line { display: grid; grid-template-columns: minmax(0, 1fr) 24px; column-gap: 8px; align-items: start; border-radius: var(--control); }
-.transcript-text { padding-block: 1px; color: var(--reading-ink); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Leave space around a cited line without moving its baseline or splitting its selectable text node. */
+.transcript-text {
+  justify-self: start; min-width: 0; padding: 3px 6px; margin: -2px -6px; border-radius: 6px;
+  font-variant-numeric: tabular-nums; color: var(--reading-ink); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .transcript-line > :is(details, .line-editor) { grid-column: 1 / -1; }
 .transcript-line details { margin-block-end: 8px; color: var(--muted); font-size: var(--text-meta); }
 .transcript-line summary { width: fit-content; cursor: pointer; }
 .transcript-line details p { margin-block: 4px; color: var(--reading-ink); }
 .transcript-line details span, .line-editor-newer span { display: block; color: var(--muted); font-size: var(--text-meta); }
 .transcript-line > .icon-button, .turn > .icon-button { width: 24px; height: 24px; min-height: 24px; }
-.conversation :is(mark, .transcript-line[data-lit="true"] .transcript-text) {
-  color: inherit; font-weight: inherit; border-radius: 2px; background: color-mix(in srgb, var(--accent) 13%, transparent);
-}
+.conversation mark { color: inherit; font-weight: inherit; border-radius: 2px; }
+.conversation :is(mark, .transcript-line[data-lit="true"] .transcript-text) { background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.transcript-line[data-lit="true"] .transcript-text { color: var(--ink); }
 .line-editor { display: grid; gap: 8px; padding-block: 8px; font-size: var(--body); }
 .line-editor input { width: 100%; }
 .line-editor-newer { max-height: 5em; overflow: auto; }
 .line-editor-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.conversation-share-preview { white-space: pre-wrap; overflow: auto; max-height: 280px; min-height: 90px; }
+.conversation-share-preview { white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; max-height: 280px; min-height: 90px; }
+dialog:has(.conversation-share-preview) .dialog-heading { flex-wrap: wrap; }
+dialog:has(.conversation-share-preview) .segmented { flex-wrap: wrap; white-space: normal; }
+/* Keep the selection and actions under the pointer while the excerpt changes. */
+.conversation-share-preview[data-switchable="true"] {
+  height: clamp(90px, 26vh, 6lh);
+  margin-top: 16px;
+  scrollbar-gutter: stable;
+}
 @media (hover: hover) {
   :is(.turn, .transcript-line) > .icon-button { opacity: 0; }
   :is(.turn, .transcript-line):hover > .icon-button, :is(.turn, .transcript-line) > .icon-button:is(:focus-visible, [aria-expanded="true"]) { opacity: 1; }
+}
+@keyframes reading-ink { from { opacity: .6; } }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .conversation :is(.turns, .transcript, .conversation-summary ol) { animation: reading-ink var(--quick) ease-out; }
+  .turn { transition: background-color var(--quick), box-shadow var(--quick); }
+  .conversation-time svg { transition: background-color var(--quick), color var(--quick); }
+  .transcript-text { transition: background-color var(--standard) ease-out, color var(--standard) ease-out; }
+  .transcript-line[data-lit="true"] .transcript-text { transition-duration: var(--quick); }
 }
 @media (prefers-reduced-motion: reduce) {
   .summary-expand svg { transition: none; }

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { CaretRightIcon, CheckIcon } from "@phosphor-icons/react";
 
@@ -8,16 +8,20 @@ const MenuTree = createContext("");
 const CloseMenu = createContext<() => void>(() => {});
 
 /** A button that opens a menu below itself. The button's name is also the menu's. */
-export function MenuButton({ label, icon, children, align = "end", className = "icon-button", disabled, title }: {
-  label: string; icon: ReactNode; children: ReactNode; align?: "start" | "end"; className?: string; disabled?: boolean; title?: string;
+export function MenuButton({ ref, label, value, icon, children, align = "end", className = "icon-button", disabled, title }: {
+  ref?: Ref<HTMLButtonElement>; label: string; value?: string; icon: ReactNode; children: ReactNode;
+  align?: "start" | "end"; className?: string; disabled?: boolean; title?: string;
 }) {
   const [opened, setOpened] = useState<Opened>();
+  const id = useId();
   return <>
-    <button type="button" className={className} aria-label={label} title={title ?? label} aria-haspopup="menu" aria-expanded={!!opened} disabled={disabled}
+    <button ref={ref} type="button" className={className} aria-label={label} title={title ?? label}
+      id={value ? id : undefined} aria-labelledby={value ? `${id}-value ${id}` : undefined}
+      aria-haspopup="menu" aria-expanded={!!opened} disabled={disabled}
       onClick={event => {
         const button = event.currentTarget;
         setOpened(opened ? undefined : { at: button, opener: button, keyboard: event.detail === 0 });
-      }}>{icon}</button>
+      }}>{value && <span id={`${id}-value`}>{value}</span>}{icon}</button>
     {opened && <MenuPanel {...opened} label={label} align={align} close={() => setOpened(undefined)}>{children}</MenuPanel>}
   </>;
 }

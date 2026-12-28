@@ -237,8 +237,8 @@ public extension L10n {
   static var conversationLineBefore: String { text(zh: "改前原句", en: "Before correction") }
   static func conversationEditHint(canName: Bool) -> String {
     canName
-      ? text(zh: "右键点对方的话可起名，改字请先看转写原文。", en: "Right-click a speaker’s words to name them. Open the original transcript to edit a line.")
-      : text(zh: "改字请先看转写原文。", en: "Open the original transcript to edit a line.")
+      ? text(zh: "右键点对方的话可起名。在「转写原文」里改字。", en: "Right-click a line to name the speaker. Edit words in Transcript.")
+      : text(zh: "在「转写原文」里改字。", en: "Edit words in Transcript.")
   }
   static var conversationLineCurrent: String { text(zh: "新的版本", en: "Current version") }
   static var conversationLineGoneCopied: String { text(zh: "这句已经不在了，你输入的文字已复制", en: "This line is gone. Your text was copied.") }
@@ -551,30 +551,25 @@ public extension L10n {
     return count(n, one: "Hidden %@ secret", other: "Hidden %@ secrets", zh: "隐去了 \(rawCount) 处密钥")
   }
 
-  static func callTokens(input: Int?, output: Int?) -> String {
-    let unknown = text(zh: "未知", en: "unknown")
-    let inputCount = input.map(number) ?? unknown
-    let outputCount = output.map(number) ?? unknown
-    let inputUnit = input == 1 ? "token" : "tokens"
-    let outputUnit = output == 1 ? "token" : "tokens"
-    return text(zh: "输入 \(inputCount) / 输出 \(outputCount) token",
-                en: "\(inputCount.capitalized) input \(inputUnit), \(outputCount) output \(outputUnit)")
+  static func callTokenCount(_ tokens: Int?) -> String {
+    guard let tokens else { return text(zh: "未知", en: "Unknown") }
+    return count(tokens, one: "%@ token", other: "%@ tokens", zh: "\(number(tokens)) token")
   }
 
-  static func callStates(provider: String, validation: String) -> String {
-    let returned: String
+  static func callResponse(_ provider: String) -> String {
     switch provider {
-    case "returned": returned = text(zh: "已返回", en: "returned")
-    case "sending": returned = text(zh: "等待中", en: "waiting")
-    default: returned = text(zh: "失败或未发送", en: "failed or unsent")
+    case "returned": text(zh: "已返回", en: "Received")
+    case "sending": text(zh: "等待中", en: "Waiting")
+    default: text(zh: "失败或未发送", en: "Failed or unsent")
     }
-    let result: String
+  }
+
+  static func callValidation(_ validation: String) -> String {
     switch validation {
-    case "passed": result = text(zh: "通过", en: "passed")
-    case "failed": result = text(zh: "未通过", en: "failed")
-    default: result = text(zh: "未记录", en: "unrecorded")
+    case "passed": text(zh: "通过", en: "Passed")
+    case "failed": text(zh: "未通过", en: "Failed")
+    default: text(zh: "未记录", en: "Not recorded")
     }
-    return text(zh: "返回：\(returned)　校验：\(result)", en: "Response \(returned), validation \(result)")
   }
 
   static func snapshotRedactions(_ n: Int) -> String {

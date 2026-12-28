@@ -18,7 +18,7 @@ struct DiagnosticSettingsRow: View {
   @State private var reporting = false
 
   var body: some View {
-    SettingsRow {
+    SettingsRow(icon: "wrench") {
       if store.remoteBackend?.frozen != true && store.remoteBackend?.recovering != true {
         Button(L10n.text(zh: "报告问题", en: "Report a problem")) { reporting = true }
       }

@@ -2,12 +2,11 @@ package top.jinso.tacit.audio
 
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.FutureTask
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.Semaphore
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** The rest of an utterance lives at the start of the next encrypted PCM file. */
 internal data class AudioContinuation(val clipId: String, val samples: Int) {
@@ -107,43 +106,140 @@ internal data class CaptureSession(
     fun separateCall() = copy(dailyId = UUID.randomUUID().toString())
 }
 
+/** A cached response must reuse its pinned receipt. Only LIVE retires the upgrade guard. */
+internal enum class AudioPoll { LIVE, LEGACY, CACHED }
+
+/** Whole clips are selected by their start. A live clip restarts at first receipt on the phone. */
+internal class AudioPurge(requested: Long, val receivedAt: Long, uncertain: Boolean = false) {
+    val verifyBefore = minOf(requested, receivedAt)
+    // An old direct delivery can precede even the send time of a cached mailbox request.
+    // Its first receipt is unknowable. Hold export and ACK, without granting erasure.
+    val before: Long? = verifyBefore.takeUnless { uncertain }
+}
+
+/** First sample at or after the exclusive end of a deletion. */
+internal fun samplesThrough(start: Long, until: Long, count: Int): Int = when {
+    until <= start -> 0
+    until >= start + AUDIO_CLIP_SECONDS * 1000L -> count
+    else -> minOf(count, ((until - start) * SAMPLE_RATE / 1000L).toInt())
+}
+
 /** Capture announces the successor before submitting its save to the processing worker. */
-internal class PendingAudioWrites(maxClips: Int = 12) {
+internal class PendingAudioWrites(private val maxClips: Int = 12) {
     private data class Capture(val run: String, val start: Long, val generation: Long)
     private val writes = HashMap<Capture, Long?>()
 
     private val saves = ConcurrentLinkedQueue<FutureTask<Unit>>()
     // Each reservation covers one active or queued block of up to 30 seconds (960,000 PCM bytes).
-    private val capacity = Semaphore(maxClips)
-    @Volatile private var deleted = emptyList<LongRange>()
+    private val reservations = HashMap<Reservation, Long>()
+    private data class Deletion(val from: Long, val before: Long, val resumeAt: Long)
+    @Volatile private var deleted = emptyList<Deletion>()
+    private var queuedDeletions = 0
+    private var deferredDrain: (() -> Unit)? = null
+
+    // Serial worker only. Do not copy or release a pending block while the result of
+    // clear-all is unknown. The existing reservations bound this queue as well.
+    private var checkClear: (() -> Unit)? = null
+    private val waitingForClear = ArrayDeque<() -> Unit>()
+
+    fun waitForClear(check: () -> Unit) { checkClear = check }
+
+    fun clearResolved() {
+        checkClear = null
+        while (waitingForClear.isNotEmpty()) waitingForClear.removeFirst().invoke()
+    }
+
+    /** Called on the serial worker. A synchronous probe may already have run [resume] on return. */
+    fun deferForClear(resume: () -> Unit): Boolean {
+        val check = checkClear ?: return false
+        waitingForClear.addLast(resume)
+        if (waitingForClear.size == 1) check()
+        return true
+    }
+
+    /** Call outcomes and pause notices depend on the same decision as their preceding PCM.
+     * Keep failures inside their own future so one bad notice cannot strand later recordings. */
+    fun afterSaves(worker: Executor, action: () -> Unit): CompletableFuture<Unit> =
+        CompletableFuture.supplyAsync(action) { task ->
+            worker.execute { if (!deferForClear(task::run)) task.run() }
+        }
 
     val hasPendingWrites get() = synchronized(this) { writes.isNotEmpty() }
-    val hasCapacity get() = capacity.availablePermits() > 0
+    val hasCapacity get() = synchronized(reservations) { reservations.size < maxClips }
+    val hasQueuedDeletion get() = synchronized(this) { queuedDeletions > 0 }
 
     inner class Reservation : AutoCloseable {
-        private val released = AtomicBoolean()
         override fun close() {
-            if (released.compareAndSet(false, true)) capacity.release()
+            synchronized(reservations) { reservations.remove(this) }
         }
     }
 
-    fun reserve(): Reservation? = if (capacity.tryAcquire()) Reservation() else null
-
-    /** Keep disjoint requests separate. A delayed save can still belong to an earlier deletion. */
-    @Synchronized fun forget(from: Long, until: Long) {
-        if (from >= until) return
-        val (overlap, others) = deleted.partition { it.first <= until && it.last >= from }
-        val start = minOf(from, overlap.minOfOrNull { it.first } ?: from)
-        val end = maxOf(until, overlap.maxOfOrNull { it.last } ?: until)
-        deleted = others + listOf(start..end)
+    fun reserve(start: Long = Long.MIN_VALUE): Reservation? = synchronized(reservations) {
+        if (reservations.size >= maxClips) null else Reservation().also { reservations[it] = start }
     }
 
-    fun isForgotten(start: Long, end: Long) = deleted.any { start < it.last && end > it.first }
+    /** A microphone or call may still own a block that is not in the file index yet. */
+    fun hasCaptureBefore(until: Long): Boolean =
+        synchronized(reservations) { reservations.values.any { it < until } } ||
+            synchronized(this) { writes.keys.any { it.start < until } }
+
+    fun forget(from: Long, until: Long) = remember(Deletion(from, until, until))
+
+    fun forgetBefore(purge: AudioPurge) {
+        purge.before?.let { remember(Deletion(Long.MIN_VALUE, it, purge.receivedAt)) }
+    }
+
+    @Synchronized private fun remember(cut: Deletion) {
+        // A replay must not move the recording boundary forward. Keep disjoint requests separate.
+        if (cut.from >= cut.before || deleted.any { it.from <= cut.from && it.before >= cut.before }) return
+        deleted = deleted.filterNot { it.from >= cut.from && it.resumeAt <= cut.before } + cut
+    }
+
+    private fun retainedStart(start: Long, end: Long): Long {
+        var kept = start
+        // A later request sees the same start as the journal after an earlier cut.
+        for (cut in deleted) if (kept < cut.before && end > cut.from) kept = cut.resumeAt
+        return kept
+    }
+
+    fun isForgotten(start: Long, end: Long) = retainedStart(start, end) > start
+
+    fun samplesToSkip(start: Long, count: Int): Int {
+        val end = start + (count * 1000L + SAMPLE_RATE - 1) / SAMPLE_RATE
+        return samplesThrough(start, retainedStart(start, end), count)
+    }
+
+    // A drain cannot save a crossing block early or hold the worker while these saves are fenced.
+    @Synchronized fun <T> queueDeletion(submit: (Long) -> CompletableFuture<T>): CompletableFuture<T> {
+        queuedDeletions++
+        return runAudioDeletion(onFinished = ::deletionFinished) {
+            submit(System.currentTimeMillis())
+        }
+    }
+
+    @Synchronized fun deferDrain(resume: () -> Unit): Boolean {
+        if (queuedDeletions == 0) return false
+        deferredDrain = resume
+        return true
+    }
+
+    private fun deletionFinished() {
+        val resume = synchronized(this) {
+            if (--queuedDeletions != 0) return
+            deferredDrain.also { deferredDrain = null }
+        }
+        // Enqueue behind captured blocks, even if the deletion failed or its caller stopped waiting.
+        resume?.invoke()
+    }
 
     // Both entry points run on the same serial worker. During a long drain we can save the PCM
     // early, but must retain the successor marker until its original turn: the in-flight drain
     // cannot see a new file in its snapshot. FutureTask drops the capture closure once run.
-    fun saveOne() { saves.poll()?.run() }
+    fun saveOne() {
+        if (checkClear != null) return
+        val next = synchronized(this) { if (queuedDeletions == 0) saves.poll() else null }
+        next?.run()
+    }
 
     /** The worker must own its copy until the save finishes, even across a normal stop/start. */
     fun enqueuePcm(worker: Executor, run: String, start: Long, pcm: ShortArray,
@@ -175,7 +271,7 @@ internal class PendingAudioWrites(maxClips: Int = 12) {
         val task = FutureTask(save)
         saves.add(task)
         try {
-            worker.execute {
+            afterSaves(worker) {
                 if (saves.remove(task)) task.run()
                 completed(run, start, generation)
                 afterWrite()

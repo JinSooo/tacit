@@ -5,6 +5,8 @@ import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -130,6 +132,381 @@ class DailyAudioJournalDeviceTest {
         assertEquals(listOf(AudioSaveGap(first.start - 500, first.start),
             AudioSaveGap(first.start + 2000, first.start + 2500)), next.saveGaps.pending)
         assertFalse(dir.pending(first).exists())
+    }
+
+    @Test fun aComputerPurgeLeavesANewJournalStartingAtReceiptWithoutLosingTheNextWords() = isolated { dir ->
+        val store = open(dir)
+        val queue = PendingAudioWrites()
+        val received = first.start + 1200
+        val cutoff = first.start + 850
+        val pcm = ShortArray(3 * SAMPLE_RATE) { (it % 197 + 1).toShort() }
+        store.dailyJournal.append(first, 0, pcm.copyOf(SAMPLE_RATE))
+        store.applyExplicitCleanup(cutoff, emptySet(), beforeErase = { queue.forgetBefore(AudioPurge(cutoff, received)) }) { it }
+        assertFalse(dir.pending(first).exists())
+        for (offset in SAMPLE_RATE until pcm.size step SAMPLE_RATE) {
+            val end = offset + SAMPLE_RATE
+            store.dailyJournal.appendRetained(first, offset, pcm.copyOfRange(offset, end), queue.samplesToSkip(first.start, end))
+        }
+        store.applyExplicitCleanup(cutoff, emptySet(), beforeErase = { queue.forgetBefore(AudioPurge(cutoff, received + 9000)) }) { it }
+        val reopened = open(dir)
+        assertTrue(reopened.resume())
+        val clip = reopened.clips().single()
+        assertEquals(received, clip.getLong("start"))
+        val skip = SAMPLE_RATE * 12 / 10
+        assertEquals(skip, clip.getInt("cutFirst"))
+        assertArrayEquals(FloatArray(pcm.size - skip) { pcm[it + skip] / 32768f }, reopened.pcm(first.id), 0f)
+    }
+
+    @Test fun deletionWhileTheBlockGrowsKeepsOnlyTheNewSuffixThroughTwoRestarts() {
+        // The worker may get the deletion before, during or after the corresponding checkpoint.
+        for (checked in listOf(0, SAMPLE_RATE, 2 * SAMPLE_RATE)) isolated { dir ->
+            val store = open(dir)
+            val block = first.copy(captureStamp = "fixture")
+            val source = ShortArray(3 * SAMPLE_RATE) { (it % 193 + 17).toShort() }
+            val until = first.start + 1213
+            val skip = 1213 * SAMPLE_RATE / 1000
+            if (checked > 0) store.dailyJournal.append(block, 0, source.copyOf(checked))
+            val writes = PendingAudioWrites()
+            assertTrue(store.deleteBetween(first.start - 900_000, until) { writes.forget(first.start - 900_000, until) })
+            for (offset in checked until source.size step SAMPLE_RATE) {
+                val part = source.copyOfRange(offset, offset + SAMPLE_RATE)
+                store.dailyJournal.appendRetained(block, offset, part, writes.samplesToSkip(first.start, offset + part.size))
+            }
+            repeat(2) {
+                val reopened = open(dir)
+                assertTrue(reopened.resume())
+                val clip = reopened.clips().single()
+                assertEquals(first.id, clip.audioClipId())
+                assertEquals(until, clip.getLong("start"))
+                assertEquals(skip, clip.getInt("cutFirst"))
+                assertEquals(first.run, clip.getString("captureRun"))
+                assertEquals(first.session, clip.getString("dailySession"))
+                assertEquals("fixture", clip.getString(CAPTURE_DURING_ERASURE))
+                assertArrayEquals(FloatArray(source.size - skip) { source[it + skip] / 32768f }, reopened.pcm(first.id), 0f)
+                assertFalse(dir.pending(first).exists())
+            }
+        }
+    }
+
+    @Test fun aFailedTrimDoesNotBreakLaterAppendsOrRetryAcrossRestarts() = isolated { dir ->
+        val store = open(dir)
+        val writes = PendingAudioWrites()
+        val samples = ShortArray(5 * SAMPLE_RATE) { (1 + it % 30011).toShort() }
+        fun append(i: Int) {
+            val from = i * SAMPLE_RATE
+            val end = from + SAMPLE_RATE
+            store.dailyJournal.appendRetained(first, from, samples.copyOfRange(from, end),
+                writes.samplesToSkip(first.start, end))
+        }
+        fun cut(milliseconds: Int) = store.deleteBetween(first.start - 900_000, first.start + milliseconds) {
+            writes.forget(first.start - 900_000, first.start + milliseconds)
+        }
+        append(0)
+        append(1)
+        // Fail the actual rename/write path, leaving the two original seconds on disk.
+        check(File(dir.pending(first).path + ".new").mkdir())
+        assertThrows(IOException::class.java) { cut(1000) }
+        append(2)
+        append(3)
+        assertTrue(cut(3500))
+        append(4)
+        val skip = SAMPLE_RATE * 7 / 2
+        repeat(2) {
+            val next = open(dir)
+            assertTrue(next.resume())
+            assertEquals(first.start + 3500, next.clips().single().getLong("start"))
+            assertArrayEquals(FloatArray(samples.size - skip) { samples[it + skip] / 32768f }, next.pcm(first.id), 0f)
+        }
+    }
+
+    @Test fun aStopAfterAFailedCutKeepsTheSameSampleOriginEvenWhenTheIndexWriteFails() = isolated { dir ->
+        val store = failingIndex(dir)
+        val writes = PendingAudioWrites()
+        val samples = ShortArray(5 * SAMPLE_RATE) { (1 + it % 30011).toShort() }
+        fun append(i: Int) {
+            val offset = i * SAMPLE_RATE
+            val end = offset + SAMPLE_RATE
+            store.dailyJournal.appendRetained(first, offset, samples.copyOfRange(offset, end),
+                writes.samplesToSkip(first.start, end))
+        }
+        append(0)
+        append(1)
+        val from = first.start - 900_000
+        val until = first.start + 1000
+        check(File(dir.pending(first).path + ".new").mkdir())
+        assertThrows(IOException::class.java) { store.deleteBetween(from, until) { writes.forget(from, until) } }
+        append(2)
+        append(3)
+        val skip = writes.samplesToSkip(first.start, samples.size)
+        assertEquals(SAMPLE_RATE, skip)
+        val retained = samples.copyOfRange(skip, samples.size)
+        assertThrows(IOException::class.java) {
+            store.add(retained, until, first.scope, first.run, id = first.id,
+                firstFrame = first.firstFrame + skip, dailySession = first.session)
+        }
+        assertTrue(dir.resolve("${first.id}.pcm.enc").isFile)
+        repeat(2) {
+            val reopened = open(dir)
+            assertTrue(reopened.resume())
+            val clip = reopened.clips().single()
+            assertEquals(until, clip.getLong("start"))
+            assertEquals(first.firstFrame + skip, clip.getLong("cutFirst"))
+            assertArrayEquals(FloatArray(retained.size) { retained[it] / 32768f }, reopened.pcm(first.id), 0f)
+        }
+    }
+
+    @Test fun aBlockedTrimCannotLoseTheNewRecordingAtStopOrOnRestart() {
+        for (indexFails in listOf(false, true)) isolated { dir ->
+            val store = if (indexFails) failingIndex(dir) else open(dir)
+            val writes = PendingAudioWrites()
+            val source = ShortArray(3 * SAMPLE_RATE) { (it % 30103 + 1).toShort() }
+            val draft = DailyAudioWrites { it.run() }.Draft(first)
+            fun checkpoint(count: Int) = draft.protect(source, count) { offset, part ->
+                store.dailyJournal.appendRetained(first, offset, part, writes.samplesToSkip(first.start, count))
+            }
+            checkpoint(SAMPLE_RATE)
+            val journal = dir.pending(first)
+            fun obstruct(suffix: String) = File(journal.path + suffix).also { check(it.mkdir()) }
+                .resolve("hold").also { it.writeText("fixture") }
+            val trim = obstruct(".new")
+            val until = first.start + 1500
+            assertThrows(IllegalStateException::class.java) {
+                store.deleteBetween(first.start - 900_000, until) { writes.forget(first.start - 900_000, until) }
+            }
+            checkpoint(2 * SAMPLE_RATE)
+            checkpoint(3 * SAMPLE_RATE)
+            val skip = writes.samplesToSkip(first.start, source.size)
+            val retained = source.copyOfRange(skip, source.size)
+            // In one case no journal replacement can succeed. In the other the SQL insert fails.
+            val stop = if (indexFails) null else obstruct(".stop")
+            fun save() = store.add(retained, until, first.scope, first.run, id = first.id,
+                firstFrame = first.firstFrame + skip, dailySession = first.session)
+            if (indexFails) assertThrows(IOException::class.java) { save() } else save()
+            assertTrue(dir.resolve("${first.id}.pcm.enc").isFile)
+            assertThrows(IllegalStateException::class.java) { store.dailyJournal.remove(first.id) }
+            store.indexDbOrNull()!!.close()
+            val offline = open(dir)
+            assertTrue(offline.resume())
+            assertTrue(offline.dailyJournal.cleanupPending && journal.isFile)
+            assertEquals(until, offline.clips().single().getLong("start"))
+            assertArrayEquals(FloatArray(retained.size) { retained[it] / 32768f }, offline.pcm(first.id), 0f)
+            listOfNotNull(trim, stop).forEach { check(it.delete() && it.parentFile!!.delete()) }
+            offline.dailyJournal.retryCleanup()
+            assertFalse(offline.dailyJournal.cleanupPending || journal.exists())
+            offline.indexDbOrNull()!!.close()
+            repeat(2) {
+                val reopened = open(dir)
+                assertTrue(reopened.resume())
+                val clip = reopened.clips().single()
+                assertEquals(until, clip.getLong("start"))
+                assertEquals(first.firstFrame + skip, clip.getLong("cutFirst"))
+                assertArrayEquals(FloatArray(retained.size) { retained[it] / 32768f }, reopened.pcm(first.id), 0f)
+                assertFalse(journal.exists())
+                reopened.indexDbOrNull()!!.close()
+            }
+        }
+    }
+
+    @Test fun aLostSqlCipherReplyDoesNotDecideWhetherToDiscardQueuedAudio() {
+        for (committed in listOf(false, true)) isolated { dir ->
+            var offline = false
+            val store = EncryptedAudioStore(dir, ::openAudioKeystoreKey, openIndex = { file, key, _ ->
+                val db = SqlCipherAudioIndex.shared(file, key)
+                object : AudioIndexDb by db {
+                    override fun write(change: AudioIndexChange) {
+                        if (!change.clearClips || committed) db.write(change)
+                        if (change.clearClips) {
+                            offline = true
+                            throw IOException("lost commit acknowledgement")
+                        }
+                    }
+                    override fun state(key: String) = if (offline) throw IOException("read failed") else db.state(key)
+                    override fun read() = if (offline) throw IOException("reload failed") else db.read()
+                }
+            })
+            val old = store.add(seconds(1, 7), first.start)
+            val queue = PendingAudioWrites(1)
+            val owner = CaptureSession(5)
+            lateinit var pending: Runnable
+            queue.enqueuePcm({ pending = it }, first.run, first.start, seconds(1, 45), owner, { owner.next() }, {},
+                checkNotNull(queue.reserve())) { samples ->
+                if (store.acceptsCapture(owner.generation)) store.add(samples, first.start, id = first.id)
+            }
+            assertThrows(IOException::class.java) { store.clear(owner.generation) { fail("still unknown") } }
+            assertTrue(store.clearOutcomeUnknown)
+            var attempts = 0
+            queue.waitForClear {
+                attempts++
+                assertThrows(IOException::class.java) { store.resolveClearOutcome() }
+            }
+            pending.run()
+            assertEquals(1, attempts)
+            assertTrue(queue.hasPendingWrites)
+            assertFalse(queue.hasCapacity)
+            assertTrue(store.acceptsCapture(owner.next().generation))
+            store.dailyJournal.append(second, 0, seconds(1, 81))
+            offline = false
+            store.retryClear()
+            queue.clearResolved()
+            assertFalse(queue.hasPendingWrites)
+            assertTrue(queue.hasCapacity)
+            assertTrue(store.acceptsCapture(owner.next().generation))
+            val fresh = store.add(seconds(1, 79), second.start)
+            store.indexDbOrNull()!!.close()
+            val next = open(dir)
+            assertTrue(next.resume())
+            assertArrayEquals(FloatArray(SAMPLE_RATE) { 81 / 32768f }, next.pcm(second.id), 0f)
+            assertEquals(!committed, next.hasStoredPcm(old))
+            assertEquals(!committed, next.hasStoredPcm(first.id))
+            if (!committed) assertArrayEquals(FloatArray(SAMPLE_RATE) { 45 / 32768f }, next.pcm(first.id), 0f)
+            assertArrayEquals(FloatArray(SAMPLE_RATE) { 79 / 32768f }, next.pcm(fresh), 0f)
+        }
+    }
+
+    @Test fun deletingASentenceWaitsForTheTailJournalEvenAfterLosingBothPcmFiles() = isolated { dir ->
+        val store = open(dir)
+        store.add(seconds(30, 82), first.start, captureRun = first.run, id = first.id)
+        store.add(seconds(1, 23), second.start, captureRun = first.run, id = second.id)
+        val row = JSONObject().put("start", 29 * SAMPLE_RATE).put("length", SAMPLE_RATE)
+            .put("nextAudio", AudioContinuation(second.id, SAMPLE_RATE).json()).put("text", "纸船")
+        store.addTranscript(JSONObject().put("recordId", "record").put("clipId", first.id)
+            .put("conversationId", "scene").put("start", second.start - 1000).put("end", second.start + 1000)
+            .put("utterances", JSONArray().put(row)))
+        store.save()
+        store.dailyJournal.append(second, 0, seconds(1, 23))
+        val journal = dir.pending(second)
+        val hold = File(journal.path + ".new").also { check(it.mkdir()) }.resolve("hold").also { it.writeText("fixture") }
+        assertThrows(IllegalStateException::class.java) { store.clear() }
+        // Simulate a prior version having unlinked the PCM first.
+        for (id in listOf(first.id, second.id)) check(dir.resolve("$id.pcm.enc").delete())
+        store.indexDbOrNull()!!.close()
+        val next = open(dir)
+        assertThrows(IllegalStateException::class.java) { next.deleteRecord("record") }
+        assertTrue(journal.isFile && next.transcript("record") != null)
+        check(hold.delete())
+        next.deleteRecord("record")
+        assertFalse(journal.exists())
+        assertNull(next.transcript("record"))
+        assertTrue(next.clearPending)
+        next.retryClear()
+        assertFalse(next.clearPending)
+    }
+
+    @Test fun retryAfterALastClipCheckpointFailureNeverDeletesLaterPcm() = isolated { dir ->
+        val interrupted = EncryptedAudioStore(dir, ::openAudioKeystoreKey, openIndex = { file, key, building ->
+            val db = if (building) SqlCipherAudioIndex.open(file, key, rollbackJournal = true)
+                else SqlCipherAudioIndex.shared(file, key)
+            object : AudioIndexDb by db {
+                override fun checkpoint() = if (building) db.checkpoint() else false
+            }
+        })
+        val old = interrupted.add(seconds(1, 91), first.start)
+        val row = JSONObject().put("start", 0).put("length", SAMPLE_RATE).put("speaker", "v")
+        val clip = interrupted.clip(old)!!.put("conversation", "sample").put("analyzed", true)
+            .put("utterances", JSONArray().put(row))
+        interrupted.addConversation(JSONObject().put("id", "sample"))
+        interrupted.save(clip)
+        assertThrows(IllegalStateException::class.java) {
+            interrupted.deleteConversationAudio("sample", setOf(old))
+        }
+        assertTrue(interrupted.conversationDeletePending && interrupted.clips().isEmpty())
+        assertFalse(interrupted.hasStoredPcm(old))
+        interrupted.indexDbOrNull()!!.close()
+        val reopened = open(dir)
+        val fresh = reopened.add(seconds(1, 59), first.start - 3000)
+        assertTrue(reopened.conversationDeletePending)
+        repeat(2) { reopened.retryClear() }
+        reopened.indexDbOrNull()!!.close()
+        val done = open(dir)
+        assertFalse(done.conversationDeletePending || done.clearPending)
+        assertEquals(fresh, done.clips().single().audioClipId())
+        assertArrayEquals(FloatArray(SAMPLE_RATE) { 59 / 32768f }, done.pcm(fresh), 0f)
+    }
+
+    @Test fun aClearInterruptedAfterTheSqlCipherCommitKeepsOnlySubsequentCaptures() = isolated { dir ->
+        val interrupted = EncryptedAudioStore(dir, ::openAudioKeystoreKey, openIndex = { file, key, _ ->
+            val db = SqlCipherAudioIndex.shared(file, key)
+            object : AudioIndexDb by db {
+                override fun write(change: AudioIndexChange) {
+                    db.write(change)
+                    if (change.clearClips) throw IOException("interrupted after commit")
+                }
+            }
+        })
+        val old = interrupted.add(seconds(1, 91), first.start)
+        interrupted.dailyJournal.append(first, 0, seconds(1, 17))
+        interrupted.saveGaps.failed(first.start - 5000, first.start - 2000)
+        val gapFile = File(dir, "save-gaps.enc")
+        val oldGapFile = gapFile.readBytes()
+        assertThrows(IOException::class.java) { interrupted.clear() }
+        assertTrue(interrupted.saveGaps.pending.isEmpty())
+        assertTrue(dir.pending(first).exists())
+        assertTrue(interrupted.hasStoredPcm(old))
+        interrupted.indexDbOrNull()!!.close()
+        val reopened = open(dir)
+        reopened.saveGaps.load()
+        assertTrue(reopened.saveGaps.pending.isEmpty())
+        assertTrue(reopened.resume(0))
+        assertTrue(reopened.clips().isEmpty())
+        assertTrue(reopened.clearPending)
+        val later = AudioSaveGap(first.start - 6000, first.start - 3000)
+        reopened.saveGaps.failed(later.start, later.end)
+        val newGapFile = gapFile.readBytes()
+        File(gapFile.path + ".bak").writeBytes(oldGapFile)
+        reopened.dailyJournal.append(second, 0, seconds(2, 78))
+        val fresh = reopened.add(seconds(1, 36), first.start - 1000)
+        reopened.retryClear()
+        reopened.indexDbOrNull()!!.close()
+        val next = open(dir)
+        assertFalse(next.clearPending)
+        next.saveGaps.load()
+        assertEquals(listOf(later), next.saveGaps.pending)
+        assertArrayEquals(newGapFile, gapFile.readBytes())
+        assertTrue(next.resume(0))
+        assertFalse(next.hasStoredPcm(old))
+        assertFalse(next.hasStoredPcm(first.id))
+        assertEquals(setOf(second.id, fresh), next.clips().map { it.audioClipId() }.toSet())
+        assertArrayEquals(FloatArray(2 * SAMPLE_RATE) { 78 / 32768f }, next.pcm(second.id), 0f)
+        assertArrayEquals(FloatArray(SAMPLE_RATE) { 36 / 32768f }, next.pcm(fresh), 0f)
+    }
+
+    @Test fun recentDeletionRetainsTheLongerStopFileSuffixAfterAnInterruptedIndexCommit() = isolated { dir ->
+        val store = failingIndex(dir)
+        val data = seconds(1, 7) + seconds(2, 81)
+        store.dailyJournal.append(first, 0, seconds(1, 7))
+        assertThrows(IOException::class.java) { store.add(data, first.start, id = first.id) }
+        val until = first.start + 1500
+        assertTrue(store.deleteBetween(first.start - 900_000, until))
+        assertFalse(dir.resolve("${first.id}.pcm.enc").exists())
+        repeat(2) {
+            val reopened = open(dir)
+            assertTrue(reopened.resume())
+            assertEquals(until, reopened.clips().single().getLong("start"))
+            assertArrayEquals(FloatArray(SAMPLE_RATE * 3 / 2) { 81 / 32768f }, reopened.pcm(first.id), 0f)
+        }
+    }
+
+    @Test fun interruptedStopFileRemovalNeverPairsNewTimesWithOldSpeech() {
+        for (unlinked in listOf(false, true)) isolated { dir ->
+            val store = failingIndex(dir)
+            val pcm = seconds(1, 3) + seconds(2, 91)
+            store.dailyJournal.append(first, 0, seconds(1, 3))
+            assertThrows(IOException::class.java) { store.add(pcm, first.start, id = first.id) }
+            assertThrows(IOException::class.java) {
+                store.dailyJournal.keepSuffix(first.id, SAMPLE_RATE, pcm) {
+                    if (unlinked) store.removeAtomic(dir.resolve("${first.id}.pcm.enc"))
+                    throw IOException("Interrupted before rebasing the timestamp")
+                }
+            }
+            val retry = open(dir)
+            // This deletion didn't finish. The two files must still agree about sample zero.
+            assertTrue(retry.resume())
+            assertEquals(first.start, retry.clips().single().getLong("start"))
+            assertArrayEquals(FloatArray(pcm.size) { pcm[it] / 32768f }, retry.pcm(first.id), 0f)
+            assertTrue(retry.deleteBetween(first.start - 900_000, first.start + 1000))
+            assertArrayEquals(FloatArray(pcm.size) { if (it < SAMPLE_RATE) 0f else 91 / 32768f },
+                open(dir).pcm(first.id), 0f)
+        }
     }
 
     @Test fun deletionAfterAnIndexFailureErasesBothFilesEvenIfOnlyTheLastSampleOverlaps() = isolated { dir ->

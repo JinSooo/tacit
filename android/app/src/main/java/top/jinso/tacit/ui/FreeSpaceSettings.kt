@@ -30,7 +30,8 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var refresh by remember { mutableIntStateOf(0) }
-    var confirm by remember { mutableStateOf<PublishedAudioPreview?>(null) }
+    val cleanup by audio.cleanupProblem.collectAsState()
+    var confirm by remember(cleanup) { mutableStateOf<PublishedAudioPreview?>(null) }
     val preparing by audio.modelPreparation.collectAsState()
     val model by produceState<Result<PreciseModelPreview?>?>(null, audio, resumed, refresh, preparing.busy) {
         value = storageRead { withContext(Dispatchers.IO) { audio.preciseModelPreview() } }
@@ -76,10 +77,9 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
     // Only what can actually be cleared gets a row; with nothing to clear, one line says so.
     val showCache = cache == null || cache?.isFailure == true || cacheUsage?.canClear == true
     val showModel = !preparing.busy && (model?.isFailure == true || precise != null)
-    val showAudio = recordings == null || recordings?.isFailure == true || (audioPreview?.bytes ?: 0L) > 0L
+    val showAudio = cleanup != null || recordings == null || recordings?.isFailure == true || (audioPreview?.bytes ?: 0L) > 0L
     if (!showCache && !showAudio && !showModel && model != null) {
-        Text(strings.text(R.string.nothing_to_free), Modifier.padding(horizontal = GroupTextInset),
-            color = tacitColors.muted, style = readingTextStyle)
+        SettingsEmpty(PhIcons.Broom, strings.text(R.string.nothing_to_free))
         return
     }
     GroupCard {
@@ -102,7 +102,9 @@ internal fun FreeSpaceSettings(app: TacitApp, resumed: Int, notify: (String) -> 
             reclaim { withContext(Dispatchers.IO) { audio.releasePreciseModel(shown).get() } }
         }
         if ((showCache || showModel) && showAudio) GroupDivider()
-        if (showAudio) SettingsRow(strings.text(R.string.transcribed_recordings), status = strings.text(R.string.audio_cleanup_hint),
+        if (cleanup != null) {
+            SettingsRow(strings.text(R.string.transcribed_recordings), status = strings.text(R.string.audio_cleanup_wait))
+        } else if (showAudio) SettingsRow(strings.text(R.string.transcribed_recordings), status = strings.text(R.string.audio_cleanup_hint),
             value = audioPreview?.bytes?.let(::size)) {
             if (recordings?.isFailure == true) TextAction(strings.text(R.string.retry), {
                 app.recentOperations.record(DiagnosticButton.RETRY)

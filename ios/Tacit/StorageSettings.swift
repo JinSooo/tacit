@@ -7,12 +7,20 @@ struct StorageSettingsSections: View {
 
   var body: some View {
     Section(words("归档与备份", "Archives and backups")) {
-      NavigationLink(words("本机文字归档", "Local text archive")) { StorageLocalSettings(encrypted: false) }
-      NavigationLink(words("本机加密备份", "Local encrypted backup")) { StorageLocalSettings(encrypted: true) }
-      NavigationLink(words("云备份", "Cloud backup")) { StorageCloudSettings() }
+      NavigationLink { StorageLocalSettings(encrypted: false) } label: {
+        PreferenceLabel(words("本机文字归档", "Local text archive"), "doc.text")
+      }
+      NavigationLink { StorageLocalSettings(encrypted: true) } label: {
+        PreferenceLabel(words("本机加密备份", "Local encrypted backup"), "lock.doc")
+      }
+      NavigationLink { StorageCloudSettings() } label: {
+        PreferenceLabel(words("云备份", "Cloud backup"), "icloud")
+      }
     }.disabled(!phone.ready)
     Section {
-      NavigationLink(words("清理空间", "Free up space")) { StorageCleanupSettings() }
+      NavigationLink { StorageCleanupSettings() } label: {
+        PreferenceLabel(words("清理空间", "Free up space"), "internaldrive")
+      }
     }.disabled(!phone.ready)
   }
 }
@@ -45,17 +53,30 @@ private func storageMessage(_ error: Error) -> String? {
 
 private func storageBytes(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
 
-private func storageCapacity(_ preview: StorageLocalPreview) -> String {
-  let limit = "\(StorageArchive.contentLimit / 1_048_576) MiB"
-  let counts = words("\(preview.lines) 条文字、\(preview.clips) 段原声", "\(preview.lines) text entries and \(preview.clips) audio clips")
-  guard let bytes = preview.contentBytes else {
-    return words("\(counts)合计超过单个文件的 \(limit) 上限，将分块保存在加密备份文件夹里。",
-                 "The \(counts) exceed the \(limit) single-file limit. Tacit will save an encrypted backup folder in chunks.")
+private struct StorageCapacity: View {
+  let preview: StorageLocalPreview
+
+  var body: some View {
+    let limit = "\(StorageArchive.contentLimit / 1_048_576) MiB"
+    if preview.lines == 0 {
+      PreferenceNote(words("还没有可备份的记录。", "No records are ready for backup."))
+    } else {
+      VStack(alignment: .leading, spacing: 12) {
+        LabeledContent(words("文字记录", "Text records"), value: preview.lines.formatted())
+        LabeledContent(words("原声片段", "Audio clips"), value: preview.clips.formatted())
+        if let bytes = preview.contentBytes {
+          let amount = bytes < 104_858 ? words("不到 0.1", "Under 0.1") :
+            (Double(bytes) / 1_048_576).formatted(.number.precision(.fractionLength(1)))
+          LabeledContent(words("合计", "Total"), value: "\(amount) MiB")
+          PreferenceNote(words("单个备份文件上限为 \(limit)。", "Single-file limit of \(limit)."))
+        } else {
+          PreferenceNote(words("超过单个文件的 \(limit) 上限，将分块保存在加密备份文件夹里。",
+                               "Above the \(limit) single-file limit. Tacit will save an encrypted backup folder in chunks."))
+        }
+      }
+      .monospacedDigit().padding(.vertical, 6)
+    }
   }
-  if preview.lines == 0 { return words("还没有可备份的记录。", "No records are ready for backup.") }
-  let amount = bytes < 104_858 ? words("不到 0.1", "under 0.1") :
-    (Double(bytes) / 1_048_576).formatted(.number.precision(.fractionLength(1)))
-  return words("\(counts)，\(amount) MiB，上限 \(limit)。", "\(counts), \(amount) MiB of \(limit).")
 }
 
 private func storageResult(_ result: StorageImportResult) -> String {
@@ -135,7 +156,7 @@ private struct StorageLocalSettings: View {
     Form {
       if encrypted {
         Section {
-          SecureField(words("恢复密钥", "Recovery key"), text: $secret)
+          PreferenceInput(words("恢复密钥", "Recovery key"), text: $secret, secure: true)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
           if secret.isEmpty {
             Button(words("生成恢复密钥", "Generate recovery key")) { secret = StorageRecoveryKey().text }
@@ -146,7 +167,7 @@ private struct StorageLocalSettings: View {
             }
           }
         } footer: {
-          SwiftUI.Text(words("请将恢复密钥与备份分开保存。", "Keep the recovery key separate from the backup."))
+          PreferenceNote(words("请分开保管密钥和备份。恢复时需要同一把密钥。", "Keep this key separate from the backup. You’ll need it to restore your data."))
         }
       }
       Section {
@@ -155,7 +176,7 @@ private struct StorageLocalSettings: View {
         }
         if encrypted {
           if let capacity {
-            SwiftUI.Text(storageCapacity(capacity)).font(.subheadline)
+            StorageCapacity(preview: capacity)
           } else if let capacityError {
             SwiftUI.Text(capacityError).font(.subheadline)
           } else {
@@ -180,10 +201,10 @@ private struct StorageLocalSettings: View {
 
       } footer: {
         if encrypted {
-          SwiftUI.Text(words("包含转写原文和修正、微信导入文字、私密记录和符合备份条件的原声。还原原声沿用本机保留期限。",
+          PreferenceNote(words("包含转写原文、修正、导入的微信文字、私密记录和可备份的原声。恢复后仍按本机设置保留原声。",
                              "Includes original and corrected transcripts, imported WeChat text, private records and eligible recordings. Restored audio follows this iPhone’s retention setting."))
         } else {
-          SwiftUI.Text(words("导出可按天阅读的明文 ZIP，含转写、修正和微信导入文字。可导入 Android 的手机文字归档。", "The unencrypted ZIP contains daily Markdown, transcripts, corrections and imported WeChat text. Android phone archives can also be imported."))
+          PreferenceNote(words("导出的 ZIP 未加密。转写、修正和导入的微信文字按天存放。也可导入 Android 手机的文字归档。", "The unencrypted ZIP contains daily Markdown, transcripts, corrections and imported WeChat text. Android phone archives can also be imported."))
         }
       }
       if busy { ProgressView() }
@@ -372,7 +393,7 @@ private struct StorageCleanupSettings: View {
           SwiftUI.Text(words("没有可以清理的录音。", "No recordings are eligible for cleanup."))
         }
       } footer: {
-        SwiftUI.Text(words("保留转写文字和仍需处理的录音。", "Retains transcripts and audio that still needs processing."))
+        PreferenceNote(words("保留转写文字和仍需处理的录音。", "Retains transcripts and audio that still needs processing."))
       }
       if let status { SwiftUI.Text(status).foregroundStyle(Paper.muted) }
     }
@@ -435,21 +456,21 @@ private struct StorageAccountFields: View {
       address = ""; user = ""; password = ""; bucket = ""; region = ""
     }
     if preset != .b2 {
-      TextField(preset == .r2 ? words("账户 ID", "Account ID") :
+      PreferenceInput(preset == .r2 ? words("账户 ID", "Account ID") :
                   preset == .jianguoyun ? words("目录（可选）", "Folder (optional)") : words("HTTPS 地址", "HTTPS address"),
                 text: $address)
         .keyboardType(preset == .r2 || preset == .jianguoyun ? .default : .URL)
         .textInputAutocapitalization(.never).autocorrectionDisabled()
     }
     if preset.provider == .s3 {
-      TextField(words("存储桶", "Bucket"), text: $bucket).textInputAutocapitalization(.never).autocorrectionDisabled()
+      PreferenceInput(words("存储桶", "Bucket"), text: $bucket).textInputAutocapitalization(.never).autocorrectionDisabled()
       if preset != .r2 {
-        TextField(words("区域", "Region"), text: $region).textInputAutocapitalization(.never).autocorrectionDisabled()
+        PreferenceInput(words("区域", "Region"), text: $region).textInputAutocapitalization(.never).autocorrectionDisabled()
       }
     }
-    TextField(preset.provider == .s3 ? words("访问密钥 ID", "Access key ID") : words("账号", "Username"), text: $user)
+    PreferenceInput(preset.provider == .s3 ? words("访问密钥 ID", "Access key ID") : words("账号", "Username"), text: $user)
       .textInputAutocapitalization(.never).autocorrectionDisabled()
-    SecureField(preset.provider == .s3 ? words("访问密钥", "Secret access key") : words("应用密码", "App password"), text: $password)
+    PreferenceInput(preset.provider == .s3 ? words("访问密钥", "Secret access key") : words("应用密码", "App password"), text: $password, secure: true)
       .textInputAutocapitalization(.never).autocorrectionDisabled()
   }
 }
@@ -520,7 +541,7 @@ private struct StorageCloudSettings: View {
               }
             }
           }
-          TextField(words("保留最近几份", "Backups to keep"), text: $keep).keyboardType(.numberPad)
+          PreferenceInput(words("保留最近几份", "Backups to keep"), text: $keep).keyboardType(.numberPad)
         }
         Section {
           Button(words("停用云备份…", "Turn off cloud backup…"), role: .destructive) { confirmStop = true }
@@ -531,13 +552,13 @@ private struct StorageCloudSettings: View {
           StorageAccountFields(preset: $preset, address: $address, user: $user, password: $password,
                                bucket: $bucket, region: $region)
           if restoreMode {
-            SecureField(words("恢复密钥", "Recovery key"), text: $recovery)
+            PreferenceInput(words("恢复密钥", "Recovery key"), text: $recovery, secure: true)
               .textInputAutocapitalization(.never).autocorrectionDisabled()
           }
         } footer: {
           if !restoreMode {
-            SwiftUI.Text(words("请先建好 WebDAV 目录或 S3 存储桶。距上次成功满 24 小时后，再打开应用时自动备份。存储服务可能收费。",
-                               "Create the WebDAV folder or S3 bucket first. Tacit backs up on the next foreground visit at least 24 hours after a successful backup. Provider charges may apply."))
+            PreferenceNote(words("先创建 WebDAV 目录或 S3 存储桶。距上次成功备份满 24 小时后，下次打开 Tacit 时会自动备份。存储服务可能收费。",
+                                 "Create a WebDAV folder or S3 bucket first. Tacit backs up when you reopen it at least 24 hours after the last successful backup. Storage charges may apply."))
           }
         }
         if restoreMode {

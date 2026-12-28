@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>下载 Tacit</title>
-  <meta name="description" content="在 Apple 芯片 Mac 或 Android 手机上安装 Tacit。应用免费开源。">
-  <meta name="theme-color" content="#faf7f0" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="下载 Mac、Android 或 Windows 版 Tacit，查看系统要求、首次打开和升级说明。免费开源，无需注册。">
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0b0d" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="下载 Tacit">
-  <meta property="og:description" content="在 Apple 芯片 Mac 或 Android 手机上安装 Tacit。应用免费开源。">
+  <meta property="og:description" content="下载 Mac、Android 或 Windows 版 Tacit，查看系统要求、首次打开和升级说明。免费开源，无需注册。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tacit.jinso.top/zh/download/">
   <meta property="og:locale" content="zh_CN">
@@ -34,21 +34,28 @@
   <main id="top" class="download-page">
     <header class="wrap download-header" id="download-hero">
       <h1 class="display" id="download-page-title">下载 Tacit</h1>
-      <p class="lead">免费开源，无需注册。安卓手机和 Apple 芯片 Mac 都可以单独使用。</p>
-      <p class="caption">暂不支持 iPhone、iPad 和 Intel Mac。</p>
-      <canvas class="wave" aria-hidden="true"></canvas>
+      <p class="lead">免费开源，无需注册。<span>手机和电脑都能独立使用。</span></p>
+      <p class="caption">iPhone 版尚未开放下载。<span>暂不支持 iPad 和 Intel Mac。</span></p>
+      <a class="link more-platforms" href="#other-downloads">Windows 与自建服务端 <span aria-hidden="true">↓</span></a>
+      <div class="download-art" aria-hidden="true">
+        <canvas class="wave"></canvas>
+        <picture>
+          <source media="not all" data-dark-screenshot srcset="assets/mark-dark.svg">
+          <img src="assets/mark.svg" alt="" width="160" height="160">
+        </picture>
+      </div>
     </header>
 
     <section class="wrap download-platforms" id="download-platforms" aria-label="下载 Mac 或 Android 版">
       <article class="download-card" id="download-mac">
-        <h2 class="heading">Mac</h2>
+        <h2 class="heading"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>Mac</h2>
         <p class="caption num">Apple 芯片 · macOS 14 或更高版本</p>
         <div class="download-actions">
-          <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>下载 Tacit-{{MAC_VERSION}}.dmg</a>
+          <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>下载 Tacit-{{MAC_VERSION}}.dmg</a>
           {{MAC_MIRROR_LINK}}
         </div>
-        <p class="prose">打开 DMG，把 Tacit 拖进「应用程序」。启动后点<strong>开始记录</strong>。</p>
-        <p class="prose">首次开启录音时，Tacit 会下载约 280 MB 的基础语音模型，用于本机转写。</p>
+        <p class="prose">打开 DMG，把 Tacit 拖进「应用程序」。第一次打开时，点「开始记录」。</p>
+        <p class="prose">第一次开启录音时，Tacit 会下载约 280 MB 的语音模型，在这台 Mac 上转写。</p>
         <p class="prose" id="download-open">Mac 版使用自签名证书。首次打开如被拦截，请在「系统设置 › 隐私与安全性」中点「仍要打开」。</p>
         <ul class="download-links" role="list">
           <li><a class="link" href="../docs/trial-guide/">Mac 安装与首次打开</a></li>
@@ -57,15 +64,15 @@
       </article>
 
       <article class="download-card" id="download-android">
-        <h2 class="heading">Android</h2>
+        <h2 class="heading"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>Android</h2>
         <p class="caption num">arm64 · Android 9 或更高版本</p>
         <div class="download-actions">
-          <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>下载 Tacit-{{ANDROID_VERSION}}.apk</a>
+          <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>下载 Tacit-{{ANDROID_VERSION}}.apk</a>
           {{ANDROID_MIRROR_LINK}}
         </div>
-        <p class="prose">打开 APK。按系统提示允许浏览器或文件管理器安装应用。</p>
-        <p class="prose">开启录音，下载约 280 MB 的语音模型。模型就绪后，累计说话约 45 秒，按提示确认自己的声音。</p>
-        <p class="prose">第一段转写完成后，在首页点「搜索」，输入记得的几个字，点开结果就能看到原话。</p>
+        <p class="prose">打开 APK，按系统提示允许浏览器或文件管理器安装应用。</p>
+        <p class="prose">开启录音后，在首页的语音模型提示里点「下载」（约 280 MB）。模型就绪后，累计说话约 45 秒，按提示确认自己的声音。</p>
+        <p class="prose">等第一段录音转好，在首页点「搜索」，输入还记得的几个字，点开结果看原话。</p>
         <ul class="download-links" role="list">
           <li><a class="link" href="../docs/android-and-sync/#手机单独使用">用 Android 录音和转写</a></li>
           <li><a class="link" href="../docs/android-and-sync/#配对手机">连接电脑（可选）</a></li>
@@ -78,11 +85,11 @@
       <h2 class="heading" id="other-downloads-title">其他版本</h2>
       <div class="download-platforms">
         <article class="download-card" id="download-windows">
-          <h3 class="title">Windows</h3>
+          <h3 class="title"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>Windows</h3>
           <p class="caption num">Windows 10 或 11（x64）· WebView2</p>
-          <p class="prose">从旧版升级前，请备份数据和密钥，单独保存录音。新版会清除超过 48 小时的屏幕正文，已有记录也适用。</p>
+          <p class="prose upgrade-note">从旧版升级前，请备份数据和密钥，单独保存录音。新版会清除超过 48 小时的屏幕正文，已有记录也适用。</p>
           <div class="download-actions">
-            <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>下载 Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
+            <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>下载 Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
             {{WINDOWS_MIRROR_LINK}}
           </div>
           <p class="prose" id="download-windows-open">如果 SmartScreen 拦截安装，请确认文件来自 Tacit 发布页，再选「更多信息 › 仍要运行」。</p>
@@ -93,7 +100,7 @@
         </article>
 
         <article class="download-card" id="download-server">
-          <h3 class="title">自建服务端</h3>
+          <h3 class="title"><svg aria-hidden="true"><use href="assets/sources.svg#server"/></svg>自建服务端</h3>
           <p class="caption num">Docker · linux/amd64 或 linux/arm64 · v{{HUB_VERSION}}</p>
           <p class="prose">如果希望 Mac 关机时后台服务也能用，可以把它部署到自己的服务器上。</p>
           <a class="link" href="../docs/server-deployment/">服务端部署指南</a>

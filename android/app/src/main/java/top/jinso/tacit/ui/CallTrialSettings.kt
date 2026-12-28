@@ -15,7 +15,6 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,7 +79,7 @@ import top.jinso.tacit.ui.onboarding.openSystemPage
                 .onFailure { notify(strings.text(R.string.operation_failed)) }
         },
     )
-    GroupDivider()
+    GroupDivider(afterIcon = true)
 }
 
 private fun TrialStage.guide() = when (this) {
@@ -176,12 +175,12 @@ private fun TrialStage.guide() = when (this) {
             if (on || pending) onCancel() else start()
         }.padding(horizontal = GroupTextInset, vertical = 4.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        SettingsGlyph(PhIcons.PhoneCall)
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text(strings.text(R.string.trial_title), style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium)
-            if (!interrupted) Text(strings.text(hint),
-                color = if (recovery != null || stage == TrialStage.StartNotSaved) tacitColors.attention else tacitColors.muted,
-                style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading))
+            if (!interrupted) SettingHint(strings.text(hint), Modifier.padding(top = 2.dp),
+                color = if (recovery != null || stage == TrialStage.StartNotSaved) tacitColors.attention else tacitColors.muted)
         }
         Switch(on, null, enabled = !checking,
             colors = SwitchDefaults.colors(checkedTrackColor = accent, checkedThumbColor = tacitColors.paper))

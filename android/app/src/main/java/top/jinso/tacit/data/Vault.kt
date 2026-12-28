@@ -8,11 +8,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
+import top.jinso.tacit.backup.PhoneIndexJournal
 import top.jinso.tacit.audio.SegmentGate
+import top.jinso.tacit.audio.SegmentCleanupFence
 import top.jinso.tacit.audio.SegmentDeleteJournal
 import top.jinso.tacit.audio.SegmentDeletePlan
 import top.jinso.tacit.audio.SegmentPhase
 import top.jinso.tacit.audio.publishedUtteranceText
+import top.jinso.tacit.audio.AudioPoll
+import top.jinso.tacit.audio.AudioPurge
 import top.jinso.tacit.audio.AudioRecordDeletion
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
 import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
@@ -39,11 +43,12 @@ import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 
-class Vault(
+class Vault internal constructor(
     context: Context,
     private val prefs: Preferences,
     private val onTranscriptInvalidated: (String) -> Unit = {},
     private val onSendableChange: () -> Unit = {},
+    private val onBackupDeletion: () -> Unit = {},
 ) {
     private val storage: SQLiteDatabase
     private val db: SQLiteDatabase get() {
@@ -55,6 +60,7 @@ class Vault(
     @Volatile private var segmentBlocked = false
     private var segmentWriter: Thread? = null
     private var fencedRecords = emptySet<String>()
+    private var cleanupFence: SegmentCleanupFence? = null
     internal val segmentFences = MutableStateFlow(emptySet<String>())
 
     // The Vault uses one connection (DELETE journal mode). Shadow reads, including recursive
@@ -62,7 +68,8 @@ class Vault(
     private fun restoreFence() {
         segmentBlocked = true
         val plan = segmentJournal.status()?.let { segmentJournal.plan(it.opId) }
-        fencedRecords = plan?.roots.orEmpty().flatMap { r -> listOf(r.id) + r.fragments.map { it.id } }.toSet()
+        cleanupFence = plan?.let { segmentJournal.cleanupFence(it, ::audioSourceRef) }
+        fencedRecords = cleanupFence?.recordIds.orEmpty()
         if (plan != null) {
             val ids = fencedRecords.joinToString(",") { "'$it'" } // validated ULIDs
             storage.execSQL("""CREATE TEMP VIEW records AS WITH RECURSIVE hidden(id) AS (
@@ -154,8 +161,9 @@ class Vault(
                     ?.takeIf { it.isNotEmpty() }?.let {
                         wire.put("context", JSONObject().put("extra", JSONObject().put("conversation_scene_id", it)))
                     }
-                // Already assigned on the hub. Never put this fragment into the ordinary backfill queue.
-                check(insertLocalRecord(wire, localOnlyAudio = true) == fragment.id)
+                // The receipt belongs to the original hub even if recovery runs after a pairing change.
+                // Keep this proof separate from an upload receipt: it authorizes deletion only.
+                check(insertLocalRecord(wire, localOnlyAudio = true, cutHub = plan.hub) == fragment.id)
                 db.execSQL("INSERT INTO segment_cut_refs VALUES(?,?)", arrayOf(fragment.id, root.clip))
                 if (root.id in exclusions) db.execSQL("INSERT INTO summary_exclusions VALUES(?)", arrayOf(fragment.id))
             }
@@ -183,7 +191,6 @@ class Vault(
     private var operationJournal: OperationJournal? = null
     private var clearedUnpairedOperations = false
     private var exportRevision = 0L
-    internal var onBackupDeletion: (() -> Unit)? = null
     private var backupConfigured = false
     internal val backupChanges = MutableStateFlow(0L)
     private val summaryTerms by lazy {
@@ -222,6 +229,7 @@ class Vault(
         db.execSQL("CREATE INDEX IF NOT EXISTS corrections ON records(corrects)")
         db.execSQL("CREATE TABLE IF NOT EXISTS tombstones(hash TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE IF NOT EXISTS phone_backup(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS phone_backup_pending(id TEXT PRIMARY KEY, receipt BLOB NOT NULL)")
         backupConfigured = db.rawQuery("SELECT 1 FROM phone_backup WHERE slot=1", emptyArray<String>()).use { it.moveToFirst() }
         val hasCaptureScope = db.rawQuery("PRAGMA table_info(records)", emptyArray<String>()).use { cursor ->
             val name = cursor.getColumnIndexOrThrow("name")
@@ -269,6 +277,9 @@ class Vault(
             localActivities.create()
             conversationAliases.create()
             db.execSQL("CREATE TABLE IF NOT EXISTS pending_activity_audio(id TEXT PRIMARY KEY, ref TEXT)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS pending_remote_audio(id TEXT PRIMARY KEY)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS pending_explicit_audio(ref TEXT PRIMARY KEY, cutoff INTEGER)")
+            migrateAudioReceipts()
             // The final text version of every root a phone summary was written from; null for older summaries.
             val hasRevisions = db.rawQuery("SELECT 1 FROM pragma_table_info('own_summaries') WHERE name='record_revisions'", emptyArray<String>())
                 .use { it.moveToFirst() }
@@ -294,7 +305,8 @@ class Vault(
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS transcription_model(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS summary_known_terms(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
-        operationDestination = syncConnection().liveDestination()
+        val connection = syncConnection()
+        operationDestination = connection.liveDestination()
         withOperationJournal { }
         clearPreviousRecentDeliveries()
         db.execSQL("""CREATE TABLE IF NOT EXISTS segment_registered(
@@ -305,6 +317,27 @@ class Vault(
             hub TEXT, device TEXT, role TEXT, seq INTEGER, pending TEXT, PRIMARY KEY(hub, device, role))""")
         segmentJournal = SegmentDeleteJournal(storage)
         restoreFence()
+    }
+
+    /** Old direct and mailbox deliveries could both apply the same request without
+     * recording its first receipt. Keep each previous computer guarded across re-pairing. */
+    private fun migrateAudioReceipts() {
+        db.execSQL("""CREATE TABLE IF NOT EXISTS audio_purge_receipts(
+            hub TEXT NOT NULL, requested INTEGER NOT NULL, received INTEGER NOT NULL,
+            uncertain INTEGER NOT NULL, PRIMARY KEY(hub,requested))""")
+        if (!db.rawQuery("SELECT 1 FROM pragma_table_info('audio_purge_receipts') WHERE name='uncertain'", emptyArray<String>())
+                .use { it.moveToFirst() }) {
+            db.execSQL("ALTER TABLE audio_purge_receipts ADD COLUMN uncertain INTEGER NOT NULL DEFAULT 1")
+        }
+        db.execSQL("CREATE TABLE IF NOT EXISTS legacy_audio_hubs(hub TEXT PRIMARY KEY)")
+        if (db.rawQuery("SELECT 1 FROM pragma_table_info('legacy_audio_hubs') WHERE name='checked'", emptyArray<String>())
+                .use { it.moveToFirst() }) return
+        db.execSQL("ALTER TABLE legacy_audio_hubs ADD COLUMN checked INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("""INSERT OR IGNORE INTO legacy_audio_hubs(hub)
+            SELECT hub FROM sync_pairing_keys UNION SELECT hub FROM record_deliveries""")
+        syncConnection()?.optionalString("hub")?.let {
+            db.execSQL("INSERT OR IGNORE INTO legacy_audio_hubs(hub) VALUES(?)", arrayOf(it))
+        }
     }
 
     private fun migrateDeliveryScope() {
@@ -993,7 +1026,7 @@ class Vault(
     private fun insertLocalRecord(
         wire: JSONObject, localOnlyAudio: Boolean = false, weChatImport: Boolean = false,
         storedExtra: JSONObject? = null, edit: TranscriptLineCorrection? = null, received: String? = null,
-        freshMicrophone: Boolean = false, archiveState: PhoneArchiveState? = null,
+        freshMicrophone: Boolean = false, archiveState: PhoneArchiveState? = null, cutHub: String? = null,
     ): String? {
         val id = wire.getString("id")
         val source = wire.getString("source")
@@ -1030,7 +1063,7 @@ class Vault(
             put("capture_scope", CHAT_AND_MICROPHONE_SCOPE)
             put("sync_replay", if (replay) 1 else 0)
             // Restoring private history cannot establish a relationship with a computer.
-            put("sync_hub", connection.liveDestination()?.hub?.takeUnless { private && archiveState != null })
+            put("sync_hub", cutHub ?: connection.liveDestination()?.hub?.takeUnless { private && archiveState != null })
             put("export_received", received)
         }
         fun insert() = db.insertWithOnConflict("main.records", null, values, SQLiteDatabase.CONFLICT_IGNORE)
@@ -1053,7 +1086,7 @@ class Vault(
                 require(changedTranscriptLine(current.body, body, edit, Secrets.redact(current.body).text) != null)
             }
             insert().also {
-                if (it != -1L && localOnlyAudio) setSyncState(id, "local")
+                if (it != -1L && localOnlyAudio) setSyncState(id, "local", if (cutHub != null) "cut_receipt" else null)
                 if (it != -1L && enroll) {
                     db.execSQL("INSERT INTO text_sync(root,slot) VALUES(?,?)", arrayOf(id, Ids.opaque()))
                 }
@@ -1179,6 +1212,17 @@ class Vault(
     internal data class ExportSnapshot(val lastRow: Long, val revision: Long, val cloud: Boolean)
 
     // This table is local to the SQLCipher vault. Only phoneExportRows goes into a backup.
+    @Synchronized internal fun hasBackupProfile() = backupConfigured
+
+    // A process can stop after committing a withdrawal but before WorkManager
+    // persists its job. These phases already have tombstones and won't rewrite them.
+    @Synchronized internal fun resumeBackupDeletions() {
+        if (!backupConfigured) return
+        val phase = segmentJournal.status()?.phase
+        if (hasPendingRemoteAudio() || phase == SegmentPhase.SWITCHED || phase == SegmentPhase.PURGING)
+            onBackupDeletion()
+    }
+
     @Synchronized internal fun backupProfile(): JSONObject? =
         db.rawQuery("SELECT data FROM phone_backup WHERE slot=1", emptyArray<String>()).use {
             if (it.moveToFirst()) JSONObject(it.getString(0)) else null
@@ -1191,11 +1235,50 @@ class Vault(
         backupChanges.value++
     }
 
+    // Receipts are local to the encrypted vault, including the very first attempt
+    // when there is no saved account. Nothing here is part of the exported history.
+    internal val backupJournal = object : PhoneIndexJournal {
+        override fun idsStartingWith(prefix: String) = synchronized(this@Vault) {
+            db.rawQuery("SELECT id FROM phone_backup_pending WHERE instr(id,?)=1", arrayOf(prefix)).use {
+                buildList { while (it.moveToNext()) add(it.getString(0)) }
+            }
+        }
+        override fun read(id: String) = synchronized(this@Vault) {
+            db.rawQuery("SELECT receipt FROM phone_backup_pending WHERE id=?", arrayOf(id)).use {
+                if (it.moveToFirst()) it.getBlob(0) else null
+            }
+        }
+        override fun remember(id: String, receipt: ByteArray) = synchronized(this@Vault) {
+            db.execSQL("INSERT INTO phone_backup_pending VALUES(?,?)", arrayOf(id, receipt))
+        }
+        override fun forget(id: String) = synchronized(this@Vault) {
+            db.execSQL("DELETE FROM phone_backup_pending WHERE id=?", arrayOf(id))
+        }
+    }
+
+    // The receipt and success profile cross a crash boundary together. An expired
+    // snapshot must not clear the receipt or resurrect a revoked last success time.
+    @Synchronized internal fun completePhoneBackup(
+        epoch: String, snapshot: ExportSnapshot, profile: JSONObject, receipt: String,
+    ) {
+        // A privacy edit (e.g. excluding a conversation) changes the export revision
+        // without adding a tombstone. Check both while holding the lock through commit.
+        verifyPhoneExport(snapshot)
+        if (backupEpoch() != epoch) throw PhoneArchiveChanged()
+        transaction {
+            check(db.delete("phone_backup_pending", "id=?", arrayOf(receipt)) == 1)
+            db.execSQL("INSERT OR REPLACE INTO phone_backup VALUES(1,?)", arrayOf(profile.toString()))
+        }
+        backupConfigured = true
+        backupChanges.value++
+    }
+
     @Synchronized internal fun backupEpoch(): String {
         if (fencedRecords.isNotEmpty() || segmentJournal.status() != null) throw PhoneArchiveChanged()
         val digest = MessageDigest.getInstance("SHA-256")
         // Stable across restarts and CLEANED -> ACKED. No deletion contents leave the phone.
         for (sql in listOf("SELECT hash FROM tombstones ORDER BY hash",
+            "SELECT 'pending-audio:' || id FROM pending_remote_audio ORDER BY id",
             "SELECT op FROM segment_cut_ops WHERE phase IN ('CLEANED','ACKED') ORDER BY op")) {
             db.rawQuery(sql, emptyArray<String>()).use { rows ->
                 while (rows.moveToNext()) digest.update((rows.getString(0) + "\n").toByteArray())
@@ -1217,7 +1300,8 @@ class Vault(
     ).use { c -> c.moveToFirst(); ExportSnapshot(c.getLong(0), exportRevision, cloud) }
 
     @Synchronized internal fun verifyPhoneExport(snapshot: ExportSnapshot) {
-        if (fencedRecords.isNotEmpty() || snapshot.revision != exportRevision) throw PhoneArchiveChanged()
+        if (fencedRecords.isNotEmpty() || snapshot.revision != exportRevision ||
+            snapshot.cloud && hasPendingRemoteAudio()) throw PhoneArchiveChanged()
     }
 
     private data class ExportPosition(val row: Long, val start: Long)
@@ -1528,11 +1612,16 @@ class Vault(
             val state = syncState(current)
             if (state == "remote" || state == "local") return null
             val (source, parent, scope) = db.rawQuery(
-                "SELECT source,corrects,capture_scope,sync_hub,sync_replay FROM records WHERE id=? AND json_extract(wire,'$.device')=?",
+                // This walk already follows every correction to its root. Use one indexed lookup
+                // per ancestor instead of expanding every pending recording for each relay retry.
+                """SELECT source,corrects,capture_scope,sync_hub,sync_replay,
+                          EXISTS(SELECT 1 FROM pending_remote_audio p WHERE p.id=records.id)
+                   FROM records WHERE id=? AND json_extract(wire,'$.device')=?""",
                 arrayOf(current, prefs.device),
             ).use { c ->
                 if (!c.moveToFirst()) return null
                 if (destination != null) {
+                    if (c.getInt(5) != 0) return null
                     val boundHub = c.getString(3)
                     if (boundHub != destination.hub) {
                         if (c.getInt(4) == 0) return null
@@ -1573,6 +1662,44 @@ class Vault(
 
     @Synchronized fun delete(id: String): Int = deleteRecords(listOf(id)).first
 
+    /** Schedule removal from reading state as soon as the write commits, before VACUUM can block readers.
+     * The callback runs under the vault monitor. Cache I/O must wait until this method returns. */
+    @Synchronized internal fun deleteAndNotify(review: ReviewedRecordDeletion, onCommitted: (Set<String>) -> Unit): Int? {
+        val (id, source, expected) = review
+        val connection = syncConnection()
+        val destination = connection.liveDestination()
+        val legacyPairing = connection?.optBoolean("replayLegacy") == false
+        val (root, result) = transaction {
+            // Delivery can start while the confirmation waits for the audio worker.
+            if (get(id)?.source != source || deletionImpact(setOf(id)) != expected) return@transaction null
+            val root = rootOf(id)
+            val removed = if (source == Sources.AUDIO) {
+                // Legacy transcripts may only have a record ID, with no source reference.
+                deleteAndQueueAudio(mapOf(id to localAudioDeletion(id).sourceRef), destination, legacyPairing)
+            } else deleteTrees(listOf(id), destination, legacyPairing)
+            root to removed
+        } ?: return null
+        publishRecordDeletion(result, destination) { removed -> onCommitted(removed + root) }
+        return result.first
+    }
+
+    /** Use the same revision graph and delivery rules as the write, including legacy pairings and cuts. */
+    @Synchronized internal fun deletionImpact(ids: Set<String>): DeletionImpact {
+        val corrections = correctionsOf(ids)
+        val connection = syncConnection()
+        val computer = connection.liveDestination()?.takeIf { destination ->
+            (ids + corrections).any { requestsDeletion(it, destination, connection?.optBoolean("replayLegacy") == false) }
+        }
+        return DeletionImpact(corrections, computer)
+    }
+
+    private fun requestsDeletion(id: String, destination: SyncDestination, legacyPairing: Boolean): Boolean {
+        val delivery = hubDeliveryState(destination.hub, id)
+        // The existing pairing can still ask the computer to delete its own IDs from before delivery tracking.
+        val legacy = legacyPairing && delivery == null && syncState(id) != "rejected" && uploadableWire(id) != null
+        return delivery == "sending" || delivery == "confirmed" || legacy || installedCutOn(destination.hub, id)
+    }
+
     @Synchronized internal fun localActivityDescriptions(): List<LocalActivityDescription> = db.let { localActivities.read() }
 
     @Synchronized internal fun saveLocalActivityDescription(ids: Set<String>, description: String) {
@@ -1589,15 +1716,25 @@ class Vault(
         val destination = connection.liveDestination()
         val legacyPairing = connection?.optBoolean("replayLegacy") == false
         val removed = transaction {
-            val sources = requireLocalActivityRecords(ids)
-            for ((id, ref) in sources) {
-                db.execSQL("INSERT INTO pending_activity_audio VALUES(?,?)", arrayOf(id, ref))
-            }
-            deleteTrees(sources.keys, destination, legacyPairing).second
+            deleteAndQueueAudio(requireLocalActivityRecords(ids), destination, legacyPairing).second
         }
-        // secure_delete is enabled. A later disk/notification failure cannot roll back this already committed batch.
-        changes.value++
-        if (destination != null) runCatching(onSendableChange)
+        publishDeletion(changes, onSendableChange.takeIf { destination != null })
+        return removed
+    }
+
+    /** Runs in the caller's transaction. Never unlink a recording before its text deletion commits. */
+    private fun deleteAndQueueAudio(
+        sources: Map<String, String?>, destination: SyncDestination?, legacyPairing: Boolean,
+    ): Pair<Int, Set<String>> {
+        val fragments = audioFragmentClips().filterKeys { it in sources }
+        for ((id, ref) in sources) {
+            db.execSQL("INSERT INTO pending_activity_audio VALUES(?,?)", arrayOf(id, ref))
+        }
+        val removed = deleteTrees(sources.keys, destination, legacyPairing)
+        // The records trigger retired the links. Keep them with the queued work until PCM commits.
+        for ((root, clip) in fragments) {
+            if (clip != null) db.execSQL("INSERT INTO segment_cut_refs VALUES(?,?)", arrayOf(root, clip))
+        }
         return removed
     }
 
@@ -1607,13 +1744,21 @@ class Vault(
         }
 
     @Synchronized internal fun finishActivityAudioDeletion(ids: Set<String>) {
-        db.delete("pending_activity_audio", "id IN (SELECT value FROM json_each(?))", arrayOf(JSONArray(ids).toString()))
+        val args = arrayOf(JSONArray(ids).toString())
+        val selected = "id IN (SELECT value FROM json_each(?))"
+        transaction {
+            db.delete("segment_cut_refs", "root IN (SELECT id FROM pending_activity_audio WHERE $selected)", args)
+            db.delete("pending_activity_audio", selected, args)
+        }
     }
+
+    private fun localAudioSources(ids: Collection<String>): Map<String, String?> =
+        db.rawQuery(LOCAL_ACTIVITY_RECORDS, arrayOf(JSONArray(ids).toString(), Sources.AUDIO, prefs.device))
+            .use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
 
     private fun requireLocalActivityRecords(ids: Set<String>): Map<String, String?> {
         require(ids.isNotEmpty())
-        val records = db.rawQuery(LOCAL_ACTIVITY_RECORDS, arrayOf(JSONArray(ids).toString(), Sources.AUDIO, prefs.device))
-            .use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
+        val records = localAudioSources(ids)
         check(records.keys == ids && deletedRecordIds(ids).isEmpty())
         return records
     }
@@ -1624,14 +1769,28 @@ class Vault(
             buildList { while (c.moveToNext()) add(c.getString(c.getColumnIndexOrThrow("detail"))) }
         }
 
-    /** Deletes every recording transcript that touches the period, with its corrections. Returns the deleted IDs. */
-    @Synchronized internal fun deleteRecordings(from: Long, until: Long): Set<String> {
-        val ids = db.rawQuery("SELECT id FROM records WHERE source=? AND start<? AND coalesce(end,start)>CAST(? AS INTEGER)",
-            arrayOf(Sources.AUDIO, until.toString(), from.toString())).use { c ->
-            buildList { while (c.moveToNext()) add(c.getString(0)) }
+    /** Select published recordings once. The audio lock prevents backfill until the tombstones are saved. */
+    internal fun deleteRecordings(from: Long, until: Long,
+        eraseAudio: (ids: Set<String>, matchRef: (String) -> Boolean) -> Unit): Set<String> {
+        val ids = linkedSetOf<String>()
+        val refs = hashSetOf<String>()
+        synchronized(this) {
+            // The temporary records view and the audio index both hide a prepared run. An empty
+            // selection is not success when the requested period includes any of those files.
+            check(cleanupFence?.overlaps(from, until) != true) { "Audio replacement pending" }
+            db.rawQuery("SELECT id,ref FROM records WHERE source=? AND start<? AND coalesce(end,start)>CAST(? AS INTEGER)",
+                arrayOf(Sources.AUDIO, until.toString(), from.toString())).use { c ->
+                while (c.moveToNext()) {
+                    ids.add(c.getString(0))
+                    if (!c.isNull(1)) refs.add(c.getString(1))
+                }
+            }
         }
+        // History can be committed one crash before the clip learns its record ID. Use the same snapshot for both.
+        // Release the Vault monitor before PCM writes, even for a window with only unpublished audio.
+        eraseAudio(ids) { clip -> refs.isNotEmpty() && audioSourceRef(clip) in refs }
         if (ids.isEmpty()) return emptySet()
-        return deleteRecords(ids).second
+        return synchronized(this) { deleteRecords(ids.toList()).second }
     }
 
     private fun deleteRecords(ids: List<String>): Pair<Int, Set<String>> {
@@ -1639,10 +1798,17 @@ class Vault(
         val destination = connection.liveDestination()
         val legacyPairing = connection?.optBoolean("replayLegacy") == false
         val result = transaction { deleteTrees(ids, destination, legacyPairing) }
-        db.execSQL("VACUUM")
-        changes.value++
-        if (destination != null && result.first != 0) onSendableChange()
+        publishRecordDeletion(result, destination) {}
         return result
+    }
+
+    private fun publishRecordDeletion(
+        result: Pair<Int, Set<String>>, destination: SyncDestination?, onCommitted: (Set<String>) -> Unit,
+    ) {
+        publishDeletion(changes, onSendableChange.takeIf { destination != null && result.first != 0 },
+            withdraw = { onCommitted(result.second) }) {
+            db.execSQL("VACUUM")
+        }
     }
 
     private fun deleteTrees(
@@ -1670,6 +1836,11 @@ class Vault(
         id: String, destination: SyncDestination?, legacyPairing: Boolean = false,
         ids: List<String> = deletionTargets(listOf(id)).getValue(id),
     ): Int {
+        // The cut hides the whole run in the audio store, even if some of its records remain
+        // visible in History. A manual deletion must not drop the last link to a hidden file.
+        if (segmentWriter == null && cleanupFence != null) {
+            check(!heldAudioRecord(id)) { "Audio replacement pending" }
+        }
         exportRevision++
         // Deleting a correction changes the root's effective text too. Resolve it while all links still exist.
         val root = rootOf(id)
@@ -1687,10 +1858,7 @@ class Vault(
         // This computer may hold what the phone sent it, including writes awaiting a reply and copies sent under an
         // earlier pairing with it. The computer decides which of those this pairing may delete (docs/contracts.md 6.6).
         if (destination != null) for (target in ids) {
-            val delivery = hubDeliveryState(destination.hub, target)
-            // The existing pairing can still ask the hub to delete its own IDs from before delivery tracking.
-            val mayExistOnLegacyPairing = legacyPairing && delivery == null && syncState(target) != "rejected" && uploadableWire(target) != null
-            if (delivery == "sending" || delivery == "confirmed" || mayExistOnLegacyPairing) {
+            if (requestsDeletion(target, destination, legacyPairing)) {
                 db.execSQL("INSERT OR IGNORE INTO sync_deletes(id) VALUES(?)", arrayOf(target))
             }
         }
@@ -1701,6 +1869,7 @@ class Vault(
             db.rawQuery("SELECT source,ref FROM records WHERE id=?", arrayOf(target)).use { c ->
                 if (c.moveToFirst() && !c.isNull(1)) tombstone(c.getString(0) + ":" + c.getString(1))
             }
+            db.delete("pending_remote_audio", "id=?", arrayOf(target))
             db.delete("sync_records", "id=?", arrayOf(target))
             db.delete("record_deliveries", "id=?", arrayOf(target))
             lineConflictHeads.remove(target)
@@ -1756,6 +1925,208 @@ class Vault(
 
     internal fun audioSourceRef(clipId: String): String = hash(prefs.device + ":" + Sources.AUDIO + ":audio:" + clipId)
 
+    private fun installedCutOn(hub: String, id: String): Boolean {
+        // Old recovery wrote the then-current pairing into sync_hub. Only an explicit
+        // receipt makes that field authoritative. Older cuts need both the private
+        // installation link and a unique completed operation for the same recording.
+        val scene = db.rawQuery(
+            """SELECT s.reason,r.sync_hub,json_extract(r.wire,'$.context.extra.conversation_scene_id')
+               FROM sync_records s JOIN records r USING(id)
+               WHERE s.id=? AND s.state='local' AND (s.reason='cut_receipt' OR
+                 (s.reason IS NULL AND r.source=? AND r.sensitivity<>'private' AND r.corrects IS NULL
+                  AND r.sync_replay=0 AND json_extract(r.wire,'$.device')=?
+                  AND EXISTS (SELECT 1 FROM segment_cut_refs c WHERE c.root=r.id)))""",
+            arrayOf(id, Sources.AUDIO, prefs.device),
+        ).use { row ->
+            if (!row.moveToFirst()) return false
+            if (row.getString(0) == "cut_receipt") return row.getString(1) == hub
+            row.getString(2) ?: return false
+        }
+        return segmentJournal.soleCompletedHub(scene) == hub
+    }
+
+    @Synchronized internal fun pendingAudioCut() = cleanupFence
+
+    /** A lost acknowledgement can replay a purge after restart or re-pairing. Pin the first
+     * phone time before removing any samples. A fast computer must never extend its cutoff. */
+    private fun pinAudioPurge(hub: String, requested: Long, now: Long, uncertain: Boolean): AudioPurge {
+        db.execSQL("INSERT OR IGNORE INTO audio_purge_receipts(hub,requested,received,uncertain) VALUES(?,?,?,?)",
+            arrayOf<Any>(hub, requested, now, if (uncertain) 1 else 0))
+        return db.rawQuery("SELECT received,uncertain FROM audio_purge_receipts WHERE hub=? AND requested=?",
+            arrayOf(hub, requested.toString())).use {
+            check(it.moveToFirst())
+            AudioPurge(requested, it.getLong(0), uncertain = it.getInt(1) != 0)
+        }
+    }
+
+    // An audio.sync cleanup only concerns raw sound. Never treat it as a text
+    // deletion, a cloud revocation, or authority to erase anything on startup.
+    // Keep the largest outstanding cutoff in the empty slot (wire refs cannot be blank).
+    @Synchronized internal fun receiveExplicitAudio(
+        hub: String, requested: Long?, refs: Set<String>, now: Long = System.currentTimeMillis(),
+        poll: AudioPoll = AudioPoll.LIVE,
+    ): AudioPurge? {
+        // Only a reply to a new poll establishes what the computer still requires.
+        // A replay from an older poll must neither retire this guard nor advance a cutoff.
+        val guarded = poll == AudioPoll.LIVE && db.rawQuery(
+            "SELECT 1 FROM legacy_audio_hubs WHERE hub=? AND checked=0", arrayOf(hub)
+        ).use { it.moveToFirst() }
+        if (!guarded && requested == null && refs.isEmpty()) return null
+        // Pin the first phone time and fence new audio exports in the same commit.
+        // A relay reply may be the last contact with this computer for a while.
+        var changed = false
+        val purge = transaction {
+            val pinned = requested?.let { pinAudioPurge(hub, it, now, guarded || poll != AudioPoll.LIVE) }
+            if (guarded) db.execSQL("UPDATE legacy_audio_hubs SET checked=1 WHERE hub=?", arrayOf(hub))
+            val before = pinned?.verifyBefore
+            if (before != null) {
+                db.execSQL("""INSERT INTO pending_explicit_audio(ref,cutoff) VALUES('',?)
+                    ON CONFLICT(ref) DO UPDATE SET cutoff=excluded.cutoff WHERE cutoff<excluded.cutoff""", arrayOf(before))
+                changed = lastStatementChanged()
+            }
+            if (refs.isNotEmpty()) {
+                db.execSQL("""INSERT OR IGNORE INTO pending_explicit_audio(ref)
+                    SELECT value FROM json_each(?) WHERE value<>''""", arrayOf(JSONArray(refs.toList()).toString()))
+                changed = lastStatementChanged() || changed
+            }
+            pinned
+        }
+        if (changed) {
+            // Also reject an export already waiting for a cloud reply, under the
+            // same lock that commits its publication receipt.
+            exportRevision++
+            changes.value++
+        }
+        return purge
+    }
+
+    private fun lastStatementChanged() =
+        db.rawQuery("SELECT changes()", emptyArray<String>()).use { it.moveToFirst() && it.getInt(0) > 0 }
+
+    @Synchronized internal fun finishExplicitAudio(before: Long?, refs: Set<String>) {
+        if (before == null && refs.isEmpty()) return
+        transaction {
+            if (before != null) db.delete("pending_explicit_audio", "ref='' AND cutoff<=?", arrayOf(before.toString()))
+            if (refs.isNotEmpty()) db.delete("pending_explicit_audio", "ref<>'' AND ref IN (SELECT value FROM json_each(?))",
+                arrayOf(JSONArray(refs.toList()).toString()))
+        }
+        changes.value++
+    }
+
+    /** Explain a live backup hold without showing a stale, already resolved request. */
+    @Synchronized internal fun legacyPurgeBefore(): Long? =
+        db.rawQuery("""SELECT p.cutoff FROM pending_explicit_audio p JOIN audio_purge_receipts r
+            ON p.ref='' AND min(r.requested,r.received)=p.cutoff
+            WHERE r.uncertain=1 LIMIT 1""", emptyArray<String>()).use {
+            if (it.moveToFirst()) it.getLong(0) else null
+        }
+
+    @Synchronized internal fun pendingExplicitAudio(): ExplicitAudioHold? =
+        db.rawQuery("SELECT ref,cutoff FROM pending_explicit_audio", emptyArray<String>()).use { rows ->
+            if (!rows.moveToFirst()) return null
+            var before: Long? = null
+            val refs = mutableSetOf<String>()
+            do {
+                val ref = rows.getString(0)
+                if (ref.isEmpty()) before = rows.getLong(1) else refs.add(ref)
+            } while (rows.moveToNext())
+            ExplicitAudioHold(before, refs)
+        }
+
+    /** Physical ownership only. Older versions removed the link before the queued erasure finished. */
+    @Synchronized internal fun audioFragmentClips(): Map<String, String?> =
+        db.rawQuery("""SELECT root,clip FROM segment_cut_refs
+            UNION ALL SELECT id,NULL FROM pending_activity_audio p WHERE ref GLOB 'cut-*'
+              AND NOT EXISTS (SELECT 1 FROM segment_cut_refs WHERE root=p.id)""", emptyArray<String>()).use { rows ->
+            buildMap { while (rows.moveToNext()) put(rows.getString(0), if (rows.isNull(1)) null else rows.getString(1)) }
+        }
+
+    private fun heldAudioRecord(id: String): Boolean {
+        val pending = cleanupFence ?: return false
+        if (id in pending.recordIds) return true
+        return db.rawQuery("SELECT ref FROM records WHERE id=? AND source=?", arrayOf(id, Sources.AUDIO)).use {
+            it.moveToFirst() && !it.isNull(0) && pending.holds(it.getString(0))
+        }
+    }
+
+    /** A local activity can have committed its tombstones while the PCM erasure is still queued. */
+    @Synchronized internal fun erasedAudioRef(ref: String): Boolean =
+        hasTombstone("${Sources.AUDIO}:$ref") && db.rawQuery(
+            "SELECT 1 FROM pending_activity_audio WHERE ref=? LIMIT 1", arrayOf(ref),
+        ).use { !it.moveToFirst() }
+
+    @Synchronized internal fun awaitingAudioCut(destination: SyncDestination, change: RecordChange.Delete): Boolean =
+        cleanupFence?.defers(destination.hub, change.id, change.ref) { id, ref ->
+            isRecordDeleted(id) && hasTombstone("${Sources.AUDIO}:$ref") ||
+                db.rawQuery("SELECT 1 FROM records WHERE id=? AND source=? AND ref=?",
+                    arrayOf(id, Sources.AUDIO, ref)).use { it.moveToFirst() }
+        } == true || change.ref == null && heldAudioRecord(change.id)
+
+    /** A cut retires the original source. The fragment links survive even after local PCM metadata expires. */
+    @Synchronized internal fun currentAudioCleanupRefs(refs: Set<String>): Set<String> {
+        if (refs.isEmpty()) return refs
+        val current = refs.toMutableSet()
+        db.rawQuery("SELECT DISTINCT clip FROM segment_cut_refs", emptyArray<String>()).use { rows ->
+            while (current.isNotEmpty() && rows.moveToNext()) current.remove(audioSourceRef(rows.getString(0)))
+        }
+        return current
+    }
+
+    /** The publication can be durable here before the audio index learns its record ID. */
+    @Synchronized internal fun localAudioDeletion(id: String): AudioRecordDeletion {
+        check(!heldAudioRecord(id)) { "Audio replacement pending" }
+        return AudioRecordDeletion(id, localAudioSources(listOf(id))[id])
+    }
+
+    /** An ordinary delete still identifies its record, even when the old physical ref is retired. */
+    @Synchronized internal fun audioDeletionsFor(page: List<RecordChange>): List<AudioRecordDeletion> {
+        val deletes = page.filterIsInstance<RecordChange.Delete>().filter { it.source == Sources.AUDIO || it.source == null }
+        if (deletes.isEmpty()) return emptyList()
+        val local = localAudioSources(deletes.map { it.id })
+        val requests = deletes.filter { it.source == Sources.AUDIO || it.id in local }
+            .map { AudioRecordDeletion(it.id, local[it.id] ?: it.ref) }
+        val current = currentAudioCleanupRefs(requests.mapNotNullTo(mutableSetOf()) { it.sourceRef })
+        return requests.map { it.copy(sourceRef = it.sourceRef?.takeIf(current::contains)) }
+    }
+
+    /** Retire temporary copies and fence normal uploads before the next mailbox retry.
+     * Only IDs that still exist on this phone need durable protection. A provisional
+     * cut remains recoverable and is handled by the cut journal, never by this path. */
+    @Synchronized internal fun prepareAudioDeletions(destination: SyncDestination, deletes: List<RecordChange.Delete>): Set<String> {
+        check(isActive(destination))
+        val candidates = deletes.filterNot { awaitingAudioCut(destination, it) }
+        val waiting = audioDeletionsFor(candidates).mapTo(linkedSetOf()) { it.id }
+        // Older peers omit the source even when the phone has already removed the record.
+        val echoes = candidates.filter { it.source == null }.mapTo(hashSetOf()) { it.id }
+        if (echoes.isNotEmpty()) pendingActivityAudio().filter { it.id in echoes }.mapTo(waiting) { it.id }
+        if (waiting.isNotEmpty()) {
+            val newlyHeld = transaction {
+                waiting.forEach(::markTextWithdrawal)
+                db.execSQL("""INSERT OR IGNORE INTO pending_remote_audio(id)
+                    SELECT r.id FROM json_each(?) i JOIN records r ON r.id=i.value WHERE r.source=?""",
+                    arrayOf(JSONArray(waiting.toList()).toString(), Sources.AUDIO))
+                lastStatementChanged()
+            }
+            if (newlyHeld) {
+                changes.value++
+                if (backupConfigured) onBackupDeletion()
+            }
+        }
+        return waiting
+    }
+
+    @Synchronized internal fun hasPendingRemoteAudio() =
+        db.rawQuery("SELECT 1 FROM pending_remote_audio LIMIT 1", emptyArray<String>()).use { it.moveToFirst() }
+
+    // A crash loses the in-memory read position. The mailbox may retry writes, including new
+    // revisions of an old recording, before replaying the page that finishes the erasure.
+    @Synchronized internal fun pendingAudioWithdrawals(): Set<String> {
+        val roots = db.rawQuery("SELECT id FROM pending_remote_audio", emptyArray<String>()).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        return if (roots.isEmpty()) roots else roots + correctionsOf(roots)
+    }
+
     /** Inspect recording identities without reading their text. */
     @Synchronized internal fun audioRecordRefs(): Map<String, String?> =
         db.rawQuery("SELECT id,ref FROM records WHERE source=?", arrayOf(Sources.AUDIO)).use { c ->
@@ -1782,6 +2153,14 @@ class Vault(
 
     @Synchronized internal fun isRecordDeleted(id: String): Boolean = hasTombstone("id:$id")
 
+    /** The timeline cache can be restored before the next successful sync. */
+    @Synchronized internal fun withdrawnTimelineIds(ids: Set<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        val deleted = deletedRecordIds(ids)
+        val pending = pendingAudioWithdrawals()
+        return if (pending.isEmpty()) deleted else deleted + pending.intersect(ids)
+    }
+
     @Synchronized internal fun deletedRecordIds(ids: Set<String>): Set<String> {
         if (ids.isEmpty()) return emptySet()
         val digest = MessageDigest.getInstance("SHA-256")
@@ -1795,7 +2174,7 @@ class Vault(
 
     private fun tombstone(key: String) {
         db.execSQL("INSERT OR IGNORE INTO tombstones(hash) VALUES(?)", arrayOf(hash(key)))
-        if (backupConfigured) onBackupDeletion?.invoke()
+        if (backupConfigured) onBackupDeletion()
     }
 
     private inline fun <T> transaction(block: () -> T): T {
@@ -1881,7 +2260,12 @@ class Vault(
                 db.delete("sync_deletes", null, null)
                 db.delete("mac_summaries", null, null)
                 summaryTerms.clear()
-                destination?.let { bindUnassignedRecords(it.hub) }
+                destination?.let {
+                    // A hub can resend an already acknowledged purge to a new device ID.
+                    // An empty poll for the old device cannot establish its first receipt.
+                    db.execSQL("UPDATE legacy_audio_hubs SET checked=0 WHERE hub=?", arrayOf(it.hub))
+                    bindUnassignedRecords(it.hub)
+                }
             }
             writeSyncConnection(data)
         }
@@ -2054,7 +2438,7 @@ class Vault(
                AND r.source IN ($placeholders) AND r.id NOT IN (SELECT value FROM json_each(?))
                ORDER BY r.rowid LIMIT ?""",
             (listOf(destination.hub, if (replayLegacy) "1" else "0", destination.hub) + sources +
-                JSONArray(excluded).toString() + limit.toString()).toTypedArray(),
+                JSONArray(excluded + pendingAudioWithdrawals()).toString() + limit.toString()).toTypedArray(),
         ).use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }
     }
 
@@ -2216,6 +2600,10 @@ class Vault(
         if (ids.isEmpty()) emptySet() else db.rawQuery(RECORD_DELETION_TARGETS, arrayOf(JSONArray(ids.toList()).toString())).use { c ->
             buildSet { while (c.moveToNext()) c.getString(1).takeIf { it !in ids }?.let(::add) }
         }
+
+    /** A cached item can cite the corrected root or one of the revisions that will disappear. */
+    @Synchronized internal fun timelineIdsForDeletion(ids: Set<String>): Set<String> =
+        ids + ids.map(::rootOf) + correctionsOf(ids)
 
     @Synchronized internal fun confirmDeletes(destination: SyncDestination, ids: List<String>) {
         if (!isActive(destination)) return
@@ -2389,6 +2777,7 @@ class Vault(
         transaction {
             for (change in page) when (change) {
                 is RecordChange.Delete -> {
+                    check(!awaitingAudioCut(destination, change)) { "Audio replacement pending" }
                     if (change.source != null && change.ref != null) tombstone(change.source + ":" + change.ref)
                     deleteTree(change.id, null)
                 }
@@ -2493,6 +2882,21 @@ internal const val RECORD_TOO_LARGE = "record_too_large"
 internal data class WeChatImportCounts(val saved: Int, val skipped: Int, val previouslySaved: Int)
 
 /** Delivery history belongs to the hub. Only its currently paired device may send or apply replies. */
+internal data class ExplicitAudioHold(val before: Long?, val refs: Set<String>)
+internal data class DeletionImpact(val corrections: Set<String>, val computer: SyncDestination?)
+internal data class ReviewedRecordDeletion(val id: String, val source: String, val impact: DeletionImpact)
+
+/** secure_delete already erased the rows. The durable queue survives a failed wake-up, and
+ * a failed compaction only delays reclaiming free pages. Neither undoes a committed deletion. */
+internal fun publishDeletion(
+    changes: MutableStateFlow<Long>, notifySync: (() -> Unit)?, withdraw: () -> Unit = {}, compact: () -> Unit = {},
+) {
+    changes.value++
+    runCatching(withdraw)
+    if (notifySync != null) runCatching(notifySync)
+    runCatching(compact)
+}
+
 internal data class SyncDestination(val hub: String, val device: String)
 
 internal data class SharedGrant(val destination: SyncDestination, val revision: Long)

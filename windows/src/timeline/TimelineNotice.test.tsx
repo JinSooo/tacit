@@ -23,7 +23,7 @@ mock.module("../api", () => ({
   RequestError,
   api: {
     organizeNow: async () => { throw state.organizeFailure; },
-    backendStatus: async () => ({ distill: state.distill, records: { total: state.records }, agent_reads_today: state.reads }),
+    serviceStatus: async () => ({ distill: state.distill, records: { total: state.records }, agent_reads_today: state.reads }),
     models: async () => ({ tiers: { minute: { provider: state.provider, model: "fixture" } } }),
     agents: async () => state.tools,
     pending: async () => state.pending,

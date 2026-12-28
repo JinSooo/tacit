@@ -70,7 +70,7 @@ private struct ModelCallsPage: View {
             }.settingsGroup()
           }
         }
-        if busy { ProgressView().frame(maxWidth:.infinity) }
+        if busy { DelayedProgress().frame(maxWidth: .infinity) }
         else if cursor != nil { Button(L10n.loadMore) { Task { await load(reset:false) } }.frame(maxWidth:.infinity) }
       }
       .modifier(RuntimeColumn())
@@ -99,6 +99,9 @@ private struct ModelCallRow: View {
   let call: ModelCall
   let expanded: Bool
   let toggle: () -> Void
+  @Environment(\.viewerAccent) private var accent
+  @State private var hovering = false
+
   var body: some View {
     VStack(alignment:.leading,spacing:0) {
       Button { Motion.animate { toggle() } } label: {
@@ -114,15 +117,27 @@ private struct ModelCallRow: View {
           Spacer(minLength:8)
           Text(call.date.map { ViewerFormat.clock($0) } ?? call.at)
             .font(.system(size:TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
-          DisclosureChevron(expanded: expanded, size: 12, sideways: true).foregroundStyle(Palette.muted)
+          DisclosureChevron(expanded: expanded, size: 12, sideways: true).foregroundStyle(expanded ? accent : Palette.muted)
         }.padding(.horizontal,16).padding(.vertical,12).frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
-      }.buttonStyle(.plain).accessibilityLabel([call.title, call.status].joined(separator: L10n.comma)).accessibilityValue(expanded ? L10n.expanded : L10n.closed)
+      }
+      .buttonStyle(.plain)
+      .background(hovering ? Palette.ink.opacity(0.045) : .clear)
+      .hoverState($hovering)
+      .accessibilityLabel([call.title, call.status].joined(separator: L10n.comma))
+      .accessibilityValue(expanded ? L10n.expanded : L10n.closed)
       if expanded {
         VStack(alignment:.leading,spacing:12) {
-          Text(L10n.callTokens(input: call.inputTokens, output: call.outputTokens))
-            .font(.system(size:TextSize.caption)).monospacedDigit().foregroundStyle(Palette.muted)
-          Text(L10n.callStates(provider: call.providerState, validation: call.validationState))
-            .font(.system(size:TextSize.body)).foregroundStyle(Palette.muted).fixedSize(horizontal:false,vertical:true)
+          ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 16) {
+              counts
+              states
+            }
+            VStack(alignment: .leading, spacing: 12) {
+              counts
+              states
+            }
+          }
+          .monospacedDigit()
           if let error = call.error { Text(ModelErrorText.plain(error)).foregroundStyle(Palette.attention).textSelection(.enabled) }
           if let missing = CallSnapshot.missing(call.contentState), call.contentState == "not_recorded" {
             Text(missing).foregroundStyle(Palette.muted)
@@ -130,6 +145,30 @@ private struct ModelCallRow: View {
         }.font(.system(size:TextSize.body)).padding(.horizontal,16).padding(.bottom,16)
       }
     }
+  }
+
+  private var counts: some View {
+    HStack(alignment: .top, spacing: 16) {
+      field(L10n.text(zh: "输入", en: "Input"), L10n.callTokenCount(call.inputTokens))
+      field(L10n.text(zh: "输出", en: "Output"), L10n.callTokenCount(call.outputTokens))
+    }
+  }
+
+  private var states: some View {
+    HStack(alignment: .top, spacing: 16) {
+      field(L10n.text(zh: "模型响应", en: "Response"), L10n.callResponse(call.providerState))
+      field(L10n.text(zh: "校验", en: "Validation"), L10n.callValidation(call.validationState))
+    }
+  }
+
+  private func field(_ name: String, _ value: String) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(name).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+      Text(value).fontWeight(.medium).foregroundStyle(Palette.ink)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .fixedSize(horizontal: false, vertical: true)
+    .accessibilityElement(children: .combine)
   }
 }
 
@@ -158,7 +197,7 @@ struct RuntimeSnapshotView: View {
             }
           }
         }
-      } else { ProgressView().controlSize(.small) }
+      } else { DelayedProgress() }
     }.font(.system(size:TextSize.body))
     .task(id:id) {
       snapshot = nil; error = nil
@@ -214,7 +253,7 @@ private struct BackgroundCallsPage: View {
           ForEach(Array(page.events.enumerated()),id:\.offset) { _,event in
             eventRow(event).id(event)
           }
-        } else { ProgressView().frame(maxWidth:.infinity) }
+        } else { DelayedProgress().frame(maxWidth: .infinity) }
       }.modifier(RuntimeColumn())
     }.task(id: source) {
       page = nil; error = nil

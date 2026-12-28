@@ -11,7 +11,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import { bindingsFor, commitModels, destination, matches, ModelDirectorySyncError, revision, slotFor, type KeySlot, type KeyUpdate, type ModelFile } from "./llm/credentials.ts";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
-import { hubModeOf, resolvePort, writeHubPort, PORT_MIN, PORT_MAX, type HubMode } from "./hub-json.ts";
+import { hubModeOf, writeHubPort, PORT_MIN, PORT_MAX, type HubMode } from "./hub-json.ts";
 import { friendlyConfigError, DEFAULT_TIERS, isCliProvider, loadConfig, loadModelFile, readKey, saveConfig, SERVER_NO_MODELS_ERROR, validateTier, validateTiers } from "./llm/config.ts";
 import { KEY_PATTERN, systemKeychain, type Keychain } from "./llm/keychain.ts";
 import { createLLM, type ReadKey, type Spawn } from "./llm/index.ts";
@@ -73,10 +73,6 @@ function defaultProbe(port: number): Promise<void> {
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new InputError("请求体必须是对象");
   return value as Record<string, unknown>;
-}
-/** 校验函数抛的是普通 Error（加载 models.json 时也用），接口里转成 400。 */
-function asInput<T>(fn: () => T): T {
-  try { return fn(); } catch (error) { throw new InputError(error instanceof Error ? error.message : "参数无效"); }
 }
 /** 模型设置的校验错误换成用户能看懂的说法。 */
 function asConfigInput<T>(fn: () => T): T {

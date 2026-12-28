@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test";
 import fixture from "../../../schema/fixtures/enso-geometry.json";
-import { enso, ensoOutlines } from "./enso";
+import { enso } from "./enso";
 
-test("the mark is the same stroke on every platform", () => {
-  const { outlineCount, outlineSamples, ...shape } = fixture;
-  expect(JSON.parse(JSON.stringify(enso))).toEqual(shape);
-  const outline = ensoOutlines()[0];
-  expect(outline).toHaveLength(outlineCount);
-  for (const { index, x, y } of outlineSamples) {
-    expect(Math.abs(outline[index][0] - x)).toBeLessThanOrEqual(0.051);
-    expect(Math.abs(outline[index][1] - y)).toBeLessThanOrEqual(0.051);
-  }
+test("the Windows brush follows the full and small icon contours, including the tapered tip", () => {
+  const svg = (rows: number[][]) => rows.map((points, i) => (i ? "C" : "M") + points.join(" ")).join("") + "Z";
+  expect(enso.stroke).toEqual(svg(fixture.curves));
+  expect(enso.compact).toEqual(svg(fixture.compact));
+  expect(enso.viewBox).toBe(fixture.viewBox.join(" "));
+  expect(enso.nib).toBe(fixture.nib);
+  expect(enso.spine).toBe(svg(fixture.spine).slice(0, -1));
+  expect(enso.landing).toEqual(fixture.spine[0]);
 });

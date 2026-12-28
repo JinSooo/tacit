@@ -6,6 +6,22 @@ import Testing
 private let recoveryFixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
   .appendingPathComponent("../../../schema/fixtures/backup-recovery.json").standardizedFileURL
 
+@Test func backupSummaryDistinguishesAnUnavailableStatusFromDisabledBackups() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let mock = root.appendingPathComponent("status")
+  let config = Config(dataDir: root, repo: root.path, bun: mock.path)
+  #expect(await IncrementalBackup.state(config: config) == nil)
+  try "#!/bin/sh\ncat status.json\n".write(to: mock, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: mock.path)
+  let response = root.appendingPathComponent("status.json")
+  try Data("null".utf8).write(to: response)
+  #expect(await IncrementalBackup.state(config: config) == .off)
+  try Data("incomplete".utf8).write(to: response)
+  #expect(await IncrementalBackup.state(config: config) == nil)
+}
+
 @Test func backupRecoveryReportsTheCheckedScopeInBothLanguages() throws {
   let decoder = JSONDecoder()
   decoder.keyDecodingStrategy = .convertFromSnakeCase

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CloudSpeechPage: View {
   @Environment(Phone.self) private var phone
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var saved: CloudSpeechStatus?
   @State private var draft = CloudSpeechService()
   @State private var showCloud = false
@@ -20,12 +21,28 @@ struct CloudSpeechPage: View {
     Form {
       if let saved {
         Section {
-          Picker(words("转写方式", "Transcription"), selection: Binding(
+          let mode = Picker(words("转写方式", "Transcription"), selection: Binding(
             get: { showCloud }, set: chooseCloud
           )) {
             SwiftUI.Text(words("本机", "On this iPhone")).tag(false)
             SwiftUI.Text(words("云端", "Cloud")).tag(true)
-          }.pickerStyle(.segmented)
+          }
+          if typeSize >= .xxLarge { mode.pickerStyle(.menu) }
+          else { mode.pickerStyle(.segmented) }
+          if !showCloud {
+            VStack(alignment: .leading, spacing: 8) {
+              PreferenceLabel(words("在这台 iPhone 上转写", "Transcribe on this iPhone"), "iphone")
+                .font(.headline)
+              PreferenceNote(words("录音留在本机。语音模型就绪后，离线也能转写。",
+                                   "Audio stays on this iPhone. Once the speech models are ready, transcription works offline."))
+              if let notice = phone.downloadNotice { PreferenceNote(notice) }
+            }.padding(.vertical, 6)
+          }
+        } footer: {
+          if showCloud {
+            PreferenceNote(words("启用后，会把需要转写的原声发给所选服务。私密或已撤下的对话不会上传。",
+                                 "The selected service receives audio for transcription. Private conversations and those removed from summaries are excluded."))
+          }
         }
         if showCloud {
           Section {
@@ -42,8 +59,8 @@ struct CloudSpeechPage: View {
                 .keyboardType(.URL)
               input(words("模型", "Model"), value: \.model)
             }
-            SecureField(savedKeyHere ? words("API 密钥已设置", "API key is set") : words("API 密钥", "API key"),
-                        text: Binding(get: { key }, set: { key = $0; message = nil }))
+            PreferenceInput(savedKeyHere ? words("API 密钥已设置", "API key is set") : words("API 密钥", "API key"),
+                        text: Binding(get: { key }, set: { key = $0; message = nil }), secure: true)
               .textInputAutocapitalization(.never).autocorrectionDisabled()
             if let url = draft.provider.keyURL {
               Link(words("获取 API 密钥", "Get an API key"), destination: url)
@@ -52,9 +69,6 @@ struct CloudSpeechPage: View {
               Button(words("删除 API 密钥…", "Delete API key…")) { confirmDelete = true }
                 .foregroundStyle(Paper.warning)
             }
-          } footer: {
-            SwiftUI.Text(words("启用后，符合条件的录音会上传到所选提供商转文字。",
-                               "When enabled, eligible audio is uploaded to your chosen provider for transcription."))
           }
           Section {
             let newKey = !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -108,7 +122,7 @@ struct CloudSpeechPage: View {
   }
 
   private func input(_ label: String, value: WritableKeyPath<CloudSpeechService, String>) -> some View {
-    TextField(label, text: Binding(get: { draft[keyPath: value] }, set: { text in
+    PreferenceInput(label, text: Binding(get: { draft[keyPath: value] }, set: { text in
       let before = draft
       draft[keyPath: value] = text
       if before.endpoint != nil && !before.sameAddress(as: draft) { key = "" }

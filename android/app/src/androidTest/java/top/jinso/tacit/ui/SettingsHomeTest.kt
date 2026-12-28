@@ -73,6 +73,26 @@ class SettingsHomeTest {
         compose.onNodeWithText(strings.text(R.string.transcription_cloud)).assertIsDisplayed()
     }
 
+    @Test fun failedSummaryReadLeavesNavigationAndInPlaceRetryAvailable() {
+        var failed by mutableStateOf(true)
+        val opened = mutableListOf<String>()
+        show {
+            val status = RecordingSettingsStatus(false, true, false,
+                if (failed) null else "paper-lamp",
+                if (failed) strings.text(R.string.summary_settings_unavailable) else null, 0,
+                retrySummary = if (failed) ({ failed = false }) else null)
+            RecordingSettingsRows(status) { opened.add(it) }
+        }
+        compose.onNodeWithText(strings.text(R.string.summary_settings_unavailable)).assertIsDisplayed()
+        compose.onNodeWithText(strings.text(R.string.speech_transcription)).performClick()
+        compose.onNodeWithText(strings.text(R.string.ai_summaries)).performClick()
+        assertEquals(listOf(SettingsRoutes.SPEECH, SettingsRoutes.SUMMARY), opened)
+        compose.onNodeWithText(strings.text(R.string.retry)).performClick()
+        compose.onNodeWithText("paper-lamp").assertIsDisplayed()
+        compose.onNodeWithText(strings.text(R.string.summary_settings_unavailable)).assertDoesNotExist()
+        compose.onNodeWithText(strings.text(R.string.retry)).assertDoesNotExist()
+    }
+
     @Test fun installedVersionStaysBelowItsHeadingWhenTheDownloadActionWraps() {
         val update = AppUpdate("12.34.56", "https://example.invalid/release")
         var started = false

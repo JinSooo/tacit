@@ -1,7 +1,7 @@
 import type { readLocalTimeline } from "../localTimeline";
 import type { HistoryRecord, StatusSnapshot } from "../backendTypes";
 import type { Lang } from "../i18n";
-import { deviceActionMessage } from "../settings/remoteWords";
+import { deviceActionMessage } from "../deviceErrors";
 import { panelWords } from "./words";
 
 export type Snapshot = {

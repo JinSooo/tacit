@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 enum Paper {
@@ -8,37 +9,61 @@ enum Paper {
                      blue: CGFloat(rgb & 255) / 255, alpha: 1)
     })
   }
-  static let canvas = tone(0xfaf7f0, 0x1b1a19)
-  static let raised = tone(0xfffefa, 0x252422)
-  static let ink = tone(0x212629, 0xf0ece3)
-  static let text = tone(0x3d4143, 0xd5d1c9)
-  static let muted = tone(0x615f59, 0xb3aea5)
-  static let accent = tone(0x415a68, 0xa4bac3)
-  static let searchMark = tone(0xf1dfb1, 0x624d2d)
-  static let playback = tone(0xe4eaeb, 0x303b40)
-  static let warning = tone(0x9d2933, 0xfa918f)
-  static let title = Font.system(.title2, design: .serif, weight: .semibold)
+  static let canvas = tone(0xfafafa, 0x111114)
+  static let raised = tone(0xffffff, 0x1D1D21)
+  static let ink = tone(0x121215, 0xf5f5f6)
+  static let text = tone(0x38383E, 0xd4d4da)
+  static let muted = tone(0x616169, 0xacacb5)
+  static let accent = tone(0xb8350b, 0xff8c5d)
+  static let onAccent = tone(0xffffff, 0x111114)
+  static let searchMark = tone(0xffdaa8, 0x66371e)
+  static let playback = tone(0xffece3, 0x41271f)
+  static let warning = tone(0xb11b48, 0xff889f)
+  static let title = Font.title2.weight(.semibold)
   static let quote = Font.system(.title3, design: .serif)
   static let body = Font.callout
+
+  // iOS's serif falls back to sans for Chinese. The bundled subset is for
+  // calendar labels and the fixed empty lines only, never for a transcript.
+  static func pageType(_ style: Font.TextStyle, size: CGFloat) -> Font {
+    if Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true {
+      return .custom("TacitPage-Regular", size: size, relativeTo: style)
+    }
+    return .system(style, design: .serif, weight: style == .title ? .semibold : nil)
+  }
 }
 
 private struct PaperFormStyle: FormStyle {
   func makeBody(configuration: Configuration) -> some View {
     Form {
-      configuration.content.listRowBackground(Paper.raised)
+      configuration.content.listRowBackground(Paper.raised).textCase(nil)
     }
     .formStyle(.grouped)
+    .listSectionSpacing(20)
+    .scrollDismissesKeyboard(.interactively)
   }
 }
 
 extension Date {
-  var clock: String { formatted(date: .omitted, time: .shortened) }
-  var day: Date { Calendar.current.startOfDay(for: self) }
-  var calendarLabel: String {
-    if Calendar.current.isDate(self, equalTo: Date(), toGranularity: .year) {
-      return formatted(.dateTime.month(.wide).day())
+  var clock: String { readingTime(seconds: false) }
+  var sentenceClock: String { readingTime(seconds: true) }
+
+  // A day's axis uses minutes. Individual turns often start within the same minute.
+  private func readingTime(seconds: Bool) -> String {
+    guard Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true else {
+      return formatted(date: .omitted, time: seconds ? .standard : .shortened)
     }
-    return formatted(.dateTime.year().month(.wide).day())
+    let parts = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute, .second], from: self)
+    let minutes = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+    return seconds ? minutes + String(format: ":%02d", parts.second ?? 0) : minutes
+  }
+  var day: Date { Calendar.current.startOfDay(for: self) }
+  var calendarLabel: String { calendarLabel(month: .wide) }
+  func calendarLabel(month: Date.FormatStyle.Symbol.Month) -> String {
+    if Calendar.current.isDate(self, equalTo: Date(), toGranularity: .year) {
+      return formatted(.dateTime.month(month).day())
+    }
+    return formatted(.dateTime.year().month(month).day())
   }
 }
 
@@ -63,7 +88,7 @@ private struct PageHeader<Actions: View>: View {
     Button { dismiss() } label: { ActionIcon(name: "chevron.left", label: words("返回", "Back")) }
   }
   private var heading: some View {
-    SwiftUI.Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+    SwiftUI.Text(title).font(.headline).lineLimit(2).accessibilityAddTraits(.isHeader)
   }
   var body: some View {
     ViewThatFits(in: .horizontal) {
@@ -75,12 +100,13 @@ private struct PageHeader<Actions: View>: View {
       }
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 0) { back; Spacer(); actions().foregroundStyle(Paper.accent) }
-        heading.padding(.horizontal, 16)
+        heading.padding(.horizontal, 16).padding(.bottom, 8)
       }
     }
     .foregroundStyle(Paper.ink)
     .padding(.horizontal, 4)
     .background(Paper.canvas)
+    .paperEdge()
   }
 }
 
@@ -103,46 +129,54 @@ struct Timeline: View {
   @Environment(Phone.self) private var phone
   @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.verticalSizeClass) private var height
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var selected: Date?
   @State private var calendarOpen = false
   @State private var today = Date().day
   @State private var expiryTime = Date()
   @State private var expanded = false
+  @State private var welcome = false
+  @State private var openFailed = false
   @State private var sharedDevices = Set<TimelineDevice>()
   @State private var selectedDevice: TimelineDevice?
   private var date: Date { selected ?? today }
-  private var dates: [Date] { Set(phone.book.computerDays + phone.book.weChatDays + phone.book.talks.map(\.start.day) + phone.book.gaps.map(\.start.day)).sorted() }
-  private var devices: Set<TimelineDevice> {
-    guard phone.connection.canView else { return [] }
-    var kinds = sharedDevices
-    if phone.book.weChatDays.contains(date) || phone.book.talks.contains(where: { $0.start.day == date }) {
-      kinds.insert(.phone)
-    }
-    return kinds
-  }
-  private var filter: TimelineDevice? {
-    guard devices.count > 1, let selectedDevice, devices.contains(selectedDevice) else { return nil }
-    return selectedDevice
-  }
-  private var previous: Date? { dates.last { $0 < date } }
-  private var next: Date? { dates.first { $0 > date } }
 
   var body: some View {
+    // Measure both header layouts against one snapshot. No sorting or rescanning
+    // the library inside the narrow layout's nested ViewThatFits candidates.
+    let book = phone.book
+    let talkDays = book.talks.map(\.start.day)
+    let days = Set(book.computerDays + book.weChatDays + talkDays + book.gaps.map(\.start.day))
+    let previous = days.lazy.filter { $0 < date }.max()
+    let next = days.lazy.filter { $0 > date }.min()
+    let hasPhone = talkDays.contains(date) || book.weChatDays.contains(date)
+    let devices = phone.connection.canView ? sharedDevices.union(hasPhone ? [.phone] : []) : []
+    let filter = selectedDevice.flatMap { devices.count > 1 && devices.contains($0) ? $0 : nil }
     let local = filter == nil || filter == .phone
-    let talks = local ? phone.book.talks.filter { $0.start.day == date } : []
-    let gaps = local ? phone.book.gaps.filter { $0.start.day == date } : []
+    let talks = local ? book.talks.filter { $0.start.day == date } : []
+    let gaps = local ? book.gaps.filter { $0.start.day == date } : []
     let visible = talks.filter { !$0.transcript.isEmpty || $0.preview != nil }
     let pending = talks.filter { $0.transcript.isEmpty && $0.preview == nil }
     let expiry = date == today && local ? phone.book.recordingExpiry(at: expiryTime) : nil
     let due = expiry?.isDue(at: expiryTime) == true
     let scrollingHeader = typeSize.isAccessibilitySize || height == .compact
+    let header = header(devices: devices, filter: filter, previous: previous, next: next)
     VStack(spacing: 0) {
-      if !scrollingHeader { header }
+      if !scrollingHeader { header.paperEdge().zIndex(1) }
       ScrollView {
         if scrollingHeader { header }
         LazyVStack(alignment: .leading, spacing: 24) {
           if date == today {
-            RecordingNotice()
+            if phone.ready {
+              RecordingNotice(welcome: $welcome, hasHistory: !days.isEmpty)
+            } else if openFailed {
+              Button(words("重新打开本机记录", "Retry opening records")) {
+                openFailed = false
+                Task { await phone.open() }
+              }.buttonStyle(PaperActionStyle())
+            } else {
+              PaperLoading(words("正在打开本机记录…", "Opening records…"))
+            }
             if let expiry, due { expiryLink(expiry) }
             if let voice = phone.book.candidate { ConfirmVoice(voice: voice) }
           }
@@ -164,55 +198,81 @@ struct Timeline: View {
           if local && phone.book.weChatDays.contains(date) { WeChatDaySection(date: date) }
           if !pending.isEmpty {
             DisclosureGroup(isExpanded: $expanded) {
-              VStack(spacing: 16) {
+              LazyVStack(alignment: .leading, spacing: 20) {
                 ForEach(pending) { talk in TalkLink(talk: talk) }
               }.padding(.top, 16)
             } label: {
               SwiftUI.Text(words("\(pending.count) 段录音未转写", "Untranscribed recordings (\(pending.count))"))
-                .font(Paper.body).foregroundStyle(Paper.muted).frame(minHeight: 48)
+                .font(Paper.body.monospacedDigit()).foregroundStyle(Paper.muted).frame(minHeight: 48)
             }
+            .disclosureGroupStyle(PaperDisclosureStyle(itemCount: pending.count))
           }
           if talks.isEmpty && gaps.isEmpty && phone.ready && !phone.book.weChatDays.contains(date) && !phone.book.computerDays.contains(date) {
-            if date == today && dates.isEmpty {
+            if date == today && days.isEmpty {
               VStack(alignment: .leading, spacing: 0) {
                 if phone.connection.name == nil {
                   NavigationLink { ConnectionPage() } label: {
-                    Label(words("连接电脑", "Connect a computer"), systemImage: "desktopcomputer")
-                      .frame(minHeight: 48)
+                    firstStep(words("连接电脑", "Connect a computer"), icon: "desktopcomputer")
                   }
                 }
                 NavigationLink { WeChatImportPage() } label: {
-                  Label(words("导入微信记录", "Import from WeChat"), systemImage: "square.and.arrow.down")
-                    .frame(minHeight: 48)
+                  firstStep(words("导入微信记录", "Import from WeChat"), icon: "square.and.arrow.down")
                 }
-              }.font(Paper.body).padding(.top, 8)
+              }.buttonStyle(.plain).font(Paper.body).padding(.top, 8)
+              if phone.status == .off && phone.connection.name == nil {
+                VStack(spacing: 6) {
+                  if !scrollingHeader {
+                    Image(decorative: "FirstDay").resizable().aspectRatio(3, contentMode: .fit).frame(maxWidth: 324)
+                  }
+                  SwiftUI.Text(words("记得一句话，就能搜回那段录音。", "Find a recording by a phrase you remember."))
+                    .font(.body).foregroundStyle(Paper.muted)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, scrollingHeader ? 0 : 32)
+              }
             } else {
               SwiftUI.Text(words("这一天没有记录。", "No records for this day."))
-                .font(.system(.body, design: .serif)).foregroundStyle(Paper.muted)
+                .font(Paper.pageType(.body, size: 17)).foregroundStyle(Paper.muted)
                 .frame(maxWidth: .infinity).padding(.top, 60)
             }
           }
           if let previous {
-            Button(words("接着看\(previous.calendarLabel)", "Continue to \(previous.calendarLabel)")) { selected = previous }
+            let earlier = Calendar.current.isDateInYesterday(previous)
+              ? words("接着看昨天", "Continue to yesterday")
+              : words("接着看 \(previous.calendarLabel)", "Continue to \(previous.calendarLabel)")
+            Button(earlier) { selected = previous }
               .font(Paper.body).frame(maxWidth: .infinity, minHeight: 48)
           }
         }
         .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 28)
       }
       .id(date)
+      .transition(.opacity)
+      .animation(reduceMotion ? nil : PaperMotion.turn, value: date)
       .refreshable { await phone.connection.sync(phone, retry: true) }
     }
     .background(Paper.canvas)
     .navigationTitle(words("时间线", "Timeline"))
     .toolbar(.hidden, for: .navigationBar)
-    .onChange(of: date, initial: true) { _, newDate in
+    .onChange(of: phone.error, initial: true) {
+      if !phone.ready && phone.error != nil { openFailed = true }
+    }
+    .onChange(of: phone.ready) {
+      // Only a fresh, empty launch before the first microphone request. Clearing a
+      // day, scrolling, or navigating back must not retrigger the welcome stroke.
+      welcome = phone.ready && days.isEmpty && phone.connection.name == nil &&
+        phone.status == .off && AVAudioApplication.shared.recordPermission == .undetermined
+    }
+    .onChange(of: date, initial: true) { oldDate, newDate in
+      if oldDate != newDate { welcome = false }
       expanded = false
       selectedDevice = nil
       sharedDevices = []
       phone.connection.showingToday = newDate == today
     }
     .onChange(of: phone.connection.canView) { _, _ in selectedDevice = nil; sharedDevices = [] }
-    .onDisappear { phone.connection.showingToday = false }
+    .onDisappear { phone.connection.showingToday = false; welcome = false }
     .onAppear { phone.connection.showingToday = date == today }
     .task(id: [expiryTime, due ? expiry?.deadline : expiry?.warnAt]) {
       guard let expiry else { return }
@@ -237,6 +297,15 @@ struct Timeline: View {
     today = expiryTime.day
   }
 
+  private func firstStep(_ label: String, icon: String) -> some View {
+    HStack(spacing: 12) {
+      Image(systemName: icon).dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .frame(width: 24).foregroundStyle(Paper.accent).accessibilityHidden(true)
+      SwiftUI.Text(label).foregroundStyle(Paper.ink).frame(maxWidth: .infinity, alignment: .leading)
+      Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Paper.muted).accessibilityHidden(true)
+    }.frame(minHeight: 48).contentShape(Rectangle())
+  }
+
   private func expiryLink(_ item: RecordingExpiry) -> some View {
     let captured = item.captured.formatted(date: .abbreviated, time: .shortened)
     let deadline = item.deadline.formatted(date: .abbreviated, time: .shortened)
@@ -258,27 +327,55 @@ struct Timeline: View {
     }.buttonStyle(.plain)
   }
 
-  private var header: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      ViewThatFits(in: .horizontal) {
+  private func header(devices: Set<TimelineDevice>, filter: TimelineDevice?, previous: Date?, next: Date?) -> some View {
+    let dayLabel = dayLabel(filter: filter).font(Paper.body)
+    let navigation = navigation(devices: devices, previous: previous, next: next)
+      .font(Paper.body)
+    return ViewThatFits(in: .horizontal) {
+      VStack(alignment: .leading, spacing: 0) {
         HStack(spacing: 0) { dateButton.fixedSize(); Spacer(minLength: 8); tools }
-        VStack(alignment: .leading, spacing: 0) { dateButton; tools.frame(maxWidth: .infinity, alignment: .trailing) }
-      }.foregroundStyle(Paper.ink)
-      ViewThatFits(in: .horizontal) {
         HStack(spacing: 0) { dayLabel.fixedSize(); Spacer(minLength: 8); navigation }
-        VStack(alignment: .leading, spacing: 0) { dayLabel; navigation.frame(maxWidth: .infinity, alignment: .trailing) }
-      }.font(Paper.body)
-    }.padding(.leading, 20).padding(.trailing, 8).padding(.top, 12)
+      }
+      VStack(alignment: .leading, spacing: 0) {
+        dateButton
+        ViewThatFits(in: .horizontal) {
+          VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) { dayLabel.fixedSize(); Spacer(minLength: 8); tools }
+            navigation.frame(maxWidth: .infinity, alignment: .trailing)
+          }
+          // At larger reading sizes the weekday gets its own line. Keep the
+          // controls together whenever their full touch targets still fit.
+          VStack(alignment: .leading, spacing: 4) {
+            dayLabel
+            HStack(spacing: 0) { tools; Spacer(minLength: 8); navigation.fixedSize() }
+          }
+          VStack(alignment: .leading, spacing: 4) {
+            dayLabel
+            tools
+            navigation.frame(maxWidth: .infinity, alignment: .trailing)
+          }
+        }
+      }
+    }
+    .foregroundStyle(Paper.ink)
+    .padding(.leading, 20).padding(.trailing, 8).padding(.top, 12)
   }
 
   private var dateButton: some View {
     Button { calendarOpen = true } label: {
       HStack(spacing: 8) {
-        SwiftUI.Text(date.calendarLabel).font(.system(.title, design: .serif, weight: .semibold)).tracking(0.4)
-          .multilineTextAlignment(.leading)
+        ViewThatFits(in: .horizontal) {
+          SwiftUI.Text(date.calendarLabel).fixedSize()
+          SwiftUI.Text(date.calendarLabel(month: .abbreviated))
+        }
+        .font(.title.weight(.semibold)).monospacedDigit()
+        .contentTransition(reduceMotion ? .identity : .numericText(value: date.timeIntervalSinceReferenceDate))
+        .animation(reduceMotion ? nil : PaperMotion.quick, value: date)
+        .multilineTextAlignment(.leading)
+        .accessibilityHidden(true)
         Image(systemName: "chevron.down").font(.caption).foregroundStyle(Paper.muted)
       }.frame(minHeight: 48)
-    }.accessibilityAddTraits(.isHeader)
+    }.accessibilityLabel(date.calendarLabel).accessibilityAddTraits(.isHeader)
   }
 
   private var tools: some View {
@@ -290,7 +387,7 @@ struct Timeline: View {
   }
 
   @ViewBuilder
-  private var dayLabel: some View {
+  private func dayLabel(filter: TimelineDevice?) -> some View {
     if let filter {
       Button { selectedDevice = nil } label: {
         HStack { SwiftUI.Text(filter.label); Image(systemName: "xmark").font(.footnote) }.frame(minHeight: 48)
@@ -302,7 +399,16 @@ struct Timeline: View {
     }
   }
 
-  private var navigation: some View {
+  private func navigation(devices: Set<TimelineDevice>, previous: Date?, next: Date?) -> some View {
+    let filters = filters(devices: devices)
+    let dayNavigation = dayNavigation(previous: previous, next: next)
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 0) { filters; dayNavigation }.fixedSize()
+      VStack(alignment: .trailing, spacing: 0) { filters; dayNavigation }
+    }
+  }
+
+  private func filters(devices: Set<TimelineDevice>) -> some View {
     HStack(spacing: 0) {
       if devices.count > 1 {
         Menu {
@@ -317,80 +423,29 @@ struct Timeline: View {
           ComputerWeekPage(date: date, send: phone.connection.viewerRequest(phone), localDevice: phone.connection.lastDevice)
         } label: { ActionIcon(name: "calendar", label: words("周回顾", "Weekly review")) }
       }
-      if date != today { Button(words("今天", "Today")) { selected = nil }.frame(minWidth: 48, minHeight: 48).padding(.horizontal, 4) }
-      if let previous {
-        Button { selected = previous } label: { ActionIcon(name: "chevron.left", label: words("前一天", "Previous day")) }
-      }
-      if let next {
-        Button { selected = next == today ? nil : next } label: { ActionIcon(name: "chevron.right", label: words("后一天", "Next day")) }
-      }
     }
   }
-}
 
-struct RecordingNotice: View {
-  @Environment(Phone.self) private var phone
-  @Environment(\.openURL) private var openURL
-  private var stopButton: some View {
-    Button(words("停止录音", "Stop recording")) { phone.setRecording(false) }
-      .frame(minHeight: 48)
-  }
-
-  var body: some View {
-    if !phone.ready {
-      Button(words("重新打开本机记录", "Retry opening records")) { Task { await phone.open() } }
-    } else {
-      switch phone.status {
-      case .off:
-        HStack(spacing: 12) {
-          VStack(alignment: .leading, spacing: 6) {
-            SwiftUI.Text(phone.restoringAudio ? words("正在恢复原声", "Restoring audio") : words("录音没有开启", "Recording is off"))
-              .font(.headline).foregroundStyle(Paper.ink)
-            SwiftUI.Text(words("开始录音前，请征得在场人员同意。", "Get everyone’s consent before recording.")).font(Paper.body).foregroundStyle(Paper.muted)
-            if let notice = phone.downloadNotice {
-              SwiftUI.Text(notice).font(.footnote).foregroundStyle(Paper.muted)
-            }
-          }
-          Spacer()
-          Button(words("开启", "Enable")) { phone.setRecording(true) }
-            .disabled(phone.restoringAudio)
-            .buttonStyle(.borderedProminent).buttonBorderShape(.roundedRectangle(radius: 8))
+  private func dayNavigation(previous: Date?, next: Date?) -> some View {
+    HStack(spacing: 0) {
+      // Keep repeated taps on the same side of the day. The header measures
+      // the same controls on the last day even when “Today” isn't visible.
+      if date != today || previous != nil || next != nil {
+        let todayLabel = SwiftUI.Text(words("今天", "Today"))
+          .frame(minWidth: 48, minHeight: 48).padding(.horizontal, 4)
+        if date == today {
+          todayLabel.hidden()
+        } else {
+          Button { selected = nil } label: { todayLabel.contentShape(Rectangle()) }
         }
-      case .denied:
-        Button(words("请在系统设置中允许使用麦克风", "Allow microphone access in Settings")) {
-          if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
-        }.foregroundStyle(Paper.warning)
-      case .starting: SwiftUI.Text(words("正在开启录音…", "Starting recording…")).foregroundStyle(Paper.muted)
-      case .interrupted, .silent, .storage, .failed:
-        Button { phone.resume() } label: {
-          HStack {
-            SwiftUI.Text(phone.status.message).foregroundStyle(Paper.warning)
-            Spacer()
-            SwiftUI.Text(words("重试", "Retry"))
-          }.frame(minHeight: 48)
-        }.font(Paper.body)
-      case .speaker, .listening: SwiftUI.Text(phone.status.message).font(Paper.body).foregroundStyle(Paper.muted)
-      case .recording:
-        HStack {
-          Label(phone.status.message, systemImage: "waveform")
-            .foregroundStyle(Paper.accent)
-          Spacer()
-          stopButton
-        }.font(Paper.body)
       }
-      if phone.status != .recording && phone.canStopRecording {
-        stopButton
-      }
-      if phone.speechSetup == .preparing {
-        ProgressView(words("正在准备语音模型，完成后会自动处理录音。", "Preparing speech models. Saved audio will be processed automatically."))
-          .font(.footnote).foregroundStyle(Paper.muted)
-      } else if phone.speechSetup == .waiting {
-        Button(words("语音模型下载未完成，重试", "Speech model download incomplete. Retry")) { phone.retrySpeechSetup() }
-          .foregroundStyle(Paper.warning)
-      }
-      if phone.processingError {
-        Button(words("录音处理失败，重新处理", "Processing failed. Retry")) { phone.schedule() }
-          .foregroundStyle(Paper.warning)
+      if previous != nil || next != nil {
+        Button { if let previous { selected = previous } } label: {
+          ActionIcon(name: "chevron.left", label: words("前一天", "Previous day"))
+        }.disabled(previous == nil).opacity(previous == nil ? 0.34 : 1)
+        Button { if let next { selected = next == today ? nil : next } } label: {
+          ActionIcon(name: "chevron.right", label: words("后一天", "Next day"))
+        }.disabled(next == nil).opacity(next == nil ? 0.34 : 1)
       }
     }
   }
@@ -420,11 +475,15 @@ struct ConfirmVoice: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
       SwiftUI.Text(words("这是你的声音吗？", "Is this your voice?")).font(.headline)
-      HStack(spacing: 20) {
-        PlayButton(id: voice.id)
-        Button(words("是我", "Yes")) { phone.confirm(voice, mine: true) }.frame(minHeight: 48)
-        Button(words("不是", "No")) { phone.confirm(voice, mine: false) }.frame(minHeight: 48)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 12) { PlayButton(id: voice.id); responses }.fixedSize()
+        VStack(alignment: .leading, spacing: 8) { PlayButton(id: voice.id); responses }
       }.buttonStyle(.borderless)
     }
+  }
+
+  @ViewBuilder private var responses: some View {
+    Button(words("是我", "Yes")) { phone.confirm(voice, mine: true) }.buttonStyle(PaperActionStyle())
+    Button(words("不是", "No")) { phone.confirm(voice, mine: false) }.buttonStyle(PaperActionStyle())
   }
 }

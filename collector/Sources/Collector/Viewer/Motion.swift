@@ -3,7 +3,7 @@ import SwiftUI
 import CollectorCore
 
 /// 全项目的动效语言。动效只用来交代“发生了什么”：东西从哪来、到哪去、和什么有关。
-/// 只有三档节奏，同一类变化只用其中一档；曲线都是不回弹的临界阻尼弹簧，动画进行中再次操作会从当前速度接上。
+/// 常规交互用三档节奏，只有主按钮松手和完成标记有轻微回弹。
 /// 打开“减少动态效果”后，位移、旋转、缩放一律退化成短淡入淡出，数字不滚动。
 enum Motion {
   /// 光标进出一行。滚动进行中只熄不亮，熄灭也不做动画。
@@ -45,12 +45,24 @@ enum Motion {
     return 0.03 + 0.97 * (1 - cos(.pi * (x - 0.1) / 0.9)) / 2
   }
 
-  static let welcomeInkDelay = 0.26
   static let welcomeInkDuration = 1.1
-  static let welcomeTitleDelay = 0.76
-  static let welcomeDescriptionDelay = 0.88
-  static let welcomeActionsDelay = 1.0
-  static let welcomeReveal = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.36)
+  static let welcomeDescriptionDelay = 0.04
+  static let welcomeActionsDelay = 0.10
+  static let welcomeReveal = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.24)
+  static let welcomeTraceDelay = 0.18
+  static let welcomeTraceDuration = 0.84
+  static let welcomeTrace = Animation.easeInOut(duration: welcomeTraceDuration).delay(welcomeTraceDelay)
+  static let release = Animation.spring(duration: 0.29, bounce: 0.38)
+  static let confirmation = Animation.spring(duration: 0.36, bounce: 0.40)
+  static let mirrorDuration = 0.28
+  static let mirror = Animation.timingCurve(0.28, 0.11, 0.72, 0.89, duration: mirrorDuration)
+
+  @MainActor static var keyboardInput: Bool {
+    switch NSApp?.currentEvent?.type {
+    case .keyDown, .keyUp, .flagsChanged: true
+    default: false
+    }
+  }
 
   static let setupCheckFill = Animation.timingCurve(0.2, 0.7, 0.2, 1, duration: 0.15)
   static let setupCheckStroke = Animation.timingCurve(0.5, 0, 0.3, 1, duration: 0.32).delay(0.09)
@@ -73,6 +85,13 @@ enum Motion {
 }
 
 extension AnyTransition {
+  /// Only for short disclosures. Long record lists keep their scroll anchors and draw in place.
+  @MainActor static var unfold: AnyTransition {
+    guard !Motion.reduced, !Motion.keyboardInput else { return .identity }
+    return .asymmetric(insertion: .modifier(active: PaperFold(closed: true), identity: PaperFold(closed: false)),
+                       removal: .opacity.animation(Motion.quick))
+  }
+
   /// 展开出来的内容：下面的内容顺滑让位，它自己原地淡入；不位移，免得盖到上面那行字。
   static var reveal: AnyTransition { .opacity }
   /// 页首提示行这类插进来的整行：淡入并从上方轻落 4pt，离开时只淡出。
@@ -83,6 +102,18 @@ extension AnyTransition {
   /// 方向交给日期栏的数字滚动；整块位移会让每一行的悬停区域逐帧重算，实测 120Hz 下几乎帧帧超时。
   static var dayChange: AnyTransition {
     .asymmetric(insertion: .opacity, removal: AnyTransition.opacity.animation(.easeOut(duration: 0.12)))
+  }
+}
+
+private struct PaperFold: ViewModifier {
+  let closed: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduced
+
+  func body(content: Content) -> some View {
+    content
+      .rotation3DEffect(.degrees(closed && !reduced ? -15 : 0),
+                        axis: (x: 1, y: 0, z: 0), anchor: .top, perspective: 0.32)
+      .opacity(closed ? 0 : 1)
   }
 }
 
@@ -110,32 +141,49 @@ extension View {
 struct DisclosureChevron: View {
   let expanded: Bool
   var size: CGFloat = 11
+  @Environment(\.accessibilityReduceMotion) private var reduced
   /// 侧栏式“向右 → 向下”的箭头。
   var sideways = false
 
   var body: some View {
     PhIcon(sideways ? "caret-right" : "caret-down", size: size)
       .rotationEffect(.degrees(expanded ? (sideways ? 90 : 180) : 0))
-      .animation(Motion.standard, value: expanded)
+      .animation(reduced || Motion.keyboardInput ? nil : Motion.standard, value: expanded)
       .accessibilityHidden(true)
   }
 }
 
-/// 加载中：等一小会儿还没好才淡入转圈，读得快时什么都不闪。
+/// 先留出位置。短请求不用创建正在转的 NSProgressIndicator，取消时也不补播。
 struct DelayedProgress: View {
   var size: ControlSize = .small
   var label: String? = nil
+  var showsLabel = false
+  @Environment(\.accessibilityReduceMotion) private var reduced
   @ObservedObject private var language = LanguageStore.shared
   @State private var visible = false
 
   var body: some View {
-    ProgressView().controlSize(size)
-      .opacity(visible ? 1 : 0)
-      .accessibilityLabel(label ?? L10n.text(zh: "正在读取", en: "Loading", lang: language.resolved))
-      .task {
-        try? await Task.sleep(for: Motion.loadingDelay)
-        withAnimation(Motion.quick) { visible = true }
+    let side: CGFloat = size == .mini ? 12 : 16
+    let title = label ?? L10n.text(zh: "正在读取", en: "Loading", lang: language.resolved)
+    HStack(spacing: 8) {
+      Color.clear.frame(width: side, height: side).overlay {
+        if visible {
+          if reduced { PhIcon("hourglass", size: side) }
+          else { ProgressView().controlSize(size) }
+        }
       }
+      if showsLabel { Text(title) }
+    }
+    .foregroundStyle(Palette.muted)
+    .opacity(visible ? 1 : 0)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(title)
+    .accessibilityHidden(!visible)
+    .task {
+      do { try await Task.sleep(for: Motion.loadingDelay) } catch { return }
+      withAnimation(reduced ? nil : Motion.quick) { visible = true }
+    }
+    .onDisappear { visible = false }
   }
 }
 

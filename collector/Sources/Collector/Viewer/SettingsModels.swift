@@ -119,7 +119,7 @@ struct ModelSettingsView: View {
         otherKeysSection(info)
       } else if let error {
         SettingsMessage(text: error)
-      } else { ProgressView().frame(maxWidth: .infinity) }
+      } else { DelayedProgress().frame(maxWidth: .infinity) }
     }
     .disabled(working)
     .task {
@@ -845,20 +845,43 @@ struct SummaryScheduleSection: View {
       } else if let error {
         SettingsMessage(text: error)
       } else {
-        ProgressView().frame(maxWidth: .infinity)
+        DelayedProgress().frame(maxWidth: .infinity)
       }
     } header: {
       Text(L10n.Settings.summaries)
     } footer: {
-      let usage = settings.flatMap { L10n.Settings.usageLine($0.modelUsage) }
+      let usage = settings?.modelUsage
       let details = store.isRemoteBackend ? nil : store.api.statusPageURL(section: "usage")
-      if store.canManageBackend, usage != nil || details != nil {
-        HStack(alignment: .firstTextBaseline) {
-          if let line = usage { Note(line).monospacedDigit() } else { Spacer() }
+      if store.canManageBackend {
+        VStack(alignment: .leading, spacing: 12) {
+          if let usage, let line = L10n.Settings.usageLine(usage),
+             let daily = usage.averageDailyTokens, let timeline = usage.averageDailyTimelineTokens {
+            let counts = [Double(usage.todayTokens), daily, timeline]
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+              GridRow {
+                Text(L10n.text(zh: "今天已用", en: "Today"))
+                Text(L10n.text(zh: "近 7 天日均", en: "7-day average"))
+                Text(L10n.text(zh: "其中时间线日均", en: "Timeline, daily avg."))
+              }
+              .foregroundStyle(Palette.muted)
+              GridRow {
+                ForEach(counts.indices, id: \.self) { index in
+                  let count = usage.quantity(counts[index])
+                  Text(L10n.text(zh: "\(count) token", en: "\(count) tokens"))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+              }
+              .font(.system(size: TextSize.body, weight: .medium))
+              .foregroundStyle(Palette.ink)
+            }
+            .monospacedDigit().padding(.top, 4)
+            .accessibilityElement(children: .ignore).accessibilityLabel(line)
+          }
           if let details {
             Button(L10n.Settings.viewDetailedUsage) { NSWorkspace.shared.open(details) }.buttonStyle(.accentLink)
           }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
     }
     .task(id: store.canManageBackend) {

@@ -91,6 +91,13 @@ internal object CallTrial {
 
     fun stopAll() = cancel(dailyStop = true)
 
+    /** Clearing old audio retires this input, never the user's call recording choice.
+     * Leave both a pending reconnect and a concurrent explicit stop alone. */
+    fun interruptForClear() = synchronized(PhoneTrial.window) {
+        recovery?.recorder(null)
+        PhoneTrial.window.stopRecording(interrupted = true)
+    }
+
     /** Only an explicit new pairing may replace the old opt-in. An automatic reconnect
      * can finish while its guide is open. A stale tap must never stop a live call. */
     fun replaceFailedPairing(): Boolean = synchronized(PhoneTrial.window) {
@@ -140,7 +147,8 @@ internal object CallTrial {
         }
     }
     @Volatile private var notice: Notice? = null
-    val currentApp get() = notice?.app
+    private val activeNotice get() = notice?.takeIf { it.window.active(it.attempt) }
+    val currentApp get() = activeNotice?.app
     val receiving get() = currentApp != null
 
     fun stop(action: String) {
@@ -160,7 +168,7 @@ internal object CallTrial {
     }
 
     fun addControls(context: Context, builder: Notification.Builder, stopAll: PendingIntent): Boolean {
-        val session = notice ?: run {
+        val session = activeNotice ?: run {
             reminder?.annotate(builder)
             return false
         }
@@ -255,15 +263,19 @@ internal object CallTrial {
 
         thread(name = "tacit-call-session") {
             var reservation: PendingAudioWrites.Reservation? = null
+            var callOwner: CaptureSession? = null
+            fun installed() = notice?.let { it.app ?: it.preparing }?.let { CallApps.stillInstalled(service, it) } != false
             try {
-                receive(descriptor, window, attempt, ::current,
-                    { permitted() && (currentApp ?: notice?.preparing)?.let { CallApps.stillInstalled(service, it) } != false },
+                receive(descriptor, window, attempt, ::current, { permitted() && installed() },
                     changed, handoff = checkNotNull(service.microphoneHandoff),
                     begin = { run ->
                         synchronized(runtime.control) {
                             check(current())
-                            runtime.beginCall(run.id)
+                            callOwner = runtime.beginCall(run.id)
                         }
+                    }, keepTail = {
+                        callOwner?.let(runtime::mayFinishCall) == true &&
+                            missingPermission(service, runtime) == null && installed()
                     }, reserve = { run, first ->
                         if (reservation == null) {
                             reservation = runtime.reserveCapture(generation, minOf(run.time(first), System.currentTimeMillis()))
@@ -276,7 +288,7 @@ internal object CallTrial {
                         val reserved = checkNotNull(reservation)
                         reservation = null
                         runtime.captured(samples, run.time(first), generation, run.id,
-                            reserved, final = final, firstFrame = first, call = run)
+                            reserved, final = final, firstFrame = first, call = run, callOwner = callOwner)
                     }, finish = runtime::captureFinished, report = runtime::callOutcome)
             } catch (_: RecordingStorageFull) {
                 // The existing transport closes, releasing the shell inputs. A later call needs the usual consent checks.
@@ -295,7 +307,8 @@ internal object CallTrial {
         begin: (CallRun) -> Unit, save: (CallRun, ShortArray, Long, Boolean) -> Unit,
         finish: (String) -> Unit, handoff: MicrophoneHandoff = MicrophoneHandoff(),
         report: (CallRun, CallLevels) -> Unit = { _, _ -> },
-        reserve: (CallRun, Long) -> Unit = { _, _ -> }, release: () -> Unit = {}) {
+        reserve: (CallRun, Long) -> Unit = { _, _ -> }, release: () -> Unit = {},
+        keepTail: () -> Boolean = permitted) {
         var lastCheck = 0L
         fun active() = current() && window.active(attempt)
         fun enabled(): Boolean {
@@ -321,7 +334,8 @@ internal object CallTrial {
             TrialPipe(descriptor).use { socket ->
                 if (!active() || !permitted()) return
                 check(socket.inputStream.read() == STANDBY)
-                if (!current() || !permitted() || !window.ready(attempt)) return
+                // Checking Android permissions can outlast the recorder that claimed the pipe.
+                if (!permitted() || !current() || !window.ready(attempt)) return
                 notice = session
                 changed()
                 if (!active() || !permitted()) return
@@ -366,10 +380,11 @@ internal object CallTrial {
                             // A stop or revoked permission during the notification update wins.
                             check(active() && permitted())
                             socket.outputStream.write(BEGIN)
-                        }, keepTail = permitted, beforeBlock = { first -> reserve(checkNotNull(run), first) },
+                        }, keepTail = keepTail, beforeBlock = { first -> reserve(checkNotNull(run), first) },
                         save = { samples, first, final ->
-                            // Manual stop keeps earlier complete frames. A discarded generation never does.
-                            if (permitted()) save(checkNotNull(run), samples, first, final)
+                            // A whole block can also be the last accepted input before stop.
+                            // The read loop, unlike the save, still requires a live session.
+                            if (keepTail()) save(checkNotNull(run), samples, first, final)
                         }).receive(socket.inputStream).also { result = it }
                     } finally {
                         release()

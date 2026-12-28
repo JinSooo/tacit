@@ -1,8 +1,10 @@
+import { ArrowCircleUpIcon, BroomIcon, PowerIcon, SunDimIcon, TranslateIcon } from "@phosphor-icons/react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { appearances, readAppearance, saveAppearance, type Appearance } from "../appearance";
 import type { UpdateCheck } from "../settingsTypes";
 import { useResource } from "../useResource";
+import { canAnimate } from "../ui/motion";
 import { settingsWords } from "../words";
 import { BackupLink } from "./AutomaticBackup";
 import { Actions, Help, LinkRow, Message, Row, Section, Select, Switch } from "./controls";
@@ -16,7 +18,7 @@ export function General() {
   return <>
     <Section>
       {!remote && <BackupLink />}
-      <LinkRow title={l("清理本机空间", "Free up space on this computer")} open={() => open({ page: "spaceCleanup" })} />
+      <LinkRow icon={<BroomIcon size={19} />} title={l("清理本机空间", "Free up space on this computer")} open={() => open({ page: "spaceCleanup" })} />
     </Section>
     <Section>
       <Startup />
@@ -34,7 +36,7 @@ function Startup() {
   const saved = useResource("autostart", api.autostart, 5_000, true, revision);
   const on = saved.data;
   return <Actions lang={lang}>{(run, busy) => <>
-    <Row title={t.autoStart} help={<Help lang={lang} label={t.autoStart}>{t.l("关闭后，本次记录会继续。", "Recording continues for this session if you turn this off.")}</Help>}>
+    <Row icon={<PowerIcon size={19} />} title={t.autoStart} help={<Help lang={lang} label={t.autoStart}>{t.l("关闭后，本次记录会继续。", "Recording continues for this session if you turn this off.")}</Help>}>
       <Switch label={t.autoStart} checked={on ?? false} disabled={busy || on === undefined}
         change={() => void run(async () => {
           try { await api.setAutostart(!on); } finally { refresh(n => n + 1); }
@@ -47,7 +49,7 @@ function Startup() {
 function DisplayLanguage() {
   const { lang, local, preference, setPreference } = useSettings();
   const t = settingsWords(lang);
-  return <Actions lang={lang}>{(run, busy) => <Row title={t.language} help={<Help lang={lang} label={t.language}>{t.l(
+  return <Actions lang={lang}>{(run, busy) => <Row icon={<TranslateIcon size={19} />} title={t.language} help={<Help lang={lang} label={t.language}>{t.l(
     "切换后，新生成的整理结果也会使用所选语言。", "New summaries also use the selected language.",
   )}</Help>}>
     <Select label={t.l("显示语言", "Display language")} value={preference} disabled={busy || !local} change={next => void run(() => setPreference(next))}
@@ -59,17 +61,29 @@ function Look() {
   const { lang } = useSettings();
   const { l } = settingsWords(lang);
   const [chosen, setChosen] = useState(readAppearance);
+  const [mirroring, setMirroring] = useState(false);
   const names: Record<Appearance, string> = { system: l("跟随系统", "Follow system"), light: l("浅色", "Light"), dark: l("深色", "Dark") };
   const title = l("外观", "Appearance");
   return <div className="row appearance-row">
+    <span className="row-icon" aria-hidden><SunDimIcon size={19} /></span>
     <div className="row-text">{title}</div>
     <div className="appearance-choices" role="radiogroup" aria-label={title}>
       {appearances.map(option => <label key={option}>
         <input type="radio" name="tacit-appearance" checked={chosen.appearance === option} onChange={() => {
+          const paper = document.documentElement.dataset;
+          const previous = paper.theme;
           saveAppearance(option, chosen.accent);
           setChosen({ ...chosen, appearance: option });
+          setMirroring(previous !== paper.theme && canAnimate());
         }} />
-        <i aria-hidden>{(option === "system" ? ["light", "dark"] : [option]).map(theme => <MiniTimeline key={theme} theme={theme} />)}</i>
+        <i aria-hidden>
+          {(option === "system" ? ["light", "dark"] : [option]).map(theme => <MiniTimeline key={theme} theme={theme} />)}
+          {chosen.appearance === option && mirroring && <span className="appearance-mirror" onAnimationEnd={event => {
+            if (event.target === event.currentTarget) setMirroring(false);
+          }}>
+            <span /><span />
+          </span>}
+        </i>
         <span>{names[option]}</span>
       </label>)}
     </div>
@@ -112,7 +126,7 @@ function SoftwareUpdate() {
   const configured = local?.updaterConfigured !== false && checked?.status !== "not_configured";
   const noticed = useResource("settings-update-notice", api.settingsUpdateNotice, 30_000, configured && !checked).data;
   const version = checked?.status === "available" ? checked.version : !checked ? noticed?.version : undefined;
-  return <Row title={t.l("软件更新", "Software update")} detail={configured && local?.version ? t.l(`当前版本 ${local.version}`, `Current version ${local.version}`)
+  return <Row icon={<ArrowCircleUpIcon size={19} />} title={t.l("软件更新", "Software update")} detail={configured && local?.version ? t.l(`当前版本 ${local.version}`, `Current version ${local.version}`)
     : t.l("开发版", "Development build")}>
     {failed && <span className="attention" role="alert">{t.updateFailed}</span>}
     {checked?.status === "current" && <span className="settings-value" role="status">{t.currentUpdate}</span>}

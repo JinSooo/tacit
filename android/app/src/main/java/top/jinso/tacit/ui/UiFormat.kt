@@ -17,6 +17,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.regex.Pattern
 import top.jinso.tacit.sync.TimelineItem
 
 internal fun countLabel(n: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(n)
@@ -74,6 +75,25 @@ internal class UiFormat(
             else -> "–" + clock(end)
         }
         return startLabel + endLabel
+    }
+
+    /** The hold ends at the first unaffected instant, even on a minute or date boundary. */
+    fun backupWindow(range: LongRange, now: Long = System.currentTimeMillis()): String {
+        val from = range.first
+        val until = Math.addExact(range.last, 1L)
+        val year = inAnotherYear(from, now) || inAnotherYear(until, now)
+        val sameDay = date(from, "yyyy-MM-dd") == date(until, "yyyy-MM-dd")
+        // A few seconds across a minute boundary must not read as a full minute.
+        val precise = from % 60_000L != 0L || until % 60_000L != 0L
+        fun stamp(at: Long) = clock(at, precise).replace(' ', '\u00a0')
+        fun dated(at: Long, time: String) = strings.text(R.string.date_and_time,
+            calendarDate(at, year).replace(' ', '\u00a0'), time)
+        val end = stamp(until)
+        val start = stamp(from)
+        if (!sameDay) return dated(from, start) + " – " + dated(until, end)
+        val halfDay = end.substringAfter('\u00a0', "")
+        val first = if (halfDay.isEmpty()) start else start.removeSuffix("\u00a0$halfDay")
+        return dated(from, if (start == end) start else "$first–$end")
     }
 
     fun timeRangeLabel(start: Long, end: Long): String {
@@ -161,6 +181,14 @@ internal class UiFormat(
         val last = if (date(from, "yyyyMMdd") == date(to, "yyyyMMdd")) clock(to, seconds = true) else stamp(to)
         val seconds = ((gaps.sumOf { it.end - it.start } + 500) / 1000).coerceAtLeast(1)
         return strings.text(R.string.recording_save_gap, stamp(from), last, seconds)
+    }
+
+    /** Show the length of a short recording even if it spans two clock minutes. */
+    fun recordingDuration(millis: Long): String? {
+        if (millis < 1_000L) return null
+        if (millis >= 59_500L) return durationLabel(millis.coerceAtLeast(60_000L))
+        val seconds = ((millis + 500) / 1_000).toInt()
+        return strings.quantity(R.plurals.sample_seconds, seconds, countLabel(seconds))
     }
 
     fun durationLabel(millis: Long): String {
@@ -251,15 +279,16 @@ internal fun myVoiceOverview(
 }
 
 // A period ends a sentence only at whitespace or end of line, so decimals and URLs stay intact.
-private val sentences = Regex("""[。！？!?…]+|\.(?=\s|$)""")
+private val sentences = Pattern.compile("""[。！？!?…]+|\.(?=\s|$)""")
 
 private fun sentenceParts(line: String): Sequence<String> = sequence {
+    val ends = sentences.matcher(line)
     var start = 0
-    for (end in sentences.findAll(line)) {
-        yield(line.substring(start, end.range.last + 1).trim())
-        start = end.range.last + 1
+    while (ends.find()) {
+        yield(line.substring(start, ends.end()).trim())
+        start = ends.end()
     }
-    yield(line.substring(start).trim())
+    if (start < line.length) yield(line.substring(start).trim())
 }
 
 /** The first line that says something; punctuation-only recognition noise is skipped. */
@@ -275,11 +304,26 @@ internal fun telltaleSentence(records: List<HistoryRecord>): String =
 internal const val TELLING_UNITS = 5
 
 internal fun telltaleFromTurns(turns: Sequence<TranscriptLine>): String {
-    val lines = turns.flatMap { turn ->
-            sentenceParts(turn.text).map { Triple(turn.speaker == SPEAKER_ME, it, speechUnits(it)) }
-        }.filter { it.third > 0 }.toList()
-    fun best(mine: Boolean) = lines.filter { it.first == mine && it.third >= TELLING_UNITS }.maxByOrNull { it.third }?.second
-    return best(true) ?: best(false) ?: lines.firstOrNull()?.second.orEmpty()
+    var first: String? = null
+    var best: String? = null
+    var bestMine = false
+    var bestUnits = 0
+    for (turn in turns) {
+        val mine = turn.speaker == SPEAKER_ME
+        // Once my speech qualifies, only a longer sentence of mine can replace it.
+        if (bestMine && !mine) continue
+        for (sentence in sentenceParts(turn.text)) {
+            val units = speechUnits(sentence)
+            if (first == null && units > 0) first = sentence
+            if (units < TELLING_UNITS) continue
+            if ((mine && !bestMine) || units > bestUnits) {
+                best = sentence
+                bestMine = mine
+                bestUnits = units
+            }
+        }
+    }
+    return best ?: first.orEmpty()
 }
 
 internal fun localRetentionDays(entered: String, keepForever: Boolean): Int? =

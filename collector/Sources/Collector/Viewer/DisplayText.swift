@@ -75,11 +75,35 @@ enum ConversationText {
     RecordTitles.display(raw, source: source, appShown: appShown) ?? SourceInfo.name(source)
   }
 
+  /// The first OCR line is often the window title itself. Keep the source,
+  /// but only elide the title when the complete text is already on the page.
+  static func searchHeading(_ record: HistoryRecord, title: String, snippet: [SearchSnippet.Fragment]?) -> String {
+    guard let snippet else { return title }
+    if let origin = origin(record) { return origin }
+    let identity = TimelineSourceIdentity(record: record)
+    guard identity.isDesktopWindow else { return title }
+    let line = snippet.map(\.text).joined()
+    return (line == self.title(record) || line == title || line == record.title) ? identity.label : title
+  }
+
+  /// The reader already shows the full first question, including the speaker.
+  /// Keep a distinct session title and fall back to the original heading if content has expired.
+  static func sessionHeading(_ record: HistoryRecord, title: String, body: String?) -> String? {
+    guard let body, !title.isEmpty, let tool = AgentTools.session(source: record.source),
+          let firstLine = body.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: \.isNewline).first,
+          firstLine == "[我] " + title || firstLine == "[AI] " + title else { return nil }
+    return folder(record) ?? tool.label
+  }
+
+  // The other machine can be running Windows, even on a Mac reader.
+  private static func folder(_ r: HistoryRecord) -> String? {
+    (r.contextText("repo") ?? r.contextText("cwd"))?.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init)
+  }
+
   /// AI 会话的标题就是第一句话，另起一行写工具和项目。
   static func origin(_ r: HistoryRecord) -> String? {
     guard let tool = AgentTools.session(source: r.source) else { return nil }
-    let place = (r.contextText("repo") ?? r.contextText("cwd")).map { ($0 as NSString).lastPathComponent }
-    return [tool.label, place].compactMap { $0 }.joined(separator: L10n.comma)
+    return [tool.label, folder(r)].compactMap { $0 }.joined(separator: L10n.comma)
   }
 }
 

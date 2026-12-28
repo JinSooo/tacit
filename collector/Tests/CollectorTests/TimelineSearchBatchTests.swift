@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import Collector
 import CollectorCore
@@ -15,6 +16,18 @@ struct TimelineSearchBatchTests {
 
   private func result(_ batch: Batch, after previous: Results? = nil) -> Results {
     batch.appending(to: previous, query: "灯罩", filter: .init(), revision: 1, refresh: 0, binding: .local, labeledDays: [])
+  }
+
+  @Test func expandedSearchRetainsFormattingAndMarksTheVisibleWords() throws {
+    let reply = ReplyText.attributed("**字幕**和 `字幕`\n[字幕样例](https://example.com/sample) · Café")
+    let shown = SearchText.excerpt(reply, query: "字幕 cafe")
+    #expect(String(shown.characters) == "字幕和 字幕\n字幕样例 · Café")
+    let marked = shown.runs.filter { $0.backgroundColor != nil }
+    #expect(marked.map { String(shown[$0.range].characters) } == ["字幕", "字幕", "字幕", "Café"])
+    #expect(marked.first?.inlinePresentationIntent == .stronglyEmphasized)
+    #expect(marked.dropFirst().first?.inlinePresentationIntent == .code)
+    #expect(marked.compactMap { $0.link?.absoluteString } == ["https://example.com/sample"])
+    #expect(SearchText.excerpt(reply, query: "") == reply)
   }
 
   @Test func groupedHitsKeepEveryOriginalWithinReach() throws {

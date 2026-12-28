@@ -8,11 +8,45 @@ import type { LLMRequest } from "../src/llm/index.ts";
 import type { FrameView, ThreadOutput } from "../src/distill/prompts.ts";
 import { threadRequest, type ThreadModelOutput } from "../src/distill/thread-request.ts";
 import { assignRequest } from "../src/distill/assign-request.ts";
+import { digestPieces } from "../src/distill/digest-input.ts";
+import { withUserStatements } from "../src/distill/quotes.ts";
 
 const now = Date.parse("2026-11-12T12:00:00+09:00");
 const detail = { goal: "合成目标", progress: "合成进展", artifacts: { files: [], urls: [], commands: [], people: [] }, quotes: [] };
 const frames = (req: LLMRequest): FrameView[] => JSON.parse(/<data>\n([\s\S]*)\n<\/data>/.exec(req.prompt)![1]!);
 const output = (): ThreadModelOutput => ({ title: "合成事项", domain: "work", in_project: false, detail, new_facts: [], invalidate: [], status_hint: "active" });
+
+test("详细版分批按含用户原话的 JSON 精确计数，不反复读取已经放进批次的正文", () => {
+  let reads = 0;
+  const records = Array.from({ length: 96 }, (_, i) => ({
+    id: String(i).padStart(2, "0"), source: "codex.session", title: "样品核对",
+    get excerpt() { reads++; return '[我] 核对 "纸箱📦"。\n\n[AI] 已核对。'; },
+  }));
+  const frame: FrameView = { id: "a", key: "session:codex.session:sample", start: "09:00", end: "10:00", private: false, records };
+  const size = (rows: typeof frame.records) => JSON.stringify([{ ...frame, records: rows.map(withUserStatements) }]).length;
+  const budget = size(records.slice(0, 32));
+  reads = 0;
+  const pieces = digestPieces([frame], budget);
+  expect(pieces.map(p => p.v.records.length)).toEqual([32, 32, 32]);
+  expect(pieces.map(p => p.chars + 2)).toEqual([budget, budget, budget]);
+  expect(reads).toBeLessThanOrEqual(records.length * 3);
+  expect(pieces.flatMap(p => p.v.records.map(r => r.id))).toEqual(records.map(r => r.id));
+  expect(digestPieces([frame], budget - 1).map(p => p.v.records.length)).toEqual([31, 31, 31, 3]);
+});
+
+test("超长记录拆开后沿用同一条记录，分段位置和用户原话计入每批长度", () => {
+  const excerpt = '[我] 核对 "纸箱📦"。\n\n[AI] 已核对。\n\n'.repeat(40);
+  const frame: FrameView = { id: "a", key: "app:sample", start: "09:00", end: "10:00", private: false,
+    records: [{ id: "r", source: "codex.session", title: "样品核对", excerpt }] };
+  const budget = 480;
+  const pieces = digestPieces([frame], budget);
+  expect(pieces.length).toBeGreaterThan(1);
+  expect(pieces.map(p => p.v.records[0]!.excerpt).join("")).toBe(excerpt);
+  for (const { v, chars } of pieces) {
+    expect(chars).toBe(JSON.stringify({ ...v, records: v.records.map(withUserStatements) }).length);
+    expect(chars + 2).toBeLessThanOrEqual(budget);
+  }
+});
 
 test("实测归属引用回归：拒绝编造片段 ID，短编号还原已有线程和候选线程", () => {
   const fs: FrameView[] = [{ id: "long-frame-id", start: "10:00", end: "10:10", key: "app:synthetic", private: false, records: [] }];

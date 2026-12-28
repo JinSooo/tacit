@@ -1,8 +1,10 @@
 import SwiftUI
 
 struct PlayButton: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @Environment(Phone.self) private var phone
   let id: UUID
+  @ScaledMetric(relativeTo: .body) private var playSize: CGFloat = 30
   private let action: (() -> Void)?
 
   init(id: UUID) {
@@ -17,12 +19,20 @@ struct PlayButton: View {
 
   var body: some View {
     let playing = phone.playing == id
+    let size = min(42, max(28, playSize))
     Button {
       if let action { action() } else { phone.play(id) }
     } label: {
-      ActionIcon(name: playing ? "stop.circle" : "play.circle",
-                 label: playing ? words("停止回听", "Stop playback") : words("回听", "Play recording"))
-        .foregroundStyle(playing ? Paper.accent : Paper.text)
+      Image(systemName: playing ? "stop.fill" : "play.fill")
+        .font(.system(size: size * 0.4, weight: .medium))
+        .contentTransition(.identity)
+        .offset(x: playing ? 0 : 1)
+        .foregroundStyle(playing ? Paper.onAccent : Paper.text)
+        .frame(width: size, height: size)
+        .background(playing ? Paper.accent : Paper.ink.opacity(0.06), in: Circle())
+        .animation(reduceMotion ? nil : PaperMotion.quick, value: playing)
+        .frame(width: 48, height: 48).contentShape(Rectangle())
+        .accessibilityLabel(playing ? words("停止回听", "Stop playback") : words("回听", "Play recording"))
     }
   }
 }
@@ -115,8 +125,8 @@ struct MatchedText: View {
     var rest = value.startIndex..<value.endIndex
     while let range = value.range(of: query, options: [.literal, .caseInsensitive], range: rest),
           let converted = Range(range, in: text), range.upperBound > rest.lowerBound {
-      text[converted].foregroundColor = Paper.ink
-      text[converted].backgroundColor = Paper.searchMark
+      text[converted].foregroundColor = current ? Paper.onAccent : Paper.ink
+      text[converted].backgroundColor = current ? Paper.accent : Paper.searchMark
       if current { text[converted].underlineStyle = .single }
       rest = range.upperBound..<value.endIndex
     }
@@ -144,18 +154,18 @@ struct SearchPage: View {
   var body: some View {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     VStack(spacing: 20) {
-      HStack {
-        Image(systemName: "magnifyingglass").foregroundStyle(Paper.muted)
-        TextField(words("搜索原话", "Search records"), text: $query)
+      HStack(spacing: 0) {
+        Image(systemName: "magnifyingglass")
+          .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+          .foregroundStyle(focused ? Paper.accent : Paper.muted)
+          .padding(.trailing, 8).accessibilityHidden(true)
+        PreferenceInput(words("搜索原话", "Search records"), text: $query)
           .autocorrectionDisabled().textInputAutocapitalization(.never).focused($focused)
           .submitLabel(.search).onSubmit { focused = false }
-        if !query.isEmpty {
-          Button { query = ""; focused = true } label: {
-            ActionIcon(name: "xmark.circle.fill", label: words("清空", "Clear"))
-          }.foregroundStyle(Paper.muted)
-        }
+          .foregroundStyle(Paper.ink).padding(.vertical, 12)
+        ClearInput(empty: query.isEmpty) { query = ""; focused = true }
       }
-      .padding(.leading, 12).frame(minHeight: 48).background(Paper.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+      .paperInput(focused: focused)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 20) {
           if !needle.isEmpty {
@@ -165,7 +175,9 @@ struct SearchPage: View {
                                     localRecordIDs: phone.book.localRecordIDs) { empty in noComputerResults = empty ? needle : nil }
             }
           }
-          if !needle.isEmpty && hits.isEmpty && !searching &&
+          if !needle.isEmpty && searching {
+            PaperLoading(words("正在查找…", "Looking up…"))
+          } else if !needle.isEmpty && hits.isEmpty &&
               (phone.book.weChatDays.isEmpty || noMessages == needle) &&
               (!phone.connection.canView || noComputerResults == needle) {
             SwiftUI.Text(words("这部手机上没有找到。", "No matches on this iPhone.")).foregroundStyle(Paper.muted)
@@ -187,7 +199,7 @@ struct SearchPage: View {
       searching = true
       do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
       let book = phone.book
-      let found = await Task.detached(priority: .userInitiated) { book.searchTranscript(needle) }.value
+      let found = await Task.detached(priority: .userInitiated) { book.search(needle) }.value
       guard !Task.isCancelled else { return }
       hits = found
       searching = false

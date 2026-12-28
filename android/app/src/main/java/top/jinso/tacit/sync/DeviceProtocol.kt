@@ -238,6 +238,19 @@ internal data class PairedDevice(
     val id: String, val relay: RelayConfig?, val initialVoiceprint: Voiceprint? = null, val role: String? = null,
 )
 
+internal data class PairingContinuity(val proof: JSONObject?, val replaceStoredKey: Boolean)
+
+internal fun pairingContinuity(
+    invite: Invitation, newPublic: String, stored: Pair<String, String>?,
+    restore: (String, String) -> AsymmetricCipherKeyPair,
+): PairingContinuity {
+    val previous = stored?.let { (public, wrapped) -> runCatching { restore(public, wrapped) }.getOrNull() }
+    val proof = previous?.let { DeviceEnvelope.audioContinuity(invite, it, newPublic) }
+    // The first pairing key belongs to this hub. A failed unwrap only rules out a proof for
+    // this invitation, not a later retry after the Keystore becomes available.
+    return PairingContinuity(proof, replaceStoredKey = stored == null)
+}
+
 internal fun pairDevice(
     invite: Invitation,
     keys: AsymmetricCipherKeyPair,
@@ -274,6 +287,12 @@ internal fun guardedUploadIds(batch: List<Pair<String, JSONObject>>): Set<String
     batch.filter { it.second.optBoolean("distill_excluded") }.mapTo(mutableSetOf()) { it.first }
 
 internal fun acceptsGuardedUpload(receipt: JSONObject): Boolean = receipt.opt("summary_exclusions") == true
+
+internal fun checkDeleteReceipt(reply: JSONObject, requestedCount: Int) {
+    // The hub counts every removed revision. A replay can remove zero rows, one root can remove many.
+    require(requestedCount in 1..100)
+    require(reply.integer("deleted") in 0L..9_007_199_254_740_991L)
+}
 
 internal fun Vault.applyUploadReceipt(
     destination: SyncDestination, ids: List<String>, body: JSONObject, guarded: Set<String> = emptySet(),
@@ -347,10 +366,45 @@ internal fun summaryExclusion(id: String): RecordChange.SummaryExclusion {
     return RecordChange.SummaryExclusion(id)
 }
 
+internal const val SYNC_PAGE_SIZE = 200
+internal data class ChangePage(val cursor: Long, val more: Boolean, val changes: List<RecordChange>)
+
+// The mailbox can receive a reply before the next pull. Validate exactly the same page in
+// both paths before applying any of its privacy decisions.
+internal fun readChangePage(page: JSONObject, cursor: Long): ChangePage {
+    val next = page.integer("cursor")
+    val more = page.get("more") as Boolean
+    val rows = page.getJSONArray("changes")
+    require(rows.length() <= SYNC_PAGE_SIZE && next >= cursor && (next > cursor || (!more && rows.length() == 0)))
+    var last = cursor
+    val changes = (0 until rows.length()).map {
+        val row = rows.getJSONObject(it)
+        val seq = row.integer("seq")
+        require(seq > last && seq <= next)
+        last = seq
+        when (row.getString("kind")) {
+            "delete" -> RecordChange.Delete(row.getString("id"), row.optionalString("source"), row.optionalString("source_ref"))
+            "correction" -> RecordChange.Correction(row.getJSONObject("record"))
+            "summary_exclusion" -> summaryExclusion(row.getString("id"))
+            "participant_alias" -> RecordChange.ParticipantName(top.jinso.tacit.data.AliasChange.read(row))
+            else -> error("Unknown sync change")
+        }
+    }
+    return ChangePage(next, more, changes)
+}
+
+private const val MAX_UNACKNOWLEDGED_PAGES = 8
+
+// The cursor returned to the caller is only a read position. Never acknowledge a resumed scan.
 internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
     onLanguage: (String) -> Unit = {}, onAliases: (Boolean) -> Unit = {},
-    noinline onRelisten: ((Boolean) -> Unit)? = null, apply: (List<RecordChange>) -> Unit) {
-    var cursor = 0L
+    noinline onRelisten: ((Boolean) -> Unit)? = null,
+    after: Long = 0L, canAcknowledge: () -> Boolean = { true },
+    apply: (List<RecordChange>) -> Unit,
+): Long {
+    var cursor = after
+    var contiguous = after == 0L
+    var readAhead = 0
     val requestRelisten = onRelisten != null
     do {
         val body = JSONObject().put("cursor", cursor).put("summary_exclusions", true).put("participant_aliases", 1)
@@ -359,33 +413,22 @@ internal inline fun pullChanges(send: (String, JSONObject) -> JSONObject,
         onRelisten?.invoke(requestRelisten && page.opt("conversation_relisten") == 1)
         val aliases = page.optInt("participant_aliases") == 1
         onAliases(aliases)
-        val next = page.integer("cursor")
-        val more = page.get("more") as Boolean
-        val rows = page.getJSONArray("changes")
-        require(next >= cursor && (next > cursor || (!more && rows.length() == 0)))
-        var last = cursor
-        val changes = (0 until rows.length()).map {
-            val row = rows.getJSONObject(it)
-            val seq = row.integer("seq")
-            require(seq > last && seq <= next)
-            last = seq
-            when (row.getString("kind")) {
-                "delete" -> RecordChange.Delete(row.getString("id"), row.optionalString("source"), row.optionalString("source_ref"))
-                "correction" -> RecordChange.Correction(row.getJSONObject("record"))
-                "summary_exclusion" -> summaryExclusion(row.getString("id"))
-                "participant_alias" -> RecordChange.ParticipantName(top.jinso.tacit.data.AliasChange.read(row))
-                else -> error("Unknown sync change")
-            }
-        }
+        val (next, more, changes) = readChangePage(page, cursor)
         if (next > cursor) {
             apply(changes)
-            val ack = JSONObject().put("cursor", next).put("summary_exclusions", true)
-            if (aliases) ack.put("participant_aliases", 1)
-            check(send("sync.ack", ack).get("ok") == true)
+            contiguous = contiguous && canAcknowledge()
+            if (contiguous) {
+                val ack = JSONObject().put("cursor", next).put("summary_exclusions", true)
+                if (aliases) ack.put("participant_aliases", 1)
+                check(send("sync.ack", ack).get("ok") == true)
+            } else readAhead++
         }
         syncLanguage(page)?.let(onLanguage)
         cursor = next
+        // Each page may already contain 200 changes. Yield to outbound sync even on a growing queue.
+        if (more && readAhead >= MAX_UNACKNOWLEDGED_PAGES) return cursor
     } while (more)
+    return 0L
 }
 
 

@@ -7,7 +7,7 @@ import { WireError } from "./devices/envelope.ts";
 import { segmentMembers, segmentStart, segmentTarget, type SegmentReadOptions } from "./distill/segment-target.ts";
 import { localDateString, localDayStart, localDayStartAt, localMonthBounds } from "./local-date.ts";
 import { isReadableReviewItem, reviewWindowArgs, type ReviewDetail, type ReviewItem, type DraftItem } from "./distill/day-review.ts";
-import { DistillStore, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./distill/store.ts";
+import { DistillStore, isTimelineItem, readableTimelineItems, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./distill/store.ts";
 import { redactString } from "./redact.ts";
 import { hasHistoricalDraftInput } from "./devices/historical-drafts.ts";
 import { publicRecord } from "./record-catalog.ts";
@@ -65,7 +65,9 @@ export function activeDaysInMonth(hub: HubDB, month: string, options: ActiveDays
     const detail = JSON.parse(row.detail) as Partial<ReviewDetail> & { items?: StoredReviewItem[] } | null;
     if (!detail || typeof detail !== "object") continue;
     const adjusted = Array.isArray(detail.items) ? store.correctedTimelineItems(row.date, detail.items) : undefined;
-    const readable = adjusted ? store.readingItems(adjusted) : [];
+    // Calendar dates and visibility use the corrected inputs. Only a
+    // displayed segment needs device, app and thread metadata.
+    const readable = adjusted ? readableTimelineItems(adjusted) : [];
     const visibleItems = (options.dayItem
       ? readable.filter(item => options.dayItem!(row.date, item as ReviewItem))
       : readable) as ReviewItem[];

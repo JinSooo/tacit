@@ -346,7 +346,10 @@ struct DocsScreenshotFixture {
       let close = VNRecognizeTextRequest()
       close.recognitionLevel = .accurate
       close.recognitionLanguages = text.recognitionLanguages
-      close.regionOfInterest = line.boundingBox.insetBy(dx: -0.025, dy: -0.025)
+      // Let Vision read the title in isolation. A fixed 2.5% vertical margin
+      // also included its help line and dropped 的 from the light checklist.
+      let padding = min(0.025, line.boundingBox.height * 0.47)
+      close.regionOfInterest = line.boundingBox.insetBy(dx: -0.025, dy: -padding)
         .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
       guard (try? handler.perform([close])) != nil else { continue }
       if (close.results ?? []).contains(where: { result in

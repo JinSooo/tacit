@@ -4337,7 +4337,7 @@ dependencies = [
 
 [[package]]
 name = "tacit"
-version = "0.11.0"
+version = "1.0.0"
 dependencies = [
  "aes-gcm",
  "auto-launch",
@@ -4358,6 +4358,7 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "reqwest 0.12.28",
+ "reqwest 0.13.5",
  "ring",
  "rqrr",
  "semver",

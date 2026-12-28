@@ -22,6 +22,6 @@ export const statusPageCopy = {
 
 export function statusPath(lang: Lang): string {
   return lang === "zh"
-    ? "设置 → 高级 → 后台服务 → 在浏览器中打开"
-    : "Settings → Advanced → Background service → Open in browser";
+    ? "设置 → 数据与维护 → 后台服务 → 在浏览器中打开"
+    : "Settings → Data & Maintenance → Background service → Open in browser";
 }

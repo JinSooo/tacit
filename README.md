@@ -7,13 +7,13 @@
 
 <p align="center"><b>简体中文</b> · <a href="README.en.md">English</a></p>
 
-<h3 align="center">找回原话，接着往下做。</h3>
+<h3 align="center">想起一个词，找回那句话。</h3>
 
-<p align="center">聊天、录音转写和 AI 对话，汇成一条可搜索的时间线，在本机加密保存。</p>
+<p align="center">聊天、录音转写和 AI 对话，汇成一条时间线。搜到原话，点开就能读前后文。记录在本机加密保存。</p>
 
 <p align="center">
   <a href="https://tacit.jinso.top/zh/download/"><b>下载</b></a> ·
-  <a href="https://tacit.jinso.top/zh/#film">▶ 看 39 秒短片</a> ·
+  <a href="https://tacit.jinso.top/zh/#film">▶ 39 秒了解 Tacit</a> ·
   <a href="https://tacit.jinso.top/zh/">官网</a> ·
   <a href="https://tacit.jinso.top/zh/docs/">快速开始</a>
 </p>

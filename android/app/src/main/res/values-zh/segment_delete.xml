@@ -1,0 +1,34 @@
+<resources>
+    <string name="segment_delete_other_device">另一台设备</string>
+    <string name="segment_delete_select_end">选择最后一句</string>
+    <string name="segment_delete_manage">请在有管理权限的电脑上删除</string>
+    <string name="segment_delete_checking">正在核对原文…</string>
+    <string name="segment_delete_rereading">正在重新读取原文…</string>
+    <string name="segment_delete_check">核对要删除的原文</string>
+    <string name="segment_delete_updated">预览已更新，请重新确认</string>
+    <string name="segment_delete_overlap">重叠发言</string>
+    <string name="segment_delete_marked">将删除</string>
+    <string name="segment_delete_changed">已变化</string>
+    <string name="segment_delete_cache">仅有缓存</string>
+    <string name="segment_delete_backup">备份</string>
+    <string name="segment_delete_expired">原声已清理</string>
+    <string name="segment_delete_retained">待核对，本次保留</string>
+    <string name="segment_delete_permanent">标出的原文和对应录音将永久删除，后面的话仍在原时间。</string>
+    <string name="segment_delete_warning">无法撤回已分享的内容、导出文件、独立备份和解除配对设备上的副本。</string>
+    <plurals name="segment_delete_confirm">
+        <item quantity="other">永久删除这 %1$d 句</item>
+    </plurals>
+    <string name="segment_delete_confirming">正在确认…</string>
+    <string name="segment_delete_cancelling">正在取消…</string>
+    <string name="segment_delete_limit">已达到删除上限，请稍后再试</string>
+    <string name="segment_delete_unknown">无法确认删除结果</string>
+    <string name="segment_delete_withdrawn">已从后台撤下</string>
+    <string name="segment_delete_cleaned">已清理</string>
+    <string name="segment_delete_waiting">等待连接</string>
+    <string name="segment_delete_upgrade">需要升级</string>
+    <string name="segment_delete_failed">清理失败</string>
+    <string name="segment_delete_review">待核对</string>
+    <string name="segment_delete_offline">离线设备上可能仍能看到这些话。</string>
+    <string name="segment_delete_exclusions">无法撤回</string>
+    <string name="segment_delete_excluded_copies">已分享的内容、导出文件、独立备份和解除配对设备上的副本</string>
+</resources>

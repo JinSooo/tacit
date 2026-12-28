@@ -1,14 +1,14 @@
 import { updateGeneral } from "../src/general-settings.ts";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
-import { projectStep, distillRound, frameView, assignStep, digestStep, LIMITS, type LLM } from "../src/distill/run.ts";
+import { projectStep, distillRound, frameView, assignStep, digestStep, conversationStep, nominateByName, classifyStep, type LLM } from "../src/distill/run.ts";
 import { ulid, toLocalIso } from "../../packages/record/index.ts";
 import * as P from "../src/distill/prompts.ts";
 import { conversationsIn, saveSummary } from "../src/conversations.ts";
 import { hubStatus } from "../src/status.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
-import { fixture, setup } from "./helpers.ts";
+import { fixture, ingestMacCapture, setup, weChatMessage } from "./helpers.ts";
 
 let ctx: ReturnType<typeof setup>, store: DistillStore;
 beforeEach(() => { ctx = setup(); updateGeneral(ctx.db, { language: "zh" }); store = new DistillStore(ctx.db); });
@@ -16,6 +16,150 @@ afterEach(() => ctx.cleanup());
 const now = new Date("2026-11-08T18:00:00").getTime(), date = "2026-11-08";
 const base = new Date(`${date}T10:00:00`).getTime(), MIN = 60_000;
 const projectDetail = { goal: "目标", status: "项目进展", people: [] };
+
+test("按名称提名每轮只取一次项目，下一轮能看到改名和排除变化", () => {
+  for (const id of ["garden", "studio"]) store.upsertProject({
+    id, name: id, keys: { repos: [], chats: [], hosts: [id + ".example"] },
+  });
+  for (const [id, brief] of [["one", "Garden"], ["both", "garden 和 studio"], ["later", "gallery"]] as const)
+    store.upsertThread({ id, title: "装修方案", brief, status: "paused", domain: "life" });
+  const projects = spyOn(store, "projects");
+  try {
+    expect(nominateByName(store)).toBe(1);
+    expect(store.thread("one")).toMatchObject({ project_hint: "garden", domain: null });
+    expect(store.thread("both")?.project_hint).toBeNull();
+    expect(projects).toHaveBeenCalledTimes(1);
+    store.renameProject("studio", "gallery");
+    store.setState("ignored_project_keys", { repos: [], chats: [], hosts: ["GARDEN.EXAMPLE"] });
+    expect(nominateByName(store)).toBe(1);
+    expect(store.thread("later")?.project_hint).toBe("studio");
+    expect(store.thread("both")?.project_hint).toBeNull();
+    expect(projects).toHaveBeenCalledTimes(2);
+  } finally { projects.mockRestore(); }
+});
+
+test.each([
+  ["Garden", "first", "Gallery", null],
+  ["Garden", "other", "Garden", null],
+  ["Gallery", "first", "Garden", "first"],
+] as const)("同轮读取项目后另一个连接改名，重新判定唯一匹配 (%s, %s → %s)", async (initial, changed, name, expected) => {
+  const keys = { repos: [], hosts: [], chats: [] };
+  store.upsertProject({ id: "first", name: initial, keys });
+  store.upsertProject({ id: "other", name: "Studio", keys });
+  store.upsertThread({ id: "t", title: "Garden 样品", status: "active", domain: "life" });
+  const writer = new HubDB(ctx.file, ctx.config.dbKey);
+  const read = store.projects.bind(store);
+  const projects = spyOn(store, "projects").mockImplementationOnce(() => {
+    const snapshot = read();
+    new DistillStore(writer).renameProject(changed, name);
+    return snapshot;
+  });
+  const llm: LLM = { async complete<T>() {
+    return { ok: true, data: { domain: "work", in_project: true } as T, ms: 1 };
+  } };
+  try {
+    const result = await classifyStep({ db: ctx.db, llm }, store);
+    expect(result.calls).toBe(expected ? 1 : 0);
+    expect(store.thread("t")).toMatchObject({ project_id: expected, domain: expected ? "work" : "life" });
+  } finally { projects.mockRestore(); writer.close(); }
+});
+
+test("重算名称提名时另一连接仍能入库，持续改名时让到下一轮", () => {
+  store.upsertProject({ id: "p", name: "Garden", keys: { repos: [], hosts: [], chats: [] } });
+  store.upsertThread({ id: "t", title: "Garden 样品", status: "active", domain: "life" });
+  const writer = new HubDB(ctx.file, ctx.config.dbKey);
+  writer.db.pragma("busy_timeout=20");
+  const read = store.projects.bind(store), other = new DistillStore(writer);
+  let arrivals = 0;
+  const projects = spyOn(store, "projects").mockImplementation(() => {
+    const snapshot = read();
+    if (arrivals < 2) {
+      expect(writer.ingest([fixture({ source: "manual.note", body: "新手记 " + arrivals })]).accepted).toBe(1);
+      arrivals++;
+    }
+    return snapshot;
+  });
+  try {
+    expect(nominateByName(store)).toBe(1);
+    expect(arrivals).toBe(2);
+    expect(store.thread("t")?.project_hint).toBe("p");
+    store.upsertThread({ id: "second", title: "Garden 样品", status: "active", domain: "life" });
+    projects.mockImplementation(() => {
+      const snapshot = read();
+      other.renameProject("p", snapshot[0]!.name === "Garden" ? "Studio" : "Garden");
+      return snapshot;
+    });
+    expect(nominateByName(store)).toBe(0);
+    expect(store.thread("second")).toMatchObject({ project_hint: null, domain: "life" });
+  } finally { projects.mockRestore(); writer.close(); }
+  store.renameProject("p", "Garden");
+  expect(nominateByName(store)).toBe(1);
+});
+
+test("同一轮用已核对的聊天名排除原文，下一轮取消排除后再提名", () => {
+  const seen = weChatMessage({ chat: "合成展览群" });
+  const verified = weChatMessage({ chat: "合成展览组", method: "ax" });
+  expect(ctx.db.ingest([seen, verified]).accepted).toBe(2);
+  store.upsertProject({ id: "p", name: "Garden", keys: { repos: [], hosts: [], chats: [] } });
+  store.upsertThread({ id: "t", title: "Garden 样品", status: "active", domain: "life" });
+  store.createFrame({ id: "f", key: "app:sample", record_ids: [seen.id], chars: seen.body.length,
+    t_start_ms: base, t_end_ms: base, private: 0, status: "new" });
+  store.assign("f", "t", "user", 1);
+  store.setState("ignored_project_keys", { repos: [], hosts: [], chats: ["合成展览组"] });
+  expect(nominateByName(store)).toBe(0);
+  expect(store.thread("t")?.project_hint).toBeNull();
+  store.setState("ignored_project_keys", { repos: [], hosts: [], chats: [] });
+  expect(nominateByName(store)).toBe(1);
+});
+
+test("轻量分类忽略片段顺序，但有片段替换、移出或记录减少时仍交给详细版", async () => {
+  const records = [fixture({ source: "manual.note" }), fixture({ source: "manual.note" })];
+  expect(ctx.db.ingest(records).accepted).toBe(2);
+  store.upsertThread({ id: "t", title: "样品登记", status: "active" });
+  for (const [i, r] of records.entries()) {
+    store.createFrame({ id: "f" + i, key: "app:sample", record_ids: [r.id], chars: r.body.length,
+      t_start_ms: base + i * MIN, t_end_ms: base + i * MIN, private: 0, status: "new" });
+    store.assign("f" + i, "t", "user", 1);
+  }
+  const llm: LLM = { async complete<T>() {
+    return { ok: true, data: { domain: "work", in_project: false } as T, ms: 1 };
+  } };
+  const classify = async (frames: string[], records: number) => {
+    store.setState("digest:t", { frames, records });
+    return (await classifyStep({ db: ctx.db, llm }, store)).calls;
+  };
+  expect(await classify(["f0", "other"], 2)).toBe(0);
+  expect(await classify(["f0", "f1", "other"], 3)).toBe(0);
+  expect(await classify(["f0", "f1"], 3)).toBe(0);
+  expect(await classify(["f1", "f0"], 2)).toBe(1);
+});
+
+test("已有有效总结不再展开逐句转写，同场后来补入的录音仍重写一次", async () => {
+  const audio = (i: number) => fixture({ source: "mac.audio", source_ref: "sample-" + i, kind: "span",
+    t_start: toLocalIso(base + i * 2 * MIN), t_end: toLocalIso(base + (i * 2 + 1) * MIN), capture: { method: "asr" },
+    body: `[${toLocalIso(base + i * 2 * MIN + 5000).slice(11, 19)}] 我：第${i}组样品，${"先核对尺寸和灯光再入场。".repeat(20)}` });
+  expect(ingestMacCapture(ctx.db, [audio(0), audio(1)]).accepted).toBe(2);
+  const group = conversationsIn(ctx.db, base, now)[0]!;
+  expect(saveSummary(ctx.db, group, { title: "入场准备", summary: "已核对尺寸。", points: [] })).toBe(true);
+  const calls: LLMRequest[] = [];
+  const llm: LLM = { async complete<T>(req: LLMRequest) {
+    calls.push(req);
+    return { ok: true, data: { title: "入场准备", summary: "已核对三组样品。", points: [] } as T, ms: 1 };
+  } };
+  const run = () => conversationStep({ db: ctx.db, llm }, now);
+  const effective = spyOn(ctx.db, "effective");
+  try {
+    expect(await run()).toEqual({ calls: 0, done: 0, pending: 0 });
+    expect(effective).not.toHaveBeenCalled();
+    expect(ingestMacCapture(ctx.db, [audio(2)]).accepted).toBe(1);
+    effective.mockClear();
+    expect(await run()).toEqual({ calls: 1, done: 1, pending: 0 });
+    expect(effective).toHaveBeenCalled();
+    expect(await run()).toEqual({ calls: 0, done: 0, pending: 0 });
+    expect(calls).toHaveLength(1);
+    for (const i of [0, 1, 2]) expect(calls[0]!.prompt).toContain(`第${i}组样品`);
+  } finally { effective.mockRestore(); }
+});
 
 test("自动归类误把两个仓库的短请求指向同一项目时，不能靠已有编号或同名候选串回去", async () => {
   for (const id of ["garden","forms"]) store.upsertProject({

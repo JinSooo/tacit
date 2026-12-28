@@ -2,6 +2,10 @@
 .settings-save { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
 .setup-model-reason { margin: 3px 0 0; color: var(--muted); }
 
+.usage-footer { display: grid; justify-items: start; gap: 12px; }
+.token-usage { width: 100%; display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 8px 0 0; }
+.token-usage > div { display: grid; gap: 3px; flex: 1 1 max-content; }
+.token-usage dd { color: var(--ink); font-size: var(--body); font-weight: 500; margin: 0; }
 .ai-footer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; }
 .ai-footer > :first-child { flex: 1 1 210px; }
 .ai-reason { padding: 8px 14px 10px; color: var(--muted); }

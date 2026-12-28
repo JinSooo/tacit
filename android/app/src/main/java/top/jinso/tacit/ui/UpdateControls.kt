@@ -10,7 +10,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import top.jinso.tacit.BuildConfig
@@ -21,22 +20,27 @@ import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.data.UpdateCheck.Install
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.TextAction
+import top.jinso.tacit.ui.components.PhIcons
+import top.jinso.tacit.ui.components.SettingsGlyph
 
 /** Keep the installed version distinct from the version offered for download. */
 @Composable
 internal fun SoftwareUpdateRow(modifier: Modifier, action: @Composable () -> Unit) {
     val strings = uiStrings()
-    FlowRow(
-        modifier.fillMaxWidth().padding(vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.padding(end = 12.dp)) {
-            Text(strings.text(R.string.software_update), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Caption(strings.text(R.string.current_version, BuildConfig.VERSION_NAME))
+    Row(modifier.fillMaxWidth().padding(vertical = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        SettingsGlyph(PhIcons.ArrowsClockwise)
+        FlowRow(
+            Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(strings.text(R.string.software_update), style = MaterialTheme.typography.titleSmall)
+                Caption(strings.text(R.string.current_version, BuildConfig.VERSION_NAME))
+            }
+            action()
         }
-        action()
     }
 }
 

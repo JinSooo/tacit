@@ -65,11 +65,22 @@ export function chartSource(source: string, lang: Lang, extensions?: ExtensionSo
 
 export const isSession = (source: string) => source.endsWith(".session") || source === "claude.desktop";
 
+function sessionFolder({ context }: Pick<RecordSummary, "context">) {
+  return (context?.repo ?? context?.cwd)?.split(/[\\/]/).filter(Boolean).at(-1);
+}
+
 /** An AI session told by its tool and folder: beside its words, the title would only repeat the first question. */
-export function sessionOrigin({ source, context }: Pick<RecordSummary, "source" | "context">, lang: Lang) {
-  if (!isSession(source)) return;
-  const folder = (context?.repo ?? context?.cwd)?.split(/[\\/]/).filter(Boolean).at(-1);
-  return [sourceLabel({ source }, lang), folder].filter(Boolean).join(lang === "zh" ? "，" : ", ");
+export function sessionOrigin(record: Pick<RecordSummary, "source" | "context">, lang: Lang) {
+  if (!isSession(record.source)) return;
+  return [sourceLabel(record, lang), sessionFolder(record)].filter(Boolean).join(lang === "zh" ? "，" : ", ");
+}
+
+/** A repeated first line gives way to the folder. The metadata already identifies the tool. */
+export function sessionHeading(record: Pick<RecordSummary, "source" | "context">, lang: Lang, title: string, text?: string | null) {
+  if (!title || !text || !isSession(record.source)) return;
+  const [firstLine] = text.split(/[\r\n]/, 1);
+  if (firstLine !== "[我] " + title && firstLine !== "[AI] " + title) return;
+  return sessionFolder(record) || sourceLabel(record, lang);
 }
 
 export const isDesktopWindow = (source: string) => ["mac.screen", "windows.screen", "mac.app"].includes(source);

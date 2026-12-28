@@ -62,5 +62,6 @@ class ConversationShareTest {
         )) { "Me" }!!
         assertEquals("Only the brief", preview.text(false))
         assertEquals("Me\nFirst.\n\nLark\nSecond.", preview.text(true))
+        assertEquals(listOf("Me", "Lark"), preview.bylines.map { preview.text(true).substring(it) })
     }
 }

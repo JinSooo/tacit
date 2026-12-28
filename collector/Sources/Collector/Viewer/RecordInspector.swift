@@ -55,7 +55,7 @@ struct RecordInspector: View {
   /// 展开了“记录时的情况”的那条记录；换一条记录时自然又是收起的。
   @State private var contextOpen: String?
   @State private var conversationShowsOriginal = false
-  @State private var compactConversation = false
+  @State private var compactReading = false
   @State private var sharingConversation = false
   @State private var conversationLineEdit: ConversationLineEdit?
   @State private var lineGoneNotice: UUID?
@@ -233,8 +233,8 @@ struct RecordInspector: View {
           .frame(height: 16)
           .padding(.vertical, -14)
         }
-        VStack(alignment: .leading, spacing: conversation == nil ? 12 : 8) {
-          if conversation == nil || docked || compactConversation { header(d) }
+        VStack(alignment: .leading, spacing: 12) {
+          if !usesInlineHeader(d) { header(d) }
           actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
           if !r.syncPreview, marked == nil, r.sensitivity != "private", cur.sensitivity != "private" {
             RecordTaskLinks(record: r.id, project: pendingProject ?? search?.project).id(r.id)
@@ -254,7 +254,7 @@ struct RecordInspector: View {
           .foregroundStyle(Palette.muted)
         }
         if let conversation {
-          ConversationBody(detail: conversation, record: r, compact: compactConversation, scroll: scroll, userScrolling: $userScrolling,
+          ConversationBody(detail: conversation, record: r, compact: compactReading, scroll: scroll, userScrolling: $userScrolling,
                            showRaw: $conversationShowsOriginal, lineEdit: $conversationLineEdit,
                            onLineRefreshed: { reading.conversation = $0 },
                            onLineGone: { finishMissingLine($0); reload += 1 },
@@ -265,7 +265,7 @@ struct RecordInspector: View {
         if conversation == nil || matched == cur.id && !inTranscript {
           let hit = matched == cur.id ? range : nil
           if reading.chat.isEmpty {
-            RecordBodyText(text: cur.body ?? "", source: r.source, bodyExpired: cur.bodyExpired, searchRange: hit)
+            RecordBodyText(compact: compactReading, text: cur.body ?? "", source: r.source, bodyExpired: cur.bodyExpired, searchRange: hit)
           } else {
             ChatExcerpt(name: nil, messages: reading.chat, selected: r.id, focus: .init(text: cur.body ?? "", hit: hit),
                         timeWidth: TimelineReadingLayout.timeWidth(readingScale), gutter: 12, open: show)
@@ -275,21 +275,21 @@ struct RecordInspector: View {
         if showOriginal, cur.id != r.id && (!sentenceEdit || matched == r.id) {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.original).sectionTitle(readingScale: readingScale)
-            RecordBodyText(text: r.body ?? "", source: r.source, bodyExpired: r.bodyExpired, searchRange: matched == r.id ? range : nil)
+            RecordBodyText(compact: compactReading, text: r.body ?? "", source: r.source, bodyExpired: r.bodyExpired, searchRange: matched == r.id ? range : nil)
           }
           .transition(.reveal)
         }
         if let version, matched == version.id, version.id != cur.id, version.id != r.id {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.correctedAt(version.start)).sectionTitle(readingScale: readingScale)
-            RecordBodyText(text: version.body ?? "", source: r.source, bodyExpired: version.bodyExpired, searchRange: range)
+            RecordBodyText(compact: compactReading, text: version.body ?? "", source: r.source, bodyExpired: version.bodyExpired, searchRange: range)
           }
         }
         contextGrid(r)
       }
       // 原文一行约 40 个汉字；右侧栏本来就窄，占满它。
       .frame(maxWidth: docked ? 680 : Self.measure, alignment: .leading)
-      .onGeometryChange(for: Bool.self) { conversation != nil && $0.size.width < 440 * readingScale } action: { compactConversation = $0 }
+      .onGeometryChange(for: Bool.self) { $0.size.width < 440 * readingScale } action: { compactReading = $0 }
       .padding(.horizontal, docked ? 0 : TimelineReadingLayout.edge)
       .modifier(ReviewWidth(maxWidth: docked ? 680 : TimelineReadingLayout.width))
       .rememberReadingPosition(reading.position, onUserScrollChanged: conversation == nil ? nil : { userScrolling = $0 })
@@ -317,12 +317,18 @@ struct RecordInspector: View {
     .background(Palette.paper)
   }
 
+  private func usesInlineHeader(_ d: RecordDetail) -> Bool {
+    !docked && !compactReading && !d.record.syncPreview && d.record.source != "mac.screen"
+  }
+
   func header(_ d: RecordDetail) -> some View {
     let r = d.record
-    let time = conversation.flatMap(conversationTime) ?? metadataTime(r.start, r.isSpan ? r.end : nil)
+    let time = conversation.flatMap(conversationTime) ?? metadataTime(r.start, r.isSpan ? r.end : nil, audio: AudioSource.isAudio(r.source))
     let source = SourceInfo.name(r.source, catalog: store.capture.sources)
-    let title = conversation.map { $0.title ?? source } ?? (reading.chat.isEmpty ? nil : ChatMessage.chat(r))
+    let originalTitle = conversation.map { $0.title ?? source } ?? (reading.chat.isEmpty ? nil : ChatMessage.chat(r))
       ?? RecordText.title(r, appShown: !TimelineSourceIdentity(record: r).isDesktopWindow)
+    let session = RecordText.sessionHeading(r, title: originalTitle, body: d.current.bodyExpired ? nil : d.current.body)
+    let title = session ?? originalTitle
     // 右侧栏窄，标题仍用 17；单独成页时是这一页的题目，用 22。
     return VStack(alignment: .leading, spacing: 8) {
       Text(title).font(.system(size: TextSize.scaled(docked ? TextSize.title : TextSize.heading, readingScale), weight: .semibold)).foregroundStyle(Palette.ink)
@@ -337,25 +343,29 @@ struct RecordInspector: View {
         SourceGlyph(record: r, size: 20, readingScale: readingScale).accessibilityHidden(true)
         // 没有标题的录音，题目写的就是来源。
         Text(title == source ? time : "\(source) · \(time)")
+          .fixedSize(horizontal: false, vertical: true)
           .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit().foregroundStyle(Palette.muted)
       }
     }
   }
 
-  func metadataTime(_ start: Date, _ end: Date?) -> String {
+  func metadataTime(_ start: Date, _ end: Date?, audio: Bool) -> String {
     let sameDay = end.map { Calendar.current.isDate(start, inSameDayAs: $0) } ?? true
     var time = "\(Fmt.date(start)) \(Fmt.range(start, sameDay ? end : nil))"
     if let end {
       if !sameDay { time += "–\(Fmt.date(end)) \(ViewerFormat.clock(end))" }
       let seconds = end.timeIntervalSince(start)
-      if seconds >= 1 { time += " · \(Fmt.duration(seconds))" }
+      if seconds >= 1 {
+        let duration = audio && seconds < 60 ? Fmt.speech(seconds) : Fmt.duration(seconds)
+        time += " · \(duration)"
+      }
     }
     return time
   }
 
   func conversationTime(_ c: ConversationDetail) -> String? {
     guard let start = ViewerTime.parse(c.start), let end = ViewerTime.parse(c.end) else { return nil }
-    return metadataTime(start, end)
+    return metadataTime(start, end, audio: true)
   }
 
   @ViewBuilder func contextGrid(_ r: HistoryRecord) -> some View {
@@ -370,6 +380,7 @@ struct RecordInspector: View {
             DisclosureChevron(expanded: open, size: TextSize.scaled(10, readingScale))
           }
           .sectionTitle(readingScale: readingScale)
+          .frame(minHeight: 24)
           .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -397,7 +408,7 @@ struct RecordInspector: View {
             }
           }
           .font(.system(size: TextSize.scaled(TextSize.body, readingScale)))
-          .transition(.reveal)
+          .transition(.unfold)
         }
       }
     }
@@ -490,8 +501,8 @@ struct RecordInspector: View {
   }
 
   @ViewBuilder private func headerActions(_ d: RecordDetail) -> some View {
+    if usesInlineHeader(d) { header(d).frame(maxWidth: .infinity, alignment: .leading) }
     if let conversation {
-      if !docked, !compactConversation { header(d).frame(maxWidth: .infinity, alignment: .leading) }
       copyButton(d).fixedSize().help(L10n.text(zh: "复制转写原文", en: "Copy original transcript"))
       if store.canReadLiveProjectEvidence, d.record.sensitivity != "private",
          conversation.state != "private", conversation.state != "excluded",
@@ -589,9 +600,17 @@ struct RecordInspector: View {
         if !Task.isCancelled { withAnimation(Motion.quick) { copied = false } }
       }
     } label: {
-      Label { Text(copied ? L10n.copied : L10n.copy) } icon: {
+      // 让“…”和分享一直留在原处，确认文字出现、消失时都不挪动。
+      Label {
+        ZStack(alignment: .leading) {
+          Text(L10n.copied).hidden().accessibilityHidden(true)
+          Text(copied ? L10n.copied : L10n.copy).contentTransition(.identity)
+        }
+      } icon: {
         CopyCheckIcon(copied: copied, size: TextSize.body)
       }
+      .frame(minHeight: 24)
+      .contentShape(Rectangle())
     }
   }
 
@@ -615,7 +634,7 @@ struct RecordActionRow<Actions: View, MenuItems: View>: View {
   @ViewBuilder let menu: MenuItems
 
   var body: some View {
-    HStack(spacing: 16) {
+    HStack(alignment: .firstTextBaseline, spacing: 16) {
       actions
       if showsMenu {
         Menu { menu } label: { PhIcon("dots-three", size: 18, label: L10n.more).frame(width: 24) }
@@ -639,6 +658,7 @@ struct RecordActionStyle: ButtonStyle {
 
 private struct RecordBodyText: View {
   @Environment(\.readingScale) private var readingScale
+  let compact: Bool
   let text: String
   let source: String
   let bodyExpired: Bool
@@ -677,7 +697,7 @@ private struct RecordBodyText: View {
     return turns
   }
 
-  /// AI 会话和对话转写同一种排法：谁说的单独一行，同一方接着说的不重复写名字。
+  /// 和对话共用说话人列。窄栏改为上下排版，同一方接着说的不重复写名字。
   private func session(_ turns: [SessionDialogue.Turn], tool: String) -> some View {
     let body = text as NSString
     let lines = turns.map { body.substring(with: $0.range).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) }
@@ -687,11 +707,20 @@ private struct RecordBodyText: View {
       shown.append((turn, lines.prefix(left).joined(separator: "\n")))
       left -= lines.count
     }
+    let layout = compact
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
     return VStack(alignment: .leading, spacing: 20) {
       ForEach(Array(shown.enumerated()), id: \.offset) { index, part in
-        VStack(alignment: .leading, spacing: 4) {
-          if let speaker = part.turn.speaker, index == 0 || shown[index - 1].turn.speaker != speaker {
-            SpeakerName(speaker == "AI" ? tool : L10n.speaker(speaker), me: speaker == "我")
+        layout {
+          if let speaker = part.turn.speaker {
+            if index == 0 || shown[index - 1].turn.speaker != speaker {
+              SpeakerName(speaker == "AI" ? tool : L10n.speaker(speaker), me: speaker == "我", byline: true)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(width: compact ? nil : ConversationReading.bylineWidth(readingScale), alignment: .leading)
+            } else if !compact {
+              Color.clear.frame(width: ConversationReading.bylineWidth(readingScale), height: 0).accessibilityHidden(true)
+            }
           }
           if let hit = searchRange, NSIntersectionRange(part.turn.range, hit) == hit {
             searchText(body.substring(with: part.turn.range), NSRange(location: hit.location - part.turn.range.location, length: hit.length))
@@ -729,9 +758,12 @@ struct SpeakerName: View {
   @Environment(\.viewerAccent) private var accent
   let name: String
   let me: Bool
-  init(_ name: String, me: Bool) { self.name = name; self.me = me }
+  let byline: Bool
+  init(_ name: String, me: Bool, byline: Bool = false) {
+    self.name = name; self.me = me; self.byline = byline
+  }
   var body: some View {
-    Text(name).font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .semibold)).foregroundStyle(me ? accent : Palette.muted)
+    Text(name).font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .semibold)).foregroundStyle(me ? accent : byline ? Palette.ink : Palette.muted)
   }
 }
 
@@ -1017,6 +1049,7 @@ struct ConversationBody: View {
   @State private var speakerError: String?
   @State private var locatedFocus: RecordSearchFocus?
   @State private var summaryExpanded = false
+  @State private var wordOpacity = 1.0
   @Environment(ViewerStore.self) private var store
 
   private static let previewTurnCount = 80
@@ -1052,21 +1085,23 @@ struct ConversationBody: View {
 
   var body: some View {
     let c = detail
-    let hasSummary = ["ready", "waiting", "private"].contains(c.state)
+    let hasSummary = c.state == "waiting" || c.state == "private" ||
+      (c.state == "ready" && (c.summary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false || !c.points.isEmpty))
     LazyVStack(alignment: .leading, spacing: 0) {
+      // Clip to the space already made by the moving toolbar. Keep the focus ring inside the clip.
       summary(c)
-      HStack(spacing: 12) {
+        .padding(4).clipped().padding(-4)
+      FlowLayout(spacing: 16, lineSpacing: 8) {
         if detail.records?.isEmpty == false {
           Picker(L10n.conversationContent, selection: Binding(get: { showRaw }, set: changeTranscript)) {
             Text(L10n.text(zh: "对话", en: "Conversation")).tag(false)
             Text(L10n.text(zh: "转写原文", en: "Transcript")).tag(true)
           }
-          .pickerStyle(.segmented).labelsHidden().fixedSize()
+          .viewerSegments().labelsHidden().fixedSize()
           .disabled(lineEdit?.busy == true || nameEdit?.busy == true)
         } else {
           Text(L10n.conversationContent).sectionTitle(readingScale: readingScale)
         }
-        Spacer()
         if !showRaw, !playback.refinable.isEmpty, let route = store.api.currentBinding,
            let audio = store.recordingRecovery as? AudioCoordinator {
           RefineRecordingMenu(roots: playback.refinable, route: route, coordinator: audio,
@@ -1088,13 +1123,13 @@ struct ConversationBody: View {
           }
           .menuStyle(.borderlessButton).fixedSize().font(.system(size: TextSize.meta))
         }
+        if !showRaw, store.editHints.shouldShow(.conversation, hasContent: !c.turns.isEmpty && hasEditableLine) {
+          let visibleTurns = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
+          EditHintLabel(kind: .conversation, canName: (0..<visibleTurns).contains { editableParticipant(in: $0) != nil })
+            .fixedSize(horizontal: false, vertical: true)
+        }
       }
-      .padding(.top, hasSummary ? 32 : 0)
-      if !showRaw, store.editHints.shouldShow(.conversation, hasContent: !c.turns.isEmpty && hasEditableLine) {
-        let visibleTurns = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
-        EditHintLabel(kind: .conversation, canName: (0..<visibleTurns).contains { editableParticipant(in: $0) != nil })
-          .padding(.top, 8)
-      }
+      .padding(.top, hasSummary ? 24 : 0)
       if showRaw, let speakerError {
         ReadingNote(readingScale: readingScale, text: speakerError, tone: .problem, scale: .section).padding(.top, 20)
           .task(id: speakerError) {
@@ -1106,13 +1141,14 @@ struct ConversationBody: View {
         originalReading(original)
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.top, 20)
+          .opacity(wordOpacity)
           .id(Self.originalAnchor)
       } else if c.turns.isEmpty {
         ReadingNote(readingScale: readingScale, text: L10n.noReadableTranscript).padding(.top, 20)
       } else {
         let count = showAll ? c.turns.count : min(c.turns.count, Self.previewTurnCount)
         ForEach(0..<count, id: \.self) { index in
-          anchoredTurn(c.turns[index], index: index)
+          anchoredTurn(c.turns[index], index: index).opacity(wordOpacity)
         }
         if c.turns.count > Self.previewTurnCount {
           Button(showAll ? L10n.collapse : L10n.showTurns(c.turns.count)) {
@@ -1122,6 +1158,9 @@ struct ConversationBody: View {
             .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).padding(.top, 20)
         }
       }
+    }
+    .onChange(of: showRaw) {
+      if wordOpacity < 1 { withAnimation(Motion.quick) { wordOpacity = 1 } }
     }
     .task(id: c) {
       guard transcript?.detail != c else { return }
@@ -1191,6 +1230,8 @@ struct ConversationBody: View {
     highlighted = nil
     rawHighlightRows = []
     nameEdit = nil
+    // Only the new words fade in. Animating the layout would move the footer through the text.
+    wordOpacity = reduceMotion || Motion.keyboardInput ? 1 : 0.65
     showRaw = original
     if !original { lineEdit = nil }
     if original { playback.stop() }
@@ -1231,7 +1272,7 @@ struct ConversationBody: View {
     }
     let editor: ConversationOriginalText.Editor? = if let lineEdit, lineEdit.binding == store.api.currentBinding,
       let row = rows.firstIndex(where: { $0.record.id == lineEdit.target.root && $0.index == lineEdit.target.index }) {
-      .init(row: row, height: (lineEdit.conflict == nil ? 68 : 124) + (lineEdit.error == nil ? 0 : 18),
+      .init(row: row, height: (lineEdit.conflict == nil ? 68 : 124) + (lineEdit.error == nil ? 0 : 36),
             view: AnyView(ConversationInlineLineEditor(edit: lineEdit, save: { Task { await saveLine(lineEdit) } },
                                                       cancel: { self.lineEdit = nil })))
     } else if let nameEdit, nameEdit.binding == store.api.currentBinding,
@@ -1416,7 +1457,15 @@ struct ConversationBody: View {
       let more = full != preview
       VStack(alignment: .leading, spacing: 12) {
         if !full.isEmpty {
-          Text(summaryExpanded ? full : preview).recordReadingStyle()
+          if !compact && !(summaryExpanded && more) {
+            ReviewHeadline(text: preview, size: TextSize.overview)
+              .foregroundStyle(Palette.readingBody)
+              .fixedSize(horizontal: false, vertical: true)
+              .textSelection(.enabled)
+              .frame(maxWidth: TimelineReadingLayout.headlineWidth * readingScale, alignment: .leading)
+          } else {
+            Text(summaryExpanded ? full : preview).recordReadingStyle()
+          }
         }
         if more || !c.points.isEmpty {
           Button {
@@ -1426,6 +1475,7 @@ struct ConversationBody: View {
               PhIcon("caret-right", size: TextSize.scaled(12, readingScale))
                 .rotationEffect(.degrees(summaryExpanded ? 90 : 0))
               Text(summaryToggleTitle(more: more, count: c.points.count))
+                .contentTransition(.identity)
                 .font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .medium))
                 .monospacedDigit()
             }
@@ -1440,8 +1490,8 @@ struct ConversationBody: View {
             let locations = transcript?.detail == c ? transcript?.supportingLocations(index, original: showRaw) ?? [] : []
             HStack(alignment: .firstTextBaseline, spacing: 12) {
               Text(Fmt.count(index + 1))
-                .font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).monospacedDigit()
-                .foregroundStyle(Palette.muted).frame(minWidth: 16, alignment: .leading)
+                .font(.clock(TextSize.scaled(TextSize.meta, readingScale)))
+                .foregroundStyle(Palette.muted).frame(minWidth: 16 * readingScale, alignment: .leading)
               if locations.isEmpty {
                 Text(point).recordReadingStyle()
               } else {
@@ -1492,7 +1542,7 @@ struct ConversationBody: View {
         guard let observer, pending?.id == observer else { return }
         visibleTurnJump = value
       }
-      .padding(.top, 20)
+      .padding(.top, compact ? 16 : 24)
       .id(anchor)
   }
 
@@ -1509,10 +1559,10 @@ struct ConversationBody: View {
       : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 16))
     let label = compact
       ? AnyLayout(HStackLayout(spacing: 12))
-      : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+      : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
     return layout {
       label {
-        SpeakerName(speaker.name, me: speaker.me).lineLimit(2)
+        SpeakerName(speaker.name, me: speaker.me, byline: true).lineLimit(2).help(speaker.name)
         if let date = ViewerTime.parse(t.at) {
           ConversationTime(date: date, playable: playback.available.contains(index), playing: playing) {
             playback.toggle(index)
@@ -1523,7 +1573,7 @@ struct ConversationBody: View {
           originalSourceAction(index)
         }
       }
-      .frame(width: compact ? nil : 84 * readingScale, alignment: .leading)
+      .frame(width: compact ? nil : ConversationReading.bylineWidth(readingScale), alignment: .leading)
       VStack(alignment: .leading, spacing: 4) {
         if playing {
           TimelineView(.periodic(from: .now, by: 0.2)) { _ in
@@ -1544,10 +1594,9 @@ struct ConversationBody: View {
     }
     .frame(maxWidth: .infinity, alignment: .leading)
     .background {
-      if playing {
-        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-          .fill(accent.opacity(0.09)).padding(-8)
-      }
+      RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+        .fill(accent.opacity(playing ? 0.09 : 0)).padding(-8)
+        .animation(reduceMotion ? nil : Motion.quick, value: playing)
     }
     .contentShape(Rectangle())
     .overlay {
@@ -1722,15 +1771,17 @@ private struct CopyCheckIcon: View {
   let copied: Bool
   let size: CGFloat
   @Environment(\.viewerAccent) private var accent
+  @Environment(\.accessibilityReduceMotion) private var reduced
 
   var body: some View {
+    let quiet = reduced || Motion.keyboardInput
     ZStack {
-      PhIcon("copy", size: size).opacity(copied ? 0 : 1).scaleEffect(copied && !Motion.reduced ? 0.8 : 1)
-        .animation(Motion.quick, value: copied)
+      PhIcon("copy", size: size).opacity(copied ? 0 : 1).scaleEffect(copied && !quiet ? 0.8 : 1)
+        .animation(quiet ? nil : Motion.quick, value: copied)
       CheckStroke().trim(from: 0, to: copied ? 1 : 0)
         .stroke(accent, style: StrokeStyle(lineWidth: size * 2 / 24, lineCap: .round, lineJoin: .round))
         .frame(width: size, height: size)
-        .animation(Motion.reduced ? nil : copied ? .timingCurve(0.2, 0.7, 0.2, 1, duration: 0.2).delay(0.05) : Motion.quick, value: copied)
+        .animation(quiet ? nil : copied ? .timingCurve(0.2, 0.7, 0.2, 1, duration: 0.2).delay(0.05) : Motion.quick, value: copied)
     }
     .frame(width: size, height: size)
   }

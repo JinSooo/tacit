@@ -14,9 +14,11 @@ import { dateTime, Message, Row, Section, Select, SettingsError } from "./contro
 import { cancelGrant, ModelKey, type PendingKey } from "./ModelKey";
 import { modelWords, taskDescription, taskName } from "./ModelWords";
 import { ServiceIcon } from "../ui/ServiceIcon";
-import { configPreset, keyAddress, serviceName, ServicePicker } from "./ServicePicker";
+import { keyAddress } from "./keyAddress";
+import { configPreset, serviceName, ServicePicker } from "./ServicePicker";
 import { noteDiagnosticButton } from "../report/actions";
 import { useSettings } from "./pages";
+import { managementNotice } from "./remoteWords";
 
 const routerAddress = "https://openrouter.ai/api/v1";
 const nameExamples: Record<string, string> = { anthropic: "claude-haiku-5-5", "codex-cli": "gpt-6-luna", "claude-cli": "claude-sonnet-5-5" };
@@ -31,10 +33,11 @@ export function savedKey(info: ModelSettings, config: ModelConfig) {
   return info.model_keys?.find(item => item.provider === config.provider && item.base_url === address);
 }
 
-export function DirectNotice({ agents = false, button = true }: { agents?: boolean; button?: boolean }) {
-  const { lang, show } = useSettings();
+export function ManagementNotice({ agents = false, button = true }: { agents?: boolean; button?: boolean }) {
+  const { lang, show, snapshot } = useSettings();
   const w = modelWords(lang);
-  return <Row title={<span className="muted">{agents ? w.agentDirect : w.modelDirect}</span>}>
+  const reason = managementNotice(snapshot?.remote, lang, agents ? w.agentDirect : w.modelDirect);
+  return <Row title={<span className="muted">{reason ?? settingsWords(lang).unavailable}</span>}>
     {button && <button type="button" className="button" onClick={() => show("advanced", { page: "backend" })}>{w.backend}</button>}
   </Row>;
 }
@@ -46,7 +49,7 @@ export function ModelPage({ id, change = false }: { id?: string; change?: boolea
   const hasVision = !remote && !!data.data?.tier_info?.vision;
   const visual = useVisual(hasVision);
   if (!ready) return <SettingsError lang={lang} message={t.unavailable} />;
-  if (!canManage) return <Section><DirectNotice /></Section>;
+  if (!canManage) return <Section><ManagementNotice /></Section>;
   if (data.error) return <SettingsError lang={lang} />;
   if (!data.data || (hasVision && visual.loading)) return <Loading lang={lang} />;
   if (data.data.model_keys && data.data.revision == null && data.data.config_error) {

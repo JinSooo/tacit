@@ -2,6 +2,9 @@ import { demoSegmentCut } from "./segment-delete/demo";
 import { demoImport } from "./wechat-import/demo";
 import type { ImportAction } from "./wechat-import/types";
 import { AGENT_SESSIONS } from "../../packages/record/agent-tools";
+import { readableTurns, timedTranscriptRows } from "../../packages/record/conversation-transcript";
+import { toLocalIso } from "../../packages/record/identity";
+import { speakerDisplayName } from "./audioWords";
 import type { ScreenExclusions, SessionState } from "./settings/SourceTypes";
 import type { HubResponse, RecordCorrection } from "./api";
 import type { DayView, Fact, HistoryGroups, HistoryRecord, Pending, Project, SaveIssue, Source, StatusSnapshot, TaskDetail, TaskSummary, TimelineItem } from "./backendTypes";
@@ -136,14 +139,18 @@ if (["conversation", "voice", "segment-delete"].includes(scenario)) {
 function conversationDetail(recordId: string) {
   const row = records.get(recordId);
   if (!row || row.source !== "windows.audio") return null;
-  const names: Record<string, string> = { 我: text("我", "Me"), 对方: text("对方", "Speaker") };
   if (scenario === "segment-delete" && row.id.endsWith("-remaining")) return {
     id: row.id, record_ids: [row.id], start: row.t_start, end: row.t_end, app: null,
     state: "short", title: null, summary: null, points: [], turns: [],
     records: [{ id: row.id, t_start: row.t_start, t_end: row.t_end, body: row.body }],
   };
+  // The clocks in the transcript use local time. Keep the offset when matching them to their original lines.
+  const start = toLocalIso(Date.parse(row.t_start));
+  const lines = timedTranscriptRows(row.body, start, row.source).map(line => ({
+    ...line, source: { record_id: row.id, revision_id: row.id, line_index: line.line_index },
+  }));
   return {
-    id: row.id, record_ids: [row.id], start: row.t_start, end: row.t_end ?? row.t_start, app: null, state: "ready" as const,
+    id: row.id, record_ids: [row.id], start, end: row.t_end ?? start, app: null, state: "ready" as const,
     title: text("发布评审安排", "Release review plan"),
     summary: text(
       "两人约定明天下午三点评审发布方案，对方提前备好幻灯片；测试报告周五前发出，预算先按保守方案走。",
@@ -154,8 +161,8 @@ function conversationDetail(recordId: string) {
       text("测试报告周五前发给大家", "Test report goes out before Friday"),
       text("预算先按保守方案", "Budget stays conservative"),
     ],
-    turns: conversationLines.map(([time, who, zh, en]) => ({ at: at(today, time.slice(0, 5)), speaker: names[who] ?? who, text: text(zh, en) })),
-    records: [{ id: row.id, t_start: row.t_start, t_end: row.t_end, body: row.body, ...(scenario === "segment-delete" && { segment_cut: true }) }],
+    turns: readableTurns(lines, label => speakerDisplayName(label, lang)),
+    records: [{ id: row.id, t_start: start, t_end: row.t_end, body: row.body, ...(scenario === "segment-delete" && { segment_cut: true }) }],
   };
 }
 const pottery = record(older, "old-ceramics", "manual.note", text("标好陶艺路线的入口", "Marked the entrance for the ceramics walk"),

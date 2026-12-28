@@ -21,6 +21,14 @@ class ConversationSourcesTest {
         assertNull(transcriptClockLabel("[24:61:00] 我：还有两张。"))
     }
 
+    @Test fun expandingASummaryRetainsOneVerbatimAccessibleText() {
+        val lead = AnnotatedString("摄影展开幕。")
+        assertEquals("摄影展开幕。展览册在门口。", lead.continuedWith("展览册在门口。").text)
+        val en = AnnotatedString("Doors open at 10.")
+        assertEquals("Doors open at 10.  Pick up a map.", en.continuedWith("  Pick up a map.").text)
+        assertEquals(en, en.continuedWith(null))
+    }
+
     @Test fun compactSummaryKeepsTheSameFirstSentenceAsMac() {
         val cases = JSONArray(File("../../schema/fixtures/conversation-summary-preview.json").readText())
         for (i in 0 until cases.length()) {

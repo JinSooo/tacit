@@ -39,6 +39,16 @@ export function durationText(ms: number, lang: Lang) {
   return zh ? `${hours} 小时 ${remaining} 分` : `${hours} hr ${remaining} min`;
 }
 
+/** Like the short speech samples, audio details show seconds below a minute. */
+export function recordingDuration(ms: number, lang: Lang) {
+  if (ms >= 1_000 && ms < 60_000) {
+    const seconds = Math.round(ms / 1000);
+    if (seconds < 60) return lang === "zh" ? `${seconds} 秒` : `${seconds} sec`;
+    return durationText(60_000, lang);
+  }
+  return durationText(ms, lang);
+}
+
 export function recordDuration(record: RecordSummary) {
   return Math.max(0, (Date.parse(record.t_end ?? "") || Date.parse(record.t_start)) - Date.parse(record.t_start));
 }

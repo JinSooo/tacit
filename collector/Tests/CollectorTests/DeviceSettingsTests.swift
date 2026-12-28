@@ -268,13 +268,13 @@ private func fixture() -> DeviceSettings {
   }
 }
 
-@Test func deviceRolesExposeSummariesAndHelpCoversAllThreeLevels() {
+@Test func deviceRolesExposeSummariesAndHelpIncludesSharedManagement() {
   for language: AppLanguage in [.zh, .en] {
     AppLanguage.$scopedLanguage.withValue(language) {
-      let note = L10n.Settings.devicesNote
-      for role: DeviceSettings.Role in [.collect, .view, .admin] {
+      let notes = L10n.Settings.devicePermissionNotes
+      for role: DeviceSettings.Role in [.collect, .view, .manageShared, .admin] {
         #expect(!role.summary.isEmpty)
-        #expect(note.contains(role.title))
+        #expect(notes.contains { $0.title == role.title && !$0.detail.isEmpty })
       }
     }
   }
@@ -314,7 +314,7 @@ func deviceInvitationCountdown(_ seconds: Int, _ expected: String) {
     AppLanguage.$scopedLanguage.withValue(language) {
       #expect(L10n.Settings.anotherComputer.contains("Windows"))
       #expect(L10n.Settings.computerInviteNote.contains(L10n.Settings.useInviteLink))
-      #expect(L10n.Settings.devicesNote.contains("Windows"))
+      #expect(L10n.Settings.devicePermissionNotes.contains { $0.detail.contains("Windows") })
       #expect(L10n.Settings.inviteDirectNote.contains("Tailscale"))
       #expect(L10n.Settings.disableRelayNote.contains("Tailscale"))
       #expect(L10n.Settings.tailscaleInstructions.contains("47824"))

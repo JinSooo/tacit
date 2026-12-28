@@ -5,6 +5,7 @@ import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.audioClipId
 import top.jinso.tacit.audio.audioContinuation
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.data.DeletionImpact
 import top.jinso.tacit.data.LocalActivityDescription
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.liveDestination
@@ -57,8 +58,10 @@ internal fun Vault.localActivityText(): Map<String, HistoryRecord> =
 
 internal data class LocalActivityDeletePreview(
     val target: LocalActivityTarget, val description: String, val start: Long, val retainedAudio: Int,
+    val unknownRange: Boolean, val impact: DeletionImpact,
 ) {
-    fun matches(other: LocalActivityDeletePreview) = target == other.target && retainedAudio == other.retainedAudio
+    fun matches(other: LocalActivityDeletePreview) = target == other.target && retainedAudio == other.retainedAudio &&
+        unknownRange == other.unknownRange && impact == other.impact
 }
 
 internal sealed interface LocalActivityDeletion {
@@ -154,6 +157,7 @@ internal class LocalActivityActions(private val app: TacitApp) {
         val description = localActivityDescriptions(selection.rows, vault.localActivityDescriptions())[row.key]
             ?: row.phoneSummary(vault.summaries().indexByConversationRoot(), vault.summaryExclusions(roots))?.summary
             ?: telltaleSentence(row.records)
-        return LocalActivityDeletePreview(target, description, row.start, retained.size)
+        val unknown = runtime.store.hasUnknownRecordingRange(roots) { vault.audioSourceRef(it) in refs }
+        return LocalActivityDeletePreview(target, description, row.start, retained.size, unknown, vault.deletionImpact(roots))
     }
 }

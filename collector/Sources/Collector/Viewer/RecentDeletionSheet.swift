@@ -25,7 +25,7 @@ struct RecentDeletionSheet: View {
         ForEach(Self.ranges, id: \.self) { n in
           Text(ViewerFormat.minutes(n)).tag(n)
         }
-      }.pickerStyle(.segmented).disabled(busy)
+      }.viewerSegments().disabled(busy)
       if let message {
         Text(message).foregroundStyle(Palette.attention)
         Button(L10n.text(zh: "重新预览", en: "Refresh preview")) {

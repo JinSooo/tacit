@@ -11,7 +11,7 @@ import { pairingExpired } from "../captureStatus";
 import { useResource } from "../useResource";
 import { modelErrorText, visibleModelError } from "../modelStatus";
 import { noteDiagnosticButton } from "../report/actions";
-import { describeError, errorCode, issueText, remoteWords } from "./remoteWords";
+import { describeError, errorCode, issueText, managementNotice, remoteWords } from "./remoteWords";
 
 type Step = "choose" | "target" | "confirm";
 type Words = ReturnType<typeof remoteWords>;
@@ -98,6 +98,7 @@ export function SettingsRemoteBackend({
   const checkedStatus = status !== undefined || statusError !== undefined;
   const ready = !!channel && status !== undefined && statusError === undefined;
   const canManage = ready && !frozen && remote?.role === "admin" && channel.kind === "direct";
+  const managementHint = managementNotice(remote, lang, t.managementDirectNotice);
   const unconfirmed = statusError !== undefined && (!!channel || statusError instanceof RequestError && statusError.reason === "timed_out");
   const onlineTitle = pairingExpired(remote) ? words(lang).pairingExpired : frozen ? t.connectionInterrupted
     : ready ? t.connectedTo(remote?.hub_name || t.remoteBackend)
@@ -366,7 +367,7 @@ export function SettingsRemoteBackend({
           </button> : <button type="button" className="button" disabled={!!busy || !canManage} onClick={openModels}>{t.setUpModels}</button>}
           {back}
         </div>
-        {!canManage ? <Message>{t.managementDirectNotice}</Message> : remote?.agent_needs_direct && <Message>{t.agentDirectAddressMissing}</Message>}
+        {managementHint ? <Message>{managementHint}</Message> : canManage && remote?.agent_needs_direct && <Message>{t.agentDirectAddressMissing}</Message>}
       </> : remote?.retained.map(link => <Row key={link.hub_id} title={t.reconnect(link.hub_name)}>
         <button type="button" className="button" disabled={!!busy} onClick={() => void reconnect(link)}>{t.connect}</button>
       </Row>)}

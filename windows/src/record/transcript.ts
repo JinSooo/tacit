@@ -84,10 +84,6 @@ function spokenText(turn: Turn) {
   return spellings(turn).reduceRight((text, mark) => text.slice(0, mark.start) + mark.original + text.slice(mark.end), turn.text);
 }
 
-export function clockText(ms: number) {
-  return new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(ms);
-}
-
 export type AudioRange = { id: string; revision: string; from: number; to: number };
 /** The longest stretch `conversation_audio_range` returns at once. */
 const longest = 900_000;

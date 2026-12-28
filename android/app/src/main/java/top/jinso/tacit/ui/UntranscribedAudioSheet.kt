@@ -5,6 +5,7 @@ import top.jinso.tacit.ui.components.PhIcons
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -13,6 +14,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
+import top.jinso.tacit.audio.AudioCleanupProblem
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.AudioPolicy
 import top.jinso.tacit.audio.ManualTranscriptionStatus
@@ -22,6 +24,7 @@ import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.audio.conversationPlaybackKey
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.GroupCard
+import top.jinso.tacit.ui.components.NoticeRow
 import top.jinso.tacit.ui.components.TextAction
 import top.jinso.tacit.ui.components.TonalButton
 
@@ -41,17 +44,32 @@ internal fun UntranscribedAudioSheet(
     onDelete: (AudioConversationRow) -> Unit,
     onDismiss: () -> Unit,
     expiring: Map<String, Long> = emptyMap(),
+    cleanup: AudioCleanupProblem? = null,
+    onShowCleanup: () -> Unit = {},
+    reviewDeletion: (() -> Unit)? = null,
 ) {
     val format = uiFormat()
     val strings = uiStrings()
+    // Both clock labels can still show the same minute. Use the same visible
+    // duration on the sheet and when explaining why a confirmation expired.
+    fun AudioConversationRow.duration(): String? {
+        val elapsed = (untranscribedEnd ?: end) - (untranscribedStart ?: start)
+        if (elapsed <= 0) return null
+        if (elapsed >= 60_000L) return format.durationLabel(elapsed)
+        val seconds = ((elapsed + 500) / 1000).toInt().coerceAtLeast(1)
+        return strings.quantity(R.plurals.sample_seconds, seconds, countLabel(seconds))
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var pendingDelete by remember { mutableStateOf<AudioConversationRow?>(null) }
+    // A failed read can leave the last successful list on screen. Only an unknown range permits scoped reads.
+    val blocked = cleanup == AudioCleanupProblem.RETRY
+    val canDelete = cleanup == null && reviewDeletion == null
+    var pendingDelete by remember(canDelete) { mutableStateOf<AudioConversationRow?>(null) }
     val context = LocalContext.current
     val audio = remember(context) { AudioController(context) }
     val active by audio.transcribing.collectAsState()
-    var retryRejection by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(audio) {
-        audio.retryTranscriptionRejected.collect { retryRejection = it }
+    var retryRejection by remember(cleanup) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(audio, cleanup) {
+        if (!blocked) audio.retryTranscriptionRejected.collect { retryRejection = it }
     }
 
     TacitSheet(
@@ -74,16 +92,28 @@ internal fun UntranscribedAudioSheet(
                 val rejection = retryRejection
                 if (rejection != null) {
                     Caption(strings.text(rejection), color = tacitColors.attention)
-                } else if (!statusMessage.isNullOrBlank()) {
+                } else if (!blocked && !statusMessage.isNullOrBlank()) {
                     Caption(statusMessage, color = tacitColors.accent)
                 }
             }
 
+            // At large font sizes the notice alone can be taller than the sheet. Keep it scrollable.
+            val recordings = rememberLazyListState()
+            LaunchedEffect(cleanup, canDelete) {
+                if (!canDelete) recordings.scrollToItem(0)
+            }
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f, fill = false),
+                state = recordings,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 4.dp),
             ) {
+                if (cleanup != null) item {
+                    AudioCleanupNotice(strings.text(if (blocked) R.string.untranscribed_cleanup_blocked
+                        else R.string.untranscribed_cleanup_delete_blocked), onShowCleanup)
+                } else if (reviewDeletion != null) item {
+                    NoticeRow(strings.text(R.string.finish_audio_delete_title), reviewDeletion)
+                }
                 items(scenes, key = { it.conversationId }) { scene ->
                     val isPlaying = playingKey == conversationPlaybackKey(scene.conversationId)
                     val manualStatus = statuses[scene.conversationId]
@@ -113,15 +143,15 @@ internal fun UntranscribedAudioSheet(
                                         fontWeight = FontWeight.Medium,
                                         color = tacitColors.ink,
                                     )
-                                    Caption(format.durationLabel((clipEnd - clipStart).coerceAtLeast(0L)))
+                                    scene.duration()?.let { Caption(it) }
                                 }
-                                if (playable || isPlaying) {
+                                if (isPlaying || playable && !blocked) {
                                     IconButton(
                                         onClick = {
                                             retryRejection = null
                                             onTogglePlay(scene.conversationId)
                                         },
-                                        enabled = !busy,
+                                        enabled = isPlaying || !busy,
                                     ) {
                                         Icon(
                                             if (isPlaying) PhIcons.Pause else PhIcons.Play,
@@ -139,13 +169,13 @@ internal fun UntranscribedAudioSheet(
                                 Caption(strings.text(R.string.untranscribed_due, format.dateAndClock(deadline)),
                                     color = tacitColors.attention)
                             }
-                            if (!running && canConfirm && !scene.transcribePending) {
+                            if (!blocked && !running && canConfirm && !scene.transcribePending) {
                                 when {
                                     empty || scene.userConfirmed -> Caption(strings.text(R.string.untranscribed_no_speech))
                                     else -> Caption(untranscribedExplanation(modelsReady, voice, info, strings))
                                 }
                             }
-                            Row(
+                            if (!blocked) Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -198,7 +228,7 @@ internal fun UntranscribedAudioSheet(
                                         else -> Caption(strings.text(R.string.untranscribed_expired))
                                     }
                                 }
-                                TextAction(
+                                if (canDelete) TextAction(
                                     strings.text(R.string.delete),
                                     onClick = { pendingDelete = scene },
                                     enabled = !busy,
@@ -214,15 +244,37 @@ internal fun UntranscribedAudioSheet(
 
     val target = pendingDelete
     if (target != null) {
+        // Keep the same dialog window and scrim. A change invalidates this confirmation
+        // even if the original list comes back before the user returns to the sheet.
+        val current = scenes.firstOrNull { it.conversationId == target.conversationId }
+        var invalidated by remember(target) { mutableStateOf(false) }
+        val changed = invalidated || current == null || current.untranscribedClipIds.toSet() != target.untranscribedClipIds.toSet() ||
+            (current.untranscribedStart ?: current.start) != (target.untranscribedStart ?: target.start) ||
+            (current.untranscribedEnd ?: current.end) != (target.untranscribedEnd ?: target.end) ||
+            current.untranscribedInfo?.ownWords != target.untranscribedInfo?.ownWords
+        if (changed && !invalidated) SideEffect { invalidated = true }
+        val time = format.timeRangeLabel(target.untranscribedStart ?: target.start, target.untranscribedEnd ?: target.end)
         TacitDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text(strings.text(R.string.delete_untranscribed_title)) },
+            title = {
+                Text(if (changed) strings.text(R.string.untranscribed_changed)
+                    else strings.text(R.string.delete_untranscribed_title, time))
+            },
             text = {
-                Text(strings.text(if (target.untranscribedInfo?.ownWords.isNullOrEmpty()) R.string.delete_untranscribed_message
-                    else R.string.delete_untranscribed_own_words))
+                if (changed) {
+                    val before = target.duration()
+                    val after = current?.duration()
+                    Text(if (before != null && after != null && before != after)
+                        strings.text(R.string.delete_changed_duration, before, after)
+                    else strings.text(R.string.delete_changed_check))
+                } else {
+                    Text(strings.text(if (target.untranscribedInfo?.ownWords.isNullOrEmpty())
+                        R.string.delete_untranscribed_message else R.string.delete_untranscribed_own_words))
+                }
             },
             confirmButton = {
-                TextAction(
+                if (changed) TextAction(strings.text(R.string.delete_changed_back), { pendingDelete = null })
+                else TextAction(
                     strings.text(R.string.delete),
                     onClick = {
                         pendingDelete = null
@@ -234,7 +286,7 @@ internal fun UntranscribedAudioSheet(
                 )
             },
             dismissButton = {
-                TextAction(strings.text(R.string.cancel), onClick = { pendingDelete = null })
+                if (!changed) TextAction(strings.text(R.string.cancel), onClick = { pendingDelete = null })
             },
         )
     }

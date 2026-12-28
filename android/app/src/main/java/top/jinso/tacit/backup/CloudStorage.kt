@@ -15,8 +15,8 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import org.json.JSONObject
 
-internal enum class CloudIssue { ADDRESS, ACCESS, FULL, OFFLINE, MISSING, INVALID, CHANGED, BUSY, LOCAL, OUTPUT, LIMITED, UNSUPPORTED, PARTIAL }
-internal class CloudFailure(val issue: CloudIssue) : IOException(issue.name)
+internal enum class CloudIssue { ADDRESS, ACCESS, FULL, OFFLINE, MISSING, INVALID, CHANGED, BUSY, LOCAL, OUTPUT, LIMITED, UNSUPPORTED, PARTIAL, AUDIO_CLEANUP }
+internal class CloudFailure(val issue: CloudIssue, val writeRejected: Boolean = false) : IOException(issue.name)
 internal fun cloudCheck(ok: Boolean, issue: CloudIssue = CloudIssue.INVALID) {
     if (!ok) throw CloudFailure(issue)
 }
@@ -89,12 +89,14 @@ internal fun s3Headers(account: CloudAccount, uri: URI, method: String, body: By
 
 internal class RemoteBytes(
     val bytes: ByteArray, val tag: String? = null, val length: Long = bytes.size.toLong(), val version: String? = null,
+    val weakTag: Boolean = false,
 )
 internal interface PhoneStorage {
     fun canDelete(obj: RemoteBytes) = obj.tag != null
     fun delete(name: String, tag: String, version: String?)
     fun read(name: String, limit: Int, head: Boolean = false): RemoteBytes?
-    fun put(name: String, bytes: ByteArray, priorTag: String? = null, create: Boolean = false)
+    fun put(name: String, bytes: ByteArray, priorTag: String? = null, create: Boolean = false,
+        beforeRetry: (() -> Unit)? = null)
 }
 
 internal class HttpPhoneStorage(
@@ -103,14 +105,20 @@ internal class HttpPhoneStorage(
 ) : PhoneStorage {
     private val base = account.base()
     override fun read(name: String, limit: Int, head: Boolean) = request(if (head) "HEAD" else "GET", name, limit)
-    override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean) {
+    override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean, beforeRetry: (() -> Unit)?) {
         try { request("PUT", name, 0, bytes, priorTag, create) }
         catch (e: CloudFailure) {
             // Only this phone writes its private index. On an explicit rejection
             // of conditional PUT, recheck the previous version before retrying.
-            if (!b2 || e.issue != CloudIssue.UNSUPPORTED || !name.endsWith("-index") || (!create && priorTag == null)) throw e
-            val prior = read(name, 0, true)
-            cloudCheck(if (create) prior == null else prior?.tag == priorTag, CloudIssue.CHANGED)
+            if (!b2 || !e.writeRejected || e.issue != CloudIssue.UNSUPPORTED ||
+                !name.endsWith("-index") || (!create && priorTag == null)) throw e
+            // The conditional PUT was refused and no replacement has been sent yet.
+            val prior = try { read(name, 0, true) }
+            catch (failure: CloudFailure) { throw CloudFailure(failure.issue, writeRejected = true) }
+            val unchanged = if (create) prior == null else prior?.tag == priorTag
+            if (!unchanged) throw CloudFailure(CloudIssue.CHANGED, writeRejected = true)
+            // The HEAD round trip can outlive the selection used for the rejected PUT.
+            beforeRetry?.invoke()
             request("PUT", name, 0, bytes)
         }
     }
@@ -163,21 +171,25 @@ internal class HttpPhoneStorage(
                 c.setFixedLengthStreamingMode(body.size)
                 c.outputStream.use { it.write(body) }
             }
+            fun refused(issue: CloudIssue): Nothing = throw CloudFailure(issue, writeRejected = method == "PUT")
             when (val status = c.responseCode) {
-                404 -> if (method in listOf("GET", "HEAD")) return null else throw CloudFailure(CloudIssue.ADDRESS)
-                429 -> throw CloudFailure(CloudIssue.LIMITED)
-                501 -> throw CloudFailure(CloudIssue.UNSUPPORTED)
-                401, 403 -> throw CloudFailure(CloudIssue.ACCESS)
-                412, 409 -> throw CloudFailure(CloudIssue.CHANGED)
-                507, 413 -> throw CloudFailure(CloudIssue.FULL)
-                in 300..399, 400, 405 -> throw CloudFailure(CloudIssue.ADDRESS)
+                404 -> if (method in listOf("GET", "HEAD")) return null else refused(CloudIssue.ADDRESS)
+                423 -> refused(CloudIssue.OFFLINE)
+                429 -> refused(CloudIssue.LIMITED)
+                501 -> refused(CloudIssue.UNSUPPORTED)
+                401, 403 -> refused(CloudIssue.ACCESS)
+                412, 409 -> refused(CloudIssue.CHANGED)
+                507, 413 -> refused(CloudIssue.FULL)
+                400, 405 -> refused(CloudIssue.ADDRESS)
+                in 300..399 -> throw CloudFailure(CloudIssue.ADDRESS)
                 else -> cloudCheck(when (method) {
                     "PUT" -> status in listOf(200, 201, 204)
                     "DELETE" -> status == 200 || status == 204
                     else -> status == 200
                 }, CloudIssue.OFFLINE)
             }
-            val tag = c.getHeaderField("ETag")?.takeIf { it.matches(strongTag) }
+            val validator = c.getHeaderField("ETag")
+            val tag = validator?.takeIf { it.matches(strongTag) }
             val objectVersion = if (b2) c.getHeaderField("x-amz-version-id")?.takeIf { it.matches(versionId) } else null
             if (method != "GET") return RemoteBytes(byteArrayOf(), tag, c.contentLengthLong, objectVersion)
             cloudCheck(c.contentLengthLong <= limit)
@@ -191,7 +203,8 @@ internal class HttpPhoneStorage(
                     out.write(buffer, 0, n)
                 }
             }
-            return RemoteBytes(out.toByteArray(), tag, version = objectVersion)
+            return RemoteBytes(out.toByteArray(), tag, version = objectVersion,
+                weakTag = validator?.startsWith("W/") == true)
         } catch (error: CloudFailure) { throw error }
         catch (_: IOException) { throw CloudFailure(CloudIssue.OFFLINE) }
         finally { c.disconnect() }

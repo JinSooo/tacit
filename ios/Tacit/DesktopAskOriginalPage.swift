@@ -23,12 +23,12 @@ struct DesktopAskOriginalPage: View {
             }
             SwiftUI.Text(DesktopAskLabels.source(record.source) + " · " + record.start.formatted(date: .abbreviated, time: .shortened))
               .font(.footnote).foregroundStyle(Paper.muted)
-            LazyVStack(alignment: .leading, spacing: 12) {
+            LazyVStack(alignment: .leading, spacing: 20) {
               ForEach(spans) { span in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 8) {
                   if let name = span.speaker {
-                    SwiftUI.Text(DesktopAskLabels.speaker(name, source: record.source))
-                      .font(.footnote).foregroundStyle(name == "我" || name == "Me" ? Paper.accent : Paper.muted)
+                    TranscriptByline(label: DesktopAskLabels.speaker(name, source: record.source),
+                                     clock: nil, isMe: name == "我" || name == "Me", query: "")
                   }
                   SwiftUI.Text(passage(span, record: record))
                     .foregroundStyle(Paper.text).lineSpacing(6).textSelection(.enabled)
@@ -38,7 +38,7 @@ struct DesktopAskOriginalPage: View {
             }
             .task(id: focus) { if let focus { proxy.scrollTo(focus, anchor: .center) } }
           } else if loading {
-            ProgressView().accessibilityLabel(words("正在读取原文", "Loading original text"))
+            PaperLoading(words("正在读取原文…", "Loading original text…"))
           } else if failed {
             SwiftUI.Text(words("暂时无法读取原文。", "Couldn’t load the original text.")).foregroundStyle(Paper.warning)
             Button(words("重试", "Retry")) { retry &+= 1 }.frame(minHeight: 44)
@@ -81,9 +81,11 @@ struct DesktopAskOriginalPage: View {
     if let highlight = highlighted(span, record: record) {
       let local = NSRange(location: highlight.location - span.content.location, length: highlight.length)
       if let range = Range(local, in: text), let range = Range(range, in: styled) {
-        styled[range].backgroundColor = Paper.accent.opacity(0.2)
+        styled[range].backgroundColor = Paper.searchMark
+        styled[range].foregroundColor = Paper.ink
       } else {
-        styled.backgroundColor = Paper.accent.opacity(0.2)
+        styled.backgroundColor = Paper.searchMark
+        styled.foregroundColor = Paper.ink
       }
     }
     return styled

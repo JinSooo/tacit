@@ -21,14 +21,16 @@ final class ModelUsageTests: XCTestCase {
     ))
     XCTAssertNil(empty.line)
     XCTAssertNil(empty.todayDescription)
+    XCTAssertEqual(empty.quantity(206, lang: .zh), "206")
+    XCTAssertEqual(empty.quantity(9_123, lang: .en), "9,123")
     let reported = try decoder.decode(ModelUsageSummary.self, from: Data(
       #"{"days_with_usage":2,"average_daily_tokens":40000,"average_daily_timeline_tokens":0,"today_tokens":10000}"#.utf8
     ))
-    XCTAssertEqual(reported.line, "最近 7 天平均每天约 4 万 token，其中时间线约 0 万；今天已用 1 万")
+    XCTAssertEqual(reported.line, "近 7 天日均 4 万 token，其中时间线日均 0 token。今天已用 1 万 token。")
     let real = try decoder.decode(ModelUsageSummary.self, from: Data(
       #"{"days_with_usage":7,"average_daily_tokens":6134650,"average_daily_timeline_tokens":508906,"today_tokens":94589}"#.utf8
     ))
-    XCTAssertEqual(real.line, "最近 7 天平均每天约 613 万 token，其中时间线约 51 万；今天已用 9.5 万")
+    XCTAssertEqual(real.line, "近 7 天日均 613 万 token，其中时间线日均 51 万 token。今天已用 9.5 万 token。")
     AppLanguage.$scopedLanguage.withValue(.zh) {
       XCTAssertEqual(real.todayDescription, "今天已用 9.5 万 token")
     }

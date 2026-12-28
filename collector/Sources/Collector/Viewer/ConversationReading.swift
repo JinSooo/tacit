@@ -2,6 +2,8 @@ import CollectorCore
 import SwiftUI
 
 enum ConversationReading {
+  static func bylineWidth(_ scale: CGFloat) -> CGFloat { (AppLanguage.current == .zh ? 96 : 124) * scale }
+
   // Drop a repeated start only inside one unedited utterance. Do this *after*
   // attaching links and highlights, leaving search, audio and raw offsets intact.
   private static let falseStart = try! NSRegularExpression(
@@ -35,7 +37,18 @@ enum ConversationReading {
       return String(head[...stop]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
     if let stop = head.range(of: ". ") { return String(head[...stop.lowerBound]) }
-    return head.count == summary.count ? summary : String(head) + "…"
+    if head.endIndex == summary.endIndex { return summary }
+    // Do not fold away just one or two short words, or cut a word in half.
+    if let space = head.lastIndex(of: " ") {
+      let word = summary[summary.index(after: space)...]
+      if word.utf8.count <= 24, word.wholeMatch(of: #/[A-Za-z][A-Za-z'’-]*(?: [A-Za-z][A-Za-z'’-]*)?[.!?]?/#) != nil {
+        return summary
+      }
+      if head[space...].wholeMatch(of: #/ [A-Za-z'’-]{1,20}/#) != nil, summary[head.endIndex].isLetter {
+        return String(head[..<space]) + "…"
+      }
+    }
+    return String(head).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
   }
 }
 
@@ -49,28 +62,26 @@ struct ConversationTime: View {
   @Environment(\.viewerAccent) private var accent
   @State private var hovered = false
 
-  private var clock: String {
-    let parts = Calendar.current.dateComponents([.hour, .minute, .second], from: date)
-    return String(format: "%02d:%02d:%02d", parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
-  }
+  private var clock: String { L10n.clock(date, seconds: true) }
 
   var body: some View {
-    let time = Text(clock).font(.clock(TextSize.scaled(TextSize.body, scale)))
+    let time = Text(clock).font(.clock(TextSize.scaled(TextSize.meta, scale))).fixedSize()
     if playable {
       let action = playing ? L10n.stopConversationPart : L10n.playConversationPart
       Button(action: toggle) {
-        HStack(spacing: 4 * scale) {
+        HStack(spacing: 6 * scale) {
           ZStack {
             Circle().fill(playing || hovered ? accent : Palette.fill)
             if playing {
               RoundedRectangle(cornerRadius: scale).frame(width: 8 * scale, height: 8 * scale)
             } else {
-              PhIcon("play", fill: true, size: 12 * scale)
+              PhIcon("play", fill: true, size: 12 * scale).offset(x: 0.5 * scale)
             }
           }
           .frame(width: 20 * scale, height: 20 * scale)
-          .foregroundStyle(playing || hovered ? Palette.onAccent : Palette.ink)
-          time.fontWeight(.medium).foregroundStyle(playing || hovered ? accent : Palette.readingBody)
+          .foregroundStyle(playing || hovered ? Palette.onAccent : Palette.muted)
+          .animation(Motion.quick, value: playing)
+          time.foregroundStyle(playing || hovered ? accent : Palette.muted)
         }
         .frame(minHeight: 24 * scale).contentShape(Rectangle())
       }

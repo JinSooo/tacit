@@ -10,6 +10,7 @@ import { useResource } from "../useResource";
 import { requestErrorMessage, settingsWords } from "../words";
 import { Message, Row, Section } from "./controls";
 import { useSettings, type CatchUpReceipt, type CatchUpTask } from "./pages";
+import { managementNotice } from "./remoteWords";
 
 const inProgress = (request: DistillRequest) => request.status === "running" || request.status === "queued";
 const requestInterval = (requests?: DistillRequest[]) => requests?.some(inProgress) ? 3_000 : 30_000;
@@ -104,7 +105,7 @@ export function CatchUp() {
     {snapshot?.extensionSources?.available === false && <Message attention>{l("安装不完整，AI 会话和浏览器等数据源暂时不能运行。重新安装 Tacit 就能修好。",
       "Reinstall Tacit to restore sources such as AI sessions and browser history.")}</Message>}
     {operation("sync", l("重新读取已开启的来源", "Read enabled sources again"),
-      l("读一次所有开着的数据源，已有的不会重复，然后整理一轮。", "Reads every enabled source once, skips what’s already saved, then summarizes."),
+      l("跳过已有记录，读完后整理一次。", "Skips saved records, then runs one round of summaries."),
       l("重新读取", "Read again"), async () => {
         const { snapshot, receipt } = await api.syncAll();
         update(snapshot);
@@ -116,19 +117,20 @@ export function CatchUp() {
         }
       }, latest("round"))}
     {operation("recent", l("重新导入最近 7 天", "Reimport the past 7 days"),
-      l("重新读一遍 7 天内的 AI 会话和浏览器，只补上漏掉的，按平常的节奏整理。",
-        "Rereads the past 7 days of AI sessions and browser history and adds only what’s missing. Summarized on the usual schedule."),
+      l("只补漏掉的 AI 会话和浏览记录，按原计划整理。",
+        "Adds missing AI sessions and browser history. Summaries follow your usual schedule."),
       load, () => api.importHistory("recent"))}
     {operation("all", l("导入全部历史", "Import all history"),
-      l("导入能读到的全部 AI 会话和浏览器历史，可能要几分钟。已有的不会重复，也不会自动整理。",
-        "Imports all available AI sessions and browser history, which can take a few minutes. Skips what’s already saved and doesn’t summarize."),
+      l("读取所有可用的 AI 会话和浏览历史，跳过已有记录。可能要几分钟，不会自动整理。",
+        "Adds all available AI sessions and browser history without duplicates or summaries. May take a few minutes."),
       load, () => api.importHistory("all"))}
     {operation("backfill", l("整理启用前的历史", "Summarize earlier history"),
-      l("把所选日期里还没整理过的记录交给 AI 模型整理。", "Sends unsummarized records from the selected dates to your AI model."),
+      l("只把这段时间里未整理的记录发给 AI 模型。", "Sends unsummarized records from the selected dates to your AI model."),
       l("整理", "Summarize"), async () => {
         await api.requestSummary({ kind: "backfill", ...canonicalRange(from, to, await api.hubTimeZone()) });
       }, latest("backfill"))}
     {requests.error != null && <Message attention>{requestErrorMessage(requests.error, lang, requestFailed)}</Message>}
-    {ready && !canManage && <Message>{l("整理远端后台的历史记录需要直连。", "Connect directly to the remote background service to summarize earlier history.")}</Message>}
+    {ready && !canManage && <Message>{managementNotice(snapshot?.remote, lang,
+      l("整理远端后台的历史记录需要直连。", "Connect directly to the remote background service to summarize earlier history.")) ?? t.unavailable}</Message>}
   </Section>;
 }

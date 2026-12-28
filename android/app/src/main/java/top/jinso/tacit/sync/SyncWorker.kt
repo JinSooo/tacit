@@ -14,10 +14,9 @@ import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.core.NEW_RECORD_DELAY_MS
 import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.MINUTES
-
-internal const val NEW_RECORD_DELAY_MS = 30_000L
 
 internal class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {

@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { act } from "react";
 import { OPENAI_PRESETS } from "../../../packages/model-settings/openai-presets";
-import type { AgentState } from "../backendTypes";
+import type { AgentState, StatusSnapshot } from "../backendTypes";
 import type { GeneralSettings, ModelConfig, ModelSettings, ModelTiers, Tier } from "../settingsTypes";
 import { click, byText, removeDom, render, settle } from "../testing";
 
@@ -108,7 +108,7 @@ test("service search finds a match outside the selected group and a failed test 
   const view = await render(<SettingsStage panel="ai" />);
   try {
     const change = button(frontPage(view.container), "Change service…");
-    expect(change?.getAttribute("aria-label")).toBe("Change the service for all tasks");
+    expect(change?.getAttribute("aria-label")).toBe("Change service for all tasks");
     await click(change);
     await choose(view.container, "Claude Code", "Claude Code account");
     await click(button(frontPage(view.container), "Test and apply"));
@@ -210,7 +210,8 @@ test("tool details show permissions before connecting and disconnect only after 
 
 test("a relay connection shows both direct-connection notices and links to background service settings", async () => {
   const show = mock(() => {});
-  const view = await render(<SettingsStage panel="ai" remote canManage={false} show={show} />);
+  const snapshot = { remote: { mode: "remote", role: "admin", channel: { kind: "relay" } } } as StatusSnapshot;
+  const view = await render(<SettingsStage panel="ai" remote snapshot={snapshot} canManage={false} show={show} />);
   try {
     const page = frontPage(view.container);
     expect(page.textContent).toContain("Connect directly to change model settings");
@@ -221,11 +222,39 @@ test("a relay connection shows both direct-connection notices and links to backg
   } finally { await view.unmount(); }
 });
 
+test("an offline administrator sees a single service error without relay or pairing advice", async () => {
+  const snapshot = { remote: { mode: "remote", role: "admin", channel: { kind: "offline" } } } as StatusSnapshot;
+  const view = await render(<SettingsStage panel="ai" remote snapshot={snapshot} canManage={false} />);
+  try {
+    const content = frontPage(view.container).textContent;
+    expect(content?.match(/The background service is unavailable/g)).toHaveLength(1);
+    expect(content).not.toContain("Connect directly");
+    expect(content).not.toContain("new management invite");
+  } finally { await view.unmount(); }
+});
+
+test("view and collection access require a new management invite even over relay", async () => {
+  for (const [role, label, page] of [["view", "查看", "models"], ["collect", "采集", "agentInstructions"], ["view", "查看", "catchUp"]] as const) {
+    const snapshot = { remote: { mode: "remote", role, channel: { kind: "relay" } } } as StatusSnapshot;
+    const view = await render(<SettingsStage panel={page === "catchUp" ? "sources" : "ai"} page={{ page }}
+      lang="zh" remote snapshot={snapshot} canManage={false} />);
+    try {
+      const content = frontPage(view.container).textContent;
+      expect(content).toContain(`只有${label}权限`);
+      expect(content).toContain("原后台的新管理邀请链接重新配对");
+      expect(content).not.toContain("需要直连");
+    } finally { await view.unmount(); }
+  }
+});
+
 test("schedule shows the seven-day average and saves a daily limit in whole tokens", async () => {
   const view = await render(<SettingsStage panel="ai" page={{ page: "schedule" }} />);
   try {
     const page = frontPage(view.container);
-    expect(page.textContent).toContain("7-day average: 3,000 tokens per day");
+    const metrics = [...page.querySelectorAll("dt")].map(dt => [dt.textContent, dt.nextElementSibling?.textContent]);
+    expect(metrics).toEqual([
+      ["Today", "1,200 tokens"], ["7-day average", "3,000 tokens"], ["Timeline, daily avg.", "200 tokens"],
+    ]);
     const select = page.querySelector<HTMLSelectElement>('select[aria-label="Daily token limit"]')!;
     await act(async () => { select.value = "custom"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     await type(input(page, "Daily maximum"), "1.2345");

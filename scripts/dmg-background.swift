@@ -1,11 +1,28 @@
-// 画安装盘窗口的背景：暖白底，两个图标之间一支淡暖灰箭头，告诉人把 Tacit 拖进“应用程序”。
+// 安装盘背景。底部声纹避开 Finder 的图标和文件名，让箭头引导拖放。
 // 用法：swift scripts/dmg-background.swift <输出目录>，输出 background.png 和 background@2x.png（dmgbuild 自动合成高清版）。
 // 尺寸和图标位置与 scripts/dmg-settings.py 一致。
 import AppKit
 
 let size = NSSize(width: 640, height: 400)
-let paper = NSColor(srgbRed: 0xFB / 255, green: 0xFA / 255, blue: 0xF7 / 255, alpha: 1)
-let faint = NSColor(srgbRed: 0xA3 / 255, green: 0x9D / 255, blue: 0x94 / 255, alpha: 1)
+let paper = NSColor(srgbRed: 0xFA / 255, green: 0xFA / 255, blue: 0xFC / 255, alpha: 1)
+let signal = NSColor(srgbRed: 0xD5 / 255, green: 0x3D / 255, blue: 0x0B / 255, alpha: 1)
+
+func drawRibbon() {
+  let ember = NSColor(srgbRed: 1, green: 0.36, blue: 0.12, alpha: 1)
+  for i in 0...28 {
+    let t = CGFloat(i) / 28
+    for front in [false, true] {
+      let line = NSBezierPath()
+      line.move(to: NSPoint(x: -5, y: 102 - (front ? 104 : 48)*t))
+      line.curve(to: NSPoint(x: 645, y: 18 + (front ? 48 : 81)*t),
+                 controlPoint1: NSPoint(x: 223, y: 119 - 165*t),
+                 controlPoint2: NSPoint(x: 365, y: -64 + 165*t))
+      (front ? signal : ember).withAlphaComponent(0.13 + 0.35*t).setStroke()
+      line.lineWidth = 0.85
+      line.stroke()
+    }
+  }
+}
 
 func render(scale: CGFloat) -> Data {
   let pixels = NSSize(width: size.width * scale, height: size.height * scale)
@@ -17,14 +34,15 @@ func render(scale: CGFloat) -> Data {
   NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
   paper.setFill()
   NSRect(origin: .zero, size: size).fill()
+  drawRibbon()
   // 图标中心在 (160, 190) 和 (480, 190)（Finder 坐标从左上角量），箭头画在两者之间。
   let y = size.height - 190
   let shaft = NSBezierPath()
   shaft.move(to: NSPoint(x: 262, y: y))
-  shaft.line(to: NSPoint(x: 372, y: y))
+  shaft.line(to: NSPoint(x: 376, y: y))
   shaft.lineWidth = 3
   shaft.lineCapStyle = .round
-  faint.setStroke()
+  signal.setStroke()
   shaft.stroke()
   let head = NSBezierPath()
   head.move(to: NSPoint(x: 362, y: y + 12))

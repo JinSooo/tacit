@@ -87,16 +87,19 @@ function ModelLog({ lang }: { lang: Lang }) {
 
 function ModelDetails({ call, lang }: { call: Call; lang: Lang }) {
   const { l } = reportWords(lang);
-  const input = call.input_tokens?.toLocaleString(lang) ?? l("未知", "Unknown");
-  const output = call.output_tokens?.toLocaleString(lang) ?? l("未知", "unknown");
-  const provider = call.provider_state === "returned" ? l("已返回", "returned") :
-    call.provider_state === "sending" ? l("等待中", "waiting") : l("失败或未发送", "failed or unsent");
-  const validation = call.validation_state === "passed" ? l("通过", "passed") :
-    call.validation_state === "failed" ? l("未通过", "failed") : l("未记录", "unrecorded");
+  const quantity = (count?: number | null) => count == null ? l("未知", "Unknown")
+    : `${count.toLocaleString(lang)} ${lang === "en" && count !== 1 ? "tokens" : "token"}`;
+  const provider = call.provider_state === "returned" ? l("已返回", "Received") :
+    call.provider_state === "sending" ? l("等待中", "Waiting") : l("失败或未发送", "Failed or unsent");
+  const validation = call.validation_state === "passed" ? l("通过", "Passed") :
+    call.validation_state === "failed" ? l("未通过", "Failed") : l("未记录", "Not recorded");
   return <>
-    <p className="row-sub">{l(`输入 ${input} / 输出 ${output} token`,
-      `${input} input ${call.input_tokens === 1 ? "token" : "tokens"}, ${output} output ${call.output_tokens === 1 ? "token" : "tokens"}`)}</p>
-    <p className="muted">{l(`返回：${provider}　校验：${validation}`, `Response ${provider}, validation ${validation}`)}</p>
+    <dl className="call-fields">
+      <div><dt>{l("输入", "Input")}</dt><dd>{quantity(call.input_tokens)}</dd></div>
+      <div><dt>{l("输出", "Output")}</dt><dd>{quantity(call.output_tokens)}</dd></div>
+      <div><dt>{l("模型响应", "Response")}</dt><dd>{provider}</dd></div>
+      <div><dt>{l("校验", "Validation")}</dt><dd>{validation}</dd></div>
+    </dl>
     {call.error && <p className="attention">{modelErrorText(call.error, lang)}</p>}
     {call.content_state === "not_recorded" ? <p className="muted">{missingSnapshot(call.content_state, lang)}</p> : <RunSnapshot id={call.id} lang={lang} />}
   </>;

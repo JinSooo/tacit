@@ -182,34 +182,36 @@ struct MenuBarPanel: View {
   var status: some View {
     let c = store.capture
     return HStack(spacing: 12) {
-      // 圆点跟着标题那一行（和侧栏底部一样），小字折成两行时不往下沉；右边的按钮仍居中。
-      HStack(alignment: .firstTextBaseline, spacing: 12) {
-        if listening {
-          ListeningMark(size: 16).alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
-        } else {
-          Circle().fill(dot).frame(width: 8, height: 8)
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
-        }
-        VStack(alignment: .leading, spacing: 4) {
-          Text(title).font(.system(size: TextSize.body, weight: .semibold)).foregroundStyle(Palette.ink)
-          Group {
-            if c.canShowAgentReads, let display = model.readCounter.display {
-              // 和侧栏同一条路：点开是隐私页的“AI 读过什么”。
-              Button { open(.agentReads) } label: { AgentReadCountText(display: display).contentShape(Rectangle()) }
-                .buttonStyle(.plain)
-                .help(L10n.Settings.seeWhatAIHasRead)
-            } else if let subtitle {
-              Text(subtitle)
-            }
+      VStack(alignment: .leading, spacing: 4) {
+        CaptureHeadline(title: title, dot: dot, paused: c.isPaused, listening: listening,
+                        warning: c.headlineNeedsAttention)
+        Group {
+          if c.canShowAgentReads, let display = model.readCounter.display {
+            Button { open(.agentReads) } label: { AgentReadCountText(display: display).contentShape(Rectangle()) }
+              .buttonStyle(.plain)
+              .help(L10n.Settings.seeWhatAIHasRead)
+          } else if let subtitle {
+            Text(subtitle)
+          } else if !c.needsScreenAccess || !c.canPause {
+            // The pause menu and the first activity should stay in place.
+            Text(verbatim: " ").hidden()
           }
-          .font(.system(size: TextSize.caption)).foregroundStyle(c.needsCaptureAttention ? Palette.attention : Palette.muted)
-          .lineLimit(c.saveIssue == nil && !c.audioInterrupted ? 2 : nil).fixedSize(horizontal: false, vertical: true)
+        }
+        .font(.system(size: TextSize.caption)).foregroundStyle(c.needsCaptureAttention ? Palette.attention : Palette.muted)
+        .lineLimit(c.saveIssue == nil && !c.audioInterrupted ? 2 : nil).fixedSize(horizontal: false, vertical: true)
+        .padding(.leading, 26)
+        if c.needsScreenAccess && c.canPause {
+          if c.needsCaptureAttention {
+            Divider().padding(.leading, 26).padding(.vertical, 4)
+          }
+          Button(c.screenAccessAction) { store.perform(.requestAX) }
+            .buttonStyle(.accentLink).font(.system(size: TextSize.caption)).padding(.leading, 26)
         }
       }
       Spacer(minLength: 8)
       switch c.state {
-      case .recording:
-        if c.hasEnabledSource {
+      case .recording, .noPermission:
+        if c.canPause {
           Menu {
             Button(L10n.Menu.pauseHour) { store.perform(.pauseHour) }
             Button(L10n.Menu.pauseTomorrow) { store.perform(.pauseTomorrow) }
@@ -225,14 +227,14 @@ struct MenuBarPanel: View {
             }
           }
           .modifier(PauseMenuLook())
+        } else if c.needsScreenAccess {
+          Button(L10n.text(zh: "授权…", en: "Grant permission…")) { store.perform(.requestAX) }.controlSize(.small).preGlassButtonStyle(.neutral)
         }
       case .paused:
         Button(L10n.Menu.resume) { store.perform(.resume) }.controlSize(.small).preGlassButtonStyle(.neutral)
-      case .noPermission:
-        Button(L10n.text(zh: "授权…", en: "Grant permission…")) { store.perform(.requestAX) }.controlSize(.small).preGlassButtonStyle(.neutral)
+      case .notStarted: EmptyView()
       }
     }
-    .animation(Motion.quick, value: c.state)
   }
 
   var listening: Bool { store.capture.showsListeningMark }
@@ -241,7 +243,7 @@ struct MenuBarPanel: View {
     if !store.capture.hasEnabledSource { return Palette.faint }
     switch store.capture.state {
     case .recording: return Palette.attention
-    case .paused: return Color(nsColor: .tertiaryLabelColor)
+    case .notStarted, .paused: return Color(nsColor: .tertiaryLabelColor)
     case .noPermission: return Palette.attention
     }
   }
@@ -253,6 +255,7 @@ struct MenuBarPanel: View {
   /// 发送异常优先；正常记录时和侧栏一样写“AI 今天查了 N 次”，0 次不写（docs/rules/settings-ui.md，2026-12-05）。
   var subtitle: String? {
     let c = store.capture
+    if c.state == .notStarted { return nil }
     if let issue = c.saveIssue { return issue.message }
     if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
     if let guidance = c.audioGuidance { return guidance }
@@ -417,7 +420,6 @@ struct RecentRow: View {
   let run: [HistoryRecord]
   let index: Int
   let action: (HistoryRecord) -> Void
-  private var timeWidth: CGFloat { AppLanguage.current == .zh ? 38 : 66 }
   private let verticalInset: CGFloat = 6
   /// 代表这一行的记录：微信取最新的一条消息，其他取最新的一条。
   var record: HistoryRecord { run.first { $0.contextText("chat") != nil } ?? run[0] }
@@ -427,10 +429,7 @@ struct RecentRow: View {
   var body: some View {
     Button { action(record) } label: {
       HStack(alignment: .firstTextBaseline, spacing: 12) {
-        Text(ViewerFormat.clock(run.last?.start ?? record.start))
-          .font(.clock(TextSize.caption)).fontWeight(index == 0 ? .semibold : .regular)
-          .foregroundStyle(index == 0 ? accent : Palette.muted)
-          .fixedSize().frame(width: timeWidth, alignment: .leading)
+        RecentClock(value: ViewerFormat.clock(run.last?.start ?? record.start), latest: index == 0, accent: accent)
         VStack(alignment: .leading, spacing: 4) {
           Text(title)
             .font(.system(size: TextSize.body, weight: .medium)).foregroundStyle(Palette.ink).lineLimit(1)
@@ -638,12 +637,7 @@ struct PanelButtonStyle: ButtonStyle {
 
   /// The glass belongs to AppKit, while the content reads the same SwiftUI preferences as the main window.
   static func installContent<Content: View>(_ content: Content, in panel: NSPanel, preferences: UserDefaults) -> NSView {
-    let mode = preferences.string(forKey: ViewerAppearance.preferenceKey).flatMap(ViewerAppearance.init(rawValue:)) ?? .system
-    switch mode {
-    case .system: panel.appearance = nil
-    case .light: panel.appearance = NSAppearance(named: .aqua)
-    case .dark: panel.appearance = NSAppearance(named: .darkAqua)
-    }
+    panel.appearance = ViewerAppearance.saved(in: preferences).windowAppearance
     let host = NSHostingView(rootView: AppLanguageScope { ViewerAppearanceScope { content } }.defaultAppStorage(preferences))
     panel.contentView = backdrop(around: host)
     host.layoutSubtreeIfNeeded()

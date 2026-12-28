@@ -1,4 +1,4 @@
-# Tacit for iPhone · 0.2.5 (9)
+# Tacit for iPhone · 0.3.0 (10)
 
 [简体中文](README.zh-CN.md)
 
@@ -14,6 +14,11 @@ When upgrading from a version that bundled the models, iOS replaces the app bund
 2. For a short recording, wait for local processing to finish. Expand **Untranscribed recordings**, open the conversation and choose **Transcribe** → **Transcribe on this iPhone**. This covers only clips already saved at confirmation and may include other speakers.
 3. When **Is this your voice?** appears, listen before tapping **Yes**. Tacit automatically transcribes a conversation once it recognizes 20 seconds of your speech in that conversation.
 4. Search for a few words and tap the result to find the matching line. Tap its play button to listen. Recording pauses during playback and attempts to resume afterwards.
+
+## Preview of 0.3.0
+
+- The timeline, conversation view and settings use clearer spacing, type and controls in light and dark mode.
+- When you open a quoted conversation, timestamps and search matches stay with the corresponding speaker. You can return to the original wording from a desktop answer.
 
 ## Changes in 0.2.5
 

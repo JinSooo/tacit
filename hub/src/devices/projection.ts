@@ -132,13 +132,14 @@ export class Projection {
     this.sql = hub.db;
   }
 
-  private checkVisibility(ids: string[]) {
+  private checkVisibility(ids: string[]): ReadonlyMap<string, boolean> {
     const pending = [...new Set(ids)].filter(id => !this.visibility.has(id));
-    if (!pending.length) return;
+    if (!pending.length) return this.visibility;
     const read = this.visibleRecords ??= visibilityLookup(this.hub);
     const allowed = read.all(JSON.stringify(pending));
     for (const id of pending) this.visibility.set(id, false);
     for (const row of allowed) this.visibility.set(row.id, true);
+    return this.visibility;
   }
 
   private public(id: string) {
@@ -676,7 +677,12 @@ export class Projection {
   }
 
   read(op: string, body: Record<string, unknown>, max: number, includePrivate = false): object {
-    const allowedItem = (date: string, item: ReviewItem) => this.dayItem(date, item);
+    const allowedItem = (date: string, item: ReviewItem) => {
+      // Only prefetch the matching segment. dayItem still checks citations
+      // and model dependencies outside these IDs through the same lookup.
+      this.checkVisibility(item.record_ids ?? []);
+      return this.dayItem(date, item);
+    };
     let result: object;
     switch (op) {
       case "decision.history": return this.decisionHistory(body, false);
@@ -696,13 +702,16 @@ export class Projection {
       case "records.list": return this.recordsList(body, max, includePrivate);
       case "wechat.forward.match": result = matchWeChatChat(this.hub, body, includePrivate); break;
       case "history.segments": {
-        const history = historySegments(this.hub, parameters(body, ["from", "to", "device"]), includePrivate ? undefined : id => this.public(id));
+        const history = historySegments(this.hub, parameters(body, ["from", "to", "device"]),
+          includePrivate ? undefined : ids => this.checkVisibility(ids));
         if (includePrivate) { result = history; break; }
         for (const segment of history.segments) {
           const thread = segment.thread;
           if (thread && this.threadAccess(thread.id) !== "public") segment.thread = null;
           else if (thread?.project_id) thread.project_name = this.projectName(thread.project_id);
         }
+        // A conversation can extend beyond the requested time range.
+        if (history.conversations.length) this.checkVisibility(history.conversations.flatMap(group => group.record_ids));
         const conversations = history.conversations.filter(group => this.publicEvidence(group.record_ids));
         result = { segments: history.segments, conversations };
         break;

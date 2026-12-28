@@ -71,6 +71,96 @@ class VaultTest {
         }
     }
 
+    @Test fun aCommittedDeletionOutlivesFailedCompactionAndKeepsItsComputerRequest() {
+        val context = isolated()
+        val prefs = Preferences(context).apply { setEnabled(Sources.AUDIO, true) }
+        val computer = SyncDestination("fixture-desk", "fixture-phone")
+        var afterCommit: () -> Unit = {}
+        lateinit var root: String
+        lateinit var edit: String
+        Vault(context, prefs, onSendableChange = { afterCommit() }).useVault { vault ->
+            root = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "纸灯", "我：把纸灯挂在门口。",
+                sourceRef = "audio:paper-lamp", method = "asr")))
+            assertEquals(DeletionImpact(emptySet(), null), vault.deletionImpact(setOf(root)))
+            vault.pairSyncConnection(JSONObject().put("hub", computer.hub).put("device", computer.device))
+            assertNull(vault.deletionImpact(setOf(root)).computer)
+            assertEquals(listOf(root), vault.uploadBatch(computer).map { it.first })
+            assertEquals(computer, vault.deletionImpact(setOf(root)).computer)
+            vault.applyUploadReceipt(computer, listOf(root), JSONObject().put("accepted", 1)
+                .put("duplicates", 0).put("rejected", JSONArray()))
+            edit = requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "修正", "我：把纸灯挂在窗边。",
+                corrects = root, method = "manual")))
+            assertEquals(DeletionImpact(setOf(edit), computer), vault.deletionImpact(setOf(root)))
+            assertNull(vault.deletionImpact(setOf(edit)).computer)
+            val db = Vault::class.java.declaredFields.single { it.type == SQLiteDatabase::class.java }
+                .apply { isAccessible = true }.get(vault) as SQLiteDatabase
+            val before = vault.changes.value
+            var notified = false
+            afterCommit = {
+                notified = vault.get(root) == null && vault.changes.value == before + 1
+                // Only the optional VACUUM will hit read-only storage. The deletion itself must commit.
+                db.execSQL("PRAGMA query_only=ON")
+            }
+            var withdrawnBeforeCompaction = emptySet<String>()
+            val review = ReviewedRecordDeletion(root, Sources.AUDIO, vault.deletionImpact(setOf(root)))
+            assertEquals(2, vault.deleteAndNotify(review) { if (!notified) withdrawnBeforeCompaction = it })
+            assertEquals(setOf(root, edit), withdrawnBeforeCompaction)
+            assertTrue(notified)
+            assertThrows(Exception::class.java) { db.execSQL("VACUUM") }
+            db.execSQL("PRAGMA query_only=OFF")
+            assertNull(vault.get(edit))
+            assertEquals(listOf(root), vault.pendingDeletes(computer))
+        }
+        Vault(context, prefs).useVault { reopened ->
+            assertNull(reopened.get(root))
+            assertNull(reopened.get(edit))
+            assertEquals(setOf(root, edit), reopened.deletedRecordIds(setOf(root, edit)))
+            assertEquals(listOf(root), reopened.pendingDeletes(computer))
+            assertEquals(root, reopened.pendingActivityAudio().single().id)
+        }
+    }
+
+    @Test fun detailDeletionRechecksDeliveryAndEditsBeforeQueuingAnyAudio() {
+        val context = isolated()
+        val prefs = Preferences(context).apply { setEnabled(Sources.AUDIO, true) }
+        val target = SyncDestination("fixture-desk", "fixture-phone")
+        Vault(context, prefs).useVault { vault ->
+            vault.pairSyncConnection(JSONObject().put("hub", target.hub).put("device", target.device))
+            val root = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "展台", "我：移到左边。",
+                sourceRef = "audio:display", method = "asr")))
+            fun review() = ReviewedRecordDeletion(root, Sources.AUDIO, vault.deletionImpact(setOf(root)))
+            val local = review()
+            assertNull(local.impact.computer)
+            assertTrue(vault.uploadBatch(target).any { it.first == root })
+            val sending = review()
+            assertEquals(target, sending.impact.computer)
+            var removed = emptySet<String>()
+            fun commit(r: ReviewedRecordDeletion) = vault.deleteAndNotify(r) { removed = it }
+            assertNull(commit(local))
+            val edit = requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "修正", "我：移到右边。",
+                corrects = root, method = "manual")))
+            assertNull(commit(sending))
+            val accepted = review()
+            assertNull(commit(accepted.copy(source = Sources.NOTE)))
+            val db = Vault::class.java.declaredFields.single { it.type == SQLiteDatabase::class.java }
+                .apply { isAccessible = true }.get(vault) as SQLiteDatabase
+            db.execSQL("CREATE TEMP TRIGGER reject_delete AFTER INSERT ON pending_activity_audio BEGIN SELECT RAISE(ABORT, 'test'); END")
+            assertThrows(Exception::class.java) { commit(accepted) }
+            db.execSQL("DROP TRIGGER reject_delete")
+            assertTrue(removed.isEmpty())
+            assertTrue(vault.pendingDeletes(target).isEmpty())
+            assertTrue(vault.pendingActivityAudio().isEmpty())
+            assertNotNull(vault.get(root))
+            assertNotNull(vault.get(edit))
+            val audio = vault.localAudioDeletion(root)
+            assertNotNull(audio.sourceRef)
+            assertEquals(2, commit(accepted))
+            assertEquals(setOf(root, edit), removed)
+            assertEquals(listOf(audio), vault.pendingActivityAudio())
+            assertNull(commit(accepted))
+        }
+    }
+
     @Test fun encryptedRoundTripRedactionDedupCorrectionAndTrueDelete() {
         val context=isolated();val prefs=Preferences(context);prefs.setEnabled(Sources.AUDIO,true)
         var vault=Vault(context,prefs)
@@ -125,6 +215,121 @@ class VaultTest {
         }
     }
 
+    @Test fun optingOutAfterTheLastExportCheckCannotConfirmAnOutdatedBackup() {
+        val context = isolated()
+        val prefs = Preferences(context).apply { setEnabled(Sources.AUDIO, true) }
+        val profile = PhoneProfile(CloudAccount(Provider.WEBDAV, "https://storage.example/dav/", "test",
+            UUID.randomUUID().toString()), newPhoneBackupKey())
+        Vault(context, prefs).useVault { vault ->
+            val id = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "Paper", "Fold the wings.",
+                start = 100000, sourceRef = "audio:paper", method = "asr")))
+            val epoch = vault.backupEpoch()
+            val snapshot = vault.phoneExportSnapshot(cloud = true)
+            val success = profile.json().put("last", 100500L)
+            vault.backupJournal.remember("receipt", byteArrayOf(3, 8))
+            vault.verifyPhoneExport(snapshot)
+            vault.excludeFromSummaries(listOf(id))
+            assertEquals(epoch, vault.backupEpoch())
+            assertThrows(PhoneArchiveChanged::class.java) { vault.completePhoneBackup(epoch, snapshot, success, "receipt") }
+            assertNull(vault.backupProfile())
+            assertArrayEquals(byteArrayOf(3, 8), vault.backupJournal.read("receipt"))
+            assertTrue(vault.carriesSummaryExclusion(id))
+        }
+    }
+
+    @Test fun aDeletionAfterPublicationCannotBeReportedAsBackupSuccess() {
+        val context = isolated()
+        val prefs = Preferences(context)
+        val profile = PhoneProfile(CloudAccount(Provider.WEBDAV, "https://storage.example/dav/", "test",
+            UUID.randomUUID().toString()), newPhoneBackupKey())
+        Vault(context, prefs).useVault { vault ->
+            val id = checkNotNull(vault.ingest(Draft(Sources.NOTE, "Paper", "Fold the wings.", start = 100000)))
+            val epoch = vault.backupEpoch()
+            vault.saveBackupProfile(profile.json())
+            val success = profile.json().put("last", 100500L)
+            vault.backupJournal.remember("attempt", byteArrayOf(7, 8))
+            assertEquals(1, vault.delete(id))
+            val latest = vault.phoneExportSnapshot(cloud = true)
+            assertThrows(PhoneArchiveChanged::class.java) { vault.completePhoneBackup(epoch, latest, success, "attempt") }
+            assertArrayEquals(byteArrayOf(7, 8), vault.backupJournal.read("attempt"))
+            assertEquals(0L, PhoneProfile.from(vault.backupProfile()!!).last)
+            assertThrows(IllegalStateException::class.java) {
+                vault.completePhoneBackup(vault.backupEpoch(), latest, success, "other")
+            }
+            assertEquals(0L, PhoneProfile.from(vault.backupProfile()!!).last)
+            vault.completePhoneBackup(vault.backupEpoch(), latest, success, "attempt")
+            assertNull(vault.backupJournal.read("attempt"))
+            assertEquals(100500L, PhoneProfile.from(vault.backupProfile()!!).last)
+        }
+    }
+
+    @Test fun firstReceiptAndAudioExportHoldCommitTogetherBeforeAnyDeletion() {
+        val context = isolated()
+        val prefs = Preferences(context)
+        Vault(context, prefs).useVault { assertNull(it.pendingExplicitAudio()) }
+        fun schema(sql: String) {
+            val key = Keys(context).databaseKey(true)
+            try {
+                SQLiteDatabase.openOrCreateDatabase(File(context.noBackupFilesDir, "history.db"), key, null, null)
+                    .use { it.execSQL(sql) }
+            } finally { key.fill(0) }
+        }
+        // Force an interruption after both the receipt and the cutoff insert, while adding the last ref.
+        schema("""CREATE TRIGGER fail_hold BEFORE INSERT ON pending_explicit_audio WHEN NEW.ref='birch'
+            BEGIN SELECT RAISE(ABORT, 'interrupted hold'); END""")
+        val refs = linkedSetOf("oak", "birch")
+        Vault(context, prefs).useVault { vault ->
+            assertThrows(android.database.sqlite.SQLiteException::class.java) {
+                vault.receiveExplicitAudio("hub", 500, refs, 100)
+            }
+        }
+        schema("DROP TRIGGER fail_hold")
+        Vault(context, prefs).useVault { vault ->
+            assertNull(vault.pendingExplicitAudio())
+            assertEquals(200L, vault.receiveExplicitAudio("hub", 500, refs, 200)!!.before)
+        }
+        Vault(context, prefs).useVault { vault ->
+            assertEquals(ExplicitAudioHold(200L, refs), vault.pendingExplicitAudio())
+            assertEquals(200L, vault.receiveExplicitAudio("hub", 500, refs, 300)!!.before)
+            // A full clear may finish after a second request for other material has arrived.
+            val clearing = vault.pendingExplicitAudio()!!
+            vault.receiveExplicitAudio("hub", 600, setOf("maple"), 400)
+            vault.finishExplicitAudio(clearing.before, clearing.refs)
+            assertEquals(ExplicitAudioHold(400L, setOf("maple")), vault.pendingExplicitAudio())
+        }
+    }
+
+    @Test fun rawAudioRequestsSurviveReopeningWithoutRevokingTheExistingCloudHistory() {
+        val context = isolated()
+        val prefs = Preferences(context)
+        val backup = PhoneProfile(CloudAccount(Provider.WEBDAV, "https://storage.example/dav/", "test",
+            UUID.randomUUID().toString()), newPhoneBackupKey())
+        val prior = Vault(context, prefs).useVault { vault ->
+            val epoch = vault.backupEpoch()
+            val inFlight = vault.phoneExportSnapshot(cloud = true)
+            vault.backupJournal.remember("receipt", byteArrayOf(3, 8))
+            vault.receiveExplicitAudio("hub", 100L, setOf("amber", "oak"))
+            val success = backup.json().put("last", 100500L)
+            assertThrows(PhoneArchiveChanged::class.java) { vault.completePhoneBackup(epoch, inFlight, success, "receipt") }
+            assertNull(vault.backupProfile())
+            assertArrayEquals(byteArrayOf(3, 8), vault.backupJournal.read("receipt"))
+            assertEquals(epoch, vault.backupEpoch())
+            vault.receiveExplicitAudio("hub", 200L, setOf("birch", "oak"))
+            vault.receiveExplicitAudio("hub", 100L, setOf("amber"))
+            vault.finishExplicitAudio(100L, setOf("amber"))
+            epoch
+        }
+        Vault(context, prefs).useVault { vault ->
+            assertEquals(prior, vault.backupEpoch())
+            assertEquals(ExplicitAudioHold(200L, setOf("oak", "birch")), vault.pendingExplicitAudio())
+            vault.finishExplicitAudio(null, setOf("birch", "oak"))
+            assertEquals(ExplicitAudioHold(200L, emptySet()), vault.pendingExplicitAudio())
+            vault.finishExplicitAudio(200L, emptySet())
+            assertNull(vault.pendingExplicitAudio())
+            assertEquals(prior, vault.backupEpoch())
+        }
+    }
+
     @Test fun cloudBackupRecoversIsolatedPhoneRecordsAndKeystoreAudio() {
         val from = isolated()
         val to = isolated()
@@ -134,7 +339,7 @@ class VaultTest {
         val storage = object : PhoneStorage {
             override fun delete(name: String, tag: String, version: String?) = error("Backup and restore never delete objects")
             override fun read(name: String, limit: Int, head: Boolean) = objects[name]?.let { RemoteBytes(it) }
-            override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean) { objects[name] = bytes }
+            override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean, beforeRetry: (() -> Unit)?) { objects[name] = bytes }
         }
         val now = System.currentTimeMillis()
         val samples = ShortArray(16000) { (it % 997 - 498).toShort() }
@@ -212,7 +417,7 @@ class VaultTest {
         val storage = object : PhoneStorage {
             override fun delete(name: String, tag: String, version: String?) = error("Unexpected object deletion")
             override fun read(name: String, limit: Int, head: Boolean) = objects[name]?.let { RemoteBytes(it) }
-            override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean) { objects[name] = bytes }
+            override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean, beforeRetry: (() -> Unit)?) { objects[name] = bytes }
         }
         fun save(vault: Vault, device: String, secret: String): PhonePoint =
             PhoneBackup(storage, secret).use { backup ->

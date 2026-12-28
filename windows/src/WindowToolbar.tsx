@@ -16,8 +16,9 @@ import { words } from "./words";
  * The window's title bar: the sidebar button, the controls of the page in front (`ToolbarItems`) and, while the sidebar
  * is hidden, what it would offer.
  */
-export function WindowToolbar({ lang, collapsed, toggle, back, go, findRecords, projects, capture, settings, slots }: {
+export function WindowToolbar({ lang, collapsed, toggle, back, go, findRecords, projects, capture, settings, slots, preloadSettings }: {
   findRecords: () => void;
+  preloadSettings?: () => void;
   lang: Lang; collapsed: boolean; toggle: () => void; back?: ReactNode; go: (route: Route) => void; projects: Project[];
   capture: CaptureActions; settings?: { panel: Panel; title?: string; returnLabel: string; select: (panel: Panel) => void; back: () => void };
   slots: (slots: ToolbarSlots) => void;
@@ -47,7 +48,7 @@ export function WindowToolbar({ lang, collapsed, toggle, back, go, findRecords, 
     {!collapsed && <div className="toolbar-brand" aria-hidden><EnsoMark size={20} />Tacit</div>}
     <div className="toolbar-main" data-tauri-drag-region>
       <div className="toolbar-side" data-tauri-drag-region>
-        <button type="button" className="icon-button sidebar-toggle" aria-label={sidebarLabel} aria-expanded={!collapsed}
+        <button type="button" className="icon-button sidebar-toggle" aria-label={sidebarLabel} aria-expanded={!collapsed} aria-keyshortcuts="Control+Shift+S"
           title={sidebarLabel + " (Ctrl+Shift+S)"} onClick={toggle} onContextMenu={openZoom}>
           <SidebarSimpleIcon size={18} aria-hidden />
         </button>
@@ -67,14 +68,15 @@ export function WindowToolbar({ lang, collapsed, toggle, back, go, findRecords, 
       <div className="toolbar-slot" ref={slot("settings")} hidden={!settings} data-tauri-drag-region />
       {collapsed && settings && <SettingsPicker lang={lang} panel={settings.panel} select={settings.select} />}
       {collapsed && !settings && <div className="toolbar-slot">
-        <button type="button" className="icon-button" aria-label={t.search} title={t.search + " (Ctrl+F)"} onClick={findRecords}>
+        <button type="button" className="icon-button" aria-label={t.search} aria-keyshortcuts="Control+F" title={t.search + " (Ctrl+F)"} onClick={findRecords}>
           <MagnifyingGlassIcon size={18} aria-hidden />
         </button>
         {projects.length > 0 && <MenuButton label={t.projects} icon={<FolderIcon size={18} aria-hidden />}>
           {recent.map(projectItem)}
           {older.length > 0 && <><MenuHeading>{t.earlier}</MenuHeading>{older.map(projectItem)}</>}
         </MenuButton>}
-        <button type="button" className="icon-button settings-entry" aria-label={t.settings} title={t.settings} onClick={() => go({ page: "settings" })}>
+        <button type="button" className="icon-button settings-entry" aria-label={t.settings} title={t.settings}
+          onPointerEnter={preloadSettings} onFocus={preloadSettings} onClick={() => go({ page: "settings" })}>
           <GearSixIcon size={18} aria-hidden />
         </button>
       </div>}

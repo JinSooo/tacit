@@ -1,3 +1,4 @@
+import { MailboxIcon, PlugsConnectedIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { api, RequestError } from "../api";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -7,7 +8,7 @@ import type { RelaySettings } from "../settingsTypes";
 import { useResource } from "../useResource";
 import { settingsWords } from "../words";
 import { Help, Message, Row, Section, unreadable } from "./controls";
-import { serviceActionMessage } from "./remoteWords";
+import { serviceActionMessage } from "../deviceErrors";
 
 type RelayResource = ReturnType<typeof useResource<RelaySettings>>;
 
@@ -32,7 +33,7 @@ export function RelayConnections({ lang, canManage, otherDevices, state }: {
   const [instructions, showInstructions] = useState(false);
   if (!showsRelayConnections(canManage, otherDevices, state.data, Boolean(state.error))) return null;
   return <Section title={l("跨网连接", "Connections across networks")}>
-    <Row title="Tailscale">
+    <Row icon={<PlugsConnectedIcon size={19} />} title="Tailscale">
       <button type="button" className="button" aria-expanded={instructions} onClick={() => showInstructions(!instructions)}>
         {instructions ? l("收起说明", "Hide instructions") : l("设置方法", "Setup instructions")}
       </button>
@@ -144,7 +145,7 @@ function Mailbox({ lang, state }: { lang: Lang; state: RelayResource }) {
   }
 
   return <>
-    <Row title={title} help={<Help lang={lang} label={title}>{l(
+    <Row icon={<MailboxIcon size={19} />} title={title} help={<Help lang={lang} label={title}>{l(
       "首次配对后默认开启官方 Tacit Sync。设备无法直连时，信箱暂存加密记录，送达后即删除副本。",
       "Official Tacit Sync is on by default after the first pairing. If devices can’t connect directly, the mailbox holds encrypted records until delivery.",
     )}</Help>}>

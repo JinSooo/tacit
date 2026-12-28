@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -47,6 +48,10 @@ class OfflineSearchTest {
     private lateinit var labels: UiStrings
     private lateinit var language: AppLang
     private var showing by mutableStateOf(true)
+    private var localRoots by mutableStateOf<Set<String>?>(emptySet())
+    private var projectionReady by mutableStateOf(true)
+    private var openedRows: List<AudioConversationRow>? = null
+    private val searchState = ConversationSearchState().apply { focusedOnce = true }
     private val question = "一共有多少条记录？"
 
     @Before fun pairAndPull() {
@@ -73,7 +78,6 @@ class OfflineSearchTest {
     }
 
     private fun openSearch() {
-        val state = ConversationSearchState().apply { focusedOnce = true }
         compose.setContent {
             if (showing) ProvideUiLocalization {
                 TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
@@ -83,9 +87,11 @@ class OfflineSearchTest {
                     var selected by remember { mutableStateOf<OriginalSelection?>(null) }
                     val original = selected
                     if (original != null) SelectedOriginalDetail(sync, original, timeline.invalidation) { selected = null }
-                    else ConversationSearchPage(state, vault, app, clock, timeline.invalidation, {}, { _, _ -> },
+                    else ConversationSearchPage(searchState, vault, app, clock, timeline.invalidation, {}, { _, _ -> },
                         onRemoteCitation = { viewer, evidence -> selected = AskOriginalSelection(viewer, evidence) },
-                        timelineDays = timeline.localDays(clock.now, clock.zone), sync = sync, onOriginalHit = { selected = it })
+                        timelineDays = timeline.localDays(clock.now, clock.zone).takeIf { projectionReady },
+                        localRootIds = localRoots, onTimelineHit = { _, _, rows -> openedRows = rows },
+                        sync = sync, onOriginalHit = { selected = it })
                 }
             }
         }
@@ -98,6 +104,133 @@ class OfflineSearchTest {
     }
 
     private fun query(text: String) = compose.onNode(hasSetTextAction()).performTextReplacement(text)
+
+    /** Inject read failures only into the isolated SQLCipher connection, with no Vault change notification. */
+    private fun fixtureSql(statement: String) = synchronized(vault) {
+        val db = Vault::class.java.declaredFields.single { it.type == SQLiteDatabase::class.java }
+            .apply { isAccessible = true }.get(vault) as SQLiteDatabase
+        db.execSQL(statement)
+    }
+
+    @Test fun coldOfflineSearchLoadsPhoneIdentitiesAndSavedTitlesWithoutWaitingForHome() {
+        val local = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：把纸灯带去入口。",
+            sourceRef = "fixture-cold", method = "asr")))
+        hub.close()
+        sync = SyncCoordinator(app, { vault }, EncryptedTimelineDisk(isolated), SyncObservations { _, _ -> },
+            EncryptedTimelineOriginalDisk(isolated))
+        assertTrue(sync.timelineSnapshots.value.days.isEmpty())
+        localRoots = null
+        projectionReady = false
+        openSearch()
+        query("松林展览旧场馆")
+        compose.waitUntil(15_000) { searchState.result != null && sync.timelineSnapshots.value.days.isNotEmpty() }
+        compose.onNodeWithText(labels.text(R.string.search_no_results)).assertDoesNotExist()
+        compose.runOnIdle { projectionReady = true }
+        val title = hasContentDescription("松林展览旧场馆", substring = true)
+        visible(title)
+        assertNull(localRoots)
+        compose.onNode(title).performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(local), openedRows?.flatMap { it.records }?.map { it.id })
+            localRoots = setOf(local)
+        }
+        visible(title)
+        compose.onNodeWithText(labels.text(R.string.search_no_results)).assertDoesNotExist()
+        assertTrue(hub.originalRequests.isEmpty())
+    }
+
+    @Test fun deletingFromDetailExplainsAudioCorrectionsAndComputerBeforeConfirmation() {
+        val root = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：纸灯在门口。",
+            sourceRef = "fixture-dialog", method = "asr")))
+        val destination = requireNotNull(vault.syncConnection().liveDestination())
+        val edit = requireNotNull(vault.ingest(Draft(Sources.CORRECTION, "修正", "我：纸灯在窗边。",
+            corrects = root, method = "manual")))
+        val original = requireNotNull(vault.get(root))
+        var confirmed by mutableStateOf<String?>(null)
+        compose.setContent {
+            if (showing) ProvideUiLocalization {
+                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+                    labels = uiStrings()
+                    RecordDetail(original, vault, app, {}, {}, {}, { confirmed = it.id })
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(labels.text(R.string.delete)).performClick()
+        val local = hasText(labels.text(R.string.delete_record_audio), substring = true) and
+            hasText(labels.quantity(R.plurals.delete_record_corrections_message, 1, countLabel(1)), substring = true)
+        val computer = hasText(labels.text(R.string.delete_record_connected), substring = true)
+        visible(local)
+        compose.onNode(computer).assertDoesNotExist()
+        // Sending starts while the original confirmation is still open, before a receipt.
+        assertTrue(vault.uploadBatch(destination).any { it.first == root })
+        val confirm = hasText(labels.text(R.string.delete)) and hasAnyAncestor(isDialog())
+        compose.onNode(confirm).performClick()
+        visible(local and computer and hasText(labels.text(R.string.delete_record_changed), substring = true))
+        compose.onNodeWithText(labels.text(R.string.cancel)).performClick()
+        compose.onNodeWithText(labels.text(R.string.delete_record_title)).assertDoesNotExist()
+        assertNull(confirmed)
+        assertNotNull(vault.get(root))
+        assertNotNull(vault.get(edit))
+        assertTrue(vault.pendingDeletes(destination).isEmpty())
+        compose.onNodeWithText(labels.text(R.string.delete)).performClick()
+        visible(local and computer)
+        compose.onNode(confirm).performClick()
+        compose.waitUntil(15_000) { confirmed == root }
+        compose.onNodeWithText(labels.text(R.string.delete_record_title)).assertDoesNotExist()
+    }
+
+    @Test fun brokenSummaryConfigurationDoesNotHideEitherSearchAndRetryKeepsThePhrase() {
+        val now = clock.now.toEpochMilli()
+        val id = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "对话", "我：松林展览的纸灯在东门。", now - 5000, now,
+            sourceRef = "fixture-lamp", method = "asr")))
+        localRoots = setOf(id)
+        fixtureSql("INSERT OR REPLACE INTO summary_model VALUES(1,'{')")
+        openSearch()
+        query("松林展览")
+        val error = hasText(labels.text(R.string.summary_settings_unavailable))
+        visible(error)
+        visible(hasContentDescription("纸灯在东门", substring = true))
+        visible(hasContentDescription("松林展览旧场馆", substring = true))
+        fixtureSql("DELETE FROM summary_model")
+        compose.onNodeWithText(labels.text(R.string.retry)).performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(error).fetchSemanticsNodes().isEmpty() }
+        assertEquals("松林展览", searchState.query)
+        visible(hasContentDescription("纸灯在东门", substring = true))
+        assertTrue(hub.questions.isEmpty())
+    }
+
+    @Test fun failedPhoneRefreshAfterDeletionKeepsOtherHitsAndOffersRetry() {
+        val now = clock.now.toEpochMilli()
+        fun record(ref: String, words: String) = requireNotNull(vault.ingest(
+            Draft(Sources.AUDIO, "对话", words, now - 5000, now, sourceRef = ref, method = "asr")))
+        val deleted = record("fixture-east", "我：纸船在东门。")
+        val kept = record("fixture-west", "我：纸船在西门。")
+        localRoots = setOf(deleted, kept)
+        openSearch()
+        query("纸船")
+        val east = hasContentDescription("纸船在东门", substring = true)
+        val west = hasContentDescription("纸船在西门", substring = true)
+        visible(east)
+        visible(west)
+        synchronized(vault) {
+            vault.delete(deleted)
+            fixtureSql("CREATE TEMP VIEW own_summaries AS SELECT * FROM fixture_unavailable")
+        }
+        compose.runOnIdle {
+            ReadingModel().apply { search = searchState }.recordDeleted(deleted, setOf(deleted))
+            localRoots = setOf(kept)
+        }
+        visible(hasText(labels.text(R.string.retry)))
+        compose.onNode(east).assertDoesNotExist()
+        compose.onNode(west).assertIsDisplayed()
+        fixtureSql("DROP VIEW temp.own_summaries")
+        compose.onNodeWithText(labels.text(R.string.retry)).performClick()
+        compose.waitUntil(15_000) { searchState.result?.failed == false }
+        assertEquals("纸船", searchState.query)
+        compose.onNode(east).assertDoesNotExist()
+        compose.onNode(west).assertIsDisplayed()
+    }
 
     private fun startInterruptedSearch(phrase: String) {
         // Reopen after negotiating history but losing the connection before saving its first page.

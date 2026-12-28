@@ -6,6 +6,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PhoneTrialTest {
+    @Test fun clearingHistoryOnlyInterruptsLiveConnectionsAndNeverGrantsOrRevokesConsent() {
+        val events = mutableListOf<TrialEvent>()
+        val trial = TrialWindow(onSession = { events.add(it) }) { 0L }
+        val pairing = checkNotNull(trial.begin(null) {})
+        trial.stopRecording(interrupted = true)
+        assertTrue(trial.active(pairing))
+        trial.finish(pairing, TrialStage.Paired)
+        for (phase in listOf(TrialStage.Connecting, TrialStage.Waiting, TrialStage.Recording)) {
+            events.clear()
+            val owner = Any()
+            val attempt = checkNotNull(trial.begin(owner) {})
+            check(trial.arm(attempt) && trial.claim(owner) === attempt)
+            if (phase != TrialStage.Connecting) check(trial.ready(attempt))
+            if (phase == TrialStage.Recording) check(trial.startCall(attempt))
+            trial.stopRecording(interrupted = true)
+            assertFalse(trial.ready(attempt))
+            trial.disconnected(owner)
+            trial.stopRecording(interrupted = true)
+            if (phase == TrialStage.Connecting) {
+                assertTrue(events.isEmpty())
+                assertEquals(TrialStage.Idle, trial.state.value)
+            } else {
+                assertEquals(listOf(TrialEvent.Ready, TrialEvent.Interrupted), events)
+                assertEquals(TrialStage.Interrupted, trial.state.value)
+            }
+        }
+    }
+
     @Test fun reviewingAPairingResultNeitherReopensItNorDismissesANewerAttemptOrInterruption() {
         val window = TrialWindow { 5L }
         window.report(TrialStage.Paired)

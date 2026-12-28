@@ -18,6 +18,18 @@ enum ViewerAppearance: String, CaseIterable {
     }
   }
 
+  static func saved(in preferences: UserDefaults) -> Self {
+    preferences.string(forKey: preferenceKey).flatMap(Self.init(rawValue:)) ?? .system
+  }
+
+  var windowAppearance: NSAppearance? {
+    switch self {
+    case .system: nil
+    case .light: NSAppearance(named: .aqua)
+    case .dark: NSAppearance(named: .darkAqua)
+    }
+  }
+
   var title: String {
     switch self {
     case .system: L10n.text(zh: "跟随系统", en: "Follow system")
@@ -54,15 +66,79 @@ struct ViewerAppearanceScope<Content: View>: View {
   @AppStorage(ViewerAppearance.preferenceKey) private var appearance = ViewerAppearance.system
   @AppStorage(ViewerTheme.preferenceKey) private var theme = ViewerTheme.ultramarine
   @AppStorage(ReadingTextSize.preferenceKey) private var textSize = ReadingTextSize.standard
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  @Environment(\.accessibilityReduceTransparency) private var opaque
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.colorScheme) private var scheme
   @ViewBuilder var content: () -> Content
 
   var body: some View {
+    let animate = !reduced && !opaque && contrast == .standard && !Motion.keyboardInput && WindowVisibility.visible
+    let mode = appearance.colorScheme ?? scheme
     content()
       .monospacedDigit()
       .environment(\.viewerAccent, theme.accent)
       .environment(\.viewerAccentContainer, theme.container)
       .environment(\.readingScale, textSize.scale)
-      .preferredColorScheme(appearance.colorScheme)
+      .modifier(PaperLight(night: mode == .dark ? 1 : 0))
+      .animation(animate ? Motion.mirror : nil, value: mode)
+  }
+}
+
+/// Change the lighting on the live view, never capture the window. At the
+/// crossover swap the ink and keep both backgrounds at the same luminance.
+private struct PaperLight: ViewModifier, Animatable {
+  var night: Double
+  var animatableData: Double {
+    get { night }
+    set { night = newValue }
+  }
+
+  func body(content: Content) -> some View {
+    let dark = night >= 0.56
+    let gray = dark ? 0.46 * (1 - night) / 0.44 : 1 - 0.54 * night / 0.56
+    content
+      .transaction { if night > 0 && night < 1 { $0.animation = nil } }
+      .environment(\.colorScheme, dark ? .dark : .light)
+      .overlayPreferenceValue(SampleBounds.self) { samples in
+        if night > 0 && night < 1 {
+          GeometryReader { proxy in
+            Path { path in
+              path.addRect(CGRect(origin: .zero, size: proxy.size))
+              for sample in samples {
+                path.addRoundedRect(in: proxy[sample], cornerSize: CGSize(width: Radius.control, height: Radius.control))
+              }
+            }
+            .fill(Color(white: gray), style: FillStyle(eoFill: true))
+            .blendMode(dark ? .lighten : .darken)
+          }
+          .ignoresSafeArea().transition(.identity).allowsHitTesting(false).accessibilityHidden(true)
+        }
+      }
+  }
+}
+
+/// Reflect light along the selected outline. Each sample keeps its own
+/// palette throughout the change, even when the user immediately reverses it.
+private struct SampleMirror: View {
+  @State private var open = false
+
+  var body: some View {
+    GeometryReader { geometry in
+      let half = geometry.size.width / 2
+      let edge = LinearGradient(colors: [.clear, .white.opacity(0.88), .clear],
+                                startPoint: .leading, endPoint: .trailing)
+        .frame(width: half)
+        .offset(x: open ? half : -half)
+      HStack(spacing: 0) {
+        edge.scaleEffect(x: -1).clipped()
+        edge.clipped()
+      }
+    }
+    .mask { RoundedRectangle(cornerRadius: Radius.control + 4, style: .continuous).strokeBorder(lineWidth: 2) }
+    .transition(.identity)
+    .onAppear { withAnimation(Motion.mirror) { open = true } }
+    .accessibilityHidden(true).allowsHitTesting(false)
   }
 }
 
@@ -72,29 +148,58 @@ struct AppearanceSettingsRow: View {
   @Environment(\.viewerAccent) private var accent
   @AppStorage(ViewerAppearance.preferenceKey) private var appearance = ViewerAppearance.system
   @AppStorage(ViewerTheme.preferenceKey) private var theme = ViewerTheme.ultramarine
+  @Environment(\.accessibilityReduceMotion) private var reduced
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+  @State private var lastScheme: ColorScheme?
+  @Namespace private var selection
 
   var body: some View {
-    SettingsRow(L10n.Settings.appearance, alignment: .top) {
+    SettingsRow(L10n.Settings.appearance, icon: "sun-horizon", alignment: .top) {
       HStack(alignment: .top, spacing: 16) {
         ForEach(ViewerAppearance.allCases, id: \.self) { mode in
-          Button { appearance = mode } label: { tile(mode, selected: appearance == mode) }
+          Button {
+            guard appearance != mode else { return }
+            lastScheme = !reduced && !Motion.keyboardInput && contrast == .standard ? scheme : nil
+            appearance = mode
+          } label: { tile(mode, selected: appearance == mode) }
             .buttonStyle(.plain)
             .accessibilityLabel(mode.title)
             .accessibilityAddTraits(appearance == mode ? .isSelected : [])
         }
       }
     }
+    .task(id: appearance) {
+      guard lastScheme != nil else { return }
+      do { try await Task.sleep(for: .seconds(Motion.mirrorDuration + 0.15)) } catch { return }
+      lastScheme = nil
+    }
   }
 
   private func tile(_ mode: ViewerAppearance, selected: Bool) -> some View {
     VStack(spacing: 8) {
       AppearanceThumbnail(mode: mode, theme: theme)
+        .transaction { $0.animation = nil }
         .frame(width: 68, height: 44)
         .clipShape(.rect(cornerRadius: Radius.control))
+        .anchorPreference(key: SampleBounds.self, value: .bounds) { [$0] }
         .overlay { RoundedRectangle(cornerRadius: Radius.control).strokeBorder(Palette.ink.opacity(0.16), lineWidth: 0.5) }
         // 细环和缩略图之间留 2pt：内层圆角 = 外层 − 间距（docs/ui.md 第 4 节）。
         .padding(4)
-        .overlay { RoundedRectangle(cornerRadius: Radius.control + 4).strokeBorder(selected ? accent : .clear, lineWidth: 2) }
+        .overlay {
+          if selected {
+            RoundedRectangle(cornerRadius: Radius.control + 4, style: .continuous)
+              .strokeBorder(accent, lineWidth: 2)
+              .overlay {
+                if !reduced, contrast == .standard, let lastScheme, lastScheme != scheme {
+                  SampleMirror().id(mode)
+                }
+              }
+              .matchedGeometryEffect(id: "appearance", in: selection)
+              .allowsHitTesting(false)
+          }
+        }
+        .animation(reduced || Motion.keyboardInput ? nil : Motion.standard, value: selected)
       Text(mode.title)
         .font(.system(size: TextSize.caption, weight: selected ? .semibold : .regular))
         .foregroundStyle(selected ? Palette.ink : Palette.muted)
@@ -160,5 +265,14 @@ private struct MiniTimeline: View {
         Capsule().fill(Palette.faint).frame(width: width - 8, height: 1.5)
       }
     }
+  }
+}
+
+/// The user compares these swatches while the surrounding page changes.
+/// Resolve their positions at drawing time, including scrolling and large text.
+private struct SampleBounds: PreferenceKey {
+  static var defaultValue: [Anchor<CGRect>] { [] }
+  static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
+    value.append(contentsOf: nextValue())
   }
 }

@@ -22,11 +22,11 @@
 .panel-status { padding-inline: 20px; }
 .panel-status strong { font-weight: 600; }
 .panel-state { flex: 1; align-items: flex-start; min-width: 0; }
-.panel-status-text { flex: 1; display: grid; gap: 3px; min-width: 0; }
-.panel-dot { flex: none; width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--faint); }
-.panel-status[data-state="recording"] .panel-dot { background: var(--attention); }
-.panel-listening { display: flex; flex: none; align-items: center; gap: 2px; height: 16px; margin-top: 2px; color: var(--attention); }
-.panel-listening i { width: 2px; border-radius: 2px; background: currentColor; }
+.panel-status-text { flex: 1; display: grid; grid-template-rows: auto minmax(calc(1.5 * var(--caption)), auto); gap: 3px; min-width: 0; }
+.panel-state .recording-dot { margin-top: 2px; }
+.panel-state .recording-dot:has(.panel-listening)::before { opacity: 0; transform: scale(.75, .32); }
+.panel-listening { grid-area: 1 / 1; display: flex; align-items: center; justify-content: center; gap: 2px; width: 20px; height: 16px; }
+.panel-listening i { width: 2px; border-radius: 2px; background: currentColor; transition: transform 120ms ease-out; }
 .tray-panel small, .panel-reads { color: var(--muted); font-size: var(--caption); }
 .panel-status-text small.attention { color: var(--attention); }
 .panel-reads { justify-self: start; padding: 0; text-align: start; }
@@ -34,7 +34,7 @@
 .panel-pause { gap: 4px; }
 .panel-activity { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin: 20px 20px 12px; }
 .panel-today { display: grid; gap: 8px; }
-.panel-today h2 { font: 400 var(--heading)/1.3 var(--serif); font-variant-numeric: tabular-nums lining-nums; }
+.panel-today h2 { font: 600 var(--heading)/1.3 var(--sans); font-variant-numeric: tabular-nums lining-nums; }
 .panel-today p { color: var(--reading-ink); font: 400 15px/1.6 var(--serif); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
 .panel-current { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; text-align: start; padding: 8px; margin: -8px; }
 .panel-current:hover { background: var(--fill); }

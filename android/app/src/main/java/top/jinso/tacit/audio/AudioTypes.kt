@@ -20,10 +20,12 @@ internal fun JSONObject.voiceprint(): Voiceprint {
     return Voiceprint(values, threshold)
 }
 
+internal enum class AudioCleanupProblem { RETRY, UNKNOWN_RANGE }
+
 internal data class AudioRecordDeletion(val id: String, val sourceRef: String?)
 
 internal data class AudioState(val recording: Boolean, val modelsReady: Boolean, val message: Int?,
-    val saveGaps: List<AudioSaveGap> = emptyList(), val stopWarning: Int? = null)
+    val saveGaps: List<AudioSaveGap> = emptyList(), val stopWarning: Int? = null, val starting: Boolean = false)
 data class AudioClip(val id: String, val start: Long, val durationMs: Long, val analyzed: Boolean,
     val conversationId: String? = null)
 data class AudioSpeaker(val id: String, val isMe: Boolean, val ignored: Boolean,
@@ -31,6 +33,9 @@ data class AudioSpeaker(val id: String, val isMe: Boolean, val ignored: Boolean,
     val name: String? = null, val conversations: Int = 0, val lastSeen: Long? = null)
 enum class DeleteConversationAudioResult {
     DELETED,
+    CHANGED,
+    CLEANUP_PENDING,
+    PREVIOUS_PENDING,
     ALREADY_TRANSCRIBED,
     NOT_FOUND,
 }

@@ -1,18 +1,36 @@
 <section class="chapter devices" id="devices" aria-labelledby="devices-title">
   <header>
-    <h2 id="devices-title">One timeline across your phone and Mac</h2>
-    <p id="connected-devices">Use either device on its own. Pair them to sync transcripts to your Mac while keeping the original audio on your phone.</p>
-    <a class="link" href="docs/android-and-sync/#pair-your-phone">Pair your Mac and Android phone</a>
+    <h2 id="devices-title">Record on your phone. Read at your desk.</h2>
+    <p id="connected-devices">Use Tacit on Mac, Windows or Android independently. Pair your phone with a computer to sync transcripts. The audio stays on your phone.</p>
+    <a class="link" href="docs/android-and-sync/#pair-your-phone">Pair an Android phone</a>
   </header>
-  <div class="screens">
-    <div id="only-mac">
-      <picture>
-        <source media="not all" data-dark-screenshot srcset="assets/film/mac-timeline-expanded-en-dark.png">
-        <img src="assets/film/mac-timeline-expanded-en-light.png" loading="lazy" width="2400" height="1640" alt="The Mac timeline with the live captions interview expanded">
-      </picture>
-      <h3>Mac</h3>
-      <p>Review your day, search the original words and catch up on projects.</p>
-      <a class="link" href="docs/trial-guide/">Get started on Mac</a>
+  <div class="screen-bar">
+    <div class="screen-choice" hidden role="tablist" aria-label="Desktop preview">
+      <button type="button" role="tab" id="view-mac" aria-controls="only-mac">Mac</button>
+      <button type="button" role="tab" id="view-windows" aria-controls="only-windows">Windows</button>
+    </div>
+    <p class="version-note">Open an image to zoom</p>
+  </div>
+  <div class="screens" data-zoom="Enlarge" data-close="Close" data-pixels="Actual size" data-fit="Fit to window">
+    <div class="computers">
+      <div id="only-mac">
+        <picture>
+          <source media="not all" data-dark-screenshot srcset="assets/film/mac-timeline-expanded-en-dark.png">
+          <img src="assets/film/mac-timeline-expanded-en-light.png" loading="lazy" width="2400" height="1640" alt="The Mac timeline with the live captions interview expanded">
+        </picture>
+        <h3>Mac</h3>
+        <p>Review your day, search the original words and catch up on projects.</p>
+        <a class="link" href="docs/trial-guide/">Get started on Mac</a>
+      </div>
+      <div id="only-windows">
+        <picture>
+          <source media="not all" data-dark-screenshot srcset="assets/film/windows-voice-en-dark.png">
+          <img src="assets/film/windows-voice-en-light.png" loading="lazy" width="2400" height="1640" alt="The same interview in the Windows transcript, grouped by speaker and time">
+        </picture>
+        <h3>Windows</h3>
+        <p>Read by speaker or switch to the transcript to check the exact words.</p>
+        <a class="link" href="docs/windows/">Get started on Windows</a>
+      </div>
     </div>
     <div id="only-android">
       <picture>

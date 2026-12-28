@@ -6,6 +6,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import top.jinso.tacit.core.readableTranscriptTurns
+import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.ReclaimedSpace
 import java.io.File
 import java.time.LocalDate
@@ -509,6 +510,52 @@ class TimelineSyncTest {
         assertEquals(ProjectionCursor(1, 2), restored.cursor)
         println("Cached record IDs: ${requested.size}, deletion queries: $queries")
         assertEquals(1, queries)
+    }
+
+    @Test fun ordinaryDeleteWithdrawsCachedTitlesBeforeAckAndReplaysAPageWaitingForCutIds() {
+        val original = day(today, 1)
+        val items = original.getJSONObject("data").getJSONObject("detail").getJSONArray("items")
+        items.put(item("kept", "2026-11-24T15:00:00+08:00", "保留活动"))
+        cache.apply(1, 1, JSONArray(listOf(original)))
+        assertTrue(disk.state.toString().contains("梳理虚构展览"))
+
+        val page = JSONObject().put("cursor", 2).put("more", false).put("changes", JSONArray(listOf(
+            change(1, "delete", "future").put("source", "android.audio").put("source_ref", "cut-new"),
+            change(2, "delete", "fixture-record").put("source", "android.audio").put("source_ref", "plain"),
+        )))
+        val saved = mutableSetOf<String>()
+        var acks = 0
+        fun round(prepared: Boolean, failWithdrawal: Boolean = false) = pullRecordingChanges({ op, body ->
+            when (op) {
+                "sync" -> page
+                "sync.ack" -> {
+                    assertEquals(2L, body.getLong("cursor"))
+                    assertEquals(setOf("fixture-record", "future"), saved)
+                    assertEquals(listOf("kept"), cache.snapshots.value.days.getValue(today).items.map { it.id })
+                    assertFalse(disk.state.toString().contains("梳理虚构展览"))
+                    acks++
+                    JSONObject().put("ok", true)
+                }
+                else -> error(op)
+            }
+        }, defer = { prepared && it.ref == "cut-new" }, withdraw = {
+            if (failWithdrawal) error("fixture: cache write failed")
+            cache.withdrawRecords(it)
+        }) { changes -> saved += changes.map { (it as RecordChange.Delete).id } }
+
+        assertThrows(IllegalStateException::class.java) { round(prepared = true, failWithdrawal = true) }
+        assertTrue(saved.isEmpty())
+        assertEquals(0, acks)
+        round(prepared = true)
+        assertEquals(setOf("fixture-record"), saved)
+        assertEquals(0, acks)
+        assertNull(cache.snapshots.value.days.getValue(today).overview)
+        val restored = TimelineCache(disk, zone = { taipei }) { today }.apply { bind("test-hub:test-phone") }
+        assertEquals(listOf("kept"), restored.snapshots.value.days.getValue(today).items.map { it.id })
+        assertThrows(IllegalStateException::class.java) { round(prepared = false, failWithdrawal = true) }
+        assertEquals(0, acks)
+        round(prepared = false)
+        assertEquals(1, acks)
     }
 
     // 回归（2026-11-24 审查第 2 条）

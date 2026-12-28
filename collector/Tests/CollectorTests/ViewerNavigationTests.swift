@@ -724,6 +724,31 @@ private struct PanelAppearanceProbe: NSViewRepresentable {
   #expect(preferences.persistentDomain(forName: suite)?[ViewerTheme.preferenceKey] == nil)
 }
 
+@MainActor @Test func returningToSystemClearsTheLiveReaderWindowOverride() async throws {
+  _ = NSApplication.shared
+  let suite = "test.tacit.reader-window-appearance.\(UUID().uuidString)"
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  let window = NSWindow(contentRect: .init(x: -4000, y: -4000, width: 180, height: 60),
+                        styleMask: .borderless, backing: .buffered, defer: false)
+  defer { window.orderOut(nil) }
+  let host = NSHostingView(rootView: ViewerAppearanceScope {
+    BehindWindowMaterial().frame(width: 160, height: 32)
+  }.defaultAppStorage(defaults))
+  window.contentView = host
+  _ = host.fittingSize
+  for mode in [ViewerAppearance.dark, .light, .system] {
+    defaults.set(mode.rawValue, forKey: ViewerAppearance.preferenceKey)
+    let expected: NSAppearance.Name? = mode == .system ? nil : mode == .dark ? .darkAqua : .aqua
+    for _ in 0..<50 {
+      host.layoutSubtreeIfNeeded()
+      if window.appearance?.name == expected { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(window.appearance?.name == expected)
+  }
+}
+
 @MainActor @Test func menuPanelUsesTheSavedModeAndAccentWhenReopened() async throws {
   let suite = "test.tacit.panel-appearance.\(UUID().uuidString)"
   let preferences = try #require(UserDefaults(suiteName: suite))

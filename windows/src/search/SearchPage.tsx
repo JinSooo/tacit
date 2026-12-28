@@ -60,6 +60,16 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
   }, [focusRequest, marksActive]);
   const page = useRef<HTMLElement>(null);
   const results = useRef<HTMLDivElement>(null);
+  // Keep the old rows still while typing. Start at the first hit when a
+  // different query lands, without moving the reader on refresh or return.
+  const shownQuery = state?.query;
+  const lastShownQuery = useRef(shownQuery);
+  useLayoutEffect(() => {
+    if (shownQuery === undefined || shownQuery === lastShownQuery.current) return;
+    const layer = page.current?.closest<HTMLElement>(".reader-layer");
+    if (layer && lastShownQuery.current !== undefined) layer.scrollTop = 0;
+    lastShownQuery.current = shownQuery;
+  }, [shownQuery]);
   const request = useRef<AbortController>(undefined);
   const pages = useRef({ input: "", count: 0, preferLive: false });
   const askRequest = useRef<AbortController>(undefined);

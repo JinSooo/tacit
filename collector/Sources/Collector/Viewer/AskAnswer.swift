@@ -99,6 +99,10 @@ enum AskText {
   static var followUp: String { L10n.text(zh: "接着问", en: "Ask a follow-up") }
   static var asking: String { L10n.text(zh: "正在查…", en: "Looking…") }
   static var notFound: String { L10n.text(zh: "没找到相关记录", en: "No related records found") }
+  static func emptyResult(in scope: AskScope) -> String {
+    guard scope.from != nil || scope.source != nil || scope.markedOnly else { return notFound }
+    return L10n.text(zh: "所选范围内没找到相关记录", en: "No related records in this selection")
+  }
   static var searched: String { L10n.text(zh: "查过：", en: "Searched:") }
   static var scopeProject: String { L10n.text(zh: "问一问暂不支持按项目限定范围。", en: "Ask can’t use the project filter.") }
 
@@ -165,13 +169,13 @@ struct AskAnswerView: View {
   @ViewBuilder private func state(_ turn: AskSession.Turn) -> some View {
     switch turn.state {
     case .asking:
-      AskPending()
+      DelayedProgress(size: .mini, label: AskText.asking, showsLabel: true)
+        .font(.system(size: TextSize.meta))
     case .answered(let sentences, let evidence):
       answer(sentences, evidence: evidence)
     case .notFound(let queries):
       VStack(alignment: .leading, spacing: 8) {
-        Text(scope.parameters == nil ? AskText.notFound
-             : L10n.text(zh: "所选范围内没找到相关记录", en: "No related records in this selection"))
+        Text(AskText.emptyResult(in: scope))
           .readingText(Palette.muted)
         if !queries.isEmpty {
           VStack(alignment: .leading, spacing: 4) {
@@ -226,12 +230,10 @@ struct AskAnswerView: View {
       if !followUp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
         Button(AskText.ask, action: sendFollowUp)
           .buttonStyle(.accentLink).font(.system(size: TextSize.reading))
-          .transition(.opacity)
       }
     }
-    .animation(Motion.quick, value: followUp.isEmpty)
-    .padding(.horizontal, 12).padding(.vertical, 8)
-    .background(Palette.fill, in: RoundedRectangle(cornerRadius: Radius.group, style: .continuous))
+    .padding(.horizontal, 12).padding(.vertical, 10)
+    .readingField(focused: followUpFocused)
   }
 
   private func sendFollowUp() {
@@ -355,23 +357,5 @@ private struct AskSourceRow: View {
     if let date = ViewerTime.parse(item.tStart) { parts.append(Fmt.dateTime(date)) }
     if let subject = AskText.subject(item) { parts.append(subject) }
     return parts.joined(separator: L10n.comma)
-  }
-}
-
-/// 正在查：先什么都不写，过一会儿还没好才淡出“正在查…”和转圈。
-private struct AskPending: View {
-  @State private var visible = false
-
-  var body: some View {
-    HStack(spacing: 8) {
-      ProgressView().controlSize(.mini)
-      Text(AskText.asking).font(.system(size: TextSize.meta)).foregroundStyle(Palette.muted)
-    }
-    .opacity(visible ? 1 : 0)
-    .accessibilityElement(children: .combine)
-    .task {
-      try? await Task.sleep(for: Motion.loadingDelay)
-      withAnimation(Motion.quick) { visible = true }
-    }
   }
 }

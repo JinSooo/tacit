@@ -240,7 +240,7 @@ struct CalendarMonthGrid: View {
     let canAdvance = TimelineCalendar.canAdvance(from: displayedMonth, today: allowedDays.upperBound, calendar: calendar)
     return HStack(spacing: 8) {
       Text(TimelineCalendar.monthTitle(displayedMonth, calendar: calendar, lang: lang))
-        .font(.serif(TextSize.title))
+        .font(.system(size: TextSize.title, weight: .semibold))
         .foregroundStyle(Palette.ink)
         .accessibilityAddTraits(.isHeader)
       Spacer(minLength: 0)

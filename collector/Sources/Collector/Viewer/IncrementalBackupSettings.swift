@@ -54,7 +54,7 @@ enum IncrementalBackup {
       case "backup_plan_changed":
         return L10n.text(zh: "备份已变化，请重新检查空间。", en: "The backups changed. Check space again.")
       case "backup_cleanup_unsafe":
-        return L10n.text(zh: "无法安全清理旧备份。", en: "Old backups can’t be safely removed.")
+        return L10n.text(zh: "无法安全清理旧备份。若保存失败，请保留原文件，换个空位置备份。", en: "Tacit can’t safely clean up old backups. If saving fails, keep the original files and back up to an empty location.")
       case "backup_cut_unverified":
         return L10n.text(zh: "无法核对已删除的片段。请选择最新备份，并粘贴首次删除片段后重新复制的完整密钥备份。", en: "Cannot verify deleted segments. Choose the latest restore point and paste the full key backup copied after your first deletion.")
       case "backup_media_missing":
@@ -82,8 +82,8 @@ enum IncrementalBackup {
   }
 
   static var contents: String {
-    L10n.text(zh: "选好位置或点「立即备份」时，文字、录音和截图会一起加密备份，包括私密记录。成功后每天按此范围备份。",
-              en: "When you choose a destination or click “Back up now”, Tacit encrypts and backs up text, recordings and screenshots, including private records. Once this succeeds, daily backups include the same items.")
+    L10n.text(zh: "选好位置或点「立即备份」就会开始。首次成功后每天自动备份。\n文字、录音和截图都会加密备份，也包括私密记录。",
+              en: "Choose a location or click “Back up now” to start. After the first backup, Tacit backs up daily.\nEach backup encrypts text, recordings and screenshots, including private records.")
   }
 
   @MainActor static func pickFolder(
@@ -163,8 +163,11 @@ enum AutoBackupState: Equatable {
 extension IncrementalBackup {
   /// 读不到（命令跑不起来）时返回 nil，界面什么都不写。
   static func state(config: Config) async -> AutoBackupState? {
-    guard let status: Status? = try? await command(config: config, action: "status") else { return nil }
-    return AutoBackupState(status)
+    do {
+      // 只有命令成功返回 null 才代表关闭。读取失败时保留上一次成功的状态。
+      let status: Status? = try await command(config: config, action: "status")
+      return AutoBackupState(status)
+    } catch { return nil }
   }
 
   /// 选好位置后开启自动备份，并马上备份一次。
@@ -193,7 +196,7 @@ struct AutoBackupSummaryRow: View {
 
   var body: some View {
     let state = store.autoBackup
-    SettingsLinkRow(title: L10n.Settings.automaticBackup, value: value(state), message: problem(state)) {
+    SettingsLinkRow(title: L10n.Settings.automaticBackup, icon: "arrow-clockwise", value: value(state), message: problem(state)) {
       store.path.append(.settings(.backup))
     }
     .task {
@@ -444,6 +447,23 @@ struct BackupSettingsView: View {
   }
 }
 
+/// One reflection along the primary action as it becomes visible. Keep the label
+/// and hit area untouched, even if the sheet is dismissed during the sweep.
+private struct WelcomeTrace: View {
+  @State private var passed = false
+
+  var body: some View {
+    GeometryReader { frame in
+      LinearGradient(colors: [.clear, Palette.onAccent.opacity(0.86), .clear],
+                     startPoint: .init(x: 0.25, y: 0.4), endPoint: .init(x: 0.75, y: 0.6))
+        .offset(x: (passed ? 1 : -1) * frame.size.width)
+        .mask { RoundedRectangle(cornerRadius: Radius.control, style: .continuous).strokeBorder(lineWidth: 1.5) }
+    }
+    .accessibilityHidden(true).allowsHitTesting(false)
+    .onAppear { withAnimation(Motion.welcomeTrace) { passed = true } }
+  }
+}
+
 struct RestoreBackupSheet: View {
   let config: Config
   let restore: (IncrementalBackup.Source, IncrementalBackup.Point, HistoryVerification.Format, String) async throws -> Int
@@ -492,18 +512,26 @@ struct RestoreBackupSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       if welcoming {
-        EnsoMark(size: 46, duration: animatesWelcome ? Motion.welcomeInkDuration : nil, delay: Motion.welcomeInkDelay)
+        HStack(spacing: 76) {
+          EnsoMark(size: 56, duration: animatesWelcome ? Motion.welcomeInkDuration : nil, gathersInk: true)
+          WelcomeSignal().padding(.trailing, -28)
+        }
       }
       Text(title)
-        .font(.system(size: TextSize.title, weight: .semibold))
-        .opacity(animatesWelcome && welcomePhase < 1 ? 0 : 1)
-        .offset(y: animatesWelcome && welcomePhase < 1 ? 4 : 0)
+        .font(.system(size: welcoming ? 28 : TextSize.title, weight: .semibold))
       if welcoming {
-        Text(downloadsSpeechModel ? L10n.Settings.firstSpeechModelDownload :
-          L10n.text(zh: "换了电脑的话，可以先把以前的记录恢复过来。", en: "If you’re moving from another computer, you can restore your earlier records first."))
-          .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
-          .opacity(animatesWelcome && welcomePhase < 2 ? 0 : 1)
-          .offset(y: animatesWelcome && welcomePhase < 2 ? 4 : 0)
+        VStack(alignment: .leading, spacing: 4) {
+          Text(L10n.text(zh: "录音和 AI 对话按时间排列。搜几个字，找回原话。", en: "Recordings and AI chats share a timeline. Search a few words to find the original conversation."))
+            .font(.system(size: TextSize.reading)).foregroundStyle(Palette.readingBody)
+          Text(downloadsSpeechModel ? L10n.Settings.firstSpeechModelDownload :
+            L10n.text(zh: "换了电脑？可以先恢复以前的记录。", en: "New computer? You can restore your previous records first."))
+            .font(.system(size: TextSize.body)).foregroundStyle(Palette.muted)
+        }
+        .lineSpacing(TextSize.lineSpacing(TextSize.body))
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.bottom, 8)
+        .opacity(animatesWelcome && welcomePhase < 1 ? 0.72 : 1)
+        .offset(y: animatesWelcome && welcomePhase < 1 ? 3 : 0)
       } else if !restored {
         Text(instructions).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
         HStack {
@@ -556,18 +584,34 @@ struct RestoreBackupSheet: View {
       }
       HStack {
         if welcoming {
-          Button(L10n.text(zh: "从云端恢复…", en: "Restore from cloud…")) { cloudForm = true }.buttonStyle(.neutral).disabled(busy)
-          Button(L10n.text(zh: "从备份恢复…", en: "Restore from backup…")) { Task { await choose() } }.buttonStyle(.neutral).disabled(busy)
+          Menu {
+            Button(L10n.text(zh: "选择备份文件夹…", en: "Choose backup folder…")) { Task { await choose() } }
+            Button(L10n.text(zh: "我的云存储（S3 / WebDAV）…", en: "My cloud storage (S3 / WebDAV)…")) {
+              cloudForm = true
+            }
+          } label: {
+            HStack(spacing: 6) {
+              Text(L10n.text(zh: "从备份恢复…", en: "Restore from backup…"))
+              Image(systemName: "chevron.down").font(.caption).accessibilityHidden(true)
+            }
+            .frame(minHeight: 36)
+          }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.neutral).fixedSize().disabled(busy)
         }
         Spacer()
         if let finishInitial {
-          Button(points.isEmpty || restored ? L10n.text(zh: "开始记录", en: "Start recording")
-                 : L10n.text(zh: "不恢复，直接开始", en: "Start without restoring")) {
+          Button {
             do {
               try finishInitial()
               if restored { completed() }
             } catch { message = error.localizedDescription }
+          } label: {
+            Text(points.isEmpty || restored ? L10n.text(zh: "开始记录", en: "Start recording")
+                 : L10n.text(zh: "不恢复，直接开始", en: "Start without restoring"))
+              .padding(.horizontal, 6).frame(minHeight: 36)
           }.buttonStyle(.accent).keyboardShortcut(points.isEmpty || restored ? .defaultAction : nil).disabled(busy)
+            .overlay {
+              if animatesWelcome && welcomePhase == 2 { WelcomeTrace() }
+            }
         } else {
           Button(L10n.text(zh: "关闭", en: "Close")) {
             secret = ""
@@ -584,9 +628,11 @@ struct RestoreBackupSheet: View {
             .buttonStyle(.accent).keyboardShortcut(.defaultAction).disabled(busy || point == nil || secret.isEmpty)
         }
       }
-      .opacity(animatesWelcome && welcomePhase < 3 ? 0 : 1)
+      .opacity(animatesWelcome && welcomePhase < 2 ? 0.72 : 1)
     }
-    .padding(24).frame(width: 460).interactiveDismissDisabled(busy || restored || finishInitial != nil)
+    .padding(welcoming ? 28 : 24).frame(width: welcoming ? 512 : 460)
+    .background { if welcoming { Palette.paperRaised.ignoresSafeArea() } }
+    .interactiveDismissDisabled(busy || restored || finishInitial != nil)
     .sheet(isPresented: $cloudForm) {
       CloudBackupForm(config: config, restoring: true, verifyOnly: verifyOnly) { target in
         let saved: [IncrementalBackup.Point] = try await IncrementalBackup.command(
@@ -605,12 +651,15 @@ struct RestoreBackupSheet: View {
       let clock = ContinuousClock()
       let start = clock.now
       do {
-        for (index, delay) in [Motion.welcomeTitleDelay, Motion.welcomeDescriptionDelay, Motion.welcomeActionsDelay].enumerated() {
+        for (index, delay) in [Motion.welcomeDescriptionDelay, Motion.welcomeActionsDelay].enumerated() {
           try await clock.sleep(until: start + .seconds(delay))
           withAnimation(Motion.welcomeReveal) { welcomePhase = index + 1 }
         }
       } catch { return }
     }
+    // A presenting sheet can spend several frames preparing its first draw.
+    // Let the brush finish on SwiftUI's animation clock, never a wall-clock deadline.
+    .onDisappear { welcomePlayed = true }
     .onChange(of: welcoming) { _, welcoming in
       if !welcoming { welcomePlayed = true }
     }

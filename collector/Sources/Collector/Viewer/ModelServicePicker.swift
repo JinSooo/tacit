@@ -224,7 +224,7 @@ struct ModelServicePicker: View {
         ForEach(ModelService.Group.allCases.filter { g in services.contains { $0.group == g } }, id: \.self) { g in
           Text(g.title).tag(g)
         }
-      }.labelsHidden().pickerStyle(.segmented).onChange(of: group) { query = "" }
+      }.labelsHidden().viewerSegments().onChange(of: group) { query = "" }
       if !query.isEmpty {
         Text(L10n.text(zh: "所有服务的搜索结果", en: "Results from all services")).foregroundStyle(Palette.muted)
       }

@@ -39,6 +39,10 @@ export interface Fact { id: string; thread_id?: string | null; project_id?: stri
 export interface Pending { id: string; kind: "project" | "merge" | "thread_done" | "voice"; payload: Record<string, unknown>; created_at: string; resolved_at?: string | null; resolution?: string | null }
 export { applyTimelineCorrections, canShareTimelineItem, isTimelineItem, timelineCorrectionKey, type StoredReviewItem, type TimelineCorrections } from "./day-review.ts";
 
+export function readableTimelineItems(items: StoredReviewItem[]) {
+  return items.filter(item => isReadableReviewItem(item) && Array.isArray(item.evidence));
+}
+
 type Occurrence = Pick<StoredReviewItem, "id" | "t_start" | "record_ids">;
 
 function sameTimelineOccurrence(item: Occurrence, other: Occurrence) {
@@ -183,7 +187,7 @@ export class DistillStore {
   }
   /** 给人看的投影。按引用原文的现有归属串联事项，不按相似标题猜测。 */
   readingItems(items: StoredReviewItem[]) {
-    const readable = items.filter(item => isReadableReviewItem(item) && Array.isArray(item.evidence));
+    const readable = readableTimelineItems(items);
     const ids = [...new Set(readable.flatMap(item => [...item.evidence.map(ref => ref.id), ...(item.record_ids ?? [])]))];
     const rows = this.sql.prepare<[string], { id: string; device: string; context: string | null; app: string | null; title: string | null; thread_id: string | null; project_id: string | null }>(`
       SELECT r.id,r.device,json_extract(r.context,'$.app') app,CASE WHEN r.sensitivity<>'private' THEN r.title END AS title,

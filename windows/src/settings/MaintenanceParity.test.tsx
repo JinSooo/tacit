@@ -154,7 +154,7 @@ test("the backup key hint survives reopening and clears after copying or switchi
 });
 
 test("the welcome dialog clears S3 credentials when switching to WebDAV and restores through the selected account", async () => {
-  const view = await render(<RestoreBackupDialog lang="en" close={() => {}} initial={{ ready: true, finish: async () => {} }} />);
+  const view = await render(<RestoreBackupDialog lang="en" close={() => {}} initial={{ hub: { state: "running" }, finish: async () => {} }} />);
   const control = (name: string) => view.container.querySelector<HTMLInputElement>(`[aria-label="${name}"]`)!;
   const fill = async (name: string, value: string) => act(async () => {
     const element = control(name);
@@ -163,7 +163,8 @@ test("the welcome dialog clears S3 credentials when switching to WebDAV and rest
       .onChange({ target: { value } });
   });
   try {
-    await click(byText(view.container, "button", "S3 / WebDAV"));
+    await click(byText(view.container, "button", "Restore from backup…"));
+    await click(byText(view.container, '[role="menuitem"]', "My cloud storage (S3 / WebDAV)…"));
     expect(control("Secret Access Key").type).toBe("password");
     await fill("Secret Access Key", "synthetic");
     await act(async () => {
@@ -199,9 +200,12 @@ test("the welcome dialog clears S3 credentials when switching to WebDAV and rest
 
 test("a completed restore shows a single record and makes starting recording the primary action", async () => {
   const finish = mock(async () => {});
-  const view = await render(<RestoreBackupDialog lang="en" close={() => {}} initial={{ ready: true, finish }} />);
+  const view = await render(<RestoreBackupDialog lang="en" close={() => {}} initial={{ hub: { state: "running" }, finish }} />);
   try {
     await click(byText(view.container, "button", "Restore from backup…"));
+    expect(view.container.querySelector('dialog [role="menu"]')?.textContent).toContain("My cloud storage (S3 / WebDAV)…");
+    expect(finish).not.toHaveBeenCalled();
+    await click(byText(view.container, '[role="menuitem"]', "Choose backup folder…"));
     const key = view.container.querySelector<HTMLInputElement>('input[type="password"]')!;
     await act(async () => {
       const props = Object.keys(key).find(name => name.startsWith("__reactProps"))!;
@@ -271,9 +275,10 @@ test("maintenance errors point to the save location and the recording settings p
 
 test("Chinese restore receipts group a four-digit record count", async () => {
   restoreCount = 1234;
-  const view = await render(<RestoreBackupDialog lang="zh" close={() => {}} initial={{ ready: true, finish: async () => {} }} />);
+  const view = await render(<RestoreBackupDialog lang="zh" close={() => {}} initial={{ hub: { state: "running" }, finish: async () => {} }} />);
   try {
     await click(byText(view.container, "button", "从备份恢复…"));
+    await click(byText(view.container, '[role="menuitem"]', "选择备份文件夹…"));
     const key = view.container.querySelector<HTMLInputElement>('input[type="password"]')!;
     await act(async () => {
       const props = Object.keys(key).find(name => name.startsWith("__reactProps"))!;

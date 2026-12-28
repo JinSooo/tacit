@@ -42,6 +42,8 @@ export function timelineWords(lang: Lang) {
     private: l("私密", "Private"),
 
     empty: l("这一天没有记录", "No records for this day"),
+    recordsFailed: l("暂时读不到这一天的原始记录。", "Couldn't read records for this day."),
+    recordsOnly: l("这一天有原始记录，暂无整理好的活动", "This day has records but no activity summaries yet."),
     noActivity: l("这一天没有可显示的活动", "No activities to show for this day"),
     summarizing: l("正在整理", "Summarizing…"),
     loading: l("正在读取时间线", "Loading timeline…"),

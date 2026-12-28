@@ -334,7 +334,7 @@ class AudioPipelineDeviceTest {
         assertEquals(CallAudioWarning.NoPlayback, row.callWarning)
         assertTrue(row.hasUntranscribedClips && ledger.conversationAudioAvailable(row.id))
         assertEquals(420f / 32768, fresh.pcm(clip).first(), 0f)
-        assertEquals(DeleteConversationAudioResult.DELETED, fresh.deleteConversationAudio(row.id))
+        assertEquals(DeleteConversationAudioResult.DELETED, fresh.deleteConversationAudio(row.id, row.untranscribedClipIds.toSet()))
         val after = EncryptedAudioStore(context)
         assertFalse(after.exists(clip))
         assertTrue(after.exists(unrelated))

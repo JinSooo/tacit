@@ -1,7 +1,18 @@
 import { expect, test } from "bun:test";
 import fixture from "../../../schema/fixtures/history-fold.json";
 import type { HistoryGroups, RecordSummary } from "../backendTypes";
-import { conversationOwners, foldBlocks, foldRecords, makeBlocks } from "./model";
+import { conversationOwners, foldBlocks, foldRecords, makeBlocks, sessionHeading } from "./model";
+
+test("only a repeated opening line gives way to the session folder", () => {
+  const record = { source: "codex.session", context: { repo: "C:\\demo\\seeds" } };
+  const body = "[我] How should we label the seeds?\n\n[AI] Include the month.";
+  expect(sessionHeading(record, "en", "How should we label the seeds?", body)).toBe("seeds");
+  expect(sessionHeading(record, "en", "How should we", body)).toBeUndefined();
+  expect(sessionHeading({ source: "codex.session" }, "en", "Notes", "[我] Notes\r\n")).toBe("Codex");
+  expect(sessionHeading(record, "en", "Label review", body)).toBeUndefined();
+  expect(sessionHeading(record, "en", "How should we label the seeds?", null)).toBeUndefined();
+  expect(sessionHeading({ source: "manual.note" }, "en", "How should we label the seeds?", body)).toBeUndefined();
+});
 
 test("desktop fixture groups runs of short blocks and merges adjacent equal originals", () => {
   const blocks = makeBlocks(fixture.records, { segments: fixture.segments.map(segment => ({ ...segment, thread: segment.thread

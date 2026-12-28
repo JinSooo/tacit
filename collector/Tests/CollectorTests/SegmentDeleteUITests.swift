@@ -201,6 +201,54 @@ private struct Example: Decodable {
     #expect(host.snapshot == nil)
   }
 
+  @Test func lostPreparationChecksTheSameOperationAndExpiredPreviewsRequireFreshConsent() throws {
+    let scene = try Example.read()
+    var plan = scene.preview()
+    plan.ready = false
+    let replacement = scene.preview(changed: true)
+    var sent: [CutHost.Action] = []
+    let host = CutHost(plan) { sent.append($0) }
+    host.preparationTimedOut(op: nextOp)
+    #expect(host.phase == .preview)
+    host.preparationTimedOut(op: firstOp)
+    #expect(host.phase == .previewDelayed)
+    try render(host, "delayed")
+    host.confirm(plan.commit)
+    host.retryPreview()
+    host.retryPreview()
+    #expect(sent == [.status(firstOp)])
+    host.status(op: firstOp, state: "expired")
+    #expect(host.phase == .previewExpired)
+    try render(host, "expired")
+    host.retryPreview()
+    host.retryPreview()
+    host.reload(replacement)
+    host.status(op: firstOp, state: "expired")
+    host.confirm(plan.commit)
+    #expect(host.phase == .preview && sent == [.status(firstOp), .reread])
+    host.confirm(replacement.commit)
+    #expect(sent.last == .commit(replacement.commit))
+  }
+
+  @Test func delayedPreparationCanResumeOrCancelWithoutSubmittingDeletion() throws {
+    var plan = try Example.read().preview()
+    plan.ready = false
+    var sent: [CutHost.Action] = []
+    let host = CutHost(plan) { sent.append($0) }
+    host.preparationTimedOut(op: firstOp)
+    host.retryPreview()
+    host.status(op: firstOp, state: "preview", ready: true)
+    host.preparationTimedOut(op: firstOp)
+    #expect(host.phase == .preview && host.snapshot?.canConfirm == true)
+    host.cancel()
+    #expect(sent == [.status(firstOp), .cancel(firstOp)])
+    let waiting = CutHost(plan) { sent.append($0) }
+    waiting.preparationTimedOut(op: firstOp)
+    waiting.cancel()
+    waiting.retryPreview()
+    #expect(waiting.phase == .cancelling && sent == [.status(firstOp), .cancel(firstOp), .cancel(firstOp)])
+  }
+
   @Test func waitingAndCancel() throws {
     var plan = try Example.read().preview()
     plan.ready = false
@@ -350,27 +398,42 @@ private struct Example: Decodable {
     }
   }
 
-  private func withCutWindow(_ exercise: (ViewerStore, NSWindow, CutHost) async throws -> Void) async throws {
+  private func readyFlow(_ response: @escaping @MainActor (String, String) throws -> String) throws -> (HubAPI, SegmentCutFlow) {
     let rows = ConversationTranscript(try detail()).rawRows
-    var calls: [String] = []
     let api = HubAPI(base: { URL(string: "http://unused.test")! }, token: { nil }, deviceAction: { op, body, _, _ in
-      calls.append(op)
       let id = body["request"]?.objectValue?["op"]?.stringValue ?? body["op"]?.stringValue ?? ""
-      let reply: [String: Any]
-      switch op {
-      case "audio.cut.preview":
-        reply = ["op": id, "state": "preview", "planMac": "fixture", "ready": true, "copies": [],
+      let state = try await MainActor.run { try response(op, id) }
+      var reply: [String: Any] = ["op": id, "state": state]
+      if op == "audio.cut.preview" {
+        reply = ["op": id, "state": state, "planMac": "fixture", "ready": true, "copies": [],
                  "cut": [2_000_000, 4_000_000], "targets": [["root": Self.rootA, "revision": Self.revisionA,
                   "owner": "mac", "audio": "mapped", "removed": [["line": 2, "span": [2_000_000, 4_000_000]]]]]]
-      case "audio.cut.cancel": reply = ["op": id, "state": "cancelled"]
-      case "audio.cut.commit", "audio.cut.status":
-        reply = ["op": id, "state": "committed", "delivery": [["target": "mac", "role": "recorder",
-                  "phase": op == "audio.cut.commit" ? "pending" : "cleaned"]]]
-      default: throw HubError(status: 400)
+      } else if state == "preview" {
+        reply["ready"] = true
+      } else if state == "committed" {
+        reply["delivery"] = [["target": "mac", "role": "recorder", "phase": op == "audio.cut.commit" ? "pending" : "cleaned"]]
       }
       let data = try JSONSerialization.data(withJSONObject: reply)
       return DeviceResponsePayload(status: 200, body: try JSONDecoder().decode([String: DeviceJSON].self, from: data), bodyData: data)
     }, hubRoute: { .local })
+    let point = CutPoint(root: Self.rootA, revision: Self.revisionA, line: 2)
+    let flow = SegmentCutFlow(api: api, binding: .local, rows: rows, first: point, last: point) { _, _, _ in
+      CutScope(date: "2027-01-15", segment: "s1", start: "2027-01-15T08:00:00Z", members: [Self.rootA])
+    }
+    return (api, flow)
+  }
+
+  private func withCutWindow(_ exercise: (ViewerStore, NSWindow, CutHost) async throws -> Void) async throws {
+    var calls: [String] = []
+    let (api, flow) = try readyFlow { action, _ in
+      calls.append(action)
+      switch action {
+      case "audio.cut.preview": return "preview"
+      case "audio.cut.cancel": return "cancelled"
+      case "audio.cut.commit", "audio.cut.status": return "committed"
+      default: throw HubError(status: 400)
+      }
+    }
     let store = ViewerStore(api: api, device: "mac", controls: nil)
     store.path = [.reviewRecord(Self.rootA)]
     let window = NSWindow(contentViewController: NSHostingController(rootView: WindowContent(store: store)))
@@ -378,10 +441,6 @@ private struct Example: Decodable {
     window.alphaValue = 0
     window.orderBack(nil)
     defer { window.orderOut(nil); window.close() }
-    let point = CutPoint(root: Self.rootA, revision: Self.revisionA, line: 2)
-    let flow = SegmentCutFlow(api: api, binding: .local, rows: rows, first: point, last: point) { _, _, _ in
-      CutScope(date: "2027-01-15", segment: "s1", start: "2027-01-15T08:00:00Z", members: [Self.rootA])
-    }
     store.segmentCutFlow = flow
     for _ in 0..<100 where flow.host == nil || window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(20)) }
     try #require(window.attachedSheet != nil)
@@ -420,6 +479,83 @@ private struct Example: Decodable {
       #expect(host.phase == .closed)
       #expect(store.path == [.reviewRecord(Self.rootA)])
     }
+  }
+
+  @Test(arguments: ["committed", "cancelled", "expired"])
+  func lostCommitKeepsCheckingTheOriginalPreviewUntilDecided(terminal: String) async throws {
+    var calls: [String] = [], ids = Set<String>()
+    let (_, flow) = try readyFlow { action, id in
+      calls.append(action)
+      ids.insert(id)
+      if action == "audio.cut.commit" { throw HubError(networkCode: .timedOut) }
+      return calls.count < 4 ? "preview" : terminal
+    }
+    defer { flow.close() }
+    await flow.start()
+    let host = try #require(flow.host), commit = try #require(host.snapshot?.commit)
+    host.confirm(commit)
+    host.confirm(commit)
+    for _ in 0..<200 where host.phase == .confirming { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(calls == ["audio.cut.preview", "audio.cut.commit", "audio.cut.status", "audio.cut.status"])
+    #expect(ids == [commit.request.op])
+    #expect(host.snapshot == nil)
+    if terminal == "committed" {
+      guard case .receipt(let items) = host.phase else { Issue.record("missing receipt"); return }
+      #expect(items.first?.phase == "cleaned")
+      #expect(flow.replacedRoots == [Self.rootA])
+    } else {
+      #expect(host.phase == .closed)
+      #expect(flow.replacedRoots.isEmpty)
+    }
+  }
+
+  @Test(arguments: ["preview", "committed", "cancelled", "expired"])
+  func lostCancelAfterDismissalOnlyRetriesAnOpenPreview(state: String) async throws {
+    var calls: [String] = [], ids = Set<String>()
+    let (_, flow) = try readyFlow { action, id in
+      calls.append(action)
+      ids.insert(id)
+      switch action {
+      case "audio.cut.preview": return "preview"
+      case "audio.cut.cancel" where calls.count == 2: throw HubError(networkCode: .timedOut)
+      case "audio.cut.status": return state
+      default: return "cancelled"
+      }
+    }
+    await flow.start()
+    let host = try #require(flow.host), op = try #require(host.snapshot?.commit.request.op)
+    host.cancel()
+    flow.close()
+    for _ in 0..<100 where host.phase == .cancelling { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(calls == ["audio.cut.preview", "audio.cut.cancel", "audio.cut.status"] + (state == "preview" ? ["audio.cut.cancel"] : []))
+    #expect(ids == [op])
+    if state == "committed" {
+      guard case .receipt = host.phase else { Issue.record("lost a committed operation"); return }
+      #expect(flow.replacedRoots == [Self.rootA])
+    } else {
+      #expect(host.phase == .closed)
+      #expect(flow.replacedRoots.isEmpty)
+    }
+  }
+
+  @Test(arguments: ["commit", "cancel"])
+  func closingDuringFailedStatusStopsFurtherQueries(action: String) async throws {
+    var calls: [String] = []
+    let (_, flow) = try readyFlow { action, _ in
+      calls.append(action)
+      if action == "audio.cut.preview" { return "preview" }
+      if calls.count <= 3 { throw HubError(networkCode: .timedOut) }
+      return "committed"
+    }
+    await flow.start()
+    let host = try #require(flow.host)
+    if action == "commit" { host.confirm(try #require(host.snapshot?.commit)) }
+    else { host.cancel() }
+    for _ in 0..<100 where calls.count < 3 { try await Task.sleep(for: .milliseconds(20)) }
+    flow.close()
+    try await Task.sleep(for: .milliseconds(2200))
+    #expect(calls == ["audio.cut.preview", "audio.cut." + action, "audio.cut.status"])
+    #expect(flow.replacedRoots.isEmpty)
   }
 
   @Test func previewConfirmTimeoutAndReceipts() async throws {

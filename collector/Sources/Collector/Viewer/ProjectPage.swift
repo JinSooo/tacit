@@ -352,20 +352,33 @@ private struct ProjectContextRow: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       if let closedStatus {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          Text(thread.title).font(.system(size: TextSize.title, weight: .medium)).foregroundStyle(Palette.ink)
-          Spacer()
+        let title = Text(thread.title)
+          .font(.system(size: TextSize.scaled(TextSize.title, readingScale), weight: .medium))
+          .foregroundStyle(Palette.ink)
+        let actions = HStack(alignment: .firstTextBaseline, spacing: 12) {
           Text(closedStatus == .done ? L10n.done : L10n.abandonedTask).foregroundStyle(Palette.muted)
           Button(L10n.undoTaskChange) { updateStatus(.active) }
             .buttonStyle(.accentLink).disabled(changingStatus)
         }
-        .font(.system(size: TextSize.meta))
+        .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
+        ViewThatFits(in: .horizontal) {
+          HStack(alignment: .firstTextBaseline, spacing: 0) {
+            title.fixedSize()
+            Spacer(minLength: 16)
+            actions.fixedSize()
+          }
+          VStack(alignment: .leading, spacing: 8) {
+            title.fixedSize(horizontal: false, vertical: true)
+            actions
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, TimelineReadingLayout.edge).padding(.vertical, 16)
       } else {
         openRow
       }
       if let statusError {
-        ReadingNote(text: statusError, tone: .problem)
+        ReadingNote(readingScale: readingScale, text: statusError, tone: .problem)
           .padding(.horizontal, TimelineReadingLayout.edge)
       }
     }

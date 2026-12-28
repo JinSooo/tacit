@@ -53,6 +53,21 @@ async function registerInspectorTests() {
     }
   });
 
+  test.each([["zh", "22 秒"], ["en", "22 sec"]] as const)("short recordings show seconds even when the minute changes (%s)", async (lang, length) => {
+    const record: HistoryRecord = { id: "walkthrough", kind: "span", source: "android.audio", title: "Garden tour", body: "Show the seed beds.",
+      t_start: "2026-12-13T15:23:50Z", t_end: "2026-12-13T15:24:12Z" };
+    const read = spyOn(api, "record").mockResolvedValue(record);
+    const transcript = spyOn(api, "conversation").mockResolvedValue(null);
+    const view = await render(<RecordInspector id={record.id} lang={lang} deleted={() => {}} />);
+    try {
+      expect(view.container.querySelector(".inspector-meta")?.textContent).toContain(length);
+    } finally {
+      await view.unmount();
+      transcript.mockRestore();
+      read.mockRestore();
+    }
+  });
+
   test("record details resolve extension names and label unknown sources", async () => {
     const record: HistoryRecord = { id: "seed-log", source: "plugin.ext_seed_log", title: "Seed list", body: "Counted ten packets.",
       t_start: "2026-11-30T09:00:00Z" };

@@ -3,7 +3,7 @@ import { updateGeneral } from "../src/general-settings.ts";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { AudioStore } from "../src/audio.ts";
-import { conversationDetail, conversationsIn, groupConversations, groupSummaryLines, localSummaryInput, saveSummary, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks, type Line } from "../src/conversations.ts";
+import { conversationDetail, conversationsIn, groupConversations, groupSummaryLines, localSummaryInput, saveSummary, isNoise, meetsSummaryMinimum, parseTranscript, readableTurns, speakerNamer, summaryChunks } from "../src/conversations.ts";
 import { createBackup, restoreBackup } from "../src/backup.ts";
 import { HubDB } from "../src/db.ts";
 import { readDayEvidence } from "../src/distill/day-evidence.ts";
@@ -1022,14 +1022,6 @@ test("旧重标仍按整秒读取，speaker_id 为 null 时沿用原文的我", 
   expect(conversationDetail(ctx.db, record.id, Date.parse(at("15:00:00"))).turns.map(turn => turn.speaker))
     .toEqual(["我", "对方"]);
 });
-
-class DistillStoreForTest {
-  constructor(readonly db: typeof ctx.db) {}
-  resolve(speakerId: string, name: string) {
-    const p = (this.db.db.prepare("SELECT id,payload FROM pending WHERE kind='voice' AND resolved_at IS NULL").all() as { id: string; payload: string }[]).find(p => JSON.parse(p.payload).speaker_id === speakerId)!;
-    return import("../src/distill/store.ts").then(({ DistillStore }) => new DistillStore(this.db).resolvePending(p.id, "rename", name));
-  }
-}
 
 test("English transcripts retain meaningful short utterances and skip hesitation-only lines", () => {
   const signal = ["I am", "Go on", "Right.", "Sure, let's do it."];

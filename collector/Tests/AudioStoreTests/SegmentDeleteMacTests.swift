@@ -690,3 +690,180 @@ extension SegmentDeleteMacTests {
     }
   }
 }
+
+extension SegmentDeleteMacTests {
+  @Test(arguments: [false, true])
+  func m06ExplicitPurgeWaitsForCutAndSurvivesRestart(commit: Bool) throws {
+    let r = try Recording(), peer = Peer(), plan = try r.prepared()
+    let proof = try r.store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks)
+    let other = try r.plainRecording(after: 30), keep = try r.plainRecording(after: 60)
+    let deadline = r.start.addingTimeInterval(15)
+    func sync(_ store: AudioStore) throws -> (deleted: [String], purgeComplete: Bool) {
+      try store.cleanupForSync(now: Date.distantFuture, retentionDays: 0, purgeBefore: deadline, deleting: [other.id])
+    }
+    let first = try sync(r.reopen())
+    #expect(first.deleted == [other.id])
+    #expect(!first.purgeComplete)
+    #expect(try r.exists("mic-0001.enc"))
+    let store = try r.reopen()
+    let decision: SegmentDecision = try commit ? peer.commit(proof) : .aborted
+    _ = try store.resolveSegmentCut(proof, decision: decision, for: r.meta, barriers: peer.hooks)
+    #expect(try store.readSamples("mic-0001.enc", meta: r.meta).contains { $0 != 0 })
+    let replay = try sync(r.reopen())
+    #expect(replay.purgeComplete)
+    #expect(Set(replay.deleted) == [r.meta.id, other.id])
+    #expect(!FileManager.default.fileExists(atPath: r.disk.directory.path))
+    #expect(try sync(r.reopen()).purgeComplete)
+    #expect(try r.reopen().readSamples("mic-0001.enc", meta: keep).contains { $0 != 0 })
+  }
+
+  enum BrokenJournal: CaseIterable { case missing, corrupt, link }
+
+  @Test(arguments: BrokenJournal.allCases)
+  func m06BrokenJournalKeepsOnlyItsOwnAudioFenced(_ damage: BrokenJournal) throws {
+    let r = try Recording(), peer = Peer()
+    let pieces = try r.cutIntoPieces([0..<38400, 38400..<57600, 57600..<96000], cut: 2400000..<3600000, peer: peer)
+    let bad = try r.plainRecording(after: 60)
+    let disk = try CutDisk(directory: r.store.directory(for: bad), key: r.key)
+    try Data().write(to: disk.fenceURL)
+    switch damage {
+    case .missing: break
+    case .corrupt: try Data("damaged".utf8).write(to: disk.stateURL)
+    case .link: try FileManager.default.createSymbolicLink(at: disk.stateURL, withDestinationURL: r.disk.stateURL)
+    }
+    let store = try r.reopen()
+    #expect(throws: (any Error).self) { try store.readSamples("mic-0001.enc", meta: bad) }
+    let ack = try store.cleanupForSync(now: r.start, retentionDays: 0, purgeBefore: r.start.addingTimeInterval(-1),
+                                       deleting: [bad.id, "cut-" + ULID.make()])
+    #expect(ack.deleted.isEmpty && ack.purgeComplete)
+    let (meta, generation) = try store.playbackRecording(reference: pieces.left.sourceRef, recordID: pieces.left.recordID,
+                                                        start: r.meta.t_start, end: r.start.addingTimeInterval(2.4))
+    #expect(meta.id == r.meta.id && generation == 1)
+    let samples = try store.readSamples("mic-0001.enc", meta: meta)
+    #expect(samples[0..<38400].contains { $0 != 0 })
+    #expect(samples[38400..<57600].allSatisfy { $0 == 0 })
+    let retry = try store.cleanupForSync(now: r.start, retentionDays: 0, purgeBefore: r.start.addingTimeInterval(120))
+    #expect(!retry.purgeComplete)
+    #expect(!retry.deleted.contains(bad.id))
+    #expect(try disk.exists(disk.fenceURL))
+  }
+
+  @Test func m06RecoveryReportsCorruptionAfterResolvingHealthyRecordings() throws {
+    let r = try Recording(), peer = Peer(), plan = try r.prepared()
+    let proof = try r.store.prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks)
+    let bad = try r.plainRecording(after: 60)
+    let disk = try CutDisk(directory: r.store.directory(for: bad), key: r.key)
+    try Data().write(to: disk.fenceURL)
+    let store = try r.reopen()
+    #expect(throws: (any Error).self) {
+      try store.recoverSegmentCuts(decide: { _ in .aborted }, barriers: peer.hooks)
+    }
+    #expect(try r.disk.journal().receipts[proof.opID]?.phase == .aborted)
+    #expect(try r.reopen().readSamples("mic-0001.enc", meta: r.meta).contains { $0 != 0 })
+    #expect(try disk.exists(disk.fenceURL))
+  }
+
+  @Test func staleRelistenWorkIsRetiredEvenWhenDirectorySyncFailsAfterRename() throws {
+    let r = try Recording(), peer = Peer()
+    let line = AudioRelistenIndex.Line(index: 0, file: "mic-0001.enc", clock: "12:00:00",
+                                       startMs: Int64(r.start.timeIntervalSince1970 * 1000),
+                                       firstFrame: 0, endFrame: 38400, language: "zh", speaker: nil)
+    r.meta.relisten = .init(rootID: try #require(r.meta.saved_transcript_id), lines: [line], initiallyCollapsed: [])
+    try r.store.updateMetadata(r.meta)
+    r.store.beginTrackingRelistenRemovals()
+    let proof = try r.store.prepareSegmentCut(r.prepared(), for: r.meta, barriers: peer.hooks)
+    var disk = r.disk
+    disk.checkpoint = { name in
+      if name == "afterRename", try r.store.cutMetadata(r.disk).relisten == nil { throw Failure.interrupt }
+    }
+    #expect(throws: Failure.interrupt) {
+      try r.store.resolve(proof, decision: peer.commit(proof), barriers: peer.hooks, on: disk)
+    }
+    #expect(try r.store.cutMetadata(r.disk).relisten == nil)
+    #expect(r.store.takeRelistenRemovals() == [r.meta.id])
+    #expect(r.store.takeRelistenRemovals().isEmpty)
+    #expect(try r.reopen().recoverSegmentCuts(decide: { _ in .unknown }, barriers: peer.hooks).first?.phase == .acked)
+  }
+
+  @Test func aCleanedRecordingKeepsItsReceiptUntilAcknowledged() throws {
+    let r = try Recording(), peer = Peer()
+    let proof = try r.store.prepareSegmentCut(r.prepared(), for: r.meta, barriers: peer.hooks)
+    peer.failAck = true
+    #expect(throws: Failure.interrupt) {
+      try r.store.resolveSegmentCut(proof, decision: peer.commit(proof), for: r.meta, barriers: peer.hooks)
+    }
+    let waiting = try r.reopen()
+    #expect(try r.disk.journal().progress?.phase == .cleaned)
+    let before = r.start.addingTimeInterval(6)
+    #expect(try waiting.cleanupForSync(now: .distantFuture, retentionDays: 0, purgeBefore: before).purgeComplete)
+    let deadline = before.addingTimeInterval(1)
+    let first = try waiting.cleanupForSync(now: .distantFuture, retentionDays: 1, purgeBefore: deadline, deleting: [r.meta.id])
+    #expect(first.deleted.isEmpty && !first.purgeComplete)
+    #expect(try r.disk.journal().progress?.phase == .cleaned)
+    peer.failAck = false
+    _ = try r.reopen().recoverSegmentCuts(decide: { _ in .unknown }, barriers: peer.hooks)
+    let second = try r.reopen().cleanupForSync(now: .distantFuture, retentionDays: 0, purgeBefore: deadline)
+    #expect(second.deleted == [r.meta.id] && second.purgeComplete)
+    #expect(!FileManager.default.fileExists(atPath: r.disk.directory.path))
+  }
+}
+
+extension SegmentDeleteMacTests {
+  enum AtPurge: CaseIterable { case openAcrossDeadline, openInQuietGap, openWhileReading, closedAfterDeadline }
+
+  @Test(arguments: AtPurge.allCases)
+  func replayedPurgePreservesActiveAndOverlappingAudio(_ state: AtPurge) throws {
+    let r = try Recording(), peer = Peer()
+    let cut = try r.store.prepareSegmentCut(r.prepared(), for: r.meta, barriers: peer.hooks)
+    let cutoff = r.start.addingTimeInterval(10.1)
+    let end = r.start.addingTimeInterval(state == .openInQuietGap || state == .openWhileReading ? 9.5 : 10.25)
+    let start = end.addingTimeInterval(-1)
+    let name = "mic-0001.enc"
+    var active = AudioMetadata(start: start)
+    try r.store.capture([Float](repeating: 0.1, count: 16000), file: name, meta: active, start: start, end: end)
+    active.segments = [.init(file: name, track: .mic, start: start, end: end, dbfs: -20)]
+    func finish() throws {
+      active.t_end = LocalTime.iso(end)
+      try active.closeCapture(at: cutoff.addingTimeInterval(1))
+      try r.store.writeMetadata(active)
+    }
+    if state == .closedAfterDeadline { try finish() } else { try r.store.writeMetadata(active) }
+    func run(_ deadline: Date) throws -> (deleted: [String], purgeComplete: Bool) {
+      try r.reopen().cleanupForSync(now: cutoff.addingTimeInterval(5), retentionDays: 0, purgeBefore: deadline)
+    }
+    let reading = try r.store.disk(for: active)
+    let first = try state == .openWhileReading ? reading.locked { try run(cutoff) } : run(cutoff)
+    #expect(!first.purgeComplete && first.deleted.isEmpty)
+    if state != .closedAfterDeadline { try finish() }
+    _ = try r.reopen().resolveSegmentCut(cut, decision: .aborted, for: r.meta, barriers: peer.hooks)
+    let retry = try run(cutoff)
+    #expect(retry.purgeComplete && retry.deleted == [r.meta.id])
+    #expect(try run(cutoff).deleted.isEmpty)
+    #expect(try r.reopen().readSamples(name, meta: active).contains { $0 != 0 })
+    #expect(try run(cutoff.addingTimeInterval(5)).deleted == [active.id])
+  }
+
+  @Test func preparedProofRequiresDurableDirectoryOnRetry() throws {
+    let r = try Recording(), peer = Peer(), plan = try r.prepared()
+    var disk = r.disk
+    var interrupted = 0
+    disk.checkpoint = { event in
+      if event == "beforeDirectorySync", try r.disk.journal().progress?.phase == .prepared {
+        interrupted += 1
+        throw Failure.interrupt
+      }
+    }
+    for _ in 0..<2 {
+      let store = try r.reopen()
+      #expect(throws: Failure.interrupt) {
+        try store.prepare(plan, for: r.meta, barriers: peer.hooks, on: disk)
+      }
+      #expect(try r.disk.journal().progress?.phase == .prepared)
+    }
+    #expect(interrupted == 2)
+    let proof = try r.reopen().prepareSegmentCut(plan, for: r.meta, barriers: peer.hooks)
+    #expect(proof.phase == .prepared)
+    _ = try r.reopen().resolveSegmentCut(proof, decision: .aborted, for: r.meta, barriers: peer.hooks)
+    #expect(try r.reopen().readSamples("mic-0001.enc", meta: r.meta).contains { $0 != 0 })
+  }
+}

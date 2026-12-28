@@ -8,6 +8,29 @@ type Stored<T> = Resource<T> & { key: string; version: string; epoch: number };
 let readerVisible = true;
 const readerVisibilityChanged = "tacit-reader-visibility";
 
+// Native events can run microtasks between listeners. Notify every reader from
+// one callback so synchronous reads of the same status share a single request.
+const readers = new Set<(event: Event) => void>();
+function notifyReaders(event: Event) {
+  for (const read of readers) read(event);
+}
+
+function watchWindow(read: (event: Event) => void) {
+  if (!readers.size) {
+    window.addEventListener("focus", notifyReaders);
+    document.addEventListener("visibilitychange", notifyReaders);
+    window.addEventListener(readerVisibilityChanged, notifyReaders);
+  }
+  readers.add(read);
+  return () => {
+    readers.delete(read);
+    if (readers.size) return;
+    window.removeEventListener("focus", notifyReaders);
+    document.removeEventListener("visibilitychange", notifyReaders);
+    window.removeEventListener(readerVisibilityChanged, notifyReaders);
+  };
+}
+
 export function setResourceWindowVisible(visible: boolean) {
   if (readerVisible === visible) return;
   readerVisible = visible;
@@ -22,23 +45,30 @@ export function useResource<T>(key: string, load: (signal: AbortSignal) => Promi
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
+    const current = () => !controller.signal.aborted && epoch === cutResourceEpoch();
+    const visible = () => readerVisible && !document.hidden;
     let running = false;
+    let refreshPending = false;
     let delay: number | undefined;
+    let timer: number | undefined;
     async function refresh() {
-      if (running) return;
+      if (running || !current() || (interval && !visible())) return;
       running = true;
+      refreshPending = false;
       try {
         const data = await load(controller.signal);
+        if (!current()) return;
         if (typeof interval === "function") delay = interval(data);
-        if (!controller.signal.aborted && epoch === cutResourceEpoch()) setState({ key, version, epoch, data });
+        setState({ key, version, epoch, data });
       } catch (error) {
-        if (!controller.signal.aborted && epoch === cutResourceEpoch()) setState(previous => ({
+        if (current()) setState(previous => ({
           key, version, epoch, data: previous?.key === key && previous.version === version && previous.epoch === epoch ? previous.data : undefined, error,
         }));
       } finally {
         running = false;
-        if (typeof interval === "function" && !controller.signal.aborted && visible()) {
-          timer = window.setTimeout(refresh, delay ?? interval());
+        if (interval && current() && visible()) {
+          if (refreshPending) void refresh();
+          else if (typeof interval === "function") timer = window.setTimeout(refresh, delay ?? interval());
         }
       }
     }
@@ -46,29 +76,26 @@ export function useResource<T>(key: string, load: (signal: AbortSignal) => Promi
       void refresh();
       return () => controller.abort();
     }
-    let timer: number | undefined;
-    const visible = () => readerVisible && !document.hidden;
-    const focus = () => {
-      if (!visible()) return;
-      if (typeof interval === "function") window.clearTimeout(timer);
-      void refresh();
+    const stopTimer = () => typeof interval === "function" ? window.clearTimeout(timer) : window.clearInterval(timer);
+    const wake = (event?: Event) => {
+      const focus = event?.type === "focus";
+      if (!focus || typeof interval === "function") stopTimer();
+      if (!visible() || !current()) {
+        refreshPending = false;
+        return;
+      }
+      // Only a return to the window requests a follow-up. Slow polls skip
+      // intervening timer ticks instead of starting a continuous read loop.
+      if (running) refreshPending = true;
+      else void refresh();
+      if (!focus && typeof interval === "number") timer = window.setInterval(refresh, interval);
     };
-    const visibility = () => {
-      window.clearInterval(timer);
-      if (!visible()) return;
-      void refresh();
-      if (typeof interval === "number") timer = window.setInterval(refresh, interval);
-    };
-    visibility();
-    document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("focus", focus);
-    window.addEventListener(readerVisibilityChanged, visibility);
+    const unwatch = watchWindow(wake);
+    wake();
     return () => {
       controller.abort();
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("focus", focus);
-      window.removeEventListener(readerVisibilityChanged, visibility);
+      stopTimer();
+      unwatch();
     };
   }, [key, load, interval, enabled, revision, version, epoch]);
   // Going back to a page or changing something reads it again. What is on screen stays until the new answer arrives;

@@ -5,8 +5,8 @@ import { StatusContent } from "../src/status-view.tsx";
 import type { HubStatus } from "../src/status.ts";
 
 test("a missing status token points to the actual local desktop menu in both languages", () => {
-  expect(statusPath("zh")).toBe("设置 → 高级 → 后台服务 → 在浏览器中打开");
-  expect(statusPath("en")).toContain("Advanced → Background service");
+  expect(statusPath("zh")).toBe("设置 → 数据与维护 → 后台服务 → 在浏览器中打开");
+  expect(statusPath("en")).toBe("Settings → Data & Maintenance → Background service → Open in browser");
 });
 
 const generated_at = "2026-11-12T02:03:00Z";

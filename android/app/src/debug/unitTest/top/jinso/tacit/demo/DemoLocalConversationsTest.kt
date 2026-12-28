@@ -272,7 +272,7 @@ class DemoLocalConversationsTest {
         override fun discard(clipId: String): Unit = error("Unexpected discard")
         override fun saveSpeakers(speakers: Collection<JSONObject>): Unit = error("Unexpected speaker write")
         override fun silenceSamples(id: String, ranges: List<IntRange>): Boolean = error("Unexpected PCM edit")
-        override fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult =
+        override fun deleteConversationAudio(conversationId: String, clipIds: Set<String>): DeleteConversationAudioResult =
             error("Unexpected conversation deletion")
     }
 }

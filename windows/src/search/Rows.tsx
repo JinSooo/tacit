@@ -1,15 +1,15 @@
-import { Fragment, useCallback, type Ref } from "react";
+import { Fragment, useCallback, useLayoutEffect, useRef, type Ref } from "react";
 import { CaretDownIcon, CaretRightIcon, LockSimpleIcon } from "@phosphor-icons/react";
 import { searchSnippet } from "./highlight";
 import { DayHeading } from "../ActivityList";
 import { durationText, recordDuration, type OpenRecord } from "../ActivityRecords";
 import { api } from "../api";
-import { recordTitle, sessionOrigin } from "../day/model";
+import { isDesktopWindow, recordTitle, sessionOrigin } from "../day/model";
 import type { Project, TimelineFocus } from "../backendTypes";
 import { formatTime, type Lang } from "../i18n";
 import { activityKey, readLocalTimeline } from "../localTimeline";
 import { useDisclosure } from "../ReaderState";
-import { recordSourceApp, SourceIcon } from "../SourceIcons";
+import { recordSourceApp, SourceIcon, sourceLabel } from "../SourceIcons";
 import { SegmentMenuItems, useSegmentActions } from "../timeline/SegmentActions";
 import { SegmentRecords } from "../timeline/SegmentRecords";
 import { SegmentRow } from "../timeline/SegmentRow";
@@ -23,24 +23,37 @@ export function Highlight({ snippet }: { snippet: NonNullable<SearchRecord["snip
   return snippet.map(({ text, isMatch }, index) => isMatch ? <mark key={index}>{text}</mark> : <Fragment key={index}>{text}</Fragment>);
 }
 
+function searchHeading(record: SearchRecord, lang: Lang) {
+  const origin = record.snippet && sessionOrigin(record, lang);
+  if (origin) return origin;
+  const title = recordTitle(record, lang);
+  if (record.snippet && isDesktopWindow(record.source)) {
+    const line = record.snippet.map(part => part.text).join("");
+    if (line === recordTitle(record, lang, true) || line === title || line === record.title) {
+      return sourceLabel(recordSourceApp(record), lang);
+    }
+  }
+  return title;
+}
+
 export function RecordRow({ record, lang, select, busy, id, excerpt, original, query }: {
   record: SearchRecord; lang: Lang; select: () => void; busy?: boolean; id: string; excerpt?: boolean; original?: boolean; query?: string;
 }) {
   const t = words(lang);
-  const app = recordSourceApp(record);
-  const title = record.snippet && sessionOrigin(record, lang) || recordTitle(record, lang);
-  const start = formatTime(record.t_start, lang), end = formatTime(record.t_end, lang);
-  const duration = recordDuration(record);
-  const address = record.context?.url;
-  const url = address && URL.canParse(address) ? new URL(address) : undefined;
-  const place = url && ["http:", "https:"].includes(url.protocol) ? url.hostname : record.context?.repo ?? record.context?.cwd;
-
+  const start = formatTime(record.t_start, lang);
   if (excerpt && record.snippet) return <button type="button" className="search-record search-excerpt" id={id} data-search-choice
     onClick={select} aria-description={t.openTimeline} aria-busy={busy} data-search-announcement={record.snippet.map(part => part.text).join("")}>
     <time className="search-record-time" dateTime={record.t_start}>{start}</time>
     <span className="search-record-hit"><Highlight snippet={record.snippet} /></span>
   </button>;
 
+  const app = recordSourceApp(record);
+  const title = searchHeading(record, lang);
+  const end = formatTime(record.t_end, lang);
+  const duration = recordDuration(record);
+  const address = !record.snippet && record.context?.url;
+  const url = address && URL.canParse(address) ? new URL(address) : undefined;
+  const place = url && ["http:", "https:"].includes(url.protocol) ? url.hostname : record.context?.repo ?? record.context?.cwd;
   return <button type="button" className="search-record" id={id} data-search-choice data-search-announcement={recordTitle(record, lang, true)} onClick={select}
     aria-description={original ? (lang === "zh" ? "查看原文" : "View original") : t.openTimeline} aria-busy={busy}>
     <span className="search-record-time mono-numbers">
@@ -72,6 +85,12 @@ function Excerpts({ id, scope, records, lang, reveal, opening }: {
   id: string; scope: string; records: SearchRecord[]; lang: Lang; reveal: (record: SearchRecord) => void; opening?: string;
 }) {
   const [all, setAll] = useDisclosure<boolean>("search-excerpts:" + scope + ":" + id, false);
+  const disclosure = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    // Collapsing a tall group can move the selected button behind the sticky header.
+    const button = disclosure.current;
+    if (!all && button?.hasAttribute("data-keyboard-picked")) button.scrollIntoView({ block: "nearest" });
+  }, [all]);
   const count = records.length - previewCount;
   const label = lang === "zh"
     ? all ? "收起" : `另有 ${count} 条匹配`
@@ -84,7 +103,7 @@ function Excerpts({ id, scope, records, lang, reveal, opening }: {
   </li>;
   return <>
     {(all ? records : records.slice(0, previewCount)).map(excerpt)}
-    {count > 0 && <li><button type="button" id={"search-disclosure-" + id} className="search-disclosure"
+    {count > 0 && <li><button ref={disclosure} type="button" id={"search-disclosure-" + id} className="search-disclosure"
       data-search-resume={all ? undefined : excerptId(records[previewCount - 1])}
       data-search-choice data-search-announcement={label} aria-expanded={all} onClick={() => setAll(!all)}>
       <Caret aria-hidden size={13} />{label}
@@ -151,6 +170,7 @@ export function ResultDay({ date, group, query, scope, lang, projects, expanded,
             toggle={() => setExpanded(selected ? undefined : key)}
             >
             {selected && <SegmentRecords item={item} day={date} date={item.canonicalDate} lang={lang} changed={refresh}
+              renderText={text => highlight(text, query)}
               openRecord={openRecord} story={story} extra={<button type="button" className="link" onClick={() => open({
                 day: date, canonicalDay: item.canonicalDate, segment: item.id, segmentStart: item.t_start,
               })}>{t.openTimeline}</button>} />}

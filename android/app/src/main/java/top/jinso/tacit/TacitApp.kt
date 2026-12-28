@@ -1,36 +1,79 @@
 package top.jinso.tacit
 
 import android.app.Application
-import top.jinso.tacit.i18n.AppLocale
+import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import top.jinso.tacit.sync.SyncCoordinator
-import top.jinso.tacit.sync.SyncWorker
+import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.audio.AudioRuntime
+import top.jinso.tacit.audio.CaptureStateObserver
+import top.jinso.tacit.audio.EncryptedAudioStore
+import top.jinso.tacit.audio.SegmentDeleteAudio
 import top.jinso.tacit.backup.PhoneBackupWorker
 import top.jinso.tacit.data.Preferences
 import top.jinso.tacit.data.RecentOperationRecorder
 import top.jinso.tacit.data.Vault
-import top.jinso.tacit.audio.AudioRuntime
-import top.jinso.tacit.audio.AudioController
-import top.jinso.tacit.audio.CaptureStateObserver
+import top.jinso.tacit.data.liveDestination
+import top.jinso.tacit.i18n.AppLocale
+import top.jinso.tacit.sync.RelayJournal
+import top.jinso.tacit.sync.SyncCoordinator
+import top.jinso.tacit.sync.SyncWorker
+
+internal class PhoneLibrary(val vault: Vault, val segments: SegmentDeleteAudio)
+
+/** Recover cached withdrawals and finish local commits before publishing either reader.
+ * A decision that still belongs to the computer keeps its original fence. */
+internal fun openPhoneLibrary(
+    context: Context, prefs: Preferences, store: EncryptedAudioStore, lock: Any,
+    onTranscriptInvalidated: (String) -> Unit = {}, onSendableChange: () -> Unit = {},
+    onBackupDeletion: () -> Unit = {},
+): PhoneLibrary {
+    val vault = Vault(context, prefs, onTranscriptInvalidated, onSendableChange, onBackupDeletion)
+    try {
+        vault.resumeBackupDeletions()
+        val connection = vault.syncConnection()
+        if (connection?.has("relayJournal") == true) {
+            connection.liveDestination()?.let { destination ->
+                RelayJournal(connection, { vault.saveSyncConnection(connection) }).recoverAudioHolds(vault, destination)
+            }
+        }
+        val segments = SegmentDeleteAudio(store, vault, lock)
+        segments.recover { null }
+        return PhoneLibrary(vault, segments)
+    } catch (failure: Throwable) {
+        vault.close()
+        throw failure
+    }
+}
 
 class TacitApp : Application() {
     lateinit var prefs: Preferences; private set
-    @Volatile private var opened: Vault? = null
-    internal val captureState by lazy { CaptureStateObserver(this, { opened }, ::onSendableChange) }
+    @Volatile private var opened: PhoneLibrary? = null
+    internal val captureState by lazy { CaptureStateObserver(this, { opened?.vault }, ::onSendableChange) }
     internal val recentOperations by lazy {
         RecentOperationRecorder(
-            destination = { opened?.operationDestination() },
+            destination = { opened?.vault?.operationDestination() },
             write = { event, pairing, gap -> vault.writeRecentOperation(event, pairing, gap) },
             read = { at, gap -> vault.recentOperationSnapshot(at, gap) },
         )
     }
     internal val sync by lazy { SyncCoordinator(this) }
     internal val updates by lazy { top.jinso.tacit.data.UpdateCheck(this, BuildConfig.VERSION_NAME) }
-    val vault: Vault get() = synchronized(this) {
-        opened ?: Vault(this, prefs, AudioRuntime::invalidateTranscript, ::onSendableChange).also {
-            it.onBackupDeletion = { PhoneBackupWorker.afterDeletion(this) }
-            opened = it
+    val vault: Vault get() = library.vault
+
+    // Audio initialization already owns this lock. A separate app lock would let
+    // a competing first reader wait for audio while audio waits for the library.
+    internal val library: PhoneLibrary get() {
+        opened?.let { return it }
+        val audio = AudioRuntime.get(this)
+        return synchronized(audio.lock) {
+            opened ?: openPhoneLibrary(this, prefs, audio.store, audio.lock,
+                AudioRuntime::invalidateTranscript, ::onSendableChange,
+                onBackupDeletion = { PhoneBackupWorker.afterDeletion(this) }).also {
+                opened = it
+                // KEEP also repairs an interrupted first backup without rescheduling an existing job.
+                runCatching { if (it.vault.hasBackupProfile()) PhoneBackupWorker.schedule(this) }
+            }
         }
     }
 
@@ -50,8 +93,6 @@ class TacitApp : Application() {
         AppLocale.initialize(this)
         prefs = Preferences(this)
         top.jinso.tacit.audio.CallTrial.initialize(this)
-        // Unknown decisions keep their durable fences. Local commits must finish before other readers start.
-        AudioRuntime.get(this).segmentDelete.recover { null }
         prefs.dropRemovedSettings()
         top.jinso.tacit.sources.Sources.retireRemovedCollectors(this)
         // Before maintenance or models: the one-time move to phone-owned retention and "me". Every audio query,

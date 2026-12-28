@@ -688,7 +688,7 @@ struct RecordRow: View {
             .lineLimit(2).fixedSize(horizontal: false, vertical: true)
         }
         HStack(spacing: 8) {
-          let heading = snippet == nil ? title : RecordText.origin(record) ?? title
+          let heading = RecordText.searchHeading(record, title: title, snippet: snippet)
           Text(SearchText.attributed(SearchSnippet.highlight(heading, query: highlight))).lineLimit(1)
             .font(.system(size: TextSize.scaled(snippet == nil ? TextSize.reading : TextSize.meta, readingScale), weight: .medium))
             .foregroundStyle(snippet == nil ? Palette.ink : Palette.muted)

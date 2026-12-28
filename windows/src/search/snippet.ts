@@ -1,6 +1,6 @@
 import { splitSession } from "../../../packages/record/session-dialogue";
 import { searchHitRange } from "../../../packages/record/search-snippet";
-import { searchSnippet } from "./highlight";
+import { graphemes, searchSnippet } from "./highlight";
 import type { RecordSummary } from "../backendTypes";
 import { appendTurn, audioSource, sessionSource, type SpokenTurn } from "./askText";
 
@@ -62,9 +62,13 @@ export function withoutSpeakerMarkers(raw: string, source: string, clippedStart 
 }
 
 export function browsingSnippet(text: string) {
-  const graphemes = [...new Intl.Segmenter().segment(flatten(text))];
-  if (!graphemes.length) return;
-  return [{ text: graphemes.slice(0, 120).map(item => item.segment).join("") + (graphemes.length > 120 ? "…" : ""), isMatch: false }];
+  const body = flatten(text);
+  if (!body) return;
+  let count = 0;
+  for (const { index } of graphemes(body)) {
+    if (++count > 120) return [{ text: body.slice(0, index) + "…", isMatch: false }];
+  }
+  return [{ text: body, isMatch: false }];
 }
 
 export function recordSnippet(record: SearchHit, query: string) {
@@ -83,9 +87,8 @@ export function recordSnippet(record: SearchHit, query: string) {
     return hit && searchSnippet(lineAt(record.body, hit.start), query);
   }
   const raw = record.body ?? (remote ? remote.before + remote.match + remote.after : "");
-  const body = withoutSpeakerMarkers(raw, source, !record.body && remote?.before.startsWith("…"), !record.body && remote?.after.endsWith("…"));
-  const turns = record.body === undefined ? [] : spokenTurns(raw, source);
-  if (query && turns.length) {
+  const turns = query && record.body !== undefined ? spokenTurns(raw, source) : [];
+  if (turns.length) {
     const fold = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
     const phrase = fold(flatten(query));
     const first = turns.find(turn => fold(turn).includes(phrase));
@@ -98,6 +101,8 @@ export function recordSnippet(record: SearchHit, query: string) {
     if (searchSnippet(raw, query)) return browsingSnippet(turns.find(turn => turn.length >= 10) ?? turns[0]);
     return;
   }
-  return searchSnippet(body, query) ?? (!query || record.context?.chat || raw !== body && searchSnippet(raw, query)
+  const body = withoutSpeakerMarkers(raw, source, !record.body && remote?.before.startsWith("…"), !record.body && remote?.after.endsWith("…"));
+  if (!query) return browsingSnippet(body);
+  return searchSnippet(body, query) ?? (record.context?.chat || raw !== body && searchSnippet(raw, query)
     ? browsingSnippet(body) : undefined);
 }

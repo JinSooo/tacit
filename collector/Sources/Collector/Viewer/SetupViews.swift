@@ -236,7 +236,7 @@ private struct SummaryScheduleLink: View {
   @State private var usage: ModelUsageSummary?
 
   var body: some View {
-    SettingsLinkRow(title: L10n.Settings.scheduleAndUsage, value: usage?.todayDescription) {
+    SettingsLinkRow(title: L10n.Settings.scheduleAndUsage, icon: "clock", value: usage?.todayDescription) {
       store.path.append(.settings(.schedule))
     }
     .task(id: store.path.count) {
@@ -261,7 +261,7 @@ struct SummaryModelRow: View {
       if let info {
         SummaryModelOverview(info: info, health: health, remote: store.isRemoteBackend, root: (store.controls as? AppDelegate)?.config.dataDir) { store.path.append(.settings($0)) }
       } else {
-        SettingsLinkRow(title: L10n.Settings.summaryModelRow) { store.path.append(.settings(.models)) }
+        SettingsLinkRow(title: L10n.Settings.summaryModelRow, icon: "sparkle") { store.path.append(.settings(.models)) }
       }
     }
     .task(id: store.path.count) {
@@ -330,7 +330,8 @@ struct SummaryModelOverview: View {
       }
       .padding(-SettingsRowHighlight.formInset)
       Button { Motion.animate { expanded.toggle() } } label: {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
+          SettingsGlyph(name: "sliders-horizontal")
           Text(L10n.text(zh: "按任务设置模型", en: "Models by task")).foregroundStyle(Palette.ink)
           Spacer()
           Text(L10n.count(services.count, one: "%@ task", other: "%@ tasks", zh: "%@ 项任务"))
@@ -349,7 +350,7 @@ struct SummaryModelOverview: View {
         }
       }
     } else {
-      SettingsLinkRow(title: L10n.text(zh: "选择 AI 模型", en: "Choose an AI model"), message: problem) { open(.changeModel) }
+      SettingsLinkRow(title: L10n.text(zh: "选择 AI 模型", en: "Choose an AI model"), icon: "sparkle", message: problem) { open(.changeModel) }
       Note(L10n.text(zh: "不设置也可以记录、搜索和查看原文。", en: "Recording, search, and original records work without a model."))
     }
   }
@@ -563,7 +564,7 @@ struct AgentConnectionInstructions: View {
       Picker(L10n.Settings.agentInstructions, selection: $separate) {
         Text("MCP JSON").tag(false)
         Text(L10n.text(zh: "命令和参数", en: "Command and arguments")).tag(true)
-      }.pickerStyle(.segmented).labelsHidden()
+      }.viewerSegments().labelsHidden()
       if separate {
         VStack(alignment: .leading, spacing: 10) {
           commandRow(L10n.Settings.agentCommand, config.command)
@@ -756,7 +757,7 @@ struct SetupChecklist: View {
           .onMomentViewportChange { inViewport = $0; noteSeen(inViewport: $0) }
           if (phase == .checklist && !waiting && (expanded || (hadUnfinished && remembered.isEmpty))) || phase == .checking {
             // 没指定样式的按钮在 macOS 26 上是主题色玻璃，旧系统上补成同样的主题色浅底。
-            VStack(alignment: .leading, spacing: 0) { steps }.preGlassButtonStyle(SoftAccentButtonStyle()).transition(.reveal)
+            VStack(alignment: .leading, spacing: 0) { steps }.preGlassButtonStyle(SoftAccentButtonStyle()).transition(.unfold)
           }
         }
         .transition(.notice)
@@ -1023,11 +1024,13 @@ private struct SetupStepCheck: View {
   @State private var inViewport = false
   @State private var fill = 0.0
   @State private var stroke = 0.0
+  @State private var settled = false
 
   init(done: Bool) {
     self.done = done
     _fill = State(initialValue: done ? 1 : 0)
     _stroke = State(initialValue: done ? 1 : 0)
+    _settled = State(initialValue: done)
   }
 
   var body: some View {
@@ -1049,6 +1052,7 @@ private struct SetupStepCheck: View {
       }
       .compositingGroup()
       .opacity(shownFill)
+      .scaleEffect(reduced || settled ? 1 : 0.67)
     }
     .frame(width: 14, height: 14)
     .accessibilityHidden(true)
@@ -1058,6 +1062,7 @@ private struct SetupStepCheck: View {
         && !reduced
       Motion.animate(animate ? Motion.setupCheckFill : nil) { fill = new ? 1 : 0 }
       Motion.animate(animate ? Motion.setupCheckStroke : nil) { stroke = new ? 1 : 0 }
+      Motion.animate(animate ? Motion.confirmation : nil) { settled = new }
     }
   }
 }

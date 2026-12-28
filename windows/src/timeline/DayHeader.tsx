@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { CaretLeftIcon, CaretRightIcon, DevicesIcon, DotsThreeIcon, XIcon, type Icon } from "@phosphor-icons/react";
 import { formatReadingDate, localDay, shiftDay } from "../dates";
 import type { Lang } from "../i18n";
@@ -14,6 +14,7 @@ export function DayHeader({ stats, ...choice }: DayChoice & { stats?: ReactNode 
   const [previous, setPrevious] = useState({ day, forward: true });
   if (previous.day !== day) setPrevious({ day, forward: day > previous.day });
   const title = useRef<HTMLDivElement>(null);
+  const label = useId();
   const [past, setPast] = useState(false);
   useEffect(() => {
     const root = title.current?.closest(".reader-layer");
@@ -32,16 +33,20 @@ export function DayHeader({ stats, ...choice }: DayChoice & { stats?: ReactNode 
   </> : new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", year: olderYear ? "numeric" : undefined }).format(date);
   return <div className="day-line">
     <div className="date-area" ref={title}>
-      <h1><DateButton {...choice} className="date-button">
-        <span className="date-roll">
+      <h1><DateButton {...choice} className="date-button" labelledBy={`${label}-date ${label}-weekday`}>
+        <span id={`${label}-date`} className="date-roll">
           <span key={day} className={previous.forward ? "date-number forward" : "date-number backward"}>{stamp}</span>
+        </span>{" "}
+        <span className="weekday" id={`${label}-weekday`}>{weekday}
+          {!olderYear && <span className="visually-hidden"> {date.getFullYear()}{lang === "zh" && "年"}</span>}
         </span>
-        <span className="weekday">{weekday}</span>
       </DateButton></h1>
     </div>
     {stats}
     {past && <ToolbarItems place="leading">
-      <DateButton {...choice} className="toolbar-date mono-numbers" caret={10}><span>{formatReadingDate(date, lang)} {weekday}</span></DateButton>
+      <DateButton {...choice} className="toolbar-date mono-numbers" caret={10}>
+        <span>{formatReadingDate(date, lang)}<span className="toolbar-weekday"> {weekday}</span></span>
+      </DateButton>
     </ToolbarItems>}
   </div>;
 }
@@ -54,7 +59,7 @@ export function FilterMenu<T extends string>({ icon: Icon = DevicesIcon, title, 
   if (options.length < 2 && value === undefined) return null;
   return <div className="toolbar-filter" data-active={value !== undefined}>
     <MenuButton label={title} title={value === undefined ? title : t.only(name(value))} align="start" className="toolbar-filter-button"
-      icon={<><Icon size={18} aria-hidden />{value !== undefined && <span>{name(value)}</span>}</>}>
+      value={value !== undefined ? name(value) : undefined} icon={<Icon size={18} aria-hidden />}>
       <MenuItem checked={value === undefined} onSelect={() => change(undefined)}>{all}</MenuItem>
       {options.map(option => <MenuItem key={option} checked={option === value} onSelect={() => change(option)}>{name(option)}</MenuItem>)}
     </MenuButton>

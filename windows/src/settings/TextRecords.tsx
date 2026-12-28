@@ -1,3 +1,4 @@
+import { ArticleIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import { api, native } from "../api";
 import { settingsWords } from "../words";
@@ -51,7 +52,7 @@ export function TextRecords() {
   });
 
   return <>
-    <Row title={l("文字记录", "Text records")}>
+    <Row icon={<ArticleIcon size={19} />} title={l("文字记录", "Text records")}>
       {busy ? <span role="status" aria-label={busy === "export" ? l("正在导出…", "Exporting…") : l("正在导入…", "Importing…")}><i className="spinner" aria-hidden /></span> : <>
         <button type="button" className="button" disabled={!native} onClick={() => void read()}>{l("导入…", "Import…")}</button>
         <button type="button" className="button" disabled={!native} onClick={() => void save()}>{l("导出…", "Export…")}</button>

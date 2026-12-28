@@ -1,6 +1,6 @@
 import { isAgentSessionRecord } from "../record-sources.ts";
 import { chatApp, chatKey, recordChat } from "../chat.ts";
-import { chatAliases } from "../chat-aliases.ts";
+import type { ChatAliases } from "../chat-aliases.ts";
 import { basename } from "node:path";
 import { ulid, type RecordV1 } from "../../../packages/record/index.ts";
 import { DistillStore, type Project, type ProjectKeys } from "./store.ts";
@@ -97,14 +97,15 @@ export class DistillRules {
       return record && version && version.sensitivity !== "private" ? [record] : [];
     });
   }
-  hasIgnoredProjectKey(frame: Frame, ignored: ProjectKeys): boolean {
+  hasIgnoredProjectKey(frame: Frame, ignored: ProjectKeys, aliases: ChatAliases | null): boolean {
     if (frame.key.startsWith("repo:") && ignoredRepo(frame.key.slice(5), ignored.repos)) return true;
     if (frame.key.startsWith("chat:") && ignoredChat(frame.key.slice(5), ignored.chats)) return true;
     if (frame.key.startsWith("host:") && ignoredHost(frame.key.slice(5), ignored.hosts)) return true;
-    const aliases = chatAliases(this.store.hub, "distill");
-    return this.publicRecords(frame).some(record => {
+    // 一个片段里的排除、原文和修正共用读事务。读完就释放，别在事务里探测 Git 仓库。
+    const records = this.store.hub.db.transaction(() => this.publicRecords(frame))();
+    return records.some(record => {
       const path = recordRepo(record), context = record.context;
-      const read = recordChat(record), name = read && aliases.name(chatApp(record), read);
+      const read = aliases && recordChat(record), name = read && aliases.name(chatApp(record), read);
       const chat = name && `${chatApp(record)}:${name}`;
       const host = context?.url ? URL.parse(context.url)?.hostname : undefined;
       return (!!path && ignoredRepo(path, ignored.repos)) || ignoredChat(chat, ignored.chats)
@@ -118,9 +119,9 @@ export class DistillRules {
  * 2026-11-12 实测："修复 record-anything 页面配色与状态文案"在 Codex 桌面版里做，片段不是 repo:，一直没挂项目。
  * 名字太短（少于 4 个字符）的不按名字找，避免误配。
  */
-export function projectByName(store: DistillStore, text: string, ignored = store.ignoredProjectKeys()): Project | null {
+export function projectByName(projects: readonly Project[], text: string, ignored: ProjectKeys): Project | null {
   const lower = text.toLowerCase();
-  const hits = store.projects().filter(p => p.name.trim().length >= 4 && lower.includes(p.name.trim().toLowerCase())
+  const hits = projects.filter(p => p.name.trim().length >= 4 && lower.includes(p.name.trim().toLowerCase())
     && !p.keys.repos.some(repo => ignored.repos.some(key => repositoryPathKey(key) === repositoryPathKey(repo)))
     && !p.keys.chats.some(chat => ignoredChat(chat, ignored.chats))
     && !p.keys.hosts.some(host => ignoredHost(host, ignored.hosts)));

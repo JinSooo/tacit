@@ -16,6 +16,20 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 
 class UiFormatTest {
+    @Test fun aBackupReviewUsesTheExclusiveBoundaryAndKeepsClockSuffixesTogether() {
+        val zone = ZoneId.of("Asia/Shanghai")
+        fun time(wall: String) = LocalDateTime.parse("2026-12-12T$wall").atZone(zone).toInstant().toEpochMilli()
+        fun window(lang: AppLang, start: String, duration: Long) =
+            UiFormat(TestStrings(lang), lang, false, zone).backupWindow(time(start) until time(start) + duration, time(start))
+        assertEquals("Dec\u00a012, 10:00–10:02\u00a0AM", window(AppLang.EN, "10:00", 120_000L))
+        assertEquals("Dec\u00a012, 11:59\u00a0AM–12:01\u00a0PM", window(AppLang.EN, "11:59", 120_000L))
+        assertEquals("Dec\u00a012, 11:59\u00a0PM – Dec\u00a013, 12:00\u00a0AM", window(AppLang.EN, "23:59", 60_000L))
+        assertEquals("12\u00a0月\u00a012\u00a0日 10:00–10:02", window(AppLang.ZH, "10:00", 120_000L))
+        assertEquals("12\u00a0月\u00a012\u00a0日 10:02:14–10:02:22", window(AppLang.ZH, "10:02:14", 8_000L))
+        assertEquals("12\u00a0月\u00a012\u00a0日 10:01:58–10:02:04", window(AppLang.ZH, "10:01:58", 6_000L))
+        assertEquals("Dec\u00a012, 11:59:58\u00a0AM–12:00:04\u00a0PM", window(AppLang.EN, "11:59:58", 6_000L))
+    }
+
     @Test fun chatClocksMoveAboveTheMessageOnlyWhenSpaceIsTight() {
         fun phone(width: Int, scale: Float, lang: AppLang = AppLang.ZH) =
             UiFormat(TestStrings(lang), lang, false, fontScale = scale, screenWidthDp = width)
@@ -45,6 +59,10 @@ class UiFormatTest {
         assertEquals("12:45", UiFormat(strings, AppLang.EN, use24Hour = true).clock(time))
         assertEquals("Nov 25, 12:45 PM", format.dateAndClock(time))
         assertEquals("Less than a minute", format.durationLabel(10_000))
+        assertEquals("22 秒", chinese.recordingDuration(22_000))
+        assertEquals("22 sec", format.recordingDuration(22_000))
+        assertEquals("1 min", format.recordingDuration(59_700))
+        assertEquals(null, format.recordingDuration(0))
         assertEquals("9 hr 27 min", format.durationLabel(567 * 60_000L))
         assertEquals("Phone recording", format.sourceName("android.audio"))
         assertEquals("1 day", format.retentionLabel(1))

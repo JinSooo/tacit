@@ -34,6 +34,15 @@ export async function render(node: ReactNode): Promise<Rendered> {
 /** Lets pending promises and effects settle. */
 export const settle = (ms = 0) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
 
+/** Wait for a cold page import without relying on a fixed delay or a previous test warming it. */
+export async function waitForPage(container: ParentNode, selector: string) {
+  const until = performance.now() + 2_000;
+  while (!container.querySelector(selector)) {
+    if (performance.now() >= until) throw new Error(`Page did not open: ${selector}`);
+    await settle(5);
+  }
+}
+
 export const click = (element: Element | null | undefined) => {
   if (!element) throw new Error("Element to click was not found");
   return act(async () => { element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true })); });

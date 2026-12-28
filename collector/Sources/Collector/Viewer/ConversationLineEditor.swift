@@ -102,7 +102,8 @@ struct ConversationInlineLineEditor: View {
         .disabled(edit.busy)
         .onSubmit { if edit.canSave { save() } }
       if let error = edit.error {
-        Text(error).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention).lineLimit(1)
+        Text(error).font(.system(size: TextSize.meta)).foregroundStyle(Palette.attention)
+          .lineLimit(2).fixedSize(horizontal: false, vertical: true).help(error)
       }
       HStack(spacing: 8) {
         Spacer()

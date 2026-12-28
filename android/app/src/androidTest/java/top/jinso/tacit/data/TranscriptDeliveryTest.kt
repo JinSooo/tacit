@@ -12,6 +12,10 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import top.jinso.tacit.audio.AudioLedger
+import top.jinso.tacit.audio.EncryptedAudioStore
+import top.jinso.tacit.audio.SAMPLE_RATE
+import top.jinso.tacit.audio.audioPublication
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.core.LINE_CORRECTION_CONFLICT
@@ -361,6 +365,137 @@ class TranscriptDeliveryTest {
         assertEquals(setOf(old), guardedUploadIds(retry))
     }
 
+    @Test fun deletingOnlyTheSilentEndOfAPublicationAlsoWithdrawsItsSpeakerSample() = isolated {
+        val store = EncryptedAudioStore(context)
+        val start = 1_700_000_000_000L
+        val original = ShortArray(30 * SAMPLE_RATE).apply { fill(1234, SAMPLE_RATE, 5 * SAMPLE_RATE) }
+        val id = store.add(original, start, captureRun = "run")
+        val scene = "demo"
+        store.addConversation(JSONObject().put("id", scene).put("labels", JSONObject().put("v", 1)))
+        val line = JSONObject().put("speaker", "v").put("start", SAMPLE_RATE).put("length", 4 * SAMPLE_RATE)
+            .put("text", "纸船在漂流")
+        val clip = store.clip(id)!!.put("conversation", scene).put("analyzed", true)
+            .put("utterances", JSONArray().put(line))
+        val publication = audioPublication(clip, listOf(line), java.time.ZoneOffset.UTC) { "对方" }!!
+        val record = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", publication.body, publication.start,
+            publication.end, sourceRef = "audio:$id", method = "asr")))
+        AudioLedger(store).persistTranscript(clip, record)
+        line.remove("text")
+        line.put("record", record).put("done", true)
+        store.save(clip)
+        assertEquals(start + 5_000, store.transcript(record)!!.getLong("end"))
+        assertEquals(start + 30_000, publication.end)
+        fun remove(from: Long) = vault.deleteRecordings(from, from + 900_000) { selected, matchRef ->
+            assertTrue(EncryptedAudioStore(context).deleteBetween(from, from + 900_000, selected, matchRef))
+        }
+        assertTrue(remove(start + 30_000).isEmpty())
+        assertEquals(64_000, EncryptedAudioStore(context).pcm(id).count { it != 0f })
+        assertEquals(setOf(record), remove(start + 20_000))
+        assertTrue(remove(start + 20_000).isEmpty())
+        val reopened = EncryptedAudioStore(context)
+        assertFalse(reopened.hasStoredPcm(id))
+        assertNull(reopened.transcript(record))
+        assertNull(reopened.clip(id))
+        assertNull(vault.get(record))
+    }
+
+    // Crash between the history commit and savePublication. Only the source reference connects the two stores.
+    @Test fun deletingDuringPublicationAlsoErasesThePreparedDraftAndSamplesAfterRestart() = isolated {
+        val start = 1_700_000_000_000L
+        val from = start + 20_000
+        val store = EncryptedAudioStore(context)
+        val scene = "cardboard"
+        store.addConversation(JSONObject().put("id", scene).put("labels", JSONObject().put("v", 1)))
+        fun capture(at: Long): JSONObject {
+            val pcm = ShortArray(30 * SAMPLE_RATE).apply { fill(1234, SAMPLE_RATE, 5 * SAMPLE_RATE) }
+            val id = store.add(pcm, at, captureRun = "run")
+            val line = JSONObject().put("speaker", "v").put("start", SAMPLE_RATE).put("length", 4 * SAMPLE_RATE)
+                .put("text", "纸盒里的沙漏")
+            val clip = store.clip(id)!!.put("conversation", scene).put("analyzed", true)
+                .put("utterances", JSONArray().put(line)).put("textPrepared", true)
+            store.saveClip(clip)
+            return clip
+        }
+        val earlier = capture(start - 45_000).getString("id")
+        val clip = capture(start)
+        val id = clip.getString("id")
+        val line = clip.getJSONArray("utterances").getJSONObject(0)
+        val publication = audioPublication(clip, listOf(line), java.time.ZoneOffset.UTC) { "对方" }!!
+        val record = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", publication.body, start,
+            publication.end, sourceRef = "audio:$id", method = "asr")))
+        assertEquals(start + 30_000, publication.end)
+        assertNull(EncryptedAudioStore(context).transcript(record))
+        repeat(2) {
+            val withdrawn = vault.deleteRecordings(from, from + 900_000) { selected, matchRef ->
+                assertTrue(EncryptedAudioStore(context).deleteBetween(from, from + 900_000, selected, matchRef))
+            }
+            assertEquals(if (it == 0) setOf(record) else emptySet<String>(), withdrawn)
+            val reopened = EncryptedAudioStore(context)
+            assertNull(vault.get(record))
+            assertEquals(64_000, reopened.pcm(earlier).count { sample -> sample != 0f })
+            assertFalse(reopened.hasStoredPcm(id))
+            assertNull(reopened.clip(id))
+        }
+    }
+
+    @Test fun deletingAnAcceptedDraftBeforeRepublishingUsesOnlyItsLocalSource() = isolated {
+        pair(a)
+        val store = EncryptedAudioStore(context)
+        val at = 1_700_000_000_000L
+        val scene = "lanterns"
+        store.addConversation(JSONObject().put("id", scene).put("labels", JSONObject().put("v", 1)))
+        fun prepared(text: String): Pair<String, String> {
+            val id = store.add(ShortArray(SAMPLE_RATE) { 73 }, at, captureRun = "run")
+            val row = JSONObject().put("start", 0).put("length", SAMPLE_RATE).put("speaker", "v").put("text", text)
+            val clip = store.clip(id)!!.put("conversation", scene).put("analyzed", true)
+                .put("utterances", JSONArray().put(row)).put("textPrepared", true)
+            store.saveClip(clip)
+            val publication = audioPublication(clip, listOf(row), java.time.ZoneOffset.UTC) { "对方" }!!
+            val record = checkNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", publication.body, at,
+                publication.end, sourceRef = "audio:$id", method = "asr")))
+            // Stop at the crash boundary before the index can persist the record ID or a transcript.
+            return record to id
+        }
+        val detail = prepared("蓝色纸灯")
+        val synced = prepared("紫色纸灯")
+        val queued = prepared("绿色纸灯")
+        val other = prepared("橙色纸灯")
+        prefs.setEnabled(Sources.AUDIO, false)
+        reopen()
+        val restarted = EncryptedAudioStore(context)
+        assertTrue(restarted.transcripts().isEmpty())
+        assertTrue(restarted.clips().all { it.getBoolean("textPrepared") &&
+            !it.getJSONArray("utterances").getJSONObject(0).has("record") })
+        assertTrue(restarted.indexText().contains("蓝色纸灯"))
+        restarted.deleteRecord(vault.localAudioDeletion(detail.first), vault::audioSourceRef)
+        assertEquals(1, vault.delete(detail.first))
+        val changes = listOf(RecordChange.Delete(synced.first, Sources.AUDIO, null))
+        val request = vault.audioDeletionsFor(changes).single()
+        assertEquals(request, vault.audioDeletionsFor(listOf(RecordChange.Delete(synced.first, null, null))).single())
+        assertTrue(vault.audioDeletionsFor(listOf(RecordChange.Delete(Ids.next(), null, request.sourceRef))).isEmpty())
+        restarted.deleteRecord(request, vault::audioSourceRef)
+        vault.applyChanges(a, changes)
+        vault.deleteLocalActivityRecords(setOf(queued.first))
+        reopen()
+        val pending = vault.pendingActivityAudio().single()
+        val ids = setOf(pending.id)
+        val retry = EncryptedAudioStore(context)
+        retry.deleteRecords(ids) { vault.audioSourceRef(it) == pending.sourceRef }
+        vault.finishActivityAudioDeletion(ids)
+        reopen()
+        val done = EncryptedAudioStore(context)
+        assertEquals(listOf(other.second), done.clips().map { it.getString("id") })
+        assertTrue(done.indexText().contains("橙色纸灯"))
+        assertArrayEquals(FloatArray(SAMPLE_RATE) { 73 / 32768f }, done.pcm(other.second), 0f)
+        assertNotNull(vault.get(other.first))
+        for ((record, clip) in listOf(detail, synced, queued)) {
+            assertTrue(vault.isRecordDeleted(record))
+            assertFalse(done.hasStoredPcm(clip))
+            assertNull(done.clip(clip))
+        }
+        assertTrue(vault.pendingActivityAudio().isEmpty())
+    }
+
     @Test fun deletingAPeriodRemovesItsTranscriptsEditsAndSummariesHereAndOnTheHub() = isolated {
         fun at(label: String, start: Long, end: Long) = requireNotNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", label,
             start = start, end = end, sourceRef = "audio:$label", method = "asr")))
@@ -376,13 +511,21 @@ class TranscriptDeliveryTest {
         vault.saveOwnSummary(summary(before, inside))
 
         val gone = setOf(across, inside, edit)
-        assertEquals(gone, vault.deleteRecordings(1_000, 4_000))
+        assertThrows(IllegalStateException::class.java) {
+            vault.deleteRecordings(1_000, 4_000) { _, _ -> error("Audio cleanup interrupted") }
+        }
+        assertEquals(ids.toSet(), vault.list().map { it.id }.toSet())
+        assertTrue(vault.pendingDeletes(a).isEmpty())
+        val selected = mutableListOf<Set<String>>()
+        assertEquals(gone, vault.deleteRecordings(1_000, 4_000) { ids, _ -> selected.add(ids) })
+        assertEquals(listOf(setOf(across, inside)), selected)
         assertEquals(setOf(before, after), vault.list().map { it.id }.toSet())
         assertEquals(gone, vault.pendingDeletes(a).toSet())
         assertTrue(vault.summaries().isEmpty())
         // A late transcription of the same clip cannot bring the text back.
         assertNull(vault.ingest(Draft(Sources.AUDIO, "Fixture", "Inside", start = 2_000, end = 3_000, sourceRef = "audio:Inside", method = "asr")))
-        assertTrue(vault.deleteRecordings(1_000, 4_000).isEmpty())
+        assertTrue(vault.deleteRecordings(1_000, 4_000) { ids, _ -> selected.add(ids) }.isEmpty())
+        assertEquals(listOf(setOf(across, inside), emptySet()), selected)
     }
 
     @Test fun deletingWhatTheSameComputerReceivedBeforePairingAgainStillTellsIt() = isolated {

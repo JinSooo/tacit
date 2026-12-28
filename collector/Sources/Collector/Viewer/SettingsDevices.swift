@@ -27,7 +27,7 @@ struct DevicesSettingsView: View {
         }
         if let model = store.remoteBackend, model.isRemote {
           Section {
-            SettingsLinkRow(title: L10n.Settings.currentBackend, value: model.context.link?.hubName ?? L10n.Settings.remoteBackend) {
+            SettingsLinkRow(title: L10n.Settings.currentBackend, icon: "devices", value: model.context.link?.hubName ?? L10n.Settings.remoteBackend) {
               store.path.append(.settings(.backend))
             }
           }

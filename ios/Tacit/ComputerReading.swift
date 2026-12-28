@@ -19,9 +19,9 @@ private func computerRead<Value: Sendable>(_ read: @escaping @Sendable () throws
 
 struct ComputerDaySection: View {
   let date: Date
-  private var filter: TimelineDevice?
-  private var localTalks: [Conversation]?
-  private var onDevices: (Set<TimelineDevice>) -> Void = { _ in }
+  private let filter: TimelineDevice?
+  private let localTalks: [Conversation]?
+  private let onDevices: (Set<TimelineDevice>) -> Void
   private let transport: ComputerReadTransport
   var localDevice: String? = nil
   var localRecordIDs: Set<String> = []
@@ -30,31 +30,27 @@ struct ComputerDaySection: View {
   @State private var change = 0
   @State private var access: UUID?
   @State private var review: SharedRecordReview?
-  var showsManagementStatus = true
+  private let inWeek: Bool
 
   init(date: Date, send: ComputerTimeline.Send? = nil, localDevice: String? = nil, localRecordIDs: Set<String> = [],
-       filter: TimelineDevice? = nil, localTalks: [Conversation]? = nil,
+       filter: TimelineDevice? = nil, localTalks: [Conversation]? = nil, inWeek: Bool = false,
        onDevices: @escaping (Set<TimelineDevice>) -> Void = { _ in }) {
-    self.init(date: date, transport: ComputerReadTransport(send: send), localDevice: localDevice, localRecordIDs: localRecordIDs)
+    self.date = date
+    self.transport = ComputerReadTransport(send: send)
+    self.localDevice = localDevice
+    self.localRecordIDs = localRecordIDs
+    self.inWeek = inWeek
     self.filter = filter
     self.localTalks = localTalks
     self.onDevices = onDevices
   }
 
-  fileprivate init(date: Date, transport: ComputerReadTransport, localDevice: String?, localRecordIDs: Set<String> = [],
-                   showsManagementStatus: Bool = true) {
-    self.date = date
-    self.transport = transport
-    self.localDevice = localDevice
-    self.localRecordIDs = localRecordIDs
-    self.showsManagementStatus = showsManagementStatus
-  }
-
   var body: some View {
     let vault = phone.library?.vault
     let grant = vault.flatMap { try? SharedRecordGrant.current($0) }
-    Group {
-      if showsManagementStatus {
+    // 首次加载时可能没有一行。Group 会把 task 分给子视图，空组就不会开始读当天记录。
+    LazyVStack(alignment: .leading, spacing: inWeek ? 20 : 24) {
+      if !inWeek {
         SharedRecordStatus(vault: vault, grant: grant) { draft in
           if let vault, let token = try? ComputerTimeline.access(vault) {
             review = SharedRecordReview(grant: draft.grant, access: token, action: .edit, target: nil, conflict: draft)
@@ -63,10 +59,10 @@ struct ComputerDaySection: View {
       }
       if let day, access != nil, access == (try? vault.flatMap { try ComputerTimeline.access($0) }) {
         let draftCount = day.entries.filter(\.draft).count
-        if showsManagementStatus, Calendar.current.isDateInToday(date), draftCount > 0, let send = transport.send {
+        if !inWeek, Calendar.current.isDateInToday(date), draftCount > 0, let send = transport.send {
           OrganizeToday(count: draftCount, filtered: filter != nil, send: send).id(phone.connection.lastDevice)
         }
-        if filter == nil, let overview = day.overview {
+        if !inWeek, filter == nil, let overview = day.overview {
           SwiftUI.Text(overview).font(.system(.body, design: .serif)).lineSpacing(7).foregroundStyle(Paper.ink)
         }
         let visible = day.groups.compactMap { group -> ComputerReadingGroup? in
@@ -80,24 +76,27 @@ struct ComputerDaySection: View {
           return ComputerReadingGroup(members: members, latest: latest, lastActivity: latest.segment.lastActivity,
                                       lastPresence: group.lastPresence)
         }
-        if let localTalks {
+        if !inWeek, let localTalks {
           TimelineImprint(date: date, talks: localTalks, segments: visible.flatMap(\.members).map(\.segment))
         }
         ForEach(ComputerReadingLine.arrange(visible)) { line in
           if line.folded {
             DisclosureGroup {
-              VStack(alignment: .leading, spacing: 12) {
+              LazyVStack(alignment: .leading, spacing: 20) {
                 ForEach(line.groups) { entryLink($0.latest, grant: grant, subdued: true) }
-              }.padding(.top, 10)
+              }.padding(.top, 12)
             } label: {
               SwiftUI.Text(words("\(line.groups.count) 段零碎内容", "\(line.groups.count) minor items"))
                 .font(Paper.body).foregroundStyle(Paper.muted).frame(minHeight: 48)
             }
+            .disclosureGroupStyle(PaperDisclosureStyle(itemCount: line.groups.count))
           } else if let group = line.groups.first {
             let continues = group.start < day.date
             if group.members.count > 1 || continues {
               DisclosureGroup {
-                VStack(alignment: .leading, spacing: 12) { ForEach(group.members) { entryLink($0, grant: grant) } }.padding(.top, 10)
+                LazyVStack(alignment: .leading, spacing: 20) {
+                  ForEach(group.members) { entryLink($0, grant: grant) }
+                }.padding(.top, 12)
               } label: {
                 if continues {
                   VStack(alignment: .leading, spacing: 0) {
@@ -106,13 +105,17 @@ struct ComputerDaySection: View {
                   }
                 } else { ComputerRow(entry: group.latest, progress: group.lastActivity).modifier(segmentMenu(group.latest, grant: grant)) }
               }
+              .disclosureGroupStyle(PaperDisclosureStyle(itemCount: group.members.count))
             } else {
               entryLink(group.latest, grant: grant, progress: group.lastActivity, subdued: line.dim || line.focus)
             }
           }
         }
-      } else if let localTalks {
+      } else if !inWeek, let localTalks {
         TimelineImprint(date: date, talks: localTalks)
+      }
+      if inWeek, let localTalks {
+        ForEach(localTalks) { TalkLink(talk: $0) }
       }
     }
     .sheet(item: $review) { SharedRecordEditor(review: $0) }
@@ -138,8 +141,7 @@ struct ComputerDaySection: View {
   private func entryLink(_ entry: ComputerEntry, grant: SharedRecordGrant?, progress: Date? = nil,
                          subdued: Bool = false) -> some View {
     NavigationLink {
-      let title = entry.hasQuotedTitle ? words("一场对话", "Conversation") : entry.title
-      ComputerOriginalPage(title: title, ids: Set(entry.segment.recordIds ?? []).subtracting(localRecordIDs),
+      ComputerOriginalPage(ids: Set(entry.segment.recordIds ?? []).subtracting(localRecordIDs),
                            entry: entry, transport: transport, localDevice: localDevice, openedWith: access)
     } label: { ComputerRow(entry: entry, progress: progress, subdued: subdued) }
       .buttonStyle(.plain)
@@ -153,10 +155,10 @@ struct ComputerDaySection: View {
 }
 
 private struct ComputerRow: View {
+  @Environment(\.dynamicTypeSize) private var typeSize
   let entry: ComputerEntry
   var progress: Date? = nil
   var subdued = false
-  var query = ""
 
   var body: some View {
     let segment = entry.segment
@@ -169,13 +171,13 @@ private struct ComputerRow: View {
         }
       }
       let title = entry.title == "一场对话" ? words("一场对话", "Conversation") : entry.title
-      MatchedText.label(title, query: query)
+      SwiftUI.Text(title)
         .font(entry.hasQuotedTitle ? Paper.quote : .headline)
         .foregroundStyle(subdued ? Paper.text : Paper.ink).lineSpacing(4)
       if !entry.hasQuotedTitle && !entry.segment.text.isEmpty {
-        MatchedText.label(entry.segment.text, query: query).font(Paper.body)
+        SwiftUI.Text(entry.segment.text).font(Paper.body)
           .foregroundStyle(subdued ? Paper.muted : Paper.text).lineSpacing(6)
-          .lineLimit(progress == nil ? nil : 2)
+          .lineLimit(progress == nil || typeSize.isAccessibilitySize ? nil : 2)
       }
     }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
       .accessibilityElement(children: .combine)
@@ -205,7 +207,8 @@ struct ComputerSearchSection: View {
   var body: some View {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let vault = phone.library?.vault
-    Group {
+    // 和按天阅读一样，首次搜索也需要一个能独立启动任务的容器。
+    LazyVStack(alignment: .leading, spacing: 20) {
       if let result, result.query == needle, result.access == (try? vault.flatMap { try ComputerTimeline.access($0) }) {
         let hits = result.page.hits
         if !hits.isEmpty {
@@ -217,7 +220,7 @@ struct ComputerSearchSection: View {
         ForEach(Array(hits.prefix(limit))) { hit in
           NavigationLink {
             let ids = (Set(hit.entry?.segment.recordIds ?? []).subtracting(localRecordIDs)).union(hit.original.map { [$0] } ?? [])
-            ComputerOriginalPage(title: hit.title, ids: ids, entry: hit.entry, transport: transport, localDevice: localDevice,
+            ComputerOriginalPage(ids: ids, entry: hit.entry, transport: transport, localDevice: localDevice,
                                  openedWith: result.access, query: needle, target: hit.original)
           } label: {
             VStack(alignment: .leading, spacing: 6) {
@@ -270,48 +273,54 @@ struct ComputerSearchSection: View {
 
 struct ComputerWeekPage: View {
   let date: Date
-  private let transport: ComputerReadTransport
+  private let send: ComputerTimeline.Send?
   var localDevice: String? = nil
   @Environment(Phone.self) private var phone
-  @State private var days: [ComputerReadingDay] = []
+  @State private var days: [ComputerReadingDay]?
   @State private var change = 0
   @State private var access: UUID?
 
   init(date: Date = Date(), send: ComputerTimeline.Send? = nil, localDevice: String? = nil) {
     self.date = date
-    self.transport = ComputerReadTransport(send: send)
+    self.send = send
     self.localDevice = localDevice
   }
 
   var body: some View {
     let vault = phone.library?.vault
     let dates = ComputerCalendar.week(date, through: Date())
-    let visible = access != nil && access == (try? vault.flatMap { try ComputerTimeline.access($0) }) ? days : []
-    let lines = dates.compactMap { date -> (Date, String)? in
+    let visible = access != nil && access == (try? vault.flatMap { try ComputerTimeline.access($0) }) ? days ?? [] : []
+    let lines = dates.compactMap { date -> (Date, String, [Conversation], Int)? in
       let day = visible.first { $0.date == date }
-      let local = phone.book.talks.filter { $0.isPrivate != true && $0.start.day == date }.compactMap { $0.excerpt ?? $0.preview }
-      let titles = (day?.entries.filter { !$0.draft && $0.segment.quiet != true && !$0.segment.focus }.map(\.title) ?? []) + local
+      let local = phone.book.talks.filter { $0.isPrivate != true && $0.start.day == date && ($0.excerpt ?? $0.preview) != nil }
+      let titles = (day?.entries.filter { !$0.draft && $0.segment.quiet != true && !$0.segment.focus }.map(\.title) ?? [])
+        + local.compactMap { $0.excerpt ?? $0.preview }
       let line = ComputerCalendar.weekLine(day?.overview, titles: titles)
-      return line.isEmpty ? nil : (date, line)
+      return line.isEmpty ? nil : (date, line, local, (day?.groups.count ?? 0) + local.count)
     }
     ScrollView {
-      LazyVStack(alignment: .leading, spacing: 18) {
-        if lines.isEmpty {
+      LazyVStack(alignment: .leading, spacing: 24) {
+        if lines.isEmpty, days == nil, vault != nil {
+          PaperLoading(words("正在读取记录…", "Loading records…"))
+        } else if lines.isEmpty {
           SwiftUI.Text(words("这一周没有记录。", "No records this week.")).foregroundStyle(Paper.muted)
+            .font(Paper.pageType(.title3, size: 20)).frame(maxWidth: .infinity).padding(.top, 60)
         }
-        ForEach(lines, id: \.0) { date, text in
-          DisclosureGroup {
-            VStack(alignment: .leading, spacing: 14) {
-              ComputerDaySection(date: date, transport: transport, localDevice: localDevice, showsManagementStatus: false)
-              ForEach(phone.book.talks.filter { $0.isPrivate != true && $0.start.day == date && ($0.excerpt ?? $0.preview) != nil }) {
-                TalkLink(talk: $0)
-              }
-            }.padding(.top, 12)
-          } label: {
-            VStack(alignment: .leading, spacing: 8) {
-              SwiftUI.Text(date.calendarLabel).font(.headline).foregroundStyle(Paper.ink)
-              SwiftUI.Text(text).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
-            }.frame(minHeight: 48)
+        ForEach(lines, id: \.0) { date, text, local, count in
+          let heading = VStack(alignment: .leading, spacing: 8) {
+            SwiftUI.Text(date.calendarLabel).font(Paper.pageType(.headline, size: 17)).monospacedDigit()
+              .foregroundStyle(Paper.ink)
+            SwiftUI.Text(text).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
+          }.frame(minHeight: 48)
+          if count == 0 {
+            heading
+          } else {
+            DisclosureGroup {
+              // 嵌套的懒列表会跳过尚无本机录音的日期，导致加载任务无法启动。
+              ComputerDaySection(date: date, send: send, localDevice: localDevice, localTalks: local, inWeek: true)
+                .padding(.top, 12)
+            } label: { heading }
+            .disclosureGroupStyle(PaperDisclosureStyle(itemCount: count))
           }
         }
       }.padding(20)
@@ -334,7 +343,6 @@ struct ComputerWeekPage: View {
 }
 
 private struct ComputerOriginalPage: View {
-  let title: String
   let ids: Set<String>
   let entry: ComputerEntry?
   let transport: ComputerReadTransport
@@ -357,7 +365,7 @@ private struct ComputerOriginalPage: View {
     let vault = phone.library?.vault
     let visible = access != nil && access == (try? vault.flatMap { try ComputerTimeline.access($0) })
     let _ = managementChange
-    let heading = visible && !title.isEmpty ? title : words("原文", "Originals")
+    let single = originals.count == 1 ? originals.first : nil
     let grant = vault.flatMap { try? SharedRecordGrant.current($0) }
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 20) {
@@ -369,21 +377,22 @@ private struct ComputerOriginalPage: View {
         if visible, let entry {
           let target = SharedRecordTarget.segment(entry)
           HStack(alignment: .top) {
-            ComputerRow(entry: entry, query: query)
+            ComputerOriginalHeading(entry: entry, query: query, single: single)
             managementButton(target, grant: grant)
           }
         }
         if visible, !originals.isEmpty {
           ForEach(originals) { record in
             HStack(alignment: .top) {
-              ComputerOriginalText(record: record, query: query, current: record.id == target)
+              ComputerOriginalText(record: record, query: query, current: record.id == target,
+                                   standalone: entry == nil, parentTitle: single == nil ? nil : entry?.segment.title)
               managementButton(.original(record), grant: grant)
             }.id(record.id)
           }
         } else if loading {
-          ProgressView().accessibilityLabel(words("正在读取原文", "Loading originals"))
+          PaperLoading(words("正在读取原文…", "Loading originals…"))
         } else if !ids.isEmpty {
-          SwiftUI.Text(words("暂时无法读取原文。", "Originals are unavailable.")).foregroundStyle(Paper.muted)
+          SwiftUI.Text(words("暂时无法读取原文。", "Originals are unavailable.")).foregroundStyle(Paper.warning)
           if transport.send != nil { Button(words("重试", "Retry")) { retry &+= 1 }.frame(minHeight: 48) }
         }
       }.scrollTargetLayout().padding(20)
@@ -398,7 +407,7 @@ private struct ComputerOriginalPage: View {
       positioned = true
       position.scrollTo(id: target, anchor: .top)
     }
-    .page(heading)
+    .page(words("原文", "Original text"))
     .sheet(item: $review) { SharedRecordEditor(review: $0) }
     .onReceive(NotificationCenter.default.publisher(for: SharedRecords.didChange).receive(on: RunLoop.main)) { notice in
       if let source = notice.object as? Vault, source === vault { managementChange &+= 1 }
@@ -483,24 +492,91 @@ private struct ComputerManagementActions: View {
   }
 }
 
+private extension ComputerOriginal {
+  var conversationSource: String? {
+    guard source.hasSuffix(".session") || source.hasSuffix(".audio") || source.contains("wechat") else { return nil }
+    return DesktopAskLabels.source(source)
+  }
+}
+
+private struct ComputerOriginalHeading: View {
+  let entry: ComputerEntry
+  let query: String
+  let single: ComputerOriginal?
+
+  var body: some View {
+    let item = entry.segment
+    let title = item.title == "一场对话" ? words("一场对话", "Conversation") : item.title
+    let devices = Set((item.devices ?? []).map(TimelineDevice.init(device:)))
+    let end = item.activeSeconds == 0 ? nil : item.tEnd?.date
+    VStack(alignment: .leading, spacing: 8) {
+      MatchedText.label(title, query: query).font(Paper.title).foregroundStyle(Paper.ink)
+        .lineSpacing(4).accessibilityAddTraits(.isHeader)
+      TimelineByline(start: item.tStart.date, end: end, draft: entry.draft, showsDate: true) {
+        if let single, let source = single.conversationSource {
+          let label = item.title == "一场对话" ? "" : source
+          if single.source.hasSuffix(".audio"), let stop = single.end, stop > single.start {
+            let seconds = stop.timeIntervalSince(single.start).rounded()
+            let length = Duration.seconds(seconds).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
+            SwiftUI.Text([label, length].filter { !$0.isEmpty }.joined(separator: " · "))
+          } else if !label.isEmpty {
+            SwiftUI.Text(label)
+          }
+        } else if !devices.isEmpty {
+          SwiftUI.Text(TimelineDevice.allCases.filter(devices.contains).map(\.label).joined(separator: " · "))
+        }
+      }
+      if !item.text.isEmpty, item.text != item.title,
+         !entry.draft || single?.readable.contains(item.text) != true || single?.expired == true {
+        MatchedText(value: item.text, query: query).padding(.top, 4)
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
 private struct ComputerOriginalText: View {
   let record: ComputerOriginal
   let query: String
   let current: Bool
+  let standalone: Bool
+  let parentTitle: String?
   @State private var raw = false
 
   var body: some View {
+    let title = record.title.isEmpty ? record.app ?? words("原始记录", "Original record") : record.title
+    let titleMatch = !query.isEmpty && title.range(of: query, options: [.literal, .caseInsensitive]) != nil
     VStack(alignment: .leading, spacing: 10) {
-      MatchedText.label(record.title.isEmpty ? record.app ?? record.start.clock : record.title, query: query, current: current)
-        .font(.headline).foregroundStyle(Paper.ink)
+      if parentTitle == nil || (title != parentTitle && (record.conversationSource == nil || record.expired || titleMatch)) {
+        MatchedText.label(title, query: query, current: current)
+          .font(standalone ? Paper.title : .headline).foregroundStyle(Paper.ink).accessibilityAddTraits(.isHeader)
+      }
+      if standalone {
+        TimelineByline(start: record.start, end: record.end, showsDate: true) {
+          if let source = record.conversationSource { SwiftUI.Text(source) }
+        }
+      }
       if record.expired {
         SwiftUI.Text(words("仅保留活动信息", "Activity information only")).font(.footnote).foregroundStyle(Paper.muted)
       } else {
         if !record.edits.isEmpty {
-          Toggle(words("查看转写原文", "Show raw transcript"), isOn: $raw).frame(minHeight: 48)
+          TranscriptChoice(original: $raw).padding(.vertical, 6)
         }
-        MatchedText.label((raw ? record.body : record.readable) + (record.truncated ? "…" : ""), query: query, current: current)
-          .font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7).textSelection(.enabled)
+        let text = (raw ? record.body : record.readable) + (record.truncated ? "…" : "")
+        if !raw, let turns = DesktopAskQuote.readingTurns(text, source: record.source, matching: query) {
+          LazyVStack(alignment: .leading, spacing: 18) {
+            ForEach(turns) { turn in
+              VStack(alignment: .leading, spacing: 4) {
+                if let name = turn.speaker {
+                  TranscriptByline(label: DesktopAskLabels.speaker(name, source: record.source),
+                                   clock: turn.time, isMe: name == "我" || name == "Me", query: query, current: current)
+                }
+                MatchedText(value: turn.text, query: query, current: current).textSelection(.enabled)
+              }
+            }
+          }
+        } else {
+          MatchedText(value: text, query: query, current: current).textSelection(.enabled)
+        }
       }
     }.frame(maxWidth: .infinity, alignment: .leading)
   }

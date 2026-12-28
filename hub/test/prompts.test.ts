@@ -87,6 +87,8 @@ test("History 内容包在 data 标签里，private 片段不带正文", () => {
 test("快速概览保留首尾，按码点截取不切坏 emoji", () => {
   expect(excerpt("😀中间内容🙂", 2)).toBe("😀…🙂");
   expect(excerpt("短内容", 3)).toBe("短内容");
+  expect(excerpt("📦", 1)).toBe("📦");
+  expect(excerpt("  📦\n\n\n样品  ", Infinity)).toBe("📦\n\n样品");
 });
 
 

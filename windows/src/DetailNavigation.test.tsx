@@ -21,7 +21,7 @@ if (process.env.RA_WINDOWS_READER_TEST === "1") {
 }
 
 async function registerNavigationTests() {
-  const { byText, click, deferred, installDom, removeDom, render, settle } = await import("./testing");
+  const { byText, click, deferred, installDom, removeDom, render, settle, waitForPage } = await import("./testing");
   // Give the Tokyo cases a concrete zone to restore. On Bun, deleting TZ can leave Date in the last selected zone.
   process.env.TZ ??= Intl.DateTimeFormat().resolvedOptions().timeZone;
   // The demo and the reader must also keep the same date throughout the suite.
@@ -37,6 +37,12 @@ async function registerNavigationTests() {
   const openDetailed = async (container: HTMLElement) => {
     await click(container.querySelector('.window-toolbar [aria-label="More"]'));
     await click(byText(document, ".menu-item", "All records for this day"));
+    await waitForPage(container, ".timeline.is-detailed");
+  };
+
+  const openSettings = async (container: HTMLElement, selector = ".settings-entry") => {
+    await click(container.querySelector(selector));
+    await waitForPage(container, ".settings-groups, .settings-picker");
   };
 
   async function mount() {
@@ -376,7 +382,7 @@ async function registerNavigationTests() {
     const view = await mount();
     try {
       expect(view.container.querySelector(".project-nav")?.textContent).toContain("Seed Library");
-      await click(view.container.querySelector('button[aria-label="Settings"]'));
+      await openSettings(view.container, 'button[aria-label="Settings"]');
       await click(byText(view.container, ".settings-groups button", "General"));
       await click(byText(view.container, "button", "Free up space"));
       await click(byText(view.container, "button", "Clear cache"));
@@ -433,7 +439,7 @@ async function registerNavigationTests() {
       await enterText(currentPage(container).querySelector("input[type=search]")!, "seed exchange");
       await settle(260);
       expect(reads.mock.calls.map(([query]) => query)).toEqual(["seed exchange"]);
-      await click(container.querySelector(".settings-entry"));
+      await openSettings(container);
       await binding.emit(1);
       await click(container.querySelector(".settings-back"));
 
@@ -466,7 +472,7 @@ async function registerNavigationTests() {
       expect(currentPage(container).querySelector(".record-page")).not.toBeNull();
       expect(records.mock.calls).toHaveLength(readCount + 1);
       const oldID = records.mock.calls.at(-1)![0];
-      await click(container.querySelector(".settings-entry"));
+      await openSettings(container);
       await binding.emit(1);
       waitForOldRead = false;
       await click(container.querySelector(".settings-back"));
@@ -497,7 +503,7 @@ async function registerNavigationTests() {
       await click(project());
       const id = contexts.mock.calls[0][0];
       expect(currentPage(container).querySelector(".project-view")).not.toBeNull();
-      await click(container.querySelector(".settings-entry"));
+      await openSettings(container);
       await binding.emit(1);
       switching = true;
       await click(container.querySelector(".settings-back"));
@@ -525,7 +531,7 @@ async function registerNavigationTests() {
       expect(origin.querySelector(".history-inspector h2")).not.toBeNull();
       origin.scrollTop = 75;
       const readCount = records.mock.calls.length;
-      await click(container.querySelector(".settings-entry"));
+      await openSettings(container);
       await click(byText(container, ".settings-groups button", "General"));
       await click(byText(container, "button", "Free up space"));
       await click(byText(container, "button", "Clear cache"));
@@ -552,7 +558,7 @@ async function registerNavigationTests() {
       await click(activity);
       await click(byText(origin, ".background-records button", "more screen and browser"));
       origin.scrollTop = 75;
-      await click(container.querySelector(".settings-entry"));
+      await openSettings(container);
       expect(container.querySelectorAll("aside nav")).toHaveLength(1);
       expect(container.querySelector("aside .settings-groups")).not.toBeNull();
       expect(origin.hasAttribute("inert")).toBe(true);
@@ -597,7 +603,7 @@ async function registerNavigationTests() {
       const title = currentPage(container).querySelector(".history-inspector h2")?.textContent;
       expect(title).toBeTruthy();
       await click(container.querySelector(".window-toolbar button"));
-      await click(container.querySelector(".window-toolbar .settings-entry"));
+      await openSettings(container, ".window-toolbar .settings-entry");
       expect(container.querySelector(".settings-picker")).not.toBeNull();
       expect(container.querySelector("aside nav")).toBeNull();
       await click(container.querySelector(".window-toolbar .settings-back"));
@@ -625,7 +631,7 @@ async function registerNavigationTests() {
       await settle(260);
       await click(byText(origin, ".activity-button", "Settled the seed exchange"));
       expect(origin.querySelector(".search-record")).not.toBeNull();
-      await click(container.querySelector(".settings-entry"));
+      await openSettings(container);
       removed = true;
       await click(container.querySelector(".settings-back"));
       expect(input.value).toBe("seed exchange");
@@ -1097,7 +1103,7 @@ async function registerNavigationTests() {
       expect(project.scrollTop).toBe(190);
       expect(activity?.getAttribute("aria-expanded")).toBe("true");
       const callsBefore = paged.mock.calls.length;
-      await click(container.querySelector(".settings-entry"));
+      await openSettings(container);
       await click(container.querySelector(".settings-back"));
       expect(paged.mock.calls.slice(callsBefore).filter(([filter]) => "project_id" in filter)).toHaveLength(2);
       expect(dates()).toHaveLength(2);

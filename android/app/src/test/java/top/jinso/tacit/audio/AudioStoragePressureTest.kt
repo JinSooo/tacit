@@ -7,6 +7,92 @@ import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
 class AudioStoragePressureTest {
+    @Test fun unknownReceiptProtectsReservedAndQueuedAudioWithoutSilencingFutureInput() {
+        val writes = PendingAudioWrites(maxClips = 2)
+        val earlier = checkNotNull(writes.reserve(1000))
+        val next = checkNotNull(writes.reserve(3000))
+        val purge = AudioPurge(3000, 5000, uncertain = true)
+        writes.forgetBefore(purge)
+        assertEquals(0, writes.samplesToSkip(1000, SAMPLE_RATE))
+        assertTrue(writes.hasCaptureBefore(purge.verifyBefore))
+        writes.queued("tail", 1000, 1)
+        earlier.close()
+        earlier.close()
+        assertTrue(writes.hasCaptureBefore(purge.verifyBefore))
+        writes.completed("tail", 1000, 1)
+        assertFalse(writes.hasCaptureBefore(purge.verifyBefore))
+        checkNotNull(writes.reserve(4000)).use { assertFalse(writes.hasCapacity) }
+        next.close()
+    }
+
+    @Test fun aDrainCannotTakeACrossingBlockAheadOfTheDeletion() {
+        for (success in listOf(true, false)) {
+            val writes = PendingAudioWrites(maxClips = 1)
+            val queue = ArrayDeque<Runnable>()
+            val worker = Executor { queue.addLast(it) }
+            val session = CaptureSession()
+            val work = java.util.concurrent.CompletableFuture<Unit>()
+            val wait = writes.queueDeletion { work }
+            val data = ShortArray(2 * SAMPLE_RATE) { it.toShort() }
+            var saved: ShortArray? = null
+            writes.enqueuePcm(worker, "cut", 5000, data, session, { session }, {},
+                checkNotNull(writes.reserve())) { pcm ->
+                saved = pcm.copyOfRange(writes.samplesToSkip(5000, pcm.size), pcm.size)
+            }
+            assertTrue(wait.cancel(false))
+            writes.saveOne()
+            assertNull(saved)
+            assertFalse(writes.hasCapacity)
+            if (success) {
+                writes.forget(1000, 6205)
+                work.complete(Unit)
+            } else work.completeExceptionally(IOException("preflight"))
+            writes.saveOne()
+            val skip = if (success) 1205 * SAMPLE_RATE / 1000 else 0
+            assertArrayEquals(data.copyOfRange(skip, data.size), saved)
+            queue.removeFirst().run()
+            assertTrue(writes.hasCapacity)
+            assertFalse(writes.hasPendingWrites)
+        }
+    }
+
+    @Test fun aComputerPurgeMustNotMuteSpeechRecordedAfterTheRequest() {
+        val queue = PendingAudioWrites()
+        val start = 10_000L
+        val arrival = start + 5000
+        val count = 30 * SAMPLE_RATE
+        queue.forgetBefore(AudioPurge(arrival - 1000, arrival))
+        assertEquals(5 * SAMPLE_RATE, queue.samplesToSkip(start, count))
+        assertEquals(0, queue.samplesToSkip(arrival - 1000, count))
+        queue.forgetBefore(AudioPurge(arrival - 1000, arrival + 4000)) // same cleanup, delayed receipt
+        assertEquals(5 * SAMPLE_RATE, queue.samplesToSkip(start, count))
+        queue.forgetBefore(AudioPurge(arrival + 10_000, arrival + 5000)) // a computer with a fast clock
+        assertEquals(10 * SAMPLE_RATE, queue.samplesToSkip(start, count))
+        assertEquals(0, queue.samplesToSkip(arrival + 5000, count))
+    }
+
+    @Test fun aComputerPurgeMatchesTheNewStartOfALocallyShortenedBlock() {
+        val queue = PendingAudioWrites()
+        queue.forget(1, 3000)
+        queue.forgetBefore(AudioPurge(2500, 4000))
+        assertEquals(2 * SAMPLE_RATE, queue.samplesToSkip(1000, 5 * SAMPLE_RATE))
+    }
+
+    @Test fun aTimeRangeKeepsItsExactExclusiveEndAndComputerCleanupStillUsesWholeClips() {
+        val queue = PendingAudioWrites()
+        queue.forget(1000, 2500)
+        queue.forget(5000, 9200)
+        assertEquals(0, queue.samplesToSkip(2500, 10))
+        assertEquals(16, queue.samplesToSkip(2499, 17))
+        assertEquals(15, queue.samplesToSkip(2499, 15))
+        assertEquals(0, queue.samplesToSkip(3000, SAMPLE_RATE))
+        assertEquals(200 * SAMPLE_RATE / 1000, queue.samplesToSkip(9000, SAMPLE_RATE))
+        queue.forgetBefore(AudioPurge(9300, 12_000))
+        queue.forgetBefore(AudioPurge(4000, 14_000))
+        assertEquals(SAMPLE_RATE, queue.samplesToSkip(9000, SAMPLE_RATE))
+        assertEquals(0, queue.samplesToSkip(9300, SAMPLE_RATE))
+    }
+
     @Test fun aStalledWriterCannotConsumeAnActiveBlocksSpaceOrQueueMoreCopies() {
         val writes = PendingAudioWrites(maxClips = 2)
         val work = ArrayDeque<Runnable>()

@@ -19,10 +19,9 @@ import { ProjectMissing, ProjectPage } from "./projects/ProjectPage";
 import { useProjectList } from "./projects/projectList";
 import { SearchPage } from "./search/SearchPage";
 import { RecordOpenedFromSearch } from "./search/focus";
-import { rememberSettingsPanel, settingsPanel, useSettingsMemory, type Panel, type SettingsScope, type Subpage } from "./settings/pages";
+import { panelTitle, rememberSettingsPanel, settingsPanel, useSettingsMemory, type Panel, type SettingsScope, type Subpage } from "./settings/pages";
 import { ReadingScope, ReaderState } from "./ReaderState";
-import { RestoreBackupDialog } from "./settings/AutomaticBackup";
-import { SettingsPage, settingsTitle } from "./settings/SettingsPage";
+import { RestoreBackupDialog, WelcomeSurface } from "./settings/AutomaticBackup";
 import { Sidebar, usePreference, type Route } from "./Sidebar";
 import { TaskDetailPage, TaskStory } from "./projects/TaskPage";
 import type { DecisionAnchor } from "./projects/decisionEvidence";
@@ -40,7 +39,9 @@ import { CalendarWeekStart } from "./timeline/Calendar";
 import { shiftDay, toDayKey } from "./dates";
 import { recordTimelineFocus } from "./localTimeline";
 import { changeReadingSize } from "./ui/readingSize";
-import { FrontPage, ToolbarContext, type ToolbarSlots } from "./ui/Toolbar";
+import { pageModule } from "./ui/pageModule";
+import { LoadFailed, Loading } from "./ui/States";
+import { FrontPage, ToolbarContext, ToolbarItems, type ToolbarSlots } from "./ui/Toolbar";
 import { setResourceWindowVisible, useResource } from "./useResource";
 import type { LanguagePreference } from "./settingsTypes";
 import { WindowToolbar } from "./WindowToolbar";
@@ -54,13 +55,21 @@ const directSettings = parameters.has("settings") || mockScenario?.startsWith("s
 const directPanel = parameters.get("settings") || (mockScenario === "settings-split" || mockScenario === "settings-invalid-key" ? "ai"
   : mockScenario === "settings-offline" ? "devices" : undefined);
 const directPage = parameters.get("page") as Subpage["page"] | null;
+const settingsModule = pageModule(() => import("./settings/SettingsPage"));
 
 type ReadingRoute = Exclude<Route, { page: "settings" }>;
+type SettingsRoute = Extract<Route, { page: "settings" }> & { initial?: boolean; update?: TrayCheck };
 const routeKey = (route: ReadingRoute) => route.page === "project" || route.page === "task" ? route.page + ":" + route.id : route.page;
 const parkedLimit = 6;
 const initialReaderPages = (): { route: ReadingRoute; mounted: boolean }[] => [{ route: { page: "timeline" }, mounted: true }];
 
-interface OpenSettings { panel: Panel; path: Subpage[]; readerDepth: number }
+interface OpenSettings {
+  panel: Panel;
+  path: Subpage[];
+  readerDepth: number;
+  initial?: boolean;
+  update?: TrayCheck;
+}
 
 type DetailEntry = {
   kind: "record" | "story" | "taskDetail" | "searchDay";
@@ -83,9 +92,13 @@ export default function App() {
   const pageKey = routeKey(route);
   const savedPaths = useRef(new Map<string, DetailEntry[]>());
   const savedScrolls = useRef(new Map<string, Map<string, number>>());
-  const [settings, setSettings] = useState<OpenSettings | undefined>(() => directSettings ? {
-    panel: settingsPanel(directPanel), path: directPage ? [{ page: directPage, id: parameters.get("id") ?? undefined }] : [], readerDepth: 0,
+  const [settingsTarget, setSettings] = useState<OpenSettings | undefined>(() => directSettings ? {
+    initial: true, panel: settingsPanel(directPanel), path: directPage ? [{ page: directPage, id: parameters.get("id") ?? undefined }] : [], readerDepth: 0,
   } : undefined);
+  const settingsUI = settingsModule.usePage(!!settingsTarget);
+  const loadingSettings = !!settingsTarget && settingsUI === undefined;
+  // Switch the reader, toolbar and focus together. A direct launch has no previous page to preserve.
+  const settings = loadingSettings && !settingsTarget?.initial ? undefined : settingsTarget;
   const settingsNow = useRef(settings);
   settingsNow.current = settings;
   const [readerRevision, setReaderRevision] = useState(0);
@@ -343,31 +356,37 @@ export default function App() {
     savedScrolls.current.set(pageKey, scrolls);
   }
 
-  function go(next: Route, resetPath = false) {
+  function discardSettings() {
+    if (settingsTarget || settingsOrigin.current) {
+      settingsOrigin.current = undefined;
+      returningProject.current = undefined;
+    }
+    // A tray open and a later navigation can be batched before the first one renders.
+    setSettings(undefined);
+  }
+
+  function go(next: ReadingRoute | SettingsRoute, resetPath = false) {
     if (next.page === "settings") {
+      settingsModule.preload();
       let page = next.open;
       if (page?.page === "backup" && page.id === "started") {
         settingsMemory.setBackupKeyHint(true);
         page = { page: "backup" };
       }
       const panel = next.panel ?? settingsPanel();
-      if (settings) {
-        selectSettings(panel, page);
+      if (settingsTarget) {
+        selectSettings(panel, page, next.update);
         return;
       }
       saveScrolls();
       const trigger = document.activeElement;
       settingsOrigin.current = trigger instanceof HTMLElement ? trigger : undefined;
       returningProject.current = project && { id: project.id, name: project.name };
-      setSettings({ panel, path: page ? [page] : [], readerDepth: entries.length });
+      setSettings({ panel, path: page ? [page] : [], readerDepth: entries.length, initial: next.initial, update: next.update });
       return;
     }
-    if (settings) {
-      settingsOrigin.current = undefined;
-      returningProject.current = undefined;
-      setSettings(undefined);
-      setReaderRevision(value => value + 1);
-    }
+    discardSettings();
+    if (settings) setReaderRevision(value => value + 1);
     const key = routeKey(next);
     if (key === pageKey && !resetPath) {
       if (settings) setNavigation({ entries: readerEntries });
@@ -386,10 +405,12 @@ export default function App() {
     setRoute(next);
   }
 
-  function selectSettings(panel: Panel, page?: Subpage) {
+  function selectSettings(panel: Panel, page?: Subpage, update?: TrayCheck) {
     rememberSettingsPanel(panel);
     if (settingsEntries.length) setNavigation({ entries: readerEntries });
-    setSettings(previous => previous && { ...previous, panel, path: page ? [page] : [] });
+    // A check belongs to this visit to General, even if another page wins before General mounts.
+    setSettings(previous => previous && { ...previous, panel, path: page ? [page] : [],
+      update: panel === "general" ? update ?? previous.update : undefined });
   }
 
   function closeSettings() {
@@ -400,6 +421,7 @@ export default function App() {
 
   function openDetail(kind: DetailEntry["kind"], id: string, changed: () => void,
     context: Pick<DetailEntry, "evidence" | "marked" | "location" | "anchor"> = {}) {
+    if (settingsTarget && !settings) discardSettings();
     const trigger = document.activeElement;
     const entry = { kind, id, changed, key: ++detailKey.current, trigger: trigger instanceof HTMLElement ? trigger : undefined, ...context };
     setNavigation(previous => ({ entries: [...previous.entries, entry] }));
@@ -440,27 +462,27 @@ export default function App() {
     }
   };
 
-  const [trayUpdateCheck, setTrayUpdateCheck] = useState<TrayCheck>();
-  const fromTray = useRef<(target: WindowTarget) => void>(undefined);
-  fromTray.current = target => {
+  const fromTray = useRef<(target: WindowTarget, initial?: boolean) => void>(undefined);
+  fromTray.current = (target, initial) => {
     if (target.page === "backend") {
-      go({ page: "settings", panel: "devices", open: { page: "backend" } });
+      go({ page: "settings", panel: "devices", open: { page: "backend" }, initial });
       return;
     }
-    if (target.page === "settings" || target.page === "update") {
-      if (target.page === "update") {
-        noteDiagnosticButton("update.check");
-        setTrayUpdateCheck({ result: api.checkUpdate().catch(() => ({ status: "unreachable" })) });
-      }
-      go({ page: "settings", ...(target.page === "update" && { panel: "general" }) });
+    if (target.page === "update") {
+      noteDiagnosticButton("update.check");
+      go({ page: "settings", panel: "general", initial, update: { result: api.checkUpdate().catch(() => ({ status: "unreachable" })) } });
+      return;
+    }
+    if (target.page === "settings") {
+      go({ page: "settings", initial });
       return;
     }
     if (target.page === "source") {
-      go({ page: "settings", panel: "sources", ...(target.id && { open: { page: "source", id: target.id } }) });
+      go({ page: "settings", panel: "sources", initial, ...(target.id && { open: { page: "source", id: target.id } }) });
       return;
     }
     if (target.page === "agentReads") {
-      go({ page: "settings", panel: "privacy", open: { page: "audit" } });
+      go({ page: "settings", panel: "privacy", open: { page: "audit" }, initial });
       return;
     }
     if (target.page === "record") {
@@ -486,17 +508,17 @@ export default function App() {
   useEffect(() => {
     if (!native) return;
     let active = true;
-    const read = async () => {
+    const read = async (initial = false) => {
       const [target, link] = await Promise.all([
         invoke<WindowTarget | null>("take_window_target"),
         invoke<AgentLink | null>("take_agent_link"),
       ]);
       if (!active) return;
-      if (target) fromTray.current?.(target);
+      if (target) fromTray.current?.(target, initial);
       if (link) fromCommand.current?.(link);
     };
     const subscription = listen("window-target", () => void read().catch(console.error));
-    void subscription.then(() => { if (active) return read(); }).catch(console.error);
+    void subscription.then(() => { if (active) return read(true); }).catch(console.error);
     return () => { active = false; void subscription.then(stop => stop()).catch(() => {}); };
   }, []);
   useEffect(() => {
@@ -569,7 +591,8 @@ export default function App() {
     setSearchFocusRequest(value => value + 1);
     go({ page: "search" }, true);
   }
-  const back = currentDetail ? () => closeDetail(currentDetail) : settings ? leaveSubpage ?? closeSettings
+  const back = settingsTarget && !settings ? discardSettings
+    : currentDetail ? () => closeDetail(currentDetail) : settings ? leaveSubpage ?? closeSettings
     : route.page === "timeline" && detailed ? () => { setFocus(undefined); setDetailed(false); } : undefined;
 
   const shortcuts = useRef<(event: KeyboardEvent) => boolean>(() => false);
@@ -679,25 +702,30 @@ export default function App() {
   };
   const settingsNavigation = settings && {
     panel: settings.panel, select: selectSettings, back: closeSettings, returnLabel,
-    title: settingsEntries.length ? undefined : settingsTitle(settings.panel, settings.path.at(-1), settingsScope),
+    title: settingsEntries.length ? undefined : settingsUI?.settingsTitle(settings.panel, settings.path.at(-1), settingsScope)
+      ?? (settings.path.length ? undefined : panelTitle(settings.panel, lang)),
   };
+  const firstRun = (native || mockScenario === "welcome") && snapshot?.initialHistoryChoice && !initialHistoryChosen;
   const originFront = !settings && !readerDepth;
   const showPairing = originFront && pairingExpired(remote);
   return <CalendarWeekStart.Provider value={local.data?.firstWeekday ?? 0}><IssueReportProvider lang={lang}><RecordLiveAccess.Provider value={recordAccess}><ToolbarContext.Provider value={toolbar}>
   <SegmentCutProvider generation={remoteGen} allowed={canEdit} lang={lang} refresh={refreshSearchContent}>
   <SegmentActionsProvider generation={remoteGen} allowed={canEdit} lang={lang} changed={() => setReaderRevision(n => n + 1)}>
   <div className="shell" data-sidebar={collapsed ? "collapsed" : undefined}>
+    {firstRun ? <WelcomeSurface /> : <>
     <div className="toolbar-backdrop" aria-hidden />
     {!collapsed && <Sidebar key={readerEpoch} route={route} go={go} projects={visibleProjects} lang={lang} settings={settingsNavigation} projectMenu={projectActions.menu}
-      footer={<CaptureFooter {...capture} lang={lang} returnLabel={settingsOpen ? returnLabel : undefined} openSettings={() => settings ? closeSettings() : go({ page: "settings" })}
+      footer={<CaptureFooter {...capture} lang={lang} returnLabel={settingsOpen ? returnLabel : undefined} preloadSettings={settingsModule.preload} openSettings={() => settings ? closeSettings() : go({ page: "settings" })}
         readsToday={reads} readsScope={String(remoteGen)} openReads={() => go({ page: "settings", panel: "privacy", open: { page: "audit" } })} />} />}
     <WindowToolbar lang={lang} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} go={go} findRecords={findRecords} projects={visibleProjects} capture={capture}
-      settings={settingsNavigation} slots={setToolbar}
+      settings={settingsNavigation} slots={setToolbar} preloadSettings={settingsModule.preload}
       back={(currentDetail || leaveSubpage) && <button key={currentDetail?.key ?? `settings:${settings?.path.length}`} type="button" className="icon-button back-button"
         autoFocus aria-label={t.back} title={t.back + " (Ctrl+[)"} onClick={back}>
         <CaretLeftIcon size={18} aria-hidden />
       </button>} />
-    <main className="workspace reader-workspace" ref={workspace} aria-label={!settings && !entries.length && route.page === "search" ? t.search : undefined}>
+    {loadingSettings && !settings && <ToolbarItems><Loading lang={lang} /></ToolbarItems>}
+    <main className="workspace reader-workspace" ref={workspace} aria-busy={loadingSettings || undefined}
+      aria-label={!settings && !entries.length && route.page === "search" ? t.search : undefined}>
       {showPairing && <div className="reader-layer"><section className="reading-column">
         <p className="timeline-message attention" role="status">{t.pairingExpired}</p>
         <button className="button" type="button" onClick={() => go({ page: "settings", panel: "devices", open: { page: "backend" } })}>{t.openBackend}</button>
@@ -734,16 +762,20 @@ export default function App() {
         </ReaderState>;
       })}
       {settings && <>
-        <TrayUpdateCheck.Provider value={trayUpdateCheck}>
-          <SettingsPage key={settings.panel} panel={settings.panel} path={settings.path} covered={settingsEntries.length > 0} scope={settingsScope} />
+        <TrayUpdateCheck.Provider value={settings.update}>
+          {settingsUI ? <settingsUI.SettingsPage key={settings.panel} panel={settings.panel} path={settings.path} covered={settingsEntries.length > 0} scope={settingsScope} />
+            : <div className="reader-layer"><section className="settings-page" aria-label={settingsNavigation?.title ?? t.settings}>
+              {settingsUI === null ? <LoadFailed lang={lang} retry={settingsModule.preload}>{t.couldNotFinish}</LoadFailed> : <Loading lang={lang} page />}
+            </section></div>}
         </TrayUpdateCheck.Provider>
         {settingsEntries.map(entry => detailLayer(entry, entry !== currentDetail))}
       </>}
     </main>
+    </>}
     {native && hubReady && !snapshot?.initialHistoryChoice && remote?.mode !== "remote" && <VisualUpgrade key={remoteGen} lang={lang} />}
-    {(native || mockScenario === "welcome") && snapshot?.initialHistoryChoice && !initialHistoryChosen && <RestoreBackupDialog lang={lang} close={restored => {
+    {firstRun && <RestoreBackupDialog lang={lang} close={restored => {
       if (restored) resetReader();
-    }} initial={{ ready: hubReady, speechDownload: snapshot.firstSpeechModelDownload, finish: async () => {
+    }} initial={{ hub: snapshot.hub, speechDownload: snapshot.firstSpeechModelDownload, finish: async () => {
       const next = await api.finishInitialHistoryChoice();
       setInitialHistoryChosen(true);
       applySnapshot(next);

@@ -28,6 +28,35 @@ class AudioBacklogTest {
         return id
     }
 
+    @Test fun completedHistoryDoesNotPollRecordingSettingsButCurrentWorkStillHonorsRevocation() {
+        val history = 128
+        repeat(history) {
+            val id = analyzed("old", "retired", 80)
+            val row = disk.clip(id)!!.getJSONArray("utterances").getJSONObject(0)
+            row.put("done", true).put("record", "record-$id")
+            disk.addTranscript(JSONObject().put("recordId", "record-$id"))
+        }
+        val first = analyzed("new", "other", SAMPLE_RATE)
+        val second = analyzed("new", "other", SAMPLE_RATE)
+        disk.conversation("new")!!.put("userConfirmedClips", JSONArray(listOf(first, second)))
+            .put("confirmedOwnersOnly", true)
+        var enabled = true
+        var polls = 0
+        var attempts = 0
+        val engine = object : SpeechEngine {
+            override fun segments(pcm: FloatArray) = error("already analyzed")
+            override fun transcribe(samples: FloatArray): String {
+                attempts++
+                enabled = false
+                return "纸船"
+            }
+        }
+        AudioProcessor(disk, Any(), engine).drain({ polls++; enabled }) { error("Recording disabled during ASR") }
+        assertEquals(1, attempts)
+        assertEquals(history, disk.transcripts().size)
+        assertTrue("Polled recording settings $polls times for two outstanding clips", polls < history)
+    }
+
     @Test fun oldConversationsDoNotMultiplyQueueScansOrContributeToAnotherConversationsTwentySeconds() {
         disk.addSpeaker(JSONObject().put("id", "me").put("me", true).putVector("vector", voice.vector))
         disk.addSpeaker(JSONObject().put("id", "other").put("notMe", true))

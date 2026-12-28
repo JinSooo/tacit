@@ -14,6 +14,57 @@ import javax.crypto.spec.SecretKeySpec
 class AudioIndexLookupTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun publishingNewClipsChecksTheIndexButStillRecognizesUncommittedAndRetriedRecords() {
+        val dir = temp.newFolder()
+        val key = { _: File -> SecretKeySpec(ByteArray(32) { 7 }, "AES") }
+        val store = jvmAudioStore(dir, key)
+        val ledger = AudioLedger(store)
+        var visits = 0
+        val historical = object : JSONObject() {
+            override fun getString(name: String): String {
+                if (name == "recordId") visits++
+                return super.getString(name)
+            }
+        }
+        store.addTranscript(historical.put("recordId", "old").put("conversationId", "fixture").put("clipId", "expired")
+            .put("start", 0).put("end", 500).put("utterances", JSONArray()))
+        store.addConversation(JSONObject().put("id", "fixture").put("labels", JSONObject().put("voice", 1)))
+        store.save()
+        assertTrue(visits > 0)
+        visits = 0
+        assertFalse(ledger.prepare())
+        val batch = ledger.TranscriptionBatch(null)
+        val clips = List(4) { index ->
+            val id = store.add(ShortArray(SAMPLE_RATE), 1_000L + index * 30_000)
+            val row = JSONObject().put("start", 0).put("length", SAMPLE_RATE).put("speaker", "voice")
+                .put("text", "虚构片段 $index")
+            val clip = store.clip(id)!!.put("analyzed", true).put("conversation", "fixture")
+                .put("utterances", JSONArray().put(row))
+            batch.addTranscript(clip, "new-$index")
+            store.savePublication(clip, "new-$index")
+            clip
+        }
+        assertEquals("Preparing and publishing ordinary clips must not walk older transcripts", 0, visits)
+        batch.addTranscript(clips.last(), "old")
+        batch.addTranscript(clips.last(), "new-0")
+        batch.addTranscript(clips.first(), "pending")
+        batch.addTranscript(clips.last(), "pending")
+        // The last commit is still pending, and two clips mention the same previously lost record.
+        for ((clip, id) in clips.zip(listOf("pending", "lost", "lost", "new-3"))) {
+            clip.getJSONArray("utterances").getJSONObject(0).put("record", id)
+        }
+        assertTrue(ledger.prepare())
+        assertFalse(ledger.prepare())
+        assertEquals(7, store.transcripts().size)
+        val reopened = jvmAudioStore(dir, key)
+        assertEquals(listOf("old", "new-0", "new-1", "new-2", "new-3", "pending", "lost"),
+            reopened.transcripts().map { it.getString("recordId") })
+        assertEquals("expired", reopened.transcript("old")!!.getString("clipId"))
+        assertEquals(clips.first().audioClipId(), reopened.transcript("new-0")!!.getString("clipId"))
+        assertEquals(clips.first().audioClipId(), reopened.transcript("pending")!!.getString("clipId"))
+        assertEquals(clips[1].audioClipId(), reopened.transcript("lost")!!.getString("clipId"))
+    }
+
     /** A duplicated record ID used to resolve to the first row; relisten and segment recording must refuse it. */
     @Test fun aRecordIdOnTwoTranscriptsResolvesToNothing() {
         val store = jvmAudioStore(temp.newFolder(), { SecretKeySpec(ByteArray(32) { 9 }, "AES") })

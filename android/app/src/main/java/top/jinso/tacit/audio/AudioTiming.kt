@@ -1,6 +1,7 @@
 package top.jinso.tacit.audio
 
 import org.json.JSONObject
+import top.jinso.tacit.core.NEW_RECORD_DELAY_MS
 
 /** Local counters belong to the encrypted clip. They expire with it, never enter a transcript or sync. */
 internal enum class AudioStage {
@@ -86,9 +87,8 @@ internal fun audioTimingReport(clips: List<JSONObject>, now: Long): String {
 
 /** An app open can advance the delayed worker. Report its policy separately from observed queueing. */
 internal fun audioUploadReport(uploads: List<Pair<Long, Long>>): String {
-    val delay = top.jinso.tacit.sync.NEW_RECORD_DELAY_MS
     fun p95(values: List<Long>) = values.sorted().getOrNull((values.size * 95 + 99) / 100 - 1)
-    return "audio uploads n=${uploads.size} initial_delay_ms=$delay " +
+    return "audio uploads n=${uploads.size} initial_delay_ms=$NEW_RECORD_DELAY_MS " +
         "queue_p95_ms=${p95(uploads.map { it.first }) ?: "na"} " +
         "send_to_receipt_p95_ms=${p95(uploads.map { it.second }) ?: "na"}"
 }

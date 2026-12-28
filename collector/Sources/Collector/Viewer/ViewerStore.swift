@@ -43,7 +43,7 @@ enum CaptureSaveIssue: Equatable {
 
 /// 采集端自己的运行状态，由 AppDelegate 提供给窗口显示。只含计数和开关，不含内容。
 struct CaptureSnapshot: Equatable {
-  enum State: Equatable { case recording, paused(Date), noPermission }
+  enum State: Equatable { case notStarted, recording, paused(Date), noPermission }
   struct Job: Equatable { var running = false; var text = "" }
   var state: State = .recording
   var queue = 0
@@ -70,7 +70,12 @@ struct CaptureSnapshot: Equatable {
   var statusTitle: String {
     let displayState: CaptureFooterStatus.State
     switch state {
-    case .recording:
+    case .notStarted: return L10n.text(zh: "还没开始记录", en: "Not recording yet")
+    case .recording, .noPermission:
+      if state == .noPermission && !canPause {
+        displayState = .noPermission
+        break
+      }
       if let saveIssue, hasEnabledSource {
         return saveIssue == .encryptedOnDisk
           ? L10n.text(zh: "等待送达", en: "Awaiting delivery")
@@ -79,11 +84,22 @@ struct CaptureSnapshot: Equatable {
       if audioInterrupted, let headline = audioCapture.headline() { return headline }
       displayState = .recording
     case .paused(let until): displayState = .paused(until)
-    case .noPermission: displayState = .noPermission
     }
     return CaptureFooterStatus.title(state: displayState, enabledSources: sources.filter(\.enabled).count)
   }
   var recordingEnabled: Bool { source("audio")?.enabled ?? false }
+  // Accessibility permission gates screen text only. Other sources, including
+  // both audio inputs, can still be active and must remain pausable.
+  var canPause: Bool {
+    switch state {
+    case .notStarted, .paused: return false
+    case .recording: return hasEnabledSource
+    case .noPermission: return sources.contains { $0.enabled && $0.id != "screen" }
+    }
+  }
+  var needsScreenAccess: Bool { state == .noPermission && source("screen")?.enabled == true }
+  var headlineNeedsAttention: Bool { (needsScreenAccess && !canPause) || needsCaptureAttention }
+  var screenAccessAction: String { L10n.text(zh: "授权读取屏幕文字…", en: "Allow screen text…") }
   /// 数据源全关时本来就没在记录，不给暂停。
   var hasEnabledSource: Bool { sources.contains(where: \.enabled) }
   var canShowAgentReads: Bool { saveIssue == nil && !audioInterrupted && queue == 0 && state == .recording && hasEnabledSource }

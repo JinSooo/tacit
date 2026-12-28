@@ -77,8 +77,9 @@ final class AudioCoordinator: @unchecked Sendable {
   private var lastInitialize = Date.distantPast
   private let maintenance = BackgroundMaintenance()
   private var inventory: [AudioMetadata] = [] {
-    didSet { inventorySummary = nil }
+    didSet { inventorySummary = nil; relistenSchedule = .unchecked }
   }
+  private var relistenSchedule = RelistenSchedule.unchecked
   private struct InventorySummary {
     let day: Date
     let openIDs: Set<String>
@@ -97,11 +98,14 @@ final class AudioCoordinator: @unchecked Sendable {
   private let diagnostics: Bool
   private var audioRecorder: OperationRecorder?
   private let openStore: (URL) throws -> AudioStore
+  private let workerURL: URL
   init(config: Config, deviceSession: HostDeviceSession? = nil, writeGate: RemoteSwitchWriteGate? = nil,
        diagnostics: Bool = false, openStore: @escaping (URL) throws -> AudioStore = { try AudioStore(dataDirectory: $0) },
        initialStorage: (HubBinding.Route, AudioStore)? = nil, meetingHistory: MeetingMicrophoneHistory = .init(),
-       inputs: AudioInputProvider = .init()) {
+       inputs: AudioInputProvider = .init(),
+       workerURL: URL = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ra-audio-worker")) {
     self.inputs = inputs
+    self.workerURL = workerURL
     self.config = config
     self.deviceSession = deviceSession
     self.writeGate = writeGate
@@ -237,7 +241,16 @@ final class AudioCoordinator: @unchecked Sendable {
   var segmentCutInstalled: @Sendable (String) -> Void = { _ in }
   /// The storage of the current route, for the cut sync. Never call it on the audio queue.
   func segmentCutStore() -> AudioStore? { queue.sync { store } }
+  // 盘点返回的快照可能早于单段删除。只在接收快照之后或没有盘点在途时取走撤销记录。
+  private func discardRemovedRelisten() {
+    guard let ids = store?.takeRelistenRemovals(), !ids.isEmpty else { return }
+    for i in inventory.indices where inventory[i].relisten != nil && ids.contains(inventory[i].id) {
+      inventory[i].relisten = nil
+    }
+  }
+
   private func adopt(_ route: HubBinding.Route, storage: AudioStore) {
+    storage.beginTrackingRelistenRemovals()
     // Ahead of every scan, upload and worker launch that the queue runs after this block.
     let installed = segmentCutInstalled
     queue.async { SegmentCutSync.recover(storage, installed: installed) }
@@ -668,11 +681,20 @@ final class AudioCoordinator: @unchecked Sendable {
     if !meta.meeting_apps.isEmpty { publish() }
   }
 
+  @discardableResult
+  static func protectCapture(_ meta: inout AudioMetadata, from purge: Date, in store: AudioStore) throws -> Bool {
+    var next = meta
+    guard let start = AudioPolicy.date(next.t_start), start < purge, next.noteCaptureActive(through: purge) else { return false }
+    try store.updateMetadata(next)
+    meta = next
+    return true
+  }
+
   static func closeConversation(_ current: AudioMetadata, in store: AudioStore) throws -> AudioMetadata {
     var meta = current
     let end = meta.segments.compactMap { AudioPolicy.date($0.t_end) }.max() ?? AudioPolicy.date(meta.t_start)!
     meta.t_end = LocalTime.iso(end)
-    try meta.transition(to: .closed, at: Date())
+    try meta.closeCapture(at: Date())
     try store.writeMetadata(meta)
     return meta
   }
@@ -680,6 +702,35 @@ final class AudioCoordinator: @unchecked Sendable {
   private func tryOperation(_ operation: () throws -> Void) {
     do { try operation() } catch { failure = "音频存储操作失败。" }
   }
+
+  /// 同一份清单只需等最早结束的那场满足安静间隔。已经到期时仍可提前返回，
+  /// 不缓存未扫描完的结果，以免系统时钟调回时错过更早结束的谈话。
+  enum RelistenSchedule {
+    case unchecked, initialPending, waiting(Date?)
+
+    mutating func isDue(in inventory: [AudioMetadata], at now: Date) -> Bool {
+      func quiet(_ end: Date) -> Bool { now.timeIntervalSince(end) >= AudioRelistenIndex.quietSeconds }
+      switch self {
+      case .initialPending: return true
+      case .waiting(let end): return end.map(quiet) == true
+      case .unchecked: break
+      }
+      var earliestEnd: Date?
+      for item in inventory where item.status == .done {
+        guard let index = item.relisten else { continue }
+        if !index.initialSent && !index.initiallyCollapsed.isEmpty {
+          self = .initialPending
+          return true
+        }
+        guard let end = index.lastSpeech else { continue }
+        if quiet(end) { return true }
+        earliestEnd = min(earliestEnd ?? end, end)
+      }
+      self = .waiting(earliestEnd)
+      return false
+    }
+  }
+
   private func shouldRunWorker(_ now: Date) -> Bool {
     guard !shuttingDown, writeGate?.isPaused != true, !maintenance.isRunning, worker == nil, now.timeIntervalSince(workerFailureAt) >= 60, FileManager.default.isExecutableFile(atPath: workerURL.path) else { return false }
     if voiceChanged { return true }
@@ -688,13 +739,10 @@ final class AudioCoordinator: @unchecked Sendable {
     // 转写进程异常退出后仍隔 10 分钟，免得卡在同一段对话上反复启动。
     if now.timeIntervalSince(workerCrashedAt) >= 600,
        closedScan.check(at: now, scan: { inventory.contains { $0.status == .closed || ($0.status == .waiting_me && $0.hasMeetingContext) } }) { return true }
+    discardRemovedRelisten()
     if now.timeIntervalSince(lastWorker) >= 60, now.timeIntervalSince(workerCrashedAt) >= 600,
        store?.allowsRelisten == true, conversations.isEmpty,
-       inventory.contains(where: {
-         guard $0.status == .done, let index = $0.relisten else { return false }
-         return (!index.initialSent && !index.initiallyCollapsed.isEmpty) ||
-           index.lastSpeech.map { now.timeIntervalSince($0) >= AudioRelistenIndex.quietSeconds } == true
-       }) { return true }
+       relistenSchedule.isDue(in: inventory, at: now) { return true }
     if now.timeIntervalSince(lastWorker) >= 120, now.timeIntervalSince(workerCrashedAt) >= 600,
        conversations.values.contains(where: { $0.meta.meeting_periods?.isEmpty == false && !$0.meta.segments.isEmpty }) {
       if meetingScan.check(at: now, scan: {
@@ -716,7 +764,6 @@ final class AudioCoordinator: @unchecked Sendable {
   private var pendingScan = PendingWorkScan()
   private var workerCrashedAt = Date.distantPast
   private static let workerLaunchFailure = "转写程序启动失败"
-  private var workerURL: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/ra-audio-worker") }
   private func request(path: String, route: HubBinding.Route, body: [String: Any]? = nil, completion: @escaping (Data?) -> Void) {
     guard route.remote == nil, (try? config.hubRoute()) == route, let token = config.token else { completion(nil); return }
     var components = URLComponents(url: config.hubURL, resolvingAgainstBaseURL: false)!
@@ -837,17 +884,26 @@ final class AudioCoordinator: @unchecked Sendable {
           self.persistState(); return
         }
         guard !self.maintenance.isRunning, let store = self.store else { self.lastSync = .distantPast; return }
+        // The capture queue owns open metadata. Persist its exclusion before cleanup so even
+        // a crash during a quiet gap cannot make a replay retire this recording on restart.
+        if let purge {
+          for (scope, var live) in self.conversations {
+            if try Self.protectCapture(&live.meta, from: purge, in: store) { self.conversations[scope] = live }
+          }
+        }
         let revision = self.inventoryRevision
         let started = self.performMaintenance(operation: {
-          let deleted = try store.cleanup(now: Date(), retentionDays: days, purgeBefore: purge, deleting: deleting,
-                                          preservingPending: route.remote != nil)
-          return (deleted, try store.conversations(readOnly: true))
+          let cleanup = try store.cleanupForSync(now: Date(), retentionDays: days, purgeBefore: purge, deleting: deleting,
+                                                 preservingPending: route.remote != nil)
+          return (cleanup, try store.conversations(readOnly: true))
         }, completion: { result in
           do {
-            let (deleted, all) = try result.get()
+            let (cleanup, all) = try result.get()
             self.maintenanceFailure = nil; self.acceptInventory(all, revision: revision)
-            if !self.shuttingDown && (purgeText != nil || !deleting.isEmpty) {
-              self.sendSyncAck(deleted: deleting.filter { deleted.contains($0) }, purgedAt: purgeText, deviceID: deviceID, on: route)
+            let purgedAt = cleanup.purgeComplete ? purgeText : nil
+            let deleted = deleting.filter { cleanup.deleted.contains($0) }
+            if !self.shuttingDown && (purgedAt != nil || !deleted.isEmpty) {
+              self.sendSyncAck(deleted: deleted, purgedAt: purgedAt, deviceID: deviceID, on: route)
             }
             if self.shouldRunWorker(Date()) { self.launchWorker(deviceID: deviceID, on: route) }
             self.persistState(); self.publish()
@@ -1173,8 +1229,10 @@ final class AudioCoordinator: @unchecked Sendable {
     tryOperation { try DurableFile.write(JSONSerialization.data(withJSONObject: state), to: url) }
   }
   private func acceptInventory(_ all: [AudioMetadata], revision: Int) {
-    if revision == inventoryRevision { inventory = all; closedScan.invalidate(); pendingScan.invalidate() }
-    else { lastMaintenance = .distantPast }
+    guard revision == inventoryRevision else { lastMaintenance = .distantPast; return }
+    inventory = all
+    discardRemovedRelisten()
+    closedScan.invalidate(); pendingScan.invalidate()
   }
 
   struct SavedAudio: Sendable {

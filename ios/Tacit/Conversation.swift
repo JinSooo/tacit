@@ -230,18 +230,6 @@ struct Daybook {
     let pending = talk.awaitingText
     return talk.lines.contains { $0.hasAudio && (!pending || delayedSpeech.contains($0.id)) }
   }
-
-  func search(_ query: String) -> [SearchHit] {
-    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !needle.isEmpty else { return [] }
-    return talks.compactMap { talk in
-      let matches = talk.transcript.filter { line in
-        line.text?.range(of: needle, options: [.caseInsensitive, .literal]) != nil
-      }
-      guard let line = matches.first else { return nil }
-      return SearchHit(id: talk.id, line: line, count: matches.count)
-    }
-  }
 }
 
 struct SearchHit: Identifiable {

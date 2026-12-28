@@ -145,7 +145,7 @@ extension Font {
       : .system(size: size, weight: weight, design: .serif)
   }
   static func clock(_ size: CGFloat) -> Font {
-    .system(size: size, design: .serif).monospacedDigit()
+    .system(size: size, weight: .medium).monospacedDigit()
   }
   static func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font { .system(size: size, weight: weight, design: .monospaced) }
 }
@@ -153,6 +153,7 @@ extension Font {
 /// 透出窗口后面内容的系统材质（和以前系统侧栏一样）。铺在主窗口最底层：各页面自带不透明底色，
 /// 只有侧栏下面会透出来；macOS 26 的玻璃侧栏只折射窗口自己的内容，没有这一层就看不到后面的 App。
 struct BehindWindowMaterial: NSViewRepresentable {
+  @AppStorage(ViewerAppearance.preferenceKey) private var appearance = ViewerAppearance.system
   var material: NSVisualEffectView.Material = .sidebar
   func makeNSView(context: Context) -> NSVisualEffectView {
     let v = NSVisualEffectView()
@@ -161,10 +162,20 @@ struct BehindWindowMaterial: NSViewRepresentable {
     v.state = .followsWindowActiveState
     return v
   }
-  func updateNSView(_ v: NSVisualEffectView, context: Context) { v.material = material }
+  func updateNSView(_ v: NSVisualEffectView, context: Context) {
+    v.material = material
+    // Returning to System must clear AppKit's own override, too.
+    guard let window = v.window, window.appearance?.name != appearance.windowAppearance?.name else { return }
+    window.appearance = appearance.windowAppearance
+  }
 }
 
 extension View {
+  /// The border is drawn inside the field so focus never moves the insertion point.
+  func readingField(focused: Bool) -> some View {
+    modifier(ReadingField(focused: focused))
+  }
+
   /// 内容区分组：纸面底色 + 发丝线，悬停只换底色。
   func card(_ radius: CGFloat = Radius.group, hover: Bool = false) -> some View {
     modifier(CardModifier(radius: radius, hover: hover))
@@ -178,6 +189,23 @@ extension View {
   /// 分块的小标题：比正文小一级、加粗、淡色，靠上面的留白和下面的内容分开，不画线。
   func sectionTitle(readingScale: CGFloat = 1) -> some View {
     font(.system(size: TextSize.scaled(TextSize.meta, readingScale), weight: .semibold)).foregroundStyle(Palette.muted)
+  }
+}
+
+private struct ReadingField: ViewModifier {
+  let focused: Bool
+  @Environment(\.viewerAccent) private var accent
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  func body(content: Content) -> some View {
+    let shape = RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+    content
+      .background(focused ? Palette.paperRaised : Palette.fill, in: shape)
+      .overlay {
+        shape.strokeBorder(focused ? accent.opacity(contrast == .increased ? 1 : 0.74) : Palette.hairline,
+                           lineWidth: focused && contrast == .increased ? 2 : 1)
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
   }
 }
 
@@ -239,13 +267,22 @@ struct ProjectTag: View {
 struct AccentButtonStyle: ButtonStyle {
   @Environment(\.viewerAccent) private var accent
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceMotion) private var reduced
+
   func makeBody(configuration: Configuration) -> some View {
+    let pressed = configuration.isPressed
+    let compress = pressed && enabled && !reduced && configuration.role == nil && !Motion.keyboardInput
     configuration.label
       .font(.system(size: TextSize.body, weight: .medium))
       .foregroundStyle(Palette.onAccent)
       .padding(.horizontal, 12).frame(minHeight: 24)
-      .background(accent.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-      .pressFeedback(configuration.isPressed)
+      .background {
+        // Only the fill flexes. The text, focus ring and hit target stay still.
+        RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
+          .fill(accent.opacity(pressed ? 0.86 : 1))
+          .scaleEffect(x: compress ? 0.97 : 1, y: compress ? 0.91 : 1)
+          .animation(compress || reduced ? nil : Motion.release, value: compress)
+      }
       .opacity(enabled ? 1 : 0.5)
       .animation(Motion.quick, value: enabled)
       .contentShape(Rectangle())
@@ -503,6 +540,22 @@ extension View {
       .accessibilityHidden(true)
     }
   }
+}
+
+// NSSegmentedControl uses white labels on the selection even in Dark Mode.
+// Keep the user's hue, with the deeper fill that was paired with white ink.
+private struct SegmentTint: ViewModifier {
+  @Environment(\.viewerAccent) private var accent
+
+  func body(content: Content) -> some View {
+    var light = EnvironmentValues()
+    light.colorScheme = .light
+    return content.tint(Color(accent.resolve(in: light)))
+  }
+}
+
+extension View {
+  func viewerSegments() -> some View { pickerStyle(.segmented).modifier(SegmentTint()) }
 }
 
 private struct ReadingTextStyle: ViewModifier {

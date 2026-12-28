@@ -116,11 +116,96 @@ extension AudioStore {
 
   /// Recordings that still hold a durable lock, with the receipt prepared for the hub.
   public func pendingSegmentCuts() throws -> [(meta: AudioMetadata, progress: SegmentProgress)] {
-    try cutDirectories().compactMap { dir in
+    try pendingSegmentCuts(skippingDamaged: false)
+  }
+
+  /// Polling can service each readable journal independently. Never infer that
+  /// an origin is absent from this list: it also omits fenced, unreadable items.
+  package func pendingSegmentCuts(skippingDamaged: Bool) throws -> [(meta: AudioMetadata, progress: SegmentProgress)] {
+    let directories = try cutDirectories()
+    return try directories.compactMap { dir in
       let disk = CutDisk(directory: dir, key: key)
-      guard let progress = try disk.journal().progress else { return nil }
-      let meta = try AudioMetadata.decode(documentData(at: dir.appendingPathComponent("meta.json"), migrate: false))
-      return (meta, progress)
+      do {
+        guard let progress = try disk.journal().progress else { return nil }
+        guard progress.originID == disk.id else { throw SegmentCutError.conflict }
+        return (try cutMetadata(disk), progress)
+      } catch where skippingDamaged { return nil }
+    }
+  }
+
+  private func recordingDays() throws -> [URL] {
+    try rejectLink(root)
+    return try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil).filter { day in
+      guard day.lastPathComponent.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else { return false }
+      _ = try stamp(day, type: S_IFDIR)
+      return true
+    }
+  }
+
+  /// A missing journal, a busy recording or a damaged file is not an expired directory.
+  private func recordingDisk(origin: String) throws -> CutDisk? {
+    guard AudioPolicy.validID(origin) else { throw SegmentCutError.conflict }
+    var found: CutDisk?
+    for day in try recordingDays() {
+      let dir = day.appendingPathComponent(origin, isDirectory: true)
+      do { _ = try stamp(dir, type: S_IFDIR) }
+      catch let error as POSIXError where error.code == .ENOENT { continue }
+      guard found == nil else { throw SegmentCutError.conflict }
+      found = CutDisk(directory: dir, key: key)
+    }
+    return found
+  }
+
+  /// A different origin must not start a second preparation or masquerade as
+  /// an expired recording. Even a damaged journal can have a named commit.
+  private func deliveryDisk(origin: String, opID: String) throws -> CutDisk? {
+    guard AudioPolicy.validID(opID) else { throw SegmentCutError.conflict }
+    let target = try recordingDisk(origin: origin)
+    for dir in try cutDirectories() where dir.lastPathComponent != origin {
+      let disk = CutDisk(directory: dir, key: key)
+      if let state = try? disk.journal() {
+        guard state.progress?.opID != opID, state.receipts[opID] == nil else { throw SegmentCutError.conflict }
+      } else if try disk.exists(dir.appendingPathComponent(Self.commitName(opID))) {
+        throw SegmentCutError.blocked
+      }
+    }
+    return target
+  }
+
+  /// Only the authenticated recorder path may look behind a preparation fence.
+  package func prepareSegmentCut(_ request: SegmentDeleteSync.Preparation, hub: String, device: String,
+                                 barriers: SegmentCutBarriers) throws -> SegmentProgress {
+    guard let task = request.prepare.first, let disk = try deliveryDisk(origin: task.origin, opID: request.op) else {
+      throw SegmentCutError.needsReview
+    }
+    let (meta, plan) = try disk.locked {
+      let state = try disk.journal()
+      guard state.removing == nil else { throw SegmentCutError.blocked }
+      if let progress = state.progress {
+        guard progress.phase == .prepared, progress.seq == nil, progress.opID == request.op,
+              progress.hub == hub, progress.originID == task.origin,
+              let candidate = state.candidate, progress.manifestVersion == candidate.digest else {
+          throw SegmentCutError.conflict
+        }
+      }
+      let meta = try cutMetadata(disk)
+      let mapping = try source(meta, disk, state.active).mapping
+      return (meta, try request.plan(hub: hub, device: device, mapping: mapping))
+    }
+    // Under the worker and recording locks, prepare rechecks the full frozen plan,
+    // the source version and all candidate audio before reusing a proof.
+    return try prepareSegmentCut(plan, for: meta, barriers: barriers)
+  }
+
+  /// nil means the recording itself is gone, never merely hidden from a scan.
+  package func segmentCutDelivery(_ opID: String, origin: String) throws -> (AudioMetadata, SegmentProgress)? {
+    guard let disk = try deliveryDisk(origin: origin, opID: opID) else { return nil }
+    return try disk.locked {
+      let state = try disk.journal()
+      guard state.removing == nil, let progress = state.progress ?? state.receipts[opID],
+            progress.opID == opID, progress.originID == origin, state.progress != nil || progress.phase == .acked
+      else { throw SegmentCutError.blocked }
+      return (try cutMetadata(disk), progress)
     }
   }
 
@@ -140,11 +225,12 @@ extension AudioStore {
   }
 
   private func cutDisk(origin: String) throws -> CutDisk {
-    guard AudioPolicy.validID(origin),
-          let dir = try cutDirectories(includeUnpublished: true).first(where: { $0.lastPathComponent == origin }) else {
+    guard let disk = try recordingDisk(origin: origin),
+          try disk.exists(disk.stateURL) || disk.exists(disk.fenceURL) ||
+              disk.exists(disk.directory.appendingPathComponent(".cut-write")) else {
       throw SegmentCutError.blocked
     }
-    return CutDisk(directory: dir, key: key)
+    return disk
   }
 
   private static func commitName(_ opID: String) throws -> String {

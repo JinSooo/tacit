@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -8,6 +10,7 @@ import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.core.editableTranscriptLine
 import top.jinso.tacit.data.ConversationPointSource
 import top.jinso.tacit.data.DisplayMode
+import top.jinso.tacit.data.ThemeAccent
 import java.io.File
 
 class EditorAndAppearanceTest {
@@ -37,6 +40,39 @@ class EditorAndAppearanceTest {
             val example = cases.getJSONObject(i)
             val saved = if (example.isNull("saved")) null else example.getString("saved")
             assertEquals(example.getString("expected"), DisplayMode.initial(saved, example.getBoolean("existing")).name.lowercase())
+        }
+    }
+
+    @Test fun labelsRemainReadableWhileReversingTheAppearanceTransition() {
+        fun contrast(a: Color, b: Color): Float {
+            val first = a.luminance() + .05f
+            val second = b.luminance() + .05f
+            return maxOf(first, second) / minOf(first, second)
+        }
+        for (theme in ThemeAccent.entries) {
+            assertEquals(paletteFor(theme, false), paletteAt(theme, 0f))
+            assertEquals(paletteFor(theme, true), paletteAt(theme, 1f))
+            for (step in 0..1000) {
+                val p = paletteAt(theme, step / 1000f)
+                for (surface in listOf(p.paper, p.raised)) {
+                    for (text in listOf(p.ink, p.muted, p.readingBody)) {
+                        assertTrue("Unreadable label at $step in $theme", contrast(text, surface) >= 4.5f)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun followingTheSystemOnlyMirrorsWhenThePaperActuallyChanges() {
+        for (systemDark in listOf(false, true)) {
+            val matching = if (systemDark) DisplayMode.DARK else DisplayMode.LIGHT
+            val opposite = if (systemDark) DisplayMode.LIGHT else DisplayMode.DARK
+            assertFalse(DisplayMode.SYSTEM.changesPaperTo(matching, systemDark))
+            assertFalse(matching.changesPaperTo(DisplayMode.SYSTEM, systemDark))
+            assertTrue(DisplayMode.SYSTEM.changesPaperTo(opposite, systemDark))
+            assertTrue(opposite.changesPaperTo(DisplayMode.SYSTEM, systemDark))
+            assertTrue(matching.changesPaperTo(opposite, systemDark))
+            for (mode in DisplayMode.entries) assertFalse(mode.changesPaperTo(mode, systemDark))
         }
     }
 }

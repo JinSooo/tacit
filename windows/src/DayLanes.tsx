@@ -10,8 +10,8 @@ import { words } from "./words";
 import type { TimeRange } from "./timeRanges";
 export type { TimeRange } from "./timeRanges";
 const colors = {
-  screen: ["#888680", "#908c85"], browser: ["#757571", "#a39f97"], agent: [],
-  terminal: [], voice: ["#565959", "#c1bdb3"], other: [],
+  screen: ["#85858f", "#92929b"], browser: ["#71717b", "#a0a0ab"], agent: [],
+  terminal: [], voice: ["#585863", "#c7c7cf"], other: [],
 };
 export type Lane = keyof typeof colors;
 const laneOrder = Object.keys(colors) as Lane[];
@@ -19,8 +19,9 @@ const hour = 3_600_000;
 const minSpan = 3 * 60_000;
 const axisHeight = 18;
 const rowHeight = 16;
-const rowPitch = 20;
-const tickSteps = [1, 2, 5, 10, 15, 30, 60, 120, 180].map(minutes => minutes * 60_000);
+// Label, pointer hit testing and the canvas share one full-height target.
+const rowPitch = 24;
+const tickSteps = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440].map(minutes => minutes * 60_000);
 const descendingTickSteps = [...tickSteps].reverse();
 
 function laneFor(source: string): Lane {
@@ -61,10 +62,13 @@ function clampWindow([from, to]: TimeRange, position: number, length: number): T
   return [start, start + span];
 }
 
-function tickIntervals(span: number, width: number) {
-  const major = tickSteps.find(step => span / step <= width / 72) ?? tickSteps.at(-1)!;
+// The last clock is inset by half its width to keep it on the page. Reserve that
+// space as well as a gap to the previous label, including the AM/PM suffix.
+export function tickIntervals(span: number, width: number, lang: Lang) {
+  const halfWidth = (step: number) => lang === "en" ? 32 : step >= hour ? 12 : 21;
+  const major = tickSteps.find(step => width * step / span >= Math.max(68, 3 * halfWidth(step) + 8)) ?? tickSteps.at(-1)!;
   const minor = descendingTickSteps.find(step => step < major && major % step === 0 && span / step <= width / 12);
-  return { major, minor: minor ?? major };
+  return { major, minor: minor ?? major, inset: halfWidth(major) };
 }
 
 /** A title cut down to two or three characters doesn't tell which activity it is. A bar says as much, and pointing at it shows the title. */
@@ -94,22 +98,22 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
   const canvas = useRef<HTMLCanvasElement>(null);
   const tooltip = useRef<LaneTipHandle>(null);
   const parsedChapters = chapterRanges(chapters, day, domain);
-  const lanes = useMemo(() => {
-    const result = new Map<Lane, { record: RecordSummary; range: TimeRange }[]>();
+  const { lanes, sources, first, last } = useMemo(() => {
+    const lanes = new Map<Lane, { record: RecordSummary; range: TimeRange }[]>();
+    let first = records.length ? domain[1] : domain[0] + 8 * hour;
+    let last = records.length ? domain[0] : domain[0] + 20 * hour;
     for (const record of records) {
       const name = laneFor(record.source);
-      const list = result.get(name) ?? [];
-      list.push({ record, range: recordRange(record) });
-      result.set(name, list);
+      const list = lanes.get(name) ?? [];
+      const range = recordRange(record);
+      first = Math.min(first, range[0]);
+      last = Math.max(last, range[1]);
+      list.push({ record, range });
+      lanes.set(name, list);
     }
-    return result;
-  }, [records]);
-  const sources = laneOrder.filter(name => lanes.has(name));
+    return { lanes, sources: laneOrder.filter(name => lanes.has(name)), first, last };
+  }, [records, domain]);
   const today = now >= domain[0] && now < domain[1];
-  const [first, last] = records.reduce(([start, end], record) => {
-    const [a, b] = recordRange(record);
-    return [Math.min(start, a), Math.max(end, b)];
-  }, records.length ? [domain[1], domain[0]] : [domain[0] + 8 * hour, domain[0] + 20 * hour]);
   const low = Math.min(first, ...parsedChapters.map(chapter => chapter.start));
   const high = Math.max(today ? Math.max(last, now) : last, ...parsedChapters.map(chapter => chapter.end));
   const startOfHour = (ms: number) => domain[0] + Math.floor((ms - domain[0]) / hour) * hour;
@@ -123,8 +127,8 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
   const format = (ms: number) => formatTime(new Date(ms).toISOString(), lang);
   const fraction = (ms: number) => (ms - from) / span;
   const lanesTop = axisHeight + (parsedChapters.length ? 34 : 4);
-  const height = lanesTop + sources.length * rowPitch - (sources.length ? 3 : 0);
-  const { major, minor } = tickIntervals(span, plotWidth);
+  const height = lanesTop + sources.length * rowPitch;
+  const { major, minor, inset } = tickIntervals(span, plotWidth, lang);
   const firstTick = (step: number) => domain[0] + Math.ceil((from - domain[0]) / step) * step;
   const ticks = Array.from({ length: Math.max(0, Math.floor((to - firstTick(major)) / major) + 1) }, (_, i) => firstTick(major) + i * major);
   const visibleChapters = parsedChapters.filter(({ start, end }) => end > from && start < to)
@@ -150,13 +154,13 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
     return () => observer.disconnect();
   }, []);
 
+  const scale = globalThis.devicePixelRatio || 1;
   useEffect(() => {
     const element = canvas.current;
     if (!element || !plotWidth) return;
     const contrast = matchMedia("(forced-colors: active)");
     function draw() {
       if (!element) return;
-      const scale = window.devicePixelRatio || 1;
       element.width = Math.round(plotWidth * scale);
       element.height = Math.round(height * scale);
       const ctx = element.getContext("2d");
@@ -179,11 +183,13 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
       let selectedBar: [number, number, number, number] | undefined;
       const filter = drag ?? brush;
       sources.forEach((name, i) => {
-        const y = lanesTop + i * rowPitch;
+        const y = lanesTop + i * rowPitch + (rowPitch - rowHeight) / 2;
         ctx.fillStyle = ink;
         ctx.globalAlpha = source && source !== name ? .02 : .05;
         roundedBar(ctx, 0, y, plotWidth, rowHeight);
         ctx.fill();
+        const color = contrast.matches ? ink : colors[name][dark ? 1 : 0]
+          || style.getPropertyValue(name === "agent" ? "--reading-ink" : "--muted").trim() || ink;
         for (const { record, range } of lanes.get(name) ?? []) {
           if (!overlaps(range, [from, to])) continue;
           const left = Math.min(plotWidth - 2, Math.max(0, x(range[0])));
@@ -192,7 +198,7 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
           const rect = [left, y + inset, width, rowHeight - 2 * inset] as const;
           const dim = (source && source !== name) || (filter && !overlaps(range, filter));
           ctx.globalAlpha = dim ? .25 : .9;
-          ctx.fillStyle = record.id === selected ? accent : contrast.matches ? ink : colors[name][dark ? 1 : 0] || style.getPropertyValue(name === "agent" ? "--reading-ink" : "--muted").trim() || ink;
+          ctx.fillStyle = record.id === selected ? accent : color;
           roundedBar(ctx, ...rect);
           ctx.fill();
           if (record.id === selected) selectedBar = [...rect];
@@ -216,13 +222,6 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
         roundedBar(ctx, left - 2, top - 2, width + 4, barHeight + 4);
         ctx.stroke();
       }
-      if (today && now >= from && now <= to) {
-        const px = x(now);
-        line(px, axisHeight - 2, accent);
-        ctx.beginPath();
-        ctx.arc(px, axisHeight - 2, 3, 0, 2 * Math.PI);
-        ctx.fill();
-      }
     }
     const theme = new MutationObserver(draw);
     theme.observe(document.documentElement, { attributeFilter: ["data-theme", "data-accent"] });
@@ -232,7 +231,7 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
       theme.disconnect();
       contrast.removeEventListener("change", draw);
     };
-  });
+  }, [lanes, sources, lanesTop, domain, from, to, major, minor, plotWidth, height, scale, source, selected, drag, brush]);
 
   function show(position: number, length: number) {
     const next = clampWindow([fullStart, fullEnd], position, length);
@@ -301,7 +300,7 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
 
   const canZoomToBrush = brush && (!zoomed || brush[1] - brush[0] < span * .9) && span > minSpan;
   return <div className="day-lanes">
-    <div className="lane-labels" style={{ paddingTop: lanesTop }}>
+    <div className="lane-labels" style={{ paddingTop: lanesTop, gridAutoRows: rowPitch }}>
       {sources.map(name => <button key={name} type="button" aria-pressed={source === name}
         onClick={() => setSource(source === name ? undefined : name)}>{name === "browser" ? copy.browsing : t.lanes[name]}</button>)}
     </div>
@@ -343,8 +342,10 @@ export function DayLanes({ records, chapters, day, domain, lang, source, setSour
             reveal(hit.id);
           } else setBrush(undefined);
         }} />
+      {today && now >= from && now <= to && <span className="lane-now" aria-hidden="true"
+        style={{ left: `${fraction(now) * 100}%`, top: axisHeight + 1 }} />}
       <div className="lane-ticks mono-numbers" aria-hidden="true">
-        {plotWidth > 0 && ticks.map(tick => <span key={tick} style={{ left: `min(${fraction(tick) * 100}%, calc(100% - var(--tick-half)))` }}>
+        {plotWidth > 0 && ticks.map(tick => <span key={tick} style={{ left: `min(${fraction(tick) * 100}%, calc(100% - ${inset}px))` }}>
           {lang === "zh" && major >= hour ? String(new Date(tick).getHours()).padStart(2, "0") : format(tick)}
         </span>)}
       </div>

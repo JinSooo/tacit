@@ -327,11 +327,18 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S01 S03 nati
   const sdk = requireTestDevice();
   const l = lab({public:true}), h = await isolated(l);
   const registrations = new Map<string,Registration>();
+  const paused = new Set<string>();
+  let viewerReady = false;
   const open = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
   const rendezvous = Bun.serve({hostname:"127.0.0.1",port:0,idleTimeout:120,async fetch(req) {
     const name = new URL(req.url).pathname.slice(1);
     if (req.method !== "POST") return new Response(null,{status:404});
-    if (name === "resume") { await resume.promise; return Response.json({}); }
+    if (name === "viewer-ready") { viewerReady = true; return Response.json({}); }
+    if (name === "resume-mac" || name === "resume-phone") {
+      paused.add(name);
+      await resume.promise;
+      return Response.json({});
+    }
     if (!["mac","phone"].includes(name) || registrations.has(name)) return new Response(null,{status:403});
     registrations.set(name,await req.json() as Registration);
     await open.promise;
@@ -391,7 +398,9 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S01 S03 nati
     const p = await h.send(admin,"preview",{request});
     expect(p.status).toBe(200);
     open.resolve();
-    await until(()=>l.sql.prepare("SELECT count(*) FROM cut_prepare WHERE proof IS NOT NULL").pluck().get()===2);
+    // Let both prepared replies reach their callers before changing the withdrawal epoch.
+    await until(()=>viewerReady && paused.has("resume-phone"));
+    expect(l.sql.prepare("SELECT count(*) FROM cut_prepare WHERE proof IS NOT NULL").pluck().get()).toBe(2);
     const commit = {request,cut:p.body.cut,planMac:p.body.planMac};
     const sentAt = performance.now();
     const result = await h.send(admin,"commit",commit);
@@ -400,6 +409,9 @@ if (process.env.TACIT_CUT_ISOLATED === "1") test("SegmentDeleteSync S01 S03 nati
     const elapsed = performance.now()-sentAt;
     console.log("SegmentDeleteSync direct commit request to Swift viewer cache + widget ACK (ms)",elapsed);
     expect(elapsed).toBeLessThan(1000);
+    // The database can show the viewer ACK before Swift receives its HTTP reply.
+    // Interrupt only the pending recorder deliveries, once both clients are offline.
+    await until(()=>paused.size===2);
     expect(l.sql.prepare("SELECT count(*) FROM cut_delivery WHERE role='recorder' AND phase='pending'").pluck().get()).toBe(2);
     await h.stop("SIGKILL");
     await h.start();

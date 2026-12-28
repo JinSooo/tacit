@@ -17,7 +17,7 @@ if (process.env.TACIT_SEARCH_COMPONENT_TEST === "1") {
 }
 
 async function registerSearchTests() {
-  const { byText, click, deferred, installDom, removeDom, render, settle } = await import("../testing");
+  const { byText, click, deferred, installDom, removeDom, render, settle, waitForPage } = await import("../testing");
   const { default: App } = await import("../App");
   const { api, RequestError } = await import("../api");
   const { toDayKey } = await import("../dates");
@@ -59,6 +59,32 @@ async function registerSearchTests() {
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey, bubbles: true, cancelable: true }));
   });
 
+  test("an exact window-title hit retains the source without printing the same line twice", async () => {
+    const { RecordRow } = await import("./Rows");
+    const record = { ...note, source: "windows.screen", title: "Orchard · Garden layout" };
+    const renderLine = (text: string) => <RecordRow record={{ ...record, snippet: [{ text, isMatch: true }] }}
+      lang="en" select={() => {}} query="Garden" />;
+    const view = await render(<>{renderLine("Garden layout")}{renderLine("Garden layout notes")}</>);
+    try {
+      const [same, different] = view.container.querySelectorAll(".search-record-heading strong");
+      expect(same?.textContent).toBe("Orchard");
+      expect(different?.textContent).toBe("Orchard: Garden layout");
+    } finally { await view.unmount(); }
+  });
+
+  test("an expanded search keeps the matching words in both sides of the dialogue", async () => {
+    const view = await mount();
+    try {
+      await input(view.container, "seed harvest");
+      await settle(275);
+      await click(view.container.querySelector('.search-day [id^="search-segment-"]'));
+      await settle();
+      const dialogue = view.container.querySelector(".search-day .spoken-turns")!;
+      expect([...dialogue.querySelectorAll("mark")].map(word => word.textContent)).toEqual(["seed", "harvest"]);
+      expect(dialogue.querySelector("dd")?.textContent).toBe("What should go on each seed packet?");
+    } finally { await view.unmount(); }
+  });
+
   test("grouped hits keep every original within reach of the search field", async () => {
     const timeline = spyOn(api, "timeline").mockResolvedValue({ days: grouped.days, next_cursor: null });
     const records = spyOn(api, "searchRecords").mockResolvedValue({ ...emptyPage, records: grouped.records });
@@ -93,9 +119,11 @@ async function registerSearchTests() {
       }
       await down();
       expect(selected()).toBe(more);
+      scroll.mockClear();
       await enter(field);
       expect(more.getAttribute("aria-expanded")).toBe("false");
       expect(selected()).toBe(more);
+      expect(scroll.mock.contexts.at(-1) === more).toBe(true);
       await enter(field);
       await down();
       expect(selected()?.id.endsWith("-" + grouped.remaining[0])).toBe(true);
@@ -138,12 +166,16 @@ async function registerSearchTests() {
       expect(ask.mock.calls[0]?.[0].question).toBe("green aisle");
 
       // The rows found so far hold the place while another word is typed, but cannot be opened.
+      const origin = field.closest<HTMLElement>(".reader-layer")!;
+      origin.scrollTop = 288;
       await input(view.container, "green aisles");
       const held = view.container.querySelector(".search-record");
       expect(held?.closest("[inert]")).not.toBeNull();
       expect(held?.querySelector("mark")?.textContent).toBe("green aisle");
+      expect(origin.scrollTop).toBe(288);
       await settle(265);
       expect(view.container.querySelector(".search-record")?.closest("[inert]")).toBeNull();
+      expect(origin.scrollTop).toBe(0);
     } finally { await view.unmount(); for (const spy of [timeline, records, ask]) spy.mockRestore(); }
   });
 
@@ -153,6 +185,7 @@ async function registerSearchTests() {
     const wait = deferred<typeof emptyTimeline>();
     const timeline = spyOn(api, "timeline").mockReturnValue(wait.promise);
     const records = spyOn(api, "searchRecords").mockResolvedValue({ ...emptyPage, records: [transcript], offline: true });
+    const snippets = spyOn(await import("./snippet"), "recordSnippet");
     const read = spyOn(api, "record").mockResolvedValue(transcript);
     const location = spyOn(api, "timelineLocation");
     const conversation = spyOn(api, "conversation");
@@ -168,10 +201,12 @@ async function registerSearchTests() {
       expect(view.container.querySelector('.history-inspector button[aria-label="More"]')).toBeNull();
       expect(location).not.toHaveBeenCalled();
       expect(conversation).not.toHaveBeenCalled();
+      await act(async () => wait.resolve(emptyTimeline));
+      expect(view.container.querySelector(".search-record")?.textContent).toContain("green aisle");
+      expect(snippets).toHaveBeenCalledTimes(1);
     } finally {
-      wait.resolve(emptyTimeline);
       await view.unmount();
-      for (const spy of [timeline, records, read, location, conversation]) spy.mockRestore();
+      for (const spy of [timeline, records, read, location, conversation, snippets]) spy.mockRestore();
     }
   });
 
@@ -338,6 +373,7 @@ async function registerSearchTests() {
       origin.scrollTop = 104;
       expect(origin.querySelector(".ask-source")?.getAttribute("aria-description")).toBe("Go to timeline");
       await click(origin.querySelector(".ask-source"));
+      await waitForPage(view.container, ".detailed-day .history-inspector");
       const mark = view.container.querySelector(".raw-body mark");
       expect(mark?.textContent).toBe(hit);
       expect(anchor).toContain(mark!);
@@ -347,6 +383,7 @@ async function registerSearchTests() {
       expect(origin.scrollTop).toBe(104);
       expect(origin.querySelector(".ask-answer")).toBe(answerBox);
       await click(view.container.querySelector(".settings-entry"));
+      await waitForPage(view.container, ".settings-back");
       await click(view.container.querySelector(".settings-back"));
       expect(origin.querySelector(".ask-answer")).toBe(answerBox);
       expect(field.value).toBe(question);

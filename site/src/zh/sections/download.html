@@ -1,12 +1,18 @@
 <section class="closing" id="download" aria-labelledby="download-title">
-  <svg class="enso" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>
+  <img class="fold" src="assets/fold.webp" alt="" width="2400" height="1096" loading="lazy">
+  <picture>
+    <source media="not all" data-dark-screenshot srcset="assets/mark-dark.svg">
+    <img class="app-icon" loading="lazy" src="assets/mark.svg" alt="" width="72" height="72">
+  </picture>
   <h2 id="download-title">免费开源，无需注册</h2>
   <div class="platform-actions" data-platform-single>
     <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>下载 Mac 版</a>
     <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>下载 Android 版</a>
+    <a class="btn btn-primary" data-platform-cta="windows" href="download/#download-windows">查看 Windows 版</a>
     <a class="btn btn-primary" data-platform-cta="other" href="download/">全部下载</a>
     <a class="link" data-platform-more href="download/">全部下载</a>
   </div>
   <p class="caption" data-platform-req="mac">Apple 芯片 Mac，macOS 14 或更高版本。</p>
+  <p class="caption" data-platform-req="windows">Windows 10 或 11，x64，需安装 WebView2。</p>
   <p class="caption" data-platform-req="android">arm64，Android 9 或更高版本。</p>
 </section>

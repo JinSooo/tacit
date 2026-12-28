@@ -21,13 +21,6 @@ private struct RecordingSources {
   }
 }
 
-private extension CaptureSnapshot {
-  var isPaused: Bool {
-    if case .paused = state { return true }
-    return false
-  }
-}
-
 /// 数据源列表，点一行进它的设置（docs/rules/settings-ui.md：不平铺）。
 /// 屏幕文字、截图识字、浏览器只当时间骨架，合成“屏幕和网页”一行，点进去再分别开关。
 struct SourcesSettingsView: View {
@@ -65,7 +58,7 @@ struct SourcesSettingsView: View {
         }
       }
       Section {
-        SettingsLinkRow(title: L10n.Settings.catchUp) { store.path.append(.settings(.catchUp)) }
+        SettingsLinkRow(title: L10n.Settings.catchUp, icon: "clock-counter-clockwise") { store.path.append(.settings(.catchUp)) }
       }
     }
     .tint(accent)
@@ -376,7 +369,7 @@ private struct AudioSourceSettings: View {
     }
     if let mode {
       Section {
-        SettingsLinkRow(title: TranscriptionSettingsView.title,
+        SettingsLinkRow(title: TranscriptionSettingsView.title, icon: "file-text",
                         value: TranscriptionSettingsView.label(mode)) {
           store.path.append(.settings(.transcription))
         }
@@ -412,7 +405,7 @@ struct AudioRetentionLinkRow: View {
   @State private var days: Int?
 
   var body: some View {
-    SettingsLinkRow(title: L10n.Settings.keepOriginalAudio, value: days.map(L10n.Settings.retentionSummary)) {
+    SettingsLinkRow(title: L10n.Settings.keepOriginalAudio, icon: "waveform", value: days.map(L10n.Settings.retentionSummary)) {
       store.path.append(.settings(.audioRetention))
     }
     .task(id: store.path.count) { days = try? await store.api.retentionDays() }

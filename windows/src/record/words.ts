@@ -38,8 +38,8 @@ export function recordWords(lang: Lang) {
     nameChanged: l("转写或名字已更新，请核对后再保存。", "The transcript or name changed. Review it and save again."),
     originalSpelling: (original: string) => l(`原字：${original}`, `Original: ${original}`),
     editHint: (canName: boolean) => canName
-      ? l("右键点对方的话可起名，改字请先看转写原文。", "Right-click a speaker’s words to name them. Open the original transcript to edit a line.")
-      : l("改字请先看转写原文。", "Open the original transcript to edit a line."),
+      ? l("右键可给说话人起名，改字请切到「转写原文」。", "Right-click to name a speaker. Edit lines in Transcript.")
+      : l("在「转写原文」里改字。", "Edit lines in Transcript."),
     editLine: l("改这句…", "Edit this line…"),
     editSpeaker: l("改说话人", "Change speaker"),
     nameParticipant: l("这是谁…", "Who is this…"),

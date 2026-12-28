@@ -9,6 +9,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
@@ -31,25 +33,44 @@ private fun AnnotatedString.preferredBreak(): Int? {
     return start.takeIf { it in 1 until lastSpace && this[it].isLetterOrDigit() }
 }
 
+/** A lead and its continuation share one selection and one exact accessible string. */
+internal fun AnnotatedString.continuedWith(rest: String?): AnnotatedString {
+    if (rest.isNullOrEmpty()) return this
+    return buildAnnotatedString {
+        append(this@continuedWith)
+        val first = length
+        append(rest)
+        val start = first + rest.takeWhile { it == ' ' }.length
+        if (start < length) {
+            addStyle(readingTextStyle.toParagraphStyle(), start, length)
+            addStyle(readingTextStyle.toSpanStyle().copy(fontFamily = FontFamily.SansSerif), start, length)
+        }
+    }
+}
+
 /** Short passages use normal prose wrapping. Prefer a pause when both clauses still fit in two lines. */
 @Composable
 internal fun ReadingText(
     text: CharSequence, modifier: Modifier = Modifier, color: Color = tacitColors.readingBody,
     maxLines: Int = Int.MAX_VALUE, overflow: TextOverflow = TextOverflow.Clip,
+    style: TextStyle = readingTextStyle, continuation: String? = null,
     onTextLayout: (TextLayoutResult) -> Unit = {},
 ) {
     val words = remember(text) { text as? AnnotatedString ?: AnnotatedString(text.toString()) }
     val pause = remember(words) { words.preferredBreak() }
     if (pause == null || maxLines < 2) {
-        Text(words, modifier, color = color, style = readingTextStyle, maxLines = maxLines,
+        Text(remember(words, continuation) { words.continuedWith(continuation) }, modifier, color = color, style = style, maxLines = maxLines,
             overflow = overflow, onTextLayout = onTextLayout)
         return
     }
     val measure = rememberTextMeasurer()
     BoxWithConstraints(modifier) {
-        fun layout(value: AnnotatedString) = measure.measure(value, readingTextStyle, maxLines = 2, constraints = constraints)
+        fun layout(value: AnnotatedString) = measure.measure(value, style, maxLines = 2, constraints = constraints)
         val normal = layout(words)
-        val display = if (normal.lineCount == 2 && !normal.hasVisualOverflow && normal.getLineStart(1) > pause) {
+        // Balanced headings can break a word just *before* a comma. Prefer either side of
+        // the natural wrap for a clause, but move English words only to fix a lone final word.
+        val display = if (normal.lineCount == 2 && !normal.hasVisualOverflow &&
+            (normal.getLineStart(1) > pause || normal.getLineStart(1) < pause && words[pause - 1] != ' ')) {
             // A paragraph boundary changes only layout. Selection, playback and search use the original offsets.
             val split = buildAnnotatedString {
                 append(words)
@@ -58,7 +79,7 @@ internal fun ReadingText(
             }
             if (layout(split).hasVisualOverflow) words else split
         } else words
-        Text(display, color = color, style = readingTextStyle, maxLines = maxLines,
+        Text(remember(display, continuation) { display.continuedWith(continuation) }, color = color, style = style, maxLines = maxLines,
             overflow = overflow, onTextLayout = onTextLayout)
     }
 }

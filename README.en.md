@@ -1,4 +1,4 @@
-<!-- source: README.md @ 53fb62bf821dde4b0c8d1b72b00253e47a883f96 -->
+<!-- source: README.md @ e42f56c1b5b072372c1abe5c305bd94f3c6a4fa0 -->
 
 <p align="center">
   <picture>
@@ -9,13 +9,13 @@
 
 <p align="center"><a href="README.md">简体中文</a> · <b>English</b></p>
 
-<h3 align="center">Find what was said. Pick up where you left off.</h3>
+<h3 align="center">One word brings it back.</h3>
 
-<p align="center">Search your chats, transcripts and AI conversations in one timeline, encrypted on your devices.</p>
+<p align="center">Search chats, transcripts and AI conversations on one timeline. Open any match to read it in context. Records are encrypted on your device.</p>
 
 <p align="center">
   <a href="https://tacit.jinso.top/en/download/"><b>Download</b></a> ·
-  <a href="https://tacit.jinso.top/en/#film">▶ Watch the 39-second film</a> ·
+  <a href="https://tacit.jinso.top/en/#film">▶ Watch Tacit in action (39s)</a> ·
   <a href="https://tacit.jinso.top/en/">Website</a> ·
   <a href="https://tacit.jinso.top/en/docs/">Quick start</a>
 </p>
@@ -38,7 +38,7 @@ In the film, the team behind a fictional meeting app called Echo is choosing a m
 Search Tacit for **captions** to find both records.
 
 > **09:36 · Claude Code · Test notes**<br>
-> The smaller model showed captions two seconds sooner. The larger model got more names right.
+> The smaller model’s captions appeared two seconds sooner. The larger model got more names right.
 >
 > **15:23 · Phone recording · Guest**<br>
 > I need captions that keep up. In the transcript, get the names right.

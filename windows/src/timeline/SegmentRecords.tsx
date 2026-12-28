@@ -22,11 +22,14 @@ import { InlineRecordingLabel, privateMark } from "./SegmentRow";
 import { timelineWords } from "./words";
 
 export interface SpokenTurn { speaker?: string; me?: boolean; /** Written by an AI tool, with its formatting. */ reply?: boolean; text: string }
+type ExcerptText = { renderText?: (text: string) => ReactNode };
 const turnLimit = 6, chatLimit = 40;
 const spokenWords = (text: string) => text.replace(/[^\p{L}\p{N}]/gu, "");
 
 /** Who said what, the name once per run of the same speaker. */
-export function SpokenTurns({ turns, lang, more, open, opensFromText = false }: { turns: SpokenTurn[]; lang: Lang; more: string; open: () => void; opensFromText?: boolean }) {
+export function SpokenTurns({ turns, lang, more, open, opensFromText = false, renderText }: ExcerptText & {
+  turns: SpokenTurn[]; lang: Lang; more: string; open: () => void; opensFromText?: boolean;
+}) {
   const shown = turns.slice(0, turnLimit);
   const dialogue = <dl className="spoken-turns" data-speakers={shown.some(turn => turn.speaker)}>
       {shown.map((turn, index) => {
@@ -34,7 +37,7 @@ export function SpokenTurns({ turns, lang, more, open, opensFromText = false }: 
         const repeated = before && before.speaker === turn.speaker && before.me === turn.me;
         return <div key={index}>
           <dt data-me={turn.me}>{repeated ? <span className="visually-hidden">{turn.speaker}</span> : turn.speaker}</dt>
-          <dd>{turn.reply ? <ReplyText text={turn.text} /> : turn.text}</dd>
+          <dd>{turn.reply ? <ReplyText text={turn.text} renderText={renderText} /> : renderText?.(turn.text) ?? turn.text}</dd>
         </div>;
       })}
     </dl>;
@@ -66,7 +69,9 @@ export function sessionTurns(record: HistoryRecord, lang: Lang): SpokenTurn[] {
 const chatName = (record: HistoryRecord) => isWeChatSource(record.source) && record.body ? record.context?.chat || undefined : undefined;
 
 /** Messages of one chat, read from top to bottom as in the chat window. Opening a line shows its original record. */
-function ChatLines({ name, messages, lang, open }: { name?: string; messages: HistoryRecord[]; lang: Lang; open: OpenId }) {
+function ChatLines({ name, messages, lang, open, renderText }: ExcerptText & {
+  name?: string; messages: HistoryRecord[]; lang: Lang; open: OpenId;
+}) {
   const [all, setAll] = useState(false);
   const shown = all ? messages : messages.slice(0, chatLimit);
   return <div className="chat-lines">
@@ -75,7 +80,7 @@ function ChatLines({ name, messages, lang, open }: { name?: string; messages: Hi
       const time = formatTime(message.t_start, lang), speaker = chatSpeaker(message, lang);
       return <button type="button" key={message.id} className="chat-line" onClick={() => open(message.id)}>
         <span className="nested-record-time mono-numbers">{index && formatTime(shown[index - 1].t_start, lang) === time ? "" : time}</span>
-        <span className="chat-text">{speaker.name && <b data-me={speaker.me}>{speaker.name}</b>}{message.body}</span>
+        <span className="chat-text">{speaker.name && <b data-me={speaker.me}>{speaker.name}</b>}{renderText?.(message.body ?? "") ?? message.body}</span>
         {message.sensitivity === "private" && privateMark(lang)}
       </button>;
     })}
@@ -87,7 +92,7 @@ function ChatLines({ name, messages, lang, open }: { name?: string; messages: Hi
 type OpenId = (id: string) => void;
 
 /** What a segment was made from: the words people said first, other records one line each, screens and pages folded. */
-export function SegmentRecords({ item, day, date, draft = false, lang, changed, openRecord, story, extra }: {
+export function SegmentRecords({ item, day, date, draft = false, lang, changed, openRecord, story, extra, renderText }: ExcerptText & {
   item: TimelineItem; /** The day on screen. */ day: string; /** The backend's own day. */ date: string; draft?: boolean; lang: Lang;
   changed: () => void; openRecord: OpenRecord; story?: () => void; extra?: ReactNode;
 }) {
@@ -150,7 +155,7 @@ export function SegmentRecords({ item, day, date, draft = false, lang, changed, 
         drawn.add(name);
         const messages = chats.get(name)!;
         const named = chats.size > 1 || name !== title && messages.some(message => String(message.context?.extra?.group) === "1");
-        return [<ChatLines key={"chat:" + name} name={named ? name : undefined} messages={messages} lang={lang} open={open} />];
+        return [<ChatLines renderText={renderText} key={"chat:" + name} name={named ? name : undefined} messages={messages} lang={lang} open={open} />];
       }
       const scene = data.scenes.find(scene => scene.record_ids.includes(record.id));
       if (scene) {
@@ -167,14 +172,14 @@ export function SegmentRecords({ item, day, date, draft = false, lang, changed, 
               const end = member.t_end ?? member.t_start;
               return !latest || Date.parse(end) > Date.parse(latest) ? end : latest;
             }, undefined)} />}
-          {turns.length > 0 && !says(turns) && <SpokenTurns turns={turns} lang={lang} more={timeline.readConversation} opensFromText={whole} open={() => open(record.id)} />}
+          {turns.length > 0 && !says(turns) && <SpokenTurns turns={turns} renderText={renderText} lang={lang} more={timeline.readConversation} opensFromText={whole} open={() => open(record.id)} />}
         </div>];
       }
       if (AGENT_SESSION_SOURCES.has(record.source)) {
         const turns = sessionTurns(record, lang);
         if (turns.length) return [<div key={record.id} className="spoken-record">
           <RecordRow record={record} lang={lang} open={open} title={sessionOrigin(record, lang)} knownTime={main.length === 1 ? times : undefined} />
-          <SpokenTurns turns={turns} lang={lang} more={timeline.readSession} open={() => open(record.id)} />
+          <SpokenTurns turns={turns} renderText={renderText} lang={lang} more={timeline.readSession} open={() => open(record.id)} />
         </div>];
       }
       const repeats = ids.length === 1 && record.title.trim() === item.title.trim();
@@ -185,6 +190,7 @@ export function SegmentRecords({ item, day, date, draft = false, lang, changed, 
       {entries}
       {background.length > 0 && <div className="background-records">
         <button type="button" className="quiet" aria-expanded={showBackground} onClick={() => setShowBackground(!showBackground)}>
+          {background.length > 1 && <i className="paper-stack" aria-hidden />}
           <CaretRightIcon className="background-caret" size={11} aria-hidden />{t.backgroundRecords(background.length)}
         </button>
         {showBackground && background.map(record => <RecordRow key={record.id} record={record} lang={lang} open={open} />)}

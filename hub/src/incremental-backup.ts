@@ -17,7 +17,7 @@ import { parseHistoryBackupKey, sealHistoryBackupDbKey } from "./keys.ts";
 import { acknowledgeCutMirror, committedCuts, cutMirrorFile, encodeCutMirror, mirrorCutLedger, readCutMirror, withCutRestore, type CutRestore, type RestoreNotice } from "./segment-cut-ledger-mirror.ts";
 import { cutRecovery } from "./backup-cut-keys.ts";
 import { seal, unseal, unsealBytes } from "./backup-envelope.ts";
-import { CloudStorage, cloudError, cloudTarget, type CloudTarget } from "./backup-cloud.ts";
+import { CloudStorage, cloudError, cloudTarget, ledgerObject, type CloudTarget, type PendingDelete } from "./backup-cloud.ts";
 import { BackupInventory, changedPlan, monthlyUploads, retentionCount, spaceWarning, storageReference, unsafeCleanup,
   type BlockRef, type UploadMonth } from "./backup-space.ts";
 import { archiveOriginals, estimateOriginals, matchesOriginal, newOriginals, originalsError, recoverOriginal, validateOriginals,
@@ -619,7 +619,6 @@ function installPreparedHistory(dataDir: string, scratch: string, path: string, 
 
 
 const cloudBatch = 6;
-const ledgerObject = "deletions.enc";
 
 function jsonBytes(data: Buffer | null): unknown {
   try { return JSON.parse(data!.toString("utf8")); }
@@ -635,23 +634,135 @@ function publicStatus(state: BackupState | null) {
 function cloudFailure(error: unknown) {
   const code = (error as { code?: string })?.code ?? "";
   if (/^backup_[a-z_]+$/.test(code)) return code;
+  if (["stale_head", "invalid_mirror", "incomplete_ledger"].includes(code)) return "backup_cut_unverified";
   return code === "ENOSPC" ? "backup_failed" : "backup_cloud_network";
 }
 
-async function remoteStore(remote: CloudStorage, createForKey?: string): Promise<Store> {
-  const raw = await remote.get(versionFile, 4096, !!createForKey);
+// Never put retry state in the cloud, or tie it to a replaceable account
+// credential. Only the writer holding the backup lock advances these receipts.
+function cloudReceipt(dataDir: string, key: string, purpose: string, ...identity: string[]) {
+  const binding = hmac(key, asJson([purpose, ...identity])).toString("hex");
+  const path = join(dataDir, ".backup-" + purpose + "-" + binding);
+  const limit = 128 * 1024 * 1024;
+  const value = exists(path) ? unseal(readRegular(path, limit).toString("utf8"), key, purpose, binding) : undefined;
+  const save = (value?: unknown) => {
+    if (value === undefined) unlinkFile(path);
+    else {
+      const data = seal(value, key, purpose, binding);
+      if (data.length > limit) throw unsafeCleanup();
+      atomicWrite(path, data);
+    }
+    syncDirectory(dataDir);
+  };
+  return { value, save };
+}
+
+// This library has one writer. If a mutable object has no usable precondition,
+// a disconnected PUT can still land after restart. Never send a second such
+// write until we observe the exact bytes of the first one.
+function pendingCloudWrite(dataDir: string, key: string, object: string[], current: Buffer | null) {
+  const receipt = cloudReceipt(dataDir, key, "cloud-write", ...object);
+  if (receipt.value !== undefined) {
+    if (!current || receipt.value !== digest(current)) throw backupError("backup_file_changed");
+    receipt.save();
+  }
+  return (bytes: Buffer, conditional: boolean) => {
+    if (conditional) return;
+    receipt.save(digest(bytes));
+    return () => receipt.save();
+  };
+}
+
+// A timed-out manifest PUT can become visible after the next successful
+// backup. Until it's in the authenticated inventory, protect its references
+// from cleanup without preventing unrelated backups or cleanups.
+function pendingPoints(dataDir: string, key: string, store: Store) {
+  const receipt = cloudReceipt(dataDir, key, "point-refs", store.id);
+  const pending = receipt.value === undefined ? [] : receipt.value;
+  if (!Array.isArray(pending) || !pending.every(p => typeof p?.id === "string" && pointPattern.test(p.id) &&
+    Array.isArray(p.blocks) && p.blocks.every((h: unknown) => typeof h === "string" && hashPattern.test(h)))) throw unsafeCleanup();
+  return {
+    start(point: StoredPoint, metadata: Metadata) {
+      const blocks = [...point.blocks, ...(metadata.media?.files.map(f => f.hash) ?? [])];
+      receipt.save([...pending, { id: point.id, blocks }]);
+      return () => receipt.save(pending.length ? pending : undefined);
+    },
+    check(inventory: BackupInventory) {
+      if (!pending.length) return;
+      const ids = new Set(inventory.points.map(p => p.id));
+      const unseen = pending.filter(p => !ids.has(p.id));
+      if (unseen.length !== pending.length) receipt.save(unseen.length ? unseen : undefined);
+      if (unseen.some(p => p.blocks.some((hash: string) => inventory.expired.has(hash)))) throw unsafeCleanup();
+    },
+  };
+}
+
+// The cleanup receipt authorizes a whole plan, including blocks we may never
+// reach. Keep its in-flight DELETEs separately so advancing the cursor doesn't
+// rewrite a large receipt, and changing credentials cannot bypass a pending delete.
+function trackBlockDeletes(remote: CloudStorage, dataDir: string, key: string, store: Store, target: CloudTarget) {
+  const receipt = cloudReceipt(dataDir, key, "block-deletes", store.id);
+  const pending = new Map<string, PendingDelete>();
+  if (receipt.value !== undefined) {
+    const saved = receipt.value;
+    if (!Array.isArray(saved)) throw unsafeCleanup();
+    for (const pair of saved) {
+      if (!Array.isArray(pair) || pair.length !== 2) throw unsafeCleanup();
+      const [hash, entry] = pair;
+      if (typeof hash !== "string" || !hashPattern.test(hash) || pending.has(hash) || !Array.isArray(entry?.earlier) ||
+          !entry.earlier.every((tag: unknown) => typeof tag === "string") ||
+          (entry.legacy !== undefined && (entry.legacy !== true || entry.tag !== null)) ||
+          (entry.version !== undefined && typeof entry.version !== "string") ||
+          (entry.tag !== undefined && entry.tag !== null && typeof entry.tag !== "string")) throw unsafeCleanup();
+      pending.set(hash, entry);
+    }
+  }
+  const persist = () => receipt.save(pending.size ? [...pending] : undefined);
+  // Older plans did not identify individual requests. An absent block may
+  // have been removed by a second attempt while the first is still in flight.
+  const { path, binding } = cleanupReceipt(dataDir, key, store.id, target);
+  const legacy = readCleanup(path, key, binding);
+  if (legacy?.some(pair => pair.length === 2)) {
+    for (const [hash, , tracked] of legacy) {
+      if (!tracked) pending.set(hash, { legacy: true, tag: null, earlier: [] });
+    }
+    // Mark the plan migrated only after all possible DELETEs are durable.
+    if (pending.size) persist();
+    writeCleanup(path, key, binding, legacy);
+  }
+  // Old bindings included the login. After a credential change the same
+  // folder can be reachable through another binding. Other authenticated
+  // plans can veto reuse of an exact hash, never authorize removal here.
+  const aliases = new Set<string>();
+  for (const name of readdirSync(dataDir)) {
+    const other = /^\.backup-cleanup-([a-f0-9]{64})$/.exec(name)?.[1];
+    if (!other || other === binding) continue;
+    for (const [hash, , tracked] of readCleanup(join(dataDir, name), key, other) ?? []) {
+      if (!tracked) aliases.add(hash);
+    }
+  }
+  remote.trackDeletes(pending, persist, aliases);
+}
+
+async function remoteStore(remote: CloudStorage, create?: { dataDir: string; key: string; target: CloudTarget }): Promise<Store> {
+  const raw = await remote.get(versionFile, 4096, !!create);
+  const guard = create && pendingCloudWrite(create.dataDir, create.key,
+    [versionFile, create.target.provider, create.target.endpoint, create.target.bucket ?? ""], raw);
   if (raw) return validateStore(jsonBytes(raw));
   const id = randomUUID();
-  const store: Store = { format, version: 1, id, key_check: hmac(createForKey!, format + "/store/" + id).toString("hex") };
-  await remote.put(versionFile, Buffer.from(asJson(store)), true);
+  const store: Store = { format, version: 1, id, key_check: hmac(create!.key, format + "/store/" + id).toString("hex") };
+  await remote.put(versionFile, Buffer.from(asJson(store)), true, guard);
   return store;
 }
 
 // Keep deletion evidence outside the dated points. A missing or damaged watermark must
 // never silently turn an old cloud snapshot into a pre-deletion history.
-async function fetchLedger(remote: CloudStorage, scratch: string, store: Store, key: string, optional = false) {
-  const raw = await remote.get(ledgerObject, 96 * 1024 * 1024, optional);
-  if (!raw) return undefined;
+const ledgerLimit = 96 * 1024 * 1024;
+async function fetchLedger(remote: CloudStorage, scratch: string, store: Store, key: string) {
+  return decodeLedger((await remote.get(ledgerObject, ledgerLimit))!, scratch, store, key);
+}
+
+function decodeLedger(raw: Buffer, scratch: string, store: Store, key: string) {
   const mirror = unseal(raw.toString("utf8"), key, "cloud-ledger", store.id);
   if (mirror === null) return null;
   if (typeof mirror !== "string") throw backupError("backup_bundle_invalid");
@@ -667,15 +778,24 @@ function liveCuts(dataDir: string, key: string) {
   } finally { release(); }
 }
 
-async function publishLedger(remote: CloudStorage, store: Store, dataDir: string, key: string,
-  prior: ReturnType<typeof committedCuts> | undefined) {
+async function publishLedger(remote: CloudStorage, store: Store, dataDir: string, key: string, scratch: string,
+  expected?: { head: ReturnType<typeof committedCuts>; fingerprint: string }) {
+  // Use the validator of the authenticated GET, never a separate HEAD. At
+  // the end of the upload recheck even if there were no further local cuts.
+  const raw = await remote.read(ledgerObject, ledgerLimit, !expected);
+  const guard = pendingCloudWrite(dataDir, key, [ledgerObject, store.id], raw?.bytes ?? null);
+  if (expected && (!raw || digest(raw.bytes) !== expected.fingerprint)) throw backupError("backup_file_changed");
+  if (!raw && (await remote.points()).length) throw backupError("backup_file_missing");
+  const prior = expected ? expected.head : raw && decodeLedger(raw.bytes, scratch, store, key);
   const head = liveCuts(dataDir, key);
   if (prior && !head) throw backupError("backup_file_changed");
-  const mirror = head ? encodeCutMirror(head, key, prior ?? null) : null;
-  if (prior === undefined || JSON.stringify(head) !== JSON.stringify(prior)) {
-    await remote.put(ledgerObject, Buffer.from(seal(mirror, key, "cloud-ledger", store.id)));
+  if (raw && asJson(head) === asJson(prior)) {
+    return { head, fingerprint: expected?.fingerprint ?? digest(raw.bytes) };
   }
-  return head;
+  const mirror = head ? encodeCutMirror(head, key, prior) : null;
+  const bytes = Buffer.from(seal(mirror, key, "cloud-ledger", store.id));
+  await remote.put(ledgerObject, bytes, raw ? raw.tag ?? false : true, guard, raw);
+  return { head, fingerprint: digest(bytes) };
 }
 
 function acknowledgeCloudCuts(dataDir: string, key: string, seq: number) {
@@ -709,16 +829,22 @@ async function verifiedBlockTags(remote: CloudStorage, store: Store, key: string
 
 // Use one local snapshot, never a second full-size permanent copy. No network call
 // runs inside a SQLite transaction. The manifest is published last.
-async function publishCloud(dataDir: string, scratch: string, remote: CloudStorage, store: Store,
+async function publishCloud(dataDir: string, scratch: string, remote: CloudStorage, store: Store, target: CloudTarget,
   key: string, path: string, now: Date, include: MediaScope, previousId?: string, source?: OriginalSource) {
   // Revoke stale points before uploading any blocks, even when storage is almost full.
-  const prior = await fetchLedger(remote, scratch, store, key, true);
-  const watermark = await publishLedger(remote, store, dataDir, key, prior);
+  let watermark = await publishLedger(remote, store, dataDir, key, scratch);
+  trackBlockDeletes(remote, dataDir, key, store, target);
   const tags = await verifiedBlockTags(remote, store, key, previousId);
   const { file, point, metadata } = prepareSnapshot(dataDir, scratch, store, key, now);
   const db = openHistoryReadOnly(file, key);
-  let snapshotSeq;
-  try { snapshotSeq = committedCuts(db)?.seq ?? 0; } finally { db.close(); }
+  let snapshotCuts;
+  try { snapshotCuts = committedCuts(db); } finally { db.close(); }
+  const recheck = async () => {
+    const current = await remoteStore(remote);
+    if (current.id !== store.id || !storeKeyMatches(current, key)) throw fail("backup_destination_other_library");
+    watermark = await publishLedger(remote, store, dataDir, key, scratch, watermark);
+    if (asJson(watermark.head) !== asJson(snapshotCuts)) throw backupError("backup_file_changed");
+  };
   let written_bytes = 0;
   const batch = new Map<string, { bytes: Buffer; media?: MediaObject }>();
   let buffered = 0;
@@ -753,17 +879,20 @@ async function publishCloud(dataDir: string, scratch: string, remote: CloudStora
     }
   } finally {
     // A deletion can commit during a long upload, including an interrupted one.
-    const current = await remoteStore(remote);
-    if (current.id !== store.id || !storeKeyMatches(current, key)) throw fail("backup_destination_other_library");
-    const latest = await publishLedger(remote, store, dataDir, key, watermark);
-    if ((latest?.seq ?? 0) !== snapshotSeq) throw backupError("backup_file_changed");
+    await recheck();
   }
   const tagged = { ...metadata, tags: point.blocks.map(hash => tags.get(hash) ?? null) };
   const committed = { ...point, metadata: encryptMetadata(tagged, point, key) };
-  await remote.put("points/" + point.id + ".json", Buffer.from(asJson(committed)), true);
+  const pending = pendingPoints(dataDir, key, store);
+  try {
+    await remote.put("points/" + point.id + ".json", Buffer.from(asJson(committed)), true, () => pending.start(committed, metadata));
+  } finally {
+    // A cut can also commit while the final PUT or its verification is in flight.
+    await recheck();
+  }
   const last = { path, created_at: point.created_at, records: metadata.database.records, written_bytes,
       ...(metadata.media ? { media: metadata.media.counts } : {}) };
-  return { last, pointId: point.id, cutSeq: snapshotSeq };
+  return { last, pointId: point.id, cutSeq: snapshotCuts?.seq ?? 0 };
 }
 
 export async function saveCloud(dataDir: string, target?: CloudTarget, scheduled = false, includeMedia?: MediaScope,
@@ -795,13 +924,13 @@ export async function saveCloud(dataDir: string, target?: CloudTarget, scheduled
       if (recent && (liveCuts(dataDir, key)?.seq ?? 0) === (previous!.cutSeq ?? 0)) return previous!;
       const remote = new CloudStorage(config);
       if (target) await remote.prepare();
-      const store = await remoteStore(remote, target ? key : undefined);
+      const store = await remoteStore(remote, target && { dataDir, key, target });
       if (!storeKeyMatches(store, key) || (!target && previous!.store !== store.id)) throw fail("backup_destination_other_library");
       const path = (config.provider === "s3" ? "S3" : "WebDAV") + " · " + new URL(config.endpoint).host;
       const work = makeBackupWork(dataDir, "backup");
       try {
         const track = !!storageReference(config).monthly_upload_bytes;
-        const saved = await publishCloud(dataDir, work.path, remote, store, key, path, now, include,
+        const saved = await publishCloud(dataDir, work.path, remote, store, config, key, path, now, include,
           previous?.store === store.id ? previous.pointId : undefined, source).catch(error => {
             if (track && previous && profile && remote.uploaded) {
               previous.cloud = seal({ ...config, ...selection(retryScope), uploads: monthlyUploads(profile.uploads, remote.uploaded) },
@@ -1148,6 +1277,7 @@ class ManagedBackup {
 async function verifyRetained(destination: ManagedBackup, dataDir: string, scratch: string, store: Store,
   inventory: BackupInventory) {
   const { key, state, remote } = destination;
+  await remote?.checkRetained(inventory.retained);
   const latest = inventory.points[0]!;
   const { point, metadata, entry } = await destination.index(latest.id, store);
   if (entry.digest !== latest.digest || state.last?.created_at !== point.created_at ||
@@ -1190,14 +1320,36 @@ async function verifyRetained(destination: ManagedBackup, dataDir: string, scrat
 // Interrupted deletion may leave blocks with no remaining manifest. Persist
 // only the authorized hash/size pairs locally, encrypted and bound to this
 // target. A later *manual* preview subtracts every newly published reference.
-async function addPending(receipt: string, binding: string, destination: ManagedBackup, inventory: BackupInventory) {
+function cleanupReceipt(dataDir: string, key: string, store: string, target: string | CloudTarget) {
+  const binding = hmac(key, asJson(["cleanup", store, typeof target === "string" ? target :
+    [target.provider, target.endpoint, target.bucket, target.username]])).toString("hex");
+  return { binding, path: join(dataDir, ".backup-cleanup-" + binding) };
+}
+
+function readCleanup(receipt: string, key: string, binding: string) {
   if (!exists(receipt)) return;
   const pending = unseal(readRegular(receipt, 128 * 1024 * 1024).toString("utf8"),
-    destination.key, "prune-receipt", binding);
-  if (!Array.isArray(pending)) throw unsafeCleanup();
+    key, "prune-receipt", binding);
+  if (!Array.isArray(pending) || !pending.every(pair => Array.isArray(pair) &&
+      (pair.length === 2 || (pair.length === 3 && pair[2] === true)) && typeof pair[0] === "string" &&
+      hashPattern.test(pair[0]) && Number.isSafeInteger(pair[1]) && pair[1] > 0)) throw unsafeCleanup();
+  return pending as [string, number, true?][];
+}
+
+function writeCleanup(receipt: string, key: string, binding: string, entries: Iterable<[string, number, true?]>) {
+  // Preserve the first two fields for older readers. The optional third
+  // field indicates there are no untracked remote requests for this plan.
+  const saved = seal(Array.from(entries, ([hash, size]) => [hash, size, true]), key, "prune-receipt", binding);
+  if (saved.length > 128 * 1024 * 1024) throw unsafeCleanup();
+  atomicWrite(receipt, saved);
+  syncDirectory(dirname(receipt));
+}
+
+async function addPending(receipt: string, binding: string, destination: ManagedBackup, inventory: BackupInventory) {
+  const pending = readCleanup(receipt, destination.key, binding);
+  if (!pending) return;
   let remaining = false;
   for (const [hash, size] of pending) {
-    if (typeof hash !== "string" || !hashPattern.test(hash) || !Number.isSafeInteger(size) || size <= 0) throw unsafeCleanup();
     if (inventory.references(hash)) continue;
     if (destination.remote) {
       if (!await destination.remote.blockInfo(hash)) continue;
@@ -1221,10 +1373,7 @@ async function pruneVerified(dataDir: string, destination: ManagedBackup, invent
     if (asJson(await destination.points()) !== asJson(expected)) throw changedPlan();
   };
   await unchanged();
-  const saved = seal([...expired], destination.key, "prune-receipt", binding);
-  if (saved.length > 128 * 1024 * 1024) throw unsafeCleanup();
-  atomicWrite(receipt, saved);
-  syncDirectory(dataDir);
+  writeCleanup(receipt, destination.key, binding, expired);
   const result = { removed_points: 0, removed_bytes: 0, incomplete: false };
   try {
     // Remove oldest manifests first. Never delete any block until the entire
@@ -1245,7 +1394,8 @@ async function pruneVerified(dataDir: string, destination: ManagedBackup, invent
     syncDirectory(dataDir);
   } catch (error) {
     // A network failure can mean that a DELETE succeeded but its response was lost.
-    if (!result.removed_bytes && (error as { code?: string }).code === "backup_cloud_access") throw error;
+    const code = (error as { code?: string }).code;
+    if (!result.removed_bytes && (code === "backup_cloud_access" || code === "backup_cleanup_unsafe")) throw error;
     result.incomplete = true;
   }
   return result;
@@ -1281,15 +1431,15 @@ export async function manageBackupSpace(dataDir: string, action: "estimate" | "s
         inventory.addPoint(entry, pointRefs(point, metadata));
       }
       if (state.pointId && !ids.includes(state.pointId)) throw unsafeCleanup();
-      const binding = hmac(key, asJson(["cleanup", store.id, target ?
-        [target.provider, target.endpoint, target.bucket, target.username] : state.path])).toString("hex");
-      const receipt = join(dataDir, ".backup-cleanup-" + binding);
+      if (destination.remote && target) trackBlockDeletes(destination.remote, dataDir, key, store, target);
+      const { path: receipt, binding } = cleanupReceipt(dataDir, key, store.id, target ?? state.path);
       await addPending(receipt, binding, destination, inventory);
       const removable_points = Math.max(0, ids.length - keep);
       const token = ids.length && (removable_points || inventory.expired.size) ? hmac(key,
         asJson(["prune-v1", binding, state.cloud, keep, inventory.points, [...inventory.expired]])).toString("hex") : null;
       if (action === "prune") {
         if (!token || plan !== token) throw changedPlan();
+        if (destination.remote) pendingPoints(dataDir, key, store).check(inventory);
         await verifyRetained(destination, dataDir, work.path, store, inventory);
         return await pruneVerified(dataDir, destination, inventory, receipt, binding);
       }

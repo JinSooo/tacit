@@ -10,6 +10,18 @@ import top.jinso.tacit.R
  * and the glyph about 19dp, so a row of them lines up and matches the source icons beside them.
  */
 internal object PhIcons {
+    val Microphone: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_microphone)
+    val PhoneCall: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_phone_call)
+    val Subtitles: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_subtitles)
+    val Sparkle: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_sparkle)
+    val Pulse: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_pulse)
+    val Timer: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_timer)
+    val Broom: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_broom)
+    val CloudArrowUp: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_cloud_arrow_up)
+    val Archive: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_archive)
+    val ClockCounterClockwise: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_clock_counter_clockwise)
+    val CircleHalf: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_circle_half)
+    val ArrowsClockwise: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_arrows_clockwise)
     val Devices: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_devices)
     val Search: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_magnifying_glass)
     val Settings: ImageVector @Composable get() = ImageVector.vectorResource(R.drawable.ph_gear_six)

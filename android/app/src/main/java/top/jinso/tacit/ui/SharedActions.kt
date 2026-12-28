@@ -69,7 +69,7 @@ internal fun SharedSegmentMenu(segment: LocalTimelineItem, dismiss: () -> Unit) 
 
 @Composable
 internal fun SharedActionsButton(
-    record: TimelineOriginal? = null, initial: IntRange? = null, segment: LocalTimelineItem? = null, modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier, record: TimelineOriginal? = null, initial: IntRange? = null, segment: LocalTimelineItem? = null,
 ) {
     val show = LocalSharedActions.current ?: return
     if (record?.canManageText != true && segment?.manageable != true) return

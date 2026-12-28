@@ -1,12 +1,19 @@
-<section class="chapter" id="agents" aria-labelledby="agents-title">
+<section class="chapter" id="connect" aria-labelledby="connect-title">
   <header>
-    <h2 id="agents-title">换个对话，接着追问</h2>
-    <p>在接入 Tacit 的 Codex 里新开一个对话，问「为什么会后还要核对人名？」它可以查到访谈里接下来的两句话。</p>
+    <h2 id="connect-title">让 AI 接着想</h2>
+    <p>在 Codex 或 Claude Code 里开个新对话，直接问上次讨论的问题。它可以查到上午的测试和下午的访谈，你能点开出处，自己核对。</p>
     <a class="link" href="docs/ai-tools-and-models/">连接 Codex、Claude Code 等工具</a>
-    <p class="aside">在 Mac 的「设置 › AI」里连接支持 MCP 的 Agent。是否查询由 Agent 决定。</p>
+    <p class="aside">在 Mac 的「设置 › AI」里通过 MCP 连接。是否查阅记录，由接入的工具决定。</p>
   </header>
-  <blockquote class="answer-source">
-    <p id="line-1524"><span>12 月 13 日　15:24　手机录音 · 我</span>人名写错会有什么影响？</p>
-    <p id="follow-up"><span>15:29　手机录音 · 受访者</span><em>谁来跟进这件事，就说不清了。</em></p>
-  </blockquote>
+  <figure class="consult">
+    <p class="prompt">实时字幕，用哪个模型？</p>
+    <div class="response">
+      <span><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg>Codex · 示例回答</span>
+      <p>开会时用<a href="#caption-speed">小模型</a>，字幕快两秒。会后再用<a href="#caption-names">大模型</a>校对人名，免得认错了<a href="#follow-up">该跟进的人</a>。</p>
+    </div>
+    <figcaption>
+      <a href="#line-0936"><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg><span>09:36</span>模型测试</a>
+      <a href="#line-1523"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span>15:23:50</span>手机访谈</a>
+    </figcaption>
+  </figure>
 </section>

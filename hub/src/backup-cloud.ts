@@ -1,5 +1,6 @@
 import { AwsClient } from "aws4fetch";
 import { createHash } from "node:crypto";
+import { unsafeCleanup } from "./backup-space.ts";
 
 /** Private, user-selected storage. The only object names come from the backup writer. */
 export type CloudTarget = {
@@ -32,13 +33,17 @@ export function cloudTarget(input: unknown): CloudTarget {
 }
 
 const root = "tacit-backups/";
+export const ledgerObject = "deletions.enc";
+type CloudObject = { bytes: Buffer; tag: string | null; version: string | null };
 const invalid = () => cloudError("backup_bundle_invalid");
 function httpError(status: number) {
   if (status === 401 || status === 403) return cloudError("backup_cloud_access");
+  if (status === 409 || status === 412) return cloudError("backup_file_changed");
   if (status === 507 || status === 413) return cloudError("backup_cloud_quota");
   if (status === 404 || status === 405 || (status >= 300 && status < 400)) return cloudError("backup_cloud_config");
   return cloudError("backup_cloud_network");
 }
+const rejected = (status: number) => (status >= 400 && status < 500 && status !== 408) || status === 507;
 
 async function limited(response: Response, limit: number) {
   const parts: Buffer[] = [];
@@ -59,11 +64,77 @@ function strongTag(res: Response) {
   return tag && /^"[!#-~]{1,256}"$/.test(tag) ? tag : null;
 }
 
+// A missing optional property alongside a successful propstat is normal.
+// A failed member or collection (notably a 507 listing cap) is not.
+function checkDavResponse(body: string) {
+  let missing = false, found = false;
+  const check = (part: string, property: boolean) => {
+    const statuses = part.matchAll(/<(?:[\w.-]+:)?status\b[^>]*>\s*HTTP\/\d+(?:\.\d+)?\s+(\d{3})(?:\s[^<]*)?<\/(?:[\w.-]+:)?status\s*>/gi);
+    let checked = 0;
+    for (const [, value] of statuses) {
+      const code = Number(value);
+      if (property && code === 404) missing = true;
+      else if (code < 200 || code >= 300) throw httpError(code);
+      else if (property) found = true;
+      checked++;
+    }
+    if (checked !== (part.match(/<(?:[\w.-]+:)?status\b/gi) ?? []).length) throw invalid();
+  };
+  const direct = body.replace(/<(?:[\w.-]+:)?propstat\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?propstat\s*>/gi, (_, part) => {
+    check(part, true);
+    return "";
+  });
+  check(direct, false);
+  if (missing && !found) throw invalid();
+}
+
+// An active DELETE may be unversioned (null). After an explicit retry, a
+// later 404 cannot establish which request won. Keep older If-Match values
+// fenced even if an identical block would get the same content ETag again.
+export type PendingDelete = { tag?: string | null; version?: string; earlier: string[]; legacy?: true };
+
 export class CloudStorage {
   uploaded = 0;
   private readonly s3?: AwsClient;
   private readonly authorization?: string;
   private readonly base: URL;
+  private deletes = new Map<string, PendingDelete>();
+  private legacyAliases: ReadonlySet<string> = new Set();
+  private persistDeletes?: () => void;
+
+  trackDeletes(pending: Map<string, PendingDelete>, persist: () => void, legacyAliases: ReadonlySet<string>) {
+    this.deletes = pending;
+    this.persistDeletes = persist;
+    this.legacyAliases = legacyAliases;
+  }
+
+  private recordDelete(hash: string, pending?: PendingDelete) {
+    if (pending) this.deletes.set(hash, pending);
+    else this.deletes.delete(hash);
+    this.persistDeletes?.();
+  }
+
+  private confirmedAbsent(hash: string) {
+    const pending = this.deletes.get(hash);
+    if (pending?.tag !== undefined && !pending.legacy) {
+      this.recordDelete(hash, pending.earlier.length ? { earlier: pending.earlier } : undefined);
+    }
+  }
+
+  private checkBlock(hash: string, tag: string | null) {
+    const pending = this.deletes.get(hash);
+    if (pending && (pending.tag === null || !tag || tag === pending.tag || pending.earlier.includes(tag))) throw unsafeCleanup();
+  }
+
+  async checkRetained(retained: ReadonlyMap<string, unknown>) {
+    for (const hash of this.legacyAliases) if (retained.has(hash)) throw unsafeCleanup();
+    for (const hash of this.deletes.keys()) {
+      if (!retained.has(hash)) continue;
+      const info = await this.blockInfo(hash);
+      if (!info) throw unsafeCleanup();
+      this.checkBlock(hash, info.tag);
+    }
+  }
 
   constructor(target: CloudTarget) {
     this.base = new URL(target.endpoint);
@@ -108,7 +179,7 @@ export class CloudStorage {
     return (await this.read(name, limit, optional))?.bytes ?? null;
   }
 
-  private async read(name: string, limit: number, optional = false) {
+  async read(name: string, limit: number, optional = false): Promise<CloudObject | null> {
     const res = await this.request("GET", name);
     if (res.status === 200) return {
       bytes: await limited(res, limit), tag: strongTag(res), version: res.headers.get("x-amz-version-id"),
@@ -121,43 +192,75 @@ export class CloudStorage {
     throw httpError(res.status);
   }
 
-  async put(name: string, bytes: Buffer, create = false) {
-    let res = await this.request("PUT", name, bytes, create ? { "If-None-Match": "*" } : {});
+  async put(name: string, bytes: Buffer, condition: boolean | string = false,
+    beforeWrite?: (bytes: Buffer, conditional: boolean) => (() => void) | undefined, priorLedger?: CloudObject | null) {
+    const headers: Record<string, string> = {};
+    if (condition === true) headers["If-None-Match"] = "*";
+    else if (condition) headers["If-Match"] = condition;
+    let settled = beforeWrite?.(bytes, !!condition);
+    let res = await this.request("PUT", name, bytes, headers);
     await res.body?.cancel();
-    // Some B2 regions reject the conditional header. Only retry a new object
-    // in this library's dedicated prefix, never a conflict or a lost reply.
-    if (res.status === 501 && create && this.s3 && this.base.hostname.endsWith(".backblazeb2.com")) {
-      const prior = await this.request("HEAD", name);
-      await prior.body?.cancel();
-      if (prior.status !== 404) throw cloudError("backup_file_changed");
+    // B2 can explicitly reject both conditional headers. A conflict or a
+    // lost response must never turn a conditional write into an overwrite.
+    if (res.status === 501 && condition && this.s3 && this.base.hostname.endsWith(".backblazeb2.com")) {
+      if (condition === true) {
+        settled?.();
+        const prior = await this.request("HEAD", name);
+        await prior.body?.cancel();
+        if (prior.status !== 404) throw cloudError("backup_file_changed");
+      } else {
+        // Only the single writer's ledger can fall back to replacement. Bind
+        // the recheck to the authenticated GET, including B2's version ID.
+        if (name !== ledgerObject || !beforeWrite || priorLedger?.tag !== condition) throw httpError(res.status);
+        const current = await this.read(name, priorLedger.bytes.length, true);
+        if (current?.tag !== condition || current.version !== priorLedger.version ||
+            !current.bytes.equals(priorLedger.bytes)) throw cloudError("backup_file_changed");
+      }
+      settled = beforeWrite?.(bytes, false);
+      if (condition !== true && !settled) throw cloudError("backup_file_changed");
       res = await this.request("PUT", name, bytes);
       await res.body?.cancel();
     }
-    if (!res.ok) throw httpError(res.status);
+    if (![200, 201, 204].includes(res.status)) {
+      if (rejected(res.status)) settled?.();
+      throw httpError(res.status);
+    }
     this.uploaded += bytes.length;
     const verified = await this.read(name, bytes.length);
     if (!verified?.bytes.equals(bytes)) throw cloudError("backup_file_changed");
+    settled?.();
     return verified.tag;
   }
 
   async saveBlock(hash: string, bytes: Buffer, previousTag?: string, matches = (old: Buffer) => old.equals(bytes)) {
+    // No number of 404s proves that an unversioned pre-upgrade retry
+    // was the last DELETE. Never recreate such a name, even transiently.
+    if (this.deletes.get(hash)?.legacy || this.legacyAliases.has(hash)) throw unsafeCleanup();
     const name = "blocks/" + hash;
-    const res = await this.request("HEAD", name);
-    await res.body?.cancel();
-    if (res.status !== 200 && res.status !== 404) throw httpError(res.status);
-    if (res.status === 200 && (!res.headers.has("content-length") || Number(res.headers.get("content-length")) === bytes.length)) {
-      if (previousTag && previousTag === strongTag(res)) return { tag: previousTag, written: 0 };
+    const info = await this.blockInfo(hash);
+    const safe = (tag: string | null, written: number) => {
+      this.checkBlock(hash, tag);
+      return { tag, written };
+    };
+    let condition: boolean | string = info ? info.tag ?? false : true;
+    if (info && (info.size === null || info.size === bytes.length)) {
+      if (previousTag && previousTag === info.tag) return safe(previousTag, 0);
       const current = await this.read(name, bytes.length, true);
-      if (current && matches(current.bytes)) return { tag: current.tag, written: 0 };
+      if (current && matches(current.bytes)) return safe(current.tag, 0);
+      condition = current ? current.tag ?? false : true;
     }
-    return { tag: await this.put(name, bytes), written: bytes.length };
+    if (info && this.deletes.has(hash)) throw unsafeCleanup();
+    return safe(await this.put(name, bytes, condition), bytes.length);
   }
 
   async blockInfo(hash: string) {
     if (!/^[a-f0-9]{64}$/.test(hash)) throw invalid();
     const res = await this.request("HEAD", "blocks/" + hash);
     await res.body?.cancel();
-    if (res.status === 404) return null;
+    if (res.status === 404) {
+      this.confirmedAbsent(hash);
+      return null;
+    }
     if (res.status !== 200) throw httpError(res.status);
     return { tag: strongTag(res), size: res.headers.has("content-length") ? Number(res.headers.get("content-length")) : null };
   }
@@ -176,12 +279,28 @@ export class CloudStorage {
       query = new URLSearchParams({ versionId: current.version });
     }
     await check?.();
+    const hash = name.startsWith("blocks/") ? name.slice(7) : undefined;
+    const pending = hash ? this.deletes.get(hash) : undefined;
+    if (hash) {
+      if (pending?.legacy || this.legacyAliases.has(hash)) throw unsafeCleanup();
+      // An unguarded DELETE cannot safely be repeated. A version-addressed
+      // B2 retry must still target exactly the original version.
+      if (pending?.tag === null && (!query || pending.version !== current.version)) throw unsafeCleanup();
+      if (pending && !query && !current.tag) throw unsafeCleanup();
+      const earlier = new Set(pending?.earlier);
+      if (pending?.tag) earlier.add(pending.tag);
+      this.recordDelete(hash, { tag: query ? null : current.tag, version: query ? current.version! : undefined, earlier: [...earlier] });
+    }
     const res = await this.request("DELETE", name, undefined, current.tag && !query ? { "If-Match": current.tag } : {}, query);
     await res.body?.cancel();
-    if (res.status !== 200 && res.status !== 204) throw httpError(res.status);
+    if (res.status !== 200 && res.status !== 204) {
+      if (hash && rejected(res.status)) this.recordDelete(hash, pending);
+      throw httpError(res.status);
+    }
     const after = await this.request("HEAD", name);
     await after.body?.cancel();
     if (after.status !== 404) throw cloudError("backup_file_changed");
+    if (hash) this.confirmedAbsent(hash);
   }
 
   async points(): Promise<string[]> {
@@ -229,12 +348,14 @@ export class CloudStorage {
       // have their own nested href, which is not a directory member.
       const href = /^\s*<(?:[\w.-]+:)?href\b[^>]*>([^<]+)<\/(?:[\w.-]+:)?href\s*>/i.exec(response[1]!)?.[1]?.trim();
       if (!href || ++seen > 100_001) throw invalid();
+      checkDavResponse(response[1]!);
       if (href.endsWith("/" + prefix) || href.endsWith("/" + prefix.slice(0, -1))) continue;
       const leaf = href.split("/").pop()!;
       if (!leaf) throw invalid();
       names.push(leaf);
     }
-    if (seen !== (xml.match(/<(?:[\w.-]+:)?response\b/gi) ?? []).length) throw invalid();
+    if (seen !== (xml.match(/<(?:[\w.-]+:)?response\b/gi) ?? []).length ||
+        /<(?:[\w.-]+:)?number-of-matches-within-limits\b/i.test(xml)) throw invalid();
     return names;
   }
 }

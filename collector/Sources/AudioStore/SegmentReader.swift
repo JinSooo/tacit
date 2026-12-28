@@ -84,8 +84,8 @@ extension AudioStore {
     for dir in try cutDirectories() {
       let disk = CutDisk(directory: dir, key: key)
       try disk.locked {
-        let journal = try disk.journal()
-        guard !journal.blocked, journal.playback.contains(requested) else { return }
+        // A damaged journal cannot authorize any playback. Keep scanning for a unique authenticated match.
+        guard let journal = try? disk.journal(), !journal.blocked, journal.playback.contains(requested) else { return }
         guard found == nil, let head = journal.active else { throw SegmentCutError.conflict }
         _ = try disk.manifest(head)
         found = (try readMetadata(at: dir, readOnly: true), head.generation)

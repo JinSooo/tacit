@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.DisableSelection
@@ -40,7 +41,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,7 +122,7 @@ internal fun loadConversationContent(vault: Vault, ordered: List<HistoryRecord>,
         editable.associateWith(vault::conflictedConversationLines), version)
 }
 
-private data class RenderedConversation(
+internal data class RenderedConversation(
     val transcripts: List<ConversationTranscript>,
     val details: Map<String, TranscriptDetail>,
     val paragraphs: List<ConversationParagraph>,
@@ -130,7 +130,7 @@ private data class RenderedConversation(
 )
 
 private data class OriginalLineRow(val transcript: ConversationTranscript, val lineIndex: Int) {
-    val key get() = originalLineKey(transcript.revision.id, lineIndex)
+    val source get() = transcript.source(lineIndex)
     val text get() = transcript.lines[lineIndex]
 }
 
@@ -138,19 +138,41 @@ private class ConversationJump(
     val summaryId: String?,
     val pointIndex: Int?,
     val sources: List<ConversationPointSource>,
-)
+) {
+    fun resolve(content: ConversationContent): ConversationHighlight? {
+        val targets = if (pointIndex != null) {
+            if (content.summary?.id != summaryId) return null
+            val valid = content.sources.getOrNull(pointIndex).orEmpty()
+            sources.filter { it in valid }
+        } else availablePointSources(listOf(sources), content.sourceTranscripts).single()
+        return if (targets.isEmpty()) null else ConversationHighlight(content, targets)
+    }
+}
 
-private data class ConversationHighlight(
+private class ConversationHighlight(
     val content: ConversationContent,
-    val sources: Set<ConversationPointSource>,
-    val opacity: State<Float>,
-)
+    val sources: List<ConversationPointSource>,
+) {
+    val roots = sources.map { it.recordId }.toSet()
+    val opacity = Animatable(1f)
+}
+
+// Only materialize a distant turn. Moving an already visible match to the
+// top can move just enough of a short conversation to clip its title.
+internal suspend fun LazyListState.prepareTranscriptMatch(index: Int): Boolean {
+    val layout = snapshotFlow { layoutInfo }.first { it.totalItemsCount > index && it.viewportSize.height > 0 }
+    val row = layout.visibleItemsInfo.firstOrNull { it.index == index }
+    if (row == null) {
+        scrollToItem(index, -layout.viewportSize.height / 4)
+        return false
+    }
+    return row.offset >= layout.viewportStartOffset && row.offset + row.size <= layout.viewportEndOffset
+}
 
 private fun turnKey(index: Int, paragraph: ConversationParagraph): String {
     val first = paragraph.sentences.first().source ?: return "turn:$index"
     return "turn:${first.revisionId}:${first.lineIndex}"
 }
-private fun originalLineKey(revisionId: String, lineIndex: Int) = "line:$revisionId:$lineIndex"
 private const val SOURCE_HIGHLIGHT_HOLD_MS = 1_500L
 
 @Composable
@@ -301,7 +323,7 @@ internal fun ConversationDetail(
 }
 
 @Composable
-private fun ConversationReading(
+internal fun ConversationReading(
     content: ConversationContent,
     reading: RenderedConversation?,
     player: TranscriptPlayer,
@@ -335,11 +357,18 @@ private fun ConversationReading(
     val pageVisible = rememberMomentPageVisible()
     val reduceMotion by rememberUpdatedState(LocalReduceMotion.current)
     val listState = rememberLazyListState()
-    var showRaw by rememberSaveable(conversationId) { mutableStateOf(false) }
+    var rawSelected by rememberSaveable(conversationId) { mutableStateOf(false) }
     var showsRecords by rememberSaveable(conversationId) { mutableStateOf(false) }
     var extraRoots by remember(conversationId) { mutableStateOf(emptySet<String>()) }
     var jump by remember(conversationId) { mutableStateOf<ConversationJump?>(null) }
-    var highlight by remember(conversationId) { mutableStateOf<ConversationHighlight?>(null) }
+    var heldHighlight by remember(conversationId) { mutableStateOf<ConversationHighlight?>(null) }
+    // The summary can be tapped before the transcript is ready. Revalidate against the version we will show.
+    val request = jump
+    val ready = reading != null && currentVersion
+    val opening = if (request != null && ready && active) remember(request, content) { request.resolve(content) } else null
+    val highlight = opening ?: heldHighlight
+    val showRaw = rawSelected || opening != null
+    val ink = Modifier.transcriptInk(showRaw)
     var draft by edits.line
     var savingLine by remember(conversationId) { mutableStateOf(false) }
     var lineError by remember(conversationId) { mutableStateOf(false) }
@@ -464,8 +493,9 @@ private fun ConversationReading(
     }
     // Each version's speakers are scanned once, not once per line shown.
     val speakerLabels = remember(content) { content.sourceTranscripts.mapValues { transcriptSpeakerLabels(it.value.revision.body) } }
-    val originalLines = remember(content, showRaw, extraRoots) {
-        if (!showRaw) emptyList() else (transcripts + extraRoots.mapNotNull(content.sourceTranscripts::get))
+    val roots = opening?.roots ?: extraRoots
+    val originalLines = remember(content, showRaw, roots) {
+        if (!showRaw) emptyList() else (transcripts + roots.mapNotNull(content.sourceTranscripts::get))
             .distinctBy { it.record.id }.sortedWith(compareBy({ it.record.start }, { it.record.id }))
             .flatMap { transcript -> transcript.lines.indices.map { OriginalLineRow(transcript, it) } }
     }
@@ -475,12 +505,10 @@ private fun ConversationReading(
             SegmentLineSelection(originalLines.map { it.transcript.record.id in content.cutRoots })
         }
     } else null
-    val latestContent by rememberUpdatedState(content)
-    val latestReading by rememberUpdatedState(reading)
-    val latestOriginalLines by rememberUpdatedState(originalLines)
 
     // Search still highlights the whole transcript. A hit hidden by cleanup opens the exact raw line.
     var located by rememberSaveable(target) { mutableStateOf(false) }
+    var locateLine by remember(target) { mutableStateOf(false) }
     val searchMatches = remember(turns, target) {
         target?.let { transcriptHighlights(turns.map { it.line }, target.query) }.orEmpty()
     }
@@ -502,10 +530,12 @@ private fun ConversationReading(
             first?.let { index to it }
         }
     }
-    LaunchedEffect(reading, target, active) {
-        if (located || !active || reading == null || target == null) return@LaunchedEffect
+    LaunchedEffect(reading, target, active, request) {
+        if (located || !active || reading == null || target == null || request != null) return@LaunchedEffect
         if (!showRaw && searchPosition != null) {
-            listState.scrollToItem(1 + searchPosition.first)
+            located = listState.prepareTranscriptMatch(1 + searchPosition.first)
+            // A tall or partly visible paragraph still needs word-level positioning.
+            locateLine = !located
         } else {
             val transcript = content.sourceTranscripts[target.recordId] ?: return@LaunchedEffect
             val line = target.lineIndex?.takeIf { it in transcript.lines.indices } ?: transcript.lines.indexOfFirst {
@@ -517,39 +547,32 @@ private fun ConversationReading(
             }
         }
     }
-    LaunchedEffect(jump, active) {
-        val request = jump ?: return@LaunchedEffect
-        try {
-            highlight = null
-            if (!active) return@LaunchedEffect
-            val current = snapshotFlow { latestReading?.let { latestContent } }.filterNotNull().first()
-            val targets = if (request.pointIndex != null) {
-                if (current.summary?.id != request.summaryId) return@LaunchedEffect
-                val valid = current.sources.getOrNull(request.pointIndex).orEmpty()
-                request.sources.filter { it in valid }
-            } else availablePointSources(listOf(request.sources), current.sourceTranscripts).single()
-            val first = targets.firstOrNull() ?: return@LaunchedEffect
-            extraRoots = targets.map { it.recordId }.toSet()
+    // Commit the requested position with the new rows and their mark, before LazyColumn measures them.
+    // Item zero is the heading. Leave a quarter screen of context above the first citation when possible.
+    if (request != null && (ready || !active)) SideEffect {
+        if (jump !== request) return@SideEffect
+        jump = null
+        heldHighlight = opening
+        if (opening != null) {
+            val first = opening.sources.first()
+            val index = originalLines.indexOfFirst { it.lineIndex == first.lineIndex && it.source == first }
+            if (index < 0) return@SideEffect
+            // A point tapped while loading takes precedence over the search that opened the page.
+            if (target != null) located = true
             player.stop()
-            showRaw = true
-            val index = snapshotFlow {
-                if (latestContent != current) -1
-                else latestOriginalLines.indexOfFirst { it.key == originalLineKey(first.revisionId, first.lineIndex) }
-                    .takeIf { it >= 0 && it + 1 < listState.layoutInfo.totalItemsCount }?.plus(1)
-            }.filterNotNull().first()
-            if (index < 0) return@LaunchedEffect
-            // Keep the exchange before the source visible, including with large text.
-            val offset = -listState.layoutInfo.viewportSize.height / 4
-            if (reduceMotion) listState.scrollToItem(index, offset) else listState.animateScrollToItem(index, offset)
-            val opacity = Animatable(1f)
-            highlight = ConversationHighlight(current, targets.toSet(), opacity.asState())
+            rawSelected = true
+            extraRoots = opening.roots
+            listState.requestScrollToItem(index + 1, -listState.layoutInfo.viewportSize.height / 4)
+        }
+    }
+    LaunchedEffect(highlight, active) {
+        if (highlight == null) return@LaunchedEffect
+        try {
+            if (!active) return@LaunchedEffect
             delay(SOURCE_HIGHLIGHT_HOLD_MS)
-            if (!reduceMotion) opacity.animateTo(0f, Motion.exit())
+            if (!reduceMotion) highlight.opacity.animateTo(0f, Motion.exit())
         } finally {
-            if (jump === request) {
-                highlight = null
-                jump = null
-            }
+            if (heldHighlight === highlight) heldHighlight = null
         }
     }
 
@@ -585,10 +608,11 @@ private fun ConversationReading(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
         ) {
             item("summary") {
-                DetailHeading(summary?.title?.takeIf(String::isNotBlank) ?: format.conversationTitle(private)) {
+                val title = summary?.title?.takeIf(String::isNotBlank) ?: format.conversationTitle(private)
+                DetailHeading(title) {
                     val start = transcripts.first().record.start
                     val end = transcripts.maxOf { it.record.end ?: it.record.start }
-                    DetailInfo(Sources.AUDIO, start, end, private)
+                    DetailInfo(Sources.AUDIO, start, end, private, title)
                 }
                 Spacer(Modifier.height(20.dp))
                 if (summary != null) {
@@ -596,13 +620,13 @@ private fun ConversationReading(
                         summary.points.forEachIndexed { index, point ->
                             val sources = content.sources.getOrNull(index).orEmpty()
                             if (conversationPointIsSelectable(sources)) {
-                                SummaryPointText(point)
+                                SummaryPointText(index + 1, point)
                             } else DisableSelection {
-                                SummaryPointText(point) { jump = ConversationJump(summary.id, index, sources) }
+                                SummaryPointText(index + 1, point) { jump = ConversationJump(summary.id, index, sources) }
                             }
                         }
                     }
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(12.dp))
                 }
                 if (reading == null) ProgressLine()
                 else if (transcripts.any { it.revision.body.isNotBlank() }) {
@@ -631,10 +655,10 @@ private fun ConversationReading(
                             if (savingName) return@TranscriptHeading
                             nameDraft = null
                             jump = null
-                            highlight = null
+                            heldHighlight = null
                             extraRoots = emptySet()
-                            showRaw = !showRaw
-                            if (showRaw) player.stop()
+                            rawSelected = !showRaw
+                            if (rawSelected) player.stop()
                             else if (!savingLine) draft = null
                         }
                     }
@@ -656,7 +680,7 @@ private fun ConversationReading(
             if (!showRaw) itemsIndexed(turns, key = ::turnKey) { index, paragraph ->
                 val audio = paragraph.sentences.mapIndexedNotNull { i, line -> line.audio?.takeIf(player::available)?.let { i to it } }.toMap()
                 val match = searchPosition?.second?.takeIf { searchPosition.first == index }
-                val locate: (() -> Unit)? = if (!located && match != null) ({ located = true }) else null
+                val locate: (() -> Unit)? = if (locateLine && !located && match != null) ({ located = true }) else null
                 val allMatches = searchMatches[index].orEmpty()
                 val matches = if (match != null) listOf(match) + allMatches.filterNot { it == match } else allMatches
                 val sources = paragraph.sentences.mapNotNull { sentence ->
@@ -672,7 +696,7 @@ private fun ConversationReading(
                 }
                 // Keep search offsets on the complete phrase, even for a repeated start.
                 val display = if (matches.isEmpty()) paragraph.readingText(annotated, marks) else annotated
-                Box(Modifier.padding(top = if (index == 0) 0.dp else 20.dp)) {
+                Box(ink.padding(top = if (index == 0) 0.dp else 20.dp)) {
                     val offer = sources.firstNotNullOfOrNull { nameTarget(it.first) }
                     val open = offer?.let { edit -> { nameError = false; nameDraft = edit } }
                     Column {
@@ -711,7 +735,7 @@ private fun ConversationReading(
                         onChange = { draft = rowDraft.copy(input = it) }, onSave = ::saveLine)
                 }
                 else {
-                    val source = highlight?.takeIf { it.content == content && row.transcript.source(row.lineIndex) in it.sources }
+                    val source = highlight?.takeIf { it.content == content && row.source in it.sources }
                     val text = originalSourceText(row.transcript.displayLine(row.lineIndex),
                         if (row.transcript.alias(row.lineIndex)?.name == null) format.lang else AppLang.ZH,
                         strings, source?.let { sourceHighlightStyle(it) }, format)
@@ -728,7 +752,7 @@ private fun ConversationReading(
                         else speakerChoices(speakerLabels[root] ?: emptySet(), row.text, names, speakerBefore)
                             .takeIf { it.first.isNotEmpty() || it.second != null }
                     val selected = selection?.start == index
-                    ConversationOriginalLine(text, Modifier.padding(top = above)
+                    ConversationOriginalLine(text, ink.padding(top = above)
                         .then(if (selected) Modifier.background(tacitColors.accentContainer) else Modifier), matches,
                         onCutStart = selection?.startAction(index),
                         onCutEnd = if (mixed) null else selection?.endAction(index) { first, last ->
@@ -769,7 +793,7 @@ private fun ConversationReading(
             if (showRaw) item("records") {
                 DisableSelection {
                     DetailLink(strings.quantity(R.plurals.conversation_recordings, transcripts.size, countLabel(transcripts.size)),
-                        showsRecords) { showsRecords = !showsRecords }
+                        showsRecords, transcripts.size) { showsRecords = !showsRecords }
                 }
             }
             if (showRaw && showsRecords) itemsIndexed(transcripts, key = { _, transcript -> "record:${transcript.record.id}" }) { _, transcript ->
@@ -782,9 +806,11 @@ private fun ConversationReading(
             if (!private) item("exclude") {
                 val ids = transcripts.map { it.record.id }.toSet()
                 DisableSelection {
-                    Row(Modifier.padding(top = 20.dp).fillMaxWidth().heightIn(min = 48.dp), Arrangement.End, Alignment.CenterVertically) {
+                    Row(Modifier.padding(top = 32.dp).fillMaxWidth().heightIn(min = 48.dp), Arrangement.End, Alignment.CenterVertically) {
                         if (content.excluded.containsAll(ids)) Caption(strings.text(R.string.excluded_from_summaries))
-                        else TextAction(strings.text(R.string.exclude_from_summaries), { onExclude(ids) })
+                        else TextButton({ onExclude(ids) }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(0.dp)) {
+                            Caption(strings.text(R.string.exclude_from_summaries))
+                        }
                     }
                 }
             }
@@ -868,19 +894,22 @@ internal fun originalSourceText(raw: String, lang: AppLang, strings: UiStrings, 
 internal fun conversationPointIsSelectable(sources: List<ConversationPointSource>): Boolean = sources.isEmpty()
 
 @Composable
-private fun SummaryPointText(point: String, onSource: (() -> Unit)? = null) {
-    if (onSource == null) {
-        Text("· $point", Modifier.padding(top = 8.dp), color = tacitColors.readingBody, style = readingTextStyle)
-        return
-    }
+private fun SummaryPointText(number: Int, point: String, onSource: (() -> Unit)? = null) {
+    val link = if (onSource == null) Modifier else Modifier.clickable(
+        enabled = LocalContentActive.current, role = Role.Button,
+        onClickLabel = uiStrings().text(R.string.conversation_jump_to_source), onClick = onSource,
+    )
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(
-            enabled = LocalContentActive.current, role = Role.Button,
-            onClickLabel = uiStrings().text(R.string.conversation_jump_to_source), onClick = onSource,
-        ).padding(vertical = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).then(link).padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("· $point", Modifier.weight(1f), color = tacitColors.readingBody, style = readingTextStyle)
-        Icon(PhIcons.Back, null, Modifier.size(18.dp).rotate(-135f), tint = tacitColors.accent)
+        DisableSelection {
+            Text(countLabel(number), Modifier.widthIn(min = 18.dp).alignByBaseline(), style = clockStyle,
+                color = tacitColors.muted)
+        }
+        Text(point, Modifier.weight(1f).alignByBaseline(), color = tacitColors.readingBody, style = readingTextStyle)
+        if (onSource != null) {
+            Icon(PhIcons.Back, null, Modifier.size(18.dp).rotate(-135f), tint = tacitColors.accent)
+        }
     }
 }

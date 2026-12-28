@@ -101,13 +101,25 @@ export function regionalLocale(lang: Lang) {
   return region ? `${lang}-${region}` : lang;
 }
 
-export function formatTime(iso: string | null | undefined, lang: Lang): string {
+// A formatter captures the system time zone. Reuse it across the rows drawn together,
+// but let the next turn pick up changes even when the new zone has the same current offset.
+const clocks = new Map<string, Intl.DateTimeFormat>();
+
+export function formatTime(iso: string | null | undefined, lang: Lang, precision: "minutes" | "seconds" = "minutes"): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return new Intl.DateTimeFormat(regionalLocale(lang), {
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: lang === "zh" ? "h23" : undefined,
-  }).format(date);
+  const key = lang + ":" + navigator.language + ":" + precision;
+  let clock = clocks.get(key);
+  if (!clock) {
+    clock = new Intl.DateTimeFormat(regionalLocale(lang), {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: precision === "seconds" ? "2-digit" : undefined,
+      hourCycle: lang === "zh" ? "h23" : undefined,
+    });
+    if (!clocks.size) queueMicrotask(() => clocks.clear());
+    clocks.set(key, clock);
+  }
+  return clock.format(date);
 }

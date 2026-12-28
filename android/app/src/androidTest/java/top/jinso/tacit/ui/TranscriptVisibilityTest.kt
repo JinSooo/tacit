@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -145,6 +146,29 @@ class TranscriptVisibilityTest {
         compose.onNodeWithText(collapse).performClick()
         compose.onNodeWithText(expand).assertIsDisplayed()
         assertEquals(null, playing)
+    }
+
+    @Test fun theFirstMatchLeavesTheTitleIntactAndALaterMatchStillScrolls() {
+        var target by mutableIntStateOf(1)
+        var fullyVisible: Boolean? = null
+        compose.setContent {
+            val state = rememberLazyListState()
+            LazyColumn(Modifier.size(260.dp, 400.dp).testTag("reading"), state = state) {
+                item { Box(Modifier.height(160.dp).width(240.dp).testTag("title")) }
+                items(24) { i -> Box(Modifier.size(240.dp, 64.dp).testTag("turn${i + 1}")) }
+            }
+            LaunchedEffect(target) { fullyVisible = state.prepareTranscriptMatch(target) }
+        }
+        compose.waitForIdle()
+        val viewport = compose.onNodeWithTag("reading").getUnclippedBoundsInRoot()
+        val title = compose.onNodeWithTag("title").getUnclippedBoundsInRoot()
+        assertEquals(viewport.top, title.top)
+        assertEquals(true, fullyVisible)
+        compose.runOnIdle { target = 19 }
+        compose.waitForIdle()
+        val later = compose.onNodeWithTag("turn19").assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue(later.top > viewport.top && later.bottom <= viewport.bottom)
+        assertEquals(false, fullyVisible)
     }
 
     @Test fun wrappingAtTheBottomRevealsTheWholeFieldAboveTheEditingBar() {

@@ -203,8 +203,14 @@ class AudioMetadataRecoveryTest {
         val (recentMeta, recentPcm) = damagedClip(dir, "002", now - DAY)
         store.addUnconfirmedVoice()
 
-        store.deleteRecord("fictional-record") { true }
-        store.applyExplicitCleanup(before = null, refs = setOf("fictional-record")) { "fictional-record" }
+        // An unrelated request can finish. A matching source must wait for boundaries or expiry.
+        store.deleteRecord("unrelated") { false }
+        store.applyExplicitCleanup(before = null, refs = setOf("unrelated")) { it }
+        val affected = olderMeta.name.removeSuffix(META)
+        assertThrows(IllegalStateException::class.java) { store.deleteRecord("fictional-record") { it == affected } }
+        assertThrows(IllegalStateException::class.java) {
+            store.applyExplicitCleanup(before = null, refs = setOf(affected)) { it }
+        }
         assertTrue(olderMeta.exists() && olderPcm.exists() && recentMeta.exists() && recentPcm.exists())
 
         store.applyExplicitCleanup(before = now - DAY, refs = emptySet()) { it }

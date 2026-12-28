@@ -19,7 +19,7 @@ struct DayActivityStrip: View {
           .frame(height: 32)
         Text(ReviewTime.clock(end, on: day))
       }
-      .font(.system(size: TextSize.scaled(TextSize.body, readingScale), design: .serif).monospacedDigit())
+      .font(.clock(TextSize.scaled(TextSize.body, readingScale)))
       .foregroundStyle(Palette.muted)
       .accessibilityElement(children: .ignore)
       .accessibilityAddTraits(.isImage)

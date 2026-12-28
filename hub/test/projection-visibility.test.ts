@@ -6,6 +6,74 @@ import { DistillStore } from "../src/distill/store.ts";
 import { publicRecord, publicThreadInput } from "../src/record-catalog.ts";
 import { fixture, setup } from "./helpers.ts";
 
+function readBatched(hub: HubDB, op: string, args: Record<string, unknown>, includePrivate = false) {
+  const projection = new Projection(hub, Date.parse("2026-05-20T12:00:00Z"));
+  const visits = spyOn(projection as unknown as { checkVisibility(ids: string[]): unknown }, "checkVisibility");
+  try {
+    const data = projection.read(op, args, 64_000, includePrivate);
+    expect(visits.mock.calls.length).toBeLessThan(6);
+    return data;
+  } finally { visits.mockRestore(); }
+}
+
+test("history checks a whole range together before grouping, including withdrawals outside the range", () => {
+  const ctx = setup();
+  try {
+    const start = Date.parse("2026-04-01T08:00:00Z");
+    const at = (i: number) => new Date(start + i * 1000).toISOString();
+    const notes = Array.from({ length: 80 }, (_, i) => fixture({
+      source: "manual.note", t_start: at(i), sensitivity: i === 5 ? "private" : "normal",
+    }));
+    const hidden = fixture({ source: "manual.correction", corrects: notes[6]!.id, sensitivity: "private", t_start: at(100) });
+    const audio = fixture({ source: "mac.audio", kind: "span", t_start: at(80), t_end: at(90) });
+    const tail = fixture({ source: "mac.audio", kind: "span", t_start: at(91), t_end: at(95), sensitivity: "private" });
+    expect(ctx.db.ingest([...notes, hidden, audio, tail]).accepted).toBe(notes.length + 3);
+    for (const includePrivate of [true, false]) {
+      const page = readBatched(ctx.db, "history.segments", { from: at(0), to: at(90) }, includePrivate) as {
+        segments: { record_ids: string[]; private: number }[]; conversations: { record_ids: string[] }[];
+      };
+      const ids = notes.filter((_, i) => includePrivate || (i !== 5 && i !== 6)).map(note => note.id);
+      expect(page.segments.map(s => s.record_ids)).toEqual([[audio.id], ids]);
+      expect(page.segments[1]!.private).toBe(includePrivate ? 1 : 0);
+      expect(page.conversations.map(g => g.record_ids)).toEqual(includePrivate ? [[audio.id, tail.id]] : []);
+    }
+  } finally { ctx.cleanup(); }
+});
+
+test("the calendar skips reading metadata and timeline search still checks every input of a match", () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db);
+    const notes = Array.from({ length: 80 }, (_, i) => fixture({
+      source: "manual.note", t_start: "2026-03-15T08:00:00Z", body: "样布 " + i,
+    }));
+    const hidden = fixture({ source: "manual.correction", corrects: notes.at(-1)!.id,
+      sensitivity: "private", t_start: "2026-03-16T08:00:00Z" });
+    expect(ctx.db.ingest([...notes, hidden]).accepted).toBe(notes.length + 1);
+    // No raw April records. Only the saved items can mark those dates active.
+    for (const date of ["2026-04-01", "2026-04-02"]) {
+      const ids = notes.slice(0, -1).map(note => note.id), at = date + "T08:00:00Z";
+      const inputs = date.endsWith("02") ? [...ids, notes.at(-1)!.id] : ids;
+      store.upsertDay({ date, detail: { record_ids: inputs, items: [{
+        id: date, title: "样布", description: "复核样布配色", t_start: at, t_end: at,
+        active_seconds: 0, sources: ["manual.note"], apps: [], record_ids: ids, project_id: null,
+        evidence: [{ id: ids[0], source: "manual.note", at, title: "样布" }],
+      }] } });
+    }
+    const metadata = spyOn(DistillStore.prototype, "readingItems");
+    try {
+      const month = "2026-04";
+      expect(readBatched(ctx.db, "days.active", { month }, true)).toEqual({ month, dates: ["2026-04-01", "2026-04-02"] });
+      expect(readBatched(ctx.db, "days.active", { month })).toEqual({ month, dates: ["2026-04-01"] });
+      expect(metadata).not.toHaveBeenCalled();
+      const search = readBatched(ctx.db, "timeline.query", { q: "样布" }) as { days: { date: string; items: object[] }[] };
+      expect(search.days.map(day => day.date)).toEqual(["2026-04-01"]);
+      expect(search.days[0]!.items).toMatchObject([{ devices: ["mac"] }]);
+      expect(metadata).toHaveBeenCalled();
+    } finally { metadata.mockRestore(); }
+  } finally { ctx.cleanup(); }
+});
+
 test("now references a confirmed name without reading the entire project and still withholds unsafe summaries", () => {
   const ctx = setup();
   try {

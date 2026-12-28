@@ -21,14 +21,17 @@ export function CopyButton({ text, lang, label, title, className = "quiet", icon
       reset.current = window.setTimeout(() => setState("idle"), 1500);
     } catch { setState("failed"); }
   }
-  const name = state === "copied" ? t.copied : label ?? t.copy;
+  const idle = label ?? t.copy;
+  const name = state === "copied" ? t.copied : idle;
   return <>
     <button type="button" className={className + " copy-button"} data-copied={state === "copied"} aria-label={iconOnly ? name : undefined}
       title={title ?? (iconOnly ? name : undefined)} onClick={() => void copy()}>
       <span className="copy-mark" aria-hidden>
         <CopyIcon size={14} />
         <svg viewBox="0 0 14 14" width={14} height={14} fill="none"><path pathLength={1} d="M2.5 7.5 5.6 10.6 11.5 4" /></svg>
-      </span>{!iconOnly && <span>{name}</span>}
+      </span>{!iconOnly && <span className="copy-caption" data-alternate={state === "copied" ? idle : t.copied}>
+        <span>{name}</span>
+      </span>}
     </button>
     <span className="visually-hidden" role="status">{state === "copied" ? t.copied : ""}</span>
     {state === "failed" && <span role="alert" className="attention">{t.couldNotFinish}</span>}

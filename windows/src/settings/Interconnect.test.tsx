@@ -166,7 +166,6 @@ mock.module("../api", () => ({
       calls.removed.push(id);
       if (actionError?.action === "remove") throw actionError.error;
     },
-    backendStatus: async () => ({ distill: { last_ok_at: "2026-01-02T00:00:00Z", config_error: null } }),
     models: async () => ({ tested_at: { minute: "2026-01-02T00:00:00Z" } }),
     agents: async () => [{ id: "claude-code", connected: true }],
     pending: async () => [],
@@ -426,7 +425,7 @@ test("remote status distinguishes checking, an unanswered probe, and an unavaila
     expect(view.container.textContent).not.toContain("已连接到");
     await act(async () => reply.reject(new FakeRequestError(0, "timed_out")));
     expect(view.container.textContent).toContain("远端后台没有回应");
-    expect(view.container.textContent).toContain("管理远端后台和使用 AI 工具需要直连。");
+    expect(view.container.textContent).not.toContain("需要直连");
     await click(byText(view.container, "button", "详细状态"));
     expect(view.container.querySelector("dialog")?.textContent).toContain("等连接恢复后继续。");
   } finally { await view.unmount(); }
@@ -436,6 +435,10 @@ test("remote status distinguishes checking, an unanswered probe, and an unavaila
     onChanged={async () => {}} openModels={() => {}} />);
   try {
     expect(offline.container.textContent).toContain("连接不可用");
+    expect(offline.container.textContent).not.toContain("需要直连");
+    readServiceStatus = () => Promise.resolve(serviceStatus);
+    await act(async () => offline.rerender(<SettingsRemoteBackend lang="zh" remote={{ ...connected, channel: { kind: "relay" } }}
+      onChanged={async () => {}} openModels={() => {}} />));
     expect(offline.container.textContent).toContain("管理远端后台和使用 AI 工具需要直连。");
   } finally { await offline.unmount(); }
 });
@@ -782,6 +785,23 @@ test("a computer invite names the settings category and action on the receiving 
     await click(byText(view.container, "button", "Generate invite"));
     await settle();
     expect(view.container.querySelector("dialog")?.textContent).toContain("Settings › Devices › Use invite link");
+  } finally { await view.unmount(); }
+});
+
+test("device permission guide distinguishes shared phone access from administration without covering the controls", async () => {
+  const view = await render(<SettingsDevices lang="en" ready revision={0} />);
+  try {
+    await settle();
+    const toggle = view.container.querySelector<HTMLButtonElement>('button[aria-label="About device permissions"]')!;
+    const guide = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(guide.hidden).toBe(true);
+    await click(toggle);
+    expect(guide.hidden).toBe(false);
+    expect([...guide.querySelectorAll("dt")].map(item => item.textContent)).toEqual(["Collect", "View", "Manage shared records", "Manage"]);
+    expect(guide.querySelectorAll("dd")[2].textContent).toContain("without access to private originals");
+    await act(async () => { toggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(guide.hidden).toBe(true);
+    expect(calls.roleUpdated).toHaveLength(0);
   } finally { await view.unmount(); }
 });
 

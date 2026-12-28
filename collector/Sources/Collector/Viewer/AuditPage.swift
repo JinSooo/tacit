@@ -105,7 +105,7 @@ struct AuditPage: View {
             ReadingNote(text: error, tone: .problem) { Task { await load(reset: false) } }
               .frame(maxWidth: .infinity).padding(24)
           } else {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity).padding(24)
+            DelayedProgress().frame(maxWidth: .infinity).padding(24)
               .id(cursor)
               .onAppear {
                 Task {
@@ -159,7 +159,7 @@ struct AuditPage: View {
     defer { draining = false }
     let api = store.api
     await withTaskGroup(of: (String, (kind: String, title: String)?).self) { group in
-      func start() -> Bool {
+      @MainActor func start() -> Bool {
         guard !lookupQueue.isEmpty else { return false }
         let id = lookupQueue.removeFirst()
         group.addTask { (id, (try? await api.resolveTarget(id)) ?? nil) }
@@ -247,7 +247,8 @@ struct AuditRow: View {
   @ViewBuilder func target(_ id: String) -> some View {
     switch targets[id] {
     case .none:
-      HStack(spacing: 8) { ProgressView().controlSize(.mini); Text(L10n.loading).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted) }.padding(.vertical, 4)
+      DelayedProgress(size: .mini, label: L10n.loading, showsLabel: true)
+        .font(.system(size: TextSize.body)).padding(.vertical, 4)
     case .some(.none):
       Text(L10n.thisItemWasDeleted).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).padding(.vertical, 4).help(id)
     case .some(.some(let t)):

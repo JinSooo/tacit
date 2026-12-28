@@ -5,6 +5,15 @@ import Testing
 @testable import CollectorCore
 
 @Suite struct LocalDayTests {
+  @MainActor @Test func endOfDayClockLeavesRoomForAMAndPMInAnInspector() {
+    for (width, hours) in [(388.0, 10.0), (280, 24), (510, 25), (824, 8), (310, 0.5)] {
+      let span = hours * 3600
+      let ticks = DayStrata.ticks(span: span, width: width, lang: .en)
+      #expect(width * ticks.major / span - 32 >= 70)
+      if let minor = ticks.minor { #expect(ticks.major.truncatingRemainder(dividingBy: minor) == 0) }
+    }
+  }
+
   let calendar: Calendar
   let start: Date
   let end: Date

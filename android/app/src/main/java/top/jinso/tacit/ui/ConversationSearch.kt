@@ -105,6 +105,7 @@ internal data class ConversationSearchHit(
     val snippet: ConversationSnippet,
     val count: Int,
     val target: ConversationSearchTarget,
+    val titleSources: List<String> = emptyList(),
 )
 
 internal data class ConversationSearchDay(val date: LocalDate, val hits: List<ConversationSearchHit>)
@@ -130,22 +131,24 @@ internal data class PhoneConversationSearch(
             for (record in ordered) {
                 checkActive()
                 val paragraphs = turns[record.id].orEmpty()
-                fun hit(snippet: ConversationSnippet, line: Int? = null) {
+                fun hit(text: String, range: IntRange, line: Int? = null) {
                     count++
                     if (firstHit != null) return
+                    val snippet = conversationSnippet(text, range)
                     val summary = row.phoneSummary(written, excluded)
                     val title = summary?.title?.takeIf(String::isNotBlank)
                         ?: telltaleFromTurns(row.records.asSequence().flatMap { turns[it.id].orEmpty() })
-                    firstHit = ConversationSearchHit(row, title, snippet, 1, ConversationSearchTarget(record.id, phrase, line))
+                    firstHit = ConversationSearchHit(row, title, snippet, 1, ConversationSearchTarget(record.id, phrase, line),
+                        summary?.recordIds.orEmpty())
                 }
                 for (named in names[record.id].orEmpty()) {
                     if (!named.name.contains(phrase, ignoreCase = true)) continue
                     val nameStart = named.display.indexOf(named.name)
                     val start = nameStart + named.name.indexOf(phrase, ignoreCase = true)
-                    if (nameStart >= 0) hit(conversationSnippet(named.display, start until start + phrase.length), named.line)
+                    if (nameStart >= 0) hit(named.display, start until start + phrase.length, named.line)
                 }
                 for (match in transcriptMatches(paragraphs, phrase)) {
-                    hit(conversationSnippet(paragraphs[match.paragraph].text, match.range))
+                    hit(paragraphs[match.paragraph].text, match.range)
                 }
             }
             firstHit?.copy(count = count)

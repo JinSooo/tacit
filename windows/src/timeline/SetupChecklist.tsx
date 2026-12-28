@@ -7,6 +7,7 @@ import { modelErrorText, visibleModelError } from "../modelStatus";
 import type { ModelConfig, ServiceStatus } from "../settingsTypes";
 import { EnsoMark } from "../ui/EnsoMark";
 import { useMomentViewport } from "../ui/hints";
+import { canAnimate } from "../ui/motion";
 import { FrontPage } from "../ui/Toolbar";
 import type { BackendState, NoticeSlot } from "./notice";
 import { useWindowVisible } from "./FirstRead";
@@ -95,7 +96,7 @@ export function SetupChecklist({ slot, backend, microphone, health, modelMissing
       last.current = undefined;
       if (!visible && previous.seen) setPhase("pending");
       else if (visible && inViewport) {
-        const check = previous.expanded && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        const check = previous.expanded && canAnimate();
         setCompleted(previous);
         setPhase(check ? "checking" : "ready");
       }
@@ -156,23 +157,25 @@ export function SetupChecklist({ slot, backend, microphone, health, modelMissing
   const checking = phase === "checking";
   const completedBackend = checking && completed?.key.split("|").includes("backend");
   const completedMic = checking && completed?.key.split("|").includes("microphone");
+  const next = backend.state === "failed" ? "backend" : blocked ? "microphone" : mayOpenModels ? "models" : undefined;
   return <>{marker}<div className="setup">
     <button type="button" className="notice notice-toggle" aria-expanded={checking || open} disabled={checking} onClick={() => fold(open ? unfinished : [])}>
       <CheckCircleIcon size={14} aria-hidden /><span>{t.title}</span><CaretRightIcon className="notice-caret" size={12} aria-hidden />
     </button>
     {(checking || open) && <ul className="setup-steps">
-      {completedBackend && <Step done title={completed?.backend === "preparing" ? t.preparing : t.backend} />}
+      {completedBackend && <Step done confirmed title={completed?.backend === "preparing" ? t.preparing : t.backend} />}
       {backend.state === "preparing" && <Step title={t.preparing} />}
-      {backend.state === "failed" && <Step title={t.backend} detail={problem ? t.failed : backend.message ?? t.backendFailed}>
-        <button type="button" className="button" onClick={() => { noteDiagnosticButton("retry"); run(api.prepareBackendAgain); }}>{t.prepareAgain}</button>
+      {backend.state === "failed" && <Step title={t.backend} attention detail={problem ? t.failed : backend.message ?? t.backendFailed}>
+        <button type="button" className="button primary" onClick={() => { noteDiagnosticButton("retry"); run(api.prepareBackendAgain); }}>{t.prepareAgain}</button>
         <button type="button" className="link" onClick={() => run(api.logs)}>{t.logs}</button>
       </Step>}
       {!blocked && !completedMic && <Step title={t.permissions} done />}
-      {(blocked || completedMic) && <Step title={t.microphone} done={!blocked} detail={blocked ? [audioWords(lang).micBlocked, t.microphoneHint].join(lang === "zh" ? "" : " ") : undefined}>
-        <button type="button" className="button" onClick={() => run(api.openMicrophoneSettings)}>{t.openSystemSettings}</button>
+      {(blocked || completedMic) && <Step title={t.microphone} done={!blocked} confirmed={completedMic} detail={blocked ? [audioWords(lang).micBlocked, t.microphoneHint].join(lang === "zh" ? "" : " ") : undefined}>
+        <button type="button" className={next === "microphone" ? "button primary" : "button"} onClick={() => run(api.openMicrophoneSettings)}>{t.openSystemSettings}</button>
       </Step>}
-      {health && <Step title={t.models} done={working} detail={modelDetail}>
-        {mayOpenModels && <button type="button" className="button" onClick={() => openSettings("models")}>{t.modelSettings}</button>}
+      {health && <Step title={t.models} done={working} detail={modelDetail} attention={!modelMissing && (test ? !test.ok : !!failure)}
+        confirmed={checking && completed?.key.split("|").includes("models")}>
+        {mayOpenModels && <button type="button" className={next === "models" ? "button primary" : "button"} onClick={() => openSettings("models")}>{t.modelSettings}</button>}
         {failure && !modelMissing && model && !test?.ok && <button type="button" className="button" disabled={testing} onClick={() => void testModel()}>{testing ? t.testing : t.test}</button>}
       </Step>}
       {offersTools && <li className="setup-step is-optional"><i aria-hidden /><div><strong>{t.tools}</strong></div>
@@ -181,10 +184,12 @@ export function SetupChecklist({ slot, backend, microphone, health, modelMissing
   </div></>;
 }
 
-function Step({ title, detail, done = false, children }: { title: string; detail?: string; done?: boolean; children?: ReactNode }) {
-  return <li className="setup-step" data-done={done}>
+function Step({ title, detail, done = false, confirmed, attention, children }: {
+  title: string; detail?: string; done?: boolean; confirmed?: boolean; attention?: boolean; children?: ReactNode;
+}) {
+  return <li className="setup-step" data-done={done} data-confirmed={done && confirmed || undefined}>
     {done ? <CheckCircleIcon size={14} aria-hidden /> : <CircleIcon size={14} aria-hidden />}
-    <div><strong>{title}</strong>{detail && !done && <p>{detail}</p>}</div>
+    <div><strong>{title}</strong>{detail && !done && <p className={attention ? "attention" : undefined} role={attention ? "alert" : undefined}>{detail}</p>}</div>
     {!done && children && <span className="notice-actions">{children}</span>}
   </li>;
 }

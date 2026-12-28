@@ -7,7 +7,6 @@ import { assignStep, conversationStep, digestStep, frameView, sliceStep, type LL
 import { DistillStore } from "../src/distill/store.ts";
 import { historySegments } from "../src/history.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
-import { currentNow } from "../src/now-status.ts";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -23,11 +22,6 @@ beforeEach(() => {
 });
 afterEach(() => ctx.cleanup());
 
-const macApp = "com.tencent.xinWeChat", wechat = "com.tencent.mm";
-const macMessage = (offset: number, body: string, sender = "合成甲", chat = "温室 小组") => fixture({
-  source: "mac.wechat", t_start: at(offset), title: `微信 · ${chat} · ${sender}`, body,
-  context: { app: macApp, chat, extra: { sender, from_me: 0, group: Number(sender !== chat) } },
-});
 const notification = (offset: number, body: string, title = "温室小组（7）", app?: string) => fixture({
   source: "android.notification", device: phone, t_start: at(offset), title, body,
   ...(app ? { context: { app } } : {}),

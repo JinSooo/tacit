@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEventHandler, type ReactNode } from "react";
 import { CaretRightIcon, InfoIcon, XIcon } from "@phosphor-icons/react";
 import { RequestError } from "../api";
 import { formatDateTime } from "../dates";
@@ -42,7 +42,7 @@ export function LinkRow({ icon, title, label, detail, value, attention, disabled
   return <div className="row link-row">
     <button type="button" className="row-link" aria-label={label} disabled={disabled} onClick={open}>
       {icon && <span className="row-icon" aria-hidden>{icon}</span>}
-      <span className="row-text">{title}{detail && <span className={attention === "detail" ? "row-sub attention" : "row-sub"}>{detail}</span>}</span>
+      <span className="row-text">{title}{detail && <>{" "}<span className={attention === "detail" ? "row-sub attention" : "row-sub"}>{detail}</span></>}</span>
       {value && <span className={attention === "value" ? "row-value attention" : "row-value"}>{value}</span>}
     </button>
     {children != null && <div className="settings-actions">{children}</div>}
@@ -68,6 +68,7 @@ export function Select<Value extends string>({ label, value, options, change, di
 export function Help({ lang, label, children }: { lang: Lang; label: string; children: ReactNode }) {
   const id = useId();
   const tooltip = useRef<HTMLSpanElement>(null);
+  const bubble = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const [hovered, setHovered] = useState(false);
   const [hoverReady, setHoverReady] = useState(false);
@@ -81,6 +82,36 @@ export function Help({ lang, label, children }: { lang: Lang; label: string; chi
     const timer = window.setTimeout(() => setHoverReady(true), 400);
     return () => window.clearTimeout(timer);
   }, [hovered]);
+  // Place before paint. A help button can be on the last row of a scrolled
+  // pane, or near the right edge after its translated label wraps.
+  useLayoutEffect(() => {
+    const anchor = trigger.current, panel = bubble.current;
+    if (!open || !anchor || !panel) return;
+    const position = () => {
+      const rect = anchor.getBoundingClientRect();
+      const inset = 8, gap = 4;
+      const below = window.innerHeight - rect.bottom - inset - gap;
+      const above = rect.top - inset - gap;
+      const up = panel.scrollHeight + 2 > below && above > below;
+      const left = Math.max(inset, Math.min(rect.left - 8, window.innerWidth - panel.offsetWidth - inset));
+      panel.style.left = `${left}px`;
+      panel.style.top = up ? "auto" : `${rect.bottom + gap}px`;
+      panel.style.bottom = up ? `${window.innerHeight - rect.top + gap}px` : "auto";
+      panel.style.maxHeight = `${Math.max(0, up ? above : below)}px`;
+      panel.dataset.side = up ? "above" : "below";
+    };
+    position();
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
+    observer?.observe(anchor);
+    observer?.observe(panel);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+    };
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     function outside(event: PointerEvent) {
@@ -111,7 +142,7 @@ export function Help({ lang, label, children }: { lang: Lang; label: string; chi
       onClick={() => { if (pinned) hide(); else setPinned(true); }}>
       <InfoIcon size={16} aria-hidden />
     </button>
-    <span className="settings-help-text" hidden={!open}>
+    <span ref={bubble} className="settings-help-text" hidden={!open}>
       <span id={id} role="tooltip">{children}</span>
       {open && <button type="button" className="settings-help-button" onFocus={() => setFocused(true)} aria-label={settingsWords(lang).l("关闭", "Close")}
         onClick={() => { trigger.current?.focus(); hide(); }}><XIcon size={12} aria-hidden /></button>}

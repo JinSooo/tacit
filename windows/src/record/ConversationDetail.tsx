@@ -8,10 +8,11 @@ import { requestErrorMessage } from "../words";
 import { api, native } from "../api";
 import { speakerDisplayName } from "../audioWords";
 import type { ConversationDetail as Detail, HistoryRecord } from "../backendTypes";
-import type { Lang } from "../i18n";
+import { formatTime, type Lang } from "../i18n";
 import { LocatePassage } from "../search/focus";
 import { EditHint } from "../ui/EditHint";
 import { hintWanted } from "../ui/hints";
+import { canAnimate } from "../ui/motion";
 import { MenuButton, MenuItem, MenuSeparator, MenuSubmenu, useContextMenu } from "../ui/Menu";
 import { Segmented } from "../ui/Segmented";
 import { FrontPage } from "../ui/Toolbar";
@@ -22,7 +23,7 @@ import { useResource } from "../useResource";
 import { changeSpeaker, LineEditor, sameLine, type LineEdit } from "./LineEditor";
 import { RecordLiveAccess } from "./RecordLiveActions";
 import { RefineMenu } from "./RefineMenu";
-import { clockText, originalDisplay, originalRows, paragraphs, sourceKey, sourceRow, speakerTitles, spellings, type AudioRange, type TranscriptRow } from "./transcript";
+import { originalDisplay, originalRows, paragraphs, sourceKey, sourceRow, speakerTitles, spellings, type AudioRange, type TranscriptRow } from "./transcript";
 import { useConversationPlayback } from "./useConversationPlayback";
 import { recordWords } from "./words";
 
@@ -167,7 +168,7 @@ export function ConversationView({ detail: latest, record, lang, hit, participan
     const row = [...(ref.current?.querySelectorAll<HTMLElement>("[data-row]") ?? [])].find(element => element.dataset.row === jump.row);
     // Someone who searched and then started to scroll stays where they are.
     if (jump.opening) locate(row ?? null);
-    else row?.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    else row?.scrollIntoView({ block: "center", behavior: canAnimate() ? "smooth" : "instant" });
     setLit(jump.sources);
     const fade = () => window.setTimeout(() => { setLit([]); setJump(undefined); }, 1500);
     let timer = fade();
@@ -232,7 +233,7 @@ export function ConversationView({ detail: latest, record, lang, hit, participan
   latestCut.current = { canCut, rows, cut };
 
   return <div className="conversation" ref={ref} data-compact={compact}>
-    {(full || points.length > 0) && <section className="conversation-summary">
+    {(full || points.length > 0) && <section className="conversation-summary" data-long={expanded && full !== preview}>
       {full && <p>{expanded ? full : preview}</p>}
       {(preview !== full || points.length > 0) && <button className="link summary-expand" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <CaretRightIcon size={12} aria-hidden />{expanded ? t.collapse : points.length ? t.points(points.length, preview !== full) : t.fullSummary}
@@ -250,12 +251,12 @@ export function ConversationView({ detail: latest, record, lang, hit, participan
         {refreshRefinement && <RefineMenu key={detail.id} roots={recordings} lang={lang} disabled={!!edit} stop={player.stop} refresh={refreshRefinement} />}
         {chapters.length > 0 && <MenuButton label={t.jump} icon={<>{t.jump}<CaretDownIcon size={10} aria-hidden /></>} className="link">
           {chapters.map(index => <MenuItem key={index} onSelect={() => { if (index >= previewTurns) setAll(true); setJump({ row: String(index), sources: [] }); }}>
-            {clockText(Date.parse(detail.turns[index]!.at))}&ensp;{Array.from(detail.turns[index]!.text).slice(0, 22).join("")}
+            {formatTime(detail.turns[index]!.at, lang, "seconds")}&ensp;{Array.from(detail.turns[index]!.text).slice(0, 22).join("")}
           </MenuItem>)}
         </MenuButton>}
       </div>}
+      {canEdit && !raw && turns.length > 0 && hintWanted("conversation") && <EditHint hint="conversation" text={t.editHint(turns.some((_, index) => numbered(index)))} />}
     </div> : <h3>{t.conversationContent}</h3>}
-    {canEdit && twoVersions && !raw && turns.length > 0 && hintWanted("conversation") && <EditHint hint="conversation" text={t.editHint(turns.some((_, index) => numbered(index)))} />}
     {notice && <p className={notice.attention ? "attention" : "record-page-note"} role={notice.attention ? "alert" : "status"}>{notice.text}</p>}
     {raw ? <div className="transcript" tabIndex={canCut ? 0 : undefined}
       aria-keyshortcuts={canCut ? "Shift+F10 ContextMenu" : undefined}
@@ -303,6 +304,7 @@ export function ConversationView({ detail: latest, record, lang, hit, participan
     </div> : !turns.length ? <p className="record-page-note">{t.noReadable}</p> : <ol className="turns">
       {turns.map((turn, index) => {
         const { rows: lines, cues } = reading[index]!, at = Date.parse(turn.at), person = numbered(index);
+        const clock = formatTime(turn.at, lang, "seconds");
         const current = playing?.key === index, heard = current ? cues.findLast(cue => cue.at <= (playing.time ?? at))?.source : undefined;
         const marks = heard ? [heard] : (turn.sources ?? []).filter(source => lit.some(item => sameSource(item, source)));
         const speaker = turn.named_participant ? turn.speaker : speakerDisplayName(turn.speaker, lang);
@@ -316,10 +318,10 @@ export function ConversationView({ detail: latest, record, lang, hit, participan
         }}>
           <div className="turn-meta">
             <strong data-me={speaker === speakerDisplayName("我", lang)}>{speaker}</strong>
-            {!Number.isFinite(at) ? null : !playable(index) ? <time>{clockText(at)}</time>
-              : <button type="button" className="conversation-time" aria-label={`${current ? t.stopPart : t.playPart} ${clockText(at)}`}
+            {!clock ? null : !playable(index) ? <time dateTime={turn.at}>{clock}</time>
+              : <button type="button" className="conversation-time" aria-label={`${current ? t.stopPart : t.playPart} ${clock}`}
                 onClick={() => { if (current) player.stop(); else void player.play(index, audio[index]!); }}>
-                {current ? <StopIcon size={10} weight="fill" aria-hidden /> : <PlayIcon size={10} weight="fill" aria-hidden />}{clockText(at)}
+                {current ? <StopIcon size={11} weight="fill" aria-hidden /> : <PlayIcon size={11} weight="fill" aria-hidden />}{clock}
               </button>}
           </div>
           <div className="turn-text"><p><ReadableText turn={turn} marks={marks} lang={lang} /></p>{person && editor(person, "name")}</div>

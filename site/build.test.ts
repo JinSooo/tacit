@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Window } from "happy-dom";
 import demo from "./film-day.json";
 import {
   applyDownloadTokens,
@@ -22,6 +23,7 @@ import {
   sanitizeDocHtml,
   slugifyHeading,
   stripDocPreamble,
+  validateWindowsUpdate,
   type SearchIndexEntry,
 } from "./build.ts";
 
@@ -44,6 +46,11 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       "index.html",
       "latest.json",
       "windows-update.json",
+      "assets/signal.svg",
+      "assets/reel-day.webp",
+      "assets/reel-night.webp",
+      "assets/tape.webp",
+      "assets/fold.webp",
       "robots.txt",
       "llms.txt",
       "llms-full.txt",
@@ -69,6 +76,11 @@ describe("site/build.ts 多页官网与文档站构建", () => {
 
     for (const rel of expectedFiles) {
       expect(existsSync(join(distDir, rel))).toBe(true);
+    }
+    for (const path of ["zh/", "zh/download/", "zh/docs/", "zh/docs/trial-guide/"]) {
+      const content = readFileSync(join(distDir, path, "index.html"), "utf8");
+      const mark = content.match(/class="brand-mark" src="([^"]*signal\.svg)"/)?.[1];
+      expect(mark && join(distDir, path, mark)).toBe(join(distDir, "assets/signal.svg"));
     }
 
     expect(readFileSync(join(distDir, "latest.json"), "utf8")).toBe(
@@ -233,21 +245,80 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(renderAppcast({ ...entry, version: "0.7.10" }, versions)).not.toContain("<sparkle:informationalUpdate>");
   });
 
+  test("a stale or unsigned Windows feed cannot accompany a new download", () => {
+    const versions = readReleaseVersions(repoRoot);
+    const entry = { signature: "fixture", url: versions.windows.download };
+    const source = (v: string, item = entry) => JSON.stringify({ version: v, platforms: { "windows-x86_64": item } });
+    const version = versions.windows.version;
+    expect(() => validateWindowsUpdate(source(version), versions)).not.toThrow();
+    for (const invalid of [source("previous"), source(version, { ...entry, signature: " " }),
+      source(version, { ...entry, url: "https://example.org/Tacit-old.exe" })]) {
+      expect(() => validateWindowsUpdate(invalid, versions)).toThrow("windows-update.json");
+    }
+  });
+
+  test("a new source version cannot publish a download or container before its release", () => {
+    const root = mkdtempSync(join(tmpdir(), "tacit-site-pending-"));
+    tempDirs.push(root);
+    mkdirSync(join(root, "site/src"), { recursive: true });
+    mkdirSync(join(root, "android/app"), { recursive: true });
+    writeFileSync(join(root, "package.json"), '{"version":"8.1.0"}');
+    writeFileSync(join(root, "android/app/build.gradle.kts"), 'versionName = "7.1.0"');
+    const feed = {
+      mac: { version: "8.0.0", url: "https://github.com/JinSooo/tacit/releases/tag/mac-v8.0.0" },
+      android: { version: "7.0.0", apk: "https://github.com/JinSooo/tacit/releases/download/android-v7.0.0/Tacit-7.0.0.apk",
+        sha256: "a".repeat(64), mirrors: ["https://example.org/Tacit-7.0.0.apk"] },
+      windows: { version: "6.0.0" },
+    };
+    const path = join(root, "site/src/latest.json");
+    writeFileSync(path, JSON.stringify(feed));
+    const versions = readReleaseVersions(root);
+    expect(versions.android.download).toEndWith("/android-v7.0.0/Tacit-7.0.0.apk");
+    expect(versions.android.mirror).toBe(feed.android.mirrors[0]);
+    expect(versions.hub.version).toBe(feed.mac.version);
+    expect(versions.summary).toBe("Mac v8.0.0 · Windows v6.0.0 · Android v7.0.0");
+    for (const locale of ["zh", "en"] as const) {
+      const page = readFileSync(join(siteDir, "src", locale, "download.html"), "utf8");
+      const html = applyDownloadTokens(page, versions, locale);
+      expect(html).toContain(versions.android.download);
+      expect(html).toContain(feed.android.mirrors[0]!);
+      expect(html).not.toMatch(/(?:7|8)\.1\.0/);
+    }
+    writeFileSync(path, JSON.stringify({ ...feed, android: { ...feed.android, apk: "https://example.org/Tacit-7.1.0.apk" } }));
+    expect(() => readReleaseVersions(root)).toThrow("Android");
+    writeFileSync(path, JSON.stringify({ ...feed, android: undefined }));
+    expect(() => readReleaseVersions(root)).toThrow("Android");
+  });
+
+  test("rejects mismatched mirrors and unusable Android updates before publishing", () => {
+    const root = mkdtempSync(join(tmpdir(), "tacit-release-inconsistent-"));
+    tempDirs.push(root);
+    mkdirSync(join(root, "site/src"), { recursive: true });
+    const original = JSON.parse(readFileSync(join(repoRoot, "site/src/latest.json"), "utf8"));
+    const path = join(root, "site/src/latest.json");
+    for (const [platform, change] of [
+      ["mac", { mirrors: [original.android.apk] }],
+      ["windows", { mirrors: ["https://example.org/windows/Tacit-9.9.9-setup.exe"] }],
+      ["android", { mirrors: [original.android.apk, "https://other.example/Tacit-0.0.1.apk"] }],
+      ["mac", { mirrors: [`https://www.modelscope.cn/models/example/tools/resolve/master/android/Tacit-${original.mac.version}.dmg`] }],
+      ["android", { apk: undefined }], ["android", { sha256: undefined }], ["android", { sha256: "1234" }],
+    ] as const) {
+      writeFileSync(path, JSON.stringify({ ...original, [platform]: { ...original[platform], ...change } }));
+      expect(() => readReleaseVersions(root)).toThrow("latest.json");
+    }
+  });
+
   test("the download page links the first published mirror for each current installer", () => {
     const root = mkdtempSync(join(tmpdir(), "tacit-site-mirrors-"));
     tempDirs.push(root);
     mkdirSync(join(root, "site/src"), { recursive: true });
-    mkdirSync(join(root, "android/app"), { recursive: true });
-    for (const file of ["package.json", "android/app/build.gradle.kts"]) {
-      copyFileSync(join(repoRoot, file), join(root, file));
-    }
     const original = readReleaseVersions(repoRoot);
-    const mac = "https://mirror.example.com/Tacit.dmg?x=$&y=2";
-    const android = "https://mirror.example.com/Tacit.apk";
-    const windows = "https://mirror.example.com/Tacit-1.2.3-setup.exe";
+    const mac = `https://mirror.example.com/Tacit-${original.mac.version}.dmg?x=$&y=2`;
+    const android = `https://mirror.example.com/Tacit-${original.android.version}.apk`;
+    const windows = `https://mirror.example.com/Tacit-${original.windows.version}-setup.exe`;
     const feed = {
-      mac: { version: original.mac.version, url: original.mac.url, mirrors: [mac, "https://example.com/unused.dmg"] },
-      android: { version: original.android.version, mirrors: [android] },
+      mac: { version: original.mac.version, url: original.mac.url, mirrors: [mac, `https://example.com/unused/Tacit-${original.mac.version}.dmg`] },
+      android: { version: original.android.version, apk: original.android.download, sha256: "a".repeat(64), mirrors: [android] },
       windows: { version: original.windows.version, mirrors: [windows] },
     };
     const feedPath = join(root, "site/src/latest.json");
@@ -258,10 +329,10 @@ describe("site/build.ts 多页官网与文档站构建", () => {
       expect(html).toContain(`<a class="link" href="${mac.replace("&", "&amp;")}">${label}</a>`);
       expect(html).toContain(`<a class="link" href="${android}">${label}</a>`);
       expect(html).toContain(`<a class="link" href="${windows}">${label}</a>`);
-      expect(html).not.toContain("unused.dmg");
+      expect(html).not.toContain("example.com/unused/");
     }
     writeFileSync(feedPath, JSON.stringify({
-      ...feed, mac: { ...feed.mac, mirrors: [] }, android: { ...feed.android, version: "0.0.1" },
+      ...feed, mac: { ...feed.mac, mirrors: [] }, android: { ...feed.android, mirrors: [] },
       windows: { version: original.windows.version },
     }));
     const html = applyDownloadTokens("{{MAC_MIRROR_LINK}}{{ANDROID_MIRROR_LINK}}{{WINDOWS_MIRROR_LINK}}", readReleaseVersions(root), "zh");
@@ -612,6 +683,89 @@ describe("发布页与文档的用户路径", () => {
   for (const lang of ["zh", "en"] as const) {
     const page = (path: string) => readFileSync(join(distDir, lang, path, "index.html"), "utf8");
 
+    test(`${lang} — 浏览器后退回到打开原话或补写的那条结果，保留搜索词`, async () => {
+      const url = `https://example.test/${lang}/`;
+      const window = new Window({
+        url: url + "#find",
+        settings: { disableCSSFileLoading: true, disableJavaScriptFileLoading: true, enableImageFileLoading: false },
+      });
+      const { document } = window;
+      const errors: string[] = [];
+      window.addEventListener("error", event => {
+        errors.push(event instanceof window.ErrorEvent ? event.message : event.type);
+        event.preventDefault();
+      });
+      try {
+        // Only run the local example controller. The browser follows fragment links
+        // after the click handler and traverses the previous URL on Back.
+        document.write(page("").replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ""));
+        document.close();
+        const code = readFileSync(join(siteDir, "src/scripts/home.js"), "utf8");
+        new Function("window", `
+          const { document, navigator, history, location, IntersectionObserver, Event,
+            NodeFilter, CSS, Range, Highlight, innerHeight } = window;
+          const matchMedia = window.matchMedia.bind(window);
+          ${code}`)(window);
+        const navigate = (hash: string) => {
+          window.happyDOM.setURL(url + hash);
+          window.dispatchEvent(new window.Event("hashchange"));
+        };
+        const field = document.getElementById("app-search")!.querySelector("input")!;
+        const query = lang === "zh" ? "字幕" : "captions";
+        field.value = query;
+        field.dispatchEvent(new window.Event("input"));
+        for (const href of ["#line-1523", "#note-1702"]) {
+          const result = document.querySelector(`#app-search a[href="${href}"]`)!;
+          result.dispatchEvent(new window.Event("click", { bubbles: true, cancelable: true }));
+          navigate(href);
+          expect(document.activeElement?.id).toBe(href.slice(1));
+          const state = window.history.state;
+          navigate("#find");
+          expect(errors).toEqual([]);
+          expect(document.activeElement === result).toBe(true);
+          expect(field.value).toBe(query);
+          expect(document.getElementById("app-tab-search")?.getAttribute("aria-selected")).toBe("true");
+          // Forward restores the fragment's state without firing another click.
+          // Tabs do not add history entries. Changing tabs between Back and
+          // Forward must not leave the original result in a hidden panel.
+          document.getElementById("app-tab-tide")!.dispatchEvent(new window.Event("click", { bubbles: true }));
+          expect(document.getElementById("app-tab-tide")?.getAttribute("aria-selected")).toBe("true");
+          window.history.replaceState(state, "", href);
+          navigate(href);
+          expect(document.activeElement?.id).toBe(href.slice(1));
+          document.activeElement!.dispatchEvent(new window.KeyboardEvent("keydown", {
+            key: "Escape", bubbles: true, cancelable: true,
+          }));
+          expect(window.location.hash).toBe("#find");
+          expect(document.getElementById("app-tab-search")?.getAttribute("aria-selected")).toBe("true");
+          expect(document.activeElement === result).toBe(true);
+          expect(errors).toEqual([]);
+        }
+      } finally {
+        await window.happyDOM.close();
+      }
+    });
+
+    test(`${lang} — 手机访谈可在三端实屏查看，桌面图片保留放大镜所用的原尺寸`, () => {
+      const home = page("");
+      for (const [device, scene, width, height] of [
+        ["mac", "mac-timeline-expanded", 2400, 1640],
+        ["windows", "windows-voice", 2400, 1640],
+        ["android", "android-interview", 1080, 2400],
+      ] as const) {
+        const images: string[] = [];
+        new HTMLRewriter().on(`#only-${device} picture > *`, {
+          element(el) { images.push(el.getAttribute("src") ?? el.getAttribute("srcset") ?? ""); },
+        }).transform(home);
+        for (const theme of ["light", "dark"]) {
+          const asset = `assets/film/${scene}-${lang}-${theme}.png`;
+          expect(images).toContain(`../${asset}`);
+          const png = readFileSync(join(distDir, asset));
+          expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([width, height]);
+        }
+      }
+    });
+
     test(`${lang} — 首页和 README 能回到短片中的模型对比与访谈原话`, () => {
       const home = page("");
       const readme = readFileSync(join(repoRoot, lang === "zh" ? "README.md" : "README.en.md"), "utf8");
@@ -651,9 +805,9 @@ describe("发布页与文档的用户路径", () => {
         .transform(home);
       const newest = [...matches].sort((a, b) => b.lines[0]!.time.localeCompare(a.lines[0]!.time));
       expect(groups).toEqual(newest.map(activity => activity.kind === "note"
-        ? ["note"] : activity.lines.map(line => line.time.replace(":", ""))));
+        ? ["note"] : activity.lines.map(line => line.time.replaceAll(":", ""))));
       for (const line of lines) {
-        const key = line.time.replace(":", "");
+        const key = line.time.replaceAll(":", "");
         const quote = line.text[lang].replace(/\s/g, "");
         expect(text(`#quote-${key}`)).toEqual([quote]);
         const target = links.get(`when-${key}`);
@@ -680,6 +834,14 @@ describe("发布页与文档的用户路径", () => {
       // only once, including when the word first appears in a later sentence.
       const suggestions = text("#find .interactive-hint button");
       expect(suggestions[0]).toBe(keyword);
+      // The homepage trial starts with the interview so a first click lands
+      // on an exchange with context, not the one-line note from the film.
+      const interview = sources.find(source => source.kind === "audio")!;
+      const trial = suggestions[1]!;
+      expect(text(`.try-search[data-query="${trial}"][href="#find"]`)).toHaveLength(1);
+      expect(interview.lines[0]!.text[lang].toLowerCase()).toContain(trial.toLowerCase());
+      expect(text("#agents blockquote p")).toEqual(interview.lines.map(line =>
+        expect.stringContaining(line.text[lang].replace(/\s/g, ""))));
       const counts = suggestions.map(term => matches.filter(activity =>
         activity.lines.some(line => line.text[lang].toLowerCase().includes(term.toLowerCase()))).length);
       expect(counts).toEqual([3, 2, 1]);

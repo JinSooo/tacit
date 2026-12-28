@@ -9,6 +9,32 @@ import java.io.IOException
 import java.util.UUID
 
 class UntranscribedConversationTest {
+    @Test fun aPlayableConversationStillChecksUntranscribedAudioAndCountsMyRetainedSpeech() {
+        val disk = FakeAudioStore()
+        disk.addSpeaker(JSONObject().put("id", "mine").put("me", true))
+        val clips = List(10) { i ->
+            val row = JSONObject().put("start", 0).put("length", SAMPLE_RATE)
+                .put("speaker", if (i in 6..8) "mine" else "other").put("done", i < 8)
+            if (i < 8) row.put("record", "r-$i")
+            JSONObject().put("id", "c-$i").put("start", i * 30_000L).put("samples", SAMPLE_RATE)
+                .put("analyzed", true).put("conversation", "talk").put("utterances", JSONArray().put(row))
+        }
+        val probes = mutableListOf<String>()
+        val store = object : AudioStore by disk {
+            override fun clips() = clips
+            override fun exists(id: String): Boolean {
+                probes += id
+                return id !in setOf("c-0", "c-7", "c-9")
+            }
+        }
+        val talk = AudioLedger(store).listConversations().single()
+        assertTrue(talk.audioAvailable)
+        assertEquals(listOf("c-8"), talk.untranscribedClipIds)
+        assertEquals(2_000L, talk.untranscribedInfo!!.mySpeechMillis)
+        assertEquals(clips.map { it.audioClipId() }, talk.clipIds)
+        assertTrue("Unrelated published clips were probed: $probes", probes.none { it in setOf("c-2", "c-3", "c-4", "c-5") })
+    }
+
     internal class FakeAudioStore : AudioErasureStore {
         private var headJson: String = JSONObject().toString()
         private val clipMeta = LinkedHashMap<String, String>()
@@ -77,13 +103,18 @@ class UntranscribedConversationTest {
         }
 
         override fun erase(clipIds: Set<String>, removeConversation: (JSONObject) -> Boolean,
-            removeTranscript: (JSONObject) -> Boolean) {
+            removeTranscript: (JSONObject) -> Boolean) = erase(clipIds, removeConversation, removeTranscript, emptyList())
+
+        override fun erase(clipIds: Set<String>, removeConversation: (JSONObject) -> Boolean,
+            removeTranscript: (JSONObject) -> Boolean, rewritten: List<JSONObject>) {
             clipIds.forEach { pcmData.remove(it); clipMeta.remove(it) }
-            index.put("clips", JSONArray(clips().filterNot { it.audioClipId() in clipIds }))
+            val replacements = rewritten.associateBy { it.audioClipId() }
+            index.put("clips", JSONArray(clips().filterNot { it.audioClipId() in clipIds }
+                .map { replacements[it.audioClipId()] ?: it }))
             index.put("transcripts", JSONArray(transcripts().filterNot(removeTranscript)))
             val conversations = index.optJSONArray("conversations")?.objects().orEmpty()
             index.put("conversations", JSONArray(conversations.filterNot(removeConversation)))
-            save()
+            commit(rewritten)
         }
 
         override fun prune(days: Int) {
@@ -111,8 +142,8 @@ class UntranscribedConversationTest {
             speakers.forEach { speakerMeta[it.getString("id")] = it.toString() }
         }
 
-        override fun deleteConversationAudio(conversationId: String): DeleteConversationAudioResult =
-            eraseConversationAudio(conversationId)
+        override fun deleteConversationAudio(conversationId: String, clipIds: Set<String>): DeleteConversationAudioResult =
+            eraseConversationAudio(conversationId, clipIds)
     }
 
     private class FakeSpeech(private val reply: () -> String = { "这是一段确认补转写的对话" }) : SpeechEngine {
@@ -388,6 +419,52 @@ class UntranscribedConversationTest {
         assertNull(pickConversationSample(listOf(shortClip, otherClip), "conv-a", exists = { false }))
     }
 
+    @Test fun deletionCannotExpandOrSubstituteTheClipsSeenInTheConfirmation() {
+        val store = FakeAudioStore()
+        val ledger = AudioLedger(store)
+        fun add(start: Long): String {
+            val id = store.addClip(start, FloatArray(SAMPLE_RATE * 3) { .2f })
+            AudioProcessor(store, Any(), FakeSpeech()).drain({ true }) { error("Unconfirmed") }
+            return id
+        }
+        val a = add(100_000L)
+        val shown = ledger.listConversations().single()
+        assertEquals(listOf(a), shown.untranscribedClipIds)
+        val b = add(120_000L)
+        val latest = ledger.listConversations().single()
+        assertEquals(shown.id, latest.id)
+        assertEquals(setOf(a, b), latest.untranscribedClipIds.toSet())
+        assertEquals(DeleteConversationAudioResult.CHANGED, store.deleteConversationAudio(shown.id, shown.untranscribedClipIds.toSet()))
+        store.reload()
+        assertTrue(store.exists(a) && store.exists(b))
+        store.discard(a)
+        assertEquals(listOf(b), ledger.listConversations().single().untranscribedClipIds)
+        assertEquals(DeleteConversationAudioResult.CHANGED, store.deleteConversationAudio(shown.id, shown.untranscribedClipIds.toSet()))
+        assertEquals(DeleteConversationAudioResult.CHANGED, store.deleteConversationAudio(latest.id, latest.untranscribedClipIds.toSet()))
+        assertTrue(store.exists(b))
+        assertEquals(DeleteConversationAudioResult.DELETED, store.deleteConversationAudio(latest.id, setOf(b)))
+        assertFalse(store.exists(b))
+    }
+
+    @Test fun deletingVisibleSpeechKeepsASeparateQuietClipAndItsConversation() {
+        val store = FakeAudioStore()
+        val quiet = store.addClip(100_000, FloatArray(SAMPLE_RATE * 3) { .2f })
+        val voice = store.addClip(120_000, FloatArray(SAMPLE_RATE * 3) { .2f })
+        AudioProcessor(store, Any(), FakeSpeech()).drain({ true }) { error("Unconfirmed") }
+        val clip = store.clips().single { it.audioClipId() == quiet }
+        clip.getJSONArray("utterances").getJSONObject(0).put("done", true)
+        clip.put("emptyDailyText", true)
+        store.save(clip)
+        val shown = AudioLedger(store).listConversations().single()
+        assertEquals(listOf(voice), shown.untranscribedClipIds)
+        assertEquals(DeleteConversationAudioResult.DELETED, store.deleteConversationAudio(shown.id, shown.untranscribedClipIds.toSet()))
+        store.reload()
+        assertFalse(store.exists(voice))
+        assertTrue(store.exists(quiet))
+        assertNotNull(store.conversation(shown.id))
+        assertEquals(listOf(quiet), AudioLedger(store).listConversations().single().untranscribedClipIds)
+    }
+
     @Test fun deletingUntranscribedConversationRemovesOnlyItsAudioAndPreservesOthers() {
         val store = FakeAudioStore()
         val now = System.currentTimeMillis()
@@ -399,9 +476,9 @@ class UntranscribedConversationTest {
         val convA = ledger.listConversations().single { clipA in it.clipIds }.id
         val convB = ledger.listConversations().single { clipB in it.clipIds }.id
 
-        val deleteResult = store.deleteConversationAudio(convA)
+        val deleteResult = store.deleteConversationAudio(convA, setOf(clipA))
         assertEquals(DeleteConversationAudioResult.DELETED, deleteResult)
-        assertEquals(DeleteConversationAudioResult.NOT_FOUND, store.deleteConversationAudio(convA))
+        assertEquals(DeleteConversationAudioResult.NOT_FOUND, store.deleteConversationAudio(convA, setOf(clipA)))
         store.reload()
 
         assertFalse(store.exists(clipA))
@@ -461,7 +538,7 @@ class UntranscribedConversationTest {
             onManualStatus = { id, status -> statuses += id to status },
         ) { "rec:${it.clipId}" }
         assertEquals(listOf(convA to ManualTranscriptionStatus.RUNNING, convA to null), statuses)
-        assertEquals(DeleteConversationAudioResult.ALREADY_TRANSCRIBED, storeA.deleteConversationAudio(convA))
+        assertEquals(DeleteConversationAudioResult.ALREADY_TRANSCRIBED, storeA.deleteConversationAudio(convA, setOf(clipA)))
         assertEquals(listOf("rec:$clipA"), storeA.transcripts().map { it.getString("recordId") })
 
         // Order B: pending delete beats queued drain -> skipConversation stops publish and delete removes audio.
@@ -479,7 +556,7 @@ class UntranscribedConversationTest {
         ) { publishedB += it; "rec:${it.clipId}" }
         assertTrue(publishedB.isEmpty())
         assertEquals(0, speechB.transcribeCalls)
-        assertEquals(DeleteConversationAudioResult.DELETED, storeB.deleteConversationAudio(convB))
+        assertEquals(DeleteConversationAudioResult.DELETED, storeB.deleteConversationAudio(convB, setOf(clipB)))
         assertFalse(storeB.exists(clipB))
     }
 
@@ -677,7 +754,7 @@ class UntranscribedConversationTest {
         // Sample preview and deletion target clip B (Day 2), leaving clip A's published transcript intact.
         val sample = pickConversationSample(store.clips(), convId, store::exists, untranscribedOnly = true)
         assertEquals(clipB, sample?.clipId)
-        assertEquals(DeleteConversationAudioResult.DELETED, store.deleteConversationAudio(convId))
+        assertEquals(DeleteConversationAudioResult.DELETED, store.deleteConversationAudio(convId, setOf(clipB)))
         assertFalse(store.exists(clipB))
         assertEquals(listOf("rec:$clipA"), store.transcripts().map { it.getString("recordId") })
     }

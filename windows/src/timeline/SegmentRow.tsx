@@ -3,6 +3,7 @@ import { CaretDownIcon } from "@phosphor-icons/react";
 import type { TimelineItem } from "../backendTypes";
 import type { Lang } from "../i18n";
 import { SourceIcons } from "../SourceIcons";
+import { InkSpecks } from "../ui/EnsoMark";
 import { useContextMenu } from "../ui/Menu";
 import { FrontPage } from "../ui/Toolbar";
 import { words } from "../words";
@@ -58,7 +59,7 @@ export function SegmentRow({ item, day, lang, draft = false, dim = false, organi
             {organizing && <i className="summarizing-indicator" role="status" aria-label={timelineWords(lang).summarizing} title={timelineWords(lang).summarizing} />}
             {project && <span className="activity-project" title={project}>{project}</span>}
             {open && recording && <span className="activity-recording">{project ? "· " : ""}{recording}</span>}
-            <SourceIcons item={item} lang={lang} />
+            <SourceIcons item={item} lang={lang} decorative={open && recording ? true : undefined} />
           </span>
         </span>
         {(listed.description || polish?.description) && <span className="activity-description ink-text">
@@ -70,7 +71,7 @@ export function SegmentRow({ item, day, lang, draft = false, dim = false, organi
     </button>
     <i className="activity-dot" aria-hidden onAnimationEnd={event => {
       if (event.animationName === "ink-dot" || event.animationName === "ink-dot-reduced") setPolish(undefined);
-    }} />
+    }}>{polish && <InkSpecks />}</i>
     {!open && hint}
     <InlineRecordingLabel.Provider value={setRecording}>{children}</InlineRecordingLabel.Provider>
     {context.menu}
@@ -89,6 +90,7 @@ export function FoldRow({ group, day, count, lang, open, toggle }: {
     <button type="button" className="activity-button" aria-expanded={open}
       aria-description={group ? undefined : t.quietHint(count, open)} onClick={toggle}>
       <TimeColumn times={times} />
+      {count > 1 && <i className="paper-stack" aria-hidden />}
       <span className="activity-text">{preview ? <>
         <span className="activity-head">
           <span className="activity-title">{preview.title}</span>

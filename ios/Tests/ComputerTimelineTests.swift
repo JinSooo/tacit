@@ -1,5 +1,9 @@
 import CryptoKit
 import XCTest
+#if canImport(UIKit)
+import SwiftUI
+import UIKit
+#endif
 @testable import Tacit
 
 final class ComputerTimelineTests: XCTestCase {
@@ -39,6 +43,52 @@ final class ComputerTimelineTests: XCTestCase {
   }
 
   private static func nowString() -> String { Date().formatted(.iso8601) }
+
+  #if canImport(UIKit)
+  @MainActor func testSharedOnlyDayAndSearchStartBeforeTheyHaveAnyRows() async throws {
+    let (vault, _) = try vault()
+    let now = Date()
+    let date = ComputerCalendar.key(now, in: ComputerCalendar.gregorian)
+    let item: JSON = ["id": "harbor", "title": "灯塔地图", "devices": ["mac-studio"],
+                      "t_start": now.formatted(.iso8601), "record_ids": [originalID]]
+    let day = try JSONDecoder().decode(ComputerDay.self, from: Self.wire(["date": date, "detail": ["items": [item]]]))
+    var position = ComputerTimeline.Position(epoch: 1, cursor: 1, acknowledged: 1)
+    try ComputerTimeline.saveDay(day, state: &position, vault: vault)
+    try ComputerTimeline.save(position, vault)
+    XCTAssertEqual(try ComputerTimeline.days(vault: vault, dates: [now]).first?.entries.count, 1)
+    XCTAssertEqual(try ComputerTimeline.search(vault: vault, query: "地图").hits.count, 1)
+
+    let suite = "ComputerReading.\(UUID())"
+    let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let phone = Phone()
+    phone.connect(try Library(vault: vault), microphone: try Microphone(vault: vault, preferences: preferences))
+    let loaded = expectation(description: "Show devices for the first shared day")
+    let searched = expectation(description: "Report shared search hits without local records")
+    let expanded = expectation(description: "Open a shared day from the week without local records")
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+    let window = UIWindow(windowScene: scene)
+    defer { window.isHidden = true; window.rootViewController = nil }
+    window.rootViewController = UIHostingController(rootView: ScrollView {
+      LazyVStack(alignment: .leading, spacing: 20) {
+        DisclosureGroup(isExpanded: .constant(true)) {
+          ComputerDaySection(date: now, inWeek: true) { devices in
+            if devices == [.mac] { expanded.fulfill() }
+          }.padding(.top, 12)
+        } label: { SwiftUI.Text(date) }
+        .disclosureGroupStyle(PaperDisclosureStyle(itemCount: 1))
+        ComputerDaySection(date: now, localTalks: []) { devices in
+          if devices == [.mac] { loaded.fulfill() }
+        }
+        ComputerSearchSection(query: "地图") { empty in
+          if !empty { searched.fulfill() }
+        }
+      }
+    }.environment(phone))
+    window.isHidden = false
+    await fulfillment(of: [loaded, searched, expanded], timeout: 3)
+  }
+  #endif
 
   func testDeviceFilterGroupsByPlatformAndKeepsMixedRows() {
     XCTAssertEqual(Set(["android-example", "ios-example", "mac-a", "mac-b", "win-a"].map(TimelineDevice.init(device:))),

@@ -5,6 +5,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AudioStore } from "../src/audio.ts";
 import { HubDB } from "../src/db.ts";
+import { readModelUsage } from "../src/model-usage.ts";
 import { GENERAL_DEFAULTS, readGeneral, updateGeneral } from "../src/general-settings.ts";
 import { fixture, setup, removeProjectionSchema } from "./helpers.ts";
 import { ulid } from "../../packages/record/index.ts";
@@ -107,6 +108,32 @@ test("v19 之后没改版本号的升级也先留一份，成功后清掉，失�
   const source = readFileSync(ctx.file);
   expect(() => new HubDB(ctx.file, ctx.config.dbKey)).toThrow(expect.objectContaining({ code: "db_migration_failed" }));
   expect(readFileSync(backup)).toEqual(source);
+});
+
+test("已有 v19 库重开后用量和最近结果走索引，跨时区的用量不变", () => {
+  const sql = ctx.db.db;
+  sql.exec("DROP INDEX IF EXISTS llm_usage_at; DROP INDEX IF EXISTS llm_usage_outcome");
+  const insert = sql.prepare("INSERT INTO llm_usage(id,at,ok,task,tier,input_tokens) VALUES(?, ?, ?, 'day', 'hour', ?)");
+  insert.run("01", "2026-01-02T10:00:00Z", 1, 100);
+  insert.run("02", "2026-11-03T21:00:00+09:00", 1, 5);
+  insert.run("03", "2026-11-03T04:00:00-08:00", 0, 7);
+  const now = Date.parse("2026-11-03T12:00:00Z");
+  const usage = readModelUsage(ctx.db, now);
+  expect(usage.today_tokens).toBe(12);
+  ctx.db.close();
+  const reopened = new HubDB(ctx.file, ctx.config.dbKey);
+  try {
+    expect(readModelUsage(reopened, now)).toEqual(usage);
+    const plan = (query: string) => reopened.db.prepare<[], { detail: string }>("EXPLAIN QUERY PLAN " + query)
+      .all().map(row => row.detail).join(" ");
+    for (const query of [
+      "SELECT at,task FROM llm_usage WHERE at>='2026-10-27' AND task IS NOT 'connection_test'",
+      "SELECT at FROM llm_usage WHERE ok=1 AND tier='hour' ORDER BY id DESC LIMIT 1",
+    ]) {
+      expect(plan(query)).toContain("SEARCH llm_usage");
+      expect(plan(query)).not.toContain("TEMP B-TREE");
+    }
+  } finally { reopened.close(); }
 });
 
 test("SQLCipher 实际文件加密，错误密钥拒绝，正确密钥重开及迁移版本保留", () => {

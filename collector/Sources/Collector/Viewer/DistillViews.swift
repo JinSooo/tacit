@@ -464,7 +464,7 @@ struct FactRow: View {
       } else if let e = evidence.error {
         Text(e).font(.system(size: TextSize.body)).foregroundStyle(Palette.muted).padding(8)
       } else {
-        ProgressView().controlSize(.small).padding(16)
+        DelayedProgress().padding(16)
       }
     }
     .padding(8)

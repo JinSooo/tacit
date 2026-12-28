@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useId, useRef, useState } from "react";
 import { CaretDownIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import type { Project } from "../backendTypes";
@@ -18,6 +18,7 @@ export function Filters({ filter, setFilter, markedOnly, setMarkedOnly, hasMarks
   const [choosing, setChoosing] = useState(false);
   const [custom, setCustom] = useState(false);
   const dateChip = useRef<HTMLButtonElement>(null);
+  const datesID = useId();
   function closeDates() {
     setChoosing(false);
     setCustom(false);
@@ -42,7 +43,8 @@ export function Filters({ filter, setFilter, markedOnly, setMarkedOnly, hasMarks
   const dateTitle = selected?.label ?? (filter.days ? dayLabel(first) + (first === last ? "" : " – " + dayLabel(last)) : t.date);
 
   return <div className="record-search-filters">
-    <button type="button" className="search-chip" ref={dateChip} data-active={!!filter.days} aria-expanded={choosing} onClick={() => {
+    <button type="button" className="search-chip" ref={dateChip} data-active={!!filter.days} aria-expanded={choosing}
+      aria-controls={choosing ? datesID : undefined} onClick={() => {
       if (choosing) closeDates();
       else setChoosing(true);
     }}>{dateTitle} <CaretDownIcon size={11} aria-hidden /></button>
@@ -73,7 +75,7 @@ export function Filters({ filter, setFilter, markedOnly, setMarkedOnly, hasMarks
       closeDates(); setFilter({}); setMarkedOnly(false);
     }}>{t.clearFilters}</button>}
     {Boolean(error) && <span role="status" className="search-filter-message muted">{t.sourceUnavailable}</span>}
-    {choosing && <div className="record-search-fields" onKeyDown={event => {
+    {choosing && <div className="record-search-fields" id={datesID} role="group" aria-label={t.date} onKeyDown={event => {
       if (event.key !== "Escape") return;
       event.stopPropagation();
       closeDates();

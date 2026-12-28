@@ -98,10 +98,12 @@ export async function searchBatch(q: string, filter: SearchFilter, signal: Abort
   const needs = (part: SearchPart, cursor?: string | null) => !previous || (previous.missing.length ? previous.missing.includes(part) : !!cursor);
   const originals = optionalPage("records", needs("records", previous?.recordCursor)
     ? () => recordPage(q, filter, signal, previous?.recordCursor, !!options.preferLive) : undefined).then(result => {
-    if (!signal.aborted && result.page?.offline && result.page.records.some(row => row.sync_copy)) {
-      options.onSyncMatch?.({ days: [], records: searchRecords(result.page.records, q), offline: true, missing: [] });
+    let preview: SearchRecord[] | undefined;
+    if (!signal.aborted && options.onSyncMatch && result.page?.offline && result.page.records.some(row => row.sync_copy)) {
+      preview = searchRecords(result.page.records, q);
+      options.onSyncMatch({ days: [], records: preview, offline: true, missing: [] });
     }
-    return result;
+    return { ...result, preview };
   });
   const [activity, original] = await Promise.all([
     optionalPage("timeline", q && needs("timeline", previous?.activityCursor) ? () => timelinePage(q, filter, signal, previous?.activityCursor) : undefined),
@@ -117,7 +119,7 @@ export async function searchBatch(q: string, filter: SearchFilter, signal: Abort
     days.set(day.date, { ...day, items: [...byID.values()] });
   }
   const records = new Map((previous?.records ?? []).map(record => [record.id, record]));
-  for (const record of searchRecords(original.page?.records ?? [], q)) records.set(record.id, record);
+  for (const record of original.preview ?? searchRecords(original.page?.records ?? [], q)) records.set(record.id, record);
   return {
     days: [...days.values()], records: [...records.values()],
     offline,

@@ -6,15 +6,15 @@ import { api } from "../api";
 import type { DistillRequest, Project, StatusSnapshot, TimelineFocus } from "../backendTypes";
 import { localDayBounds } from "../dates";
 import { DayActivityStrip } from "../DayActivityStrip";
-import { DetailedDay } from "../DetailedDay";
 import { useDeviceNames } from "../deviceNames";
 import type { Lang } from "../i18n";
 import { activityKey, readLocalTimeline } from "../localTimeline";
 import type { Route } from "../Sidebar";
 import { MenuItem, MenuSeparator } from "../ui/Menu";
-import { FrontPage } from "../ui/Toolbar";
+import { FrontPage, ToolbarItems } from "../ui/Toolbar";
 import { IssueReportButton } from "../report/actions";
 import { LoadFailed, Loading } from "../ui/States";
+import { pageModule } from "../ui/pageModule";
 import { useCatchUp } from "../useCatchUp";
 import { useResource } from "../useResource";
 import { requestErrorMessage, words } from "../words";
@@ -38,6 +38,7 @@ import { ReadingScope, useReadingPlace } from "../ReaderState";
 import { noteReload } from "../report/pageReloads";
 
 const noOmissions: string[] = [];
+const dayModule = pageModule(() => import("../DetailedDay"));
 
 interface Props {
   place?: string;
@@ -53,8 +54,12 @@ interface Props {
 
 type Entry = { key: string; row: Row; dim: boolean; member?: boolean } | { key: string; fold: Row[]; group?: ReadingGroup; open: boolean };
 
-export function Timeline({ day, today, setDay, detailed, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, canManage, focus,
+export function Timeline({ day, today, setDay, detailed: wantsDetail, setDetailed, lang, projects, snapshot, go, statusError, onProjectChange, canManage, focus,
   openTask, openTaskDetail, openRecord, addNote, openWeek, deletedRecords, place = "timeline" }: Props) {
+  const detail = dayModule.usePage(wantsDetail);
+  const loadingDetail = wantsDetail && detail === undefined;
+  // A tray or search jump asks for a particular record. Avoid briefly showing the simple list instead.
+  const detailed = wantsDetail && (!loadingDetail || !!focus?.record);
   const t = timelineWords(lang), common = words(lang);
   const page = useRef<HTMLElement>(null);
   const target = useRef<HTMLButtonElement>(null);
@@ -225,7 +230,9 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     ? { recording: "正在录音", pending: "已录音，等待转写完成", retry: "转写失败，等待重试", failed: "转写失败" }
     : { recording: "Recording", pending: "Recorded, awaiting transcript", retry: "Transcription failed, retry pending", failed: "Transcription failed" };
   const blank = loaded && !rows.length && !groups.length;
-  const hasRecords = useResource("presence:" + day, readPresence, 20_000, blank && !!ready && !offline, revision).data ?? (rows.length > 0 ? true : undefined);
+  const [presenceAttempt, retryPresence] = useState(0);
+  const presence = useResource(`presence:${day}:${presenceAttempt}`, readPresence, 20_000, blank && !!ready && !offline, revision);
+  const hasRecords = rows.length > 0 || (presence.error === undefined ? presence.data : undefined);
 
   /** A report about a day covers that day, and today only up to now. */
   const dayRange = (date = day) => {
@@ -236,12 +243,15 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
   if (error && !loaded) status = <LoadFailed lang={lang} retry={changed} report="timeline_load">{requestErrorMessage(error, lang, offline ? common.unavailableRefresh : common.couldNotFinish)}</LoadFailed>;
   else if (diary?.failed && !diary.reviewed) status = <LoadFailed lang={lang} report="summary" range={dayRange}>{t.lastFailed}</LoadFailed>;
   else if (rows.length || groups.length || meetings?.length) status = null;
+  else if (presence.error !== undefined) status = <LoadFailed lang={lang} retry={() => retryPresence(n => n + 1)} report="timeline_load" range={dayRange}>
+    {requestErrorMessage(presence.error, lang, t.recordsFailed)}
+  </LoadFailed>;
   else if (!loaded && !kept.current || blank && hasRecords === undefined && !offline) status = ready ? <Loading lang={lang} label={t.loading} /> : null;
   else if (blank && hasRecords === false && !overview) status = <>
     <p className="timeline-message">{t.empty}</p>
     <EmptyDaySteps day={day} lang={lang} ready={!!ready && !offline} go={setDay} addNote={addNote} />
   </>;
-  else if (blank && !overview) status = <p className="timeline-message">{progress ? t.summarizing : t.noActivity}</p>;
+  else if (blank && !overview) status = <p className="timeline-message">{progress ? t.summarizing : hasRecords ? t.recordsOnly : t.noActivity}</p>;
 
   const { first, notices } = useTimelineNotices({ snapshot, statusError, projects, lang, isToday, canManage, onProjectChange,
     openSettings: (panel, open) => go({ page: "settings", panel, open }) });
@@ -274,7 +284,9 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
     <RecoveryNotice day={localRecovery} lang={lang} open={() => sheet.open()} range={dayRange} />
   </div>;
 
-  return <section ref={page} lang={lang} className={`reading-column${front ? " timeline" : ""}${detailed ? " is-detailed" : ""}`}>
+  return <section ref={page} lang={lang} aria-busy={loadingDetail || undefined}
+    className={`reading-column${front ? " timeline" : ""}${detailed ? " is-detailed" : ""}`}>
+    {loadingDetail && <ToolbarItems><Loading lang={lang} label={common.readingRecords} /></ToolbarItems>}
     <DayToolbar day={day} today={today} pick={pick} lang={lang} back={detailed ? () => setDetailed(false) : undefined}
       filters={!detailed && <FilterMenu icon={DevicesIcon} title={t.device} all={t.allDevices} options={devices} value={visibleDevice} change={setDevice} name={deviceName} lang={lang} />}
       organize={isToday && canManage && loaded && hasDrafts && <OrganizeButton state={organizing} filtered={detailed ? detailedFiltered : !!visibleDevice} lang={lang} />}
@@ -290,7 +302,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       </>} />
     {sheet.selected && <RecoveryDialog key={sheet.selected.scope} day={sheet.selected} target={sheet.target}
       lang={lang} close={sheet.close} changed={changed} />}
-    {detailed && ready ? <ReadingScope id={day}><DetailedDay key={day} day={day} lang={lang} chapters={data?.chapters} header={header}
+    {detail && ready ? <ReadingScope id={day}><detail.DetailedDay key={day} day={day} lang={lang} chapters={data?.chapters} header={header}
       onFilterChange={setDetailedFiltered} device={device} setDevice={setDevice} namesAvailable={!offline} revision={revision}
       focusRecord={focus?.day === day ? focus.record : undefined} searchFocus={focus?.day === day ? focus.search : undefined}
       omitted={data?.omitted ?? noOmissions} changed={changed}
@@ -298,6 +310,7 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       drafts={data?.rows.filter(row => row.draft).map(row => row.item)}
       openProject={id => go({ page: "project", id })} openTask={id => openTask(id, changed)}
       openTaskDetail={openTaskDetail && ((id, anchor) => openTaskDetail(id, changed, anchor))} /></ReadingScope> : header()}
+    {detail === null && <LoadFailed lang={lang} retry={dayModule.preload}>{common.couldNotFinish}</LoadFailed>}
     {!detailed && <div key={shownDay} className="timeline-content" data-stale={stale}>
       {entries.length > 0 && <ol className="activities">{entries.map(entry => {
         if ("fold" in entry) return <FoldRow key={entry.key} lang={lang} day={shownDay} group={entry.group}
@@ -318,7 +331,8 @@ export function Timeline({ day, today, setDay, detailed, setDetailed, lang, proj
       {loaded && (note || hasRecords) && <footer className="timeline-footer">
         {note && <span className={diary?.failed ? "attention" : undefined}>{note}</span>}
         {note && diary?.failed && <IssueReportButton category="summary" lang={lang} range={dayRange} />}
-        {hasRecords && <button type="button" className="link" onClick={() => setDetailed(true)}>{common.allRecords}</button>}
+        {hasRecords && <button type="button" className="link" onPointerEnter={dayModule.preload} onFocus={dayModule.preload}
+          onClick={() => setDetailed(true)}>{common.allRecords}</button>}
       </footer>}
     </div>}
   </section>;

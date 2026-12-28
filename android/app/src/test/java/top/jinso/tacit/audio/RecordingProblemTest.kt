@@ -26,6 +26,26 @@ class RecordingProblemTest {
         assertNull(disk)
     }
 
+    @Test fun unreportedRepairsAndRemovalsApplyToTheOldFileButNeverToALaterFailure() {
+        for (cleared in listOf(false, true)) {
+            var disk: String? = null
+            var offline = false
+            fun open() = AudioSaveGaps({ check(!offline); disk }, { check(!offline); disk = it })
+            open().failed(1000, 4000)
+            val gaps = open()
+            offline = true
+            if (cleared) gaps.forget(1500, 3500) else gaps.restored(1500, 3500)
+            gaps.failed(2000, 2500)
+            assertEquals(listOf(AudioSaveGap(2000, 2500)), gaps.pending)
+            offline = false
+            gaps.flush()
+            val expected = if (cleared) listOf(AudioSaveGap(2000, 2500))
+                else listOf(AudioSaveGap(1000, 1500), AudioSaveGap(2000, 2500), AudioSaveGap(3500, 4000))
+            assertEquals(expected, gaps.pending)
+            assertEquals(expected, open().apply { load() }.pending)
+        }
+    }
+
     @Test fun processingSuccessLeavesTheSaveFailureUntilTheNextSuccessfulWrite() {
         val saveFailed = R.string.recording_save_failed
         val processingFailed = R.string.audio_processing_failed

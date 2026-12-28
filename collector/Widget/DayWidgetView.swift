@@ -10,7 +10,6 @@ struct DayWidgetView: View {
 
   private var large: Bool { family == .systemLarge }
   private var language: AppLanguage { snapshot.resolvedLanguage }
-  private var timeWidth: CGFloat { language == .zh ? 38 : 66 }
   private let columnSpacing: CGFloat = 12
 
   var body: some View {
@@ -91,16 +90,13 @@ struct DayWidgetView: View {
 
   private func recentRow(_ segment: WidgetSnapshot.Segment, latest: Bool) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: columnSpacing) {
-      Text(clock(segment.start))
-        .font(.system(size: TextSize.caption, weight: latest ? .semibold : .regular, design: .serif).monospacedDigit())
-        .foregroundStyle(latest ? accent : Palette.muted)
-        .frame(width: timeWidth, alignment: .leading)
+      RecentClock(value: clock(segment.start), latest: latest, accent: accent)
       VStack(alignment: .leading, spacing: 4) {
         Text(segment.title)
           .font(.system(size: TextSize.body, weight: .medium))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
-        if large && !segment.description.isEmpty {
+        if large && !segment.description.isEmpty && segment.description != segment.title {
           Text(segment.description)
             .font(.system(size: TextSize.caption))
             .foregroundStyle(Palette.muted)

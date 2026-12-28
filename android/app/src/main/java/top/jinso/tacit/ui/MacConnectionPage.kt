@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,7 +49,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
@@ -68,7 +70,12 @@ internal fun mailboxStatusLabel(paired: Boolean, configured: Boolean, needsRefre
 
 private val MacStatus.connected: Boolean get() = name != null && !removed
 
-private data class PairingMoment(val previous: MacStatus, val computer: String)
+/** One initial read. A bad snapshot is a failed value, so a later change can recover in place. */
+internal suspend fun observeConnectionStatus(
+    records: Flow<Long>, connection: Flow<Long>, read: suspend () -> MacStatus, accept: (Result<MacStatus>) -> Unit,
+) {
+    combine(records, connection) { _, _ -> Unit }.collectLatest { accept(readLibraryValue { read() }) }
+}
 
 @Composable internal fun AnimatedContentScope.MacConnectionPage(app: TacitApp) {
     val format = uiFormat()
@@ -85,40 +92,40 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
     var longWait by remember { mutableStateOf(false) }
     var actionJob by remember { mutableStateOf<Job?>(null) }
     var waitingForPairStatus by remember { mutableStateOf(false) }
-    var pairingMoment by remember { mutableStateOf<PairingMoment?>(null) }
+    var pairingMoment by remember { mutableStateOf<String?>(null) }
     var settingsOffer by remember { mutableStateOf<PairSettingsCopy?>(null) }
     var settingsOfferJob by remember { mutableStateOf<Job?>(null) }
     val pageVisible = rememberMomentPageVisible() && transition.targetState == EnterExitState.Visible
-    val canAnimate = pageVisible && !LocalReduceMotion.current
+    val canAnimate = pageVisible && feedbackEnabled
     val animatePairing by rememberUpdatedState(canAnimate)
     LaunchedEffect(relayWaiting) {
         if (relayWaiting) { delay(30_000); longWait = true }
     }
     var expanded by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    LaunchedEffect(app, expanded) {
-        try {
-            val vault = withContext(Dispatchers.IO) { app.vault }
-            merge(vault.changes, vault.syncChanges).collectLatest {
-                val next = app.sync.status(expanded)
-                val previous = status
-                val computer = next.name
-                if (previous?.connected == true && !next.connected) {
-                    settingsOfferJob?.cancel()
-                    settingsOffer = null
-                }
-                if (waitingForPairStatus && next.connected && computer != null) {
-                    waitingForPairStatus = false
-                    if (animatePairing && previous != null && !previous.connected) {
-                        pairingMoment = PairingMoment(previous, computer)
-                    }
-                }
-                status = next
+    var readFailed by remember { mutableStateOf(false) }
+    var retry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(app, expanded, retry) {
+        val vault = readLibraryValue { withContext(Dispatchers.IO) { app.vault } }.getOrElse {
+            readFailed = true
+            return@LaunchedEffect
+        }
+        observeConnectionStatus(vault.changes, vault.syncChanges, { app.sync.status(expanded) }) { result ->
+            readFailed = result.isFailure
+            val next = result.getOrNull() ?: return@observeConnectionStatus
+            val previous = status
+            val computer = next.name
+            if (previous?.connected == true && !next.connected) {
+                settingsOfferJob?.cancel()
+                settingsOffer = null
             }
-        } catch (error: CancellationException) {
-            throw error
-        } catch (_: Exception) {
-            message = strings.text(R.string.connection_unavailable) to true
+            if (waitingForPairStatus && next.connected && computer != null) {
+                waitingForPairStatus = false
+                if (animatePairing && previous != null && !previous.connected) {
+                    pairingMoment = computer
+                }
+            }
+            status = next
         }
     }
 
@@ -196,18 +203,22 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
             // Progress and problems belong next to the button that started them.
             val feedback: @Composable (Modifier) -> Unit = { spacing ->
                 val problem = message ?: current?.error?.let { strings.text(it.label) to !it.waiting }
-                val shownProblem = rememberLatest(problem)
-                Reveal(problem != null) {
-                    shownProblem?.let { (text, needsAttention) ->
-                        Row(spacing, verticalAlignment = Alignment.CenterVertically) {
-                            GroupNote(text, Modifier.weight(1f), color = if (needsAttention) tacitColors.attention else tacitColors.muted)
-                            if (message == null && current?.error?.let { it != SyncError.RELAY_WAITING } == true) {
-                                ReportAction(reportSync)
-                            }
+                problem?.let { (text, needsAttention) ->
+                    Row(spacing, verticalAlignment = Alignment.CenterVertically) {
+                        GroupNote(text, Modifier.weight(1f), color = if (needsAttention) tacitColors.attention else tacitColors.muted)
+                        if (message == null && current?.error?.let { it != SyncError.RELAY_WAITING } == true) {
+                            ReportAction(reportSync)
                         }
                     }
                 }
-                if (busy || (current == null && message == null)) {
+                if (readFailed) {
+                    ReadRetryRow(strings.text(R.string.connection_unavailable), {
+                        app.recentOperations.record(DiagnosticButton.RETRY)
+                        readFailed = false
+                        retry++
+                    }, spacing)
+                }
+                if (busy || (current == null && message == null && !readFailed)) {
                     Column(spacing, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (connecting) GroupNote(strings.text(if (longWait) R.string.confirm_mac_online else R.string.connecting_mac))
                         if (relayWaiting) TextAction(strings.text(R.string.cancel), { actionJob?.cancel() })
@@ -229,12 +240,9 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                         SettingsRow(strings.text(R.string.upload_rejected), value = strings.quantity(R.plurals.record_count, rejected, countLabel(rejected)), problem = true,
                             expanded = expanded, onClick = { expanded = !expanded })
                         val reasons = remember(current.rejected) { rejectedRecordCategories(current.rejected.filterKeys(String::isNotEmpty)) }
-                        val shownReasons = rememberLatest(reasons.takeIf { it.isNotEmpty() })
-                        Reveal(expanded) {
-                            shownReasons.orEmpty().forEach { (reason, count) ->
-                                GroupDivider()
-                                SettingsRow(strings.text(reason), value = strings.quantity(R.plurals.record_count, count, countLabel(count)))
-                            }
+                        if (expanded) reasons.forEach { (reason, count) ->
+                            GroupDivider()
+                            SettingsRow(strings.text(reason), value = strings.quantity(R.plurals.record_count, count, countLabel(count)))
                         }
                     }
                 }
@@ -247,7 +255,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 } else {
                     GroupNote(strings.text(R.string.connection_hint))
                 }
-                // The two ways in sit straight on the page, not boxed; whichever one is ready is the green button.
+                // Only the action that is ready to use takes the accent color.
                 Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         val link = invite.trim()
                         val linkValid = link.startsWith("tacit://pair?d=") && link.length > "tacit://pair?d=".length
@@ -279,6 +287,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 Column {
                     feedback(Modifier.padding(bottom = 16.dp))
                     GroupNote(strings.text(R.string.pairing_transcript_scope))
+                    GroupNote(strings.text(R.string.pairing_previous_computer), Modifier.padding(top = 8.dp))
                 }
             }
 
@@ -292,7 +301,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 GroupCard {
                     SettingsRow(strings.text(R.string.mac_address), value = current.manual.ifBlank { strings.text(R.string.automatic) },
                         expanded = manualOpen, onClick = { manualOpen = !manualOpen })
-                    Reveal(manualOpen) {
+                    if (manualOpen) {
                         Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             MacAddressField(displayAddress, { address = it }, busy)
                             if (connected && displayAddress != current.manual) {
@@ -394,18 +403,23 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
     }
     val elapsed = remember(moment) { Animatable(0f) }
     val haptic = LocalHapticFeedback.current
-    LaunchedEffect(moment, canAnimate, status?.connected) {
+    val showingMoment = moment != null && canAnimate && status?.connected == true && status?.name == moment
+    LaunchedEffect(moment, showingMoment) {
         if (moment == null) return@LaunchedEffect
-        if (canAnimate && status?.connected == true) {
+        if (showingMoment) {
             // One firm tick as "连上了" is written: the end of a task done on two devices at once.
             haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            val written = Motion.PAIR_NAME_DELAY_MS + Motion.PAIR_TEXT_MS
+            elapsed.animateTo(written.toFloat(), tween(written, easing = LinearEasing))
+            // Hold the finished paper without requesting frames while nothing is changing.
+            delay((Motion.PAIR_SUCCESS_OUT_DELAY_MS - written).toLong())
+            elapsed.snapTo(Motion.PAIR_SUCCESS_OUT_DELAY_MS.toFloat())
             val end = Motion.PAIR_CONNECTED_DELAY_MS + Motion.PAIR_CONNECTED_MS
-            elapsed.animateTo(end.toFloat(), tween(end, easing = LinearEasing))
+            elapsed.animateTo(end.toFloat(), tween(end - Motion.PAIR_SUCCESS_OUT_DELAY_MS, easing = LinearEasing))
         }
         pairingMoment = null
     }
-    if (moment != null && canAnimate && status?.connected == true) {
-        val showPrevious by remember(elapsed) { derivedStateOf { elapsed.value < Motion.QUICK_MS } }
+    if (showingMoment) {
         val showConnected by remember(elapsed) { derivedStateOf { elapsed.value >= Motion.PAIR_CONNECTED_DELAY_MS } }
         // Settings hosts this page in a scroll column. Center in its visible viewport, even if the form is taller.
         var viewportHeight by remember { mutableStateOf(0.dp) }
@@ -415,9 +429,7 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 viewportHeight = with(density) { it.toDp() }
             }
         }) {
-            if (showPrevious) form(moment.previous, Modifier.graphicsLayer {
-                alpha = 1f - Motion.MomentEaseOut.at(elapsed.value, 0, Motion.QUICK_MS)
-            })
+            // Drop the invitation form immediately. An outgoing scan button must not accept another tap.
             if (showConnected) form(status, Modifier.graphicsLayer {
                 alpha = Motion.MomentEase.at(elapsed.value, Motion.PAIR_CONNECTED_DELAY_MS, Motion.PAIR_CONNECTED_MS)
             })
@@ -427,14 +439,13 @@ private data class PairingMoment(val previous: MacStatus, val computer: String)
                 alpha = enter * (1f - exit)
             }, contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    EnsoMark(60.dp, animated = true, color = tacitColors.ink,
-                        delayMillis = Motion.PAIR_ENSO_DELAY_MS, durationMillis = Motion.PAIR_ENSO_MS)
+                    PairingEnso(tacitColors.ink) { elapsed.value }
                     Spacer(Modifier.height(16.dp))
                     Text(strings.text(R.string.pair_connected), Modifier.pairText(elapsed, Motion.PAIR_TITLE_DELAY_MS),
                         color = tacitColors.ink, style = MaterialTheme.typography.titleMedium,
                         fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
-                    Caption(moment.computer, Modifier.pairText(elapsed, Motion.PAIR_NAME_DELAY_MS))
+                    Caption(moment, Modifier.pairText(elapsed, Motion.PAIR_NAME_DELAY_MS))
                 }
             }
         }

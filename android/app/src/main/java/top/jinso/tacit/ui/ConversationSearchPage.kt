@@ -1,6 +1,8 @@
 package top.jinso.tacit.ui
 
 import top.jinso.tacit.ui.components.PhIcons
+import top.jinso.tacit.ui.components.SearchField
+import top.jinso.tacit.ui.components.searchFieldHeight
 
 import top.jinso.tacit.data.DiagnosticButton
 import androidx.compose.foundation.clickable
@@ -8,8 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -26,7 +26,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -58,14 +57,6 @@ import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.components.ReadRetryRow
 import java.time.ZoneId
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.foundation.background
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.ui.graphics.SolidColor
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.SyncCoordinator
 import top.jinso.tacit.ui.components.TextAction
@@ -96,7 +87,41 @@ internal class ConversationSearchState {
     var query by mutableStateOf("")
     var focusedOnce = false
     var result by mutableStateOf<ConversationSearchResult?>(null)
+    var withdrawals by mutableIntStateOf(0)
+        private set
     val ask = ConversationAskState()
+
+    fun withdraw(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        // Invalidate an in-flight first read too, before a visible result exists.
+        withdrawals++
+        if (ask.reply?.evidence?.any { it.recordId in ids || it.versionId in ids ||
+                it.statisticInputs?.any { input -> input.recordId in ids || input.versionId in ids } == true } == true) {
+            ask.clear()
+        }
+        val previous = result ?: return
+        // Titles, counts and the detail payload can come from any member, not just the first match.
+        val days = previous.days.mapNotNull { day ->
+            val kept = day.hits.mapNotNull { hit ->
+                when {
+                    hit.conversation.records.any { it.id in ids } -> null
+                    hit.titleSources.any { it in ids } -> hit.copy(title = "", titleSources = emptyList())
+                    else -> hit
+                }
+            }
+            if (kept.isEmpty()) null else day.copy(hits = kept)
+        }
+        if (days != previous.days) {
+            result = previous.copy(revision = null, days = days)
+        }
+    }
+
+    fun finish(phrase: String, revision: ConversationSearchRevision, zone: ZoneId, hits: List<ConversationSearchDay>?) {
+        if (query.trim() != phrase) return
+        // Take only the surviving rows, even if a withdrawal arrived while the read was running.
+        val kept = result?.takeIf { it.phrase == phrase && it.zone == zone }?.days.orEmpty()
+        result = ConversationSearchResult(phrase, revision, zone, hits ?: kept, failed = hits == null)
+    }
 }
 
 /** Who the last question could reach and how its days are read. An answer does not outlive a change of either. */
@@ -129,8 +154,8 @@ internal class ConversationAskState {
 internal data class ConversationSearchRevision(val vault: Long, val audio: Long)
 
 internal data class ConversationSearchResult(
-    val phrase: String, val revision: ConversationSearchRevision, val zone: ZoneId,
-    val days: List<ConversationSearchDay>?,
+    val phrase: String, val revision: ConversationSearchRevision?, val zone: ZoneId,
+    val days: List<ConversationSearchDay>, val failed: Boolean = false,
 )
 
 @Composable
@@ -139,9 +164,10 @@ internal fun ConversationSearchPage(
     invalidation: Long, onBack: () -> Unit,
     onHit: (List<HistoryRecord>, ConversationSearchTarget) -> Unit,
     onRemoteCitation: (SyncDestination, AskEvidence) -> Unit,
-    timelineDays: Map<LocalDate, LocalTimelineDay> = emptyMap(),
-    localRootIds: Set<String> = emptySet(),
-    onTimelineHit: (String, LocalDate) -> Unit = { _, _ -> },
+    timelineDays: Map<LocalDate, LocalTimelineDay>? = emptyMap(),
+    localRootIds: Set<String>? = emptySet(),
+    sourcesFailed: Boolean = false, onRetrySources: () -> Unit = {},
+    onTimelineHit: (String, LocalDate, List<AudioConversationRow>?) -> Unit = { _, _, _ -> },
     onOriginalHit: (SearchOriginalSelection) -> Unit = {},
     sync: SyncCoordinator = app.sync,
 ) {
@@ -156,19 +182,24 @@ internal fun ConversationSearchPage(
     val phrase = state.query.trim()
     val network = rememberAskNetwork(app, active)
     val syncVersion by vault.syncChanges.collectAsState()
-    val configured by produceState<Pair<SyncDestination?, Boolean>?>(null, vault, revision.vault, syncVersion) {
-        value = withContext(Dispatchers.IO) { vault.syncConnection().askViewer() to (vault.summaryModel().configuredAskModel() != null) }
+    var retry by remember { mutableIntStateOf(0) }
+    var modelRetry by remember { mutableIntStateOf(0) }
+    val connection by rememberLibraryRead(vault, syncVersion, retry) { vault.syncConnection().askViewer() }
+    val reader = connection?.getOrNull()
+    val model by rememberLibraryRead(vault, revision.vault, modelRetry) {
+        vault.summaryModel().configuredAskModel() != null
     }
-    val pairedViewer = configured?.first?.takeIf { network != null }
+    val pairedViewer = reader?.takeIf { network != null }
     var computerUnavailable by remember(pairedViewer, network, syncVersion) { mutableStateOf(false) }
     val viewer = pairedViewer?.takeUnless { computerUnavailable }
-    val canAsk = showAskButton(viewer, configured?.second == true)
+    val canAsk = showAskButton(viewer, model?.getOrNull() == true)
     val scope = rememberCoroutineScope()
     val ask = state.ask
     // Nobody is waiting for an unfinished answer once the page is left.
     DisposableEffect(active) { onDispose { if (ask.job != null) ask.clear() } }
-    LaunchedEffect(configured, invalidation, zone) {
-        val access = AskAccess((configured ?: return@LaunchedEffect).first, invalidation, zone)
+    LaunchedEffect(connection, invalidation, zone) {
+        if (connection == null) return@LaunchedEffect
+        val access = AskAccess(reader, invalidation, zone)
         val previous = ask.access
         ask.access = access
         when {
@@ -186,11 +217,14 @@ internal fun ConversationSearchPage(
     }
     // Results stay on screen while new recordings arrive; a quieter refresh replaces them in place.
     val visible = state.result?.takeIf { it.phrase == phrase && it.zone == zone }
-    var index by remember(vault, audio, revision) { mutableStateOf<PhoneConversationSearch?>(null) }
-    var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(active, phrase, revision, zone, retry, ask.job != null, ask.reply != null, ask.error != null) {
-        if (!active || phrase.isEmpty() || visible?.revision == revision || ask.job != null || ask.reply != null || ask.error != null) return@LaunchedEffect
-        delay(if (visible?.days == null) 240 else 2_000)
+    val withdrawals = state.withdrawals
+    var index by remember(vault, audio, revision, withdrawals) { mutableStateOf<PhoneConversationSearch?>(null) }
+    val invalidated = visible != null && visible.revision == null
+    LaunchedEffect(active, phrase, revision, zone, retry, withdrawals, ask.job != null, ask.reply != null, ask.error != null) {
+        val needRows = localRootIds == null && index == null
+        if (!active || phrase.isEmpty() || (visible?.revision == revision && !visible.failed && !needRows) ||
+            ask.job != null || ask.reply != null || ask.error != null) return@LaunchedEffect
+        if (!invalidated && visible?.failed != true) delay(if (visible == null || needRows) 240 else 2_000)
         val hits = try {
             val data = index ?: withContext(Dispatchers.IO) { loadPhoneConversationSearch(vault, audio) }.also { index = it }
             withContext(Dispatchers.Default) { data.find(phrase, zone) { ensureActive() } }
@@ -199,36 +233,45 @@ internal fun ConversationSearchPage(
         } catch (_: Exception) {
             null
         }
-        // A failed refresh keeps the results already on screen.
-        if (state.query.trim() == phrase && vault.changes.value == revision.vault && audio.changes.value == revision.audio &&
-            (hits != null || visible?.days == null)) {
-            state.result = ConversationSearchResult(phrase, revision, zone, hits)
+        if (vault.changes.value == revision.vault && audio.changes.value == revision.audio && state.withdrawals == withdrawals) {
+            state.finish(phrase, revision, zone, hits)
         }
     }
     // Stay offline even while a computer is reachable. A withdrawal must clear the old words immediately.
     val originalRevision by sync.originalRevision.collectAsState()
     val withdrawal by sync.originalWithdrawal.collectAsState()
-    val reader = configured?.first
-    val hasShared = reader != null || timelineDays.isNotEmpty()
-    val latest by rememberUpdatedState(TimelineSearchInput(timelineDays, originalRevision))
-    var shared by remember(phrase, zone, localRootIds, invalidation, reader, withdrawal) {
+    // On a cold start the phone rows and the saved projection can finish in either order.
+    // Wait for the bound snapshot to reach the caller before treating a title search as complete.
+    val saved by key(reader) {
+        rememberLibraryRead(sync, retry) {
+            if (reader != null) sync.loadSavedTimeline()
+            sync.timelineSnapshots.value.invalidation
+        }
+    }
+    val hasShared = reader != null || !timelineDays.isNullOrEmpty()
+    // Search has read all local identities itself even when the home audio list is still loading.
+    val roots = index?.versions?.keys ?: localRootIds
+    val ready = roots != null && timelineDays != null &&
+        (reader == null || saved?.getOrNull()?.let { it <= invalidation } == true)
+    val latest by rememberUpdatedState(TimelineSearchInput(timelineDays.orEmpty(), originalRevision))
+    var shared by remember(phrase, zone, roots, invalidation, reader, withdrawal) {
         mutableStateOf<List<TimelineSearchHit>?>(null)
     }
     var emptyAt by remember(phrase, invalidation, reader, withdrawal) { mutableStateOf<TimelineSearchInput?>(null) }
     var searchFailed by remember(phrase, reader, retry) { mutableStateOf(false) }
     val asking = ask.job != null || ask.reply != null || ask.error != null
-    LaunchedEffect(active, asking, phrase, zone, localRootIds, invalidation, reader, withdrawal, retry, hasShared) {
-        if (!active || asking || phrase.isEmpty() || !hasShared) return@LaunchedEffect
+    LaunchedEffect(active, asking, phrase, zone, roots, invalidation, reader, withdrawal, retry, hasShared, ready) {
+        if (!active || asking || phrase.isEmpty() || !hasShared || !ready) return@LaunchedEffect
         if (visible == null) delay(240)
         // New pages in a background download keep the last good results visible. Withdrawals clear them immediately.
         snapshotFlow { latest }.conflate().collect { input ->
             fun changed() = input != latest
             suspend fun hits(matches: Map<String, OriginalMatch>) = withContext(Dispatchers.Default) {
-                findTimelineSegments(input.days, localRootIds, phrase, matches, zone)
+                findTimelineSegments(input.days, roots, phrase, matches, zone)
             }
             try {
                 val matches = if (reader == null) emptyMap() else sync.searchTimelineOriginals(
-                    reader, phrase, localRootIds, more = { page: Map<String, OriginalMatch> ->
+                    reader, phrase, roots, more = { page: Map<String, OriginalMatch> ->
                         val results = hits(page).take(page.size)
                         withContext(Dispatchers.Main.immediate) {
                             shared = results
@@ -378,20 +421,28 @@ internal fun ConversationSearchPage(
             }, onCite = ::openCitation)
             return@Column
         }
+        if (model?.isFailure == true && phrase.isNotEmpty()) {
+            ReadRetryRow(strings.text(R.string.summary_settings_unavailable), {
+                app.recentOperations.record(DiagnosticButton.RETRY)
+                modelRetry++
+            }, Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+        }
         val days = visible?.days.orEmpty()
-        val timelineHits = shared.orEmpty()
-        val failed = (visible != null && visible.days == null) || searchFailed
+        val timelineHits = shared.takeIf { timelineDays != null }.orEmpty()
+        val failed = phrase.isNotEmpty() && (visible?.failed == true || searchFailed ||
+            connection?.isFailure == true || saved?.isFailure == true ||
+            (hasShared && (roots == null || timelineDays == null) && sourcesFailed))
         if (failed) {
             ReadRetryRow(strings.text(R.string.operation_failed), {
                 app.recentOperations.record(DiagnosticButton.RETRY)
-                state.result = null
+                if (sourcesFailed) onRetrySources()
                 retry++
             },
                 Modifier.padding(horizontal = 20.dp, vertical = 24.dp))
         }
         val pending by sync.pendingHistory.collectAsState()
         if (days.isEmpty() && timelineHits.isEmpty()) {
-            if (failed || visible == null || configured == null || (hasShared && shared == null)) return@Column
+            if (failed || visible?.revision != revision || connection == null || (hasShared && (!ready || shared == null))) return@Column
             EmptySearchResults(reader, pending, emptyAt == latest,
                 if (canAsk) askScopeText(viewer) else null, validAskQuestion(phrase), ::submitAsk)
         } else LazyColumn(
@@ -436,7 +487,7 @@ internal fun ConversationSearchPage(
                             if (active && state.query.trim() == phrase) {
                                 keyboard?.hide()
                                 val original = hit.original
-                                if (original == null) onTimelineHit(hit.entryKey, hit.date)
+                                if (original == null) onTimelineHit(hit.entryKey, hit.date, index?.rows?.takeIf { localRootIds == null })
                                 else if (reader != null) onOriginalHit(SearchOriginalSelection(reader, original.id, phrase))
                             }
                         }
@@ -470,45 +521,17 @@ internal fun ConversationSearchInput(
     placeholder: String = uiStrings().text(R.string.search_phone_conversations),
 ) {
     val strings = uiStrings()
+    val height = searchFieldHeight()
     Row(
         Modifier.fillMaxWidth().padding(start = 4.dp, end = if (canAsk && query.isNotBlank()) 8.dp else 20.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(onClick = onBack, modifier = Modifier.height(height)) {
             Icon(PhIcons.Back, strings.text(R.string.back), tint = tacitColors.ink)
         }
-        // A quiet filled field like the Mac's: no heavy outline; clearing sits inside, asking sits outside, apart.
-        BasicTextField(
-            value = query,
-            onValueChange = onChange,
-            modifier = Modifier.weight(1f).then(modifier).semantics { contentDescription = placeholder },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodyLarge.copy(color = tacitColors.ink),
-            cursorBrush = SolidColor(tacitColors.accent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
-            decorationBox = { field ->
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .background(tacitColors.fill, MaterialTheme.shapes.medium).padding(start = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(PhIcons.Search, null, Modifier.size(20.dp), tint = tacitColors.muted)
-                    Box(Modifier.weight(1f).padding(start = 8.dp, end = if (query.isEmpty()) 12.dp else 0.dp)) {
-                        if (query.isEmpty()) Text(placeholder, color = tacitColors.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        field()
-                    }
-                    AnimatedVisibility(query.isNotEmpty(), enter = fadeIn(Motion.quick()), exit = fadeOut(Motion.quick())) {
-                        IconButton(onClick = { onChange("") }) {
-                            Icon(PhIcons.Close, strings.text(R.string.clear_search), Modifier.size(18.dp), tint = tacitColors.muted)
-                        }
-                    }
-                }
-            },
-        )
+        SearchField(query, onChange, placeholder, onSearch, Modifier.weight(1f).then(modifier))
         // Asking needs a question; until there is one the button is not there rather than grey.
-        AnimatedVisibility(canAsk && query.isNotBlank(), enter = fadeIn(Motion.quick()) + expandHorizontally(Motion.enter()),
-            exit = fadeOut(Motion.quick()) + shrinkHorizontally(Motion.exit())) {
+        if (canAsk && query.isNotBlank()) Box(Modifier.heightIn(min = height), contentAlignment = Alignment.Center) {
             TextAction(strings.text(R.string.ask), onAsk, enabled = canSubmit, color = tacitColors.accent)
         }
     }

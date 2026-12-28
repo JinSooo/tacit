@@ -66,7 +66,7 @@ Tacit records and transcribes conversations locally on Mac, Windows, and Android
 
 ### Confirming your voice
 
-Tacit asks you to confirm **your own voice** once. When it detects recurring speech, play the short sample and confirm if it sounds like you. On Android, the home screen asks after it detects about 45 seconds of speech from the same voice.
+To identify speakers, Tacit asks you to confirm **your own voice** just once. When Tacit detects a recurring voice, listen to the short sample and tell it whether the voice is yours. On Android, the home screen asks after it detects about 45 seconds of speech from the same voice.
 
 - Before confirmation, ordinary recordings stay encrypted on your device within the retention period. Once confirmed, Tacit transcribes retained audio that meets the requirements below. Newly recorded, confirmed Android calls and meetings and supported Mac meetings can be transcribed before you confirm your voice. On Mac, the transcript can also show a temporary speaker label. When a meeting has remote speech and just one person speaks into your mic for at least 20 seconds after echoes are removed, the transcript view temporarily labels that person Me. Confirming your voice updates the labels for retained recordings. Ordinary recordings wait for confirmation.
 - Other speakers are labeled **Speaker 1**, **Speaker 2**, and so on per conversation (or **Others** in summaries) and never pile up in confirmation prompts.

@@ -226,6 +226,7 @@ class OfflineTrialDeviceTest {
     }
 
     @Test fun withdrawalWhileUpdatingTheNotificationNeverAcknowledgesTheCall() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
         for (revoke in listOf(false, true)) {
             val events = mutableListOf<TrialEvent>()
             val window = TrialWindow(onSession = { events.add(it) })
@@ -241,7 +242,19 @@ class OfflineTrialDeviceTest {
                 try {
                     CallTrial.receive(here, window, attempt, { true }, { granted }, changed = {
                         if (CallTrial.receiving) {
-                            if (revoke) granted = false else window.cancel(owner)
+                            if (revoke) granted = false else {
+                                window.cancel(owner)
+                                // The next recorder may build its waiting notice before this
+                                // receiver gets to the finally block that releases the old one.
+                                val stop = PendingIntent.getBroadcast(app, 105, Intent(app, StopCallRecording::class.java)
+                                    .setAction("stop-test-recorder"), PendingIntent.FLAG_IMMUTABLE)
+                                try {
+                                    val notice = Notification.Builder(app, "tacit.audio").setContentTitle("Waiting")
+                                    assertFalse(CallTrial.addControls(app, notice, stop))
+                                    assertEquals("Waiting", notice.build().extras.getCharSequence(Notification.EXTRA_TITLE))
+                                    assertFalse(CallTrial.receiving)
+                                } finally { stop.cancel() }
+                            }
                         }
                     }, begin = { incoming = it.id }, save = { _, _, _, _ -> fail("Unacknowledged audio") },
                         finish = { finished.add(it) })

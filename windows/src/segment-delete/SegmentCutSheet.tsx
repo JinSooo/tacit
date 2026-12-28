@@ -94,7 +94,7 @@ function SegmentCutSheet({ flow, lang }: { flow: SegmentCutFlow; lang: Lang }) {
   const pair = (name: string, detail: string, problem = false) => <div className="cut-pair">
     <span>{name}</span><span className={problem ? "attention" : "muted"}>{detail}</span>
   </div>;
-  const group = (title: string, devices: string[]) => devices.length > 0 && pair(title, devices.map(names).join("、"));
+  const group = (title: string, devices: string[]) => devices.length > 0 && pair(title, devices.map(names).join(lang === "zh" ? "、" : ", "));
   return <dialog className="segment-cut-sheet" ref={dialog} aria-label={title}
     onCancel={event => { event.preventDefault(); flow.close(); }}>
     {plan && <div className="cut-content">
@@ -115,9 +115,9 @@ function SegmentCutSheet({ flow, lang }: { flow: SegmentCutFlow; lang: Lang }) {
         {group(t.cacheOnly, plan.copies.filter(copy => copy.role === "viewer").map(copy => copy.target))}
         {group(t.backup, plan.copies.filter(copy => copy.role === "backup").map(copy => copy.target))}
         {group(t.expired, plan.recordings.filter(source => source.expired).map(source => source.device.target))}
-        {group(t.review, plan.copies.filter(copy => copy.role === "unverified").map(copy => copy.target))}
+        {group(t.untouched, plan.copies.filter(copy => copy.role === "unverified").map(copy => copy.target))}
       </div>
-      <p>{t.permanent}</p>
+      <div><p>{t.permanent}</p><p className="muted">{t.outside}</p></div>
     </div>}
     {state.phase === "receipt" && <div className="cut-content">
       <h2>{title}</h2>

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { CaretDownIcon, DesktopIcon, DeviceMobileIcon, DotsThreeIcon, LaptopIcon } from "@phosphor-icons/react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { CaretDownIcon, DesktopIcon, DeviceMobileIcon, DotsThreeIcon, HardDrivesIcon, InfoIcon, LaptopIcon, LinkIcon, PlusCircleIcon } from "@phosphor-icons/react";
 import { api, RequestError } from "../api";
 import { pairingExpired } from "../captureStatus";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -12,12 +12,12 @@ import { MenuButton, MenuItem, MenuSeparator, useContextMenu } from "../ui/Menu"
 import { useResource } from "../useResource";
 import { settingsWords, words } from "../words";
 import { AddDevice } from "./AddDevice";
-import { Help, LinkRow, Message, Row, Section, unreadable } from "./controls";
+import { LinkRow, Message, Row, Section, unreadable } from "./controls";
 import { FirewallLine, keepsDevicesOut } from "./Firewall";
 import { useSettings } from "./pages";
 import { RenameDevice } from "./RenameDevice";
 import { RelayConnections } from "./Relay";
-import { deviceActionMessage } from "./remoteWords";
+import { deviceActionMessage } from "../deviceErrors";
 
 export function Devices() {
   const { lang, ready, remote, canManage, snapshot, generation, open, update } = useSettings();
@@ -32,7 +32,7 @@ export function Devices() {
       retryStatus={() => api.status().then(update)}
       useInvite={!remote ? () => open({ page: "backend", id: "invite" }) : undefined} />}
     <RelayConnections key={`relay:${generation}`} lang={lang} canManage={canManage} otherDevices={otherDevices} state={relay} />
-    {remote && <Section><LinkRow title={l("当前后台", "Current background service")}
+    {remote && <Section><LinkRow icon={<HardDrivesIcon size={19} />} title={l("当前后台", "Current background service")}
       detail={pairingExpired(snapshot?.remote) ? words(lang).pairingExpired : undefined} attention="detail"
       value={snapshot?.remote?.hub_name || l("远端后台", "Remote background service")} open={() => open({ page: "backend" })} /></Section>}
   </>;
@@ -112,6 +112,8 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
   const [renaming, setRenaming] = useState<DeviceInfo>();
   const [removing, setRemoving] = useState<DeviceInfo>();
   const [adding, setAdding] = useState(false);
+  const [showPermissions, setShowPermissions] = useState(false);
+  const guide = useId();
   const stopAdding = useCallback(() => setAdding(false), []);
   const contextMenu = useContextMenu(l("设备权限", "Device permissions"));
 
@@ -143,7 +145,7 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
     else void setRole(device, role);
   }
 
-  const invitation = useInvite && <LinkRow title={l("使用邀请链接", "Use invite link")} disabled={busy} open={useInvite} />;
+  const invitation = useInvite && <LinkRow icon={<LinkIcon size={19} />} title={l("使用邀请链接", "Use invite link")} disabled={busy} open={useInvite} />;
   if (!ready || data === null && !error) return <>
     <Section>
       {ready ? <Message>{l("需要更新后台服务才能管理设备。", "Update the background service to manage devices.")}</Message>
@@ -158,10 +160,22 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
   </>;
   const permissions = l("设备权限", "Device permissions");
   return <>
-    <Section title={permissions} help={<Help lang={lang} label={permissions}>{l(
-      "采集：只上传本机记录，看不到时间线。\n查看：这是手机的默认权限，可上传记录、查看时间线和非私密原文。\n管理：Mac 和 Windows 可查看私密原文、管理设备和后台设置。",
-      "Collect: Upload records from this device only, with no timeline access.\nView: The default for phones allows uploads and access to the timeline and non-private originals.\nManage: On Mac and Windows, this adds access to private originals, device management, and background service settings.",
-    )}</Help>}>
+    <Section title={permissions} help={
+      <button type="button" className="settings-help-button" aria-label={l("了解设备权限", "About device permissions")}
+        aria-controls={guide} aria-expanded={showPermissions} onClick={() => setShowPermissions(value => !value)}
+        onKeyDown={event => {
+          if (event.key === "Escape" && showPermissions) { event.stopPropagation(); setShowPermissions(false); }
+        }}>
+        <InfoIcon size={16} weight={showPermissions ? "fill" : "regular"} aria-hidden />
+      </button>
+    }>
+      <dl id={guide} className="role-guide" hidden={!showPermissions}>
+        <div><dt>{roleLabel("collect", lang)}</dt><dd>{l("只上传本机记录，看不到时间线。", "Upload records from this device only, with no timeline access.")}</dd></div>
+        <div><dt>{roleLabel("view", lang)}</dt><dd>{l("手机默认可上传记录，查看时间线和非私密原文。", "By default, phones can upload records and read the timeline and non-private originals.")}</dd></div>
+        <div><dt>{roleLabel("manageShared", lang)}</dt><dd>{l("手机获授权后还可改写、纠错、标重点和删除共享记录，不能查看私密原文或管理设备。",
+          "With permission, a phone can also edit, correct, highlight and delete shared records, without access to private originals or device settings.")}</dd></div>
+        <div><dt>{roleLabel("admin", lang)}</dt><dd>{l("Mac 和 Windows 还可查看私密原文，管理设备和后台设置。", "On Mac and Windows, also read private originals, manage devices and change backend settings.")}</dd></div>
+      </dl>
       {devices?.map(device => {
         const name = label(device.id);
         const here = device.id === data?.current_device_id, role = displayedRole(device), roles = here ? [] : offeredRoles(device);
@@ -190,7 +204,7 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
             {pending > 0 && <span className="device-mailbox">{l(`信箱待取 ${pending} 条`, `${pending} ${pending === 1 ? "item" : "items"} waiting in mailbox`)}</span>}
           </>}>
           {roles.length ? <MenuButton label={l(`${name}的权限`, `Permissions for ${name}`)} className="button" disabled={busy}
-            title={roleSummary(role, lang)} icon={<>{roleLabel(role, lang)} <CaretDownIcon size={12} aria-hidden /></>}>
+            title={roleSummary(role, lang)} value={roleLabel(role, lang)} icon={<CaretDownIcon size={12} aria-hidden />}>
             <MenuItem checked disabled onSelect={() => {}}>
               {roleLabel(role, lang)}<span className="device-role-summary">{roleSummary(role, lang)}</span>
             </MenuItem>
@@ -215,7 +229,7 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
     </Section>
     {contextMenu.menu}
     <Section>
-      {data && <LinkRow title={l("添加设备", "Add device")} disabled={busy} open={() => setAdding(true)} />}
+      {data && <LinkRow icon={<PlusCircleIcon size={19} />} title={l("添加设备", "Add device")} disabled={busy} open={() => setAdding(true)} />}
       {invitation}
     </Section>
     {renaming && <RenameDevice device={renaming} lang={lang} close={() => setRenaming(undefined)} changed={changed} />}

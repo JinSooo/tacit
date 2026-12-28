@@ -1,68 +1,83 @@
 <section class="hero" id="hero" aria-labelledby="hero-title">
-  <canvas class="grain" aria-hidden="true"></canvas>
   <header class="intro">
-    <img class="coast" src="assets/coast.webp" width="2172" height="724" alt="" fetchpriority="high">
-    <div class="promise">
-      <h1 id="hero-title" class="hero-title">A few words <span>bring it back.</span></h1>
-      <p>Find recordings, chats and AI conversations on one timeline. Pair your Android phone to search its transcripts on your computer.</p>
-      <div class="intro-actions">
-        <div class="buttons">
-          <a class="action" data-other href="download/">All downloads <span aria-hidden="true">↗</span></a>
-          <a class="action" data-windows href="download/#download-windows">Get Tacit for Windows <span aria-hidden="true">↗</span></a>
-          <a class="action" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}" title="Apple silicon, macOS 14 or later"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg><span class="full">Download for Mac</span><span class="short">Mac</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
-          <a class="action" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}" title="arm64, Android 9 or later"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg><span class="full">Get Android app</span><span class="short">Android</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
-        </div>
-        <a class="try-search" href="#find"><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg>Try “captions”</a>
+    <h1 id="hero-title" class="hero-title">Search your <span>conversations.</span></h1>
+    <p class="deck">Tacit brings recordings, messages and AI chats together on one timeline. One word takes you back to the original.</p>
+    <div class="intro-actions">
+      <div class="buttons">
+        <a class="action" data-other href="download/">All downloads <span aria-hidden="true">↗</span></a>
+        <a class="action" data-windows href="download/#download-windows">Get Tacit for Windows <span aria-hidden="true">↗</span></a>
+        <a class="action" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}" title="Apple silicon, macOS 14 or later"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg><span class="full">Download for Mac</span><span class="short">Mac</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
+        <a class="action" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}" title="arm64, Android 9 or later"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg><span class="full">Get Android app</span><span class="short">Android</span><svg class="down" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></a>
+      </div>
+      <div class="mobile-actions">
+        <a class="action" data-mobile-try href="#find"><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg><span>Try “names”</span></a>
+        <a class="action" href="download/">Downloads <span aria-hidden="true">↗</span></a>
       </div>
     </div>
+    <a class="watch" href="#film"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4Z" fill="currentColor" stroke-linejoin="round"/></svg>Watch demo · 39s</a>
   </header>
 
   <figure class="stage" id="hero-sheet" aria-label="Fictional example. Choosing a model for live captions.">
-    <canvas class="wave" aria-hidden="true"></canvas>
-    <button hidden type="button" class="all-lines" aria-expanded="false" aria-controls="source" data-show="All {n} quotes" data-hide="Collapse"></button>
-    <ol class="memories" id="source" aria-label="December 13. Choose a time to read the original words.">
-      <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="origin-0936" aria-describedby="quote-0936"></button>
-        <div class="excerpt">
-          <a class="source" id="when-0936" href="#line-0936"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg><span class="origin" id="origin-0936">Me · Claude Code<time datetime="2026-12-13T09:36">Dec 13　09:36</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
-          <blockquote id="quote-0936"><span>The smaller model showed captions <em>two seconds sooner</em>. </span><span>The larger model got more names right.</span></blockquote>
-        </div>
-      </li>
-      <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="origin-0947" aria-describedby="quote-0947"></button>
-        <div class="excerpt">
-          <a class="source" id="when-0947" href="#line-0947"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg><span class="origin" id="origin-0947">Claude Code<time datetime="2026-12-13T09:47">Dec 13　09:47</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
-          <blockquote id="quote-0947"><span>Do people want the <em>same thing</em> </span><span>from live captions and a written transcript?</span></blockquote>
-        </div>
-      </li>
-      <li>
-        <button class="thread" type="button" disabled aria-pressed="true" aria-labelledby="origin-1523" aria-describedby="quote-1523"></button>
-        <div class="excerpt">
-          <a class="source" id="when-1523" href="#line-1523"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="origin" id="origin-1523">Phone · Guest<time datetime="2026-12-13T15:23">Dec 13　15:23</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
-          <blockquote id="quote-1523"><span>I need captions that keep up. </span><span>In the transcript, <em>get the names right</em>.</span></blockquote>
-        </div>
-      </li>
-      <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="origin-1524" aria-describedby="quote-1524"></button>
-        <div class="excerpt">
-          <a class="source" id="when-1524" href="#line-1524"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="origin" id="origin-1524">Phone · Me<time datetime="2026-12-13T15:24">Dec 13　15:24</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
-          <blockquote id="quote-1524">What happens if <em>a name is wrong</em>?</blockquote>
-        </div>
-      </li>
-      <li>
-        <button class="thread" type="button" disabled aria-pressed="false" aria-labelledby="origin-1529" aria-describedby="quote-1529"></button>
-        <div class="excerpt">
-          <a class="source" id="when-1529" href="#follow-up"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="origin" id="origin-1529">Phone · Guest<time datetime="2026-12-13T15:29">Dec 13　15:29</time></span><span class="jump">Original <span aria-hidden="true">↘</span></span></a>
-          <blockquote id="quote-1529">We can’t tell <em>who’s following up</em>.</blockquote>
-        </div>
-      </li>
-    </ol>
+    <div class="reel" aria-hidden="true">
+      <img src="assets/reel-day.webp" width="1600" height="1600" alt="" fetchpriority="high">
+      <img src="assets/reel-night.webp" width="1600" height="1600" alt="" fetchpriority="low">
+      <canvas></canvas>
+    </div>
+    <div class="readout">
+      <ol class="memories" id="source" aria-label="December 13. Choose a time to read the original words.">
+        <li>
+          <button class="thread" data-word="seconds" type="button" disabled aria-pressed="false" aria-labelledby="origin-0936" aria-describedby="quote-0936"></button>
+          <div class="excerpt">
+            <a class="source" id="when-0936" href="#line-0936"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg><span class="origin" id="origin-0936">Me · Claude Code<time datetime="2026-12-13T09:36"><span class="date">Dec 13　</span>09:36</time></span><span class="jump" aria-hidden="true">↗</span><span class="visually-hidden">Open original</span></a>
+            <blockquote id="quote-0936"><span>The smaller model’s captions appeared <em>two seconds sooner</em>. </span><span>The larger model got more names right.</span></blockquote>
+          </div>
+        </li>
+        <li>
+          <button class="thread" data-word="live" type="button" disabled aria-pressed="false" aria-labelledby="origin-0947" aria-describedby="quote-0947"></button>
+          <div class="excerpt">
+            <a class="source" id="when-0947" href="#line-0947"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg><span class="origin" id="origin-0947">Claude Code<time datetime="2026-12-13T09:47"><span class="date">Dec 13　</span>09:47</time></span><span class="jump" aria-hidden="true">↗</span><span class="visually-hidden">Open original</span></a>
+            <blockquote id="quote-0947"><span>Do people want the <em>same thing</em> </span><span>from live captions and a written transcript?</span></blockquote>
+          </div>
+        </li>
+        <li>
+          <button class="thread" data-word="names" type="button" disabled aria-pressed="true" aria-labelledby="origin-152350" aria-describedby="quote-152350"></button>
+          <div class="excerpt">
+            <a class="source" id="when-152350" href="#line-1523"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="origin" id="origin-152350">Phone · Guest<time datetime="2026-12-13T15:23:50"><span class="date">Dec 13　</span>15:23:50</time></span><span class="jump" aria-hidden="true">↗</span><span class="visually-hidden">Open original</span></a>
+            <blockquote id="quote-152350"><span>I need captions that keep up. </span><span>In the transcript, <em>get the names right</em>.</span></blockquote>
+          </div>
+        </li>
+        <li>
+          <button class="thread" data-word="wrong" data-topic="names" type="button" disabled aria-pressed="false" aria-labelledby="origin-152401" aria-describedby="quote-152401"></button>
+          <div class="excerpt">
+            <a class="source" id="when-152401" href="#line-1524"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="origin" id="origin-152401">Phone · Me<time datetime="2026-12-13T15:24:01"><span class="date">Dec 13　</span>15:24:01</time></span><span class="jump" aria-hidden="true">↗</span><span class="visually-hidden">Open original</span></a>
+            <blockquote id="quote-152401">What happens if <em>a name is wrong</em>?</blockquote>
+          </div>
+        </li>
+        <li>
+          <button class="thread" data-word="who" data-topic="names" type="button" disabled aria-pressed="false" aria-labelledby="origin-152407" aria-describedby="quote-152407"></button>
+          <div class="excerpt">
+            <a class="source" id="when-152407" href="#follow-up"><svg aria-hidden="true"><use href="assets/sources.svg#voice"/></svg><span class="origin" id="origin-152407">Phone · Guest<time datetime="2026-12-13T15:24:07"><span class="date">Dec 13　</span>15:24:07</time></span><span class="jump" aria-hidden="true">↗</span><span class="visually-hidden">Open original</span></a>
+            <blockquote id="quote-152407">We can’t tell <em>who’s following up</em>.</blockquote>
+          </div>
+        </li>
+      </ol>
+      <a class="try-search" href="#find" data-label="Try “{word}”" data-query="names"><svg aria-hidden="true"><use href="assets/sources.svg#search"/></svg><span>Try “names”</span></a>
+    </div>
+    <div class="rail">
+      <canvas class="wave" aria-hidden="true"></canvas>
+      <button hidden type="button" class="all-lines" aria-expanded="false" aria-controls="source" data-show="All {n} quotes" data-hide="Collapse"></button>
+    </div>
     <figcaption class="exchange">
-      <p class="example-label">Ask a connected agent in a new chat</p>
-      <p class="question">Which model should we use for live captions?</p>
-      <p class="reply">Use the <a href="#caption-speed">smaller model</a> for live captions. Afterward, let the <a href="#caption-names">larger model</a> check names.</p>
-      <div class="more">
-        <a href="#film"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4Z" fill="currentColor" stroke-linejoin="round"/></svg>Watch film · 39s</a>
+      <p class="example-label"><svg aria-hidden="true"><use href="assets/sources.svg#ai"/></svg>Ask your AI · Example</p>
+      <div class="questions">
+        <div data-answer="model">
+          <p class="question">Which model should we use for live captions?</p>
+          <p class="reply">Use the <a href="#caption-speed">smaller model</a> for live captions. Afterward, let the <a href="#caption-names">larger model</a> check names.</p>
+        </div>
+        <div data-answer="names" aria-hidden="true">
+          <p class="question">Why check names after a meeting?</p>
+          <p class="reply">If <a href="#line-1524">a name is wrong</a> in the transcript, it’s hard to tell <a href="#follow-up">who should follow up</a>.</p>
+        </div>
       </div>
     </figcaption>
   </figure>

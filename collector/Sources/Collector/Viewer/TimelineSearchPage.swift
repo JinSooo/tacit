@@ -37,6 +37,7 @@ struct TimelineSearchPage: View {
   @State private var asking = AskSession()
 
   private typealias Results = TimelineSearchReading.Results
+  private enum ScrollAnchor: Hashable { case results, disclosure(String) }
   private struct QueryKey: Hashable {
     let text: String
     let filter: TimelineSearchReading.Filter
@@ -79,10 +80,21 @@ struct TimelineSearchPage: View {
           }
         }
         .modifier(TimelineReadingWidth())
-        .padding(.top, -16)
         .rememberReadingPosition(reading.position, ready: key.markedOnly || idle || result != nil)
+        .id(ScrollAnchor.results)
+      }
+      // 打字时旧结果仍在原位。新词的结果到达后从头读，翻页、刷新和从原文返回都留在原处。
+      .onChange(of: result?.query) { previous, current in
+        guard previous != nil, current != nil else { return }
+        scroll.scrollTo(ScrollAnchor.results, anchor: .top)
       }
       .onChange(of: picked) { _, id in reveal(id, in: scroll) }
+      .onChange(of: reading.revealedMatches) { previous, current in
+        // 收起长组时选中项没变，但按钮可能已移到搜索栏上方。
+        guard let picked, case .more(let key, _)? = result?.rows.first(where: { $0.id == picked }),
+              previous.contains(key), !current.contains(key) else { return }
+        scroll.scrollTo(ScrollAnchor.disclosure(picked))
+      }
     }
     // 搜索框和筛选留在上面，翻到后面的结果也能接着改。
     .safeAreaInset(edge: .top, spacing: 0) {
@@ -99,7 +111,7 @@ struct TimelineSearchPage: View {
       }
       .padding(.horizontal, TimelineReadingLayout.edge)
       .frame(maxWidth: TimelineReadingLayout.width, alignment: .leading)
-      .padding(.horizontal, 32).padding(.top, 20).padding(.bottom, 16)
+      .padding(.horizontal, 32).padding(.top, 20).padding(.bottom, 8)
       .frame(maxWidth: .infinity)
       .background(Palette.paper)
       // 结果滚上来时在搜索框下面淡出，不画线。
@@ -161,28 +173,26 @@ struct TimelineSearchPage: View {
       TextField(L10n.searchTimelineAndRecords, text: $store.timelineSearch)
         .textFieldStyle(.plain).font(.system(size: TextSize.reading)).foregroundStyle(Palette.ink).focused($focused)
         .onKeyPress(keys: [.downArrow, .upArrow, .return, .escape], action: pick)
-      if loading { DelayedProgress(size: .mini, label: L10n.searching).transition(.opacity) }
+      // Leave one stable trailing slot. A slow result must not nudge a long query
+      // while it is being typed or move the clear button away from the pointer.
+      ZStack(alignment: .trailing) {
+        if loading { DelayedProgress(size: .mini, label: L10n.searching) }
+      }
+      .frame(width: 16)
       if !store.timelineSearch.isEmpty {
         Button {
           store.timelineSearch = ""
           focused = true
         } label: {
           PhIcon("x", size: 12).foregroundStyle(Palette.muted)
+            .frame(width: 24, height: 24).contentShape(Rectangle())
         }
         .buttonStyle(.plain).help(L10n.clearSearch).accessibilityLabel(L10n.clearSearch)
-        .transition(.opacity)
+        .padding(.vertical, -3).padding(.trailing, -6)
       }
     }
-    .animation(Motion.quick, value: store.timelineSearch.isEmpty)
-    .animation(Motion.quick, value: loading)
     .padding(.horizontal, 12).padding(.vertical, 12)
-    .background(Palette.fill, in: .rect(cornerRadius: Radius.control))
-    .overlay {
-      if focused {
-        RoundedRectangle(cornerRadius: Radius.control).strokeBorder(accent.opacity(0.64), lineWidth: 1)
-          .allowsHitTesting(false).accessibilityHidden(true)
-      }
-    }
+    .readingField(focused: focused)
   }
 
   /// 每一项平时写能筛什么，选了就写选中的值。
@@ -317,7 +327,7 @@ struct TimelineSearchPage: View {
         .padding(.horizontal, TimelineReadingLayout.edge)
       }
       LazyVStack(alignment: .leading, spacing: 0) {
-        ForEach(visibleRows(result)) { row in
+        ForEach(result.rows) { row in
           resultRow(row, result: result)
         }
       }
@@ -337,14 +347,30 @@ struct TimelineSearchPage: View {
       TimelineSegmentRow(day: day, item: item,
                          projectName: result.labeledProjectDays.contains(TimelineDay.key(day)) ? store.project(item.projectId)?.name : nil,
                          highlight: result.query, selected: selected, expanded: reading.expanded == key) { toggle(item) }
-    case .excerpt(let record, let snippet, _):
-      SearchExcerptRow(snippet: snippet, selected: selected) { open(record, query: result.query) }
-        .disabled(openingRecord != nil)
+    case .excerpt:
+      excerpt(row, query: result.query)
     case .more(let key, let matches):
       let expanded = reading.revealedMatches.contains(key)
-      SearchDisclosure(count: matches.count, expanded: expanded, selected: selected) {
-        toggleMatches(row)
+      let short = matches.count <= 4
+      if expanded {
+        let quotes = ForEach(matches) { match in
+          excerpt(match, query: result.query).id(match.id)
+        }
+        if short {
+          // 一组只裁一次，这样两行的摘录也能跟着按钮展开。
+          VStack(alignment: .leading, spacing: 0) { quotes }
+            .transition(.modifier(active: SearchExcerptReveal(progress: 0), identity: SearchExcerptReveal(progress: 1)))
+        } else {
+          quotes
+        }
       }
+      SearchDisclosure(count: matches.count, expanded: expanded, selected: selected) {
+        // 只让短组的按钮跟着原话下移。较长的组和键盘浏览直接定位。
+        let animate = short && !Motion.keyboardInput && !LiveScroll.active
+        Motion.animate(animate ? Motion.standard : nil) { toggleMatches(row) }
+      }
+      // ForEach 的行标识也涵盖前面的摘录。窄窗里要单独把收起按钮滚进视野。
+      .id(ScrollAnchor.disclosure(row.id))
     case .record(let record):
       RecordRow(record: record, run: nil, selected: selected, expanded: false,
                 search: true, snippet: SearchResultRow.snippet(record, query: result.query), highlight: result.query) {
@@ -352,6 +378,13 @@ struct TimelineSearchPage: View {
       }
         .accessibilityHint(L10n.goToTimeline)
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .disabled(openingRecord != nil)
+    }
+  }
+
+  @ViewBuilder private func excerpt(_ row: SearchResultRow, query: String) -> some View {
+    if case .excerpt(let record, let snippet, _) = row {
+      SearchExcerptRow(snippet: snippet, selected: picked == row.id) { open(record, query: query) }
         .disabled(openingRecord != nil)
     }
   }
@@ -462,7 +495,8 @@ struct TimelineSearchPage: View {
     }
     // 一天的第一行连同日期一起露出来。
     if at > 0, case .day = rows[at - 1] { scroll.scrollTo(rows[at - 1].id) }
-    scroll.scrollTo(id)
+    if case .more = rows[at] { scroll.scrollTo(ScrollAnchor.disclosure(id)) }
+    else { scroll.scrollTo(id) }
     AccessibilityNotification.Announcement(rows[at].spoken(expanded: reading.revealedMatches)).post()
   }
 
@@ -989,9 +1023,15 @@ private struct SearchDisclosure: View {
   var body: some View {
     Button(action: action) {
       HStack(spacing: 6) {
-        PhIcon(expanded ? "caret-down" : "caret-right", size: 12).accessibilityHidden(true)
-        Text(Self.label(count, expanded: expanded)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
+        DisclosureChevron(expanded: expanded, size: 12, sideways: true)
+        StackedPages(count: count, expanded: expanded)
+        Text(Self.label(count, expanded: expanded))
+          .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
+          .contentTransition(.identity)
       }
+      // The row owns this move. When a long group or keyboard action jumps
+      // directly to its new position, the icons must not glide over the text.
+      .transaction { $0.disablesAnimations = true }
       .foregroundStyle(hovering || selected ? Palette.ink : Palette.muted)
       .frame(minHeight: 32).padding(.horizontal, 8)
       .background { ReadingRowBackground(selected: selected, hovering: hovering) }
@@ -1001,6 +1041,19 @@ private struct SearchDisclosure: View {
     .hoverState($hovering)
     .accessibilityAddTraits(selected ? .isSelected : [])
     .padding(.leading, TimelineReadingLayout.contentInset(readingScale) - 8)
+  }
+}
+
+/// 原话保持原来的行高，沿组底逐行显露或收起。连点反向时沿原路返回。
+private struct SearchExcerptReveal: ViewModifier, Animatable {
+  var progress: CGFloat
+  var animatableData: CGFloat {
+    get { progress }
+    set { progress = newValue }
+  }
+
+  func body(content: Content) -> some View {
+    content.mask { Rectangle().scaleEffect(x: 1, y: min(1, max(0, progress)), anchor: .top) }
   }
 }
 
@@ -1039,6 +1092,24 @@ private struct SearchExcerptRow: View {
 }
 
 enum SearchText {
+  // Apply matches to the displayed text. Rebuilding it from the raw reply
+  // would expose Markdown syntax or discard the link and code attributes.
+  static func excerpt(_ text: AttributedString, query: String) -> AttributedString {
+    guard !query.isEmpty else { return text }
+    let parts = SearchSnippet.highlight(String(text.characters), query: query)
+    var result = text
+    var cursor = result.startIndex
+    for part in parts {
+      let next = result.characters.index(cursor, offsetBy: part.text.count)
+      if part.isMatch {
+        result[cursor..<next].backgroundColor = Palette.searchMark
+        result[cursor..<next].foregroundColor = Palette.ink
+      }
+      cursor = next
+    }
+    return result
+  }
+
   static func mark(_ value: String) -> AttributedString {
     var text = AttributedString(value)
     text.foregroundColor = Palette.ink

@@ -60,6 +60,7 @@ test("a segment that is one recording shows its words without repeating the line
   try {
     expect(view.container.querySelector(".record-row")).toBeNull();
     expect(view.container.querySelector(".activity-recording")?.textContent).toBe("Recording · 10 min");
+    expect(view.container.querySelector(".activity-meta .source-icons")?.getAttribute("aria-hidden")).toBe("true");
     expect([...view.container.querySelectorAll(".spoken-turns > div")].map(row => row.textContent)).toEqual(["MeWho brings the labels?", "SpeakerI will."]);
     await click(view.container.querySelector('button[aria-label="Read the whole conversation"]'));
     expect(view.opened).toEqual(["talk"]);

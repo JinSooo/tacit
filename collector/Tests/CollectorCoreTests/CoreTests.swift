@@ -28,6 +28,28 @@ func obs(_ dt: TimeInterval, _ window: String = "doc.md", app: String = "abnerwo
   #expect(s.hasSuffix("+08:00"))
 }
 
+@Test func captureTimestampsKeepTheirZoneAcrossConcurrentReadsAndClockChanges() async throws {
+  // 夏令时结束时，同一钟面时刻对应两个偏移。另一个队列可能同时按 UTC 查询录音目录。
+  let zones = try ["America/Los_Angeles", "Asia/Kathmandu", "Etc/UTC"].map { try #require(TimeZone(identifier: $0)) }
+  let parser = ISO8601DateFormatter()
+  let first = try #require(parser.date(from: "2026-11-01T08:30:00Z"))
+  let midnight = try #require(parser.date(from: "2027-01-01T00:00:00Z"))
+  let dates = [first, first.addingTimeInterval(3600), midnight.addingTimeInterval(-0.0001), midnight]
+  await withTaskGroup(of: Void.self) { group in
+    for zone in zones {
+      group.addTask {
+        let reference = ISO8601DateFormatter()
+        reference.timeZone = zone
+        for _ in 0..<12 {
+          for date in dates {
+            #expect(LocalTime.iso(date, timeZone: zone) == reference.string(from: date))
+          }
+        }
+      }
+    }
+  }
+}
+
 @Test func switchingWindowClosesSegmentAndDedupesLines() {
   let s = Segmenter(device: "mac")
   #expect(s.observe(obs(0, lines: ["第一行", "第二行"])).isEmpty)

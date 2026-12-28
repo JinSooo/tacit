@@ -3,7 +3,8 @@ import Foundation
 /// 与 hub/src/redact.ts 的入库规则一致；加密待发送文件也只保存脱敏后的文字。
 /// schema/fixtures/redaction.json 保存共用的兼容性样例。
 public enum RecordRedaction {
-  private static let patterns: [(String, String)] = [
+  // 同一组固定规则会逐个检查每条记录的正文、标题及上下文字段。只复用表达式，匹配结果留在本次调用里。
+  private static let patterns: [(String, NSRegularExpression)] = [
     ("私钥", #"-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY)-----[\s\S]*?-----END \1-----"#),
     ("AWS", #"(?<![A-Za-z0-9_])(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9_])"#),
     ("GitHub", #"(?<![A-Za-z0-9_])(?:gh[pors]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})(?![A-Za-z0-9_])"#),
@@ -15,10 +16,22 @@ public enum RecordRedaction {
     ("GitLab", #"(?<![A-Za-z0-9_])glpat-[A-Za-z0-9_-]{20,}"#),
     ("HuggingFace", #"(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,}(?![A-Za-z0-9_])"#),
     ("JWT", #"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_])"#),
-  ]
-  private static func replace(_ input: String, pattern: String,
+  ].map { ($0, try! NSRegularExpression(pattern: $1)) }
+
+  private static let authorizationBasic = try! NSRegularExpression(pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"#)
+  private static let mapToken = try! NSRegularExpression(pattern: #"(?i)([?&](?:amp;)?tk=)[a-f0-9]{32}(?![a-f0-9])"#)
+  private static let bearerToken = try! NSRegularExpression(pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Bearer|Token)\s+)[A-Za-z0-9._~+/\-]{16,}=*"#)
+  private static let standaloneBasic = try! NSRegularExpression(pattern: #"((?<![A-Za-z0-9_])Basic[ \t]+)([A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])"#)
+  private static let urlPassword = try! NSRegularExpression(pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))[a-z][a-z0-9+.-]*://[^\s/@:]+:)([^\s/@]+)(@)"#)
+  private static let urlUser = try! NSRegularExpression(pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:https?|wss?|socks(?:4a?|5h?)?)://)[^\s/@:?#]+@(?=[^\s/@?#])"#)
+  private static let assignedSecret = try! NSRegularExpression(pattern: #"(?i)((?:["']?)(?:password|passwd|pwd|token|access_token|refresh_token|api[_-]?key|secret|client_secret)["']?\s*[:=]\s*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{16,})\2"#)
+  private static let accountPair = try! NSRegularExpression(pattern: #"(?i)((?:账号|帐号|账户|用户名|(?<!(?-i:[A-Za-z0-9_]))(?:username|account))[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{1,128})"#)
+  private static let shortPassword = try! NSRegularExpression(pattern: #"(?i)((?:(?<!(?-i:[A-Za-z0-9_]))(?:password|passwd|pwd)(?!(?-i:[A-Za-z0-9_]))|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})(?=([㐀-鿿]?))\3"#)
+  private static let loginFields = try! NSRegularExpression(pattern: #"(?i)([(<"']?https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})"#)
+  private static let singleWordLine = try! NSRegularExpression(pattern: #"(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)"#)
+
+  private static func replace(_ input: String, pattern re: NSRegularExpression,
                               transform: (NSTextCheckingResult, NSString) -> String?) -> (String, Int) {
-    let re = try! NSRegularExpression(pattern: pattern)
     var output = input, count = 0
     let original = input as NSString
     for match in re.matches(in: input, range: NSRange(location: 0, length: original.length)).reversed() {
@@ -96,7 +109,7 @@ public enum RecordRedaction {
 
   public static func string(_ input: String) -> (text: String, count: Int) {
     // ICU 不支持 JS 的无限长 lookbehind，匹配时捕获前缀并原样保留。
-    var (text, count) = replace(input, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Proxy-)?Authorization:[ \t]*Basic[ \t]+)[A-Za-z0-9+/]+=*"#) { m, s in
+    var (text, count) = replace(input, pattern: authorizationBasic) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:Basic]"
     }
     // 一个密钥紧贴着另一个时，前一个遮掉后后一个才露出边界；重复到不再变化。
@@ -109,11 +122,11 @@ public enum RecordRedaction {
         if r.1 > 0 { changed = true }
       }
     }
-    let mapKey = replace(text, pattern: #"(?i)([?&](?:amp;)?tk=)[a-f0-9]{32}(?![a-f0-9])"#) { m, s in
+    let mapKey = replace(text, pattern: mapToken) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:地图密钥]"
     }
     text = mapKey.0; count += mapKey.1
-    let bearer = replace(text, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:Bearer|Token)\s+)[A-Za-z0-9._~+/\-]{16,}=*"#) { m, s in
+    let bearer = replace(text, pattern: bearerToken) { m, s in
       // 只有一个普通英文单词（the token responsibilities）是叙述，不是凭据。
       let prefix = m.range(at: 1)
       let value = s.substring(with: NSRange(location: NSMaxRange(prefix), length: NSMaxRange(m.range) - NSMaxRange(prefix)))
@@ -121,7 +134,7 @@ public enum RecordRedaction {
       return s.substring(with: prefix) + "[已脱敏:Bearer]"
     }
     text = bearer.0; count += bearer.1
-    let basic = replace(text, pattern: #"((?<![A-Za-z0-9_])Basic[ \t]+)([A-Za-z0-9+/]{12,}={0,2})(?![A-Za-z0-9+/=])"#) { m, s in
+    let basic = replace(text, pattern: standaloneBasic) { m, s in
       let value = s.substring(with: m.range(at: 2))
       guard value.utf8.count % 4 == 0, let data = Data(base64Encoded: value),
             let decoded = String(data: data, encoding: .utf8), decoded.contains(":"),
@@ -129,25 +142,25 @@ public enum RecordRedaction {
       return s.substring(with: m.range(at: 1)) + "[已脱敏:Basic]"
     }
     text = basic.0; count += basic.1
-    let url = replace(text, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))[a-z][a-z0-9+.-]*://[^\s/@:]+:)([^\s/@]+)(@)"#) { m, s in
+    let url = replace(text, pattern: urlPassword) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:URL密码]@"
     }
     text = url.0; count += url.1
-    let urlCredentials = replace(text, pattern: #"(?i)((?<!(?-i:[A-Za-z0-9_]))(?:https?|wss?|socks(?:4a?|5h?)?)://)[^\s/@:?#]+@(?=[^\s/@?#])"#) { m, s in
+    let urlCredentials = replace(text, pattern: urlUser) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:URL凭据]@"
     }
     text = urlCredentials.0; count += urlCredentials.1
-    let assignment = replace(text, pattern: #"(?i)((?:["']?)(?:password|passwd|pwd|token|access_token|refresh_token|api[_-]?key|secret|client_secret)["']?\s*[:=]\s*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{16,})\2"#) { m, s in
+    let assignment = replace(text, pattern: assignedSecret) { m, s in
       let value = s.substring(with: m.range(at: 3)), quote = s.substring(with: m.range(at: 2))
       guard classes(value) >= 2, entropy(value) >= 3.5 else { return nil }
       return s.substring(with: m.range(at: 1)) + quote + "[已脱敏:赋值密钥]" + quote
     }
     text = assignment.0; count += assignment.1
-    let pair = replace(text, pattern: #"(?i)((?:账号|帐号|账户|用户名|(?<!(?-i:[A-Za-z0-9_]))(?:username|account))[ \t]*(?:[/／][ \t]*)?(?:密码|口令|password|passwd|pwd)[ \t]*(?:是|为)?[ \t]*[:：=][ \t\r\n]*)([^\s/／:：=]{1,128}(?:[ \t]*[/／][ \t]*|[ \t]+|\r?\n[ \t]*))([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{1,128})"#) { m, s in
+    let pair = replace(text, pattern: accountPair) { m, s in
       s.substring(with: m.range(at: 1)) + "[已脱敏:账号密码]"
     }
     text = pair.0; count += pair.1
-    let short = replace(text, pattern: #"(?i)((?:(?<!(?-i:[A-Za-z0-9_]))(?:password|passwd|pwd)(?!(?-i:[A-Za-z0-9_]))|密码|口令)["']?[ \t]*([:：=]|[为是][:：]?|\r?\n)[ \t]*)(["']?)([A-Za-z0-9_+/.=~%!@#$^&*?:\-]{4,128})(?=([㐀-鿿]?))\3"#) { m, s in
+    let short = replace(text, pattern: shortPassword) { m, s in
       let separator = s.substring(with: m.range(at: 2))
       if m.range(at: 5).length > 0 && (separator == "是" || separator == "为") { return nil }
       let value = s.substring(with: m.range(at: 4)), quote = s.substring(with: m.range(at: 3))
@@ -155,7 +168,7 @@ public enum RecordRedaction {
       return s.substring(with: m.range(at: 1)) + quote + "[已脱敏:密码]" + quote
     }
     text = short.0; count += short.1
-    let loginLine = replace(text, pattern: #"(?i)([(<"']?https?\\?[ \t\r\n]*:[ \t\r\n]*//[^\s]+[ \t\r\n]+)((?!https?://)[^\s㐀-鿿]{1,64})([ \t\r\n]+)((?!https?://)[A-Za-z0-9_+/.=~%!@#$^&*?:\-]{8,128})"#) { m, s in
+    let loginLine = replace(text, pattern: loginFields) { m, s in
       let url = s.substring(with: m.range(at: 1)), user = s.substring(with: m.range(at: 2))
       guard !matches(url, #"^(?:\([\s\S]+\)|<[\s\S]+>|"[\s\S]+"|'[\s\S]+')[ \t\r\n]+$"#),
             !matches(user, #"^(?:[-*+•]|[0-9]{1,9}[.)])$"#) else { return nil }
@@ -163,7 +176,7 @@ public enum RecordRedaction {
       return url + user + s.substring(with: m.range(at: 3)) + "[已脱敏:密码]"
     }
     text = loginLine.0; count += loginLine.1
-    let lines = replace(text, pattern: #"(^|\n)([ \t]*)([^\s\n]+)([ \t]*)(?=\r?\n|$)"#) { m, s in
+    let lines = replace(text, pattern: singleWordLine) { m, s in
       let start = max(0, m.range.location - 300), end = min(s.length, NSMaxRange(m.range) + 100)
       let nearby = s.substring(with: NSRange(location: start, length: end - start))
       guard clipboardPassword(s.substring(with: m.range(at: 3))), matches(nearby, #"(?i)账号|帐号|用户名|密码|口令|(?<!(?-i:[A-Za-z0-9_]))(?:password|login|sign in)(?!(?-i:[A-Za-z0-9_]))"#) else { return nil }

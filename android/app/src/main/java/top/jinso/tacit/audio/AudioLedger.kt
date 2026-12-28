@@ -176,10 +176,10 @@ internal class AudioLedger(private val store: AudioStore) {
     private fun contextKey(clip: JSONObject) = clip.optString("origin", "microphone") + ":" +
         clip.optString("meeting") + ":" + clip.optString("dailySession")
     private fun utterances(clip: JSONObject) = clip.getJSONArray("utterances").objects()
-    private fun start(clip: JSONObject) = clip.getLong("start") +
-        (utterances(clip).minOfOrNull { it.getInt("start") } ?: 0) * 1000L / SAMPLE_RATE
-    private fun end(clip: JSONObject) = clip.getLong("start") +
-        (utterances(clip).maxOfOrNull { it.getInt("start") + it.spokenSamples() } ?: 0) * 1000L / SAMPLE_RATE
+    private fun start(clip: JSONObject, rows: List<JSONObject> = utterances(clip)) = clip.getLong("start") +
+        (rows.minOfOrNull { it.getInt("start") } ?: 0) * 1000L / SAMPLE_RATE
+    private fun end(clip: JSONObject, rows: List<JSONObject> = utterances(clip)) = clip.getLong("start") +
+        (rows.maxOfOrNull { it.getInt("start") + it.spokenSamples() } ?: 0) * 1000L / SAMPLE_RATE
 
     /**
      * Migrates legacy indexes conservatively; legacy VAD counts never qualify as conversation counts.
@@ -190,8 +190,12 @@ internal class AudioLedger(private val store: AudioStore) {
         var changed = false
         val changedClips = mutableSetOf<JSONObject>()
         val changedSpeakers = mutableSetOf<JSONObject>()
-        val observed = mutableMapOf<String, MutableSet<String>>()
-        val published = store.transcripts().mapTo(mutableSetOf()) { it.getString("recordId") }
+        // Retained audio can outlive the corresponding speaker. Only live voices need their
+        // conversation lists reconciled, even when thousands of old IDs remain in clips.
+        val speakers = store.speakers()
+        val observed = speakers.associate { it.getString("id") to mutableSetOf<String>() }
+        val published = store.indexedTranscriptIds() ?: store.transcripts().mapTo(hashSetOf()) { it.getString("recordId") }
+        val recovered = hashSetOf<String>()
         val retained = store.clips()
         // Older cross-block builds included successor IDs even when their own speech had not been analyzed.
         // There is no way to distinguish those IDs from an explicit selection of an analyzed successor.
@@ -216,15 +220,15 @@ internal class AudioLedger(private val store: AudioStore) {
             }
             val conversation = clip.getString("conversation")
             for (row in rows) {
-                observed.getOrPut(row.getString("speaker")) { mutableSetOf() }.add(conversation)
+                observed[row.getString("speaker")]?.add(conversation)
                 val record = row.optString("record")
-                if (record.isNotEmpty() && published.add(record)) {
-                    persistTranscript(clip, record)
+                if (record.isNotEmpty() && record !in published && recovered.add(record)) {
+                    appendTranscript(clip, record, null)
                     changed = true
                 }
             }
         }
-        for (speaker in store.speakers()) {
+        for (speaker in speakers) {
             val existing = speaker.optJSONArray("conversations")
             val ids = existing?.let { a -> (0 until a.length()).mapTo(mutableSetOf()) { a.getString(it) } }
                 ?: mutableSetOf()
@@ -591,9 +595,15 @@ internal class AudioLedger(private val store: AudioStore) {
     private fun conversation(id: String) = store.conversation(id)
 
     fun persistTranscript(clip: JSONObject, record: String, voices: Map<String, JSONObject>? = null) {
-        if (store.transcripts().any { it.getString("recordId") == record }) return
+        // Any match prevents duplicate publication. Playback separately rejects ambiguous IDs.
+        val published = store.indexedTranscriptIds()?.contains(record) ?: store.transcripts().any { it.getString("recordId") == record }
+        if (!published) appendTranscript(clip, record, voices)
+    }
+
+    private fun appendTranscript(clip: JSONObject, record: String, voices: Map<String, JSONObject>?) {
         val conversation = checkNotNull(conversation(clip.getString("conversation")))
-        val rows = utterances(clip).map { u -> JSONObject().put("start", u.getInt("start"))
+        val originals = utterances(clip)
+        val rows = originals.map { u -> JSONObject().put("start", u.getInt("start"))
             .put("length", u.getInt("length")).put("speaker", u.getString("speaker"))
             .put("label", participantLabel(conversation, u.getString("speaker"), voices)).apply {
                 if (u.has("text")) put("text", u.getString("text"))
@@ -605,7 +615,7 @@ internal class AudioLedger(private val store: AudioStore) {
             } }
         store.addTranscript(JSONObject().put("recordId", record)
             .put("clipId", clip.getString("id")).put("conversationId", clip.getString("conversation"))
-            .put("start", start(clip)).put("end", end(clip))
+            .put("start", start(clip, originals)).put("end", end(clip, originals))
             .put("utterances", JSONArray(rows)))
     }
 
@@ -731,9 +741,10 @@ internal class AudioLedger(private val store: AudioStore) {
         val state: State, val call: Boolean, val ownWords: List<OwnWords>,
     )
 
-    fun listConversations(mac: Voiceprint? = null): List<AudioConversation> {
+    fun listConversations(mac: Voiceprint? = null, only: String? = null): List<AudioConversation> {
         val warnings = HashMap<String, CallAudioWarning>()
-        val confirmedByConv = store.conversations().associate { conv ->
+        val scenes = if (only == null) store.conversations() else listOfNotNull(store.conversation(only))
+        val confirmedByConv = scenes.associate { conv ->
             conv.callWarning()?.let { warnings[conv.getString("id")] = it }
             conv.getString("id") to confirmedClipIds(conv)
         }
@@ -748,16 +759,19 @@ internal class AudioLedger(private val store: AudioStore) {
         val clipRows = ArrayList<AudioConversation>()
         for (clip in clips) {
             val id = clip.transcriptionConversationId()
-            if (id.isEmpty()) continue
+            if (id.isEmpty() || only != null && id != only) continue
             val clipId = clip.getString("id")
             clip.callWarning()?.let { warnings[id] = it }
-            val exists = store.exists(clipId)
             val rows = utterances(clip)
-            val clipStart = start(clip)
-            val clipEnd = if (clip.getBoolean("analyzed")) end(clip) else clip.audioEnd()
+            val clipStart = start(clip, rows)
+            val clipEnd = if (clip.getBoolean("analyzed")) end(clip, rows) else clip.audioEnd()
             val hasRecord = rows.any { it.optString("record").isNotEmpty() }
-            if (exists && rows.isNotEmpty()) playableIds += id
             val call = clip.automaticCall()
+            // One playable clip suffices for the conversation. Unpublished audio and my speech
+            // still need their own file checks, including in a partly transcribed conversation.
+            val needsFile = !hasRecord || id !in playableIds || !call && rows.any { it.optString("speaker") in mine }
+            val exists = needsFile && store.exists(clipId)
+            if (exists && rows.isNotEmpty()) playableIds += id
             if (exists && !call) for (row in rows) {
                 if (row.optString("speaker") !in mine) continue
                 val tail = if (row.has("nextAudio")) retainedContinuation(clip, row, byId, store::exists) else null
@@ -791,7 +805,8 @@ internal class AudioLedger(private val store: AudioStore) {
             }
             clipRows += AudioConversation(id, clipStart, clipEnd, listOf(clipId), emptyList())
         }
-        val rows = store.transcripts().map { r -> AudioConversation(r.getString("conversationId"),
+        val records = if (only == null) store.transcripts() else store.transcriptsOf(only)
+        val rows = records.map { r -> AudioConversation(r.getString("conversationId"),
             r.getLong("start"), r.getLong("end"), listOf(r.getString("clipId")), listOf(r.getString("recordId"))) } +
             clipRows
         return rows.groupBy { it.id }.map { (id, parts) ->

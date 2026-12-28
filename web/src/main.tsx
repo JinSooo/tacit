@@ -316,7 +316,12 @@ function StatusApp() {
     forgetToken();
     setToken("");
   }), [token]);
-  if (!token) return <div className="token-prompt"><strong>{copy.open}</strong><p className="muted">{statusPath(lang)}</p></div>;
+  if (!token) return <main className="token-prompt">
+    <h1>{copy.open}</h1>
+    <ol className="status-path">{statusPath(lang).split(" → ").map(step =>
+      <li key={step}>{step}</li>
+    )}</ol>
+  </main>;
   return <main className="status-page">
     <header><h1>{copy.title}</h1></header>
     <StatusView api={api} focus={startFocus} fallback={fallback} onLanguage={setStatusLang} />

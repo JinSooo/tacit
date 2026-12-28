@@ -351,7 +351,7 @@ struct SettingsVersionRow: View {
   let notice: UpdateNotice
 
   var body: some View {
-    SettingsRow {
+    SettingsRow(icon: "arrow-up-right") {
       if notice.canCheck { HStack(spacing: 12) { trailing } }
     } label: {
       Text(L10n.Settings.softwareUpdate)

@@ -35,6 +35,15 @@ class DayEndTest {
         assertEquals(null, dayEnd(true, false, true, null, next).underEmptyLine)
     }
 
+    @Test fun aCleanupNoticeStillLeadsBackToKnownHistoryOnceWithoutAnEmptyDayIllustration() {
+        for (records in listOf(false, true)) {
+            assertEquals(DayEnd(false, null, yesterday),
+                dayEnd(true, false, records, yesterday, cleanupVisible = true))
+        }
+        assertEquals(DayEnd(false, null, yesterday), dayEnd(true, true, false, yesterday, cleanupVisible = true))
+        assertEquals(DayEnd(false, null, null), dayEnd(true, false, false, null, cleanupVisible = true))
+    }
+
     @Test fun aFailedReadShowsItsRetryRowInsteadOfTheEmptyLine() {
         assertEquals(false, dayEnd(loaded = true, loadFailed = true, hasRecords = false, before = yesterday).emptyLine)
         assertEquals(DayEnd(emptyLine = false, underEmptyLine = null, earlierAtEnd = null),

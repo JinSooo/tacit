@@ -1,15 +1,24 @@
 import { foldSearchText as fold, originalSearchRange } from "../../../packages/record/search-snippet";
 
-const characters = new Intl.Segmenter();
+let characters: Intl.Segmenter | undefined;
+export function graphemes(text: string) {
+  return (characters ??= new Intl.Segmenter()).segment(text);
+}
 
 type Fragment = { text: string; isMatch: boolean };
 type Range = [start: number, end: number];
+
+function stepBack(segments: Intl.Segments, offset: number, count: number) {
+  for (let i = 0; i < count && offset > 0; i++) offset = segments.containing(offset - 1)!.index;
+  return offset;
+}
 
 /** Anchor the excerpt on the exact phrase when present, then highlight every term in the excerpt. */
 export function searchSnippet(body: string | undefined, query: string, { full = false, spoken = false } = {}): Fragment[] | undefined {
   const needle = fold(query.trim().replace(/\s+/gu, " "));
   if (!body || !needle) return;
-  const text = body.replace(/\s+/gu, " ").trim();
+  // Expanded speech, chat, and code use the original line breaks and indent.
+  const text = full ? body : body.replace(/\s+/gu, " ").trim();
   const folded = fold(text);
   const literal = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const terms = literal.split(" ").filter(Boolean).sort((a, b) => b.length - a.length);
@@ -18,18 +27,19 @@ export function searchSnippet(body: string | undefined, query: string, { full = 
   if (!hit) return;
 
   const { start, end } = originalSearchRange(text, folded, { start: hit.index, end: hit.index + hit[0].length });
-  const segments = characters.segment(text);
-  let lo = full ? 0 : start;
+  const segments = graphemes(text);
+  const before = 18;
+  let lo = full ? 0 : stepBack(segments, start, before);
   let hi = full ? text.length : end;
-  if (spoken && [...characters.segment(text.slice(0, start))].length <= 24) lo = 0;
-  for (let i = 0; i < 18 && lo > 0; i++) lo = segments.containing(lo - 1)!.index;
+  // For a hit in the first 24 graphemes keep the whole opening of this turn.
+  if (spoken && stepBack(segments, lo, 24 - before) === 0) lo = 0;
   for (let i = 0; i < 112 && hi < text.length; i++) hi += segments.containing(hi)!.segment.length;
   const excerpt = text.slice(lo, hi);
   const matches: Range[] = [[start - lo, end - lo]];
   // Match on folded text but render whole original graphemes, including accents and emoji modifiers.
   let foldedExcerpt = "";
   const sourceRanges: Range[] = [];
-  for (const { index, segment } of characters.segment(excerpt)) {
+  for (const { index, segment } of graphemes(excerpt)) {
     const value = fold(segment);
     const range: Range = [index, index + segment.length];
     for (let i = 0; i < value.length; i++) sourceRanges.push(range);

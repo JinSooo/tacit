@@ -187,6 +187,7 @@ test("MCP 子进程协商全部版本、通知、错误码与 stdout 协议隔�
     }
     expect(definitions.find(tool => tool.name === "search")?.description)
       .toContain("Records may be in Chinese or English. Query in the language of the source.");
+    expect(definitions.find(tool => tool.name === "now")?.description).toMatch(/across projects|all projects/i);
     expect(messages[5].result).toEqual({});
     expect(messages.slice(6, 11).map(m => m.error.code)).toEqual([-32601, -32700, -32600, -32602, -32602]);
     expect(messages.slice(6, 11).map(m => m.error.message)).toEqual(["Method not found", "Parse error", "Invalid request", "Missing required tool argument", "Invalid tool parameters"]);

@@ -93,6 +93,7 @@ private final class ReaderWindow: NSWindow {
     hosting.sizingOptions = []
     self.hosting = hosting
     let w = ReaderWindow(contentViewController: hosting)
+    w.appearance = ViewerAppearance.saved(in: store.preferences).windowAppearance
     w.page = { [store] in store.settingsReturnTitle }
     w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
     w.toolbarStyle = .unified

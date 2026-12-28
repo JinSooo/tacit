@@ -23,16 +23,34 @@ import Testing
     }
   }
 
-  @Test func auditCountFitsOnOneLineBelowTheRecordingControlsAtMinimumWidth() throws {
+  @Test(arguments: AppLanguage.allCases)
+  func recordingControlsStayPutWithAnAuditCountOrPauseTime(_ language: AppLanguage) throws {
+    try AppLanguage.$scopedLanguage.withValue(language) {
+      let store = try recordingStore()
+      let width = Sidebar.minimumWidth
+      let baseline = footerHeight(store, width: width)
+      let now = Date()
+      store.sidebarReadCounter.update(.init(day: Calendar.current.startOfDay(for: now), scope: 0, count: 327,
+                                            sampledAt: now, visible: true, canShow: true, reduced: true), now: now)
+      #expect(store.capture.canShowAgentReads)
+      #expect(store.sidebarReadCounter.display?.count == 327)
+      // The empty footer reserves one caption line below the controls. A
+      // three-digit count must fit it, and pausing must not move the buttons.
+      #expect(footerHeight(store, width: width) == baseline)
+      store.capture.state = .paused(now.addingTimeInterval(3600))
+      #expect(footerHeight(store, width: width) == baseline)
+      store.capture.state = .recording
+      #expect(footerHeight(store, width: width) == baseline)
+    }
+  }
+
+  @Test func theFirstHistoryChoicePrecedesCaptureStatusAndControls() throws {
     let store = try recordingStore()
-    let withoutSubtitle = footerHeight(store, width: Sidebar.minimumWidth)
-    let now = Date()
-    store.sidebarReadCounter.update(.init(day: Calendar.current.startOfDay(for: now), scope: 0, count: 327,
-                                          sampledAt: now, visible: true, canShow: true, reduced: true), now: now)
-    let extraHeight = footerHeight(store, width: Sidebar.minimumWidth) - withoutSubtitle
-    let line = NSLayoutManager().defaultLineHeight(for: .systemFont(ofSize: TextSize.caption))
-    #expect(extraHeight > 0)
-    #expect(extraHeight <= line + 2)
+    let width = Sidebar.minimumWidth
+    store.awaitingHistoryChoice = true
+    #expect(footerHeight(store, width: width) == 0)
+    store.awaitingHistoryChoice = false
+    #expect(footerHeight(store, width: width) > 0)
   }
 
   @Test func longSavingErrorsDoNotPushTheFooterOutOfTheWindow() throws {

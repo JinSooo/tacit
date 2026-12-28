@@ -25,7 +25,7 @@ export function useTimelineNotices({ snapshot, statusError, projects, lang, isTo
 }) {
   const remote = snapshot?.remote?.mode === "remote";
   const ready = snapshot?.hub.state === "running";
-  const status = useResource("backend", api.backendStatus, poll, ready);
+  const status = useResource("backend", api.serviceStatus, poll, ready);
   const tools = useResource("agents", api.agents, poll, ready && !remote).data;
   const models = useResource("models-notice", api.models, poll, ready).data;
   const pending = useResource("pending", api.pending, poll, ready).data ?? [];

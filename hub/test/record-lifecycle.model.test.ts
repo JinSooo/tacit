@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
+import { propertyDatabase } from "./property-database.ts";
 import type { RecordV1 } from "../../packages/record/index.ts";
 import { fixture, setup } from "./helpers.ts";
 
@@ -68,26 +69,24 @@ class Model {
 }
 
 test("任意交错的入库、重复送达和删除之后，库里的记录与模型一致，删掉的不会复活", () => {
-  fc.assert(fc.property(pool, ops, ({ roots, corrections }, steps) => {
-    const ctx = setup();
-    try {
-      const model = new Model(), everything = [...roots, ...corrections];
-      for (const step of steps) {
-        const record = everything[step.pick % everything.length]!;
-        if (step.kind === "ingest") {
-          const expected = model.ingest(record);
-          const result = ctx.db.ingest([record]);
-          expect(result.rejected).toEqual([]);
-          expect(result.accepted).toBe(expected === "accepted" ? 1 : 0);
-        } else {
-          const device = step.kind === "deviceDelete" ? "mac" : undefined;
-          expect(ctx.db.deleteMany([record.id], device)).toBe(model.delete(record.id, device));
-        }
-        const stored = (ctx.db.db.prepare("SELECT id FROM records ORDER BY id").all() as { id: string }[]).map(r => r.id);
-        expect(stored).toEqual([...model.live.keys()].sort());
+  const sample = propertyDatabase();
+  fc.assert(fc.property(pool, ops, ({ roots, corrections }, steps) => sample(hub => {
+    const model = new Model(), everything = [...roots, ...corrections];
+    for (const step of steps) {
+      const record = everything[step.pick % everything.length]!;
+      if (step.kind === "ingest") {
+        const expected = model.ingest(record);
+        const result = hub.ingest([record]);
+        expect(result.rejected).toEqual([]);
+        expect(result.accepted).toBe(expected === "accepted" ? 1 : 0);
+      } else {
+        const device = step.kind === "deviceDelete" ? "mac" : undefined;
+        expect(hub.deleteMany([record.id], device)).toBe(model.delete(record.id, device));
       }
-    } finally { ctx.cleanup(); }
-  }), { numRuns: 100 });
+      const stored = (hub.db.prepare("SELECT id FROM records ORDER BY id").all() as { id: string }[]).map(r => r.id);
+      expect(stored).toEqual([...model.live.keys()].sort());
+    }
+  })), { numRuns: 100 });
 }, 120_000);
 
 test("修正先于原文到达时，采集设备仍能撤下自己的孤立修正", () => {

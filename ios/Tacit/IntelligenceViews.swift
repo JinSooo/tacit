@@ -30,10 +30,18 @@ struct IntelligenceSettingsPage: View {
           Button(words("测试连接", "Test connection")) { change(config, enabled: config.enabled, probe: true) }
             .disabled(work != nil)
           if connected {
-            Label(words("连接测试通过", "Connection verified"), systemImage: "checkmark")
-              .foregroundStyle(Paper.accent)
+            HStack(spacing: 8) {
+              ConfirmationMark()
+              SwiftUI.Text(words("连接测试通过", "Connection verified")).foregroundStyle(Paper.accent)
+            }
           }
         } else {
+          VStack(alignment: .leading, spacing: 8) {
+            PreferenceLabel(words("每场对话的摘要与要点", "Summaries and key points"), "text.alignleft")
+              .font(.headline)
+            PreferenceNote(words("总结写在对话开头。点带箭头的要点，可以回到对应的原话。",
+                                 "Each summary opens the conversation. Tap a point with an arrow to jump to the original words."))
+          }.padding(.vertical, 6)
           Button(words("配置总结服务", "Set up a summary service")) { editing = true }
             .disabled(!phone.ready)
         }
@@ -45,7 +53,8 @@ struct IntelligenceSettingsPage: View {
           }
         }
       } footer: {
-        SwiftUI.Text(words("开启后，合格的对话转写会发送到你选择的服务。", "When enabled, eligible transcripts are sent to your selected service."))
+        PreferenceNote(words("开启后，所选服务会收到转写文字。私密或已撤下的对话不参与总结。",
+                             "Your chosen service receives transcript text. Private conversations and those removed from summaries are excluded."))
       }
       if let text = feedback ?? status(controller) {
         SwiftUI.Text(text).foregroundStyle(Paper.warning)
@@ -166,13 +175,13 @@ private struct IntelligenceServiceEditor: View {
             SwiftUI.Text(words("自定义 OpenAI 兼容服务", "Custom OpenAI-compatible service")).tag("")
           }
           if preset?.workspace != nil {
-            TextField(words("工作空间 ID", "Workspace ID"), text: $workspace)
+            PreferenceInput(words("工作空间 ID", "Workspace ID"), text: $workspace)
               .textInputAutocapitalization(.never).autocorrectionDisabled()
           } else if preset == nil {
-            TextField(words("服务地址", "Service address"), text: $address)
+            PreferenceInput(words("服务地址", "Service address"), text: $address)
               .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
           }
-          TextField(words("模型名", "Model name"), text: $model)
+          PreferenceInput(words("模型名", "Model name"), text: $model)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
           if !modelChoices.isEmpty {
             Menu(words("选择模型", "Choose a model")) {
@@ -182,7 +191,7 @@ private struct IntelligenceServiceEditor: View {
           if preset?.supportsModels == true && !service.key.isEmpty {
             Button(words("从服务读取模型", "Load models from service")) { fetchModels() }
           }
-          SecureField(keepsKey ? words("API 密钥已设置", "API key set") : words("API 密钥", "API key"), text: $key)
+          PreferenceInput(keepsKey ? words("API 密钥已设置", "API key set") : words("API 密钥", "API key"), text: $key, secure: true)
             .textInputAutocapitalization(.never).autocorrectionDisabled()
           if let address = preset?.keyURL, let url = URL(string: address) {
             Link(words("获取 API 密钥", "Get an API key"), destination: url)
@@ -197,9 +206,8 @@ private struct IntelligenceServiceEditor: View {
           }
         } else {
           if existing?.enabled != false {
-            SwiftUI.Text(words("启用后，符合条件的对话文字会发送至上方服务生成总结。请先确认你同意该服务的数据处理方式。",
-                               "Enabling summaries sends eligible transcripts to the service above. Check its data policy before you agree."))
-              .font(.footnote).foregroundStyle(Paper.muted)
+            PreferenceNote(words("开启后，转写文字会发给这项服务。私密和已撤下的对话除外。请先确认你同意该服务的数据处理方式。",
+                                 "This service receives transcript text, excluding private conversations and those removed from summaries. Check its data policy before you agree."))
           }
           Button(existing == nil ? words("保存并开启", "Save and enable") : words("测试并保存", "Test and save")) { save() }
             .disabled(!canSubmit)
@@ -267,43 +275,138 @@ private struct IntelligenceSelection: Identifiable {
 }
 
 struct ConversationIntelligence: View {
-  @Environment(Phone.self) private var phone
-  @State private var selection: IntelligenceSelection?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var expanded = false
   let talk: Conversation
-  var onSources: (([UUID]) -> Void)? = nil
+  let summary: IntelligenceSummary?
+  let finding: Bool
+  let onSources: ([UUID]) -> Void
 
   var body: some View {
-    if !talk.transcript.isEmpty, let summary = phone.intelligenceSummary(talk) {
-      let lines = Set(talk.transcript.map(\.id))
-      VStack(alignment: .leading, spacing: 12) {
-        if summary.title != talk.activityDescription {
-          SwiftUI.Text(summary.title).font(Paper.title).accessibilityAddTraits(.isHeader)
-        }
-        SwiftUI.Text(summary.summary).foregroundStyle(Paper.text)
-        ForEach(Array(summary.points.enumerated()), id: \.offset) { _, point in
-          let sources = point.sources.filter { $0.talk == talk.id && $0.version == summary.version && lines.contains($0.line) }
-          if sources.isEmpty {
-            SwiftUI.Text(point.text).foregroundStyle(Paper.text)
-          } else {
-            Button {
-              if let onSources { onSources(sources.map(\.line)) }
-              else { selection = IntelligenceSelection(originals: sources) }
-            } label: {
-              HStack(alignment: .firstTextBaseline) {
-                SwiftUI.Text(point.text).foregroundStyle(Paper.text).multilineTextAlignment(.leading)
-                Spacer(minLength: 4)
-                Image(systemName: "arrow.down.right").accessibilityHidden(true)
-              }.frame(minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(Paper.accent)
-              .accessibilityHint(words("定位到原话", "Go to the original text"))
+    let current = finding ? nil : summary
+    let alternateTitle = talk.activityDescription.flatMap { $0.isEmpty || $0 == current?.title ? nil : current?.title }
+    let lead = current.map { IntelligenceSummary.compactPreview($0.summary) }
+    VStack(alignment: .leading, spacing: 0) {
+      if let current, let lead {
+        SwiftUI.Text(expanded ? current.summary : lead)
+          .font(.system(.body, design: .serif)).foregroundStyle(Paper.text)
+          .lineSpacing(6).fixedSize(horizontal: false, vertical: true)
+          .frame(maxWidth: .infinity, alignment: .leading).contentTransition(.identity)
+      }
+      VStack(alignment: .leading, spacing: 0) {
+        if expanded, let summary = current, !summary.points.isEmpty || alternateTitle != nil {
+          let lineIDs = Set(talk.transcript.map(\.id))
+          VStack(alignment: .leading, spacing: 4) {
+            if let alternateTitle {
+              SwiftUI.Text(alternateTitle).font(.headline).foregroundStyle(Paper.ink).lineSpacing(4)
+                .accessibilityAddTraits(.isHeader)
+            }
+            ForEach(Array(summary.points.enumerated()), id: \.offset) { index, point in
+              let sources = point.sources.filter { $0.talk == talk.id && $0.version == summary.version && lineIDs.contains($0.line) }
+              let row = HStack(alignment: .firstTextBaseline, spacing: 12) {
+                SwiftUI.Text("\(index + 1)").font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
+                  .frame(minWidth: 12, alignment: .leading)
+                SwiftUI.Text(point.text).foregroundStyle(Paper.text).lineSpacing(5).multilineTextAlignment(.leading)
+                  .frame(maxWidth: .infinity, alignment: .leading)
+                if !sources.isEmpty {
+                  Image(systemName: "arrow.down.right").font(.footnote.weight(.medium))
+                    .foregroundStyle(Paper.accent).accessibilityHidden(true)
+                }
+              }
+              .font(Paper.body).padding(.vertical, 6).frame(minHeight: 48)
+              .contentShape(Rectangle()).accessibilityElement(children: .combine)
+              if sources.isEmpty { row }
+              else {
+                Button { onSources(sources.map(\.line)) } label: { row }
+                  .buttonStyle(.plain).accessibilityHint(words("定位到原话", "Go to the original text"))
+              }
+            }
           }
+          .padding(.top, 8)
+          .transition(reduceMotion ? .identity : .opacity)
         }
       }
-      .font(Paper.body)
-      .sheet(item: $selection) { item in
-        NavigationStack { IntelligenceOriginalPage(selection: item) }
+      .clipped()
+      TranscriptActionsLayout {
+        if let current, current.summary != lead || !current.points.isEmpty || alternateTitle != nil {
+          disclosureButton(count: current.points.count, full: current.summary != lead || alternateTitle != nil)
+        }
+        if !finding, talk.intelligencePublic {
+          NavigationLink { PhoneAskPage(conversation: talk.id) } label: {
+            Label(words("问这场对话", "Ask about this conversation"), systemImage: "text.bubble")
+              .font(.footnote.weight(.medium)).frame(minHeight: 48, alignment: .leading)
+              .contentShape(Rectangle())
+          }
+          .buttonStyle(.plain).foregroundStyle(Paper.text)
+        }
+        CloudSpeechActions(talk: talk, finding: finding).tint(Paper.muted)
       }
     }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .clipped()
+    .onChange(of: summary?.version) { expanded = false }
+  }
+
+  private func disclosureButton(count: Int, full: Bool) -> some View {
+    Button {
+      withAnimation(reduceMotion ? nil : PaperMotion.unfold) { expanded.toggle() }
+    } label: {
+      HStack(spacing: 8) {
+        Image(systemName: "chevron.down").font(.caption.weight(.semibold))
+          .rotationEffect(.degrees(expanded ? -180 : 0))
+        // Keep the adjacent actions on the same row as the label changes.
+        let label = expandLabel(count, full: full)
+        ZStack(alignment: .leading) {
+          SwiftUI.Text(label).hidden().accessibilityHidden(true)
+          SwiftUI.Text(expanded ? words("收起", "Show less") : label)
+            .contentTransition(.identity)
+        }
+      }
+      .font(.footnote.weight(.medium)).frame(minHeight: 48).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain).foregroundStyle(Paper.accent)
+    .accessibilityValue(expanded ? words("已展开", "Expanded") : words("已收起", "Collapsed"))
+  }
+
+  private func expandLabel(_ count: Int, full: Bool) -> String {
+    if count == 0 { return words("完整摘要", "Full summary") }
+    let points = count == 1 ? "1 key point" : "\(count) key points"
+    return full ? words("完整摘要与 \(count) 条要点", "Full summary and \(points)") : words("\(count) 条要点", points)
+  }
+}
+
+/// Keep the running transcription task in one stable view while action labels
+/// wrap onto another line in wider languages or larger text sizes.
+private struct TranscriptActionsLayout: Layout {
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    rows(in: proposal.width, subviews: subviews).size
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    let result = rows(in: bounds.width, subviews: subviews)
+    for (view, frame) in zip(subviews, result.frames) {
+      view.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                 anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+    }
+  }
+
+  private func rows(in width: CGFloat?, subviews: Subviews) -> (size: CGSize, frames: [CGRect]) {
+    var frames = [CGRect]()
+    let limit = width ?? .greatestFiniteMagnitude
+    var x: CGFloat = 0, y: CGFloat = 0, bottom: CGFloat = 0, right: CGFloat = 0
+    for item in subviews {
+      let ideal = item.sizeThatFits(.unspecified)
+      let size = ideal.width > limit ? item.sizeThatFits(ProposedViewSize(width: limit, height: nil)) : ideal
+      if x > 0, x + size.width > limit { x = 0; y = bottom }
+      let frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
+      frames.append(frame)
+      if size.height > 0 {
+        x = frame.maxX + 20
+        bottom = max(bottom, frame.maxY)
+        right = max(right, frame.maxX)
+      }
+    }
+    return (CGSize(width: right, height: bottom), frames)
   }
 }
 
@@ -337,42 +440,26 @@ struct PhoneAskPage: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
         if available {
-          SwiftUI.Text(scope).font(.footnote).foregroundStyle(Paper.muted)
-          HStack {
-            TextField(following ? words("追问", "Follow up") : words("你想找什么？", "What are you looking for?"),
-              text: $question, axis: .vertical)
-              .lineLimit(1...4).focused($focused).textInputAutocapitalization(.never).autocorrectionDisabled()
-              .onChange(of: question) { _, _ in
-                if request != nil || result != nil && !following { clear(keepHistory: following) }
-              }
-            if !question.isEmpty {
-              Button { question = ""; clear(keepHistory: following) } label: {
-                ActionIcon(name: "xmark.circle.fill", label: words("清空", "Clear")).foregroundStyle(Paper.muted)
-              }
+          Label(scope, systemImage: conversation == nil ? "iphone" : "bubble.left.and.bubble.right")
+            .font(.footnote.weight(.medium)).foregroundStyle(Paper.muted)
+          AskField(prompt: following ? words("追问", "Follow up") : words("你想找什么？", "What are you looking for?"),
+                   text: $question, focus: $focused) { clear(keepHistory: following) }
+            .onChange(of: question) { _, _ in
+              if request != nil || result != nil && !following { clear(keepHistory: following) }
             }
-          }
-          .padding(.leading, 12).padding(.trailing, question.isEmpty ? 12 : 0)
-          .frame(minHeight: 48).background(Paper.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
           if !question.intelligenceTrimmed.isEmpty && request == nil {
-            HStack {
-              if active { Button(words("问", "Ask")) { submit(local: false) }.buttonStyle(.borderedProminent) }
-              Button(words("找原话", "Find original text")) { submit(local: true) }
-                .buttonStyle(.bordered)
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 12) { askActions(active: active) }.fixedSize()
+              VStack(alignment: .leading, spacing: 8) { askActions(active: active) }
             }
           }
           if request != nil {
-            HStack {
-              ProgressView()
-              SwiftUI.Text(words("正在查找…", "Looking up…")).foregroundStyle(Paper.muted)
-              Spacer()
-              Button(words("取消", "Cancel")) { clear(keepHistory: following) }
-            }
+            AskProgress { clear(keepHistory: following) }
           }
           if let issue { SwiftUI.Text(issue.message).foregroundStyle(Paper.warning) }
           if let result, valid(result.originals) { answer(result) }
           if !active && result == nil && question.isEmpty {
-            SwiftUI.Text(words("输入记得的原词，可以直接在本机找原话。", "Enter words you remember to find the original text on this iPhone."))
-              .foregroundStyle(Paper.muted)
+            PreferenceNote(words("输入记得的词，在本机找原话。", "Enter words you remember to find the original text on this iPhone."))
           }
         } else {
           SwiftUI.Text(words("这场对话已不可用于问答。", "This conversation is unavailable for questions."))
@@ -380,6 +467,7 @@ struct PhoneAskPage: View {
         }
       }.padding(20)
     }
+    .scrollDismissesKeyboard(.interactively)
     .font(Paper.body).page(words("问一问", "Ask"))
     .task {
       if let library = phone.library { phone.intelligence.load(library) }
@@ -399,6 +487,15 @@ struct PhoneAskPage: View {
   }
 
   @ViewBuilder
+  private func askActions(active: Bool) -> some View {
+    if active {
+      Button(words("问", "Ask")) { submit(local: false) }.buttonStyle(PaperActionStyle(primary: true))
+    }
+    Button(words("找原话", "Find original text")) { submit(local: true) }
+      .buttonStyle(PaperActionStyle(primary: !active))
+  }
+
+  @ViewBuilder
   private func answer(_ result: IntelligenceAnswer) -> some View {
     if result.sentences.isEmpty {
       SwiftUI.Text(words("这部手机没有找到相关原话。", "No matching original text was found on this iPhone."))
@@ -413,20 +510,14 @@ struct PhoneAskPage: View {
           if let note = sentence.qualification {
             SwiftUI.Text(note).font(.footnote).foregroundStyle(Paper.muted)
           }
-          if let first = sentence.cites.first, let source = result.evidence[first],
-             sentence.verbatim || (sentence.cites.count == 1 && sentence.text == source.text) {
-            SwiftUI.Text(source.speaker).font(.footnote).foregroundStyle(Paper.muted)
-          }
-          SwiftUI.Text(sentence.text).foregroundStyle(Paper.text).textSelection(.enabled)
-          ForEach(sentence.cites, id: \.self) { n in
-            if let evidence = result.evidence[n] {
-              Button {
-                if valid([evidence.original]) { selection = IntelligenceSelection(originals: [evidence.original]) }
-                else { clear(keepHistory: false); issue = IntelligenceIssue(.changed) }
-              } label: {
-                Label(evidence.time.formatted(date: .abbreviated, time: .shortened), systemImage: "arrow.down.right")
-                  .font(.footnote).frame(minHeight: 44, alignment: .leading)
-              }.accessibilityHint(words("查看原话", "Open the original text"))
+          let first = sentence.cites.first.flatMap { result.evidence[$0] }
+          let quotesOne = sentence.cites.count == 1 && (sentence.verbatim || first?.text == sentence.text)
+          if quotesOne, let first { citation(first) }
+          MatchedText.label(sentence.text, query: localResult ? question.intelligenceTrimmed : "")
+            .foregroundStyle(Paper.text).lineSpacing(7).textSelection(.enabled)
+          if !quotesOne {
+            ForEach(sentence.cites, id: \.self) { n in
+              if let evidence = result.evidence[n] { citation(evidence) }
             }
           }
         }
@@ -436,9 +527,27 @@ struct PhoneAskPage: View {
           following = true
           question = ""
           focused = true
-        }.frame(minHeight: 44)
+        }.buttonStyle(PaperActionStyle())
       }
     }
+  }
+
+  private func citation(_ evidence: IntelligenceEvidence) -> some View {
+    let when = evidence.time.calendarLabel(month: .abbreviated) + "  " + evidence.time.sentenceClock
+    return Button {
+      if valid([evidence.original]) { selection = IntelligenceSelection(originals: [evidence.original]) }
+      else { clear(keepHistory: false); issue = IntelligenceIssue(.changed) }
+    } label: {
+      HStack(spacing: 10) {
+        TranscriptByline(label: evidence.speaker, clock: when, isMe: evidence.speaker == words("我", "Me"), query: "")
+        Spacer(minLength: 0)
+        Image(systemName: "arrow.down.right").font(.footnote.weight(.medium)).foregroundStyle(Paper.accent)
+          .accessibilityHidden(true)
+      }
+      .frame(minHeight: 48, alignment: .leading).contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityHint(words("查看原话", "Open the original text"))
   }
 
   private func valid(_ originals: [IntelligenceOriginal]) -> Bool {
@@ -534,17 +643,17 @@ private struct IntelligenceOriginalPage: View {
          talk.intelligenceVersion == first.version {
         ScrollViewReader { proxy in
           ScrollView {
-            LazyVStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 16) {
               ForEach(talk.transcript) { line in
-                VStack(alignment: .leading, spacing: 4) {
-                  HStack {
-                    SwiftUI.Text(talk.intelligenceSpeaker(line, .current))
-                    SwiftUI.Text(line.start.clock).monospacedDigit()
-                  }.font(.footnote).foregroundStyle(Paper.muted)
-                  SwiftUI.Text(line.text ?? "").textSelection(.enabled)
+                let marked = ids.contains(line.id)
+                VStack(alignment: .leading, spacing: 8) {
+                  TranscriptByline(label: talk.intelligenceSpeaker(line, .current), clock: line.start.sentenceClock,
+                                   isMe: talk.effectiveSpeaker(for: line) == .me, query: "")
+                  SwiftUI.Text(line.text ?? "").textSelection(.enabled).lineSpacing(7)
+                    .foregroundStyle(marked ? Paper.ink : Paper.text)
                 }
-                .padding(6).frame(maxWidth: .infinity, alignment: .leading)
-                .background(ids.contains(line.id) ? Paper.searchMark : Color.clear)
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(marked ? Paper.searchMark : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                 .id(line.id)
               }
             }.padding(20)

@@ -45,6 +45,7 @@ struct DeviceSettingsSection: View {
   @State private var settings: DeviceSettings?
   @State private var readRevision = 0
   @State private var needsUpdate = false
+  @State private var showPermissions = false
   @State private var busy = false
   @State private var error: String?
   @State private var sheetError: String?
@@ -73,6 +74,16 @@ struct DeviceSettingsSection: View {
     let activeSession = session
     let names = settings?.displayNames ?? [:]
     Section {
+      if showPermissions {
+        // Keep every device and its current access visible while comparing permissions.
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 24, alignment: .topLeading)],
+                  alignment: .leading, spacing: 16) {
+          ForEach(L10n.Settings.devicePermissionNotes, id: \.title) { section in
+            SettingsExplanation(title: section.title, text: section.detail)
+          }
+        }
+        .padding(.vertical, 8)
+      }
       if needsUpdate {
         SettingsMessage(text: L10n.Settings.updateBackendForDevices, warning: false)
       } else {
@@ -107,7 +118,15 @@ struct DeviceSettingsSection: View {
     } header: {
       HStack(spacing: 4) {
         Text(L10n.Settings.devicePermissions)
-        SettingsHelp(topic: L10n.Settings.devicePermissions, text: L10n.Settings.devicesNote)
+        Button { showPermissions.toggle() } label: {
+          PhIcon("info", fill: showPermissions, size: 16)
+            .foregroundStyle(showPermissions ? accent : Palette.muted)
+            .frame(width: 22, height: 22).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(L10n.Settings.aboutSetting(L10n.Settings.devicePermissions))
+        .accessibilityValue(showPermissions ? L10n.Settings.expanded : L10n.Settings.collapsed)
+        .help(L10n.Settings.aboutSetting(L10n.Settings.devicePermissions))
       }
       .id(Self.scrollAnchor)
     }
@@ -177,14 +196,14 @@ struct DeviceSettingsSection: View {
     .tint(accent)
     Section {
       if settings != nil, !needsUpdate {
-        SettingsLinkRow(title: L10n.Settings.addDevice) {
+        SettingsLinkRow(title: L10n.Settings.addDevice, icon: "plus") {
           step = .type
           sheetOpen = true
         }
         .disabled(busy)
       }
       if let model = store.remoteBackend, model.canUseInviteLink {
-        SettingsLinkRow(title: L10n.Settings.useInviteLink) {
+        SettingsLinkRow(title: L10n.Settings.useInviteLink, icon: "link") {
           // 从向导返回后再进来，保留已粘贴的链接。
           if model.step == nil { model.start() }
           store.path.append(.settings(.backend))

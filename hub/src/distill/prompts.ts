@@ -52,8 +52,10 @@ const dataBlock = (jsonText: string) => `<data>\n${jsonText}\n</data>`;
 
 /** 快速归类的短概览保留首尾；详细整理传 Infinity，再按请求预算分段读取全文。 */
 export function excerpt(text: string, maxChars: number): string {
-  const cps = Array.from(text.replace(/\n{3,}/g, "\n\n").trim());
-  if (cps.length <= maxChars) return cps.join("");
+  const normalized = text.replace(/\n{3,}/g, "\n\n").trim();
+  if (normalized.length <= maxChars) return normalized;
+  const cps = Array.from(normalized);
+  if (cps.length <= maxChars) return normalized;
   const head = Math.ceil(maxChars / 2), tail = Math.floor(maxChars / 2);
   return cps.slice(0, head).join("") + "…" + (tail ? cps.slice(-tail).join("") : "");
 }

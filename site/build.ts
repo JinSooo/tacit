@@ -1,11 +1,12 @@
 // 官网构建：生成根路径语言分流页、中英文首页、独立下载页与 Markdown 文档站，并校验路由与链接一致性。
 // 用法：bun site/build.ts          构建到 site/dist
 //       bun site/build.ts --serve  构建并在 http://localhost:4300 预览（PORT 可覆盖），每次请求 HTML 时重新构建
+import { checkedMirrors } from "../scripts/latest-json.ts";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { installerUrl, isVersion } from "../scripts/windows-release.ts";
+import { installerUrl, isVersion, PLATFORM_KEY, releasePage } from "../scripts/windows-release.ts";
 
 export type Locale = "en" | "zh";
 export type DocGroupId = "start" | "guides" | "reference" | "help" | "advanced";
@@ -141,54 +142,49 @@ export const REPO_BLOB_BASE = "https://github.com/JinSooo/tacit/blob/main";
 const RELEASE_TAG_BASE = "https://github.com/JinSooo/tacit/releases/tag";
 const RELEASE_DOWNLOAD_BASE = "https://github.com/JinSooo/tacit/releases/download";
 
-function firstMirror(mirrors: unknown): string | undefined {
-  const value: unknown = Array.isArray(mirrors) ? mirrors[0] : undefined;
-  if (typeof value !== "string" || !value.startsWith("https://")) return undefined;
-  const url = URL.parse(value);
-  return url?.hostname && !url.username && !url.password ? url.href : undefined;
+export function readReleaseVersions(baseRepoRoot: string): ReleaseVersions {
+  return parseReleaseVersions(readFileSync(join(baseRepoRoot, "site/src/latest.json"), "utf8"));
 }
 
-export function readReleaseVersions(baseRepoRoot: string): ReleaseVersions {
-  const latestPath = join(baseRepoRoot, "site/src/latest.json");
-  const latest = JSON.parse(readFileSync(latestPath, "utf8")) as {
+function parseReleaseVersions(source: string): ReleaseVersions {
+  const latest = JSON.parse(source) as {
     mac?: { version?: string; url?: string; mirrors?: unknown };
-    android?: { version?: string; mirrors?: unknown };
-    windows?: { version?: string; mirrors?: unknown };
+    android?: { version?: string; url?: string; apk?: string; sha256?: string; mirrors?: unknown };
+    windows?: { version?: string; url?: string; mirrors?: unknown };
   };
-  if (!latest?.mac?.version || !latest?.mac?.url) {
-    throw new Error("site/src/latest.json 缺少 mac.version 或 mac.url");
+  // Source versions change before the assets exist. Only the release feed
+  // advances a download. The hub image is published from the same mac-v tag.
+  const macVersion = latest.mac?.version;
+  const macTag = `mac-v${macVersion}`;
+  const macUrl = `${RELEASE_TAG_BASE}/${macTag}`;
+  if (!macVersion || !isVersion(macVersion) || latest.mac?.url !== macUrl) {
+    throw new Error("site/src/latest.json 的 Mac 版本与发布地址不一致");
   }
-  const macVersion = latest.mac.version.trim();
-  const macUrl = latest.mac.url.trim();
-  const macTag = /\/releases\/tag\/([^/?#]+)$/.exec(macUrl)?.[1] ?? `mac-v${macVersion}`;
 
-  const gradlePath = join(baseRepoRoot, "android/app/build.gradle.kts");
-  const gradleText = readFileSync(gradlePath, "utf8");
-  const androidVersion = /\bversionName\s*=\s*"([^"]+)"/.exec(gradleText)?.[1]?.trim();
-  if (!androidVersion) {
-    throw new Error("android/app/build.gradle.kts 缺少 versionName");
-  }
+  const androidVersion = latest.android?.version;
+  if (!latest.android || !androidVersion || !isVersion(androidVersion)) throw new Error("site/src/latest.json 缺少有效的 Android 版本");
   const androidTag = `android-v${androidVersion}`;
   const androidUrl = `${RELEASE_TAG_BASE}/${androidTag}`;
-
-  const pkgPath = join(baseRepoRoot, "package.json");
-  const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
-  const hubVersion = pkg.version?.trim();
-  if (!hubVersion) {
-    throw new Error("package.json 缺少 version");
+  const androidDownload = `${RELEASE_DOWNLOAD_BASE}/${androidTag}/Tacit-${androidVersion}.apk`;
+  if ((latest.android.url !== undefined && latest.android.url !== androidUrl)
+      || latest.android.apk !== androidDownload || !/^[a-f0-9]{64}$/i.test(latest.android.sha256 ?? "")) {
+    throw new Error("site/src/latest.json 的 Android 版本与下载地址不一致");
   }
 
   const windowsVersion = latest.windows?.version;
   if (!windowsVersion || !isVersion(windowsVersion)) throw new Error("site/src/latest.json 缺少有效的 Windows 版本");
+  if (latest.windows?.url !== undefined && latest.windows.url !== releasePage(windowsVersion)) {
+    throw new Error("site/src/latest.json 的 Windows 版本与发布地址不一致");
+  }
   const summary = `Mac v${macVersion} · Windows v${windowsVersion} · Android v${androidVersion}`;
 
   return {
     mac: { version: macVersion, tag: macTag, url: macUrl, download: `${RELEASE_DOWNLOAD_BASE}/${macTag}/Tacit-${macVersion}.dmg`,
-      mirror: firstMirror(latest.mac.mirrors) },
-    android: { version: androidVersion, tag: androidTag, url: androidUrl, download: `${RELEASE_DOWNLOAD_BASE}/${androidTag}/Tacit-${androidVersion}.apk`,
-      mirror: latest.android?.version === androidVersion ? firstMirror(latest.android.mirrors) : undefined },
-    windows: { version: windowsVersion, download: installerUrl(windowsVersion), mirror: firstMirror(latest.windows?.mirrors) },
-    hub: { version: hubVersion },
+      mirror: checkedMirrors("mac", macVersion, latest.mac.mirrors)[0] },
+    android: { version: androidVersion, tag: androidTag, url: androidUrl, download: androidDownload,
+      mirror: checkedMirrors("android", androidVersion, latest.android.mirrors)[0] },
+    windows: { version: windowsVersion, download: installerUrl(windowsVersion), mirror: checkedMirrors("windows", windowsVersion, latest.windows?.mirrors)[0] },
+    hub: { version: macVersion },
     summary,
   };
 }
@@ -250,7 +246,7 @@ export const DOC_GROUPS: readonly DocGroupMeta[] = [
   },
   {
     id: "advanced",
-    title: { en: "Other versions & development", zh: "其他版本与开发" },
+    title: { en: "Advanced topics", zh: "其他版本与开发" },
     description: {
       en: "Tacit for Windows, self-hosting with Docker, app bundle internals, and source plugins.",
       zh: "Windows 版、用 Docker 自建后台、安装包结构和数据源插件。",
@@ -512,7 +508,7 @@ function siteFrame(html: string, locale: Locale, route: string): string {
   const home = root || "#top";
   const docs = root + "docs/";
   const download = root + "download/";
-  const brand = `<a class="brand" href="${home}" aria-label="${zh ? "Tacit 首页" : "Tacit home"}"><svg class="brand-mark" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>Tacit</a>`;
+  const brand = `<a class="brand" href="${home}" aria-label="${zh ? "Tacit 首页" : "Tacit home"}"><img class="brand-mark" src="assets/signal.svg" width="34" height="34" alt="">Tacit</a>`;
   const guide = zh ? "使用指南" : "Guides";
   const get = zh ? "下载" : "Download";
   const theme = zh ? "切换深浅色外观" : "Switch color theme";
@@ -553,14 +549,6 @@ function siteFrame(html: string, locale: Locale, route: string): string {
   return html.replace("<!-- site-header -->", header).replace("<!-- site-footer -->", footer);
 }
 
-// 圆相标志与应用图标同源（scripts/export-icons.swift 生成 assets/enso.svg），并进符号表后用 assets/sources.svg#enso 引用。
-function ensoSymbol(svg: string): string {
-  const viewBox = svg.match(/viewBox="([^"]+)"/)?.[1];
-  const body = svg.match(/<svg[^>]*>([\s\S]*)<\/svg>/)?.[1];
-  if (!viewBox || !body) throw new Error("assets/enso.svg 缺少 viewBox 或图形");
-  return `<symbol id="src-enso" viewBox="${viewBox}">${body.trim()}</symbol>`;
-}
-
 // 内联公共样式、脚本和来源符号，资源路径按页面深度前缀调整。
 // 来源符号的 id 加 src- 前缀，避免和页面区块 id（如 #ai）重名。
 // 脚本改成普通脚本并各自包一层块作用域，避免各脚本顶层变量重名。
@@ -569,10 +557,12 @@ function inline(html: string, assetPrefix: string): string {
   const sprite = read("assets/sources.svg")
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace("<svg ", '<svg aria-hidden="true" width="0" height="0" style="position:absolute" ')
-    .replace(/<symbol id="/g, '<symbol id="src-')
-    .replace(/<\/svg>\s*$/, `${ensoSymbol(read("assets/enso.svg"))}</svg>`);
+    .replace(/<symbol id="/g, '<symbol id="src-');
   return html
-    .replace(/<link rel="stylesheet" href="([^"]+)">/g, (_, rel: string) => `<style>\n${read(rel)}</style>`)
+    .replace(/<link rel="stylesheet" href="([^"]+)">/g, (_, rel: string) => {
+      const css = read(rel).replaceAll('url("assets/', `url("${assetPrefix}assets/`);
+      return `<style>\n${css}</style>`;
+    })
     .replace(/<script type="module" src="([^"]+)"><\/script>/g, (_, rel: string) => `<script>{\n${read(rel)}}</script>`)
     .replaceAll("assets/sources.svg#", "#src-")
     .replace(/\b(href|src|srcset|poster)="assets\//g, `$1="${assetPrefix}assets/`)
@@ -1225,8 +1215,8 @@ function renderRootRedirectPage(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(title)}</title>
   <meta name="description" content="${escapeHtml(description)}">
-  <meta name="theme-color" content="#faf7f0" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0b0d" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="${escapeHtml(title)}">
   <meta property="og:description" content="${escapeHtml(description)}">
   <meta property="og:type" content="website">
@@ -1273,16 +1263,16 @@ function renderRootRedirectPage(): string {
       display: grid;
       place-items: center;
       padding: 24px;
-      background: #faf7f0;
-      color: #212629;
+      background: #fafafa;
+      color: #121215;
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
     }
-    :root[data-theme="dark"] body { background: #1b1a19; color: #f0ece3; color-scheme: dark; }
+    :root[data-theme="dark"] body { background: #0b0b0d; color: #f5f5f6; color-scheme: dark; }
     main { text-align: center; display: grid; gap: 16px; }
     h1 { margin: 0; font-family: Georgia, serif; font-size: 24px; font-weight: 400; }
     nav { display: flex; justify-content: center; gap: 20px; }
-    a { color: #395b5d; text-decoration: underline; text-underline-offset: 4px; }
-    :root[data-theme="dark"] a { color: #a9c5c3; }
+    a { color: #b8350b; text-decoration: underline; text-underline-offset: 4px; }
+    :root[data-theme="dark"] a { color: #ff8c5d; }
   </style>
 </head>
 <body>
@@ -1304,9 +1294,6 @@ function renderRootRedirectPage(): string {
  * 语言按地址前缀判断，其次看保存的选择和浏览器语言。
  */
 export function renderNotFoundPage(): string {
-  const enso = readFileSync(join(src, "assets/enso.svg"), "utf8")
-    .replace(/<\?xml[^>]*>/, "")
-    .replace("<svg ", '<svg class="mark" aria-hidden="true" ');
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1314,8 +1301,8 @@ export function renderNotFoundPage(): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex">
   <title>找不到这一页 | Page not found | Tacit</title>
-  <meta name="theme-color" content="#faf7f0" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0b0d" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="/assets/favicon.ico" sizes="any">
   <link rel="icon" href="/assets/favicon-32.png" type="image/png" sizes="32x32">
   <script>
@@ -1342,9 +1329,9 @@ export function renderNotFoundPage(): string {
   <style>
     :root {
       color-scheme: light;
-      --paper: #faf7f0; --ink: #212629; --reading: #3d4143; --muted: #615f59; --line: #dfdcd3; --accent: #395b5d; --on-accent: #ffffff;
+      --paper: #fafafa; --ink: #121215; --reading: #38383e; --muted: #616169; --line: #e1e1e5; --accent: #b8350b; --on-accent: #ffffff;
     }
-    :root[data-theme="dark"] { color-scheme: dark; --paper: #1b1a19; --ink: #f0ece3; --reading: #d5d1c9; --muted: #b3aea5; --line: #403d38; --accent: #a9c5c3; --on-accent: #1b1a19; }
+    :root[data-theme="dark"] { color-scheme: dark; --paper: #0b0b0d; --ink: #f5f5f6; --reading: #d4d4da; --muted: #acacb5; --line: #323237; --accent: #ff8c5d; --on-accent: #0b0b0d; }
     * { box-sizing: border-box; }
     body {
       margin: 0; min-height: 100svh; display: grid; place-items: center; padding: 40px 28px;
@@ -1352,16 +1339,25 @@ export function renderNotFoundPage(): string {
       font: 16px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
       -webkit-font-smoothing: antialiased;
     }
-    main { width: min(100%, 560px); display: grid; justify-items: start; gap: 28px; }
-    main > div { display: grid; justify-items: start; gap: 12px; }
-    .error-brand { display: flex; align-items: center; gap: 8px; font: 28px Georgia, serif; }
-    .mark { width: 24px; height: 24px; fill: currentColor; color: var(--ink); }
-    h1 { margin: 8px 0 0; font: 600 clamp(28px, 3vw, 36px)/1.3 "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif SC", Georgia, serif; }
-    html[lang="en"] h1 { font-family: ui-serif, "New York", Georgia, serif; letter-spacing: -0.01em; }
-    p { margin: 0; color: var(--reading); }
-    nav { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-top: 12px; }
+    main { width: min(100%, 710px); display: grid; justify-items: center; gap: clamp(16px, 3svh, 36px); }
+    main > div { display: grid; justify-items: center; text-align: center; gap: 12px; }
+    .error-brand { display: flex; align-items: center; gap: 7px; font-size: 25px; letter-spacing: -.055em; font-weight: 660; }
+    .mark { width: 29px; height: 29px; }
+    .missing {
+      display: flex; align-items: center; justify-content: center; gap: .01em;
+      font: 660 clamp(94px, 23svh, min(27vw, 224px))/.97 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;
+      letter-spacing: -.06em;
+    }
+    .missing img { display: block; width: 1.08em; height: auto; transform: translate(.015em,.025em); }
+    .missing img + img, :root[data-theme="dark"] .missing img:first-of-type { display: none; }
+    :root[data-theme="dark"] .missing img + img { display: block; }
+    h1 { margin: 0; font: 660 clamp(30px, 3vw, 46px)/1.24 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif; letter-spacing: -.03em; }
+    p { margin: 0; color: var(--muted); text-wrap: balance; }
+    nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px 24px; margin-top: 12px; }
     a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--muted); text-decoration-thickness: 1px; text-underline-offset: 4px; }
     a:hover { text-decoration-color: currentColor; }
+    a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+    a.primary:hover { background: color-mix(in srgb, var(--accent) 88%, var(--ink)); }
     a.primary { display: inline-flex; align-items: center; height: 44px; padding: 0 20px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-weight: 600; text-decoration: none; }
     :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 4px; }
     [data-lang="zh"] [lang="en"], [data-lang="en"] [lang="zh-CN"] { display: none; }
@@ -1370,22 +1366,23 @@ export function renderNotFoundPage(): string {
 </head>
 <body>
   <main>
-    <div class="error-brand">${enso.trim()} Tacit</div>
+    <div class="error-brand"><img class="mark" src="/assets/signal.svg" alt="">Tacit</div>
+    <div class="missing" aria-hidden="true">4<img src="/assets/reel-day.webp" width="320" height="320" alt=""><img src="/assets/reel-night.webp" width="320" height="320" alt="">4</div>
     <div lang="zh-CN">
       <h1>找不到这一页</h1>
-      <p>链接可能写错了，或者这一页已经换了地址。</p>
+      <p>这个地址可能有误或已经失效。可以到使用指南里搜一搜。</p>
       <nav aria-label="接下来去哪儿">
         <a class="primary" href="/zh/">回到首页</a>
-        <a href="/zh/docs/">文档</a>
+        <a href="/zh/docs/">使用指南</a>
         <a href="/zh/download/">下载</a>
       </nav>
     </div>
     <div lang="en">
       <h1>Page not found</h1>
-      <p>The link may be mistyped, or this page has moved.</p>
+      <p>The link may be out of date. Try searching the guides.</p>
       <nav aria-label="Where to next">
         <a class="primary" href="/en/">Back to home</a>
-        <a href="/en/docs/">Docs</a>
+        <a href="/en/docs/">Guides</a>
         <a href="/en/download/">Download</a>
       </nav>
     </div>
@@ -1427,7 +1424,7 @@ function renderDocsShell(options: {
         tocTitle: "本页目录",
         searchLabel: "搜索文档",
         searchPlaceholder: "搜索文档…",
-        searchEmpty: "没有找到相关内容",
+        searchEmpty: "没找到相关内容。试试更短的词，比如「录音」。",
         searchLoading: "正在加载索引…",
         searchError: "无法加载搜索索引",
         searchHint: "按 / 聚焦搜索",
@@ -1438,7 +1435,7 @@ function renderDocsShell(options: {
         tocTitle: "On this page",
         searchLabel: "Search documentation",
         searchPlaceholder: "Search docs…",
-        searchEmpty: "No matching results",
+        searchEmpty: "No matches. Try a shorter search, like “recording”.",
         searchLoading: "Loading index…",
         searchError: "Unable to load search index",
         searchHint: "Press / to search",
@@ -1481,6 +1478,25 @@ function renderDocsShell(options: {
         </aside>`
       : "";
 
+  const search = `<div class="doc-search" data-doc-search data-index-url="${searchIndexHref}" data-doc-base="${docBaseHref}"
+            data-empty-label="${escapeHtml(navLabels.searchEmpty)}"
+            data-loading-label="${escapeHtml(navLabels.searchLoading)}"
+            data-error-label="${escapeHtml(navLabels.searchError)}" hidden>
+            <label class="visually-hidden" for="doc-search-input">${escapeHtml(navLabels.searchLabel)}</label>
+            <div class="doc-search-field">
+              <svg class="doc-search-icon" aria-hidden="true"><use href="assets/sources.svg#search"/></svg>
+              <input id="doc-search-input" class="doc-search-input" type="search" role="combobox" aria-autocomplete="list"
+                placeholder="${escapeHtml(navLabels.searchPlaceholder)}"
+                aria-label="${escapeHtml(navLabels.searchLabel)}"
+                aria-controls="doc-search-results"
+                aria-expanded="false"
+                autocomplete="off" spellcheck="false" title="${escapeHtml(navLabels.searchHint)}">
+              <kbd class="doc-search-kbd" aria-hidden="true">/</kbd>
+            </div>
+            <div class="doc-search-results" id="doc-search-results" role="listbox" aria-label="${escapeHtml(navLabels.searchLabel)}" hidden></div>
+            <div class="doc-search-results" role="status" hidden><p class="doc-search-status"></p></div>
+          </div>`;
+
   const canonicalUrl = `${SITE_ORIGIN}/${locale}/${routePath}`;
   const enUrl = `${SITE_ORIGIN}/en/${routePath}`;
   const zhUrl = `${SITE_ORIGIN}/zh/${routePath}`;
@@ -1496,8 +1512,8 @@ function renderDocsShell(options: {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${escapeHtml(pageTitle)} | Tacit</title>
   <meta name="description" content="${escapeHtml(description)}">
-  <meta name="theme-color" content="#faf7f0" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0b0d" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="${escapeHtml(pageTitle)} | Tacit">
   <meta property="og:description" content="${escapeHtml(description)}">
   <meta property="og:type" content="website">
@@ -1519,34 +1535,16 @@ function renderDocsShell(options: {
   <link rel="stylesheet" href="styles/base.css">
   <link rel="stylesheet" href="styles/docs.css">
 </head>
-<body>
+<body class="guides">
   <!-- site-header -->
 
   <main id="top" class="docs-page">
     <div class="wrap">
       <div class="docs-shell${isArticle ? " docs-shell-article" : ""}">
-        <aside class="doc-rail" aria-label="${navLabels.sidebarTitle}">
-          <div class="doc-search" data-doc-search data-index-url="${searchIndexHref}" data-doc-base="${docBaseHref}"
-            data-empty-label="${escapeHtml(navLabels.searchEmpty)}"
-            data-loading-label="${escapeHtml(navLabels.searchLoading)}"
-            data-error-label="${escapeHtml(navLabels.searchError)}" hidden>
-            <label class="visually-hidden" for="doc-search-input">${escapeHtml(navLabels.searchLabel)}</label>
-            <div class="doc-search-field">
-              <svg class="doc-search-icon" aria-hidden="true"><use href="assets/sources.svg#search"/></svg>
-              <input id="doc-search-input" class="doc-search-input" type="search" role="combobox" aria-autocomplete="list"
-                placeholder="${escapeHtml(navLabels.searchPlaceholder)}"
-                aria-label="${escapeHtml(navLabels.searchLabel)}"
-                aria-controls="doc-search-results"
-                aria-expanded="false"
-                autocomplete="off" spellcheck="false" title="${escapeHtml(navLabels.searchHint)}">
-              <kbd class="doc-search-kbd" aria-hidden="true">/</kbd>
-            </div>
-            <div class="doc-search-results" id="doc-search-results" role="listbox" aria-label="${escapeHtml(navLabels.searchLabel)}" hidden></div>
-            <div class="doc-search-results" role="status" hidden><p class="doc-search-status"></p></div>
-          </div>
-
+        ${isArticle ? `<aside class="doc-rail" aria-label="${navLabels.sidebarTitle}">
+          ${search}
           <details class="doc-mobile-nav">
-            <summary>${escapeHtml(navLabels.sidebarTitle)}${isArticle ? " · " + escapeHtml(mobileCurrentLabel) : ""}</summary>
+            <summary>${escapeHtml(navLabels.sidebarTitle)} · ${escapeHtml(mobileCurrentLabel)}</summary>
             <div class="doc-mobile-nav-body">
               ${tocItems ? `<p class="doc-nav-group-title">${navLabels.tocTitle}</p><ul class="doc-toc-list">${tocItems}</ul>` : ""}
               ${groupedNavHtml}
@@ -1557,9 +1555,9 @@ function renderDocsShell(options: {
           <nav class="doc-sidebar" aria-label="${navLabels.sidebarTitle}">
             ${groupedNavHtml}
           </nav>
-        </aside>
+        </aside>` : ""}
 
-        ${contentHtml}
+        ${isArticle ? contentHtml : contentHtml.replace("<!-- doc-search -->", () => search)}
         ${tocHtml}
       </div>
     </div>
@@ -1575,18 +1573,18 @@ function renderDocsShell(options: {
 
 function renderDocsIndexPage(locale: Locale): string {
   const isZh = locale === "zh";
-  const pageTitle = isZh ? "30 秒快速开始" : "30-second quick start";
+  const pageTitle = isZh ? "第一次使用 Tacit" : "Get started with Tacit";
   const description = isZh
     ? "Tacit 使用文档：Mac 与 Android 快速上手、AI 工具与模型、时间线与项目、数据源与录音、隐私安全、常见问题与排障，以及 Windows 版和自建后台。"
     : "Tacit documentation: getting started on Mac and Android, AI tools & models, timeline & projects, sources & recording, privacy, FAQ, troubleshooting, Tacit for Windows, and self-hosting.";
   const routes = isZh ? [
-    ["trial-guide/", "在 Mac 上打开第一条记录", "从「应用程序」打开 Tacit，点「开始记录」。在时间线上点一段活动，看当时的原话。"],
-    ["android-and-sync/#手机单独使用", "在 Android 上录音", "允许使用麦克风，下载语音模型并确认自己的声音。只用手机也能转写。"],
-    ["android-and-sync/#配对手机", "连接手机和电脑", "想在两端看同一条时间线时，用手机扫描电脑上的配对码。"],
+    ["desktop", "trial-guide/", "在 Mac 上回看记录", "打开 Tacit，点「开始记录」。选一段时间线上的活动，看当时的原话。"],
+    ["mobile", "android-and-sync/#手机单独使用", "在 Android 上录音", "允许使用麦克风，下载语音模型并确认自己的声音。只用手机也能转写。"],
+    ["pair", "android-and-sync/#配对手机", "连接手机和电脑", "用手机扫描电脑上的配对码，两端就能看同一条时间线。"],
   ] : [
-    ["trial-guide/", "Open your first record on Mac", "Open Tacit in Applications and click Start recording. Select an activity on the timeline to read the original."],
-    ["android-and-sync/#use-android-on-its-own", "Record on Android", "Allow microphone access, download the speech models and confirm your voice. No computer needed."],
-    ["android-and-sync/#pair-your-phone", "Pair your devices", "Scan the pairing code on your computer to see both devices on one timeline."],
+    ["desktop", "trial-guide/", "Open your first record on Mac", "Open Tacit in Applications and click Start recording. Select an activity on the timeline to read the original."],
+    ["mobile", "android-and-sync/#use-android-on-its-own", "Record on Android", "Allow microphone access, download the speech models and confirm your voice. You can transcribe on the phone."],
+    ["pair", "android-and-sync/#pair-your-phone", "Pair your devices", "Scan the pairing code on your computer to see both devices on one timeline."],
   ];
   const groupsHtml = DOC_GROUPS.filter(group => group.id !== "start").map(group => {
     const links = DOCS.filter(doc => doc.group === group.id)
@@ -1600,14 +1598,15 @@ function renderDocsIndexPage(locale: Locale): string {
     </section>`;
   }).join("\n");
 
-  const contentHtml = `<section class="doc-index" aria-labelledby="docs-index-heading">
+  const contentHtml = `${readFileSync(join(src, "assets/guides.svg"), "utf8")}\n<section class="doc-index" aria-labelledby="docs-index-heading">
     <header class="doc-index-head">
       <h1 class="heading" id="docs-index-heading">${pageTitle}</h1>
-      <p>${isZh ? "先选你手上的设备。首次下载和准备模型需要额外时间。" : "Choose your device. Allow extra time for downloads and setup."}
+      <!-- doc-search -->
+      <p>${isZh ? "先记下一段对话，再搜一个词找回原话。" : "Record a conversation, then find a line by keyword."}
         <a class="link" href="../download/">${isZh ? "下载 Tacit" : "Download Tacit"}</a></p>
     </header>
     <section id="doc-group-start" class="doc-start" aria-label="${escapeHtml(DOC_GROUPS[0]!.title[locale])}">
-      ${routes.map(([url, title, tip]) => `<a href="${url}"><h2>${title}</h2><p>${tip}</p></a>`).join("")}
+      ${routes.map(([device, url, title, tip]) => `<a href="${url}"><svg aria-hidden="true"><use href="#guide-${device}"/></svg><h2>${title}</h2><p>${tip}</p></a>`).join("")}
     </section>
     <div class="doc-index-groups">${groupsHtml}</div>
     <p class="doc-index-foot caption"><a class="link" href="https://github.com/JinSooo/tacit/issues">${isZh ? "在 GitHub 提交反馈" : "Report an issue on GitHub"}</a></p>
@@ -1789,9 +1788,22 @@ function assertParity(label: string, zh: string[], en: string[]) {
   }
 }
 
+export function validateWindowsUpdate(source: string, versions: ReleaseVersions) {
+  const update = JSON.parse(source);
+  const entry = update?.platforms?.[PLATFORM_KEY];
+  if (update?.version !== versions.windows.version || entry?.url !== versions.windows.download
+      || typeof entry?.signature !== "string" || !entry.signature.trim()) {
+    throw new Error("site/src/windows-update.json 缺少签名，或版本、下载地址与 latest.json 不一致");
+  }
+}
+
 export function build(): BuildResult {
-  const versions = readReleaseVersions(repoRoot);
+  // Ship the exact manifests checked before rendering, even if a release is staged during the build.
+  const latest = readFileSync(join(src, "latest.json"), "utf8");
+  const versions = parseReleaseVersions(latest);
   const appcast = readAppcast(repoRoot, versions);
+  const windowsUpdate = readFileSync(join(src, "windows-update.json"), "utf8");
+  validateWindowsUpdate(windowsUpdate, versions);
 
   const zhSectionFiles = readdirSync(join(src, "zh/sections")).filter((name) => name.endsWith(".html")).sort();
   const enSectionFiles = readdirSync(join(src, "en/sections")).filter((name) => name.endsWith(".html")).sort();
@@ -1860,7 +1872,9 @@ export function build(): BuildResult {
   generatedFiles.set("llms.txt", generatedFiles.get("en/llms.txt")!);
   generatedFiles.set("llms-full.txt", generatedFiles.get("en/llms-full.txt")!);
   generatedFiles.set("robots.txt", renderRobotsTxt());
+  generatedFiles.set("latest.json", latest);
   generatedFiles.set("appcast.xml", renderAppcast(appcast, versions));
+  generatedFiles.set("windows-update.json", windowsUpdate);
 
   // 校验中英文路由集合完全一致
   const enRoutes = [...builtPages.keys()].filter((p) => p.startsWith("en/")).map((p) => p.slice(3)).sort();
@@ -1894,7 +1908,7 @@ export function build(): BuildResult {
         throw new Error(`${pagePath} 的 Windows 下载链接与发布版本不一致`);
       }
       if (target === "android" && href !== versions.android.download) {
-        throw new Error(`${pagePath} 的 Android 下载链接 (${href}) 与 build.gradle.kts (${versions.android.download}) 不一致`);
+        throw new Error(`${pagePath} 的 Android 下载链接 (${href}) 与 latest.json (${versions.android.download}) 不一致`);
       }
     }
   }
@@ -1939,7 +1953,7 @@ export function build(): BuildResult {
           joined = `${joined}/index.html`;
         }
 
-        if (!builtPages.has(joined) && !generatedFiles.has(joined) && !assetFiles.has(joined) && joined !== "latest.json") {
+        if (!builtPages.has(joined) && !generatedFiles.has(joined) && !assetFiles.has(joined)) {
           throw new Error(`${pagePath} 存在无效站内链接：${value}（解析为 ${joined}）`);
         }
         targetPage = joined;
@@ -1983,7 +1997,7 @@ export function build(): BuildResult {
     for (const match of content.matchAll(urlRe)) {
       const rawRel = match[1]!.split("#")[0]!;
       const resolved = rawRel.endsWith("/") ? `${rawRel}index.html` : rawRel;
-      if (!builtPages.has(resolved) && !generatedFiles.has(resolved) && !assetFiles.has(resolved) && resolved !== "latest.json") {
+      if (!builtPages.has(resolved) && !generatedFiles.has(resolved) && !assetFiles.has(resolved)) {
         throw new Error(`${llmsFile} 引用了不存在的本站路径：${siteOriginPrefix}${rawRel}`);
       }
     }
@@ -1992,11 +2006,9 @@ export function build(): BuildResult {
   // 写出产物
   rmSync(dist, { recursive: true, force: true });
   mkdirSync(dist, { recursive: true });
-  cpSync(join(src, "assets"), join(dist, "assets"), { recursive: true });
-  // Mac 应用每天读一次 latest.json 判断有没有新版本（collector UpdateManifest），点“更新”后 Sparkle 读 appcast.xml 下载安装。
-  cpSync(join(src, "latest.json"), join(dist, "latest.json"));
-  // Windows 应用内更新读它（Tauri 更新器），首个 Windows 版本发布前还没有。
-  if (existsSync(join(src, "windows-update.json"))) cpSync(join(src, "windows-update.json"), join(dist, "windows-update.json"));
+  cpSync(join(src, "assets"), join(dist, "assets"), {
+    recursive: true, filter: path => !basename(path).startsWith("."),
+  });
 
   for (const [pagePath, html] of builtPages) {
     const outPath = join(dist, pagePath);

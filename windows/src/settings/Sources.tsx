@@ -1,3 +1,4 @@
+import { ClockCounterClockwiseIcon } from "@phosphor-icons/react";
 import { VisualSettings } from "./Visual";
 import { useState, type ReactNode } from "react";
 import { WINDOWS_WECHAT_SOURCE } from "../../../packages/record/desktop-sources";
@@ -154,7 +155,7 @@ export function Sources() {
           })} />
       </LinkRow>)}
     </Section>
-    <Section><LinkRow title={l("补录与整理历史", "Import and summarize history")} open={() => open({ page: "catchUp" })} /></Section>
+    <Section><LinkRow icon={<ClockCounterClockwiseIcon size={19} />} title={l("补录与整理历史", "Import and summarize history")} open={() => open({ page: "catchUp" })} /></Section>
   </>}</Actions>;
 }
 
@@ -173,8 +174,9 @@ function SourceRow({ id, origin, run, busy, hint, how }: { id: Source; origin?: 
   const status = sourceStatus(id, snapshot!, lang), name = sourceNames(lang)[id];
   const { l } = settingsWords(lang);
   const summary = [how, status.summary].filter(Boolean).join(" · ");
-  return <LinkRow icon={<SourceMark id={id} />} title={name} label={[name, origin, summary, hint, l("查看详情", "View details")].filter(Boolean).join(l("，", ", "))}
-    detail={<>{summary}{hint && <span className="session-note muted">{hint}</span>}</>}
+  const label = [name, summary, hint, origin].filter(Boolean).join(l("，", " "));
+  return <LinkRow icon={<SourceMark id={id} />} title={name} label={label + l("，查看详情", ", View details")}
+    detail={<>{summary}{hint && <>{" "}<span className="session-note muted">{hint}</span></>}</>}
     attention={status.attention ? "detail" : undefined} value={origin && <small>{origin}</small>} open={() => open({ page: "source", id })}>
     <SourceSwitch id={id} run={run} busy={busy} />
   </LinkRow>;

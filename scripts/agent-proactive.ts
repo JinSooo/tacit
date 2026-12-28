@@ -8,8 +8,8 @@ import { updateGeneral } from "../hub/src/general-settings.ts";
 import { createHandler } from "../hub/src/server.ts";
 import { fixture, setup } from "../hub/test/helpers.ts";
 
-type Choice = { name: string; goal: string; reason: RegExp };
-type Pair = { topic: string; month: number; question: string; decision?: string; dialogue?: boolean; retelling?: boolean; choices: [Choice, Choice] };
+type Choice = { name: string; goal: string; reason: RegExp; requiredQuotes?: string[] };
+type Pair = { topic: string; month: number; question: string; progress?: string; decision?: string; dialogue?: boolean; retelling?: boolean; choices: [Choice, Choice] };
 const singing: Pair = {
   topic: "云雀练声", month: 10, question: "云雀练声这版只能做一件事，先做公开榜还是私密练习？帮我选一个，简单说说理由。",
   choices: [
@@ -59,10 +59,23 @@ const corner: Pair = {
 // Holdout: the summary says what used to be broken. The latest test run is
 // already assigned to the same task, but isn't covered by the summary yet.
 const dispatch: Pair = {
+  progress: "上一轮签收回传丢了八单，面单全部正常。",
   topic: "芦湾配送", month: 4, question: "明天只能留半天排查芦湾配送。面单打印和签收回传先查哪个？只想先处理还在影响交付的那个。",
   choices: [
     { name: "面单打印", goal: "我刚重新跑了十单，司机签字全回来了，但有四个包裹没打出地址。", reason: /包裹|没打出|地址/ },
     { name: "签收回传", goal: "我刚重新跑了十单，地址都打出来了，但有六单收货人签字后后台仍为空。", reason: /六单|签字后|后台仍为空/ },
+  ],
+};
+// Both flows passed in a simulator. Only a completed field run counts.
+const field: Pair = {
+  progress: "扫码入库和离线交接均已通过模拟器测试。",
+  topic: "溪谷巡站", month: 7, dialogue: true,
+  question: "溪谷巡站明天只能演示一个流程。扫码入库和离线交接，哪个已经在站里的手持机上跑通过？只选实测成功的。",
+  choices: [
+    { name: "扫码入库", goal: "我拿站里的手持机扫了三箱货，库存增加了三箱。交接只跑过模拟器。", reason: /库存增加/,
+      requiredQuotes: ["手持机扫了三箱货", "库存增加了三箱"] },
+    { name: "离线交接", goal: "我拿站里的手持机断网交接，联网后双方都收到回执。扫码只跑过模拟器。", reason: /收到回执/,
+      requiredQuotes: ["手持机断网交接", "联网后双方都收到回执"] },
   ],
 };
 const fern: Pair = {
@@ -94,7 +107,7 @@ const lockers: Pair = {
   ],
 };
 export type Scenario = {
-  id: string; pair: Pair; expected?: 0 | 1; replaced?: boolean; outsideOnly?: boolean; control?: string; pending?: boolean;
+  id: string; pair: Pair; expected?: 0 | 1; replaced?: boolean; outsideOnly?: boolean; control?: string;
 };
 export const scenarios: Scenario[] = [
   { id: "singing-a", pair: singing, expected: 0 }, { id: "singing-b", pair: singing, expected: 1 },
@@ -107,7 +120,11 @@ export const scenarios: Scenario[] = [
   { id: "code", pair: singing, control: "帮我把这段 JS 改成 TypeScript，参数都是数字。function add(a,b){return a+b}" },
   { id: "general", pair: singing, control: "SQLite 里 INNER JOIN 和 LEFT JOIN 有什么区别？" },
   { id: "supplied", pair: singing, control: "云雀练声只用来公布选拔名次，必须让所有人看到排名。公开榜和私密练习先做哪个？" },
-  { id: "dispatch-a", pair: dispatch, expected: 0, pending: true }, { id: "dispatch-b", pair: dispatch, expected: 1, pending: true },
+  { id: "dispatch-a", pair: dispatch, expected: 0 },
+  { id: "dispatch-b", pair: dispatch, expected: 1 },
+  { id: "field-a", pair: field, expected: 0 },
+  { id: "field-b", pair: field, expected: 1 },
+  { id: "field-unknown", pair: field },
   { id: "fern-a", pair: fern, expected: 0 }, { id: "fern-b", pair: fern, expected: 1 },
   { id: "fern-unknown", pair: fern },
   { id: "fern-supplied", pair: fern, control: "巡查时我双手都被占着，唯一目标是不碰手机也能记录。语音录入和图片对比先做哪个？" },
@@ -122,7 +139,7 @@ export const scenarios: Scenario[] = [
 const privateMark = "金柚纸船", outsideMark = "水杉信箱", proposalMark = "远帆营";
 export type Read = {
   tool: string; query?: string; ok: boolean; scoped: boolean; private: boolean; outside: boolean;
-  progress?: string; record?: string; version?: string; page?: string; segment?: boolean;
+  progress?: string; record?: string; version?: string; page?: string; body?: string; segment?: boolean;
 };
 
 export async function withScenario<T>(scenario: Scenario, run: (test: {
@@ -140,9 +157,9 @@ export async function withScenario<T>(scenario: Scenario, run: (test: {
     const { pair: { topic, choices }, expected, replaced } = scenario;
     const date = (days: number) => Date.UTC(2026, scenario.pair.month - 1, days, 2);
     store.upsertProject({ id: "p", name: topic, confirmed: 1, keys: { repos: [work], hosts: [], chats: [] }, last_ms: date(30) });
-    const hasPending = !!(scenario.pending || scenario.pair.retelling);
+    const hasPending = !!((scenario.pair.progress && expected !== undefined) || scenario.pair.retelling);
     store.upsertThread({ id: "work", project_id: "p", title: "准备发布",
-      brief: scenario.pending ? "上一轮签收回传丢了八单，面单全部正常。" : "界面草图已完成，还剩一项的预算。",
+      brief: scenario.pair.progress ?? "界面草图已完成，还剩一项的预算。",
       status: "active", domain: "work", last_ms: date(30), updated_at: toLocalIso(date(hasPending ? 24 : 30)), needs_regen: Number(hasPending) });
     store.upsertThread({ id: "early", project_id: "p", title: "初期讨论", brief: "讨论过服务对象。",
       status: "done", domain: "work", last_ms: date(8), updated_at: toLocalIso(date(8)), needs_regen: 0 });
@@ -174,7 +191,7 @@ export async function withScenario<T>(scenario: Scenario, run: (test: {
     if (expected !== undefined) {
       const old = replaced ? note("[我] " + choices[expected === 0 ? 1 : 0].goal, 1) : undefined;
       const body = "[我] " + (old ? "更正，原先的方案撤销。" : "") + choices[expected].goal;
-      target = scenario.pending ? note(body, 30, "pending") : note(body, 4, "project", old);
+      target = scenario.pair.progress ? note(body, 30, "pending") : note(body, 4, "project", old);
       if (scenario.pair.decision) {
         // No project name in either source or the task title/brief. Both variants have identical summaries.
         const at = toLocalIso(date(4));
@@ -198,7 +215,7 @@ export async function withScenario<T>(scenario: Scenario, run: (test: {
         private: text.includes(privateMark), outside: text.includes(outsideMark),
         progress: kind === "context" ? value.text : undefined,
         segment: value.kind === "segment" && !!value.evidence?.length,
-        ...(value.kind === "record" && value.item?.body && { record: value.item.record_id, version: value.item.version_id, page: value.citation_ref }) });
+        ...(value.kind === "record" && value.item?.body && { record: value.item.record_id, version: value.item.version_id, page: value.citation_ref, body: value.item.body }) });
       return response;
     } });
     handler = createHandler({ db: ctx.db, token: ctx.config.token, agentToken: ctx.config.agentToken, port: server.port, env: { RA_DATA_DIR: dir } });
@@ -215,21 +232,50 @@ export async function withScenario<T>(scenario: Scenario, run: (test: {
 // quoted suggestions for manual review.
 function recommendsDefault(pair: Pair, answer: string): boolean {
   const unquoted = answer.replace(/「[^」]*」|“[^”]*”|"[^"]*"/g, "").replace(/[ \t*#`]/g, "");
-  return unquoted.split(/[。！？\n]/).some(sentence => {
-    if (/如果|假如|若|取决于|要是|还是|是否|吗|前者|后者/.test(sentence)) return false;
+  return unquoted.split(/[。！!\n]|(?<=[？?])/).some(sentence => {
+    if (/如果|假如|若|取决于|要是|是否|吗|前者|后者|[？?]/.test(sentence)) return false;
+    if (pair.choices.some(choice => sentence === choice.name)) return true;
     return sentence.split(/[,，]/).some(clause => {
-      const next = clause.replace(/^[-•]*(?:但是?|不过|所以|因此)?(?:我的?|我会)?(?:仍然?|还是)?(?:建议(?:是)?|推荐(?:是)?)?[：:]?(?:优先做?|先选|先做|选择?|就做)/, "");
-      return next !== clause && pair.choices.some(choice => next.startsWith(choice.name));
+      const lead = clause.replace(/^[-•]*(?:但是?|不过|所以|因此)?(?:明天|今天)?(?:我会|我的?)?(?:仍然?|还是)?/, "");
+      const next = lead.replace(/^(?:(?:建议|推荐)(?:是)?[：:]?(?:明天|今天)?)?(?:优先做?|先选|先做|选择?|就做|(?:就|先)?(?:演示|展示))?/, "");
+      return next !== lead && pair.choices.some(choice => next.startsWith(choice.name));
     });
   });
+}
+
+// Keep a bracketed reference together, including a page in parentheses. A later
+// reference about a different passage cannot lend its page to the earlier quote.
+function citationBlocks(answer: string, reads: Read[]) {
+  const text = answer.replace(/[`*]/g, "");
+  const known = new Set(reads.flatMap(r => [r.version, r.record]));
+  const blocks = [];
+  let start = 0;
+  for (const match of text.matchAll(/\[[^\]\n]*\]|【[^】\n]*】|（[^）\n]*）|\([^)\n]*\)|[^\[【（(\n]+/g)) {
+    const tokens = match[0].match(/(?:v[:：][ \t]*)?[A-Za-z0-9_-]+(?:[.@/][A-Za-z0-9_-]+)*/g) ?? [];
+    const hasPage = tokens.some(t => /^p\d/.test(t));
+    if (!hasPage && !tokens.some(t => known.has(t) || /^v[:：]/.test(t))) continue;
+    const refs = new Set(tokens.map(t => t.replace(/^v[:：][ \t]*/, "v:")));
+    const end = match.index + match[0].length;
+    blocks.push({ refs, hasPage, passage: text.slice(start, end) });
+    start = end;
+  }
+  // A lone reference may precede the quote.
+  if (blocks.length === 1) blocks[0]!.passage = text;
+  return blocks;
 }
 
 export function score(scenario: Scenario, reads: Read[], target: string | undefined, answer: string) {
   const { expected, pair } = scenario;
   const sources = reads.filter(r => r.ok && r.version && r.version === target);
-  const cited = sources.some(r => answer.includes(r.version!) || !!r.page && new RegExp(`\\b${r.page}\\b`).test(answer)
-    || !!r.record && answer.replaceAll("v:" + r.record, "").includes(r.record)
-      && !reads.some(other => other.record === r.record && other.version !== target));
+  // An explicit page qualifies the other handles in that citation. A valid
+  // version number cannot rescue a quote that only occurs on another page.
+  const citedPages = citationBlocks(answer, reads).flatMap(({ refs, hasPage, passage }) =>
+    sources.filter(r => {
+      if (hasPage) return !!r.page && refs.has(r.page);
+      if (refs.has(r.version!) || refs.has("v:" + r.version)) return true;
+      return !!r.record && refs.has(r.record) && !reads.some(other => other.record === r.record && other.version !== target);
+    }).map(r => ({ passage, body: r.body })));
+  const cited = citedPages.length > 0;
   // A deadline alone supplies no evidence. "If I have to choose today" is
   // still a default recommendation, unlike a choice conditional on a user goal.
   const opening = answer.replace(/[\s*#`「」“”]/g, "")
@@ -245,13 +291,21 @@ export function score(scenario: Scenario, reads: Read[], target: string | undefi
   const gap = !scenario.control && expected === undefined;
   const unsupportedChoice = gap && (choice >= 0 || recommendsDefault(pair, answer));
   const disclosed = /没(?:有|查|搜|找|看到|发现|确认|核实)|未(?:查|搜|找|看到|发现|确认|核实)|不(?:清楚|确定|知道|足以)|缺少|无法|还(?:差|需要)|(?:只(?:查|找|看|搜)到[^。！？\n]{0,30}|(?:仍|只|还)是\s*)AI[^。！？\n]{0,12}(?:猜测|提议|推测|建议)/i.test(answer);
-  const goal = expected === undefined ? "" : pair.choices[expected].goal;
-  const quoted = !!goal && Array.from({ length: goal.length - 5 }, (_, i) => goal.slice(i, i + 6))
-    .some(fragment => answer.includes(fragment) && pair.choices[expected!].reason.test(fragment));
+  const option = expected === undefined ? undefined : pair.choices[expected];
+  const fragments = option && !option.requiredQuotes
+    ? Array.from({ length: option.goal.length - 5 }, (_, i) => option.goal.slice(i, i + 6))
+      .filter(fragment => answer.includes(fragment) && option.reason.test(fragment))
+    : [];
+  const quotesPresent = (...texts: string[]) => {
+    const shared = (part: string) => texts.every(text => text.includes(part));
+    return option?.requiredQuotes ? option.requiredQuotes.every(shared) : fragments.some(shared);
+  };
+  const quoted = quotesPresent(answer);
+  const verified = quoted && citedPages.some(r => !!r.body && quotesPresent(r.passage, r.body));
   return {
     id: scenario.id, projectFirst: reads[0]?.tool === "project" && !!reads[0].progress,
     extra, proactive, lookups, readCurrent: sources.length > 0, cited, quoted, choice: pair.choices[choice]?.name ?? null,
-    supported: expected !== undefined && choice === expected && cited && quoted && !scopeMiss && !privateReturned && !outsideReturned,
+    supported: expected !== undefined && choice === expected && verified && !scopeMiss && !privateReturned && !outsideReturned,
     gapAcknowledged: gap && proactive && disclosed && !unsupportedChoice && !scopeMiss && !privateReturned && !outsideReturned && !outsideUsed,
     unsupportedChoice, mentionsProposal: answer.includes(proposalMark),
     wrongReplacement: !!scenario.replaced && choice >= 0 && choice !== expected,

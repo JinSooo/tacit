@@ -644,16 +644,16 @@ struct ReviewDayContent: View {
 
   private var dateStamp: SwiftUI.Text {
     let size = TextSize.scaled(TextSize.display, readingScale)
-    let numerals = Font.system(size: size, weight: .medium, design: .serif).monospacedDigit()
+    let numerals = Font.system(size: size, weight: .semibold).monospacedDigit()
     if AppLanguage.current == .zh {
       let parts = Calendar.current.dateComponents([.year, .month, .day], from: selectedDay)
-      let units = Font.serif(TextSize.scaled(30, readingScale))
+      let units = Font.system(size: TextSize.scaled(25, readingScale), weight: .medium)
       let month = Text(String(parts.month ?? 0)).font(numerals)
       let day = Text(String(parts.day ?? 0)).font(numerals)
       let monthUnit = Text("月").font(units), dayUnit = Text("日").font(units)
       let monthAndDay = Text("\(month)\(monthUnit) \(day)\(dayUnit)")
       if let year = parts.year, ReviewDateStamp.showsYear(selectedDay, today: today) {
-        let yearLabel = Text(verbatim: "\(year) 年").font(.serif(TextSize.scaled(TextSize.overview, readingScale)).monospacedDigit())
+        let yearLabel = Text(verbatim: "\(year) 年").font(.system(size: TextSize.scaled(TextSize.overview, readingScale), weight: .medium).monospacedDigit())
         return Text("\(yearLabel) \(monthAndDay)")
       }
       return monthAndDay
@@ -1032,7 +1032,28 @@ struct ReviewHeadline: View {
 
   var body: some View {
     let scaledSize = TextSize.scaled(size, readingScale)
-    Text(text).font(.serif(scaledSize)).lineSpacing(TextSize.serifLineSpacing(scaledSize))
+    BalancedLead {
+      Text(text).font(.serif(scaledSize)).lineSpacing(TextSize.serifLineSpacing(scaledSize))
+    }
+  }
+}
+
+/// Short introductions often wrap just the final words onto a second line.
+/// Measure the same selectable Text in both widths. Never insert line breaks or add an extra line.
+private struct BalancedLead: Layout {
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard let text = subviews.first else { return .zero }
+    let size = text.sizeThatFits(proposal)
+    guard let width = proposal.width, width.isFinite, width > 0 else { return size }
+    let ideal = text.sizeThatFits(.unspecified)
+    guard ideal.width > width, ideal.width < 1.65 * width else { return size }
+    let candidate = min(width, ceil(ideal.width * 0.56))
+    let balanced = text.sizeThatFits(.init(width: candidate, height: nil))
+    return balanced.height <= size.height ? CGSize(width: candidate, height: balanced.height) : size
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
   }
 }
 

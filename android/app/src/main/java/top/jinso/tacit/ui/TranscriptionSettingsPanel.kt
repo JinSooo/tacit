@@ -328,7 +328,7 @@ internal fun CloudTranscriptionPreview() = TranscriptionPreview(
 @Composable
 private fun TranscriptionPreview(settings: TranscriptionSettings) {
     ProvideUiLocalization {
-        TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+        TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.ULTRAMARINE)) {
             Column(Modifier.fillMaxWidth().background(tacitColors.paper).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 TranscriptionForm(settings, onSave = {}, onTest = { CloudTranscriptionResult.Text("") }, notify = {})

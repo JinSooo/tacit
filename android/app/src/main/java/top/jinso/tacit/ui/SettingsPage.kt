@@ -21,8 +21,10 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -79,7 +81,7 @@ internal fun SettingsPage(
     refreshHealth: () -> Unit,
 ) {
     val strings = uiStrings()
-    var pages by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var pages by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     // The host keeps only the page on screen; the ones under it are remembered here.
     val stack = SettingsStack(pages).showing(selected)
     val activity = LocalActivity.current ?: return
@@ -120,11 +122,18 @@ internal fun SettingsPage(
         } else openSystemPage(activity, SystemPage.NOTIFICATIONS, notify)
     }
     fun move(next: SettingsStack) {
-        pages = ArrayList(next.pages)
+        pages = next.pages.toList()
         setRoute(next.current)
     }
     fun back() = move(stack.back())
-    val recording = rememberRecordingSettings(app, health, resumed, selected)
+    val version by app.vault.changes.collectAsState()
+    var modelRetry by remember { mutableIntStateOf(0) }
+    val summary by rememberLibraryRead(app, version, modelRetry) { app.vault.summaryModel() }
+    fun retrySummary() {
+        app.recentOperations.record(DiagnosticButton.RETRY)
+        modelRetry++
+    }
+    val recording = rememberRecordingSettings(app, health, resumed, selected, summary, ::retrySummary)
     val homeScroll = rememberScrollState()
     val calls = activity as? top.jinso.tacit.MainActivity
     LaunchedEffect(calls?.callTrialOpen, selected) {
@@ -133,8 +142,17 @@ internal fun SettingsPage(
             calls.callTrialOpen = false
         }
     }
-    val title = if (selected == Sources.AUDIO) strings.text(R.string.microphone) else
-        SettingsRoutes.title(selected, strings, mac?.takeUnless { it.removed }?.name) ?: strings.text(R.string.settings)
+    val title = when (selected) {
+        Sources.AUDIO -> strings.text(R.string.microphone)
+        SettingsRoutes.RETENTION -> {
+            val full = strings.text(R.string.audio_retention)
+            val style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold)
+            val available = with(LocalDensity.current) { (uiFormat().screenWidthDp.coerceAtMost(680) - 72).dp.roundToPx() }
+            if (rememberTextMeasurer().measure(full, style, softWrap = false).size.width > available)
+                strings.text(R.string.audio_retention_short) else full
+        }
+        else -> SettingsRoutes.title(selected, strings, mac?.takeUnless { it.removed }?.name) ?: strings.text(R.string.settings)
+    }
     BackHandler(LocalContentActive.current) { if (selected != null) back() else onClose() }
     val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     Box(Modifier.fillMaxSize().background(tacitColors.paper).imePadding(), contentAlignment = Alignment.TopCenter) {
@@ -163,12 +181,14 @@ internal fun SettingsPage(
                     when (shown.current) {
                         SettingsRoutes.MAC -> MacConnectionPage(app)
                         SettingsRoutes.SPEECH -> SpeechSettings(app, notify, resumed, offerUndo)
-                        SettingsRoutes.SUMMARY -> SummarySettings(app, notify)
+                        SettingsRoutes.SUMMARY -> SummarySettings(app, notify, summary, ::retrySummary)
                         SettingsRoutes.RETENTION -> AudioStorageSettings(app, notify)
                         SettingsRoutes.CLOUD_BACKUP -> PhoneCloudSettings(app, notify)
                         SettingsRoutes.PHONE_ARCHIVE -> PhoneArchiveSettings(app, notify)
                         SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
-                        SettingsRoutes.BACKGROUND -> BackgroundChecklist(health, { open(Sources.AUDIO) }, ::requestNotifications, notify)
+                        SettingsRoutes.BACKGROUND -> SettingsSection {
+                            BackgroundChecklist(health, { open(Sources.AUDIO) }, ::requestNotifications, notify)
+                        }
                         SettingsRoutes.RECENT_OPERATIONS -> RecentOperationsPage(app)
                         Sources.AUDIO -> {
                             val granted = health?.microphoneGranted
@@ -198,11 +218,13 @@ internal fun SettingsPage(
 internal data class RecordingSettingsStatus(
     val cloud: Boolean?, val modelsReady: Boolean?, val preparing: Boolean,
     val summaryModel: String?, val summaryProblem: String?, val backgroundProblems: Int,
+    val retrySummary: (() -> Unit)? = null,
 )
 
 @Composable
 private fun rememberRecordingSettings(
     app: TacitApp, health: CollectionHealth?, resumed: Int, route: String?,
+    summaryRead: Result<JSONObject?>?, retrySummary: () -> Unit,
 ): RecordingSettingsStatus {
     val audio = remember(app) { AudioController(app) }
     val preparing by remember(audio) {
@@ -215,15 +237,16 @@ private fun rememberRecordingSettings(
     val ready by produceState<Boolean?>(null, resumed, route, preparing) {
         if (route == null) value = withContext(Dispatchers.IO) { runCatching { audio.modelsReady() }.getOrNull() }
     }
-    val summary by produceState<JSONObject?>(null, app) {
-        app.vault.changes.collect { value = withContext(Dispatchers.IO) { app.vault.summaryModel() ?: JSONObject() } }
+    val summary = summaryRead?.getOrNull()
+    val model = when {
+        summaryRead?.isSuccess != true -> null
+        summary?.optBoolean("enabled") == true -> summary.optString("model").takeIf(String::isNotBlank)
+        else -> uiStrings().text(R.string.summary_off)
     }
-    val model = summary?.let {
-        if (it.optBoolean("enabled")) it.optString("model").takeIf(String::isNotBlank)
-        else uiStrings().text(R.string.summary_off)
-    }
-    return RecordingSettingsStatus(cloud, ready, preparing, model, visibleSummaryProblem(summary),
-        health?.let(::backgroundProblemCount) ?: 0)
+    val failed = summaryRead?.isFailure == true
+    val problem = if (failed) uiStrings().text(R.string.summary_settings_unavailable) else visibleSummaryProblem(summary)
+    return RecordingSettingsStatus(cloud, ready, preparing, model, problem,
+        health?.let(::backgroundProblemCount) ?: 0, retrySummary.takeIf { failed })
 }
 
 /** These rows keep their places as models download or a problem clears. */
@@ -237,15 +260,16 @@ internal fun RecordingSettingsRows(status: RecordingSettingsStatus, open: (Strin
         status.cloud == false -> strings.text(R.string.transcription_on_device)
         else -> null
     }
-    SettingsRow(strings.text(R.string.speech_transcription), value = transcription,
+    SettingsRow(strings.text(R.string.speech_transcription), icon = PhIcons.Subtitles, value = transcription,
         problem = status.modelsReady == false && !status.preparing, onClick = { open(SettingsRoutes.SPEECH) })
-    GroupDivider()
-    SettingsRow(strings.text(R.string.ai_summaries), status = status.summaryProblem,
+    GroupDivider(afterIcon = true)
+    SettingsRow(strings.text(R.string.ai_summaries), icon = PhIcons.Sparkle, status = status.summaryProblem,
         value = status.summaryModel.takeIf { status.summaryProblem == null },
-        problem = status.summaryProblem != null, onClick = { open(SettingsRoutes.SUMMARY) })
-    GroupDivider()
+        problem = status.summaryProblem != null, onClick = { open(SettingsRoutes.SUMMARY) },
+        trailing = status.retrySummary?.let { retry -> { TextAction(strings.text(R.string.retry), retry) } })
+    GroupDivider(afterIcon = true)
     val problems = status.backgroundProblems
-    SettingsRow(strings.text(R.string.background_operation),
+    SettingsRow(strings.text(R.string.background_operation), icon = PhIcons.Pulse,
         value = if (problems > 0) strings.quantity(R.plurals.setup_problem_count, problems, countLabel(problems)) else null,
         problem = problems > 0, onClick = { open(SettingsRoutes.BACKGROUND) })
 }
@@ -260,13 +284,11 @@ private fun SettingsHome(
     // Rows say something only when it is a choice the user made or needs their hand; "正常" is the default.
     val audio = remember(app) { AudioController(app) }
     // On is the default and stays on across reboots; this switch is the one place to turn it off besides the notification.
-    var on by remember { mutableStateOf(app.prefs.audioCaptureWanted || audio.state().recording) }
-    var stopWarning by remember { mutableStateOf(audio.stopWarning()) }
+    var capture by remember { mutableStateOf(audio.state()) }
+    val on = app.prefs.audioCaptureWanted || capture.recording || capture.starting
+    val stopWarning = capture.stopWarning?.takeUnless { capture.starting }
     LaunchedEffect(audio) {
-        audio.changes.collect {
-            on = app.prefs.audioCaptureWanted || audio.state().recording
-            stopWarning = audio.stopWarning()
-        }
+        audio.changes.collect { capture = audio.state() }
     }
     val retention by produceState<Int?>(null, audio) {
         audio.changes.collect {
@@ -279,22 +301,24 @@ private fun SettingsHome(
             }
         }
     }
-    val start = rememberRecordingStarter(app, audio, notify) { on = app.prefs.audioCaptureWanted || audio.state().recording }
+    val start = rememberRecordingStarter(app, audio, notify) { capture = audio.state() }
     GroupCard {
         // The whole row is the switch, so it is one large target and reads as one control.
-        SettingsRow(strings.text(R.string.recording),
-            status = stopWarning?.let { strings.text(it) } ?: strings.text(R.string.recording_consent).takeUnless { on },
+        SettingsRow(strings.text(R.string.recording), icon = PhIcons.Microphone, checked = on,
+            status = when {
+                stopWarning != null -> strings.text(stopWarning)
+                capture.starting -> strings.text(capture.message ?: R.string.recording_notification_starting)
+                !on -> strings.text(R.string.recording_consent)
+                else -> null
+            },
             problem = stopWarning != null, onClick = {
-            if (on) {
-                audio.stop()
-                on = false
-                app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
-            } else start()
-        }, trailing = {
-            Switch(on, null, Modifier.semantics { contentDescription = if (on) strings.text(R.string.recording_enabled) else strings.text(R.string.recording_disabled) },
-                colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper))
-        })
-        GroupDivider()
+                if (on) {
+                    audio.stop()
+                    capture = audio.state()
+                    app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
+                } else start()
+            }, trailing = { RecordingSwitch(on) })
+        GroupDivider(afterIcon = true)
         CallTrialSettings(notify)
         RecordingSettingsRows(recording, open)
     }
@@ -306,28 +330,45 @@ private fun SettingsHome(
             else -> mac.name
         }
         // The row keeps its name; the computer's name beside it already says it is connected.
-        SettingsRow(strings.text(R.string.connect_mac), value = macValue, problem = mac?.removed == true,
+        SettingsRow(strings.text(R.string.connect_mac), icon = PhIcons.Devices, value = macValue, problem = mac?.removed == true,
             onClick = { open(SettingsRoutes.MAC) })
     }
     GroupCard {
-        SettingsRow(strings.text(R.string.audio_retention), value = retention?.let(format::retentionLabel),
+        SettingsRow(strings.text(R.string.audio_retention), icon = PhIcons.Timer, value = retention?.let(format::retentionLabel),
             onClick = { open(SettingsRoutes.RETENTION) })
-        GroupDivider()
-        SettingsRow(strings.text(R.string.free_up_space), onClick = { open(SettingsRoutes.FREE_SPACE) })
-        GroupDivider()
-        SettingsRow(strings.text(R.string.cloud_backup), onClick = { open(SettingsRoutes.CLOUD_BACKUP) })
-        GroupDivider()
-        SettingsRow(strings.text(R.string.phone_archive), onClick = { open(SettingsRoutes.PHONE_ARCHIVE) })
-        GroupDivider()
+        GroupDivider(afterIcon = true)
+        SettingsRow(strings.text(R.string.free_up_space), icon = PhIcons.Broom, onClick = { open(SettingsRoutes.FREE_SPACE) })
+        GroupDivider(afterIcon = true)
+        SettingsRow(strings.text(R.string.cloud_backup), icon = PhIcons.CloudArrowUp, onClick = { open(SettingsRoutes.CLOUD_BACKUP) })
+        GroupDivider(afterIcon = true)
+        SettingsRow(strings.text(R.string.phone_archive), icon = PhIcons.Archive, onClick = { open(SettingsRoutes.PHONE_ARCHIVE) })
+        GroupDivider(afterIcon = true)
         RecentOperationsRow { open(SettingsRoutes.RECENT_OPERATIONS) }
     }
     GroupCard {
         AppearanceRow(app.prefs)
-        GroupDivider()
+        GroupDivider(afterIcon = true)
         SoftwareUpdate(app, resumed)
     }
     GroupCard {
         RecentRecordingDeletion(app, audio, connected = mac?.name != null && !mac.removed, notify)
+    }
+}
+
+/** Stretch just the track while the thumb is in transit. The row owns the hit target and checked state. */
+@Composable
+internal fun RecordingSwitch(checked: Boolean) {
+    val position by recordingCapsule(checked)
+    // Reset Material's own thumb animation on the same frame as the track.
+    key(if (feedbackEnabled) null else checked) {
+        Switch(
+            checked, onCheckedChange = null, modifier = Modifier.graphicsLayer {
+                val travel = 4f * position * (1f - position)
+                scaleX = 1f + .12f * travel
+                scaleY = 1f - .10f * travel
+            },
+            colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent, checkedThumbColor = tacitColors.paper),
+        )
     }
 }
 

@@ -66,6 +66,15 @@ internal class AudioDrainQueue {
 internal class AudioDrainRecovery(private val wakeAfter: (Long) -> Unit) {
     private val delays = longArrayOf(5_000, 15_000, 60_000)
     private var failures = 0
+    private var waiting = false
+
+    /** A retry already owns the next attempt. Finishing an unrelated cleanup
+     * must not consume it early or use up another delay while storage is offline. */
+    fun afterCleanup(resume: () -> Unit) {
+        if (!waiting) resume()
+    }
+
+    fun started() { waiting = false }
 
     fun failed(error: Throwable) {
         val cause = if (error is AudioProcessingUnavailable) error.cause else error
@@ -74,7 +83,8 @@ internal class AudioDrainRecovery(private val wakeAfter: (Long) -> Unit) {
         val delay = delays.getOrNull(failures) ?: return
         failures++
         wakeAfter(delay)
+        waiting = true
     }
 
-    fun succeeded() { failures = 0 }
+    fun succeeded() { failures = 0; waiting = false }
 }

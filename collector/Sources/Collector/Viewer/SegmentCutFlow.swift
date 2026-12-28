@@ -75,6 +75,7 @@ extension CutSnapshot {
   private let points: (first: CutPoint, last: CutPoint)
   private var scope: CutScope?
   private var watch: Task<Void, Never>?
+  private var closed = false
   private let locate: (HubAPI, HubBinding.Route, String) async throws -> CutScope
 
   init(api: HubAPI, binding: HubBinding.Route, rows: [ConversationTranscript.RawLine], first: CutPoint, last: CutPoint,
@@ -132,7 +133,7 @@ extension CutSnapshot {
       self.scope = scope
       let snapshot = try await preview(scope)
       host = CutHost(snapshot) { [weak self] action in self?.perform(action) }
-      watchReady()
+      watchStatus()
     } catch {
       failure = CutFailure(error).report()
     }
@@ -153,6 +154,7 @@ extension CutSnapshot {
   }
 
   func perform(_ action: CutHost.Action) {
+    watch?.cancel()
     // Strong: a cancel sent while the sheet closes must still reach the backend.
     Task { await self.run(action) }
   }
@@ -174,7 +176,8 @@ extension CutSnapshot {
         let data = try await api.segmentCut("commit", JSONEncoder().encode(commit), timeout: 30, expectedBinding: binding)
         let reply = try JSONDecoder().decode(CutStatusReply.self, from: data)
         receive(reply, on: host)
-        watchDelivery(reply.op)
+        if case .receipt = host.phase { watchDelivery(reply.op) }
+        else { host.timeout() }
       } catch let error as HubError where error.status != 0 && error.reason != .timedOut {
         host.reject(op: commit.request.op, error: error)
       } catch {
@@ -182,24 +185,26 @@ extension CutSnapshot {
         host.timeout()
       }
     case .status(let op):
-      if let reply = try? await status(op) {
+      guard host.snapshot?.commit.request.op == op else { return }
+      if host.phase == .confirming || host.phase == .preview {
+        watchStatus()
+      } else if host.phase == .cancelling, let reply = try? await status(op), reply.op == op {
         receive(reply, on: host)
-        if reply.state == "committed" { watchDelivery(op) }
-      } else {
-        try? await Task.sleep(for: .seconds(2))
-        host.timeout()
+        // The sheet has already dismissed. Only retry cancellation once, on a verified open preview.
+        if reply.state == "preview", let retry = try? await status(op, cancel: true) {
+          receive(retry, on: host)
+        }
       }
     case .cancel(let op):
       if let reply = try? await status(op, cancel: true) {
         receive(reply, on: host)
-      } else {
-        host.timeout()
       }
+      if host.phase == .cancelling { host.timeout() }
     case .reread:
       do {
         guard let scope else { throw HubError(status: 404) }
         host.reload(try await preview(scope))
-        watchReady()
+        watchStatus()
       } catch {
         self.host = nil
         failure = CutFailure(error).report()
@@ -207,38 +212,52 @@ extension CutSnapshot {
     }
   }
 
-  /// Recorders prepare in the background. Confirmation waits for `ready`.
-  private func watchReady() {
+  /// Before confirmation wait for preparation. After a lost commit reply, only a terminal
+  /// state resolves the operation: a status request can overtake the original commit.
+  private func watchStatus() {
+    guard !closed, let host, let op = host.snapshot?.commit.request.op else { return }
+    let phase = host.phase
+    guard phase == .confirming || (phase == .preview && host.snapshot?.ready == false) else { return }
     watch?.cancel()
     watch = Task { [weak self] in
-      for _ in 0..<300 {
-        guard let self, let host = self.host, host.phase == .preview, let snapshot = host.snapshot, !snapshot.ready else { return }
-        let op = snapshot.commit.request.op
-        if let reply = try? await self.status(op) {
-          receive(reply, on: host)
+      let deadline = ContinuousClock.now + .seconds(300)
+      while !Task.isCancelled, host.phase == phase, host.snapshot?.commit.request.op == op {
+        if let reply = try? await self?.status(op), !Task.isCancelled {
+          self?.receive(reply, on: host)
+          if case .receipt = host.phase { self?.watchDelivery(op); return }
+          if host.phase != phase || (phase == .preview && host.snapshot?.ready == true) { return }
         }
-        try? await Task.sleep(for: .seconds(1))
+        guard !Task.isCancelled else { return }
+        // A full preview lifetime without a decision is unknown, never evidence of expiry.
+        if ContinuousClock.now >= deadline {
+          if phase == .confirming { host.reject(op: op, error: HubError(networkCode: .timedOut)) }
+          else { host.preparationTimedOut(op: op) }
+          return
+        }
+        try? await Task.sleep(for: .seconds(phase == .confirming ? 2 : 1))
       }
     }
   }
 
   /// Each device's state after the receipt, until every one is cleaned or the window closes.
   private func watchDelivery(_ op: String) {
+    guard !closed else { return }
     watch?.cancel()
     watch = Task { [weak self] in
       for _ in 0..<120 {
         try? await Task.sleep(for: .seconds(2))
-        guard let self, let host = self.host, case .receipt(let items) = host.phase,
+        guard !Task.isCancelled, let self, let host = self.host, case .receipt(let items) = host.phase,
               items.contains(where: { $0.phase != "cleaned" }) else { return }
-        guard let reply = try? await self.status(op) else { continue }
+        guard let reply = try? await self.status(op), !Task.isCancelled else { continue }
         receive(reply, on: host)
       }
     }
   }
 
   func close() {
+    closed = true
     watch?.cancel()
-    if let host, host.phase == .preview { host.cancel() }
+    host?.cancel()
   }
 }
 

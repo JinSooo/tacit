@@ -1,18 +1,36 @@
 <section class="chapter devices" id="devices" aria-labelledby="devices-title">
   <header>
-    <h2 id="devices-title">手机和电脑，共用一条时间线</h2>
-    <p id="connected-devices">Mac 和 Android 都能单独用。配对后，手机把转写文字同步到电脑，原始录音留在手机上。</p>
-    <a class="link" href="docs/android-and-sync/#配对手机">连接 Mac 和 Android</a>
+    <h2 id="devices-title">手机录，电脑接着看</h2>
+    <p id="connected-devices">Mac、Windows 和 Android 都能单独使用。把手机和电脑配对，转写文字会同步到电脑，原声留在手机。</p>
+    <a class="link" href="docs/android-and-sync/#配对手机">连接 Android 手机和电脑</a>
   </header>
-  <div class="screens">
-    <div id="only-mac">
-      <picture>
-        <source media="not all" data-dark-screenshot srcset="assets/film/mac-timeline-expanded-zh-dark.png">
-        <img src="assets/film/mac-timeline-expanded-zh-light.png" loading="lazy" width="2400" height="1640" alt="Mac 时间线，展开手机录音查看实时字幕访谈">
-      </picture>
-      <h3>Mac</h3>
-      <p>在电脑上翻看一天的记录，搜原话，查项目进展。</p>
-      <a class="link" href="docs/trial-guide/">在 Mac 上开始</a>
+  <div class="screen-bar">
+    <div class="screen-choice" hidden role="tablist" aria-label="电脑界面">
+      <button type="button" role="tab" id="view-mac" aria-controls="only-mac">Mac</button>
+      <button type="button" role="tab" id="view-windows" aria-controls="only-windows">Windows</button>
+    </div>
+    <p class="version-note">点开查看原图</p>
+  </div>
+  <div class="screens" data-zoom="放大" data-close="关闭" data-pixels="原始尺寸" data-fit="适合窗口">
+    <div class="computers">
+      <div id="only-mac">
+        <picture>
+          <source media="not all" data-dark-screenshot srcset="assets/film/mac-timeline-expanded-zh-dark.png">
+          <img src="assets/film/mac-timeline-expanded-zh-light.png" loading="lazy" width="2400" height="1640" alt="Mac 时间线，展开手机录音查看实时字幕访谈">
+        </picture>
+        <h3>Mac</h3>
+        <p>在电脑上翻看一天的记录，搜原话，查项目进展。</p>
+        <a class="link" href="docs/trial-guide/">在 Mac 上开始</a>
+      </div>
+      <div id="only-windows">
+        <picture>
+          <source media="not all" data-dark-screenshot srcset="assets/film/windows-voice-zh-dark.png">
+          <img src="assets/film/windows-voice-zh-light.png" loading="lazy" width="2400" height="1640" alt="Windows 对话详情，按说话人和时间展开同一场字幕访谈">
+        </picture>
+        <h3>Windows</h3>
+        <p>按说话人读对话，切回原文核对用词。</p>
+        <a class="link" href="docs/windows/">在 Windows 上开始</a>
+      </div>
     </div>
     <div id="only-android">
       <picture>
@@ -20,7 +38,7 @@
         <img src="assets/film/android-interview-zh-light.png" loading="lazy" width="1080" height="2400" alt="Android 手机上关于实时字幕的访谈转写">
       </picture>
       <h3>Android</h3>
-      <p>手机自己就能录音、转写和搜索，不用连电脑。</p>
+      <p>在手机上录音、转写和搜索，点一句就能从那里回听。</p>
       <a class="link" href="docs/android-and-sync/#手机单独使用">在 Android 上开始</a>
     </div>
   </div>

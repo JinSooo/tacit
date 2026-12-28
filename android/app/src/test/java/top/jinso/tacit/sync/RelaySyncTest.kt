@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.sharedGrant
 import top.jinso.tacit.data.CaptureState
 import top.jinso.tacit.data.ConversationPointSource
@@ -212,6 +213,56 @@ class RelaySyncTest {
         assertEquals(before, saved)
         assertTrue(journal.deliveries().isEmpty())
         assertTrue(fake.down.isEmpty())
+    }
+
+    @Test fun anOldOutstandingMailboxReadCannotCountAsANewCleanupPoll() = runBlocking {
+        val request = protocol.request("audio.sync", ExplicitCleanup.request())
+        // A 0.32 request is still in flight at upgrade. It has no receipt-pinning marker.
+        val entry = JSONObject().put("box", config.down).put("op", "audio.sync")
+            .put("ids", JSONArray()).put("at", now)
+        val old = journal(JSONObject(saved).put("relayJournal", JSONObject().put(request.nonce, entry)))
+        val response = JSONObject().put("purge_before", Instant.ofEpochMilli(now).toString())
+            .put("delete_conversations", JSONArray())
+        fake.down[request.nonce] = seal(request.nonce, JSONObject().put("status", 200).put("body", response))
+        val seen = mutableListOf<Boolean>()
+        val exchange = RelayExchange(protocol, old, fake.client(), { delivery, _ ->
+            seen.add(delivery.legacyAudioPoll)
+        })
+        exchange.drain()
+        assertEquals(listOf(true), seen)
+        assertEquals(response.getString("purge_before"), journal().reply(request.nonce)!!
+            .getJSONObject("body").getString("purge_before"))
+    }
+
+    @Test fun theFirstAuthenticatedPurgeIsPinnedBeforeSavingItsReplyOrDeletingMail() = runBlocking {
+        val first = now
+        val requested = java.time.Instant.ofEpochMilli(first + 30_000).toString()
+        val response = JSONObject().put("purge_before", requested).put("delete_conversations", JSONArray())
+        fake.onPut = { nonce, _ ->
+            fake.down[nonce] = seal(nonce, JSONObject().put("status", 200).put("body", response))
+        }
+        val pins = mutableMapOf<String, Long>()
+        val failing = RelayMailbox(config, http = { method, url, token, body, budget, wait ->
+            if (method == "DELETE") throw java.io.IOException("lost mailbox delete")
+            fake.http(method, url, token, body, budget, wait)
+        })
+        fun receive(delivery: RelayJournal.Delivery, body: JSONObject) {
+            assertEquals("audio.sync", delivery.op)
+            assertFalse(delivery.legacyAudioPoll)
+            val cutoff = checkNotNull(ExplicitCleanup.parse(body).purgeBefore)
+            if (pins.isEmpty()) assertFalse(saved.contains("purge_before"))
+            pins.putIfAbsent(cutoff, now)
+        }
+        val exchange = RelayExchange(protocol, journal(), failing, ::receive)
+        assertTrue(runCatching { exchange.send("audio.sync", ExplicitCleanup.request()) }.isFailure)
+        assertTrue(saved.contains("purge_before"))
+        assertEquals(first, pins[requested])
+        now += 20_000
+        val recovered = RelayExchange(protocol, journal(), fake.client(), ::receive)
+        recovered.drain()
+        assertTrue(fake.down.isEmpty())
+        assertEquals(requested, recovered.send("audio.sync", ExplicitCleanup.request()).getString("purge_before"))
+        assertEquals(first, pins[requested])
     }
 
     @Test fun mailboxSummaryVocabularyGoesToTheCacheWithoutEnteringReplayStorage() = runBlocking {
@@ -689,6 +740,65 @@ class RelaySyncTest {
         journal().withdrawSegmentVersions(setOf("fixture-record"))
         confirm("fixture-b")
         assertEquals(listOf("fixture-a", "fixture-b"), confirmed)
+    }
+
+    @Test fun anInterruptedMailboxReadReplaysTheUnacknowledgedAudioPageBeforeConfirmingLaterEdits() = runBlocking {
+        val scan = RecordingReadAhead()
+        val reads = mutableListOf<Int>()
+        val acks = mutableListOf<Int>()
+        val changes = mutableListOf<String>()
+        var ready = false
+        val failure = IOException("fixture: interrupted second page")
+        fake.onPut = { nonce, wire ->
+            val request = openRequest(wire)
+            val cursor = request.getJSONObject("body").getInt("cursor")
+            val result = when (val op = request.getString("op").removePrefix("phone/1/")) {
+                "sync" -> {
+                    reads += cursor
+                    if (reads.size == 2) throw failure
+                    val row = when (cursor) {
+                        0 -> JSONObject().put("kind", "delete").put("id", "waiting")
+                        1 -> JSONObject().put("kind", "correction")
+                            .put("record", JSONObject().put("id", "revision").put("corrects", "independent"))
+                        else -> error("Unexpected cursor")
+                    }
+                    JSONObject().put("cursor", cursor + 1).put("more", cursor == 0)
+                        .put("changes", JSONArray().put(row.put("seq", cursor + 1)))
+                }
+                "sync.ack" -> JSONObject().put("ok", true).also { acks += cursor }
+                else -> error(op)
+            }
+            fake.down[nonce] = seal(nonce, JSONObject().put("status", 200).put("body", result))
+        }
+        suspend fun round() {
+            val disk = journal()
+            val relay = RelayExchange(protocol, disk, fake.client(), { delivery, reply ->
+                assertEquals("sync", delivery.op)
+                assertEquals(reply.getLong("cursor"), checkNotNull(delivery.cursor) + 1)
+            })
+            pullRecordingChanges({ op, body -> relay.send(op, body) }, defer = { false }, withdraw = {},
+                deferredAudio = { if (ready) emptySet() else setOf("waiting") }, readAhead = scan) { page ->
+                for (change in page) changes += when (change) {
+                    is RecordChange.Delete -> change.id
+                    is RecordChange.Correction -> change.record.getString("id")
+                    else -> error("Unexpected change")
+                }
+            }
+            disk.finishRound()
+        }
+        assertSame(failure, runCatching { round() }.exceptionOrNull())
+        assertEquals(setOf("waiting"), scan.held)
+        assertTrue(changes.isEmpty())
+        round()
+        assertEquals(listOf(0, 1, 1), reads)
+        assertEquals(listOf("revision"), changes)
+        assertTrue(acks.isEmpty())
+        ready = true
+        round()
+        assertEquals(listOf("revision", "waiting", "revision"), changes)
+        assertEquals(listOf(1, 2), acks)
+        assertTrue(scan.held.isEmpty())
+        assertTrue(journal().deliveries().isEmpty())
     }
 
     @Test fun aCursorReceiptCannotConfirmAnAdditionalChangeKindAfterUpgrade() = runBlocking {

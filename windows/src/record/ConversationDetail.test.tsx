@@ -2,6 +2,7 @@ import { expectCompositionBlocksSubmit } from "../ui/composition.testing";
 import { act } from "react";
 import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { byText, click, deferred, installDom, removeDom, render, settle } from "../testing";
+import { formatTime } from "../i18n";
 import type { ConversationDetail as Detail, HistoryRecord } from "../backendTypes";
 
 let reply: Detail | null | "error" = null;
@@ -365,7 +366,13 @@ test("without the sound on this computer a paragraph only shows its time", async
   playable = false;
   const view = await open();
   try {
-    expect(view.container.querySelector(".turn time")?.textContent).toMatch(/^\d\d:\d\d:11$/);
+    const time = view.container.querySelector(".turn time");
+    const at = reply.turns[0]!.at;
+    // The heading follows the reader’s regional clock. The speaker line adds
+    // seconds without switching a 12-hour afternoon back to 24-hour notation.
+    expect(time?.getAttribute("datetime")).toBe(at);
+    expect(time?.textContent?.replace(":11", "")).toBe(formatTime(at, "en"));
+    expect(time?.textContent).toContain(":11");
     expect(view.container.querySelector(".conversation-time")).toBeNull();
   } finally {
     playable = true;

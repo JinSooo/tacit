@@ -33,20 +33,46 @@ const MIRROR_FEED_TIMEOUT: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_BYTES: usize = 256 * 1024;
 
-/// Where `latest.json` and `windows-update.json` come from.
+#[cfg(any(test, feature = "test-update-base"))]
+fn fixture_base(raw: &str) -> Option<String> {
+    let url = Url::parse(raw.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost"))
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some()
+    {
+        return None;
+    }
+    Some(url.as_str().trim_end_matches('/').to_owned())
+}
+
+#[cfg(any(test, feature = "test-update-base"))]
+fn fixture_asset(base: &str, version: &str, asset: &Url) -> bool {
+    fixture_base(base).is_some()
+        && semver::Version::parse(version).is_ok()
+        && asset.as_str() == format!("{base}/Tacit-{version}-e2e-setup.exe")
+}
+
+/// Test builds have a different app name and a private profile. Never let an
+/// absent or malformed fixture feed install the public app into that profile.
 pub fn update_base() -> String {
     #[cfg(feature = "test-update-base")]
-    if let Ok(value) = std::env::var("TACIT_UPDATE_BASE") {
-        let trimmed = value.trim().trim_end_matches('/');
-        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            return trimmed.to_string();
-        }
-    }
+    return std::env::var("TACIT_UPDATE_BASE").ok().and_then(|s| fixture_base(&s)).unwrap_or_default();
+    #[cfg(not(feature = "test-update-base"))]
     UPDATE_BASE.to_string()
 }
 
 fn test_base_active() -> bool {
-    cfg!(feature = "test-update-base") && update_base() != UPDATE_BASE
+    cfg!(feature = "test-update-base")
+}
+
+fn update_client(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    let builder = builder.user_agent("Tacit").connect_timeout(CONNECT_TIMEOUT);
+    if test_base_active() {
+        builder.no_proxy().redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder.https_only(true)
+    }
 }
 
 #[derive(Deserialize)]
@@ -170,11 +196,7 @@ impl UpdateState {
 
 fn client() -> Result<Client, reqwest::Error> {
     // No cookie store, no default headers beyond the fixed User-Agent.
-    Client::builder()
-        .user_agent("Tacit")
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(Duration::from_secs(15))
-        .build()
+    update_client(Client::builder()).timeout(Duration::from_secs(15)).build()
 }
 
 async fn read_latest(request: RequestBuilder) -> Result<Vec<u8>, String> {
@@ -265,6 +287,7 @@ async fn check_and_record(state: &UpdateState) -> Result<Option<String>, String>
 }
 
 pub(crate) fn updater_configured(app: &AppHandle) -> bool {
+    if update_base().is_empty() { return false; }
     app.config()
         .plugins
         .0
@@ -274,34 +297,11 @@ pub(crate) fn updater_configured(app: &AppHandle) -> bool {
         .is_some_and(|key| !key.trim().is_empty())
 }
 
-/// The installer keeps a replaced runtime as `runtime.old-…` while an AI tool still runs from it (windows/hooks.nsh).
-/// Remove it once nothing does: `bun.exe` is the one file a running tool keeps Windows from deleting.
-fn remove_old_runtimes(runtime: &Path) {
-    let Some(install) = runtime.parent() else { return };
-    for entry in std::fs::read_dir(install).into_iter().flatten().flatten() {
-        let dir = entry.path();
-        let replaced = entry.file_name().to_str().is_some_and(|name| {
-            name.strip_prefix("runtime.old-")
-                .is_some_and(|tick| !tick.is_empty() && tick.bytes().all(|c| c.is_ascii_digit() || c == b'-'))
-        });
-        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if !replaced || !is_dir {
-            continue;
-        }
-        match std::fs::remove_file(dir.join("bun.exe")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
-            _ => drop(std::fs::remove_dir_all(&dir)),
-        }
-    }
-}
-
 /// Background loop: first look a minute after start (so the hub gets the network first), then hourly
 /// check whether a day has passed since the last successful read.
-pub fn start(app: &AppHandle, data_dir: &Path, runtime_dir: &Path) {
+pub fn start(app: &AppHandle, data_dir: &Path) {
     let state = Arc::new(UpdateState::load(data_dir));
     app.manage(Arc::clone(&state));
-    let runtime = runtime_dir.to_path_buf();
-    std::thread::spawn(move || remove_old_runtimes(&runtime));
     if !updater_configured(app) {
         return;
     }
@@ -407,7 +407,7 @@ async fn install(app: &AppHandle, state: &UpdateState) -> Result<(), String> {
         code.to_string()
     };
     let base = update_base();
-    let https_only = !test_base_active();
+    if base.is_empty() { return Err("update_unavailable".into()); }
     let manifest = format!("{base}{MANIFEST_PATH}")
         .parse()
         .map_err(|e| fail("update_failed")(&e))?;
@@ -416,8 +416,12 @@ async fn install(app: &AppHandle, state: &UpdateState) -> Result<(), String> {
         .endpoints(vec![manifest])
         .map_err(|e| fail("update_failed")(&e))?
         .timeout(INSTALL_TIMEOUT)
-        .configure_client(move |builder| {
-            builder.user_agent("Tacit").connect_timeout(CONNECT_TIMEOUT).https_only(https_only)
+        .configure_client(|builder| {
+            let builder = builder.user_agent("Tacit").connect_timeout(CONNECT_TIMEOUT);
+            #[cfg(feature = "test-update-base")]
+            return builder.no_proxy().redirect(updater_http::redirect::Policy::none());
+            #[cfg(not(feature = "test-update-base"))]
+            builder.https_only(true)
         })
         .build()
         .map_err(|e| fail("update_failed")(&e))?;
@@ -426,14 +430,18 @@ async fn install(app: &AppHandle, state: &UpdateState) -> Result<(), String> {
         .await
         .map_err(|e| fail("update_failed")(&e))?
         .ok_or("no_update")?;
+    #[cfg(feature = "test-update-base")]
+    if !fixture_asset(&base, &update.version, &update.download_url) {
+        return Err("update_failed".into());
+    }
     let mut sources = vec![update.download_url.clone()];
-    // Same settings as the updater's own client, including the system proxy some users need for GitHub.
-    if let Ok(client) = Client::builder().user_agent("Tacit")
-        .connect_timeout(CONNECT_TIMEOUT).timeout(INSTALL_TIMEOUT).https_only(https_only).build()
-    {
+    // Only a public build may use the release mirrors.
+    if let Ok(client) = update_client(Client::builder()).timeout(INSTALL_TIMEOUT).build() {
         let request = client.get(format!("{base}{LATEST_PATH}")).timeout(MIRROR_FEED_TIMEOUT);
         if let Ok(body) = read_latest(request).await {
-            sources = update_sources(update.download_url.clone(), &update.version, &body);
+            if !test_base_active() {
+                sources = update_sources(update.download_url.clone(), &update.version, &body);
+            }
         }
         if sources.len() > 1 {
             let samples = futures_util::future::join_all(sources.into_iter().map(|url| sample_source(&client, url))).await;
@@ -449,7 +457,7 @@ async fn install(app: &AppHandle, state: &UpdateState) -> Result<(), String> {
             candidate.download(|_, _| {}, || {}).await.map_err(|e| report(&e)).ok()
         }
     }).await.ok_or("update_failed")?;
-    // Close the background service and its database before the installer force-stops what is left.
+    // Flush recordings and close the database before the installer starts.
     if !crate::stop_services(app).await {
         return Err("update_in_progress".into());
     }
@@ -470,25 +478,6 @@ mod tests {
         "mac": { "version": "9.9.9", "url": "x" },
         "windows": { "version": "0.2.0", "url": "https://github.com/JinSooo/tacit/releases/tag/windows-v0.2.0" }
     }"#;
-
-    #[test]
-    fn replaced_runtimes_are_removed_once_nothing_runs_from_them() {
-        let dir = tempdir().unwrap();
-        let make = |name: &str| {
-            let path = dir.path().join(name);
-            std::fs::create_dir_all(path.join("hub")).unwrap();
-            std::fs::write(path.join("bun.exe"), "synthetic").unwrap();
-            path
-        };
-        let (current, unused, busy, other) = (make("runtime"), make("runtime.old-1200"), make("runtime.old--77"), make("runtime.old-notes"));
-        // A folder in the place of bun.exe cannot be removed as a file, like a program that is running.
-        std::fs::remove_file(busy.join("bun.exe")).unwrap();
-        std::fs::create_dir(busy.join("bun.exe")).unwrap();
-        remove_old_runtimes(&current);
-        assert!(current.join("bun.exe").is_file() && other.join("bun.exe").is_file());
-        assert!(!unused.exists());
-        assert!(busy.join("hub").is_dir());
-    }
 
     #[test]
     fn newer_windows_version_reads_only_the_windows_entry() {
@@ -551,6 +540,22 @@ mod tests {
         }).await;
         assert!(bytes.is_none());
         assert_eq!(attempted, sources);
+    }
+
+    #[test]
+    fn test_feeds_and_downloads_must_stay_on_the_same_local_fixture() {
+        let base = fixture_base(" http://127.0.0.1:9432/releases/ ").unwrap();
+        assert_eq!(base, "http://127.0.0.1:9432/releases");
+        for unknown in ["", UPDATE_BASE, "http://localhost.invalid", "http://127.0.0.1@remote.invalid",
+                        "http://other@localhost", "file:///tmp", "http://127.0.0.1/?override"] {
+            assert_eq!(fixture_base(unknown), None);
+        }
+        let url = format!("{base}/Tacit-1.0.0-e2e-setup.exe");
+        assert!(fixture_asset(&base, "1.0.0", &url.parse().unwrap()));
+        for other in [url.replace("9432", "9431"), url.replace("-e2e", ""), url.replace("1.0.0", "2.0.0"),
+                      url.replace("127.0.0.1", "example.org")] {
+            assert!(!fixture_asset(&base, "1.0.0", &other.parse().unwrap()));
+        }
     }
 
     #[cfg(not(feature = "test-update-base"))]

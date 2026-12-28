@@ -206,6 +206,7 @@ const ftsProbeSize = 1024;
 const orderedProbeSize = 512;
 const orderedProbeLimit = 8192;
 const hanScanLimit = 32_768;
+const hanProbeBlock = 256;
 const hanBigramRanges = [[0x3400, 0xa000], [0xf900, 0xfb00]] as const;
 
 function ftsPostings(hub: HubDB) {
@@ -228,23 +229,36 @@ function singleHanPostings(hub: HubDB, han: string): number[] | undefined {
     const candidates = new Set(postings.all(ftsQuote(han) + "*", ftsProbeSize + 1));
     if (candidates.size > ftsProbeSize) return;
 
-    // Only pairs ending with this character remain. Use bounded exact OR
-    // queries: vocabulary range seeks may read a frequent term's entire
-    // posting list. unicode61 does not fold these ranges and a symbol or
-    // unassigned neighbor can only split the pair.
+    // Only pairs ending with this character remain. Skip absent initials
+    // using the first occurrence in the live index, not a count of all
+    // occurrences. The temp vocabulary stores no terms or search results.
+    hub.db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.record_search_terms USING fts5vocab(main,records_fts,'instance')");
+    const nextTerm = hub.db.prepare<[string, string], string>(
+      "SELECT term FROM temp.record_search_terms WHERE term>=? AND term<? ORDER BY term LIMIT 1",
+    ).pluck();
     for (const [start, end] of hanBigramRanges) {
-      for (let base = start; base < end; base += 256) {
+      for (let base: number = start; base < end;) {
+        const next = nextTerm.get(String.fromCodePoint(base) + han, String.fromCodePoint(end));
+        if (!next) break;
+        // unicode61 does not fold these ranges. A non-token neighbor can
+        // only split the pair, already covered by the prefix probe above.
+        const first = next.charCodeAt(0);
+        // After a whole missing block, try just this initial. In dense
+        // ranges keep batching exact matches instead of seeking per letter.
+        const stop = Math.min(end, first + (first - base >= hanProbeBlock ? 1 : hanProbeBlock));
         const terms: string[] = [];
-        for (let code = base; code < Math.min(base + 256, end); code++) {
+        for (let code = first; code < stop; code++) {
           terms.push(ftsQuote(String.fromCodePoint(code) + han));
         }
         for (const rowid of postings.all(terms.join(" OR "), ftsProbeSize + 1)) candidates.add(rowid);
         if (candidates.size > ftsProbeSize) return;
+        base = stop;
       }
     }
     return [...candidates];
   } catch (error) {
-    if ((error as { code?: string }).code === "SQLITE_ERROR") return;
+    const code = (error as { code?: string }).code;
+    if (code === "SQLITE_ERROR" || code === "SQLITE_READONLY") return;
     throw error;
   }
 }

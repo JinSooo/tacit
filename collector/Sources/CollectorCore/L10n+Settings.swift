@@ -65,16 +65,16 @@ public extension L10n {
     public static var runLog: String { L10n.text(zh: "运行记录", en: "Run log") }
     public static var open: String { L10n.text(zh: "打开", en: "Open") }
     public static var missingSources: String { L10n.text(zh: "安装不完整，AI 会话和浏览器等数据源暂时不能运行。重新安装 Tacit 就能修好。", en: "Reinstall Tacit to restore sources such as AI sessions and browser history.") }
-    public static var syncAllNote: String { L10n.text(zh: "读一次所有开着的数据源，已有的不会重复，然后整理一轮。", en: "Reads every enabled source once, skips what’s already saved, then summarizes.") }
+    public static var syncAllNote: String { L10n.text(zh: "跳过已有记录，读完后整理一次。", en: "Skips saved records, then runs one round of summaries.") }
     public static var importRecords: String { L10n.text(zh: "导入", en: "Import") }
-    public static var reimportNote: String { L10n.text(zh: "重新读一遍 7 天内的 AI 会话和浏览器，只补上漏掉的，按平常的节奏整理。", en: "Rereads the past 7 days of AI sessions and browser history and adds only what’s missing. Summarized on the usual schedule.") }
-    public static var importAllNote: String { L10n.text(zh: "导入能读到的全部 AI 会话和浏览器历史，可能要几分钟。已有的不会重复，也不会自动整理。", en: "Imports all available AI sessions and browser history, which can take a few minutes. Skips what’s already saved and doesn’t summarize.") }
+    public static var reimportNote: String { L10n.text(zh: "只补漏掉的 AI 会话和浏览记录，按原计划整理。", en: "Adds missing AI sessions and browser history. Summaries follow your usual schedule.") }
+    public static var importAllNote: String { L10n.text(zh: "读取所有可用的 AI 会话和浏览历史，跳过已有记录。可能要几分钟，不会自动整理。", en: "Adds all available AI sessions and browser history without duplicates or summaries. May take a few minutes.") }
     public static var summarize: String { L10n.text(zh: "整理", en: "Summarize") }
     public static var dateRange: String { L10n.text(zh: "日期范围", en: "Date range") }
     public static var from: String { L10n.text(zh: "从", en: "From") }
     public static var to: String { L10n.text(zh: "至", en: "to") }
     public static var backfillDirectNotice: String { L10n.text(zh: "整理远端后台的历史记录需要直连。", en: "Connect directly to the remote background service to summarize earlier history.") }
-    public static var backfillNote: String { L10n.text(zh: "把所选日期里还没整理过的记录交给 AI 模型整理。", en: "Sends unsummarized records from the selected dates to your AI model.") }
+    public static var backfillNote: String { L10n.text(zh: "只把这段时间里未整理的记录发给 AI 模型。", en: "Sends unsummarized records from the selected dates to your AI model.") }
     public static var catchUp: String { L10n.text(zh: "补录与整理历史", en: "Import and summarize history") }
     public static var loading: String { L10n.text(zh: "正在读取…", en: "Loading…") }
     public static var copied: String { L10n.text(zh: "已复制", en: "Copied") }
@@ -227,7 +227,7 @@ public extension L10n {
     public static var afterActivity: String { L10n.text(zh: "每段结束后", en: "After each activity") }
     public static var hourly: String { L10n.text(zh: "每小时", en: "Hourly") }
     public static var nightly: String { L10n.text(zh: "只在晚上", en: "Only at night") }
-    public static var timelinePolishNote: String { L10n.text(zh: "越晚整理用量越少，草稿始终实时出现。", en: "Summarizing later uses fewer tokens, and drafts still appear as you go.") }
+    public static var timelinePolishNote: String { L10n.text(zh: "晚些整理更省用量。草稿仍会实时显示。", en: "Later summaries use fewer tokens. Drafts still appear right away.") }
     public static var dailyUsageLimit: String { L10n.text(zh: "每天用量上限", en: "Daily token limit") }
     public static var unlimited: String { L10n.text(zh: "不限", en: "Unlimited") }
     public static var custom: String { L10n.text(zh: "自定义", en: "Custom") }
@@ -396,11 +396,16 @@ public extension L10n {
     public static var devices: String { L10n.text(zh: "设备", en: "Devices") }
     public static var thisDevice: String { L10n.text(zh: "本机", en: "This device") }
     public static var devicePermissions: String { L10n.text(zh: "设备权限", en: "Device permissions") }
-    public static var devicesNote: String {
-      L10n.text(
-        zh: "采集：只上传本机记录，看不到时间线。\n查看：这是手机的默认权限，可上传记录、查看时间线和非私密原文。\n管理：Mac 和 Windows 可查看私密原文、管理设备和后台设置。",
-        en: "Collect: Upload records from this device only, with no timeline access.\nView: The default for phones allows uploads and access to the timeline and non-private originals.\nManage: On Mac and Windows, this adds access to private originals, device management, and background service settings."
-      )
+    public static var devicePermissionNotes: [(title: String, detail: String)] {
+      [
+        (collectRole, L10n.text(zh: "只上传本机记录，看不到时间线。", en: "Upload records from this device only, with no timeline access.")),
+        (viewRole, L10n.text(zh: "手机默认可上传记录，查看时间线和非私密原文。",
+                             en: "By default, phones can upload records and read the timeline and non-private originals.")),
+        (manageSharedRole, L10n.text(zh: "手机获授权后还可改写、纠错、标重点和删除共享记录，不能查看私密原文或管理设备。",
+                                     en: "With permission, a phone can also edit, correct, highlight and delete shared records, without access to private originals or device settings.")),
+        (adminRole, L10n.text(zh: "Mac 和 Windows 还可以查看私密原文，管理设备和后台设置。",
+                              en: "On Mac and Windows, also read private originals, manage devices and change backend settings.")),
+      ]
     }
     public static func deviceRelayPending(_ count: Int) -> String {
       L10n.count(count, one: "%@ item waiting in mailbox", other: "%@ items waiting in mailbox", zh: "信箱待取 %@ 条")

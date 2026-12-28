@@ -46,6 +46,7 @@ export function BusyStatus({ busy, lang = "zh" }: { busy: HubStatus["hub"]["busy
 export function StatusView({ api, focus, fallback = "zh", onLanguage }: { api: Api; focus?: "usage"; fallback?: Lang; onLanguage?: (lang: Lang) => void }) {
   const [status, setStatus] = useState<HubStatus>();
   const [failed, setFailed] = useState(false);
+  const [retrying, setRetrying] = useState(false);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     let controller: AbortController | undefined;
@@ -54,7 +55,8 @@ export function StatusView({ api, focus, fallback = "zh", onLanguage }: { api: A
       controller?.abort();
       const current = controller = new AbortController();
       fetchStatus(api, current.signal).then(data => { if (!current.signal.aborted) { setStatus(data); setFailed(false); } })
-        .catch(() => { if (!current.signal.aborted) setFailed(true); });
+        .catch(() => { if (!current.signal.aborted) setFailed(true); })
+        .finally(() => { if (!current.signal.aborted) setRetrying(false); });
     };
     load();
     const timer = setInterval(load, STATUS_REFRESH_MS);
@@ -73,9 +75,19 @@ export function StatusView({ api, focus, fallback = "zh", onLanguage }: { api: A
   const lang = statusLanguage(status?.language, fallback);
   useEffect(() => { onLanguage?.(lang); }, [lang, onLanguage]);
 
-  if (!status) return <section className="distillation-view">{failed
-    ? <div className="list-status" role="alert"><span className="error">{lang === "zh" ? "没能读取状态" : "Could not load status"}</span> <button onClick={() => setRevision(value => value + 1)}>{lang === "zh" ? "重试" : "Retry"}</button></div>
-    : <p className="list-status" role="status">{lang === "zh" ? "正在读取…" : "Loading…"}</p>}</section>;
+  const reading = lang === "zh" ? "正在读取…" : "Loading…";
+  if (!status) return <section className="status-pending">{failed
+    ? <div className="list-status">
+        <span className={retrying ? undefined : "error"} role="alert">
+          {retrying ? reading : lang === "zh" ? "没能读取状态" : "Could not load status"}
+        </span>
+        <button aria-disabled={retrying} onClick={() => {
+          if (retrying) return;
+          setRetrying(true);
+          setRevision(value => value + 1);
+        }}>{lang === "zh" ? "重试" : "Retry"}</button>
+      </div>
+    : <p className="list-status" role="status">{reading}</p>}</section>;
   return <StatusContent status={status} refreshFailed={failed} lang={lang} />;
 }
 

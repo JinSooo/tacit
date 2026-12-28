@@ -171,16 +171,18 @@ fn is_plain_english_word(value: &str) -> bool {
     })
 }
 
+// Each rule sees the complete input from the previous pass. Build a new buffer only
+// after the first accepted replacement and commit the text and source offsets together.
 fn replace_with<F>(
-    input: &str,
+    input: &mut String,
     regex: &Regex,
     screen_bytes: &mut Option<Vec<ScreenTextByte>>,
     mut transform: F,
-) -> (String, u64)
+) -> u64
 where
-    F: FnMut(&Captures<'_>, usize, usize) -> Option<String>,
+    F: FnMut(&Captures<'_>, &str) -> Option<String>,
 {
-    let mut output = String::with_capacity(input.len());
+    let mut output = String::new();
     let mut last = 0usize;
     let mut count = 0u64;
     let mut search_from = 0usize;
@@ -195,7 +197,10 @@ where
         let start = whole.start();
         let end = whole.end();
 
-        if let Some(replacement) = transform(&next, start, end) {
+        if let Some(replacement) = transform(&next, input) {
+            if count == 0 {
+                output.reserve(input.len());
+            }
             if let Some(bytes) = screen_bytes.as_ref() {
                 let updated = updated_bytes.get_or_insert_with(|| Vec::with_capacity(input.len()));
                 updated.extend_from_slice(&bytes[last..start]);
@@ -240,12 +245,16 @@ where
         }
     }
 
+    if count == 0 {
+        return 0;
+    }
     output.push_str(&input[last..]);
     if let Some(mut updated) = updated_bytes {
         updated.extend_from_slice(&screen_bytes.as_ref().unwrap()[last..]);
         *screen_bytes = Some(updated);
     }
-    (output, count)
+    *input = output;
+    count
 }
 
 fn char_classes(value: &str) -> usize {
@@ -351,21 +360,18 @@ fn redact_with_screen_bytes(
         return (String::new(), 0);
     }
     let p = patterns();
-    let mut count = 0u64;
-
-    let (mut text, c) = replace_with(input, &p.auth_basic, screen_bytes, |caps, _, _| {
+    let mut text = input.to_owned();
+    let mut count = replace_with(&mut text, &p.auth_basic, screen_bytes, |caps, _| {
         Some(format!("{}[已脱敏:Basic]", caps.get(1)?.as_str()))
     });
-    count += c;
 
     // 一个密钥紧贴着另一个时，前一个遮掉后后一个才露出边界；重复到不再变化。
     loop {
         let mut changed = false;
         for (label, regex) in &p.simple {
-            let (next, c) = replace_with(&text, regex, screen_bytes, |_, _, _| {
+            let c = replace_with(&mut text, regex, screen_bytes, |_, _| {
                 Some(format!("[已脱敏:{label}]"))
             });
-            text = next;
             count += c;
             changed |= c > 0;
         }
@@ -374,13 +380,11 @@ fn redact_with_screen_bytes(
         }
     }
 
-    let (next, c) = replace_with(&text, &p.map_key, screen_bytes, |caps, _, _| {
+    count += replace_with(&mut text, &p.map_key, screen_bytes, |caps, _| {
         Some(format!("{}[已脱敏:地图密钥]", caps.get(1)?.as_str()))
     });
-    text = next;
-    count += c;
 
-    let (next, c) = replace_with(&text, &p.bearer, screen_bytes, |caps, _, _| {
+    count += replace_with(&mut text, &p.bearer, screen_bytes, |caps, _| {
         // 只有一个普通英文单词（the token responsibilities）是叙述，不是凭据。
         let prefix = caps.get(1)?;
         let whole = caps.get(0)?;
@@ -389,10 +393,8 @@ fn redact_with_screen_bytes(
         }
         Some(format!("{}[已脱敏:Bearer]", prefix.as_str()))
     });
-    text = next;
-    count += c;
 
-    let (next, c) = replace_with(&text, &p.standalone_basic, screen_bytes, |caps, _, _| {
+    count += replace_with(&mut text, &p.standalone_basic, screen_bytes, |caps, _| {
         let value = caps.get(2)?.as_str();
         if value.len() % 4 != 0 {
             return None;
@@ -408,30 +410,24 @@ fn redact_with_screen_bytes(
         }
         Some(format!("{}[已脱敏:Basic]", caps.get(1)?.as_str()))
     });
-    text = next;
-    count += c;
 
-    let (next, c) = replace_with(&text, &p.url_password, screen_bytes, |caps, _, _| {
+    count += replace_with(&mut text, &p.url_password, screen_bytes, |caps, _| {
         Some(format!(
             "{}[已脱敏:URL密码]{}",
             caps.get(1)?.as_str(),
             caps.get(3)?.as_str()
         ))
     });
-    text = next;
-    count += c;
 
-    let (next, c) = replace_with(&text, &p.url_creds, screen_bytes, |caps, _, _| {
+    count += replace_with(&mut text, &p.url_creds, screen_bytes, |caps, _| {
         Some(format!(
             "{}[已脱敏:URL凭据]{}",
             caps.get(1)?.as_str(),
             caps.get(2)?.as_str()
         ))
     });
-    text = next;
-    count += c;
 
-    let (next, c) = replace_with(&text, &p.assignment, screen_bytes, |caps, _, _| {
+    count += replace_with(&mut text, &p.assignment, screen_bytes, |caps, _| {
         let value = caps.get(3)?.as_str();
         if char_classes(value) >= 2 && shannon_entropy(value) >= 3.5 {
             let quote = caps.get(2)?.as_str();
@@ -445,16 +441,12 @@ fn redact_with_screen_bytes(
             None
         }
     });
-    text = next;
-    count += c;
 
-    let (next, c) = replace_with(&text, &p.account_pair, screen_bytes, |caps, _, _| {
+    count += replace_with(&mut text, &p.account_pair, screen_bytes, |caps, _| {
         Some(format!("{}[已脱敏:账号密码]", caps.get(1)?.as_str()))
     });
-    text = next;
-    count += c;
 
-    let (next, c) = replace_with(&text, &p.short_password, screen_bytes, |caps, _, _| {
+    count += replace_with(&mut text, &p.short_password, screen_bytes, |caps, _| {
         let separator = caps.get(2)?.as_str();
         let following_han = caps.get(5)?.as_str();
         if matches!(separator, "是" | "为") && !following_han.is_empty() {
@@ -473,10 +465,8 @@ fn redact_with_screen_bytes(
             None
         }
     });
-    text = next;
-    count += c;
 
-    let (next, c) = replace_with(&text, &p.login_line, screen_bytes, |caps, _, _| {
+    count += replace_with(&mut text, &p.login_line, screen_bytes, |caps, _| {
         let url = caps.get(1)?.as_str();
         let user = caps.get(2)?.as_str();
         let value = caps.get(4)?.as_str();
@@ -488,16 +478,14 @@ fn redact_with_screen_bytes(
         }
         Some(format!("{url}{user}{}[已脱敏:密码]", caps.get(3)?.as_str()))
     });
-    text = next;
-    count += c;
 
-    let snapshot = text.clone();
-    let (next, c) = replace_with(&text, &p.single_line, screen_bytes, |caps, start, end| {
+    count += replace_with(&mut text, &p.single_line, screen_bytes, |caps, input| {
         let value = caps.get(3)?.as_str();
         if !is_clipboard_password(value) {
             return None;
         }
-        let nearby = slice_char_window(&snapshot, start, end);
+        let whole = caps.get(0)?;
+        let nearby = slice_char_window(input, whole.start(), whole.end());
         if p.login_context.is_match(nearby).unwrap_or(false) {
             Some(format!(
                 "{}{}[已脱敏:密码]{}",
@@ -509,8 +497,7 @@ fn redact_with_screen_bytes(
             None
         }
     });
-    count += c;
-    (next, count)
+    (text, count)
 }
 
 fn redact_json_value(value: &serde_json::Value, count: &mut u64) -> serde_json::Value {
@@ -652,6 +639,28 @@ mod tests {
         url_adjacent_passwords: Vec<Example>,
         clipboard: Vec<Example>,
         screen_reads: Vec<ScreenRead>,
+    }
+
+    #[test]
+    fn skipped_matches_and_later_replacements_preserve_mixed_screen_sources() {
+        let intro = "token responsibilities\n密码：garden\n登录密码：";
+        let first = "1234";
+        let second = "Exhibit!42";
+        let input = format!("{intro}{first}\n{second}\n展厅");
+        let marker = "[已脱敏:密码]";
+        let expected = format!("{intro}{marker}\n{marker}\n展厅");
+        let tail = input.find("展厅").unwrap();
+        let (text, bytes) = redact_screen_text(&input, vec![intro.len()..intro.len() + 1, tail..input.len()]);
+        assert_eq!(redact_string(&input), (expected.clone(), 2));
+        assert_eq!(text, expected);
+        assert_eq!(bytes.len(), text.len());
+        let first = intro.len();
+        let second = first + marker.len() + 1;
+        let tail = second + marker.len() + 1;
+        for (at, byte) in bytes.iter().enumerate() {
+            assert_eq!(byte.ocr, (first..first + marker.len()).contains(&at) || at >= tail);
+            assert_eq!(byte.redaction_start, at == first || at == second);
+        }
     }
 
     #[test]

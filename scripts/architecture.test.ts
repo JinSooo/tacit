@@ -97,12 +97,13 @@ test("runtime imports form an acyclic graph", () => {
   for (const file of graph.keys()) visit(file);
 });
 
-test("Android storage and recording do not import the sync coordinator or wire protocol", async () => {
+test("Android storage and recording do not depend on the sync coordinator or wire protocol", async () => {
   const root = new URL("../android/app/src/main/java/top/jinso/tacit/", import.meta.url);
   const violations: string[] = [];
   for (const file of new Bun.Glob("{audio,data}/**/*.kt").scanSync(fileURLToPath(root))) {
     const source = await Bun.file(new URL(file, root)).text();
-    if (/^\s*import\s+top\.jinso\.tacit\.sync\./m.test(source)) violations.push(file);
+    // Include fully qualified calls and constants that do not need an import.
+    if (/\btop\.jinso\.tacit\.sync\./.test(source)) violations.push(file);
   }
   expect(violations.sort()).toEqual([]);
 });

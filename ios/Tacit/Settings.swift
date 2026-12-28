@@ -1,9 +1,63 @@
 import SwiftUI
 
+struct PreferenceLabel: View {
+  let text: String
+  let symbol: String
+  @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 22
+
+  init(_ text: String, _ symbol: String) {
+    self.text = text
+    self.symbol = symbol
+  }
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 12) {
+      Image(systemName: symbol)
+        .font(.body.weight(.regular))
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .foregroundStyle(Paper.text).frame(width: min(iconWidth, 34))
+        .accessibilityHidden(true)
+      SwiftUI.Text(text).foregroundStyle(Paper.ink).fixedSize(horizontal: false, vertical: true)
+    }
+  }
+}
+
+struct PreferenceNote: View {
+  let text: String
+  init(_ text: String) { self.text = text }
+  var body: some View {
+    SwiftUI.Text(text).font(.footnote).foregroundStyle(Paper.muted)
+      .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+  }
+}
+
+/// Use a readable placeholder on the same surfaces as the preference notes.
+/// Keep the native editing, autofill and secure-input behaviour.
+struct PreferenceInput: View {
+  let label: String
+  @Binding var text: String
+  let secure: Bool
+
+  init(_ label: String, text: Binding<String>, secure: Bool = false) {
+    self.label = label
+    _text = text
+    self.secure = secure
+  }
+
+  var body: some View {
+    let prompt = SwiftUI.Text(label).foregroundColor(Paper.muted)
+    if secure {
+      SecureField(label, text: $text, prompt: prompt)
+    } else {
+      TextField(label, text: $text, prompt: prompt)
+    }
+  }
+}
+
 struct SettingsPage: View {
   @Environment(Phone.self) private var phone
   @Environment(\.openURL) private var openURL
-  @AppStorage("appearance") private var appearance = PhoneAppearance.system
+  @Environment(\.dynamicTypeSize) private var typeSize
   @State private var forget = false
   @State private var recent = false
   @State private var minutes = 15
@@ -12,11 +66,15 @@ struct SettingsPage: View {
     Form {
       Section {
         Toggle(isOn: Binding(get: { phone.canStopRecording }, set: phone.setRecording)) {
-          VStack(alignment: .leading, spacing: 4) {
-            SwiftUI.Text(words("录音", "Recording"))
-            if phone.canStopRecording {
-              SwiftUI.Text(phone.status.message).font(.footnote)
-                .foregroundStyle(phone.status == .recording ? Paper.accent : Paper.warning)
+          HStack(spacing: 8) {
+            if !typeSize.isAccessibilitySize { RecordingSignal(status: phone.status) }
+            VStack(alignment: .leading, spacing: 4) {
+              SwiftUI.Text(words("录音", "Recording")).foregroundStyle(Paper.ink)
+              if phone.canStopRecording || phone.status.needsAttention {
+                SwiftUI.Text(phone.status.message).font(.footnote)
+                  .foregroundStyle(phone.status.needsAttention ? Paper.warning : Paper.muted)
+                  .fixedSize(horizontal: false, vertical: true)
+              }
             }
           }
         }.disabled(!phone.ready || phone.restoringAudio)
@@ -27,32 +85,44 @@ struct SettingsPage: View {
         }
       } footer: {
         VStack(alignment: .leading, spacing: 4) {
-          SwiftUI.Text(phone.canStopRecording ? words("允许锁屏录音。电话等中断期间会暂停，重新打开应用时会尝试恢复。", "Allows recording while locked. Calls may interrupt recording. Reopening the app retries it.")
-               : words("开始录音前，请征得在场人员同意。", "Get everyone’s consent before recording."))
-          if !phone.canStopRecording, let notice = phone.downloadNotice { SwiftUI.Text(notice) }
-        }.foregroundStyle(Paper.muted)
+          PreferenceNote(phone.canStopRecording
+            ? words("锁屏时仍会录音。通话等中断会暂停录音，重新打开 Tacit 时会尝试恢复。",
+                    "Recording continues while locked. Calls can interrupt it. Reopen Tacit to try resuming.")
+            : words("开始录音前，请征得在场人员同意。", "Get everyone’s consent before recording."))
+          if !phone.canStopRecording, let notice = phone.downloadNotice { PreferenceNote(notice) }
+        }
       }
 
       Section {
         NavigationLink {
           ConnectionPage()
         } label: {
-          LabeledContent(words("连接电脑", "Connect computer"), value: phone.connection.name ?? words("未连接", "Not connected"))
+          LabeledContent {
+            SwiftUI.Text(phone.connection.name ?? words("未连接", "Not connected")).foregroundStyle(Paper.muted)
+          } label: { PreferenceLabel(words("连接电脑", "Connect computer"), "desktopcomputer") }
         }
-        NavigationLink(words("手机对话总结", "Conversation summaries")) { IntelligenceSettingsPage() }
-        NavigationLink(words("微信导入", "Import from WeChat")) { WeChatImportPage() }
+        NavigationLink { IntelligenceSettingsPage() } label: {
+          PreferenceLabel(words("手机对话总结", "Conversation summaries"), "text.alignleft")
+        }
+        NavigationLink { WeChatImportPage() } label: {
+          PreferenceLabel(words("微信导入", "Import from WeChat"), "bubble.left.and.bubble.right")
+        }
       }
 
-      Section(words("语音转写", "Transcription")) {
-        NavigationLink(words("转写方式", "Transcription service")) { CloudSpeechPage() }
+      Section {
+        NavigationLink { CloudSpeechPage() } label: {
+          PreferenceLabel(words("转写方式", "Transcription service"), "waveform")
+        }
         if phone.book.confirmed {
           Button(words("撤销“我”的声音确认…", "Forget my voice…")) { forget = true }
             .foregroundStyle(Paper.warning)
         } else if let candidate = phone.book.candidate {
           ConfirmVoice(voice: candidate)
-        } else {
-          SwiftUI.Text(words("等录到足够的发言，再请你确认自己的声音。", "You’ll be asked to confirm your voice after enough speech is recorded."))
-            .foregroundStyle(Paper.muted)
+        }
+      } header: { SwiftUI.Text(words("语音转写", "Transcription")) }
+      footer: {
+        if !phone.book.confirmed && phone.book.candidate == nil {
+          PreferenceNote(words("录到足够的语音后，可在这里确认自己的声音。", "Once there’s enough speech, you can identify your voice here."))
         }
       }
 
@@ -60,24 +130,26 @@ struct SettingsPage: View {
         NavigationLink {
           RetentionPage(days: phone.book.days)
         } label: {
-          LabeledContent(words("原始音频保留", "Keep original audio"), value: duration(phone.book.days))
+          LabeledContent {
+            SwiftUI.Text(duration(phone.book.days)).monospacedDigit().foregroundStyle(Paper.muted)
+          } label: { PreferenceLabel(words("原始音频保留", "Keep original audio"), "clock.arrow.circlepath") }
         }
       } header: { SwiftUI.Text(words("本机数据", "On this iPhone")) }
       footer: {
-        SwiftUI.Text(words("原声到期后，已保存的转写文字仍会保留。", "Saved transcripts remain after the audio expires."))
-          .foregroundStyle(Paper.muted)
+        PreferenceNote(words("原声到期后，已保存的文字仍可查看。", "Saved transcripts remain after the audio expires."))
       }
 
       StorageSettingsSections()
 
+      Section(words("外观", "Appearance")) { PhoneAppearancePicker() }
+
       Section {
-        Picker(words("外观", "Appearance"), selection: $appearance) {
-          ForEach(PhoneAppearance.allCases, id: \.self) { value in
-            SwiftUI.Text(value.label).tag(value)
-          }
+        NavigationLink { PhoneDiagnostics() } label: {
+          PreferenceLabel(words("运行状况", "App health"), "waveform.path.ecg")
         }
-        NavigationLink(words("运行状况", "App health")) { PhoneDiagnostics() }
-        NavigationLink(words("隐私政策", "Privacy policy")) { PrivacyPage() }
+        NavigationLink { PrivacyPage() } label: {
+          PreferenceLabel(words("隐私政策", "Privacy policy"), "hand.raised")
+        }
       }
 
       Section {
@@ -154,18 +226,22 @@ struct RetentionPage: View {
             HStack {
               SwiftUI.Text(duration(value)).foregroundStyle(Paper.ink)
               Spacer()
-              if days == value { Image(systemName: "checkmark") }
+              if days == value { Image(systemName: "checkmark").accessibilityHidden(true) }
             }
           }
+          .accessibilityAddTraits(days == value ? .isSelected : [])
         }
-        TextField(words("自定义天数", "Custom number of days"), text: $entry)
-          .keyboardType(.numberPad)
-          .onChange(of: entry) { _, text in
-            if !text.isEmpty || days != 0 { days = Int(text).flatMap { (1...36500).contains($0) ? $0 : nil } ?? -1 }
-          }
+        LabeledContent(words("自定义天数", "Custom days")) {
+          TextField(words("天数", "Days"), text: $entry)
+            .keyboardType(.numberPad).multilineTextAlignment(.trailing)
+            .monospacedDigit().frame(minWidth: 64, maxWidth: 140)
+        }
+        .onChange(of: entry) { _, text in
+          if !text.isEmpty || days != 0 { days = Int(text).flatMap { (1...36500).contains($0) ? $0 : nil } ?? -1 }
+        }
       } footer: {
-        SwiftUI.Text(words("到期会清除原声，包括还没转写的录音。", "Expired audio is removed, including untranscribed recordings."))
-          .foregroundStyle(Paper.muted)
+        PreferenceNote(words("到期会清除原声，包括还没转写的录音。已保存的文字会保留。",
+                             "Audio expires even if it hasn’t been transcribed. Saved text stays on this iPhone."))
       }
       if days >= 0 && days != phone.book.days {
         Button(words("保存", "Save")) {

@@ -2,9 +2,11 @@ package top.jinso.tacit.ui
 
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import androidx.lifecycle.SavedStateHandle
 import top.jinso.tacit.ask.AskContract
 import top.jinso.tacit.ask.AskQuery
 import top.jinso.tacit.audio.AudioConversation
@@ -20,6 +22,122 @@ import java.time.ZoneId
 
 class ConversationSearchTest {
     private val zone = ZoneId.of("Asia/Taipei")
+
+    @Test fun aWithdrawnSegmentLeavesSearchImmediatelyWithoutLosingOtherDaysOrTheQuery() {
+        val kept = record("other", "2026-12-05T15:50:00Z", "我：纸风车放在窗边。")
+        val first = record("first", "2026-12-06T01:00:00Z", "我：试试纸风车。")
+        val second = record("second", "2026-12-06T01:01:00Z", "我：纸风车的支架放在东门。")
+        val index = search(listOf(scene("one", kept), scene("two", first, second)), listOf(kept, first, second))
+        val state = ConversationSearchState().apply {
+            query = " 纸风车 "
+            result = ConversationSearchResult(query.trim(), ConversationSearchRevision(1, 1), zone, index.find(query, zone))
+        }
+        val reading = ReadingModel().apply { search = state }
+        fun hits() = state.result?.days.orEmpty().map { it.hits.single().target.recordId }
+        assertEquals(listOf(first.id, kept.id), hits())
+        // The removed record need not be the first match. It can still supply the title or count.
+        reading.withdrawSegment(setOf(second.id))
+        assertEquals(listOf(kept.id), hits())
+        assertEquals(" 纸风车 ", state.query)
+    }
+
+    @Test fun deletingTheOnlyRecordBeforeAFailedRefreshKeepsOnlyUnrelatedHitsUntilRetry() {
+        val kept = record("kept", "2026-12-06T02:00:00Z", "我：纸灯还是蓝色的。")
+        val removed = record("gone", "2026-12-06T03:00:00Z", "我：纸灯的备件在东门。")
+        val index = search(listOf(scene("next", kept), scene("old", removed)), listOf(kept, removed))
+        val saved = SavedStateHandle()
+        val state = ConversationSearchState().apply {
+            query = "纸灯"
+            finish(query, ConversationSearchRevision(1, 1), zone, index.find(query, zone))
+        }
+        val reading = ReadingModel(saved).apply {
+            search = state
+            detail = removed
+            conversation = listOf(removed)
+            searchTarget = ConversationSearchTarget(removed.id, state.query)
+        }
+        val list = state.list
+        fun ids() = state.result!!.days.single().hits.map { it.target.recordId }
+        assertEquals(listOf("gone", "kept"), ids())
+        reading.recordDeleted(removed.id, setOf(removed.id, "edit"))
+        assertTrue(reading.conversation.isEmpty())
+        assertNull(reading.searchTarget)
+        assertNull(reading.detail)
+        assertEquals(listOf("kept"), ids())
+        val revision = ConversationSearchRevision(2, 1)
+        state.finish(state.query, revision, zone, null)
+        assertTrue(state.result!!.failed)
+        assertEquals(listOf("kept"), ids())
+        assertTrue(list === state.list)
+        assertEquals("纸灯", state.query)
+        state.finish("另一个词", revision, zone, emptyList())
+        assertTrue(state.result!!.failed)
+        val refreshed = search(listOf(scene("next", kept)), listOf(kept))
+        state.finish(state.query, revision, zone, refreshed.find(state.query, zone))
+        assertFalse(state.result!!.failed)
+        assertEquals(listOf("kept"), ids())
+        val restored = ReadingModel(saved)
+        restored.restoreConversation(index.rows, emptySet())
+        assertTrue(restored.conversation.isEmpty())
+        assertNull(restored.search)
+    }
+
+    @Test fun deletingACorrectionInvalidatesItsRootWithoutClosingTheRemainingConversation() {
+        val original = record("root", "2026-12-06T02:00:00Z", "我：蓝色纸灯。")
+        val correction = original.copy(id = "edit", source = Sources.CORRECTION, corrects = original.id, body = "我：白色纸灯。")
+        val index = search(listOf(scene("talk", original)), listOf(original))
+            .copy(turns = mapOf(original.id to phoneSearchTurns(original.body, correction.body)))
+        val state = ConversationSearchState().apply {
+            query = "白色"
+            finish(query, ConversationSearchRevision(1, 1), zone, index.find(query, zone))
+        }
+        val reading = ReadingModel().apply {
+            search = state
+            conversation = listOf(original)
+            detail = correction
+            recorded = RecordedConversations(emptyList(), false, index.rows, emptyMap(), true, setOf(original.id), emptyMap())
+        }
+        assertEquals(original.id, state.result!!.days.single().hits.single().target.recordId)
+        reading.recordDeleted(correction.id, setOf(original.id, correction.id))
+        assertNull(reading.detail)
+        assertEquals(listOf(original), reading.conversation)
+        assertEquals(setOf(original.id), reading.recorded!!.localRootIds)
+        assertTrue(reading.recorded!!.rows.isEmpty())
+        assertTrue(state.result!!.days.isEmpty())
+        assertNull(state.result!!.revision)
+    }
+
+    @Test fun aTitleTakenFromAnotherWithdrawnRecordingCannotSurviveAnIndexFailure() {
+        val local = record("local", "2026-12-06T02:00:00Z", "我：纸灯已经放好。")
+        val related = record("related", "2026-12-06T03:00:00Z", "我：备件在东门。")
+        val summary = ConversationSummary("shared-title", listOf(local.id, related.id), local.start, related.start,
+            "备件在东门", "", emptyList())
+        val index = search(listOf(scene("a", local), scene("b", related)), listOf(local, related), listOf(summary))
+        val state = ConversationSearchState().apply {
+            query = "纸灯"
+            finish(query, ConversationSearchRevision(1, 1), zone, index.find(query, zone))
+        }
+        assertEquals(summary.title, state.result!!.days.single().hits.single().title)
+        state.withdraw(setOf(related.id))
+        state.finish(state.query, ConversationSearchRevision(2, 1), zone, null)
+        assertTrue(state.result!!.failed)
+        val kept = state.result!!.days.single().hits.single()
+        assertTrue(kept.title.isEmpty())
+        assertEquals(local.id, kept.target.recordId)
+        assertTrue(kept.snippet.text.contains("纸灯"))
+    }
+
+    @Test fun repeatedMatchesCountEveryVisibleOccurrenceAndKeepTheFirstParticipantPreview() {
+        val first = record("first", "2026-12-05T16:10:00Z", "我：风车旁还有风车。")
+        val second = record("second", "2026-12-05T16:11:00Z", "我：再加上风车。")
+        val rows = search(listOf(scene("talk", second, first)), listOf(first, second)).copy(
+            names = mapOf(first.id to listOf(ParticipantNameHit(3, "风车", "风车：把纸船放在窗台。", null))),
+        )
+        val hit = rows.find("风车", zone).single().hits.single()
+        assertEquals(4, hit.count)
+        assertEquals(ConversationSearchTarget(first.id, "风车", 3), hit.target)
+        assertEquals(ConversationSnippet("风车：把纸船放在窗台。", 0..1), hit.snippet)
+    }
 
     @Test fun `paired citations locate the unique original excerpt without guessing a repeated position`() {
         val cases = JSONArray(File("../../schema/fixtures/citation-focus.json").readText())

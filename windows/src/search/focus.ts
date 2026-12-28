@@ -1,5 +1,6 @@
 import { createContext, useCallback, useEffect, useRef, type RefObject } from "react";
 import { searchHitRange, type SearchHitRange } from "../../../packages/record/search-snippet";
+import { graphemes } from "./highlight";
 
 export const RecordOpenedFromSearch = createContext<(() => void) | undefined>(undefined);
 
@@ -17,11 +18,11 @@ export function citationRange(quote: string, body: string): SearchHitRange | und
   const regex = new RegExp(pattern, "gu");
   const match = regex.exec(body);
   if (!match) return;
-  const graphemes = new Intl.Segmenter().segment(body);
-  const first = graphemes.containing(match.index)!;
+  const segments = graphemes(body);
+  const first = segments.containing(match.index)!;
   regex.lastIndex = first.index + first.segment.length;
   if (regex.test(body)) return;
-  const last = graphemes.containing(match.index + match[0].length - 1)!;
+  const last = segments.containing(match.index + match[0].length - 1)!;
   return { start: first.index, end: last.index + last.segment.length };
 }
 

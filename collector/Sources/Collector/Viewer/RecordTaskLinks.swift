@@ -14,9 +14,19 @@ struct RecordTaskLinks: View {
     HStack(spacing: 0) {
       if let link, link.key == store.contentKey, store.canReadLiveProjectEvidence {
         FlowLayout(spacing: 16, lineSpacing: 4) {
-          Button(L10n.taskHistory) { store.path.append(.threadStory(link.thread)) }
-          Button(L10n.text(zh: "决定与依据", en: "Decisions and evidence")) {
+          Button { store.path.append(.threadStory(link.thread)) } label: {
+            HStack(spacing: 6) {
+              PhIcon("clock-counter-clockwise", size: TextSize.scaled(14, scale)).accessibilityHidden(true)
+              Text(L10n.taskHistory)
+            }
+          }
+          Button {
             store.path.append(.thread(link.thread, anchor: .init(record: record, project: project)))
+          } label: {
+            HStack(spacing: 6) {
+              PhIcon("list-bullets", size: TextSize.scaled(14, scale)).accessibilityHidden(true)
+              Text(L10n.text(zh: "决定与依据", en: "Decisions and evidence"))
+            }
           }
         }
         .buttonStyle(.accentLink).font(.system(size: TextSize.scaled(TextSize.meta, scale)))

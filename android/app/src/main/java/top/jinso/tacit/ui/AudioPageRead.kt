@@ -69,7 +69,11 @@ internal fun rememberRecordedConversations(
                 if (reading.recorded == null) {
                     val early = try {
                         withContext(Dispatchers.IO) {
-                            audio.conversationsBeforeIndex()?.let { scenes ->
+                            // A queued erasure must not strand other text behind the audio index or
+                            // briefly restore the removed conversation from a stale transcript head.
+                            val scenes = if (vault.pendingActivityAudio().isEmpty()) audio.conversationsBeforeIndex()
+                                else emptyList()
+                            scenes?.let {
                                 // Otherwise a phone row shows alone for a moment, then moves into the computer's segment.
                                 app.sync.loadSavedTimeline()
                                 recordedConversations(vault, emptyList(), hasLocalVoice = false, scenes, hasRecordedSpeech = false)
@@ -82,12 +86,12 @@ internal fun rememberRecordedConversations(
                 }
                 val current = retryAudioPageRead(onFailure = { failed = true }, wait = retry::await) {
                     withContext(Dispatchers.IO) {
-                        val voices = audio.listSpeakers(includeIgnored = false).get()
-                        val localVoice = audio.hasLocalVoice().get()
-                        val scenes = audio.listConversations().get()
-                        val pending = if (audio.retentionDays() > 0) audio.oldestUnprocessedCapture().get() else null
-                        recordedConversations(vault, voices, localVoice, scenes, scenes.any { it.audioAvailable })
-                            .copy(oldestUnprocessedCapture = pending)
+                        val page = audio.timelineAudio().get()
+                        recordedConversations(vault, page.speakers, page.hasLocalVoice, page.scenes,
+                            page.scenes.any { it.audioAvailable }).copy(
+                                oldestUnprocessedCapture = page.oldestUnprocessedCapture,
+                                conversationDeletePending = page.conversationDeletePending,
+                            )
                     }
                 }
                 // The early index can be incomplete. Resolve the saved anchor once against current local rows.

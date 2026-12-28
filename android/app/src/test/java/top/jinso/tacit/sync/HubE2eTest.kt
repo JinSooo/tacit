@@ -283,23 +283,42 @@ class HubE2eTest {
                 val ids = selected.map { it.first }
                 attachRecordContexts(body,ids,mobile.uploadAttempts(ids))
             })
-            var confirmed = false
+            val syncReceipts = mutableListOf<RecordChange>()
+            val cleanupReceipts = mutableListOf<ExplicitCleanup>()
+            var uploads = 0
             val expectedIds = mutableListOf(id)
             var expectedGuard = emptySet<String>()
             val exchange = RelayExchange(protocol, journal, mailbox, { delivery, receipt ->
-                assertEquals(expectedIds, delivery.ids)
-                assertEquals(expectedGuard, delivery.guarded)
-                assertTrue(uploadReceipt(receipt, delivery.ids.size).isEmpty())
-                confirmed = true
+                // A relay read is guarded before the mailbox response can disappear.
+                // Neither that read nor an audio cleanup can confirm a pending upload.
+                when (delivery.op) {
+                    "sync" -> {
+                        assertTrue(delivery.ids.isEmpty())
+                        syncReceipts += readChangePage(receipt, checkNotNull(delivery.cursor)).changes
+                    }
+                    "audio.sync" -> {
+                        assertTrue(delivery.ids.isEmpty())
+                        cleanupReceipts += ExplicitCleanup.parse(receipt)
+                    }
+                    "ingest" -> {
+                        assertEquals(expectedIds, delivery.ids)
+                        assertEquals(expectedGuard, delivery.guarded)
+                        assertTrue(uploadReceipt(receipt, delivery.ids.size).isEmpty())
+                        uploads++
+                    }
+                    else -> fail("Unexpected relay receipt: ${delivery.op}")
+                }
             })
             exchange.drain()
             val earlierNotices = mutableListOf<RecordChange>()
             pullChanges({ op, body -> exchange.send(op, body) }) { earlierNotices += it }
             assertEquals(listOf(RecordChange.SummaryExclusion(directExcluded.getString("id"))), earlierNotices)
+            assertEquals(earlierNotices, syncReceipts)
+            assertEquals(0, uploads)
             journal.finishRound()
             val receipt = exchange.sendWrite("ingest", upload.request, listOf(id))
             assertEquals(1, receipt.getInt("accepted"))
-            assertTrue(confirmed)
+            assertEquals(1, uploads)
             mobile.uploadReceipt(listOf(id), emptySet(), accepted = 1, duplicates = 0)
             val publisher = OperationPublisher({ block -> mobile.block(); true })
             publisher.relay(protocol,mailbox)
@@ -319,6 +338,8 @@ class HubE2eTest {
             assertNull(mailbox.get(upload.request.nonce))
             assertFalse(exchange.send("sync", JSONObject().put("cursor", 0)).getBoolean("more"))
             val policy = ExplicitCleanup.parse(exchange.send("audio.sync", ExplicitCleanup.request()))
+            assertEquals(listOf(policy), cleanupReceipts)
+            assertEquals(1, uploads)
             assertTrue(exchange.send("audio.sync.ack", policy.ack()).getBoolean("acknowledged"))
             assertEquals(0, exchange.send("conversations.put", JSONObject().put("summarizing", false).put("summaries", JSONArray()))
                 .getJSONArray("saved").length())
@@ -341,6 +362,7 @@ class HubE2eTest {
             val retried = exchange.sendWrite("ingest", retry.request, expectedIds, expectedGuard)
             assertTrue(acceptsGuardedUpload(retried))
             assertEquals(1, retried.getInt("duplicates"))
+            assertEquals(3, uploads)
             assertEquals(replay.getString("body"), request("/v1/records/$replayId", "GET").getString("body"))
             journal.finishRound()
             val changes = mutableListOf<RecordChange>()

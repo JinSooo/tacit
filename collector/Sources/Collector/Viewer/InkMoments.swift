@@ -7,7 +7,7 @@ enum InkMoments {
   static let descriptionDelay = 0.19
   static let textInDuration = 0.48
   static let polishTextDuration = descriptionDelay + textInDuration
-  static let polishDuration = 2.2
+  static let polishDuration = 1.24
   static let overviewExitDuration = 0.12
   static let overviewFadeDuration = 0.26
   static let glyphDuration = 0.36
@@ -68,6 +68,7 @@ extension View {
 struct InkDot: View {
   let accent: Color
   let moment: InkMoment?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   static let diameter: CGFloat = 7
   private static let solidDiameter: CGFloat = 5
@@ -79,7 +80,7 @@ struct InkDot: View {
   var body: some View {
     Color.clear.frame(width: Self.diameter, height: Self.diameter)
       .overlay {
-        if let moment {
+        if let moment, !reduceMotion {
           TimelineView(.animation) { frame in
             let elapsed = moment.elapsed(at: frame.date)
             if moment.reduced {
@@ -89,7 +90,7 @@ struct InkDot: View {
               wetDot(elapsed)
             }
           }
-        } else {
+        } else if moment == nil {
           ring
         }
       }
@@ -108,6 +109,7 @@ struct InkDot: View {
     let dry = InkMoments.progress(elapsed, after: dryDelay, over: InkMoments.polishDuration - dryDelay, curve: Self.fill)
     let eraseRing = InkMoments.progress(elapsed, after: 0.26, over: 0.26, curve: InkMoments.settle)
     let ripple = InkMoments.progress(elapsed, after: 0.06, over: 0.9, curve: Self.spread)
+    let disperse = InkMoments.progress(elapsed, after: 0.24, over: 0.76, curve: .linear)
     let scale = fill * (1 - shrink * (1 - Self.solidDiameter / Self.diameter))
     return ring.opacity(1 - eraseRing)
       .overlay {
@@ -121,6 +123,40 @@ struct InkDot: View {
         Circle().fill(accent).frame(width: Self.diameter, height: Self.diameter)
           .scaleEffect(scale).opacity(1 - dry)
       }
+      .overlay {
+        if disperse > 0 && disperse < 1 {
+          InkSpecks(progress: disperse).fill(accent.opacity(0.8)).frame(width: 28, height: 28)
+        }
+      }
+  }
+}
+
+/// Small enough to stay in the gutter. Stable paths keep redraws at the same
+/// instant identical, including when the window is resized during a polish.
+struct InkSpecks: Shape {
+  var progress: Double
+
+  var animatableData: Double {
+    get { progress }
+    set { progress = newValue }
+  }
+
+  func path(in rect: CGRect) -> Path {
+    var ink = Path()
+    guard progress > 0, progress < 1 else { return ink }
+    let scale = min(rect.width, rect.height) / 28
+    for i in 0..<8 {
+      let delay = Double(i % 3) * 0.07
+      let p = (progress - delay) / (1 - delay)
+      guard p > 0 else { continue }
+      let radius = (i.isMultiple(of: 3) ? 1.28 : 0.87) * scale * min(1, p * 7) * (1 - p * p)
+      let angle = Double(i) * 2.4 + 0.3
+      let distance = (3.4 + (6 + Double(i % 4)) * (1 - pow(1 - p, 3))) * scale
+      let x = rect.midX + cos(angle) * distance
+      let y = rect.midY + sin(angle) * distance - scale * p
+      ink.addEllipse(in: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius))
+    }
+    return ink
   }
 }
 
@@ -168,6 +204,7 @@ struct InkOverviewSnapshot: Equatable {
 }
 
 struct InkOverview<Placeholder: View>: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let snapshot: InkOverviewSnapshot
   /// 概述和写入动效保持相同的折行宽度。
   var maxWidth: CGFloat = TimelineReadingLayout.headlineWidth
@@ -222,13 +259,14 @@ struct InkOverview<Placeholder: View>: View {
         placeholder()
       }
     }
+    .onChange(of: reduceMotion) { if reduceMotion { writing = nil } }
     .onInkVisibilityChange { visible in
       onScreen = visible
       if !visible { writing = nil }
     }
     .onChange(of: snapshot) { old, new in
       if let text = new.text, new.shouldWrite(after: old, visible: onScreen && WindowVisibility.visible) {
-        writing = Writing(previous: old.text, text: text, moment: InkMoment(reduced: Motion.reduced))
+        writing = Writing(previous: old.text, text: text, moment: InkMoment(reduced: reduceMotion || Motion.reduced))
       } else {
         writing = nil
       }

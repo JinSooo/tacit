@@ -119,7 +119,7 @@ export function missingSnapshot(state: string | undefined, lang: Lang) {
   switch (state) {
     case "deleted": return l("删除历史记录时，调用正文已一并清空。", "The call content was cleared when its history records were deleted.");
     case "expired": return l("已超过 7 天，正文已清除。", "The call content was cleared after 7 days.");
-    case "not_recorded": return l("这次调用发生时没有保存正文，无法还原当时发送的内容。", "This call has no saved content.");
+    case "not_recorded": return l("这次调用没有保存正文，无法还原发送的内容。", "This call has no saved content.");
     case "unavailable": return l("当时未能保存正文。", "The call content couldn't be saved.");
     default: return l("找不到当时保存的正文。", "The saved call content is unavailable.");
   }

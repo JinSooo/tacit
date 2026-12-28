@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import top.jinso.tacit.ui.applyTacitBars
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
@@ -25,7 +26,7 @@ import top.jinso.tacit.audio.CallTrial
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) = super.attachBaseContext(AppLocale.wrapLegacy(newBase))
 
-    private val resumed = mutableStateOf(0)
+    private val resumed = mutableIntStateOf(0)
     private val openConnection = mutableStateOf(false)
     internal var callTrialOpen by mutableStateOf(false)
 
@@ -40,9 +41,9 @@ class MainActivity : ComponentActivity() {
         applyTacitBars(app.prefs.appearance.value.mode.dark)
         setContent {
             val timeline by app.sync.timelineSnapshots.collectAsState()
-            val clock = rememberTimelineClock(resumed.value, timeline.days)
+            val clock = rememberTimelineClock(resumed.intValue, timeline.days)
             ProvideUiLocalization(clock.zone) {
-                TacitRoot(app, resumed.value, timeline, clock, openConnection.value) { openConnection.value = false }
+                TacitRoot(app, resumed.intValue, timeline, clock, openConnection.value) { openConnection.value = false }
             }
         }
         lifecycleScope.launch {
@@ -77,6 +78,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         CallTrial.onResume()
         (application as TacitApp).captureState.sample(this)
-        resumed.value++
+        resumed.intValue++
     }
 }

@@ -4,12 +4,23 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import top.jinso.tacit.openPhoneLibrary
 import top.jinso.tacit.ask.AskEvidence
+import top.jinso.tacit.audio.EncryptedAudioStore
+import top.jinso.tacit.audio.hasRemoteSpeech
+import top.jinso.tacit.audio.PendingAudioWrites
+import top.jinso.tacit.audio.SAMPLE_RATE
+import top.jinso.tacit.audio.SegmentCleanupFence
+import top.jinso.tacit.audio.SegmentDeleteBlock
+import top.jinso.tacit.audio.SegmentDeletePlan
+import top.jinso.tacit.audio.SegmentRoot
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.core.ParticipantAlias
@@ -20,6 +31,7 @@ import top.jinso.tacit.core.TranscriptLineCorrection
 import top.jinso.tacit.core.iso
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.applyUploadReceipt
+import top.jinso.tacit.sync.syncExplicitCleanup
 import top.jinso.tacit.sync.uploadBatch
 import top.jinso.tacit.ui.hasAskVersions
 import java.io.File
@@ -194,6 +206,354 @@ class LocalActivityVaultTest {
         assertTrue(vault.pendingActivityAudio().isEmpty())
     }
 
+    @Test fun aClearSurvivesRestartBetweenUnlinkingFilesAndFinishingTheVaultReceipt() = isolated {
+        val sent = System.currentTimeMillis() - 20_000
+        val refs = (0..1024).mapTo(mutableSetOf()) { "voice-$it" }
+        vault.receiveExplicitAudio("previous", sent, refs)
+        val pending = checkNotNull(vault.pendingExplicitAudio())
+        val first = EncryptedAudioStore(context, finishExplicitClear = { _, _ -> error("Vault temporarily closed") })
+        val id = first.add(ShortArray(SAMPLE_RATE) { 24 }, sent - 2000)
+        assertThrows(IllegalStateException::class.java) { first.clear(pending = pending) }
+        assertTrue(first.clearPending)
+        assertFalse(first.hasStoredPcm(id))
+        reopen()
+        assertEquals(pending, vault.pendingExplicitAudio())
+        val extra = setOf("later-recording")
+        vault.receiveExplicitAudio("next", null, extra)
+        val restored = EncryptedAudioStore(context, finishExplicitClear = vault::finishExplicitAudio)
+        restored.retryClear()
+        assertFalse(restored.clearPending)
+        reopen()
+        assertEquals(ExplicitAudioHold(null, extra), vault.pendingExplicitAudio())
+        EncryptedAudioStore(context, finishExplicitClear = { _, _ -> fail("finished twice") }).retryClear()
+    }
+
+    @Test fun oldDirectCleanupWithLostAckCannotEraseTheNextRecordingOnRelayReplay() = isolated {
+        pair()
+        val first = System.currentTimeMillis() - 240_000
+        val requested = first + 120_000
+        val store = EncryptedAudioStore(context)
+        val old = store.add(ShortArray(SAMPLE_RATE) { 18 }, first - 8000)
+        // 0.32 applied the direct request but never recorded receipt, and its ACK was lost.
+        store.applyExplicitCleanup(requested, emptySet(), wireRef = vault::audioSourceRef)
+        assertFalse(store.hasStoredPcm(old))
+        val next = store.add(ShortArray(SAMPLE_RATE) { 62 }, first + 60_000)
+        val pcm = store.pcm(next)
+        val retry = JSONObject().put("purge_before", Instant.ofEpochMilli(requested).toString())
+            .put("delete_conversations", JSONArray())
+        val request = JSONObject().put("op", "audio.sync").put("at", first + 180_000)
+            .put("box", "down").put("ids", JSONArray())
+            .put("reply", JSONObject().put("status", 200).put("body", retry))
+        vault.saveSyncConnection(vault.syncConnection()!!.put("relay", JSONObject().put("down", "down"))
+            .put("relayJournal", JSONObject().put("retry", request)))
+        upgradeWithoutAudioReceipts()
+        repeat(2) {
+            val purge = checkNotNull(vault.receiveExplicitAudio(destination.hub, requested, emptySet()))
+            store.applyExplicitCleanup(purge.before, emptySet(), wireRef = vault::audioSourceRef)
+            assertTrue("Lost ACK cannot turn a later poll into the first receipt", store.hasStoredPcm(next))
+            assertArrayEquals(pcm, store.pcm(next), 0f)
+            assertNull(purge.before)
+            assertEquals(requested, vault.pendingExplicitAudio()!!.before)
+            reopen()
+        }
+    }
+
+    @Test fun directRetryAfterUpgradeProtectsTheFirstUnprovenPurgeButNotANewOne() = isolated {
+        pair()
+        val retry = System.currentTimeMillis() - 8000
+        upgradeWithoutAudioReceipts()
+        reopen()
+        assertEquals(retry, vault.receiveExplicitAudio("unrelated", retry, emptySet())!!.before)
+        val purge = checkNotNull(vault.receiveExplicitAudio(destination.hub, retry, emptySet()))
+        assertNull(purge.before)
+        assertEquals(retry, purge.verifyBefore)
+        reopen()
+        assertNull(vault.receiveExplicitAudio(destination.hub, retry, emptySet())!!.before)
+        assertEquals(retry + 1000, vault.receiveExplicitAudio(destination.hub, retry + 1000, emptySet())!!.before)
+    }
+
+    @Test fun rePairingAnOldComputerCannotUseAnEmptyPollForAnotherDeviceAsReceiptProof() = isolated {
+        pair()
+        val first = System.currentTimeMillis() - 240_000
+        val requested = first + 120_000
+        val store = EncryptedAudioStore(context)
+        val next = store.add(ShortArray(SAMPLE_RATE) { 39 }, first + 60_000)
+        val raw = store.pcm(next)
+        // 0.32 acknowledged the purge. The hub reports an empty poll to that device,
+        // but can resend the same cutoff to a new device ID after re-pairing.
+        upgradeWithoutAudioReceipts()
+        assertNull(vault.receiveExplicitAudio(destination.hub, null, emptySet()))
+        vault.saveSyncConnection(null)
+        reopen()
+        vault.pairSyncConnection(JSONObject().put("hub", destination.hub).put("device", "replacement"))
+        reopen()
+        val replay = checkNotNull(vault.receiveExplicitAudio(destination.hub, requested, emptySet()))
+        store.applyExplicitCleanup(replay.before, emptySet(), wireRef = vault::audioSourceRef)
+        assertTrue("Re-pair must not extend the old purge", store.hasStoredPcm(next))
+        assertArrayEquals(raw, store.pcm(next), 0f)
+        assertNull(replay.before)
+        assertEquals(requested, replay.verifyBefore)
+        val current = requested + 5000
+        assertEquals(current, vault.receiveExplicitAudio(destination.hub, current, emptySet())!!.before)
+    }
+
+    @Test fun aFreshEmptyPollAfterUpgradeLetsTheNextPurgeUseThePhoneClock() = isolated {
+        pair()
+        upgradeWithoutAudioReceipts()
+        runBlocking {
+            syncExplicitCleanup({ op, _ ->
+                assertEquals("audio.sync", op)
+                JSONObject().put("purge_before", JSONObject.NULL).put("delete_conversations", JSONArray())
+            }, receive = { time, refs -> vault.receiveExplicitAudio(destination.hub, time, refs) }) { _, _ ->
+                fail("An empty poll must not touch recordings")
+            }
+        }
+        reopen()
+        val now = System.currentTimeMillis()
+        assertEquals(now, vault.receiveExplicitAudio(destination.hub, now + 60_000, emptySet(), now)!!.before)
+    }
+
+    @Test fun anOldAudioOnlyReplyProtectsTheRecordingUntilItsRemovalIsVerified() = isolated {
+        pair()
+        val sent = System.currentTimeMillis() - 180_000
+        val requested = sent + 120_000
+        val store = EncryptedAudioStore(context)
+        val id = store.add(ShortArray(SAMPLE_RATE) { 39 }, sent + 60_000)
+        val raw = store.pcm(id)
+        val cleanup = JSONObject().put("purge_before", Instant.ofEpochMilli(requested).toString())
+            .put("delete_conversations", JSONArray())
+        val audio = JSONObject().put("op", "audio.sync").put("at", sent).put("box", "down").put("ids", JSONArray())
+            .put("reply", JSONObject().put("status", 200).put("body", cleanup))
+        vault.saveSyncConnection(vault.syncConnection()!!.put("relay", JSONObject().put("down", "down"))
+            .put("relayJournal", JSONObject().put("audio", audio)))
+        reopen()
+        assertFalse(vault.hasPendingRemoteAudio())
+        assertEquals(requested, vault.pendingExplicitAudio()!!.before)
+        repeat(2) {
+            val purge = vault.receiveExplicitAudio(destination.hub, requested, emptySet())!!
+            assertNull(purge.before)
+            assertEquals(requested, purge.verifyBefore)
+            assertArrayEquals(raw, store.pcm(id), 0f)
+            reopen()
+            assertEquals(requested, vault.pendingExplicitAudio()!!.before)
+        }
+    }
+
+    @Test fun anUncommittedRelayReceiptBlocksOpeningAndRetriesWithoutLosingTheHold() = isolated {
+        pair()
+        val store = EncryptedAudioStore(context)
+        val clip = store.add(ShortArray(SAMPLE_RATE) { 41 }, System.currentTimeMillis() - 30_000)
+        val ref = vault.audioSourceRef(clip)
+        val cleanup = JSONObject().put("delete_conversations", JSONArray(listOf(ref)))
+        val entry = JSONObject().put("op", "audio.sync").put("box", "down").put("ids", JSONArray())
+            .put("reply", JSONObject().put("status", 200).put("body", cleanup))
+        vault.saveSyncConnection(vault.syncConnection()!!.put("relay", JSONObject().put("down", "down"))
+            .put("relayJournal", JSONObject().put("retry", entry)))
+        // Simulate a disk failure after the hold is durable, before marking this reply as checked.
+        vault.close()
+        editClosedDatabase { db ->
+            db.execSQL("""CREATE TRIGGER fail_receipt BEFORE INSERT ON sync_connection
+                WHEN json_extract(NEW.data,'$.relayJournal.retry.audioChecked')=1
+                BEGIN SELECT RAISE(ABORT,'cannot commit receipt'); END""")
+        }
+        assertThrows(android.database.sqlite.SQLiteException::class.java) { reopenClosed() }
+        editClosedDatabase { db ->
+            db.rawQuery("SELECT ref FROM pending_explicit_audio", emptyArray<String>()).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(ref, it.getString(0))
+                assertFalse(it.moveToNext())
+            }
+            db.execSQL("DROP TRIGGER fail_receipt")
+        }
+        reopenClosed()
+        val hold = checkNotNull(vault.pendingExplicitAudio())
+        assertEquals(ExplicitAudioHold(null, setOf(ref)), hold)
+        assertTrue(store.hasRemoteSpeech(hold.refs, vault::audioSourceRef))
+        store.applyExplicitCleanup(null, hold.refs, wireRef = vault::audioSourceRef)
+        assertFalse(store.hasStoredPcm(clip))
+        vault.finishExplicitAudio(null, hold.refs)
+        reopen()
+        assertNull(vault.pendingExplicitAudio())
+    }
+
+    @Test fun upgradingWithAuthenticatedButUnappliedRelayRepliesFencesTheFirstExportAndRetry() = isolated {
+        pair()
+        val root = record("unopened-page")
+        val edit = checkNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", "Use indigo paper.",
+            method = "manual", corrects = root)))
+        assertEquals(listOf(root, edit), vault.uploadBatch(destination).map { it.first })
+        val other = record("not-selected")
+        // The old delivery journal only had a request time. A late upgrade must not
+        // give a fast computer permission to delete recordings made in the meantime.
+        val sent = System.currentTimeMillis() - 60_000
+        val future = sent + 600_000
+        fun reply(op: String, body: JSONObject, box: String = "down", status: Int = 200) = JSONObject()
+            .put("op", op).put("box", box).put("at", sent).put("ids", JSONArray())
+            .put("reply", JSONObject().put("status", status).put("body", body))
+        fun page(id: String) = JSONObject().put("more", false).put("cursor", 5)
+            .put("changes", JSONArray().put(JSONObject().put("seq", 5).put("kind", "delete").put("id", id)))
+        val cleanup = JSONObject().put("purge_before", Instant.ofEpochMilli(future).toString())
+            .put("delete_conversations", JSONArray(listOf("audio:old", "cut-fragment")))
+        val journal = JSONObject().put("one", reply("sync", page(root)).put("cursor", 4))
+            .put("two", reply("audio.sync", cleanup))
+            .put("wrong-box", reply("sync", page(other), "previous"))
+            .put("rejected", reply("sync", page(other), status = 400))
+            .put("invalid", reply("sync", page(other)).put("cursor", 6))
+            .put("pending", JSONObject().put("op", "sync").put("box", "down").put("at", sent).put("ids", JSONArray()))
+        vault.saveSyncConnection(vault.syncConnection()!!.put("relay", JSONObject().put("down", "down"))
+            .put("relayJournal", journal))
+        vault.saveBackupProfile(JSONObject())
+        val previousEpoch = vault.backupEpoch()
+        reopen()
+        assertEquals(setOf(root, edit), vault.pendingAudioWithdrawals())
+        assertNotEquals(previousEpoch, vault.backupEpoch())
+        assertTrue("The first recovered withdrawal must schedule cloud revocation", backupDeletionQueued)
+        assertEquals(setOf(root, edit), vault.withdrawnTimelineIds(setOf(root, edit, other)))
+        assertTrue(vault.deletedRecordIds(setOf(root, edit)).isEmpty())
+        assertFalse(vault.canRetryUpload(destination, root))
+        assertFalse(vault.canRetryUpload(destination, edit))
+        assertEquals(listOf(other), vault.uploadBatch(destination).map { it.first })
+        assertThrows(PhoneArchiveChanged::class.java) { vault.verifyPhoneExport(vault.phoneExportSnapshot(cloud = true)) }
+        val held = checkNotNull(vault.pendingExplicitAudio())
+        assertEquals(setOf("audio:old"), held.refs)
+        assertTrue(checkNotNull(held.before) in sent..System.currentTimeMillis())
+        assertNull(vault.receiveExplicitAudio(destination.hub, future, held.refs)!!.before)
+        // Recovery never sends an ACK or removes a recording. A full clear can
+        // finish independently, even if the cached page is still waiting for ACK.
+        assertNotNull(vault.get(root))
+        assertTrue(vault.syncConnection()!!.getJSONObject("relayJournal").getJSONObject("one").has("reply"))
+        vault.finishExplicitAudio(held.before, held.refs)
+        backupDeletionQueued = false
+        reopen()
+        assertNull(vault.pendingExplicitAudio())
+        assertEquals(setOf(root, edit), vault.pendingAudioWithdrawals())
+        assertTrue("A persisted hold must re-arm a lost cloud job", backupDeletionQueued)
+        vault.saveBackupProfile(null)
+        backupDeletionQueued = false
+        reopen()
+        assertFalse("Stopping cloud backup must also stop the retry", backupDeletionQueued)
+    }
+
+    @Test fun aDeferredRemoteDeletionSurvivesRestartBeforeRetryingAnUnconfirmedUpload() = isolated {
+        pair()
+        val root = record("untied-kite")
+        val edit = checkNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", "Use white paper.",
+            method = "manual", corrects = root)))
+        // The computer accepted the upload but its reply never reached this phone.
+        assertEquals(listOf(root, edit), vault.uploadBatch(destination).map { it.first })
+        assertTrue(vault.canRetryUpload(destination, root))
+        val withdrawal = RecordChange.Delete(root, null, null)
+        val beforeDelete = vault.phoneExportSnapshot(cloud = true)
+        val published = vault.backupEpoch()
+        assertEquals(setOf(root), vault.prepareAudioDeletions(destination, listOf(withdrawal)))
+        assertThrows(PhoneArchiveChanged::class.java) { vault.verifyPhoneExport(beforeDelete) }
+        val waitingEpoch = vault.backupEpoch()
+        assertNotEquals(published, waitingEpoch)
+        reopen()
+        assertEquals(waitingEpoch, vault.backupEpoch())
+        assertThrows(PhoneArchiveChanged::class.java) { vault.verifyPhoneExport(vault.phoneExportSnapshot(cloud = true)) }
+        val independent = record("second-kite")
+        assertFalse("a restarted relay must not retransmit the withdrawn recording", vault.canRetryUpload(destination, root))
+        assertFalse(vault.canRetryUpload(destination, edit))
+        // This remains a delivery hold, not a permanent change of the source or its legacy delivery status.
+        assertNotNull(vault.uploadableWire(root))
+        assertNotNull(vault.uploadableWire(edit))
+        assertEquals(listOf(independent), vault.uploadBatch(destination).map { it.first })
+        assertEquals(1, vault.pendingCount())
+        assertNotNull(vault.get(root))
+        vault.applyChanges(destination, listOf(withdrawal))
+        reopen()
+        assertTrue(vault.isRecordDeleted(root))
+        assertNull(vault.get(edit))
+        assertTrue(vault.pendingAudioWithdrawals().isEmpty())
+        vault.verifyPhoneExport(vault.phoneExportSnapshot(cloud = true))
+        assertEquals(listOf(independent), vault.uploadBatch(destination).map { it.first })
+    }
+
+    @Test fun aPurgeDeferredByAPreparedCutKeepsItsFirstPhoneTimeAfterRestart() = isolated {
+        pair()
+        val first = System.currentTimeMillis() - 60_000
+        val requested = first + 30_000
+        val wire = Instant.ofEpochMilli(requested).toString()
+        val old = EncryptedAudioStore(context).add(ShortArray(SAMPLE_RATE) { 7 }, first - 1_000)
+        val plan = SegmentDeletePlan(destination.hub, "op", "fixture", "v1", 0, 1, 0L..5L,
+            listOf(SegmentDeleteBlock(old, 0, SAMPLE_RATE, "sample")),
+            listOf(SegmentRoot(Ids.next(), old, emptyList())))
+        val fence = SegmentCleanupFence(plan, first - 1_000, vault::audioSourceRef)
+        val acks = mutableListOf<String>()
+        fun receive(now: Long, pending: SegmentCleanupFence?) = runBlocking {
+            syncExplicitCleanup({ op, body ->
+                when (op) {
+                    "audio.sync" -> JSONObject().put("purge_before", wire).put("delete_conversations", JSONArray())
+                    "audio.sync.ack" -> {
+                        acks += body.getString("purged_at")
+                        JSONObject().put("acknowledged", true)
+                    }
+                    else -> error(op)
+                }
+            }, pending, receive = { time, refs -> vault.receiveExplicitAudio(destination.hub, time, refs, now) }) { purge, refs ->
+                requireNotNull(purge)
+                EncryptedAudioStore(context).applyExplicitCleanup(purge.before, refs, wireRef = vault::audioSourceRef)
+            }
+        }
+        receive(first, fence)
+        assertTrue(acks.isEmpty())
+        assertTrue(EncryptedAudioStore(context).hasStoredPcm(old))
+        val samples = ShortArray(SAMPLE_RATE) { 13 }
+        val fresh = EncryptedAudioStore(context).add(samples, first + 5_000)
+        reopen()
+        receive(first + 20_000, null)
+        val recovered = EncryptedAudioStore(context)
+        assertEquals(listOf(wire), acks)
+        assertFalse(recovered.hasStoredPcm(old))
+        assertTrue("A deferred purge must not erase a later recording", recovered.hasStoredPcm(fresh))
+        assertArrayEquals(FloatArray(samples.size) { samples[it] / 32768f }, recovered.pcm(fresh), 0f)
+    }
+
+    @Test fun repeatedPurgeFromAFastComputerKeepsTheNewSamplesAcrossRestart() = isolated {
+        pair()
+        val first = System.currentTimeMillis() - 60_000
+        val requested = first + 100
+        val wireTime = Instant.ofEpochMilli(requested).toString()
+        var store = EncryptedAudioStore(context)
+        var writes = PendingAudioWrites()
+        fun receive(now: Long, acknowledged: Boolean) = runBlocking {
+            syncExplicitCleanup({ op, body ->
+                when (op) {
+                    "audio.sync" -> JSONObject().put("purge_before", wireTime).put("delete_conversations", JSONArray())
+                    "audio.sync.ack" -> {
+                        assertEquals(wireTime, body.getString("purged_at"))
+                        JSONObject().put("acknowledged", acknowledged)
+                    }
+                    else -> error(op)
+                }
+            }, receive = { time, refs -> vault.receiveExplicitAudio(destination.hub, time, refs, now) }) { purge, refs ->
+                requireNotNull(purge)
+                store.applyExplicitCleanup(purge.before, refs, beforeErase = { writes.forgetBefore(purge) },
+                    wireRef = vault::audioSourceRef)
+            }
+        }
+        val start = first - 5_000L
+        val old = store.add(ShortArray(SAMPLE_RATE) { 9 }, start)
+        assertThrows(IllegalStateException::class.java) { receive(first, acknowledged = false) }
+        assertFalse(store.hasStoredPcm(old))
+        val pcm = ShortArray(30 * SAMPLE_RATE) { (it % 217 + 1).toShort() }
+        val skip = writes.samplesToSkip(start, pcm.size)
+        assertEquals(5 * SAMPLE_RATE, skip)
+        val fresh = store.add(pcm.copyOfRange(skip, pcm.size), first)
+        reopen()
+        store = EncryptedAudioStore(context)
+        writes = PendingAudioWrites()
+        receive(first + 30_000, acknowledged = true)
+        assertEquals(skip, writes.samplesToSkip(start, pcm.size))
+        assertArrayEquals(FloatArray(pcm.size - skip) { pcm[it + skip] / 32768f }, store.pcm(fresh), 0f)
+        // Neither a different computer nor a new request inherits the old phone boundary.
+        assertEquals(requested, vault.receiveExplicitAudio("other-hub", requested, emptySet(), first + 30_000)!!.before)
+        val next = vault.receiveExplicitAudio(destination.hub, first + 20_000, emptySet(), first + 30_000)!!
+        store.applyExplicitCleanup(next.before, emptySet(), wireRef = vault::audioSourceRef)
+        assertFalse(store.hasStoredPcm(fresh))
+    }
+
     // Regression: a plain JOIN let SQLite walk every recording per call; a long conversation then took ~9 s to open.
     @Test fun checkingWhetherALineCanBeEditedLooksUpOnlyTheGivenRecords() = isolated {
         val roots = (1..40).map { record("kite-$it") }
@@ -207,9 +567,27 @@ class LocalActivityVaultTest {
         val destination = SyncDestination("fixture-hub", "android-fixture")
         private val prefs = Preferences(context).apply { setEnabled(Sources.AUDIO, true) }
         var failingId: String? = null
+        var backupDeletionQueued = false
         var vault = open()
-        private fun open() = Vault(context, prefs, onTranscriptInvalidated = { check(it != failingId) })
-        fun reopen() { vault.close(); vault = open() }
+        private fun open() = openPhoneLibrary(context, prefs, EncryptedAudioStore(context), Any(),
+            onTranscriptInvalidated = { check(it != failingId) },
+            onBackupDeletion = { backupDeletionQueued = true }).vault
+        fun reopen() { vault.close(); reopenClosed() }
+        fun reopenClosed() { vault = open() }
+        fun editClosedDatabase(edit: (SQLiteDatabase) -> Unit) {
+            val key = Keys(context).databaseKey(true)
+            try {
+                SQLiteDatabase.openOrCreateDatabase(File(context.noBackupFilesDir, "history.db"), key, null, null).use(edit)
+            } finally { key.fill(0) }
+        }
+        fun upgradeWithoutAudioReceipts() {
+            vault.close()
+            editClosedDatabase {
+                it.execSQL("DROP TABLE IF EXISTS audio_purge_receipts")
+                it.execSQL("DROP TABLE IF EXISTS legacy_audio_hubs")
+            }
+            reopenClosed()
+        }
         fun pair() = vault.pairSyncConnection(JSONObject().put("hub", destination.hub).put("device", destination.device))
         fun confirmUploads() {
             val batch = vault.uploadBatch(destination).map { it.first }

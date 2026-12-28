@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { createElement } from "react";
+import { expect, spyOn, test } from "bun:test";
+import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { chapterTooltip, DayLanes } from "./DayLanes";
 import { FilterMenu } from "./timeline/DayHeader";
@@ -40,4 +40,60 @@ test("chapter tooltip names the active chapter and at most two overlapping chapt
     { meta: "09:00–12:00", title: "Sort seed packets" },
     { meta: "10:00–12:00", title: "Meet the volunteers" },
   ]);
+});
+
+test("the current time stays on the day scale right up to midnight, and leaves with the day", () => {
+  const day = "2026-01-12";
+  const start = Date.parse(day + "T00:00:00");
+  const end = start + 86_400_000;
+  const clock = spyOn(Date, "now").mockReturnValue(end - 1);
+  const renderLanes = () => renderToStaticMarkup(createElement(DayLanes, {
+    day, domain: [start, end], lang: "zh", setSource() {}, setBrush() {}, reveal() {},
+    records: [{ id: "1", source: "windows.screen", title: "Exhibit", t_start: day + "T08:00:00" }],
+  }));
+  try {
+    const html = renderLanes();
+    // The dot must remain outside the clipped bitmap even when its centre is on the final pixel.
+    expect(html).toMatch(/<\/canvas><span class="lane-now"[^>]*left:99\.999\d+%/);
+    clock.mockReturnValue(end);
+    expect(renderLanes()).not.toContain('class="lane-now"');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test("unchanged day lanes keep their drawing but selection, filters, theme and new data redraw it", async () => {
+  const { installDom, removeDom, render, settle } = await import("./testing");
+  installDom();
+  const canvas = HTMLCanvasElement.prototype;
+  const width = Object.getOwnPropertyDescriptor(canvas, "clientWidth");
+  Object.defineProperty(canvas, "clientWidth", { configurable: true, value: 720 });
+  const draws = spyOn(canvas, "getContext").mockReturnValue(null);
+  const day = "2026-01-12", start = Date.parse(day + "T00:00:00");
+  const domain = [start, start + 86_400_000];
+  const records = [{ id: "1", source: "windows.screen", title: "Exhibit", t_start: day + "T10:00:00" }];
+  const lanes = props => createElement(DayLanes, {
+    day, domain, records, lang: "zh", setSource() {}, setBrush() {}, reveal() {}, ...props,
+  });
+  const view = await render(lanes());
+  try {
+    expect(draws).toHaveBeenCalledTimes(1);
+    await act(async () => view.rerender(lanes()));
+    expect(draws).toHaveBeenCalledTimes(1);
+    await act(async () => view.rerender(lanes({ selected: "1" })));
+    expect(draws).toHaveBeenCalledTimes(2);
+    await act(async () => view.rerender(lanes({ selected: "1", source: "screen" })));
+    expect(draws).toHaveBeenCalledTimes(3);
+    document.documentElement.dataset.theme = "dark";
+    await settle();
+    expect(draws).toHaveBeenCalledTimes(4);
+    await act(async () => view.rerender(lanes({ selected: "1", source: "screen", records: [] })));
+    expect(draws).toHaveBeenCalledTimes(5);
+  } finally {
+    await view.unmount();
+    draws.mockRestore();
+    if (width) Object.defineProperty(canvas, "clientWidth", width);
+    else delete canvas.clientWidth;
+    await removeDom();
+  }
 });

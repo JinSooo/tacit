@@ -56,6 +56,19 @@ struct TimelineIconFixtures: Decodable {
   #expect(TimelineSourceIdentity(source: "android.notification", app: nil).symbol == "chat-circle-dots")
 }
 
+@MainActor @Test(ChineseUITrait()) func sessionHeadingDoesNotRepeatTheFirstQuestionOrHideACustomTitle() throws {
+  let data = try JSONSerialization.data(withJSONObject: [
+    "id": "fictional-seeds", "source": "codex.session", "t_start": "2026-11-20T12:00:00Z",
+    "title": "Codex · seeds · 怎么写标签？", "context": ["repo": "/demo/seeds"]
+  ])
+  let record = try HubJSON.decoder().decode(HistoryRecord.self, from: data)
+  let body = "[我] 怎么写标签？\n\n[AI] 标注播种月份。"
+  #expect(RecordText.sessionHeading(record, title: "怎么写标签？", body: body) == "seeds")
+  #expect(RecordText.sessionHeading(record, title: "怎么写", body: body) == nil)
+  #expect(RecordText.sessionHeading(record, title: "标签改版", body: body) == nil)
+  #expect(RecordText.sessionHeading(record, title: "怎么写标签？", body: nil) == nil)
+}
+
 @MainActor @Test func sessionSourceMatchesTheInspectorEvenWhenItsHostHasAnotherName() {
   for host in ["ChatGPT", "Studio Preview", nil] {
     let session = TimelineSourceIdentity(source: "codex.session", app: "com.openai.codex", name: host)
@@ -81,6 +94,12 @@ struct TimelineIconFixtures: Decodable {
   #expect(TimelineSourceIdentity(record: named).appLabel == "orchard-test-helper")
   #expect(RecordText.title(named) == "样例窗口")
   #expect(RecordText.title(named, appShown: false) == "orchard-test-helper：样例窗口")
+  let heading = RecordText.title(named, appShown: false)
+  let same = SearchSnippet.forSearchResult("样例窗口", query: "窗口")
+  #expect(RecordText.searchHeading(named, title: heading, snippet: same) == "orchard-test-helper")
+  let different = SearchSnippet.forSearchResult("还有另一个样例窗口", query: "窗口")
+  #expect(RecordText.searchHeading(named, title: heading, snippet: different) == heading)
+  #expect(RecordText.searchHeading(named, title: heading, snippet: nil) == heading)
   let unknown = try record(app: "unknown", title: "UNKNOWN")
   #expect(RecordText.title(unknown) == "应用活动")
   let rawBundle = try record(app: "org.example.placeholder", title: "org.example.placeholder · 样例窗口")

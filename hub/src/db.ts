@@ -329,6 +329,10 @@ export class HubDB {
         this.db.exec(`CREATE INDEX IF NOT EXISTS facts_live_user ON facts(id) WHERE origin='user' AND invalid_at IS NULL;
           CREATE INDEX IF NOT EXISTS llm_usage_last_digest ON llm_usage(julianday(at) DESC,id DESC)
             WHERE task IN ('assign','thread_digest','thread_brief')`);
+        // Daily limits use the date prefix, while status reads the last result in write order.
+        // Checking tier in that index avoids fetching unrelated rows as SQLite walks the results.
+        this.db.exec(`CREATE INDEX IF NOT EXISTS llm_usage_at ON llm_usage(at);
+          CREATE INDEX IF NOT EXISTS llm_usage_outcome ON llm_usage(ok,id,tier)`);
         this.db.exec(screenTextRetentionIndex);
         // Every model and project read expires snapshots. Keep already cleared rows off that path.
         this.db.exec(runtimeBodySchema);

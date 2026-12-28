@@ -72,9 +72,17 @@ import Testing
     // Keep the viewer online, independently of the disconnected recorder clients.
     let deadline = ContinuousClock.now.advanced(by: .seconds(40))
     var page = try await pull(true)
+    try #require(page.entry == nil)
+    _ = try await handshake("viewer-ready", [:])
+    var retriedWithdrawal = false
     while page.entry == nil && ContinuousClock.now < deadline {
       try await Task.sleep(for: .milliseconds(50))
-      page = try await pull(true)
+      do {
+        page = try await pull(true)
+      } catch DeviceClientError.operationError("audio.cut.pull", 409, _) where !retriedWithdrawal {
+        // A read overlapping this single commit must discard its stale response.
+        retriedWithdrawal = true
+      }
     }
     let start = ContinuousClock.now
     let reset = try #require(page.entry)
@@ -93,7 +101,7 @@ import Testing
     #expect(elapsed < .seconds(1))
     try await report(reset, "switched")
     try await report(reset, "cleaned")
-    _ = try await handshake("resume", [:])
+    _ = try await handshake("resume-mac", [:])
     let committed = try await pull()
     let entry = try #require(committed.entry)
     let (final, refs) = try entry.commit(device: device, hub: info.hub, root: task.root, prepared: prepared)

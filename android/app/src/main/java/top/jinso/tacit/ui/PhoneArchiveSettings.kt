@@ -175,7 +175,8 @@ private fun PhoneArchiveControls(
     }
     GroupCard {
         // The choice comes before the action it changes, and the two actions look alike: neither is greyed out.
-        SettingsRow(strings.text(R.string.phone_archive_private), onClick = { changePrivate(!includePrivate) }) {
+        SettingsRow(strings.text(R.string.phone_archive_private), checked = includePrivate,
+            onClick = { changePrivate(!includePrivate) }) {
             Switch(includePrivate, null, colors = SwitchDefaults.colors(checkedTrackColor = tacitColors.accent,
                 checkedThumbColor = tacitColors.paper))
         }
@@ -183,7 +184,8 @@ private fun PhoneArchiveControls(
         SettingsRow(strings.text(R.string.phone_archive_export), status = strings.text(R.string.phone_archive_note), onClick = export) {
             Icon(PhIcons.Export, contentDescription = null, Modifier.size(18.dp), tint = tacitColors.muted)
         }
-        GroupDivider()
+    }
+    GroupCard {
         SettingsRow(strings.text(R.string.phone_archive_import), onClick = import) {
             Icon(PhIcons.Import, contentDescription = null, Modifier.size(18.dp), tint = tacitColors.muted)
         }
@@ -194,7 +196,7 @@ private fun PhoneArchiveControls(
 @Composable
 internal fun PhoneArchivePreview() {
     ProvideUiLocalization {
-        TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+        TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.ULTRAMARINE)) {
             Column(Modifier.fillMaxSize().background(tacitColors.paper)) {
                 PageBar(uiStrings().text(R.string.phone_archive), onBack = {})
                 Column(

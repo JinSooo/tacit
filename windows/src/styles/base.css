@@ -23,6 +23,19 @@ mark { background: var(--search-mark); color: var(--ink); font-weight: inherit; 
 .muted { color: var(--muted); }
 .mono-numbers { font-variant-numeric: tabular-nums; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+/* Keep animationend for existing ink clean-up. Zeroing duration alone leaves
+   delayed elements hidden and an infinite spinner running at very high speed. */
+:root[data-keyboard], :root[data-keyboard] *, :root[data-keyboard] *::before, :root[data-keyboard] *::after {
+  transition: none !important;
+  animation-duration: .001ms !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation-duration: .001ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
 }

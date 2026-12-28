@@ -26,6 +26,33 @@ class TimelineOriginalCacheTest {
     private val cache = newCache()
     private val first = original("fixture")
 
+    @Test fun aSmallOriginalRequestDoesNotScanUnrelatedRootsOrAcceptUnreferencedRecords() {
+        val unrelated = List(2_000) { "unrelated-$it" }
+        addDay(*unrelated.toTypedArray(), first.id)
+        var lookups = 0
+        val requested = object : Set<String> by setOf(first.id) {
+            override fun contains(element: String): Boolean {
+                lookups++
+                return element == first.id
+            }
+        }
+        val extra = original("unrequested")
+        cache.saveOriginals(snapshot(), requested, listOf(first, extra, original(unrelated.first())))
+        assertEquals(listOf(first), originals.records.values.toList())
+        assertEquals(listOf(first), read(first.id, extra.id))
+        assertTrue("Checked $lookups root IDs for one requested record", lookups < 10)
+    }
+
+    @Test fun multipleRequestedRecordsKeepTimelineOrderAndAWithdrawalRemovesTheLastReference() {
+        val second = original("second")
+        addDay(first.id, second.id)
+        save(first, second)
+        assertEquals(listOf(first, second), read(second.id, first.id))
+        addDay(second.id, seq = 2)
+        assertEquals(listOf(second), read(first.id, second.id))
+        assertTrue(read(first.id).isEmpty())
+    }
+
     @Test fun storesTheCurrentOriginalAndOpensItAgainAfterRestart() {
         addDay(first.id)
         save(first)

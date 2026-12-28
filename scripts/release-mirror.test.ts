@@ -1,9 +1,30 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { formatLatest } from "./latest-json.ts";
+import { formatLatest, writeRelease } from "./latest-json.ts";
 import { publishReleaseMirror, releaseMirrorRepo } from "./release-mirror.ts";
+
+test("an older publisher preserves unknown fields and never pairs different installer and updater versions", () => {
+  const root = mkdtempSync(join(tmpdir(), "tacit-feed-"));
+  try {
+    const src = join(root, "site/src");
+    mkdirSync(src, { recursive: true });
+    const android = { version: "2.0.0", url: "https://example.org/phone", extensions: { formats: ["apk"] } };
+    const mac = { version: "1.0.0", url: "https://example.org/mac" };
+    const latest = join(src, "latest.json");
+    const original = JSON.stringify({ android });
+    writeFileSync(latest, original);
+    expect(() => writeRelease(root, "mac", mac, { version: "0.9.9" })).toThrow("清单");
+    expect(() => writeRelease(root, "windows", mac)).toThrow("清单");
+    expect(() => writeRelease(root, "android", android, android)).toThrow("清单");
+    expect(readFileSync(latest, "utf8")).toBe(original);
+    writeRelease(root, "mac", mac, mac);
+    expect(JSON.parse(readFileSync(latest, "utf8"))).toEqual({ mac, android });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("the update feed round-trips every platform, APK checksum and mirror on one line per platform", () => {
   const mac = { version: "1.2.3", url: "https://example.com/mac", mirrors: ["https://mirror.example.com/mac", "https://other.example.com/mac"] };
@@ -112,6 +133,15 @@ test.each([["android", ".apk"], ["windows", "-setup.exe"]] as const)("publishes 
     await expect(publishReleaseMirror(platform, "0.10.0", artifact, "example/releases", {
       execute, download: async () => new Response("different bytes"),
     })).rejects.toThrow("SHA-256");
+
+    // A local rebuild during the GitHub check must never reach a public mirror.
+    operations.length = 0;
+    const verifiedSha = new Bun.CryptoHasher("sha256").update(contents).digest("hex");
+    writeFileSync(artifact, "another build");
+    await expect(publishReleaseMirror(platform, "0.10.0", artifact, "example/releases", {
+      execute, verifiedSha, download: async () => new Response("another build"),
+    })).rejects.toThrow("安装包在核对后发生变化");
+    expect(operations.some(command => /^(add|commit|push|rm) /.test(command))).toBe(false);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

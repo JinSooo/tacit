@@ -362,11 +362,11 @@ class LocalSummaryVaultTest {
             try {
                 for (i in 0 until 30_000) execSQL(
                     "INSERT INTO records(id,source,ref,title,body,start,sensitivity,redactions,wire) VALUES(?,?,?,'Fixture','样本消息',?,'normal',0,'{}')",
-                    arrayOf("other-$i", Sources.NOTE, "note:$i", i.toLong()))
+                    arrayOf<Any>("other-$i", Sources.NOTE, "note:$i", i.toLong()))
                 for (i in 0 until count) {
                     val id = "scale-%05d".format(i)
                     execSQL("INSERT INTO records(id,source,ref,title,body,start,sensitivity,redactions,wire) VALUES(?,?,?,?,?,?,'normal',0,?)",
-                        arrayOf(id, Sources.AUDIO, "audio:$id", "Fixture", "对方：第 $i 段", i.toLong(), wire.put("id", id).toString()))
+                        arrayOf<Any>(id, Sources.AUDIO, "audio:$id", "Fixture", "对方：第 $i 段", i.toLong(), wire.put("id", id).toString()))
                     execSQL("INSERT INTO own_summaries(id,record_ids,start,end,title,summary,points) VALUES(?,?,0,1,'纸船','用白纸。','[]')",
                         arrayOf("summary-$id", JSONArray(listOf(id)).toString()))
                 }

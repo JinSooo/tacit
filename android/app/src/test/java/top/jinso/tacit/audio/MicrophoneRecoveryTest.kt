@@ -10,6 +10,21 @@ import org.junit.Test
 import top.jinso.tacit.data.MicrophoneFailure
 
 class MicrophoneRecoveryTest {
+    @Test fun replacementRecorderWaitsForTheSameCallerBeforeOpeningDailyAudio() {
+        val yielded = java.util.concurrent.atomic.AtomicBoolean()
+        val first = MicrophoneHandoff(yielded = yielded)
+        first.takeForCall()
+        first.resumeDaily()
+        var active = true
+        val replacement = MicrophoneHandoff(callerStillRecording = { active }, yielded = yielded)
+        assertNotNull(replacement.beginDaily())
+        assertTrue(replacement.yieldDaily)
+        active = false
+        assertNull(replacement.beginDaily())
+        assertFalse(replacement.endDaily())
+        assertFalse(yielded.get())
+    }
+
     @Test fun endingTheTransportCannotStealTheMicFromACallerStillTalking() {
         var callerOpen = true
         val interrupted = CountDownLatch(1)

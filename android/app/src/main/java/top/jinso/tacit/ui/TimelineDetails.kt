@@ -72,6 +72,7 @@ import top.jinso.tacit.sync.TimelineOriginal
 import top.jinso.tacit.sync.TimelineOriginalAccess
 import top.jinso.tacit.sync.canManageText
 import top.jinso.tacit.ui.components.Caption
+import top.jinso.tacit.ui.components.disperseInk
 import top.jinso.tacit.ui.components.PrivacyLock
 import top.jinso.tacit.ui.components.PageBar
 import top.jinso.tacit.ui.components.ProgressLine
@@ -85,7 +86,7 @@ import java.util.concurrent.atomic.AtomicReference
 private fun ActivityMark(draft: Boolean, visible: Boolean) {
     val dot = tacitColors.accent
     val draftLabel = uiStrings().text(R.string.timeline_draft)
-    val animate = visible && !LocalReduceMotion.current
+    val animate = visible && feedbackEnabled
     val end = Motion.INK_RIPPLE_DELAY_MS + Motion.INK_RIPPLE_MS
     // Reset the baseline when the row leaves the viewport or its page stops being visible.
     val elapsed by key(animate) {
@@ -107,6 +108,8 @@ private fun ActivityMark(draft: Boolean, visible: Boolean) {
             val fill = Motion.InkFillEase.at(time, 0, Motion.INK_FILL_MS)
             val dry = Motion.InkFillEase.at(time, Motion.INK_FILL_MS, Motion.INK_DRY_MS)
             drawCircle(dot, lerp(3.5.dp, 2.5.dp, dry).toPx() * fill, center)
+            val release = LinearEasing.at(time, Motion.INK_SPECK_DELAY_MS, Motion.INK_SPECK_MS)
+            if (release > 0f && release < 1f) disperseInk(center, dot, release)
             if (time >= Motion.INK_RIPPLE_DELAY_MS && time < end) {
                 val ripple = Motion.InkRippleEase.at(time, Motion.INK_RIPPLE_DELAY_MS, Motion.INK_RIPPLE_MS)
                 drawCircle(dot, lerp(3.5.dp, 12.5.dp, ripple).toPx(), center, alpha = 0.55f * (1f - ripple), style = stroke)
@@ -129,7 +132,7 @@ internal fun DraftTextSwap(
         content(title, description, Modifier, Modifier)
         return
     }
-    val reduce = LocalReduceMotion.current
+    val reduce = !feedbackEnabled
     key(reduce) {
         val change = updateTransition(DraftText(title, description, draft), label = "draft text")
         val polish = !reduce && change.currentState.draft && !change.targetState.draft
@@ -260,10 +263,9 @@ internal fun TimelineActivityRow(
     }
     val (from, to) = if (line.continued) format.clock(group.lastActivity.toEpochMilli()) to null
         else format.recentTime(group.start, group.lastActivity)
-    val state = strings.text(if (line.open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
     Column(
         Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .clickable(role = Role.Button, onClick = toggle).semantics { stateDescription = state }
+            .clickable(role = Role.Button, onClick = toggle).disclosureState(line.open)
             .padding(vertical = 12.dp).padding(end = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -272,7 +274,7 @@ internal fun TimelineActivityRow(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Caption(if (line.continued) strings.text(R.string.timeline_continued)
                     else strings.text(R.string.timeline_parts, countLabel(group.members.size)), color = tacitColors.accent)
-                ExpandChevron(line.open, tacitColors.accent, Modifier.size(16.dp))
+                ExpandChevron(line.open, tacitColors.accent, count = group.members.size)
             }
         }
         Text(title, style = if (line.continued) readingTextStyle else MaterialTheme.typography.titleLarge,
@@ -299,7 +301,7 @@ internal fun TimelineFoldedRow(count: Int, open: Boolean, modifier: Modifier, on
             onClick(action) { onToggle(); true }
         }, verticalAlignment = Alignment.CenterVertically) {
         Text(sentence, Modifier.weight(1f), color = tacitColors.muted, style = readingTextStyle)
-        ExpandChevron(open, tacitColors.muted, Modifier.padding(start = 12.dp).size(16.dp))
+        ExpandChevron(open, tacitColors.muted, Modifier.padding(start = 12.dp).size(16.dp), count)
     }
 }
 
@@ -404,7 +406,7 @@ internal fun TimelineDetails(
             }
             local.forEach { row ->
                 item(key = row.key) {
-                    TextButton(onClick = { onOpenLocal(row.records) }, Modifier.itemMotion(this).padding(top = 12.dp),
+                    TextButton(onClick = { onOpenLocal(row.records) }, Modifier.padding(top = 12.dp),
                         contentPadding = PaddingValues(0.dp)) {
                         Text(if (local.size == 1) strings.text(R.string.phone_conversation)
                             else strings.text(R.string.phone_conversation_at, format.clock(row.start)))
@@ -412,12 +414,11 @@ internal fun TimelineDetails(
                     }
                 }
             }
-            // Keyed so the loading line fades out as the originals fade in.
             when {
                 remoteIds.isEmpty() && local.isNotEmpty() -> Unit
-                remoteIds.isEmpty() -> item(key = "none") { Text(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap), color = tacitColors.muted) }
+                remoteIds.isEmpty() -> item(key = "none") { Text(strings.text(R.string.originals_empty), gap, color = tacitColors.muted) }
                 offline -> item(key = "offline") {
-                    Row(Modifier.itemMotion(this).then(gap), verticalAlignment = Alignment.CenterVertically,
+                    Row(gap, verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(strings.text(if (noNetwork) R.string.originals_no_network else R.string.originals_unavailable),
                             Modifier.weight(1f), color = tacitColors.attention, style = readingTextStyle)
@@ -429,20 +430,20 @@ internal fun TimelineDetails(
                         if (failures > 1 && !noNetwork) ReportAction(reportOriginals)
                     }
                 }
-                originals == null -> item(key = "loading") { ProgressLine(Modifier.itemMotion(this).then(gap).fillMaxWidth()) }
-                originals.isNullOrEmpty() -> item(key = "none") { Text(strings.text(R.string.originals_empty), Modifier.itemMotion(this).then(gap), color = tacitColors.muted) }
+                originals == null -> item(key = "loading") { ProgressLine(gap.fillMaxWidth()) }
+                originals.isNullOrEmpty() -> item(key = "none") { Text(strings.text(R.string.originals_empty), gap, color = tacitColors.muted) }
                 else -> {
                     blocks.forEach { block ->
                         // The page heading already says where a single block comes from.
                         val source = block != headed
                         val top = if (source || described) gap else Modifier.padding(top = 20.dp)
                         if (block.chat == null) {
-                            item(key = "original-${block.first.id}") { OriginalBlockView(block, Modifier.itemMotion(this).then(top), source) }
+                            item(key = "original-${block.first.id}") { OriginalBlockView(block, top, source) }
                         } else {
                             // One chat reads top to bottom, like in the chat app.
                             // Every chat opens with where it was said, so it never reads as the tail of the block above.
                             if (source) item(key = "chat-${block.chat}") {
-                                Row(Modifier.itemMotion(this).then(top), verticalAlignment = Alignment.CenterVertically,
+                                Row(top, verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     SourceIcon(block.first.source)
                                     Caption(block.chat)
@@ -450,18 +451,19 @@ internal fun TimelineDetails(
                             }
                             block.records.forEachIndexed { index, message ->
                                 val space = if (index > 0) Modifier.padding(top = 8.dp) else if (source) Modifier.padding(top = 12.dp) else top
-                                item(key = "original-${message.id}") { ChatLine(message, Modifier.itemMotion(this).then(space)) }
+                                item(key = "original-${message.id}") { ChatLine(message, space) }
                             }
                         }
                     }
                     if (backdrop.isNotEmpty()) {
                         item(key = "backdrop") {
-                            Box(Modifier.itemMotion(this).then(gap)) {
-                                DetailLink(strings.quantity(R.plurals.backdrop_count, backdrop.size, countLabel(backdrop.size)), showsBackdrop) { showsBackdrop = !showsBackdrop }
+                            Box(gap) {
+                                DetailLink(strings.quantity(R.plurals.backdrop_count, backdrop.size, countLabel(backdrop.size)),
+                                    showsBackdrop, backdrop.size) { showsBackdrop = !showsBackdrop }
                             }
                         }
                         if (showsBackdrop) backdrop.forEach { record ->
-                            item(key = "original-${record.id}") { OriginalRecord(record, Modifier.itemMotion(this).then(gap)) }
+                            item(key = "original-${record.id}") { OriginalRecord(record, gap) }
                         }
                     }
                 }
@@ -492,13 +494,11 @@ internal fun TimelineDetailHeading(
                 // "Conversation" as a title already says what the source name would.
                 val name = format.sourceName(source).takeUnless { recording && item.untitled }
                 val length = item.end?.takeIf { recording && it > item.start && item.activeSeconds > 0 }
-                    ?.let { format.durationLabel(it.toEpochMilli() - start) }
+                    ?.let { format.recordingDuration(it.toEpochMilli() - start) }
                 val where = headed?.chat ?: headed?.first?.let { sessionProject(it) }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SourceIcon(source, modifier = if (name != null) Modifier.clearAndSetSemantics {} else Modifier)
-                    Caption(listOfNotNull(name, time, length, where?.takeIf { it != item.title }).joinToString(" · "),
-                        Modifier.weight(1f))
-                    headed?.records?.singleOrNull()?.takeIf { headed.chat == null }?.let { SharedActionsButton(it) }
+                    RecordByline(source, name, time, length, Modifier.weight(1f), context = where?.takeIf { it != item.title })
+                    headed?.records?.singleOrNull()?.takeIf { headed.chat == null }?.let { SharedActionsButton(record = it) }
                 }
             }
         }
@@ -527,7 +527,7 @@ private fun ChatLine(record: TimelineOriginal, modifier: Modifier) {
                 append(record.withBodyEllipsis(record.body))
             }, color = tacitColors.readingBody, style = readingTextStyle)
         }
-        SharedActionsButton(record, modifier = Modifier.alignByBaseline())
+        SharedActionsButton(Modifier.alignByBaseline(), record = record)
     }
     if (format.stackTimes) {
         Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -552,7 +552,7 @@ private fun OriginalSource(source: String, label: String, record: TimelineOrigin
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         SourceIcon(source)
         Caption(label, Modifier.weight(1f))
-        if (record != null) SharedActionsButton(record, citation)
+        if (record != null) SharedActionsButton(record = record, initial = citation)
     }
 }
 
@@ -572,6 +572,7 @@ private fun SyncedConversation(
             readingDropsWords(records.map { it.body }, paragraphs.readingTexts())
     }
     var showRaw by remember(first.id, citation) { mutableStateOf(citation != null) }
+    val ink = if (hasOriginal) Modifier.transcriptInk(showRaw) else Modifier
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (source) {
             val range = format.timeRangeLabel(first.start.toEpochMilli(), records.maxOf { it.end ?: it.start }.toEpochMilli())
@@ -579,7 +580,7 @@ private fun SyncedConversation(
         }
         if (hasOriginal) TranscriptHeading(showRaw) { showRaw = !showRaw }
         if (showRaw && citation != null) CitedWords(first, citation, speakers = true)
-        else if (hasOriginal && showRaw) Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        else if (hasOriginal && showRaw) Column(ink, verticalArrangement = Arrangement.spacedBy(20.dp)) {
             records.forEach { record ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     record.withBodyEllipsis(record.body).split('\n').forEachIndexed { index, line ->
@@ -589,7 +590,7 @@ private fun SyncedConversation(
                     }
                 }
             }
-        } else ReadOnlyConversation(paragraphs, truncated)
+        } else Box(ink) { ReadOnlyConversation(paragraphs, truncated) }
     }
 }
 

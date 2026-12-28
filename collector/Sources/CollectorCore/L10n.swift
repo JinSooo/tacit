@@ -32,16 +32,17 @@ public enum L10n {
   }
 
   public static func clock(_ date: Date, lang: AppLanguage = .current, calendar: Calendar = .current,
-                           region: String? = Locale.current.region?.identifier) -> String {
+                           region: String? = Locale.current.region?.identifier, seconds: Bool = false) -> String {
     if lang == .zh {
-      let c = calendar.dateComponents([.hour, .minute], from: date)
+      let c = calendar.dateComponents([.hour, .minute, .second], from: date)
+      if seconds { return String(format: "%02d:%02d:%02d", c.hour ?? 0, c.minute ?? 0, c.second ?? 0) }
       return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
     let formatter = DateFormatter()
     formatter.locale = lang.locale(region: region)
     formatter.calendar = calendar
     formatter.timeZone = calendar.timeZone
-    formatter.setLocalizedDateFormatFromTemplate("jm")
+    formatter.setLocalizedDateFormatFromTemplate(seconds ? "jms" : "jm")
     return formatter.string(from: date)
   }
 

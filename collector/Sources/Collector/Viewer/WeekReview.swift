@@ -28,6 +28,8 @@ struct WeekReviewSheet: View {
   @Environment(ViewerStore.self) private var store
   @Environment(\.dismiss) private var dismiss
   @Environment(\.readingScale) private var scale
+  @Environment(\.viewerAccent) private var accent
+  @State private var hoveredDay: Date?
   private struct Entry: Identifiable {
     let id: Date
     let text: String
@@ -41,9 +43,9 @@ struct WeekReviewSheet: View {
           .font(.system(size: TextSize.scaled(TextSize.heading, scale), weight: .semibold))
         Spacer()
         Button(L10n.text(zh: "完成", en: "Done")) { dismiss() }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
-      }
+      }.padding(.horizontal, 10)
       ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 6) {
           if let result, result.revision == store.revision {
             if result.partial {
               Text(L10n.text(zh: "部分日期暂时读不到", en: "Some days are unavailable")).foregroundStyle(Palette.muted)
@@ -56,18 +58,30 @@ struct WeekReviewSheet: View {
                 store.showReview(entry.id)
               } label: {
                 VStack(alignment: .leading, spacing: 5) {
-                  Text(ViewerFormat.dayTitle(entry.id)).font(.system(size: TextSize.scaled(TextSize.meta, scale))).foregroundStyle(Palette.muted)
-                  Text(entry.text).fixedSize(horizontal: false, vertical: true)
-                    .font(.system(size: TextSize.scaled(TextSize.body, scale))).foregroundStyle(Palette.ink)
+                  HStack(alignment: .firstTextBaseline) {
+                    Text(ReviewDateStamp.short(entry.id, today: today))
+                      .font(.system(size: TextSize.scaled(TextSize.meta, scale), weight: .semibold)).monospacedDigit()
+                      .foregroundStyle(Calendar.current.isDate(day, inSameDayAs: entry.id) ? accent : Palette.muted)
+                      .accessibilityLabel(ReviewDateStamp.accessibilityLabel(entry.id, today: today))
+                    Spacer()
+                    DisclosureChevron(expanded: false).foregroundStyle(Palette.muted)
+                      .opacity(hoveredDay == entry.id ? 1 : 0).accessibilityHidden(true)
+                  }
+                  Text(entry.text).readingText().fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-              }.buttonStyle(.plain)
+                .padding(10).contentShape(Rectangle())
+                .background { ReadingRowBackground(selected: false, hovering: hoveredDay == entry.id) }
+              }
+              .buttonStyle(TimelineRowStyle())
+              .hoverState(Binding(get: { hoveredDay == entry.id }, set: { entered in
+                if entered { hoveredDay = entry.id } else if hoveredDay == entry.id { hoveredDay = nil }
+              }))
             }
-          } else { ProgressView().frame(maxWidth: .infinity) }
+          } else { DelayedProgress().frame(maxWidth: .infinity) }
         }.frame(maxWidth: .infinity, alignment: .leading)
       }
     }
-    .padding(24).frame(width: 520, height: 460).background(Palette.paper)
+    .padding(.horizontal, 14).padding(.top, 24).padding(.bottom, 14).frame(width: 520, height: 460).background(Palette.paper)
     .task(id: store.contentKey) {
       let revision = store.revision
       while !Task.isCancelled {

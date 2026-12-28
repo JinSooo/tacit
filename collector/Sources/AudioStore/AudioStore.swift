@@ -155,6 +155,23 @@ public final class AudioStore {
 
   package var allowsRelisten: Bool { !fm.fileExists(atPath: relistenStopFile.path) }
 
+  // 只有采集进程当前采用的库才需跟踪。同步回复可能已经排队，撤销必须在清理返回前可见。
+  private var removedRelistenIDs: Set<String>?
+  package func beginTrackingRelistenRemovals() {
+    cacheLock.withLock { removedRelistenIDs = [] }
+  }
+  func recordRelistenRemoval(_ ids: Set<String>) {
+    guard !ids.isEmpty else { return }
+    cacheLock.withLock { removedRelistenIDs?.formUnion(ids) }
+  }
+  package func takeRelistenRemovals() -> Set<String> {
+    cacheLock.withLock {
+      guard let ids = removedRelistenIDs, !ids.isEmpty else { return [] }
+      removedRelistenIDs = []
+      return ids
+    }
+  }
+
   package func setRelistenAllowed(_ allowed: Bool) throws {
     guard allowed != allowsRelisten else { return }
     if allowed { try fm.removeItem(at: relistenStopFile) }
@@ -162,8 +179,12 @@ public final class AudioStore {
   }
 
   package func clearRelistenIndices() throws {
+    var cleared = Set<String>()
+    defer { recordRelistenRemoval(cleared) }
     for var meta in try conversations(readOnly: true) where meta.relisten != nil {
       meta.relisten = nil
+      // rename 后的目录同步仍可能失败。此后不能再根据旧盘点重听。
+      cleared.insert(meta.id)
       try updateMetadata(meta)
     }
   }
@@ -199,11 +220,11 @@ public final class AudioStore {
   private var inventory: [String: InventoryDay] = [:]
 
   public func conversations(readOnly: Bool = false) throws -> [AudioMetadata] {
-    try conversations(readOnly: readOnly, onBlocked: {})
+    try conversations(readOnly: readOnly, onBlocked: { _ in })
   }
 
   /// Normal readers must hide an unresolved cut. Offline downgrade must also report it.
-  func conversations(readOnly: Bool, onBlocked: () -> Void) throws -> [AudioMetadata] {
+  func conversations(readOnly: Bool, onBlocked: (URL) -> Void) throws -> [AudioMetadata] {
     let previous = cacheLock.withLock { inventory }
     var days: [String: InventoryDay] = [:]
     var result: [AudioMetadata] = [], seen: Set<String> = []
@@ -226,12 +247,12 @@ public final class AudioStore {
           let disk = CutDisk(directory: entry.directory, key: key)
           do {
             if try disk.exists(disk.stateURL) {
-              guard try !disk.journal().blocked else { onBlocked(); continue }
+              guard try !disk.journal().blocked else { onBlocked(entry.directory); continue }
             } else {
-              guard try !disk.exists(disk.fenceURL) else { onBlocked(); continue }
+              guard try !disk.exists(disk.fenceURL) else { onBlocked(entry.directory); continue }
               listing.entries[i].noJournal = stamp
             }
-          } catch { onBlocked(); continue }
+          } catch { onBlocked(entry.directory); continue }
         }
         result.append(try cachedMetadata(at: entry.directory, key: entry.path, readOnly: readOnly, file: entry.file))
         seen.insert(entry.path)
@@ -497,6 +518,8 @@ public final class AudioStore {
     let lease = try lockWorker()
     defer { lease.releaseWorkerLock() }
     var removed: Int64 = 0
+    var cleared = Set<String>()
+    defer { recordRelistenRemoval(cleared) } // 后续删除文件失败，也不能再重听已撤掉索引的录音。
     for (id, item) in preview.conversations {
       let metadataURL = item.directory.appendingPathComponent("meta.json")
       guard try ReclaimableFile.read(metadataURL) == item.metadata,
@@ -514,6 +537,8 @@ public final class AudioStore {
         currentFiles[name] = try ReclaimableFile.read(item.directory.appendingPathComponent(name))
       }
       guard !currentFiles.isEmpty, currentFiles == item.segments else { continue }
+      // 预览及身份都已通过。写入抛错也可能已经换掉索引，等下一轮盘点再决定是否重听。
+      cleared.insert(id)
       if meta.removing_original_audio != true {
         try meta.beginOriginalAudioRemoval()
         try updateMetadata(meta)
@@ -550,12 +575,31 @@ public final class AudioStore {
 
   func cleanup(now: Date, retentionDays: Int, purgeBefore: Date? = nil, deleting: [String] = [],
                preservingPending: Bool = false, checkpoint: @escaping (String) throws -> Void) throws -> [String] {
+    try cleanupForSync(now: now, retentionDays: retentionDays, purgeBefore: purgeBefore, deleting: deleting,
+                       preservingPending: preservingPending, checkpoint: checkpoint).deleted
+  }
+
+  /// 逐条清理和按日期清除分别确认。暂时不可见的原声在取消删段后仍可能重新出现。
+  package func cleanupForSync(now: Date, retentionDays: Int, purgeBefore: Date? = nil, deleting: [String] = [],
+                              preservingPending: Bool = false, checkpoint: @escaping (String) throws -> Void = { _ in })
+    throws -> (deleted: [String], purgeComplete: Bool) {
     guard (0...365).contains(retentionDays) else { throw AudioError.invalidMetadata }
     // 认不出的引用留在后台等下次，不能让整轮清理失败、连带别的删除也一直做不了。
     let originals = deleting.filter(AudioPolicy.validID)
     let fragments = Set(deleting.filter { $0.hasPrefix("cut-") && AudioPolicy.validID(String($0.dropFirst(4))) })
     var deleted: [String] = []
-    var blocked = Set<String>()
+    defer { recordRelistenRemoval(Set(deleted)) }
+    var blocked = Set<String>(), purgeComplete = true
+    func deferRecording(_ dir: URL) {
+      guard blocked.insert(dir.lastPathComponent).inserted, let purgeBefore, purgeComplete else { return }
+      // 只读已校验的起止信息。文件损坏或没有可靠结束时间时保留请求，绝不解除封锁。
+      let disk = CutDisk(directory: dir, key: key)
+      guard let meta = try? cutMetadata(disk), AudioPolicy.date(meta.t_end) != nil,
+            !AudioPolicy.shouldDelete(meta, now: now, retentionDays: 0, purgeBefore: purgeBefore) else {
+        purgeComplete = false
+        return
+      }
+    }
     // 删过一段后，留下的几段各有一个 cut- 引用。几段都要删时连整段录音一起删；只删其中几段时当场切掉这几段的声音，
     // 做不成（录音正忙、读不了）就留着等下一轮，不影响别的删除。
     var whole: [String: Set<String>] = [:]
@@ -565,7 +609,7 @@ public final class AudioStore {
       disk.checkpoint = checkpoint
       try? removePieces(fragments, on: disk)
       guard let journal = try? disk.journal(), journal.progress == nil, journal.removing == nil else {
-        blocked.insert(disk.id); continue
+        deferRecording(dir); continue
       }
       removed.formUnion(fragments.intersection(journal.removed ?? []))
       let kept = Set(journal.playback.map(\.sourceRef))
@@ -573,13 +617,15 @@ public final class AudioStore {
       if asked.isEmpty { continue }
       if kept.isSubset(of: fragments) { whole[disk.id] = asked } else { held.formUnion(asked) }
     }
-    let all = try conversations(readOnly: true)
+    let all = try conversations(readOnly: true, onBlocked: deferRecording)
     for meta in all where meta.status != .open {
       if originals.contains(meta.id) || whole[meta.id] != nil || AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays,
         purgeBefore: purgeBefore, preservingPending: preservingPending) {
         let disk = try disk(for: meta)
         try disk.locked(exclusive: true) {
-          guard try disk.journal().progress == nil else { blocked.insert(meta.id); return }
+          guard let current = try? disk.journal(), current.progress == nil, current.removing == nil else {
+            deferRecording(disk.directory); return
+          }
           try fm.removeItem(at: disk.directory); deleted.append(meta.id)
         }
       }
@@ -589,7 +635,8 @@ public final class AudioStore {
     let gone = (blocked.isEmpty ? fragments.subtracting(held) : Set(whole.filter { deleted.contains($0.key) }.values.joined()))
       .union(removed)
     // 已不在本机的目录也可以确认删除，仍在录的不能 ack。
-    return Array(Set(deleted + gone + originals.filter { id in !blocked.contains(id) && !all.contains { $0.id == id && $0.status == .open } }))
+    let absent = originals.filter { id in !blocked.contains(id) && !all.contains { $0.id == id && $0.status == .open } }
+    return (Array(Set(deleted + gone + absent)), purgeComplete)
   }
   public func recoverInterrupted() throws {
     for var meta in try conversations() where meta.status == .open {

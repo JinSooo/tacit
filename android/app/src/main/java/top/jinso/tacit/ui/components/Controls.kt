@@ -7,7 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -30,12 +30,20 @@ import androidx.compose.ui.unit.dp
 import top.jinso.tacit.ui.DelayedAppearance
 import top.jinso.tacit.ui.ExpandChevron
 import top.jinso.tacit.ui.Motion
+import top.jinso.tacit.ui.ReadingText
+import top.jinso.tacit.ui.disclosureState
 import top.jinso.tacit.ui.tacitColors
 
+/** A label, a card and its explanation form one reading unit. Leave the larger gap between units. */
 @Composable
-internal fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsSection(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+}
+
+@Composable
+internal fun GroupCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         color = tacitColors.raised,
         contentColor = tacitColors.ink,
         shape = MaterialTheme.shapes.medium,
@@ -43,9 +51,17 @@ internal fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-internal fun GroupDivider() = HorizontalDivider(
-    Modifier.padding(horizontal = GroupTextInset), thickness = 0.5.dp, color = tacitColors.line,
+internal fun GroupDivider(afterIcon: Boolean = false) = HorizontalDivider(
+    Modifier.padding(start = GroupTextInset + if (afterIcon) settingsIconWidth + 12.dp else 0.dp, end = GroupTextInset),
+    thickness = 0.5.dp, color = tacitColors.line,
 )
+
+private val settingsIconWidth = 24.dp
+
+@Composable
+internal fun SettingsGlyph(icon: ImageVector) {
+    Icon(icon, contentDescription = null, Modifier.size(settingsIconWidth), tint = tacitColors.muted)
+}
 
 /** A bar under scrolling reading text: 16dp of paper fading in above it instead of a rule. */
 internal fun Modifier.paperFadeAbove(paper: Color): Modifier = drawBehind {
@@ -86,7 +102,23 @@ internal fun GroupLabel(text: String, modifier: Modifier = Modifier) =
 /** 卡片外的一句说明（组下说明、连接状态），和卡片里的行文字对齐。 */
 @Composable
 internal fun GroupNote(text: String, modifier: Modifier = Modifier, color: Color = tacitColors.muted) =
-    Caption(text, modifier.padding(horizontal = GroupTextInset), color)
+    SettingHint(text, modifier.padding(horizontal = GroupTextInset), color)
+
+@Composable
+internal fun SettingHint(text: String, modifier: Modifier = Modifier, color: Color = tacitColors.muted) =
+    ReadingText(text, modifier, color, style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading))
+
+@Composable
+internal fun SettingsEmpty(icon: ImageVector, title: String, detail: String? = null) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = GroupTextInset, vertical = 64.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, contentDescription = null, Modifier.size(40.dp), tint = tacitColors.muted)
+        Text(title, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.bodyLarge,
+            color = tacitColors.ink, textAlign = TextAlign.Center)
+        if (detail != null) Text(detail, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall,
+            color = tacitColors.muted, textAlign = TextAlign.Center)
+    }
+}
 
 @Composable
 internal fun SettingsRow(
@@ -97,22 +129,25 @@ internal fun SettingsRow(
     value: String? = null,
     onClick: (() -> Unit)? = null,
     expanded: Boolean? = null,
+    itemCount: Int = 1,
+    checked: Boolean? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val secondary = if (problem) tacitColors.attention else tacitColors.muted
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .then(when {
+                onClick == null -> Modifier
+                checked != null -> Modifier.toggleable(checked, role = Role.Switch) { onClick() }
+                else -> Modifier.clickable(role = Role.Button, onClick = onClick)
+            })
+            .then(if (expanded != null) Modifier.disclosureState(expanded) else Modifier)
             .padding(horizontal = GroupTextInset, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) {
-            Box(Modifier.size(32.dp).background(tacitColors.fill, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
-                Icon(icon, null, Modifier.size(18.dp), tint = tacitColors.ink)
-            }
-        } else leading?.invoke()
+        if (icon != null) SettingsGlyph(icon) else leading?.invoke()
         // 两行的行（标题加一句说明）上下也留 12dp，和单行的行在 48dp 里居中时一样，不显得顶着边。
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             // Keep the full model, device or status visible. Wrap the value below the title if it cannot fit beside it.
@@ -123,13 +158,12 @@ internal fun SettingsRow(
                 Caption(value, color = secondary)
             }
             status?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
-                    color = secondary)
+                SettingHint(it, Modifier.padding(top = 2.dp), color = secondary)
             }
         }
         if (trailing != null) trailing()
         else if (onClick != null) {
-            if (expanded != null) ExpandChevron(expanded, tacitColors.muted)
+            if (expanded != null) ExpandChevron(expanded, tacitColors.muted, count = itemCount)
             else Icon(PhIcons.Next, null, Modifier.size(16.dp), tint = tacitColors.muted)
         }
     }
@@ -150,9 +184,10 @@ internal fun NoticeRow(text: String, onClick: () -> Unit) {
 internal enum class Mark { OK, PROBLEM, UNKNOWN }
 
 @Composable
-internal fun StatusMark(mark: Mark) = Crossfade(mark, animationSpec = Motion.quick(), label = "status-mark") { mark ->
+internal fun StatusMark(mark: Mark) {
+    val check = Modifier.size(18.dp).confirmationSettle(mark == Mark.OK)
     when (mark) {
-        Mark.OK -> Icon(PhIcons.Check, null, Modifier.size(18.dp), tint = tacitColors.accent)
+        Mark.OK -> Icon(PhIcons.Check, null, check, tint = tacitColors.accent)
         Mark.PROBLEM -> Icon(PhIcons.Problem, null, Modifier.size(18.dp), tint = tacitColors.attention)
         Mark.UNKNOWN -> {
             val color = tacitColors.faint
@@ -166,11 +201,11 @@ internal fun StatusMark(mark: Mark) = Crossfade(mark, animationSpec = Motion.qui
 }
 
 @Composable
-internal fun PrimaryButton(label: String, onClick: () -> Unit, enabled: Boolean = true, modifier: Modifier = Modifier) {
+internal fun PrimaryButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     Button(
         onClick = onClick, modifier = modifier, enabled = enabled, shape = MaterialTheme.shapes.small,
         colors = ButtonDefaults.buttonColors(containerColor = tacitColors.accent, contentColor = tacitColors.onAccent),
-    ) { Text(label) }
+    ) { Text(label, textAlign = TextAlign.Center) }
 }
 
 @Composable
@@ -215,6 +250,9 @@ internal fun TextAction(
 internal fun PageBar(title: String, onBack: () -> Unit, close: Boolean = false, actions: @Composable RowScope.() -> Unit = {}) {
     val strings = uiStrings()
     TopAppBar(
+        // Material animates the container on its own clock. Keep the bar on the same
+        // paper as the page so a theme change never leaves a strip of the old color.
+        modifier = Modifier.background(tacitColors.paper),
         title = {
             Crossfade(title, animationSpec = Motion.quick(), label = "page-title") {
                 Text(it, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
@@ -226,7 +264,9 @@ internal fun PageBar(title: String, onBack: () -> Unit, close: Boolean = false, 
             }
         },
         actions = actions,
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = tacitColors.paper),
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent,
+        ),
     )
 }
 

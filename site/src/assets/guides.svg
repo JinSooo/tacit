@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="guide-shell" x1=".32" x2=".62" y2="1">
+      <stop stop-color="#fff"/><stop offset=".48" stop-color="#dbdce1"/><stop offset="1" stop-color="#a4a6af"/>
+    </linearGradient>
+    <linearGradient id="guide-edge" x2=".97" y2=".08">
+      <stop stop-color="#989aa0"/><stop offset=".08" stop-color="#efeff2"/><stop offset=".43" stop-color="#b6b8be"/>
+      <stop offset=".88" stop-color="#d5d5db"/><stop offset="1" stop-color="#8f9097"/>
+    </linearGradient>
+    <linearGradient id="guide-glass" x1=".22" x2=".7" y2="1">
+      <stop stop-color="#3f3f47"/><stop offset=".55" stop-color="#17171b"/><stop offset="1" stop-color="#0b0b0f"/>
+    </linearGradient>
+    <linearGradient id="guide-tape" x2="1" y1=".68" y2=".32">
+      <stop stop-color="#eb2331"/><stop offset=".56" stop-color="#ff5211"/><stop offset="1" stop-color="#ff9e47"/>
+    </linearGradient>
+    <radialGradient id="guide-shade">
+      <stop stop-color="#17171b" stop-opacity=".34"/><stop offset="1" stop-color="#161619" stop-opacity="0"/>
+    </radialGradient>
+    <g id="guide-mic" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+      <path d="M-36-2v4M-30-6V6M-24-4v8M-18-12v24M-12-18v36M-6-9V9M0-24v48M6-18v36M12-6V6M18-11v22M24-4v8M30-7V7M36-2v4"/>
+    </g>
+    <g id="guide-window">
+      <rect width="153" height="96" x=".5" y="1" rx="12" fill="url(#guide-edge)" stroke="#80818a" stroke-opacity=".35"/>
+      <rect width="153" height="94" x=".5" y=".5" rx="11" fill="url(#guide-shell)" stroke="#fff"/>
+      <rect x="4" y="4" width="146" height="87" rx="8" fill="#f9f9fa" stroke="#101012" stroke-width="3"/>
+      <path d="M40 6v83H12a6 6 0 0 1-6-6V12a6 6 0 0 1 6-6Z" fill="#dedee2"/>
+      <circle cx="14" cy="14" r="2" fill="#ff674c"/><circle cx="21" cy="14" r="2" fill="#ffb338"/><circle cx="28" cy="14" r="2" fill="#40c073"/>
+      <rect x="10" y="24" width="26" height="8" rx="3" fill="#c9c9cf"/>
+      <path d="M15 28h15M15 39h13M15 50h17" stroke="#8f9096" stroke-width="2.5" stroke-linecap="round"/>
+      <path d="M56 20h29M56 36h64M56 60h58M56 72h34" stroke="#c5c6cc" stroke-width="4" stroke-linecap="round"/>
+      <path d="M56 20h29" stroke="#343439" stroke-width="5" stroke-linecap="round"/>
+      <path d="M56 48h64" stroke="#9b9ca4" stroke-width="4" stroke-linecap="round"/>
+    </g>
+    <g id="guide-phone">
+      <rect x="0" y=".5" width="68" height="133" rx="17.5" fill="url(#guide-edge)" stroke="#78787f"/>
+      <rect x="1.3" y="1.5" width="65.4" height="129.7" rx="16" fill="#0d0d10" stroke="#ececea" stroke-width=".8"/>
+      <rect x="4" y="4" width="60" height="125" rx="14" fill="url(#guide-glass)"/>
+      <circle cx="34" cy="10" r="2.4" fill="#101013"/>
+      <path d="M24 124h20" stroke="#fff" stroke-opacity=".84" stroke-width="1.8" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <symbol id="guide-desktop" viewBox="0 0 216 156">
+    <ellipse cx="103" cy="137" rx="98" ry="10" fill="url(#guide-shade)"/>
+    <g transform="translate(20 31)">
+      <use href="#guide-window"/>
+      <path d="M-10 96h174v4q-2 5-12 5H2q-11 0-12-5Z" fill="url(#guide-edge)" stroke="#676878" stroke-opacity=".24"/>
+      <path d="M-9 96.5h172" stroke="#fff"/>
+      <path d="M64 96h26q0 4-4 4H68q-4 0-4-4" fill="#96979f"/>
+    </g>
+    <g transform="rotate(-6 135 68)">
+      <rect x="82" y="53" width="124" height="42" rx="11" fill="#270d0a" opacity=".12"/>
+      <rect x="81" y="49" width="124" height="41" rx="10" fill="url(#guide-tape)" stroke="#ffd9ba" stroke-width="1.25"/>
+      <path d="M95 58.5v22l17-11Z" stroke="white" stroke-linejoin="round" stroke-width="2" fill="white"/>
+      <use href="#guide-mic" color="#fff" transform="translate(156 69) scale(.95 .6)"/>
+    </g>
+  </symbol>
+  <symbol id="guide-mobile" viewBox="0 0 216 156">
+    <ellipse cx="109" cy="144" rx="69" ry="7" fill="url(#guide-shade)"/>
+    <g transform="translate(73 9) rotate(9 34 67)">
+      <use href="#guide-phone"/>
+      <circle cx="34" cy="106" r="8" stroke="#fefefe" stroke-width="1.5" fill="none"/>
+      <circle cx="34" cy="106" r="5" fill="#ff4936"/>
+    </g>
+    <g stroke="url(#guide-tape)" stroke-width="3.8" stroke-linecap="round">
+      <path d="M10 73v5m7-11v17m7-11v5m7-15v25m7-34v41m7-26v12m7-21v30m7-41v53m7-37v21m7-26v31m7-17v5m7-13v18m7-27v38m7-51v63m7-76v89m7-61v33m7-45v57m7-48v39m7-26v13m7-19v25m7-14v3m7-10v17m7-29v41m7-34v27m7-16v5m7-13v23m7-17v11m7-9v7m7-5v3"/>
+    </g>
+  </symbol>
+  <symbol id="guide-pair" viewBox="0 0 216 156">
+    <ellipse cx="105" cy="140" rx="100" ry="10" fill="url(#guide-shade)"/>
+    <g transform="translate(6 30) scale(.98)"><use href="#guide-window"/></g>
+    <g transform="translate(144 28) rotate(6 28 55) scale(.84)">
+      <use href="#guide-phone"/>
+      <use href="#guide-mic" color="#ff753c" transform="translate(34 52) scale(.6 .56)"/>
+      <path stroke="#777780" stroke-width="4" stroke-linecap="round" d="M15 87h37M15 97h28"/>
+    </g>
+    <g stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M89 93c21 29 58 24 75 2" stroke="#fff" stroke-width="9"/>
+      <path d="M89 93c21 29 58 24 75 2" stroke="url(#guide-tape)" stroke-width="6"/>
+      <path d="m152 94 15-4-2 16" stroke="#ff883b" stroke-width="5"/>
+      <path d="M146 72q-29-22-57-2" stroke="url(#guide-tape)" stroke-width="5"/>
+      <path d="m97 74-12-2 3-12" stroke="#ef3930" stroke-width="5"/>
+    </g>
+  </symbol>
+</svg>

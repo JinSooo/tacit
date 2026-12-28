@@ -6,6 +6,7 @@ struct RootView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   @State private var segmentActionMessage: String?
+  @State private var welcomeSheetVisible = false
   @AppStorage("viewer.sidebarVisible") private var sidebarVisible = true
 
   private var columnVisibility: Binding<NavigationSplitViewVisibility> {
@@ -15,20 +16,22 @@ struct RootView: View {
 
   private var sidebarAction: String { sidebarVisible ? L10n.hideSidebar : L10n.showSidebar }
 
-  var body: some View {
+  private var workspace: some View {
     NavigationSplitView(columnVisibility: columnVisibility) {
       Sidebar()
         .navigationSplitViewColumnWidth(min: Sidebar.minimumWidth, ideal: 228, max: 300)
     } detail: {
-      // 标题栏是透明的，阅读页和设置页的纸面一直铺到窗口顶端，标题栏下沿用渐隐代替分隔线。
+      // macOS 会给推入的页面单独建宿主。渐隐要和对应的页面一起放进去，滚上来的文字才不会穿过透明工具栏。
       Group {
         if store.settingsPresented {
           NavigationStack(path: store.pathBinding(for: .settings)) {
             SettingsPage()
+              .paperTopEdge()
               .toolbar { sidebarToggle; compactSettingsNavigation }
               .navigationDestination(for: Route.self) { route in
                 destination(route, in: .settings)
                   .id(DestinationIdentity(route: route, revision: store.revision)).modifier(ReturnsInPlace(stack: .settings))
+                  .paperTopEdge()
                   .toolbar { sidebarToggle; compactSettingsNavigation }
               }
           }
@@ -37,10 +40,12 @@ struct RootView: View {
           NavigationStack(path: store.pathBinding(for: .reading)) {
             // Remount view-local loaders, sheets and inspectors with the new session.
             page(store.readingPage).id(store.revision).modifier(ReturnsInPlace(stack: .reading))
+              .paperTopEdge()
               .toolbar { sidebarToggle; compactReadingNavigation }
               .navigationDestination(for: Route.self) { route in
                 destination(route, in: .reading)
                   .id(DestinationIdentity(route: route, revision: store.revision)).modifier(ReturnsInPlace(stack: .reading))
+                  .paperTopEdge()
                   .toolbar { sidebarToggle; compactReadingNavigation }
               }
           }
@@ -48,14 +53,27 @@ struct RootView: View {
           .id(store.readingPage)
         }
       }
-      .paperTopEdge()
     }
-    .sheet(isPresented: Binding(get: { store.awaitingHistoryChoice }, set: { _ in })) {
+  }
+
+  var body: some View {
+    ZStack {
+      // Committing the choice starts the native dismissal. Keep the timeline
+      // and its capture status covered until the sheet has actually left.
+      if store.awaitingHistoryChoice || welcomeSheetVisible {
+        WelcomeSurface().ignoresSafeArea().zIndex(1).transition(.opacity)
+      } else {
+        workspace.transition(.identity)
+      }
+    }
+    .sheet(isPresented: Binding(get: { store.awaitingHistoryChoice }, set: { _ in }),
+           onDismiss: { withAnimation(Motion.fade) { welcomeSheetVisible = false } }) {
       if let app = store.controls as? AppDelegate {
         RestoreBackupSheet(config: app.config, restore: app.restoreHistory, completed: {
           store.clearViewerCacheState()
         }, finishInitial: app.finishInitialHistoryChoice,
            downloadsSpeechModel: store.capture.recordingEnabled && store.capture.needsSpeechModel)
+          .onAppear { welcomeSheetVisible = true }
       }
     }
     .sheet(isPresented: Binding(get: { store.addingNote }, set: { store.addingNote = $0 })) {
@@ -272,12 +290,9 @@ private struct ReadingCaptureStatus: View {
         if case .paused = capture.state {
           Button(L10n.Menu.resume) { store.perform(.resume) }
         }
-        if capture.hasEnabledSource {
-          if capture.state == .noPermission {
-            Button(L10n.grantAccess) { store.perform(.requestAX) }
-          } else {
-            CapturePauseMenuItems()
-          }
+        if capture.canPause { CapturePauseMenuItems() }
+        if capture.needsScreenAccess {
+          Button(capture.screenAccessAction) { store.perform(.requestAX) }
         }
         RecentDeletionMenuItem()
       } label: {
@@ -295,8 +310,11 @@ private struct ReadingCaptureStatus: View {
   }
 
   private var title: String? {
+    guard !store.awaitingHistoryChoice else { return nil }
     let capture = store.capture
-    if capture.state == .noPermission, capture.hasEnabledSource { return L10n.permissionNeeded }
+    if capture.needsScreenAccess && !capture.audioInterrupted && capture.saveIssue == nil {
+      return capture.canPause ? L10n.text(zh: "屏幕文字未授权", en: "Screen text needs access") : L10n.permissionNeeded
+    }
     if capture.state != .recording || !capture.hasEnabledSource || capture.saveIssue != nil || capture.audioInterrupted {
       return capture.statusTitle
     }
@@ -519,7 +537,8 @@ struct SidebarLabel: View {
 
     func resolve(in env: EnvironmentValues) -> some ShapeStyle {
       if env.colorSchemeContrast == .increased { return AnyShapeStyle(.primary) }
-      return AnyShapeStyle(icon && !selected ? Palette.muted : Palette.ink)
+      if icon { return AnyShapeStyle(selected ? env.viewerAccent : Palette.muted) }
+      return AnyShapeStyle(Palette.ink)
     }
   }
 }
@@ -547,7 +566,62 @@ private struct SidebarSelectionStyle: NSViewRepresentable {
   }
 }
 
-/// 侧边栏底部：采集状态，右边是暂停 / 继续和设置。
+/// 暂停时只让底色从状态点展开，标题、右侧操作和下方的错误说明都不跟着缩放。
+struct CaptureHeadline: View {
+  let title: String
+  let dot: Color
+  let paused: Bool
+  var listening = false
+  var warning = false
+  @Environment(\.accessibilityReduceMotion) private var reduced
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Group {
+        if listening {
+          ListeningMark(size: 16)
+        } else if paused {
+          HStack(spacing: 2) {
+            Capsule().frame(width: 2, height: 8)
+            Capsule().frame(width: 2, height: 8)
+          }.foregroundStyle(Palette.muted)
+        } else {
+          Circle().fill(dot).frame(width: 8, height: 8)
+        }
+      }
+      .frame(width: 16, height: 16)
+      .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4.5 }
+      .accessibilityHidden(true)
+      Text(title).font(.system(size: TextSize.body, weight: .semibold))
+        .foregroundStyle(warning ? Palette.attention : Palette.ink)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+    .transaction { $0.animation = nil }
+    .background(alignment: .leading) {
+      CapsuleSurround(progress: paused ? 1 : 0)
+        .fill(Palette.ink.opacity(paused ? 0.085 : 0))
+        .animation(reduced || warning || Motion.keyboardInput ? nil : Motion.standard, value: paused)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+  }
+
+  struct CapsuleSurround: Shape {
+    var progress: Double
+    var animatableData: Double {
+      get { progress }
+      set { progress = newValue }
+    }
+    func path(in rect: CGRect) -> Path {
+      let t = min(1, max(0, progress))
+      let height = rect.height + 4
+      let start = 8 - height / 2
+      let width = height + t * max(0, rect.width + 6 - start - height)
+      return Path(roundedRect: CGRect(x: start, y: -2, width: width, height: height),
+                  cornerRadius: height / 2, style: .continuous)
+    }
+  }
+}
+
 struct CaptureFooter: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
@@ -556,29 +630,37 @@ struct CaptureFooter: View {
   private let textInset: CGFloat = 26
 
   var body: some View {
+    // The source snapshot can look active before the first-run choice starts capture.
+    if !store.awaitingHistoryChoice { controls }
+  }
+
+  private var controls: some View {
     let c = store.capture
-    VStack(alignment: .leading, spacing: 0) {
+    return VStack(alignment: .leading, spacing: 0) {
       HStack(spacing: 0) {
-        Circle().fill(dot).frame(width: 8, height: 8).frame(width: 16)
-          .accessibilityHidden(true)
-        Text(title).font(.system(size: TextSize.body, weight: .semibold))
-          .foregroundStyle(c.state == .noPermission ? Palette.attention : Palette.ink)
-          .lineLimit(c.state == .noPermission ? nil : 2)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(.leading, textInset - 16)
+        CaptureHeadline(title: title, dot: dot, paused: c.isPaused, warning: c.headlineNeedsAttention)
+          .lineLimit(2)
         Spacer(minLength: 4)
-        if c.state != .noPermission { control.padding(.trailing, 4) }
+        if c.canPause || c.isPaused { control.padding(.trailing, 4) }
         settingsButton
       }
       Group {
         if c.canShowAgentReads, let display = store.sidebarReadCounter.display {
           Button { store.showSettings(.privacy, page: .audit) } label: {
-            AgentReadCountText(display: display).contentShape(Rectangle())
+            // 用页脚已有的底部留白扩展点击范围，不挤压上面的录音操作。
+            AgentReadCountText(display: display)
+              .padding(.bottom, 10)
+              .contentShape(Rectangle())
           }
           .buttonStyle(.plain)
+          .padding(.bottom, -10)
           .help(L10n.Settings.seeWhatAIHasRead)
         } else if let subtitle {
           Text(subtitle)
+        } else if !c.needsScreenAccess || !c.canPause {
+          // Keep Pause and Resume under the same pointer when the time goes
+          // away. Measure one line with the actual caption font.
+          Text(verbatim: " ").hidden()
         }
       }
       .font(.system(size: TextSize.caption))
@@ -586,18 +668,22 @@ struct CaptureFooter: View {
       .lineLimit(c.state == .noPermission || c.saveIssue != nil || c.audioInterrupted ? nil : 2)
       .fixedSize(horizontal: false, vertical: true)
       .padding(.leading, textInset)
+      .padding(.top, 2)
 
-      if c.state == .noPermission {
-        control.padding(.leading, textInset).padding(.top, 8)
+      if c.needsScreenAccess {
+        if c.needsCaptureAttention && c.canPause {
+          Divider().padding(.leading, textInset).padding(.top, 8)
+        }
+        Button(c.canPause ? c.screenAccessAction : L10n.grantAccess) { store.perform(.requestAX) }
+          .buttonStyle(.accentLink).fixedSize(horizontal: false, vertical: true)
+          .font(.system(size: TextSize.caption))
+          .padding(.leading, textInset).padding(.top, c.canPause && subtitle == nil ? 2 : 6)
       }
     }
     .padding(.leading, 24).padding(.trailing, 16).padding(.vertical, 12)
     // Split view probes at zero width. Measure long warnings at the narrowest real column
     // so a character per line cannot inflate the minimum height beyond the window.
     .frame(minWidth: Sidebar.minimumWidth)
-    .animation(Motion.standard, value: c.state)
-    .animation(Motion.standard, value: title)
-    .animation(Motion.standard, value: subtitle)
     .animation(Motion.quick, value: store.settingsPresented)
   }
 
@@ -617,8 +703,8 @@ struct CaptureFooter: View {
 
   @ViewBuilder var control: some View {
     switch store.capture.state {
-    case .recording:
-      if store.capture.hasEnabledSource {
+    case .recording, .noPermission:
+      if store.capture.canPause {
         Menu {
           CapturePauseMenuItems()
           RecentDeletionMenuItem()
@@ -631,8 +717,7 @@ struct CaptureFooter: View {
       Button { store.perform(.resume) } label: { PhIcon("play", size: 16).frame(width: 28, height: 28).contentShape(Rectangle()) }
         .buttonStyle(.plain).foregroundStyle(accent)
         .help(L10n.Menu.resume).accessibilityLabel(L10n.Menu.resume)
-    case .noPermission:
-      Button(L10n.grantAccess) { store.perform(.requestAX) }.buttonStyle(.accentLink).fixedSize()
+    case .notStarted: EmptyView()
     }
   }
 
@@ -640,7 +725,7 @@ struct CaptureFooter: View {
     if !store.capture.hasEnabledSource { return Palette.faint }
     switch store.capture.state {
     case .recording, .noPermission: return Palette.attention
-    case .paused: return Palette.faint
+    case .notStarted, .paused: return Palette.faint
     }
   }
   /// 侧栏窄，“需要辅助功能权限”加上授权按钮放不下一行，会截断或从词中间折开（2026-11-25 虚拟机实测），
@@ -648,18 +733,23 @@ struct CaptureFooter: View {
   /// 暂停同理：“已暂停到 10:47”在默认宽度下就放不下，英文更长，标题只写“已暂停”，到几点放到下面一行。
   var title: String {
     let c = store.capture
-    if c.state == .noPermission && c.hasEnabledSource { return L10n.permissionNeeded }
+    if c.needsScreenAccess && !c.canPause { return L10n.permissionNeeded }
     if case .paused = c.state { return L10n.recordingPaused }
+    if c.hasEnabledSource, c.saveIssue?.needsAttention == true {
+      return L10n.text(zh: "保存异常", en: "Save issue")
+    }
+    if c.audioInterrupted, c.saveIssue == nil, let headline = c.audioCapture.headline(compact: true) { return headline }
     return c.statusTitle
   }
 
   var subtitle: String? {
     let c = store.capture
+    if c.state == .notStarted { return nil }
     if let issue = c.saveIssue { return issue.message }
     if case .paused(let until) = c.state { return L10n.pausedUntil(ViewerFormat.clock(until)) }
     if let guidance = c.audioGuidance { return guidance }
     if c.queue > 0 { return L10n.Menu.queued(c.queue) }
-    if c.state == .noPermission && c.hasEnabledSource { return L10n.accessibilityPermission }
+    if c.needsScreenAccess && !c.canPause { return L10n.accessibilityPermission }
     guard c.state == .recording else { return nil }
     return CaptureFooterSubtitle.recording(enabledSources: c.sources.filter(\.enabled).count, agentReadsToday: nil)
   }

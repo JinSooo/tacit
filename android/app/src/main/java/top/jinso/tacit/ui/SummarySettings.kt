@@ -23,7 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -59,20 +58,18 @@ internal fun visibleSummaryProblem(saved: JSONObject?): String? {
 }
 
 @Composable
-internal fun SummarySettings(app: TacitApp, notify: (String) -> Unit) {
+internal fun SummarySettings(
+    app: TacitApp, notify: (String) -> Unit, summary: Result<JSONObject?>?, retry: () -> Unit,
+) {
+    if (summary == null) { ProgressLine(); return }
+    if (summary.isFailure) {
+        ReadRetryRow(uiStrings().text(R.string.summary_settings_unavailable), retry)
+        return
+    }
     val lang = uiFormat().lang
     val vault = app.vault
-    var saved by remember { mutableStateOf<JSONObject?>(null) }
-    var loaded by remember { mutableStateOf(false) }
-    LaunchedEffect(app) {
-        vault.changes.collectLatest {
-            saved = withContext(Dispatchers.IO) { vault.summaryModel() }
-            loaded = true
-        }
-    }
-    if (!loaded) { ProgressLine(); return }
     SummarySettingsPanel(
-        saved, notify,
+        summary.getOrNull(), notify,
         test = { model ->
             app.recentOperations.record(DiagnosticButton.MODEL_TEST)
             SummaryClient.testConnection(model, lang)
@@ -110,9 +107,8 @@ internal fun SummarySettings(app: TacitApp, notify: (String) -> Unit) {
             }
         },
         copyRow = { enabled, act ->
-            ComputerSettingsCopyRow(app, CopySetting.SUMMARY, enabled, act, notify) {
-                saved = withContext(Dispatchers.IO) { vault.summaryModel() }
-            }
+            // Saving copied settings publishes the same Vault change as editing them here.
+            ComputerSettingsCopyRow(app, CopySetting.SUMMARY, enabled, act, notify) {}
         },
     )
 }

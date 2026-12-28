@@ -40,12 +40,13 @@ import top.jinso.tacit.data.SyncObservation
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.ui.components.Caption
 import top.jinso.tacit.ui.components.ProgressLine
+import top.jinso.tacit.ui.components.PhIcons
 import top.jinso.tacit.ui.components.SettingsRow
+import top.jinso.tacit.ui.components.SettingsEmpty
 import top.jinso.tacit.ui.components.TextAction
 import top.jinso.tacit.ui.components.GroupCard
 import top.jinso.tacit.ui.components.GroupDivider
 import top.jinso.tacit.ui.components.GroupNote
-import top.jinso.tacit.ui.components.GroupTextInset
 import top.jinso.tacit.data.RecentOperation
 import androidx.compose.foundation.layout.padding
 
@@ -93,7 +94,7 @@ internal fun groupRecentOperations(events: List<RecentOperation>): List<RecentOp
 
 @Composable
 internal fun RecentOperationsRow(open: () -> Unit) =
-    SettingsRow(uiStrings().text(R.string.diagnostic_history), onClick = open)
+    SettingsRow(uiStrings().text(R.string.diagnostic_history), icon = PhIcons.ClockCounterClockwise, onClick = open)
 
 /** 近期操作 as an ordinary settings page: what happened, newest first, with a report beside what went wrong. */
 @Composable
@@ -107,13 +108,15 @@ internal fun RecentOperationsPage(app: TacitApp) {
         ProgressLine()
         return
     }
-    GroupNote(strings.text(R.string.diagnostic_history_range, format.dateAndClock(snapshot.from), format.dateAndClock(snapshot.now)))
-    if (snapshot.incomplete) GroupNote(strings.text(R.string.diagnostic_history_gap), color = tacitColors.attention)
+    val range = strings.text(R.string.diagnostic_history_range, format.dateAndClock(snapshot.from), format.dateAndClock(snapshot.now))
     val groups = remember(snapshot) { groupRecentOperations(snapshot.events) }
-    if (groups.isEmpty()) {
-        if (!snapshot.incomplete) Text(strings.text(R.string.diagnostic_history_empty), Modifier.padding(horizontal = GroupTextInset),
-            color = tacitColors.muted, style = readingTextStyle)
-    } else GroupCard {
+    if (groups.isEmpty() && !snapshot.incomplete) {
+        SettingsEmpty(PhIcons.ClockCounterClockwise, strings.text(R.string.diagnostic_history_empty), range)
+    } else {
+        GroupNote(range)
+        if (snapshot.incomplete) GroupNote(strings.text(R.string.diagnostic_history_gap), color = tacitColors.attention)
+    }
+    if (groups.isNotEmpty()) GroupCard {
         groups.forEachIndexed { index, group ->
             if (index > 0) GroupDivider()
             val event = group.latest

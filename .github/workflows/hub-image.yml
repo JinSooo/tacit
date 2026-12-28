@@ -1,5 +1,5 @@
 # 中枢服务端镜像随 Mac 版本发布（同一端，见 docs/installation.md「发布安装包」）。
-# 推 mac-v<版本> tag 时构建 linux/amd64 + linux/arm64，推到 ghcr.io/<owner>/tacit-hub:<版本> 和 :latest。
+# 每次发布都保留版本标签。只有最高版本可以更新 latest。
 name: hub-image
 
 on:
@@ -15,22 +15,42 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: tacit-hub-publish
+  cancel-in-progress: false
+
 jobs:
   image:
     runs-on: ubuntu-24.04
     steps:
+      - name: 检查 Mac 发布标签
+        shell: bash
+        env:
+          TAG: ${{ inputs.ref || github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^mac-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || exit 1
       - uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.ref || github.ref }}
+          ref: refs/tags/${{ inputs.ref || github.ref_name }}
+          persist-credentials: false
 
       - name: 版本号与 tag 一致
         id: v
+        shell: bash
+        env:
+          TAG: ${{ inputs.ref || github.ref_name }}
         run: |
-          tag="${{ inputs.ref || github.ref_name }}"
-          version="$(jq -r .version package.json)"
-          [ "$tag" = "mac-v$version" ] || { echo "tag $tag 与 package.json 版本 $version 不一致" >&2; exit 1; }
+          set -euo pipefail
+          version="$(jq -er .version package.json)"
+          [[ "$TAG" == "mac-v$version" ]] || { echo "tag $TAG 与 package.json 版本 $version 不一致" >&2; exit 1; }
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tacit-hub"
+          latest="$(git ls-remote --tags --refs origin 'refs/tags/mac-v*' | cut -d/ -f3- |
+            grep -E '^mac-v[0-9]+\.[0-9]+\.[0-9]+$' | LC_ALL=C sort -V | tail -1)"
+          tags="$image:$version"
+          if [[ "$latest" == "$TAG" ]]; then tags="$tags,$image:latest"; fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tacit-hub" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
@@ -46,12 +66,12 @@ jobs:
           file: hub/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ${{ steps.v.outputs.image }}:${{ steps.v.outputs.version }}
-            ${{ steps.v.outputs.image }}:latest
+          tags: ${{ steps.v.outputs.tags }}
+          build-args: TACIT_SOURCE_COMMIT=${{ steps.v.outputs.commit }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.version=${{ steps.v.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.v.outputs.commit }}
             org.opencontainers.image.licenses=AGPL-3.0-only
           cache-from: type=gha
           cache-to: type=gha,mode=max

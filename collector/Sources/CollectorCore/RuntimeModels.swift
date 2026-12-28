@@ -129,7 +129,7 @@ public struct CallSnapshot: Decodable, Sendable {
     switch state {
     case "deleted": return L10n.text(zh: "删除历史记录时，调用正文已一并清空。", en: "The call content was cleared when its history records were deleted.")
     case "expired": return L10n.text(zh: "已超过 7 天，正文已清除。", en: "The call content was cleared after 7 days.")
-    case "not_recorded": return L10n.text(zh: "这次调用发生时没有保存正文，无法还原当时发送的内容。", en: "This call has no saved content.")
+    case "not_recorded": return L10n.text(zh: "这次调用没有保存正文，无法还原发送的内容。", en: "This call has no saved content.")
     case "unavailable": return L10n.text(zh: "当时未能保存正文。", en: "The call content couldn't be saved.")
     case "available": return nil
     default: return L10n.text(zh: "找不到当时保存的正文。", en: "The saved call content is unavailable.")

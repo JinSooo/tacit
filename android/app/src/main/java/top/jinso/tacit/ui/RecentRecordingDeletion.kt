@@ -31,12 +31,18 @@ private val recentMinutes = listOf(15, 60, 180)
 @Composable
 internal fun RecentRecordingDeletion(app: TacitApp, audio: AudioController, connected: Boolean, notify: (String) -> Unit) {
     val strings = uiStrings()
+    val cleanup by audio.cleanupProblem.collectAsState()
+    if (cleanup != null) {
+        SettingsRow(strings.text(R.string.delete_recent_recordings), status = strings.text(R.string.audio_cleanup_wait))
+        return
+    }
     RecentRecordingDeletionButton(connected, onOpen = {
         app.recentOperations.record(DiagnosticButton.RECENT_DELETE_OPEN)
         System.currentTimeMillis()
     }) { from ->
         app.recentOperations.record(DiagnosticButton.RECENT_DELETE_CONFIRM)
-        withContext(Dispatchers.IO) { audio.deleteSince(from).get() }
+        val deletion = audio.deleteSince(from)
+        withContext(Dispatchers.IO) { deletion.get() }
         notify(strings.text(R.string.deleted))
     }
 }

@@ -1,8 +1,42 @@
 import Foundation
+import SwiftUI
 import XCTest
 @testable import Collector
 
 final class InkMomentsTests: XCTestCase {
+  func testWelcomeInkJoinsAtTheBrushAndLeavesNoSecondMark() {
+    let box = CGRect(x: 5, y: 9, width: 52, height: 52)
+    let tip = CGPoint(x: box.midX, y: box.midY)
+    func drops(_ time: Double) -> Path { InkFusion(time: time, origin: .center).path(in: box) }
+    XCTAssertTrue(drops(0).isEmpty)
+    let separated = drops(0.075).boundingRect
+    let joined = drops(InkFusion.join)
+    XCTAssertGreaterThan(separated.width, joined.boundingRect.width * 2)
+    XCTAssertTrue(joined.contains(tip))
+    XCTAssertEqual(joined.boundingRect.midX, tip.x, accuracy: 0.01)
+    XCTAssertEqual(joined.boundingRect.midY, tip.y, accuracy: 0.01)
+    XCTAssertTrue(drops(1).isEmpty)
+  }
+
+  @MainActor func testDryingInkStaysBetweenTheTimeAndTextAtEveryReadingSize() {
+    for size in ReadingTextSize.allCases {
+      let scale = size.scale
+      let center = TimelineReadingLayout.markerCenter(scale)
+      let gutter = TimelineReadingLayout.gutter(scale)
+      let box = CGRect(x: center - 14 * scale, y: -14 * scale, width: 28 * scale, height: 28 * scale)
+      for frame in 0...60 {
+        let path = InkSpecks(progress: Double(frame) / 60).path(in: box)
+        if frame == 0 || frame == 60 {
+          XCTAssertTrue(path.isEmpty)
+        } else {
+          XCTAssertFalse(path.isEmpty)
+          XCTAssertGreaterThan(path.boundingRect.minX, center - gutter / 2)
+          XCTAssertLessThan(path.boundingRect.maxX, center + gutter / 2)
+        }
+      }
+    }
+  }
+
   func testPolishOnlyPlaysForVisibleDraftBecomingReadyOnTheSameDay() {
     XCTAssertTrue(InkMoments.shouldPolish(wasDraft: true, isDraft: false, sameDay: true, visible: true))
     XCTAssertFalse(InkMoments.shouldPolish(wasDraft: false, isDraft: false, sameDay: true, visible: true))

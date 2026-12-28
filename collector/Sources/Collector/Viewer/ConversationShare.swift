@@ -36,19 +36,21 @@ struct ConversationSharePreview: View {
   @State private var whole = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
-      Text(L10n.text(zh: "分享预览", en: "Share preview")).font(.system(size: TextSize.title, weight: .semibold))
+    VStack(alignment: .leading, spacing: 20) {
+      Text(L10n.text(zh: "分享预览", en: "Share preview")).font(.system(size: TextSize.title, weight: .semibold)).accessibilityAddTraits(.isHeader)
       if let share {
         let payload = whole ? share.readable : share.brief
         if !share.readable.isEmpty {
           Picker(L10n.text(zh: "分享内容", en: "Content"), selection: $whole) {
             Text(share.hasSummary ? L10n.text(zh: "仅摘要", en: "Summary") : L10n.text(zh: "仅第一段", en: "First paragraph")).tag(false)
             Text(L10n.text(zh: "整场对话", en: "Full conversation")).tag(true)
-          }.pickerStyle(.segmented).labelsHidden()
+          }.viewerSegments().labelsHidden()
         }
         ScrollView {
-          Text(verbatim: payload).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true).lineSpacing(5)
+          Text(verbatim: payload)
+            .readingText().textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: 90, maxHeight: 300)
         HStack {
@@ -67,7 +69,7 @@ struct ConversationSharePreview: View {
       }
     }
     .padding(24)
-    .frame(width: 480)
+    .frame(width: 520)
     .task {
       // Re-read the current revisions and permissions instead of sharing a stale
       // reading cache. Never expand the preview if the record changes while open.

@@ -66,7 +66,7 @@
     <string name="call_partial">部分时段可能缺音，建议回听确认</string>
     <string name="trial_recording_app">正在录制%1$s</string>
     <string name="trial_no_apps">未找到支持的应用</string>
-    <string name="trial_purpose">录下微信通话和在线会议，按你的设置自动转写。</string>
+    <string name="trial_purpose">录制微信通话和在线会议，按设置自动转写。</string>
     <string name="trial_setup_title">设置通话录音</string>
     <string name="trial_wifi_title">连接可信 Wi-Fi</string>
     <string name="trial_wifi_needed">配对和重连需要可信 Wi-Fi。通话录音就绪后就能断开。</string>

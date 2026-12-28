@@ -40,6 +40,25 @@ import Testing
   #expect(r.body == fake)
 }
 
+@Test func concurrentRedactionsKeepMatchesAndCountsLocalToEachRecord() async {
+  await withTaskGroup(of: Void.self) { group in
+    for i in 0..<40 {
+      group.addTask {
+        let title = "合成记录 \(i) 📝"
+        let sensitive = i.isMultiple(of: 2)
+        let body = sensitive ? "\(title)\n密码: \(10000 + i)\n口令: \(20000 + i)" : title
+        let input = Record(device: "synthetic", source: "mac.screen", kind: "span", start: t0,
+                           context: .init(window: title), title: title, body: body, capture: .init(method: "ax"))
+        let clean = RecordRedaction.record(input)
+        #expect(clean.body == (sensitive ? "\(title)\n密码: [已脱敏:密码]\n口令: [已脱敏:密码]" : title))
+        #expect(clean.redactions == (sensitive ? 2 : 0))
+        #expect(clean.sensitivity == (sensitive ? "redacted" : "normal"))
+        #expect(clean.title == title && clean.context?.window == title)
+      }
+    }
+  }
+}
+
 @Test func outboxNeedsCompleteReceiptBeforeRemovingRecords() {
   func receipt(_ text: String) -> DeliveryReceipt? { DeliveryReceipt.decode(Data(text.utf8), batchCount: 2) }
   #expect(receipt(#"{"accepted":1,"duplicates":0,"rejected":[{"index":1,"errors":["invalid"]}]}"#)?.rejected.count == 1)

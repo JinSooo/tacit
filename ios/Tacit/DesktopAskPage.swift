@@ -27,6 +27,45 @@ struct AskRecordsPage: View {
   }
 }
 
+struct AskField: View {
+  let prompt: String
+  @Binding var text: String
+  let focus: FocusState<Bool>.Binding
+  let clear: () -> Void
+
+  var body: some View {
+    HStack(alignment: .bottom, spacing: 0) {
+      TextField(prompt, text: $text, prompt: SwiftUI.Text(prompt).foregroundColor(Paper.muted), axis: .vertical)
+        .lineLimit(1...4)
+        .focused(focus)
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .foregroundStyle(Paper.ink)
+        .padding(.vertical, 12)
+        .frame(minHeight: 48)
+      ClearInput(empty: text.isEmpty) {
+        text = ""
+        clear()
+      }
+    }
+    .paperInput(focused: focus.wrappedValue)
+  }
+}
+
+struct AskProgress: View {
+  @Environment(\.dynamicTypeSize) private var typeSize
+  let cancel: () -> Void
+
+  var body: some View {
+    let layout = typeSize.isAccessibilitySize
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+      : AnyLayout(HStackLayout(spacing: 12))
+    layout {
+      PaperLoading(words("正在查找…", "Looking up…")).frame(maxWidth: .infinity, alignment: .leading)
+      Button(words("取消", "Cancel"), action: cancel).buttonStyle(PaperActionStyle())
+    }
+  }
+}
+
 private struct DesktopAskPage: View {
   private struct Submission: Identifiable {
     let id = UUID()
@@ -52,17 +91,12 @@ private struct DesktopAskPage: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 16) {
         ViewThatFits(in: .horizontal) {
-          HStack { scope; Spacer(); phoneLink }
+          HStack { scope.fixedSize(); Spacer(); phoneLink.fixedSize() }
           VStack(alignment: .leading, spacing: 4) { scope; phoneLink }
         }
         composer
         if submission != nil {
-          HStack {
-            ProgressView()
-            SwiftUI.Text(words("正在查找…", "Looking…")).foregroundStyle(Paper.muted)
-            Spacer()
-            Button(words("取消", "Cancel")) { reset() }.frame(minHeight: 44)
-          }
+          AskProgress { reset() }
         }
         if let issue { SwiftUI.Text(issue).foregroundStyle(Paper.warning) }
         if let reply, access == DesktopAskAccess.current(phone) {
@@ -73,6 +107,7 @@ private struct DesktopAskPage: View {
       }
       .padding(20)
     }
+    .scrollDismissesKeyboard(.interactively)
     .font(Paper.body).tint(Paper.accent).page(words("问一问", "Ask"))
     .onAppear { focused = true }
     .onDisappear { if citation == nil { reset() } }
@@ -95,37 +130,20 @@ private struct DesktopAskPage: View {
 
   private var phoneLink: some View {
     NavigationLink { PhoneAskPage() } label: {
-      SwiftUI.Text(words("问手机对话", "Ask about iPhone conversations")).frame(minHeight: 44)
+      SwiftUI.Text(words("问手机对话", "Ask about iPhone conversations")).frame(minHeight: 48).contentShape(Rectangle())
     }
     .font(.footnote)
   }
 
   private var composer: some View {
     VStack(alignment: .leading, spacing: 8) {
-      HStack(spacing: 0) {
-        TextField(following ? words("追问", "Follow up") : words("你想问什么？", "What would you like to ask?"),
-                  text: $question, axis: .vertical)
-          .lineLimit(1...4)
-          .focused($focused)
-          .textInputAutocapitalization(.never)
-          .autocorrectionDisabled()
-          .onChange(of: question) { old, new in
-            if DesktopAsk.question(old) != DesktopAsk.question(new), submission != nil || reply != nil {
-              reset(keepHistory: following)
-            }
-          }
-        if !question.isEmpty {
-          Button {
-            question = ""
+      AskField(prompt: following ? words("追问", "Follow up") : words("你想问什么？", "What would you like to ask?"),
+               text: $question, focus: $focused) { reset(keepHistory: following) }
+        .onChange(of: question) { old, new in
+          if DesktopAsk.question(old) != DesktopAsk.question(new), submission != nil || reply != nil {
             reset(keepHistory: following)
-          } label: {
-            ActionIcon(name: "xmark.circle.fill", label: words("清空", "Clear")).foregroundStyle(Paper.muted)
           }
         }
-      }
-      .padding(.leading, 12).padding(.trailing, question.isEmpty ? 12 : 0)
-      .frame(minHeight: 48)
-      .background(Paper.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
       if question.unicodeScalars.count > DesktopAsk.maxQuestion {
         SwiftUI.Text(words("问题最多 \(DesktopAsk.maxQuestion) 个字符。",
                           "Use \(DesktopAsk.maxQuestion) characters or fewer."))
@@ -133,7 +151,7 @@ private struct DesktopAskPage: View {
       }
       if !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && submission == nil {
         Button(words("问", "Ask"), action: submit)
-          .buttonStyle(.borderedProminent)
+          .buttonStyle(PaperActionStyle(primary: true))
           .disabled(denied || DesktopAsk.question(question) == nil)
           .frame(minHeight: 44)
       }
@@ -199,6 +217,7 @@ private struct DesktopAskAnswer: View {
   let reply: DesktopAsk.Reply
   let onCitation: (DesktopAsk.Evidence) -> Void
   let onFollowUp: () -> Void
+  @ScaledMetric(relativeTo: .footnote) private var citationWidth = 44.0
 
   var body: some View {
     if reply.sentences.isEmpty {
@@ -213,13 +232,13 @@ private struct DesktopAskAnswer: View {
       ForEach(reply.sentences) { sentence in
         VStack(alignment: .leading, spacing: 2) {
           rendered(sentence).foregroundStyle(Paper.text).lineSpacing(6).textSelection(.enabled)
-          HStack(spacing: 4) {
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: max(44, citationWidth)), spacing: 4)], spacing: 0) {
             ForEach(sentence.cites, id: \.self) { number in
               if let source = reply.evidence[number] {
                 Button { onCitation(source) } label: {
-                  SwiftUI.Text("[\(number)]").frame(minWidth: 44, minHeight: 44)
+                  SwiftUI.Text("[\(number)]").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
-                .font(.footnote)
+                .font(.footnote.monospacedDigit())
                 .accessibilityLabel(words("出处 \(number)", "Source \(number)"))
                 .accessibilityHint([source.title, source.start.date.formatted(date: .abbreviated, time: .shortened)]
                   .filter { !$0.isEmpty }.joined(separator: " · "))
@@ -228,7 +247,7 @@ private struct DesktopAskAnswer: View {
           }
         }
       }
-      Button(words("追问", "Ask a follow-up"), action: onFollowUp).frame(minHeight: 44)
+      Button(words("追问", "Ask a follow-up"), action: onFollowUp).buttonStyle(PaperActionStyle())
     }
   }
 

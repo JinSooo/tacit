@@ -29,6 +29,43 @@
 .button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 90%, var(--ink)); }
 .button.primary:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 80%, transparent); }
 .button.attention { color: var(--attention); }
+/* Only the surface yields. The text, hit box and focus outline stay still. */
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :root:not([data-keyboard]) :is(.restore-welcome, .note) .button.primary {
+    position: relative; isolation: isolate; background: none;
+  }
+  :root:not([data-keyboard]) :is(.restore-welcome, .note) .button.primary::before {
+    content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+    border-radius: inherit; background: var(--accent); transition: transform 220ms var(--settle), background-color var(--quick);
+  }
+  :is(.restore-welcome, .note) .button.primary:hover:enabled::before { background: color-mix(in srgb, var(--accent) 90%, var(--ink)); }
+  :is(.restore-welcome, .note) .button.primary:active:enabled::before {
+    transform: scale(.97, .93); background: color-mix(in srgb, var(--accent) 80%, var(--ink)); transition: none;
+  }
+  :root:not([data-keyboard]) :is(.restore-welcome, .note):has([role="alert"]) .button.primary::before {
+    transform: none; transition: none;
+  }
+}
+
+/* A small dot stretches to hold the two pause strokes. No pulse while recording. */
+.recording-dot { flex: none; display: grid; place-items: center; width: 20px; height: 16px; color: var(--muted); }
+.recording-dot.active { color: var(--attention); }
+.recording-dot::before, .recording-dot::after {
+  content: ""; grid-area: 1 / 1; pointer-events: none;
+  transition: transform var(--standard) cubic-bezier(.4, 0, .2, 1), opacity var(--quick);
+}
+.recording-dot::before { width: 20px; height: 14px; border-radius: 10px; background: currentColor; transform: scale(.4, .57); }
+.recording-dot::after { box-sizing: border-box; width: 6px; height: 7px; border-inline: 2px solid var(--paper); transform: scale(.6); opacity: 0; }
+.recording-dot[data-paused]::before, .recording-dot[data-paused]::after { transform: none; opacity: 1; }
+.recording-dot[data-attention]::before, .recording-dot[data-attention]::after { transition: none; }
+@media (forced-colors: active) {
+  /* Keep the system's matching foreground and background together. Otherwise
+     the anonymous flex text can get its own opaque canvas behind it. */
+  :root[data-theme] .button.primary:enabled {
+    forced-color-adjust: none; background: Highlight; color: HighlightText;
+  }
+  .recording-dot { forced-color-adjust: none; }
+}
 .link, .quiet {
   display: inline-flex;
   align-items: center;
@@ -60,11 +97,32 @@
 .text-button.attention { color: var(--attention); }
 
 .copy-button[data-copied="true"] { color: var(--accent); }
+/* Reserve the larger caption, including for long contextual actions such as Copy invite link. */
+.copy-caption { display: inline-grid; align-items: center; }
+.copy-caption > span, .copy-caption::after { grid-area: 1 / 1; }
+.copy-caption::after { content: attr(data-alternate); visibility: hidden; }
 .copy-mark { position: relative; display: inline-grid; width: 14px; height: 14px; }
-.copy-mark > svg { grid-area: 1 / 1; transition: opacity var(--quick), scale var(--quick); }
-.copy-mark path { stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; }
-[data-copied="true"] .copy-mark > svg:first-child { opacity: 0; scale: .7; }
-[data-copied="true"] .copy-mark path { stroke-dashoffset: 0; transition: stroke-dashoffset 200ms var(--ease) 60ms; }
+/* Finish withdrawing the old glyph before drawing through the same pixels.
+   The caption and live region update immediately in both directions. */
+.copy-mark > svg { grid-area: 1 / 1; transition: opacity 64ms var(--ease), scale 64ms var(--ease); }
+.copy-mark > svg:first-child { transition-delay: 48ms; }
+.copy-mark > svg:last-child { opacity: 0; scale: .78; }
+.copy-mark svg:last-child path { stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+[data-copied="true"] .copy-mark > svg:first-child { opacity: 0; scale: .72; transition-delay: 0s; }
+[data-copied="true"] .copy-mark > svg:last-child {
+  opacity: 1; scale: 1; transition-delay: 48ms;
+  animation: check-settle 220ms var(--ease) 48ms backwards;
+}
+[data-copied="true"] .copy-mark svg:last-child path {
+  stroke-dasharray: 1;
+  animation: draw-check 152ms var(--ease) 48ms backwards;
+}
+@keyframes draw-check { from { stroke-dashoffset: 1; } }
+@keyframes check-settle {
+  from { transform: scale(.94, .86); }
+  52% { transform: scale(1.05, 1.1); }
+  78% { transform: scale(1, .97); }
+}
 
 .segmented { display: inline-flex; gap: 2px; padding: 2px; background: var(--button); border-radius: var(--control); white-space: nowrap; }
 .segmented button { min-height: 24px; padding: 2px 10px; color: var(--muted); border-radius: 6px; transition: background-color var(--quick), color var(--quick); }
@@ -112,7 +170,7 @@ dialog {
   box-shadow: var(--shadow);
   overflow-wrap: anywhere;
 }
-dialog[open] { animation: menu-in 160ms var(--ease); }
+dialog[open]:not(.restore-welcome, :has(.dialog-actions .attention)) { animation: menu-in 160ms var(--ease); }
 dialog::backdrop { background: rgb(0 0 0 / .2); }
 .dialog-heading { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
 .dialog-heading h2, dialog > h2 { line-height: 1.35; }
@@ -140,7 +198,6 @@ dialog p, dialog textarea { margin-top: 12px; }
   border: 1px solid var(--line);
   border-radius: var(--group);
   box-shadow: var(--shadow);
-  animation: menu-in 160ms var(--ease);
 }
 
 input, textarea, select { background: var(--fill); border: 1px solid var(--line); border-radius: var(--control); padding: 6px 8px; }
@@ -151,7 +208,7 @@ option { background: var(--raised); color: var(--ink); }
 .edit-hint { margin: 0; color: var(--muted); font-size: var(--text-meta); }
 .loading { display: flex; align-items: center; justify-content: center; padding: 12px; animation: appear var(--quick) ease-out; }
 .loading-page { min-height: 40vh; }
-.spinner { width: 16px; height: 16px; border: 1.5px solid var(--line); border-top-color: var(--muted); border-radius: 50%; animation: spin .8s linear infinite; }
+.spinner { width: 16px; height: 16px; border: 1.5px solid var(--line); border-top-color: var(--muted); border-radius: 50%; animation: spin .8s linear 5; }
 @keyframes spin { to { rotate: 360deg; } }
 @keyframes appear { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {

@@ -200,11 +200,11 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
           }
           Button(L10n.text(zh: "复制原话与出处", en: "Copy quote with source")) { copy(selection, version: version) }
             .disabled(selection.length == 0 || selection.length > 4096 || quoteTask != nil)
-          if quoteTask != nil { ProgressView().controlSize(.small) }
+          if quoteTask != nil { DelayedProgress() }
           if copied { Text(L10n.copied).foregroundStyle(Palette.muted) }
         }
       } else if !versionUnavailable {
-        ProgressView().controlSize(.small)
+        DelayedProgress()
       }
       if !expiredVersions.contains(version.id), quoteError || versionUnavailable { Text(L10n.text(zh: "无法核对这句原话，请重新打开记录。", en: "Couldn’t verify the quote. Reopen the record."))
         .foregroundStyle(Palette.attention) }
@@ -235,7 +235,7 @@ struct RecordLiveActions<Actions: View, Leading: View, Trailing: View>: View {
             .buttonStyle(.accentLink).disabled(readsTask != nil)
         }
       }
-      if readsTask != nil { ProgressView().controlSize(.small) }
+      if readsTask != nil { DelayedProgress() }
     }
   }
 

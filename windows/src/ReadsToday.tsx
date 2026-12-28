@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { toDayKey } from "./dates";
 import type { Lang } from "./i18n";
+import { canAnimate } from "./ui/motion";
 import { words } from "./words";
 
 const duration = 900;
@@ -16,13 +17,13 @@ function useCountUp(count: number, scope: string) {
       const from = count ? await api.readsShown(toDayKey(new Date()), scope, count).catch(() => null) : null;
       if (!active) return;
       cancelAnimationFrame(frame);
-      if (from === null || from >= count || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      if (from === null || from >= count || !canAnimate()) {
         setShown(count);
         return;
       }
       const start = performance.now();
       const step = () => {
-        const rest = 1 - Math.min(1, (performance.now() - start) / duration);
+        const rest = canAnimate() ? 1 - Math.min(1, (performance.now() - start) / duration) : 0;
         setShown(Math.round(count - (count - from) * rest ** 3));
         if (rest) frame = requestAnimationFrame(step);
       };

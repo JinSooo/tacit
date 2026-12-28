@@ -30,14 +30,14 @@
 .toolbar-backdrop { grid-area: 1 / 2; background: var(--paper); }
 .sidebar {
   grid-area: 1 / 1 / 3 / 2;
-  width: clamp(176px, 17.8vw, 228px);
+  width: clamp(184px, 17.8vw, 228px);
   display: flex;
   flex-direction: column;
   min-width: 0;
   padding: var(--toolbar-height) 12px 12px;
   background: var(--sidebar);
 }
-.sidebar:lang(en) { width: clamp(176px, 20vw, 228px); }
+.sidebar:lang(en) { width: clamp(200px, 20vw, 228px); }
 .native .sidebar { background: var(--sidebar-native); }
 @media (prefers-reduced-transparency: reduce) { .native .sidebar { background: var(--sidebar); } }
 .navigation { overflow: auto; flex: 1; padding: 12px 4px 4px; margin-inline: -4px; scrollbar-width: thin; }
@@ -56,7 +56,7 @@
 .nav-row > svg { color: var(--muted); }
 .nav-row:hover { background: var(--fill); }
 .nav-row[aria-current] { color: var(--on-selected, var(--ink)); background: var(--nav-selection); font-weight: 600; }
-.nav-row[aria-current] > svg { color: inherit; }
+.nav-row[aria-current] > svg { color: var(--on-selected, var(--accent)); }
 .project-group { margin-top: 24px; }
 .nav-row.sidebar-group { gap: 8px; min-height: 28px; color: var(--muted); font-size: var(--caption); font-weight: 600; }
 .nav-row.sidebar-group:hover { background: none; color: var(--ink); }
@@ -66,18 +66,25 @@
 .sidebar :is(.sidebar-group, .sidebar-earlier) svg { transition: rotate var(--standard), opacity var(--quick); }
 .down { rotate: 90deg; }
 .project-nav span, .sidebar-earlier span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.sidebar-footer { flex: none; padding: 8px 0 4px 12px; }
-.capture-status { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto; align-items: center; column-gap: 12px; row-gap: 4px; }
-.capture-status > span { font-weight: 600; }
-.capture-status > .icon-button { inline-size: 28px; block-size: 28px; margin-inline-start: -8px; }
+.sidebar-footer { flex: none; padding: 8px 0 4px 8px; }
+.capture-status {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto auto;
+  /* Reserve the time / reads line. The control under the pointer stays put
+     on pause and resume, and longer warnings can still wrap. */
+  grid-template-rows: auto minmax(24px, auto);
+  align-items: center;
+  row-gap: 4px;
+  overflow-wrap: anywhere;
+}
+.capture-status > span { padding-inline-start: 8px; font-weight: 600; text-wrap: pretty; }
+.capture-status > .icon-button { inline-size: 28px; block-size: 28px; }
 .capture-status > .settings-entry { grid-column: 4; }
 .capture-status .settings-entry[aria-pressed="true"], .capture-status .resume { color: var(--accent); }
-.capture-status small, .reads-today { grid-column: 2 / 5; justify-self: start; color: var(--muted); font-size: var(--caption); line-height: 1.4; text-align: start; }
+.capture-status small, .reads-today { grid-column: 2 / 5; margin-inline-start: 8px; justify-self: start; color: var(--muted); font-size: var(--caption); line-height: 1.5; text-align: start; }
 .capture-status small.attention { color: var(--attention); }
-.reads-today { padding: 0; border-radius: 4px; font-variant-numeric: tabular-nums; }
+.reads-today { min-height: 24px; padding: 0; border-radius: 4px; font-variant-numeric: tabular-nums; }
 .reads-today:hover { color: var(--ink); }
-.recording-dot { justify-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
-.recording-dot.active { background: var(--attention); }
 
 /* Each page owns its scroll position. A visit to settings pauses the reading pages with React Activity. */
 .workspace { grid-area: 2 / 2; position: relative; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-width: 0; overflow: hidden; background: var(--paper); }
@@ -107,5 +114,9 @@
   .sidebar { padding-inline: 6px; }
 }
 @media (max-width: 560px) {
-  .sidebar { width: 148px; }
+  .sidebar, .sidebar:lang(en) { width: 148px; }
+  .capture-status { grid-template-rows: auto auto minmax(24px, auto); }
+  .capture-status > span { grid-column: 2 / -1; }
+  .capture-status > .icon-button:not(.settings-entry) { grid-column: 2; }
+  .capture-status small, .reads-today { grid-column: 1 / -1; margin: 0; }
 }

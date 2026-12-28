@@ -22,9 +22,24 @@ class ReadingModel(private val saved: SavedStateHandle = SavedStateHandle()) : V
     private fun HistoryRecord.anchor() = "$sensitivity:$id"
 
     var detail by mutableStateOf<HistoryRecord?>(null)
+    internal var deletedDetail by mutableStateOf<String?>(null)
+        private set
     private var openConversation by mutableStateOf<List<HistoryRecord>>(emptyList())
     internal var segmentSession by mutableStateOf<SegmentDeleteSession?>(null)
+    internal fun recordDeleted(id: String, affected: Set<String>) {
+        // The outgoing page can keep its last snapshot for the duration of the transition.
+        deletedDetail = id
+        if (detail?.id == id) detail = null
+        if (conversation.any { it.id == id }) conversation = conversation.filterNot { it.id == id }
+        if (conversation.isEmpty() || searchTarget?.recordId in affected) searchTarget = null
+        search?.withdraw(affected)
+        // Removing an edit withdraws the displayed version, but the original is still local.
+        recorded = recorded?.withoutActivityRecords(affected, removedRoots = setOf(id))
+    }
+
     internal fun withdrawSegment(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        search?.withdraw(ids)
         if (detail?.id in ids) detail = null
         if (conversation.any { it.id in ids }) {
             transcriptEdits.cancel()
@@ -70,14 +85,15 @@ internal data class RecordedConversations(
     val rows: List<AudioConversationRow>, val summaries: Map<String, ConversationSummary>,
     val hasRecordedSpeech: Boolean, val localRootIds: Set<String>, val activityDescriptions: Map<String, String>,
     val oldestUnprocessedCapture: Long? = null,
+    val conversationDeletePending: Boolean = false,
 ) {
     /** Withdraws the last displayed rows even if cleanup temporarily prevents a fresh read. */
-    fun withoutActivityRecords(ids: Set<String>): RecordedConversations {
+    fun withoutActivityRecords(ids: Set<String>, removedRoots: Set<String> = ids): RecordedConversations {
         val affected = rows.filter { row -> row.records.any { it.id in ids } }.mapTo(mutableSetOf()) { it.key }
         return copy(
             rows = rows.filterNot { it.key in affected },
-            summaries = summaries - affected,
-            localRootIds = localRootIds - ids,
+            summaries = (summaries - affected).filterValues { summary -> summary.recordIds.none { it in ids } },
+            localRootIds = localRootIds - removedRoots,
             activityDescriptions = activityDescriptions - affected,
         )
     }

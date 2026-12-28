@@ -16,7 +16,9 @@ export const CalendarWeekStart = createContext(0);
 export interface DayChoice { day: string; today: string; pick: (day: string) => void; lang: Lang; ready: boolean; offline?: boolean; remote?: boolean; min?: string; max?: string; label?: string }
 
 /** The date is the way into the calendar, both the large one above the page and the small one in the toolbar. */
-export function DateButton({ className, children, caret = 12, disabled, ...choice }: DayChoice & { className: string; children: ReactNode; caret?: number; disabled?: boolean }) {
+export function DateButton({ className, children, caret = 12, disabled, labelledBy, ...choice }: DayChoice & {
+  className: string; children: ReactNode; caret?: number; disabled?: boolean; labelledBy?: string;
+}) {
   const cached = useCalendarDays();
   const [localCache] = useState(() => new Map<string, CalendarRead>());
   const [open, setOpen] = useState(false);
@@ -32,7 +34,7 @@ export function DateButton({ className, children, caret = 12, disabled, ...choic
   }
   return <>
     <button ref={trigger} type="button" className={className} data-selected-day={day} disabled={disabled} title={title} aria-label={title + ", " + fullDate} aria-expanded={open}
-      aria-haspopup="dialog" onClick={() => setOpen(!open)}>
+      aria-labelledby={labelledBy} aria-haspopup="dialog" onClick={() => setOpen(!open)}>
       {children}<CaretDownIcon size={caret} className="date-caret" aria-hidden />
     </button>
     {open && <CalendarPopover {...choice} cached={cached ?? localCache} trigger={trigger} close={close} />}

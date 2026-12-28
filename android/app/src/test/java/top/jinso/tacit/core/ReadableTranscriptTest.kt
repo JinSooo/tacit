@@ -5,6 +5,7 @@ import org.junit.Test
 import java.io.File
 import top.jinso.tacit.sync.objects
 import top.jinso.tacit.ui.firstSentence
+import top.jinso.tacit.ui.telltaleFromTurns
 import top.jinso.tacit.ui.telltaleSentence
 import top.jinso.tacit.i18n.AppLang
 import top.jinso.tacit.i18n.TestStrings
@@ -60,6 +61,18 @@ class ReadableTranscriptTest {
         fun record(body: String) = HistoryRecord("r", "android.audio", "Conversation", body, 0, null, null, "normal", null, 0)
         assertEquals("Check all shipments.", telltaleSentence(listOf(record("我：Absolutely.\n对方 1：Check all shipments."))))
         assertEquals("Ship the build.", telltaleSentence(listOf(record("我：Ship the build.\n对方 1：Check all of the shipments."))))
+    }
+
+    @Test fun titleKeepsTheFirstTieAndFallsBackToTheFirstSpokenSentence() {
+        val other = TranscriptLine("对方 1", "纸船放在窗台上。")
+        val short = TranscriptLine(SPEAKER_ME, "好。")
+        val mine = TranscriptLine(SPEAKER_ME, "折一只纸船。画一架风车。")
+        assertEquals("折一只纸船。", telltaleFromTurns(sequenceOf(other, mine, other)))
+        assertEquals("明天再折一只纸船。", telltaleFromTurns(sequenceOf(mine, other,
+            TranscriptLine(SPEAKER_ME, "明天再折一只纸船。"))))
+        assertEquals("纸船放在窗台上。", telltaleFromTurns(sequenceOf(short, other)))
+        assertEquals("好。", telltaleFromTurns(sequenceOf(TranscriptLine("对方 1", "……"), short,
+            TranscriptLine("对方 1", "纸船。"))))
     }
 
     @Test fun preservesShortDecisionsAndOtherLanguages() {

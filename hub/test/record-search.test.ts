@@ -134,6 +134,22 @@ test("sparse single Han searches preserve exact title, body, scope, and screen m
   expect(allPages(ctx.db, { q: "\u9fff" })).toEqual([unassigned.id]);
 });
 
+test("single Han suffixes stay searchable across gaps, block boundaries and query-only connections", () => {
+  seedRecent(ctx.db);
+  // Every hit is older than the ordered probe. Include a compatibility ideograph.
+  const notes = [0x3400, 0x34ff, 0x3500, 0x4e00, 0x4e01, 0x9fa5, 0xfa0e].map((code, i) =>
+    screen(i, { source: "manual.note", body: String.fromCodePoint(code) + "龘" }));
+  expect(ctx.db.ingest(notes).accepted).toBe(notes.length);
+  const expected = notes.map(note => note.id).reverse();
+  // query_only forbids creating even the temporary FTS vocabulary.
+  ctx.db.db.pragma("query_only=ON");
+  try {
+    expect(allPages(ctx.db, { q: "龘", limit: "20" }, {})).toEqual(expected);
+  } finally { ctx.db.db.pragma("query_only=OFF"); }
+  expect(allPages(ctx.db, { q: "龘", limit: "20" }, {})).toEqual(expected);
+  expect(allPages(ctx.db, { q: "龘", limit: "2" }, {})).toEqual(expected);
+});
+
 test("single Han candidate seeks see sync, true deletion and rowid reuse from a second connection", () => {
   seedRecent(ctx.db);
   const peer = new HubDB(ctx.file, ctx.config.dbKey, { fileMustExist: true });

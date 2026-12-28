@@ -1,24 +1,34 @@
 /* Shared tokens, type, layout, controls, navigation and footer. */
 
+/* A single progress value drives both ink and paper. If a turn is reversed
+   midway, the text always switches at the same paper brightness. */
+@property --dusk {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
 :root {
   color-scheme: light;
-  /* The print carries the blue. Text, controls and word marks share the reader’s paper. */
-  --accent: #395b5d;
-  --highlight: #2e5154;
-  --accent-soft: rgb(57 91 93 / 0.09);
-  --on-accent: #ffffff;
-  --ink: #212629;
-  --reading: #3d4143;
-  --muted: #615f59;
-  --faint: #888680;
-  --line: #dfdcd3;
-  --paper: #faf7f0;
-  --band: #f0ede5;
-  --raised: #ffffff;
-  --fill: rgb(33 38 41 / 0.05);
+  --dusk: 0%;
+  --ink-step: 0%;
+  --accent: color-mix(in srgb, color-mix(in srgb, #b8350b, #ff8c5d var(--ink-step)), var(--contrast, black) var(--boost, 0%));
+  --sun: color-mix(in srgb, #ed4610, #ff7141 var(--ink-step));
+  --highlight: color-mix(in srgb, color-mix(in srgb, #a12d06, #ffa077 var(--ink-step)), var(--contrast, black) var(--boost, 0%));
+  --accent-soft: color-mix(in srgb, rgb(224 60 8 / 0.09), rgb(255 111 61 / 0.12) var(--dusk));
+  --on-accent: color-mix(in srgb, #ffffff, #0b0b0d var(--ink-step));
+  --ink: color-mix(in srgb, color-mix(in srgb, #121215, #f5f5f6 var(--ink-step)), var(--contrast, black) var(--boost, 0%));
+  --reading: color-mix(in srgb, color-mix(in srgb, #38383e, #d4d4da var(--ink-step)), var(--contrast, black) var(--boost, 0%));
+  --muted: color-mix(in srgb, color-mix(in srgb, #616169, #acacb5 var(--ink-step)), var(--contrast, black) var(--boost, 0%));
+  --faint: color-mix(in srgb, #888890, #898992 var(--ink-step));
+  --line: color-mix(in srgb, #e1e1e5, #323237 var(--dusk));
+  --paper: color-mix(in srgb, #fafafa, #0b0b0d var(--dusk));
+  --band: color-mix(in srgb, #f0f0f2, #141416 var(--dusk));
+  --raised: color-mix(in srgb, #ffffff, #1d1d21 var(--dusk));
+  --word: color-mix(in srgb, #ffd2b4, #753117 var(--ink-step));
+  --fill: color-mix(in srgb, rgb(18 18 21 / 0.05), rgb(245 245 246 / 0.06) var(--dusk));
 
-  /* Serif for narrative headings, sans for body text, monospace for code. */
-  --serif: "Songti SC", "STSong", "Source Han Serif SC", "Noto Serif CJK SC", "Noto Serif SC", Georgia, serif;
+  /* Keep Chinese and Latin on the same system metrics across the site. */
   --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
@@ -44,28 +54,49 @@
   /* Motion for hover, view changes and scroll reveals. */
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
   --t-quick: 160ms;
+  --t-standard: 260ms;
+  --t-page: 320ms;
   --nav-h: 76px;
 }
 
-html[lang="en"] {
-  --serif: ui-serif, "New York", Georgia, "Songti SC", serif;
-}
+:root[data-theme="dark"] { color-scheme: dark; --dusk: 100%; --ink-step: 100%; }
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --accent: #a9c5c3;
-  --highlight: #bed6d3;
-  --accent-soft: rgb(169 197 195 / 0.12);
-  --on-accent: #1b1a19;
-  --ink: #f0ece3;
-  --reading: #d5d1c9;
-  --muted: #b3aea5;
-  --faint: #807d77;
-  --line: #403d38;
-  --paper: #1b1a19;
-  --band: #211f1d;
-  --raised: #252422;
-  --fill: rgb(240 236 227 / 0.06);
+/* Keep the static palette on older WebViews. */
+@supports not (color: color-mix(in srgb, white, black)) {
+  :root {
+    --accent: #b8350b;
+    --sun: #ed4610;
+    --highlight: #a12d06;
+    --accent-soft: rgb(224 60 8 / 0.09);
+    --on-accent: #ffffff;
+    --ink: #121215;
+    --reading: #38383e;
+    --muted: #616169;
+    --faint: #888890;
+    --line: #e1e1e5;
+    --paper: #fafafa;
+    --band: #f0f0f2;
+    --raised: #ffffff;
+    --word: #ffd2b4;
+    --fill: rgb(18 18 21 / 0.05);
+  }
+  :root[data-theme="dark"] {
+    --accent: #ff8c5d;
+    --sun: #ff7141;
+    --highlight: #ffa077;
+    --accent-soft: rgb(255 111 61 / 0.12);
+    --on-accent: #0b0b0d;
+    --ink: #f5f5f6;
+    --reading: #d4d4da;
+    --muted: #acacb5;
+    --faint: #898992;
+    --line: #323237;
+    --paper: #0b0b0d;
+    --band: #141416;
+    --raised: #1d1d21;
+    --word: #753117;
+    --fill: rgb(245 245 246 / 0.06);
+  }
 }
 
 /* ---------- Base ---------- */
@@ -73,8 +104,10 @@ html[lang="en"] {
 html {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
-  scroll-behavior: smooth;
   scroll-padding-top: var(--nav-h);
+}
+@media (prefers-reduced-motion: no-preference) {
+  html[data-page-ready] { scroll-behavior: smooth; }
 }
 body {
   margin: 0;
@@ -92,6 +125,7 @@ h1, h2, h3, h4, p, ul, ol, figure, blockquote { margin: 0; }
 ul, ol { padding: 0; list-style: none; }
 a { color: inherit; text-decoration: none; }
 button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+a, button, summary { touch-action: manipulation; }
 code, kbd, pre { font-family: var(--mono); font-size: 0.92em; }
 ::selection { background: var(--accent-soft); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
@@ -104,7 +138,7 @@ html, button, input, code, .num { font-variant-numeric: tabular-nums; }
 
 /* ---------- Typography ---------- */
 .display, .heading, .title {
-  font-family: var(--serif);
+  font-family: var(--sans);
   font-weight: 600;
   color: var(--ink);
   text-wrap: balance;
@@ -129,11 +163,50 @@ html, button, input, code, .num { font-variant-numeric: tabular-nums; }
 }
 .btn-primary { background: var(--accent); color: var(--on-accent); }
 .btn-primary:hover { background: color-mix(in oklab, var(--accent) 84%, var(--ink)); color: var(--on-accent); }
-.btn-primary:active { transform: scale(0.98); }
 .btn-quiet { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
 .btn-quiet:hover { box-shadow: inset 0 0 0 1px var(--faint); }
 .btn svg { width: 18px; height: 18px; flex: none; }
 .link { color: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+
+/* Turn a short piece of paper around the edge it unfolds from. */
+@keyframes open-page {
+  from { transform: perspective(800px) rotateX(-7deg); opacity: .62; }
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  :is(.btn-primary, .hero .action:not(:last-child)) {
+    position: relative;
+    transition: background-color var(--t-quick) var(--ease), transform var(--t-standard) cubic-bezier(.25,1.58,.4,1);
+  }
+  :is(.btn-primary, .hero .action:not(:last-child)):active:not(:focus-visible) { transform: scale(.965,.945); transition: none; }
+}
+/* No secondary hover interpolation while the shared palette is changing. */
+:root[data-turn] :is(.btn, .nav, .hero .action, .doc-search-item, .doc-toc a, .doc-sidebar a) { transition: none; }
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* At 55.5% the paper is #757576. Switch polarity there and preserve
+     the ink contrast through the middle of the transition. */
+  @supports (width: round(nearest, 60%, 100%)) {
+    :root[data-turn="mirror"] {
+      --ink-step: round(nearest, calc(var(--dusk) - 5.5%), 100%);
+      transition: --dusk 398ms cubic-bezier(.35,.13,.58,.94);
+      --boost: min(calc(var(--dusk) * 2.2), calc((100% - var(--dusk)) * 2.75), 100%);
+      --contrast: color-mix(in srgb, black, white var(--ink-step));
+    }
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  /* A single reflection on the rim, never over the lettering. */
+  @supports (mask-composite: exclude) {
+    :is(.btn-primary, .hero .action:not(:last-child)):hover::after {
+      content: ""; position: absolute; inset: 0; border-radius: inherit;
+      padding: 1.5px; pointer-events: none;
+      mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+      mask-composite: exclude;
+      background: linear-gradient(110deg, transparent 37%, #ff7028 47%, #ffe4b4 50%, #ff7336 53%, transparent 63%) 100% 0 / 250% 100% no-repeat;
+      animation: glint .74s cubic-bezier(.31,.27,.56,.99) both;
+    }
+  }
+  @keyframes glint { to { background-position: 0 0; } }
+}
 
 .skip {
   position: fixed; z-index: 60; top: 8px; left: var(--gutter); padding: 8px 16px;
@@ -154,10 +227,10 @@ html, button, input, code, .num { font-variant-numeric: tabular-nums; }
 .nav-inner { height: 100%; }
 .brand {
   display: inline-flex; align-items: center; gap: .2em;
-  font: 400 26px/1 Georgia, var(--serif);
-  letter-spacing: -.02em; color: var(--ink);
+  font: 680 26px/1 var(--sans);
+  letter-spacing: -.052em; color: var(--ink);
 }
-.brand-mark { color: var(--accent); width: .86em; height: .86em; flex: none; fill: currentColor; }
+.brand-mark { color: var(--sun); width: 1.14em; height: 1.14em; flex: none; fill: currentColor; }
 .nav-actions {
   display: flex; align-items: center; gap: 32px;
   font-size: 14px; color: var(--reading); white-space: nowrap;
@@ -171,35 +244,44 @@ html, button, input, code, .num { font-variant-numeric: tabular-nums; }
 .theme-toggle[data-active-theme="dark"] .icon-sun,
 .theme-toggle[data-active-theme="light"] .icon-moon { display: none; }
 .theme-toggle { justify-content: center; min-width: 44px; margin-inline: -12px; }
-.theme-toggle svg { width: 20px; height: 20px; }
+.theme-toggle svg { width: 19px; height: 19px; }
+.nav-actions { font-weight: 510; color: var(--ink); }
+.nav .brand { gap: .25em; }
+.nav .theme-toggle { border-radius: 50%; }
+@media (hover: hover) { .nav .theme-toggle:hover { background: var(--fill); } }
 .landing .nav:not([data-download]) .nav-download { display: none; }
 .footer { padding-block: 40px 52px; border-top: 1px solid var(--line); }
 .footer-inner { flex-wrap: wrap; gap: 24px; }
+.landing .footer-inner { width: min(100% - 2 * max(8vw, var(--gutter)), 1320px); }
 .footer .brand { font-size: 24px; }
 .footer-links { display: flex; flex-wrap: wrap; gap: 12px 28px; font-size: 14px; color: var(--reading); }
 .footer-links a { padding-block: 4px; }
 @media (max-width: 760px) {
   :root { --gutter: max(28px, 6.25vw); --nav-h: 64px; }
   .brand { font-size: 22px; }
-  .nav-actions { gap: 20px; font-size: 13px; }
+  .nav .brand { min-height: 44px; }
+  /* Use the space between labels for the touch targets. The theme button
+     may extend into the outer gutter, never into the language switch. */
+  .nav-actions { gap: 4px; font-size: 13px; }
+  .nav-actions a { justify-content: center; min-width: 44px; padding-inline: 8px; }
+  .theme-toggle { margin-inline: 0 -12px; }
   .nav-github span, .nav-github .outbound { display: none; }
   .nav-github svg:first-child { display: block; width: 1.4em; height: 1.4em; }
   body:not(.landing) .nav-github, .nav[data-download] .nav-github { display: none; }
   .footer { padding-block: 32px; }
   .footer-links { gap: 8px 20px; }
 }
-@media (max-width: 480px) {
-  .nav-actions { gap: 16px; }
-}
 @media (max-width: 379px) {
   :root { --gutter: 24px; }
+  .nav-actions { gap: 0; }
+  .nav-actions a { padding-inline: 6px; }
 }
 @media (max-width: 359px) {
   :root { --gutter: 20px; }
-  .nav-actions { gap: 12px; }
+  .nav .brand { font-size: 20px; }
+  .nav-actions a { padding-inline: 4px; }
   .nav-actions .nav-github { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
   .btn, .nav { transition: none; }
 }

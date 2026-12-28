@@ -24,17 +24,22 @@ test("Windows publishes only a verified mirror and --skip-mirror removes the pre
     const version = "1.2.3";
     const installer = join(dir, "dist/windows", installerName(version));
     writeFileSync(installer, "example installer");
-    writeFileSync(`${installer}.sig`, "example signature\n");
-    writeFileSync(join(dir, "windows/src-tauri/tauri.conf.json"), JSON.stringify({ version }));
+    // A detached test signature over "example installer". Only the public fixture is retained.
+    const pubkey = "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3Qga2V5ClJXUjBaWE4wWlhJd01jMXdkN09zR08wQ2Ezb2xCY3d5eVV4TjdWRWg1UStrVEU1eTBjU1NQVFV6Cg==";
+    const signature = "dW50cnVzdGVkIGNvbW1lbnQ6IHRlc3QgZmlsZQpSVVIwWlhOMFpYSXdNVHlSL0xua3lwWkI1NUJIdjdzN0thWDQ4MkZqZkNxRHJ4R0V0K05TZkpSR1p2T2JWc3k0cFQ5cEx4K2VKckZPemZTVnl0SG16eWpFVklyaVY5eFppd0k9CnRydXN0ZWQgY29tbWVudDogdGltZXN0YW1wOjE3MDQwNjcyMDAJZmlsZTpUYWNpdC0xLjIuMy1zZXR1cC5leGUJcHJlaGFzaGVkCmNieXJTTnZnT1E0WXNpNWIwclVxbElrU1JpUHROUXJldGREdVlSUmFBMTB2c2VraEM4OWI3MHlldXFOOWxSdWNzQWpaK24vbVJReVlQbTJaOEVCZ0N3PT0K";
+    writeFileSync(`${installer}.sig`, signature + "\n");
+    writeFileSync(join(dir, "windows/src-tauri/tauri.conf.json"), JSON.stringify({ version, plugins: { updater: { pubkey } } }));
     const latestPath = join(dir, "site/src/latest.json");
     const manifestPath = join(dir, "site/src/windows-update.json");
     const existing = formatLatest({ mac: { version: "2.3.4", url: "https://example.org/mac" } });
     writeFileSync(latestPath, existing);
 
     const checkAsset = async (url: string, init: RequestInit) => {
+      expect(init.method).toBe("GET");
+      expect(init.signal).toBeInstanceOf(AbortSignal);
+      if (url === installerUrl(version) + ".sig") return new Response(signature + "\n");
       expect(url).toBe(installerUrl(version));
-      expect(init.method).toBe("HEAD");
-      return new Response(null, { status: 200 });
+      return new Response("example installer");
     };
     const mirror = "https://example.org/Tacit-1.2.3-setup.exe";
     let uploads = 0;
@@ -45,10 +50,39 @@ test("Windows publishes only a verified mirror and --skip-mirror removes the pre
       return mirror;
     };
     await expect(publishWindowsUpdate(["1.2.2"], dir, { checkAsset, publishMirror })).rejects.toThrow("不是 1.2.2");
+    const config = join(dir, "windows/src-tauri/tauri.conf.json");
+    const newer = "1.2.4";
+    const renamed = join(dir, "dist/windows", installerName(newer));
+    writeFileSync(config, JSON.stringify({ version: newer, plugins: { updater: { pubkey } } }));
+    writeFileSync(renamed, readFileSync(installer));
+    writeFileSync(renamed + ".sig", signature + "\n");
+    await expect(publishWindowsUpdate([newer, "--skip-mirror"], dir, {
+      checkAsset: async url => new Response(url.endsWith(".sig") ? signature + "\n" : "example installer"),
+      publishMirror,
+    })).rejects.toThrow("更新签名");
+    writeFileSync(config, JSON.stringify({ version, plugins: { updater: { pubkey } } }));
+    // Neither another installer nor a modified trusted comment may reach a mirror.
+    writeFileSync(installer, "example installeX");
+    await expect(publishWindowsUpdate([version], dir, { checkAsset, publishMirror })).rejects.toThrow("更新签名");
+    writeFileSync(installer, "example installer");
+    const altered = Buffer.from(signature, "base64").toString().replace("timestamp:1", "timestamp:2");
+    writeFileSync(`${installer}.sig`, Buffer.from(altered).toString("base64"));
+    await expect(publishWindowsUpdate([version], dir, { checkAsset, publishMirror })).rejects.toThrow("更新签名");
+    writeFileSync(`${installer}.sig`, signature + "\n");
     await expect(publishWindowsUpdate([version], dir, {
       checkAsset: async () => new Response(null, { status: 404 }), publishMirror,
     })).rejects.toThrow("HTTP 404");
+    // A 200 and even an identical Content-Length cannot prove which build was uploaded.
+    await expect(publishWindowsUpdate([version, "--skip-mirror"], dir, {
+      checkAsset: async () => new Response("example installeX"), publishMirror,
+    })).rejects.toThrow("SHA-256");
+    await expect(publishWindowsUpdate([version, "--skip-mirror"], dir, {
+      checkAsset: async (url, init) => url.endsWith(".sig") ? new Response("stale signature") : checkAsset(url, init),
+      publishMirror,
+    })).rejects.toThrow(".sig");
     expect(uploads).toBe(0);
+    expect(readFileSync(latestPath, "utf8")).toBe(existing);
+    expect(existsSync(manifestPath)).toBe(false);
     await expect(publishWindowsUpdate([version], dir, { checkAsset, publishMirror })).rejects.toThrow("SHA-256");
     expect(readFileSync(latestPath, "utf8")).toBe(existing);
     expect(existsSync(manifestPath)).toBe(false);
@@ -57,7 +91,7 @@ test("Windows publishes only a verified mirror and --skip-mirror removes the pre
     const entry = { version, url: releasePage(version) };
     expect(JSON.parse(readFileSync(latestPath, "utf8"))).toEqual({ ...JSON.parse(existing), windows: { ...entry, mirrors: [mirror] } });
     expect(JSON.parse(readFileSync(manifestPath, "utf8")).platforms[PLATFORM_KEY]).toEqual({
-      url: installerUrl(version), signature: "example signature",
+      url: installerUrl(version), signature,
     });
 
     await publishWindowsUpdate([version, "--skip-mirror"], dir, { checkAsset, publishMirror });
@@ -125,11 +159,13 @@ test("更新清单是 Tauri 静态格式，指向 Release 里的安装包", () =
   });
 });
 
-test("发版前核对三处版本号", () => {
-  const sources = { tauriConf: read("windows/src-tauri/tauri.conf.json"), packageJson: read("windows/package.json"), cargoToml: read("windows/src-tauri/Cargo.toml") };
+test("发版前核对四处版本号", () => {
+  const sources = { tauriConf: read("windows/src-tauri/tauri.conf.json"), packageJson: read("windows/package.json"), cargoToml: read("windows/src-tauri/Cargo.toml"), cargoLock: read("windows/src-tauri/Cargo.lock") };
   const version = tauriConf.version as string;
   expect(checkVersions(version, sources)).toEqual([]);
-  expect(checkVersions("9.9.9", sources)).toHaveLength(3);
+  expect(checkVersions("9.9.9", sources)).toHaveLength(4);
+  expect(checkVersions(version, { ...sources, cargoLock: '[[package]]\nname = "tacit"\nversion = "0.0.1"\n' }))
+    .toEqual(["Cargo.lock 的版本是 0.0.1，不是 " + version]);
   expect(checkVersions("v1", sources).length).toBeGreaterThan(0);
   expect(checkVersions(version, { ...sources, packageJson: '{"version":"0.0.1"}' })).toEqual(["windows/package.json 的版本是 0.0.1，不是 " + version]);
 });
@@ -138,6 +174,14 @@ test("发版命令行：正式构建绝不带测试更新源", () => {
   expect(parseReleaseArgs(["0.1.0", "key"])).toEqual({ version: "0.1.0", key: "key", bunZip: undefined, e2e: false });
   expect(parseReleaseArgs(["0.1.0", "key", "--bun-zip", "b.zip", "--e2e"])).toEqual({ version: "0.1.0", key: "key", bunZip: "b.zip", e2e: true });
   expect(() => parseReleaseArgs(["0.1.0"])).toThrow("用法");
+  expect(() => parseReleaseArgs(["0.1.0", "key", "--sign-on-mac"])).toThrow("用法");
+  expect(() => parseReleaseArgs(["0.1.0", "key", "--bun-zip", "--e2e"])).toThrow("用法");
+  const separate = parseReleaseArgs(["0.1.0", "--sign-on-mac", "--bun-zip", "b.zip"]);
+  expect(separate).toEqual({ version: "0.1.0", key: undefined, bunZip: "b.zip", e2e: false });
+  const build = tauriBuildArgs({ e2e: separate.e2e, signOnMac: !separate.key });
+  expect(build).toContain('{"bundle":{"createUpdaterArtifacts":false}}');
+  expect(build).not.toContain("--features");
+  expect(tauriBuildArgs({ e2e: false }).join(" ")).not.toContain("createUpdaterArtifacts");
   expect(() => parseReleaseArgs(["0.1.0", "key", "--features"])).toThrow("不认识");
   expect(tauriBuildArgs({ e2e: false }).join(" ")).not.toContain("feature");
   expect(tauriBuildArgs({ e2e: false }).join(" ")).not.toContain("e2e");
@@ -148,14 +192,14 @@ test("发版命令行：正式构建绝不带测试更新源", () => {
     expect(text).not.toContain("dangerousInsecureTransportProtocol");
   }
   expect(read("windows/src-tauri/windows/e2e.conf.json")).toContain("dangerousInsecureTransportProtocol");
-  expect(read("windows/src-tauri/Cargo.toml")).toMatch(/\[features\]\n(?:#.*\n)*test-update-base = \[\]\n/);
+  expect(read("windows/src-tauri/Cargo.toml")).toMatch(/\[features\]\n(?:#.*\n)*test-update-base = \["dep:updater-http"\]\n/);
   expect(read("windows/src-tauri/Cargo.toml")).not.toMatch(/^default\s*=/m);
 });
 
 test("更新源只在测试构建里能改，发行版固定线上地址", () => {
   const rust = read("windows/src-tauri/src/updater.rs");
   // 读 TACIT_UPDATE_BASE 的那一处必须被 test-update-base 特性包着，别处不许读它。
-  const gated = /#\[cfg\(feature = "test-update-base"\)\]\s*if let Ok\(value\) = std::env::var\("TACIT_UPDATE_BASE"\)/.test(rust);
+  const gated = /#\[cfg\(feature = "test-update-base"\)\]\s*return std::env::var\("TACIT_UPDATE_BASE"\)/.test(rust);
   expect(gated).toBe(true);
   expect(rust.match(/std::env::var\("TACIT_UPDATE_BASE"\)/g)).toHaveLength(1);
   const base = /pub const UPDATE_BASE: &str = "([^"]+)"/.exec(rust)![1];

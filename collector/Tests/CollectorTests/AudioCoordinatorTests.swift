@@ -5,6 +5,205 @@ import AudioStore
 import CollectorCore
 @testable import Collector
 
+/// 走真实盘点和同步回调。临时进程只留下启动标记，不接录音设备、模型或中枢。
+struct RelistenWorkerProbe {
+  let audio: AudioCoordinator
+  let marker: URL
+
+  init(directory: URL, store: AudioStore, previous: (HubBinding.Route, AudioStore)? = nil) throws {
+    marker = directory.appendingPathComponent("worker-started")
+    let worker = directory.appendingPathComponent("worker-fixture")
+    try "#!/bin/sh\n: > \"$RA_DATA_DIR/worker-started\"\n".write(to: worker, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: worker.path)
+    try Data().write(to: store.root.appendingPathComponent(WorkerLogic.relabelMarker))
+    audio = AudioCoordinator(config: Config(dataDir: directory, bun: ""), openStore: { _ in store },
+                             initialStorage: previous ?? (.local, store), workerURL: worker)
+  }
+
+  func drain() async throws {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !(await audio.isSettledForSwitch()) {
+      try #require(ContinuousClock.now < deadline)
+      try await Task.sleep(for: .milliseconds(5))
+    }
+  }
+
+  func prime() async throws {
+    // 首次盘点后再检查一次，让调度读到清理前的重听索引。目录中没有连接凭据。
+    for _ in 0..<2 {
+      audio.update(enabled: false, authorized: true)
+      try await drain()
+    }
+    try #require(!FileManager.default.fileExists(atPath: marker.path))
+  }
+
+  func launchOnSync() async throws -> Bool {
+    let route = try audio.config.hubRoute()
+    audio.syncReplyHandler(on: route)(Data(#"{"retention_days":0,"delete_conversations":[]}"#.utf8), nil)
+    try await drain()
+    return FileManager.default.fileExists(atPath: marker.path)
+  }
+}
+
+private func saveRelistenRecording(in store: AudioStore) throws -> AudioMetadata {
+  let start = Date().addingTimeInterval(-610), end = start.addingTimeInterval(1)
+  var meta = AudioMetadata(start: start)
+  meta.t_end = LocalTime.iso(end)
+  meta.segments = [.init(file: "mic-0001.enc", track: .mic, start: start, end: end, dbfs: -20)]
+  try meta.transition(to: .closed, at: end)
+  try meta.transition(to: .done, at: end)
+  let record = ULID.make()
+  meta.recordSavedTranscript(record)
+  let line = AudioRelistenIndex.Line(index: 0, file: "mic-0001.enc", clock: "12:00:00",
+                                     startMs: Int64(start.timeIntervalSince1970 * 1000), firstFrame: 0, endFrame: 16_000,
+                                     language: "zh", speaker: nil)
+  meta.relisten = .init(rootID: record, lines: [line], initiallyCollapsed: [])
+  try store.writeSegment(Data(repeating: 4, count: 4096), file: line.file, meta: meta)
+  try store.writeMetadata(meta)
+  return meta
+}
+
+@Test(arguments: [false, true])
+func clearingSavedAudioRetiresOnlyRemovedRelistenWork(keepAnother: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let probe = try RelistenWorkerProbe(directory: root, store: store)
+  defer { probe.audio.shutdown() }
+  let removed = try saveRelistenRecording(in: store)
+  let kept = keepAnother ? try saveRelistenRecording(in: store) : nil
+  try await probe.prime()
+  let preview = try #require(try await probe.audio.reclaimableAudio())
+  try #require(preview.bytes > 0)
+  // 确认前换过文件，清理时应跳过它，仍然要重听。
+  if let kept { try store.updateMetadata(kept) }
+  let api = HubAPI(base: { URL(string: "http://example.invalid")! }, token: { nil })
+  let bytes = try await probe.audio.clearSavedAudio(preview, api: api)
+  #expect(bytes > 0 && (keepAnother ? bytes < preview.bytes : bytes == preview.bytes))
+  let disk = try store.readMetadata(at: store.directory(for: removed))
+  #expect(disk.relisten == nil && disk.removing_original_audio == true)
+  if let kept { #expect(try store.readMetadata(at: store.directory(for: kept)).relisten != nil) }
+  #expect(try await probe.launchOnSync() == keepAnother)
+}
+
+private enum RelistenRemoval: CaseIterable { case savedAudio, authorization, deletion }
+
+@Test(arguments: RelistenRemoval.allCases)
+private func failedInventoryDoesNotRestoreClearedRelistenWork(_ removal: RelistenRemoval) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let probe = try RelistenWorkerProbe(directory: root, store: store)
+  defer { probe.audio.shutdown() }
+  var meta = try saveRelistenRecording(in: store)
+  try await probe.prime()
+  switch removal {
+  case .savedAudio:
+    // worker 已经完成重听。清理时从磁盘读到的原记录已不带索引。
+    meta.relisten = nil
+    try store.updateMetadata(meta)
+    let preview = try store.previewSavedAudio(pendingSamples: [])
+    try #require(try store.removeSavedAudio(preview, pendingSamples: []) > 0)
+  case .authorization:
+    try store.clearRelistenIndices()
+  case .deletion:
+    try #require(try store.cleanup(now: Date(), retentionDays: 0, deleting: [meta.id]) == [meta.id])
+  }
+  let broken = try saveRelistenRecording(in: store)
+  try Data("damaged".utf8).write(to: store.directory(for: broken).appendingPathComponent("meta.json"))
+  let reply = try JSONSerialization.data(withJSONObject: ["retention_days": 0, "delete_conversations": [ULID.make()]])
+  probe.audio.syncReplyHandler(on: .local)(reply, nil)
+  try await probe.drain()
+  #if DEBUG
+  let reads = store.metadataReads
+  #endif
+  #expect(try await !probe.launchOnSync())
+  #expect(probe.audio.status().contains("音频同步清理失败"))
+  #if DEBUG
+  #expect(store.metadataReads == reads)
+  #endif
+}
+
+@Test(arguments: [true, false])
+func queuedSyncChecksRelistenRemovalBeforeLaunchingWorker(clear: Bool) async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let probe = try RelistenWorkerProbe(directory: root, store: store)
+  defer { probe.audio.shutdown() }
+  _ = try saveRelistenRecording(in: store)
+  try await probe.prime()
+
+  // 占住音频队列，让同步回复先入队，撤销重听后再放行。取消切换，沿用当前录音库和清单。
+  enum Cancel: Error { case switchRoute }
+  do {
+    try probe.audio.publishSwitch(to: .local) {
+      probe.audio.syncReplyHandler(on: .local)(Data(#"{"retention_days":0,"delete_conversations":[]}"#.utf8), nil)
+      if clear { try store.clearRelistenIndices() }
+      throw Cancel.switchRoute
+    }
+  } catch Cancel.switchRoute {}
+  try await probe.drain()
+  #expect(FileManager.default.fileExists(atPath: probe.marker.path) == !clear)
+}
+
+@Test func lateRelistenRemovalFromAnOldRouteDoesNotCancelTheNewRecording() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let key = Data(repeating: 11, count: 32)
+  let remote = try HubBinding.Remote(hubID: DeviceProtocol.hubID(forPublicKey: key), hubPublicKey: DeviceProtocol.base64URLEncode(key))
+  let old = HubBinding(generation: 1, target: .remote, phase: .committed, remote: remote)
+  try old.write(to: root, replacing: .legacyLocal)
+  let previous = try AudioStore(dataDirectory: root.appendingPathComponent(remote.dir).appendingPathComponent("audio-generation-1"),
+                                key: SymmetricKey(size: .bits256))
+  let original = try saveRelistenRecording(in: previous)
+  try store.writeMetadata(original)
+  let probe = try RelistenWorkerProbe(directory: root, store: store, previous: (old.route, previous))
+  defer { probe.audio.shutdown() }
+  let local = HubBinding(generation: 2, target: .local, phase: .local)
+  try probe.audio.publishSwitch(to: local.route) { try local.write(to: root, replacing: old) }
+  try await probe.prime()
+  let preview = try previous.previewSavedAudio(pendingSamples: [])
+  try #require(try previous.removeSavedAudio(preview, pendingSamples: []) > 0)
+  #expect(try await probe.launchOnSync())
+}
+
+@Test func relistenScheduleChecksTheEarliestQuietConversationAtEachTick() throws {
+  let start = Date(timeIntervalSince1970: 1_800_000_000)
+  func conversation(_ offsets: [Int64], collapsed: [Int] = [], sent: Bool = false, done: Bool = true) throws -> AudioMetadata {
+    var meta = AudioMetadata(start: start)
+    meta.t_end = LocalTime.iso(start.addingTimeInterval(60))
+    try meta.transition(to: .closed, at: start)
+    if done { try meta.transition(to: .done, at: start) }
+    let lines = offsets.enumerated().map { index, seconds in
+      AudioRelistenIndex.Line(index: index, file: "mic-0001.enc", clock: "12:00:00",
+                              startMs: 1_800_000_000_000 + seconds * 1000, firstFrame: 0, endFrame: 24_000,
+                              language: "zh", speaker: nil)
+    }
+    meta.relisten = AudioRelistenIndex(rootID: meta.id, lines: lines, initiallyCollapsed: collapsed)
+    meta.relisten?.initialSent = sent
+    return meta
+  }
+  func decisions(_ inventory: [AudioMetadata], at times: [Date]) -> [Bool] {
+    var schedule = AudioCoordinator.RelistenSchedule.unchecked
+    return times.map { schedule.isDue(in: inventory, at: $0) }
+  }
+  let early = try conversation([10, 2], collapsed: [0], sent: true)
+  let late = try conversation([30])
+  let pending = try conversation([25], collapsed: [0])
+  let notDone = try conversation([1], collapsed: [0], done: false)
+  let noSpeech = try conversation([])
+  let due = start.addingTimeInterval(11.5 + AudioRelistenIndex.quietSeconds)
+  let before = due.addingTimeInterval(-0.001)
+  #expect(decisions([late, early, noSpeech, notDone], at: [before, due, start]) == [false, true, false])
+  // 第一条已经到期，提前结束扫描。回拨后只剩第二条到期，不能漏掉它。
+  #expect(decisions([late, early], at: [due.addingTimeInterval(30), due, before]) == [true, true, false])
+  #expect(decisions([late, pending], at: [start, before]) == [true, true])
+  #expect(decisions([late], at: [due]) == [false])
+  #expect(decisions([notDone, noSpeech], at: [start, .distantFuture]) == [false, false])
+}
+
 @Test func recoveryChecksTheRuntimeAndSelectedClipBeforeStartingTheModelCommand() async throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -481,4 +680,33 @@ private func recorderKeepsLateMeetingCoverageWhenClosingOrRecovering(_ ending: M
     try closed.transition(to: .failed, at: start, error: "fixture")
     #expect(MeetingProgress(closed)?.phase == (attempt == 3 ? .failed : .retry))
   }
+}
+
+@Test(arguments: [false, true])
+func purgeExclusionPersistsThroughQuietCloseAndCrash(interrupted: Bool) throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  func open() throws -> AudioStore { try AudioStore(dataDirectory: root, key: key) }
+  let store = try open()
+  let start = Date().addingTimeInterval(-20)
+  let end = start.addingTimeInterval(1), cutoff = end.addingTimeInterval(5)
+  let file = "mic-0001.enc"
+  var live = AudioMetadata(start: start)
+  try store.capture([Float](repeating: 0.25, count: 16000), file: file, meta: live, start: start, end: end)
+  live.segments = [.init(file: file, track: .mic, start: start, end: end, dbfs: -20)]
+  try store.writeMetadata(live)
+  #expect(try AudioCoordinator.protectCapture(&live, from: cutoff, in: store))
+  #expect(try !AudioCoordinator.protectCapture(&live, from: cutoff, in: store))
+  if interrupted { try open().recoverInterrupted() } else { _ = try AudioCoordinator.closeConversation(live, in: store) }
+  let reopened = try open()
+  var meta = try #require(reopened.conversations().first)
+  try meta.transition(to: .done, at: cutoff.addingTimeInterval(100))
+  try reopened.writeMetadata(meta)
+  let retry = try open().cleanupForSync(now: Date(), retentionDays: 0, purgeBefore: cutoff)
+  #expect(retry.purgeComplete && retry.deleted.isEmpty)
+  #expect(try open().readSamples(file, meta: meta).contains { $0 != 0 })
+  // Later transcription must not move the cleanup cutoff. A new purge can remove this recording.
+  let next = try open().cleanupForSync(now: Date(), retentionDays: 0, purgeBefore: Date().addingTimeInterval(1))
+  #expect(next.deleted == [live.id])
 }

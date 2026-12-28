@@ -312,10 +312,19 @@ impl Segmenter {
         let mask = read_has_private_key(
             lines.iter().chain(editable.values().flatten()).map(String::as_str),
         );
+        // Repeated screens tend to have runs of known lines. Skip copies for these,
+        // but let insertion alone check new runs so we don't hash every new line twice.
+        // Masking can change the key, so masked reads only compare sanitized lines.
+        let mut check_seen = !mask && !c.seen.is_empty();
         for line in lines {
+            if check_seen && c.seen.contains(line) {
+                continue;
+            }
             let line = if mask { mask_private_key_text(line) } else { line.clone() };
             let chars = line.chars().count() + 1;
-            if c.push_line(line, method) {
+            let added = c.push_line(line, method);
+            check_seen = !mask && !added;
+            if added {
                 c.buffered_chars += chars;
             }
         }
@@ -700,6 +709,28 @@ mod tests {
         assert_eq!(out[0].title, "Notepad · doc.md");
         assert_eq!(out[0].capture.method, "ax");
         assert_eq!(out[0].capture.confidence, None);
+    }
+
+    #[test]
+    fn repeated_ocr_lines_keep_the_first_source_and_do_not_use_the_buffer_twice() {
+        let mut s = Segmenter::new("win-example", SegmenterConfig {
+            max_buffered_body: 5,
+            ..SegmenterConfig::default()
+        });
+        s.observe(text_obs(0, "exhibit", &["花园", "画册"]));
+        let mut repeat = text_obs(5, "exhibit", &["画册", "花园", "花园"]);
+        repeat.method = METHOD_OCR;
+        assert!(s.observe(repeat).is_empty());
+        let original = s.flush();
+        assert_eq!(bodies(&original), ["花园\n画册"]);
+        assert_eq!(original[0].capture.method, "ax");
+
+        s.observe(text_obs(10, "exhibit", &["花园", "画册"]));
+        let mut changed = text_obs(15, "exhibit", &["画册", "花园", "新增"]);
+        changed.method = METHOD_OCR;
+        let records = s.observe(changed);
+        assert_eq!(bodies(&records), ["花园\n画册\n新增"]);
+        assert_eq!(records[0].capture.method, "ocr");
     }
 
     #[test]

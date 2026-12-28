@@ -100,7 +100,7 @@ private struct DecisionHistoryContent: View {
         .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
         .padding(.vertical, 8)
       } else {
-        ProgressView().controlSize(.small).padding(.vertical, 8)
+        DelayedProgress().padding(.vertical, 8)
       }
     }
     .task(id: store.revision) {

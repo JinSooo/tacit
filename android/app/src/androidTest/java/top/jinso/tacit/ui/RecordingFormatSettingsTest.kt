@@ -1,12 +1,17 @@
 package top.jinso.tacit.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import top.jinso.tacit.R
@@ -19,6 +24,30 @@ import top.jinso.tacit.i18n.UiStrings
 
 class RecordingFormatSettingsTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun largeTextKeepsTheFormatDescriptionReadableAboveTheLongRestoreAction() {
+        lateinit var labels: UiStrings
+        compose.setContent {
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, 1.65f)) {
+                ProvideUiLocalization {
+                    labels = uiStrings()
+                    TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.JADE)) {
+                        Column(Modifier.safeDrawingPadding().width(248.dp).verticalScroll(rememberScrollState())) {
+                            RecordingFormatSettings(AudioRestore(RestorePhase.NORMAL), false, {}, {})
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        val description = compose.onNodeWithText(labels.text(R.string.audio_format_packing)).getUnclippedBoundsInRoot()
+        val action = compose.onNodeWithText(labels.text(R.string.audio_format_restore))
+        assertTrue(description.right - description.left >= 200.dp)
+        assertTrue(action.getUnclippedBoundsInRoot().top >= description.bottom)
+        action.performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText(labels.text(R.string.audio_format_message)).assertExists()
+    }
 
     @Test fun restoreRequiresConfirmationAndPartialPassNeverOffersAReadyState() {
         var state by mutableStateOf(AudioRestore(RestorePhase.NORMAL))

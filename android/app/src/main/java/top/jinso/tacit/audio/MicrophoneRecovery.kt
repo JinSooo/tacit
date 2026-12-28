@@ -3,6 +3,7 @@ package top.jinso.tacit.audio
 import android.media.AudioRecord
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import top.jinso.tacit.data.MicrophoneFailure
 
 internal class MicrophoneReadInterrupted : Exception()
@@ -16,13 +17,13 @@ internal class MicrophoneOpenFailed(cause: Exception) : Exception(cause)
 internal class MicrophoneHandoff(
     private val stopRead: () -> Unit = {},
     private val callerStillRecording: () -> Boolean = { false },
+    private val yielded: AtomicBoolean = AtomicBoolean(),
 ) {
     private var daily: CountDownLatch? = null
     private var resume: CountDownLatch? = null
     // After the transport closes only the timed check can detect a hangup.
     private val waitForRecheck = CountDownLatch(1)
-    @Volatile var yieldDaily = false
-        private set
+    val yieldDaily get() = yielded.get()
 
     @Synchronized fun beginDaily(): CountDownLatch? {
         resume?.let { return it }
@@ -31,7 +32,7 @@ internal class MicrophoneHandoff(
         // Only a previously yielded input waits here. The service checks stop
         // and permission on every timed wake, even after the worker is gone.
         if (yieldDaily && callerStillRecording()) return waitForRecheck
-        yieldDaily = false
+        yielded.set(false)
         daily = CountDownLatch(1)
         return null
     }
@@ -46,7 +47,7 @@ internal class MicrophoneHandoff(
     fun takeForCall() {
         val stopped = synchronized(this) {
             if (resume == null) resume = CountDownLatch(1)
-            yieldDaily = true
+            yielded.set(true)
             daily
         }
         // Unblock the in-progress read without holding this lock. Stopping an

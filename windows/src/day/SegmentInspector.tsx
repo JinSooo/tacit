@@ -37,7 +37,9 @@ export function SegmentInspector({ block, reviewed, lang, close, openTask, openP
           {threadAsLabel && <>{project && <span aria-hidden>·</span>}<span title={thread.title}>{thread.title}</span></>}
           {thread?.status && copy.status[thread.status]}
         </div>
-        <span>{date} {time}{active && (lang === "zh" ? "，" : ", ") + active}</span>
+        <span className="day-inspector-date">
+          <span>{date}</span>{" "}<span>{time}</span>{active && <> <span>{active}</span></>}
+        </span>
       </div>
     </div>
     {!threadAsLabel && <h2>{block.title}</h2>}

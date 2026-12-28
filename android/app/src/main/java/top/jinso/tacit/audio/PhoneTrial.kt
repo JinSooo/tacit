@@ -150,9 +150,10 @@ internal class TrialWindow(
         }
     }
 
-    fun stopRecording() {
+    fun stopRecording(interrupted: Boolean = false) {
         val attempt = synchronized(this) { current?.takeIf { it.owner != null } } ?: return
-        finish(attempt, TrialStage.Idle)
+        val live = mutable.value == TrialStage.Waiting || mutable.value == TrialStage.Recording
+        finish(attempt, if (interrupted && live) TrialStage.Interrupted else TrialStage.Idle)
     }
 
     /** A deliberate stop has already retired its attempt. A late disconnect cannot retire a new one. */

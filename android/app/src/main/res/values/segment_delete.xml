@@ -1,0 +1,35 @@
+<resources>
+    <string name="segment_delete_other_device">Another device</string>
+    <string name="segment_delete_select_end">Select the last line</string>
+    <string name="segment_delete_manage">Delete this part on a computer with management access.</string>
+    <string name="segment_delete_checking">Checking the transcript…</string>
+    <string name="segment_delete_rereading">Reading the transcript again…</string>
+    <string name="segment_delete_check">Check the lines to delete</string>
+    <string name="segment_delete_updated">The preview changed. Check it again.</string>
+    <string name="segment_delete_overlap">Overlapping speech</string>
+    <string name="segment_delete_marked">Marked for deletion</string>
+    <string name="segment_delete_changed">Changed</string>
+    <string name="segment_delete_cache">Cache only</string>
+    <string name="segment_delete_backup">Backup</string>
+    <string name="segment_delete_expired">Audio already removed</string>
+    <string name="segment_delete_retained">Unverified copies will be kept this time</string>
+    <string name="segment_delete_permanent">The highlighted lines and their audio will be permanently deleted. Later lines keep their original times.</string>
+    <string name="segment_delete_warning">Tacit can’t withdraw shared content, exported files, independent backups or copies on unpaired devices.</string>
+    <plurals name="segment_delete_confirm">
+        <item quantity="one">Permanently delete %1$d line</item>
+        <item quantity="other">Permanently delete %1$d lines</item>
+    </plurals>
+    <string name="segment_delete_confirming">Confirming…</string>
+    <string name="segment_delete_cancelling">Cancelling…</string>
+    <string name="segment_delete_limit">Deletion limit reached. Try again later.</string>
+    <string name="segment_delete_unknown">Couldn’t confirm the deletion.</string>
+    <string name="segment_delete_withdrawn">Removed from the background service</string>
+    <string name="segment_delete_cleaned">Cleaned</string>
+    <string name="segment_delete_waiting">Waiting to connect</string>
+    <string name="segment_delete_upgrade">Needs update</string>
+    <string name="segment_delete_failed">Cleanup failed</string>
+    <string name="segment_delete_review">Unverified</string>
+    <string name="segment_delete_offline">Offline devices may still show these lines.</string>
+    <string name="segment_delete_exclusions">Can’t be withdrawn</string>
+    <string name="segment_delete_excluded_copies">Shared content, exported files, independent backups and copies on unpaired devices</string>
+</resources>

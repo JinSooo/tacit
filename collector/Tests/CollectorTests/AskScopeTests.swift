@@ -5,6 +5,22 @@ import XCTest
 @testable import Collector
 @testable import CollectorCore
 
+@MainActor @Test func askEmptyStateMentionsOnlyFiltersTheReaderSelected() {
+  func message(_ filter: TimelineSearchReading.Filter = .init(), marked: Bool = false) -> String {
+    AskText.emptyResult(in: AskScope(search: "纸灯", filter: filter, markedOnly: marked, revision: 1, binding: .local))
+  }
+  let today = Date()
+  AppLanguage.$scopedLanguage.withValue(.zh) {
+    #expect(message() == "没找到相关记录")
+    #expect(message(.init(days: today...today)) == "所选范围内没找到相关记录")
+  }
+  AppLanguage.$scopedLanguage.withValue(.en) {
+    #expect(message() == "No related records found")
+    #expect(message(.init(source: "manual.note")) == "No related records in this selection")
+    #expect(message(marked: true) == "No related records in this selection")
+  }
+}
+
 @MainActor @Test func projectSearchDisablesAskAndDoesNotArmItWhenResultsAreEmpty() {
   let question = "Where did the lantern go?"
   let all = AskScope(search: question, filter: .init(), markedOnly: false, revision: 1, binding: .local)

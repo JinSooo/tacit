@@ -7,9 +7,16 @@ enum CutText {
   static var menu: String { L10n.text(zh: "删除这一段…", en: "Delete this part…") }
   static var upgrade: String { L10n.text(zh: "需要升级", en: "Needs update") }
   static var review: String { L10n.text(zh: "待核对", en: "Unverified") }
+  static var untouched: String { L10n.text(zh: "待核对，本次保留", en: "Unverified · kept") }
   static var failed: String { L10n.text(zh: "清理失败", en: "Cleanup failed") }
   static var cleaned: String { L10n.text(zh: "已清理", en: "Cleaned") }
   static var waiting: String { L10n.text(zh: "等待连接", en: "Waiting to connect") }
+  static var previewDelayed: String {
+    L10n.text(zh: "还没收到录音设备的确认，未提交删除。", en: "The recorder hasn't confirmed the preview. No deletion was requested.")
+  }
+  static var previewExpired: String {
+    L10n.text(zh: "预览已过期，请重新核对要删除的原文。", en: "This preview expired. Check the lines again before deleting.")
+  }
   static var limit: String { L10n.text(zh: "已达到删除上限，请稍后再试", en: "Deletion limit reached. Try again later.") }
   static var unknown: String { L10n.text(zh: "无法确认删除结果", en: "Couldn't confirm the result") }
   static var withdrawn: String { L10n.text(zh: "已从后台撤下", en: "Removed from the backend") }
@@ -27,8 +34,12 @@ enum CutText {
   static var backup: String { L10n.text(zh: "备份", en: "Backup") }
   static var expired: String { L10n.text(zh: "原声已清理", en: "Audio already removed") }
   static var permanent: String {
-    L10n.text(zh: "这些话和对应录音将永久删除，后面的话仍在原时间。",
-              en: "These lines and their audio will be permanently deleted. Later lines keep their times.")
+    L10n.text(zh: "标出的原文和对应录音将永久删除，后面的话仍在原时间。",
+              en: "The highlighted lines and their audio will be permanently deleted. Later lines keep their times.")
+  }
+  static var outside: String {
+    L10n.text(zh: "无法撤回已分享的内容、导出文件、独立备份和解除配对设备上的副本。",
+              en: "Shared content, exports, separate backups and copies on unpaired devices will remain.")
   }
   static var confirming: String { L10n.text(zh: "正在确认…", en: "Confirming…") }
   static var cancelling: String { L10n.text(zh: "正在取消…", en: "Cancelling…") }
@@ -176,6 +187,7 @@ struct CutSnapshot {
     case commit(CutCommit), status(String), cancel(String), reread
   }
   enum Phase: Equatable {
+    case previewDelayed, previewExpired
     case preview, confirming, cancelling, loading, closed, failed(String), receipt([CutDelivery])
   }
   @Published private(set) var phase = Phase.preview
@@ -207,9 +219,33 @@ struct CutSnapshot {
   }
 
   func cancel() {
-    guard phase == .preview, let snapshot else { return }
+    if phase == .previewExpired {
+      snapshot = nil
+      phase = .closed
+      return
+    }
+    guard phase == .preview || phase == .previewDelayed, let snapshot else { return }
     phase = .cancelling
     send(.cancel(snapshot.commit.request.op))
+  }
+
+  func preparationTimedOut(op: String) {
+    guard phase == .preview, let snapshot, !snapshot.ready, snapshot.commit.request.op == op else { return }
+    phase = .previewDelayed
+  }
+
+  func retryPreview() {
+    guard let snapshot else { return }
+    switch phase {
+    case .previewDelayed:
+      // The request may still be live. Look up the original operation first.
+      phase = .preview
+      send(.status(snapshot.commit.request.op))
+    case .previewExpired:
+      phase = .loading
+      send(.reread)
+    default: break
+    }
   }
 
   func timeout() {
@@ -261,6 +297,9 @@ struct CutSnapshot {
       phase = .receipt(plan.devices.map { device in
         delivery.first { $0.device.matches(device) } ?? CutDelivery(device: device, phase: "unknown")
       })
+    case "expired" where phase == .preview || phase == .previewDelayed:
+      snapshot?.ready = false
+      phase = .previewExpired
     case "cancelled", "expired":
       snapshot = nil
       phase = .closed
@@ -288,6 +327,18 @@ struct CutSnapshot {
         Text(CutText.irreversible).fontWeight(.semibold).padding(.top, 8)
         Text(CutText.irreversibleItems).foregroundStyle(muted)
       case .failed(let message): Text(message).foregroundStyle(Palette.attention)
+      case .previewDelayed, .previewExpired:
+        title(CutText.check)
+        Text(host.phase == .previewExpired ? CutText.previewExpired : CutText.previewDelayed)
+          .foregroundStyle(Palette.readingBody).fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 12) {
+          Spacer()
+          Button(L10n.cancel, action: host.cancel).buttonStyle(.neutral).keyboardShortcut(.cancelAction)
+          Button(host.phase == .previewExpired
+            ? L10n.text(zh: "重新预览", en: "New preview")
+            : L10n.text(zh: "重新连接", en: "Reconnect"), action: host.retryPreview)
+            .buttonStyle(.accentLink)
+        }
       case .loading: Text(CutText.rereading)
       case .closed: EmptyView()
       default:
@@ -310,8 +361,7 @@ struct CutSnapshot {
     }
   }
 
-  @ViewBuilder private func preview(_ plan: CutSnapshot) -> some View {
-    title(host.conflict ? CutText.changed : CutText.check)
+  @ViewBuilder private func selection(_ plan: CutSnapshot) -> some View {
     ForEach(plan.recordings, id: \.device) { source in
       VStack(alignment: .leading, spacing: 4) {
         pair(source.device.name, plan.interval).fontWeight(.medium)
@@ -335,9 +385,24 @@ struct CutSnapshot {
       group(CutText.backup, plan.copies.filter { $0.role == "backup" }.map(\.name))
       group(CutText.expired, plan.recordings.filter(\.expired).map(\.device.name))
       // Copies recorded on other devices have no same-scene proof: listed, never deleted.
-      group(CutText.review, plan.unverified)
+      group(CutText.untouched, plan.unverified)
     }
-    Text(CutText.permanent).foregroundStyle(Palette.readingBody)
+  }
+
+  @ViewBuilder private func preview(_ plan: CutSnapshot) -> some View {
+    title(host.conflict ? CutText.changed : CutText.check)
+    // Long selections scroll independently. Keep the scope and decision visible together.
+    let rows = VStack(alignment: .leading, spacing: 16) { selection(plan) }
+    ViewThatFits(in: .vertical) {
+      rows.fixedSize(horizontal: false, vertical: true)
+      ScrollView { rows }
+    }
+    .frame(maxHeight: 380)
+    VStack(alignment: .leading, spacing: 6) {
+      Text(CutText.permanent).foregroundStyle(Palette.readingBody)
+      Text(CutText.outside).font(.system(size: TextSize.caption)).foregroundStyle(muted)
+    }
+    .fixedSize(horizontal: false, vertical: true)
     HStack(spacing: 16) {
       if !plan.canConfirm { Text(plan.ready ? CutText.review : CutText.waiting).foregroundStyle(muted) }
       Spacer()
@@ -351,7 +416,7 @@ struct CutSnapshot {
   }
 
   @ViewBuilder private func group(_ title: String, _ names: [String]) -> some View {
-    if !names.isEmpty { pair(title, names.joined(separator: "、")) }
+    if !names.isEmpty { pair(title, names.joined(separator: L10n.text(zh: "、", en: ", "))) }
   }
 }
 

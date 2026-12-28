@@ -150,7 +150,7 @@ struct TranscriptShareSheet: View {
   // The summary owner can pass the current, revision-checked brief here.
   var summary: String? = nil
   @State private var whole = false
-  @State private var copied = false
+  @State private var copied: UUID?
 
   var body: some View {
     NavigationStack {
@@ -164,22 +164,35 @@ struct TranscriptShareSheet: View {
                 .font(.footnote).foregroundStyle(Paper.warning)
             }
             if !preview.whole.isEmpty {
-              Picker(words("分享范围", "Share scope"), selection: $whole) {
-                SwiftUI.Text(preview.fromSummary ? words("仅摘要", "Summary only") : words("仅第一段", "First paragraph"))
-                  .tag(false)
-                SwiftUI.Text(words("整场对话", "Whole conversation")).tag(true)
-              }.pickerStyle(.segmented).onChange(of: whole) { _, _ in copied = false }
+              let scope = preview.fromSummary ? words("仅摘要", "Summary only") : words("仅第一段", "First paragraph")
+              TranscriptChoice(original: $whole, scope: scope)
+                .onChange(of: whole) { copied = nil }
             }
             ScrollView {
-              SwiftUI.Text(text).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
+              if whole, !preview.whole.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                  ForEach(Array(preview.turns.enumerated()), id: \.offset) { _, turn in
+                    VStack(alignment: .leading, spacing: 6) {
+                      if !turn.speaker.isEmpty {
+                        SwiftUI.Text(turn.speaker).font(.subheadline.weight(.semibold)).foregroundStyle(Paper.ink)
+                          .accessibilityAddTraits(.isHeader)
+                      }
+                      SwiftUI.Text(turn.text).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
+                    }
+                  }
+                }.padding(.vertical, 8)
+              } else {
+                SwiftUI.Text(text).font(.system(.body, design: .serif)).foregroundStyle(Paper.text).lineSpacing(7)
+                  .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+              }
+            }.id(whole)
           }.padding(20)
             .toolbar {
               ToolbarItemGroup(placement: .bottomBar) {
-                Button(copied ? words("已复制", "Copied") : words("复制", "Copy"),
-                       systemImage: copied ? "checkmark" : "document.on.document") {
+                Button {
                   Task { await copy(previewText: text) }
+                } label: {
+                  PaperCopyLabel(title: words("复制", "Copy"), copied: $copied)
                 }
                 Spacer()
                 ShareLink(item: text) { Label(words("分享", "Share"), systemImage: "square.and.arrow.up") }
@@ -195,7 +208,7 @@ struct TranscriptShareSheet: View {
           Button(words("完成", "Done")) { dismiss() }
         }
       }
-      .onChange(of: phone.book.revision) { _, _ in copied = false }
+      .onChange(of: phone.book.revision) { copied = nil }
     }
   }
 
@@ -209,7 +222,7 @@ struct TranscriptShareSheet: View {
       return
     }
     copyTranscript(previewText)
-    copied = true
+    copied = UUID()
   }
 }
 

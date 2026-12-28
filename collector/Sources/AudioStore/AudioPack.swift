@@ -327,7 +327,7 @@ extension AudioStore {
     // This synchronous CLI has no run loop to drain Foundation temporaries.
     // Bound their lifetime even when traversing years of retained recordings.
     let history = try autoreleasepool {
-      try conversations(readOnly: true) { if unpack { failed += 1 } }
+      try conversations(readOnly: true) { _ in if unpack { failed += 1 } }
     }
     for meta in history {
       autoreleasepool {

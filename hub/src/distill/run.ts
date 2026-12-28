@@ -23,7 +23,7 @@ import { DistillRequests } from "./requests.ts";
 import { watchFirstModelSuccess } from "./first-model-success.ts";
 import { localDateString, localDayBounds, localDayStart, localDayStartAt } from "../local-date.ts";
 import * as P from "./prompts.ts";
-import { digestPieces, digestFrameSize, type DigestPiece } from "./digest-input.ts";
+import { digestPieces, type DigestPiece } from "./digest-input.ts";
 import { appendedDayInput, daySummaryInput, projectSummaryInput, threadSummaryInput } from "./summary-input.ts";
 import { threadRequest, type ThreadModelOutput } from "./thread-request.ts";
 import { assignRequest } from "./assign-request.ts";
@@ -385,14 +385,23 @@ function assignmentCheck(db: HubDB) {
   };
 }
 
+function projectNames(store: DistillStore) {
+  const rows = store.hub.db.prepare<[], { id: string; name: string }>("SELECT id,name FROM projects").all();
+  return new Map(rows.map(p => [p.id, p.name]));
+}
+
 function assignmentChoices(store: DistillStore, candidates: Candidate[], now: number, rejected: string[], batch: AssignmentPage) {
   const excluded = new Set(rejected);
-  const open = (store.hub.db.prepare("SELECT * FROM threads WHERE status IN ('active','paused') ORDER BY last_ms DESC LIMIT ?").all(LIMITS.assignThreads + excluded.size) as (Thread & { project_id: string | null })[])
+  // 合批后会重新核对候选。每次只读归属需要的字段，不搬运事项和项目的详细版。
+  const columns = "id,title,brief,status,last_ms,project_id,project_hint";
+  const open = store.hub.db.prepare<[number], Thread>(`SELECT ${columns} FROM threads WHERE status IN ('active','paused') ORDER BY last_ms DESC LIMIT ?`)
+    .all(LIMITS.assignThreads + excluded.size)
     .filter(t => !excluded.has(t.id)).slice(0, LIMITS.assignThreads);
-  const ended = (store.hub.db.prepare("SELECT * FROM threads WHERE status='done' AND last_ms>? ORDER BY last_ms DESC LIMIT ?").all(now - LIMITS.assignDoneWindow, LIMITS.assignDoneThreads + excluded.size) as (Thread & { project_id: string | null })[])
+  const ended = store.hub.db.prepare<[number, number], Thread>(`SELECT ${columns} FROM threads WHERE status='done' AND last_ms>? ORDER BY last_ms DESC LIMIT ?`)
+    .all(now - LIMITS.assignDoneWindow, LIMITS.assignDoneThreads + excluded.size)
     .filter(t => !excluded.has(t.id)).slice(0, LIMITS.assignDoneThreads);
   const threads = [...open, ...ended];
-  const names = new Map(store.projects().map(p => [p.id, p.name]));
+  const names = projectNames(store);
   // 保留整批可选项的并集。只有对每个片段都必然被拒的项目才从请求里省去。
   const check = assignmentCheck(store.hub);
   const conflicts = batch.map(({ v }) => check(v));
@@ -417,7 +426,8 @@ export async function assignStep(d: Deps, store: DistillStore, now: number, earl
   let assigned = 0, created = 0, ignored = 0, calls = 0, failed = 0;
   const revision = contentRevision(d.db);
   const previous = store.getState<Candidate[]>("candidates") ?? [];
-  let candidates = previous.filter(c => now - c.last_ms < LIMITS.candidateTTL);
+  const isLive = (c: Candidate) => now - c.last_ms < LIMITS.candidateTTL;
+  let candidates = previous.filter(isLive);
   const saveCandidates = () => {
     for (const candidate of candidates) {
       if (candidate.project_id && !store.project(candidate.project_id)) candidate.project_id = null;
@@ -426,10 +436,13 @@ export async function assignStep(d: Deps, store: DistillStore, now: number, earl
   };
   const prepared = store.hub.db.transaction(() => {
     if (revision !== contentRevision(d.db)) return false;
-    const live = JSON.stringify(candidates.flatMap(c=>c.frame_ids));
-    const expired = JSON.stringify(previous.filter(c=>!candidates.includes(c)).flatMap(c=>c.frame_ids));
-    store.hub.db.prepare("UPDATE frames SET status='candidate_expired' WHERE (status='candidate' AND id NOT IN (SELECT value FROM json_each(?))) OR (status='ignored' AND id IN (SELECT value FROM json_each(?)))").run(live,expired);
-    store.hub.db.prepare("UPDATE frames SET status='candidate' WHERE status='ignored' AND id IN (SELECT value FROM json_each(?))").run(live);
+    const live = JSON.stringify(candidates.flatMap(c => c.frame_ids));
+    const expired = JSON.stringify(previous.filter(c => !isLive(c)).flatMap(c => c.frame_ids));
+    // 旧候选从 ignored 恢复时，+status 让 SQLite 按候选 ID 查找，避免每轮扫描全部已忽略片段。
+    store.hub.db.prepare(`UPDATE frames SET status='candidate_expired'
+      WHERE (status='candidate' AND id NOT IN (SELECT value FROM json_each(?)))
+         OR (+status='ignored' AND id IN (SELECT value FROM json_each(?)))`).run(live, expired);
+    store.hub.db.prepare("UPDATE frames SET status='candidate' WHERE +status='ignored' AND id IN (SELECT value FROM json_each(?))").run(live);
     saveCandidates();
     return true;
   }).immediate();
@@ -653,7 +666,6 @@ function applyClassification(store: DistillStore, id: string, out: P.Classificat
   }
 }
 
-/** 没有新片段的存量线程走轻量判断；有新片段的留给 digest 一起判断。 */
 // ---------------- 对话总结（minute 档） ----------------
 
 function conversationRequests(g: ConversationGroup, turns: ReturnType<typeof groupSummaryLines>, lang: Lang) {
@@ -719,13 +731,16 @@ export async function conversationStep(d: Deps, now: number) {
   const revision = contentRevision(d.db);
   const lang = readGeneral(d.db).language;
   const groups = conversationsIn(d.db, now - conversationSummary.rules.windowMs, now);
-  const namer = speakerNamer(d.db);
+  let namer: ReturnType<typeof speakerNamer> | undefined;
+  const lines = (g: ConversationGroup) => groupSummaryLines(d.db, g, (namer ??= speakerNamer(d.db))());
   const todo = groups.filter(g => !g.private && now - g.end_ms >= CONVERSATION_GAP_MS).flatMap(g => d.db.db.transaction(() => {
     const captured = localSummaryInput(d.db, g);
-    if (!captured) return [];
-    const turns = groupSummaryLines(d.db, g, namer());
+    // 同一份快照里先核对成员及转写版本，已有有效总结就不用重新解析整场。
+    if (!captured || storedSummary(d.db, g)) return [];
+    const turns = lines(g);
+    if (summaryState(g, turns, null, now) !== "waiting") return [];
     const aliases = participantAliasRevisions(d.db, g.record_ids);
-    return summaryState(g, turns, storedSummary(d.db, g), now) === "waiting" ? [{ g, turns, captured, aliases }] : [];
+    return [{ g, turns, captured, aliases }];
   })());
   // 新的先写：刚结束的对话最可能马上被打开看。
   todo.sort((a, b) => b.g.start_ms - a.g.start_ms);
@@ -763,7 +778,7 @@ export async function conversationStep(d: Deps, now: number) {
     if (!first) continue; // No whole turn fits in the input budget.
     // A merge can be refused too. Cache that against the whole input so it can be skipped before calling any chunk.
     const sessionRequest = merge ? { ...first.base, prompt: `conversation input ${material}` } : null;
-    if ((sessionRequest && cached(sessionRequest)) || parts.some(({ base }) => cached(refusalInput(base)))) {
+    if ((sessionRequest && cached(sessionRequest)) || parts.some(({ base }) => cached(() => refusalInput(base)))) {
       backoff.set(g.id, { key, count: 0, at: clock(), until: 0 });
       continue;
     }
@@ -868,8 +883,7 @@ export async function conversationStep(d: Deps, now: number) {
         point_sources: out.points.map(point => (point.lines ?? []).flatMap(line => sources.get(line) ?? [])) };
       // 调用期间记录可能被删或者接上了新的一段：组成变了就不写，下一轮重来。
       applied = d.db.db.transaction(() => {
-        if (revision !== contentRevision(d.db) ||
-            JSON.stringify(groupSummaryLines(d.db, g, namer())) !== JSON.stringify(turns) ||
+        if (revision !== contentRevision(d.db) || JSON.stringify(lines(g)) !== JSON.stringify(turns) ||
             !saveLocalSummary(d.db, g, captured, persisted, aliases)) return false;
         for (const id of used) appliedCall(d.db, id);
         return true;
@@ -898,25 +912,43 @@ export async function conversationStep(d: Deps, now: number) {
   return { calls, done, pending: todo.length - done };
 }
 
-/** 没有项目候选的线程按名字找一个候选，交给下一次 classify / digest 判断（见 projectByName）。 */
-export function nominateByName(store: DistillStore): number {
-  const revision = contentRevision(store.hub);
-  const rows = store.hub.db.prepare("SELECT * FROM threads WHERE project_hint IS NULL AND project_id IS NULL AND status IN ('active','paused','done')").all() as Thread[];
+function nameNominations(store: DistillStore) {
+  const rows = store.hub.db.prepare<[], Pick<Thread, "id" | "title" | "brief">>(
+    "SELECT id,title,brief FROM threads WHERE project_hint IS NULL AND project_id IS NULL AND status IN ('active','paused','done')").all();
+  if (!rows.length) return [];
+  const projects = store.projects();
+  if (!projects.length) return [];
   const ignored = store.ignoredProjectKeys(), rules = new DistillRules(store);
   const hasIgnoredKeys = Object.values(ignored).some(keys => keys.length);
-  const nominations = rows.flatMap(t => {
-    const p = projectByName(store, `${t.title}\n${t.brief ?? ""}`, ignored);
-    if (!p || (hasIgnoredKeys && threadFrames(store, t.id).some(frame => rules.hasIgnoredProjectKey(frame, ignored)))) return [];
+  // 别名索引还要检查修正记录。只在有聊天排除项时取一次，版本冲突时随本轮结果一起放弃。
+  const aliases = ignored.chats.length ? chatAliases(store.hub, "distill") : null;
+  return rows.flatMap(t => {
+    const p = projectByName(projects, `${t.title}\n${t.brief ?? ""}`, ignored);
+    if (!p || (hasIgnoredKeys && threadFrames(store, t.id).some(frame => rules.hasIgnoredProjectKey(frame, ignored, aliases)))) return [];
     return [{ project: p.id, thread: t.id }];
   });
-  if (!nominations.length) return 0;
-  return store.hub.db.transaction(() => {
-    if (revision !== contentRevision(store.hub)) return 0;
-    // domain 清空：已提炼过的线程走一次 classify 重新判断是否属于这个项目。
-    const nominate = store.hub.db.prepare(`UPDATE threads SET project_hint=?,domain=NULL WHERE id=?
-      AND project_hint IS NULL AND project_id IS NULL AND EXISTS (SELECT 1 FROM projects WHERE id=?)`);
-    return nominations.reduce((count, { project, thread }) => count + nominate.run(project, thread, project).changes, 0);
-  }).immediate();
+}
+
+/** 没有项目候选的线程按名字找一个候选，交给下一次 classify / digest 判断（见 projectByName）。 */
+export function nominateByName(store: DistillStore): number {
+  // 改名不一定改变正文版本。写锁内只核对版本和落库，逐片段的排除检查必须在锁外做。
+  const dataVersion = () => store.hub.db.pragma("data_version", { simple: true });
+  const revision = contentRevision(store.hub);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const version = dataVersion();
+    const nominations = nameNominations(store);
+    if (!nominations.length && version === dataVersion()) return 0;
+    const applied = store.hub.db.transaction(() => {
+      if (revision !== contentRevision(store.hub)) return 0;
+      if (version !== dataVersion()) return null;
+      // domain 清空：已提炼过的线程走一次 classify 重新判断是否属于这个项目。
+      const nominate = store.hub.db.prepare(`UPDATE threads SET project_hint=?,domain=NULL WHERE id=?
+        AND project_hint IS NULL AND project_id IS NULL AND EXISTS (SELECT 1 FROM projects WHERE id=?)`);
+      return nominations.reduce((count, { project, thread }) => count + nominate.run(project, thread, project).changes, 0);
+    }).immediate();
+    if (applied !== null) return applied;
+  }
+  return 0; // 其他连接持续写入时留到下一轮。
 }
 
 /** 判断规则改过一次：在仓库里做的学习从"生活"改算工作（用户 2026-11-12 确认）。之前判成生活、有候选项目的线程重判一次。 */
@@ -928,18 +960,26 @@ export function reclassifyAfterRuleChange(store: DistillStore): number {
   return n;
 }
 
+/** 没有新片段的存量线程走轻量判断；有新片段的留给 digest 一起判断。 */
 export async function classifyStep(d: Deps, store: DistillStore) {
   const lang = readGeneral(d.db).language;
   let calls = 0, updated = 0, failed = 0;
   reclassifyAfterRuleChange(store);
   nominateByName(store);
   const rows = store.hub.db.prepare("SELECT id FROM threads WHERE domain IS NULL ORDER BY last_ms DESC,id").all() as { id: string }[];
+  const coverage = store.hub.db.prepare<[string], { id: string; records: number }>(`
+    SELECT f.id,json_array_length(f.record_ids) AS records
+    FROM assignments a JOIN frames f ON f.id=a.frame_id WHERE a.thread_id=?`);
   for (const { id } of rows) {
-    const frames = threadFrames(store, id), mark = store.getState<DigestMark>(`digest:${id}`);
-    if (frames.length && (!mark || frames.some(f => !mark.frames.includes(f.id))
-      || mark.frames.some(fid => !frames.some(f => f.id === fid))
-      || frames.reduce((n, f) => n + f.record_ids.length, 0) < mark.records)) continue;
     if (calls >= LIMITS.threadsPerRound) break;
+    const frames = coverage.all(id);
+    if (frames.length) {
+      const mark = store.getState<DigestMark>(`digest:${id}`);
+      if (!mark) continue;
+      const covered = new Set(mark.frames);
+      if (covered.size !== frames.length || frames.some(f => !covered.has(f.id)) ||
+          frames.reduce((n, f) => n + f.records, 0) < mark.records) continue;
+    }
     calls++;
     try {
       const revision = contentRevision(d.db);
@@ -971,7 +1011,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
   const log = d.log ?? (() => {});
   let updated = 0, failed = 0, refused = 0, facts = 0, calls = 0, dropped = 0, invalidInference = 0;
   const wanted = store.wantedDigests();
-  const pendingRows = store.hub.db.prepare("SELECT id,brief,last_ms FROM threads WHERE needs_regen=1 AND status!='abandoned' ORDER BY last_ms DESC").all() as { id: string; brief: string | null; last_ms: number | null }[];
+  const pendingRows = store.hub.db.prepare<[], { id: string }>("SELECT id FROM threads WHERE needs_regen=1 AND status!='abandoned' ORDER BY last_ms DESC").all();
   const pendingIds = new Set(pendingRows.map(r => r.id));
   const stale = [...wanted].filter(id => !pendingIds.has(id));
   if (stale.length) { for (const id of stale) wanted.delete(id); store.setState("digest_wanted", [...wanted]); }
@@ -1008,8 +1048,12 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     };
     let pieces = toPieces();
     // 部分成功后原记录被删除/移走时，旧分段摘要也必须从头重建。
-    if (!rebuild && mark?.parts?.some(key => !pieces.some(p => p.key === key))) {
-      rebuild = true; done.clear(); fresh = frames; pieces = toPieces();
+    const doneParts = new Set(rebuild ? [] : mark!.parts);
+    if (doneParts.size) {
+      const presentParts = new Set(pieces.map(p => p.key));
+      if ([...doneParts].some(key => !presentParts.has(key))) {
+        rebuild = true; done.clear(); doneParts.clear(); fresh = frames; pieces = toPieces();
+      }
     }
     // Late material can contain independent decisions. Keep the original chronology and
     // reconcile only facts whose supporting passages actually describe a replacement.
@@ -1019,14 +1063,12 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       detail = { ...detail, quotes: detail.quotes.filter(q => typeof q?.text === "string" && typeof q.record_id === "string" && groundedQuote(publicEvidenceRecord(store.hub, q.record_id), q.text)) };
     }
     let title = thread.title, ok = true, contentRefused = false;
-    const presentParts = new Set(pieces.map(p => p.key));
-    const doneParts = new Set((rebuild ? [] : mark!.parts ?? []).filter(key => presentParts.has(key)));
     // 被内容审核拦过的片段先排除，其余照常写；缓存过期或清空后，有新内容时顺带再试。
     const isRefused = cachedContentRefusals(store, d.now?.() ?? now);
     const left = pieces.filter(p => !doneParts.has(p.key));
-    const open = left.filter(p => !isRefused(digestPieceRefusal(p)));
+    const open = left.filter(p => !isRefused(() => digestPieceRefusal(p)));
     let refusedPieces = left.length - open.length, wrote = false;
-    const chunks = batches(open, x => digestFrameSize(x.v) + 1, LIMITS.digestChars - 1, 50);
+    const chunks = batches(open, x => x.chars + 1, LIMITS.digestChars - 1, 50);
     // 用户纠错也使详细版失效；不能在没有新片段时绕过详细版、只改简略版。
     if (!chunks.length && factInput.changedSince(mark)) chunks.push([]);
     while (chunks.length) {
@@ -1073,9 +1115,8 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         title = out.title.trim() || title;
         store.upsertThread({ ...store.thread(id)!, title, detail });
         for (const piece of chunk) doneParts.add(piece.key);
-        for (const frame of fresh) {
-          if (pieces.filter(p => p.frameId === frame.id).every(p => doneParts.has(p.key))) done.add(frame.id);
-        }
+        const incomplete = new Set(pieces.filter(p => !doneParts.has(p.key)).map(p => p.frameId));
+        for (const frame of fresh) if (!incomplete.has(frame.id)) done.add(frame.id);
         const partial = pieces.filter(p => !done.has(p.frameId) && doneParts.has(p.key)).map(p => p.key);
         store.setState(`digest:${id}`, { frames: [...done], records: countOf(done), ...factInput.checkpoint,
           ...(partial.length ? { parts: partial } : {}), brief_frames: mark?.brief_frames ?? (thread.brief ? mark?.frames ?? [] : []),
@@ -1122,10 +1163,11 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
 export async function dedupStep(d: Deps, store: DistillStore, now: number) {
   const revision = contentRevision(d.db);
   const lang = readGeneral(d.db).language;
-  const rows = store.hub.db.prepare(`SELECT t.*,(SELECT count(*) FROM assignments a WHERE a.thread_id=t.id) AS frames FROM threads t
+  const rows = store.hub.db.prepare(`SELECT t.id,t.title,t.brief,t.status,t.project_id,t.domain,t.first_ms,t.last_ms,
+    (SELECT count(*) FROM assignments a WHERE a.thread_id=t.id) AS frames FROM threads t
     WHERE brief IS NOT NULL AND (status IN ('active','paused') OR (status='done' AND last_ms>?)) ORDER BY last_ms DESC LIMIT ?`).all(now - LIMITS.assignDoneWindow, LIMITS.dedupThreads) as (Thread & { frames: number })[];
   if (rows.length < 2) return { calls: 0, merged: 0, failed: 0 };
-  const names = new Map(store.projects().map(p => [p.id, p.name]));
+  const names = projectNames(store);
   const views = rows.map(t => ({ id: t.id, title: t.title, brief: t.brief ?? "", project: t.project_id ? names.get(t.project_id) ?? null : null, status: t.status, first: t.first_ms ? clock(t.first_ms) : "", last: t.last_ms ? clock(t.last_ms) : "" }));
   const r = await complete<P.DedupOutput>(d, { tier: "hour", task: "dedupe", system: P.getPrompts(lang).DEDUP_SYSTEM, prompt: P.dedupPrompt(views, lang), schema: P.DEDUP_SCHEMA });
   if (!r.ok) return { calls: 1, merged: 0, failed: 1 };
@@ -1152,7 +1194,8 @@ export async function dedupStep(d: Deps, store: DistillStore, now: number) {
 
 export async function projectStep(d: Deps, store: DistillStore, now: number) {
   let updated = 0, failed = 0, calls = 0, legacy = 2;
-  for (const { id } of store.projects()) {
+  const projects = store.hub.db.prepare<[], { id: string }>("SELECT id FROM projects ORDER BY last_ms DESC,id DESC").all();
+  for (const { id } of projects) {
     // needs_regen 只标记详细版输入失效；简略版失败由独立检查点重试。
     const pendingKey = `project_brief:${id}`, outputKey = `project_output:${id}`;
     const snapshot = d.db.db.transaction(() => {
@@ -1178,7 +1221,8 @@ export async function projectStep(d: Deps, store: DistillStore, now: number) {
     let detailMark = pending && published?.full ? { full: published.full, fact_ids: published.fact_ids } : null;
     let detail = p.detail;
     if (p.needs_regen || detail == null || decisions?.canCompare) {
-      const threads = store.hub.db.prepare("SELECT * FROM threads WHERE project_id=? AND status!='abandoned' ORDER BY last_ms DESC LIMIT 20").all(p.id) as (Thread & { last_ms: number | null; active_minutes: number | null })[];
+      const threads = store.hub.db.prepare<[string], Thread>(`SELECT id,title,brief,status,last_ms,active_minutes
+        FROM threads WHERE project_id=? AND status!='abandoned' ORDER BY last_ms DESC LIMIT 20`).all(p.id);
       const last = Math.max(0, ...threads.map(t => t.last_ms ?? 0));
       const salience = threads.reduce((s, t) => s + (t.active_minutes ?? 0) * Math.exp(-(now - (t.last_ms ?? 0)) / (7 * DAY)), 0);
       const described = threads.filter(t => t.brief);
@@ -1419,7 +1463,7 @@ const segmentRefusal = (segment: ReviewSegments[number]) =>
 
 function refusedSegments(store: DistillStore, segments: ReviewSegments, now: number) {
   const isRefused = cachedContentRefusals(store, now);
-  return new Set(segments.filter(segment => segment.evidence.length && isRefused(segmentRefusal(segment))).map(segment => segment.id));
+  return new Set(segments.filter(segment => segment.evidence.length && isRefused(() => segmentRefusal(segment))).map(segment => segment.id));
 }
 
 type AcceptedCall = { callId?: string; ids: string[] };

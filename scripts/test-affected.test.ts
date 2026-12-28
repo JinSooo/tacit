@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-function planFor(changed: Record<string, string | null>, existing: Record<string, string> = {}, commitChanges = false) {
+function planFor(changed: Record<string, string | null>, existing: Record<string, string> = {}, commitChanges = false,
+  links: Record<string, string> = {}, plainLinks = false) {
   const home = mkdtempSync(join(tmpdir(), "tacit-affected-"));
   const cwd = join(home, "repo");
   const run = (...cmd: string[]) => {
@@ -32,8 +33,20 @@ function planFor(changed: Record<string, string | null>, existing: Record<string
       copyFileSync(join(import.meta.dir, file), join(cwd, "scripts", file));
     }
     write(existing);
+    for (const [path, target] of Object.entries(links)) {
+      mkdirSync(dirname(join(cwd, path)), { recursive: true });
+      symlinkSync(target, join(cwd, path));
+    }
     run("git", "init", "-q", "-b", "main");
     commit("Fixture");
+    if (plainLinks) {
+      run("git", "config", "core.symlinks", "false");
+      for (const path of Object.keys(links)) {
+        rmSync(join(cwd, path));
+        run("git", "checkout-index", "--", path);
+        expect(readFileSync(join(cwd, path), "utf8")).toBe(links[path]);
+      }
+    }
     if (commitChanges) run("git", "switch", "-qc", "change");
     write(changed);
     if (commitChanges) commit("Change");
@@ -42,6 +55,16 @@ function planFor(changed: Record<string, string | null>, existing: Record<string
     rmSync(home, { recursive: true, force: true });
   }
 }
+
+test("选测器只从仓库复制两个脚本，期望命令里的文档检查脚本不算它的输入", () => {
+  const name = "scripts/test-affected.test.ts";
+  const files = { [name]: 'expect(plan).toContain("scripts/check-i18n-docs.ts");' };
+  expect(planFor({ "scripts/check-i18n-docs.ts": "" }, files)).not.toContain(name);
+  for (const script of ["test-affected.ts", "runtime-imports.ts"]) {
+    const text = readFileSync(join(import.meta.dir, script), "utf8");
+    expect(planFor({ ["scripts/" + script]: text + "\n" }, files)).toContain(name);
+  }
+});
 
 test("规则和冻结区改动只选实际读取方，跳过注释、会话样例和其他目录的同名源码", () => {
   const plan = planFor({ "AGENTS.md": "# Rules", "docs/rules/example.md": "# Example", "web/src/sample.ts": "" }, {
@@ -59,6 +82,22 @@ test("规则和冻结区改动只选实际读取方，跳过注释、会话样�
   expect(plan).toContain("direct.test.ts");
   expect(plan).not.toContain("unrelated.test.ts");
   expect(plan).not.toContain("architecture.test.ts");
+});
+
+test("Windows 文案注释提到 Mac 源码不触发整批测试，真正读取该文件仍选中", () => {
+  const file = "collector/Sources/CollectorCore/Words.swift";
+  const plan = planFor({ [file]: "enum Words {}" }, {
+    "windows/src/words.ts": '/** Matches the Mac labels (`Words.swift`). */\nexport const word = "星";',
+    "windows/src/view.test.ts": 'import "./words";',
+    "windows/src/icon.ts": '// See "collector/Sources/CollectorCore/Words.swift"\nexport const icon = "star";',
+    "windows/src/icon.test.ts": 'import "./icon";',
+    "windows/src/direct.test.ts": '/* note */ Bun.file("../../collector/Sources/CollectorCore/Words.swift").text();',
+    "labels.test.ts": 'Bun.file(join("collector", "Sources", "CollectorCore", "Words.swift")).text();',
+  });
+  expect(plan).not.toContain("view.test.ts");
+  expect(plan).not.toContain("icon.test.ts");
+  expect(plan).toContain("direct.test.ts");
+  expect(plan).toContain("labels.test.ts");
 });
 
 test("类型引用交给 tsc，同一路径的运行时读取和间接导入仍要测", () => {
@@ -149,6 +188,11 @@ test("Swift 选测包含两种注解顺序、同一行的套件和跨行参数�
 @MainActor @Test func keepNoteDraft() {}
 @Test @MainActor private func preserveInput() {}
 @Suite(.serialized) struct PageCacheTests {}
+@Suite(.serialized)
+private struct BackoffTests {
+  @Test func retriesAfterDelay() {}
+}
+private struct UnrelatedSupport {}
 @MainActor @Suite struct HistoryDetailTests {}
 @Suite @MainActor struct ConfirmationTests {}
 @Test(arguments: ["history",
@@ -162,6 +206,8 @@ func verifyReply(kind: String) {}
   }
   expect(plan).toContain("bun scripts/windows-parity.ts --check");
   expect(plan).not.toContain("unrelatedHelper");
+  expect(plan).toContain("BackoffTests");
+  expect(plan).not.toContain("UnrelatedSupport");
   expect(plan).not.toContain("unrelatedCase");
 });
 
@@ -219,6 +265,28 @@ test("Windows UI edits and imported shared changes select the Windows test from 
     expect(plan).toContain("(cd windows) bun test --parallel=6 ./src/Row.test.tsx");
     expect(plan).toContain("bun run --cwd windows typecheck");
     expect(plan).not.toContain("experiments/");
+  }
+});
+
+test("iPhone 源码和 Xcode 引用的共享源码选中测试构建，模拟器实跑单列", () => {
+  const project = { "ios/Tacit.xcodeproj/project.pbxproj": 'path = "../collector/Sources/CollectorCore/Probe.swift";' };
+  for (const file of ["ios/Tacit/Recorder.swift", "ios/Tests/RecorderTests.swift", "collector/Sources/CollectorCore/Probe.swift"]) {
+    const plan = planFor({ [file]: "struct Probe {}" }, project);
+    expect(plan).toContain("iOS simulator tests");
+    expect(plan).not.toContain("nothing to check");
+    if (process.platform === "darwin") expect(plan).toContain("CODE_SIGNING_ALLOWED=NO build-for-testing");
+    else expect(plan).not.toContain("xcodebuild");
+  }
+  expect(planFor({ "ios/README.md": "Guide" }, project)).not.toContain("iOS simulator tests");
+});
+
+test.skipIf(process.platform === "win32")("删除 iPhone 链接指向的样例仍选中模拟器验证，包括 Git 把链接检出为普通文件时", () => {
+  const file = "schema/fixtures/notes.json";
+  for (const plain of [false, true]) {
+    const plan = planFor({ [file]: null }, { [file]: "[]", "ios/Tacit.xcodeproj/project.pbxproj": "" },
+      false, { "ios/Tests/Notes.json": "../../" + file }, plain);
+    expect(plan).toContain("1 changed file(s)");
+    expect(plan).toContain("iOS simulator tests");
   }
 });
 

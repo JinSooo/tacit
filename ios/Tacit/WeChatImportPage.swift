@@ -25,6 +25,11 @@ struct WeChatImportPage: View {
       default: return false
       }
     }
+
+    var reviewing: Bool {
+      if case .review = self { return true }
+      return false
+    }
   }
 
   var body: some View {
@@ -33,28 +38,35 @@ struct WeChatImportPage: View {
         switch status {
         case .idle:
           if url == nil {
-            SwiftUI.Text(words("选择微信合并转发导出的 ZIP 文件。", "Choose the ZIP file exported from a merged WeChat forward."))
-              .foregroundStyle(Paper.muted)
+            VStack(alignment: .leading, spacing: 12) {
+              Label(words("微信合并转发", "Merged WeChat messages"), systemImage: "bubble.left.and.bubble.right")
+                .font(.headline).foregroundStyle(Paper.ink)
+              SwiftUI.Text(words("选择从合并转发中导出的 ZIP 文件。只读取你选中的文件，跳过纯图片和视频消息。",
+                                 "Choose the ZIP exported from a merged WeChat forward. Tacit reads only that file and skips image-only and video-only messages."))
+                .foregroundStyle(Paper.text).lineSpacing(6)
+            }
           }
         case .loading, .saving:
-          ProgressView(words("正在处理微信记录…", "Processing WeChat history…"))
+          PaperLoading(words("正在处理微信记录…", "Processing WeChat history…"))
         case .review(let draft):
           review(draft)
         case .saved(let counts):
           result(counts)
         case .message(let message):
-          SwiftUI.Text(message).foregroundStyle(Paper.muted)
+          SwiftUI.Text(message).foregroundStyle(Paper.warning)
         }
         if !status.busy {
-          Button(words("选择 ZIP 文件", "Choose ZIP File")) { picker = true }
-            .frame(minHeight: 48)
+          Button { picker = true } label: {
+            Label(words("选择 ZIP 文件", "Choose ZIP file"), systemImage: "folder")
+          }
+            .buttonStyle(PaperActionStyle(primary: !status.reviewing))
             .disabled(!phone.ready)
         }
       }
       .padding(20)
     }
     .scrollDismissesKeyboard(.interactively)
-    .page(words("导入微信记录", "Import WeChat History"))
+    .font(Paper.body).page(words("导入微信记录", "Import WeChat history"))
     .fileImporter(isPresented: $picker, allowedContentTypes: [.zip]) { result in
       switch result {
       case .success(let file):
@@ -100,14 +112,15 @@ struct WeChatImportPage: View {
         let entered = WeChatForward.trimChatName(chatName)
         let name = naming.remembered != nil ? "" : (entered.isEmpty ? suggestion : entered)
         Task { await save(draft, owner: owner, name: name) }
-      }.buttonStyle(.borderedProminent).controlSize(.large)
+      }.buttonStyle(PaperActionStyle(primary: true))
     }
     if draft.skipped > 0 { skipped(draft.skipped) }
     ForEach(draft.previews) { message in
-      VStack(alignment: .leading, spacing: 5) {
-        SwiftUI.Text(message.start.formatted(date: .abbreviated, time: .shortened) + "  " + message.sender)
-          .font(.footnote).foregroundStyle(Paper.muted)
-        SwiftUI.Text(message.body).font(Paper.body).foregroundStyle(Paper.text)
+      VStack(alignment: .leading, spacing: 8) {
+        TimelineByline(start: message.start, end: nil, showsDate: true) {
+          SwiftUI.Text(message.sender)
+        }
+        SwiftUI.Text(message.body).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
       }.frame(maxWidth: .infinity, alignment: .leading)
     }
   }

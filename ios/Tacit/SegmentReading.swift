@@ -104,7 +104,7 @@ struct SegmentDeleteSheet: View {
 
   private func row(_ line: SpokenLine) -> some View {
     VStack(alignment: .leading, spacing: 4) {
-      SwiftUI.Text(line.start.clock).font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
+      SwiftUI.Text(line.start.sentenceClock).font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
       SwiftUI.Text(line.effectiveText ?? "").foregroundStyle(Paper.ink)
     }
   }

@@ -7,7 +7,7 @@
 //! it to the current user on the next start.
 
 #[cfg(windows)]
-pub const APP_NAME: &str = "Tacit";
+pub const APP_NAME: &str = if cfg!(feature = "test-update-base") { "TacitE2E" } else { "Tacit" };
 #[cfg(windows)]
 pub const ARG: &str = "--autostart";
 
@@ -16,7 +16,7 @@ fn launcher() -> Result<auto_launch::AutoLaunch, String> {
     let exe = std::env::current_exe().map_err(|_| "autostart_unavailable")?;
     Ok(auto_launch::AutoLaunch::new(
         APP_NAME,
-        &exe.display().to_string(),
+        &format!(r#""{}""#, exe.display()),
         auto_launch::WindowsEnableMode::CurrentUser,
         &[ARG],
     ))

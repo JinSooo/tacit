@@ -6,7 +6,7 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 VERSION="$(bun -e 'console.log(require("./package.json").version)')"
 [ -z "$(git status --porcelain)" ] || { echo "工作区有未提交的改动，先提交再构建安装包" >&2; exit 1; }
-git tag --points-at HEAD | grep -qx "mac-v$VERSION" || { echo "当前提交没有 mac-v$VERSION 这个 tag" >&2; exit 1; }
+git tag --points-at HEAD | grep -Fqx "mac-v$VERSION" || { echo "当前提交没有 mac-v$VERSION 这个 tag" >&2; exit 1; }
 grep -q "CFBundleShortVersionString</key><string>$VERSION<" collector/build.sh || { echo "collector/build.sh 的版本号不是 $VERSION" >&2; exit 1; }
 grep -q "version: \"$VERSION\"" hub/src/agent-cli/mcp.ts || { echo "MCP serverInfo 的版本号不是 $VERSION" >&2; exit 1; }
 security find-certificate -c "Tacit Dev" "$HOME/Library/Keychains/tacit-dev.keychain-db" >/dev/null 2>&1 \
@@ -36,10 +36,16 @@ codesign --verify --deep --strict "$MNT/Tacit.app"
 [ -x "$MNT/Tacit.app/Contents/PlugIns/TacitShare.appex/Contents/MacOS/TacitShare" ]
 "$MNT/Tacit.app/Contents/Helpers/Tacit" --version >/dev/null
 [ -f "$MNT/Tacit.app/Contents/Resources/runtime/hub/src/cli.ts" ] && [ -f "$MNT/Tacit.app/Contents/Resources/uninstall.sh" ]
+[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$MNT/Tacit.app/Contents/Info.plist")" = "$VERSION" ] \
+  || { echo "安装包内的 Tacit 版本与 $VERSION 不一致" >&2; exit 1; }
+[ "$(/usr/libexec/PlistBuddy -c 'Print :TacitCommit' "$MNT/Tacit.app/Contents/Info.plist")" = "$(git rev-parse --short HEAD)" ] \
+  || { echo "安装包不是由当前提交构建的" >&2; exit 1; }
 # 构建号是 14 位构建时间、小组件和应用一致：Sparkle 拿它判断是不是降级，提交号当构建号时 0.13.0 装不上 0.14.0。
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$MNT/Tacit.app/Contents/Info.plist")"
 printf '%s\n' "$BUILD" | grep -Eqx '[0-9]{14}' || { echo "CFBundleVersion 应是 14 位构建时间，实际是 $BUILD" >&2; exit 1; }
 for plugin in TacitWidget TacitShare; do
+  [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$MNT/Tacit.app/Contents/PlugIns/$plugin.appex/Contents/Info.plist")" = "$VERSION" ] \
+    || { echo "$plugin.appex 的版本与应用不一致" >&2; exit 1; }
   [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$MNT/Tacit.app/Contents/PlugIns/$plugin.appex/Contents/Info.plist")" = "$BUILD" ] \
     || { echo "$plugin.appex 的 CFBundleVersion 和应用不一致" >&2; exit 1; }
 done

@@ -20,6 +20,19 @@ const snapshot = (over: Partial<StatusSnapshot> = {}, sources: Partial<StatusSna
   audio: { state: "off", today: 0, pending: 0, unreadable: 0 }, ...over,
 });
 
+test("the first history choice precedes capture status and controls", async () => {
+  const before = snapshot({ initialHistoryChoice: true, paused: true }, { screen: true });
+  const footer = (state: StatusSnapshot) => <CaptureFooter lang="en" snapshot={state} pause={() => {}}
+    openSettings={() => {}} openReads={() => {}} />;
+  const ui = await render(footer(before));
+  try {
+    expect(captureNotice({ snapshot: before, pause: () => {} }, "en")).toBeUndefined();
+    expect(ui.container.querySelector(".capture-status") === null).toBe(true);
+    await act(async () => ui.rerender(footer(snapshot({}, { screen: true }))));
+    expect(ui.container.querySelector('[aria-label="Pause recording"]') !== null).toBe(true);
+  } finally { await ui.unmount(); }
+});
+
 test.each([
   { name: "WeChat was added but every source is off", sources: {}, paused: false, label: "Not recording", detail: "All sources are off", active: false },
   { name: "only OCR is enabled", sources: { ocr: true }, paused: false, label: "Not recording", detail: "All sources are off", active: false },

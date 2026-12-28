@@ -1,63 +1,10 @@
-// The mark of Tacit: one brush stroke, almost a circle. The same numbers as `Enso` on the Mac and on Android,
-// on a 1024 × 1024 canvas with y pointing down. Shared geometry: schema/fixtures/enso-geometry.json.
-
-type Stops = readonly (readonly [number, number])[];
-type Point = readonly [number, number];
-/** `weight` thickens small marks. `tailFloor` keeps the end from tapering to a point. `dryBrush` shows only on large ones. */
-export interface EnsoStyle { weight?: number; tailFloor?: number; dryBrush?: boolean }
-
+// Bézier contours on a 100-unit grid. Open path for the nib, closed paths for the two silhouettes.
+// The shared geometry fixture compares each curve to the master in IconArt.swift.
 export const enso = {
-  center: [520, 514], radius: 276, startAngle: 124, sweep: 344, tilt: -9, squash: .958,
-  widths: [[0, 114], [.05, 118], [.16, 108], [.3, 92], [.42, 78], [.55, 82], [.68, 76], [.8, 58], [.9, 36], [1, 0]],
-  drift: [[0, 4], [.3, 10], [.6, 4], [.85, -14], [1, -40]],
-  dryStreaks: [[.44, .72, .975, .07], [.74, .8, 1, .055], [.22, .86, .985, .04]],
+  viewBox: "8 7.5 84 84",
+  nib: 26,
+  spine: "M35 78C25 74 18 63 18 51C18 33 32 20 50 20C68 20 82 32 82 52C82 70 69 83 52 89",
+  landing: [35, 78],
+  stroke: "M40 81C40 86 36 89 31 86C19 82 10 66 10 49C10 27 28 10 50 10C72 10 90 27 90 49C90 71 73 88 52 89C64 83 75 71 75 56C75 40 63 29 50 29C36 29 25 40 25 53C25 63 31 70 36 74C39 76 40 78 40 81Z",
+  compact: "M40 80C40 87 36 89 30 85C18 78 10 65 10 49C10 27 28 10 50 10C72 10 90 27 90 49C90 71 73 89 53 89C53 88 53 86 55 85C64 78 71 69 71 55C71 41 62 31 50 31C37 31 28 40 28 52C28 62 32 68 37 72C40 75 40 78 40 80Z",
 } as const;
-
-const radians = (degrees: number) => degrees * Math.PI / 180;
-const range = (steps: number) => Array.from({ length: steps + 1 }, (_, i) => i / steps);
-
-function smooth(stops: Stops, t: number) {
-  for (let i = 1; i < stops.length; i++) {
-    const [from, a] = stops[i - 1], [to, b] = stops[i];
-    if (t < from || t > to) continue;
-    const u = to > from ? (t - from) / (to - from) : 0;
-    return a + (b - a) * u * u * (3 - 2 * u);
-  }
-  return stops.at(-1)![1];
-}
-
-function point(t: number, offset: number): Point {
-  const angle = radians(enso.startAngle + enso.sweep * t);
-  const r = enso.radius + smooth(enso.drift, t) + offset + Math.sin(t * Math.PI * 5 + .7) * (1 - t);
-  const x = r * Math.cos(angle), y = r * Math.sin(angle) * enso.squash;
-  const cos = Math.cos(radians(enso.tilt)), sin = Math.sin(radians(enso.tilt));
-  return [enso.center[0] + x * cos - y * sin, enso.center[1] + x * sin + y * cos];
-}
-
-/** The outline of the stroke, then the dry streaks to cut out of it. */
-export function ensoOutlines({ weight = 1, tailFloor = 0, dryBrush = true }: EnsoStyle = {}): Point[][] {
-  const heaviest = Math.max(...enso.widths.map(([, width]) => width));
-  const length = radians(enso.sweep) * enso.radius;
-  const base = (t: number) => Math.max(smooth(enso.widths, t), heaviest * tailFloor) * weight;
-  // The brush comes down at an angle: the outer edge touches first.
-  const half = (t: number, outer: boolean) => {
-    const reach = base(0) / 2 / length * (outer ? .9 : 1.7);
-    return base(t) / 2 * (t < reach ? Math.sqrt(Math.max(0, 1 - ((reach - t) / reach) ** 2)) : 1);
-  };
-  const steps = range(1100);
-  const shapes = [[...steps.map(t => point(t, half(t, true))), ...steps.map(t => point(t, -half(t, false))).reverse()]];
-  if (dryBrush) for (const [at, from, to, width] of enso.dryStreaks) {
-    const sides = range(220).map(u => {
-      const t = from + (to - from) * u, inner = half(t, false), w = half(t, true) + inner;
-      const h = width * w * (to < 1 ? Math.sin(Math.PI * u) : Math.min(1, u * 2.2)) ** .9 / 2;
-      return [point(t, -inner + w * at + h), point(t, -inner + w * at - h)] as const;
-    });
-    shapes.push([...sides.map(([a]) => a), ...sides.map(([, b]) => b).reverse()]);
-  }
-  return shapes;
-}
-
-const path = (points: Point[]) => "M" + points.map(([x, y]) => `${x.toFixed(1)} ${y.toFixed(1)}`).join("L");
-export const ensoPath = (style?: EnsoStyle) => ensoOutlines(style).map(shape => path(shape) + "Z").join("");
-/** The middle of the stroke, to uncover the mark along the way the brush went. */
-export const ensoCourse = () => path(range(180).map(t => point(t, 0)));

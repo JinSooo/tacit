@@ -22,6 +22,7 @@
     <string name="app_name">Tacit</string>
     <string name="audio_processing_failed">Couldn\'t process audio. Check your models and storage, then try again.</string>
     <string name="audio_retention">Original audio retention</string>
+    <string name="audio_retention_short">Retention</string>
     <string name="free_up_space">Free up space</string>
     <string name="nothing_to_free">Nothing to clear right now</string>
     <string name="timeline_cache">Timeline cache</string>
@@ -61,8 +62,9 @@
     <string name="connect_scan">Scan to connect</string>
     <string name="connecting_mac">Connecting to computer…</string>
     <string name="pair_connected">Connected</string>
-    <string name="connection_hint">In Tacit on your computer, open Settings › Devices › Add device and scan the code there.</string>
-    <string name="pairing_transcript_scope">After connecting, this phone’s transcripts go to that computer, including past ones that aren’t private. Audio stays on the phone, and earlier computers keep their copies.</string>
+    <string name="connection_hint">On your computer, open Tacit and go to Settings › Devices › Add device to see the QR code.</string>
+    <string name="pairing_transcript_scope">This computer will receive transcripts from your phone, including earlier ones that aren’t private.</string>
+    <string name="pairing_previous_computer">Audio stays on your phone, and previously connected computers keep their transcripts.</string>
     <string name="connection_test_passed">Connection works.</string>
     <string name="connection_unavailable">Couldn\'t read the connection status. Check the local record library.</string>
     <string name="conversation_jump_to_source">Go to the cited transcript</string>
@@ -88,11 +90,29 @@
     <string name="delete_irreversible">This can\'t be undone.</string>
     <string name="delete_local_audio">Delete all local original audio</string>
     <string name="delete_local_audio_message">This permanently deletes original audio and voice data on this phone. Recordings not yet transcribed are lost; saved transcripts are kept.</string>
+    <string name="finish_audio_clear_title">Couldn’t clear all audio</string>
+    <string name="recording_cleanup_remaining">Some recording files still need cleanup. Reopen this page to retry.</string>
+    <string name="finish_audio_clear_hint">New recordings and voiceprints will be kept.</string>
+    <string name="retry_audio_clear">Retry clearing</string>
+    <string name="finish_audio_clear_done">Earlier recordings and voiceprints cleared</string>
+    <string name="finish_audio_delete_title">Deletion incomplete</string>
+    <string name="finish_audio_delete_hint">Only the audio you selected will be removed. Other recordings will be kept.</string>
+    <string name="finish_audio_delete_done">Deletion complete</string>
+    <string name="finish_audio_delete_notice">Deletion incomplete. Retry in Original audio retention.</string>
+    <string name="previous_audio_delete_notice">This recording was kept. Finish the previous deletion in Original audio retention first.</string>
+    <string name="timeline_audio_cleanup_wait">Deleted entries may still have audio. Retry cleanup on today’s timeline.</string>
+    <string name="delete_local_audio_incomplete">Deletion didn’t finish. Some recordings may already be gone. Transcripts are unchanged.</string>
     <string name="delete_local_audio_title">Delete all local original audio?</string>
     <string name="delete_old_connection">Delete old connection</string>
     <string name="delete_old_connection_message">This clears the saved computer connection. Local recordings stay on this phone.</string>
     <string name="delete_old_connection_title">Delete old connection?</string>
     <string name="delete_record_title">Delete this record?</string>
+    <string name="delete_record_changed">What will be deleted has changed. Review it before confirming.</string>
+    <string name="delete_record_audio">This permanently deletes the transcript and its original audio from this phone. If Tacit can’t identify the exact section, that audio stays on the phone.</string>
+    <string name="delete_record_audio_incomplete">The text was deleted. Some audio may remain because Tacit couldn’t identify the exact section.</string>
+    <string name="delete_record_audio_retry">The text was deleted. Audio cleanup is incomplete and will retry automatically.</string>
+    <string name="delete_record_correction">This permanently deletes this correction. The original record and audio will stay.</string>
+    <string name="delete_record_connected">On sync, this phone will ask the connected computer to delete matching text. Check older excerpts on the original computer.</string>
     <string name="shared_actions">More actions</string>
     <string name="shared_correct">Correct text</string>
     <string name="shared_mark">Highlight</string>
@@ -134,9 +154,25 @@
     <string name="activity_delete">Delete this activity…</string>
     <string name="activity_delete_title">Delete this activity?</string>
     <string name="activity_delete_changed">This activity has changed. Review it and confirm again.</string>
-    <string name="activity_delete_message">This permanently deletes %1$s and %2$s.</string>
-    <string name="activity_delete_text_message">This permanently deletes %1$s.</string>
-    <string name="activity_delete_audio_pending">Recording cleanup is pending</string>
+    <string name="activity_delete_message">This permanently deletes %1$s and %2$s from this phone.</string>
+    <string name="activity_delete_text_message">This permanently deletes %1$s from this phone.</string>
+    <string name="activity_delete_range_warning">This permanently deletes %1$s. Tacit will try to erase the audio, but some may remain on this phone.</string>
+    <string name="activity_delete_partial_warning">This permanently deletes %1$s. Tacit will try to remove the %2$s it found, but some audio may remain on this phone.</string>
+    <string name="activity_edit_blocked">Can’t edit or delete yet</string>
+    <string name="activity_edit_wait">An earlier audio deletion is still pending. This activity is unchanged.</string>
+    <string name="activity_edit_range_unknown">This activity is unchanged. Tacit couldn’t tell which part of the earlier recording to remove.</string>
+    <string name="activity_edit_range_forever">Some audio may stay on this phone. In Settings, Original audio retention is set to “Keep indefinitely”.</string>
+    <string name="activity_edit_retry_failed">Cleanup still incomplete</string>
+    <string name="audio_cleanup_wait">Audio cleanup is incomplete. Retry from today’s timeline.</string>
+    <string name="activity_delete_previous">Deleted entries may still have audio</string>
+    <string name="activity_delete_details">Details</string>
+    <string name="activity_delete_audio_pending">Audio removal pending</string>
+    <string name="activity_delete_still_pending">Cleanup still incomplete</string>
+    <string name="activity_delete_audio_wait">The text was deleted. Some audio may remain on this phone. Tacit will retry automatically.</string>
+    <string name="activity_delete_range_unknown">The text was deleted. Tacit cannot tell which part of the audio to remove, so some may remain on this phone.</string>
+    <string name="activity_delete_range_forever">The text was deleted. Tacit cannot tell which part of the audio to remove. With automatic cleanup off, some audio may stay on this phone indefinitely.</string>
+    <string name="activity_delete_audio_done">Audio from deleted entries removed</string>
+    <string name="activity_delete_retry_audio">Retry cleanup</string>
     <string name="activity_no_longer_available">This activity has changed. Select it again.</string>
     <plurals name="activity_audio_count">
         <item quantity="one">%1$s recording clip</item>
@@ -149,7 +185,7 @@
     <string name="delete_retry">Couldn\'t delete. Try again.</string>
     <string name="delete_untranscribed_message">This permanently deletes the local original audio for this clip.</string>
     <string name="delete_untranscribed_own_words">This permanently deletes the original audio on this phone and the words above.</string>
-    <string name="delete_untranscribed_title">Delete this clip’s original audio?</string>
+    <string name="delete_untranscribed_title">Delete the recording from %1$s?</string>
     <string name="deleted">Deleted</string>
     <string name="deleted_record_corrections">Record and corrections deleted</string>
     <string name="disconnect">Disconnect</string>
@@ -238,12 +274,12 @@
     <string name="models_import_folder">Import model folder</string>
     <string name="models_missing_size">Not installed, %1$s</string>
     <string name="models_in_progress">Preparing</string>
-    <string name="models_not_ready">Models needed</string>
+    <string name="models_not_ready">Download or import models</string>
     <string name="models_preparing">Speech models are being prepared. Try again later.</string>
     <string name="models_replace_folder">Change model folder</string>
     <string name="month_heading">MMMM yyyy</string>
     <string name="my_voice">My voice</string>
-    <string name="my_voice_hint">Only your voice needs confirmation. Other speakers are labeled automatically.</string>
+    <string name="my_voice_hint">Confirm your voice to label other speakers automatically.</string>
     <string name="next_day">Next day</string>
     <string name="next_month">Next month</string>
     <string name="not_connected">Not connected</string>
@@ -273,7 +309,6 @@
     <string name="record_no_content">There is no complete text for this record.</string>
     <string name="recording">Recording</string>
     <string name="recording_disabled">Recording is off</string>
-    <string name="recording_enabled">Recording is on</string>
     <string name="recording_interrupted">Recording stopped. Check microphone access and storage, then try again.</string>
     <string name="recording_mic_busy">Another app is using the microphone. Recording will resume when it\'s free.</string>
     <string name="recording_mic_revoked">Microphone access was revoked</string>
@@ -284,6 +319,7 @@
     <string name="recording_notification_mic_busy">Microphone in use</string>
     <string name="recording_notification_paused">Recording paused while audio plays aloud</string>
     <string name="recording_notification_starting">Tacit is starting recording</string>
+    <string name="recording_waiting_for_microphone">Recording will start when the microphone is free.</string>
     <string name="recording_notification_title">Tacit is recording</string>
     <string name="recording_notifications">Recording notification</string>
     <string name="recording_resume_channel">Recording reminders</string>
@@ -326,10 +362,10 @@
     <string name="retention_hint">Transcripts stay available when original audio expires.</string>
     <string name="retention_range">Enter a number of days from 1 to %1$d</string>
     <string name="retention_shorten_confirm">Save and delete</string>
-    <string name="retention_shorten_title">Shorten original audio retention?</string>
+    <string name="retention_shorten_title">Keep original audio for %1$s?</string>
     <plurals name="retention_shorten_message">
-        <item quantity="one">Saving deletes the original audio for %1$s clip now. Any not yet transcribed are lost; saved transcripts are kept.</item>
-        <item quantity="other">Saving deletes the original audio for %1$s clips now. Any not yet transcribed are lost; saved transcripts are kept.</item>
+        <item quantity="one">This will delete %1$s original recording now. Untranscribed speech will be lost. Saved transcripts will remain.</item>
+        <item quantity="other">This will delete %1$s original recordings now. Untranscribed speech will be lost. Saved transcripts will remain.</item>
     </plurals>
     <string name="retention_updated">Retention period updated</string>
     <string name="retired_shortcut">The note shortcut has been removed</string>
@@ -420,7 +456,7 @@
     <string name="cloud_transcription_server">The provider had a problem. Try again later.</string>
     <string name="cloud_transcription_response">The provider did not return a transcript. Check the service address and model.</string>
     <string name="cloud_transcription_network">Could not connect. Check your internet connection and try again.</string>
-    <string name="speech_models_hint">Speech models detect speech and can transcribe on this phone.</string>
+    <string name="speech_models_hint">Speech models detect speech and transcribe it on your phone.</string>
     <string name="speech_transcription">Speech transcription</string>
     <string name="status_unknown">Couldn\'t check</string>
     <string name="stop">Stop</string>
@@ -449,7 +485,7 @@
     <string name="test_connection">Test connection</string>
     <string name="test_failed">Connection test failed. Try again.</string>
     <string name="testing_connection">Testing…</string>
-    <string name="timeline_empty">Your conversations will appear here by day.</string>
+    <string name="timeline_empty">Find a recording by a phrase you remember.</string>
     <string name="first_recording_unknown">Speak naturally, then listen and confirm your voice when prompted here.</string>
     <string name="first_recording_known">What you say appears here first. After 20 seconds of your voice, the whole conversation is transcribed.</string>
     <string name="untranscribed_presence">Automatic transcription requires at least 20 seconds of your voice in this conversation.</string>
@@ -477,8 +513,14 @@
     <string name="undo">Undo</string>
     <string name="undo_failed">Couldn\'t undo. Try again later.</string>
     <string name="untranscribed_already_removed">This recording was already removed</string>
+    <string name="untranscribed_changed">Recording changed. Nothing was deleted.</string>
+    <string name="delete_changed_duration">The duration changed from %1$s to %2$s.</string>
+    <string name="delete_changed_check">Review the updated recording before deleting it.</string>
+    <string name="delete_changed_back">Review recording</string>
     <string name="untranscribed_already_transcribed">Already transcribed. Delete the record from the timeline instead.</string>
     <string name="untranscribed_audio_title">Untranscribed recordings</string>
+    <string name="untranscribed_cleanup_blocked">You can’t play, transcribe, or delete recordings until audio from deleted entries is removed.</string>
+    <string name="untranscribed_cleanup_delete_blocked">You can’t delete recordings until audio from deleted entries is removed.</string>
     <string name="untranscribed_expired">Audio expired</string>
     <string name="untranscribed_no_speech">No readable transcript</string>
     <string name="untranscribed_queued">Queued for transcription…</string>
@@ -486,10 +528,10 @@
     <string name="untranscribed_retry_not_pending">There is no transcription to retry for this recording.</string>
     <string name="untranscribed_transcribe_failed">Transcription failed. Check models or storage, then retry.</string>
     <string name="untranscribed_transcribing">Transcribing…</string>
-    <string name="untranscribed_waiting_models">Waiting for speech models</string>
+    <string name="untranscribed_waiting_models">Speech models aren’t ready</string>
     <string name="upload_rejected">Couldn\'t be received</string>
-    <string name="vault_locked">Can\'t open the record library</string>
-    <string name="vault_locked_hint">The key or database is unavailable. Keep Tacit and its app data to preserve your files.</string>
+    <string name="vault_locked">Can\'t open your records</string>
+    <string name="vault_locked_hint">To protect the records on this phone, keep Tacit installed and don\'t clear its app data.</string>
     <string name="view_correction">View correction</string>
     <string name="view_original">View original</string>
     <string name="view_original_record">View original record</string>
@@ -539,8 +581,8 @@
         <item quantity="other">%1$s matches</item>
     </plurals>
     <plurals name="delete_record_corrections_message">
-        <item quantity="one">This permanently deletes the record and its %1$s correction.</item>
-        <item quantity="other">This permanently deletes the record and its %1$s corrections.</item>
+        <item quantity="one">This also deletes %1$s related correction.</item>
+        <item quantity="other">This also deletes %1$s related corrections.</item>
     </plurals>
     <plurals name="duration_days">
         <item quantity="one">%1$s day</item>
@@ -597,6 +639,7 @@
     <string name="summary_address_components">Remove credentials, query parameters or the # fragment from the service address.</string>
     <string name="recording_background_limited">Battery restrictions may interrupt recording. Check background operation settings.</string>
     <string name="summary_off">Off</string>
+    <string name="summary_settings_unavailable">Couldn\'t read the conversation summary settings on this phone.</string>
     <string name="software_update">Software update</string>
     <string name="current_version">Current version %1$s</string>
     <string name="appearance">Appearance</string>
@@ -610,7 +653,7 @@
     <string name="relay_computer_hint">An admin sets up the mailbox in Tacit on a computer. When a direct connection is unavailable, the mailbox holds encrypted records until delivery.</string>
     <string name="delete_recent_recordings">Delete recent recordings</string>
     <string name="delete_recent_recordings_message">This permanently deletes recordings and transcripts from %1$s until now.</string>
-    <string name="delete_recent_recordings_connected">This permanently deletes recordings and transcripts from %1$s until now. The connected computer deletes them after the next sync.</string>
+    <string name="delete_recent_recordings_connected">Permanently delete recordings and transcripts from %1$s until now. On sync, this phone will ask the connected computer to delete matching text. Check older excerpts on the original computer.</string>
     <string name="last_duration">Last %1$s</string>
     <string name="deleting">Deleting…</string>
     <string name="delete_permanently">Delete permanently</string>
@@ -620,7 +663,7 @@
     <string name="exclude_from_summaries_message">Tacit will remove conversation summaries that used this conversation and leave it out of future summaries, while keeping the original transcript and its access permissions.</string>
     <string name="exclude_from_summaries_failed">Couldn\'t remove it from summaries. Try again.</string>
     <string name="excluded_from_summaries">Removed from summaries</string>
-    <string name="recording_consent">Tell people before you start recording.</string>
+    <string name="recording_consent">Get everyone’s consent before recording.</string>
     <string name="summary_provider">Provider</string>
     <string name="summary_custom_provider">OpenAI-compatible</string>
     <string name="summary_workspace_id">Workspace ID</string>
@@ -673,7 +716,7 @@
     <string name="conversation_delete_part">Delete this part…</string>
     <string name="conversation_line_corrected">Corrected</string>
     <string name="conversation_line_before">Before correction</string>
-    <string name="conversation_edit_hint">Touch and hold a speaker’s words to name them. Open the transcript to edit text.</string>
+    <string name="conversation_edit_hint">Hold a line to name the speaker. Edit the words in Transcript.</string>
     <string name="conversation_line_current">Current version</string>
     <string name="conversation_line_syncing">Waiting for the updated line…</string>
     <string name="conversation_line_gone_copied">This line is gone. Your text was copied.</string>
@@ -743,8 +786,8 @@
     <string name="phone_archive">Export and import</string>
     <string name="phone_archive_export">Export…</string>
     <string name="phone_archive_import">Import…</string>
-    <string name="phone_archive_private">Include private content</string>
-    <string name="phone_archive_note">Keep the unencrypted export of this phone’s text records somewhere private.</string>
+    <string name="phone_archive_private">Include private records in export</string>
+    <string name="phone_archive_note">Keep the unencrypted text export somewhere private.</string>
     <string name="phone_archive_exporting">Exporting…</string>
     <string name="phone_archive_importing">Importing…</string>
     <string name="phone_archive_exported">Export saved</string>
@@ -759,10 +802,10 @@
     <string name="share_conversation">Share conversation</string>
     <string name="share_preview">Share preview</string>
     <string name="conversation_jump_time">Jump to a time</string>
-    <string name="share_summary_only">Summary only</string>
-    <string name="share_first_only">First paragraph only</string>
-    <string name="share_readable_all">Share the full conversation instead</string>
-    <string name="conversation_open_raw_hint">Open the transcript to edit text.</string>
+    <string name="share_summary_only">Summary</string>
+    <string name="share_first_only">First paragraph</string>
+    <string name="share_readable_all">Conversation</string>
+    <string name="conversation_open_raw_hint">Open Transcript to edit a line.</string>
     <string name="conversation_raw_edit_hint">Touch and hold a line to edit it.</string>
     <string name="pair_attempt">Tried to connect</string>
     <string name="summary_save_enable">Save and enable</string>
@@ -784,7 +827,9 @@
     <string name="cloud_backup">Cloud backup</string>
     <string name="cloud_where">Back up to your storage</string>
     <string name="cloud_from">Restore from cloud</string>
-    <string name="cloud_note">Back up directly to your S3 or WebDAV storage, even when your computer is off. Clearing space or stopping backups keeps cloud files. Once a deletion reaches storage, you can no longer restore earlier backups.</string>
+    <string name="cloud_note">Back up to S3 or WebDAV even when your computer is off.</string>
+    <string name="cloud_stop_scope">Clearing space on your phone or stopping backups keeps your cloud files.</string>
+    <string name="cloud_deletion_scope">Once a deletion syncs to the cloud, you can no longer restore earlier backups.</string>
     <string name="cloud_location">Storage location</string>
     <string name="cloud_limited">Too many requests. Try again later.</string>
     <string name="cloud_unsupported">The provider doesn’t support the operation or the version checks it needs.</string>
@@ -795,7 +840,10 @@
     <string name="cloud_resumed">Removed leftover files</string>
     <string name="cloud_estimate">Estimate backup space</string>
     <string name="cloud_estimating">Estimating backup size…</string>
-    <string name="cloud_used">This phone’s %1$d available backups use about %2$s.</string>
+    <plurals name="cloud_used">
+        <item quantity="one">%1$s available backup from this phone uses about %2$s.</item>
+        <item quantity="other">%1$s available backups from this phone use about %2$s.</item>
+    </plurals>
     <string name="cloud_added">The next backup may add %1$s and upload %2$s.</string>
     <string name="cloud_reference">Free storage reference: %1$s. Check your account for available space and fees.</string>
     <string name="cloud_month">Free monthly upload allowance: about %1$s. This is an upload limit, not storage capacity.</string>
@@ -809,12 +857,21 @@
     <string name="cloud_preview">Preview cleanup</string>
     <string name="cloud_checking">Verifying backups…</string>
     <string name="cloud_nothing">No old backups to remove.</string>
-    <string name="cloud_confirm">Delete %1$d old backups from this phone’s cloud storage?</string>
-    <string name="cloud_freed">Keep the latest %1$d backups and reclaim an estimated %2$s. Provider history or trash may still use space.</string>
+    <plurals name="cloud_confirm">
+        <item quantity="one">Delete %1$s old cloud backup for this phone?</item>
+        <item quantity="other">Delete %1$s old cloud backups for this phone?</item>
+    </plurals>
+    <plurals name="cloud_freed">
+        <item quantity="one">Keep only the newest backup. This could free %1$s. Older versions and items in the trash may still take up space.</item>
+        <item quantity="other">Keep the %2$s newest backups. This could free %1$s. Older versions and items in the trash may still take up space.</item>
+    </plurals>
     <string name="cloud_risk">Recordings and private text saved only in these backups will be lost. This cannot be undone.</string>
     <string name="cloud_delete">Delete old backups</string>
     <string name="cloud_cleaning">Cleaning up old backups. Keep this page open…</string>
-    <string name="cloud_cleaned">Removed %1$d old backups</string>
+    <plurals name="cloud_cleaned">
+        <item quantity="one">Removed %1$s old backup</item>
+        <item quantity="other">Removed %1$s old backups</item>
+    </plurals>
     <string name="cloud_jianguoyun">Jianguoyun</string>
     <string name="cloud_custom_s3">Custom S3</string>
     <string name="cloud_custom_dav">Custom WebDAV</string>
@@ -828,6 +885,7 @@
     <string name="cloud_username">Username</string>
     <string name="cloud_password">App password</string>
     <string name="cloud_account_note">Use an existing bucket or folder. This phone backs up daily when connected. Mobile data and storage charges may apply.</string>
+    <string name="cloud_daily_scope">Tacit encrypts text and audio before upload, including private records. Voiceprints stay on this phone.</string>
     <string name="cloud_contents">Tap “%1$s” to encrypt and upload text and recordings, including private records and conversations. Once this succeeds, daily backups include the same items. Voiceprints stay on this phone.</string>
     <string name="cloud_key">Phone recovery key</string>
     <string name="cloud_key_note">Save the phone recovery key in a password manager. You’ll need it on a new phone. A desktop key won’t work.</string>
@@ -836,13 +894,17 @@
     <string name="cloud_enable">Enable and back up</string>
     <string name="cloud_now">Back up now</string>
     <string name="cloud_automatic">Daily backup when connected</string>
+    <string name="cloud_paused">Backups paused</string>
     <string name="cloud_no_restore_point">No backup is available to restore. Back up this phone again.</string>
-    <string name="cloud_last">Last backup on %1$s · %2$d audio clips</string>
+    <string name="cloud_last">Last backup · %1$s · %2$s</string>
     <string name="cloud_stop">Stop cloud backups</string>
     <string name="cloud_stop_body">Cloud backups will remain in your storage. This phone will forget the account and recovery key. Save the key first so you can restore your backups.</string>
     <string name="cloud_points">View backups</string>
     <string name="cloud_choose">Choose a backup</string>
-    <string name="cloud_point">%1$s · %2$d audio clips</string>
+    <plurals name="cloud_point">
+        <item quantity="one">%1$s · %2$s audio clip</item>
+        <item quantity="other">%1$s · %2$s audio clips</item>
+    </plurals>
     <string name="cloud_text">Restore text</string>
     <string name="cloud_audio_save">Save recordings as…</string>
     <string name="cloud_restore_note">Restore missing text and skip records deleted on this phone. Eligible text will sync to paired computers. You can save WAV recordings separately in an unencrypted ZIP file.</string>
@@ -853,6 +915,13 @@
     <string name="cloud_success">Encrypted backup saved</string>
     <string name="cloud_audio_saved">Recordings saved</string>
     <string name="cloud_empty">No backups are available. Complete a backup on the original phone first.</string>
+    <string name="cloud_interrupted">The last backup was interrupted before this phone could verify it. Other devices may still be able to restore it.</string>
+    <string name="cloud_withdraw">Withdraw unfinished backup</string>
+    <string name="cloud_withdraw_title">Withdraw this backup?</string>
+    <string name="cloud_withdraw_body">Tacit will remove this restore point from the list. Records on this phone, previously restored records and encrypted files in the cloud will stay in place.</string>
+    <string name="cloud_withdraw_confirm">Withdraw</string>
+    <string name="cloud_withdrawing">Withdrawing restore point…</string>
+    <string name="cloud_withdrawn">Unfinished backup withdrawn</string>
     <string name="cloud_address">Check the HTTPS address, bucket or folder.</string>
     <string name="cloud_access">Check the account, credentials and storage permissions.</string>
     <string name="cloud_full">Check your cloud storage space and upload quota.</string>
@@ -861,6 +930,11 @@
     <string name="cloud_invalid">The key does not match or the backup is damaged. Check the key or choose another backup.</string>
     <string name="cloud_changed">The records or backup changed. Make a new backup on the original phone and try again.</string>
     <string name="cloud_busy">Another backup or restore is running. Try again later.</string>
+    <string name="cloud_audio_cleanup">Some recordings are still pending deletion. Retry cleanup on today’s timeline or sync with the computer that requested deletion.</string>
+    <string name="cloud_audio_cleanup_review">Tacit kept these recordings because it can’t verify when the cleanup request first arrived. Review and remove them or wait until they expire before backing up.</string>
+    <string name="cloud_audio_cleanup_review_kept">Tacit kept these recordings because it can’t verify when the cleanup request first arrived. They never expire under your settings. Review them before removal to resume backups.</string>
+    <string name="cloud_audio_cleanup_backup">Audio cleanup interrupted the last backup. You can try backing up again.</string>
+    <string name="cloud_audio_cleanup_estimate">Audio cleanup interrupted the last estimate. You can try estimating again.</string>
     <string name="cloud_local">Couldn’t finish. Check the free space on this phone and try again.</string>
     <string name="cloud_output">Could not save the ZIP. Check the selected location.</string>
 </resources>

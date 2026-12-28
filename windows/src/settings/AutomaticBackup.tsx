@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from "react";
+import { CaretDownIcon, ClockClockwiseIcon } from "@phosphor-icons/react";
 import { api, native, type BackupPoint, type BackupRecovery, type CloudBackup, type HistoryBackupKeyFormat } from "../api";
+import type { StatusSnapshot } from "../backendTypes";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { formatTime, type Lang } from "../i18n";
+import { noteDiagnosticButton } from "../report/actions";
 import { EnsoMark } from "../ui/EnsoMark";
+import { MenuButton, MenuItem } from "../ui/Menu";
+import { canAnimate } from "../ui/motion";
 import { formatDateTime, formatDateTimeSeconds, formatReadingDate, toDayKey } from "../dates";
 import { useResource } from "../useResource";
 import { settingsWords } from "../words";
-import { LinkRow, Message, Row, Section } from "./controls";
+import { Actions, LinkRow, Message, Row, Section } from "./controls";
 import { CloudBackupDialog } from "./CloudBackupDialog";
 import { BackupEstimate, BackupSpace } from "./BackupSpace";
 import { BackupRecoveryResult } from "./BackupRecoveryResult";
@@ -34,7 +39,7 @@ export function backupErrorText(code: unknown, lang: Lang): string {
     case "backup_plan_changed":
       return l("备份或位置已有变化，请重新检查空间。", "The backups or destination changed. Check backup space again.");
     case "backup_cleanup_unsafe":
-      return l("无法安全清理此处的备份。", "Tacit can’t safely clean up backups at this destination.");
+      return l("无法安全清理旧备份。若保存失败，请保留原文件，换个空位置备份。", "Tacit can’t safely clean up old backups. If saving fails, keep the original files and back up to an empty location.");
     case "backup_cut_unverified":
       return l("无法核对已删除的片段。请选择最新备份，并粘贴首次删除片段后重新复制的完整密钥备份。", "Cannot verify deleted segments. Choose the latest restore point and paste the full key backup copied after your first deletion.");
     case "backup_key_invalid":
@@ -75,7 +80,7 @@ export function BackupLink() {
   const last = state?.last && new Date(state.last.created_at);
   const value = state === undefined || state?.error ? undefined : !state ? l("未开启", "Off") : !last ? l("已开启", "On")
     : toDayKey(last) === toDayKey() ? formatTime(last.toISOString(), lang) : formatReadingDate(last, lang);
-  return <LinkRow title={l("自动备份", "Automatic backup")} value={value} open={() => open({ page: "backup" })}
+  return <LinkRow icon={<ClockClockwiseIcon size={19} />} title={l("自动备份", "Automatic backup")} value={value} open={() => open({ page: "backup" })}
     detail={state?.error ? backupErrorText(state.error, lang) : undefined} attention="detail" />;
 }
 
@@ -144,8 +149,8 @@ function AutomaticBackup({ keysNext, started }: { keysNext: boolean; started: ()
   const records = state?.last?.records.toLocaleString(lang === "zh" ? "zh-CN" : "en-US");
   return <>
     <Row title={l("自动备份", "Automatic backup")} detail={<>
-      {l("选好位置或点「立即备份」时，文字、录音和截图会一起加密备份，包括私密记录。成功后每天按此范围备份。",
-          "When you choose a destination or click “Back up now”, Tacit encrypts and backs up text, recordings and screenshots, including private records. Once this succeeds, daily backups include the same items.")}
+      <div>{l("选好位置或点「立即备份」就会开始。首次成功后每天自动备份。", "Choose a location or click “Back up now” to start. After the first backup, Tacit backs up daily.")}</div>
+      <div>{l("文字、录音和截图都会加密备份，也包括私密记录。", "Each backup encrypts text, recordings and screenshots, including private records.")}</div>
       {state && <div className="row-path" title={state.path}>{state.path}</div>}
       {state?.last && <div>{l(`上次备份于 ${formatDateTime(state.last.created_at, lang)}，共 ${records} 条记录。`,
         `The last backup saved ${records} ${state.last.records === 1 ? "record" : "records"} on ${formatDateTime(state.last.created_at, lang)}.`)}</div>}
@@ -179,7 +184,7 @@ export function RestoreBackupDialog({ lang, close, initial, verifyOnly = false }
   lang: Lang;
   close: (restored: boolean) => void;
   verifyOnly?: boolean;
-  initial?: { ready: boolean; speechDownload?: boolean; finish: () => Promise<void> };
+  initial?: { hub: StatusSnapshot["hub"]; speechDownload?: boolean; finish: () => Promise<void> };
 }) {
   const { l } = settingsWords(lang);
   const [folder, setFolder] = useState<string>();
@@ -196,12 +201,21 @@ export function RestoreBackupDialog({ lang, close, initial, verifyOnly = false }
   const [failure, setFailure] = useState<string>();
   const [restored, setRestored] = useState<number>();
   const welcome = useRef<HTMLDialogElement>(null);
+  const [intro, setIntro] = useState(() => Boolean(initial) && canAnimate());
   const welcoming = Boolean(initial && !point && restored === undefined);
 
   function changeKey(value: string) {
     setSecret(value);
     setVerification(undefined);
     setFailure(undefined);
+  }
+
+  function backToWelcome() {
+    changeKey("");
+    setCloud(undefined);
+    setFolder(undefined);
+    setPoints([]);
+    setExtracted(undefined);
   }
 
   useEffect(() => {
@@ -305,22 +319,30 @@ export function RestoreBackupDialog({ lang, close, initial, verifyOnly = false }
     }} />;
   if (welcoming) {
     const title = l("欢迎使用 Tacit", "Welcome to Tacit");
-    return <dialog ref={welcome} className="restore-welcome" aria-label={title} onCancel={event => event.preventDefault()}>
-      <EnsoMark size={46} duration={1.1} delay={.26} />
+    const restore = l("从备份恢复…", "Restore from backup…");
+    return <dialog ref={welcome} className="restore-welcome" aria-label={title} closedby="none" onCancel={event => event.preventDefault()}
+      onClickCapture={() => setIntro(false)} onKeyDown={() => setIntro(false)}>
+      <EnsoMark size={56} duration={intro ? .9 : undefined} delay={.26} join />
+      <WelcomeSignal />
       <h2>{title}</h2>
+      <p className="welcome-purpose">{l("录音和 AI 对话按时间排列。搜几个字，找回原话。",
+        "Recordings and AI chats share a timeline. Search a few words to find the original conversation.")}</p>
       <p className="muted">{initial?.speechDownload
         ? l("首次录音会先下载约 280 MB 的语音模型，下载后自动开始录音。",
           "Recording will start automatically after a one-time speech model download of about 280 MB.")
-        : l("换了电脑的话，可以先把以前的记录恢复过来。",
-          "If you’re moving from another computer, you can restore your earlier records first.")}</p>
+        : l("换了电脑？可以先恢复以前的记录。", "New computer? You can restore your previous records first.")}</p>
       {busy === "list" && <p role="status">{l("正在读取恢复点…", "Reading restore points…")}</p>}
       {failure && <p className="settings-message attention" role="alert">{failure}</p>}
-      <form className="dialog-actions" onSubmit={event => { event.preventDefault(); if (!busy) void finishInitial(); }}>
-        <button type="button" className="button" disabled={disabled} onClick={() => void choose()}>
-          {l("从备份恢复…", "Restore from backup…")}
-        </button>
-        <button type="button" className="button" disabled={disabled} onClick={() => connect(true)}>S3 / WebDAV…</button>
+      <form className="dialog-actions" onSubmit={event => { event.preventDefault(); setIntro(false); if (!busy) void finishInitial(); }}>
+        <MenuButton className="button" align="start" disabled={disabled} label={restore}
+          icon={<>{restore}<CaretDownIcon size={12} aria-hidden /></>}>
+          <MenuItem onSelect={() => void choose()}>{l("选择备份文件夹…", "Choose backup folder…")}</MenuItem>
+          <MenuItem onSelect={() => connect(true)}>{l("我的云存储（S3 / WebDAV）…", "My cloud storage (S3 / WebDAV)…")}</MenuItem>
+        </MenuButton>
         <button type="submit" className="button primary" autoFocus disabled={disabled}>
+          {intro && <svg className="welcome-trace" aria-hidden focusable="false">
+            <rect width="100%" height="100%" rx="7" pathLength={100} />
+          </svg>}
           {l("开始记录", "Start recording")}
         </button>
       </form>
@@ -328,7 +350,10 @@ export function RestoreBackupDialog({ lang, close, initial, verifyOnly = false }
     </dialog>;
   }
   const title = verifyOnly ? l("验证备份", "Verify backup") : l("从备份恢复", "Restore from backup");
-  return <ConfirmDialog title={title} close={() => { if (!busy && !initial) close(finished); }}>
+  const waiting = initial && initial.hub.state !== "running" && !finished;
+  return <ConfirmDialog title={title} close={busy || initial ? undefined : () => close(finished)}
+    titleAction={initial && !finished && <button type="button" className="button" disabled={!!busy}
+      onClick={backToWelcome}>{l("返回欢迎页", "Back to welcome")}</button>}>
     {!finished && <p>{verifyOnly ? l("粘贴单独保存的完整密钥备份，试着在临时库恢复文字，不会改动现有记录。",
       "Paste the full key backup you saved separately. Tacit tests text recovery in a temporary library without changing your records.") :
       l("请粘贴旧电脑的完整密钥备份。文字只能恢复到空库，可能包含备份后删除的记录。录音和截图可另存为未加密文件。",
@@ -378,19 +403,76 @@ export function RestoreBackupDialog({ lang, close, initial, verifyOnly = false }
     {busy && <p role="status">{busy === "verify" ? l("正在验证备份…", "Verifying backup…")
       : busy === "extract" ? l("正在另存素材…", "Saving media…") : busy === "list" ? l("正在读取恢复点…", "Reading restore points…")
       : busy === "restore" ? l("正在恢复…", "Restoring…") : l("正在准备…", "Preparing…")}</p>}
-    {initial && !initial.ready && point && !busy && !finished && <p role="status">{l("正在准备后台…", "Preparing the background service…")}</p>}
+    {waiting && initial.hub.state === "starting" && !busy && <p role="status">{l("正在准备后台…", "Preparing the background service…")}</p>}
     {failure && <p className="settings-message attention" role="alert">{failure}</p>}
     {finished && <p role="status">{l(`已恢复 ${restored.toLocaleString("zh-CN")} 条记录。`, `Restored ${restored.toLocaleString("en")} ${restored === 1 ? "record" : "records"}.`)}</p>}
-    <div className="dialog-actions">
+    {waiting && initial.hub.state === "failed" && !busy ? <RestoreStartupFailure lang={lang} message={initial.hub.message} /> : <div className="dialog-actions">
       {initial
-        ? <button type="button" className={finished ? "button primary" : "button"} disabled={!!busy} onClick={() => void finishInitial()}>
+        ? <button type="button" className={finished ? "button primary" : "button"} disabled={!!busy || waiting} onClick={() => void finishInitial()}>
           {finished ? l("开始记录", "Start recording") : l("不恢复，直接开始", "Start without restoring")}
         </button>
         : <button type="button" className="button" disabled={!!busy} onClick={() => close(finished)}>{l("关闭", "Close")}</button>}
-      {!verifyOnly && !finished && point?.id && <button type="button" className="button" disabled={!!busy || !secret.trim() || initial?.ready === false}
+      {!verifyOnly && !finished && point?.id && <button type="button" className="button" disabled={!!busy || !secret.trim() || waiting}
         onClick={() => void extract()}>{l("另存录音和截图…", "Save media as…")}</button>}
-      {!finished && <button type="button" className="button primary" disabled={!!busy || !point || !secret.trim() || initial?.ready === false}
+      {!finished && <button type="button" className="button primary" disabled={!!busy || !point || !secret.trim() || waiting}
         onClick={() => verifyOnly ? void verify() : void restore()}>{verifyOnly ? l("验证", "Verify") : l("恢复", "Restore")}</button>}
-    </div>
+    </div>}
   </ConfirmDialog>;
+}
+
+function RestoreStartupFailure({ lang, message }: { lang: Lang; message: string }) {
+  const { l } = settingsWords(lang);
+  return <>
+    <Message attention>{message || l("后台服务没能启动。", "The background service couldn't start.")}</Message>
+    <Actions lang={lang}>{(run, busy) => <div className="dialog-actions">
+      <button type="button" className="button" disabled={busy} onClick={() => void run(api.logs)}>{l("打开日志文件夹", "Open log folder")}</button>
+      <button type="button" className="button primary" disabled={busy} onClick={() => {
+        noteDiagnosticButton("retry");
+        void run(api.prepareBackendAgain);
+      }}>{l("重新准备", "Prepare again")}</button>
+    </div>}</Actions>
+  </>;
+}
+
+/** The first-run dialog sits on a quiet sheet while there is no history to display. */
+export function WelcomeSurface() {
+  return <div className="welcome-surface" aria-hidden>
+    <svg viewBox="0 0 1340 640" fill="none" preserveAspectRatio="none" focusable="false">
+      <defs>
+        <linearGradient id="welcome-fold" gradientUnits="userSpaceOnUse" x2="1340">
+          <stop stopColor="#ff942a" stopOpacity=".18" />
+          <stop offset=".14" stopColor="#ff5e26" stopOpacity=".75" />
+          <stop offset=".41" stopColor="#f32e14" stopOpacity=".16" />
+          <stop offset=".6" stopColor="#ff2b00" stopOpacity=".13" />
+          <stop offset=".85" stopColor="#ff531c" stopOpacity=".79" />
+          <stop offset="1" stopColor="#ff8335" stopOpacity=".31" />
+        </linearGradient>
+      </defs>
+      <g stroke="url(#welcome-fold)" strokeWidth=".96">
+        {Array.from({ length: 39 }, (_, i) => {
+          const t = i / 38;
+          return <path key={i} d={`M0 ${290 - 56 * t} C112 ${460 - 320 * t} 178 ${394 - 56 * t} 302 ${282 + 42 * t}
+            C566 ${104 + 211 * t} 743 ${504 - 111 * t} 964 ${316 + 24 * t}
+            C1120 ${178 + 128 * t} 1204 ${261 + 306 * t} 1340 ${342 + 148 * t}`} />;
+        })}
+      </g>
+    </svg>
+  </div>;
+}
+
+/** The same static opening trace as WelcomeSignal on Mac. */
+function WelcomeSignal() {
+  const bars = Array.from({ length: 101 }, (_, index) => {
+    const t = index / 100;
+    const bell = (center: number, radius: number) => Math.exp(-(((t - center) / radius) ** 2));
+    const level = 9 * bell(.23, .075) + 15 * bell(.47, .074) + 7 * bell(.58, .046)
+      + 25 * bell(.78, .084) + 12 * bell(.94, .032);
+    const gain = .68 + .18 * Math.sin(t * 157) + .14 * Math.cos(t * 71);
+    const y = 34 + Math.sin(10 * t - 1.6) * 3;
+    const half = 1.1 + level * gain;
+    return `M${t*320} ${y-half}V${y+half}`;
+  });
+  return <svg className="welcome-signal" viewBox="0 0 320 68" preserveAspectRatio="none" aria-hidden focusable="false">
+    <path d={bars.join("")} />
+  </svg>;
 }

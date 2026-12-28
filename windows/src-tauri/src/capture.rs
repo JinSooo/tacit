@@ -352,21 +352,20 @@ fn sample_with_urls(
     let paused = shared.paused.load(Ordering::SeqCst);
     let enabled = shared.screen_enabled.load(Ordering::SeqCst);
 
-    let rules = crate::config::load_exclusions(&shared.data_dir);
-    if paused || !enabled || session.is_inactive() || rules.is_none() {
+    if paused || !enabled || session.is_inactive() || read_idle() >= idle_limit_ms {
         let emitted = segmenter.flush();
         emit_records(emitted, *has_device, shared);
         return None;
     }
 
-    let idle_ms = read_idle();
-    if idle_ms >= idle_limit_ms {
+    // Do not read settings on inactive ticks. Active samples still check the rules
+    // before reading the window and again before accepting the result.
+    let Some(rules) = crate::config::load_exclusions(&shared.data_dir) else {
         let emitted = segmenter.flush();
         emit_records(emitted, *has_device, shared);
         return None;
-    }
+    };
 
-    let rules = rules.expect("unreadable exclusions stop capture above");
     let mut target = None;
     let emitted = if let Some(window) = read_window() {
         // Leaving Tacit should resume the same activity without treating its window as a switch.
@@ -554,8 +553,7 @@ mod win_impl {
             if target.pid == std::process::id() || policy::is_remote_display_app(&target.app) {
                 return;
             }
-            let ocr_enabled = self.shared.ocr_enabled.load(Ordering::SeqCst)
-                && !policy::is_remote_display_app(&target.app);
+            let ocr_enabled = self.shared.ocr_enabled.load(Ordering::SeqCst);
             let Some(allow_ocr) = self.text.planner.plan(&target.key, now_ms, ocr_enabled) else {
                 return;
             };
@@ -1650,6 +1648,33 @@ mod tests {
             120_000,
             Some(("notepad.exe".into(), "Notepad".into(), "notes.txt".into())),
         );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn idle_flushes_once_and_the_next_window_uses_current_exclusions() {
+        let dir = tempdir().unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let shared = CaptureShared::new(dir.path().into(), tx, true, true);
+        let mut seg = Segmenter::new("win-example", SegmenterConfig::default());
+        let mut has_device = true;
+        let mut tick = |at, idle| sample_tick(
+            &mut seg, &mut has_device, &shared, &SessionState::default(), at, 120_000,
+            || idle,
+            || {
+                assert!(idle < 120_000);
+                Some(window("notepad.exe", "exhibit"))
+            },
+        );
+        assert!(tick(0, 0).is_some());
+        assert!(tick(20_000, 0).is_some());
+        assert!(tick(140_000, 120_000).is_none());
+        assert_eq!(rx.try_recv().unwrap().len(), 1);
+        let mut rules = crate::config::load_exclusions(dir.path()).unwrap();
+        rules.set(crate::exclusions::Kind::App, "notepad.exe", true, 150_000).unwrap();
+        crate::config::save_exclusions(dir.path(), &rules).unwrap();
+        assert!(tick(160_000, 140_000).is_none());
+        assert!(tick(170_000, 0).is_none());
         assert!(rx.try_recv().is_err());
     }
 

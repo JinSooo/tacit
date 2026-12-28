@@ -1,0 +1,11 @@
+{
+  "images": [
+    { "idiom": "universal", "filename": "FirstDay.png" },
+    {
+      "idiom": "universal",
+      "filename": "FirstNight.png",
+      "appearances": [{ "appearance": "luminosity", "value": "dark" }]
+    }
+  ],
+  "info": { "author": "xcode", "version": 1 }
+}

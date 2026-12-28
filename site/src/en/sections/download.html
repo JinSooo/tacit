@@ -1,12 +1,18 @@
 <section class="closing" id="download" aria-labelledby="download-title">
-  <svg class="enso" aria-hidden="true"><use href="assets/sources.svg#enso"/></svg>
+  <img class="fold" src="assets/fold.webp" alt="" width="2400" height="1096" loading="lazy">
+  <picture>
+    <source media="not all" data-dark-screenshot srcset="assets/mark-dark.svg">
+    <img class="app-icon" loading="lazy" src="assets/mark.svg" alt="" width="72" height="72">
+  </picture>
   <h2 id="download-title">Free and open source. No account needed.</h2>
   <div class="platform-actions" data-platform-single>
     <a class="btn btn-primary" data-platform-cta="mac" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>Download for Mac</a>
     <a class="btn btn-primary" data-platform-cta="android" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>Download for Android</a>
+    <a class="btn btn-primary" data-platform-cta="windows" href="download/#download-windows">Get Tacit for Windows</a>
     <a class="btn btn-primary" data-platform-cta="other" href="download/">All downloads</a>
     <a class="link" data-platform-more href="download/">All downloads</a>
   </div>
   <p class="caption" data-platform-req="mac">Apple silicon Mac, macOS 14 or later.</p>
+  <p class="caption" data-platform-req="windows">Windows 10 or 11 (x64) with WebView2.</p>
   <p class="caption" data-platform-req="android">arm64, Android 9 or later.</p>
 </section>

@@ -107,7 +107,7 @@ class SegmentDeleteSyncDeviceTest {
                 .put("proofs",JSONArray().put(JSONObject().put("root",root).put("generation",0)
                     .put("manifest",manifest).put("proof",manifest))))
             vault.close()
-            handshake("resume",JSONObject())
+            handshake("resume-phone",JSONObject())
             vault = Vault(context,prefs)
             val reopened = EncryptedAudioStore(context)
             check(!reopened.exists(clipId))

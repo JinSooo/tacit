@@ -6,7 +6,7 @@ import type { Lang } from "../i18n";
 import type { DeviceInfo } from "../settingsTypes";
 import { useCompositionGuard } from "../ui/useCompositionGuard";
 import { settingsWords } from "../words";
-import { deviceActionMessage } from "./remoteWords";
+import { deviceActionMessage } from "../deviceErrors";
 
 export function RenameDevice({ device, lang, close, changed }: {
   device: DeviceInfo; lang: Lang; close: () => void; changed: () => void;

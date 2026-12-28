@@ -4,6 +4,20 @@ import type { HistoryGroups, HistoryRecord, StatusSnapshot } from "./backendType
 import type { LocatedItem } from "./localTimeline";
 import { byText, click, installDom, readStyles, removeDom, render, settle } from "./testing";
 
+test("the final clock on a narrow timeline leaves room for its neighbour, including AM/PM", async () => {
+  const { tickIntervals } = await import("./DayLanes");
+  for (const lang of ["zh", "en"] as const) {
+    for (const [width, hours] of [[388, 10], [280, 24], [510, 25], [824, 8], [310, 0.5]]) {
+      const span = hours * 3_600_000;
+      const { major, minor, inset } = tickIntervals(span, width, lang);
+      const lastGap = width * major / span - inset;
+      const clockWidth = lang === "en" ? 62 : major >= 3_600_000 ? 20 : 38;
+      expect(lastGap).toBeGreaterThanOrEqual(clockWidth + 8);
+      expect(major % minor).toBe(0);
+    }
+  }
+});
+
 const day = "2026-01-12";
 const computer = "win-example", phone = "android-example";
 const record = (id: string, time: string, overrides: Partial<HistoryRecord> = {}): HistoryRecord => ({
@@ -18,7 +32,7 @@ const android = record("android", "10:06", { source: "android.audio", device: ph
 const noGroup = record("overnight", "00:00", { title: "Late seed list session", source: "codex.session", t_start: "2026-01-11T23:50:00" });
 const seedThread = { id: "task", title: "Label the seed jars", brief: "Unrelated task brief", project_name: "Seed library",
   project_id: "seed", status: "done" };
-const mainGroup = { id: "labels", start_ms: Date.parse(first.t_start), thread: seedThread,
+const mainGroup = { id: "labels", start_ms: Date.parse(first.t_start), thread: seedThread, active_seconds: 120,
   record_ids: [first.id, same.id, separated.id, android.id], apps: [{ source: first.source, app: first.context!.app, name: "Firefox",
     records: 3, seconds: 120 }, { source: android.source, records: 1, seconds: 0 }] };
 
@@ -169,6 +183,22 @@ test("a search hit is centered again once if the hours drawn later leave it clip
   } finally {
     globalThis.IntersectionObserver = original.observer;
     Element.prototype.scrollIntoView = original.scroll;
+  }
+});
+
+test("a narrow inspector can wrap its date, time and active duration without an orphan separator", async () => {
+  for (const lang of ["zh", "en"] as const) {
+    const view = await render(<Page lang={lang} />);
+    try {
+      await click(byText(view.container, ".history-segment-row", seedThread.title));
+      const date = view.container.querySelector(".day-inspector-date")!;
+      expect([...date.children].map(part => part.textContent)).toEqual([
+        expect.stringMatching(lang === "zh" ? /1 月 12 日/ : /Jan 12/),
+        expect.stringContaining("10:00"),
+        expect.stringContaining(lang === "zh" ? "活跃" : "active for"),
+      ]);
+      expect([...date.childNodes].filter(node => node.nodeType === 3 && node.textContent?.trim())).toHaveLength(0);
+    } finally { await view.unmount(); }
   }
 });
 

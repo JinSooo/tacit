@@ -2,11 +2,13 @@ import CollectorCore
 import Foundation
 
 extension AudioCaptureReport {
-  func headline(lang: AppLanguage = .current) -> String? {
+  // At the narrowest sidebar width the title shares a row with two controls.
+  // Keep the affected input in the title and the recovery action below it.
+  func headline(lang: AppLanguage = .current, compact: Bool = false) -> String? {
     switch (mic.phase.interrupted, sys.phase.interrupted) {
-    case (true, true): return L10n.text(zh: "录音中断", en: "Recording interrupted", lang: lang)
-    case (true, false): return L10n.text(zh: "麦克风中断", en: "Microphone interrupted", lang: lang)
-    case (false, true): return L10n.text(zh: "系统声中断", en: "System audio interrupted", lang: lang)
+    case (true, true): return L10n.text(zh: "录音中断", en: compact ? "Audio issue" : "Recording interrupted", lang: lang)
+    case (true, false): return L10n.text(zh: "麦克风中断", en: compact ? "Mic issue" : "Microphone interrupted", lang: lang)
+    case (false, true): return L10n.text(zh: "系统声中断", en: compact ? "Mac audio issue" : "System audio interrupted", lang: lang)
     default: return nil
     }
   }
@@ -56,9 +58,14 @@ extension AudioCaptureReport {
 }
 
 extension CaptureSnapshot {
-  var audioInterrupted: Bool { state == .recording && recordingEnabled && audioCapture.interrupted }
+  var isPaused: Bool {
+    if case .paused = state { return true }
+    return false
+  }
+
+  var audioInterrupted: Bool { canPause && recordingEnabled && audioCapture.interrupted }
   var showsListeningMark: Bool {
-    state == .recording && recordingEnabled && audioCapture.mic.phase == .receiving && !audioInterrupted && saveIssue == nil
+    canPause && recordingEnabled && audioCapture.mic.phase == .receiving && !audioInterrupted && saveIssue == nil
   }
   var needsCaptureAttention: Bool { saveIssue?.needsAttention == true || audioInterrupted }
   var audioGuidance: String? { audioInterrupted ? audioCapture.guidance() : nil }

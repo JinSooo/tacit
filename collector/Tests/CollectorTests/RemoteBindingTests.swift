@@ -1740,3 +1740,52 @@ func finalReviewInvalidRetainedIdentityCanPairAgain(scenario: String) async thro
   #expect(try cache.historyRequest()["since"] == .int(2))
   #expect(try cache.historyRecords().count == 2)
 }
+
+@Test func audioPurgeAcknowledgesOnlyFinishedItemsWhileConfirmationIsPending() async throws {
+  let lab = try SegmentCutRuntimeTests.Lab()
+  let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
+  let files = try writeLocal(lab.root, identity(hub))
+  let state = TestState()
+  let session = HostDeviceSession(origin: { localAddress }, files: files,
+                                  keys: .init(read: { _ in mac.rawRepresentation }, create: { _, _ in }),
+                                  transport: { _ in FakeTransport { sealed in
+    let input = try request(sealed, hub: hub, client: mac.publicKey)
+    #expect(input["op"]?.stringValue == "audio.sync.ack")
+    let body = try #require(input["body"])
+    state.note(try #require(body["deleted"]?.arrayValue?.first?.stringValue))
+    if let purge = body["purged_at"] { state.note(try #require(purge.stringValue)) }
+    return try reply(sealed, hub: hub, client: mac.publicKey, body: [:])
+  } })
+  let quiet = SegmentCutBarriers(drain: { _ in }, install: { _ in [] }, acknowledge: { _ in })
+  let proof = try lab.store.prepareSegmentCut(lab.plan(), for: lab.meta, barriers: quiet)
+  let later = lab.start.addingTimeInterval(60)
+  var other = AudioMetadata(start: later)
+  other.t_end = LocalTime.iso(later)
+  try other.transition(to: .closed, at: later)
+  try lab.store.writeMetadata(other)
+  let purge = LocalTime.iso(lab.start.addingTimeInterval(30))
+  let replyData = try JSONSerialization.data(withJSONObject: [
+    "retention_days": 0, "delete_conversations": [other.id], "purge_before": purge,
+  ])
+  func synchronize() async throws {
+    let gate = RemoteSwitchWriteGate()
+    let audio = try AudioCoordinator(config: Config(dataDir: lab.root, bun: ""), deviceSession: session, writeGate: gate,
+                                     initialStorage: (.local, lab.reopen()))
+    defer { audio.shutdown() }
+    try gate.begin()
+    audio.syncReplyHandler(on: .local)(replyData, macID)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while !gate.isIdle {
+      try #require(ContinuousClock.now < deadline)
+      try await Task.sleep(for: .milliseconds(5))
+    }
+  }
+  try await synchronize()
+  #expect(state.trace == [other.id])
+  _ = try lab.reopen().resolveSegmentCut(proof, decision: .aborted, for: lab.meta, barriers: quiet)
+  #expect(try lab.reopen().readSamples("mic-0001.enc", meta: lab.meta).contains { $0 != 0 })
+  try await synchronize()
+  #expect(state.trace == [other.id, other.id, purge])
+  #expect(try lab.reopen().conversations(readOnly: true).isEmpty)
+  #expect(try !FileManager.default.fileExists(atPath: lab.store.directory(for: lab.meta).path))
+}

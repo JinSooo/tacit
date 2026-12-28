@@ -10,22 +10,35 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.withResumed
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +47,8 @@ import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
 import top.jinso.tacit.ask.AskEvidence
 import top.jinso.tacit.audio.AudioController
+import top.jinso.tacit.audio.AudioCleanupProblem
+import top.jinso.tacit.audio.RecordDeletionResult
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.shouldResumeRecording
 import top.jinso.tacit.data.Vault
@@ -65,12 +80,15 @@ internal fun TacitRoot(
     val reading = remember(activity) { ViewModelProvider(activity)[ReadingModel::class.java] }
     var vault by remember { mutableStateOf<Vault?>(null) }
     var locked by remember { mutableStateOf(false) }
+    var retrying by remember { mutableStateOf(false) }
     var openAttempt by remember { mutableIntStateOf(0) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var hubRoute by rememberSaveable { mutableStateOf<String?>(null) }
     var healthRefresh by remember { mutableIntStateOf(0) }
     val health = rememberCollectionHealth(app, resumed, healthRefresh)
-    val mac by rememberConnection(app, vault, resumed)
+    var connectionRetry by remember { mutableIntStateOf(0) }
+    val connection by rememberConnection(app, vault, resumed, connectionRetry)
+    val mac = connection?.getOrNull()
     val detail = reading.detail
     val conversation = reading.conversation
     val search = reading.search
@@ -88,15 +106,19 @@ internal fun TacitRoot(
     val day = clock.selectedDay(dayEpoch?.let(LocalDate::ofEpochDay))
     var selectedItem by remember { mutableStateOf<SharedTimelineSelection?>(null) }
     val (loadFailed, retryRecordings) = rememberRecordedConversations(
-        app, vault, reading, resumed, active = !settingsOpen && detail == null && conversation.isEmpty() && search == null,
+        app, vault, reading, resumed, active = !settingsOpen && detail == null && conversation.isEmpty() &&
+            (search == null || reading.recorded == null),
     )
     val recorded = reading.recorded
-    val localDays = remember(recorded?.rows, clock.zone) { LocalConversationDays(recorded?.rows.orEmpty(), clock.zone) }
+    val rows = recorded?.rows ?: selectedItem?.searchRows
+    val localDays = remember(rows, clock.zone) { LocalConversationDays(rows.orEmpty(), clock.zone) }
     val timelineItem = remember(selectedItem, destination, timelineDays, localDays, recorded?.localRootIds) {
-        if (recorded == null) return@remember null
         selectedItem?.takeIf { it.destination == destination }?.let { selected ->
+            val roots = recorded?.localRootIds ?: selected.searchRows?.flatMapTo(hashSetOf()) { row ->
+                row.records.map { it.id }
+            } ?: return@remember null
             localDays.entries(
-                selected.day, timelineDays[selected.day], recorded.localRootIds,
+                selected.day, timelineDays[selected.day], roots,
                 selected.device, deviceKind(app.prefs.device),
             ).filterIsInstance<PhoneTimelineEntry.Shared>().firstOrNull { it.key == selected.key }
         }
@@ -166,11 +188,18 @@ internal fun TacitRoot(
     LaunchedEffect(openAttempt) {
         try {
             vault = withContext(Dispatchers.IO) { app.vault }
-            if (openAttempt > 0) app.resumeSummaryWorker()
+            locked = false
+            if (openAttempt > 0) {
+                AudioController(app).ensureLocalAudioInitialized()
+                app.captureState.start()
+                app.resumeSummaryWorker()
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
             locked = true
+        } finally {
+            retrying = false
         }
     }
     // A notification, task restore or permission round trip can resume directly in Settings.
@@ -191,14 +220,15 @@ internal fun TacitRoot(
         if (destination == session.destination) SegmentDialog(session, app) { reading.segmentSession = null }
         else if (mac != null) LaunchedEffect(session) { reading.segmentSession = null }
     }
-    val hidden = vault?.segmentFences?.collectAsState()?.value.orEmpty() + vault?.segmentWithdrawals?.collectAsState()?.value.orEmpty()
+    val hidden = vault?.segmentFences?.collectAsState()?.value.orEmpty() +
+        vault?.segmentWithdrawals?.collectAsState()?.value.orEmpty() + listOfNotNull(reading.deletedDetail)
     val open = detail != null || conversation.isNotEmpty() || timelineItem != null || askOriginal != null || search != null
     BackHandler(open) { back() }
     if (openAttempt == 0 && vault == null && !locked && waitingForFirstContent()) return@TacitTheme
     val sharedActions = if (!locked && vault != null)
         sharedEditDialogs(app, mac?.grant, mac?.conflict, timeline.invalidation, timelineDays, ::notify) else null
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { SnackbarHost(snackbar) { NoticeSnackbar(it) } },
         containerColor = tacitColors.paper,
         contentWindowInsets = WindowInsets.safeDrawing,
     ) { padding ->
@@ -243,14 +273,13 @@ internal fun TacitRoot(
                 if (page.kind.depth > current.kind.depth) LaunchedEffect(place) { places.removeState(place) }
                 places.SaveableStateProvider(place) { ActiveScope(active) { Box(Modifier.fillMaxSize().background(tacitColors.paper)) {
                     when {
-                        page.kind == PageKind.LOCKED -> EmptyState(
-                            strings.text(R.string.vault_locked), strings.text(R.string.vault_locked_hint),
-                        ) {
-                            TonalButton(strings.text(R.string.retry), {
+                        page.kind == PageKind.LOCKED -> LockedLibrary(active, retrying) {
+                            // Keep the explanation in place until the library actually opens.
+                            if (!retrying) {
+                                retrying = true
                                 app.recentOperations.record(DiagnosticButton.RETRY)
-                                locked = false
                                 openAttempt++
-                            }, enabled = active)
+                            }
                         }
                         page.kind == PageKind.LOADING || store == null -> ProgressLine(delayed = openAttempt > 0)
                         shownDetail?.id in hidden || shownConversation.orEmpty().any { it.id in hidden } -> {
@@ -261,25 +290,40 @@ internal fun TacitRoot(
                         }
                         page.kind == PageKind.RECORD -> if (shownDetail != null) RecordDetail(
                             shownDetail, store, app, onBack = ::back, notify = ::notify,
-                    onSelect = { reading.detail = it },
-                    onDelete = { record ->
-                        scope.launch {
-                            try {
-                                val deletedCount = withContext(Dispatchers.IO) {
-                                    if (record.source == Sources.AUDIO) AudioController(app).deleteRecordAudio(record.id).get()
-                                    val deleted = setOf(record.id) + store.corrections(record.id).map { it.id }
-                                    store.delete(record.id)
-                                    app.sync.withdrawTimelineRecords(deleted)
-                                    deleted.size
+                            onSelect = { reading.detail = it },
+                            onDelete = { review ->
+                                // A rotation may detach the page while the deletion is committing.
+                                reading.viewModelScope.launch {
+                                    val result = try {
+                                        withContext(Dispatchers.IO) {
+                                            var affected = emptySet<String>()
+                                            val withdraw: (Set<String>) -> Unit = { ids ->
+                                                affected = ids
+                                                reading.viewModelScope.launch { reading.recordDeleted(review.id, ids) }
+                                            }
+                                            val deleted = if (review.source == Sources.AUDIO) {
+                                                AudioController(app).deleteAudioRecord(review, withdraw).get()
+                                            } else store.deleteAndNotify(review, withdraw)?.let { RecordDeletionResult(it) }
+                                            // A failed cache write already clears the projection. The deletion still committed.
+                                            if (affected.isNotEmpty()) runCatching { app.sync.withdrawTimelineRecords(affected) }
+                                            deleted
+                                        }
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (_: Exception) {
+                                        notify(strings.text(R.string.delete_retry))
+                                        return@launch
+                                    }
+                                    notify(strings.text(when {
+                                        result == null -> R.string.delete_record_changed
+                                        result.audioProblem == AudioCleanupProblem.UNKNOWN_RANGE -> R.string.delete_record_audio_incomplete
+                                        result.audioProblem != null -> R.string.delete_record_audio_retry
+                                        result.count > 1 -> R.string.deleted_record_corrections
+                                        else -> R.string.deleted
+                                    }))
                                 }
-                                reading.conversation = reading.conversation.filterNot { it.id == record.id }
-                                if (reading.conversation.isEmpty()) reading.searchTarget = null
-                                reading.detail = null
-                                notify(if (deletedCount > 1) strings.text(R.string.deleted_record_corrections) else strings.text(R.string.deleted))
-                            } catch (_: Exception) { notify(strings.text(R.string.delete_retry)) }
-                        }
-                    },
-                )
+                            },
+                        )
                         page.kind == PageKind.CONVERSATION -> if (shownConversation != null) {
                             val mixed = timelineItem?.remoteRoots?.isNotEmpty() == true || timelineDays.values.any { day ->
                                 day.entries.any { entry ->
@@ -301,11 +345,16 @@ internal fun TacitRoot(
                                 onRemoteCitation = { viewer, evidence ->
                                     askOriginal = AskOriginalSelection(viewer, evidence)
                                 },
-                                timelineDays = timelineDays.takeIf { recorded != null }.orEmpty(),
-                                localRootIds = recorded?.localRootIds.orEmpty(),
+                                timelineDays = timelineDays.takeIf { mac != null },
+                                localRootIds = recorded?.localRootIds,
+                                sourcesFailed = connection?.isFailure == true || loadFailed,
+                                onRetrySources = {
+                                    if (connection?.isFailure == true) connectionRetry++
+                                    if (loadFailed) retryRecordings()
+                                },
                                 onOriginalHit = { askOriginal = it },
-                                onTimelineHit = { key, date ->
-                                    destination?.let { selectedItem = SharedTimelineSelection(key, date, null, it) }
+                                onTimelineHit = { key, date, searchRows ->
+                                    destination?.let { selectedItem = SharedTimelineSelection(key, date, null, it, searchRows) }
                                 },
                             )
                         }
@@ -345,6 +394,68 @@ internal fun TacitRoot(
     }
 }
 
+@Composable
+private fun LockedLibrary(active: Boolean, retrying: Boolean, retry: () -> Unit) {
+    val strings = uiStrings()
+    val pressure by animateFloatAsState(
+        if (retrying && !LocalReduceMotion.current) .96f else 1f, Motion.quick(), label = "retry",
+    )
+    Box(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 28.dp, vertical = 24.dp),
+        contentAlignment = BiasAlignment(0f, -.18f),
+    ) {
+        Column(Modifier.widthIn(max = 352.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(Modifier.size(60.dp).background(tacitColors.accentContainer, CircleShape),
+                contentAlignment = Alignment.Center) {
+                Icon(PhIcons.Lock, null, Modifier.size(28.dp), tint = tacitColors.accent)
+            }
+            Spacer(Modifier.height(20.dp))
+            Text(strings.text(R.string.vault_locked), Modifier.semantics { heading() },
+                style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(10.dp))
+            Text(strings.text(R.string.vault_locked_hint), color = tacitColors.muted,
+                style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Heading),
+                textAlign = TextAlign.Center)
+            Spacer(Modifier.height(24.dp))
+            // Keep the same fill during a short read and while fading to the timeline.
+            Button(
+                onClick = retry, enabled = active && !retrying, shape = MaterialTheme.shapes.small,
+                modifier = Modifier.sizeIn(minWidth = 136.dp, minHeight = 48.dp)
+                    .graphicsLayer { scaleX = pressure; scaleY = pressure },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = tacitColors.accent, contentColor = tacitColors.onAccent,
+                    disabledContainerColor = tacitColors.accent, disabledContentColor = tacitColors.onAccent,
+                ),
+            ) { Text(strings.text(R.string.retry), textAlign = TextAlign.Center) }
+            // Reserve space so a slow retry doesn't move the button underneath the finger.
+            Box(Modifier.width(112.dp).height(20.dp), contentAlignment = Alignment.BottomCenter) {
+                if (retrying) ProgressLine()
+            }
+        }
+    }
+}
+
+@Composable
+private fun NoticeSnackbar(data: SnackbarData) {
+    // The standard multiline snackbar places its first baseline at 30 dp.
+    // Taller text needs natural top padding to keep the first line inside the surface.
+    val style = MaterialTheme.typography.bodyMedium
+    if (data.visuals.actionLabel != null || data.visuals.withDismissAction ||
+        with(LocalDensity.current) { style.lineHeight.toDp() <= 30.dp }) {
+        Snackbar(data)
+        return
+    }
+    Surface(
+        Modifier.padding(12.dp).widthIn(max = 600.dp).fillMaxWidth(),
+        shape = MaterialTheme.shapes.extraSmall,
+        color = MaterialTheme.colorScheme.inverseSurface,
+        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+        shadowElevation = 6.dp,
+    ) {
+        Text(data.visuals.message, Modifier.verticalScroll(rememberScrollState()).padding(16.dp, 12.dp), style = style)
+    }
+}
+
 // Keep the platform starting window until there is something to draw. A slow open
 // releases it at the usual loading threshold. A failed open and retries never wait.
 @Composable
@@ -379,6 +490,7 @@ private data class Page(val kind: PageKind, val id: String? = null, val destinat
 
 private data class SharedTimelineSelection(
     val key: String, val day: LocalDate, val device: String?, val destination: SyncDestination,
+    val searchRows: List<AudioConversationRow>? = null,
 )
 
 private data class ConnectionSummary(
@@ -386,21 +498,17 @@ private data class ConnectionSummary(
 )
 
 @Composable
-private fun rememberConnection(app: TacitApp, vault: Vault?, resumed: Int) =
-    produceState<ConnectionSummary?>(null, vault, resumed) {
+private fun rememberConnection(app: TacitApp, vault: Vault?, resumed: Int, retry: Int) =
+    produceState<Result<ConnectionSummary>?>(null, vault, resumed, retry) {
         if (vault != null) merge(vault.changes, vault.syncChanges).collect {
-            try {
+            value = readLibraryValue {
                 val status = app.sync.status(includeReasons = false)
-                value = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     val connection = vault.syncConnection()
                     val grant = connection.sharedGrant()
                     val conflict = if (grant == null) null else vault.pendingSharedWrites(blocked = true, limit = 1).firstOrNull()
                     ConnectionSummary(status, connection.liveDestination(), grant, conflict)
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                value = null
             }
         }
     }

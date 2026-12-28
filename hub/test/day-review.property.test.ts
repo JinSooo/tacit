@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import fc from "fast-check";
+import { propertyDatabase } from "./property-database.ts";
 import { toLocalIso, type RecordV1 } from "../../packages/record/index.ts";
 import { reviewPlan } from "../src/distill/day-review.ts";
 import { updateGeneral } from "../src/general-settings.ts";
-import { fixture, setup, weChatMessage } from "./helpers.ts";
+import { fixture, weChatMessage } from "./helpers.ts";
 
 // 随机拼一天里的 AI 会话、屏幕、微信、录音和笔记，检查时间线切段的整体性质。全部为虚构内容。
 const base = Date.parse("2026-11-16T10:00:00"), minute = 60_000, hours = 6;
@@ -33,15 +34,16 @@ const record = fc.oneof(
 const records = (max: number) => fc.array(record, { minLength: 1, maxLength: max })
   .map(list => list.map((r, i) => r.source === "codex.session" ? { ...r, source_ref: `${r.source_ref!.split("#")[0]}#${i}` } : r));
 
-function plan(records: RecordV1[]) {
-  const ctx = setup();
-  try {
-    updateGeneral(ctx.db, { language: "zh" });
-    ctx.db.ingest(records);
-    const result = reviewPlan(ctx.db, base, base + hours * 60 * minute);
-    const ingested = new Set((ctx.db.db.prepare("SELECT id FROM records").all() as { id: string }[]).map(r => r.id));
+function plan(sample: ReturnType<typeof propertyDatabase>, records: RecordV1[]) {
+  return sample(hub => {
+    updateGeneral(hub, { language: "zh" });
+    const receipt = hub.ingest(records);
+    expect(receipt.rejected).toEqual([]);
+    expect(receipt.accepted).toBeGreaterThan(0);
+    const result = reviewPlan(hub, base, base + hours * 60 * minute);
+    const ingested = new Set((hub.db.prepare("SELECT id FROM records").all() as { id: string }[]).map(r => r.id));
     return { ...result, ingested };
-  } finally { ctx.cleanup(); }
+  });
 }
 
 const summary = (result: ReturnType<typeof plan>) => ({
@@ -51,8 +53,9 @@ const summary = (result: ReturnType<typeof plan>) => ({
 });
 
 test("每条入库记录要么进了某一段，要么列在省略里；同一活动的段互不重叠，段 id 不重复", () => {
+  const sample = propertyDatabase();
   fc.assert(fc.property(records(25), list => {
-    const result = plan(list);
+    const result = plan(sample, list);
     const shown = new Set(result.segments.flatMap(s => s.records.map(r => r.id)));
     const omitted = new Set(result.omittedRecordIds);
     for (const id of result.ingested) expect(shown.has(id) || omitted.has(id)).toBe(true);
@@ -69,7 +72,8 @@ test("每条入库记录要么进了某一段，要么列在省略里；同一�
 }, 120_000);
 
 test("切段结果与记录的写入顺序无关", () => {
+  const sample = propertyDatabase();
   fc.assert(fc.property(records(20), list => {
-    expect(summary(plan([...list].reverse()))).toEqual(summary(plan(list)));
+    expect(summary(plan(sample, [...list].reverse()))).toEqual(summary(plan(sample, list)));
   }), { numRuns: 40 });
 }, 120_000);

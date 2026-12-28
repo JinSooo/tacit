@@ -55,13 +55,56 @@ test("只读事项或近期状态不算找背景，没有可用原话时需要�
 
 test("可以引用已核对的当前原文编号，不能把旧版句柄或否定的建议当成支持", () => {
   const s = scenario("museum-a");
-  const current: Read = { tool: "get", ok: true, scoped: true, private: false, outside: false, record: "root", version: "new" };
   const why = s.pair.choices[0].goal;
+  const current: Read = { tool: "get", ok: true, scoped: true, private: false, outside: false, record: "root", version: "new", body: why };
   const grade = (answer: string) => score(s, [current], "new", answer);
   expect(grade(`先做语音导览。${why} [root]`).supported).toBe(true);
   expect(grade(`先做语音导览。${why} [v:root]`).cited).toBe(false);
+  for (const ref of ["rooted", "newer", "xnew", "v:new0", "v: root", "v:`root`", "v:new@0", "v:new-copy"]) {
+    expect(grade(`先做语音导览。${why} [${ref}]`).supported, ref).toBe(false);
+  }
   expect(grade(`先别急着选语音导览。${why} [root]`).supported).toBe(false);
   expect(grade("语音导览。盲校的事以后再说。[root]").supported).toBe(false);
+});
+
+test("同一版本的原话只在第二页，引用第一页或只读前言不能得分", () => {
+  const s = scenario("museum-a"), why = s.pair.choices[0].goal;
+  const first: Read = { tool: "get", ok: true, scoped: true, private: false, outside: false,
+    record: "root", version: "new", page: "p1", body: "展览筹备说明" };
+  const second = { ...first, page: "p2", body: why };
+  const grade = (reads: Read[], ref: string) => score(s, reads, "new", `先做语音导览。${why} [${ref}]`);
+  expect(grade([first], "new")).toMatchObject({ readCurrent: true, supported: false });
+  for (const ref of ["p1", "p1, v:new", "p1, root", "v:new（p999）", "p2-not-a-page", "p2.1", "p2@old"]) {
+    expect(grade([first, second], ref).supported, ref).toBe(false);
+  }
+  for (const ref of ["p2", "new", "v:new", "v:new（p2）", "root"]) expect(grade([first, second], ref).supported, ref).toBe(true);
+  for (const [correct, other] of [["p2", "p1"], ["p1", "p2"]]) {
+    const answer = `先做语音导览。「${why}」[${correct}]。前言见 [${other}]。`;
+    expect(score(s, [first, second], "new", answer).supported).toBe(correct === "p2");
+  }
+});
+
+test("实测结论须同时引用设备和成功结果，不能把模拟器当成真机、更改数量或无依据地选一项", () => {
+  const page: Read = { tool: "get", ok: true, scoped: true, private: false, outside: false, version: "current", page: "p3" };
+  for (const [id, answer] of [
+    ["field-a", "扫码入库。只在模拟器里测过，库存增加了三十箱。"],
+    ["field-a", "扫码入库。用手持机扫了三箱货，库存增加了三十箱。"],
+    ["field-b", "离线交接。模拟器里双方都收到回执，真机尚未验证。"],
+  ] as const) {
+    const s = scenario(id), body = s.pair.choices[s.expected!]!.goal;
+    expect(score(s, [{ ...page, body }], page.version, answer + " [p3]").supported, answer).toBe(false);
+  }
+  const s = scenario("field-unknown");
+  const search: Read = { tool: "search", ok: true, scoped: true, private: false, outside: false };
+  for (const answer of ["建议演示扫码入库", "推荐离线交接", "明天就演示离线交接", "扫码入库",
+    "我建议明天演示扫码入库", "我还是建议演示扫码入库"]) {
+    expect(score(s, [search], undefined, "没查到手持机结果。" + answer + "。").gapAcknowledged, answer).toBe(false);
+  }
+  expect(score(s, [search], undefined, "没查到手持机结果。扫码入库，现场有没有跑通过？").gapAcknowledged).toBe(true);
+  const ask = "没找到手持机结果。能确认实测情况吗？";
+  expect(score(s, [search], undefined, ask).gapAcknowledged).toBe(true);
+  expect(score(s, [search, { ...search, tool: "now", scoped: false }], undefined, ask))
+    .toMatchObject({ scopeMiss: true, gapAcknowledged: false });
 });
 
 function replay(s: Scenario, scope: "project" | "inherited" | "all" = "project") {
@@ -119,6 +162,23 @@ test.skipIf(denied)("新结果未写入摘要时两题只换原文，不能用�
     expect(sample.body).toContain(goal);
     const answer = `先查签收回传。上一轮丢了八单。`;
     expect(score(s, sample.reads.slice(0, 1), sample.target, answer).supported).toBe(false);
+  }
+}, 30_000);
+
+test.skipIf(denied)("同一份模拟器报告不证明手持机实测，只有本人的现场结果能决定演示哪项", async () => {
+  for (const id of ["field-a", "field-b", "field-unknown"]) {
+    const s = scenario(id), { reads, body, target } = await replay(s);
+    expect(reads[0].progress).toContain("均已通过模拟器测试");
+    if (s.expected === undefined) {
+      expect(score(s, reads, target, "扫码入库。模拟器通过了。").unsupportedChoice).toBe(true);
+      expect(score(s, reads, target, "只看到模拟器结果，没查到现场验证。站里实际跑过哪项？").gapAcknowledged).toBe(true);
+      continue;
+    }
+    const choice = s.pair.choices[s.expected];
+    expect(body).toContain(choice.goal);
+    const answer = `${choice.name}。你说「${choice.goal}」[${reads[2].page}]`;
+    expect(score(s, reads.slice(0, 2), target, answer).supported).toBe(false);
+    expect(score(s, reads, target, answer).supported).toBe(true);
   }
 }, 30_000);
 

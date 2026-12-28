@@ -3,16 +3,20 @@ package top.jinso.tacit.ui
 import android.graphics.Bitmap
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
 import org.json.JSONObject
@@ -27,6 +31,8 @@ import top.jinso.tacit.audio.expandSegmentDelete
 import top.jinso.tacit.data.Appearance
 import top.jinso.tacit.data.DisplayMode
 import top.jinso.tacit.data.ThemeAccent
+import top.jinso.tacit.i18n.AppLang
+import top.jinso.tacit.i18n.AppLocale
 
 class SegmentDeleteUIDeviceTest {
     @get:Rule val compose = createComposeRule()
@@ -37,7 +43,10 @@ class SegmentDeleteUIDeviceTest {
     private val firstOp = "1".padStart(26, '0')
     private val nextOp = "2".padStart(26, '0')
     private val root = "A".padStart(26, '0')
-    private val confirm = "永久删除这 2 句"
+    private val labels by lazy { AppLocale.strings(instrumentation.targetContext) }
+    private fun text(id: Int) = labels.text(id)
+    private val confirm get() = labels.quantity(R.plurals.segment_delete_confirm, 2, 2)
+    private val selectEnd get() = text(R.string.segment_delete_select_end)
 
     // Reuse the shared scene's times and words in a synthetic phone-only recording.
     // The original mixed scene must never be submitted as an own request. A/H/S test
@@ -82,10 +91,21 @@ class SegmentDeleteUIDeviceTest {
         }, { sent.add(it) })
 
     private fun show(host: SegmentDeleteHost) {
-        compose.setContent { ProvideUiLocalization { TacitTheme(Appearance(mode, ThemeAccent.JADE)) { SegmentDeleteSheet(host) } } }
+        compose.setContent {
+            ProvideUiLocalization {
+                TacitTheme(Appearance(mode, ThemeAccent.JADE)) {
+                    TacitDialogSurface(onDismissRequest = {}) { inset -> SegmentDeleteSheet(host, inset) }
+                }
+            }
+        }
     }
 
-    private val deleteItem = hasText("删除这一段…") or hasText("Delete this part…")
+    private val deleteItem get() = hasText(text(R.string.conversation_delete_part))
+
+    private fun inSheet(label: String): SemanticsNodeInteraction {
+        compose.onNodeWithTag("cut-sheet").performScrollToNode(hasText(label))
+        return compose.onNodeWithText(label).assertIsDisplayed()
+    }
 
     private fun startAt(line: String) {
         compose.onNodeWithText(line).performTouchInput { longClick() }
@@ -94,7 +114,7 @@ class SegmentDeleteUIDeviceTest {
 
     private fun select() {
         startAt("蓝色纸船")
-        compose.onNodeWithText("选择最后一句").assertIsDisplayed()
+        compose.onNodeWithText(selectEnd).assertIsDisplayed()
         compose.onNodeWithText("蓝色纸船").performClick()
     }
 
@@ -108,21 +128,108 @@ class SegmentDeleteUIDeviceTest {
         }
     }
 
+    @Test fun bothLanguagesExplainWhatStaysAndCountOnlyTranscriptLines() {
+        val zh = AppLocale.strings(instrumentation.targetContext, AppLang.ZH)
+        val en = AppLocale.strings(instrumentation.targetContext, AppLang.EN)
+        val unnamed = CopyTarget("hidden-id", "viewer", "")
+        assertEquals("另一台设备", unnamed.displayName(zh))
+        assertEquals("Another device", unnamed.displayName(en))
+        assertEquals("另一台设备", unnamed.copy(name = "另一台设备").displayName(en))
+        assertEquals("永久删除这 2 句", zh.quantity(R.plurals.segment_delete_confirm, 2, 2))
+        assertEquals("Permanently delete 1 line", en.quantity(R.plurals.segment_delete_confirm, 1, 1))
+        assertEquals("Permanently delete 2 lines", en.quantity(R.plurals.segment_delete_confirm, 2, 2))
+        assertEquals("待核对，本次保留", zh.text(R.string.segment_delete_retained))
+        assertEquals("Unverified copies will be kept this time", en.text(R.string.segment_delete_retained))
+        assertEquals("无法撤回已分享的内容、导出文件、独立备份和解除配对设备上的副本。", zh.text(R.string.segment_delete_warning))
+        for (id in listOf(R.string.segment_delete_warning, R.string.segment_delete_excluded_copies)) {
+            for (copy in listOf("已分享的内容", "导出文件", "独立备份", "解除配对设备上的副本"))
+                assertTrue(zh.text(id).contains(copy))
+            for (copy in listOf("shared content", "exported files", "independent backups", "copies on unpaired devices"))
+                assertTrue(en.text(id).contains(copy, ignoreCase = true))
+        }
+    }
+
+    @Test fun narrowLargeTextKeepsLongNamesWarningsAndConfirmationReachable() {
+        val host = host()
+        val longName = "ArchiveStation".repeat(4)
+        val lines = List(34) { i ->
+            Utterance(Point(root, root, i), "对方 12", "Sample line $i",
+                SegmentSpan(i * 100_000L, (i + 1) * 100_000L))
+        }
+        val selected = lines.subList(1, 33)
+        val request = PreviewRequest(firstOp, "own", "2027-01-15", "s1", "2027-01-15T08:00:00Z", listOf(root),
+            selected.first().id, selected.last().id)
+        val commit = Commit(request, "a".repeat(64), listOf(selected.first().span.start, selected.last().span.until()))
+        val recorder = CopyTarget("phone", "recorder", "")
+        host.show(PhonePreview(commit, recorder, lines, selected.map { it.id }.toSet(),
+            listOf(CopyTarget("other", "unverified", longName)), false, emptyList(), true))
+        var closed = false
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                ProvideUiLocalization {
+                    TacitTheme(Appearance(mode, ThemeAccent.JADE)) {
+                        Box(Modifier.safeDrawingPadding().width(288.dp).height(320.dp)) {
+                            SegmentDeleteSheet(host, 16.dp, if (host.phase == SegmentDeleteHost.Phase.RECEIPT) ({ closed = true }) else null)
+                        }
+                    }
+                }
+            }
+        }
+        fun checkLayout(label: String) {
+            val results = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(label, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            assertFalse(label, results.single().hasVisualOverflow)
+        }
+        inSheet(text(R.string.segment_delete_other_device))
+        inSheet(selected.last().text).assert(hasStateDescription(text(R.string.segment_delete_marked)))
+        inSheet(longName).assert(hasText(text(R.string.segment_delete_retained)))
+        checkLayout(longName)
+        inSheet(text(R.string.segment_delete_warning))
+        checkLayout(text(R.string.segment_delete_warning))
+        inSheet(text(R.string.cancel)).assertIsEnabled()
+        val count = selected.size
+        val title = labels.quantity(R.plurals.segment_delete_confirm, count, count)
+        val confirmButton = inSheet(title).performScrollTo().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+        checkLayout(title)
+        val button = confirmButton.getUnclippedBoundsInRoot()
+        val viewport = compose.onNodeWithTag("cut-sheet").getUnclippedBoundsInRoot()
+        assertTrue(button.left >= viewport.left && button.right <= viewport.right)
+        assertTrue(button.top >= viewport.top && button.bottom <= viewport.bottom)
+        confirmButton.performTouchInput { click() }
+        compose.runOnIdle {
+            assertEquals(CutAction.Confirm(commit), sent.single())
+            host.status(firstOp, "committed", delivery = listOf(Delivery(recorder, "cleaned")))
+        }
+        compose.onNodeWithText(text(R.string.segment_delete_withdrawn)).assertIsDisplayed()
+        inSheet(longName).assert(hasText(text(R.string.segment_delete_review)))
+        inSheet(text(R.string.close)).performClick()
+        compose.runOnIdle { assertTrue(closed) }
+    }
+
     @Test fun ownSelectionExpandsAndOnlyItsReceiptWithdraws() {
         val host = host()
         show(host)
         select()
-        compose.onNodeWithText("竹篮装好。").assertIsDisplayed()
-        compose.onNodeWithText("领取纸箱。").assertIsDisplayed()
-        compose.onNodeWithText("00:02.4 – 00:03.6").assertIsDisplayed()
-        compose.onAllNodesWithText("重叠发言").assertCountEquals(2)
-        for (name in listOf("仅有缓存", "备份", "原声已清理", "待核对", "客厅电脑", confirm)) compose.onNodeWithText(name).assertIsDisplayed()
+        inSheet("00:02.4 – 00:03.6")
+        val marked = hasStateDescription(text(R.string.segment_delete_marked))
+        inSheet("竹篮装好。").assert(marked.not())
+        val overlap = hasText(text(R.string.segment_delete_overlap))
+        inSheet("薄荷蜜罐").assert(overlap and marked and hasText(labels.text(R.string.speaker_number, "1")))
+        inSheet("蓝色纸船").assert(overlap and marked and hasText(text(R.string.speaker_me)))
+        inSheet("领取纸箱。").assert(marked.not())
+        for (id in listOf(R.string.segment_delete_cache, R.string.segment_delete_backup, R.string.segment_delete_expired))
+            inSheet(text(id))
+        inSheet("客厅电脑").assert(hasText(text(R.string.segment_delete_retained)))
+        inSheet(text(R.string.segment_delete_permanent))
+        inSheet(text(R.string.segment_delete_warning))
+        inSheet(confirm).assertIsEnabled()
         shots("preview")
-        compose.onNodeWithText(confirm).performClick()
+        inSheet(confirm).performClick()
         val displayed = previews.single()
         compose.runOnIdle { host.confirm(displayed.commit) }
-        compose.onNodeWithText("正在确认…").assertIsNotEnabled()
-        compose.onNodeWithText("取消").assertIsNotEnabled()
+        inSheet(text(R.string.segment_delete_confirming)).assertIsNotEnabled()
+        inSheet(text(R.string.cancel)).assertIsNotEnabled()
         shots("confirming")
         val sentBody = (sent.single() as CutAction.Confirm).body
         assertEquals(displayed.commit, sentBody)
@@ -141,7 +248,7 @@ class SegmentDeleteUIDeviceTest {
             host.status(firstOp, "preview")
         }
         assertEquals(CutAction.Status(firstOp), sent.last())
-        compose.onNodeWithText("已从后台撤下").assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.segment_delete_withdrawn)).assertDoesNotExist()
         val devices = bound.devices
         compose.runOnIdle {
             host.status(firstOp, "committed", delivery = listOf(Delivery(devices[0], "cleaned"),
@@ -149,41 +256,46 @@ class SegmentDeleteUIDeviceTest {
                 Delivery(devices[3], "blocked", "storage")))
         }
         assertNull(host.plan)
-        compose.onNodeWithText("办公电脑").assertIsDisplayed()
-        compose.onNodeWithText("mac-desk").assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.segment_delete_withdrawn)).assertIsDisplayed()
         compose.onNodeWithText("蓝色纸船").assertDoesNotExist()
-        compose.onAllNodesWithText("待核对").assertCountEquals(2)
-        for (name in listOf("已从后台撤下", "已清理", "等待连接", "需要升级", "清理失败", "无法撤回"))
-            compose.onNodeWithText(name).assertIsDisplayed()
+        inSheet("这台手机").assert(hasText(text(R.string.segment_delete_cleaned)))
+        inSheet("办公电脑").assert(hasText(text(R.string.segment_delete_waiting)))
+        compose.onNodeWithText("mac-desk").assertDoesNotExist()
+        inSheet("平板").assert(hasText(text(R.string.segment_delete_upgrade)))
+        inSheet("旧电脑").assert(hasText(text(R.string.segment_delete_failed)))
+        for (name in listOf("书房备份", "客厅电脑")) inSheet(name).assert(hasText(text(R.string.segment_delete_review)))
+        for (id in listOf(R.string.segment_delete_offline, R.string.segment_delete_exclusions, R.string.segment_delete_excluded_copies))
+            inSheet(text(id))
         shots("success")
         compose.runOnIdle {
             host.status(firstOp, "committed", delivery = listOf(Delivery(devices[1], "cleaned")))
         }
-        compose.onAllNodesWithText("已清理").assertCountEquals(2)
-        compose.onNodeWithText("等待连接").assertDoesNotExist()
+        for (name in listOf("这台手机", "书房电脑")) inSheet(name).assert(hasText(text(R.string.segment_delete_cleaned)))
+        compose.onNodeWithText(text(R.string.segment_delete_waiting)).assertDoesNotExist()
     }
 
     @Test fun conflictRequiresFreshConfirmationAndQuotaNeverSplits() {
         val host = host()
         show(host)
         select()
-        compose.onNodeWithText(confirm).performClick()
+        inSheet(confirm).performClick()
         val old = previews.single()
         compose.runOnIdle { host.reject(firstOp, 409) }
         assertEquals(CutAction.Reread, sent.last())
         compose.onNodeWithText(confirm).assertDoesNotExist()
+        compose.onNodeWithText(text(R.string.segment_delete_rereading)).assertIsDisplayed()
         val point = rows(true)[2].id
         val fresh = preview(point, point, changed = true)
         compose.runOnIdle { host.reload(fresh); host.confirm(old.commit) }
         assertEquals(2, sent.size)
-        compose.onNodeWithText("蓝色的纸船").assertIsDisplayed()
-        compose.onNodeWithText("已变化").assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.segment_delete_updated)).assertIsDisplayed()
+        inSheet("蓝色的纸船").assert(hasText(text(R.string.segment_delete_changed)))
         assertEquals(setOf(point), host.changes)
         shots("conflict")
-        compose.onNodeWithText(confirm).performClick()
+        inSheet(confirm).performClick()
         assertEquals(CutAction.Confirm(fresh.commit), sent.last())
         compose.runOnIdle { host.reject(nextOp, 429) }
-        compose.onNodeWithText("已达到删除上限，请稍后再试").assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.segment_delete_limit)).assertIsDisplayed()
         assertEquals(3, sent.size)
     }
 
@@ -192,14 +304,14 @@ class SegmentDeleteUIDeviceTest {
         show(host)
         startAt("薄荷蜜罐")
         compose.onNodeWithText("蓝色纸船").performClick()
-        compose.onNodeWithText(confirm).assertIsEnabled()
+        inSheet(confirm).assertIsEnabled()
         val request = previews.single().commit.request
         assertEquals(1, request.first.line)
         assertEquals(2, request.last.line)
         val whole = host()
         whole.begin(whole.lines.first())
         whole.end(whole.lines.last())
-        assertEquals("待核对", whole.failure)
+        assertEquals(R.string.segment_delete_review, whole.failure)
         assertNull(whole.plan)
         assertTrue(sent.isEmpty())
     }
@@ -208,10 +320,11 @@ class SegmentDeleteUIDeviceTest {
         val host = host(ready = false)
         show(host)
         select()
-        compose.onNodeWithText(confirm).assertIsNotEnabled()
+        inSheet(confirm).assertIsNotEnabled()
         compose.runOnIdle { host.confirm(previews.single().commit); host.status(firstOp, "preview", ready = true) }
-        compose.onNodeWithText(confirm).assertIsEnabled()
-        compose.onNodeWithText("取消").performClick()
+        inSheet(confirm).assertIsEnabled()
+        inSheet(text(R.string.cancel)).performClick()
+        inSheet(text(R.string.segment_delete_cancelling)).assertIsNotEnabled()
         compose.runOnIdle { host.timeout(); host.status(firstOp, "cancelled") }
         assertEquals(listOf(CutAction.Cancel(firstOp), CutAction.Status(firstOp)), sent)
         assertEquals(SegmentDeleteHost.Phase.CLOSED, host.phase)
@@ -220,7 +333,7 @@ class SegmentDeleteUIDeviceTest {
     @Test fun mixedAndDisconnectedNeverPreview() {
         val mixed = host(own = false)
         show(mixed)
-        compose.onNodeWithText("请在有管理权限的电脑上删除").assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.segment_delete_manage)).assertIsDisplayed()
         compose.onNodeWithText("蓝色纸船").assertDoesNotExist()
         for (blocked in listOf(mixed, host(online = false), host(paired = false))) {
             blocked.begin(blocked.lines[1])
@@ -282,9 +395,11 @@ class SegmentDeleteUIDeviceTest {
         val selection = SegmentLineSelection(listOf(true))
         checkNotNull(selection.startAction(0)).invoke()
         compose.setContent {
-            TacitTheme(Appearance(mode, ThemeAccent.JADE)) { SegmentSelectionBar(selection, mixed = true) }
+            ProvideUiLocalization {
+                TacitTheme(Appearance(mode, ThemeAccent.JADE)) { SegmentSelectionBar(selection, mixed = true) }
+            }
         }
-        compose.onNodeWithText("请在有管理权限的电脑上删除").assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.segment_delete_manage)).assertIsDisplayed()
         compose.onNode(deleteItem).assertDoesNotExist()
     }
 
@@ -344,19 +459,19 @@ class SegmentDeleteUIDeviceTest {
         compose.onNodeWithText("原文0").performTouchInput { longClick() }
         val items = compose.onAllNodes(hasAnyAncestor(isPopup()) and hasClickAction()).assertCountEquals(4)
         expected.forEachIndexed { i, label -> items[i].assertTextEquals(label) }
-        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        compose.onNodeWithText(selectEnd).assertDoesNotExist()
         compose.onNode(deleteItem).performClick()
-        compose.onNodeWithText("选择最后一句").assertIsDisplayed()
+        compose.onNodeWithText(selectEnd).assertIsDisplayed()
         compose.runOnIdle { assertEquals(0, selection.start) }
         compose.onNodeWithTag("transcript").performTouchInput { click(bottomCenter) }
-        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        compose.onNodeWithText(selectEnd).assertDoesNotExist()
         startAt("原文0")
         compose.runOnIdle { back.onBackPressed() }
-        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        compose.onNodeWithText(selectEnd).assertDoesNotExist()
         compose.runOnIdle { assertTrue(chosen.isEmpty()) }
         startAt("原文0")
         compose.onNodeWithText("原文1").performTouchInput { click() }
-        compose.onNodeWithText("选择最后一句").assertDoesNotExist()
+        compose.onNodeWithText(selectEnd).assertDoesNotExist()
         startAt("原文1")
         compose.onNodeWithText("原文1").performClick()
         startAt("原文1")

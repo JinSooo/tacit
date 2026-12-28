@@ -58,7 +58,7 @@ export function CloudBackupDialog({ lang, restoring, verifyOnly, close, submit, 
     finally { setBusy(false); }
   }
 
-  return <ConfirmDialog title={title} close={() => { if (!busy) close(); }}>
+  return <ConfirmDialog title={title} close={busy ? undefined : close}>
     <form autoComplete="off" noValidate onSubmit={event => { event.preventDefault(); void save(); }}>
       <Row title={l("服务", "Service")}>
         <select aria-label={l("服务", "Service")} autoFocus value={preset} disabled={busy}

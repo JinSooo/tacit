@@ -1,7 +1,7 @@
 import { VisualPreview } from "../settings/Visual";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon, CaretLeftIcon, NotePencilIcon, XIcon } from "@phosphor-icons/react";
-import { durationText, recordDuration, RecordText } from "../ActivityRecords";
+import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon, CaretLeftIcon, ClockCounterClockwiseIcon, ListMagnifyingGlassIcon, NotePencilIcon, XIcon } from "@phosphor-icons/react";
+import { durationText, recordDuration, recordingDuration, RecordText } from "../ActivityRecords";
 import { CopyButton } from "../ui/CopyButton";
 import { AGENT_SESSION_SOURCES } from "../../../packages/record/agent-tools";
 import { isWeChatSource } from "../../../packages/record/desktop-sources";
@@ -17,7 +17,7 @@ import { ConversationView, isConversation } from "./ConversationDetail";
 import { formatReadingDate } from "../dates";
 import { Loading } from "../ui/States";
 import { formatTime, type Lang } from "../i18n";
-import { chartSource, chatName, isDesktopWindow, recordTitle } from "../day/model";
+import { chartSource, chatName, isDesktopWindow, recordTitle, sessionHeading } from "../day/model";
 import { RecordContext } from "./RecordContext";
 import { RecordCorrectionEditor } from "./RecordCorrectionEditor";
 import { RecordLiveAccess, RecordLiveActions } from "./RecordLiveActions";
@@ -205,20 +205,25 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
     ? formatTime(end, lang) : `${formatReadingDate(endAt, lang)} ${formatTime(end, lang)}`);
   const time = startTime && (endTime && endTime !== formatTime(start, lang) ? `${startTime}–${endTime}` : startTime);
   const duration = record && start ? recordDuration({ ...record, t_start: start, t_end: end }) : 0;
+  const formatLength = record && isConversation(record) ? recordingDuration : durationText;
+  const length = duration >= 1_000 ? formatLength(duration, lang) : "";
   const copyText = detail?.records?.length ? rawCopy(detail) : current?.body ?? record?.title ?? "";
   const chat = record && !error ? data?.chat ?? [] : [];
   const source = record ? chartSource(record.source, lang, extensions) : "";
-  const title = (detail ? detail.title : record && (chat.length ? chatName(record) : recordTitle(record, lang, !isDesktopWindow(record.source)))) || source;
+  const rawTitle = (detail ? detail.title : record && (chat.length ? chatName(record) : recordTitle(record, lang, !isDesktopWindow(record.source)))) || source;
+  const origin = record && current && !current.context?.extra?.body_expired_at ? sessionHeading(record, lang, rawTitle, current.body) : undefined;
+  const title = origin || rawTitle;
   const deletingCorrection = Boolean(record && !selectedChat && id !== record.id);
   const Container = close ? "aside" : "div";
   const heading = record && <div className="inspector-title">
-    <h2>{title}</h2>
+    <h2 dir="auto">{title}</h2>
     <div className="inspector-meta muted mono-numbers"><SourceIcon app={icon} lang={lang} size={20} />
-      {[source === title ? "" : source, time, duration >= 1_000 ? durationText(duration, lang) : ""].filter(Boolean).join(" · ")}
+      {[source === title ? "" : source, time, length]
+        .filter(Boolean).map((part, index) => <span key={index}>{part}</span>)}
     </div>
   </div>;
-  // A conversation has its whole width to itself. Its buttons sit at the end of the heading.
-  const beside = Boolean(detail) && !close;
+  // Only the full reader gets inline tools. A pinned inspector has its own close and expand controls.
+  const beside = Boolean(record && current && !readOnly && !close);
   return <LocatePassage.Provider value={locate}><Container ref={inspector} className="history-inspector">
     {back && <button className="link inspector-back" onClick={back.select}><CaretLeftIcon size={12} aria-hidden />{back.title}</button>}
     {(record || close) && <header className="record-header" data-beside={beside}>
@@ -249,10 +254,10 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
           }}>{deletingCorrection ? t.deleteCorrection : t.deleteMenu}</MenuItem>
         </>} />}
       {threadID && <div className="record-task-links">
-        {openTask && <button className="link" onClick={() => openTask(threadID)}>{t.taskHistory}</button>}
+        {openTask && <button className="link" onClick={() => openTask(threadID)}><ClockCounterClockwiseIcon aria-hidden />{t.taskHistory}</button>}
         {openTaskDetail && <button className="link" onClick={() => openTaskDetail(threadID, {
           record: recordID, project: pendingProject ?? search?.project,
-        })}>{t.evidence}</button>}
+        })}><ListMagnifyingGlassIcon aria-hidden />{t.evidence}</button>}
       </div>}
     </header>}
     {!error && record?.source === "windows.screen" && record.context?.extra?.visual_frame === 1 && <VisualPreview key={record.id} id={record.id} lang={lang} />}

@@ -21,6 +21,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
@@ -35,12 +36,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
@@ -50,6 +55,8 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
@@ -57,6 +64,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.stateDescription
 import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -69,6 +78,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -142,7 +152,8 @@ import java.util.concurrent.CompletableFuture
     val localRoots = recorded?.localRootIds.orEmpty()
     val mixedRoots = remember(timeline, localRoots) { mixedActivityRoots(timeline.values, localRoots) }
     val editHints = app.prefs.editHints
-    val activityActions = localActivityDialogs(app, day, notify) { deleted ->
+    val cleanup by audio.cleanupProblem.collectAsState()
+    val activityActions = localActivityDialogs(app, day, cleanup, notify) { deleted ->
         reading.recorded = reading.recorded?.withoutActivityRecords(deleted)
     }
     val speakers = recorded?.speakers.orEmpty()
@@ -187,13 +198,14 @@ import java.util.concurrent.CompletableFuture
     val playingSpeaker by audio.playingSpeaker.collectAsState()
     val manualTranscriptions by audio.manualTranscriptions.collectAsState()
     val toggleSample = rememberSampleToggle(audio, notify)
-    var sheetMessage by remember { mutableStateOf<String?>(null) }
+    var sheetMessage by remember(day, cleanup) { mutableStateOf<String?>(null) }
     val toggleConversationSample: (AudioConversationRow) -> Unit = { scene ->
         val loading = audio.playConversationSample(scene.conversationId, scene.untranscribedClipIds.toSet())
         scope.launch {
             try { withContext(Dispatchers.IO) { loading.get() } }
             catch (error: CancellationException) { throw error }
             catch (_: Exception) {
+                if (audio.cleanupProblem.value == AudioCleanupProblem.RETRY) return@launch
                 val msg = strings.text(R.string.preview_unavailable)
                 sheetMessage = msg
                 notify(msg)
@@ -202,9 +214,22 @@ import java.util.concurrent.CompletableFuture
     }
     // Each day has its own cards, so a sample playing for the old day would keep going with no stop button in sight.
     var untranscribedDay by rememberSaveable { mutableStateOf<Long?>(null) }
+    var deletionDay by rememberSaveable { mutableStateOf<Long?>(null) }
     val showUntranscribed = untranscribedDay == day.toEpochDay()
+    // A deletion can finish before the reader supplies its updated list. Keep the old
+    // actions disabled until then, and leave recovery accessible even if the read fails.
+    var awaitingDeletionRead by remember(recorded) { mutableStateOf(false) }
+    val needsRetry = recorded?.conversationDeletePending == true || (awaitingDeletionRead && recordingsLoadFailed)
+    val reviewDeletion: (() -> Unit)? = if (needsRetry) {
+        {
+            audio.stopPlayback()
+            untranscribedDay = null
+            sheetMessage = null
+            onOpenSettings(SettingsRoutes.RETENTION)
+        }
+    } else null
     // Null is everything from that day; a row with the user's own words opens just its conversation.
-    var untranscribedIds by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
+    var untranscribedIds by rememberSaveable { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(day) {
         audio.stopSamplePlayback()
         if (untranscribedDay != day.toEpochDay()) untranscribedDay = null
@@ -331,6 +356,13 @@ import java.util.concurrent.CompletableFuture
                 overview, eligible = dayVisible && visibleDevice == null && timeline.isNotEmpty() && !reduceMotion,
                 inViewport = overviewInViewport,
             )
+            // Observe the current day even while the notice is absent. Scrolling back to a pause isn't a new pause.
+            val pauseVisible by remember(listState) {
+                derivedStateOf { !listState.canScrollBackward || listState.layoutInfo.visibleItemsInfo.any { it.key == "notice" } }
+            }
+            val paused = state.recording && (state.message == R.string.recording_speaker_playing ||
+                state.message == R.string.recording_mic_busy)
+            val capsule = recordingCapsule(paused, day == today && dayVisible && pauseVisible)
             val groups = if (visibleDevice == null && day == selectedDate) allGroups else
                 remember(localDays, day, timeline, localRoots, visibleDevice, phone, zone) { localDays.groupsFor(day, timeline, localRoots, visibleDevice, phone, zone) }
             val entries = remember(groups) { groups.flatMap { it.members } }
@@ -341,11 +373,11 @@ import java.util.concurrent.CompletableFuture
         // The list holds on to its first row, so without this the overview would arrive out of sight above a notice.
         item(key = "top") { Spacer(Modifier.height(1.dp)) }
         if (visibleDevice != null) item(key = "device") {
-            SelectedTimelineDevice(visibleDevice, Modifier.itemMotion(this)) { selectedDevice = null }
+            SelectedTimelineDevice(visibleDevice) { selectedDevice = null }
         }
         // Recording problems are about now, so they lead today's page and stay out of the way of past days.
         if (callWarning != null) item(key = "call-warning") {
-            Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
+            Box(Modifier.padding(end = 12.dp, top = 8.dp)) {
                 NoticeRow(callWarning) { (activity as? top.jinso.tacit.MainActivity)?.callTrialOpen = true }
             }
         }
@@ -361,7 +393,7 @@ import java.util.concurrent.CompletableFuture
             expiring = expiring.first,
         )
         if (notice != null) item(key = "notice") {
-            Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
+            Box(Modifier.padding(end = 12.dp, top = 8.dp)) {
                 when (notice) {
                     is RecordingNotice.Expiring -> ExpiringRecordingNotice(
                         notice.recording, state.modelsReady, busy, onOpenSettings,
@@ -397,7 +429,7 @@ import java.util.concurrent.CompletableFuture
                             }
                             route != null -> NoticeRow(notice.text) { onOpenSettings(route) }
                             notice.openNotifications -> NoticeRow(notice.text) { openSystemPage(activity, SystemPage.NOTIFICATIONS, notify) }
-                            else -> NoticeText(notice.text)
+                            else -> NoticeText(notice.text, capsule.takeIf { paused })
                         }
                     }
                     is RecordingNotice.Models -> RecordingModelNotice(
@@ -412,10 +444,22 @@ import java.util.concurrent.CompletableFuture
                 }
             }
         }
-        // 页首只出一行：录音问题优先，没有问题时才提示新版本。
+        // Keep the outstanding deletion on today's page even after a restart. On a
+        // past day the action stays where the untranscribed recordings were.
+        val showCleanup = day == today && (cleanup != null || reviewDeletion != null)
+        val reviewOnPastDay = day != today && day.toEpochDay() == deletionDay && reviewDeletion != null
+        if (showCleanup) item(key = "cleanup") {
+            val inset = Modifier.padding(top = 8.dp, end = 12.dp)
+            if (cleanup != null) {
+                AudioCleanupNotice(strings.text(R.string.activity_delete_previous), activityActions.showCleanup, inset)
+            } else if (reviewDeletion != null) Box(inset) {
+                NoticeRow(strings.text(R.string.finish_audio_delete_title), reviewDeletion)
+            }
+        }
+        // 有录音或删除问题时不提示新版本。
         val available = update.available
-        if (day == today && notice == null && callWarning == null && available != null) item(key = "update") {
-            Box(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) {
+        if (day == today && notice == null && callWarning == null && !showCleanup && available != null) item(key = "update") {
+            Box(Modifier.padding(end = 12.dp, top = 8.dp)) {
                 Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
                     UpdateControls(app, available, update.install, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), home = true)
                 }
@@ -423,24 +467,19 @@ import java.util.concurrent.CompletableFuture
         }
         if (day == today && organizeNow != null) {
             item(key = "organize-now") {
-                OrganizeNowLine(organizeNow, filtered = visibleDevice != null, Modifier.itemMotion(this).padding(end = 12.dp))
+                OrganizeNowLine(organizeNow, filtered = visibleDevice != null, Modifier.padding(end = 12.dp))
             }
         } else if (visibleDevice == null && overview != null) {
             item(key = "overview") {
-                val modifier = when {
-                    overviewWrite != null && overviewWrite.previous == null -> Modifier
-                    reduceMotion -> Modifier.animateItem(fadeInSpec = Motion.quick(), placementSpec = null, fadeOutSpec = Motion.quick())
-                    else -> Modifier.itemMotion(this)
-                }
                 OverviewText(overview, overviewWrite?.takeIf { overviewInViewport && !it.finished },
-                    modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
+                    Modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
             }
         }
         if (presence.all.isNotEmpty()) item(key = "activity-strip") {
             DayActivityStrip(presence, day, zone, Modifier.padding(top = 8.dp, end = 12.dp, bottom = 12.dp))
         }
         if (candidate != null) item(key = "voice-${candidate.id}") {
-                    Column(Modifier.itemMotion(this).padding(top = 12.dp, end = 12.dp)) {
+                    Column(Modifier.padding(top = 12.dp, end = 12.dp)) {
                 VoiceConfirmation(
                             candidate, !busy, playingSpeaker == candidate.id,
                             play = { toggleSample(candidate.id) },
@@ -473,25 +512,38 @@ import java.util.concurrent.CompletableFuture
             }
         }
         val closing = dayEnd(loaded, recordingsLoadFailed, day in availableDays,
-            availableDays.filter { it < day }.maxOrNull(), availableDays.filter { it > day }.minOrNull())
-        if ((!loaded && !recordingsLoadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.itemMotion(this).padding(end = 12.dp, top = 8.dp)) }
-        if (recordingsLoadFailed) item(key = "failed") {
+            availableDays.filter { it < day }.maxOrNull(), availableDays.filter { it > day }.minOrNull(),
+            cleanupVisible = showCleanup || reviewOnPastDay)
+        if ((!loaded && !recordingsLoadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.padding(end = 12.dp, top = 8.dp)) }
+        if (recordingsLoadFailed && !(showCleanup && cleanup != null)) item(key = "failed") {
             ReadRetryRow(
                 strings.text(R.string.recordings_unavailable), {
                     app.recentOperations.record(DiagnosticButton.RETRY)
                     retryRecordings()
                 },
-                Modifier.itemMotion(this).padding(top = 8.dp, end = 12.dp),
+                Modifier.padding(top = 8.dp, end = 12.dp),
             )
         } else if (closing.emptyLine) item(key = "empty") {
-            // A whole empty page gets one serif line, centred a little above the middle of what is left; the way to
+            // Center the empty hint just above the middle of the space that remains. The way to
             // the day before sits right under it, so the two read as one thing.
-            Column(Modifier.itemMotion(this).fillParentMaxWidth().fillParentMaxHeight(0.6f).padding(end = 12.dp),
+            Column(Modifier.fillParentMaxWidth().fillParentMaxHeight(0.6f).padding(end = 12.dp),
                 verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                 val empty = if (availableDays.isEmpty() && day == today)
                     firstRecordingHint(state, voice, notice) else R.string.day_without_records
+                // A frontispiece only before the first conversation. Give small and zoomed screens
+                // the entire space for the recording hint, including in split-screen mode.
+                val room = with(LocalDensity.current) {
+                    LocalWindowInfo.current.containerSize.height.toDp() >= 640.dp && fontScale <= 1.35f
+                }
+                if (empty == R.string.timeline_empty && !state.recording && room) {
+                    val tape = if (tacitColors.paper.luminance() > .5f) R.drawable.first_day else R.drawable.first_night
+                    Image(painterResource(tape), contentDescription = null,
+                        modifier = Modifier.widthIn(max = 304.dp).fillMaxWidth().aspectRatio(3f))
+                    Spacer(Modifier.height(8.dp))
+                }
                 Text(strings.text(empty), style = MaterialTheme.typography.titleLarge,
-                    fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, color = tacitColors.muted,
+                    fontFamily = if (empty == R.string.timeline_empty) FontFamily.Default else FontFamily.Serif,
+                    fontWeight = FontWeight.Normal, color = tacitColors.muted,
                     textAlign = TextAlign.Center)
                 closing.underEmptyLine?.let { target ->
                     Spacer(Modifier.height(12.dp))
@@ -499,7 +551,7 @@ import java.util.concurrent.CompletableFuture
                 }
             }
         }
-        val hasEditableActivity = entries.any { it.editableActivity(localRoots, mixedRoots) != null }
+        val hasEditableActivity = cleanup == null && entries.any { it.editableActivity(localRoots, mixedRoots) != null }
         val lines = timelineLines(groups, reading.openFolds, day, zone)
         // 编辑提示放在第一段普通内容下面，不放在折叠行或专注块下。
         val hintKey = lines.firstOrNull { line ->
@@ -514,7 +566,7 @@ import java.util.concurrent.CompletableFuture
                 }
                 val visible = dayVisible && rowInViewport
                 val member = (line as? TimelineLine.Row)?.member == true
-                Column(Modifier.itemMotion(this).padding(start = if (member) 16.dp else 0.dp)) {
+                Column(Modifier.padding(start = if (member) 16.dp else 0.dp)) {
                     val toggle = {
                         reading.openFolds = if (line.key in reading.openFolds) reading.openFolds - line.key else reading.openFolds + line.key
                     }
@@ -526,7 +578,7 @@ import java.util.concurrent.CompletableFuture
                             entry.row, summary, { records ->
                                 if (records.isNotEmpty()) onConversation(records) else {
                                     sheetMessage = null
-                                    untranscribedIds = arrayListOf(entry.row.conversationId)
+                                    untranscribedIds = listOf(entry.row.conversationId)
                                     untranscribedDay = day.toEpochDay()
                                 }
                             }, Modifier,
@@ -556,10 +608,15 @@ import java.util.concurrent.CompletableFuture
             }
         }
         val untranscribed = untranscribedByDay[day].orEmpty().filterNot { it.conversationId in withOwnWords }
+        if (reviewOnPastDay) item(key = "deletion-$day") {
+            Box(Modifier.padding(top = 8.dp, end = 12.dp)) {
+                NoticeRow(strings.text(R.string.finish_audio_delete_title), reviewDeletion)
+            }
+        }
         if (untranscribed.isNotEmpty()) item(key = "untranscribed-$day") {
-            UntranscribedAction(untranscribed.size, entries.isNotEmpty(), Modifier.itemMotion(this)) {
+            UntranscribedAction(untranscribed.size, entries.isNotEmpty(), Modifier) {
                 sheetMessage = null
-                untranscribedIds = untranscribed.mapTo(ArrayList()) { it.conversationId }
+                untranscribedIds = untranscribed.map { it.conversationId }
                 untranscribedDay = day.toEpochDay()
             }
         }
@@ -573,7 +630,7 @@ import java.util.concurrent.CompletableFuture
         // Reading to the end of a day goes on to the one before, where the thumb already is.
         closing.earlierAtEnd?.let { before ->
             item(key = "read-earlier") {
-                Box(Modifier.itemMotion(this).padding(top = 8.dp).offset(x = (-12).dp)) {
+                Box(Modifier.padding(top = 8.dp).offset(x = (-12).dp)) {
                     TextAction(readDayLabel(before, today), { onDay(before) },
                         color = tacitColors.accent)
                 }
@@ -585,8 +642,9 @@ import java.util.concurrent.CompletableFuture
     }
     val untranscribedForDay = remember(day, untranscribedByDay, untranscribedIds, expiring.deadlines) {
         // A conversation can begin before midnight and hold the user's own words only after it.
-        val shown = untranscribedIds?.let { ids -> untranscribedByDay.values.flatten().filter { it.conversationId in ids } }
-            ?: untranscribedByDay[day].orEmpty()
+        val shown = untranscribedIds?.toHashSet()?.let { ids ->
+            untranscribedByDay.values.asSequence().flatten().filter { it.conversationId in ids }.toList()
+        } ?: untranscribedByDay[day].orEmpty()
         shown.sortedBy { expiring.deadlines[it.conversationId] ?: Long.MAX_VALUE }
     }
     LaunchedEffect(untranscribedForDay, playingSpeaker, showUntranscribed) {
@@ -608,14 +666,22 @@ import java.util.concurrent.CompletableFuture
             expiring = expiring.deadlines,
             voice = voice,
             modelsReady = state.modelsReady,
-            busy = busy,
+            busy = busy || awaitingDeletionRead,
             playingKey = playingSpeaker,
             statuses = manualTranscriptions,
             statusMessage = sheetMessage,
+            cleanup = cleanup,
+            reviewDeletion = reviewDeletion,
+            onShowCleanup = activityActions.showCleanup,
             onTogglePlay = { id ->
-                untranscribedForDay.firstOrNull { it.conversationId == id }?.let(toggleConversationSample)
+                if (audio.playingSpeaker.value == conversationPlaybackKey(id)) {
+                    audio.stopSamplePlayback()
+                } else if (audio.cleanupProblem.value != AudioCleanupProblem.RETRY) {
+                    untranscribedForDay.firstOrNull { it.conversationId == id }?.let(toggleConversationSample)
+                }
             },
             onTranscribe = { scene ->
+                if (audio.cleanupProblem.value == AudioCleanupProblem.RETRY) return@UntranscribedAudioSheet
                 audio.stopPlayback()
                 scope.launch {
                     busy = true
@@ -638,6 +704,7 @@ import java.util.concurrent.CompletableFuture
                 }
             },
             onRetry = { scene ->
+                if (audio.cleanupProblem.value == AudioCleanupProblem.RETRY) return@UntranscribedAudioSheet
                 app.recentOperations.record(DiagnosticButton.RETRY)
                 audio.stopPlayback()
                 scope.launch {
@@ -661,22 +728,35 @@ import java.util.concurrent.CompletableFuture
                 }
             },
             onDelete = { scene ->
+                if (busy || awaitingDeletionRead || audio.cleanupProblem.value != null ||
+                    reading.recorded?.conversationDeletePending == true)
+                    return@UntranscribedAudioSheet
+                deletionDay = day.toEpochDay()
                 audio.stopPlayback()
                 scope.launch {
                     busy = true
                     try {
-                        val result = withContext(Dispatchers.IO) { audio.deleteConversationAudio(scene.conversationId).get() }
+                        val result = withContext(Dispatchers.IO) {
+                            audio.deleteConversationAudio(scene.conversationId, scene.untranscribedClipIds.toSet()).get()
+                        }
                         val msg = when (result) {
                             DeleteConversationAudioResult.DELETED -> strings.text(R.string.deleted)
+                            DeleteConversationAudioResult.CHANGED -> strings.text(R.string.untranscribed_changed)
+                            DeleteConversationAudioResult.CLEANUP_PENDING -> strings.text(R.string.finish_audio_delete_notice)
+                            DeleteConversationAudioResult.PREVIOUS_PENDING -> strings.text(R.string.previous_audio_delete_notice)
                             DeleteConversationAudioResult.ALREADY_TRANSCRIBED -> strings.text(R.string.untranscribed_already_transcribed)
                             DeleteConversationAudioResult.NOT_FOUND -> strings.text(R.string.untranscribed_already_removed)
                         }
-                        sheetMessage = msg
+                        awaitingDeletionRead = result == DeleteConversationAudioResult.CLEANUP_PENDING ||
+                            result == DeleteConversationAudioResult.PREVIOUS_PENDING
+                        sheetMessage = msg.takeUnless { result == DeleteConversationAudioResult.CLEANUP_PENDING }
                         notify(msg)
                     } catch (error: CancellationException) {
                         throw error
                     } catch (_: Exception) {
-                        sheetMessage = strings.text(R.string.delete_retry)
+                        val message = strings.text(R.string.delete_retry)
+                        sheetMessage = message
+                        notify(message)
                     } finally {
                         busy = false
                     }
@@ -716,11 +796,9 @@ internal fun TimelineDayContent(
     day: LocalDate, device: String?,
     content: @Composable AnimatedContentScope.(LocalDate, String?) -> Unit,
 ) {
-    val (shiftIn, shiftOut) = with(LocalDensity.current) { 24.dp.roundToPx() to 16.dp.roundToPx() }
-    val reduceMotion = LocalReduceMotion.current
-    // Keep the outgoing day’s filter while it slides out. Changing only the filter keeps the same list.
+    // Keep the outgoing day's filter during the fade. Only the date moves, never the whole list.
     AnimatedContent(day to device, contentKey = { it.first }, transitionSpec = {
-        dayTransform(later = targetState.first > initialState.first, shiftIn, shiftOut, reduceMotion)
+        fadeOnly()
     }, label = "day") { (date, filter) -> content(date, filter) }
 }
 
@@ -730,20 +808,64 @@ internal fun TimelineDateBar(
     onDevice: (String?) -> Unit, onDate: () -> Unit, onSearch: () -> Unit, onSettings: () -> Unit,
 ) {
     val strings = uiStrings()
-    Row(Modifier.fillMaxWidth().zIndex(1f), verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier.weight(1f).heightIn(min = 48.dp).clip(MaterialTheme.shapes.small)
-                .clickable(role = Role.Button, onClickLabel = strings.text(R.string.select_date), onClick = onDate),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Crossfade(day, animationSpec = Motion.quick(), label = "day-title") { DayTitle(it, today) }
-        }
+    val tools: @Composable () -> Unit = {
         if (devices.size > 1) DeviceFilter(devices, selected, onDevice)
         IconButton(onClick = onSearch) {
             Icon(PhIcons.Search, strings.text(R.string.search), tint = tacitColors.muted)
         }
         IconButton(onClick = onSettings) {
             Icon(PhIcons.Settings, strings.text(R.string.settings), tint = tacitColors.muted)
+        }
+    }
+    val measure = rememberTextMeasurer()
+    val zh = uiFormat().lang == AppLang.ZH
+    val locale = if (zh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
+    val monthDay = remember(strings) { DateTimeFormatter.ofPattern(strings.text(R.string.day_heading), locale) }
+    val withYear = remember(strings) { DateTimeFormatter.ofPattern(strings.text(R.string.day_heading_year), locale) }
+    // Tabular digits. Measure each month once so that changing the day never moves the arrows under a finger.
+    val (monthWidth, yearWidth) = remember(measure, monthDay, withYear) {
+        val months = if (zh) 12..12 else 1..12
+        fun widest(pattern: DateTimeFormatter) = months.maxOf { month ->
+            val text = dayLabel(today.withDayOfMonth(28).withMonth(month).format(pattern), zh)
+            measure.measure(text, dayTitleStyle, softWrap = false).size.width
+        }
+        widest(monthDay) to widest(withYear)
+    }
+    val otherYear = day.year != today.year
+    val full = dayLabel(day.format(if (otherYear) withYear else monthDay), zh)
+    val animate = feedbackEnabled
+    BoxWithConstraints(Modifier.fillMaxWidth().zIndex(1f)) {
+        // Allow for all three tools even on days that have no device filter. Keep the date's own chevron beside it.
+        val room = with(LocalDensity.current) { (maxWidth - 48.dp * 3 - 24.dp).roundToPx() }
+        val stacked = monthWidth > room
+        val compact = yearWidth > room
+        val minHeight = with(LocalDensity.current) {
+            if (compact) dayTitleStyle.lineHeight.toDp() + clockStyle.lineHeight.toDp() else 48.dp
+        }
+        val title: @Composable (Modifier) -> Unit = { slot ->
+            Column(slot.heightIn(min = maxOf(48.dp, minHeight)).clip(MaterialTheme.shapes.small)
+                .clickable(role = Role.Button, onClickLabel = strings.text(R.string.select_date), onClick = onDate)
+                .semantics { heading(); contentDescription = full.text },
+                verticalArrangement = Arrangement.Center) {
+                if (compact && otherYear) Text(day.year.toString(), Modifier.clearAndSetSemantics {},
+                    style = clockStyle, color = tacitColors.muted)
+                Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AnimatedContent(day, Modifier.weight(1f, fill = false).clipToBounds(), contentAlignment = Alignment.CenterStart,
+                        transitionSpec = { dateRoll(targetState > initialState, animate) }, label = "day-title") { date ->
+                        val pattern = if (!compact && date.year != today.year) withYear else monthDay
+                        Text(dayLabel(date.format(pattern), zh), style = dayTitleStyle, color = tacitColors.ink)
+                    }
+                    Icon(PhIcons.Down, null, Modifier.size(20.dp), tint = tacitColors.muted)
+                }
+            }
+        }
+        if (stacked) Column {
+            title(Modifier.fillMaxWidth())
+            Row(Modifier.align(Alignment.End)) { tools() }
+        } else Row(verticalAlignment = Alignment.CenterVertically) {
+            title(Modifier.weight(1f))
+            tools()
         }
     }
 }
@@ -836,6 +958,33 @@ internal fun rememberRecordingStarter(
     }
 }
 
+@Composable
+internal fun AudioCleanupNotice(message: String, onDetails: () -> Unit, modifier: Modifier = Modifier) {
+    val action = uiStrings().text(R.string.activity_delete_details)
+    val style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Heading)
+    val measure = rememberTextMeasurer()
+    val labelWidth = measure.measure(action, MaterialTheme.typography.labelLarge, softWrap = false).size.width
+    val details: @Composable () -> Unit = { TextAction(action, onDetails, color = tacitColors.accent) }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val room = with(LocalDensity.current) {
+            (maxWidth - 8.dp - maxOf(ButtonDefaults.MinWidth, labelWidth.toDp() + 24.dp)).roundToPx()
+        }
+        val announce = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        if (room <= 0 || measure.measure(message, style, maxLines = 2,
+                constraints = Constraints(maxWidth = room)).hasVisualOverflow) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(message, announce.fillMaxWidth(), style = style, color = tacitColors.attention)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { details() }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                Text(message, announce.weight(1f), style = style, color = tacitColors.attention)
+                details()
+            }
+        }
+    }
+}
+
 internal sealed interface RecordingNotice {
     data class Problem(
         val text: String,
@@ -877,13 +1026,14 @@ internal fun recordingNotice(
     microphoneBlocked: Boolean = false,
     expiring: ExpiringRecording? = null,
 ): RecordingNotice? = when {
-    !state.recording && state.stopWarning != null -> RecordingNotice.Problem(
+    !state.recording && !state.starting && state.stopWarning != null -> RecordingNotice.Problem(
         strings.text(state.stopWarning), route = Sources.AUDIO.takeUnless { microphoneGranted }, start = microphoneGranted,
     )
-    !microphoneGranted && (wanted || state.recording) ->
+    !microphoneGranted && (wanted || state.recording || state.starting) ->
         RecordingNotice.Problem(strings.text(R.string.microphone_ungranted), Sources.AUDIO)
     state.message == R.string.recording_storage_paused ->
         RecordingNotice.Problem(strings.text(R.string.recording_storage_paused))
+    state.starting -> RecordingNotice.Problem(strings.text(state.message ?: R.string.recording_notification_starting))
     state.saveGaps.isNotEmpty() && (state.recording || state.message == null) ->
         RecordingNotice.Unsaved(state.saveGaps)
     !microphoneGranted && microphoneKnown -> RecordingNotice.Microphone(microphoneBlocked)
@@ -912,10 +1062,13 @@ internal fun RecordingModelNotice(
     download: () -> Unit, cancel: () -> Unit, onRetry: () -> Unit,
 ) {
     val strings = uiStrings()
-    Surface(color = tacitColors.fill, shape = MaterialTheme.shapes.medium) {
+    Surface(
+        modifier = Modifier.preparationEdge(notice == RecordingNotice.Models.PREPARING && !preparation.cancelling),
+        color = tacitColors.fill, shape = MaterialTheme.shapes.medium,
+    ) {
         val padding = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
         if (notice == RecordingNotice.Models.DOWNLOAD) {
-            Column(padding.fillMaxWidth()) {
+            Column(padding.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(strings.text(R.string.recording_models_missing), color = tacitColors.ink)
                 PrimaryButton(strings.text(R.string.models_download_with_size, strings.speechModelSize()), download, enabled = !preparation.busy)
             }
@@ -970,22 +1123,25 @@ private fun NoticeAction(
         val measure = rememberTextMeasurer()
         val style = MaterialTheme.typography.bodyLarge
         val label = MaterialTheme.typography.labelLarge
+        val hintStyle = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading)
         val copy: @Composable () -> Unit = {
             Text(text, color = tacitColors.ink, style = style.copy(lineBreak = LineBreak.Heading))
-            if (hint != null) Text(hint, style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
-                color = tacitColors.muted)
+            if (hint != null) Text(hint, style = hintStyle, color = tacitColors.muted)
         }
         BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            val labels = measure.measure(text, style, softWrap = false).size.width +
-                measure.measure(action, label, softWrap = false).size.width
             val controls = if (report == null) 60.dp else 120.dp
-            if (labels + with(LocalDensity.current) { controls.roundToPx() } > constraints.maxWidth) {
+            val room = constraints.maxWidth - measure.measure(action, label, softWrap = false).size.width -
+                with(LocalDensity.current) { controls.roundToPx() }
+            val stack = measure.measure(text, style, softWrap = false).size.width > room ||
+                (hint != null && measure.measure(hint, hintStyle, maxLines = 2,
+                    constraints = Constraints(maxWidth = room)).hasVisualOverflow)
+            if (stack) {
                 Column(Modifier.fillMaxWidth()) {
                     copy()
                     FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)) {
                         report?.invoke()
-                        PrimaryButton(action, onClick, enabled, if (report == null) Modifier.fillMaxWidth() else Modifier)
+                        PrimaryButton(action, onClick, if (report == null) Modifier.fillMaxWidth() else Modifier, enabled)
                     }
                 }
             } else {
@@ -993,7 +1149,7 @@ private fun NoticeAction(
                     verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) { copy() }
                     report?.invoke()
-                    PrimaryButton(action, onClick, enabled)
+                    PrimaryButton(action, onClick, enabled = enabled)
                 }
             }
         }
@@ -1002,31 +1158,29 @@ private fun NoticeAction(
 
 /** A passing condition the user can't act on (the phone is playing sound, another app holds the mic). */
 @Composable
-private fun NoticeText(text: String) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp),
+internal fun NoticeText(text: String, pause: State<Float>?) {
+    val colors = tacitColors
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(PhIcons.Problem, null, Modifier.size(16.dp), tint = tacitColors.attention)
-        Text(text, color = tacitColors.muted)
+        if (pause == null) Icon(PhIcons.Problem, null, Modifier.size(16.dp), tint = colors.attention)
+        else Box(Modifier.size(32.dp, 20.dp).drawBehind {
+            val width = size.height + (size.width - size.height) * pause.value
+            drawRoundRect(colors.fill, Offset((size.width - width) / 2, 0f),
+                Size(width, size.height), CornerRadius(size.height / 2))
+        }, contentAlignment = Alignment.Center) {
+            Icon(PhIcons.Pause, null, Modifier.size(14.dp), tint = colors.attention)
+        }
+        Text(text, color = colors.muted)
     }
 }
 
 /** Serif date as the day's anchor. In Chinese the digits carry it and 月/日 step down to the title size, as on the Mac. */
-@Composable
-private fun DayTitle(day: LocalDate, today: LocalDate) {
-    val strings = uiStrings()
-    val zh = uiFormat().lang == AppLang.ZH
-    val locale = if (zh) Locale.SIMPLIFIED_CHINESE else Locale.ENGLISH
-    val pattern = if (day.year != today.year) R.string.day_heading_year else R.string.day_heading
-    val date = day.format(DateTimeFormatter.ofPattern(strings.text(pattern), locale))
+private fun dayLabel(date: String, zh: Boolean): AnnotatedString {
     val unit = 20.sp
-    val text = if (!zh) AnnotatedString(date) else buildAnnotatedString {
+    return if (!zh) AnnotatedString(date) else buildAnnotatedString {
         date.replace(" ", "").forEach { c ->
             if (c.isDigit()) append(c) else withStyle(SpanStyle(fontSize = unit)) { append(c) }
         }
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(text, Modifier.weight(1f, fill = false).semantics { heading() }, style = dayTitleStyle, color = tacitColors.ink)
-        Icon(PhIcons.Down, null, Modifier.size(20.dp), tint = tacitColors.muted)
     }
 }
 
@@ -1103,7 +1257,7 @@ internal fun VoiceConfirmationCard(
                 seconds?.let { Caption(strings.quantity(R.plurals.sample_seconds, it, countLabel(it))) }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PrimaryButton(strings.text(R.string.voice_yes), mark, enabled)
+                PrimaryButton(strings.text(R.string.voice_yes), mark, enabled = enabled)
                 TonalButton(strings.text(R.string.voice_no), ignore, enabled = enabled)
             }
         }
@@ -1235,18 +1389,20 @@ internal fun RecordedConversation(
     }
     val title = summary?.title ?: (description ?: draftExcerpt).ifBlank { format.conversationTitle(scene.private) }
     val text = summary?.let { description ?: it.summary }
-    var menu by remember(target) { mutableStateOf(false) }
+    val blocked = actions.explainBlockedEdit
+    var menu by remember(target, blocked != null) { mutableStateOf(false) }
+    val openMenu: () -> Unit = blocked ?: { menu = true }
     val open = { onConversation(records) }
     val interaction = if (target == null) Modifier.clickable(onClick = open)
         else Modifier.onPreviewKeyEvent { event ->
             if (event.nativeKeyEvent.keyCode != android.view.KeyEvent.KEYCODE_MENU &&
                 !(event.key == Key.F10 && event.isShiftPressed)) return@onPreviewKeyEvent false
-            if (event.type == KeyEventType.KeyUp) menu = true
+            if (event.type == KeyEventType.KeyUp) openMenu()
             true
         }.combinedClickable(
             onClick = open,
-            onLongClickLabel = strings.text(R.string.activity_actions),
-            onLongClick = { menu = true },
+            onLongClickLabel = strings.text(if (blocked == null) R.string.activity_actions else R.string.activity_edit_blocked),
+            onLongClick = openMenu,
         )
     Box {
         val (from, to) = format.readingTimes(Instant.ofEpochMilli(scene.start), Instant.ofEpochMilli(scene.end))
@@ -1267,7 +1423,7 @@ internal fun RecordedConversation(
             }
             scene.callWarning?.let { Caption(strings.text(it.message), color = tacitColors.attention) }
         }
-        if (target != null) TacitMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        if (target != null && blocked == null) TacitMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(strings.text(R.string.activity_rewrite)) }, onClick = {
                 menu = false
                 actions.rewrite(target, description ?: summary?.summary ?: draftExcerpt)
@@ -1286,7 +1442,12 @@ internal fun RecordedConversation(
  */
 internal data class DayEnd(val emptyLine: Boolean, val underEmptyLine: LocalDate?, val earlierAtEnd: LocalDate?)
 
-internal fun dayEnd(loaded: Boolean, loadFailed: Boolean, hasRecords: Boolean, before: LocalDate?, after: LocalDate? = null): DayEnd {
+internal fun dayEnd(
+    loaded: Boolean, loadFailed: Boolean, hasRecords: Boolean, before: LocalDate?, after: LocalDate? = null,
+    cleanupVisible: Boolean = false,
+): DayEnd {
+    // The cleanup notice replaces the empty illustration, never the link to an earlier day.
+    if (cleanupVisible) return DayEnd(false, null, before)
     val empty = loaded && !loadFailed && !hasRecords
     return DayEnd(empty, (before ?: after).takeIf { empty }, before.takeIf { loaded && !loadFailed && hasRecords })
 }

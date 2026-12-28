@@ -22,8 +22,9 @@
     <string name="app_name">Tacit</string>
     <string name="audio_processing_failed">本地音频处理失败，请检查模型和存储空间后重试</string>
     <string name="audio_retention">原始音频保留</string>
+    <string name="audio_retention_short">保留期</string>
     <string name="free_up_space">清理空间</string>
-    <string name="nothing_to_free">现在没有可以清理的</string>
+    <string name="nothing_to_free">暂时没有可清理的内容</string>
     <string name="timeline_cache">时间线缓存</string>
     <string name="timeline_cache_cleanup_hint">下次和电脑同步时会重新下载。</string>
     <string name="precise_model">精细转写模型</string>
@@ -61,8 +62,9 @@
     <string name="connect_scan">扫码连接</string>
     <string name="connecting_mac">正在连接电脑…</string>
     <string name="pair_connected">连上了</string>
-    <string name="connection_hint">在电脑的 Tacit 里打开「设置 › 设备 › 添加设备」，扫那里的二维码。</string>
-    <string name="pairing_transcript_scope">连接后，手机上的转写会发到这台电脑，包括以前的非私密转写。录音留在手机，之前连过的电脑保留已收到的转写。</string>
+    <string name="connection_hint">在电脑上打开 Tacit，点「设置 › 设备 › 添加设备」显示二维码。</string>
+    <string name="pairing_transcript_scope">手机上的转写会同步到这台电脑，包括以前的非私密转写。</string>
+    <string name="pairing_previous_computer">录音留在手机上，之前连接的电脑会保留已收到的转写。</string>
     <string name="connection_test_passed">连接正常。</string>
     <string name="connection_unavailable">无法读取连接状态，请检查本机记录库</string>
     <string name="conversation_jump_to_source">跳到要点引用的原话</string>
@@ -88,11 +90,29 @@
     <string name="delete_irreversible">删除后无法恢复。</string>
     <string name="delete_local_audio">删除本机全部原始音频</string>
     <string name="delete_local_audio_message">本机原始音频和声音记录将永久删除，尚未转写的录音会丢失，已保存的转写文字会保留。</string>
+    <string name="finish_audio_clear_title">上次清空未完成</string>
+    <string name="recording_cleanup_remaining">还有录音文件待清理，重新打开此页会重试。</string>
+    <string name="finish_audio_clear_hint">新录音和新声纹会保留。</string>
+    <string name="retry_audio_clear">重试清空</string>
+    <string name="finish_audio_clear_done">上次的清空操作已完成</string>
+    <string name="finish_audio_delete_title">上次删除尚未完成</string>
+    <string name="finish_audio_delete_hint">只清理上次选中的录音，其他录音会保留。</string>
+    <string name="finish_audio_delete_done">上次删除已完成</string>
+    <string name="finish_audio_delete_notice">删除未完成，请到「原始音频保留」重试。</string>
+    <string name="previous_audio_delete_notice">这段未删除。请先到「原始音频保留」完成上次删除。</string>
+    <string name="timeline_audio_cleanup_wait">已删记录可能还留有原声，请到今天的时间线重试清理。</string>
+    <string name="delete_local_audio_incomplete">删除未完成。部分原始音频可能已删除，转写文字仍保留。</string>
     <string name="delete_local_audio_title">删除本机全部原始音频？</string>
     <string name="delete_old_connection">删除旧连接</string>
     <string name="delete_old_connection_message">会删除这台电脑的连接记录，本机录音会保留。</string>
     <string name="delete_old_connection_title">删除旧连接？</string>
     <string name="delete_record_title">删除这条记录？</string>
+    <string name="delete_record_changed">删除范围有变化，请核对后再确认。</string>
+    <string name="delete_record_audio">将永久删除这部手机上的转写文字和对应原声。无法确定范围的录音会保留。</string>
+    <string name="delete_record_audio_incomplete">文字已删除。无法确定录音范围，部分原声可能仍在手机上。</string>
+    <string name="delete_record_audio_retry">文字已删除。原声尚未清理完，稍后会自动重试。</string>
+    <string name="delete_record_correction">将永久删除这条修正，保留原始记录和原声。</string>
+    <string name="delete_record_connected">同步时会请求当前电脑删除对应文字。旧片段请在原电脑上核对。</string>
     <string name="shared_actions">更多操作</string>
     <string name="shared_correct">纠错</string>
     <string name="shared_mark">标重点</string>
@@ -134,9 +154,25 @@
     <string name="activity_delete">删除这段…</string>
     <string name="activity_delete_title">删除这段？</string>
     <string name="activity_delete_changed">这段有变化，请查看后再确认。</string>
-    <string name="activity_delete_message">将永久删除%1$s和%2$s。</string>
-    <string name="activity_delete_text_message">将永久删除%1$s。</string>
-    <string name="activity_delete_audio_pending">录音还没清理完</string>
+    <string name="activity_delete_message">将永久删除这部手机上的 %1$s和 %2$s。</string>
+    <string name="activity_delete_text_message">将永久删除这部手机上的 %1$s。</string>
+    <string name="activity_delete_range_warning">将永久删除 %1$s，并尝试清除录音。部分原声可能留在本机。</string>
+    <string name="activity_delete_partial_warning">将永久删除 %1$s，并尝试清除已找到的 %2$s。部分原声可能留在本机。</string>
+    <string name="activity_edit_blocked">暂时无法改写或删除</string>
+    <string name="activity_edit_wait">上次的录音还没删完。这条记录未改动。</string>
+    <string name="activity_edit_range_unknown">这条记录未改动。上次删除时，无法确定要清理哪段录音。</string>
+    <string name="activity_edit_range_forever">原声可能一直留在本机。设置里的“原始音频保留”已选“不自动清除”。</string>
+    <string name="activity_edit_retry_failed">上次清理仍未完成</string>
+    <string name="audio_cleanup_wait">上次录音清理未完成，可在今天的时间线重试。</string>
+    <string name="activity_delete_previous">已删记录可能还留有原声</string>
+    <string name="activity_delete_details">查看原因</string>
+    <string name="activity_delete_audio_pending">文字已删除，录音未删完</string>
+    <string name="activity_delete_still_pending">重试后仍未删完</string>
+    <string name="activity_delete_audio_wait">部分原声可能还在这部手机上，稍后会自动重试。</string>
+    <string name="activity_delete_range_unknown">无法确定要删除的录音范围，部分原声可能还在这部手机上。</string>
+    <string name="activity_delete_range_forever">录音设为“不自动清除”。无法确定要删哪一段，部分原声可能一直留在本机。</string>
+    <string name="activity_delete_audio_done">已清理关联录音</string>
+    <string name="activity_delete_retry_audio">重试清理</string>
     <string name="activity_no_longer_available">这段有变化，请重新选择。</string>
     <plurals name="activity_audio_count">
         <item quantity="other">%1$s 段录音</item>
@@ -147,7 +183,7 @@
     <string name="delete_retry">删除未完成，请重试</string>
     <string name="delete_untranscribed_message">这段本机原始音频将永久删除。</string>
     <string name="delete_untranscribed_own_words">这段本机原始音频和上面转出的话都将永久删除。</string>
-    <string name="delete_untranscribed_title">删除这段原始音频？</string>
+    <string name="delete_untranscribed_title">删除 %1$s 的录音？</string>
     <string name="deleted">已删除</string>
     <string name="deleted_record_corrections">已删除记录和关联修正</string>
     <string name="disconnect">断开连接</string>
@@ -236,12 +272,12 @@
     <string name="models_import_folder">导入模型文件夹</string>
     <string name="models_missing_size">未安装，%1$s</string>
     <string name="models_in_progress">准备中</string>
-    <string name="models_not_ready">缺少语音模型</string>
+    <string name="models_not_ready">下载或导入语音模型</string>
     <string name="models_preparing">模型正在准备，请稍后重试</string>
     <string name="models_replace_folder">更换模型文件夹</string>
     <string name="month_heading">yyyy 年 M 月</string>
     <string name="my_voice">我的声音</string>
-    <string name="my_voice_hint">只需确认你的声音，其他说话人会自动标为对方。</string>
+    <string name="my_voice_hint">确认你的声音后，其他人会自动标为「对方」。</string>
     <string name="next_day">后一天</string>
     <string name="next_month">下个月</string>
     <string name="not_connected">未连接</string>
@@ -271,9 +307,9 @@
     <string name="record_no_content">这一段没有可显示的完整内容。</string>
     <string name="recording">录音</string>
     <string name="recording_disabled">录音已关闭</string>
-    <string name="recording_enabled">录音已开启</string>
     <string name="recording_interrupted">录音中断，请检查麦克风和存储空间后重试</string>
     <string name="recording_mic_busy">麦克风正由其他应用使用，等待系统恢复</string>
+    <string name="recording_waiting_for_microphone">麦克风正被占用，空闲后将开始录音。</string>
     <string name="recording_mic_revoked">麦克风权限已撤销</string>
     <string name="recording_models_missing">语音模型未准备，录音暂时不能转写</string>
     <string name="recording_notification_body">录音在这部手机上加密保存</string>
@@ -289,7 +325,7 @@
     <string name="recording_resume_body">点一下接着录</string>
     <string name="recording_notifications_off">录音通知未开启</string>
     <string name="recording_off">录音没有开启</string>
-    <string name="recording_restart_hint">手机重启或录音被系统停止后，需要打开 Tacit 才能继续录音。</string>
+    <string name="recording_restart_hint">手机重启或系统中断录音后，需打开 Tacit 继续录音。</string>
     <string name="recording_save_failed">录音未能保存，请检查存储空间后重试</string>
     <string name="recording_speaker_playing">手机正在外放声音，暂不录音</string>
     <string name="recording_start_failed">暂时无法开启录音，请稍后重试</string>
@@ -321,12 +357,12 @@
     <string name="audio_format_space">空间不足。请腾出空间后重试，暂勿回退。</string>
     <string name="audio_format_ready">已还原。新录音继续使用旧格式。</string>
     <string name="audio_format_resume">恢复无损压缩</string>
-    <string name="retention_hint">转写文字在原始音频清除后仍会保留。</string>
+    <string name="retention_hint">清除原始音频后仍保留转写文字。</string>
     <string name="retention_range">请输入 1 至 %1$d 天</string>
     <string name="retention_shorten_confirm">保存并删除</string>
-    <string name="retention_shorten_title">缩短原始音频保留期？</string>
+    <string name="retention_shorten_title">将原始音频保留期改为 %1$s？</string>
     <plurals name="retention_shorten_message">
-        <item quantity="other">保存后会删除 %1$s 段原始音频，其中尚未转写的会丢失，已保存的转写文字会保留。</item>
+        <item quantity="other">将立即删除 %1$s 段录音。未转写的内容会丢失，已保存的转写文字会保留。</item>
     </plurals>
     <string name="retention_updated">已更新保留期</string>
     <string name="retired_shortcut">Tacit 手机端只录音，不再补写</string>
@@ -417,7 +453,7 @@
     <string name="cloud_transcription_server">服务商暂时出错，请稍后再试。</string>
     <string name="cloud_transcription_response">服务商没有返回转写结果，请检查服务地址和模型。</string>
     <string name="cloud_transcription_network">没连上服务商，请检查网络后再试。</string>
-    <string name="speech_models_hint">语音模型用于识别人声，也能在本机转文字。</string>
+    <string name="speech_models_hint">语音模型能识别人声，也能在手机上直接转写。</string>
     <string name="speech_transcription">语音转写</string>
     <string name="status_unknown">暂时无法检查</string>
     <string name="stop">停止</string>
@@ -446,7 +482,7 @@
     <string name="test_connection">测试连接</string>
     <string name="test_failed">测试连接失败，请重试。</string>
     <string name="testing_connection">正在测试…</string>
-    <string name="timeline_empty">说过的话，会按天写在这里。</string>
+    <string name="timeline_empty">记得一句话，就能搜回那段录音。</string>
     <string name="first_recording_unknown">先自然地说一段话，等首页请你试听时确认自己的声音。</string>
     <string name="first_recording_known">你说的话会先出现在这里。说满 20 秒，整场对话会自动转写。</string>
     <string name="untranscribed_presence">自动转写需要在这场对话里认出你说了至少 20 秒。</string>
@@ -474,8 +510,14 @@
     <string name="undo">撤销</string>
     <string name="undo_failed">暂时无法撤销，请稍后重试</string>
     <string name="untranscribed_already_removed">这段录音已不存在</string>
+    <string name="untranscribed_changed">录音有变化，本次未删除</string>
+    <string name="delete_changed_duration">时长从 %1$s变为 %2$s。</string>
+    <string name="delete_changed_check">请先核对更新后的录音。</string>
+    <string name="delete_changed_back">返回查看</string>
     <string name="untranscribed_already_transcribed">这段录音已转成文字，请在时间线中删除记录</string>
     <string name="untranscribed_audio_title">未转写录音</string>
+    <string name="untranscribed_cleanup_blocked">已删记录的原声待清理，暂时无法试听、转写或删除录音。</string>
+    <string name="untranscribed_cleanup_delete_blocked">已删记录的原声待清理，暂时无法删除录音。</string>
     <string name="untranscribed_expired">音频已过保留期</string>
     <string name="untranscribed_no_speech">未识别到可读的转写文字</string>
     <string name="untranscribed_queued">等待转写…</string>
@@ -486,7 +528,7 @@
     <string name="untranscribed_waiting_models">等待准备语音模型</string>
     <string name="upload_rejected">未能接收</string>
     <string name="vault_locked">记录库暂时无法打开</string>
-    <string name="vault_locked_hint">密钥或数据库不可用，原文件已保留，请勿卸载应用或清除数据。</string>
+    <string name="vault_locked_hint">为保留本机记录，\n请勿卸载或清除应用数据。</string>
     <string name="view_correction">查看这条修正</string>
     <string name="view_original">查看原文</string>
     <string name="view_original_record">查看原记录</string>
@@ -531,7 +573,7 @@
         <item quantity="other">共 %1$s 处</item>
     </plurals>
     <plurals name="delete_record_corrections_message">
-        <item quantity="other">这条记录和它的 %1$s 条修正会一并删除，无法恢复。</item>
+        <item quantity="other">还会一并删除 %1$s 条关联修正。</item>
     </plurals>
     <plurals name="duration_days">
         <item quantity="other">%1$s 天</item>
@@ -579,6 +621,7 @@
     <string name="summary_address_components">请去掉服务地址里的账号密码、查询参数或 # 后的内容。</string>
     <string name="recording_background_limited">系统省电限制可能中断录音，请检查后台运行设置。</string>
     <string name="summary_off">未开启</string>
+    <string name="summary_settings_unavailable">无法读取手机对话总结设置</string>
     <string name="software_update">软件更新</string>
     <string name="current_version">当前版本 %1$s</string>
     <string name="appearance">外观</string>
@@ -592,7 +635,7 @@
     <string name="relay_computer_hint">管理员在电脑的 Tacit 中设置信箱。无法直连时，信箱会暂存加密记录，等电脑上线后投递。</string>
     <string name="delete_recent_recordings">删除最近录音</string>
     <string name="delete_recent_recordings_message">从 %1$s 到现在的录音和文字会永久删除。</string>
-    <string name="delete_recent_recordings_connected">从 %1$s 到现在的录音和文字会永久删除，连接的电脑同步后也会删除。</string>
+    <string name="delete_recent_recordings_connected">永久删除从 %1$s 至今的录音和文字。同步时会请求当前电脑删除对应文字。旧片段请在原电脑上核对。</string>
     <string name="last_duration">最近 %1$s</string>
     <string name="deleting">正在删除…</string>
     <string name="delete_permanently">永久删除</string>
@@ -602,7 +645,7 @@
     <string name="exclude_from_summaries_message">这段的原文和读取权限会保留。以后的对话总结不再用它，用过它的总结会撤下。</string>
     <string name="exclude_from_summaries_failed">没能撤下，请重试</string>
     <string name="excluded_from_summaries">已撤下，不参与总结</string>
-    <string name="recording_consent">开始录音前，请先告诉对方。</string>
+    <string name="recording_consent">录音前，请征得在场人员同意。</string>
     <string name="summary_provider">提供商</string>
     <string name="summary_custom_provider">OpenAI 兼容接口</string>
     <string name="summary_workspace_id">业务空间 ID</string>
@@ -652,7 +695,7 @@
     <string name="conversation_delete_part">删除这一段…</string>
     <string name="conversation_line_corrected">已修正</string>
     <string name="conversation_line_before">改前原句</string>
-    <string name="conversation_edit_hint">长按对方的话可起名，改字请先看转写原文。</string>
+    <string name="conversation_edit_hint">长按可给对方起名，在「转写原文」里改字。</string>
     <string name="conversation_line_current">新的版本</string>
     <string name="conversation_line_syncing">等待同步这句的新版本…</string>
     <string name="conversation_line_gone_copied">这句已经不在了，你输入的文字已复制</string>
@@ -716,8 +759,8 @@
     <string name="phone_archive">导出与导入</string>
     <string name="phone_archive_export">导出…</string>
     <string name="phone_archive_import">导入…</string>
-    <string name="phone_archive_private">包含私密内容</string>
-    <string name="phone_archive_note">这部手机导出的文字记录未加密，请放在安全的位置。</string>
+    <string name="phone_archive_private">导出时包含私密内容</string>
+    <string name="phone_archive_note">导出的文字记录未加密，请妥善保管。</string>
     <string name="phone_archive_exporting">正在导出…</string>
     <string name="phone_archive_importing">正在导入…</string>
     <string name="phone_archive_exported">已保存导出文件</string>
@@ -732,10 +775,10 @@
     <string name="share_conversation">分享对话</string>
     <string name="share_preview">分享预览</string>
     <string name="conversation_jump_time">按时间跳转</string>
-    <string name="share_summary_only">只分享摘要</string>
-    <string name="share_first_only">只分享第一段</string>
-    <string name="share_readable_all">改为分享整场对话</string>
-    <string name="conversation_open_raw_hint">改字请先看转写原文。</string>
+    <string name="share_summary_only">仅摘要</string>
+    <string name="share_first_only">仅第一段</string>
+    <string name="share_readable_all">整场对话</string>
+    <string name="conversation_open_raw_hint">在「转写原文」里改字。</string>
     <string name="conversation_raw_edit_hint">长按一句可改字。</string>
     <string name="pair_attempt">尝试连接</string>
     <string name="summary_save_enable">保存并开启</string>
@@ -757,7 +800,9 @@
     <string name="cloud_backup">云备份</string>
     <string name="cloud_where">备份到自己的云存储</string>
     <string name="cloud_from">从云端恢复</string>
-    <string name="cloud_note">手机可直接备份到自己的 S3 或 WebDAV，电脑关机也能用。清理手机或停止备份会保留云端文件。删除记录并同步到云端后，之前的备份将无法恢复。</string>
+    <string name="cloud_note">支持 S3 和 WebDAV，电脑关机也能备份。</string>
+    <string name="cloud_stop_scope">清理手机空间或停止备份，云端文件仍会保留。</string>
+    <string name="cloud_deletion_scope">删除记录并同步到云端后，将无法恢复更早的备份。</string>
     <string name="cloud_location">存储位置</string>
     <string name="cloud_limited">请求过于频繁，请稍后再试。</string>
     <string name="cloud_unsupported">存储服务不支持此操作或缺少核对版本所需的信息，已停止操作。</string>
@@ -768,9 +813,11 @@
     <string name="cloud_resumed">已清理剩余文件</string>
     <string name="cloud_estimate">估算备份用量</string>
     <string name="cloud_estimating">正在计算备份大小…</string>
-    <string name="cloud_used">这部手机的 %1$d 份有效备份约占 %2$s。</string>
+    <plurals name="cloud_used">
+        <item quantity="other">这部手机的 %1$s 份有效备份约占 %2$s。</item>
+    </plurals>
     <string name="cloud_added">下次备份预计新增 %1$s，上传 %2$s。</string>
-    <string name="cloud_reference">免费存储参考值为 %1$s，实际余量和费用请查看服务商账户。</string>
+    <string name="cloud_reference">免费额度参考值为 %1$s，余量和费用以服务商账户为准。</string>
     <string name="cloud_month">免费版每月上传参考值为 %1$s，不代表存储容量。</string>
     <string name="cloud_uploaded">本月这部手机已记录的备份上传量约为 %1$s。</string>
     <string name="cloud_month_warning">预计接近或超过月上传额度，请先查看账户余量。</string>
@@ -782,12 +829,18 @@
     <string name="cloud_preview">预览清理</string>
     <string name="cloud_checking">正在核验备份…</string>
     <string name="cloud_nothing">没有需要清理的旧备份。</string>
-    <string name="cloud_confirm">删除这部手机的 %1$d 份旧备份？</string>
-    <string name="cloud_freed">保留最近 %1$d 份，预计可回收 %2$s，服务商保留的历史版本或回收站仍可能占用空间。</string>
+    <plurals name="cloud_confirm">
+        <item quantity="other">删除这部手机的 %1$s 份旧云备份？</item>
+    </plurals>
+    <plurals name="cloud_freed">
+        <item quantity="other">保留最近 %2$s 份，预计可回收 %1$s。服务商保留的历史版本或回收站仍可能占用空间。</item>
+    </plurals>
     <string name="cloud_risk">仅存于这些旧备份的录音和私密文字会丢失，删除后无法撤销。</string>
     <string name="cloud_delete">删除旧备份</string>
     <string name="cloud_cleaning">正在清理旧备份，请留在此页…</string>
-    <string name="cloud_cleaned">已清理 %1$d 份旧备份</string>
+    <plurals name="cloud_cleaned">
+        <item quantity="other">已清理 %1$s 份旧备份</item>
+    </plurals>
     <string name="cloud_jianguoyun">坚果云</string>
     <string name="cloud_custom_s3">自定义 S3</string>
     <string name="cloud_custom_dav">自定义 WebDAV</string>
@@ -801,6 +854,7 @@
     <string name="cloud_username">用户名</string>
     <string name="cloud_password">应用密码</string>
     <string name="cloud_account_note">请使用已有的存储桶或文件夹。手机每天联网时自动备份，可能消耗流量并产生存储费用。</string>
+    <string name="cloud_daily_scope">本机文字和录音会加密上传，包括私密记录。声纹只留在手机上。</string>
     <string name="cloud_contents">点「%1$s」会加密上传手机上的文字和录音，包括私密记录和私密对话的录音。成功后每天按此范围备份。声纹只留在手机上。</string>
     <string name="cloud_key">手机恢复密钥</string>
     <string name="cloud_key_note">换手机时需要这把密钥，电脑密钥不能替代。请单独存进密码管理器。</string>
@@ -809,13 +863,16 @@
     <string name="cloud_enable">开启并备份</string>
     <string name="cloud_now">立即备份</string>
     <string name="cloud_automatic">每天联网时自动备份</string>
+    <string name="cloud_paused">备份已暂停</string>
     <string name="cloud_no_restore_point">当前没有可恢复的备份。请在这部手机上重新备份。</string>
-    <string name="cloud_last">上次备份于 %1$s，包含 %2$d 段录音。</string>
+    <string name="cloud_last">上次备份于 %1$s · %2$s</string>
     <string name="cloud_stop">停止云备份</string>
     <string name="cloud_stop_body">停止后，这部手机会移除连接信息和恢复密钥，云端备份仍会保留。请先确认已另存密钥，否则换机时无法恢复。</string>
     <string name="cloud_points">查看备份</string>
     <string name="cloud_choose">选择备份</string>
-    <string name="cloud_point">%1$s · %2$d 个录音片段</string>
+    <plurals name="cloud_point">
+        <item quantity="other">%1$s · %2$s 个录音片段</item>
+    </plurals>
     <string name="cloud_text">恢复文字</string>
     <string name="cloud_audio_save">另存录音…</string>
     <string name="cloud_restore_note">只补回缺少的文字，跳过本机删过的记录。允许同步的内容会发给已配对的电脑。录音可另存为未加密的 ZIP 文件，内含 WAV 音频。</string>
@@ -826,6 +883,13 @@
     <string name="cloud_success">备份已加密保存</string>
     <string name="cloud_audio_saved">录音已另存</string>
     <string name="cloud_empty">还没有可恢复的备份。请先在原手机完成一次备份。</string>
+    <string name="cloud_interrupted">上次备份中断，手机没能确认这份备份是否完整。其他设备可能仍能从云端恢复它。</string>
+    <string name="cloud_withdraw">撤回未完成的备份</string>
+    <string name="cloud_withdraw_title">撤回这份备份？</string>
+    <string name="cloud_withdraw_body">列表中将不再显示这个恢复点。本机记录、其他设备已恢复的记录和云端加密文件都会保留。</string>
+    <string name="cloud_withdraw_confirm">撤回</string>
+    <string name="cloud_withdrawing">正在撤回恢复点…</string>
+    <string name="cloud_withdrawn">已撤回未完成的备份</string>
     <string name="cloud_address">请检查 HTTPS 地址、存储桶或文件夹。</string>
     <string name="cloud_access">请检查存储账号、密钥和读写权限。</string>
     <string name="cloud_full">存储空间或上传额度不足，请检查云存储账户。</string>
@@ -834,6 +898,11 @@
     <string name="cloud_invalid">密钥不匹配或备份已损坏，请核对密钥或选择其他备份。</string>
     <string name="cloud_changed">备份期间记录有变化。请在原手机重新备份后再试。</string>
     <string name="cloud_busy">另一个备份或恢复正在进行，请稍后再试。</string>
+    <string name="cloud_audio_cleanup">还有录音未删完。在今天的时间线重试清理，或与发起删除的电脑重新同步。</string>
+    <string name="cloud_audio_cleanup_review">无法确认首次收到清理请求的时间。为防误删，手机保留了这段录音。请核对后手动移除，或等录音到期再备份。</string>
+    <string name="cloud_audio_cleanup_review_kept">无法确认首次收到清理请求的时间，手机保留了这段录音。你已选择不自动清除。请先核对，手动移除后可继续备份。</string>
+    <string name="cloud_audio_cleanup_backup">上次备份因录音清理中断，现在可以重新备份。</string>
+    <string name="cloud_audio_cleanup_estimate">上次估算因录音清理中断，现在可以重新估算。</string>
     <string name="cloud_local">操作未完成，请检查手机可用空间后再试。</string>
     <string name="cloud_output">未能保存压缩包，请检查所选位置。</string>
 </resources>

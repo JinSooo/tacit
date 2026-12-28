@@ -1,5 +1,6 @@
 import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 import { FrontPage } from "../ui/Toolbar";
+import { canAnimate } from "../ui/motion";
 import { inViewport, useFinishInkWhenHidden } from "./SegmentRow";
 
 const words = new Intl.Segmenter(undefined, { granularity: "word" });
@@ -18,7 +19,7 @@ export function InkOverview({ day, text, loaded, unfiltered, stale }: Snapshot &
     previous.current = { day, text, loaded, unfiltered };
     if (front && unfiltered && old.day === day && text && old.text !== text && old.loaded && old.unfiltered &&
         loaded && anchor.current && inViewport(anchor.current)) {
-      setWriting({ text, previous: old.text, reduced: window.matchMedia("(prefers-reduced-motion: reduce)").matches });
+      setWriting({ text, previous: old.text, reduced: !canAnimate() });
     } else {
       finish();
     }

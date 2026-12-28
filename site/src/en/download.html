@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Download Tacit</title>
-  <meta name="description" content="Install Tacit on an Apple silicon Mac or an Android phone. The app is free and open source.">
-  <meta name="theme-color" content="#faf7f0" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#1b1a19" media="(prefers-color-scheme: dark)">
+  <meta name="description" content="Get Tacit for Mac, Android or Windows. Check system requirements and find help with installation and updates.">
+  <meta name="theme-color" content="#fafafa" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0b0b0d" media="(prefers-color-scheme: dark)">
   <meta property="og:title" content="Download Tacit">
-  <meta property="og:description" content="Install Tacit on an Apple silicon Mac or an Android phone. The app is free and open source.">
+  <meta property="og:description" content="Get Tacit for Mac, Android or Windows. Check system requirements and find help with installation and updates.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://tacit.jinso.top/en/download/">
   <meta property="og:locale" content="en_US">
@@ -34,17 +34,24 @@
   <main id="top" class="download-page">
     <header class="wrap download-header" id="download-hero">
       <h1 class="display" id="download-page-title">Download Tacit</h1>
-      <p class="lead">Free and open source. No account needed. Use an Android phone or a Mac with Apple silicon on its own.</p>
-      <p class="caption">iPhone, iPad and Intel Macs aren’t supported.</p>
-      <canvas class="wave" aria-hidden="true"></canvas>
+      <p class="lead">Free and open source. Use it on your phone or computer without an account.</p>
+      <p class="caption">The iPhone app isn’t public yet. iPad and Intel Macs aren’t supported.</p>
+      <a class="link more-platforms" href="#other-downloads">Windows and self-hosting <span aria-hidden="true">↓</span></a>
+      <div class="download-art" aria-hidden="true">
+        <canvas class="wave"></canvas>
+        <picture>
+          <source media="not all" data-dark-screenshot srcset="assets/mark-dark.svg">
+          <img src="assets/mark.svg" alt="" width="160" height="160">
+        </picture>
+      </div>
     </header>
 
     <section class="wrap download-platforms" id="download-platforms" aria-label="Download for Mac or Android">
       <article class="download-card" id="download-mac">
-        <h2 class="heading">Mac</h2>
+        <h2 class="heading"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>Mac</h2>
         <p class="caption num">Apple silicon · macOS 14 or later</p>
         <div class="download-actions">
-          <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#apple"/></svg>Download Tacit-{{MAC_VERSION}}.dmg</a>
+          <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>Download Tacit-{{MAC_VERSION}}.dmg</a>
           {{MAC_MIRROR_LINK}}
         </div>
         <p class="prose">Open the DMG, drag Tacit into Applications, then open the app and choose <strong>Start recording</strong>.</p>
@@ -57,14 +64,14 @@
       </article>
 
       <article class="download-card" id="download-android">
-        <h2 class="heading">Android</h2>
+        <h2 class="heading"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>Android</h2>
         <p class="caption num">arm64 · Android 9 or later</p>
         <div class="download-actions">
-          <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#smartphone"/></svg>Download Tacit-{{ANDROID_VERSION}}.apk</a>
+          <a class="btn btn-primary" data-platform-target="android" href="{{ANDROID_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>Download Tacit-{{ANDROID_VERSION}}.apk</a>
           {{ANDROID_MIRROR_LINK}}
         </div>
         <p class="prose">Open the APK and allow your browser or file manager to install apps if prompted.</p>
-        <p class="prose">Start recording and download the speech models (about 280 MB). Once they’re ready and you’ve spoken for about 45 seconds in total, follow the prompt to confirm your voice.</p>
+        <p class="prose">Start recording. On the home screen, tap Download next to the speech models (about 280 MB). Once they’re ready, speak for about 45 seconds in total, then follow the prompt to confirm your voice.</p>
         <p class="prose">Once your first transcript is ready, tap Search on the home screen. Enter a few words you remember and open a result to read the original conversation.</p>
         <ul class="download-links" role="list">
           <li><a class="link" href="../docs/android-and-sync/#use-android-on-its-own">Record and transcribe on Android</a></li>
@@ -78,11 +85,11 @@
       <h2 class="heading" id="other-downloads-title">Other versions</h2>
       <div class="download-platforms">
         <article class="download-card" id="download-windows">
-          <h3 class="title">Windows</h3>
+          <h3 class="title"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>Windows</h3>
           <p class="caption num">Windows 10 or 11 (x64) · WebView2</p>
-          <p class="prose">Before upgrading, back up your data and keys. Save recordings separately. This update removes screen text older than 48 hours, including text in existing records.</p>
+          <p class="prose upgrade-note">Before upgrading, back up your data and keys. Save recordings separately. This update removes screen text older than 48 hours, including text in existing records.</p>
           <div class="download-actions">
-            <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>Download Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
+            <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>Download Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
             {{WINDOWS_MIRROR_LINK}}
           </div>
           <p class="prose" id="download-windows-open">If SmartScreen blocks the installer, verify that it came from the Tacit release, then choose More info › Run anyway.</p>
@@ -93,7 +100,7 @@
         </article>
 
         <article class="download-card" id="download-server">
-          <h3 class="title">Self-hosted server</h3>
+          <h3 class="title"><svg aria-hidden="true"><use href="assets/sources.svg#server"/></svg>Self-hosted server</h3>
           <p class="caption num">Docker · linux/amd64 or linux/arm64 · v{{HUB_VERSION}}</p>
           <p class="prose">Run the background service on your own server if you want it available when your Mac is off.</p>
           <a class="link" href="../docs/server-deployment/">Server deployment guide</a>

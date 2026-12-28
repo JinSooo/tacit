@@ -8,10 +8,11 @@ import { QrCode } from "../QrCode";
 import { noteDiagnosticButton } from "../report/actions";
 import type { DeviceInvitation, RelaySettings } from "../settingsTypes";
 import { CopyButton } from "../ui/CopyButton";
+import { EnsoMark, InkSpecks } from "../ui/EnsoMark";
 import { settingsWords } from "../words";
 import { LinkRow, Message } from "./controls";
 import { FirewallLine, keepsDevicesOut, type FirewallState } from "./Firewall";
-import { deviceActionMessage } from "./remoteWords";
+import { deviceActionMessage } from "../deviceErrors";
 
 const invitations = {
   phone: { role: "view", platforms: ["android"], lasts: 600_000 },
@@ -107,7 +108,10 @@ export function AddDevice({ lang, local, relay, changed, close }: {
   const asksForAdmin = confirming && !invitation && !blocked;
   return <ConfirmDialog title={asksForAdmin ? l("授予管理权限？", "Grant management access?") : l("添加设备", "Add device")} close={() => void cancel()}>
     <div className="add-device">
-      {connected ? <p role="status">{l(`已连接 ${connected}`, `Connected to ${connected}`)}</p>
+      {connected ? <p className="pair-result" role="status">
+        <span aria-hidden><EnsoMark size={36} duration={.72} delay={.26} join /><InkSpecks /></span>
+        {l(`已连接 ${connected}`, `Connected to ${connected}`)}
+      </p>
         : invitation ? <ActiveInvitation {...{ lang, invitation, relay, busy }} again={() => void invite(invitation.kind)} />
         : blocked ? <FirewallLine lang={lang} state={blocked.state} allow={async () => {
           await api.allowDevicePort();

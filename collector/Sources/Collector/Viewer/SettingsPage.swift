@@ -159,8 +159,30 @@ struct DirectConnectionNotice: View {
 }
 
 /// 设置里点进下一级的一行：左边名字，右边当前值和箭头；要处理的问题写在名字下面。
+struct SettingsGlyph: View {
+  let name: String
+  var body: some View {
+    PhIcon(name, size: 19).foregroundStyle(Palette.readingBody)
+      .frame(width: 24, height: 24).accessibilityHidden(true)
+  }
+}
+
+struct SettingsExplanation: View {
+  let title: String
+  let text: String
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title).fontWeight(.medium).foregroundStyle(Palette.ink)
+      Text(text).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted).lineSpacing(2)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .accessibilityElement(children: .combine)
+  }
+}
+
 struct SettingsLinkRow: View {
   let title: String
+  var icon: String? = nil
   var value: String? = nil
   var warning = false
   var message: String? = nil
@@ -168,23 +190,39 @@ struct SettingsLinkRow: View {
   var chevron = true
   let action: () -> Void
 
+  private func valueLabel(_ value: String) -> some View {
+    Text(value).foregroundStyle(warning ? Palette.attention : Palette.muted)
+  }
+
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 8) {
+      HStack(spacing: 12) {
+        if let icon { SettingsGlyph(name: icon) }
         VStack(alignment: .leading, spacing: 4) {
-          Text(title).foregroundStyle(Palette.ink)
-          if let message {
-            Text(message).font(.system(size: TextSize.caption)).foregroundStyle(Palette.attention)
-              .fixedSize(horizontal: false, vertical: true)
-          } else if let subtitle {
-            Text(subtitle).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
-              .fixedSize(horizontal: false, vertical: true)
+          if let value, !value.isEmpty {
+            ViewThatFits(in: .horizontal) {
+              HStack(spacing: 16) {
+                Text(title).fixedSize()
+                Spacer(minLength: 0)
+                valueLabel(value).fixedSize()
+              }
+              VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                valueLabel(value).font(.system(size: TextSize.caption))
+              }
+            }
+          } else {
+            Text(title)
+          }
+          if let explanation = message ?? subtitle {
+            Text(explanation).font(.system(size: TextSize.caption)).lineSpacing(2)
+              .foregroundStyle(message == nil ? Palette.muted : Palette.attention)
           }
         }
-        Spacer(minLength: 12)
-        if let value, !value.isEmpty {
-          Text(value).foregroundStyle(warning ? Palette.attention : Palette.muted).lineLimit(1)
-        }
+        .foregroundStyle(Palette.ink)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
         if chevron { PhIcon("caret-right", size: 14).foregroundStyle(Palette.muted) }
       }
       .contentShape(Rectangle())
@@ -212,7 +250,7 @@ struct SettingsDisclosureStyle: DisclosureGroupStyle {
       }
       .buttonStyle(.plain)
       .accessibilityValue(configuration.isExpanded ? L10n.Settings.expanded : L10n.Settings.collapsed)
-      if configuration.isExpanded { configuration.content }
+      if configuration.isExpanded { configuration.content.transition(.unfold) }
     }
   }
 }
@@ -238,21 +276,24 @@ struct SettingsForm<Content: View>: View {
 struct SettingsRow<Label: View, Content: View>: View {
   let label: Label
   let content: Content
+  var icon: String? = nil
   var alignment: VerticalAlignment = .center
   /// 右侧内容带一行小字说明时用 .firstTextBaseline，让标签对齐输入框而不是整块的中线。
-  init(_ title: String, alignment: VerticalAlignment = .center, @ViewBuilder content: () -> Content) where Label == SwiftUI.Text {
-    label = Text(title); self.content = content(); self.alignment = alignment
+  init(_ title: String, icon: String? = nil, alignment: VerticalAlignment = .center, @ViewBuilder content: () -> Content) where Label == SwiftUI.Text {
+    label = Text(title); self.content = content(); self.alignment = alignment; self.icon = icon
   }
-  init(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
-    self.label = label(); self.content = content()
+  init(icon: String? = nil, @ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
+    self.label = label(); self.content = content(); self.icon = icon
   }
   init(_ title: String, value: String) where Label == SwiftUI.Text, Content == SwiftUI.Text {
     label = Text(title); content = Text(value).foregroundColor(Palette.muted)
   }
   var body: some View {
-    HStack(alignment: alignment, spacing: 16) {
+    HStack(alignment: alignment, spacing: 12) {
+      if let icon { SettingsGlyph(name: icon) }
       VStack(alignment: .leading, spacing: 4) { label }.foregroundStyle(Palette.ink)
-      Spacer(minLength: 12)
+        .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 0)
       // 行尾的按钮都是普通操作：墨色字、浅灰底，不染强调色（docs/ui.md 第 2 节）。
       content.buttonStyle(.neutral)
     }.accessibilityElement(children: .contain)
@@ -264,7 +305,9 @@ struct Note: View {
   let text: String
   init(_ text: String) { self.text = text }
   var body: some View {
-    Text(text).foregroundStyle(Palette.muted).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+    Text(text).foregroundStyle(Palette.muted).multilineTextAlignment(.leading)
+      .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+      .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
@@ -291,12 +334,12 @@ struct GeneralSettingsView: View {
       if let app = store.controls as? AppDelegate {
         Section {
           if !store.isRemoteBackend { AutoBackupSummaryRow(config: app.config) }
-          SettingsLinkRow(title: L10n.Settings.spaceCleanup) { store.path.append(.settings(.spaceCleanup)) }
+          SettingsLinkRow(title: L10n.Settings.spaceCleanup, icon: "tray") { store.path.append(.settings(.spaceCleanup)) }
         }
       }
       Section {
         LoginStartupRows()
-        SettingsRow {
+        SettingsRow(icon: "globe") {
           Picker(L10n.Settings.displayLanguage, selection: $language.preference) {
             ForEach(LanguagePreference.allCases, id: \.self) { preference in
               Text(L10n.Settings.languageOption(preference)).tag(preference)
@@ -332,7 +375,7 @@ private struct LoginStartupRows: View {
   private var startup: LoginStartup? { store.loginStartup }
   var body: some View {
     Group {
-      SettingsRow {
+      SettingsRow(icon: "app-window") {
         Toggle(L10n.Settings.startAtLogin, isOn: Binding(get: { enabled }, set: { value in
           busy = true; error = nil
           Task {
@@ -538,7 +581,7 @@ struct PrivacySettingsView: View {
     SettingsForm {
       Section(L10n.text(zh: "记录范围", en: "Recording scope")) {
         if store.controls is AppDelegate {
-          SettingsLinkRow(title: L10n.text(zh: "排除应用与网站", en: "Exclude apps and websites"),
+          SettingsLinkRow(title: L10n.text(zh: "排除应用与网站", en: "Exclude apps and websites"), icon: "eye-slash",
                           value: L10n.text(zh: "仅屏幕和网页", en: "Screen and web only")) {
             store.path.append(.settings(.screenSources))
           }
@@ -546,8 +589,8 @@ struct PrivacySettingsView: View {
         AudioRetentionLinkRow()
       }
       Section(L10n.text(zh: "访问与保护", en: "Access and protection")) {
-        SettingsLinkRow(title: L10n.Settings.whatAIHasRead) { store.path.append(.settings(.audit)) }
-        SettingsLinkRow(title: L10n.Settings.passwordsAndPrivateContent, subtitle: L10n.Settings.privateSearchNote) {
+        SettingsLinkRow(title: L10n.Settings.whatAIHasRead, icon: "list-bullets") { store.path.append(.settings(.audit)) }
+        SettingsLinkRow(title: L10n.Settings.passwordsAndPrivateContent, icon: "lock", subtitle: L10n.Settings.privateSearchNote) {
           store.path.append(.settings(.privacyRules))
         }
       }
@@ -577,9 +620,9 @@ struct PrivacyRulesView: View {
   var body: some View {
     SettingsForm {
       Section {
-        SettingsRow(L10n.Settings.passwordsAndKeys, value: L10n.Settings.redactionRule)
-        SettingsRow(L10n.Settings.privateContent, value: L10n.Settings.privateDefaultRule)
-        SettingsRow(L10n.Settings.deletedRecords, value: L10n.Settings.deletionRule)
+        SettingsExplanation(title: L10n.Settings.passwordsAndKeys, text: L10n.Settings.redactionRule)
+        SettingsExplanation(title: L10n.Settings.privateContent, text: L10n.Settings.privateDefaultRule)
+        SettingsExplanation(title: L10n.Settings.deletedRecords, text: L10n.Settings.deletionRule)
       } footer: {
         Note(L10n.Settings.privateSearchNote + L10n.text(
           zh: "。你仍能在管理设备上搜索和查看原文。", en: ". You can still search and view the originals on an admin device."
@@ -599,17 +642,17 @@ struct AdvancedSettingsView: View {
     let remote = store.isRemoteBackend
     SettingsForm {
       Section(L10n.Settings.data) {
-        SettingsLinkRow(title: L10n.Settings.fullBackupAndVerification) { store.path.append(.settings(.fullBackup)) }
+        SettingsLinkRow(title: L10n.Settings.fullBackupAndVerification, icon: "database") { store.path.append(.settings(.fullBackup)) }
         if !remote, let app = store.controls as? AppDelegate {
           UserExportSettingsRow(config: app.config)
         }
-        SettingsRow(L10n.Settings.dataFolder(onThisMac: remote)) {
+        SettingsRow(L10n.Settings.dataFolder(onThisMac: remote), icon: "folder") {
           Button(L10n.Settings.showInFinder) { NSWorkspace.shared.activateFileViewerSelecting([Config.load().dataDir]) }
         }
       }
       Section(L10n.text(zh: "服务与诊断", en: "Services and diagnostics")) {
-        SettingsLinkRow(title: L10n.Settings.backgroundService) { store.path.append(.settings(.backend)) }
-        SettingsLinkRow(title: L10n.Settings.runLog) { store.path.append(.runtime) }
+        SettingsLinkRow(title: L10n.Settings.backgroundService, icon: "cpu") { store.path.append(.settings(.backend)) }
+        SettingsLinkRow(title: L10n.Settings.runLog, icon: "terminal-window") { store.path.append(.runtime) }
         DiagnosticSettingsRow()
       }
     }

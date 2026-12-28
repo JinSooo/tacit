@@ -44,9 +44,9 @@ export function replyRuns(text: string): ReplyRun[] {
 }
 
 /** What an AI wrote, with its emphasis, code and links, in the same size as everything else that is read. */
-export function ReplyText({ text }: { text: string }) {
+export function ReplyText({ text, renderText }: { text: string; renderText?: (value: string) => ReactNode }) {
   return replyRuns(text).map((run, index) => {
-    let output: ReactNode = run.text;
+    let output: ReactNode = renderText?.(run.text) ?? run.text;
     if (run.style.includes("code")) output = <code>{output}</code>;
     if (run.style.includes("bold")) output = <strong>{output}</strong>;
     if (run.style.includes("italic")) output = <em>{output}</em>;

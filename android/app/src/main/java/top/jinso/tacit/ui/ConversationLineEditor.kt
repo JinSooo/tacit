@@ -83,7 +83,7 @@ internal fun ConversationOriginalLine(
                 .pointerInput(Unit) { detectTapGestures(onLongPress = { openMenu() }) }
                 .semantics { onLongClick(menuLabel) { menu = true; true } }
             Row(hold.fillMaxWidth(), verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TranscriptWords(text, Modifier.weight(1f), matches)
+                TranscriptWords(transcriptWithClocks(text), Modifier.weight(1f), matches)
                 if (rejected && onEdit != null) {
                     Caption(strings.text(R.string.conversation_line_conflict_action), Modifier.clickable(enabled = active, onClick = onEdit))
                 } else if (before != null || speakerBefore != null) {

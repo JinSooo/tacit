@@ -24,11 +24,11 @@ private struct WeChatReadingSection: View {
 
   var body: some View {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    VStack(alignment: .leading, spacing: 16) {
+    LazyVStack(alignment: .leading, spacing: 20) {
       WeChatRows(entries: entries, query: needle, showsDay: day == nil)
       if failed {
         SwiftUI.Text(words("无法读取微信记录。", "Couldn’t read WeChat history."))
-          .font(.footnote).foregroundStyle(Paper.muted)
+          .font(Paper.body).foregroundStyle(Paper.warning)
       }
     }
     .task(id: LoadKey(day: day, query: needle, ready: phone.ready, generation: generation, revision: phone.book.revision)) {
@@ -59,6 +59,7 @@ private struct WeChatReadingSection: View {
 
 // Callers already holding rows can share empty-state and chronology decisions with other sources.
 struct WeChatRows: View {
+  @Environment(\.dynamicTypeSize) private var typeSize
   let entries: [WeChatEntry]
   let query: String
   let showsDay: Bool
@@ -67,25 +68,29 @@ struct WeChatRows: View {
     ForEach(entries) { entry in
       NavigationLink {
         ScrollView {
-          VStack(alignment: .leading, spacing: 10) {
-            SwiftUI.Text(entry.start.formatted(date: .abbreviated, time: .shortened))
-              .font(.footnote).foregroundStyle(Paper.muted)
-            MatchedText(value: sender(entry), query: query)
+          VStack(alignment: .leading, spacing: 12) {
+            byline(entry, dated: true)
             MatchedText(value: entry.body, query: query).textSelection(.enabled)
           }
           .frame(maxWidth: .infinity, alignment: .leading).padding(20)
         }.page(entry.chat)
       } label: {
-        VStack(alignment: .leading, spacing: 5) {
-          SwiftUI.Text(showsDay ? entry.start.formatted(date: .abbreviated, time: .shortened) : entry.start.clock)
-            .font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
-          MatchedText(value: entry.chat + " · " + sender(entry), query: query).lineLimit(2)
+        VStack(alignment: .leading, spacing: 8) {
+          byline(entry, dated: showsDay)
+          MatchedText.label(entry.chat, query: query).font(.headline).foregroundStyle(Paper.ink)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
           if query.isEmpty { MatchedText(value: entry.body, query: query).lineLimit(4) }
           else { SearchExcerpt(value: entry.body, query: query) }
         }
         .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
         .contentShape(Rectangle())
       }.buttonStyle(.plain)
+    }
+  }
+
+  private func byline(_ entry: WeChatEntry, dated: Bool) -> some View {
+    TimelineByline(start: entry.start, end: nil, showsDate: dated) {
+      MatchedText.label(sender(entry), query: query)
     }
   }
 

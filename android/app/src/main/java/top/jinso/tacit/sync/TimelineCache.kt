@@ -369,11 +369,11 @@ internal class TimelineCache(
             val disk = originals ?: return
             // A foreground read can finish while the prefetch is paging through the same batch.
             val writable = if (prefetched) ids - disk.present(snapshot.owner, ids) else ids
+            if (writable.isEmpty()) return
             val referenced = referencedOriginals(writable)
             val shared = disk.shared(snapshot.owner, writable)
             val eligible = records.filter { it.cacheable &&
                 (it.id in shared || (it.id in referenced && it.retentionTime() >= window)) }
-            if (writable.isEmpty()) return
             val replaced = !prefetched && disk.present(snapshot.owner, writable).isNotEmpty()
             disk.replace(snapshot.owner, writable, eligible.map(TimelineOriginal::forCache))
             if (prefetched) unstoredPrefetchReplies.addAll(writable - eligible.map { it.id }.toSet())
@@ -506,8 +506,23 @@ internal class TimelineCache(
         }
     }
 
-    private fun referencedOriginals(ids: Set<String>): Set<String> = if (ids.isEmpty()) emptySet() else
-        days.values.flatMapTo(mutableSetOf()) { day -> day.originalIds.filter { it in ids } }
+    private fun referencedOriginals(ids: Set<String>): Set<String> {
+        if (ids.isEmpty()) return emptySet()
+        if (ids.size == 1) {
+            val id = ids.single()
+            return if (days.values.any { id in it.originalIds }) ids else emptySet()
+        }
+        // Detail and prefetch batches are small. Skip unrelated days by probing their existing
+        // sets, but keep the original timeline order when several requested records match.
+        val found = linkedSetOf<String>()
+        for (day in days.values) {
+            val roots = day.originalIds
+            if (ids.size < roots.size && ids.none(roots::contains)) continue
+            roots.filterTo(found) { it in ids }
+            if (found.size == ids.size) break
+        }
+        return found
+    }
 
     private fun discardOriginals(): ReclaimedSpace {
         unstoredPrefetchReplies.clear()
