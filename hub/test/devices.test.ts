@@ -2350,15 +2350,17 @@ test("the desktop replay fixture follows a real correction, duplicate notice and
     const before = await pull(0, 0);
     expect(before.desktop_history).toEqual(replay.initial.desktop_history);
     expect(hub.db.ingest([edit]).accepted).toBe(1);
+    // Queue the withdrawal now and deliver it after the pull. Creating it
+    // after the HTTP response can include a newer, unrelated day refresh.
+    const late = notice(before.cursor);
     const page = await pull(before.cursor, before.desktop_history.through);
     expect(page.desktop_history).toEqual(replay.corrected.desktop_history);
-    // Unrelated day/now updates may move the absolute cursor. What matters is that
-    // the urgent notice arrives for the same coverage as the corrected page.
-    expect(page.changes.filter(c => c.kind === "record_gone").map(c => c.id))
-      .toEqual(replay.corrected.changes.map(c => c.id));
-    const late = notice(before.cursor);
+    const withdrawals = page.changes.filter(c => c.kind === "record_gone");
+    expect(withdrawals.map(c => c.id)).toEqual(replay.corrected.changes.map(c => c.id));
     expect(replay.late.items).toEqual(late.items);
-    expect(late.to_seq).toBe(page.cursor);
+    expect(replay.late.to_seq).toBe(replay.corrected.cursor);
+    expect(late.to_seq).toBeGreaterThanOrEqual(Math.max(...withdrawals.map(c => c.seq)));
+    expect(late.to_seq).toBeLessThanOrEqual(page.cursor);
     expect((await pull(page.cursor, page.desktop_history.through)).desktop_history).toEqual(replay.after.desktop_history);
     // A lost acknowledgement can cause a later notice to mix old and new IDs.
     const other = fixture({ ...desktop.original, id: replay.next.changes[0].id, body: "领取指示牌", capture: { method: "manual" } });
