@@ -24,14 +24,24 @@ OUT="$REPO/dist"; DMG="$OUT/Tacit-$VERSION.dmg"
 mkdir -p "$OUT"; rm -f "$DMG" "$DMG.sha256" "$DMG.sparkle"
 STAGE="$(mktemp -d)"; MNT="$(mktemp -d)"
 trap 'hdiutil detach -quiet "$MNT" 2>/dev/null || true; rm -rf "$STAGE" "$MNT"' EXIT
+# 私有工作区可能用 077 创建文件。只调整分发副本，不跟随框架的符号链接。
+ditto collector/build/Tacit.app "$STAGE/Tacit.app"
+find -P "$STAGE/Tacit.app" \( -type f -o -type d \) -exec chmod a+rX,go-w {} +
 # 小窗口里左 Tacit、右“应用程序”、中间箭头，打开就知道该往哪拖（2026-11-25 虚拟机实测：原来是一扇大空白窗口）。
-swift scripts/dmg-background.swift "$STAGE" >/dev/null
-uvx --from dmgbuild==2.0.0 dmgbuild -s scripts/dmg-settings.py -D app=collector/build/Tacit.app \
-  -D background="$STAGE/background.png" "Tacit $VERSION" "$DMG" >/dev/null
+(
+  umask 022
+  swift scripts/dmg-background.swift "$STAGE" >/dev/null
+  uvx --from dmgbuild==2.0.0 dmgbuild -s scripts/dmg-settings.py -D app="$STAGE/Tacit.app" \
+    -D background="$STAGE/background.png" "Tacit $VERSION" "$DMG" >/dev/null
+)
 
 # 从安装包里取出的应用必须签名完整、自带的运行时能跑。
 hdiutil attach -quiet -nobrowse -readonly -mountpoint "$MNT" "$DMG"
 codesign --verify --deep --strict "$MNT/Tacit.app"
+# 安装到共享的“应用程序”后，其他用户也应能读取资源、运行程序，不能改写它们。
+bad_modes="$(find -P "$MNT/Tacit.app" "$MNT/.DS_Store" "$MNT/.background.tiff" \
+  \( -type d ! -perm 0755 -o -type f ! -perm 0644 ! -perm 0755 \) -print)"
+[ -z "$bad_modes" ] || { printf '安装包内的文件权限异常\n%s\n' "$bad_modes" >&2; exit 1; }
 [ -x "$MNT/Tacit.app/Contents/PlugIns/TacitWidget.appex/Contents/MacOS/TacitWidget" ]
 [ -x "$MNT/Tacit.app/Contents/PlugIns/TacitShare.appex/Contents/MacOS/TacitShare" ]
 "$MNT/Tacit.app/Contents/Helpers/Tacit" --version >/dev/null
