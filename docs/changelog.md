@@ -12,6 +12,15 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 1.0.0 (2026-12-28)
+
+- Look for the new red and orange sound ring in the Dock. Marks on the timeline show when you have records, and the current sentence stands out during playback. Contrast has been adjusted in light and dark mode.
+- Expand a search result without losing the highlighted words or the line breaks in a reply. The new share preview makes it easier to check what you’re about to send.
+- The first time you open Tacit, choose whether to restore a backup or start recording. The welcome window stays in view after you approve the app in System Settings.
+- Recording from the microphone waits for your permission. If you decline, Tacit shows how to grant access even while speech models download. When you pause, the menu makes clear that closing the window with ⌘Q keeps recording paused.
+- After an interrupted cloud backup, Tacit checks which changes reached storage before retrying. This protects newer backups from delayed writes and cleanup requests.
+- If saving a recording is interrupted, Tacit can recover the last clips when it can verify their timing and contents. Unverified audio stays on this Mac and counts as incomplete in backups.
+
 ### 0.37.0 (2026-12-26)
 
 - Open Decisions and evidence in a conversation to see what changed and which messages explain why. If a search comes up empty, try a shorter keyword without losing your date, source or project filters.
@@ -362,6 +371,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 1.0.0 (2026-12-28)
+
+- Look for the new sound ring on your home screen. The timeline, conversation reader, share preview and settings make better use of small screens and larger text sizes.
+- If an untranscribed recording grows while the delete prompt is open, deletion stops. You can compare the old and new durations and go back to review the recording.
+- If cleanup is interrupted, retry it from today’s timeline. Removing audio alone keeps the transcript. New backups that could include the pending audio wait until cleanup finishes.
+- Your phone can save new recordings while earlier ones are still being transcribed. The transcription queue no longer stalls after a failed cleanup or retry.
+
 ### 0.32.0 (2026-12-26)
 
 - The timeline uses softer colors and shows when you have recordings. Search highlights matching words and tells you when some history has yet to sync to your phone.
@@ -616,6 +632,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 1.0.0 (2026-12-28)
+
+- The new sound ring appears in the installer and the app. The timeline, conversation reader and settings now share a consistent look in light and dark mode. The current sentence stands out during playback.
+- In a narrow window, opening a record brings its details into view. Press Escape to return to the row you were reading. Expanding a search result keeps matches highlighted on both sides of a conversation.
+- When restoring on first launch, you can retry a startup failure without losing the backup you picked or starting recording.
+- If an update is interrupted while replacing the background service, the installer can put the previous files back. Retrying an interrupted cloud backup also checks what was already saved.
+- Audio files without a complete recording entry now count as incomplete in backups. Tacit keeps the files on this computer.
 
 ### 0.11.0 (2026-12-26)
 
