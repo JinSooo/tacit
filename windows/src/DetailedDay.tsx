@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ClockIcon, DevicesIcon, FunnelSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { api } from "./api";
 import { durationText, fetchRecords } from "./ActivityRecords";
@@ -38,6 +38,13 @@ interface Props {
 const none: LocatedItem[] = [];
 const scrollKeys = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
 
+// The container query places the inspector above the day when the two columns
+// no longer fit. Read the actual grid placement, including after a sidebar resize.
+function stackedInspector(page: Element | null) {
+  const pane = page?.querySelector<HTMLElement>(".history-inspector");
+  return pane && getComputedStyle(pane).gridRowStart === "1" ? pane : undefined;
+}
+
 /** Hours off screen keep an estimated height until drawn, so a jump can land short once they are. As on the Mac,
  *  re-center once if the row ends up clipped or within 8 px of the bottom, unless the reader scrolled, picked
  *  another row, closed it or left. Returns the function that stops watching. */
@@ -75,6 +82,7 @@ export function DetailedDay({ onFilterChange, day, lang, chapters, omitted, focu
   const front = useContext(FrontPage);
   const page = useRef<HTMLDivElement>(null);
   const origin = useRef<HTMLElement>(null);
+  const pendingScroll = useRef<"inspector" | HTMLElement | null>(null);
   const consumedFocus = useRef<string>(undefined);
   const stopRecenter = useRef<() => void>(undefined);
   const focusKey = focusRecord ? JSON.stringify([focusRecord, searchFocus?.version, searchFocus?.query]) : undefined;
@@ -169,18 +177,35 @@ export function DetailedDay({ onFilterChange, day, lang, chapters, omitted, focu
   }, [data, error, source, brush, visibleDevice, selection, selectedBlock]);
 
   function choose(next: Selection, rememberOrigin = true) {
-    if (rememberOrigin && !hasInspector && document.activeElement instanceof HTMLElement) origin.current = document.activeElement;
+    const active = document.activeElement;
+    if (rememberOrigin && active instanceof HTMLElement && (!hasInspector || active.closest(".day-contents"))) origin.current = active;
+    pendingScroll.current = "inspector";
     setReading(false);
     setSelection(next);
   }
+
+  useLayoutEffect(() => {
+    const target = pendingScroll.current;
+    pendingScroll.current = null;
+    if (target === "inspector") {
+      const pane = stackedInspector(page.current);
+      if (!pane) return;
+      // Keep Tab in the newly revealed details without adding a tab stop.
+      pane.tabIndex = -1;
+      pane.focus({ preventScroll: true });
+      pane.scrollIntoView({ block: "start" });
+    } else if (target?.isConnected) target.scrollIntoView({ block: "center" });
+  }, [selection]);
 
   function closeInspector() {
     stopRecenter.current?.();
     setReading(false);
     setSelection(undefined);
     setScrollTo(undefined);
-    if (origin.current?.isConnected) origin.current.focus({ preventScroll: true });
-    else page.current?.querySelector<HTMLButtonElement>("[data-day-row][aria-current], [data-day-record][aria-current]")?.focus({ preventScroll: true });
+    const row = origin.current?.isConnected ? origin.current
+      : page.current?.querySelector<HTMLButtonElement>("[data-day-row][aria-current], [data-day-record][aria-current]");
+    row?.focus({ preventScroll: true });
+    if (row && stackedInspector(page.current)) pendingScroll.current = row;
     origin.current = null;
   }
 
@@ -193,10 +218,15 @@ export function DetailedDay({ onFilterChange, day, lang, chapters, omitted, focu
     if (!scrollTo || !Array.from(ids).includes(scrollTo)) return;
     return (row: HTMLButtonElement | null) => {
       if (!row) return;
-      row.scrollIntoView({ block: "center" });
-      row.focus({ preventScroll: true });
       setScrollTo(undefined);
       stopRecenter.current?.();
+      if (stackedInspector(row.closest(".detailed-day"))) {
+        // Keep the search hit in view. Its row is now below the whole transcript.
+        origin.current = row;
+        return;
+      }
+      row.scrollIntoView({ block: "center" });
+      row.focus({ preventScroll: true });
       stopRecenter.current = recenterIfClipped(row);
     };
   }

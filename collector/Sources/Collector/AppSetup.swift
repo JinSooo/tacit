@@ -31,15 +31,26 @@ enum AppSetup {
     dataDir.appendingPathComponent(".initial-history-choice")
   }
 
+  private static func hasLocalState(in dataDir: URL) -> Bool {
+    ["app-setup.json", "history.db"].contains {
+      FileManager.default.fileExists(atPath: dataDir.appendingPathComponent($0).path)
+    }
+  }
+
+  // Ask for a normal foreground launch before AppKit finishes handing off from
+  // Finder or Privacy & Security. Never surface an existing library this way.
+  static func initialActivationPolicy(in dataDir: URL, source: DiagnosticLog.LaunchSource) -> NSApplication.ActivationPolicy {
+    guard source == .finder, !hasLocalState(in: dataDir),
+          (try? HubBinding.read(from: dataDir))?.phase == .local else { return .accessory }
+    return .regular
+  }
+
   static func awaitInitialHistoryChoice(in dataDir: URL) throws -> Bool {
     guard try HubBinding.read(from: dataDir).phase == .local else { return false }
     let files = FileManager.default
     let marker = initialHistoryMarker(in: dataDir)
     if files.fileExists(atPath: marker.path) { return true }
-    let prepared = ["app-setup.json", "history.db"].contains {
-      files.fileExists(atPath: dataDir.appendingPathComponent($0).path)
-    }
-    guard !prepared else { return false }
+    guard !hasLocalState(in: dataDir) else { return false }
     try files.createDirectory(at: dataDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
     try PrivateFile.write(Data("pending\n".utf8), to: marker)
     return true
@@ -47,10 +58,7 @@ enum AppSetup {
 
   static func awaitInitialHistoryChoice(in dataDir: URL, retry: () -> Bool) -> Bool? {
     // 已经用过的安装（有设置或记录库）连接配置读不出来，不是“首次准备失败”：照旧启动，由后面的启动流程报它自己的错。
-    let established = ["app-setup.json", "history.db"].contains {
-      FileManager.default.fileExists(atPath: dataDir.appendingPathComponent($0).path)
-    }
-    if established, (try? HubBinding.read(from: dataDir)) == nil { return false }
+    if hasLocalState(in: dataDir), (try? HubBinding.read(from: dataDir)) == nil { return false }
     while true {
       do { return try awaitInitialHistoryChoice(in: dataDir) }
       catch { if !retry() { return nil } }

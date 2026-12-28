@@ -126,7 +126,12 @@
 .timeline.is-detailed { container: detailed-timeline / inline-size; }
 @container detailed-timeline (max-width: 720px) {
   .detailed-day.has-inspector { grid-template-columns: minmax(0, 1fr); }
-  .history-inspector { position: relative; top: auto; max-height: none; grid-row: 1; padding-inline: 0; }
+  /* Loading a transcript above the list must not anchor the viewport to the old row. */
+  .detailed-day.has-inspector > .day-contents { overflow-anchor: none; }
+  .detailed-day.has-inspector > .history-inspector {
+    grid-row: 1;
+    position: relative; top: auto; max-height: none; overflow: visible; padding-inline: 0;
+  }
 }
 @container (max-width: 520px) {
   .history-block .record-row { grid-template-columns: min(var(--time-column), 35%) 34px minmax(0, 1fr); }

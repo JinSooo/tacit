@@ -54,9 +54,9 @@
           <a class="btn btn-primary" data-platform-target="mac" href="{{MAC_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>Download Tacit-{{MAC_VERSION}}.dmg</a>
           {{MAC_MIRROR_LINK}}
         </div>
-        <p class="prose">Open the DMG, drag Tacit into Applications, then open the app and choose <strong>Start recording</strong>.</p>
-        <p class="prose">The first time you enable recording, Tacit downloads about 280 MB of speech models for on-device transcription.</p>
+        <p class="prose">Open the DMG, drag Tacit into Applications, then open it from there.</p>
         <p class="prose" id="download-open">Tacit uses a self-signed certificate. If macOS blocks the first launch, choose Open Anyway in System Settings › Privacy &amp; Security.</p>
+        <p class="prose">Choose <strong>Restore from backup…</strong> to bring your records over. To start fresh, get everyone’s consent before choosing <strong>Start recording</strong>. Tacit downloads about 280 MB of speech models for transcription on this Mac.</p>
         <ul class="download-links" role="list">
           <li><a class="link" href="../docs/trial-guide/">Mac setup and first launch</a></li>
           <li><a class="link" href="../docs/changelog/#how-to-update">Mac upgrade instructions</a></li>
@@ -87,12 +87,13 @@
         <article class="download-card" id="download-windows">
           <h3 class="title"><svg aria-hidden="true"><use href="assets/sources.svg#windows"/></svg>Windows</h3>
           <p class="caption num">Windows 10 or 11 (x64) · WebView2</p>
-          <p class="prose upgrade-note">Before upgrading, back up your data and keys. Save recordings separately. This update removes screen text older than 48 hours, including text in existing records.</p>
+          <p class="prose upgrade-note">Before upgrading, back up your data and keys. Save recordings separately. Since 0.5.3, Tacit clears screen text after 48 hours, including text in existing records. Save any older screen text you need first.</p>
           <div class="download-actions">
             <a class="btn btn-quiet" data-platform-target="windows" href="{{WINDOWS_DOWNLOAD_URL}}"><svg aria-hidden="true"><use href="assets/sources.svg#download"/></svg>Download Tacit-{{WINDOWS_VERSION}}-setup.exe</a>
             {{WINDOWS_MIRROR_LINK}}
           </div>
           <p class="prose" id="download-windows-open">If SmartScreen blocks the installer, verify that it came from the Tacit release, then choose More info › Run anyway.</p>
+          <p class="prose">Choose <strong>Restore from backup…</strong> to bring your records over. Get everyone’s consent before choosing <strong>Start recording</strong>. Tacit records automatically once the speech models are ready and microphone access is allowed.</p>
           <ul class="download-links" role="list">
             <li><a class="link" href="../docs/windows/">Windows guide</a></li>
             <li><a class="link" href="../docs/windows/#update-find-your-data-or-uninstall">Update Tacit for Windows</a></li>

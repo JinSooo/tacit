@@ -123,11 +123,14 @@ struct ExportIcons {
     return data
   }
 
-  /// NSIS fits the same text-free sidebar to both the welcome and finish pages.
+  /// Keep the logo and signal within the central band. NSIS crops the bleed for each dialog font.
   static func installerSidebar() throws -> Data {
-    let pixels = try png(nil, size: 164, height: 314) { rect in
+    let pixels = try png(nil, size: 164, height: 400) { rect in
       let paper: [UInt32] = [0xFBFBFC, 0xF5F4F7, 0xE4E3E8]
       NSGradient(colors: paper.map { AppIconArt.rgb($0) })!.draw(in: rect, angle: -84)
+      let offset = NSAffineTransform()
+      offset.translateX(by: 0, yBy: (rect.height - 314) / 2)
+      offset.concat()
       AppIconArt.drawMark(in: CGRect(x: 18, y: 145, width: 128, height: 128))
 
       func stroke(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint,

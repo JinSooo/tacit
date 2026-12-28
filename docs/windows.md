@@ -8,7 +8,8 @@ You need Windows 10 or 11 (x64) and the Microsoft Edge WebView2 Runtime.
 
 1. [Download the Windows installer](https://tacit.jinso.top/en/download/#download-windows).
 2. Run the installer. It has no Windows code signature. If SmartScreen warns you, check that the file came from the Tacit release, then click **More info** and **Run anyway**.
-3. Open **Tacit** from Start. Tacit starts its local background service and opens the Timeline. Follow the **Setup checklist** if you want to set up summaries or connect an AI tool.
+3. If Tacit doesn’t open after installation, open it from Start. On a new computer, choose **Restore from backup…** to bring over your records, or **Start recording** to start fresh. If your records are already on this computer, Tacit opens your timeline.
+4. The first time you record, Tacit downloads about 280 MB of speech models. Recording starts automatically when the models are ready and microphone access is allowed. Get everyone’s consent first. Use the **Setup checklist** to configure summaries or connect an AI tool.
 
 Closing the main window leaves Tacit recording in the notification area. Change this account’s sign-in behavior under **Settings › General › Start at sign-in**. It is on by default.
 

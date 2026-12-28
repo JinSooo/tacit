@@ -186,6 +186,35 @@ test("a search hit is centered again once if the hours drawn later leave it clip
   }
 });
 
+test("opening a stacked inspector reveals it above the list and Escape returns to the original row", async () => {
+  const style = document.createElement("style");
+  // The DOM test runner has no container layout. Use the narrow grid placement.
+  style.textContent = ".detailed-day.has-inspector > .history-inspector { grid-row-start: 1; }";
+  document.head.append(style);
+  const original = Element.prototype.scrollIntoView;
+  const revealed: Element[] = [];
+  Element.prototype.scrollIntoView = function (this: Element) { revealed.push(this); };
+  const view = await render(<Page />);
+  try {
+    const row = byText(view.container, ".history-segment-row", seedThread.title) as HTMLButtonElement;
+    row.focus();
+    await press(row, "Enter");
+    const inspector = view.container.querySelector<HTMLElement>(".history-inspector");
+    expect(inspector).not.toBeNull();
+    expect(revealed.at(-1) === inspector).toBe(true);
+    // Tab should continue into the open details, not advance the offscreen list.
+    expect(document.activeElement === inspector).toBe(true);
+    await press(inspector!, "Escape");
+    expect(view.container.querySelector(".history-inspector")).toBeNull();
+    expect(document.activeElement).toBe(row);
+    expect(revealed.at(-1) === row).toBe(true);
+  } finally {
+    Element.prototype.scrollIntoView = original;
+    style.remove();
+    await view.unmount();
+  }
+});
+
 test("a narrow inspector can wrap its date, time and active duration without an orphan separator", async () => {
   for (const lang of ["zh", "en"] as const) {
     const view = await render(<Page lang={lang} />);

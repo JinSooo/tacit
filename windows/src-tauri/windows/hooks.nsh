@@ -3,6 +3,31 @@
 ; Keep paths out of the command string (an install directory can contain quotes).
 AllowSkipFiles off
 
+; Modern UI sizes the sidebar in dialog units, so translated fonts can stretch
+; a round logo. Keep the width, center-crop the 164 x 400 art vertically.
+; Only intercept the two sidebar controls. NSIS scales these in the same step as before.
+!ifdef NSD_SetStretchedBitmap
+  !macro TacitSidebarSize CONTROL
+    System::Store "S"
+    System::Call 'USER32::GetClientRect(p${CONTROL}, @r0)'
+    System::Call '*$0(i,i,i.r0,i.r1)'
+    System::Call 'KERNEL32::MulDiv(ir0,i400,i164)i.r2'
+    IntOp $1 $1 - $2
+    IntOp $1 $1 / 2
+    System::Call 'USER32::SetWindowPos(p${CONTROL},p0,i0,ir1,ir0,ir2,i0x14)'
+    System::Store "L"
+  !macroend
+  !macro TacitWizardBitmap CONTROL IMAGE HANDLE
+    !if "${CONTROL}" == "$mui.WelcomePage.Image"
+      !insertmacro TacitSidebarSize "${CONTROL}"
+    !else if "${CONTROL}" == "$mui.FinishPage.Image"
+      !insertmacro TacitSidebarSize "${CONTROL}"
+    !endif
+    ${NSD_SetStretchedBitmap} "${CONTROL}" "${IMAGE}" "${HANDLE}"
+  !macroend
+  !define /redef NSD_SetStretchedImage "!insertmacro TacitWizardBitmap "
+!endif
+
 !macro TacitStopProcesses
   ReadRegStr $1 SHCTX "${UNINSTKEY}" "DisplayVersion"
   ReadRegStr $2 SHCTX "${UNINSTKEY}" "InstallLocation"

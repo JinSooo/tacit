@@ -1139,14 +1139,20 @@ private final class FakeSwitchLaunchd {
   let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
   defer { try? FileManager.default.removeItem(at: base) }
   let fresh = base.appendingPathComponent("fresh", isDirectory: true)
+  #expect(AppSetup.initialActivationPolicy(in: fresh, source: .finder) == .regular)
+  #expect(AppSetup.initialActivationPolicy(in: fresh, source: .launchd) == .accessory)
+  #expect(!FileManager.default.fileExists(atPath: fresh.path))
   #expect(try AppSetup.awaitInitialHistoryChoice(in: fresh))
+  #expect(AppSetup.initialActivationPolicy(in: fresh, source: .launchd) == .accessory)
   try Data().write(to: fresh.appendingPathComponent("history.db"))
+  #expect(AppSetup.initialActivationPolicy(in: fresh, source: .finder) == .accessory)
   #expect(try AppSetup.awaitInitialHistoryChoice(in: fresh))
   try AppSetup.finishInitialHistoryChoice(in: fresh)
   #expect(try !AppSetup.awaitInitialHistoryChoice(in: fresh))
   let upgraded = base.appendingPathComponent("upgraded", isDirectory: true)
   try FileManager.default.createDirectory(at: upgraded, withIntermediateDirectories: true)
   try Data().write(to: upgraded.appendingPathComponent("app-setup.json"))
+  #expect(AppSetup.initialActivationPolicy(in: upgraded, source: .finder) == .accessory)
   #expect(try !AppSetup.awaitInitialHistoryChoice(in: upgraded))
 }
 

@@ -628,8 +628,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       pendingLink = nil
       MainActor.assumeIsolated { viewer.show(.link(link)) }
     } else if !weChatImport.hasPending,
-              awaitingHistoryChoice || LaunchWindowPolicy.opensWindow(source: launchSource, loginAt: LoginSession.consoleLoginDate(),
-                                                                     firstPreparedAt: firstPreparedAt) {
+              LaunchWindowPolicy.opensWindow(source: launchSource, loginAt: LoginSession.consoleLoginDate(),
+                                             firstPreparedAt: firstPreparedAt) {
       viewer.show()
     }
     weChatImport.start()
@@ -1381,7 +1381,7 @@ Phosphor.register()
 let app = NSApplication.shared
 let delegate = AppDelegate(config: config)
 app.delegate = delegate
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(AppSetup.initialActivationPolicy(in: config.dataDir, source: launchSource))
 app.run()
 
 // MARK: 主窗口读取采集状态
