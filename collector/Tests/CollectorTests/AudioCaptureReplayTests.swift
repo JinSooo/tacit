@@ -96,6 +96,10 @@ func replaySyntheticSpeechThroughDevicesWakePauseVADAndEncryptedStorage() async 
   hardware.triggers?.devices()
   _ = await coordinator.isSettledForSwitch()
   #expect(!originalMic.stopped && !originalTap.stopped)
+  // A muted device can flush digital silence on a route change. It must not
+  // create a conversation for the transcription worker to interpret.
+  originalMic.tail = Array(repeating: 0, count: 25_600)
+  originalTap.tail = originalMic.tail
   hardware.input += 1
   hardware.triggers?.devices()
   _ = await coordinator.isSettledForSwitch()
@@ -105,6 +109,7 @@ func replaySyntheticSpeechThroughDevicesWakePauseVADAndEncryptedStorage() async 
   hardware.triggers?.devices()
   _ = await coordinator.isSettledForSwitch()
   #expect(!replacement.stopped && originalTap.stopped)
+  #expect(try store.conversations().isEmpty)
   await update(true, access: .denied)
   #expect(replacement.stopped && coordinator.captureReport().mic.phase == .denied)
   #expect(hardware.taps.last?.stopped == false)

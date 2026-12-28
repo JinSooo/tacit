@@ -4,6 +4,71 @@ import CryptoKit
 import CollectorCore
 @testable import AudioStore
 
+#if os(macOS)
+@Test func firstAudioMetadataWriteUnderPrivateTmpMatchesLaterReadsAndStaysInsideTheStore() throws {
+  let root = URL(fileURLWithPath: "/private/tmp", isDirectory: true).appendingPathComponent(UUID().uuidString)
+  let fm = FileManager.default
+  try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+  defer { try? fm.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  let store = try AudioStore(dataDirectory: root, key: key)
+  let meta = AudioMetadata(start: Date())
+  let dir = try store.directory(for: meta)
+  try store.writeMetadata(meta)
+  let file = dir.appendingPathComponent("meta.json")
+  #expect(try Data(contentsOf: file).starts(with: AudioStore.documentHeader))
+  let reopened = try AudioStore(dataDirectory: root, key: key)
+  #expect(try reopened.conversations(readOnly: true).map(\.id) == [meta.id])
+  try reopened.writeMetadata(meta)
+  #expect(try reopened.readMetadata(at: dir).id == meta.id)
+
+  let outside = root.appendingPathComponent("meta.json")
+  #expect(throws: AudioError.self) { try reopened.writePrivateData(Data(), to: outside) }
+  let alias = dir.appendingPathComponent("redirect")
+  try fm.createSymbolicLink(at: alias, withDestinationURL: root)
+  #expect(throws: AudioError.self) { try reopened.writePrivateData(Data(), to: alias.appendingPathComponent("meta.json")) }
+  #expect(!fm.fileExists(atPath: outside.path))
+}
+#endif
+
+@Test func incompleteFirstWriteDoesNotBlockCaptureOrAcknowledgeMissingAudio() throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let key = SymmetricKey(size: .bits256)
+  let original = try AudioStore(dataDirectory: root, key: key)
+  let now = Date()
+  let bytes = Data("synthetic segment".utf8)
+  let file = "mic-0001.enc"
+  func startConversation(_ store: AudioStore, seconds: Double) throws -> AudioMetadata {
+    let start = now.addingTimeInterval(seconds)
+    var meta = AudioMetadata(start: start)
+    meta.segments = [.init(file: file, track: .mic, start: start, end: start.addingTimeInterval(1), dbfs: -15)]
+    try store.writeSegment(bytes, file: file, meta: meta)
+    return meta
+  }
+  let incomplete = try startConversation(original, seconds: -120)
+  let interrupted = try startConversation(original, seconds: -30)
+  try original.writeMetadata(interrupted)
+  let store = try AudioStore(dataDirectory: root, key: key)
+  try store.recoverInterrupted()
+  let recovered = try store.conversations(readOnly: true)
+  #expect(recovered.map(\.id) == [interrupted.id] && recovered.first?.status == .closed)
+  let next = try startConversation(store, seconds: -4)
+  try store.writeMetadata(next)
+  let result = try store.cleanupForSync(now: now, retentionDays: 0, purgeBefore: now.addingTimeInterval(-60),
+                                        deleting: [incomplete.id])
+  #expect(!result.purgeComplete && result.deleted.isEmpty)
+  #expect(try store.readSegment(file, meta: incomplete) == bytes)
+  #expect(try Set(store.conversations().map(\.id)) == [interrupted.id, next.id])
+  // A writer can finish after the inventory pass. Do not cache absence.
+  try store.writeMetadata(incomplete)
+  #expect(try Set(store.conversations(readOnly: true).map(\.id)) == [incomplete.id, interrupted.id, next.id])
+  let empty = try store.directory(for: AudioMetadata(start: now.addingTimeInterval(-180)))
+  try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+  let older = try store.cleanupForSync(now: now, retentionDays: 0, purgeBefore: now.addingTimeInterval(-300))
+  #expect(older.purgeComplete && older.deleted.isEmpty)
+}
+
 #if DEBUG
 @Test func recoveryListingReusesFingerprintsAcrossRefreshes() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

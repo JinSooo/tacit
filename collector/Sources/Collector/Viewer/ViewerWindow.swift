@@ -159,7 +159,7 @@ private final class ReaderWindow: NSWindow {
     func item(_ title: String, _ sel: Selector?, _ key: String = "", _ mods: NSEvent.ModifierFlags = .command, target: AnyObject? = nil, tag: Int = 0) -> NSMenuItem {
       let i = NSMenuItem(title: title, action: sel, keyEquivalent: key); i.keyEquivalentModifierMask = mods; i.target = target; i.tag = tag; return i
     }
-    // ⌘Q 只关窗口：采集端要一直在后台记录，真正退出走菜单栏图标里的"退出"。
+    // ⌘Q 只关窗口，不改变采集状态。真正退出走菜单栏图标里的“退出”。
     submenu("Tacit", [
       item(L10n.text(zh: "关于 Tacit", en: "About Tacit"), #selector(NSApplication.orderFrontStandardAboutPanel(_:)), target: NSApp),
       .separator(),
@@ -167,7 +167,7 @@ private final class ReaderWindow: NSWindow {
       .separator(),
       item(L10n.text(zh: "隐藏 Tacit", en: "Hide Tacit"), #selector(NSApplication.hide(_:)), "h", target: NSApp),
       .separator(),
-      item(L10n.text(zh: "关闭窗口（继续在后台记录）", en: "Close Window and Keep Recording"), #selector(closeWindow), "q", target: self),
+      item(closeWindowTitle, #selector(closeWindow), "q", target: self),
     ])
     submenu(L10n.text(zh: "文件", en: "File"), [
       item(L10n.addANoteMenu, #selector(addNote), "n", target: self),
@@ -220,6 +220,18 @@ private final class ReaderWindow: NSWindow {
     default: break
     }
   }
+  private var closeWindowTitle: String {
+    let capture = store.capture
+    if capture.isPaused {
+      return L10n.text(zh: "关闭窗口（保持暂停）", en: "Close Window and Stay Paused")
+    }
+    if store.awaitingHistoryChoice || !capture.canPause || capture.needsCaptureAttention ||
+       (capture.recordingEnabled && !capture.showsListeningMark) {
+      return L10n.text(zh: "关闭窗口（后台运行）", en: "Close Window and Keep Tacit Running")
+    }
+    return L10n.text(zh: "关闭窗口（继续在后台记录）", en: "Close Window and Keep Recording")
+  }
+
   @objc func closeWindow() { window?.performClose(nil) }
   /// 显示菜单的文字大小：0 回到标准，1 大一档，-1 小一档。只改变阅读页，记住上次的选择。
   @objc func textSize(_ sender: NSMenuItem) {
@@ -249,7 +261,14 @@ private final class ReaderWindow: NSWindow {
     "_handleInsertFromCreditCardsCommand:": "信用卡…",
   ]
   nonisolated func menuNeedsUpdate(_ menu: NSMenu) {
-    MainActor.assumeIsolated { Self.localizeSystemItems(menu) }
+    MainActor.assumeIsolated {
+      if let close = menu.items.first(where: { $0.action == #selector(closeWindow) }) {
+        // Status menu actions and pause expiry can precede the viewer's next poll.
+        store.refreshCapture()
+        close.title = closeWindowTitle
+      }
+      Self.localizeSystemItems(menu)
+    }
   }
   static func localizeSystemItems(_ menu: NSMenu) {
     guard AppLanguage.current == .zh else { return }

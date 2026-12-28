@@ -237,7 +237,12 @@ function* recordings(dataDir: string, key: () => Buffer, win: boolean, generatio
       const dir = join(root, date, id);
       checked(dir, true);
       const metaPath = join(dir, "meta.json");
-      if (!exists(metaPath)) continue;
+      if (!exists(metaPath)) {
+        // Audio may have landed just before the first metadata write was
+        // interrupted. Report the gap without reading or exporting those bytes.
+        if (!deleted.has(id) && entries(dir).some(name => name === "audio.pack" || segment.test(name))) counts.pending++;
+        continue;
+      }
       const original = file(metaPath, 4 * 1024 * 1024);
       const meta: Session = document(original, key(), "meta.json");
       check(meta.id === id && meta.t_start.startsWith(date) && Array.isArray(meta.segments));

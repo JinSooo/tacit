@@ -1354,6 +1354,26 @@ for (const provider of ["folder", "s3", "webdav"]) test.skipIf(offline && provid
     } finally { remote?.close(); src.close(); dst.close(); rmSync(temp, { recursive: true, force: true }); }
   }, 45_000);
 
+test("audio left before its first metadata write is reported as incomplete and never exported", async () => {
+  const src = desktop(), dst = desktop(), temp = mkdtempSync(join(tmpdir(), "tacit-incomplete-audio-"));
+  try {
+    const f = syntheticMedia(src);
+    const day = join("audio", "2026-11-08");
+    for (const name of [f.clip, "audio.pack", null]) {
+      const dir = join(src.dir, day, ulid());
+      mkdirSync(dir);
+      if (name) writeFileSync(join(dir, name), randomBytes(96));
+    }
+    // One open session and two unfinished writes. The empty folder is not audio.
+    expect((await saveMedia(src, f.key, temp, "audio")).media).toEqual({ frames: 0, recordings: 1, pending: 3 });
+    const id = (await dst.call("points", undefined, ["--bundle", temp]))[0].id;
+    const result = await dst.call("export-media", undefined,
+      ["--point", id, "--output", temp, "--format", "sealed", "--bundle", temp, "--key-stdin"], undefined, src.master);
+    expect(readdirSync(join(result.folder, day))).toEqual([f.id]);
+    expect(readFileSync(join(result.folder, f.path, "mic-0001.aac")).equals(f.audio)).toBe(true);
+  } finally { src.close(); dst.close(); rmSync(temp, { recursive: true, force: true }); }
+}, 45_000);
+
 test("Mac audio packs preserve portable AAC and reject damaged packs even with a leftover loose file", async () => {
   const src = desktop(), dst = desktop(), temp = mkdtempSync(join(tmpdir(), "tacit-packed-test-"));
   try {

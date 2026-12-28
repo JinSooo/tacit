@@ -254,7 +254,18 @@ public final class AudioStore {
             }
           } catch { onBlocked(entry.directory); continue }
         }
-        result.append(try cachedMetadata(at: entry.directory, key: entry.path, readOnly: readOnly, file: entry.file))
+        // The first encrypted segment can reach disk before meta.json. Keep
+        // its directory intact and withhold deletion receipts until a later
+        // scan can authenticate the metadata. Other conversations can resume.
+        guard let meta = try cachedMetadata(at: entry.directory, key: entry.path, readOnly: readOnly, file: entry.file) else {
+          // A crash between mkdir and the first write can leave only an
+          // empty directory. A failed listing is not proof that it is empty.
+          if (try? fm.contentsOfDirectory(atPath: entry.directory.path).isEmpty) != true {
+            onBlocked(entry.directory)
+          }
+          continue
+        }
+        result.append(meta)
         seen.insert(entry.path)
       }
       days[name] = listing
@@ -371,9 +382,11 @@ public final class AudioStore {
       }
   }
 
-  private func cachedMetadata(at dir: URL, key: String, readOnly: Bool, file: URL? = nil) throws -> AudioMetadata {
+  private func cachedMetadata(at dir: URL, key: String, readOnly: Bool, file: URL? = nil) throws -> AudioMetadata? {
     let file = file ?? dir.appendingPathComponent("meta.json", isDirectory: false)
-    let before = try stamp(file)
+    let before: FileStamp
+    do { before = try stamp(file) }
+    catch let error as POSIXError where error.code == .ENOENT { return nil }
     // 可写的那一遍还要迁移旧明文，总是重读；读完留给同一进程后面的只读盘点。
     cacheLock.lock(); let hit = readOnly ? metaCache[key] : nil; cacheLock.unlock()
     if let hit, hit.stamp == before { return hit.meta }
@@ -648,8 +661,10 @@ public final class AudioStore {
   }
   static let documentHeader = Data("RAAE1".utf8)
   private func validateDocument(_ url: URL) throws {
-    let base = rootComponents, parts = url.standardizedFileURL.pathComponents
     let name = url.lastPathComponent
+    // Foundation may shorten /private/tmp to /tmp only for existing paths.
+    // Normalize the existing directory on both initial writes and later reads.
+    let base = rootComponents, parts = url.deletingLastPathComponent().standardizedFileURL.pathComponents + [name]
     let recovery = name.hasPrefix("retry-") && name.hasSuffix(".json")
       && UUID(uuidString: String(name.dropFirst(6).dropLast(5))) != nil
     guard (["meta.json", "speakers.json", "offline-voice.enc", "pending-transcript.enc", "meeting-progress.enc"].contains(name) || recovery), parts.count > base.count,
