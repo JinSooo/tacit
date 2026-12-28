@@ -23,6 +23,21 @@ private final class ReaderWindow: NSWindow {
     LiveScroll.install()
   }
 
+  func showOnLaunch(source: DiagnosticLog.LaunchSource, firstPreparedAt: Date?) {
+    show()
+    guard firstPreparedAt == nil, store.awaitingHistoryChoice else { return }
+    // App activation is cooperative. Let AppKit attach the welcome sheet first,
+    // then reveal it once without taking keyboard focus or retrying later.
+    DispatchQueue.main.async { [weak self] in
+      guard let self, let window, window.isVisible, !window.isMiniaturized,
+            !NSApp.isActive, !NSApp.isHidden,
+            LaunchWindowPolicy.canRaiseWelcome(source: source, firstPreparedAt: firstPreparedAt,
+              awaitingHistoryChoice: store.awaitingHistoryChoice,
+              frontmostID: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) else { return }
+      window.orderFrontRegardless()
+    }
+  }
+
   func show(_ entry: ViewerEntry? = nil) {
     switch entry {
     case .timeline: store.showReview()

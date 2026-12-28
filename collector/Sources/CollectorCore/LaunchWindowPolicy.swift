@@ -9,6 +9,14 @@ public enum LaunchWindowPolicy {
 
   private static let firstPreparationGrace: TimeInterval = 5 * 60
 
+  /// Gatekeeper can leave Privacy & Security in front after the user approves Tacit.
+  /// Only the blank welcome screen may be raised, and only over the installer handoff.
+  public static func canRaiseWelcome(source: DiagnosticLog.LaunchSource, firstPreparedAt: Date?,
+                                     awaitingHistoryChoice: Bool, frontmostID: String?) -> Bool {
+    source == .finder && firstPreparedAt == nil && awaitingHistoryChoice &&
+      (frontmostID == "com.apple.systempreferences" || frontmostID == "com.apple.finder")
+  }
+
   public static func opensWindow(source: DiagnosticLog.LaunchSource, loginAt: Date?,
                                  firstPreparedAt: Date?, now: Date = Date()) -> Bool {
     guard source == .finder else { return false }

@@ -630,7 +630,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     } else if !weChatImport.hasPending,
               LaunchWindowPolicy.opensWindow(source: launchSource, loginAt: LoginSession.consoleLoginDate(),
                                              firstPreparedAt: firstPreparedAt) {
-      viewer.show()
+      viewer.showOnLaunch(source: launchSource, firstPreparedAt: firstPreparedAt)
     }
     weChatImport.start()
     ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] _ in self?.updateAudio() }

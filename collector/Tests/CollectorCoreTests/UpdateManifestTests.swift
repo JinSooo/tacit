@@ -38,6 +38,21 @@ private func manifest(_ version: String, _ url: String = "https://example.com/re
   #expect(LoginSession.consoleLoginDate().map { $0 <= Date() } ?? true)
 }
 
+@Test func firstWelcomeCanOnlySurfaceOverTheInstallerHandoff() {
+  func reveal(_ front: String?, _ source: DiagnosticLog.LaunchSource = .finder, prepared: Date? = nil, pending: Bool = true) -> Bool {
+    LaunchWindowPolicy.canRaiseWelcome(source: source, firstPreparedAt: prepared,
+                                       awaitingHistoryChoice: pending, frontmostID: front)
+  }
+  let settings = "com.apple.systempreferences"
+  #expect(reveal(settings))
+  #expect(reveal("com.apple.finder"))
+  #expect(!reveal("org.example.editor"))
+  #expect(!reveal(nil))
+  #expect(!reveal(settings, .launchd))
+  #expect(!reveal(settings, prepared: Date()))
+  #expect(!reveal(settings, pending: false))
+}
+
 @Test func finderLaunchOpensDuringLoginQuietPeriodForFirstAndRecentPreparation() {
   let login = Date(timeIntervalSince1970: 1_000_000)
   let now = login.addingTimeInterval(20)
