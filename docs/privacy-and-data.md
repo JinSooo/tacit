@@ -44,30 +44,6 @@ Audio, transcripts and voice features are encrypted locally. The key stays in th
 - Optional cloud transcription sends eligible audio. Automatic summaries send eligible transcripts. Ask can send the question, follow-ups and relevant excerpts to your chosen service or computer. Review the recipient’s privacy policy before enabling it. Disabling a service stops future use. Contact the recipient about earlier requests.
 - Encrypted backups can include private records and eligible audio. Larger iPhone recordings use an encrypted folder in Files. Keep that folder intact and store its recovery key separately. The file service you choose may sync exported files and folders. Cloud backups use your own storage provider. Exported text archives and WAV files are unencrypted. Record deletions propagate on sync. Manage exported copies and old backups separately.
 
-## Apple Watch (development build)
-
-Get everyone’s consent, then tap the dot to start. You can record offline and play the encrypted original on the watch while it’s there. After a brief interruption, Tacit can try to resume in the foreground if watchOS allows it. Stopping, revoking permission or restarting the watch ends automatic resumption.
-
-### Send to iPhone by default
-
-The watch removes its copy only after the paired iPhone confirms it has saved the audio. If the recording is already past the phone’s retention period, it stays on the watch. Extend retention on iPhone to receive it, or delete the watch copy separately.
-
-iPhone transcribes watch audio locally even when you use cloud transcription for the phone’s microphone. Retention runs from the time of recording. Encrypted backups can include audio. Your sync, summary and question settings apply to the text. Older versions that predate watch support cannot identify the source when restoring backups.
-
-Deleting recent activity on iPhone covers watch audio already received, including files waiting to be saved. Audio in transit can still arrive later. Check any remaining copies on the watch.
-
-### Connect directly to your computer
-
-After you [check the numbers on both devices](../ios/README.md#send-new-recordings-directly-to-your-computer), new recordings go to that Mac or Windows computer over the local network. Disconnecting or changing computers leaves earlier recordings bound to their original destination. The computer processes audio in memory and saves transcripts. Watch audio never goes through the relay or a cloud transcription service. The text follows your existing sync and summary settings.
-
-Each file holds up to 30 minutes, including pauses and other people’s voices. A computer with your voice profile can receive the whole encrypted file for local matching. Automatic transcription requires at least 20 seconds of recognized speech from you in that file. Without a profile, or if the file is shorter than 20 seconds, the watch asks before sending any audio. Manual approval covers the whole selected file and no others.
-
-Once the transcript is saved, the original stays on the watch for playback. When the watch reconnects to the same computer, it can remove completed files under that computer’s retention period or audio cleanup request. Originals awaiting processing remain on the watch. Manually deleting an original is permanent. It cannot recall audio already sent or remove text saved on the computer.
-
-### Hand off to iPhone
-
-**Allow auto handoff this time** applies to the current watch recording. Your phone must be unlocked, showing Tacit and able to reach the watch. The watch checks that the phone is recording before it stops. These live checks exchange random identifiers and recording status only. To show interruptions, iPhone stores random identifiers and start times for up to 100 relevant handoffs in its encrypted local library. Audio recorded by iPhone after a handoff follows your phone settings. With cloud transcription on, eligible phone clips go to your selected service.
-
 ## Encryption and key backups
 
 - **Mac**: The SQLCipher database key and local audio/buffer encryption key are stored in **macOS Keychain**. Pending uploads are scrubbed for secrets and encrypted on disk before syncing, then deleted once confirmed by the background service.

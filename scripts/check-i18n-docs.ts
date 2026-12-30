@@ -4,10 +4,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DOCS } from "../site/build";
+import { DOCS, repositorySectionChecker } from "../site/build";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const strict = process.argv.includes("--strict");
+const hasSection = repositorySectionChecker(root);
 
 const topLevelDirectories = readdirSync(root, { withFileTypes: true })
   .filter(entry => entry.isDirectory())
@@ -69,8 +70,12 @@ function linkExists(doc: string, target: string): boolean {
     });
     if (/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(url)) return true;
     const path = url.split(/[?#]/, 1)[0];
-    if (!path) return true;
-    return existsSync(resolve(root, dirname(doc), decodeURIComponent(path)));
+    const file = path ? resolve(root, dirname(doc), decodeURIComponent(path)) : resolve(root, doc);
+    const hash = url.indexOf("#");
+    if (hash >= 0 && hash + 1 < url.length && file.endsWith(".md")) {
+      return hasSection(file, decodeURIComponent(url.slice(hash + 1)));
+    }
+    return existsSync(file);
   } catch {
     return false;
   }

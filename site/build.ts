@@ -2,8 +2,8 @@
 // 用法：bun site/build.ts          构建到 site/dist
 //       bun site/build.ts --serve  构建并在 http://localhost:4300 预览（PORT 可覆盖），每次请求 HTML 时重新构建
 import { checkedMirrors } from "../scripts/latest-json.ts";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { installerUrl, isVersion, PLATFORM_KEY, releasePage } from "../scripts/windows-release.ts";
@@ -646,6 +646,50 @@ export function slugifyHeading(rawText: string): string {
     .replace(/\s+/g, "-")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
+}
+
+// GitHub 会保留 & 两侧的空格，官网会合并。因此仓库链接不能沿用官网标题的锚点。
+function repositoryHeadingIds(markdown: string): Set<string> {
+  const html = Bun.markdown.html(markdown, { tables: true });
+  const ids = new Set<string>();
+  const anchors = new Set<string>();
+  let title = "";
+  new HTMLRewriter()
+    .on("h1, h2, h3, h4, h5, h6", {
+      element(tag) {
+        title = "";
+        tag.onEndTag(() => {
+          const base = decodeHtmlEntities(title).trim().toLowerCase()
+            .replace(/[^\p{L}\p{N}\p{M}\p{Pc} -]/gu, "").replaceAll(" ", "-");
+          let id = base;
+          for (let suffix = 1; ids.has(id); suffix++) id = `${base}-${suffix}`;
+          ids.add(id);
+        });
+      },
+      text(chunk) { title += chunk.text; },
+    })
+    .on("[id]", { element(tag) { anchors.add(decodeHtmlEntities(tag.getAttribute("id")!)); } })
+    .on("a[name]", { element(tag) { anchors.add(decodeHtmlEntities(tag.getAttribute("name")!)); } })
+    .transform(html);
+  for (const anchor of anchors) ids.add(anchor);
+  return ids;
+}
+
+/** 每轮构建独立索引，预览时重建也能及时发现刚改名的标题。 */
+export function repositorySectionChecker(base: string) {
+  const root = realpathSync(base) + sep;
+  const index = new Map<string, Set<string>>();
+  return (path: string, fragment: string): boolean => {
+    if (!existsSync(path)) return false;
+    const file = realpathSync(path);
+    if (!file.startsWith(root) || !file.endsWith(".md")) return false;
+    let ids = index.get(file);
+    if (!ids) {
+      ids = repositoryHeadingIds(readFileSync(file, "utf8"));
+      index.set(file, ids);
+    }
+    return ids.has(fragment);
+  };
 }
 
 /**
@@ -1932,11 +1976,22 @@ export function build(): BuildResult {
   };
   collectAssets(join(src, "assets"));
 
+  const hasSection = repositorySectionChecker(repoRoot);
+  const blobPrefix = new URL(REPO_BLOB_BASE + "/").pathname;
   let checkedLinks = 0;
   for (const [pagePath, audit] of allAudits) {
     const pageDir = posix.dirname(pagePath);
     for (const ref of audit.internalRefs) {
       const value = ref.value;
+      if (value.startsWith(REPO_BLOB_BASE + "/")) {
+        const target = new URL(value);
+        if (target.pathname.startsWith(blobPrefix) && target.pathname.endsWith(".md") && target.hash) {
+          const file = join(repoRoot, decodeURIComponent(target.pathname.slice(blobPrefix.length)));
+          if (!hasSection(file, decodeURIComponent(target.hash.slice(1)))) {
+            throw new Error(`${pagePath} 引用的仓库文档章节不存在：${value}`);
+          }
+        }
+      }
       if (/^(?:https?:|mailto:|tel:)/i.test(value)) continue;
       checkedLinks += 1;
 

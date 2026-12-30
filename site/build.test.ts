@@ -17,6 +17,7 @@ import {
   readReleaseVersions,
   renderAppcast,
   renderDocMarkdown,
+  repositorySectionChecker,
   resolveDocSource,
   resolveServeTarget,
   rewriteDocHref,
@@ -506,6 +507,26 @@ describe("Markdown 清洗、链接重写与渲染辅助函数", () => {
       "#7-windows-with-docker-desktop",
     );
     expect(rewriteDocHref("https://example.com/a", "docs/en/trial-guide.md")).toBe("https://example.com/a");
+  });
+
+  test("仓库文档的片段指向真实标题或手写锚点，不把围栏里的示例当作已发布的章节", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tacit-docs-"));
+    tempDirs.push(dir);
+    const file = join(dir, "README.md");
+    writeFileSync(file, [
+      "# User guide", "## 把录音发给电脑", "## 把录音发给电脑", "### **Save** & play",
+      "~~~md", "## Not yet published", "~~~", "<!-- <h2>Draft</h2> -->",
+      '<a name="legacy"></a>', '<span id="extra"></span>',
+    ].join("\n"));
+    const hasSection = repositorySectionChecker(dir);
+    for (const id of ["把录音发给电脑", "把录音发给电脑-1", "save--play", "legacy", "extra"]) {
+      expect(hasSection(file, id)).toBe(true);
+    }
+    expect(hasSection(file, "not-yet-published")).toBe(false);
+    expect(hasSection(file, "draft")).toBe(false);
+    expect(hasSection(join(dir, "missing.md"), "user-guide")).toBe(false);
+    writeFileSync(file, "## Not yet published");
+    expect(repositorySectionChecker(dir)(file, "not-yet-published")).toBe(true);
   });
 
   test("slugifyHeading 生成与 GitHub 兼容的中英文锚点", () => {
