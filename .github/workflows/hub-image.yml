@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   image:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - name: 检查 Mac 发布标签
         shell: bash
