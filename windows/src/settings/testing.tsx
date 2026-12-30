@@ -13,7 +13,7 @@ export function SettingsStage({ panel, page, ...given }: { panel: Panel; page?: 
     open: page => setAt(now => ({ ...now, path: [...now.path, page] })),
     back: () => setAt(now => ({ ...now, path: now.path.slice(0, -1) })),
     show: (panel, page) => setAt({ panel, path: page ? [page] : [] }),
-    openAuditTarget: async () => {}, resetReader: () => {},
+    openAuditTarget: async () => {}, searchSource: () => {}, resetReader: () => {},
     ...given, snapshot,
   };
   return <>

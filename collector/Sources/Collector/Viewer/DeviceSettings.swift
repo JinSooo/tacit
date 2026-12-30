@@ -65,6 +65,11 @@ struct DeviceSettingsSection: View {
   @State private var step = DeviceInvitationChoices.Step.type
 
   private var relayEnabled: Bool? { relaySettings.map { $0.mode == .custom } }
+  private var watchBinding: HubBinding.Route? {
+    guard store.canManageBackend, !store.isRemoteBackend, store.remoteBackend?.frozen != true,
+          store.remoteBackend?.recovering != true else { return nil }
+    return store.api.watchPairingBinding
+  }
   private func relayPending(for deviceId: String) -> Int {
     guard relaySettings?.mode == .custom else { return 0 }
     return relaySettings?.devices.first { $0.device == deviceId }?.pending ?? 0
@@ -73,6 +78,7 @@ struct DeviceSettingsSection: View {
   var body: some View {
     let activeSession = session
     let names = settings?.displayNames ?? [:]
+    let binding = watchBinding
     Section {
       if showPermissions {
         // Keep every device and its current access visible while comparing permissions.
@@ -88,7 +94,7 @@ struct DeviceSettingsSection: View {
         SettingsMessage(text: L10n.Settings.updateBackendForDevices, warning: false)
       } else {
         if let settings {
-          ForEach(settings.displayedDevices) { device in
+          ForEach(settings.displayedDevices.filter { $0.platform != "watch" || binding != nil }) { device in
             DeviceSettingsRow(device: device, label: names[device.id] ?? device.name, isCurrent: device.id == settings.currentDeviceId,
                               relayPending: relayPending(for: device.id)) { role in
               // 远程不能升回管理：取消管理权限前先确认，其他改动直接生效。
@@ -130,6 +136,10 @@ struct DeviceSettingsSection: View {
       }
       .id(Self.scrollAnchor)
     }
+    .onChange(of: binding) {
+      if renaming?.device.platform == "watch" { renaming = nil }
+      if deviceToRemove?.platform == "watch" { deviceToRemove = nil }
+    }
     // 换后台时整页根视图也会重建（resetForBindingChange）；这里再把本组状态清干净，免得旧后台的弹窗或配对留下来。
     .task(id: store.remoteBackend?.context.binding.route) {
       settings = nil; error = nil; needsUpdate = false; deviceToRemove = nil; demotion = nil; renaming = nil
@@ -158,8 +168,11 @@ struct DeviceSettingsSection: View {
     ), presenting: deviceToRemove) { device in
       Button(L10n.Settings.cancel, role: .cancel) {}
       Button(L10n.Settings.remove, role: .destructive) {
+        if device.platform == "watch", binding == nil || binding != watchBinding { return }
         store.noteDiagnosticButton(.disconnect)
-        Task { await mutate(failure: L10n.Settings.removeDeviceFailed) { try await store.api.removeDevice(device.id) } }
+        Task { await mutate(failure: L10n.Settings.removeDeviceFailed) {
+          try await store.api.removeDevice(device.id, on: device.platform == "watch" ? binding : nil)
+        } }
       }
     } message: { _ in
       Text(L10n.Settings.removeDeviceNote)
@@ -177,7 +190,8 @@ struct DeviceSettingsSection: View {
           .task(id: activeSession.id) { await waitForDevice(activeSession) }
           .interactiveDismissDisabled()
       } else {
-        DeviceInvitationChoices(step: step, busy: busy, error: sheetError) {
+        // Existing watches stay manageable. New watch invitations wait for the watch app.
+        DeviceInvitationChoices(step: step, busy: busy, error: sheetError, selectWatch: nil) {
           // 桌面端只接收管理邀请，配好后可以在列表里改为查看。
           step = .confirmAdmin
           sheetError = nil
@@ -464,7 +478,7 @@ struct DeviceSettingsRow: View {
       L10n.Settings.lastConnection(ViewerFormat.relative($0))
     } ?? L10n.Settings.noRecentConnection
     HStack(spacing: 8) {
-      Image(systemName: device.platform == "android" ? "iphone" : device.platform == "windows" ? "desktopcomputer" : "laptopcomputer")
+      Image(systemName: device.platform == "watch" ? "applewatch" : device.platform == "android" ? "iphone" : device.platform == "windows" ? "desktopcomputer" : "laptopcomputer")
         .frame(width: 20).foregroundStyle(Palette.muted).accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 8) {
@@ -474,11 +488,11 @@ struct DeviceSettingsRow: View {
           }
         }
         if !isCurrent {
-          Text(device.updateRequired == true
+          Text(device.platform != "watch" && device.updateRequired == true
             ? L10n.text(zh: "同步已暂停，请更新手机上的 Tacit", en: "Sync paused. Update Tacit on your phone.")
             : lastConnection).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
         }
-        if relayPending > 0 {
+        if device.platform != "watch", relayPending > 0 {
           Text(L10n.Settings.deviceRelayPending(relayPending))
             .font(.system(size: TextSize.caption))
             .monospacedDigit()
@@ -486,7 +500,10 @@ struct DeviceSettingsRow: View {
         }
       }
       Spacer(minLength: 8)
-      if let currentRole = device.displayRole {
+      if device.platform == "watch" {
+        Text(L10n.Settings.Watch.receiveOnly).foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
+          .help(L10n.Settings.Watch.purpose)
+      } else if let currentRole = device.displayRole {
         if roles.isEmpty {
           Text(currentRole.title).foregroundStyle(Palette.muted)
         } else {
@@ -611,6 +628,7 @@ struct DeviceInvitationChoices: View {
   let step: Step
   let busy: Bool
   let error: String?
+  var selectWatch: (() -> Void)? = nil
   let selectMac: () -> Void
   let invite: (DeviceSettings.Role, String) -> Void
   let cancel: () -> Void
@@ -622,6 +640,10 @@ struct DeviceInvitationChoices: View {
       if step == .type {
         VStack(spacing: 0) {
           choice("iphone", L10n.Settings.phone, L10n.Settings.addPhoneNote) { invite(.view, "android") }
+          if let selectWatch {
+            Divider().padding(.horizontal, 12)
+            choice("applewatch", L10n.Settings.Watch.name, L10n.Settings.Watch.purpose, action: selectWatch)
+          }
           Divider().padding(.horizontal, 12)
           choice("laptopcomputer", L10n.Settings.anotherComputer, L10n.Settings.addComputerNote, action: selectMac)
         }

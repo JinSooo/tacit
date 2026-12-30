@@ -93,4 +93,30 @@ class LocalTranscriptionTest {
         }
         assertEquals(1, attempts)
     }
+
+    @Test fun selectedQuietReplyUsesChosenLocalQualityWithoutConsultingTheCloud() {
+        val local = object : SpeechEngine {
+            override fun segments(pcm: FloatArray) = emptyList<VoiceSegment>()
+            override fun transcribe(samples: FloatArray) = "快速"
+        }
+        var loads = 0
+        val precise = object : PreciseTranscription {
+            override fun transcribe(pcm: FloatArray, terms: List<String>) = "精细"
+            override fun close() {}
+        }
+        for (available in listOf(true, false)) {
+            LocalQualityEngine(local, { true }, {
+                loads++
+                if (!available) error("Insufficient memory")
+                precise
+            }, {}).use { quality ->
+                val engine = CloudSpeechEngine(quality, { error("Cloud settings") },
+                    CloudTranscriptionClient(open = { error("Unexpected upload") })) { error(it) }
+                repeat(2) {
+                    assertEquals(if (available) "精细" else "快速", engine.decodeSelectedReply(floatArrayOf(.5f)).text)
+                }
+            }
+        }
+        assertEquals(2, loads)
+    }
 }

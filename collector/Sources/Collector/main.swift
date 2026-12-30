@@ -137,11 +137,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
 
   @MainActor private func returnToLocal(allowEmptyHistory: Bool) async throws {
-    let backup = try historyImporter.backupInfo()
+    let backup = try await historyImporter.backupInfo()
     let empty = backup.recovery == .emptyLocalBackend
     guard empty == allowEmptyHistory else { throw RemoteSwitch.Failure.reconciliationIncomplete }
     try await remoteSwitch.switchBack(allowEmptyHistory: empty, preflight: { [unowned self] _ in
-      let current = try self.historyImporter.backupInfo()
+      let current = try await self.historyImporter.backupInfo()
       return current.recovery == backup.recovery
     }, reconcile: { [unowned self] route in
       let result = await self.historyImporter.reconcileForReturn(on: route)
@@ -462,6 +462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var captureStateReady = false
   lazy var captureStatePublishing = CaptureStatePublishing(config: config)
   var ocrSchedule = OCRSchedule()
+  private var pendingOCR = PendingWindowOCR()
   // 以下只在主线程读写，给"上次运行"用。
   var lastScreen: Date?
   var lastOCRRun: Date?
@@ -667,6 +668,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       s.permissionCheck = { ocr.granted ? .granted : .denied }
       s.request = { ocr.requestAccess(); if !ocr.granted { SystemPermissions.openPrivacyPane("Privacy_ScreenCapture") } }
       s.onEnable = { _ in if !ocr.granted { ocr.requestAccess() } }
+      s.onApply = { [weak self] active in
+        if !active { self?.captureQueue.async { [weak self] in self?.pendingOCR.cancel() } }
+      }
       s.last = { [weak self] in self?.lastOCRRun }
       s.describe = { [weak self] in self?.enabled("screen") == false ? (L10n.text(zh: "要先打开“屏幕文字”", en: "Turn on Screen activity first"), false) : ("", true) }
     })
@@ -846,26 +850,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       let key = o.key
       // A screenshot can capture a newly selected tab or a background tab title.
       let allowOCR = !exclusions.hidesSites || (snap?.url == nil && snap?.hasWebArea == false)
+      var frameCheck: WindowTextCheck?
       if keepText, allowOCR, let snap, let frame = snap.frame, !snap.truncated,
          snap.editable.values.allSatisfy({ $0.isEmpty }), !window.isEmpty {
-        visualCapture.consider(self, pid: pid, observation: o, frame: frame, exclusions: exclusions)
+        frameCheck = visualCapture.consider(self, pid: pid, observation: o, frame: frame, exclusions: exclusions)
       }
-      if ocrOn, keepText, allowOCR, let segmentID = segmenter.currentID, (snap?.chars ?? 0) < 80, ocrSchedule.due(key, now: now), ocr.granted {
+      if ocrOn, keepText, allowOCR, let segmentID = segmenter.currentID, !pendingOCR.contains(segmentID),
+         (snap?.chars ?? 0) < 80, ocrSchedule.due(key, now: now), ocr.granted {
         ocrSchedule.started(key, now: now)
-        ocr.recognizeLines(pid: pid, frame: snap?.frame) { [self] found, size, ms, _ in
-          let lines = OCRLine.redactingPrivateKeys(in: found).filter { line in
-            !ScreenTextPolicy.isEditableOCRPoint(CGPoint(x: line.midX, y: line.y + line.height / 2),
-                                                 window: size, frame: snap?.frame, editableFrames: snap?.editableFrames ?? [])
-          }.map(\.text)
-          DispatchQueue.main.async { [self] in lastOCRRun = Date() }
-          captureQueue.async { [self] in
-            guard screenExclusions.snapshot == exclusions else { return }
-            stats["ocrRuns", default: 0] += 1
-            stats["ocrMsTotal", default: 0] += ms
-            stats["ocrMsMax"] = max(stats["ocrMsMax"] ?? 0, ms)
-            stats["ocrLines", default: 0] += lines.count
-            ocrSchedule.finished(key, lines: lines)
-            emit(segmenter.appendIfCurrent(key: key, segmentID: segmentID, lines: lines, method: "ocr"))
+        let frame = snap?.frame, editable = snap?.editableFrames ?? []
+        pendingOCR.start(segmentID) { request in
+          ocr.recognizeLines(pid: pid, frame: frame, previous: request.previous, reuse: editable.isEmpty,
+                             check: frameCheck) { [self] result, size, ms in
+            guard !Task.isCancelled else { return }
+            let lines = OCRLine.redactingPrivateKeys(in: result.lines ?? []).filter { line in
+              !ScreenTextPolicy.isEditableOCRPoint(CGPoint(x: line.midX, y: line.y + line.height / 2),
+                                                   window: size, frame: frame, editableFrames: editable)
+            }.map(\.text)
+            captureQueue.async { [self] in
+              let allowed = screenExclusions.snapshot == exclusions
+              let accepted = allowed && segmenter.currentID == segmentID ? result.frame : nil
+              guard pendingOCR.finish(request, accepted: accepted), allowed else { return }
+              if result.lines == nil {
+                ocrSchedule.unchanged(key)
+                return
+              }
+              DispatchQueue.main.async { [self] in lastOCRRun = Date() }
+              stats["ocrRuns", default: 0] += 1
+              stats["ocrMsTotal", default: 0] += ms
+              stats["ocrMsMax"] = max(stats["ocrMsMax"] ?? 0, ms)
+              stats["ocrLines", default: 0] += lines.count
+              ocrSchedule.finished(key, lines: lines)
+              emit(segmenter.appendIfCurrent(key: key, segmentID: segmentID, lines: lines, method: "ocr"))
+            }
           }
         }
       }
@@ -876,6 +893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   /// 只在 captureQueue 上调用。
   func emit(_ records: [Record]) {
+    pendingOCR.cancel { !segmenter.retains($0) }
     guard !records.isEmpty else { return }
     stats["screenRecords", default: 0] += records.count
     hub.enqueue(records)

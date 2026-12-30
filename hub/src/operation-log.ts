@@ -207,14 +207,37 @@ function failureEvidence(events: Event[], root: string) {
     terminals.get(root)?.outcome === "abandoned" || terminals.get(root)?.outcome === "unknown" };
 }
 
+// A diagnostic snapshot reads up to 50 traces on the same connection.
+// Reuse the statements only. Every read applies its own clock and scope.
+function prepareTrace(db: HubDB["db"]) {
+  return {
+    run: db.prepare(`SELECT ${runFields} FROM operation_runs r
+      WHERE trace_id=? AND started_ms>? AND ${recentCutoffSQL()} AND ${visiblePollSQL}`),
+    events: db.prepare("SELECT * FROM operation_events WHERE trace_id=? AND event_ms BETWEEN ? AND ? ORDER BY sequence LIMIT ?"),
+    links: db.prepare(`SELECT l.entity_type,l.entity_id,l.span_id FROM operation_links l JOIN operation_events e USING(event_id)
+      WHERE l.trace_id=? AND e.event_ms BETWEEN ? AND ? AND e.sequence<=? ORDER BY e.sequence`),
+    gap: db.prepare("SELECT 1 FROM operation_gaps WHERE to_ms>=? AND from_ms<=? LIMIT 1"),
+    deviceGap: db.prepare(`SELECT 1 FROM operation_device_gaps g JOIN operation_runs r USING(owner_host)
+      WHERE r.trace_id=? AND g.to_ms>=? AND g.from_ms<=? LIMIT 1`),
+  };
+}
+
 export class OperationLog {
+  private reads?: ReturnType<typeof prepareTrace>;
   constructor(readonly hub: HubDB) {}
 
-  start(operation: string, attrs: Metadata = {}, options: { device?: string | null; component?: Component; parent?: OperationContext; link?: Link; root?: boolean; origin?: CollectorOrigin & { seq:number } } = {}) {
+  start(operation: string, attrs: Metadata = {}, options: {
+    device?: string | null; component?: Component; parent?: OperationContext;
+    link?: Link; root?: boolean; origin?: CollectorOrigin & { seq:number }; batchedPull?: boolean;
+  } = {}) {
     if (!namePattern.test(operation)) throw new Error("Invalid internal operation name");
     const parent = options.root ? undefined : options.parent?.hub === this.hub ? options.parent : currentOperation(this.hub.db);
     const ancestor = options.origin?.span ?? parent?.span;
-    const span: Span = { trace_id: ancestor?.trace_id ?? newTrace(), span_id: newSpan(), parent_span_id: ancestor?.span_id ?? null,
+    // Neighboring trace IDs keep a burst of direct polls from journaling
+    // unrelated pages in every trace index. Only the local diagnostic ID
+    // changes. The device nonce and any incoming trace remain independent.
+    const traceID = ancestor?.trace_id ?? (options.batchedPull ? Bun.randomUUIDv7().replaceAll("-", "") : newTrace());
+    const span: Span = { trace_id: traceID, span_id: newSpan(), parent_span_id: ancestor?.span_id ?? null,
       operation, component: options.component ?? "hub", device: options.origin?.span.device ?? safeDevice(options.device) ?? ancestor?.device ?? null, started_ms: Date.now() };
     const link = options.link && validLink(options.link) ? options.link : undefined;
     if (ancestor) {
@@ -248,13 +271,15 @@ export class OperationLog {
     const limit = Number(params.get("limit") ?? 50);
     if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new InputError("limit 必须是 1–200");
     const now = Date.now();
-    const where: string[] = ["started_ms>?", recentCutoffSQL(), visiblePollSQL];
-    const args: (number | string)[] = [now-retentionMs, now-recentRetentionMs, now-pollRetentionMs];
+    const where: string[] = ["started_ms>?", recentCutoffSQL()];
+    const args: (number | string)[] = [now-retentionMs, now-recentRetentionMs];
     for (const key of ["operation", "trace_id", "status"] as const) {
       const value = params.get(key);
       if (value === null) continue;
       const valid = key === "trace_id" ? tracePattern.test(value) : key === "operation" ? namePattern.test(value) : outcomes.some(o => o === value);
       if (!valid) throw new InputError(`${key} 无效`);
+      // Match the partial index even with the requested status bound as a parameter.
+      if (key === "status" && value !== "succeeded") where.push("status!='succeeded'");
       where.push(key + "=?"); args.push(value);
     }
     const from = params.has("from") ? timeBound(params.get("from"), "from") : undefined;
@@ -268,6 +293,7 @@ export class OperationLog {
       if (!Array.isArray(c) || c.length !== 2 || !Number.isSafeInteger(c[0]) || typeof c[1] !== "string" || !tracePattern.test(c[1])) throw new InputError("cursor 无效");
       where.push("(started_ms,trace_id)<(?,?)"); args.push(c[0], c[1]);
     }
+    where.push(visiblePollSQL); args.push(now-pollRetentionMs);
     const rows = this.hub.db.prepare(`SELECT ${runFields} FROM operation_runs r WHERE ${where.join(" AND ")} ORDER BY started_ms DESC,trace_id DESC LIMIT ?`).all(...args, limit+1) as RunRow[];
     const runs = rows.slice(0,limit).map(decodeRun), last = runs.at(-1);
     return { runs, next_cursor: rows.length > limit && last ? Buffer.from(JSON.stringify([last.started_ms,last.trace_id])).toString("base64url") : null };
@@ -277,24 +303,22 @@ export class OperationLog {
     if (!tracePattern.test(id)) throw new InputError("trace_id 无效");
     return this.hub.db.transaction(() => {
       const now = Date.now(), cutoff = now-retentionMs;
-      const row = this.hub.db.prepare(`SELECT ${runFields} FROM operation_runs r WHERE trace_id=? AND started_ms>? AND ${recentCutoffSQL()} AND ${visiblePollSQL}`).get(id,cutoff,now-recentRetentionMs,now-pollRetentionMs) as RunRow | undefined;
+      const read = this.reads ??= prepareTrace(this.hub.db);
+      const row = read.run.get(id,cutoff,now-recentRetentionMs,now-pollRetentionMs) as RunRow | undefined;
       if (!row) return {run:null, events:[], links:[], root_causes:[], incomplete:true, truncated:false};
       const run = decodeRun(row);
       const from = range?.from ?? cutoff, to = range?.to ?? Number.MAX_SAFE_INTEGER, limit = range?.limit ?? 500;
-      const rows = this.hub.db.prepare("SELECT * FROM operation_events WHERE trace_id=? AND event_ms BETWEEN ? AND ? ORDER BY sequence LIMIT ?")
-        .all(id,from,to,limit+1) as EventRow[];
+      const rows = read.events.all(id,from,to,limit+1) as EventRow[];
       const received = rows.slice(0,limit).map(decodeEvent);
       const { events, conflict } = causalOrder(received);
       const truncated = rows.length > limit;
       const evidence = failureEvidence(events, run.span_id);
-      const links = this.hub.db.prepare(`SELECT l.entity_type,l.entity_id,l.span_id FROM operation_links l JOIN operation_events e USING(event_id)
-        WHERE l.trace_id=? AND e.event_ms BETWEEN ? AND ? AND e.sequence<=? ORDER BY e.sequence`).all(id,from,to,received.at(-1)?.sequence ?? 0) as
+      const links = read.links.all(id,from,to,received.at(-1)?.sequence ?? 0) as
         {entity_type:Entity; entity_id:string; span_id:string}[];
       const end = events.find(e => e.span_id === run.span_id && e.phase === "result");
-      const gap = this.hub.db.prepare("SELECT 1 FROM operation_gaps WHERE to_ms>=? AND from_ms<=? LIMIT 1").get(Math.max(run.started_ms,from), Math.min(to, run.ended_ms ?? Date.now()));
+      const gap = read.gap.get(Math.max(run.started_ms,from), Math.min(to, run.ended_ms ?? Date.now()));
       const times = [run.started_ms,run.ended_ms ?? Date.now(),...events.map(e => e.event_ms)];
-      const deviceGap = row.component === "collector" && this.hub.db.prepare(`SELECT 1 FROM operation_device_gaps g
-        JOIN operation_runs r USING(owner_host) WHERE r.trace_id=? AND g.to_ms>=? AND g.from_ms<=? LIMIT 1`)
+      const deviceGap = row.component === "collector" && read.deviceGap
         .get(id,Math.max(from,Math.min(...times)),Math.min(to,Math.max(...times)));
       const incomplete = conflict || truncated || evidence.incomplete || !!gap || !!deviceGap || row.started_ms < from || hasPendingEvents(this.hub);
       if (range && !end) { run.status = "unknown"; run.ended_at = null; run.ended_ms = null; }

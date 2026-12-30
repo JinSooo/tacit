@@ -40,8 +40,19 @@ struct DeviceSettings: Decodable {
   }
 
   var displayedDevices: [Device] {
-    let visible = devices.filter { $0.role != nil && $0.role != .agent && ["mac", "windows", "android"].contains($0.platform) }
+    let visible = devices.filter {
+      if $0.platform == "watch" { return $0.role == .collect && Self.isWatchID($0.id) }
+      return $0.role != nil && $0.role != .agent && ["mac", "windows", "android"].contains($0.platform)
+    }
     return visible.filter { $0.id == currentDeviceId } + visible.filter { $0.id != currentDeviceId }
+  }
+
+  static func isWatchID(_ id: String) -> Bool {
+    id.wholeMatch(of: #/watch-[a-z2-7]{8}/#) != nil
+  }
+
+  var relayPeerCount: Int {
+    displayedDevices.filter { $0.id != currentDeviceId && $0.platform != "watch" }.count
   }
 
   var displayNames: [String: String] {

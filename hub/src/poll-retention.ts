@@ -1,6 +1,7 @@
 import type { HubDB } from "./db.ts";
 import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { receiptWritten } from "./history-durability.ts";
+import { reportTraceListSQL } from "./operation-events.ts";
 import { hasPendingEvents } from "./operation-outbox.ts";
 
 export const pollRetentionMs = 86_400_000;
@@ -53,8 +54,12 @@ export function prunePollPage(db: SQL, now: number, after?: Cursor, limit = 128)
     const selected = "SELECT value FROM json_each(?)";
     const json = JSON.stringify(ids);
     // Existing immutable reports expire with their earliest evidence.
-    db.prepare(`DELETE FROM diagnostic_cases WHERE EXISTS (
-      SELECT 1 FROM json_each(report_json,'$.trace_ids') WHERE value IN (${selected}))`).run(json);
+    // Identify reports through the compact covering index. A direct DELETE
+    // would parse every full report on each page under the write lock.
+    db.prepare(`DELETE FROM diagnostic_cases WHERE rowid IN (
+      SELECT rowid FROM diagnostic_cases INDEXED BY diagnostic_cases_traces
+      WHERE EXISTS (SELECT 1 FROM json_each(${reportTraceListSQL}) WHERE value IN (${selected}))
+    )`).run(json);
     db.prepare(`DELETE FROM operation_events WHERE trace_id IN (${selected})`).run(json);
     db.prepare(`DELETE FROM operation_runs WHERE trace_id IN (${selected})`).run(json);
   }

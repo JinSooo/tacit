@@ -16,8 +16,8 @@ export const CalendarWeekStart = createContext(0);
 export interface DayChoice { day: string; today: string; pick: (day: string) => void; lang: Lang; ready: boolean; offline?: boolean; remote?: boolean; min?: string; max?: string; label?: string }
 
 /** The date is the way into the calendar, both the large one above the page and the small one in the toolbar. */
-export function DateButton({ className, children, caret = 12, disabled, labelledBy, ...choice }: DayChoice & {
-  className: string; children: ReactNode; caret?: number; disabled?: boolean; labelledBy?: string;
+export function DateButton({ className, children, weekday, caret = 12, disabled, labelledBy, ...choice }: DayChoice & {
+  className: string; children: ReactNode; weekday?: ReactNode; caret?: number; disabled?: boolean; labelledBy?: string;
 }) {
   const cached = useCalendarDays();
   const [localCache] = useState(() => new Map<string, CalendarRead>());
@@ -28,6 +28,7 @@ export function DateButton({ className, children, caret = 12, disabled, labelled
   const { day, lang } = choice;
   const fullDate = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { dateStyle: "full" }).format(localDay(day));
   const title = choice.label ?? words(lang).calendar;
+  const arrow = <CaretDownIcon size={caret} className="date-caret" aria-hidden />;
   function close(focus: boolean) {
     setOpen(false);
     if (focus) trigger.current?.focus({ preventScroll: true });
@@ -35,7 +36,7 @@ export function DateButton({ className, children, caret = 12, disabled, labelled
   return <>
     <button ref={trigger} type="button" className={className} data-selected-day={day} disabled={disabled} title={title} aria-label={title + ", " + fullDate} aria-expanded={open}
       aria-labelledby={labelledBy} aria-haspopup="dialog" onClick={() => setOpen(!open)}>
-      {children}<CaretDownIcon size={caret} className="date-caret" aria-hidden />
+      {children}{weekday ? <span className="weekday-control">{weekday}{arrow}</span> : arrow}
     </button>
     {open && <CalendarPopover {...choice} cached={cached ?? localCache} trigger={trigger} close={close} />}
   </>;

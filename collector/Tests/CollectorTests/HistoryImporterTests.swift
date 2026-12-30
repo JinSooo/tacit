@@ -52,8 +52,8 @@ import Testing
 
   func clean() { try? FileManager.default.removeItem(at: directory) }
 
-  func make() -> HistoryImporter {
-    let app = HistoryImporter(directory: directory, gate: gate, pageSize: 2, operations: .init(
+  func make(writeCheckpoint: (@Sendable (Data, URL, HubBinding.Remote) throws -> Void)? = nil) -> HistoryImporter {
+    var operations = HistoryImporter.Operations(
       binding: { self.binding },
       budget: { _ in self.budget },
       send: { _, operation, body in
@@ -69,7 +69,9 @@ import Testing
       mayImport: { _ in !self.newCapture },
       now: { self.now },
       deviceID: { _ in self.deviceID }
-    ))
+    )
+    if let writeCheckpoint { operations.writeCheckpoint = writeCheckpoint }
+    let app = HistoryImporter(directory: directory, gate: gate, pageSize: 2, operations: operations)
     app.onChange = { self.progress = $0; self.backup = $1 }
     return app
   }
@@ -202,6 +204,75 @@ import Testing
   }
 }
 
+@Test @MainActor func historyCheckpointKeepsTheInterfaceFreeAndTheSwitchGateHeld() async throws {
+  let f = try ImportFixture()
+  defer { f.clean() }
+  let ready = AsyncStream<Bool>.makeStream()
+  let release = DispatchSemaphore(value: 0)
+  let app = f.make { data, directory, remote in
+    let onMain = Thread.isMainThread
+    ready.continuation.yield(onMain)
+    guard !onMain, release.wait(timeout: .now() + 10) == .success else { throw ImportFixture.Fault.crash }
+    try HistoryImportJournalFile.write(data, in: directory, for: remote)
+  }
+  let writing = Task {
+    await app.tick()
+    ready.continuation.finish()
+  }
+  var started = ready.stream.makeAsyncIterator()
+  let onMain = await started.next()
+  guard onMain == false else {
+    release.signal()
+    await writing.value
+    Issue.record("Expected a background checkpoint")
+    return
+  }
+
+  // Another tick must not begin an upload before the journal is on disk.
+  await app.tick()
+  #expect(!f.gate.isIdle)
+  #expect(f.beginCalls == 0)
+  do {
+    #expect(try HistoryImportJournalFile.read(in: f.directory, for: f.remote) == nil)
+    try await app.setPaused(true)
+  } catch {
+    release.signal()
+    await writing.value
+    throw error
+  }
+  release.signal()
+  await writing.value
+  #expect(f.progress?.isPaused == true)
+  #expect(f.gate.isIdle)
+  #expect(try f.journal().attempt?.snapshot == f.snapshot)
+
+  let restarted = f.make()
+  await restarted.tick()
+  #expect(f.beginCalls == 0)
+  try await restarted.setPaused(false)
+  await f.run(restarted, until: { f.progress?.isComplete == true })
+  #expect(f.progress?.confirmed == f.records.count)
+  #expect(f.beginCalls == 1)
+}
+
+@Test @MainActor func historyCheckpointFailureCannotAdvanceToTheNextBatch() async throws {
+  let f = try ImportFixture()
+  defer { f.clean() }
+  let setup = f.make()
+  await setup.tick()
+  await setup.tick()
+  let before = try HistoryImportJournalFile.read(in: f.directory, for: f.remote)
+  let blocked = f.make { _, _, _ in throw ImportFixture.Fault.crash }
+  await blocked.tick()
+  #expect(f.gate.isIdle)
+  #expect(f.receipts.values.allSatisfy { $0.isEmpty })
+  #expect(try HistoryImportJournalFile.read(in: f.directory, for: f.remote) == before)
+  let restarted = f.make()
+  await f.run(restarted, until: { f.progress?.isComplete == true })
+  #expect(f.progress?.confirmed == f.records.count)
+  #expect(f.receipts.values.first?.count == 2)
+}
+
 @Test @MainActor func historyImportResumesEveryDurableStep() async throws {
   let f = try ImportFixture()
   defer { f.clean() }
@@ -255,6 +326,72 @@ import Testing
   ])
 }
 
+@Test @MainActor func historyImportIdleTicksKeepControlsStableButStillObserveEditsAndWithdrawals() async throws {
+  let f = try ImportFixture(2)
+  defer { f.clean() }
+  let app = f.make()
+  await f.run(app, until: { f.backup?.lastReconciledAt != nil })
+  let id = try #require(f.records[0]["id"]?.stringValue)
+  var changes = 0
+  app.onChange = { progress, backup in
+    changes += 1
+    f.progress = progress
+    f.backup = backup
+  }
+  #expect(f.backup?.canDelete == true)
+  f.events = [.init(id: id, kind: .private)]
+  f.now.addTimeInterval(55)
+  await app.tick()
+  #expect(changes == 0)
+  #expect(f.applied.isEmpty)
+  f.now.addTimeInterval(5)
+  await app.tick()
+  #expect(f.applied.map(\.id) == [id])
+  #expect(f.backup?.canDelete == true)
+
+  var edited = try f.journal()
+  edited.backupPrivateCount = 3
+  try f.store(edited)
+  await app.tick()
+  #expect(f.backup?.privateCount == 3)
+  #expect(f.gate.isIdle)
+}
+
+@Test @MainActor func historyImportIdleCheckCannotHideAReplacementDevice() async throws {
+  let f = try ImportFixture(2)
+  defer { f.clean() }
+  let app = f.make()
+  await f.run(app, until: { f.backup?.lastReconciledAt != nil })
+  f.deviceID = "mac-replacement"
+  f.binding = HubBinding(generation: 2, target: .remote, phase: .committed, remote: f.remote)
+  await app.tick()
+  #expect(f.progress?.isComplete == false)
+  #expect(f.backup?.canDelete == false)
+  #expect(try f.journal().deviceID == f.deviceID)
+  #expect(f.gate.isIdle)
+}
+
+@Test @MainActor func historyImportRejectsAWithdrawalPageWithOneUnmappedID() async throws {
+  let f = try ImportFixture(2)
+  defer { f.clean() }
+  let app = f.make()
+  await f.run(app, until: { f.progress?.isComplete == true })
+  let session = try #require(f.sessions[f.snapshot])
+  var saved = try f.journal()
+  let ids = try #require(saved.sessions[session]?.ids)
+  saved.sessions[session]?.ids = [ids[0]]
+  try f.store(saved)
+  f.events = [.init(id: ids[0], kind: .private), .init(id: ids[1], kind: .deleted)]
+  #expect(await app.reconcileForReturn(on: f.binding.route) == .incomplete)
+  #expect(f.applied.isEmpty)
+  #expect(try f.journal().sessions[session]?.cursor == saved.sessions[session]?.cursor)
+  saved.sessions[session]?.ids = ids
+  try f.store(saved)
+  #expect(await app.reconcileForReturn(on: f.binding.route) == .reconciled)
+  #expect(f.applied.map(\.id) == ids)
+  #expect(try f.journal().sessions[session]?.cursor == 2)
+}
+
 @Test @MainActor func historyImportVerifiesExpiredCursorAndAdvancesOnlyAfterApply() async throws {
   let f = try ImportFixture(2)
   defer { f.clean() }
@@ -304,7 +441,7 @@ import Testing
   try Data("encrypted audit fixture".utf8).write(to: pendingAudit.appendingPathComponent("fixture.enc"))
   try await app.deleteBackup()
   #expect(!FileManager.default.fileExists(atPath: pendingAudit.path))
-  #expect(try app.backupInfo().recovery == .emptyLocalBackend)
+  #expect(try await app.backupInfo().recovery == .emptyLocalBackend)
   #expect(!FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("history.db").path))
   #expect(!FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("history.db-journal").path))
   #expect(!FileManager.default.fileExists(atPath: f.directory.appendingPathComponent("history.db.migration-v18.bak").path))

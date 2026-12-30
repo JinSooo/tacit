@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
+import { AgentReads } from "../src/agent.ts";
+import { receiptTransaction } from "../src/history-durability.ts";
 import { recordListCursor, type HubDB } from "../src/db.ts";
 import { Projection } from "../src/devices/projection.ts";
 import type { RecordListOptions } from "../src/record-search.ts";
-import { setup } from "./helpers.ts";
+import { fixture, setup } from "./helpers.ts";
 
 const rows = 100_000;
 const start = Date.parse("2025-06-14T00:00:00Z");
@@ -103,7 +105,7 @@ function checkPages(hub: HubDB, filters: Record<string, string>, options: Record
 function capturePlans(hub: HubDB, run: () => void) {
   const original = hub.db.prepare;
   const prepare = original.bind(hub.db) as typeof hub.db.prepare<unknown[], unknown>;
-  const plans: { sql: string; detail: string[] }[] = [];
+  const plans: { sql: string; detail: string[]; args: unknown[] }[] = [];
   hub.db.prepare = ((sql: string) => {
     const stmt = prepare(sql);
     if (!/^\s*(SELECT|WITH)\b/i.test(sql)) return stmt;
@@ -111,7 +113,7 @@ function capturePlans(hub: HubDB, run: () => void) {
       const execute = stmt[method].bind(stmt);
       Object.defineProperty(stmt, method, { value: (...args: unknown[]) => {
         const plan = original.call(hub.db, "EXPLAIN QUERY PLAN " + sql) as ReturnType<typeof hub.db.prepare<unknown[], { detail: string }>>;
-        plans.push({ sql, detail: plan.all(...args).map(row => row.detail) });
+        plans.push({ sql, detail: plan.all(...args).map(row => row.detail), args });
         return execute(...args);
       } });
     }
@@ -120,6 +122,124 @@ function capturePlans(hub: HubDB, run: () => void) {
   try { run(); } finally { hub.db.prepare = original; }
   return plans;
 }
+
+test("a complete mixed-language posting list can avoid a dense Han pair without losing its AND filter", () => {
+  const ctx = setup(), hub = ctx.db;
+  try {
+    const note = (title: string, body: string) => fixture({ source: "manual.note", title, body });
+    const a = note("小温室架", "ORCHID"), b = note("Orchid", "温室育苗");
+    const split = note("温", "室 orchid"), gap = note("温·室", "orchid"), dense = note("温室", "garden");
+    const hidden = { ...note("温室", "orchid"), sensitivity: "private" as const };
+    expect(hub.ingest([a, b, split, gap, dense, hidden]).accepted).toBe(6);
+    const expected = [a.id, b.id].sort().reverse();
+    for (const q of ["温室 orchid", "ORCHID 温室"]) {
+      const params = new URLSearchParams({ q, limit: "1", device: "mac" });
+      const plans = capturePlans(hub, () => {
+        const first = hub.list(params, visibleAgent);
+        expect(first.next_cursor).toBeTruthy();
+        params.set("cursor", first.next_cursor!);
+        const next = hub.list(params, visibleAgent);
+        expect([...first.records, ...next.records].map(r => r.id)).toEqual(expected);
+        expect(next.next_cursor).toBeNull();
+      });
+      const probes = plans.filter(p => p.sql.includes("SELECT rowid FROM records_fts WHERE records_fts MATCH"));
+      expect(probes).toHaveLength(2);
+      expect(probes.every(p => !String(p.args[0]).includes("温室"))).toBe(true);
+    }
+    // The matching record is deliberately outside the first 1,024 postings.
+    hub.db.exec("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<1025) " +
+      "INSERT INTO records(id,schema,device,source,kind,t_start,context,title,body,capture,sensitivity,redactions,t_received,t_start_ms) " +
+      "SELECT printf('%026d',n),1,'mac','manual.note','event','2025-06-15T00:00:00Z','{}','','poppy','{}','normal',0,'2025-06-15T00:00:00Z',1 FROM seq; " +
+      "INSERT INTO records_fts(rowid,title,body) SELECT rowid,title,body FROM records WHERE body='poppy'");
+    const last = note("温室", "poppy");
+    expect(hub.ingest([last]).accepted).toBe(1);
+    expect(hub.list(new URLSearchParams({ q: "温室 poppy" }), {}).records.map(r => r.id)).toEqual([last.id]);
+  } finally { ctx.cleanup(); }
+});
+
+test("a sparse project finds old versions without walking every global time window", () => {
+  const ctx = setup(), hub = ctx.db, reads = new AgentReads(hub), cwd = "/synthetic/loom";
+  try {
+    const at = new Date(start).toISOString();
+    const note = (body: string, corrects?: string) => fixture({
+      source: corrects ? "manual.correction" : "manual.note", corrects, body, t_start: at,
+    });
+    const original = note("draft"), revision = note("revised", original.id);
+    const last = note("inventory 织", revision.id), plain = note("inventory 织");
+    const hidden = note("inventory 织"), withdrawn = { ...note("withdrawn", hidden.id), sensitivity: "private" as const };
+    const foreign = note("inventory 织"), unrelated = note("other");
+    receiptTransaction(hub.db, () => {
+      reads.store.upsertProject({ id: "loom", name: "Loom", keys: { repos: [cwd], hosts: [], chats: [] } });
+      for (const domain of ["work", "life"] as const) {
+        reads.store.upsertThread({ id: domain, title: domain, project_id: "loom", status: "active", domain });
+        hub.db.prepare("INSERT INTO assignments(frame_id,thread_id,method,confidence) VALUES(?,?,'user',1)").run(domain, domain);
+      }
+      expect(hub.ingest([original, revision, last, plain, hidden, withdrawn, foreign, unrelated]).accepted).toBe(8);
+      const link = hub.db.prepare("INSERT INTO frame_records(record_id,frame_id) VALUES(?,?)");
+      for (const r of [original, plain, hidden, unrelated]) link.run(r.id, "work");
+      link.run(foreign.id, "life");
+      hub.db.exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<4000)
+        INSERT INTO records(id,schema,device,source,kind,t_start,context,title,body,capture,sensitivity,redactions,t_received,t_start_ms)
+        SELECT printf('%026d',n),1,'mac','manual.note','event','2025-06-15T00:00:00Z','{}','Fixture',
+          'inventory 织','{}','normal',0,'2025-06-15T00:00:00Z',${recent} FROM seq;
+        INSERT INTO records_fts(rowid,title,body) SELECT rowid,title,body FROM records WHERE t_start_ms=${recent}`);
+    });
+    function page(q: string, cursor?: string) {
+      const params = new URLSearchParams({ tool: "test", cwd, scope: "project", q, limit: "1" });
+      if (cursor) params.set("cursor", cursor);
+      const result = reads.read("search", params);
+      expect(result.status).toBe(200);
+      return result.body as { records: { id: string }[]; next_cursor: string | null };
+    }
+    const expected = [last.id, plain.id].sort().reverse().map(id => "v:" + id);
+    const plans = capturePlans(hub, () => {
+      const first = page("inventory");
+      expect(first.records.map(r => r.id)).toEqual(expected.slice(0, 1));
+      expect(first.next_cursor).toBeTruthy();
+    });
+    for (const q of ["inventory", "织", "inventory 织"]) {
+      const first = page(q), second = page(q, first.next_cursor!);
+      expect([...first.records, ...second.records].map(r => r.id)).toEqual(expected);
+      expect(second.next_cursor).toBeNull();
+    }
+    expect(plans.filter(p => p.sql.includes("min(r.rowid) AS lo")).length).toBeLessThanOrEqual(1);
+    // EXPLAIN prints the same virtual index even when the driver binds REAL
+    // bounds and FTS5 visits the entire posting list. Inspect actual bindings.
+    const ranges = plans.filter(p => p.sql.includes("MATCH ? AND rowid BETWEEN ? AND ?"));
+    expect(ranges.length).toBeGreaterThan(0);
+    for (const { sql, args } of ranges) {
+      const beforeRange = sql.slice(0, sql.indexOf("rowid BETWEEN")).split("?").length - 1;
+      expect(hub.db.prepare("SELECT typeof(?) AS lo,typeof(?) AS hi").get(...args.slice(beforeRange, beforeRange + 2)))
+        .toEqual({ lo: "integer", hi: "integer" });
+    }
+    // The next request must not reuse a candidate list after reassignment.
+    hub.db.exec("UPDATE assignments SET thread_id='life' WHERE frame_id='work'");
+    expect(page("inventory").records).toEqual([]);
+  } finally { ctx.cleanup(); }
+});
+
+test("a project too large to enumerate still returns matches beyond the probe, in event order", () => {
+  const ctx = setup(), hub = ctx.db, reads = new AgentReads(hub), cwd = "/synthetic/workshop";
+  try {
+    hub.db.transaction(() => {
+      reads.store.upsertProject({ id: "p", name: "Workshop", keys: { repos: [cwd], hosts: [], chats: [] } });
+      reads.store.upsertThread({ id: "t", title: "Samples", project_id: "p", status: "active" });
+      hub.db.exec(`INSERT INTO assignments(frame_id,thread_id,method,confidence) VALUES('f','t','user',1);
+        WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<35000)
+        INSERT INTO records(id,schema,device,source,kind,t_start,context,title,body,capture,sensitivity,redactions,t_received,t_start_ms)
+        SELECT printf('%026d',n),1,'mac','manual.note','event','2025-06-15T00:00:00Z','{}','Fixture',
+          CASE WHEN n>=32999 THEN 'inventory' ELSE 'other' END,'{}','normal',0,'2025-06-15T00:00:00Z',${recent} FROM seq;
+        INSERT INTO records_fts(rowid,title,body) SELECT rowid,title,body FROM records;
+        INSERT INTO frame_records(record_id,frame_id) SELECT id,'f' FROM records WHERE rowid<=33000 ORDER BY rowid`);
+    })();
+    const params = new URLSearchParams({ tool: "test", cwd, q: "inventory", scope: "project" });
+    const result = reads.read("search", params);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      records: [33000, 32999].map(n => ({ id: "v:" + String(n).padStart(26, "0") })), next_cursor: null,
+    });
+  } finally { ctx.cleanup(); }
+}, 20_000);
 
 test("combined device filters seek sparse sources, content tiers and sparse devices in time order", () => {
   const ctx = setup(), hub = ctx.db;
@@ -207,5 +327,20 @@ test("ordered search pages over skewed screen history match the exact result and
     expect(plans.some(p => p.sql.includes("FROM records_fts f") && !p.sql.includes("rowid BETWEEN"))).toBe(false);
     expect(plans.some(p => p.detail.some(line => line.includes("records_device_time (device=?")))).toBe(true);
     expect(plans.some(p => p.detail.some(line => line.includes("MULTI-INDEX OR")))).toBe(false);
+    // Different plans must paginate exactly like the full ordered query,
+    // including a late-arriving event, device families and repeated screens.
+    const store = new AgentReads(ctx.db).store;
+    store.upsertProject({ id: "shop", name: "Shop", keys: { repos: [], hosts: [], chats: [] } });
+    store.upsertThread({ id: "samples", title: "Samples", status: "active", project_id: "shop" });
+    ctx.db.db.exec("INSERT INTO assignments(frame_id,thread_id,method,confidence) VALUES('shop','samples','user',1)");
+    const scoped = { ...visibleAgent, projectId: "shop",
+      recordFilter: visibleAgent.recordFilter + " AND r.id IN (SELECT record_id FROM frame_records WHERE frame_id='shop')" };
+    for (const n of [1_500, 12_000]) {
+      ctx.db.db.prepare(`INSERT OR IGNORE INTO frame_records(record_id,frame_id)
+        SELECT id,'shop' FROM records WHERE rowid<=? ORDER BY rowid`).run(n);
+      checkPages(ctx.db, { q: "inventory" }, scoped, 3, 145);
+      checkPages(ctx.db, { source: "manual.note", device: "mac" }, scoped, 2);
+      checkPages(ctx.db, { q: "commonword", source: "mac.screen", device: "mac" }, scoped, 3);
+    }
   } finally { ctx.cleanup(); }
 }, 30_000);

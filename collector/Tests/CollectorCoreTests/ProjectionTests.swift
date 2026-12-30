@@ -1393,6 +1393,393 @@ private func conversationPageFixture() throws -> (String, [DeviceJSON], DeviceJS
   #expect(json["op"]?.stringValue == "events.subscribe")
 }
 
+/// 测试控制每个通知和断开时机，空闲时不重复广播。
+private actor OpenProjectionEvents: ProjectionEventStream {
+  nonisolated let pipe = AsyncThrowingStream<ProjectionEvent, Error>.makeStream()
+  private(set) var subscriptions = 0
+  private(set) var pulls: [Int64] = []
+  private(set) var pullTimes: [ContinuousClock.Instant] = []
+  private(set) var historyRequests: [DeviceJSON] = []
+  private(set) var acks: [Int64] = []
+  private(set) var updates: [ProjectionSyncResult] = []
+  private(set) var wipes: [ProjectionWipeReason] = []
+
+  func subscribe(authEnvelope: Data) async throws -> AsyncThrowingStream<ProjectionEvent, Error> {
+    subscriptions += 1
+    return pipe.stream
+  }
+
+  private func updated(_ result: ProjectionSyncResult) { updates.append(result) }
+  private func wiped(_ reason: ProjectionWipeReason) { wipes.append(reason) }
+
+  private func record(_ op: String, cursor: Int64, history: DeviceJSON?) -> Int {
+    if op == "projection.ack" {
+      acks.append(cursor)
+      return acks.count
+    }
+    #expect(op == "projection.pull")
+    pulls.append(cursor)
+    pullTimes.append(.now)
+    if let history { historyRequests.append(history) }
+    return pulls.count
+  }
+
+  nonisolated func makeSync(
+    in directory: URL,
+    pendingRecords: (@Sendable () throws -> [[String: DeviceJSON]])? = nil,
+    foregroundPollInterval: TimeInterval = ProjectionSync.defaultForegroundPollInterval,
+    reply: @escaping @Sendable (_ op: String, _ cursor: Int64, _ attempt: Int) async throws -> DeviceJSON
+  ) throws -> ProjectionSync {
+    let hubKey = Curve25519.KeyAgreement.PrivateKey()
+    let deviceKey = Curve25519.KeyAgreement.PrivateKey()
+    let transport = ProjectionStubTransport { sealed in
+      let (op, body) = try decodeClientRequest(sealed, hubKey: hubKey, devicePublicKey: deviceKey.publicKey)
+      let cursor = try #require(body["cursor"]?.intValue)
+      let attempt = await self.record(op, cursor: cursor, history: body["desktop_history"])
+      let result = try await reply(op, cursor, attempt)
+      return try sealHubReply(body: result, requestNonce: sealed.nonce, hubKey: hubKey, devicePublicKey: deviceKey.publicKey)
+    }
+    let client = try DeviceClient(hubPublicKey: hubKey.publicKey, deviceID: "mac-abcd2345",
+                                  keyStore: InMemoryDeviceKeyStore(privateKey: deviceKey), transport: transport)
+    let now = try #require(DeviceProtocol.parseRFC3339("2026-11-23T12:00:00Z"))
+    let cache = try ProjectionCache(dataDirectory: directory, keyProvider: InMemoryProjectionCacheKeyProvider(), clock: { now })
+    return ProjectionSync(client: client, cache: cache, eventStream: self, pendingRecords: pendingRecords,
+                          foregroundPollInterval: foregroundPollInterval, clock: { now },
+                          onWipe: { await self.wiped($0) }, onUpdate: { await self.updated($0) })
+  }
+}
+
+private func waitForProjection(_ ready: () async -> Bool) async throws {
+  let deadline = ContinuousClock.now + .seconds(3)
+  while !(await ready()) {
+    guard ContinuousClock.now < deadline else {
+      Issue.record("等待投影请求或回调超时")
+      return
+    }
+    try await Task.sleep(for: .milliseconds(10))
+  }
+}
+
+private func emptyProjectionPage(_ seq: Int64 = 1) -> DeviceJSON {
+  .object(["epoch": .int(1), "reset": .bool(false), "changes": .array([]), "cursor": .int(seq),
+           "more": .bool(false), "server_time": .string("2026-11-23T12:00:00Z")])
+}
+
+@Test func localProjectionResumesAfterPageTimeoutWithoutAnotherEvent() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let first = "01GONEREC00000000000000001"
+  let second = "01GONEREC00000000000000002"
+  let sync = try events.makeSync(in: dir) { op, cursor, attempt in
+    if op == "projection.ack" { return .object(["ok": .bool(true)]) }
+    if attempt == 2 { throw DeviceClientError.transportError("模拟第二页超时", code: .timedOut) }
+    let changes: [ProjectionChange] = cursor == 0 ? [
+      ProjectionChange(seq: 1, op: .delete, kind: .recordGone, id: first, rev: 1),
+    ] : [
+      ProjectionChange(seq: 2, op: .delete, kind: .recordGone, id: second, rev: 2),
+      ProjectionChange(seq: 3, op: .upsert, kind: .day, id: "2026-11-23", rev: 3,
+                       data: .object(["date": .string("2026-11-23"), "brief": .string("苗圃清单")])),
+    ]
+    let page = ProjectionPage(epoch: 1, reset: false, changes: changes, cursor: cursor == 0 ? 1 : 3,
+                              more: cursor == 0, serverTime: "2026-11-23T12:00:00Z")
+    return try JSONDecoder().decode(DeviceJSON.self, from: JSONEncoder().encode(page))
+  }
+  sync.rawCache.set(first, data: Data([1]))
+  sync.rawCache.set(second, data: Data([2]))
+  #expect(sync.rawCache.count == 2)
+  events.pipe.continuation.yield(ProjectionEvent(seq: 3, epoch: 1, urgent: true))
+  await sync.start()
+  try await waitForProjection { await events.updates.count >= 2 }
+  #expect(await sync.isUsingEventStream)
+  await sync.stop()
+  #expect(await events.subscriptions == 1)
+  let pulls = await events.pulls
+  let acks = await events.acks
+  let withdrawals = await events.updates.map(\.goneRecordIDs)
+  let cursor = try sync.cache.cursor()
+  #expect(pulls == [0, 1, 1])
+  #expect(acks == [1, 3])
+  #expect(withdrawals == [[first], [second]])
+  #expect(cursor == ProjectionCursor(epoch: 1, seq: 3))
+  #expect(try sync.cache.get(kind: .day, id: "2026-11-23")?.decodeJSON()["brief"] == .string("苗圃清单"))
+  #expect(sync.rawCache.count == 0)
+}
+
+@Test func localProjectionRetriesLostAckEvenWhenTheCursorMatchesTheEvent() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let sync = try events.makeSync(in: dir) { op, cursor, attempt in
+    if op == "projection.ack" {
+      if attempt == 1 { throw DeviceClientError.transportError("模拟确认连接断开", code: .networkConnectionLost) }
+      return .object(["ok": .bool(true)])
+    }
+    let changes: [ProjectionChange] = cursor == 0 ? [
+      ProjectionChange(seq: 1, op: .upsert, kind: .project, id: "fictional", rev: 1, data: .object(["name": .string("风车")])),
+    ] : []
+    let page = ProjectionPage(epoch: 1, reset: false, changes: changes, cursor: 1,
+                              more: false, serverTime: "2026-11-23T12:00:00Z")
+    return try JSONDecoder().decode(DeviceJSON.self, from: JSONEncoder().encode(page))
+  }
+  events.pipe.continuation.yield(ProjectionEvent(seq: 1, epoch: 1, urgent: false))
+  await sync.start()
+  try await waitForProjection { await events.acks.count >= 2 }
+  #expect(await sync.isUsingEventStream)
+  await sync.stop()
+  let pulls = await events.pulls
+  let acks = await events.acks
+  #expect(pulls == [0, 1])
+  #expect(acks == [1, 1])
+  #expect(await events.updates.map(\.upsertedCount) == [1])
+  #expect(try sync.cache.cursor() == ProjectionCursor(epoch: 1, seq: 1))
+}
+
+@Test func localProjectionStopsOnCollectOnlyReset() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let sync = try events.makeSync(in: dir) { _, _, _ in
+    .object(["kind": .string("projection.reset"), "epoch": .int(1), "reset": .bool(true),
+             "changes": .array([]), "cursor": .int(0), "more": .bool(false),
+             "server_time": .string("2026-11-23T12:00:00Z")])
+  }
+  sync.rawCache.set("fictional", data: Data([1]))
+  events.pipe.continuation.yield(ProjectionEvent(seq: 1, epoch: 1, urgent: true))
+  await sync.start()
+  try await waitForProjection { await events.wipes.contains(.roleDowngraded) }
+  #expect(await !sync.isUsingEventStream)
+  await sync.stop()
+  let pulls = await events.pulls
+  let wipes = await events.wipes
+  #expect(pulls == [0])
+  #expect(wipes == [.roleDowngraded])
+  #expect(await events.acks.isEmpty)
+  #expect(sync.rawCache.count == 0)
+}
+
+@Test func localProjectionBoundsRepeatedAckConflicts() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let sync = try events.makeSync(in: dir) { op, _, _ in
+    if op == "projection.ack" { throw DeviceClientError.operationError(op: op, status: 409, message: nil) }
+    return emptyProjectionPage()
+  }
+  await #expect(throws: DeviceClientError.operationError(op: "projection.ack", status: 409, message: nil)) {
+    try await sync.pullToLatest(maxPages: 6)
+  }
+  let acks = await events.acks
+  #expect(acks == [1, 1, 1, 1])
+}
+
+@Test func localProjectionBacksOffAndStaysIdleAfterRecovery() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let sync = try events.makeSync(in: dir, foregroundPollInterval: 0.05) { op, _, attempt in
+    if op == "projection.ack" { return .object(["ok": .bool(true)]) }
+    if attempt <= 2 { throw DeviceClientError.hubBusy(message: nil) }
+    return emptyProjectionPage()
+  }
+  events.pipe.continuation.yield(ProjectionEvent(seq: 1, epoch: 1, urgent: false))
+  await sync.start()
+  // Measure progress per request. Cold cache opening, both backoffs and the
+  // final acknowledgement can exceed a single timeout during the full suite.
+  for attempt in 1...3 {
+    try await waitForProjection { await events.pulls.count >= attempt }
+  }
+  try await waitForProjection { await !events.acks.isEmpty }
+  // 比配置的轮询周期和首次重试都长，正常连接不应有定时空拉。
+  try await Task.sleep(for: .milliseconds(350))
+  #expect(await sync.isUsingEventStream)
+  await sync.stop()
+  let times = await events.pullTimes
+  try #require(times.count == 3)
+  #expect(times[0].duration(to: times[1]) >= .milliseconds(250))
+  #expect(times[1].duration(to: times[2]) >= .milliseconds(500))
+  #expect(ProjectionSync.nextEventRetryDelay(16) == 30)
+  #expect(ProjectionSync.nextEventRetryDelay(30) == 30)
+  #expect(await events.acks == [1])
+  #expect(await events.historyRequests.isEmpty)
+}
+
+@Test func localProjectionQueuesNewEventsBehindAnInFlightRetry() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let gate = AsyncStream<Void>.makeStream()
+  let sync = try events.makeSync(in: dir) { op, _, attempt in
+    if op == "projection.ack" { return .object(["ok": .bool(true)]) }
+    if attempt == 1 { throw DeviceClientError.transportError("模拟断线") }
+    if attempt == 2 {
+      for await _ in gate.stream { break }
+      return emptyProjectionPage(1)
+    }
+    return emptyProjectionPage(2)
+  }
+  events.pipe.continuation.yield(ProjectionEvent(seq: 1, epoch: 1, urgent: false))
+  await sync.start()
+  try await waitForProjection { await events.pulls.count >= 2 }
+  events.pipe.continuation.yield(ProjectionEvent(seq: 2, epoch: 1, urgent: true))
+  events.pipe.continuation.yield(ProjectionEvent(seq: 2, epoch: 1, urgent: false))
+  gate.continuation.finish()
+  try await waitForProjection { await events.acks.count >= 2 }
+  await sync.stop()
+  #expect(await events.pulls == [0, 0, 1])
+  #expect(await events.acks == [1, 2])
+  #expect(try sync.cache.cursor().seq == 2)
+}
+
+@Test func localProjectionStopDuringAckReportsTheSavedPageAndDoesNotRequestTheNext() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let gate = AsyncStream<Void>.makeStream()
+  let sync = try events.makeSync(in: dir) { op, cursor, _ in
+    if op == "projection.ack" {
+      // 传输层即使在取消后仍返回成功，也不能再拉下一页。
+      for await _ in gate.stream { break }
+      return .object(["ok": .bool(true)])
+    }
+    if cursor > 0 { return emptyProjectionPage(2) }
+    let page = ProjectionPage(epoch: 1, reset: false, changes: [
+      ProjectionChange(seq: 1, op: .delete, kind: .recordGone, id: "gone", rev: 1),
+    ], cursor: 1, more: true, serverTime: "2026-11-23T12:00:00Z")
+    return try JSONDecoder().decode(DeviceJSON.self, from: JSONEncoder().encode(page))
+  }
+  events.pipe.continuation.yield(ProjectionEvent(seq: 2, epoch: 1, urgent: true))
+  await sync.start()
+  try await waitForProjection { await !events.acks.isEmpty }
+  await sync.stop()
+  gate.continuation.finish()
+  try await waitForProjection { await !events.updates.isEmpty }
+  #expect(await events.pulls == [0])
+  #expect(await events.acks == [1])
+  #expect(await events.updates.map(\.goneRecordIDs) == [["gone"]])
+  #expect(try sync.cache.cursor().seq == 1)
+}
+
+@Test(arguments: ["stop", "remove", "deny", "denyAck"])
+func localProjectionDoesNotRetryAfterStopOrAccessLoss(_ ending: String) async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let sync = try events.makeSync(in: dir) { op, _, attempt in
+    if op == "projection.ack" { throw DeviceClientError.plaintextError(status: 403, message: nil) }
+    if attempt == 1 { throw DeviceClientError.transportError("模拟超时") }
+    switch ending {
+    case "remove": throw DeviceClientError.deviceRemoved(message: nil)
+    case "deny": throw DeviceClientError.operationError(op: op, status: 403, message: nil)
+    case "denyAck": return emptyProjectionPage()
+    default: throw DeviceClientError.transportError("模拟断线")
+    }
+  }
+  sync.rawCache.set("fictional", data: Data([1]))
+  events.pipe.continuation.yield(ProjectionEvent(seq: 1, epoch: 1, urgent: true))
+  await sync.start()
+  if ending == "stop" {
+    try await waitForProjection { await events.pulls.count >= 2 }
+    await sync.stop()
+    #expect(await events.wipes.isEmpty)
+  } else {
+    try await waitForProjection { await !events.wipes.isEmpty }
+    #expect(await events.wipes == [ending == "remove" ? .deviceRemoved : .roleDowngraded])
+    #expect(sync.rawCache.count == 0)
+    #expect(try sync.cache.cursor() == .zero)
+  }
+  events.pipe.continuation.yield(ProjectionEvent(seq: 2, epoch: 1, urgent: true))
+  try await Task.sleep(for: .milliseconds(600))
+  #expect(await !sync.isUsingEventStream)
+  await sync.stop()
+  #expect(await events.pulls == [0, 0])
+  #expect(await events.acks == (ending == "denyAck" ? [1] : []))
+}
+
+@Test(arguments: ["event", "disconnect", "manual"])
+func localProjectionCancelsPendingRetryWhenAnotherPullSucceeds(_ trigger: String) async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let failure = AsyncStream<Void>.makeStream()
+  let sync = try events.makeSync(in: dir) { op, _, attempt in
+    if op == "projection.ack" { return .object(["ok": .bool(true)]) }
+    if attempt == 1 {
+      for await _ in failure.stream { break }
+      throw DeviceClientError.transportError("模拟断线")
+    }
+    if trigger == "manual" { try await Task.sleep(for: .milliseconds(350)) }
+    return emptyProjectionPage(2)
+  }
+  events.pipe.continuation.yield(ProjectionEvent(seq: 1, epoch: 1, urgent: false))
+  await sync.start()
+  try await waitForProjection { await !events.pulls.isEmpty }
+  // 先排好下一次触发，再放行失败，避免繁忙机器上调度测试的速度决定先后。
+  var manual: Task<ProjectionSyncResult, Error>?
+  switch trigger {
+  case "event": events.pipe.continuation.yield(ProjectionEvent(seq: 2, epoch: 1, urgent: true))
+  case "disconnect": events.pipe.continuation.finish(throwing: URLError(.networkConnectionLost))
+  default:
+    manual = Task { try await sync.pullToLatest() }
+    try await waitForProjection { await events.pulls.count >= 2 }
+  }
+  failure.continuation.finish()
+  _ = try await manual?.value
+  try await waitForProjection { await !events.acks.isEmpty }
+  try await Task.sleep(for: .milliseconds(550))
+  #expect(await sync.isUsingEventStream == (trigger != "disconnect"))
+  await sync.stop()
+  #expect(await events.pulls == [0, 0])
+  #expect(await events.acks == [2])
+}
+
+@Test func localProjectionLateSuccessFromBeforeTheEventCannotCancelRecovery() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let oldReply = AsyncStream<Void>.makeStream()
+  let sync = try events.makeSync(in: dir) { op, _, attempt in
+    if op == "projection.ack" { return .object(["ok": .bool(true)]) }
+    if attempt == 1 {
+      for await _ in oldReply.stream { break }
+      return emptyProjectionPage(1)
+    }
+    if attempt == 2 { throw DeviceClientError.transportError("模拟新通知的拉取超时") }
+    return emptyProjectionPage(2)
+  }
+  let earlier = Task { try await sync.pullToLatest() }
+  try await waitForProjection { await events.pulls.count == 1 }
+  events.pipe.continuation.yield(ProjectionEvent(seq: 2, epoch: 1, urgent: true))
+  await sync.start()
+  try await waitForProjection { await events.pulls.count >= 2 }
+  oldReply.continuation.finish()
+  #expect(try await earlier.value.cursor.seq == 1)
+  try await waitForProjection { await events.acks.count >= 2 }
+  await sync.stop()
+  let acks = await events.acks
+  #expect(acks == [1, 2])
+  #expect(try sync.cache.cursor().seq == 2)
+}
+
+@Test func remoteProjectionKeepsPollingDesktopHistoryOnAQuietStream() async throws {
+  let dir = try makeTempDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let events = OpenProjectionEvents()
+  let sync = try events.makeSync(in: dir, pendingRecords: { [] }, foregroundPollInterval: 0.05) { op, _, attempt in
+    if op == "projection.ack" { return .object(["ok": .bool(true)]) }
+    var page = try #require(emptyProjectionPage().objectValue)
+    page["write_guard"] = .bool(true)
+    page["desktop_history"] = .object(["records": .array([]), "through": .int(Int64(attempt)), "next_cursor": .null])
+    return .object(page)
+  }
+  await sync.start()
+  try await waitForProjection { await events.acks.count >= 2 }
+  #expect(await sync.isUsingEventStream)
+  await sync.stop()
+  #expect(await events.historyRequests.prefix(2).map { $0["since"] } == [.int(0), .int(1)])
+  #expect((try sync.cache.historyRequest()["since"]?.intValue ?? 0) >= 2)
+}
+
 // MARK: - 9. 真实中枢端到端测试（由 collector/scripts/e2e-projection.ts 驱动）
 
 @Test func projectionLiveHubEndToEnd() async throws {

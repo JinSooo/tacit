@@ -102,6 +102,7 @@ class AudioConversationRowsTest {
         val both = "展柜放在窗边就好。我一会儿去取快递。"
         assertEquals("only what the computer missed", "我一会儿去取快递。" to setOf("said"), on(null, "mac.audio", 30))
         assertEquals("the recording stays with the untranscribed ones", null to emptySet<String>(), on(null, "mac.audio", 120))
+        assertEquals("watch transcripts do not hide the phone’s own words", both to setOf("said"), on(null, "watch.audio", 120))
         assertEquals("a computer that was not listening", both to setOf("said"), on(null, "mac.screen", 120))
         assertEquals("its row is filtered out", both to setOf("said"), on("android", "mac.audio", 120))
     }

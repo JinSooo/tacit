@@ -6,6 +6,13 @@ extension AudioStore {
   /// never-cut recordings use the legacy decoder's padding convention.
   public func readSamples(_ file: String, meta: AudioMetadata, selected: RecoverableRecording.Clip? = nil,
                           decode: (Data) throws -> [Float] = AudioCodec.decode) throws -> [Float] {
+    try readSamplesWithFingerprint(file, meta: meta, selected: selected, decode: decode).samples
+  }
+
+  /// Bind the identity to the authenticated bytes decoded under this lock.
+  /// A cut may have replaced some or all of a file. Never identify it by the old ciphertext.
+  package func readSamplesWithFingerprint(_ file: String, meta: AudioMetadata, selected: RecoverableRecording.Clip?,
+                                          decode: (Data) throws -> [Float]) throws -> (samples: [Float], fingerprint: String?) {
     try validateFile(file)
     let disk = try disk(for: meta)
     return try disk.locked {
@@ -13,14 +20,14 @@ extension AudioStore {
         // Recovery requests attest a specific old ciphertext. A completed
         // recording cannot acquire a new retry request.
         guard selected == nil else { throw RecordingRecoveryError.expired }
-        return try active.samples(file, on: disk, decode: decode)
+        return (try active.samples(file, on: disk, decode: decode), nil)
       }
       let url = disk.directory.appendingPathComponent(file)
       let audio = try readRecoverySegment(at: url)
       if let selected, selected.id != file || selected.fingerprint != audio.fingerprint {
         throw RecordingRecoveryError.expired
       }
-      return WorkerLogic.trimPadding(try decode(audio.data))
+      return (WorkerLogic.trimPadding(try decode(audio.data)), audio.fingerprint)
     }
   }
 

@@ -23,6 +23,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,11 +59,14 @@ private val body = caption.copy(fontSize = 16.sp, lineHeight = 24.sp)
 private val title = body.copy(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.Medium, lineBreak = LineBreak.Heading)
 private val heading = title.copy(fontSize = 24.sp, lineHeight = 32.sp, fontWeight = FontWeight.SemiBold)
 internal val readingTextStyle = body.copy(lineHeight = 28.sp)
+internal val timelineTitleStyle = title.copy(fontSize = 17.sp)
+internal val timelineSummaryStyle = readingTextStyle.copy(lineHeight = 26.sp, lineBreak = LineBreak.Heading)
 internal val dayTitleStyle = title.copy(fontWeight = FontWeight.SemiBold, fontSize = 32.sp, lineHeight = 40.sp, fontFeatureSettings = "tnum")
 internal val dayOverviewStyle = title.copy(fontFamily = FontFamily.Serif, fontWeight = FontWeight.Normal, lineHeight = 30.sp)
 internal val clockStyle = caption.copy(fontWeight = FontWeight.Medium, fontFeatureSettings = "lnum, tnum")
 internal val timelineClockStyle = clockStyle.copy(
-    fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.Bold, lineBreak = LineBreak.Heading,
+    fontSize = 15.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold, lineBreak = LineBreak.Heading,
+    lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
 )
 
 /** An opaque word mark survives playback while leaving spelling links and glyph offsets intact. */

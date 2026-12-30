@@ -8,9 +8,11 @@ class DailyRecordingTest {
     private data class Saved(val pcm: ShortArray, val time: Long, val run: String, val frame: Long)
     private val clips = mutableListOf<Saved>()
     private val finished = mutableListOf<String>()
+    private var cancellations = 0
     private val recorder = DailyAudioBuffer(
         begin = {}, save = { samples, start, run, frame, _ -> clips += Saved(samples.copyOf(), start, run, frame) },
         finished = { finished += it },
+        cancel = { cancellations++ },
     )
     private var now = 10_000L
     private val tenth = ShortArray(SAMPLE_RATE / 10)
@@ -21,6 +23,42 @@ class DailyRecordingTest {
             recorder.append(tenth, tenth.size, now)
             if (checked && ((it + 1) % 10 == 0 || recorder.full)) recorder.checkpoint()
         }
+    }
+
+    @Test fun validStopKeepsAShortFirstBlockBeforeTheFirstPeriodicCheck() {
+        input(4, 5, checked = false)
+        recorder.finish()
+        val clip = clips.single()
+        assertArrayEquals(ShortArray(6_400) { 5 }, clip.pcm)
+        assertEquals(10_000L, clip.time)
+        assertEquals(0L, clip.frame)
+        assertEquals(clip.run, finished.single())
+    }
+
+    @Test fun interruptionKeepsOnlyTheCheckedShortAnswerAndDiscardKeepsNothing() {
+        input(4, 1, checked = false)
+        recorder.interrupt()
+        input(4, 2)
+        recorder.checkpoint()
+        recorder.discard() // capture revoked after the check
+        input(4, 3)
+        recorder.checkpoint()
+        input(2, 9, checked = false)
+        recorder.interrupt()
+        assertEquals(2, cancellations)
+        assertEquals(3, finished.size)
+        assertEquals(finished.last(), clips.single().run)
+        assertArrayEquals(ShortArray(6_400) { 3 }, clips.single().pcm)
+    }
+
+    @Test fun theFirstBlockNeedsEnoughSamplesForTaggingButAContinuationDoesNot() {
+        for (size in listOf(2_479, 2_480, 6_157)) {
+            recorder.append(ShortArray(size) { 1 }, size, now)
+            recorder.finish()
+        }
+        input(301, 4)
+        recorder.finish()
+        assertEquals(listOf(2_480, 6_157, 30 * SAMPLE_RATE, 1_600), clips.map { it.pcm.size })
     }
 
     @Test fun speakerPlaybackKeepsThePrevious29SecondsAndLeavesARealGap() {

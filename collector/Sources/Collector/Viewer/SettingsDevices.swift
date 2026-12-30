@@ -18,7 +18,7 @@ struct DevicesSettingsView: View {
       SettingsForm {
         if store.canManageBackend {
           DeviceSettingsSection(relaySettings: relay) { settings in
-            otherDevices = settings.map { s in s.displayedDevices.filter { $0.id != s.currentDeviceId }.count } ?? 0
+            otherDevices = settings?.relayPeerCount ?? 0
           }
         }
         if RelaySectionVisibility.shows(canManage: store.canManageBackend, otherDevices: otherDevices,

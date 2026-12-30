@@ -40,7 +40,12 @@ export const recordSearchIndexes = `
 
 type Position = [number, string];
 export type RecordPageKey = { rowid: number; t_start_ms: number; id: string; tier: number };
-export type RecordListOptions = { collapseScreenMatches?: boolean; prioritizeContent?: boolean; recordFilter?: string; recordFilterArgs?: (string | number)[]; publicAliasesOnly?: boolean };
+export type RecordListOptions = {
+  collapseScreenMatches?: boolean; prioritizeContent?: boolean; publicAliasesOnly?: boolean;
+  recordFilter?: string; recordFilterArgs?: (string | number)[];
+  /** Optional plan hint for the project constraint already enforced by recordFilter. */
+  projectId?: string;
+};
 type Predicate = (row: string, args: unknown[]) => string;
 type MatchedKey = RecordPageKey & { screen_group: string | null };
 
@@ -205,14 +210,66 @@ export function recordSearchExcerpt(hub: HubDB, terms: string[], scope: "raw" | 
 const ftsProbeSize = 1024;
 const orderedProbeSize = 512;
 const orderedProbeLimit = 8192;
+const projectBatchSize = 128;
+const projectProbeLimit = 32_768;
 const hanScanLimit = 32_768;
 const hanProbeBlock = 256;
+// A plan hint, never a result limit. In the million-row cold search replay,
+// skipping vocabulary gaps can read more pages than probing every suffix.
+const hanDirectProbeRowid = 800_000;
 const hanBigramRanges = [[0x3400, 0xa000], [0xf900, 0xfb00]] as const;
 
 function ftsPostings(hub: HubDB) {
   return hub.db.prepare<[string, number], number>(
     "SELECT rowid FROM records_fts WHERE records_fts MATCH ? ORDER BY rowid LIMIT ?",
   ).pluck();
+}
+
+function probePostings(hub: HubDB, variants: string[][], match: string) {
+  if (!match) return [];
+  const probe = ftsPostings(hub);
+  // FTS5 can read most of a dense pair's postings even when intersecting
+  // with a rare word. Only a single unaliased Han pair is equivalent to
+  // literal containment in one field: longer phrases can span bigram runs.
+  if (variants.length === 2 && !hub.frozen) {
+    const i = variants.findIndex(v => v.length === 1 && /^[\u4e00-\u9fa5]{2}$/.test(v[0]!));
+    if (i !== -1 && /^[a-z0-9]+$/i.test(variants[1 - i]![0]!)) {
+      const pair = variants[i]![0]!;
+      const candidates = probe.all(indexedPhrase(variants[1 - i]!), ftsProbeSize + 1);
+      if (!candidates.length) return [];
+      if (candidates.length <= ftsProbeSize) {
+        return hub.db.prepare<[string, string, string], number>(
+          `SELECT r.rowid FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value
+            WHERE instr(r.title,?) OR instr(r.body,?)`,
+        ).pluck().all(JSON.stringify(candidates), pair, pair);
+      }
+    }
+  }
+  return probe.all(match, ftsProbeSize + 1);
+}
+
+/** Only use a complete set. Project membership follows the root, even for nested corrections. */
+function projectPostings(hub: HubDB, project: string): number[] | null {
+  const ids = hub.db.prepare<{ project: string; cap: number }, number | null>(`
+    WITH RECURSIVE roots(id) AS (
+      SELECT f.record_id FROM threads t CROSS JOIN assignments a ON a.thread_id=t.id
+      CROSS JOIN frame_records f ON f.frame_id=a.frame_id
+      WHERE t.project_id=@project AND t.domain IS NOT 'life' LIMIT @cap
+    ), family(id) AS (
+      SELECT id FROM roots
+      UNION
+      SELECT c.id FROM family p CROSS JOIN records c INDEXED BY records_corrects
+      WHERE c.corrects=p.id AND c.source='manual.correction' LIMIT @cap
+    ) SELECT r.rowid FROM family f LEFT JOIN records r ON r.id=f.id`,
+  ).pluck().all({ project, cap: projectProbeLimit + 1 });
+  if (ids.length > projectProbeLimit) return null;
+  const rows = ids.filter(id => id !== null);
+  // One batch can sort in the matched query. Broad projects use the time
+  // index instead of fetching every encrypted record to sort it here.
+  if (rows.length <= projectBatchSize || rows.length > orderedProbeLimit) return rows;
+  return hub.db.prepare<[string], number>(
+    `SELECT r.rowid FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value ${ordered}`,
+  ).pluck().all(JSON.stringify(rows));
 }
 
 /** undefined means the index could not supply a small, complete candidate set. */
@@ -229,16 +286,17 @@ function singleHanPostings(hub: HubDB, han: string): number[] | undefined {
     const candidates = new Set(postings.all(ftsQuote(han) + "*", ftsProbeSize + 1));
     if (candidates.size > ftsProbeSize) return;
 
-    // Only pairs ending with this character remain. Skip absent initials
-    // using the first occurrence in the live index, not a count of all
-    // occurrences. The temp vocabulary stores no terms or search results.
-    hub.db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.record_search_terms USING fts5vocab(main,records_fts,'instance')");
-    const nextTerm = hub.db.prepare<[string, string], string>(
+    // Only pairs ending with this character remain. For shorter histories
+    // skip absent initials using the first occurrence in the live index.
+    // With very long posting lists, bounded exact probes avoid walking them.
+    const direct = hub.db.prepare("SELECT 1 FROM records WHERE rowid>=? LIMIT 1").get(hanDirectProbeRowid);
+    if (!direct) hub.db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS temp.record_search_terms USING fts5vocab(main,records_fts,'instance')");
+    const nextTerm = direct ? null : hub.db.prepare<[string, string], string>(
       "SELECT term FROM temp.record_search_terms WHERE term>=? AND term<? ORDER BY term LIMIT 1",
     ).pluck();
     for (const [start, end] of hanBigramRanges) {
       for (let base: number = start; base < end;) {
-        const next = nextTerm.get(String.fromCodePoint(base) + han, String.fromCodePoint(end));
+        const next = nextTerm ? nextTerm.get(String.fromCodePoint(base) + han, String.fromCodePoint(end)) : String.fromCodePoint(base);
         if (!next) break;
         // unicode61 does not fold these ranges. A non-token neighbor can
         // only split the pair, already covered by the prefix probe above.
@@ -291,7 +349,8 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const terms = params.get("q")?.trim().split(/\s+/).filter(Boolean) ?? [];
   const words = terms.filter(term => !isSingleHan(term));
   const aliases = words.length ? chatAliases(hub, options.publicAliasesOnly ? "public" : "raw") : null;
-  const match = words.map(term => indexedPhrase(indexedVariants(term, aliases!))).join(" AND ");
+  const variants = words.map(term => indexedVariants(term, aliases!));
+  const match = variants.map(indexedPhrase).join(" AND ");
   const aliasHits = participantSearchHits(hub, terms, !options.publicAliasesOnly, (rowid, term) => {
     const args: unknown[] = [];
     const where = recordTermMatch(term, "r", args, isSingleHan(term) ? undefined : indexedVariants(term, aliases!));
@@ -306,9 +365,16 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
 
   // The initial posting probe is global and bounded. Small complete lists
   // can drive the query directly, even when the time order differs from rowid.
-  const postings = match ? ftsPostings(hub).all(match, ftsProbeSize + 1) : [];
+  const postings = probePostings(hub, variants, match);
   if (match && postings.length === 0 && !aliasHits.size) return { keys, hasMore: false, aliasHits };
   const small = !!match && postings.length <= ftsProbeSize;
+  // Give recent hits the normal fast path. After one underfilled window, a
+  // narrow project can drive every remaining tier and device in this snapshot.
+  let projectRows: number[] | null | undefined;
+  function tryProject() {
+    if (options.projectId && projectRows === undefined) projectRows = projectPostings(hub, options.projectId);
+    return projectRows;
+  }
   // This core block was assigned before Unicode 6.1. The broader legacy
   // single-character syntax also accepts symbols and unassigned code points.
   const han = terms.length === 1 && /^[\u4e00-\u9fa5]$/.test(terms[0]!) ? terms[0] : undefined;
@@ -378,10 +444,30 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
 
     const seekArgs = [...scopeArgs];
     const seek = `WHERE 1 ${condition(scope)} ${timeFilter("r", seekArgs, before, latest)}`;
-    const fromSmallPostings = (rowids: number[]) => hub.db.prepare<unknown[], RecordPageKey>(
-      `SELECT ${columns} FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value
-        ${seek} ${condition([...predicates, representative])} ${ordered} LIMIT ?`,
-    ).all(JSON.stringify(rowids), ...seekArgs, ...matchArgs, ...representativeArgs, remaining);
+    const fromPostings = (rowids: number[], project = false) => {
+      if (!rowids.length) return [];
+      const byTime = rowids.length > orderedProbeLimit;
+      const input = byTime
+        ? `${table} ${seek} AND r.rowid IN (SELECT value FROM json_each(?))`
+        : `json_each(?) f CROSS JOIN records r ON r.rowid=f.value ${seek}`;
+      const keyword = project && match ? ftsMatch("r") : "";
+      const query = hub.db.prepare<unknown[], RecordPageKey>(
+        `SELECT ${columns} FROM ${input}
+          ${condition([keyword, ...predicates, representative])} ${ordered} LIMIT ?`,
+      );
+      const tail = [...(keyword ? [match] : []), ...matchArgs, ...representativeArgs];
+      if (byTime) return query.all(...seekArgs, JSON.stringify(rowids), ...tail, remaining);
+      if (!project) return query.all(JSON.stringify(rowids), ...seekArgs, ...tail, remaining);
+      // Only project candidates are in event order across batches.
+      const found: RecordPageKey[] = [];
+      let take = Math.max(projectBatchSize, remaining * 2);
+      for (let i = 0; i < rowids.length && found.length < remaining;) {
+        found.push(...query.all(JSON.stringify(rowids.slice(i, i + take)), ...seekArgs, ...tail, remaining - found.length));
+        i += take;
+        take *= 2;
+      }
+      return found;
+    };
 
     const aliasArgs: unknown[] = [];
     const aliasWhere = recordFilter ? matchPredicates[0]!("r", aliasArgs) : "";
@@ -394,14 +480,15 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
       [...matches, ...named].map(key => [key.rowid, key])).values()]
       .sort((a, b) => b.t_start_ms - a.t_start_ms || (a.id < b.id ? 1 : -1)).slice(0, remaining) : matches;
 
-    if (small) return mergeNamed(fromSmallPostings(postings));
+    if (small) return mergeNamed(fromPostings(postings));
+    if (projectRows) return mergeNamed(fromPostings(projectRows, true));
     if (!match) {
       const fromTime = (boundary?: Position) => hub.db.prepare<unknown[], RecordPageKey>(
         `SELECT ${columns} FROM ${table} ${seek}
         ${boundary ? `AND ${timeKey("r")} >= (?,?)` : ""}
         ${condition([...predicates, representative])} ${ordered} LIMIT ?`,
       ).all(...seekArgs, ...boundary ?? [], ...matchArgs, ...representativeArgs, remaining);
-      if (han) {
+      if (han || (options.projectId && projectRows === undefined)) {
         if (hanPostings === undefined) {
           const timeBoundary = hub.db.prepare<unknown[], RecordPageKey>(
             `SELECT r.t_start_ms,r.id FROM ${table} ${seek} ${ordered} LIMIT 1 OFFSET ?`,
@@ -409,7 +496,9 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
           const boundary = timeBoundary.get(...seekArgs, orderedProbeSize - 1);
           const probe = fromTime(boundary && position(boundary));
           if (!boundary || probe.length === remaining) return mergeNamed(probe);
-          if (!triedHanIndex) {
+          const rows = tryProject();
+          if (rows) return mergeNamed(fromPostings(rows, true));
+          if (han && !triedHanIndex) {
             // A complete Han candidate list is shared across tiers and
             // devices. Use the date window to decide when to build it.
             const dateArgs: unknown[] = [];
@@ -428,7 +517,7 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
             }
           }
         }
-        if (hanPostings) return mergeNamed(hanPostings.length ? fromSmallPostings(hanPostings) : []);
+        if (hanPostings) return mergeNamed(hanPostings.length ? fromPostings(hanPostings) : []);
       }
       return mergeNamed(fromTime());
     }
@@ -466,9 +555,11 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
       const keyword = boundedPostings
         ? "r.rowid IN (SELECT rowid FROM records_fts WHERE records_fts MATCH ? AND rowid BETWEEN ? AND ?)"
         : ftsMatch("r");
+      // JS numbers bind as REAL. FTS5 needs INTEGER bounds to seek within its posting list.
+      const range = boundedPostings ? [BigInt(span.lo), BigInt(span.hi)] : [];
       const candidates = hub.db.prepare<unknown[], MatchedKey>(`SELECT ${matchedColumns} FROM ${table}
         ${bounds} AND ${keyword} ${condition(predicates)} ${ordered} LIMIT ?`,
-      ).all(...boundArgs, match, ...boundedPostings ? [span.lo, span.hi] : [],
+      ).all(...boundArgs, match, ...range,
         ...matchArgs, collapse ? probeSize : remaining - matches.length);
       for (const candidate of candidates) {
         const group = candidate.screen_group;
@@ -487,6 +578,10 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
         if (matches.length === remaining) break;
       }
       if (!boundary) break;
+      if (matches.length < remaining && projectRows === undefined && options.projectId) {
+        const rows = tryProject();
+        if (rows) return mergeNamed(fromPostings(rows, true));
+      }
       upper = position(boundary);
       probeSize = Math.min(orderedProbeLimit, probeSize * 2);
     }
@@ -546,6 +641,25 @@ const protectedCharacter = /[\p{N}不没沒別别未無无非勿否禁莫零〇�
 const protectedTerm = /[\p{N}]|版本|星期|[年月日时時分秒周週]|[今昨明][天早晚]|[不没沒別别未無无非勿否禁莫]/u;
 const nearPhrase = /^[\u3400-\u9fff\uf900-\ufaff]{6,}$/;
 
+// Shorten only the form of a document, never an arbitrary qualifier such as
+// the status of an order. The other term has to match in full, nearby or as the title.
+const formName = /^[\u3400-\u9fff]{2}(?:许可证|通行证|出入证|清单|工单|申请单|申请表|登记表|联系表|安排表|登记卡|验证码|兑换券|邀请函|手册)$/;
+function documentPlan(terms: string[]): NearPlan | undefined {
+  if (terms.length !== 2) return;
+  const term = terms.find(word => formName.test(word));
+  if (!term) return;
+  const subject = terms[0] === term ? terms[1]! : terms[0]!;
+  const prefix = term.slice(0, 2);
+  if (!/^[\u3400-\u9fff]{3,}$/.test(subject) || formName.test(subject) || subject.includes(prefix)) return;
+  return { term, edits: term.length - 3, anchors: [{ text: prefix, offset: 0 }],
+    document: { subject, short: prefix + term.slice(-1) } };
+}
+
+export function abbreviatedDocument(subject: string, term: string) {
+  const plan = documentPlan([subject, term]);
+  return plan?.term === term ? plan.document?.short : undefined;
+}
+
 export function approximateQueryTerms(q: string) {
   const distinct = new Map<string, string>();
   for (const term of q.trim().split(/\s+/).filter(Boolean)) {
@@ -555,7 +669,7 @@ export function approximateQueryTerms(q: string) {
     if (distinct.size > approximateRecordLimits.terms) return [];
   }
   const terms = [...distinct.values()];
-  return terms.length >= 3 || terms.some(term => nearPhrase.test(term)) ? terms : [];
+  return terms.length >= 3 || terms.some(term => nearPhrase.test(term)) || documentPlan(terms) ? terms : [];
 }
 
 function nearAnchors(term: string) {
@@ -568,9 +682,46 @@ function nearAnchors(term: string) {
   return { edits, anchors };
 }
 
-type NearPlan = ReturnType<typeof nearAnchors> & { term: string };
+type NearPlan = ReturnType<typeof nearAnchors> & { term: string; document?: { subject: string; short: string } };
 
-function nearWindow(text: string, plan: NearPlan, frequencies: Map<string, number[]>, expired: () => boolean) {
+let wordBreaks: Intl.Segmenter | undefined;
+// A word break alone can still turn 申领单人票 into 申领单. Require a
+// natural pause or the start of a predicate after the shortened noun.
+const afterDocument = /^(?:$|[\p{P}\s]|[的是已将可在到去请需须应要也都和给有留放还仍尚先再未没不]|[今昨明后前每][天早晚]|[你我他她咱]们|大家)/u;
+const documentAction = /^(?:[装贴寄发交送存收挂夹放拿][在到给进好过了]|交至|只能)$/;
+const locationAfterPut = /^放(?:[哪这那何]|[\p{Script=Han}]{1,5}[里上旁边处内外下])/u;
+// The segmenter can join the result of a verb to the next noun, as
+// in 保管 / 好配 / 货 / 单 or 带 / 上进 / 场 / 证.
+const beforeDocument = /(?:[收备写填印拿带]好|保管好|保存好|整理好|带上)$/;
+function nearWindow(text: string, plan: NearPlan, frequencies: Map<string, number[]>, expired: () => boolean, title: string) {
+  if (plan.document) {
+    const { short, subject } = plan.document;
+    let words: Intl.Segments | undefined;
+    for (let start = text.indexOf(short); start >= 0 && !expired(); start = text.indexOf(short, start + 1)) {
+      const end = start + short.length;
+      const next = text.slice(end, end + 2);
+      const action = documentAction.test(next);
+      if (!action && !afterDocument.test(next)) continue;
+      if (short.endsWith("卡") && next.startsWith("在")) continue; // 卡在 can itself be a verb.
+      // 码放 can mean to stack. A location distinguishes 取件码放哪儿 from 取件码放整齐.
+      if (short.endsWith("码") && next.startsWith("放") && !action && !locationAfterPut.test(text.slice(end, end + 7))) continue;
+      if (title.trim() !== subject) {
+        const boundary = /[。！？!?；;\r\n]/;
+        const before = text.slice(Math.max(0, start - 100), start).split(boundary).at(-1)!;
+        const after = text.slice(end, end + 100).split(boundary, 1)[0]!;
+        if (!before.includes(subject) && !after.includes(subject)) continue;
+      }
+      // “发货单价” is a price, not a “发货单”. Require both word boundaries.
+      words ??= (wordBreaks ??= new Intl.Segmenter("zh-Hans", { granularity: "word" })).segment(text);
+      const first = words.containing(start), last = words.containing(end - 1);
+      const begins = first && (first.index === start ||
+        first.index === start - 1 && beforeDocument.test(text.slice(Math.max(0, start - 3), start)));
+      if (begins && last && (action || last.index + last.segment.length === end)) {
+        return { start, end, edits: plan.edits, score: 1 };
+      }
+    }
+    return;
+  }
   const seen = new Set<number>();
   let best: (SearchHitRange & { edits: number; score: number }) | undefined;
   for (const { text: anchor, offset } of plan.anchors) {
@@ -606,8 +757,11 @@ export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchPara
   const cap = approximateRecordLimits;
   if (params.has("cursor") || strictIds.length >= 3) return [];
   const terms = approximateQueryTerms(params.get("q") ?? "");
-  const plans = terms.filter(term => nearPhrase.test(term)).map(term => ({ term, ...nearAnchors(term) }));
   if (!terms.length || terms.length === 1 && strictIds.length > 0) return [];
+  const plans: NearPlan[] = terms.filter(term => nearPhrase.test(term)).map(term => ({ term, ...nearAnchors(term) }));
+  const form = !strictIds.length ? documentPlan(terms) : undefined;
+  if (form) plans.push(form);
+  if (terms.length === 2 && !plans.length) return [];
 
   const deadline = performance.now() + cap.deadlineMs;
   const expired = () => performance.now() >= deadline;
@@ -689,7 +843,14 @@ export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchPara
     FROM json_each(?) candidate CROSS JOIN records r ON r.rowid=candidate.value WHERE 1 ${condition(scope)}
   `) : undefined;
   let chars: number = cap.scanChars;
-  const shortlist = [...ids];
+  // With a single document plan every possible hit goes through readText
+  // with this exact bigram. A complete posting list lets us skip unrelated
+  // rows before the visibility and phrase checks. A truncated list cannot
+  // exclude newer events inserted earlier, so retain the recent sample.
+  const prefix = form && plans.length === 1 && variants.every(v => v?.length === 1)
+    ? postings.get(form.anchors[0]!.text) : undefined;
+  const candidates = prefix && prefix.length <= cap.postings ? new Set(prefix) : undefined;
+  const shortlist = candidates ? [...ids].filter(id => candidates.has(id)) : [...ids];
   for (let i = 0; i < shortlist.length && !expired(); i += 8) {
     let batch = shortlist.slice(i, i + 8);
     if (sizes) {
@@ -720,7 +881,10 @@ export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchPara
     const frequency = frequencies.get(term);
     return completeTerms.has(term) && frequency && frequency <= rareThreshold ? 1 / frequency : 0;
   };
-  const fuzzyPlans = plans.filter(({ term }) => !frequencies.has(term) && (terms.length === 1 || completeTerms.has(term)));
+  // A zero-result strict search proves the pair is absent. A different
+  // project using the full form should not suppress this project's short form.
+  const fuzzyPlans = plans.filter(({ term, document }) =>
+    document || !frequencies.has(term) && (terms.length === 1 || completeTerms.has(term)));
   const anchorMatch = [...new Set(fuzzyPlans.flatMap(plan => plan.anchors.map(anchor => ftsQuote(anchor.text))))].join(" OR ");
   const strict = new Set(strictIds);
   const strictGroups = new Set(rows.filter(({ row, missing }) => strict.has(row.id) || missing.length === 0)
@@ -752,7 +916,7 @@ export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchPara
           if (!chars || expired()) break;
           const original = texts![field].slice(0, chars);
           chars -= original.length;
-          const hit = nearWindow(original, plan, postings, expired);
+          const hit = nearWindow(original, plan, postings, expired, texts!.title);
           if (!hit || best && (hit.edits > best.edits || hit.edits === best.edits && hit.score < best.score)) continue;
           best = { location: { field, start: hit.start, end: hit.end }, text: original.slice(hit.start, hit.end),
             score: hit.score, edits: hit.edits };

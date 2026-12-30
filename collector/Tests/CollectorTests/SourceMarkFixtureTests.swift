@@ -24,6 +24,19 @@ struct SourceMarkFixtureTests {
     }
   }
 
+  @MainActor @Test func watchRecordingsKeepTheirOwnSourceAndDevice() {
+    let source = "watch.audio"
+    let identity = TimelineSourceIdentity(source: source, app: "com.apple.Safari")
+    #expect(identity.nativeBundles.isEmpty)
+    #expect(identity.groupKey == source)
+    #expect(identity.label == SourceInfo.name(source))
+    #expect(SourceInfo.searchSources(AudioSource.sources).first { $0.source == source }?.name == identity.label)
+    #expect(Lane.of(source) == .voice)
+    #expect(RecordTitles.display("对话记录", source: source, lang: .zh) == "手表录音")
+    #expect(RecordTitles.display("对话记录", source: source, lang: .en) == "Apple Watch recording")
+    #expect(HistoryDeviceFilter.label("watch-abcde234") == "Apple Watch")
+  }
+
   /// 自己画的图形都有坐标，替身的名字都在 Phosphor 字体表里，不会画成空白。
   @Test func everyGlyphHasSomethingToDraw() throws {
     let fixture = try Self.load()

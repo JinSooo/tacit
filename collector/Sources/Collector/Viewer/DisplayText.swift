@@ -46,10 +46,10 @@ enum SampleNote {
   static func line(at: String?, said: String?) -> String { CollectorCore.SampleNote.line(stamp: Fmt.stamp(at), said: said) }
 }
 
-/// 一场对话在列表里的标题：有总结时用总结里的标题，否则只写L10n.text(zh: "对话", en: "Conversation")/"手机录音"（时长在行尾）。不再列"说话人 OK"这类编号。
+/// 一场对话在列表里的标题。有总结时加上总结标题，否则只写来源名。
 enum ConversationText {
   static func title(_ c: ConversationRef, source: String = "mac.audio") -> String {
-    let label = SourceInfo.name(source == "android.audio" ? source : "mac.audio")
+    let label = SourceInfo.name(source)
     guard let t = c.title?.trimmingCharacters(in: .whitespaces), !t.isEmpty else { return label }
     return L10n.text(zh: "\(label)：\(t)", en: "\(label): \(t)")
   }

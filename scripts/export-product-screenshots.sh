@@ -51,7 +51,11 @@ report() {
     const reports = plan.scenes.map(scene => {
       const staged = join(work, "shots", scene.file), destination = join(out, scene.file);
       if (!/^mac-[a-z0-9-]+\.png$/.test(scene.file)) throw new Error("Invalid screenshot filename");
-      if (existsSync(staged)) {
+      // The suite can fail after the last image was written. Only promote a
+      // completed batch, so a failed run never replaces a known good capture.
+      const batch = scene.language + "-" + (scene.page === "setup" ? "setup" : "ready");
+      const failure = [staged + ".failure", join(work, batch + ".failure"), join(work, "build.failure")].find(existsSync);
+      if (!failure && existsSync(staged)) {
         const next = destination + "." + process.pid + ".tmp";
         copyFileSync(staged, next);
         renameSync(next, destination);
@@ -59,9 +63,7 @@ report() {
         return { ...scene, status: "captured" };
       }
       failed = true;
-      const batch = scene.language + "-" + (scene.page === "setup" ? "setup" : "ready");
-      const reason = [staged + ".failure", join(work, batch + ".failure"), join(work, "build.failure")]
-        .filter(existsSync).map(path => readFileSync(path, "utf8").trim())[0] ?? "No capture was reported.";
+      const reason = failure ? readFileSync(failure, "utf8").trim() : "No capture was reported.";
       console.log(`MISSING ${scene.id} ${scene.file}: ${reason}`);
       return { ...scene, status: "missing", reason };
     });
@@ -104,6 +106,8 @@ for batch in $batches; do
       TACIT_DOCS_SHOTS=1 TACIT_DOCS_SHOTS_WORK="$work" TACIT_DOCS_SHOTS_LANGUAGE="$language" \
       swift test --skip-build --filter DocsScreenshot); then
     printf 'The opt-in Swift screenshot suite failed.\n' > "$work/$batch.failure"
+  elif [ ! -s "$work/$batch.complete" ]; then
+    printf 'The window capture test did not finish the batch.\n' > "$work/$batch.failure"
   fi
   stop_hub
 done

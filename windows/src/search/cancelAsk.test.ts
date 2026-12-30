@@ -46,9 +46,12 @@ async function registerTests() {
     expect((await search(true)).records[0].id).toBe("live");
     connected = false;
     expect((await search(true)).offline).toBe(true);
+    expect((await api.searchRecords("garden", "offline.12", filters, true)).offline).toBe(true);
     denied = true;
     await expect(search(true)).rejects.toMatchObject({ status: 403 });
-    expect(searches).toEqual([{ ...query, sync_search: "1" }, query, query, { ...query, sync_search: "1" }, query]);
+    const recheck = { ...query, sync_search: "0" };
+    expect(searches).toEqual([{ ...query, sync_search: "1" }, recheck, recheck,
+      { ...query, cursor: "offline.12", sync_search: "1" }, recheck]);
   });
 
   test("a question is ended by its number, also when it was abandoned before it had one", async () => {

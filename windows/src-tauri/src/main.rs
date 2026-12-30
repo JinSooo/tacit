@@ -4,6 +4,10 @@
 mod plugin_io;
 
 fn main() {
+    // Branch before even a test profile, worker lock, preferences or Tauri.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(tacit_lib::transcribe::watch::SUBCOMMAND)) {
+        std::process::exit(tacit_lib::transcribe::watch::run());
+    }
     #[cfg(feature = "test-update-base")]
     tacit_lib::isolate_test_build();
     // The transcription process is this executable with a sub-command; it must not start the collector.

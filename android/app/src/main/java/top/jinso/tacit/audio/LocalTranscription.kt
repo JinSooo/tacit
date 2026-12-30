@@ -258,6 +258,8 @@ internal class LocalQualityEngine(
 
     override fun transcribe(samples: FloatArray) = recognize(samples).text
 
+    override fun recognizeSelectedOnDevice(samples: FloatArray) = recognize(samples)
+
     override fun recognize(samples: FloatArray): SpeechRecognition {
         var draft: SpeechRecognition? = null
         if (!failed && selected()) {

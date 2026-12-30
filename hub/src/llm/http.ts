@@ -8,7 +8,7 @@ import { proxiedFetch, proxyFor } from "../net/system-proxy.ts";
 
 // 思考型模型（如经 Anthropic 兼容接口接入的 MiniMax）的思考 token 也算在输出里，8192 对当天整理偏紧（2026-11-18）。
 const ANTHROPIC_MAX_TOKENS = 16384;
-// 拒收 response_format 的兼容地址（MiniMax 解析不了 "type":["string","null"]，直接 400，2026-11-18）。进程内记住，之后不再带。
+// 同一中转地址下不同模型的结构化输出能力可能不同，按地址和模型记住降级。
 const noResponseFormat = new Set<string>();
 const SCHEMA_NOTE = "只输出一个 JSON 对象，必须符合下面的 JSON Schema：键名照抄，必填字段都要有，不加别的字段，枚举只能从给定值里选，遵守长度和条数上限。";
 
@@ -35,7 +35,10 @@ export async function httpComplete(ctx: BackendContext, readKey: () => string | 
       if (!local && !key.trim()) throw new ModelError("auth");
       // 用户常把完整接口地址填进来（如 …/v1/chat/completions，2026-11-18 设置页 404），去掉末尾的接口路径再拼。
       const base = modelBase(ctx.config);
-      const rule = anthropic || ctx.req.task === "connection_test" ? undefined : openAIRequestRule(base, ctx.config.model);
+      const formatKey = JSON.stringify([base, ctx.config.model]);
+      const preset = anthropic ? undefined : openAIRequestRule(base, ctx.config.model);
+      // 连接测试不用采样和思考参数，但也要使用服务接受的 JSON 格式。
+      const rule = ctx.req.task === "connection_test" ? undefined : preset;
       const requestBody = anthropic ? {
           model: ctx.config.model, max_tokens: ANTHROPIC_MAX_TOKENS, system: ctx.req.system, messages: [{ role: "user", content: ctx.req.prompt }],
           tools: [{ name: "emit_result", description: "返回符合 schema 的结果", input_schema: ctx.req.schema }], tool_choice: { type: "tool", name: "emit_result" },
@@ -43,13 +46,14 @@ export async function httpComplete(ctx: BackendContext, readKey: () => string | 
           // 有的兼容服务（MiniMax 等）不读 response_format，模型看不到格式要求；schema 同时写进系统提示。
           model: ctx.config.model, messages: [{ role: "system", content: `${ctx.req.system}\n\n${SCHEMA_NOTE}\n${JSON.stringify(ctx.req.schema)}` }, { role: "user", content: ctx.req.prompt }],
           ...(ctx.config.reasoning_effort === undefined ? {} : { reasoning_effort: ctx.config.reasoning_effort }),
-          ...(noResponseFormat.has(base) || rule?.omit_response_format ? {} : { response_format: { type: "json_schema", json_schema: { name: "result", strict: true, schema: ctx.req.schema } } }),
+          response_format: preset?.parameters.response_format ?? { type: "json_schema", json_schema: { name: "result", strict: true, schema: ctx.req.schema } },
         } as Record<string, unknown>;
       if (rule) {
         delete requestBody.reasoning_effort;
         for (const field of rule.omit) delete requestBody[field];
         Object.assign(requestBody, rule.parameters);
       }
+      if (rule?.omit_response_format || noResponseFormat.has(formatKey)) delete requestBody.response_format;
       const target = new URL(`${base}/${anthropic ? "messages" : "chat/completions"}`);
       const send = (body: Record<string, unknown>) => {
         observeRequest(ctx, "api", body);
@@ -86,7 +90,7 @@ export async function httpComplete(ctx: BackendContext, readKey: () => string | 
         // schema 已经写进系统提示，去掉 response_format 再发一次；仍失败则照常报错。
         const { response_format: _dropped, ...plain } = requestBody;
         reply = await receive(plain);
-        if (!reply.error) noResponseFormat.add(base);
+        if (!reply.error) noResponseFormat.add(formatKey);
       }
       if (reply.error) throw reply.error;
       const body = reply.parsed;

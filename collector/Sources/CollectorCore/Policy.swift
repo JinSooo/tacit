@@ -1,4 +1,5 @@
 import CoreGraphics
+import CryptoKit
 import Foundation
 
 /// 采集前的黑名单：命中的应用和窗口完全不采，只是结束当前段。
@@ -82,22 +83,37 @@ public enum ScreenTextPolicy {
 public struct OCRSchedule {
   public static let base: TimeInterval = 15
   public static let longest: TimeInterval = 120
-  private var entries: [String: (last: Date, interval: TimeInterval, text: String?)] = [:]
+  // Scheduling only needs equality. Do not retain a copy of each window's
+  // title, URL or recognized text after its segment has closed.
+  private var entries: [SHA256.Digest: (last: Date, interval: TimeInterval, text: SHA256.Digest?)] = [:]
   public init() {}
 
+  private func fingerprint(_ value: String) -> SHA256.Digest {
+    // Preserve Swift String equality for composed and decomposed characters.
+    SHA256.hash(data: Data(value.precomposedStringWithCanonicalMapping.utf8))
+  }
+
   public func due(_ key: String, now: Date) -> Bool {
-    guard let e = entries[key] else { return true }
+    guard let e = entries[fingerprint(key)] else { return true }
     return now.timeIntervalSince(e.last) > e.interval
   }
 
   public mutating func started(_ key: String, now: Date) {
-    entries[key, default: (now, Self.base, nil)].last = now
+    entries[fingerprint(key), default: (now, Self.base, nil)].last = now
     if entries.count > 500 { entries = entries.filter { now.timeIntervalSince($0.value.last) < 600 } }
   }
 
+  /// An identical frame counts as another observation, without retaining the prior lines.
+  public mutating func unchanged(_ key: String) {
+    let key = fingerprint(key)
+    guard let e = entries[key], e.text != nil else { return }
+    entries[key]?.interval = min(e.interval * 2, Self.longest)
+  }
+
   public mutating func finished(_ key: String, lines: [String]) {
+    let key = fingerprint(key)
     guard var e = entries[key] else { return }
-    let text = lines.joined(separator: "\n")
+    let text = fingerprint(lines.joined(separator: "\n"))
     e.interval = e.text == text ? min(e.interval * 2, Self.longest) : Self.base
     e.text = text
     entries[key] = e

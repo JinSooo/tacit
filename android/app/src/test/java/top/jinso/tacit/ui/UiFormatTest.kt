@@ -65,6 +65,8 @@ class UiFormatTest {
         assertEquals(null, format.recordingDuration(0))
         assertEquals("9 hr 27 min", format.durationLabel(567 * 60_000L))
         assertEquals("Phone recording", format.sourceName("android.audio"))
+        assertEquals("Apple Watch recording", format.sourceName("watch.audio"))
+        assertEquals("Conversation", recordTitle("对话记录", "watch.audio", strings))
         assertEquals("1 day", format.retentionLabel(1))
         assertEquals("2 days", format.retentionLabel(2))
         assertEquals("1 record", strings.quantity(R.plurals.record_count, 1, "1"))
@@ -85,6 +87,9 @@ class UiFormatTest {
 
     @Test fun sourceNamesUseUserFacingLabels() {
         assertEquals("手机录音", chinese.sourceName("android.audio"))
+        assertEquals("手表录音", chinese.sourceName("watch.audio"))
+        assertEquals("Apple Watch", chinese.deviceName("watch"))
+        assertTrue(hasSpeakerMarkers("watch.audio"))
         assertEquals("对话", chinese.sourceName("mac.audio"))
         assertEquals("手机聊天", chinese.sourceName("android.notification"))
         assertEquals("手机应用", chinese.sourceName("android.usage"))

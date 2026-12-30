@@ -34,6 +34,12 @@ jobs:
         if: steps.previous.outputs.passed != 'true'
         with:
           persist-credentials: false
+          # Keep all source and contract inputs. The site media dominates the checkout.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/site/src/assets/**/*.mp4
+            !/site/src/assets/**/*.png
       - uses: oven-sh/setup-bun@v2
         if: steps.previous.outputs.passed != 'true'
         with:

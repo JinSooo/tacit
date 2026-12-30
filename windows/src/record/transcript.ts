@@ -49,7 +49,8 @@ export function rawCopy(detail: ConversationDetail) {
 export function originalDisplay(row: TranscriptRow, lang: Lang) {
   const parts = speakerParts(row.raw);
   if (parts) return parts.head + (row.alias ?? speakerDisplayName(parts.label, lang)) + parts.tail;
-  return lang === "en" ? row.raw.replace(/^(\[\d\d:\d\d:\d\d\]\s*)?其他人(?=[：:])/u, "$1Others") : row.raw;
+  return lang === "en" ? row.raw.replace(/^(\[\d\d:\d\d:\d\d\]\s*)?(其他人|说话人未确认)(?=[：:])/u,
+    (_, clock, label) => (clock ?? "") + speakerDisplayName(label, lang)) : row.raw;
 }
 
 export function speakerTitles(choices: SpeakerChoice[], lang: Lang) {

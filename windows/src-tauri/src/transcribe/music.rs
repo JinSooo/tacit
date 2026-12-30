@@ -10,6 +10,8 @@ use std::ptr::{self, NonNull};
 pub(super) const SUBCOMMAND: &str = "--tag-music";
 const RATE: usize = 16_000;
 const LIMIT: usize = RATE * 3;
+// The 16 kHz CED model needs 16 feature frames to make a prediction.
+const ACCEPTED_SAMPLES: std::ops::RangeInclusive<usize> = 2_480..=LIMIT;
 const TOP_K: i32 = 10;
 const FILES: [&str; 2] = ["model.int8.onnx", "class_labels_indices.csv"];
 pub(super) type Scores = HashMap<i32, f32>;
@@ -115,7 +117,7 @@ impl Tagger {
     }
 
     fn classify(&self, samples: &[f32]) -> Option<Scores> {
-        if !(400..=LIMIT).contains(&samples.len()) || samples.iter().any(|s| !s.is_finite()) {
+        if !ACCEPTED_SAMPLES.contains(&samples.len()) || samples.iter().any(|s| !s.is_finite()) {
             return None;
         }
         // All allocated handles are released before returning, including failed predictions.
@@ -252,7 +254,7 @@ impl MusicTagger {
     }
 
     pub(super) fn predict(&mut self, samples: &[f32]) -> Option<Scores> {
-        if !self.ready() {
+        if !ACCEPTED_SAMPLES.contains(&samples.len()) || !self.ready() {
             return None;
         }
         match self.session.as_mut()?.predict(samples) {
@@ -273,6 +275,14 @@ mod tests {
     fn recognizes_the_shared_music_categories_and_threshold() {
         let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../../schema/fixtures/audio-music-policy.json")).unwrap();
         for case in cases {
+            if let Some(count) = case["samples"].as_u64() {
+                assert_eq!(
+                    ACCEPTED_SAMPLES.contains(&(count as usize)),
+                    case["canTag"],
+                    "{}",
+                    case["name"]
+                );
+            }
             assert_eq!(
                 is_music(&serde_json::from_value(case["probabilities"].clone()).unwrap()),
                 case["music"],

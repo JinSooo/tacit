@@ -1,4 +1,8 @@
 import { hasLineCorrection } from "../conversation-line-correction.ts";
+import { DirectPulls } from "./direct-pulls.ts";
+import { WatchPairing, watchAddresses } from "./watch-pairing.ts";
+import { WatchInbox } from "./watch-inbox.ts";
+import type { WatchWorker } from "./watch-worker.ts";
 import { flushPendingReceipts, receiptTransaction, receiptWritten } from "../history-durability.ts";
 import { writeShared } from "./shared-write.ts";
 import { SegmentDeleteSync, type SegmentDeleteOptions } from "./segment-delete-sync.ts";
@@ -35,7 +39,7 @@ import { DistillRequests } from "../distill/requests.ts";
 import { organizeNowCooldown } from "../distill/cooldown.ts";
 import { excludeTimelineSegment } from "../distill/segment-exclusion.ts";
 import { RelayService } from "./relay.ts";
-import { Projection } from "./projection.ts";
+import { Projection, type ThreadVisibility } from "./projection.ts";
 import { refreshHistoricalDraftDays, refreshHistoricalDraftsAfterZoneSwitch } from "./historical-drafts.ts";
 import { directProjectionBytes, flushProjectionDraft, historicalDraftDate, projectionHead, relayProjectionBytes, touchProjectionDay } from "./projection-store.ts";
 import { localDateString, localDayStart, localDayStartAt } from "../local-date.ts";
@@ -102,6 +106,7 @@ function cursorOf(value: unknown): number {
 }
 
 export interface DeviceDeps {
+  watchWorker?: WatchWorker;
   segmentDelete?: Pick<SegmentDeleteOptions, "keys" | "planKey">;
   onCommitted?: (seq: number) => void;
   /** Explicit scene injection for isolated synthetic recordings only. */
@@ -119,6 +124,9 @@ export interface DeviceDeps {
 }
 
 export class DeviceService {
+  private readonly directPulls: DirectPulls;
+  private readonly watchPairing: WatchPairing;
+  private readonly watchInbox: WatchInbox;
   private expiry?: ReturnType<typeof setTimeout>;
   private retry?: ReturnType<typeof setTimeout>;
   private listener?: Bun.Server<EventSocket>;
@@ -142,8 +150,11 @@ export class DeviceService {
   private readonly catchUps = new Map<string, number>();
 
   constructor(private readonly hub: HubDB, private readonly port: number, private readonly deps: DeviceDeps = {}) {
+    this.directPulls = new DirectPulls(hub.db);
     this.audio = new AudioStore(hub);
     this.clock = deps.now ?? Date.now;
+    this.watchPairing = new WatchPairing(hub.db, this.clock, () => this.reconcile());
+    this.watchInbox = new WatchInbox(hub, this.audio, this.clock, deps.watchWorker);
     this.keys = deps.keys ?? deviceKeychain;
     const cut = deps.segmentDeleteTestOnly ?? deps.segmentDelete;
     if (cut) this.segmentDelete = new SegmentDeleteSync(hub, cut, this.clock, deps.onCommitted);
@@ -214,6 +225,7 @@ export class DeviceService {
   }
 
   private devicePermissionsChanged() {
+    this.watchInbox.sweep();
     this.reconcile();
     this.reconcileProjectionEvents();
     this.relay.kick(true);
@@ -247,6 +259,9 @@ export class DeviceService {
 
   async stop(force = false) {
     this.stopped = true;
+    this.watchPairing.stop();
+    this.watchInbox.stop();
+    this.directPulls.stop();
     clearTimeout(this.expiry);
     clearTimeout(this.retry);
     clearInterval(this.projectionTimer);
@@ -260,7 +275,7 @@ export class DeviceService {
   private reconcile() {
     if (this.stopped) return;
     try {
-      if (this.deps.alwaysListen || this.currentInvite() || this.sql.prepare("SELECT 1 FROM devices WHERE local_only=0 LIMIT 1").get()) {
+      if (this.deps.alwaysListen || this.currentInvite() || this.watchPairing.active || this.sql.prepare("SELECT 1 FROM devices WHERE local_only=0 LIMIT 1").get()) {
         this.listen();
       } else {
         const listener = this.listener;
@@ -413,6 +428,26 @@ export class DeviceService {
 
   async settings(method: string, path: string, readJSON?: () => Promise<unknown>, loopbackEndpoint?: string, actor?: ViewerActor): Promise<Response | null> {
     const root = "/v1/settings/devices";
+    const watch = root + "/watch";
+    if (path === watch || path.startsWith(watch + "/")) {
+      // Only an authenticated local desktop may start or approve a direct recipient.
+      if (!loopbackEndpoint || actor || this.deps.alwaysListen || this.hub.frozen) return json(fail(403, devicePermissionDenied));
+      if (path === watch && method === "GET") return json(ok(this.watchPairing.status()));
+      if (method !== "POST") return json(fail(404, "接口不存在"));
+      const body = readJSON ? object(await readJSON()) : {};
+      if (!body) throw new InputError("配对请求无效");
+      if (path === watch + "/cancel") return json(ok(this.watchPairing.cancel(body)));
+      if (path === watch + "/approve") return json(ok(this.watchPairing.approve(body)));
+      if (path !== watch) return json(fail(404, "接口不存在"));
+      if (this.boundHubID() && !await this.activeIdentity()) return json(fail(409, "请检查本机设备密钥"));
+      const identity = await this.ensureIdentity();
+      if (this.stopped) return json(fail(503, "后台服务正在关闭"));
+      try { this.listen(); }
+      catch { return json(fail(409, "局域网端口无法监听")); }
+      const candidates = this.deps.addresses ?? watchAddresses;
+      try { return json(ok(this.watchPairing.create(identity, candidates().map(ip => `${ip}:${this.lanPort}`)))); }
+      finally { this.reconcile(); }
+    }
     if (method === "GET" && path === root) {
       const invite = this.currentInvite();
       if (!invite && this.loadStoredInvite()) {
@@ -428,7 +463,7 @@ export class DeviceService {
         current_device_id: actor?.device ?? this.sql.prepare<[], { id: string }>(
           "SELECT id FROM devices WHERE platform IN ('mac','windows') AND local_only=1 ORDER BY paired_at DESC, id DESC LIMIT 1",
         ).get()?.id ?? null,
-        devices: deviceList(this.hub, !actor?.remote).map(d =>
+        devices: deviceList(this.hub, !actor?.remote).filter(d => d.platform !== "watch" || (!!loopbackEndpoint && !actor)).map(d =>
           this.phoneVersions.get(d.id) === false ? { ...d, update_required: true } : d),
       }));
     }
@@ -492,6 +527,7 @@ export class DeviceService {
     if (!path.startsWith(root + "/")) return null;
     const [id, suffix, extra] = path.slice(root.length + 1).split("/");
     if (!id || !deviceID.test(id) || extra !== undefined) return null;
+    if (id.startsWith("watch-") && (actor || !loopbackEndpoint || this.deps.alwaysListen)) return json(fail(403, devicePermissionDenied));
     if (method === "PUT" && suffix === "name") {
       const input = readJSON && object(await readJSON());
       if (!input || Object.keys(input).length !== 1) throw new InputError("设备名称无效");
@@ -653,7 +689,7 @@ export class DeviceService {
         // identity: deleting part of a recording needs it. A hello from the network never does.
         const identity = await this.activeIdentity() ?? (local ? await this.relay.run(() => this.ensureIdentity()) : null);
         if (!identity) throw unpaired();
-        return json(ok({ hub_id: identity.hubID, v: 1 }));
+        return json(ok({ hub_id: identity.hubID, v: 1, watch: this.watchPairing.hello(identity) }));
       }
       if (request.method === "POST" && path === "/v1/device") return json(ok((await this.receive(request, undefined, local))!));
       return json(fail(404, "接口不存在"));
@@ -670,7 +706,8 @@ export class DeviceService {
     const { device } = envelope;
     if (context && device !== (context.mailbox.state === "active" ? context.mailbox.device : null)) throw unpaired();
     const identity = await this.activeIdentity();
-    if (!identity || this.stopped) throw unpaired();
+    if (this.stopped) throw new WireError(503, "后台服务正在关闭");
+    if (!identity) throw unpaired();
     const registered = device === null ? null : this.sql.prepare<[string], { public_key: Buffer; local_only: number; platform: string }>("SELECT public_key, local_only, platform FROM devices WHERE id=?").get(device);
     if (device !== null && (!registered || (registered.local_only && !local))) throw unpaired();
     const sender = registered && await suite.kem.deserializePublicKey(registered.public_key);
@@ -705,12 +742,25 @@ export class DeviceService {
     } else if (currentPhone && device) {
       this.phoneVersions.set(device, true);
     }
+    const reading = device !== null && typeof input?.op === "string" &&
+      (this.segmentDelete?.supports(input.op) && input.op !== "audio.cut.commit" || input.op === "projection.pull" || input.op === "diagnostic.case.create" ||
+        historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op) ||
+        input.op === "conversations");
+    const queuedPull = !context && device !== null && input?.op === "projection.pull";
+    const snapshot = () => ({ before: projectionHead(this.sql), revision: deviceAccess(this.sql, device!)?.role_revision });
+    let guard = reading && !queuedPull ? snapshot() : null;
     const execute = async () => {
-      if (this.stopped || this.boundHubID() !== identity.hubID) throw unpaired();
+      if (this.stopped) throw new WireError(503, "后台服务正在关闭");
+      if (this.boundHubID() !== identity.hubID) throw unpaired();
       // Direct projection pages always claim a nonce before dispatch. Recheck the
       // device key in that same transaction instead of syncing the disk twice.
       // Relay receipts and other operations can return before this transaction.
-      const touch = device === null ? undefined : () => this.touch(device, registered!.public_key);
+      const touch = device === null ? undefined : () => {
+        this.touch(device, registered!.public_key);
+        // Queue time is outside the read. Use the same permissions and
+        // withdrawal boundary as the page being sealed.
+        if (queuedPull) guard = snapshot();
+      };
       const page = !context && typeof input?.op === "string" &&
         (projectionReads.has(input.op) || input.op === "projection.pull" || input.op === "projection.ack" ||
           // Macs ask about pending cuts every second while a window is open.
@@ -720,23 +770,23 @@ export class DeviceService {
         context && createHash("sha256").update(envelope.enc).update(envelope.ct).digest("hex"), local, page ? touch : undefined);
     };
     // 邮件取信和设置已经在同一队列里，直连配对也在此队列里分配信箱。
-    const reading = device !== null && typeof input?.op === "string" &&
-      (this.segmentDelete?.supports(input.op) && input.op !== "audio.cut.commit" || input.op === "projection.pull" || input.op === "diagnostic.case.create" ||
-        historyWithdrawalReads.has(input.op) || uncachedReads.has(input.op) || projectionReads.has(input.op) ||
-        input.op === "conversations");
-    const before = reading ? projectionHead(this.sql) : null;
-    const revision = reading ? deviceAccess(this.sql, device!)?.role_revision : undefined;
     const serialized = !context && (device === null || input?.op === "leave" || typeof input?.op === "string" && viewerOperationNeedsRelayLock(input.op));
     const result = await inOperation(null, () => serialized ? this.relay.run(execute) : execute());
     if (!result) return null;
     const sealed = await seal(currentPhone && result.status === 400 && object(result.body)?.error === "设备操作无效" ? { ...result, phone_sync: 1 } : result);
     const delivered = result.status >= 200 && result.status < 300;
-    if (before && delivered) {
+    if (guard && delivered) {
+      const { before, revision } = guard;
       const current = deviceAccess(this.sql, device!);
       if (!current) throw unpaired();
       if (current.role_revision !== revision) {
         const reseal = await responseSealer(identity.keys, sender!, nonce);
-        return await reseal(this.denied(device!, input!.op as string));
+        const op = input!.op as string;
+        // A phone treats 403 on history and original reads as loss of the
+        // entire view cache. A shared editing change only invalidates this reply.
+        if ((op === "projection.pull" || (phone && projectionReads.has(op))) && operationAccess(current.role, op) === "allow")
+          return await reseal(fail(409, "设备权限已更新，请重试"));
+        return await reseal(this.denied(device!, op));
       }
       const after = projectionHead(this.sql);
       if (before.epoch !== after.epoch || before.urgent !== after.urgent) {
@@ -747,8 +797,8 @@ export class DeviceService {
     }
     // Empty polls carry nothing that could later require mailbox withdrawal.
     const { known_terms, conversations } = result.body as { known_terms?: unknown[]; conversations?: unknown[] };
-    if (context && before && delivered && (input?.op !== "conversations" || known_terms?.length || conversations?.length)) {
-      context.projectionRead = { ...before, revision: revision! };
+    if (context && guard && delivered && (input?.op !== "conversations" || known_terms?.length || conversations?.length)) {
+      context.projectionRead = { ...guard.before, revision: guard.revision! };
     }
     if (context && input?.op === "settings.hub.put" && result.status === 200 &&
         "restarting" in result.body && result.body.restarting === true) {
@@ -831,6 +881,30 @@ export class DeviceService {
       const claim = () => this.sql.prepare("INSERT OR IGNORE INTO device_nonces VALUES (?,?,?)")
         .run(device ?? "", nonce, now).changes > 0;
       const replay = () => context ? null : fail(400, "请求 nonce 已使用");
+      if (device === null && op.startsWith("watch.")) {
+        if (context || this.deps.alwaysListen || this.hub.frozen) return fail(403, devicePermissionDenied);
+        if (!this.watchPairing.active || !claim()) return fail(409, "请重新连接手表");
+        try { return ok(this.watchPairing.exchange(op, body, pairKey!, hubID)); }
+        catch (error) {
+          if (error instanceof WireError) return fail(error.status, error.message);
+          throw error;
+        }
+      }
+      // A watch is a write-only recording source. Never pass one of its
+      // operations through phone sync, ordinary ingest, or the viewer router.
+      if (device?.startsWith("watch-")) {
+        if (!claim()) return replay();
+        if (context || this.deps.alwaysListen || this.hub.frozen) return this.denied(device, op);
+        try {
+          if (op === "watch.policy") return ok(this.watchInbox.policy(device));
+          if (op === "watch.sync") return ok(this.watchInbox.handle(device, body));
+          return this.denied(device, op);
+        }
+        catch (error) {
+          if (error instanceof WireError) return fail(error.status, error.message);
+          throw error;
+        }
+      }
       if (device === null && op === "pair") {
         return await this.pair(body, pairKey!, hubID, nonce, context, claim, remember, identity.keys);
       }
@@ -849,7 +923,12 @@ export class DeviceService {
         return limitReply(this.segmentDelete.execute(device, op, body, !!context));
       }
       const memoryOnly = uncachedReads.has(op);
-      const result = receiptTransaction(this.sql, () => {
+      const directPull = device && !context && op === "projection.pull";
+      const dispatch = (batchedPull = false, inputs?: ThreadVisibility) => {
+        // A queued pull may run after an identity change. The device key,
+        // nonce and role are checked separately inside each request below.
+        if (directPull && this.stopped) throw new WireError(503, "后台服务正在关闭");
+        if (directPull && this.boundHubID() !== hubID) throw unpaired();
         touchOnRead?.();
         if (!retryRead && !claim()) return replay();
         try {
@@ -859,10 +938,13 @@ export class DeviceService {
             const origin = takeOperationContext(name,body,journalPublisher(device,false));
             const transport = context ? "relay" : "direct";
             if (!origin && name === "ingest") batch = startUploadBatch(this.hub,device,body,transport);
-            if (!batch) operation = new OperationLog(this.hub).start(name,{transport},{device,component:"device",root:true,origin});
+            if (!batch) operation = new OperationLog(this.hub).start(name,{transport},{device,component:"device",root:true,origin,batchedPull});
           }
+          // Journal writes are best effort, but a disk error can roll back
+          // SQLite's entire transaction. Never write page state in autocommit.
+          if (directPull && !this.sql.inTransaction) throw new Error("Pull transaction interrupted");
           const dispatched = device === null ? fail(400, "配对信封只允许 pair") :
-            inOperation(operation, () => this.dispatch(device, op, body, !!context, hubID, requestBytes, local));
+            inOperation(operation, () => this.dispatch(device, op, body, !!context, hubID, requestBytes, local, inputs));
           if (typeof dispatched !== "function") return finish(remember(dispatched));
           // An interrupted async mutation must never be replayed. Keep a reply
           // for the caller even if the process stops before the result is recorded.
@@ -879,7 +961,8 @@ export class DeviceService {
           if (error instanceof WireError) return finish(remember(fail(error.status, error.message)));
           throw error;
         }
-      });
+      };
+      const result = directPull ? await this.directPulls.run(dispatch) : receiptTransaction(this.sql, dispatch);
       // Network and file settings may await. Keep SQLite transactions synchronous and
       // claim the authenticated nonce before running an async operation.
       if (typeof result === "function") {
@@ -896,8 +979,12 @@ export class DeviceService {
       return result;
     } catch (error) {
       batch?.fail(error);
-      operation?.fail(error);
-      if (touchOnRead && error instanceof WireError && error.status === 401) throw error;
+      if (operation && !context && operation.span.operation === "projection.pull") {
+        // The group rolled back this pull's intent and any prepared result.
+        // Recreate both in the journal after rollback, even for earlier pages.
+        new OperationLog(this.hub).start("projection.pull", { transport: "direct" }, { device, component: "device", root: true }).fail(error);
+      } else operation?.fail(error);
+      if (touchOnRead && error instanceof WireError && (error.status === 401 || error.status === 503)) throw error;
       if (error instanceof InputError || error instanceof WireError) return remember(fail(400, error.message));
       if (isDatabaseBusy(error)) throw error;
       logFailure("devices.operation", error);
@@ -1176,10 +1263,13 @@ export class DeviceService {
   }
 
   private dispatch(device: string, op: string, body: Record<string, unknown>, fromRelay: boolean, hubID: string, requestBytes: number,
-                   local: boolean): Result | (() => Promise<Result>) {
+                   local: boolean, inputs?: ThreadVisibility): Result | (() => Promise<Result>) {
     const access = deviceAccess(this.sql, device);
     if (!access) throw unpaired();
     const { role, projection_reset, local_only } = access;
+    if (op.startsWith("devices.") && typeof body.id === "string" && body.id.startsWith("watch-")) {
+      return this.denied(device, op);
+    }
     // AI 工具身份只直连（6.12.2），不分配信箱，也不接受经信箱转来的任何操作。
     if (fromRelay && role === "agent") return this.denied(device, op);
     // Former viewers can pull the withdrawal control message, with no data or usable cursor.
@@ -1200,7 +1290,7 @@ export class DeviceService {
     }
     const isDesktop = access.platform === "mac" || access.platform === "windows";
     if (op === "projection.pull" || op === "projection.ack" || projectionReads.has(op)) {
-      const projection = new Projection(this.hub, this.clock());
+      const projection = new Projection(this.hub, this.clock(), inputs);
       const max = fromRelay ? relayProjectionBytes : directProjectionBytes;
       if (op === "projection.pull") {
         const page = projection.pull(device, body, max, role === "agent");

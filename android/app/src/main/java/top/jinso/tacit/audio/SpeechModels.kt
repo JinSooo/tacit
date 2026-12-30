@@ -116,6 +116,7 @@ private const val TAIL_SAMPLES = 3 * SAMPLE_RATE
 internal class LocalSpeechEngine(private val context: Context, private val dir: File, private val language: String = "auto") : AutoCloseable, SpeechEngine {
     private var vad: Vad? = null
     private var tailVad: Vad? = null
+    private var replyVad: Vad? = null
     private var speaker: SpeakerEmbeddingExtractor? = null
     private var recognizer: OfflineRecognizer? = null
     private var tagger: AudioTagging? = null
@@ -125,15 +126,22 @@ internal class LocalSpeechEngine(private val context: Context, private val dir: 
         labels = taggingFiles[1].path, topK = 10)).also { tagger = it }
     /** AudioSet probabilities for one span, or null when the optional music detector is not installed. */
     internal fun tags(samples: FloatArray): Map<Int, Float>? {
+        if (!AudioPolicy.canTag(samples.size)) return null
         val detector = runCatching { tagger() }.getOrNull() ?: return null
+        return classify(detector, samples)
+    }
+
+    private fun classify(detector: AudioTagging, samples: FloatArray): Map<Int, Float> {
         // Like the voiceprint arena, ONNX memory follows input length; 3 s from the middle is enough to hear a song.
         val from = maxOf(0, (samples.size - TAGGING_WINDOW) / 2)
         val window = samples.copyOfRange(from, minOf(samples.size, from + TAGGING_WINDOW))
-        val stream = detector.createStream()
         return try {
-            stream.acceptWaveform(window, SAMPLE_RATE)
-            detector.compute(stream, 10).associate { it.index to it.prob }
-        } finally { stream.release(); window.fill(0f) }
+            val stream = detector.createStream()
+            try {
+                stream.acceptWaveform(window, SAMPLE_RATE)
+                detector.compute(stream, 10).associate { it.index to it.prob }
+            } finally { stream.release() }
+        } finally { window.fill(0f) }
     }
     /** Songs from another device's speaker pass VAD; they must not become voices or transcripts. */
     internal fun music(samples: FloatArray): Boolean = tags(samples)?.let(AudioPolicy::music) == true
@@ -243,6 +251,55 @@ internal class LocalSpeechEngine(private val context: Context, private val dir: 
     override fun embedding(samples: FloatArray): FloatArray? =
         if (music(samples)) null else voiceprint(samples)
 
+    override fun quietReplies(samples: FloatArray, occupied: List<IntRange>): List<IntRange> {
+        // Missing optional music weights must not trigger an uncheckable second pass.
+        if (tagger == null && !taggingFiles.all { it.isFile }) return emptyList()
+        // Once installed, a failed model must leave the original block available for retry.
+        return QuietReplies.find(samples, occupied, ::probeReply) { window ->
+            classify(checkNotNull(tagger()), window).also { scores ->
+                check(scores.isNotEmpty() && scores.values.all { it in 0f..1f })
+            }
+        }
+    }
+
+    // A probe is independent of both the live stream and its pending tail. It must
+    // never advance either detector, even when a clip spans two encrypted files.
+    private fun probeReply(probe: FloatArray): List<IntRange> {
+        val detector = replyVad ?: Vad(config = VadModelConfig(numThreads = 1,
+            sileroVadModelConfig = SileroVadModelConfig(model = File(dir, "silero_vad.onnx").path,
+                threshold = .65f, minSilenceDuration = .5f, windowSize = VAD_FRAME_SAMPLES,
+                minSpeechDuration = 3f * VAD_FRAME_SAMPLES / SAMPLE_RATE, maxSpeechDuration = 5f)))
+            .also { replyVad = it }
+        val frame = FloatArray(VAD_FRAME_SAMPLES)
+        try {
+            detector.reset()
+            for (start in probe.indices step frame.size) {
+                val end = minOf(probe.size, start + frame.size)
+                probe.copyInto(frame, 0, start, end)
+                if (end - start < frame.size) frame.fill(0f, end - start)
+                detector.acceptWaveform(frame)
+            }
+            detector.flush()
+            return buildList {
+                while (!detector.empty()) {
+                    val span = detector.front()
+                    try {
+                        if (span.start in 0L until probe.size.toLong()) {
+                            val end = minOf(probe.size.toLong(), span.start + span.samples.size)
+                            add(span.start.toInt() until end.toInt())
+                        }
+                    } finally {
+                        span.samples.fill(0f)
+                        detector.pop()
+                    }
+                }
+            }
+        } finally {
+            frame.fill(0f)
+            detector.reset()
+        }
+    }
+
     /** VAD spans clamped to the recording, before any music or voiceprint decision. */
     internal fun spans(pcm: FloatArray): List<Pair<Int, FloatArray>> {
         val result = mutableListOf<Pair<Int, FloatArray>>()
@@ -277,6 +334,8 @@ internal class LocalSpeechEngine(private val context: Context, private val dir: 
         vad = null
         tailVad?.release()
         tailVad = null
+        replyVad?.release()
+        replyVad = null
         tagger?.release()
         tagger = null
     }

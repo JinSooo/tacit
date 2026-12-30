@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { selectApproximateRecordMatches } from "../src/record-search.ts";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
@@ -438,6 +439,99 @@ test("search appends labeled partial results only below three strict hits and au
   expect(narrow.notice).toContain("This search returned no matches");
   const noKeywords = (await read("search", { ...filters, q: "", to: until(0) })).page;
   expect(noKeywords).not.toHaveProperty("approximate_records");
+});
+
+test("bounded approximate lookups reach an older form behind unrelated notes and retain newer hits for dense terms", () => {
+  const note = (body: string, offset: number) => fixture({
+    title: "登记", source: "manual.note", body, t_start: new Date(Date.UTC(2026, 0, 19, 9, 0, offset)).toISOString(),
+  });
+  const older = note("苍山书院，离馆表交至传达室。", 0);
+  // The newest by event time is an early insert. A capped posting list
+  // ordered by rowid may not contain it, but the recent sample does.
+  const newer = note("石竹工坊，冷库卡只能去前台取。", 500);
+  const rows = [older, newer, ...Array.from({ length: 160 }, (_, i) => note("石竹工坊，冷库已巡查。", i + 1))];
+  expect(ctx.db.ingest(rows).accepted).toBe(rows.length);
+  const find = (q: string) => selectApproximateRecordMatches(ctx.db, new URLSearchParams({ q }), {}, []).map(r => r.id);
+  let time = 0;
+  const timer = spyOn(performance, "now").mockImplementation(() => time++);
+  try {
+    expect(find("苍山书院 离馆登记表")).toEqual([older.id]);
+    timer.mockReturnValue(time);
+    expect(find("石竹工坊 冷库登记卡")).toEqual([newer.id]);
+  } finally { timer.mockRestore(); }
+});
+
+test("an abbreviated form needs a second exact subject, word boundaries and the same scoped passage", async () => {
+  const at = "2026-02-12T08:00:00Z";
+  const note = (body: string, extra: Partial<ReturnType<typeof fixture>> = {}) => fixture({
+    title:"展馆笔记", t_start:at, body, source:"manual.note", ...extra,
+  });
+  const valid = note("雪松书屋，发货单放进信封再寄出。");
+  const title = note("发货单留一份在柜台。", { title:"雪松书屋" });
+  const shielded = note("雪松书屋 发货清单，仅自己可见。", { sensitivity:"private" });
+  const otherDay = note("雪松书屋 发货清单 已送达。", { t_start:"2026-02-13T00:00:00Z" });
+  const records = [valid, title, shielded, otherDay,
+    note("云峰陶坊，发货清单已签收。"),
+    note("雪松书屋，发货单价结算时再算。"), note("雪松书屋，发货单独打包。"),
+    note("雪松书屋的书已卖完。\n竹林茶园的发货单在抽屉。"),
+    note("风铃花房的发货单放在桌上。"), note("雪松书屋，发货单放在门口。", { source:"manual.agent" })];
+  expect(ctx.db.ingest(records).accepted).toBe(records.length);
+  const params = { source:valid.source, from:at, to:at, device:valid.device, limit:"1" };
+  for (const q of ["雪松书屋 发货清单", "发货清单 雪松书屋"]) {
+    const { page } = await read("search", { ...params, q });
+    expect(page.records).toEqual([]);
+    expect(page.next_cursor).toBeNull();
+    expect(page.approximate_records.map((row: any) => row.id).sort()).toEqual([valid, title].map(row => hitId(row.id)).sort());
+    for (const hit of page.approximate_records) {
+      expect(hit).toMatchObject({ match_mode:"near_text", matched_terms:["雪松书屋"], missing_terms:["发货清单"] });
+      expect(hit.snippet).toContain("发货单");
+      expect((await read("get", { id:hit.id, level:"detail" })).page.item.body).toContain("发货单");
+    }
+  }
+  const exact = (await read("search", { q:"雪松书屋 发货清单", source:valid.source })).page;
+  expect(exact.records.map((row:any) => row.id)).toEqual([hitId(otherDay.id)]);
+  expect(exact).not.toHaveProperty("approximate_records");
+  for (const q of ["发货清单", "雪松书屋 发货退款单", "雪松书屋 发货未发单", "雪松书屋 发货周表"]) {
+    expect((await read("search", { ...params, q })).page).not.toHaveProperty("approximate_records");
+  }
+});
+
+test("a verb ending next to a short form can straddle a word break without dropping the subject or the noun ending", async () => {
+  const note = (body: string) => fixture({ title:"场馆手记", source:"manual.note", body });
+  const cases = [
+    ["配货清单", "保管好配货单。", "核对好配货单价。"],
+    ["配餐兑换券", "请准备好配餐券。", "请准备好配餐菜单。"],
+    ["进场通行证", "记得带上进场证。", "记得带上进场证明。"],
+    ["取件验证码", "取件码放哪儿了？", "按顺序取件码放整齐。"],
+    ["领餐验证码", "领餐码放群里了吗？", "领餐码放成两排。"],
+    ["托运清单", "托运单今天带来了吗？", "托运单位已经确定。"],
+    ["交接安排表", "交接表我们今天要用。", "交接表示同意。"],
+  ] as const;
+  for (const [term, sentence, distractor] of cases) {
+    const target = note("冷杉营地，" + sentence);
+    const others = [note("冷杉营地，" + distractor), note("冷杉营地已关门。另一处，" + sentence)];
+    expect(ctx.db.ingest([target, ...others]).accepted).toBe(3);
+    const { page } = await read("search", { q:"冷杉营地 " + term, source:"manual.note" });
+    expect(page.records).toEqual([]);
+    expect(page.approximate_records?.map((row: any) => row.id)).toEqual([hitId(target.id)]);
+  }
+});
+
+test("a fragment ending inside a longer word or acting as a verb is not a document", async () => {
+  const examples = [
+    ["申领申请单", "申领单人票须排队。"],
+    ["用户登记卡", "用户卡在登记页面。"],
+    ["厂区出入证", "厂区证件统一保管。"],
+    ["报名登记表", "报名表示同意。"],
+  ];
+  const records = examples.map(([, text]) =>
+    fixture({ title:"场馆手记", source:"manual.note", body:"冷杉营地，" + text }));
+  expect(ctx.db.ingest(records).accepted).toBe(records.length);
+  for (const [name] of examples) {
+    const { page } = await read("search", { q:"冷杉营地 " + name });
+    expect(page.records).toEqual([]);
+    expect(page).not.toHaveProperty("approximate_records");
+  }
 });
 
 for (const example of searchExamples.near) {

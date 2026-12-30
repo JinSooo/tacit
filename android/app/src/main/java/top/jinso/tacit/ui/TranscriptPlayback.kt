@@ -1,17 +1,12 @@
 package top.jinso.tacit.ui
 
-import top.jinso.tacit.ui.components.PhIcons
-
 import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -198,7 +193,9 @@ internal fun TranscriptTurnReading(
     var expanded by rememberSaveable { mutableStateOf(false) }
     val canExpand = source.size > 1 && player != null && source.any(audio::containsKey)
     val label = if (canExpand) uiStrings().text(if (expanded) R.string.transcript_hide_lines else R.string.transcript_show_lines) else null
-    val toggle = if (label == null) Modifier else Modifier.disclosureState(expanded).clickable(LocalContentActive.current, label, Role.Button) {
+    val toggle = if (label == null) Modifier else Modifier.heightIn(min = 48.dp).disclosureState(expanded).clickable(
+        LocalContentActive.current, label, Role.Button,
+    ) {
         if (expanded && player != null && source.any { audio[it]?.audio?.key == player.playing }) player.stop()
         expanded = !expanded
     }
@@ -241,32 +238,31 @@ private fun TranscriptByline(
     actions: (@Composable () -> Unit)? = null,
 ) {
     DisableSelection {
-        FlowRow(
-            Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            // Playback availability changes the action, never the speaker's or the clock's location.
+        val identity: @Composable (Modifier) -> Unit = { modifier ->
             FlowRow(
-                Modifier.padding(end = 8.dp), itemVerticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier.padding(end = 8.dp), itemVerticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 TranscriptSpeaker(speaker, named)
                 if (clock != null) Text(clock, style = clockStyle,
                     color = if (playing == true) tacitColors.accent else tacitColors.muted, fontWeight = FontWeight.Normal)
             }
-            if (playing != null) {
+        }
+        if (playing != null) {
+            // Give the control a fixed trailing edge, even if a large speaker name wraps.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                identity(Modifier.weight(1f))
                 val label = uiStrings().text(if (playing) R.string.transcript_stop_audio else R.string.transcript_play_audio)
-                Icon(
-                    if (playing) PhIcons.Stop else PhIcons.Play, label,
-                    Modifier.size(28.dp).background(if (playing) tacitColors.accent else tacitColors.fill, CircleShape)
-                        .padding(6.dp).offset(x = if (playing) 0.dp else 0.5.dp),
-                    tint = if (playing) tacitColors.onAccent else tacitColors.muted,
-                )
-            } else if (actions != null) {
-                FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    itemVerticalAlignment = Alignment.CenterVertically) {
-                    actions()
-                }
+                RecordingPlaybackMark(playing, label)
+            }
+        } else FlowRow(
+            Modifier.fillMaxWidth(), itemVerticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            identity(Modifier)
+            if (actions != null) FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                actions()
             }
         }
     }

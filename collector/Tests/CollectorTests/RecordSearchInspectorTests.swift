@@ -23,6 +23,9 @@ import CollectorCore
   }
 
   let screen = try record("mac.screen", body: "目录\nPurple kettle guide\nPhotos\nSettings")
+  let session = try record("workbuddy.session", body: "[AI] 上一次的回答。\n\n[我] 核对清单。\n\n[AI] 两根横杆都已装箱。")
+  #expect(SearchResultRow.snippet(session, query: "")?.map(\.text).joined() == "核对清单。")
+  #expect(SearchResultRow.snippet(session, query: "横杆")?.map(\.text).joined() == "两根横杆都已装箱。")
   #expect(SearchResultRow.snippet(screen, query: "kettle")?.map(\.text).joined() == "Purple kettle guide")
   #expect(SearchResultRow.snippet(screen, query: "Photos")?.map(\.text).joined() == "Photos")
   let remote = try record("mac.screen", remote: ["before": "Index ", "match": "kettle", "after": " Photos Settings"])

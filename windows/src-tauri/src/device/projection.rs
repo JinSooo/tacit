@@ -41,6 +41,10 @@ fn notify_projection_changed() {
 struct CacheSnapshot {
     #[serde(skip)]
     generation: u64,
+    // A mailbox pull can outlive its waiter. Unrelated changes to temporary
+    // phone copies must not send the same request again while the hub is off.
+    #[serde(skip)]
+    relay_pull_revision: u64,
     // Keep the withdrawal across subsequent upserts until every reader has seen it.
     #[serde(skip)]
     withdrawal: Option<Withdrawal>,
@@ -134,6 +138,25 @@ impl<'de> Deserialize<'de> for HistoryTime {
     }
 }
 
+// Lowercasing cannot introduce or remove these characters. Searching the
+// original UTF-8 directly also avoids allocating one String per recording.
+fn literal_character(c: char) -> bool {
+    matches!(c, '0'..='9' | '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}')
+}
+
+fn ascii_probe(c: u8) -> bool {
+    // A dotted capital I and the Kelvin sign can produce ASCII on lowercase.
+    c.is_ascii_lowercase() && !matches!(c, b'i' | b'k')
+}
+
+fn offline_terms(query: &str) -> (Vec<&str>, Vec<&str>) {
+    // A pasted table can repeat the same header hundreds of times. Test
+    // each folded term only once per row and preserve first-occurrence order.
+    let mut seen = HashSet::new();
+    query.split_whitespace().filter(|word| seen.insert(*word))
+        .partition(|word| word.chars().all(literal_character))
+}
+
 impl OfflineHistory {
     fn request(&self) -> Value {
         // The cursor is saved with its records. After a crash only the last
@@ -204,7 +227,8 @@ impl OfflineHistory {
         };
         if op == "records.get" { return get(params["id"].as_str()?); }
         let q = params["q"].as_str().unwrap_or("").to_lowercase();
-        let terms: Vec<_> = q.split_whitespace().collect();
+        let (literal, folded) = offline_terms(&q);
+        let probe = folded.iter().flat_map(|word| word.bytes()).find(|&b| ascii_probe(b));
         let (from, to) = (instant(&params["from"]), instant(&params["to"]));
         let sources_only = op == "records.sources";
         let mut sources = std::collections::BTreeSet::new();
@@ -226,11 +250,19 @@ impl OfflineHistory {
             let Some(t) = date else { continue };
             if device_filter.is_some() && device_filter != device || source_filter.is_some() && source_filter != source
                 || from.is_some_and(|start| t < start) || to.is_some_and(|end| t > end) { continue; }
-            if !terms.is_empty() {
-                let title = title.unwrap_or("").to_lowercase();
+            let (title, body) = (title.unwrap_or(""), body.unwrap_or(""));
+            if !literal.iter().all(|&word| title.contains(word) || body.contains(word)) { continue; }
+            if !folded.is_empty() {
+                // A missing letter rejects a row cheaply. Candidates still use
+                // the original Unicode lowercase match, including across fields.
+                if let Some(b) = probe {
+                    let absent = |s: &str| !s.as_bytes().contains(&b) && !s.as_bytes().contains(&b.to_ascii_uppercase());
+                    if absent(title) && absent(body) { continue; }
+                }
+                let title = title.to_lowercase();
                 let text = std::cell::OnceCell::new();
-                if !terms.iter().all(|&term| title.contains(term) ||
-                    text.get_or_init(|| body.unwrap_or("").to_lowercase()).contains(term)) {
+                if !folded.iter().all(|&term| title.contains(term) ||
+                    text.get_or_init(|| body.to_lowercase()).contains(term)) {
                     continue;
                 }
             }
@@ -330,7 +362,9 @@ impl ProjectionCache {
     pub(crate) async fn offline_read(&self, owner: &str, op: &str, params: &Value, pending: Vec<Value>) -> Option<Value> {
         let state = self.state.read().await;
         if state.retired || state.history.owner != owner { return None; }
-        let include_sync = params["sync_search"] == true;
+        // Only Search sends this local flag. True can short-circuit a live
+        // lookup; false asks the hub first. Both need copies once offline.
+        let include_sync = params["sync_search"].is_boolean();
         state.history.read(op, params, pending,
             state.sync_text.rows(chrono::Utc::now().timestamp_millis()).filter(|_| include_sync))
     }
@@ -525,6 +559,10 @@ impl ProjectionCache {
 
     pub async fn generation(&self) -> u64 {
         self.state.read().await.generation
+    }
+
+    pub(super) async fn relay_pull_revision(&self) -> u64 {
+        self.state.read().await.relay_pull_revision
     }
 
     pub(super) async fn reader_revision(&self) -> (u64, Option<Withdrawal>) {
@@ -722,6 +760,7 @@ impl ProjectionCache {
                         }
                     }
                     if !already_pulled || !gone.is_empty() {
+                        state.invalidate_relay_pull();
                         state.bump_generation();
                         let changed = withdraw_records(&mut state, &mut lru, gone, through);
                         if !already_pulled || changed || self.unsaved.load(Ordering::SeqCst) {
@@ -783,8 +822,12 @@ impl ProjectionCache {
 
     async fn clear_if_owned(&self) {
         let mut state = self.state.write().await;
-        if !state.retired && (self.has_synced() || state.epoch > 0 || !self.records_lru.lock().await.is_empty()) {
+        if state.retired { return; }
+        if self.has_synced() || state.epoch > 0 || !self.records_lru.lock().await.is_empty() {
             self.reset_locked(&mut state).await;
+        } else {
+            // Even a cold cache can have a reply from before access was denied.
+            state.invalidate_relay_pull();
         }
     }
 
@@ -884,9 +927,13 @@ impl ProjectionCache {
 
             let reply = send("projection.pull", body, Duration::from_secs(25)).await?;
             let mut state = self.state.write().await;
-            if state.retired || state.generation != generation {
-                return Ok(());
+            if state.retired { return Ok(()); }
+            // A newer page, denial or withdrawal supersedes an older mailbox
+            // read even at the same cursor. A change during the read returns 409.
+            if !reply.via_relay && matches!(reply.status, 200 | 403 | 409) {
+                state.invalidate_relay_pull();
             }
+            if state.generation != generation { return Ok(()); }
             if (state.cursor, state.epoch) != (cursor, epoch) {
                 self.wake_sync();
                 return Ok(());
@@ -1085,6 +1132,10 @@ struct ProjectionEvent {
 }
 
 impl CacheSnapshot {
+    fn invalidate_relay_pull(&mut self) {
+        self.relay_pull_revision = self.relay_pull_revision.wrapping_add(1);
+    }
+
     fn mark_withdrawal(&mut self, reset: bool) {
         self.withdrawal = Some(Withdrawal { generation: self.generation, reset });
     }
@@ -1100,6 +1151,7 @@ impl CacheSnapshot {
         *self = Self {
             sync_text,
             sync_reset: self.sync_reset.wrapping_add(1),
+            relay_pull_revision: self.relay_pull_revision.wrapping_add(1),
             version: 1,
             generation: self.generation.wrapping_add(1),
             retired: self.retired,
@@ -1328,11 +1380,113 @@ fn save_snapshot(path: &Path, cipher: &dyn OutboxCipher, state: &mut CacheSnapsh
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device::mail::test_support::OtherComputer;
     use crate::outbox::OutboxError;
     use tempfile::tempdir;
 
     fn reply(body: Value) -> Result<DeviceReply, DeviceError> {
         Ok(DeviceReply { status: 200, body, via_relay: false })
+    }
+
+    async fn paired_cache(dir: &Path) -> (OtherComputer, DeviceSession, Arc<ProjectionCache>) {
+        let (other, session) = OtherComputer::paired(dir).await;
+        let cache = Arc::new(ProjectionCache::open(dir, &session.hub_id().await));
+        session.attach_sync_cache(cache.clone()).await;
+        (other, session, cache)
+    }
+
+    // A zero reply budget expires the waiter after the real mailbox PUT, without a 25s sleep.
+    async fn poll_mail(cache: &ProjectionCache, session: &DeviceSession) -> Result<(), DeviceError> {
+        cache.sync_with(|op, body, timeout| {
+            if op == "projection.pull" { assert_eq!(timeout, Duration::from_secs(25)); }
+            session.send(op, body, Duration::ZERO)
+        }).await
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_pull_shares_one_letter_and_its_late_answer_wakes_sync() {
+        use futures_util::FutureExt;
+        let dir = tempdir().unwrap();
+        let (other, session, cache) = paired_cache(dir.path()).await;
+        assert_eq!(poll_mail(&cache, &session).await, Err(DeviceError::TimedOut));
+        // A new phone copy changes what's visible locally, but not the requested projection.
+        cache.sync_changed(&mut *cache.state.write().await, false);
+        assert_eq!(poll_mail(&cache, &session).await, Err(DeviceError::TimedOut));
+        assert_eq!(other.requests().len(), 1);
+        assert!(cache.wake.notified().now_or_never().is_none());
+        other.answer(|_| (200, json!({"epoch":3,"cursor":18,"changes":[]})));
+        assert!(session.poll_down_once().await);
+        assert!(cache.wake.notified().now_or_never().is_some());
+        poll_mail(&cache, &session).await.unwrap();
+        assert_eq!(cache.state.read().await.cursor, 18);
+        let sent = other.requests();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["op"], "projection.ack");
+        assert_eq!(sent[0]["body"], json!({"epoch":3,"cursor":18}));
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_pull_cannot_restore_withdrawn_content_or_wait_for_a_purged_reply() {
+        for cached in [true, false] {
+            let dir = tempdir().unwrap();
+            let (other, session, cache) = paired_cache(dir.path()).await;
+            assert_eq!(poll_mail(&cache, &session).await, Err(DeviceError::TimedOut));
+            let first = other.requests().pop().unwrap();
+            if cached {
+                other.answer(|_| (200, json!({"epoch":3,"cursor":18,"write_guard":true,"changes":[
+                    {"seq":18,"op":"upsert","kind":"project","id":"garden","data":{"name":"Garden"}}
+                ]})));
+                assert!(session.poll_down_once().await);
+                cache.handle_push(ProjectionPush::Invalidate(json!({"epoch":3,"to_seq":19,
+                    "items":[{"kind":"project","id":"garden"}]}))).await;
+            } else {
+                cache.handle_push(ProjectionPush::Reset(json!({"epoch":4}))).await;
+            }
+            let result = poll_mail(&cache, &session).await;
+            assert!(cache.get_project("garden").await.is_none());
+            assert_eq!(cache.write_guard().await, None);
+            assert_eq!(result, Err(DeviceError::TimedOut));
+            let next = other.requests().pop().unwrap();
+            assert_eq!(next["op"], "projection.pull");
+            assert_eq!(next["body"], first["body"]);
+            assert_ne!(next["nonce"], first["nonce"]);
+            if !cached {
+                // Only the obsolete letter reports removal. Its authorization failure still counts.
+                other.answer(|request| if request["nonce"] == first["nonce"] { (401, json!({})) } else { (200, json!({})) });
+                assert!(session.poll_down_once().await);
+                assert_eq!(cache.sync_once(&session).await, Err(DeviceError::Revoked));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_newer_direct_access_decision_supersedes_a_late_mailbox_page_at_the_same_cursor() {
+        for (status, expected) in [
+            (200, Ok(())),
+            (403, Err(DeviceError::PermissionDenied)),
+            (409, Err(DeviceError::Protocol)),
+        ] {
+            let dir = tempdir().unwrap();
+            let (other, session, cache) = paired_cache(dir.path()).await;
+            if status == 200 {
+                cache.sync_with(|_, _, _| async {
+                    reply(json!({"epoch":3,"cursor":17,"write_guard":true}))
+                }).await.unwrap();
+            }
+            assert_eq!(poll_mail(&cache, &session).await, Err(DeviceError::TimedOut));
+            let first = other.requests().pop().unwrap();
+            other.answer(|_| (200, json!({"epoch":3,"cursor":18,"write_guard":true})));
+            assert!(session.poll_down_once().await);
+            let result = cache.sync_with(|_, _, _| async {
+                Ok(DeviceReply { status, body: json!({"epoch":3,"cursor":17}), via_relay:false })
+            }).await;
+            assert_eq!(result, expected, "direct status {status}");
+            assert_eq!(poll_mail(&cache, &session).await, Err(DeviceError::TimedOut));
+            assert_eq!(cache.write_guard().await, (status == 200).then_some(false));
+            let next = other.requests().pop().unwrap();
+            assert_eq!(next["body"], first["body"]);
+            assert_ne!(next["nonce"], first["nonce"]);
+        }
     }
 
     #[tokio::test]
@@ -1738,6 +1892,67 @@ mod tests {
     }
 
     #[test]
+    fn offline_search_shortcuts_preserve_unicode_lowercase() {
+        // Catch future Unicode additions that would make a fast rejection unsafe.
+        for c in char::MIN..=char::MAX {
+            for lower in c.to_lowercase() {
+                if lower == c { continue; }
+                assert!(!literal_character(c) && !literal_character(lower), "{c} -> {lower}");
+                if lower.is_ascii() && ascii_probe(lower as u8) {
+                    assert_eq!(c, lower.to_ascii_uppercase());
+                }
+            }
+        }
+        let texts = [
+            ("展厅", "计费 202706 PDF"), ("K", "İstanbul"), ("ΟΔΟΣ", "冬季花园"), ("2027", "𠀀 字形"),
+            ("Matériel", "pDf out"), ("", "ＥＸＡＭＰＬＥ"), ("PDF", "配件不足"),
+        ];
+        let mut history = OfflineHistory::default();
+        for (id, (title, body)) in texts.iter().enumerate() {
+            let row = json!({"id":id.to_string(), "source":"windows.audio", "t_start":"2026-01-02T08:00:00Z",
+                "title":title, "body":body, "sensitivity":"normal"});
+            history.rows.insert(id.to_string(), OfflineHistory::visible(&row).unwrap());
+        }
+        for query in ["", "pdf", "pdf 展厅", "展厅 202706", "字形 𠀀", "k i", "i", "k", "ΟΔΟΣ 冬季", "matÉriel",
+                      "Ｅｘａｍｐｌｅ", "pDf 配件", "秋季", "2027", "展厅x"] {
+            let q = query.to_lowercase();
+            let expected = texts.iter().enumerate().rev().filter(|(_, (title, body))| {
+                q.split_whitespace().all(|s| title.to_lowercase().contains(s) || body.to_lowercase().contains(s))
+            }).map(|(i, _)| i.to_string()).collect::<Vec<_>>();
+            let page = history.read("records.list", &json!({"q":query}), vec![], []).unwrap();
+            let ids = page["records"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap()).collect::<Vec<_>>();
+            assert_eq!(ids, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn offline_pasted_terms_require_both_fields_and_keep_the_same_cursor() {
+        let mut history = OfflineHistory::default();
+        for (id, title, body) in [
+            ("e", "色卡", "明天核对"), ("d", "pdf", "升级"), ("c", "PDF", "色卡"),
+            ("b", "色卡", "pDf"), ("a", "", "色卡 PDF"),
+        ] {
+            let row = json!({"id":id, "source":"windows.audio", "t_start":"2026-01-02T08:00:00Z",
+                "title":title, "body":body, "sensitivity":"normal"});
+            history.rows.insert(id.into(), OfflineHistory::visible(&row).unwrap());
+        }
+        let pasted = format!("PDF {} pDf", "色卡 ".repeat(512));
+        assert_eq!(offline_terms(&pasted.to_lowercase()), (vec!["色卡"], vec!["pdf"]));
+        for q in ["色卡 PDF", "Pdf 色卡", pasted.as_str()] {
+            let mut args = json!({"q":q, "limit":2});
+            let first = history.read("records.list", &args, vec![], []).unwrap();
+            let ids = |page: &Value| page["records"].as_array().unwrap().iter()
+                .map(|row| row["id"].clone()).collect::<Vec<_>>();
+            assert_eq!(ids(&first), vec![json!("c"), json!("b")]);
+            assert_eq!(first["next_cursor"], "offline.b");
+            args["cursor"] = first["next_cursor"].clone();
+            let last = history.read("records.list", &args, vec![], []).unwrap();
+            assert_eq!(ids(&last), vec![json!("a")]);
+            assert!(last["next_cursor"].is_null());
+        }
+    }
+
+    #[test]
     fn offline_history_pages_keep_order_and_restrict_matches() {
         let mut history = OfflineHistory::default();
         let row = |id: &str, day: u32| json!({
@@ -1847,6 +2062,112 @@ mod tests {
         eprintln!("100 repeated withdrawals: {:?}, saves={}", start.elapsed(), counter.1.load(Ordering::SeqCst));
         assert_eq!(counter.1.load(Ordering::SeqCst), 0);
         assert_eq!(cache.state.read().await.history.rows.len(), 99_900);
+    }
+
+    #[test]
+    #[ignore = "manual offline query timing with long Chinese notes"]
+    fn offline_chinese_query() {
+        let mut history = OfflineHistory::default();
+        let sample = "展厅采光方案仍待复核，明天核对最后一组色卡。".repeat(12);
+        for n in 0..100_000 {
+            let id = n.to_string();
+            let mut body = sample.clone();
+            if n % 2_500 == 0 { body.push_str("冬季花园，编号 202706，附 PDF。"); }
+            history.rows.insert(id.clone(), OfflineHistory::visible(&json!({
+                "id": id, "t_start":"2026-01-02T08:00:00Z", "source":"windows.audio",
+                "title":"Exhibit 展陈", "body":body, "sensitivity":"normal"
+            })).unwrap());
+        }
+        let pasted = format!("PDF {}", "色卡 ".repeat(512));
+        for (label, q, count) in [
+            ("han", "冬季花园", 40), ("mixed", "pdf 冬季花园", 40), ("miss", "冬季灯塔", 0),
+            ("number", "202706", 40), ("english", "pDf", 40), ("common", "展厅", 200),
+            ("pasted", pasted.as_str(), 40),
+        ] {
+            let args = json!({"q":q});
+            let mut timings = Vec::new();
+            for run in 0..8 {
+                let start = std::time::Instant::now();
+                let page = history.read("records.list", &args, vec![], []).unwrap();
+                if run > 0 { timings.push(start.elapsed().as_micros()); }
+                assert_eq!(page["records"].as_array().unwrap().len(), count);
+            }
+            eprintln!("offline {label} micros={timings:?}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "manual offline search with encrypted pending records and recording directories"]
+    async fn offline_search_with_pending_records() {
+        use crate::audio::{logic::{iso, AudioMetadata, AudioSegment, AudioStatus, Track}, store::AudioStore};
+        use crate::config::AppPaths;
+        use crate::device::{binding::{write_hub_binding, HubBinding}, envelope, switch::RemoteCoordinator};
+        use crate::record::{Capture, Record};
+        use crate::uploader::Uploader;
+        let dir = tempfile::tempdir().unwrap();
+        let key = envelope::DeviceKeyPair::generate();
+        let hub = envelope::derive_hub_id(&key.public_key_bytes());
+        let owner = "win-abcdefgh";
+        write_hub_binding(dir.path(), &HubBinding::remote_committed(1, hub.clone(), key.public_key_base64url())).unwrap();
+        let paths = AppPaths { data_dir: dir.path().into(), runtime_dir: dir.path().into(), bun_exe: "unused".into() };
+        let (_port, ready) = tokio::sync::watch::channel(None);
+        let uploader = Uploader::new(dir.path().into(), ready).with_remote(Arc::new(RemoteCoordinator::new(paths)));
+        let store = AudioStore::open(dir.path()).unwrap();
+        let cache = ProjectionCache::open(dir.path(), &hub);
+        cache.bind_history(owner).await;
+        {
+            let mut state = cache.state.write().await;
+            let body = "展陈灯光和预算，下周再复核。".repeat(18);
+            for n in 0..100_000 {
+                let id = format!("history-{n:06}");
+                let title = if n % 1000 == 0 { "温室 PDF" } else { "温室计划" };
+                let row = json!({"id":id, "t_start":"2026-01-01T08:00:00Z", "source":"windows.audio",
+                    "title":title, "body":body, "sensitivity":"normal"});
+                state.history.rows.insert(id, OfflineHistory::visible(&row).unwrap());
+            }
+        }
+        let record = |n: i64| Record::new(owner.into(), "windows.audio".into(), "event".into(),
+            1_794_000_000_000 + n * 1000, None, None, "待发".into(), "对照".repeat(32),
+            Capture { method: "api".into(), confidence: None });
+        for i in 0..16 {
+            uploader.enqueue((0..64).map(|n| record(64 * i + n)).collect()).await;
+        }
+        assert_eq!(uploader.outbox_for(Some(&hub)).waiting_batches().unwrap().iter()
+            .map(|batch| batch.records.len()).sum::<usize>(), 1024);
+        for n in 0..640 {
+            let start = 1_794_000_000.0 + 60.0 * n as f64;
+            let mut meta = AudioMetadata::new(start);
+            meta.segments.push(AudioSegment::new("mic-0001.enc".into(), Track::Mic, start, start + 10.0, -20.0));
+            meta.t_end = Some(iso(start + 10.0));
+            meta.transition(AudioStatus::Closed, start + 10.0, None).unwrap();
+            store.write_metadata(&meta).unwrap();
+            if n % 20 == 0 {
+                let mut row = record(1024 + n);
+                row.id = meta.id.clone();
+                row.t_start = meta.t_start.clone();
+                store.save_preview(&meta, &row).unwrap();
+            }
+        }
+        for run in 0..5 {
+            let mut args = json!({"q":"PDF 温室", "limit":25});
+            let mut previous = Value::Null;
+            for label in ["first", "retry", "next"] {
+                let start = std::time::Instant::now();
+                let pending = uploader.pending_records(owner).await;
+                let pending_us = start.elapsed().as_micros();
+                assert_eq!(pending.len(), 1024 + 32);
+                let result = cache.offline_read(owner, "records.list", &args, pending).await.unwrap();
+                let total_us = start.elapsed().as_micros();
+                assert_eq!(result["records"].as_array().unwrap().len(), 25);
+                if label == "retry" {
+                    assert_eq!(result, previous);
+                    args["cursor"] = result["next_cursor"].clone();
+                }
+                assert_eq!(result["records"][0]["id"], if label == "next" { "history-074000" } else { "history-099000" });
+                previous = result;
+                eprintln!("pending_search run={run} op={label} pending_us={pending_us} total_us={total_us}");
+            }
+        }
     }
 
     #[test]

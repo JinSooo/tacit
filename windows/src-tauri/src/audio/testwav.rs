@@ -50,7 +50,6 @@ pub fn from_env_16k() -> Option<Vec<f32>> {
     let wav = from_env()?;
     let mut resampler = super::resample::Resampler::new(wav.rate).expect("rate");
     let mut out: Vec<f32> = wav.samples.chunks(480).flat_map(|c| resampler.process(c)).collect();
-    // flush the resampler's held-back tail with silence
-    out.extend(resampler.process(&vec![0.0; 2048]));
+    out.extend(resampler.finish());
     Some(out)
 }

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
 import { toLocalIso } from "../../../packages/record/index.ts";
 import { searchSnippet } from "../../../packages/record/search-snippet.ts";
-import { AgentReads, shareableDayOverview, threadInputCountsSQL } from "../agent.ts";
+import { AgentReads, shareableDayOverview, threadVisibilitySQL } from "../agent.ts";
 import { flushAgentAudit } from "../agent-audit.ts";
 import { conversationDetail } from "../conversations.ts";
 import { conversationRelistenReading, relistenReadRevision, type RelistenLine } from "../conversation-relisten.ts";
@@ -102,6 +102,9 @@ export interface ProjectionPage {
   epoch: number; reset: boolean; changes: Change[]; cursor: number; more: boolean; server_time: string;
 }
 type Visibility = "public" | "mixed" | "hidden";
+// Classification of the thread's source records only. This never holds
+// device access, page contents, or text from the underlying records.
+export type ThreadVisibility = Map<string, Visibility>;
 type StoredDay = { detail: ReviewDetail | null };
 
 // Keep the same privacy predicate for single reads and large batches. In particular, a
@@ -112,8 +115,8 @@ function visibilityLookup(hub: HubDB) {
     WHERE ${hub.frozen ? publicRecord : publicThreadInput}`);
 }
 
-function threadInputCounts(hub: HubDB) {
-  return hub.db.prepare<[string, string, string, string], { total: number; allowed: number }>(threadInputCountsSQL(hub, "?"));
+function threadVisibilityLookup(hub: HubDB) {
+  return hub.db.prepare<[string, string, string, string], { some_public: number; all_public: number }>(threadVisibilitySQL(hub, "?"));
 }
 
 export class Projection {
@@ -121,13 +124,13 @@ export class Projection {
   private readonly sql: HubDB["db"];
   private readonly visibility = new Map<string, boolean>();
   private visibleRecords?: ReturnType<typeof visibilityLookup>;
-  private inputCounts?: ReturnType<typeof threadInputCounts>;
-  private readonly threadVisibility = new Map<string, Visibility>();
+  private visibleInputs?: ReturnType<typeof threadVisibilityLookup>;
   private readonly projects = new Map<string, ReturnType<Projection["buildProjectData"]>>();
   private readonly confirmedNames = new Map<string, string>();
   private readonly days = new Map<string, StoredDay | null>();
 
-  constructor(private readonly hub: HubDB, private readonly clock: number) {
+  constructor(private readonly hub: HubDB, private readonly clock: number,
+    private readonly threadVisibility: ThreadVisibility = new Map()) {
     this.store = new DistillStore(hub);
     this.sql = hub.db;
   }
@@ -160,9 +163,9 @@ export class Projection {
   private threadAccess(id: string): Visibility {
     const seen = this.threadVisibility.get(id);
     if (seen) return seen;
-    const read = this.inputCounts ??= threadInputCounts(this.hub);
-    const { allowed, total } = read.get(id, id, id, id)!;
-    const access = allowed === 0 ? "hidden" : allowed === total ? "public" : "mixed";
+    const read = this.visibleInputs ??= threadVisibilityLookup(this.hub);
+    const { some_public, all_public } = read.get(id, id, id, id)!;
+    const access = !some_public ? "hidden" : all_public ? "public" : "mixed";
     this.threadVisibility.set(id, access);
     return access;
   }

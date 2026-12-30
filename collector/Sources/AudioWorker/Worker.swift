@@ -55,8 +55,18 @@ final class StdioHubTransport: HubTransport {
       nextID += 1
       let id = nextID
       let req = AudioProxyRequest(id: id, op: op, body: payload)
-      try channel.writeLine(encoder.encode(req))
-      guard let line = try channel.readLine() else { throw WorkerError.http }
+      // Keep an oversized message from terminating the proxy for every
+      // recording behind it. A dead pipe pauses this run without a retry.
+      let data = try encoder.encode(req)
+      guard data.count <= StdioLineChannel.defaultMaxBytes else { throw AudioRequestRefused(status: 413) }
+      let line: Data
+      do {
+        try channel.writeLine(data)
+        guard let next = try channel.readLine() else { throw WorkerError.deliveryPaused }
+        line = next
+      } catch StdioChannelError.brokenPipe, StdioChannelError.lineTooLong {
+        throw WorkerError.deliveryPaused
+      }
       let reply = try decoder.decode(AudioProxyResponse.self, from: line)
       if reply.id == id, reply.error == "remote_delivery_pending" { throw WorkerError.pendingDelivery }
       if reply.id == id, reply.error == "remote_delivery_paused" { throw WorkerError.deliveryPaused }
@@ -178,9 +188,10 @@ final class Worker {
     let transcripts = meeting ? try analyzer.transcribe(meta, clips: clips, windows: cache.windows) : []
     let bleed = WorkerLogic.confirmedBleed(candidates, segments: meta.segments, lines: transcripts, meeting: meta.isMeeting)
     let ids = Dictionary(uniqueKeysWithValues: cache.hub.map { ($0.local, $0.speaker_id) })
+    let windows = Dictionary(grouping: cache.windows, by: \.segment)
     let lines: [[String: Any]] = meta.segments.enumerated().compactMap { i, segment in
       if segment.track == .sys && !meta.isMeeting(segment) { return nil }
-      let local = WorkerLogic.majority(cache.windows.filter { $0.segment == i })
+      let local = WorkerLogic.majority(windows[i] ?? [])
       return ["at": WorkerLogic.clock(segment.t_start, seconds: true), "speaker_id": ids[local] as Any? ?? NSNull(), "hidden": bleed.contains(i)]
     }
     guard try conversationExists(meta) else { return }

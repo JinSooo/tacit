@@ -34,6 +34,8 @@ import recentDiagnostics from "../../schema/fixtures/diagnostic-recent-events.js
 import localConversations from "../../schema/fixtures/device-local-conversation.json";
 import { operationAccess, type DeviceRole, type PairingRole } from "../src/devices/permissions.ts";
 import { Projection, type ProjectionPage } from "../src/devices/projection.ts";
+import { DirectPulls } from "../src/devices/direct-pulls.ts";
+import { removeDevice, updateDeviceRole } from "../src/devices/store.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { auditSecurity, pruneSecurityAudit } from "../src/security-audit.ts";
 import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
@@ -95,6 +97,146 @@ async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { loc
     async dispose() { await server.stop(true); ctx.cleanup(); },
   };
 }
+
+test("a queued pull cannot deliver a page after its viewer loses access", async () => {
+  const hub = await runningHub();
+  const enqueue = DirectPulls.prototype.run;
+  const pending = spyOn(DirectPulls.prototype, "run");
+  try {
+    const first = await hub.pair("view"), second = await hub.pair("view"), retained = await hub.pair("view");
+    // Revoke access exactly between queueing and dispatch, without a timer race.
+    const whileQueued = (change: () => void) => pending.mockImplementationOnce(function<T>(this: DirectPulls, read: (batched: boolean) => T) {
+      const reply = (enqueue<T>).call(this, read);
+      change();
+      return reply;
+    });
+    whileQueued(() => updateDeviceRole(hub.db.db, first.device, "collect", { now: hub.time() }));
+    expect(await first.send("projection.pull", { cursor: 0 })).toMatchObject({
+      status: 200, body: { kind: "projection.reset", reset: true, more: false, changes: [], cursor: 0 },
+    });
+    whileQueued(() => removeDevice(hub.db.db, second.device, { now: hub.time() }));
+    await expect(second.send("projection.pull", { cursor: 0 })).rejects.toMatchObject({ status: 401 });
+    const pages = await Promise.all(Array.from({ length: 12 }, () => retained.send<ProjectionPage>("projection.pull", { cursor: 0 })));
+    expect(pages.every(p => p.status === 200 && Array.isArray(p.body.changes))).toBe(true);
+  } finally { pending.mockRestore(); await hub.dispose(); }
+});
+
+test("a change to shared management during a direct pull never tells the phone to erase its view cache", async () => {
+  const hub = await runningHub();
+  const enqueue = DirectPulls.prototype.run;
+  const pending = spyOn(DirectPulls.prototype, "run");
+  try {
+    const phone = await hub.pair("view", "android");
+    const manage = (manageShared: boolean) => updateDeviceRole(hub.db.db, phone.device, "view", { now: hub.time(), manageShared });
+    for (const granted of [true, false]) {
+      pending.mockImplementationOnce(function<T>(this: DirectPulls, read: (batched: boolean) => T) {
+        const reply = (enqueue<T>).call(this, read);
+        manage(granted);
+        return reply;
+      });
+      const page = await phone.send("projection.pull", { cursor: 0 });
+      expect(page.status).toBe(200);
+      expect(typeof page.body.shared_revision === "number").toBe(granted);
+    }
+    // A page whose grant changed after the read must be retried, never delivered stale.
+    pending.mockImplementationOnce(async function<T>(this: DirectPulls, read: (batched: boolean) => T) {
+      const result = await (enqueue<T>).call(this, read);
+      manage(true);
+      return result;
+    });
+    expect((await phone.send("projection.pull", { cursor: 0 })).status).toBe(409);
+    expect((await phone.send("projection.pull", { cursor: 0 })).status).toBe(200);
+    pending.mockImplementationOnce(function<T>(this: DirectPulls, read: (batched: boolean) => T) {
+      const reply = (enqueue<T>).call(this, read);
+      this.stop();
+      return reply;
+    });
+    await expect(phone.send("projection.pull", { cursor: 0 })).rejects.toMatchObject({ status: 503 });
+  } finally { pending.mockRestore(); await hub.dispose(); }
+});
+
+for (const op of ["history.shared", "records.get"]) test(`手机读取 ${op} 时更改共享管理权只需重试，撤回的内容不随重试返回`, async () => {
+  const hub = await runningHub();
+  try {
+    const phone = await hub.pair("view", "android");
+    const kept = fixture({ source: "manual.note", body: "保留花种清单" });
+    const removed = fixture({ source: "manual.note", body: "撤下旧版图纸" });
+    expect(hub.db.ingest([kept, removed]).accepted).toBe(2);
+    const { epoch, cursor } = (await phone.send<ProjectionPage>("projection.pull", { cursor: 0, shared_history: 1 })).body;
+    const body = op === "history.shared" ? { kind: "records", epoch, since: 0 } :
+      { ids: [kept.id, removed.id], include_corrections: true };
+    const read = () => phone.send(op, body);
+    const manage = (manageShared: boolean) => updateDeviceRole(hub.db.db, phone.device, "view", { now: hub.time(), manageShared });
+    // Change the grant after the actual page transaction, before the encrypted reply is released.
+    const duringRead = async (change: () => void) => {
+      const history = Projection.prototype.sharedHistory, original = Projection.prototype.read;
+      const pending = op === "history.shared"
+        ? spyOn(Projection.prototype, "sharedHistory").mockImplementationOnce(function(this: Projection, ...args) {
+          const page = history.apply(this, args);
+          queueMicrotask(change);
+          return page;
+        })
+        : spyOn(Projection.prototype, "read").mockImplementationOnce(function(this: Projection, ...args) {
+          const page = original.apply(this, args);
+          queueMicrotask(change);
+          return page;
+        });
+      try { return await read(); } finally { pending.mockRestore(); }
+    };
+    const before = await read();
+    expect(before.status).toBe(200);
+    expect(before.body.records).toHaveLength(2);
+    const retry = { status: 409, body: { error: "设备权限已更新，请重试" } };
+    expect(await duringRead(() => manage(true))).toEqual(retry);
+    expect(await read()).toEqual(before);
+    expect(await duringRead(() => { manage(false); hub.db.delete(removed.id); })).toEqual(retry);
+    const next = await phone.send<ProjectionPage>("projection.pull", { epoch, cursor });
+    expect(next.body.reset).toBe(false);
+    expect(next.body.changes.filter(row => row.kind === "record_gone").map(row => row.id)).toEqual([removed.id]);
+    const fresh = await read();
+    expect(fresh.status).toBe(200);
+    expect(fresh.body.records).toEqual([expect.objectContaining(op === "history.shared"
+      ? { id: kept.id, version_id: kept.id } : { id: kept.id, body: kept.body, cacheable: true })]);
+    expect(await duringRead(() => updateDeviceRole(hub.db.db, phone.device, "collect", { now: hub.time() })))
+      .toEqual({ status: 403, body: { error: "当前设备权限不足" } });
+    manage(false);
+    await expect(duringRead(() => removeDevice(hub.db.db, phone.device, { now: hub.time() }))).rejects.toMatchObject({ status: 401 });
+  } finally { await hub.dispose(); }
+});
+
+test("a failed page commit leaves no cursor or nonce and records a failed operation", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view"), sql = hub.db.db;
+    const nonce = randomBytes(16).toString("base64url");
+    const pull = () => viewer.send("projection.pull", { cursor: 0 }, { nonce });
+    sql.exec(`CREATE TEMP TABLE allowed(n INTEGER PRIMARY KEY);
+      CREATE TEMP TABLE attempts(n INTEGER REFERENCES allowed(n) DEFERRABLE INITIALLY DEFERRED);
+      CREATE TEMP TRIGGER reject_pull AFTER UPDATE OF projection_window_from ON devices
+      BEGIN INSERT INTO attempts VALUES(1); END`);
+    expect((await pull()).status).toBe(500);
+    expect(sql.prepare("SELECT projection_window_from FROM devices WHERE id=?").pluck().get(viewer.device)).toBeNull();
+    expect(sql.prepare(`SELECT r.status, e.outcome FROM operation_runs r JOIN operation_events e USING(trace_id,span_id)
+      WHERE r.operation='projection.pull' AND r.device=? AND e.phase='result'`).all(viewer.device))
+      .toEqual([{ status: "failed", outcome: "failed" }]);
+    sql.exec("DROP TRIGGER reject_pull");
+    expect((await pull()).status).toBe(200);
+    expect((await pull()).status).toBe(400);
+  } finally { await hub.dispose(); }
+});
+
+test("a forced journal rollback must not leave a projection window outside the pull transaction", async () => {
+  const hub = await runningHub();
+  try {
+    const viewer = await hub.pair("view"), sql = hub.db.db;
+    sql.exec(`CREATE TEMP TRIGGER cancel_log BEFORE INSERT ON operation_events
+      WHEN new.operation='projection.pull' AND new.phase='intent' BEGIN SELECT RAISE(ROLLBACK,'interrupted'); END`);
+    expect((await viewer.send("projection.pull", { cursor: 0 })).status).toBe(500);
+    expect(sql.prepare("SELECT projection_window_from FROM devices WHERE id=?").pluck().get(viewer.device)).toBeNull();
+    sql.exec("DROP TRIGGER cancel_log");
+    expect((await viewer.send("projection.pull", { cursor: 0 })).status).toBe(200);
+  } finally { await hub.dispose(); }
+});
 
 test("incompatible phones cannot consume an invitation or change records, and an upgrade resumes the same pairing", async () => {
   const hub = await runningHub();

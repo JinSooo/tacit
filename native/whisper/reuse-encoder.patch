@@ -1,0 +1,29 @@
+--- a/whisper.cpp
++++ b/whisper.cpp
+@@ -6809,4 +6809,5 @@
+     }
+
++    bool reuse_first_window = false;
+     // auto-detect language if not specified
+     if (params.language == nullptr || strlen(params.language) == 0 || strcmp(params.language, "auto") == 0 || params.detect_language) {
+@@ -6818,4 +6819,11 @@
+             return -3;
+         }
++        // The detector filled kv_cross at offset zero. Reuse it once, within this call,
++        // only for the recovery worker's default window and internal encoder.
++        reuse_first_window = n_samples > 0 && state == ctx->state && !params.vad &&
++            params.offset_ms == 0 && params.audio_ctx == 0 && state->exp_n_audio_ctx == 0 &&
++            !whisper_encode_external(*state) && !params.encoder_begin_callback &&
++            !params.progress_callback && !params.abort_callback;
++
+         state->lang_id = lang_id;
+         params.language = whisper_lang_str(lang_id);
+@@ -7018,5 +7026,7 @@
+
+         // encode audio features starting at offset seek
+-        if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
++        if (reuse_first_window) {
++            reuse_first_window = false;
++        } else if (!whisper_encode_internal(*ctx, *state, seek, params.n_threads, params.abort_callback, params.abort_callback_user_data)) {
+             WHISPER_LOG_ERROR("%s: failed to encode\n", __func__);
+             return -6;

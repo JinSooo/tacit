@@ -1,6 +1,6 @@
 import { deviceLabels } from "../deviceLabels";
 import { useEffect, useState } from "react";
-import { DesktopIcon, DeviceMobileIcon } from "@phosphor-icons/react";
+import { DesktopIcon, DeviceMobileIcon, WatchIcon } from "@phosphor-icons/react";
 import { api } from "../api";
 import { ConfirmDialog } from "../ConfirmDialog";
 import type { Lang } from "../i18n";
@@ -13,13 +13,15 @@ import { settingsWords } from "../words";
 import { LinkRow, Message } from "./controls";
 import { FirewallLine, keepsDevicesOut, type FirewallState } from "./Firewall";
 import { deviceActionMessage } from "../deviceErrors";
+import { useWatchPairing } from "./watchPairing";
+import { WatchPairingContent, watchTitle } from "./WatchPairingContent";
 
 const invitations = {
   phone: { role: "view", platforms: ["android"], lasts: 600_000 },
   computer: { role: "admin", platforms: ["mac", "windows"], lasts: 300_000 },
 } as const;
-type Kind = keyof typeof invitations;
-type Invitation = DeviceInvitation & { kind: Kind; previous: Set<string> };
+type Kind = keyof typeof invitations | "watch";
+type Invitation = DeviceInvitation & { kind: keyof typeof invitations; previous: Set<string> };
 
 const announce = () => void api.refreshDeviceDiscovery?.().catch(() => {});
 
@@ -29,9 +31,8 @@ function countdown(remaining: number, lang: Lang) {
   return seconds ? l(`剩余 ${minutes} 分 ${seconds} 秒`, `${minutes} min ${seconds} sec remaining`) : l(`剩余 ${minutes} 分钟`, `${minutes} min remaining`);
 }
 
-/** Invites a phone or a computer, one at a time, and waits until it is there. */
-export function AddDevice({ lang, local, relay, changed, close }: {
-  lang: Lang; local: boolean; relay?: RelaySettings; changed: () => void; close: () => void;
+export function AddDevice({ lang, local, relay, watchGeneration, changed, close }: {
+  lang: Lang; local: boolean; relay?: RelaySettings; watchGeneration?: number; changed: () => void; close: () => void;
 }) {
   const t = settingsWords(lang), { l } = t;
   const [confirming, setConfirming] = useState(false);
@@ -40,6 +41,7 @@ export function AddDevice({ lang, local, relay, changed, close }: {
   const [connected, setConnected] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const watch = useWatchPairing(local ? watchGeneration : undefined, changed, close);
 
   async function invite(kind: Kind) {
     setBusy(true);
@@ -49,6 +51,7 @@ export function AddDevice({ lang, local, relay, changed, close }: {
       const state = local ? await api.deviceFirewall().catch(() => "unknown" as const) : "allowed";
       if (keepsDevicesOut(state)) return setBlocked({ kind, state });
       setBlocked(undefined);
+      if (kind === "watch") return void watch.start();
       // Read again, so a device that is here already is not taken for the new one.
       const { devices } = await api.deviceSettings();
       const created = await api.createDevicePairing(invitations[kind].role);
@@ -106,6 +109,13 @@ export function AddDevice({ lang, local, relay, changed, close }: {
   }
 
   const asksForAdmin = confirming && !invitation && !blocked;
+  if (local && watchGeneration !== undefined && watch.status) {
+    return <ConfirmDialog title={watchTitle(lang, watch.status)} hideTitle={watch.status.step.state === "paired"}
+      close={watch.status.busy ? undefined : watch.cancel}>
+      <WatchPairingContent lang={lang} status={watch.status} remaining={watch.remaining} countdown={countdown}
+        approve={watch.approve} restart={watch.start} cancel={watch.cancel} close={close} />
+    </ConfirmDialog>;
+  }
   return <ConfirmDialog title={asksForAdmin ? l("授予管理权限？", "Grant management access?") : l("添加设备", "Add device")} close={() => void cancel()}>
     <div className="add-device">
       {connected ? <p className="pair-result" role="status">
@@ -121,8 +131,11 @@ export function AddDevice({ lang, local, relay, changed, close }: {
           "The other computer can delete records and change settings with management access. The invite expires in 5 minutes. After pairing, you can switch the computer to view access.")}</p>
         : <div className="card">
           <LinkRow icon={<DeviceMobileIcon size={20} className="muted" />} title={l("手机", "Phone")} disabled={busy}
-            detail={l("看时间线，手机录的对话也会同步过来", "View your timeline and sync conversations recorded on the phone")}
+            detail={l("在 Android 上看时间线，同步手机转写的文字", "View the timeline on Android and sync transcripts from your phone")}
             open={() => { noteDiagnosticButton("device.pair"); void invite("phone"); }} />
+          {local && watchGeneration !== undefined && <LinkRow icon={<WatchIcon size={20} className="muted" />} title="Apple Watch" disabled={busy}
+            detail={l("在这台电脑上转写手表的新录音", "Transcribe new watch recordings on this computer")}
+            open={() => void invite("watch")} />}
           <LinkRow icon={<DesktopIcon size={20} className="muted" />} title={l("电脑（Mac 或 Windows）", "Computer (Mac or Windows)")} disabled={busy}
             detail={l("共用同一份记录", "Shares the same records")} open={() => { setError(undefined); setConfirming(true); }} />
         </div>}

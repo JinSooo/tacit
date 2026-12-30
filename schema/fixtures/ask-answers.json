@@ -1,5 +1,100 @@
 [
   {
+    "name": "a valid citation does not establish unrelated instructions",
+    "question": "领取材料时要怎么处理？",
+    "evidence": [{"n": 1, "quote": "报到请携带预约凭证。"}],
+    "output": {"status": "answer", "sentences": [{"text": "可以在开馆的时候领取材料。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“报到请携带预约凭证。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "the subject alone cannot support a different claim",
+    "question": "风帆小队怎么分工？",
+    "evidence": [{"n": 1, "quote": "风帆小队，围栏的木料刚刚运到仓库。"}],
+    "output": {"status": "answer", "sentences": [{"text": "风帆小队会给参赛者准备纪念徽章。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“风帆小队，围栏的木料刚刚运到仓库。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a matching question is not a cited statement",
+    "language": "en",
+    "question": "What does the garden team provide?",
+    "evidence": [{"n": 1, "quote": "The garden team packed canvas bags."}],
+    "output": {"status": "answer", "sentences": [{"text": "The garden team provides commemorative badges and postcards.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "The record says “The garden team packed canvas bags.”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a grounded paraphrase retains the important terms",
+    "question": "准备物料有什么讲究？",
+    "evidence": [{"n": 1, "quote": "桌面的颜料容易溅出来，盖上瓶盖能防止弄脏桌子。"}],
+    "output": {"status": "answer", "sentences": [{"text": "颜料容易飞溅，盖好瓶盖可以帮忙保护桌面。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "颜料容易飞溅，盖好瓶盖可以帮忙保护桌面。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a citation for the right-hand folder cannot support the left desk",
+    "question": "请到哪里翻阅门票清单？",
+    "evidence": [{"n": 1, "quote": "门票清单请去右边的资料袋翻阅。"}],
+    "output": {"status": "answer", "sentences": [{"text": "请去左边柜台领取资料袋。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“门票清单请去右边的资料袋翻阅。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a location in the question is not evidence",
+    "question": "钥匙去北门候车厅取吗？",
+    "evidence": [{"n": 1, "quote": "领取钥匙请去南门边上的值班室。"}],
+    "output": {"status": "answer", "sentences": [{"text": "钥匙可以前往北门候车厅直接领取。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“领取钥匙请去南门边上的值班室。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "distinguish the north gate from the northeast gate",
+    "question": "接驳巴士在哪里停车？",
+    "evidence": [{"n": 1, "quote": "接驳巴士停在东北门的雨棚旁。"}],
+    "output": {"status": "answer", "sentences": [{"text": "接驳巴士停在北门的雨棚旁。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“接驳巴士停在东北门的雨棚旁。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an unsupported gate inside a longer English answer",
+    "language": "en",
+    "question": "Where do we collect the booklets?",
+    "evidence": [{"n": 1, "quote": "Please use the west gate by the fountain."}],
+    "output": {"status": "answer", "sentences": [{"text": "Pick up your booklet by the fountain near the east gate.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "The record says “Please use the west gate by the fountain.”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "an unsupported side in English",
+    "language": "en",
+    "question": "Where do I put the bag?",
+    "evidence": [{"n": 1, "quote": "Keep your bag on the left by the desk."}],
+    "output": {"status": "answer", "sentences": [{"text": "Leave your bag on the right next to the desk.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "The record says “Keep your bag on the left by the desk.”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "the same directional cue may be paraphrased",
+    "question": "取件柜在什么地方？",
+    "evidence": [{"n": 1, "quote": "大厅右侧有自助取件柜。"}],
+    "output": {"status": "answer", "sentences": [{"text": "取件柜就在大厅右侧。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "取件柜就在大厅右侧。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a copied route with several directions stays intact",
+    "question": "搬运车怎么走？",
+    "evidence": [{"n": 1, "quote": "从南门进，向左转到西侧仓库。"}],
+    "output": {"status": "answer", "sentences": [{"text": "从南门进，向左转到西侧仓库。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "从南门进，向左转到西侧仓库。", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a paraphrase cannot swap two named directions",
+    "question": "从哪个门进场？",
+    "evidence": [{"n": 1, "quote": "观众请从东门进场，从西门离开。"}],
+    "output": {"status": "answer", "sentences": [{"text": "观众可以通过西门进场，然后从东门离开。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“观众请从东门进场，从西门离开。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "left as a verb should still allow a paraphrase",
+    "language": "en",
+    "question": "Why did the team leave?",
+    "evidence": [{"n": 1, "quote": "The group left because of the rain."}],
+    "output": {"status": "answer", "sentences": [{"text": "They left because of rain.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "They left because of rain.", "cites": [1]}], "evidence": [1]}
+  },
+  {
     "name": "a short query cannot turn a partial match into the full object",
     "question": "录音带", "keywords": ["录音"],
     "evidence": [{"n": 1, "quote": "录音导入完成，文件已保存。"}],
@@ -728,5 +823,112 @@
     "evidence": [{"n": 1, "quote": "轮椅通道太窄。"}, {"n": 2, "quote": "搬开两排座位后，进出更方便。"}],
     "output": {"status": "answer", "sentences": [{"text": "把座位移开，能让轮椅更方便地通行。", "cites": [1, 2]}], "queries": []},
     "expected": {"status": "answered", "sentences": [{"text": "把座位移开，能让轮椅更方便地通行。", "cites": [1, 2]}], "evidence": [1, 2]}
+  },
+  {
+    "name": "a shared heading and confirmation wording alone cannot identify the requested item",
+    "question": "星桥棋社，器材柜怎么开？",
+    "keywords": ["星桥棋社 器材柜", "星桥棋社"],
+    "evidence": [{"n": 1,"quote": "星桥棋社，今年的会费已经核对过了。"}],
+    "output": {"status": "answer", "sentences": [{"text": "已经确定由场务发钥匙。", "cites": [1]}],"queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "无法确认这条原文是否相关。原话是“星桥棋社，今年的会费已经核对过了。”", "cites": [1]}],"evidence": [1]}
+  },
+  {
+    "name": "a heading alone cannot turn unsupported short advice into a fact",
+    "language": "en",
+    "question": "Willow: How do I cancel a booking?",
+    "keywords": ["Willow booking", "Willow"],
+    "evidence": [{"n": 1,"quote": "Willow: The fruit baskets arrived this morning."}],
+    "output": {"status": "answer", "sentences": [{"text": "Email the coordinator.", "cites": [1]}],"queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "This passage may not answer the question. The record says “Willow: The fruit baskets arrived this morning.”", "cites": [1]}],"evidence": [1]}
+  },
+  {
+    "name": "only the unrelated citation needs a relevance warning",
+    "question": "石塘公园，导览在哪儿集合？",
+    "keywords": ["石塘公园 导览", "石塘公园"],
+    "evidence": [{"n": 1,"quote": "石塘公园，导览在北门集合。"}, {"n": 2,"quote": "石塘公园，路灯都已经修好。"}],
+    "output": {"status": "answer", "sentences": [{"text": "周六到北门集合。", "cites": [1, 2]}],"queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“石塘公园，导览在北门集合。”", "cites": [1]}, {"text": "无法确认这条原文是否相关。原话是“石塘公园，路灯都已经修好。”", "cites": [2]}],"evidence": [1, 2]}
+  },
+  {
+    "name": "show a possible paraphrase even without shared search terms",
+    "question": "潮声艺校，晚课几点结束？",
+    "keywords": ["潮声艺校 晚课", "潮声艺校 放学", "潮声艺校"],
+    "evidence": [{"n": 1,"quote": "潮声艺校，下课铃在夜里九时响。"}],
+    "output": {"status": "answer", "sentences": [{"text": "晚上九点就散了。", "cites": [1]}],"queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "无法确认这条原文是否相关。原话是“潮声艺校，下课铃在夜里九时响。”", "cites": [1]}],"evidence": [1]}
+  },
+  {
+    "name": "keep an explicitly quoted answer found via the same heading",
+    "question": "潮声艺校，晚课几点结束？",
+    "keywords": ["潮声艺校 晚课", "潮声艺校"],
+    "evidence": [{"n": 1,"quote": "潮声艺校，下课铃在夜里九时响。"}],
+    "output": {"status": "answer", "sentences": [{"text": "潮声艺校，下课铃在夜里九时响。", "cites": [1]}],"queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "潮声艺校，下课铃在夜里九时响。", "cites": [1]}],"evidence": [1]}
+  },
+  {
+    "name": "a requested topic overview does not require a second named subject",
+    "question": "潮声艺校，提到了哪些事？",
+    "keywords": ["潮声艺校"],
+    "evidence": [{"n": 1,"quote": "潮声艺校，咖啡区试营业了。"}],
+    "output": {"status": "answer", "sentences": [{"text": "潮声艺校，咖啡区试营业了。", "cites": [1]}],"queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "潮声艺校，咖啡区试营业了。", "cites": [1]}],"evidence": [1]}
+  },
+  {
+    "name": "a supported synonym can identify a named item without repeating the wording in the question",
+    "question": "月季驿站，存包怎么收费？",
+    "keywords": ["月季驿站 存包", "月季驿站 寄存", "月季驿站"],
+    "evidence": [{"n": 1,"quote": "月季驿站，寄存每件收三元。"}],
+    "output": {"status": "answer", "sentences": [{"text": "每个包只要三元。", "cites": [1]}],"queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“月季驿站，寄存每件收三元。”", "cites": [1]}],"evidence": [1]}
+  },
+  {
+    "name": "a standalone subject lookup may follow a question without a heading",
+    "language": "en",
+    "question": "Which badge do I need for Dewdrop?",
+    "keywords": ["Dewdrop badge", "Dewdrop"],
+    "evidence": [{"n": 1, "quote": "Speaker 2: Dewdrop: The weather delayed rehearsals."}],
+    "output": {"status": "answer", "sentences": [{"text": "The red badge.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "This passage may not answer the question. The record says “Speaker 2: Dewdrop: The weather delayed rehearsals.”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "a named evidence heading alone cannot establish the requested detail",
+    "question": "灯影书院的工具包到哪里拿？",
+    "keywords": ["灯影书院 工具包", "灯影书院 领取"],
+    "evidence": [{"n": 1, "quote": "对方 2：灯影书院，阅览室的风扇换新了。"}],
+    "output": {"status": "answer", "sentences": [{"text": "去北楼拿。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "无法确认这条原文是否相关。原话是“对方 2：灯影书院，阅览室的风扇换新了。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "grouped lookup cannot establish a detail from its context word alone",
+    "question": "青松剧团，灯光由谁负责？",
+    "keywords": ["青松剧团 灯光", "青松剧团 演出 照明", "青松剧团"],
+    "evidence": [{"n": 1, "quote": "青松剧团，演出改在室内。"}],
+    "output": {"status": "answer", "sentences": [{"text": "交给舞美老师。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "无法确认这条原文是否相关。原话是“青松剧团，演出改在室内。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "grouped lookup keeps an English speaker prefix out of the match",
+    "language": "en",
+    "question": "Who leads warmup at Seagrass?",
+    "keywords": ["Seagrass", "Seagrass practice coach", "Seagrass warmup"],
+    "evidence": [{"n": 1, "quote": "Speaker 2: Seagrass: Practice moved upstairs."}],
+    "output": {"status": "answer", "sentences": [{"text": "The guest instructor.", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "This passage may not answer the question. The record says “Speaker 2: Seagrass: Practice moved upstairs.”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "grouped lookup cannot pool one term each from separate rewrites",
+    "question": "枫桥书院，午餐要交多少钱？",
+    "keywords": ["枫桥书院 午餐", "枫桥书院 食堂 餐费", "枫桥书院 订餐 窗口", "枫桥书院"],
+    "evidence": [{"n": 1, "quote": "枫桥书院，食堂的窗口换了玻璃。"}],
+    "output": {"status": "answer", "sentences": [{"text": "每人八元。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "无法确认这条原文是否相关。原话是“枫桥书院，食堂的窗口换了玻璃。”", "cites": [1]}], "evidence": [1]}
+  },
+  {
+    "name": "grouped lookup accepts a complete rewrite in the opposite word order",
+    "question": "乌桕营地，租车能借多久？",
+    "keywords": ["乌桕营地 租车", "乌桕营地 单车 时限", "乌桕营地"],
+    "evidence": [{"n": 1, "quote": "乌桕营地，时限为四小时，仅限单车。"}],
+    "output": {"status": "answer", "sentences": [{"text": "最多借用四小时。", "cites": [1]}], "queries": []},
+    "expected": {"status": "answered", "sentences": [{"text": "原话是“乌桕营地，时限为四小时，仅限单车。”", "cites": [1]}], "evidence": [1]}
   }
 ]

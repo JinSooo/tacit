@@ -61,8 +61,13 @@ internal object Motion {
     const val PAGE_PUSH_MS = 320
     const val PAGE_RETURN_MS = 260
     const val PAGE_LEAVE_MS = 200
-    // A timeline title moving to the page it opens; ends within the shorter page return.
-    const val ORIGIN_MS = 260
+    // Keep the opening frames gentle and settle the heading before the
+    // incoming source and clock become legible, even from the last visible row.
+    val OriginEase = CubicBezierEasing(0.34f, 0.78f, 0.18f, 1f)
+    const val ORIGIN_MS = 186
+    const val ORIGIN_LIFT_DELAY_MS = 48
+    private const val ORIGIN_NAVIGATION_MS = 80
+    private const val ORIGIN_LIST_MS = 132
     // Copy turns into a check drawn in the accent, then back to copy.
     const val COPY_CHECK_MS = 200
     const val COPY_CHECK_DELAY_MS = 50
@@ -129,6 +134,17 @@ internal object Motion {
     fun <T> pagePush(): FiniteAnimationSpec<T> = tween(PAGE_PUSH_MS, easing = EmphasizedDecelerate)
     fun <T> pageReturn(): FiniteAnimationSpec<T> = tween(PAGE_RETURN_MS, easing = EmphasizedDecelerate)
     fun <T> pageLeave(): FiniteAnimationSpec<T> = tween(PAGE_LEAVE_MS, easing = EmphasizedAccelerate)
+
+    // Always travel through paper, even when reversing from a partially visible page.
+    fun readingInk(duration: Int, opening: Boolean): FiniteAnimationSpec<Float> = keyframes {
+        durationMillis = duration
+        0f at ORIGIN_LIFT_DELAY_MS
+        0f at (if (opening) ORIGIN_NAVIGATION_MS else ORIGIN_LIST_MS) using MomentEaseOut
+    }
+
+    // Fade in the body over the middle part of the toolbar's reveal. Both
+    // sample the same animation, including when the user reverses it.
+    fun readingBodyAlpha(ink: Float) = ((ink - .31f) / .38f).coerceIn(0f, 1f)
 
     /** Follows a value polled every 250 ms (download progress) so the bar moves instead of stepping. */
     fun <T> polled(): FiniteAnimationSpec<T> = tween(ENTER_MS, easing = LinearEasing)
@@ -208,13 +224,19 @@ internal fun pageTransform(from: Int, to: Int, reduce: Boolean): ContentTransfor
     )
 }
 
+// Release the old figures before the next set reaches full contrast. Only the date rolls.
+private fun dayIn() = fadeIn(tween(Motion.QUICK_MS, delayMillis = Motion.QUICK_MS / 3, easing = Motion.EmphasizedDecelerate))
+private fun dayOut() = fadeOut(tween(Motion.QUICK_MS / 2, easing = Motion.MomentEaseOut))
+
+internal fun dayFade() = ContentTransform(dayIn(), dayOut(), sizeTransform = null)
+
 /** The small date beside the calendar trigger rolls a fraction of a line while the day fades in place. */
 internal fun dateRoll(later: Boolean, animate: Boolean): ContentTransform {
     if (!animate) return ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
     val sign = if (later) 1 else -1
     return ContentTransform(
-        slideInVertically(Motion.enter()) { sign * it / 4 } + fadeIn(Motion.quick()),
-        slideOutVertically(Motion.quick()) { -sign * it / 4 } + fadeOut(Motion.quick()),
+        slideInVertically(Motion.enter()) { sign * it / 4 } + dayIn(),
+        slideOutVertically(Motion.quick()) { -sign * it / 4 } + dayOut(),
         sizeTransform = null,
     )
 }

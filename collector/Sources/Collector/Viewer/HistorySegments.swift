@@ -67,65 +67,84 @@ struct SegmentRow: View {
 
   var body: some View {
     Button(action: action) {
-      HStack(alignment: .top, spacing: HistoryLayout.rowGap) {
-        Text(SegmentText.time(segment))
-          .font(.clock(TextSize.scaled(TextSize.meta, readingScale)))
-          .foregroundStyle(Palette.muted)
-          .frame(width: RecordRow.timeWidth(readingScale), alignment: .trailing)
-          .lineLimit(1)
-          .padding(.top, 4)
-        Group {
-          if let lead = segment.apps.first { SourceGlyph(source: lead.source, app: lead.app, size: 22, readingScale: readingScale) }
-          else if let record = block.records.first { SourceGlyph(record: record, readingScale: readingScale) }
-        }
-        .frame(width: HistoryLayout.markerWidth(readingScale))
-        VStack(alignment: .leading, spacing: 4) {
-          ViewThatFits(in: .horizontal) {
-            titleLine(wraps: false).fixedSize()
-            titleLine(wraps: segment.thread != nil)
-          }
-          if segment.thread == nil, let w = conversation ?? SegmentText.windows(block) {
-            Text(w).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.muted).lineLimit(1)
-          }
-          if segment.apps.count > 1 { apps }
-          else if segment.thread != nil, let app = segment.apps.first {
-            // 只有一个应用时，图标在行首，时长在行尾。
-            Text(SegmentText.appName(app, in: block)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // 右边：这段活跃了多久（记录时段的并集），有几条原始记录（点开就是这些）。
-        if segment.activeSeconds >= 60 || block.records.count > 1 {
-          HStack(spacing: 12) {
-            if segment.activeSeconds >= 60 {
-              Text(Fmt.duration(segment.activeSeconds)).monospacedDigit()
-            }
-            let columnCount = max(largestRecordCount, block.records.count)
-            if columnCount > 1 {
-              // Each row reserves the same count width, including rows that only show a duration.
-              recordCount(columnCount).hidden().accessibilityHidden(true)
-                .overlay(alignment: .trailing) {
-                  if block.records.count > 1 {
-                    recordCount(block.records.count)
-                      .help(expanded ? L10n.collapseOriginalRecords : L10n.expandRecords(block.records.count))
-                  }
-                }
-            }
-          }
-          .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
-          .foregroundStyle(Palette.muted)
-          .fixedSize()
-          .padding(.top, 4)
-        }
+      ViewThatFits(in: .horizontal) {
+        activity(stacked: false)
+        activity(stacked: true)
       }
-      .padding(.vertical, 8)
-      .padding(.horizontal, 8)
+      .padding(8)
       .background { ReadingRowBackground(selected: selected, hovering: hovering) }
       .animation(Motion.quick, value: selected)
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
     .hoverState($hovering)
+  }
+
+  private func activity(stacked: Bool) -> some View {
+    HStack(alignment: .top, spacing: HistoryLayout.rowGap) {
+      VStack(alignment: .trailing, spacing: 4) {
+        Text(SegmentText.time(segment))
+          .font(.clock(TextSize.scaled(TextSize.meta, readingScale)))
+          .foregroundStyle(Palette.muted)
+          .frame(width: RecordRow.timeWidth(readingScale), alignment: .trailing)
+          .lineLimit(1)
+          .padding(.top, 4)
+        if stacked {
+          statistics(reserveColumn: false)
+        }
+      }
+      .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
+      .foregroundStyle(Palette.muted)
+      Group {
+        if let lead = segment.apps.first { SourceGlyph(source: lead.source, app: lead.app, size: 22, readingScale: readingScale) }
+        else if let record = block.records.first { SourceGlyph(record: record, readingScale: readingScale) }
+      }
+      .frame(width: HistoryLayout.markerWidth(readingScale))
+      VStack(alignment: .leading, spacing: 4) {
+        ViewThatFits(in: .horizontal) {
+          titleLine(inlineLabels: true).fixedSize()
+          VStack(alignment: .leading, spacing: 4) {
+            titleLine(inlineLabels: false)
+            if includesOmissions { TimelineOmissionLabel() }
+          }
+        }
+        if segment.thread == nil, let w = conversation ?? SegmentText.windows(block) {
+          Text(w).font(.system(size: TextSize.scaled(TextSize.body, readingScale))).foregroundStyle(Palette.muted).lineLimit(1)
+        }
+        if segment.apps.count > 1 { apps }
+        else if segment.thread != nil, let app = segment.apps.first {
+          Text(SegmentText.appName(app, in: block)).font(.system(size: TextSize.scaled(TextSize.meta, readingScale))).foregroundStyle(Palette.muted)
+        }
+      }
+      // Below roughly nine full-width characters move statistics under the
+      // time so that an empty count column never displaces the title.
+      .frame(idealWidth: stacked ? nil : TextSize.scaled(132, readingScale), maxWidth: .infinity, alignment: .leading)
+      if !stacked && (segment.activeSeconds >= 60 || block.records.count > 1) {
+        HStack(spacing: 12) {
+          statistics(reserveColumn: true)
+        }
+        .font(.system(size: TextSize.scaled(TextSize.meta, readingScale)))
+        .foregroundStyle(Palette.muted)
+        .fixedSize()
+        .padding(.top, 4)
+      }
+    }
+  }
+
+  @ViewBuilder private func statistics(reserveColumn: Bool) -> some View {
+    if segment.activeSeconds >= 60 {
+      Text(Fmt.duration(segment.activeSeconds)).monospacedDigit().fixedSize()
+    }
+    let columnCount = reserveColumn ? max(largestRecordCount, block.records.count) : block.records.count
+    if columnCount > 1 {
+      recordCount(columnCount).hidden().accessibilityHidden(true)
+        .overlay(alignment: .trailing) {
+          if block.records.count > 1 {
+            recordCount(block.records.count)
+              .help(expanded ? L10n.collapseOriginalRecords : L10n.expandRecords(block.records.count))
+          }
+        }
+    }
   }
 
   private func recordCount(_ count: Int) -> some View {
@@ -136,16 +155,18 @@ struct SegmentRow: View {
     .fixedSize()
   }
 
-  private func titleLine(wraps: Bool) -> some View {
-    HStack(alignment: .firstTextBaseline, spacing: 8) {
-      Text(SegmentText.title(block))
+  private func titleLine(inlineLabels: Bool) -> some View {
+    let title = SegmentText.title(block)
+    return HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Text(title)
         .font(.system(size: TextSize.scaled(TextSize.body, readingScale), weight: .semibold))
         .foregroundStyle(Palette.ink)
-        .lineLimit(wraps ? 2 : 1)
+        .lineLimit(!inlineLabels && segment.thread != nil ? 2 : 1)
         .fixedSize(horizontal: false, vertical: true)
         .layoutPriority(1)
-      if let name = segment.thread?.projectName { ProjectTag(name: name) }
-      if includesOmissions { TimelineOmissionLabel() }
+        .help([title, segment.thread?.projectName].compactMap { $0 }.joined(separator: " · "))
+      if inlineLabels, let name = segment.thread?.projectName { ProjectTag(name: name) }
+      if inlineLabels && includesOmissions { TimelineOmissionLabel() }
       if segment.privateCount > 0 {
         PhIcon("lock", size: TextSize.scaled(12, readingScale), label: L10n.includesPrivateRecords)
           .foregroundStyle(Palette.muted).help(L10n.includesPrivateRecords)

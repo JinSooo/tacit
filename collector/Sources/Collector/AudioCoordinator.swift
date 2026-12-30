@@ -475,8 +475,9 @@ final class AudioCoordinator: @unchecked Sendable {
       let warning = self.health.warning
       self.health.observe(dbfs: dbfs, start: start, end: end, enabled: true)
       if warning != self.health.warning { self.publish() }
-      LiveAudioLevel.shared.push(dbfs: dbfs, speaking: self.microphone.speechActive)
       self.recordQuietLevel(dbfs, duration: end.timeIntervalSince(start))
+    }, meter: { dbfs, speaking in
+      if track == .mic { LiveAudioLevel.shared.push(dbfs: dbfs, speaking: speaking) }
     })
   }
 

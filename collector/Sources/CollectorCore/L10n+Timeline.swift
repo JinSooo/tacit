@@ -589,7 +589,7 @@ public extension L10n {
   }
 
   private static let speakerPrefix = try! NSRegularExpression(
-    pattern: #"(?m)^(?:\[\d{2}:\d{2}:\d{2}\][ \t]*)?(?:\[(我|AI)\]|(我|对方(?: *[0-9]+)?|其他人)[：:])"#
+    pattern: #"(?m)^(?:\[\d{2}:\d{2}:\d{2}\][ \t]*)?(?:\[(我|AI)\]|(我|对方(?: *[0-9]+)?|其他人|说话人未确认)[：:])"#
   )
 
   /// Localize stored speaker markers for display only and preserve the transcript text.

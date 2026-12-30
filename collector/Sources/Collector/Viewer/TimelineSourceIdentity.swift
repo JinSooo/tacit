@@ -4,7 +4,7 @@ import CollectorCore
 /// Presentation for both aggregated activity and individual records.
 struct TimelineSourceIdentity {
   enum Kind: String {
-    case browser, editor, terminal, ai, chat, audio, phoneAudio, app
+    case browser, editor, terminal, ai, chat, audio, phoneAudio, watchAudio, app
 
     var symbol: String {
       switch self {
@@ -13,7 +13,7 @@ struct TimelineSourceIdentity {
       case .terminal: "terminal-window"
       case .ai: "sparkle"
       case .chat: "chats-circle"
-      case .audio: "microphone"
+      case .audio, .watchAudio: "microphone"
       case .phoneAudio: "device-mobile-speaker"
       case .app: "app-window"
       }
@@ -42,6 +42,7 @@ struct TimelineSourceIdentity {
     switch source {
     case "mac.audio", "windows.audio": return .audio
     case "android.audio": return .phoneAudio
+    case "watch.audio": return .watchAudio
     default: break
     }
     if let known, let kind = Kind(rawValue: known.kind) { return kind }
@@ -57,7 +58,7 @@ struct TimelineSourceIdentity {
   }
 
   var nativeBundles: [String] {
-    guard kind != .audio, kind != .phoneAudio else { return [] }
+    guard !AudioSource.isAudio(source) else { return [] }
     if let known { return known.mac }
     if hasExplicitApp && app == nil { return [] }
     if let app, app.lowercased().hasSuffix(".exe") { return [] }
@@ -72,7 +73,7 @@ struct TimelineSourceIdentity {
 
   var groupKey: String {
     switch kind {
-    case .audio, .phoneAudio: return source
+    case .audio, .phoneAudio, .watchAudio: return source
     default: return (nativeBundles.first ?? app)?.lowercased() ?? "\(source):\(name ?? "")"
     }
   }
@@ -96,7 +97,7 @@ struct TimelineSourceIdentity {
   @MainActor var label: String {
     switch kind {
     case .audio: return L10n.text(zh: "录音", en: "Recording")
-    case .phoneAudio: return SourceInfo.name("android.audio")
+    case .phoneAudio, .watchAudio: return SourceInfo.name(source)
     default: break
     }
     if let name = appLabel { return name }

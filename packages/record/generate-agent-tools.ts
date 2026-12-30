@@ -1,6 +1,12 @@
 import process from "node:process";
 import { AGENT_SESSIONS, AGENT_TOOLS } from "./agent-tools.ts";
 import timelineApps from "./timeline-apps.json";
+import sessionGuides from "./session-guides.json";
+
+const guides: Record<string, { zh: string; en: string; keywords: string }> = sessionGuides;
+if (AGENT_SESSIONS.some(tool => !guides[tool.id]) || Object.keys(guides).length !== AGENT_SESSIONS.length) {
+  throw new Error("Each built-in session reader needs a desktop guide in session-guides.json");
+}
 
 const command = "bun packages/record/generate-agent-tools.ts";
 const stamp = `Generated from packages/record/agent-tools.ts. Regenerate with ${command}.`;
@@ -20,6 +26,14 @@ ${AGENT_SESSIONS.map(({ source, label }) => `    <string name="${stringName(sour
 `;
 
 export const nativeAgentTools = {
+  "collector/Sources/CollectorCore/SessionGuides.generated.swift": `// Generated from packages/record/session-guides.json. Regenerate with ${command}.
+
+extension AgentTools {
+  static let sessionGuides: [String: (zh: String, en: String, keywords: String)] = [
+${Object.entries(guides).map(([id, guide]) => `    ${swiftValue(id)}: (${swiftValue(guide.zh)}, ${swiftValue(guide.en)}, ${swiftValue(guide.keywords)}),`).join("\n")}
+  ]
+}
+`,
   "windows/src-tauri/src/agent_session_tools.generated.rs": `// ${stamp}
 
 pub(super) const SOURCES: &[&str] = &[

@@ -69,6 +69,211 @@ import CollectorCore
   #expect(!fm.fileExists(atPath: file.path))
 }
 
+@Test func identicalWindowPixelsSkipOnlySuccessfulNonemptyReads() throws {
+  let size = CGSize(width: 48, height: 24)
+  func picture(_ dot: Bool = false, gray: Bool = false) throws -> CGImage {
+    let space = gray ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB()
+    let context = try #require(CGContext(data: nil, width: 96, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+      space: space, bitmapInfo: gray ? 0 : CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.setFillColor(CGColor(gray: 1, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: 96, height: 48))
+    if dot {
+      context.setFillColor(CGColor(gray: 0, alpha: 1))
+      context.fill(CGRect(x: 95, y: 0, width: 1, height: 1))
+    }
+    return try #require(context.makeImage())
+  }
+  var reads = 0
+  func recognize(_: CGImage, _: CGSize) -> [OCRLine] {
+    reads += 1
+    return [OCRLine("蓝色外壳", minX: 5, maxX: 40, y: 7, height: 10)]
+  }
+  let source = try picture()
+  let first = try OCRReader.readWindow(source, size: size, previous: nil, recognize: recognize)
+  let known = try #require(first.frame)
+  let repeated = try OCRReader.readWindow(picture(), size: size, previous: known, recognize: recognize)
+  #expect(repeated.lines == nil && repeated.frame == known)
+  #expect(reads == 1)
+  let singlePixel = try OCRReader.readWindow(picture(true), size: size, previous: known, recognize: recognize)
+  #expect(singlePixel.lines == first.lines && singlePixel.frame != known)
+  let layout = try OCRReader.readWindow(source, size: CGSize(width: 96, height: 48), previous: known, recognize: recognize)
+  #expect(layout.lines == first.lines && layout.frame != known)
+  let field = try OCRReader.readWindow(source, size: size, previous: known, reuse: false, recognize: recognize)
+  #expect(field.lines == first.lines && field.frame == nil)
+  let other = try OCRReader.readWindow(picture(gray: true), size: size, previous: known, recognize: recognize)
+  #expect(other.lines == first.lines && other.frame == nil)
+  #expect(reads == 5)
+  let empty = try OCRReader.readWindow(source, size: size, previous: nil) { _, _ in [] }
+  #expect(empty.lines?.isEmpty == true && empty.frame == nil)
+  #expect(throws: CancellationError.self) {
+    _ = try OCRReader.readWindow(source, size: size, previous: nil) { _, _ in throw CancellationError() }
+  }
+}
+
+@Test func pairedWindowCheckRequiresFreshUnfilteredTextAndIdenticalPixels() async throws {
+  let context = try #require(CGContext(data: nil, width: 512, height: 384, bitsPerComponent: 8, bytesPerRow: 0,
+    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+  let size = CGSize(width: 256, height: 192)
+  context.setFillColor(CGColor(gray: 1, alpha: 1))
+  context.fill(CGRect(x: 0, y: 0, width: 512, height: 384))
+  let image = try #require(context.makeImage())
+  let same = try #require(context.makeImage())
+  context.setFillColor(CGColor(gray: 0, alpha: 1))
+  context.fill(CGRect(x: 511, y: 0, width: 1, height: 1))
+  let different = try #require(context.makeImage())
+  let safe = [OCRLine("东侧苗圃", minX: 0, maxX: 60, y: 2, height: 16)]
+  let sensitive = [OCRLine("登录验证码", minX: 0, maxX: 80, y: 2, height: 16)]
+  var calls = 0
+  func fallback(_: CGImage, _: CGSize) -> [OCRLine] { calls += 1; return sensitive }
+
+  let check = WindowTextCheck()
+  let read = try OCRReader.readWindow(image, size: size, previous: nil, check: check) { _, _ in safe }
+  #expect(try VisualPolicy.allowsFrame(same, size: size, check: check, recognize: fallback))
+  #expect(calls == 0)
+  #expect(check.result(for: image, size: CGSize(width: 128, height: 96)) == nil)
+  let provider = try #require(image.dataProvider)
+  let original = try #require(image.colorSpace)
+  let p3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+  func copy(_ space: CGColorSpace, interpolate: Bool) throws -> CGImage {
+    try #require(CGImage(width: image.width, height: image.height, bitsPerComponent: 8, bitsPerPixel: 32,
+      bytesPerRow: image.bytesPerRow, space: space, bitmapInfo: image.bitmapInfo, provider: provider,
+      decode: nil, shouldInterpolate: interpolate, intent: image.renderingIntent))
+  }
+  #expect(try check.result(for: copy(p3, interpolate: image.shouldInterpolate), size: size) == nil)
+  #expect(try check.result(for: copy(original, interpolate: !image.shouldInterpolate), size: size) == nil)
+  #expect(try !VisualPolicy.allowsFrame(different, size: size, check: check, recognize: fallback))
+  #expect(calls == 1)
+
+  let denied = WindowTextCheck()
+  let raw = try OCRReader.readWindow(image, size: size, previous: nil, check: denied, recognize: fallback)
+  #expect(raw.lines == sensitive)
+  #expect(try !VisualPolicy.allowsFrame(same, size: size, check: denied) { _, _ in safe })
+  let skipped = WindowTextCheck()
+  let repeated = try OCRReader.readWindow(image, size: size, previous: read.frame, check: skipped, recognize: fallback)
+  #expect(repeated.lines == nil)
+  #expect(try !VisualPolicy.allowsFrame(image, size: size, check: skipped, recognize: fallback))
+  #expect(calls == 3)
+
+  let empty = WindowTextCheck()
+  _ = try OCRReader.readWindow(image, size: size, previous: nil, check: empty) { _, _ in [] }
+  #expect(empty.result(for: image, size: size) == nil)
+  _ = try OCRReader.readWindow(image, size: size, previous: nil, reuse: false, check: empty) { _, _ in safe }
+  #expect(empty.result(for: image, size: size) == nil)
+  #expect(throws: CancellationError.self) {
+    _ = try OCRReader.readWindow(image, size: size, previous: nil, check: empty) { _, _ in throw CancellationError() }
+  }
+  #expect(empty.result(for: image, size: size) == nil)
+
+  let cancelled = WindowTextCheck()
+  let task = Task {
+    try OCRReader.readWindow(image, size: size, previous: nil, check: cancelled) { _, _ in
+      withUnsafeCurrentTask { $0?.cancel() }
+      return safe
+    }
+  }
+  await #expect(throws: CancellationError.self) { _ = try await task.value }
+  #expect(cancelled.result(for: image, size: size) == nil)
+}
+
+@Test func changedScreenshotDoesNotWaitForUnrelatedWindowRecognition() throws {
+  let context = try #require(CGContext(data: nil, width: 128, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+  let size = CGSize(width: 128, height: 64)
+  let previous = try #require(context.makeImage())
+  context.setFillColor(CGColor(gray: 1, alpha: 1))
+  context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+  let changed = try #require(context.makeImage())
+  let check = WindowTextCheck()
+  let decided = DispatchSemaphore(value: 0)
+  let result = try OCRReader.readWindow(previous, size: size, previous: nil, check: check) { _, _ in
+    DispatchQueue.global().async {
+      defer { decided.signal() }
+      #expect(check.result(for: changed, size: size) == nil)
+    }
+    // The changed frame can be screened independently even if Vision is still busy.
+    #expect(decided.wait(timeout: .now() + 2) == .success)
+    return [OCRLine("登录验证码", minX: 0, maxX: 80, y: 2, height: 16)]
+  }
+  #expect(result.frame != nil)
+  #expect(check.result(for: previous, size: size) == false)
+  #expect(check.result(for: changed, size: size) == nil)
+}
+
+@Test func windowFingerprintsCannotCrossSegmentsCancellationOrRejectedCallbacks() throws {
+  let context = try #require(CGContext(data: nil, width: 128, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+  let image = try #require(context.makeImage())
+  let frame = try #require(WindowOCRFrame(image, size: CGSize(width: 128, height: 64)))
+  var pending = PendingWindowOCR()
+  let segment = UUID(), other = UUID()
+  func request(_ id: UUID) throws -> PendingWindowOCR.Request {
+    var issued: PendingWindowOCR.Request?
+    pending.start(id) { issued = $0; return Task {} }
+    return try #require(issued)
+  }
+  let first = try request(segment)
+  #expect(first.previous == nil)
+  let accepted = pending.finish(first, accepted: frame)
+  #expect(accepted)
+  let another = try request(other)
+  #expect(another.previous == nil)
+  pending.cancel { $0 == other }
+  let same = try request(segment)
+  #expect(same.previous == frame)
+  pending.cancel()
+  let reopened = try request(segment)
+  #expect(reopened.previous == nil)
+  let stale = pending.finish(same, accepted: frame)
+  #expect(!stale)
+  let rejected = pending.finish(reopened)
+  #expect(rejected)
+  let next = try request(segment)
+  #expect(next.previous == nil)
+  _ = pending.finish(next, accepted: frame)
+  pending.cancel { $0 == segment }
+  let reset = try request(segment)
+  #expect(reset.previous == nil)
+  pending.cancel()
+}
+
+@Test func lateWindowOCRCannotClearANewerRequestAfterDisableAndReenable() throws {
+  var pending = PendingWindowOCR()
+  let window = UUID(), other = UUID()
+  var requests: [PendingWindowOCR.Request] = []
+  let first = Task { try? await Task.sleep(for: .seconds(30)); return }
+  let second = Task { try? await Task.sleep(for: .seconds(30)); return }
+  defer { first.cancel(); second.cancel() }
+  pending.start(window) { requests.append($0); return first }
+  pending.start(other) { requests.append($0); return second }
+  pending.start(window) { requests.append($0); return first }
+  try #require(requests.count == 2)
+  pending.cancel { $0 == other }
+  #expect(!first.isCancelled && second.isCancelled)
+  let expired = pending.finish(requests[1])
+  #expect(!expired)
+  pending.cancel()
+  #expect(first.isCancelled && !pending.contains(window))
+  pending.start(window) { requests.append($0); return Task {} }
+  try #require(requests.count == 3)
+  let stale = pending.finish(requests[0])
+  #expect(!stale)
+  #expect(pending.contains(window))
+  let accepted = pending.finish(requests[2])
+  let duplicate = pending.finish(requests[2])
+  #expect(accepted && !duplicate)
+}
+
+@Test func cancelledWindowOCRDoesNotStartRecognition() async throws {
+  let work = Task.detached {
+    let context = try #require(CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let frame = try #require(context.makeImage())
+    withUnsafeCurrentTask { $0?.cancel() }
+    _ = try OCRReader.lines(in: frame, size: CGSize(width: 128, height: 128))
+  }
+  await #expect(throws: CancellationError.self) { try await work.value }
+}
+
 @Test func visualFrameRejectsCodesBeforeReadingTextAndStillScreensUnmarkedFrames() throws {
   let context = try #require(CGContext(data: nil, width: 512, height: 512, bitsPerComponent: 8, bytesPerRow: 0,
     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -90,7 +295,12 @@ import CollectorCore
     reads += 1
     return [OCRLine(text, minX: 0, maxX: 80, y: 10, height: 20)]
   }
-  #expect(try !VisualPolicy.allowsFrame(marked, size: bounds.size, recognize: recognize))
+  let check = WindowTextCheck()
+  _ = try OCRReader.readWindow(marked, size: bounds.size, previous: nil, check: check) { _, _ in
+    [OCRLine("果树编号", minX: 0, maxX: 80, y: 10, height: 20)]
+  }
+  #expect(check.result(for: marked, size: bounds.size) == true)
+  #expect(try !VisualPolicy.allowsFrame(marked, size: bounds.size, check: check, recognize: recognize))
   #expect(reads == 0)
   #expect(try VisualPolicy.allowsFrame(plain, size: bounds.size, recognize: recognize))
   text = "登录验证码"

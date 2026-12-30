@@ -80,6 +80,7 @@ export function timelineWords(lang: Lang) {
     organizing: l("正在整理…", "Organizing…"),
     organizeAll: l("整理全部草稿", "Organize all drafts"),
     backToSimple: l("回到简约", "Back to Simple"),
+    openSimpleDay: l("查看当天简约时间线", "Show day in Simple view"),
     jumpToDate: l("跳到日期", "Jump to date"),
     source: l("来源", "Source"),
     allSources: l("全部来源", "All sources"),

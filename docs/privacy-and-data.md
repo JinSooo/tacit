@@ -17,6 +17,7 @@ Tacit is designed to keep your personal history under your own control while bei
 | **Original audio** | Yes (by default) | Cloud transcription sends speech clips to your chosen provider. Recordings are encrypted on the recording device and kept for 7 days by default. You can change the retention period or select **Don't auto-delete**. On Mac, Tacit can group encrypted clips from a recording in one file without changing audio quality or retention. On Mac, Windows and Android, encrypted backups include recordings saved on that device. |
 | **Desktop voice identification** | Depends on hub location | Mac and Windows send voice features to the hub and may send short samples for you to confirm. A remote hub receives these too. |
 | **Your own words on the phone** | Yes | From Android 0.27.0, until a conversation has 20 seconds of your recognized speech, the phone turns just your sentences into text with its on-device model and shows them faintly on the timeline. They are not uploaded even with cloud transcription on, search and AI tools cannot read them, and they are cleared once the whole conversation is transcribed or the audio expires. |
+| **Quiet replies on Android** | On-device transcription | A short reply listed separately in **Untranscribed recordings** stays encrypted on the phone for the original retention period. Playing it does not start transcription. Even if cloud transcription is on, **Transcribe on device** uses the phone’s model and leaves the speaker unidentified. The text follows your usual sync settings. If you enabled encrypted audio backups, those backups can include the clip. |
 | **Summaries and questions** | Depends on provider | The selected provider may receive relevant text. New installations try Claude Code by default or select Codex if it’s the only one installed. An active sign-in can use your quota for automatic summaries even without MCP. Review the provider in **Settings › AI › AI processing**. |
 | **Android conversation search and sharing** | Search stays on the phone | **Search** uses local transcripts and computer timelines already saved on the phone. **Share** hands the conversation text to the Android app you choose. **Copy** puts the same text on the clipboard. |
 | **AI tool queries (MCP)** | Depends on tool | Records returned by `project`, `search`, `timeline`, or `get` enter that AI tool's conversation context. |
@@ -42,6 +43,30 @@ Audio, transcripts and voice features are encrypted locally. The key stays in th
 - Pairing or changing computers sends eligible past and future text, including imported messages, edits and summaries. Sync leaves audio on the phone. The relay handles encrypted content. Disconnecting stops further sync. Copies on the computer remain.
 - Optional cloud transcription sends eligible audio. Automatic summaries send eligible transcripts. Ask can send the question, follow-ups and relevant excerpts to your chosen service or computer. Review the recipient’s privacy policy before enabling it. Disabling a service stops future use. Contact the recipient about earlier requests.
 - Encrypted backups can include private records and eligible audio. Larger iPhone recordings use an encrypted folder in Files. Keep that folder intact and store its recovery key separately. The file service you choose may sync exported files and folders. Cloud backups use your own storage provider. Exported text archives and WAV files are unencrypted. Record deletions propagate on sync. Manage exported copies and old backups separately.
+
+## Apple Watch (development build)
+
+Get everyone’s consent, then tap the dot to start. You can record offline and play the encrypted original on the watch while it’s there. After a brief interruption, Tacit can try to resume in the foreground if watchOS allows it. Stopping, revoking permission or restarting the watch ends automatic resumption.
+
+### Send to iPhone by default
+
+The watch removes its copy only after the paired iPhone confirms it has saved the audio. If the recording is already past the phone’s retention period, it stays on the watch. Extend retention on iPhone to receive it, or delete the watch copy separately.
+
+iPhone transcribes watch audio locally even when you use cloud transcription for the phone’s microphone. Retention runs from the time of recording. Encrypted backups can include audio. Your sync, summary and question settings apply to the text. Older versions that predate watch support cannot identify the source when restoring backups.
+
+Deleting recent activity on iPhone covers watch audio already received, including files waiting to be saved. Audio in transit can still arrive later. Check any remaining copies on the watch.
+
+### Connect directly to your computer
+
+After you [check the numbers on both devices](../ios/README.md#send-new-recordings-directly-to-your-computer), new recordings go to that Mac or Windows computer over the local network. Disconnecting or changing computers leaves earlier recordings bound to their original destination. The computer processes audio in memory and saves transcripts. Watch audio never goes through the relay or a cloud transcription service. The text follows your existing sync and summary settings.
+
+Each file holds up to 30 minutes, including pauses and other people’s voices. A computer with your voice profile can receive the whole encrypted file for local matching. Automatic transcription requires at least 20 seconds of recognized speech from you in that file. Without a profile, or if the file is shorter than 20 seconds, the watch asks before sending any audio. Manual approval covers the whole selected file and no others.
+
+Once the transcript is saved, the original stays on the watch for playback. When the watch reconnects to the same computer, it can remove completed files under that computer’s retention period or audio cleanup request. Originals awaiting processing remain on the watch. Manually deleting an original is permanent. It cannot recall audio already sent or remove text saved on the computer.
+
+### Hand off to iPhone
+
+**Allow auto handoff this time** applies to the current watch recording. Your phone must be unlocked, showing Tacit and able to reach the watch. The watch checks that the phone is recording before it stops. These live checks exchange random identifiers and recording status only. To show interruptions, iPhone stores random identifiers and start times for up to 100 relevant handoffs in its encrypted local library. Audio recorded by iPhone after a handoff follows your phone settings. With cloud transcription on, eligible phone clips go to your selected service.
 
 ## Encryption and key backups
 

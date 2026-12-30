@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -91,11 +92,12 @@ internal fun ConversationOverview(summary: String, pointCount: Int = 0, points: 
             Modifier.fillMaxWidth().heightIn(min = 48.dp).disclosureState(expanded)
                 .clickable(enabled = LocalContentActive.current, role = Role.Button) {
                 expanded = !expanded
-            },
+            }.padding(vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             ExpandChevron(expanded, tacitColors.accent, count = pointCount)
-            Text(label, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = tacitColors.accent)
+            Text(label, style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
+                fontWeight = FontWeight.Medium, color = tacitColors.accent)
         }
     }
     if (pointCount > 0) Reveal(expanded, resize = true) { ActiveScope(expanded) { points() } }

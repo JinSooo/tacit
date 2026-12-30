@@ -1,6 +1,7 @@
 package top.jinso.tacit.ask
 
 import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import top.jinso.tacit.i18n.AppLang
@@ -9,6 +10,12 @@ import java.io.File
 import java.time.Instant
 
 class AskContractTest {
+    @Test fun aQuietPhoneReplyIsNotAttributedToAnyone() {
+        val reply = JSONObject(File("../../schema/fixtures/android-quiet-reply.json").readText())
+        assertEquals(listOf(AskQuote.Turn(reply.getString("speaker"), reply.getString("words"))),
+            AskQuote.turns(reply.getString("line"), reply.getString("source")))
+    }
+
     @Test fun sharedAnswersDropUnverifiedCitations() {
         val fixtures = JSONArray(File("../../schema/fixtures/ask-answers.json").readText())
         for (index in 0 until fixtures.length()) {

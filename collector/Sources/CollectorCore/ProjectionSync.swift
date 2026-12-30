@@ -565,6 +565,18 @@ private struct AckReply: Decodable {
   let ok: Bool
 }
 
+/// 6.11：只有明确标为 projection.reset 的控制消息才代表降为采集。
+private struct ProjectionPullWire: Decodable {
+  private struct Control: Decodable { let kind: String? }
+  let page: ProjectionPage
+  let downgraded: Bool
+
+  init(from decoder: Decoder) throws {
+    page = try ProjectionPage(from: decoder)
+    downgraded = page.reset && !page.more && (try? Control(from: decoder).kind) == "projection.reset"
+  }
+}
+
 private struct RecordsGetPageWire: Decodable {
   let records: [DeviceJSON]
   let missing: [String]
@@ -634,6 +646,9 @@ public actor ProjectionSync {
     return writeGuard
   }
   private var loopTask: Task<Void, Never>?
+  private var activePulls = 0
+  private var issuedPulls: UInt64 = 0
+  private var lastSuccessfulPull: UInt64 = 0
   private var syncTextTask: Task<Void, Never>?
   private var sleepWakeTask: Task<Void, Never>?
   private var sleepContinuation: CheckedContinuation<Void, Never>?
@@ -743,6 +758,11 @@ public actor ProjectionSync {
   /// 执行一轮完整拉取直到 `more == false`，每页落盘后立即确认 `projection.ack`。
   @discardableResult
   public func pullToLatest(maxPages: Int = 500) async throws -> ProjectionSyncResult {
+    try Task.checkCancellation()
+    issuedPulls &+= 1
+    let pullID = issuedPulls
+    activePulls += 1
+    defer { activePulls -= 1 }
     _ = try await verifyHubIdentity()
 
     var pagesFetched = 0
@@ -756,6 +776,7 @@ public actor ProjectionSync {
     var finalCursor = ProjectionCursor.zero
     do {
       while pagesFetched < maxPages {
+        try Task.checkCancellation()
         let generation = projectionReadGeneration
         let current = try cache.cursor()
         var body: [String: DeviceJSON] = [
@@ -771,23 +792,28 @@ public actor ProjectionSync {
 
         if pendingRecords != nil { body["desktop_history"] = try cache.historyRequest() }
         let withdrawnAtStart = withdrawalRevision
-        let page: ProjectionPage
+        let reply: ProjectionPullWire
         do {
-          page = try await readPage(ProjectionPage.self, op: "projection.pull", body: body)
+          reply = try await readPage(ProjectionPullWire.self, op: "projection.pull", body: body)
         } catch let error as DeviceClientError {
           if try await handleClientError(error, conflictRetries: &conflictRetries) {
             continue
           }
           throw error
         }
+        try Task.checkCancellation()
         try validateCacheWrite()
         guard generation == projectionReadGeneration, withdrawnAtStart == withdrawalRevision,
               try cache.cursor() == current else { continue }
         if let request = body["desktop_history"], try cache.historyRequest() != request { continue }
+        let page = reply.page
         writeGuard = page.writeGuard == true
-        conflictRetries = 0
 
         if page.reset {
+          if reply.downgraded, pendingRecords == nil {
+            try await wipeAll(reason: .roleDowngraded)
+            throw DeviceClientError.operationError(op: "projection.pull", status: 403, message: nil)
+          }
           didReset = true
           resetRetries += 1
           guard resetRetries <= 3 else {
@@ -825,25 +851,17 @@ public actor ProjectionSync {
             as: AckReply.self
           )
         } catch let error as DeviceClientError {
-          if case .deviceRemoved = error {
-            try await wipeAll(reason: .deviceRemoved)
-            throw error
-          }
-          if case .operationError(_, status: 403, _) = error {
-            try await wipeAll(reason: .roleDowngraded)
-            throw error
-          }
-          if case .operationError(_, status: 409, _) = error {
-            // 确认期间世代已切换，重跑拉取拿到 reset。
-            conflictRetries += 1
-            if conflictRetries <= 3 { continue }
-          }
+          // 确认期间也可能被撤权或换代，按拉取相同的规则处理。
+          if try await handleClientError(error, conflictRetries: &conflictRetries) { continue }
           throw error
         }
+        // 一页直到确认成功才算完成，否则连续的 ack 冲突会一直耗尽整轮页数。
+        conflictRetries = 0
 
         // Bound history backfill per poll so the viewer need not wait for years of text.
         let historyMore = page.desktopHistory?.next != nil || applied.needsHistoryReplay
         if !page.more && (!historyMore || pagesFetched >= 4) {
+          lastSuccessfulPull = max(lastSuccessfulPull, pullID)
           break
         }
       }
@@ -1106,7 +1124,6 @@ public actor ProjectionSync {
   // The event stream only tracks changes to summaries. A late import may
   // advance the record sequence without producing any summary event.
   private func followDesktopHistory() async {
-    guard pendingRecords != nil else { return }
     while !Task.isCancelled, isUsingEventStream {
       let delay: TimeInterval
       do {
@@ -1116,6 +1133,72 @@ public actor ProjectionSync {
         delay = currentPollInterval
       }
       do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+    }
+  }
+
+  private enum LocalPullTrigger {
+    case event(ProjectionEvent)
+    case retry(after: UInt64)
+  }
+
+  static func nextEventRetryDelay(_ previous: TimeInterval) -> TimeInterval {
+    min(30, max(0.25, previous * 2))
+  }
+
+  // 中枢不会重播相同序号。本机没有历史轮询，让重试和新事件排在同一条队列上，
+  // 既不并发拉取，也不让退避挡住紧急撤回或断线后的轮询。
+  private func followLocalEvents(_ stream: AsyncThrowingStream<ProjectionEvent, Error>) async {
+    let (triggers, input) = AsyncStream<LocalPullTrigger>.makeStream()
+    let reader = Task {
+      defer { input.finish() }
+      do {
+        for try await event in stream { input.yield(.event(event)) }
+      } catch { /* 结束队列，交回 runLoop 轮询。 */ }
+    }
+    var retry: (after: UInt64, timer: Task<Void, Never>)?
+    var delay: TimeInterval = 0
+    defer { reader.cancel(); retry?.timer.cancel() }
+    func scheduleRetry(after previous: UInt64) {
+      guard !Task.isCancelled else { return }
+      retry?.timer.cancel()
+      delay = Self.nextEventRetryDelay(delay)
+      let timer = Task { [delay] in
+        do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+        input.yield(.retry(after: previous))
+      }
+      retry = (previous, timer)
+    }
+    for await trigger in triggers {
+      guard !Task.isCancelled, !(await client.isRemoved) else { return }
+      // 只有通知之后发起且已确认最后一页的主动拉取才能代替补拉。旧请求可能晚到。
+      let previouslyIssued = issuedPulls
+      if let pending = retry, lastSuccessfulPull > pending.after {
+        pending.timer.cancel()
+        retry = nil
+        delay = 0
+      }
+      do {
+        switch trigger {
+        case .event(let event):
+          guard try await handleEvent(event) != nil else { continue }
+        case .retry(let previous):
+          guard retry?.after == previous else { continue }
+          retry = nil
+          if activePulls > 0 { scheduleRetry(after: previous); continue }
+          // 最后一页可能已落盘但确认丢失，即使游标相等也要再问一次。
+          try await pullToLatest()
+        }
+        retry?.timer.cancel()
+        retry = nil
+        delay = 0
+      } catch is CancellationError {
+        if Task.isCancelled { return }
+      } catch HubBinding.Failure.changed {
+        if !Task.isCancelled { stop() }
+        return
+      } catch {
+        scheduleRetry(after: previouslyIssued)
+      }
     }
   }
 
@@ -1131,21 +1214,25 @@ public actor ProjectionSync {
         do {
           let auth = try await client.makeSealedRequest(op: "events.subscribe", body: [:])
           let stream = try await eventStream.subscribe(authEnvelope: auth.wireData)
+          if Task.isCancelled { return }
           isUsingEventStream = true
-          let history = Task { await self.followDesktopHistory() }
-          defer { history.cancel() }
-          for try await event in stream {
-            if Task.isCancelled { break }
-            _ = try? await handleEvent(event)
-            if await client.isRemoved {
-              isUsingEventStream = false
-              return
+          if pendingRecords == nil {
+            await followLocalEvents(stream)
+          } else {
+            let history = Task { await self.followDesktopHistory() }
+            defer { history.cancel() }
+            for try await event in stream {
+              if Task.isCancelled { break }
+              _ = try? await handleEvent(event)
+              if await client.isRemoved {
+                isUsingEventStream = false
+                return
+              }
             }
           }
-          isUsingEventStream = false
-        } catch {
-          isUsingEventStream = false
-        }
+        } catch { /* 下方退回轮询。 */ }
+        if Task.isCancelled { return }
+        isUsingEventStream = false
       }
 
       if Task.isCancelled { return }
@@ -1660,17 +1747,16 @@ public actor ProjectionSync {
 
   private func wipeAll(reason: ProjectionWipeReason) async throws {
     writeGuard = nil
+    stop()
     if retireOnAccessLoss && (reason == .deviceRemoved || reason == .roleDowngraded) {
       cache.retire()
       rawCache.retire()
-      stop()
       // The owner fences the session before removing the persisted cache shared by generations.
       await onWipe?(reason)
       return
     }
     try cache.wipe()
     rawCache.clear()
-    stop()
     await onWipe?(reason)
   }
 }

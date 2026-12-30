@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import quiet from "../../../schema/fixtures/android-quiet-reply.json";
+import { speakerDisplayName } from "../audioWords";
+import { originalDisplay, originalRows } from "../record/transcript";
 import quotes from "../../../schema/fixtures/ask-quote-lines.json";
 import citations from "../../../schema/fixtures/citation-focus.json";
 import replies from "../../../schema/fixtures/reply-text.json";
@@ -6,6 +9,16 @@ import { askQuoteLead, askQuoteTurns } from "./askText";
 import { citationRange } from "./focus";
 import { replyRuns } from "../ui/ReplyText";
 import { browsingSnippet, recordSnippet, withoutSpeakerMarkers } from "./snippet";
+
+test("a quiet phone reply keeps the neutral label on screen and in quotes", () => {
+  const record = { id: "reply", t_end: null, body: quiet.line, t_start: "2026-12-01T10:12:18+08:00" };
+  const row = originalRows([record])[0]!;
+  expect(row.participant).toBeUndefined();
+  expect(originalDisplay(row, "zh")).toBe(quiet.line);
+  expect(originalDisplay(row, "en")).toBe(quiet.line.replace(quiet.speaker, quiet.english));
+  expect(speakerDisplayName(quiet.speaker, "en")).toBe(quiet.english);
+  expect(askQuoteTurns(quiet.line, quiet.source)).toEqual([{ speaker: quiet.speaker, text: quiet.words }]);
+});
 
 for (const example of quotes) {
   test(example.name, () => {
@@ -38,6 +51,9 @@ test("a name match still previews a single turn and a hand-edited correction kee
     recordSnippet({ ...record, ...fields }, query)?.map(item => item.text).join("");
   expect(snippet({ body: "[09:00:00] 林店长：The purple kettle.\n[09:00:01] 我：Fine." }, "林店长")).toBe("The purple kettle.");
   expect(snippet({ body: "[我] 检查 kettle", source: "manual.correction", corrects: "original" }, "kettle")).toBe("[我] 检查 kettle");
+  const session = { source: "workbuddy.session", body: "[AI] 上一次的回答。\n\n[我] 核对清单。\n\n[AI] 两根横杆都已装箱。" };
+  expect(snippet(session, "")).toBe("核对清单。");
+  expect(snippet(session, "横杆")).toBe("两根横杆都已装箱。");
   expect(snippet({ source: "codex.session", search_snippet: { before: "…] Put the purple ", match: "kettle", after: " by the door. [A…" } },
     "kettle")).toBe("…Put the purple kettle by the door. …");
 });

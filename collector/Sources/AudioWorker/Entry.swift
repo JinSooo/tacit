@@ -7,6 +7,10 @@ import CollectorCore
   static func main() async {
     do {
       let args = Array(CommandLine.arguments.dropFirst())
+      // A finished watch memo has its own authorization and no data directory.
+      if args.first == "watch-audio" {
+        exit(WatchAudio.run(args))
+      }
       if args.count == 2, ["--pack-audio", "--unpack-audio"].contains(args[0]) {
         let directory = URL(fileURLWithPath: args[1], isDirectory: true)
         let result: (changed: Int, speakers: Int, failed: Int)

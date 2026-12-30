@@ -1,8 +1,9 @@
 import type { Lang } from "../../packages/i18n/language.ts";
 import type { AskEvidence } from "./ask.ts";
+import { recordingScene } from "./conversations.ts";
 import type { HubDB } from "./db.ts";
 import { readDayEvidence } from "./distill/day-evidence.ts";
-import { recordingBundles, timedSpeechKey } from "./distill/day-review.ts";
+import { recordingBundles, timedSpeech } from "./distill/day-review.ts";
 import { audioDeviceGroup, AUDIO_SOURCES } from "./record-sources.ts";
 
 type Passage = { item: AskEvidence; start: number; line: string };
@@ -26,24 +27,27 @@ function recording(hub: HubDB, items: AskEvidence[], oneLine: (value: string) =>
     if (at < 0 || at !== flat.lastIndexOf(core)) return [];
     return [{ item, offset: at - Number(item.quote.startsWith("…")) }];
   });
-  const passages: (Passage & { key: string })[] = [];
+  const span = { start: Date.parse(t_start), end: Date.parse(record.t_end) };
+  const passages: (Passage & { key: string; from: number; until: number })[] = [];
   let offset = 0;
   for (const [i, entry] of evidence.entries()) {
-    const key = timedSpeechKey(entry);
+    const speech = timedSpeech(entry, span);
     const raw = lines[i]!, line = oneLine(raw);
-    if (key && raw.slice(raw.indexOf("：") + 1).trim() === entry.text) {
+    if (speech && raw.slice(raw.indexOf("：") + 1).trim() === entry.text) {
       for (const window of windows) {
         const start = offset - window.offset;
-        if (start >= 0 && window.item.quote.startsWith(line, start)) passages.push({ key, item: window.item, start, line });
+        if (start >= 0 && window.item.quote.startsWith(line, start)) {
+          passages.push({ key: speech.key, from: speech.start, until: speech.end, item: window.item, start, line });
+        }
       }
     }
     offset += line.length + 1;
   }
-  return { id: version_id, source, device: record.device, app: record.context?.app ?? null,
-    start: Date.parse(t_start), end: Date.parse(record.t_end), evidence, passages };
+  return { id: version_id, source, device: record.device, scene: recordingScene(source, record.context), app: record.context?.app ?? null,
+    ...span, evidence, passages };
 }
 
-/** Rebuild after selection and renumbering on each round. Both numbered sources
+/** Rebuild after selection and renumbering on each round. All numbered sources
  * reach the model and audit, even if the model only cites one in the answer. */
 export function sceneQuotes(hub: HubDB, items: AskEvidence[], lang: Lang, oneLine: (value: string) => string) {
   const quotes = new Map<AskEvidence, string>();
@@ -57,7 +61,7 @@ export function sceneQuotes(hub: HubDB, items: AskEvidence[], lang: Lang, oneLin
   const shared = new Map<AskEvidence, Shared[]>();
   for (const bundle of recordingBundles(records, audioDeviceGroup(hub), true)) {
     if (bundle.length < 2) continue;
-    const matches = new Map<string, Passage[]>();
+    const matches = new Map<string, (typeof records)[number]["passages"]>();
     for (const { members } of bundle) for (const record of members) for (const passage of record.passages) {
       const group = matches.get(passage.key) ?? [];
       group.push(passage);
@@ -65,13 +69,17 @@ export function sceneQuotes(hub: HubDB, items: AskEvidence[], lang: Lang, oneLin
     }
     for (const group of matches.values()) {
       // Repeated turns on one device are ambiguous. Do not collapse them.
-      if (group.length !== 2 || group[0]!.item.source === group[1]!.item.source) continue;
+      if (group.length < 2 || new Set(group.map(p => p.item.source)).size !== group.length) continue;
+      if (Math.max(...group.map(p => p.from)) >= Math.min(...group.map(p => p.until))) continue;
       group.sort((a, b) => a.item.n - b.item.n);
       const numbers = group.map(p => `[${p.item.n}]`).join("");
       for (const [index, passage] of group.entries()) {
-        const { item } = passage, other = group[1 - index]!;
-        const { record_id, version_id, source, t_start } = other.item;
-        (item.shared_utterances ??= []).push({ record_id, version_id, source, t_start, quote: other.line });
+        const { item } = passage;
+        for (const other of group) {
+          if (other === passage) continue;
+          const { record_id, version_id, source, t_start } = other.item;
+          (item.shared_utterances ??= []).push({ record_id, version_id, source, t_start, quote: other.line });
+        }
         const turns = shared.get(item) ?? [];
         turns.push({ ...passage, numbers: index === 0 ? numbers : "" });
         shared.set(item, turns);

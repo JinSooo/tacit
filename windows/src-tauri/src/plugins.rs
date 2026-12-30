@@ -8,7 +8,7 @@ use crate::operation_trace::{
 };
 use crate::record::format_local_iso;
 use crate::recording_pause::RecordingPause;
-use crate::session_tools::SessionScans;
+use crate::session_tools::{import_pauses, SessionImportReceipt, SessionScanHistory, SessionScans};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -155,7 +155,7 @@ pub struct PluginRunner {
     journal: Arc<Journal>,
     shutdown: watch::Receiver<bool>,
     statuses: Arc<RwLock<HashMap<String, PluginRunStatus>>>,
-    session_scans: RwLock<Option<SessionScans>>,
+    session_scans: RwLock<SessionScanHistory>,
     locks: HashMap<String, Arc<Mutex<()>>>,
     cancel_txs: HashMap<String, watch::Sender<u64>>,
     extensions: std::sync::Mutex<HashMap<String, RunControl>>,
@@ -192,7 +192,7 @@ impl PluginRunner {
             remote: None,
             shutdown,
             statuses: Arc::new(RwLock::new(statuses)),
-            session_scans: RwLock::new(None),
+            session_scans: RwLock::new(SessionScanHistory::default()),
             locks,
             cancel_txs,
             extensions: std::sync::Mutex::new(HashMap::new()),
@@ -229,7 +229,7 @@ impl PluginRunner {
             .unwrap_or_default()
     }
 
-    pub(crate) async fn session_scans(&self) -> Option<SessionScans> {
+    pub(crate) async fn session_scans(&self) -> SessionScanHistory {
         self.session_scans.read().await.clone()
     }
 
@@ -244,9 +244,7 @@ impl PluginRunner {
         {
             let mut scans = self.session_scans.write().await;
             self.cancel_plugin(name);
-            if let Some(scans) = scans.as_mut() {
-                scans.remove(source);
-            }
+            scans.forget(source);
         }
         if enabled || was_running {
             let runner = Arc::clone(self);
@@ -371,6 +369,41 @@ impl PluginRunner {
         allow_paused: bool,
         on_change: &Arc<dyn Fn() + Send + Sync>,
     ) -> SourceRunResult {
+        self.run_scoped(name, since, wait, allow_paused, None, on_change)
+            .await
+            .map(|(result, summary)| (result, summary.map_or(0, |s| s.accepted)))
+    }
+
+    pub(crate) async fn import_recent_session(
+        &self,
+        source: &str,
+        on_change: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<SessionImportReceipt, String> {
+        let since = (chrono::Utc::now() - chrono::Duration::days(7))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        match self.run_scoped("agent-sessions", Some(&since), true, false, Some(source), on_change).await {
+            Ok((result, Some(summary))) => Ok(SessionImportReceipt {
+                accepted: summary.accepted,
+                duplicates: summary.duplicates,
+                failed: result != RunResult::Done || summary.failure.is_some() || summary.session_tools.is_none(),
+                skipped_lines: summary.warnings.is_some_and(|warnings| !warnings.is_empty()),
+                scan: summary.session_tools.and_then(|scans| scans.get(source).copied()),
+            }),
+            Err(RunSkipReason::BackendUnavailable) => Err("background_unavailable".into()),
+            Err(RunSkipReason::Inactive) | Ok((RunResult::Cancelled, _)) => Err("source_inactive".into()),
+            _ => Err("source_failed".into()),
+        }
+    }
+
+    async fn run_scoped(
+        &self,
+        name: &str,
+        since: Option<&str>,
+        wait: bool,
+        allow_paused: bool,
+        tool: Option<&str>,
+        on_change: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(RunResult, Option<PluginSummary>), RunSkipReason> {
         let _write = match &self.remote {
             Some(remote) => Some(remote.try_plugin_job().ok_or(RunSkipReason::BackendUnavailable)?),
             None => None,
@@ -386,7 +419,7 @@ impl PluginRunner {
         let _guard = if wait {
             tokio::select! {
                 guard = lock.lock() => guard,
-                _ = wait_for_shutdown(&mut shutdown_rx) => return Ok((RunResult::Cancelled, 0)),
+                _ = wait_for_shutdown(&mut shutdown_rx) => return Ok((RunResult::Cancelled, None)),
             }
         } else {
             match lock.try_lock() {
@@ -396,6 +429,12 @@ impl PluginRunner {
         };
         // Subscribe BEFORE checking paused/enabled/shutdown so no concurrent cancel can be missed.
         let mut cancel_rx = cancel_tx.subscribe();
+
+        if let Some(source) = tool {
+            if name != "agent-sessions" || import_pauses(&*self.settings.read().await, source).is_none() {
+                return Err(RunSkipReason::Inactive);
+            }
+        }
 
         if *self.shutdown.borrow()
             || (!allow_paused && self.paused.load(Ordering::SeqCst))
@@ -425,7 +464,9 @@ impl PluginRunner {
             let mut map = self.statuses.write().await;
             let entry = map.entry(name.to_string()).or_default();
             entry.running = true;
-            entry.error = None;
+            if tool.is_none() {
+                entry.error = None;
+            }
         }
         on_change();
 
@@ -445,6 +486,7 @@ impl PluginRunner {
                     destination,
                     since,
                     allow_paused,
+                    tool,
                     &mut cancel_rx,
                     &mut shutdown_rx,
                     trace.as_ref(),
@@ -463,7 +505,7 @@ impl PluginRunner {
                 if let Some(scans) = &summary.session_tools {
                     let mut last = self.session_scans.write().await;
                     if !cancel_rx.has_changed().unwrap_or(false) {
-                        *last = Some(scans.clone());
+                        last.record(scans, tool);
                     }
                 }
             }
@@ -473,20 +515,22 @@ impl PluginRunner {
                 let mut map = self.statuses.write().await;
                 let entry = map.entry(name.to_string()).or_default();
                 entry.running = false;
-                (RunResult::Cancelled, 0)
+                (RunResult::Cancelled, None)
             }
             PluginExecOutcome::Finished(summary, error) => {
                 let finished_at = format_local_iso(chrono::Utc::now().timestamp_millis());
                 let mut map = self.statuses.write().await;
                 let entry = map.entry(name.to_string()).or_default();
                 entry.running = false;
-                entry.last_run_at = Some(finished_at);
-                entry.elapsed_seconds = Some(started.elapsed().as_secs());
-                let accepted = summary.as_ref().map_or(0, |summary| summary.accepted);
-                entry.summary = summary;
                 let failed = error.is_some();
-                entry.error = error;
-                (if failed { RunResult::Failed } else { RunResult::Done }, accepted)
+                // The last full scan must not appear to have run just because one tool was retried.
+                if tool.is_none() {
+                    entry.last_run_at = Some(finished_at);
+                    entry.elapsed_seconds = Some(started.elapsed().as_secs());
+                    entry.summary = summary.clone();
+                    entry.error = error;
+                }
+                (if failed { RunResult::Failed } else { RunResult::Done }, summary)
             }
         };
         on_change();
@@ -675,6 +719,7 @@ impl PluginRunner {
         destination: Destination,
         since: Option<&str>,
         allow_paused: bool,
+        tool: Option<&str>,
         cancel_rx: &mut watch::Receiver<u64>,
         shutdown_rx: &mut watch::Receiver<bool>,
         trace: Option<&Trace>,
@@ -714,7 +759,17 @@ impl PluginRunner {
         }
         if name == "agent-sessions" {
             let settings = self.settings.read().await;
-            let pauses = serde_json::to_string(&settings.session_pauses)
+            let scoped;
+            let intervals = if let Some(source) = tool {
+                let Some(mask) = import_pauses(&settings, source) else {
+                    return PluginExecOutcome::Cancelled;
+                };
+                scoped = mask;
+                &scoped
+            } else {
+                &settings.session_pauses
+            };
+            let pauses = serde_json::to_string(intervals)
                 .expect("session pauses contain only source names and integers");
             cmd.env("RA_SESSION_PAUSES", pauses);
         }
@@ -1711,6 +1766,60 @@ esac
 
     #[cfg(windows)]
     #[tokio::test]
+    async fn one_tool_import_only_updates_the_selected_scan_and_returns_its_receipt() {
+        use crate::session_tools::SessionScan;
+        let dir = tempdir().unwrap();
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../../schema/fixtures/session-source.json")).unwrap();
+        let source = sample["source"].as_str().unwrap();
+        let settings = CollectorSettings {
+            session_pauses: serde_json::from_value(sample["pauses"].clone()).unwrap(),
+            ..Default::default()
+        };
+        let expected = import_pauses(&settings, source).unwrap();
+        let (mut runner, paused, _port, _shutdown) = mk_test_runner(dir.path(), false, settings, Some(47921));
+        for file in [runner.paths.hub_cli(), runner.paths.plugin_entry("agent-sessions")] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        let script = dir.path().join("runtime/session-fixture.cmd");
+        std::fs::write(&script, concat!(
+            "@echo off\r\n",
+            "echo %RA_SESSION_PAUSES%> \"%RA_DATA_DIR%\\scoped.json\"\r\n",
+            "echo %* > \"%RA_DATA_DIR%\\args.txt\"\r\n",
+            "echo {\"sessionTools\":{\"workbuddy.session\":\"found\"},\"accepted\":2,\"duplicates\":1}\r\n",
+        )).unwrap();
+        Arc::get_mut(&mut runner).unwrap().paths.bun_exe = script;
+        runner.session_scans.write().await.record(
+            &SessionScans::from([("codex.session".into(), SessionScan::Waiting)]), Some("codex.session"),
+        );
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let scoped = dir.path().join("scoped.json");
+        paused.store(true, Ordering::SeqCst);
+        assert!(runner.import_recent_session(source, &notify).await.is_err());
+        paused.store(false, Ordering::SeqCst);
+        assert!(runner.import_recent_session("qwenwork.session", &notify).await.is_err());
+        assert!(!scoped.exists());
+
+        let receipt = runner.import_recent_session(source, &notify).await.unwrap();
+        assert_eq!((receipt.accepted, receipt.duplicates, receipt.scan), (2, 1, Some(SessionScan::Found)));
+        assert!(!receipt.failed && !receipt.skipped_lines);
+        let observed: crate::config::SessionPauses =
+            serde_json::from_slice(&std::fs::read(scoped).unwrap()).unwrap();
+        assert_eq!(observed, expected);
+        let args = std::fs::read_to_string(dir.path().join("args.txt")).unwrap();
+        let since = args.split("--since ").nth(1).unwrap().trim().trim_matches('"');
+        let start = chrono::DateTime::parse_from_rfc3339(since).unwrap().timestamp();
+        assert!((chrono::Utc::now().timestamp() - start - 7 * 86_400).abs() < 30);
+        let scans = runner.session_scans().await;
+        assert_eq!(scans.get(source), Some(SessionScan::Found));
+        assert_eq!(scans.get("codex.session"), Some(SessionScan::Waiting));
+        let full = runner.status("agent-sessions").await;
+        assert!(!full.running && full.last_run_at.is_none() && full.summary.is_none());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
     async fn changing_session_tool_cancels_import_and_refreshes_other_tools() {
         let dir = tempdir().unwrap();
         let (mut runner, _, _port, _shutdown) =
@@ -1734,10 +1843,10 @@ esac
             "echo {{\"sessionTools\":{{\"claude_code.session\":\"waiting\"}}}}\r\n",
         ), started = started.display(), refreshed = refreshed.display())).unwrap();
         Arc::get_mut(&mut runner).unwrap().paths.bun_exe = fake_bun;
-        *runner.session_scans.write().await = Some(std::collections::BTreeMap::from([
+        runner.session_scans.write().await.record(&SessionScans::from([
             ("codex.session".into(), crate::session_tools::SessionScan::Found),
             ("claude_code.session".into(), crate::session_tools::SessionScan::Found),
-        ]));
+        ]), None);
         let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
         let first = tokio::spawn({
             let runner = Arc::clone(&runner);
@@ -1754,11 +1863,11 @@ esac
         runner.session_setting_changed("codex.session", false, on_change).await;
         assert_eq!(tokio::time::timeout(Duration::from_secs(5), first).await.unwrap().unwrap(), RunResult::Cancelled);
         tokio::time::timeout(Duration::from_secs(5), async {
-            while runner.session_scans().await.unwrap().get("claude_code.session") != Some(&crate::session_tools::SessionScan::Waiting) {
+            while runner.session_scans().await.get("claude_code.session") != Some(crate::session_tools::SessionScan::Waiting) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await.unwrap();
-        assert!(!runner.session_scans().await.unwrap().contains_key("codex.session"));
+        assert!(runner.session_scans().await.get("codex.session").is_none());
         assert_eq!(std::fs::read_to_string(refreshed).unwrap().trim(), r#"{"codex.session":[150]}"#);
     }
 

@@ -24,9 +24,12 @@ final class AudioPipeline {
   var skippedSilence = false
   let emit: ([Float], Date, Date) throws -> Void
   let level: (Double, Date, Date) -> Void
+  private let meter: ((Double, Bool) -> Void)?
 
-  init(modelPath: String, emit: @escaping ([Float], Date, Date) throws -> Void, level: @escaping (Double, Date, Date) -> Void) throws {
+  init(modelPath: String, emit: @escaping ([Float], Date, Date) throws -> Void,
+       level: @escaping (Double, Date, Date) -> Void, meter: ((Double, Bool) -> Void)? = nil) throws {
     self.model = strdup(modelPath)!; self.emit = emit; self.level = level
+    self.meter = meter
     var config = SherpaOnnxVadModelConfig()
     config.sample_rate = Int32(Self.sampleRate); config.num_threads = 1; config.provider = UnsafePointer(provider)
     config.silero_vad.model = UnsafePointer(model)
@@ -56,7 +59,15 @@ final class AudioPipeline {
     let seconds = Double(host) * secondsPerTick
     let start = Date().addingTimeInterval(seconds - ProcessInfo.processInfo.systemUptime)
     let end = start.addingTimeInterval(Double(samples.count) / rate)
-    level(Self.dbfs(samples), start, end)
+    // Quiet-room statistics use the state before this batch. The live meter
+    // needs this batch's own decision, or a one-batch utterance never shows.
+    let dbfs = Self.dbfs(samples)
+    level(dbfs, start, end)
+    try detect(samples, rate: rate, start: start, end: end)
+    meter?(dbfs, speechActive)
+  }
+
+  private func detect(_ samples: [Float], rate: Double, start: Date, end: Date) throws {
     // 整段都是数字静音（系统没在放声音、麦克风被静音）时不重采样、不跑 VAD：零采样里不可能有人声，
     // 两路一直跑 VAD 是采集端空闲时 CPU 的大头。跳过过的话，下一段有声音时重建流、从这一段重新计时，
     // 否则 VAD 按喂进去的采样数算时间，跳过的那段会让之后的时间戳整体提前。
@@ -89,6 +100,9 @@ final class AudioPipeline {
     pending.removeFirst(offset)
   }
   func flush() throws {
+    // Stopping or retiring the input ends the resampling stream. Its filter
+    // can still hold the last few samples needed for a full 512-sample window.
+    if let converter { pending.append(contentsOf: try converter.finish()) }
     if !pending.isEmpty {
       pending.withUnsafeBufferPointer { SherpaOnnxVoiceActivityDetectorAcceptWaveform(vad, $0.baseAddress, Int32($0.count)) }
       pending = []

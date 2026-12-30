@@ -35,12 +35,15 @@ export const hasParticipantAliases = (hub: HubDB) => !hub.frozen || !!hub.db.pre
   "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='conversation_participant_aliases'").get();
 
 /** Only the authenticated recording device can register a multi-root scope. */
-export function registerParticipantRoot(hub: HubDB, record: RecordV1, android: boolean) {
+export function registerParticipantRoot(hub: HubDB, record: RecordV1, android: boolean, watch = false) {
   if (record.corrects || !AUDIO_SOURCES.has(record.source) || !hasParticipantAliases(hub)) return;
-  const scene = android && record.source === "android.audio" && record.capture.method === "asr"
+  const wrist = watch && record.source === "watch.audio";
+  const scene = (wrist || (android && record.source === "android.audio")) && record.capture.method === "asr"
     ? record.context?.extra?.conversation_scene_id : undefined;
   let scope = "root:" + record.id;
-  if (typeof scene === "string" && scenePattern.test(scene)) {
+  if (wrist && typeof scene === "string" && scenePattern.test(scene)) {
+    scope = `watch:${record.device}:${scene}`;
+  } else if (typeof scene === "string" && scenePattern.test(scene)) {
     const owner = hub.db.prepare<[string], { key: string }>(
       "SELECT lower(hex(key_hash)) key FROM android_audio_pairing_keys WHERE device=?").get(record.device)?.key ?? record.device;
     scope = `android:${owner}:${scene}`;

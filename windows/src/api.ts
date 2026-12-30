@@ -1,5 +1,5 @@
 import type { ImportAction, ImportView } from "./wechat-import/types";
-import type { ExclusionKind, ScreenExclusions, SessionState, SourceHealth } from "./settings/SourceTypes";
+import type { ExclusionKind, ScreenExclusions, SessionImportReceipt, SessionState, SourceHealth } from "./settings/SourceTypes";
 import type { SearchHit } from "./search/snippet";
 import type { AskInput, AskReply } from "./search/askTypes";
 import type { MarkFilter, MarkPage, QuoteMark, QuoteSelection } from "./search/quoteMarks";
@@ -90,6 +90,13 @@ export class RequestError extends Error {
 
 export { requestErrorMessage } from "./words";
 
+// A watch can be managed only on the computer that paired it. Pin these writes to that local generation.
+function watchManagementQuery(id: string, generation?: number): Query | undefined {
+  if (!id.startsWith("watch-")) return undefined;
+  if (!native || generation === undefined) throw new RequestError(403);
+  return { backend_generation: String(generation) };
+}
+
 async function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
   if (!native) return (await mock()).mockCommand(name, args) as T;
   const path = String(args?.path ?? "");
@@ -178,6 +185,7 @@ function serviceStatus() {
 export const api = {
   status: () => command<StatusSnapshot>("get_status"),
   sessionTools: () => command<SessionState>("session_tools"),
+  importRecentSession: (source: string) => command<SessionImportReceipt>("import_recent_session", { source }),
   setSessionTool: (source: string, enabled: boolean) => command<SessionState>("set_session_tool_enabled", { source, enabled }),
   screenExclusions: () => command<ScreenExclusions>("screen_exclusions"),
   setScreenExclusion: (kind: ExclusionKind, value: string, excluded: boolean) =>
@@ -417,17 +425,14 @@ export const api = {
   // The remote wire budget can omit a large body, so keep it optional.
   recordSources: async (bounds: { from: string; to: string }) => (await hubRequest<{ sources: string[] }>("/v1/records/sources", { query: bounds })).sources,
   ask: (body: AskInput, signal?: AbortSignal) => hubRequest<AskReply>("/v1/ask", { method: "POST", body, signal }),
-  searchRecords: async (q: string, cursor?: string | null, filters?: { from?: string; to?: string; source?: string }, preferLive = false) => {
-    const read = (previews: boolean) => hubRequest<RecordPage<SearchHit>>("/v1/records", {
-      query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...(native && previews && { sync_search: "1" }), ...(cursor ? { cursor } : {}) },
+  searchRecords: (q: string, cursor?: string | null, filters?: { from?: string; to?: string; source?: string }, preferLive = false) => {
+    // Only native search requests include this hint. A recheck tries the
+    // service first, then reads local copies once if the service is offline.
+    const recheck = preferLive && !cursor?.startsWith("offline.");
+    const preview: Query = native && (!recheck || !cursor) ? { sync_search: recheck ? "0" : "1" } : {};
+    return hubRequest<RecordPage<SearchHit>>("/v1/records", {
+      query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...preview, ...(cursor ? { cursor } : {}) },
     });
-    // A matching sync preview short-circuits the native search. An explicit recheck
-    // must reach the service first, but can still read fresh copies if it is offline.
-    if (native && preferLive && !cursor?.startsWith("offline.")) {
-      const page = await read(false);
-      if (!page.offline || cursor) return page;
-    }
-    return read(true);
   },
   chatRecordCandidates: (query: { from: string; to: string; source: string }) =>
     hubRequest<RecordPage<RecordSummary>>("/v1/records", { query: { ...query, limit: "500" } }),
@@ -538,8 +543,9 @@ export const api = {
   createDevicePairing: (role: "view" | "admin") =>
     hubRequest<DeviceInvitation>("/v1/settings/devices/pairing", { method: "POST", body: { role } }),
   cancelDevicePairing: () => hubRequest<{ ok: boolean }>("/v1/settings/devices/pairing", { method: "DELETE" }),
-  renameDevice: (id: string, name: string) =>
-    hubRequest<{ id: string; name: string }>(entry("/v1/settings/devices", id) + "/name", { method: "PUT", body: { name } }),
+  renameDevice: (id: string, name: string, watchGeneration?: number) =>
+    hubRequest<{ id: string; name: string }>(entry("/v1/settings/devices", id) + "/name",
+      { method: "PUT", query: watchManagementQuery(id, watchGeneration), body: { name } }),
   updateDeviceRole: (id: string, body: { role: DeviceRole; manage_shared?: boolean }) =>
     hubRequest<unknown>(entry("/v1/settings/devices", id) + "/role", { method: "PUT", body }),
   refreshDeviceDiscovery: () => command<void>("refresh_device_discovery"),
@@ -550,7 +556,8 @@ export const api = {
   offlineHubPort: () => command<{ port: number; locked: boolean }>("offline_hub_port"),
   setOfflineHubPort: (port: number) => command<void>("set_offline_hub_port", { port }),
   waitingRecords: () => command<number | null>("waiting_records"),
-  removeDevice: (id: string) => hubRequest<unknown>(entry("/v1/settings/devices", id), { method: "DELETE" }),
+  removeDevice: (id: string, watchGeneration?: number) => hubRequest<unknown>(entry("/v1/settings/devices", id),
+    { method: "DELETE", query: watchManagementQuery(id, watchGeneration) }),
   agentReads: async () => (await hubRequest<{ reads: AuditRead[] }>("/v1/audit")).reads,
   prepareBackendAgain: () => command<void>("prepare_backend_again"),
   securityEvents: async () => (await hubRequest<{ events: SecurityEvent[] }>("/v1/settings/security-events")).events,

@@ -35,18 +35,45 @@ public enum SessionDialogue {
     /// 第一个标记之前的文字没有发言人。
     public let speaker: String?
     public let range: NSRange
+    public let time: Date?
   }
 
   private static let marker = try! NSRegularExpression(pattern: #"(?:^|\n\n)\[(我|AI)\] "#)
 
-  public static func turns(_ body: String) -> [Turn] {
+  public static func turns(_ body: String, record: HistoryRecord? = nil) -> [Turn] {
+    if let record, record.corrects != nil || record.displayedVersion != record.id { return [] }
     let text = body as NSString
-    let marks = marker.matches(in: body, range: NSRange(location: 0, length: text.length))
+    var marks = marker.matches(in: body, range: NSRange(location: 0, length: text.length))
+    var times: [Date] = []
+    if let record, case .object(let extra) = record.context?["extra"], let clock = extra["session_turn_ms"] {
+      // A clock belongs to a specific original, never to a correction or an excerpt.
+      guard record.body == body,
+            case .string(let value) = clock, marks.first?.range.location == 0 else { return [] }
+      let offsets = value.split(separator: ",", omittingEmptySubsequences: false)
+      guard offsets.count == marks.count else { return [] }
+      let hour = floor(record.start.timeIntervalSince1970 / 3600) * 3600
+      var boundaries: [NSTextCheckingResult] = []
+      for (mark, offset) in zip(marks, offsets) {
+        // A quoted label in the message is not a turn. Keep it in the speaker's original UTF-16 range.
+        if offset == "-1", !boundaries.isEmpty { continue }
+        guard offset.utf8.count <= 7, offset.utf8.allSatisfy({ (48...57).contains($0) }),
+              let ms = Int(offset), ms < 3_600_000 else { return [] }
+        let date = Date(timeIntervalSince1970: hour + Double(ms) / 1000)
+        if let last = times.last, date < last { return [] }
+        times.append(date)
+        boundaries.append(mark)
+      }
+      guard let first = times.first, let last = times.last,
+            floor(first.timeIntervalSince1970) == floor(record.start.timeIntervalSince1970),
+            floor(last.timeIntervalSince1970) == floor((record.end ?? record.start).timeIntervalSince1970) else { return [] }
+      marks = boundaries
+    }
     guard let first = marks.first?.range.location else { return [] }
-    let lead = first > 0 ? [Turn(speaker: nil, range: NSRange(location: 0, length: first))] : []
+    let lead = first > 0 ? [Turn(speaker: nil, range: NSRange(location: 0, length: first), time: nil)] : []
     return lead + marks.enumerated().map { index, mark in
       let start = NSMaxRange(mark.range), end = index + 1 < marks.count ? marks[index + 1].range.location : text.length
-      return Turn(speaker: text.substring(with: mark.range(at: 1)), range: NSRange(location: start, length: end - start))
+      return Turn(speaker: text.substring(with: mark.range(at: 1)), range: NSRange(location: start, length: end - start),
+                  time: times.isEmpty ? nil : times[index])
     }
   }
 }

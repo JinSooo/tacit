@@ -1,36 +1,6 @@
 import CryptoKit
 import Foundation
 
-/// 设备协议错误分类（按 docs/contracts.md 6.2 与 6.4 区分）。
-public enum DeviceClientError: Error, Equatable, Sendable {
-  /// 邀请链接格式无效或公钥与 hub_id 不匹配。
-  case invalidInvitation(String)
-  /// 邀请已过期。
-  case inviteExpired
-  /// 密钥格式或长度无效。
-  case invalidKey(String)
-  /// 本地请求参数不合法。
-  case invalidRequest(String)
-  /// 信封格式或解密后的载荷结构不合法。
-  case invalidEnvelope(String)
-  /// HPKE 加解密或鉴权失败。
-  case cryptographicFailure(String)
-  /// 调用方提供的密钥存储读写失败。
-  case keyStoreError(String)
-  /// 6.2：HTTP 401，设备未配对或已被中枢移除（后续请求直接拒绝）。
-  case deviceRemoved(message: String?)
-  /// 6.2：本地或中枢 HTTP 413，信封超过大小上限。
-  case envelopeTooLarge(message: String?)
-  /// 6.2：中枢 HTTP 503（例如数据库忙，可稍后重试）。
-  case hubBusy(message: String?)
-  /// 6.2：其他无法加密回复的明文 HTTP 错误（400、500 等）。
-  case plaintextError(status: Int, message: String?)
-  /// 6.2：HTTP 200 加密回复内业务状态非 2xx（400、403、409、429、503 等）。
-  case operationError(op: String, status: Int, message: String?)
-  /// 底层网络或传输层失败。
-  case transportError(String, code: URLError.Code? = nil)
-}
-
 /// 配对设备平台标识（6.4 当前中枢支持 android，6.10 扩展至 mac 等）。
 public enum DevicePlatform: String, Codable, Equatable, Sendable {
   case mac

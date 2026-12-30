@@ -1,9 +1,32 @@
+import Combine
 import Foundation
 @testable import CollectorCore
 import Testing
 @testable import Collector
 
 struct CaptureSaveStatusTests {
+  @MainActor @Test func theListeningMarkCoastsBetweenBatchesAndSettlesOnce() async throws {
+    let meter = LiveAudioLevel()
+    let now = Date(timeIntervalSinceReferenceDate: 100)
+    var samples: [LiveAudioLevel.Sample] = []
+    let subscription = meter.updates.sink { samples.append($0) }
+    defer { subscription.cancel() }
+
+    meter.push(dbfs: -20, speaking: false, at: now)
+    meter.push(dbfs: -24, speaking: true, at: now)
+    let quiet = now.addingTimeInterval(0.52)
+    meter.push(dbfs: -20, speaking: false, at: quiet)
+    meter.push(dbfs: -45, speaking: false, at: quiet.addingTimeInterval(0.52))
+    // Drain deliveries already enqueued on the main queue, without a timer.
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    try #require(samples.count == 3)
+    #expect(samples[0].loudness == 0)
+    #expect(samples[1].level(at: quiet) > 0)
+    #expect(samples[1].level(at: now.addingTimeInterval(0.7)) == 0)
+    #expect(samples[2].level(at: quiet) == 0)
+    #expect(samples[2].settledAt == quiet.addingTimeInterval(0.4))
+  }
+
   @Test func screenAuthorizationDoesNotHideControlsForOtherSources() {
     var capture = CaptureSnapshot()
     capture.sources = [.init(id: "screen", title: "Screen", kind: .builtin, enabled: true,

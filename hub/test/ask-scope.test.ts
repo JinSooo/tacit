@@ -19,14 +19,14 @@ const day = { from: "2026-12-08", to: "2026-12-11" };
 const q = (keywords: string, extra: Partial<AskQuery> = {}): AskQuery => ({ keywords, from: null, to: null, source: null, ...extra });
 
 async function run(scope: unknown, queries: AskQuery[], more: AskQuery[] = [], date_range: typeof day | null = null,
-  question = "灯塔选色？", reply = "灯塔选用青色。") {
+  question = "灯塔选色？", reply = "灯塔选用青色。", cite = 1) {
   const prompts: string[] = [];
   const model: LLM = { async complete<T>(req: LLMRequest) {
     const plan = req.schema === PLAN_SCHEMA;
     if (!plan) prompts.push(req.prompt);
     const data = plan ? { queries, date_range }
       : more.length && prompts.length === 1 ? { status: "need_more", sentences: [], queries: more }
-      : { status: "answer", sentences: [{ text: reply, cites: [1] }], queries: [] };
+      : { status: "answer", sentences: [{ text: reply, cites: [cite] }], queries: [] };
     return { ok: true as const, data: data as T, ms: 1 };
   } };
   const input = { question, language: "zh", scope };
@@ -145,6 +145,122 @@ test("远端问答沿用搜索所在时区的闭区间，追问、补查和时�
   }
   const ids = JSON.stringify(ctx.db.db.prepare("SELECT result_ids FROM agent_reads").all());
   for (const item of outside) expect(ids).not.toContain(item.id);
+});
+
+test("a repeated scoped day cannot add unrelated notes after a named lookup already found evidence", async () => {
+  const base = { source: "manual.note", t_start: dates.from };
+  const topic = fixture({ ...base, body:"海风书屋，展板放在入口。" });
+  const other = fixture({ ...base, body:"山涧车队，先试骑再领头盔。" });
+  expect(ctx.db.ingest([topic, other]).accepted).toBe(2);
+  const scope = { ...dates, source: base.source, time_zone:"America/New_York" };
+  const focus = [q("海风书屋 展板", day), q("海风书屋 看板", day)];
+  const named = await run(scope, focus, [], day, "海风书屋的展板放哪里？", topic.body);
+  expect(named.prompts[0]).toContain(topic.body);
+  expect(named.prompts[0]).not.toContain(other.body);
+  expect(named.result.queries.map(x => x.keywords)).toEqual(focus.map(x => x.keywords));
+  // An explicit day-wide lookup and unrelated queries still get the requested overview.
+  const all = await run(scope, [...focus, q("", day)], [], day, "海风书屋和当天其他记录有哪些？");
+  expect(all.prompts[0]).toContain(other.body);
+  const both = await run(scope, focus, [], day, "海风书屋的展板放哪里，当天还有什么其他安排？");
+  expect(both.prompts[0]).toContain(other.body);
+  const broad = await run(scope, [q("展板", day)], [], day, "那天都做过什么？");
+  expect(broad.prompts[0]).toContain(other.body);
+});
+
+test("a missing item with an explicit heading cannot substitute a different topic from the same day", async () => {
+  const base = { source: "manual.note", t_start: dates.from };
+  const book = fixture({ ...base, body: "清风书店，作家见面定在下午两点。" });
+  const unrelated = fixture({ ...base, body: "江湾跑团，今晚在清风书店旁边集合。" });
+  expect(ctx.db.ingest([book, unrelated]).accepted).toBe(2);
+  const scope = { ...dates, source: base.source, time_zone: "America/New_York" };
+  const focus = [q("清风书店 讲座", day), q("清风书店 读书会", day)];
+  const answer = await run(scope, focus, [], day, "清风书店，讲座几点开始？", "作家见面定在下午两点。");
+  expect(answer.prompts[0]).toContain(book.body);
+  expect(answer.prompts[0]).not.toContain(unrelated.body);
+  expect(answer.result.queries.map(x => x.keywords)).toEqual([...focus.map(x => x.keywords), "清风书店"]);
+  const absent = await run(scope, focus.map(x => ({ ...x, keywords: x.keywords.replace("清风", "松林") })),
+    [], day, "松林书店，讲座几点开始？");
+  expect(absent.result.status).toBe("not_found");
+  expect(absent.prompts[0]).not.toContain(unrelated.body);
+  expect(absent.prompts[0]).not.toContain(book.body);
+  const broad = await run(scope, focus, [], day, "清风书店，讲座几点开始？当天还有哪些安排？");
+  expect(broad.prompts[0]).toContain(unrelated.body);
+});
+
+test("a weekday qualifying the subject is not a second request for the entire topic", async () => {
+  const base = { source:"manual.note", t_start:dates.from };
+  const board = fixture({ ...base, body:"海风书屋，展板因下雨没布置。" });
+  const other = fixture({ ...base, body:"海风书屋，午饭要提前预订。" });
+  expect(ctx.db.ingest([board, other]).accepted).toBe(2);
+  const scope = { ...dates, source:base.source, time_zone:"America/New_York" };
+  for (const when of ["周三", "星期二", "Friday"]) {
+    const focus = [q("海风书屋 展板", day), q("海风书屋 看板", day), q("海风书屋 展板 " + when, day)];
+    const result = await run(scope, focus, [], day, "海风书屋，" + when + "的展板为什么没布置？");
+    expect(result.prompts[0]).toContain(board.body);
+    expect(result.prompts[0]).not.toContain(other.body);
+    expect(result.result.queries.map(x => x.keywords)).toEqual(focus.map(x => x.keywords));
+  }
+});
+
+test("a strict heading hit for one question cannot suppress a second explicit subject on the same day", async () => {
+  const base = { source: "manual.note", t_start: dates.from };
+  const board = fixture({ ...base, body:"海风书屋，展板放在入口。" });
+  const door = fixture({ ...base, body:"海风书屋，周末上午九点才对外开放。" });
+  const other = fixture({ ...base, body:"皮艇营地，场地在海风书屋对面，下周闭馆。" });
+  const privateNote = fixture({ ...base, body:"海风书屋，值班钥匙在抽屉里。", sensitivity:"private" });
+  const later = fixture({ ...base, t_start:"2026-12-10T05:00:00.000Z", body:"海风书屋，下月改到十点。" });
+  expect(ctx.db.ingest([board, door, other, privateNote, later]).accepted).toBe(5);
+  const scope = { ...dates, source: base.source, time_zone:"America/New_York" };
+  const focus = [q("海风书屋 展板", day), q("海风书屋 开馆", day)];
+  const question = "海风书屋的展板放哪，周末几点开馆？";
+  const named = await run(scope, focus, [], day, question, "海风书屋周末对外开放。", 2);
+  expect(named.prompts[0]).toContain(board.body);
+  expect(named.prompts[0]).toContain(door.body);
+  for (const out of [other, privateNote, later]) expect(named.prompts[0]).not.toContain(out.body);
+  expect(named.result.queries.every(x => x.keywords.includes("海风书屋"))).toBe(true);
+  expect(named.result).toMatchObject({
+    status:"answered", sentences:[{ text:"原话是“" + door.body + "”", cites:[2] }],
+    evidence:[{ n:2, record_id:door.id, quote:door.body }],
+  });
+  // One extra lookup uses an available slot. Never evict a requested query.
+  const full = [...focus, q("海风书屋 看板", day), q("海风书屋 营业", day)];
+  const capped = await run(scope, full, [], day, question);
+  expect(capped.result.queries.map(x => x.keywords)).toEqual(full.map(x => x.keywords));
+  const both = [focus[0]!, q("海风书屋 开放", day)];
+  const found = await run(scope, both, [], day, "海风书屋的展板放哪，周末几点开放？");
+  expect(found.result.queries.map(x => x.keywords)).toEqual(both.map(x => x.keywords));
+  expect(found.prompts[0]).not.toContain(other.body);
+});
+
+test("a named day supplement can only return the marked part, even when two passages share one record", async () => {
+  const board = "海风书屋，展板放在入口。", door = "海风书屋，周末上午九点才对外开放。";
+  const note = fixture({ source:"manual.note", t_start:dates.from, title:"未选标题",
+    body:"门牌密码另记。" + board + "另一个书屋在对面。" + door + "隔壁周四休息。" });
+  const extra = fixture({ source:"manual.note", t_start:dates.from, body:"海风书屋，周末开馆改到十点。" });
+  expect(ctx.db.ingest([note, extra]).accepted).toBe(2);
+  const marks = new QuoteMarks(ctx.db);
+  for (const text of [board, door]) {
+    const start = note.body.indexOf(text);
+    marks.set({ record_id:note.id, version_id:note.id, start, end:start+text.length, marked:true });
+  }
+  const scope = { ...dates, source:note.source, time_zone:"America/New_York", marked_only:true };
+  const { result, prompts } = await run(scope, [q("海风书屋 展板", day), q("海风书屋 开馆", day)], [],
+    day, "海风书屋的展板放哪，周末几点开馆？", "海风书屋周末对外开放。", 2);
+  for (const text of [board, door]) expect(prompts[0]).toContain(text);
+  for (const other of [note.title, "门牌密码", "另一个书屋", "隔壁周四", extra.body]) expect(prompts[0]).not.toContain(other);
+  expect(result).toMatchObject({ status:"answered", evidence:[{ quote:door, title:"", record_id:note.id }] });
+});
+
+test("common words repeated in date-scoped searches do not name a project", async () => {
+  const base = { source: "manual.note", t_start: dates.from };
+  const meeting = fixture({ ...base, body:"Newport: morning meeting about the illustrations." });
+  const other = fixture({ ...base, body:"Rosebud: afternoon review of the model." });
+  expect(ctx.db.ingest([meeting, other]).accepted).toBe(2);
+  const scope = { ...dates, source: base.source, time_zone:"America/New_York" };
+  const queries = [q("meeting morning", day), q("meeting review", day)];
+  const result = await run(scope, queries, [], day, "What happened on the day of the morning meeting?");
+  expect(result.prompts[0]).toContain(meeting.body);
+  expect(result.prompts[0]).toContain(other.body);
 });
 
 test("模型自己的来源或日期与筛选冲突时没有交集，不能按用户筛选或模型条件单方面改查", async () => {

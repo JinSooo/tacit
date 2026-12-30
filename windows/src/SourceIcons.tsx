@@ -54,7 +54,7 @@ const iconsByGlyph = {
 };
 const glyphNames = {
   browser: "globe", editor: "code", terminal: "terminal-window", ai: "sparkle", chat: "chats-circle",
-  app: "app-window", phoneAudio: "phone-wave", audio: "wave", note: "pen", phoneUsage: "device-mobile",
+  app: "app-window", phoneAudio: "phone-wave", watchAudio: "watch-wave", audio: "wave", note: "pen", phoneUsage: "device-mobile",
   notification: "chat-circle-dots", correction: "fix", record: "squares-four",
 };
 type Kind = keyof typeof glyphNames;
@@ -64,7 +64,7 @@ sessionGlyphs.set("claude.desktop", "asterisk");
 sessionGlyphs.set("claude-desktop.session", "asterisk");
 
 function markStyle(glyph: string) {
-  if (glyph === "wave" || glyph === "phone-wave") return { glyph, family: "recording", tone: "accent" };
+  if (glyph === "wave" || glyph === "phone-wave" || glyph === "watch-wave") return { glyph, family: "recording", tone: "accent" };
   if (glyph === "pen" || glyph === "fix") return { glyph, family: "written", tone: "ochre" };
   const tone = ["sparkle", "asterisk", "open-ai-logo"].includes(glyph) ? "plum"
     : ["app-window", "globe", "terminal-window", "device-mobile", "file-text"].includes(glyph) ? "blue"
@@ -83,6 +83,7 @@ function sourceInfo(source: string, lang: Lang): { label: string; kind: Kind } {
   if (source === "android.notification") return { label: zh ? "手机聊天" : "Phone chats", kind: "notification" };
   if (source === "mac.screen" || source === "windows.screen") return { label: zh ? "屏幕" : "Screen", kind: "app" };
   if (source === "mac.app") return { label: zh ? "应用" : "App", kind: "app" };
+  if (source === "watch.audio") return { label: zh ? "手表录音" : "Apple Watch recording", kind: "watchAudio" };
   if (source === "android.audio") return { label: zh ? "手机录音" : "Phone recording", kind: "phoneAudio" };
   if (source === "mac.audio" || source === "windows.audio") return { label: zh ? "对话" : "Conversation", kind: "audio" };
   if (isWeChatSource(source)) return { label: zh ? "微信" : "WeChat", kind: "chat" };
@@ -115,7 +116,7 @@ export function sourcePresentation({ source, app, name }: SourceApp, lang: Lang)
   const alias = source === ANDROID_WECHAT_SOURCE && (!recordedAlias || recordedAlias === WECHAT_ANDROID_APP)
     ? weChatAlias : recordedAlias;
   const fallback = sourceInfo(source, lang);
-  if (fallback.kind === "audio" || fallback.kind === "phoneAudio") {
+  if (fallback.kind === "audio" || fallback.kind === "phoneAudio" || fallback.kind === "watchAudio") {
     const label = fallback.kind === "audio" ? lang === "zh" ? "录音" : "Recording" : fallback.label;
     return { ...fallback, label, key: source, executables: [] };
   }

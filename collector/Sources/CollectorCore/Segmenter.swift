@@ -87,6 +87,10 @@ public final class Segmenter {
   public var currentKey: String? { current?.key }
   public var currentID: UUID? { current?.id }
 
+  /// A short detour may restore the previous segment with its original ID.
+  /// Once neither slot holds it, no late OCR result can ever attach to it.
+  package func retains(_ id: UUID) -> Bool { current?.id == id || held?.id == id }
+
   public func observe(_ observation: Observation) -> [Record] {
     var o = observation
     if !ScreenTextPolicy.keepsText(bundleID: o.bundleID) {

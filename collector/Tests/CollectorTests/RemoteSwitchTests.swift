@@ -1087,11 +1087,11 @@ private final class FakeSwitchLaunchd {
     send: { _, _, _ in throw SwitchFault.offline }, export: { _, _ in throw SwitchFault.offline },
     apply: { _ in throw SwitchFault.offline }
   ))
-  #expect(try history.backupInfo().canDelete)
+  #expect(try await history.backupInfo().canDelete)
   await #expect(throws: RemoteSwitch.Failure.reconciliationIncomplete) {
     try await coordinator.switchBack(preflight: { _ in
       #expect(!gate.isPaused)
-      #expect((try? history.backupInfo().canDelete) == false)
+      #expect((try? await history.backupInfo().canDelete) == false)
       do { try await history.deleteBackup(); Issue.record("Deletion started during return preflight") }
       catch HistoryImporter.Failure.deletionBlocked { }
       catch { Issue.record("Unexpected deletion error: \(error)") }
@@ -1099,7 +1099,7 @@ private final class FakeSwitchLaunchd {
       return false
     }, reconcile: { _ in Issue.record("Preflight failed"); return false })
   }
-  #expect(try history.backupInfo().canDelete)
+  #expect(try await history.backupInfo().canDelete)
 }
 
 @Test private func localHistoryPreviewUsesReadOnlyCommandAndSurfacesUnreadableDatabase() async throws {

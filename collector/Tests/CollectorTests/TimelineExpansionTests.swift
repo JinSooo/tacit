@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 import Testing
 import CollectorCore
@@ -85,6 +86,53 @@ import CollectorCore
     try await settle()
     #expect(abs(document.frame.height - collapsed) < 2)
   }
+}
+
+@MainActor @Test func timelineHeaderObservesPermissionAndMeetingChangesIndependently() throws {
+  let suite = "TimelineHeader.\(UUID())"
+  let defaults = try #require(UserDefaults(suiteName: suite))
+  defer { defaults.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fictional-mac", controls: nil, preferences: defaults)
+  var current = CaptureSnapshot()
+  current.sources = ["screen", "browser"].map {
+    DataSourceStatus(id: $0, title: $0, kind: .builtin, enabled: true, permission: .granted,
+                     permissionName: $0, lastRun: nil, detail: "", ok: true, canRunNow: true)
+  }
+  store.capture = current
+  let permissions = OSAllocatedUnfairLock(initialState: false)
+  let meetings = OSAllocatedUnfairLock(initialState: false)
+  withObservationTracking {
+    _ = store.displayedPermissions
+  } onChange: { permissions.withLock { $0 = true } }
+  withObservationTracking {
+    _ = store.displayedMeetings
+  } onChange: { meetings.withLock { $0 = true } }
+  current.sent += 1
+  current.audio = ["recording"]
+  current.sources[0].lastRun = .now
+  store.capture = current
+  #expect(!permissions.withLock { $0 })
+  #expect(!meetings.withLock { $0 })
+
+  store.capture.sources[1].permission = .denied
+  #expect(permissions.withLock { $0 })
+  #expect(store.displayedPermissions.optionalSafari?.id == "browser")
+  #expect(store.displayedPermissions.required.isEmpty)
+  store.capture.sources[0].permission = .denied
+  #expect(store.displayedPermissions.required.map(\.id) == ["screen"])
+  store.capture = current
+  #expect(store.displayedPermissions.required.isEmpty)
+  #expect(store.displayedPermissions.optionalSafari == nil)
+  #expect(!meetings.withLock { $0 })
+
+  let start = Date()
+  var meta = AudioMetadata(start: start)
+  meta.meeting_apps = ["org.example.conference"]
+  meta.segments = [AudioSegment(file: "sys-0001.enc", track: .sys, start: start, end: start.addingTimeInterval(60), dbfs: -20)]
+  let meeting = try #require(MeetingProgress(meta))
+  store.capture.meetings = [meeting]
+  #expect(meetings.withLock { $0 })
+  #expect(store.displayedMeetings == [meeting])
 }
 
 @MainActor @Test func meetingProgressRefreshesAnOpenDayWhenTranscriptionFinishes() async throws {

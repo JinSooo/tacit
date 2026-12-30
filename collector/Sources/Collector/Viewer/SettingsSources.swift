@@ -2,22 +2,38 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
-/// 设置按添加方式分组。来源本身的角色不变，微信依然是对话，AI 会话和浏览器仍随应用启用。
+/// A product name should work even when the user doesn't know its category.
 private struct RecordingSources {
   var standard: [DataSourceStatus] = []
   var activity: [DataSourceStatus] = []
   var plugins: [DataSourceStatus] = []
 
-  init(_ sources: [DataSourceStatus]) {
+  let includeWeChat: Bool
+  let tools: [String]
+
+  init(_ sources: [DataSourceStatus], query: String) {
+    let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    func matches(_ terms: String) -> Bool { text.isEmpty || terms.localizedCaseInsensitiveContains(text) }
+    includeWeChat = matches("微信 WeChat Weixin") && !sources.contains { $0.id == "wechat" }
+    tools = text.isEmpty || !sources.contains { $0.id == "agent-sessions" } ? [] :
+      AgentTools.sessionSources.filter { AgentTools.session(source: $0)?.matchesSource(text) == true }
+    let activityMatch = sources.contains { $0.category == .activity && matches($0.title) }
+      || matches("屏幕和网页 截图识字 浏览器 Screen and web OCR Browser Chrome Edge Firefox Safari")
+    let aliases = ["audio": "录音 会议 语音 麦克风 Recording Meeting Audio Microphone",
+                   "agent-sessions": "AI 会话 AI sessions", "wechat": "微信 WeChat Weixin"]
     for source in sources {
+      if source.category == .activity {
+        if activityMatch { activity.append(source) }
+        continue
+      }
+      guard matches(source.title) || matches(aliases[source.id] ?? source.id) else { continue }
       if source.id == "wechat" || source.category == .extensions { plugins.append(source) }
-      else if source.category == .activity { activity.append(source) }
       else { standard.append(source) }
     }
   }
 
   var availableWeChat: DataSourceDescriptor? {
-    plugins.contains { $0.id == "wechat" } ? nil : DataSourceCatalog.descriptor("wechat")
+    includeWeChat ? DataSourceCatalog.descriptor("wechat") : nil
   }
 }
 
@@ -27,17 +43,42 @@ struct SourcesSettingsView: View {
   @Environment(\.viewerAccent) private var accent
   @Environment(ViewerStore.self) private var store
   @State private var sourceHealth: HubAPI.SourceHealthStatus.Health?
+  @State private var query = ""
 
   var body: some View {
-    let sources = RecordingSources(store.capture.sources)
+    let sources = RecordingSources(store.capture.sources, query: query)
+    let adding = sources.includeWeChat && store.controls != nil
     SettingsForm {
-      Section(L10n.text(zh: "基础记录", en: "Standard sources")) {
-        ForEach(sources.standard) { source in
-          SourceListRow(source: source, sourceHealth: sourceHealth)
+      Section {
+        SourceFinder(query: $query, label: L10n.text(zh: "查找来源或工具", en: "Find a source or tool")) {
+          // Return can open details, but never add a source or turn it on.
+          guard !adding else { return }
+          let choices = sources.tools + (sources.standard + sources.plugins).map(\.id)
+          if !sources.activity.isEmpty {
+            if choices.isEmpty { store.path.append(.settings(.screenSources)) }
+          } else if choices.count == 1, let id = choices.first { store.path.append(.source(id)) }
         }
-        if !sources.activity.isEmpty { ScreenSourcesRow(sources: sources.activity) }
       }
-      if !sources.plugins.isEmpty || store.controls != nil {
+      if !sources.standard.isEmpty {
+        Section(L10n.text(zh: "对话", en: "Conversations")) {
+          ForEach(sources.standard) { source in
+            SourceListRow(source: source, sourceHealth: sourceHealth)
+          }
+        }
+      }
+      if !sources.tools.isEmpty, let parent = store.capture.source("agent-sessions") {
+        Section(parent.title) {
+          SessionToolRows(sessions: store.capture.sessionCapture, health: sourceHealth, installed: [],
+                          recording: parent.enabled && !store.capture.isPaused, keys: sources.tools, explainScope: true,
+                          open: { store.path.append(.source($0)) }) { key, on in
+            store.perform(.setSessionEnabled(key, on))
+          }
+        }
+      }
+      if !sources.activity.isEmpty {
+        Section(L10n.text(zh: "电脑活动", en: "Computer activity")) { ScreenSourcesRow(sources: sources.activity) }
+      }
+      if !sources.plugins.isEmpty || adding {
         Section(L10n.text(zh: "数据源插件", en: "Source plugins")) {
           ForEach(sources.plugins) { source in
             SourceListRow(source: source, sourceHealth: sourceHealth)
@@ -49,16 +90,19 @@ struct SourcesSettingsView: View {
                 if store.capture.source(wechat.id) != nil { store.path.append(.source(wechat.id)) }
               }
               .accessibilityLabel(L10n.text(zh: "添加并开启微信对话", en: "Add and enable WeChat conversations"))
+              .accessibilityHint(L10n.Settings.wechatSourceNote)
             } label: {
-              SourceLabel(id: wechat.id, title: wechat.title,
-                          status: L10n.text(zh: "只记录微信窗口里打开的聊天，需要录屏权限。",
-                                            en: "Records the open chat in WeChat and needs Screen Recording access."))
+              SourceLabel(id: wechat.id, title: wechat.title, status: L10n.Settings.wechatSourceNote)
             }
           }
         }
       }
-      Section {
-        SettingsLinkRow(title: L10n.Settings.catchUp, icon: "clock-counter-clockwise") { store.path.append(.settings(.catchUp)) }
+      if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        Section {
+          SettingsLinkRow(title: L10n.Settings.catchUp, icon: "clock-counter-clockwise") { store.path.append(.settings(.catchUp)) }
+        }
+      } else if sources.standard.isEmpty && sources.tools.isEmpty && sources.activity.isEmpty && sources.plugins.isEmpty && !adding {
+        Section { Note(L10n.text(zh: "没有匹配的来源。试试应用名称。", en: "No matching sources. Try the app name.")) }
       }
     }
     .tint(accent)
@@ -118,7 +162,7 @@ extension HubAPI.SourceHealthStatus.Health {
     case "agent-sessions":
       let tools = issues.compactMap { issue -> String? in
         guard issue.kind == "quiet_source", let tool = issue.tool, let minutes = issue.foregroundMinutes else { return nil }
-        if let key = issue.source, !sessions.enabled(key) || sessions.scan?[key] == "waiting" { return nil }
+        if let key = issue.source, !sessions.enabled(key) || sessions.scan[key] == "waiting" { return nil }
         return L10n.Settings.quietSourceTool(tool, minutes: minutes, lang: lang)
       }
       return tools.isEmpty ? nil : L10n.Settings.quietSources(tools, lang: lang)
@@ -242,11 +286,13 @@ struct SourceDetailPage: View {
   var body: some View {
     let source = store.capture.source(id)
     Group {
-      if let source { SourceDetail(source: source) } else { DelayedProgress() }
+      if let tool = AgentTools.session(source: id), let parent = store.capture.source("agent-sessions") {
+        SessionSourcePage(key: id, tool: tool, parent: parent).id(store.remoteBackend?.context.binding.route)
+      } else if let source { SourceDetail(source: source) } else { DelayedProgress() }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background(Palette.paper)
-    .navigationTitle(source?.title ?? L10n.Settings.sources)
+    .navigationTitle(AgentTools.session(source: id)?.label ?? source?.title ?? L10n.Settings.sources)
     // 卸载插件后没有可看的设置，回到列表。
     .onChange(of: source == nil) { _, removed in
       if removed, store.path.last == .source(id) { store.path.removeLast() }
@@ -325,6 +371,20 @@ struct SourceDetail: View {
       if s.id == "agent-sessions" {
         SessionToolsSection(source: s, paused: store.capture.isPaused)
           .id(store.remoteBackend?.context.binding.route)
+      }
+      if s.id == "wechat" {
+        Section {
+          SettingsLinkRow(title: L10n.text(zh: "查找 Mac 微信对话", en: "Find WeChat conversations from Mac"), icon: "magnifying-glass",
+                          subtitle: L10n.text(zh: "可搜聊天名、发言人或原话", en: "Search by chat, sender or exact words")) {
+            store.showSourceRecords("mac.wechat")
+          }
+        }
+      } else if let plugin {
+        Section {
+          SettingsLinkRow(title: L10n.text(zh: "查找已保存的记录", en: "Find saved records"), icon: "magnifying-glass") {
+            store.showSourceRecords("plugin." + plugin.id.replacingOccurrences(of: "-", with: "_"))
+          }
+        }
       }
       if let plugin { ExtensionDetailSettings(plugin: plugin) }
       // 先配置、再启用；查看或修改配置不读取来源，也不申请系统权限。

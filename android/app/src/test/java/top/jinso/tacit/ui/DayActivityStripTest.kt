@@ -24,6 +24,67 @@ class DayActivityStripTest {
     private fun fixture(name: String) = JSONObject(File("../../schema/fixtures/$name.json").readText())
     private val items = fixture("timeline-reading").getJSONArray("items").objects().items().associateBy { it.id }
 
+    @Test fun aSingleConversationDoesNotNeedSubMinuteRulerMarks() {
+        val ticks = dayTicks(at("18:31"), at("18:42"), zone)
+        assertEquals(listOf(at("18:35"), at("18:40")), ticks.filter { it.labelled }.map { it.at })
+        assertEquals((32..41).map { at("18:$it") }, ticks.map { it.at })
+        val offset = dayTicks(at("18:31:20"), at("18:47:43"), zone)
+        assertEquals((32..47).map { at("18:$it") }, offset.map { it.at })
+        assertTrue(dayTicks(at("18:31"), at("18:33"), zone).any { it.at == at("18:31:30") })
+    }
+
+    @Test fun coverageKeepsWholeGapsAndAddsOnlyTheCoveredFractionsOfAPixel() {
+        val start = at("10:00")
+        fun clip(from: Long, to: Long) = TimelineDayRange(start.plusSeconds(from), start.plusSeconds(to))
+        val spans = listOf(clip(0, 12), clip(17, 19), clip(32, 40))
+        val coverage = dayCoverage(spans, start, start.plusSeconds(40), 4)
+        assertEquals(listOf(1f, .4f, 0f, .8f), coverage.toList())
+    }
+
+    @Test fun subpixelClipsConserveTheirDurationAtEveryDensity() {
+        val start = at("00:00")
+        val spans = List(1000) { i ->
+            val time = start.plusSeconds(85L * i)
+            TimelineDayRange(time, time.plusSeconds(15))
+        }
+        val end = spans.last().end
+        for (width in listOf(280, 700, 1050)) {
+            val coverage = dayCoverage(spans, start, end, width)
+            assertTrue(coverage.all { it in 0f..1f })
+            assertEquals(15_000.0 / Duration.between(start, end).seconds, coverage.average(), .000001)
+        }
+    }
+
+    @Test fun theScaleUsesWholeLocalHoursEvenWhenTheFirstRecordingStartsOffTheHour() {
+        val ticks = dayTicks(at("08:16:20"), at("18:42:00"), zone)
+        assertTrue(ticks.isNotEmpty() && ticks.size <= 144)
+        assertTrue(ticks.all { it.at > at("08:16:20") && it.at < at("18:42") })
+        assertEquals(listOf(at("09:00"), at("12:00"), at("15:00"), at("18:00")),
+            ticks.filter { it.labelled }.map { it.at })
+        assertTrue(ticks.filter { it.major }.all { it.at.atZone(zone).minute == 0 })
+    }
+
+    @Test fun shortClipsUseWholeSecondsWithoutAnExtraTickAtEitherEndpoint() {
+        val ticks = dayTicks(at("15:29:54.350"), at("15:30:04"), zone)
+        assertEquals((55..63).map { at("15:29:00").plusSeconds(it.toLong()) }, ticks.map { it.at })
+        assertTrue(ticks.single { it.at == at("15:30:00") }.labelled)
+        assertTrue(dayTicks(at("15:30:00.10"), at("15:30:00.95"), zone).isEmpty())
+    }
+
+    @Test fun springAndAutumnClockChangesKeepEvenSpacingInElapsedTime() {
+        val eastern = ZoneId.of("America/New_York")
+        for ((date, hours) in listOf(LocalDate.of(2026, 3, 8) to 23, LocalDate.of(2026, 11, 1) to 25)) {
+            val bounds = date.timelineRange(eastern)
+            val times = dayTicks(bounds.start, bounds.end, eastern).map { it.at }
+            val steps = (listOf(bounds.start) + times).zipWithNext { a, b -> Duration.between(a, b) }
+            assertEquals(hours.toLong(), Duration.between(bounds.start, bounds.end).toHours())
+            assertTrue(times.size in 1..144)
+            assertEquals(1, steps.distinct().size)
+            assertTrue(steps.first() > Duration.ZERO)
+            assertTrue(times.last() < bounds.end && times.last() + steps.first() >= bounds.end)
+        }
+    }
+
     @Test fun sharedPresenceKeepsTheGapAndIgnoresReversedIntervals() {
         val raw = fixture("timeline-presence").put("id", "sample").put("title", "样张")
         for (field in listOf("t_start", "t_end")) raw.put(field, at(raw.getString(field)).toString())

@@ -166,6 +166,15 @@ impl SherpaVad {
     /// Same parameters as the Mac collector: 16 kHz, Silero threshold 0.5, min silence 0.5 s,
     /// min speech 0.25 s, window 512, max speech 20 s, one CPU thread, 30 s buffer.
     pub fn new(api: Arc<SherpaApi>, model: &Path) -> Result<Self, String> {
+        Self::with_minimum(api, model, MIN_SPEECH_DURATION)
+    }
+
+    /// Finished watch memos follow the phone's half-second rule.
+    pub(crate) fn for_watch(api: Arc<SherpaApi>, model: &Path) -> Result<Self, String> {
+        Self::with_minimum(api, model, 0.5)
+    }
+
+    fn with_minimum(api: Arc<SherpaApi>, model: &Path, minimum: f32) -> Result<Self, String> {
         let model = CString::new(model.to_string_lossy().as_bytes()).map_err(|_| "model path".to_string())?;
         let provider = CString::new("cpu").unwrap();
         let ten = TenConfig {
@@ -181,7 +190,7 @@ impl SherpaVad {
                 model: model.as_ptr(),
                 threshold: 0.5,
                 min_silence_duration: 0.5,
-                min_speech_duration: MIN_SPEECH_DURATION,
+                min_speech_duration: minimum,
                 window_size: WINDOW as i32,
                 max_speech_duration: 20.0,
             },

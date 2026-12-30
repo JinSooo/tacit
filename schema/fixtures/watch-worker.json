@@ -1,0 +1,583 @@
+{
+  "description": "Watch worker v1. Speech intervals are raw VAD bounds (exclusive end). Owner and voices use the first coordinates of a 512-dimensional synthetic vector, padded with zeros. Line bounds include playback padding. PCM defaults to 1, or 0 for silence. Levels replace [start,end) with a signed sample. Noise multiplies levels by deterministic nonzero pseudo-random values. The stub transcriber returns text for each call.",
+  "cases": [
+    {
+      "name": "automatic admission covers the lead, long gaps and tail in bounded windows",
+      "frames": 1050000, "manual": false, "owner": [1, 0],
+      "speech": [[32000, 192000, 1, 0], [548000, 708000, 1, 0]],
+      "matched": 320000, "state": "ready",
+      "lines": [[0, 20000, "对方"], [20000, 192000, "我"], [192000, 512000, "对方"],
+                [512000, 536000, "对方"], [536000, 708000, "我"], [708000, 1028000, "对方"],
+                [1028000, 1050000, "对方"]]
+    },
+    {
+      "name": "the same nonzero gaps never authorize ASR one speech frame below the threshold",
+      "frames": 1050000, "manual": false, "owner": [1, 0],
+      "speech": [[32000, 192000, 1, 0], [548000, 707999, 1, 0]],
+      "matched": 319999, "state": "needs_consent", "lines": []
+    },
+    {
+      "name": "quantization residue immediately after a voice stays inside its playback",
+      "frames": 16370, "manual": true, "owner": null, "speech": [[0, 16000, 0, 1]],
+      "levels": [[15900, 16000, 4], [16000, 16003, 0], [16018, 16370, 0]],
+      "matched": 0, "state": "ready", "lines": [[0, 16370, "对方"]]
+    },
+    {
+      "name": "a separate final sound does not attach to the preceding voice",
+      "frames": 16370, "manual": true, "owner": null, "speech": [[0, 16000, 0, 1]],
+      "levels": [[15900, 16000, 4], [16000, 16369, 0]],
+      "matched": 0, "state": "ready", "lines": [[0, 16000, "对方"], [16000, 16370, "对方"]]
+    },
+    {
+      "name": "210 ms of silence straddling the cut separates replies even off the 20 ms grid",
+      "frames": 328320, "manual": true, "owner": null, "speech": [], "silence": true,
+      "levels": [[315280, 318480, 48], [321840, 325040, 64]],
+      "matched": 0, "state": "ready", "lines": [[0, 320000, "对方"], [320000, 328320, "对方"]]
+    },
+    {
+      "name": "two independent replies also stay apart when the last window is full",
+      "frames": 340000, "manual": true, "owner": null, "speech": [], "silence": true,
+      "levels": [[315217, 318417, 48], [321617, 324817, 64]],
+      "matched": 0, "state": "ready", "lines": [[0, 320000, "对方"], [320000, 340000, "对方"]]
+    },
+    {
+      "name": "playback padding at 200 ms of silence never borrows neighboring samples",
+      "frames": 328320, "manual": true, "owner": null, "speech": [], "silence": true,
+      "levels": [[312100, 313680, 40], [316880, 323280, 48], [326480, 328001, 64]],
+      "matched": 0, "state": "ready",
+      "lines": [[0, 313680, "对方"], [313680, 326480, "对方"], [326480, 328320, "对方"]]
+    },
+    {
+      "name": "a quiet room between two sounds must not close a 210 ms pause",
+      "frames": 328320, "manual": true, "owner": null, "speech": [],
+      "levels": [[315280, 318480, 48], [321840, 325040, 64]],
+      "matched": 0, "state": "ready", "lines": [[0, 320000, "对方"], [320000, 328320, "对方"]]
+    },
+    {
+      "name": "an uncertain low syllable in a quiet room stays with the word",
+      "frames": 328320, "manual": true, "owner": null, "speech": [],
+      "levels": [[4000, 4120, 16], [315280, 318480, 3], [321840, 325040, 64]],
+      "matched": 0, "state": "ready", "lines": [[0, 312000, "对方"], [312000, 328320, "对方"]]
+    },
+    {
+      "name": "a pause in stable background sound limits playback padding",
+      "frames": 328320, "manual": true, "owner": null, "speech": [],
+      "levels": [[312100, 313680, 40], [316880, 323280, 48], [326480, 328001, 64]],
+      "matched": 0, "state": "ready",
+      "lines": [[0, 313680, "对方"], [313680, 326480, "对方"], [326480, 328320, "对方"]]
+    },
+    {
+      "name": "a short answer crossing the 20-second boundary is decoded once with both halves",
+      "frames": 340000, "manual": true, "owner": null, "speech": [], "silence": true,
+      "levels": [[316800, 323200, 48]],
+      "matched": 0, "state": "ready", "lines": [[313600, 326400, "对方"]]
+    },
+    {
+      "name": "stopping immediately after a reply keeps its last syllable and partial final frame",
+      "frames": 323253, "manual": true, "owner": null, "speech": [], "silence": true,
+      "levels": [[316800, 323200, 48]],
+      "matched": 0, "state": "ready", "lines": [[313600, 323253, "对方"]]
+    },
+    {
+      "name": "a recording ending one sample into the next window never strands that sample",
+      "frames": 320001, "manual": true, "owner": null, "speech": [], "silence": true,
+      "levels": [[316800, 320001, 48]],
+      "matched": 0, "state": "ready", "lines": [[313600, 320001, "对方"]]
+    },
+    {
+      "name": "an isolated click on either side of a short final cut never groups the two sounds",
+      "frames": 328793, "manual": true, "owner": null, "speech": [], "silence": true,
+      "levels": [[315200, 315208, 35], [324480, 324488, 41]],
+      "matched": 0, "state": "ready", "lines": [[0, 320000, "对方"], [320000, 328793, "对方"]]
+    },
+    {
+      "name": "a short final crossing preserves separate audio outside its playback",
+      "frames": 335999, "manual": true, "owner": null, "speech": [], "silence": true,
+      "levels": [[320, 400, 56], [316800, 323200, 48], [333440, 333454, 9]],
+      "matched": 0, "state": "ready",
+      "lines": [[0, 313600, "对方"], [313600, 326400, "对方"], [326400, 335999, "对方"]]
+    },
+    {
+      "name": "an isolated crossing never suppresses earlier or later isolated sounds",
+      "frames": 341000, "manual": true, "owner": null, "speech": [], "silence": true,
+      "levels": [[40000, 40200, 5], [316800, 323200, 48], [339500, 340000, 4]],
+      "matched": 0, "state": "ready",
+      "lines": [[0, 313600, "对方"], [313600, 326400, "对方"], [326400, 341000, "对方"]]
+    },
+    {
+      "name": "skip digital silence but keep the only nonzero frame at the very end",
+      "frames": 376000, "manual": false, "owner": [1, 0],
+      "speech": [[0, 160000, 1, 0], [192000, 352000, 1, 0]],
+      "levels": [[160000, 192000, 0], [352000, 375999, 0]],
+      "matched": 320000, "state": "ready",
+      "lines": [[0, 160000, "我"], [180000, 352000, "我"], [352000, 376000, "对方"]]
+    },
+    {
+      "name": "a continuous fading release before silence stays with its sentence without changing the next start",
+      "frames": 361000, "manual": false, "owner": [1, 0],
+      "speech": [[0, 160000, 1, 0], [177000, 337000, 1, 0]],
+      "levels": [[159744, 160000, 4], [160000, 160256, 2], [162000, 165000, 0],
+                 [336744, 337000, 4], [337000, 337256, 2], [340200, 361000, 0]],
+      "matched": 320000, "state": "ready", "lines": [[0, 162000, "我"], [165000, 340200, "我"]]
+    },
+    {
+      "name": "a separate faint sound after a fading release keeps its own unconfirmed line",
+      "frames": 346000, "manual": false, "owner": [1, 0],
+      "speech": [[0, 320000, 1, 0]],
+      "levels": [[319744, 320000, 4], [320000, 320256, 2], [321920, 336000, 0]],
+      "matched": 320000, "state": "ready", "lines": [[0, 321920, "我"], [321920, 346000, "对方"]]
+    },
+    {
+      "name": "a separated faint word in a short final pause is not the previous speaker's release",
+      "frames": 332000, "manual": false, "owner": [1, 0],
+      "speech": [[0, 320000, 1, 0]], "levels": [[320000, 323200, 0]],
+      "matched": 320000, "state": "ready", "lines": [[0, 320000, "我"], [320000, 332000, "对方"]]
+    },
+    {
+      "name": "a brief pause inside new speech is insufficient evidence for attaching a release",
+      "frames": 346000, "manual": false, "owner": [1, 0],
+      "speech": [[0, 320000, 1, 0]],
+      "levels": [[319744, 320000, 4], [320000, 320256, 2], [321920, 322559, 0]],
+      "matched": 320000, "state": "ready", "lines": [[0, 320000, "我"], [320000, 346000, "对方"]]
+    },
+    {
+      "name": "a new rising sound and an overlong tail are not assigned to the previous speaker",
+      "frames": 376000, "manual": false, "owner": [1, 0],
+      "speech": [[0, 160000, 1, 0], [192000, 352000, 1, 0]],
+      "levels": [[161000, 162000, 2], [162000, 180000, 0],
+                 [351744, 352000, 4], [352000, 352256, 2], [355201, 376000, 0]],
+      "matched": 320000, "state": "ready",
+      "lines": [[0, 160000, "我"], [160000, 180000, "对方"], [180000, 352000, "我"], [352000, 376000, "对方"]]
+    },
+    {
+      "name": "near-white noise is ignored only outside detected speech, even after automatic admission",
+      "frames": 360000, "manual": false, "owner": [1, 0], "noise": true,
+      "speech": [[0, 320000, 1, 0]],
+      "matched": 320000, "state": "ready", "lines": [[0, 320000, "我"]]
+    },
+    {
+      "name": "the unconfirmed label on a detected voice never invokes the gap noise check",
+      "frames": 8000, "manual": true, "owner": null, "noise": true,
+      "speech": [[0, 8000, 1, 0]],
+      "matched": 0, "state": "ready", "lines": [[0, 8000, "对方"]]
+    },
+    {
+      "name": "steady random samples alone do not yield manual text",
+      "frames": 16001, "manual": true, "owner": null, "noise": true, "speech": [],
+      "matched": 0, "state": "empty", "lines": []
+    },
+    {
+      "name": "stationary high-pass hiss in an unclassified gap cannot publish a reply",
+      "frames": 32017, "manual": true, "owner": null, "noise": true, "pattern": "highpass", "speech": [],
+      "matched": 0, "state": "empty", "lines": []
+    },
+    {
+      "name": "a low voiced island within high-pass hiss keeps every original sample eligible",
+      "frames": 32017, "manual": true, "owner": null, "noise": true, "pattern": "highpass", "speech": [],
+      "island": [10400, 13600, 200, 80],
+      "matched": 0, "state": "ready", "lines": [[0, 32017, "对方"]]
+    },
+    {
+      "name": "a continuous single electronic tone alone cannot create words",
+      "frames": 32011, "manual": true, "owner": null, "silence": true, "tone": 615, "speech": [],
+      "matched": 0, "state": "empty", "lines": []
+    },
+    {
+      "name": "even a faint second pitch at the end of a tone preserves the gap",
+      "frames": 32011, "manual": true, "owner": null, "silence": true, "tone": 615, "speech": [],
+      "island": [29316, 32011, 220, 48],
+      "matched": 0, "state": "ready", "lines": [[0, 32011, "对方"]]
+    },
+    {
+      "name": "short pitched material cannot establish a stationary tone",
+      "frames": 7999, "manual": true, "owner": null, "silence": true, "tone": 615, "speech": [],
+      "matched": 0, "state": "ready", "lines": [[0, 7999, "对方"]]
+    },
+    {
+      "name": "a single detected syllable takes priority over an apparently exact tone",
+      "frames": 32011, "manual": true, "owner": null, "silence": true, "tone": 615,
+      "speech": [[8128, 10800, 0, 1]],
+      "matched": 0, "state": "ready", "lines": [[0, 32011, "对方"]]
+    },
+    {
+      "name": "a persistent 50 Hz hum over a steady floor has no words",
+      "frames": 16000, "manual": true, "owner": null, "noise": true, "tone": 50, "speech": [],
+      "matched": 0, "state": "empty", "lines": []
+    },
+    {
+      "name": "60 Hz hum also covers a partial last period",
+      "frames": 16417, "manual": true, "owner": null, "noise": true, "tone": 60, "speech": [],
+      "matched": 0, "state": "empty", "lines": []
+    },
+    {
+      "name": "a brief change under a steady hum keeps the entire gap",
+      "frames": 16417, "manual": true, "owner": null, "noise": true, "tone": 60, "speech": [],
+      "levels": [[16001, 16417, 2]],
+      "matched": 0, "state": "ready", "lines": [[0, 16417, "对方"]]
+    },
+    {
+      "name": "a different sustained pitch cannot be dismissed as mains hum",
+      "frames": 16000, "manual": true, "owner": null, "noise": true, "tone": 100, "speech": [],
+      "matched": 0, "state": "ready", "lines": [[0, 16000, "对方"]]
+    },
+    {
+      "name": "brief clips stay eligible even under mains hum",
+      "frames": 7999, "manual": true, "owner": null, "noise": true, "tone": 50, "speech": [],
+      "matched": 0, "state": "ready", "lines": [[0, 7999, "对方"]]
+    },
+    {
+      "name": "detected speech takes priority over a stable electrical tone",
+      "frames": 16000, "manual": true, "owner": null, "noise": true, "tone": 50, "speech": [[0, 16000, 1, 0]],
+      "matched": 0, "state": "ready", "lines": [[0, 16000, "对方"]]
+    },
+    {
+      "name": "a subsecond detection too short for embedding still protects the gap",
+      "frames": 8000, "manual": true, "owner": null, "noise": true, "tone": 50, "speech": [[0, 7999, 1, 0]],
+      "matched": 0, "state": "ready", "lines": [[0, 8000, "对方"]]
+    },
+    {
+      "name": "a short detection after admission protects only its overlapping window",
+      "frames": 648000, "manual": false, "owner": [1, 0], "noise": true, "tone": 50,
+      "speech": [[0, 320000, 1, 0], [640000, 647999, 1, 0]],
+      "matched": 320000, "state": "ready", "lines": [[0, 320000, "我"], [640000, 648000, "对方"]]
+    },
+    {
+      "name": "a short detection cannot make up missing owner time",
+      "frames": 320000, "manual": false, "owner": [1, 0], "noise": true, "tone": 50,
+      "speech": [[0, 312001, 1, 0], [312001, 320000, 1, 0]],
+      "matched": 312001, "state": "needs_consent", "lines": []
+    },
+    {
+      "name": "a small residual change in the very last window protects a half-second clip",
+      "frames": 8000, "manual": true, "owner": null, "noise": true, "tone": 50, "speech": [],
+      "levels": [[7952, 8000, 2]],
+      "matched": 0, "state": "ready", "lines": [[0, 8000, "对方"]]
+    },
+    {
+      "name": "short unclassified material survives before padding to a model window",
+      "frames": 3071, "manual": true, "owner": null, "noise": true, "speech": [],
+      "matched": 0, "state": "ready", "lines": [[0, 3071, "对方"]]
+    },
+    {
+      "name": "six complete quiet random windows suffice before padding to a model window",
+      "frames": 3072, "manual": true, "owner": null, "noise": true, "speech": [],
+      "matched": 0, "state": "empty", "lines": []
+    },
+    {
+      "name": "changing energy in the final window keeps even decorrelated low samples",
+      "frames": 3072, "manual": true, "owner": null, "noise": true, "speech": [],
+      "levels": [[2560, 3072, 2]],
+      "matched": 0, "state": "ready", "lines": [[0, 3072, "对方"]]
+    },
+    {
+      "name": "exactly half a second joins its own cluster",
+      "frames": 336000, "manual": false, "owner": [1, 0],
+      "speech": [[0, 312000, 1, 0], [328000, 336000, 1, 0]],
+      "matched": 320000, "state": "ready", "lines": [[0, 312000, "我"], [312000, 336000, "我"]]
+    },
+    {
+      "name": "two six-second-or-longer clusters sharing a display label still match independently",
+      "frames": 336000, "manual": false, "owner": [1, 0], "threshold": 0.7,
+      "speech": [[0, 224000, 1, 0], [240000, 336000, 0.55, 0.83516]],
+      "matched": 224000, "state": "needs_consent", "lines": []
+    },
+    {
+      "name": "manual unmarked material is recognized in bounded pieces",
+      "frames": 350000, "manual": true, "owner": null, "speech": [],
+      "matched": 0, "state": "ready", "lines": [[0, 320000, "对方"], [320000, 350000, "对方"]]
+    },
+    {
+      "name": "no owner does not run ASR",
+      "frames": 352000, "manual": false, "owner": null,
+      "speech": [[0, 352000, 1, 0]],
+      "matched": 0, "state": "needs_consent", "lines": []
+    },
+    {
+      "name": "one frame below twenty seconds even with padding",
+      "frames": 335999, "manual": false, "owner": [1, 0],
+      "speech": [[12000, 331999, 1, 0]],
+      "matched": 319999, "state": "needs_consent", "lines": []
+    },
+    {
+      "name": "twenty seconds includes first sound and short release",
+      "frames": 336000, "manual": false, "owner": [1, 0],
+      "speech": [[12000, 332000, 1, 0]],
+      "matched": 320000, "state": "ready", "lines": [[0, 336000, "我"]]
+    },
+    {
+      "name": "short voice attached for display cannot add to admission",
+      "frames": 356000, "manual": false, "owner": [1, 0],
+      "speech": [[0, 288000, 1, 0], [296000, 356000, 0.55, 0.83516]],
+      "matched": 288000, "state": "needs_consent", "lines": []
+    },
+    {
+      "name": "six seconds of an independent match qualifies",
+      "frames": 336000, "manual": false, "owner": [1, 0],
+      "speech": [[0, 224000, 1, 0], [240000, 336000, 0.55, 0.83516]],
+      "matched": 320000, "state": "ready", "lines": [[0, 224000, "我"], [224000, 336000, "我"]]
+    },
+    {
+      "name": "only independent matches count even when voices share a label",
+      "frames": 428000, "manual": false, "owner": [1, 0],
+      "speech": [[16000, 336000, 1, 0], [360000, 428000, 0.41, 0.912]],
+      "matched": 320000, "state": "ready", "lines": [[0, 336000, "我"], [336000, 348000, "对方"], [348000, 428000, "我"]]
+    },
+    {
+      "name": "manual tiny memo survives missing detection",
+      "frames": 3200, "manual": true, "owner": null, "speech": [],
+      "matched": 0, "state": "ready", "lines": [[0, 3200, "对方"]]
+    },
+    {
+      "name": "manual preserves gaps and numbers only established speakers",
+      "frames": 246000, "manual": true, "owner": null,
+      "speech": [[0, 96000, 1, 0], [132000, 228000, 0, 1]],
+      "matched": 0, "state": "ready",
+      "lines": [[0, 96000, "对方 1"], [96000, 120000, "对方"], [120000, 228000, "对方 2"], [228000, 246000, "对方"]]
+    },
+    {
+      "name": "manual short speech is not a confirmed voice",
+      "frames": 95999, "manual": true, "owner": [1, 0], "speech": [[0, 95999, 1, 0]],
+      "matched": 0, "state": "ready", "lines": [[0, 95999, "对方"]]
+    },
+    {
+      "name": "under half a second never contributes even when similar",
+      "frames": 327999, "manual": false, "owner": [1, 0],
+      "speech": [[0, 312001, 1, 0], [320000, 327999, 1, 0]],
+      "matched": 312001, "state": "needs_consent", "lines": []
+    },
+    {
+      "name": "continuous low-pass background cannot publish a reply",
+      "frames": 48512, "manual": true, "owner": null, "speech": [], "noise": true, "pattern": "colored",
+      "matched": 0, "state": "empty", "lines": []
+    },
+    {
+      "name": "a short change inside low-pass background still gets decoded",
+      "frames": 48512, "manual": true, "owner": null, "speech": [], "noise": true, "pattern": "colored",
+      "levels": [[21000, 23000, 3]],
+      "matched": 0, "state": "ready", "lines": [[0, 48512, "对方"]]
+    },
+    {
+      "name": "a 200 ms voiced island under filtered noise protects the gap",
+      "frames": 48512, "manual": true, "owner": null, "speech": [], "noise": true, "pattern": "colored",
+      "island": [16000, 19200, 200, 120],
+      "matched": 0, "state": "ready", "lines": [[0, 48512, "对方"]]
+    },
+    {
+      "name": "two uneven bursts do not make a periodic fan",
+      "frames": 32011, "manual": true, "owner": null, "speech": [], "noise": true,
+      "levels": [[2200, 4000, 2], [24800, 28000, 2]],
+      "matched": 0, "state": "ready", "lines": [[0, 32011, "对方"]]
+    },
+    {
+      "name": "padding a white hiss with digital silence cannot create a short answer",
+      "frames": 32000, "manual": true, "owner": null, "speech": [], "noise": true,
+      "levels": [[0, 9600, 0], [14400, 32000, 0]],
+      "matched": 0, "state": "empty", "lines": []
+    },
+    {
+      "name": "a regular pulse in otherwise uncorrelated background is not speech",
+      "frames": 32011, "manual": true, "owner": null, "speech": [], "noise": true, "pattern": "pulse",
+      "matched": 0, "state": "empty", "lines": []
+    },
+    {
+      "name": "an isolated burst is not a repeating pulse",
+      "frames": 32011, "manual": true, "owner": null, "speech": [], "noise": true, "levels": [[16000, 18000, 2]],
+      "matched": 0, "state": "ready", "lines": [[0, 32011, "对方"]]
+    },
+    {
+      "name": "a short detection protects an entire gap even under pulsing noise",
+      "frames": 32011, "manual": true, "owner": null, "speech": [[8533, 10240, 0, 1]], "noise": true, "pattern": "pulse",
+      "matched": 0, "state": "ready", "lines": [[0, 32011, "对方"]]
+    },
+    {
+      "name": "mute manual memo has no transcript",
+      "frames": 3000, "manual": true, "owner": null, "speech": [], "silence": true,
+      "matched": 0, "state": "empty", "lines": []
+    }
+  ],
+  "timing": [
+    { "text": "Yeah.", "lastMS": [120, 300], "show": false },
+    { "text": "我。", "lastMS": [480, 1080], "show": false },
+    { "text": "行。", "modulated": true, "lastMS": [240], "show": true },
+    { "text": "OK.", "modulated": true, "lastMS": [240], "show": true },
+    { "text": "I.", "lastMS": [240, 1140], "show": true },
+    { "text": "嗯。", "lastMS": [540], "show": true },
+    { "text": "好。", "lastMS": [null], "show": true },
+    { "text": "行。", "lastMS": [120, null], "show": true },
+    { "text": "OK.", "lastMS": [-60], "show": true },
+    { "text": "No.", "lastMS": [], "show": true },
+    { "text": "不要。", "lastMS": [], "show": true },
+    { "text": "十五。", "lastMS": [], "show": true },
+    { "text": "5.", "lastMS": [], "show": true },
+    { "text": "好。", "detected": true, "lastMS": [], "show": true },
+    { "text": "The.", "seconds": 20, "punctuationAt": [0, 1], "rawMS": 180, "lastMS": [null, null], "show": false },
+    { "text": "我。", "seconds": 3, "punctuationAt": [0, 1], "rawMS": 240, "lastMS": [null, null], "show": false },
+    { "text": "我。", "seconds": 3, "punctuationAt": [0], "rawMS": 300, "lastMS": [null], "show": true },
+    { "text": "I.", "seconds": 3, "punctuationAt": [0], "rawMS": null, "lastMS": [null], "show": true },
+    { "text": "好。", "seconds": 3, "rawWord": "The.", "punctuationAt": [0], "rawMS": 120, "lastMS": [null], "show": true },
+    { "text": "I.", "seconds": 3, "punctuationAt": [0], "rawMS": 120, "lastMS": [null, null], "show": true },
+    { "text": "I.", "seconds": 3, "punctuationAt": [0], "rawMS": 120, "lastMS": [null, 120], "show": true },
+    { "text": "I.", "seconds": 3, "punctuationAt": [1], "lastMS": [120, null], "show": true },
+    { "text": "I.", "seconds": 3, "lastMS": [null], "show": true },
+    { "text": "我。", "seconds": 3, "modulated": true, "punctuationAt": [0], "rawMS": 120, "lastMS": [null], "show": true },
+    { "text": "好。", "seconds": 3, "onsetClick": 7000, "punctuationAt": [0], "rawMS": 180, "lastMS": [null], "show": true },
+    { "text": "嗯。", "seconds": 3, "onsetClick": 7000, "lastMS": [120], "show": true },
+    { "text": "Yes.", "punctuationAt": [0], "lastMS": [null], "show": true },
+    { "text": "嗯。", "seconds": 1, "rawMS": 180, "punctuationAt": [0, 1], "lastMS": [null, null], "show": false },
+    { "text": "嗯。", "softOnset": true, "rawMS": 120, "punctuationAt": [0, 1], "lastMS": [null, null, 420], "show": true },
+    { "text": "嗯。", "softOnset": true, "rawMS": 120, "punctuationAt": [0, 1], "lastMS": [null, null, 480], "show": true },
+    { "text": "嗯。", "softOnset": true, "rawMS": 120, "punctuationAt": [0, 1], "lastMS": [null, null, 120], "show": false },
+    { "text": "嗯。", "softOnset": true, "rawMS": 120, "punctuationAt": [0, 1], "lastMS": [null, null, 540], "show": false },
+    { "text": "嗯。", "softOnset": true, "rawMS": 120, "punctuationAt": [0, 1], "probeWords": ["", "", "我。"], "lastMS": [null, null, 420], "show": false },
+    { "text": "嗯。", "softOnset": true, "rawMS": 120, "punctuationAt": [0, 1, 2], "lastMS": [null, null, null], "show": false },
+    { "text": "嗯。", "softOnset": true, "rawMS": 120, "punctuationAt": [0, 1], "lastMS": [null, null, null], "show": true },
+    { "text": "好。", "seconds": 1, "rawMS": 180, "punctuationAt": [0], "lastMS": [null, null], "show": true },
+    { "text": "I.", "seconds": 1, "rawMS": 120, "punctuationAt": [0], "probeWords": ["", "The."], "lastMS": [null, 240], "show": false },
+    { "text": "I.", "seconds": 1, "rawMS": 120, "punctuationAt": [0], "probeWords": ["", "I!"], "lastMS": [null, 240], "show": true },
+    { "text": "The.", "seconds": 1, "rawMS": 120, "punctuationAt": [1], "probeWords": ["I.", ""], "lastMS": [180, null], "show": false },
+    { "text": "Oh.", "seconds": 2, "syllableAt": 12288, "rawMS": 1020, "lastMS": [], "show": true },
+    { "text": "Oh.", "seconds": 2, "toneBursts": [[3264, 4800, 8], [18624, 20160, 64]], "rawMS": 1020, "lastMS": [180, 240], "show": false },
+    { "text": "Oh.", "seconds": 2, "toneBursts": [[3264, 4800, 8], [15552, 17088, 64]], "rawMS": 1020, "lastMS": [], "show": true },
+    { "text": "Oh.", "seconds": 2, "burstAt": 12288, "rawMS": 1020, "lastMS": [180, 240], "show": false },
+    { "text": "Oh.", "seconds": 2, "burstAt": 12288, "rawMS": 1020, "lastMS": [1740], "show": true },
+    { "text": "Oh.", "seconds": 2, "syllableAt": 12288, "rawMS": 540, "lastMS": [180, 240], "show": false },
+    { "text": "Yeah.", "seconds": 2, "onsetClick": 16100, "rawMS": 1020, "lastMS": [180], "show": true },
+    { "text": "Yeah.", "rattle": true, "rawMS": 300, "probeWords": ["The.", "I."], "lastMS": [240, 180], "show": false },
+    { "text": "我。", "rattle": true, "rawMS": 180, "probeWords": ["I.", "i!"], "lastMS": [240, 240], "show": false },
+    { "text": "I.", "rattle": true, "rawMS": 240, "probeWords": ["我。", "我！"], "lastMS": [300, 300], "show": false },
+    { "text": "嗯。", "rattle": true, "rawMS": 180, "probeWords": ["I.", "I."], "lastMS": [240, 300], "show": true },
+    { "text": "嗯。", "rattle": true, "rawMS": 300, "probeWords": ["I.", "I."], "lastMS": [240, 240], "show": true },
+    { "text": "我。", "rattle": true, "rawMS": 180, "probeWords": ["我！"], "lastMS": [240], "show": true },
+    { "text": "我。", "rattle": true, "rawMS": 180, "probeWords": ["I.", "I."], "lastMS": [240, null], "show": true },
+    { "text": "Yeah.", "rattle": true, "rawMS": 60, "probeWords": ["I.", "I."], "lastMS": [240, 240], "show": true },
+    { "text": "Yeah.", "rattle": true, "rawMS": 300, "probeWords": ["The.", "The!"], "lastMS": [240, 180], "show": true },
+    { "text": "Yeah.", "rattle": true, "rawMS": 300, "probeWords": ["The.", "Yeah."], "lastMS": [240, 180], "show": true },
+    { "text": "Yeah.", "rattle": true, "rawMS": 300, "probeWords": ["The.", "I."], "lastMS": [240, 1380], "show": true },
+    { "text": "Yeah.", "rattle": true, "rawMS": 300, "probeWords": ["The.", ""], "lastMS": [240, null], "show": true },
+    { "text": "Stop.", "rattle": true, "rawMS": 180, "probeWords": ["The."], "lastMS": [240], "show": true },
+    { "text": "好。", "rattle": true, "rawMS": 180, "punctuationAt": [0], "lastMS": [null], "show": true }
+  ],
+  "shortAnswers": [
+    { "name": "two words cannot confirm the time of a single word",
+      "offset": 12000, "voiced": 12800, "rawMS": 1020, "movedMS": 1320, "movedWord": "A way.",
+      "replies": ["Away.", "转身。", "转身！"], "expected": "转身。" },
+    { "name": "a separator inside a word invalidates the moved reading",
+      "offset": 12000, "voiced": 12800, "rawMS": 1020, "movedMS": 1320, "movedWord": "A-way.",
+      "replies": ["Away.", "转身。", "转身！"], "expected": "转身。" },
+    { "name": "ignore leading and trailing whitespace and case for one complete word",
+      "offset": 12000, "voiced": 12800, "rawMS": 1020, "movedMS": 1320, "movedWord": " YEAH! ",
+      "replies": [" Yeah. ", "转身。", "转身！"], "expected": "Yeah." },
+    { "name": "a full answer follows its late syllable when moved even if tight crops change scripts",
+      "offset": 12000, "voiced": 12800, "rawMS": 1020, "movedMS": 1320,
+      "replies": ["Yeah.", "转身。", "转身！"], "expected": "Yeah." },
+    { "name": "allow one 60 ms token step of alignment error",
+      "offset": 12000, "voiced": 12800, "rawMS": 1020, "movedMS": 1380,
+      "replies": ["Well.", "原来。", "原来！"], "expected": "Well." },
+    { "name": "do not protect a word that stays at the same time after the input moves",
+      "offset": 12000, "voiced": 12800, "rawMS": 1020, "movedMS": 1020,
+      "replies": ["Yeah.", "转身。", "转身！"], "expected": "转身。" },
+    { "name": "a different word at the expected time is not confirmation",
+      "offset": 12000, "voiced": 12800, "rawMS": 1020, "movedMS": 1320, "movedWord": "Well.",
+      "replies": ["Yeah.", "转身。", "转身！"], "expected": "转身。" },
+    { "name": "if the extra timestamp is unavailable keep the two consistent readings",
+      "offset": 12000, "voiced": 12800, "rawMS": 1020, "replies": ["Yeah.", "转身。", "转身！"], "expected": "转身。" },
+    { "name": "a word timed in the leading silence cannot claim a later syllable",
+      "offset": 12000, "voiced": 12800, "rawMS": 240, "replies": ["Yeah.", "转身。", "转身！"], "expected": "转身。" },
+    { "name": "a timestamp outside the recording cannot veto a recovery",
+      "offset": 12000, "voiced": 12800, "rawMS": 2400, "replies": ["Well.", "原来。", "原来！"], "expected": "原来。" },
+    { "name": "a quiet syllable wholly inside playback padding cannot borrow the following owner's label",
+      "assigned": true, "ambient": true, "offset": 8000, "voiced": 4800, "middleHalfPeriod": 16,
+      "replies": [""], "expected": "" },
+    { "name": "the original words on a detected voice remain despite a louder answer in its onset padding",
+      "assigned": true, "ambient": true, "offset": 8000, "voiced": 4800, "middleHalfPeriod": 16,
+      "replies": ["How."], "expected": "How." },
+    { "name": "the same isolated syllable without a speaker is eligible for recovery",
+      "ambient": true, "offset": 8000, "voiced": 4800, "middleHalfPeriod": 16,
+      "replies": ["", "来了。", "来了", "来了！"], "expected": "来了。" },
+    { "name": "two overlapping pitched frames of a tap cannot corroborate an answer", "attack": 768, "voiced": 1280,
+      "replies": ["He."], "expected": "He." },
+    { "name": "modulation alone in a short metallic click cannot change a word into an answer",
+      "halfPeriod": 10, "attack": 4096, "voiced": 5440, "replies": ["He."], "expected": "He." },
+    { "name": "a high frequency transient cannot elicit a different reply", "highFrequency": true,
+      "replies": ["The."], "expected": "The." },
+    { "name": "two independent boundaries agree", "replies": ["How.", "好。", "好！"], "expected": "好。" },
+    { "name": "keep a movement command in digital silence", "replies": ["Up."], "expected": "Up." },
+    { "name": "keep the initial command despite a competing reading in a room",
+      "ambient": true, "replies": ["Go."], "expected": "Go." },
+    { "name": "a standalone opposite direction stays unchanged", "replies": ["Down!"], "expected": "Down!" },
+    { "name": "do not rewrite permission as another word", "replies": ["Yes."], "expected": "Yes." },
+    { "name": "do not duplicate a one-syllable answer",
+      "ambient": true, "replies": ["嗯。", "嗯嗯。"], "expected": "嗯。" },
+    { "name": "a repeated final letter is not an English completion", "replies": ["Hi.", "Hii!"], "expected": "Hi." },
+    { "name": "a Latin retry must not turn a different script into an affirmative",
+      "replies": ["いえ。", "Yes."], "expected": "いえ。" },
+    { "name": "a retry cannot switch an unrelated fragment into agreement",
+      "replies": ["He.", "Yeah."], "expected": "He." },
+    { "name": "a clipped English word can still recover its spelling in digital silence",
+      "replies": ["By.", "Bye.", "Bye!"], "expected": "Bye." },
+    { "name": "do not replace one short English guess with another in background noise", "ambient": true,
+      "replies": ["I.", "It."], "expected": "I." },
+    { "name": "short answer in a steady room below the old duration and power thresholds",
+      "ambient": true, "voiced": 4480, "level": 160, "replies": ["How.", "好。", "好！"], "expected": "好。" },
+    { "name": "a brief voiced centre in continuous noise cannot turn a fragment into agreement",
+      "ambient": true, "voiced": 1600, "replies": ["s."], "expected": "s." },
+    { "name": "an empty room pass needs three agreeing contexts around changing speech",
+      "ambient": true, "voiced": 9600, "middleHalfPeriod": 16, "replies": ["", "来了。", "来了", "来了！"], "expected": "来了。" },
+    { "name": "a wider room context can veto a word heard only in two close crops",
+      "ambient": true, "voiced": 9600, "middleHalfPeriod": 16, "replies": ["。", "嗯。", "嗯", "。"], "expected": "" },
+    { "name": "empty room retries must not supply a new amount",
+      "ambient": true, "voiced": 9600, "middleHalfPeriod": 16, "replies": ["", "五。"], "expected": "" },
+    { "name": "empty room retries cannot guess a denial",
+      "ambient": true, "voiced": 9600, "middleHalfPeriod": 16, "replies": ["", "不能。"], "expected": "" },
+    { "name": "a steady alarm does not get retries after an empty room pass",
+      "ambient": true, "voiced": 9600, "replies": [""], "expected": "" },
+    { "name": "a slight pitch change cannot turn a room tone into a reply",
+      "ambient": true, "voiced": 9600, "middleHalfPeriod": 44, "replies": ["..."], "expected": "" },
+    { "name": "fallback never repeats a single syllable", "replies": ["嗯。"], "expected": "嗯。" },
+    { "name": "recover a faint reply from punctuation", "replies": ["……", "对。", "对"], "expected": "对。" },
+    { "name": "a retry cannot invent a number", "replies": ["Fine.", "1万元。"], "expected": "Fine." },
+    { "name": "do not reinterpret a digit", "replies": ["4。"], "expected": "4。" },
+    { "name": "inconsistent alternatives keep the full window", "replies": ["How.", "好。", "行。"], "expected": "How." },
+    { "name": "preserve a clean answer in the original", "replies": ["走。"], "expected": "走。" },
+    { "name": "leave a repeat intact", "replies": ["好好。"], "expected": "好好。" },
+    { "name": "ignore punctuation-only retry", "replies": ["How.", " ... "], "expected": "How." },
+    { "name": "a leading reply still gets independent boundaries", "offset": 0, "voiced": 3200,
+      "replies": ["How.", "好。", "好。"], "expected": "好。" },
+    { "name": "protect a spoken digit", "replies": ["四？"], "expected": "四？" },
+    { "name": "do not invent a spoken digit", "replies": ["Is.", "四。"], "expected": "Is." },
+    { "name": "keep spoken amounts", "replies": ["One."], "expected": "One." },
+    { "name": "do not replace with English numbers", "replies": ["To.", "Two."], "expected": "To." },
+    { "name": "even a repeated retrial must not remove a negative", "ambient": true, "replies": ["不行。"], "expected": "不行。" },
+    { "name": "do not turn a denial into agreement", "replies": ["No."], "expected": "No." },
+    { "name": "keep contracted negatives in short phrases", "replies": ["Don't go."], "expected": "Don't go." },
+    { "name": "avoid inventing a contracted negative", "replies": ["Do.", "Don’t go."], "expected": "Do." },
+    { "name": "keep spoken round numbers", "ambient": true, "replies": ["Eighty."], "expected": "Eighty." },
+    { "name": "do not introduce a negation in a room", "ambient": true, "replies": ["可以。", "不可以。"], "expected": "可以。" },
+    { "name": "never shorten a phrase over a noise floor", "ambient": true, "replies": ["开会。", "开。"], "expected": "开会。" },
+    { "name": "a repeated room retry cannot replace characters in a complete answer", "ambient": true,
+      "replies": ["开惠。", "开会。"], "expected": "开惠。" },
+    { "name": "a repeated room retry may complete a truncated answer", "ambient": true,
+      "replies": ["出发。", "明早出发。", "明早出发！"], "expected": "明早出发。" },
+    { "name": "do not modify strong audio", "level": 4096, "replies": ["No."], "expected": "No." },
+    { "name": "do not amplify a click", "voiced": 160, "replies": ["啊"], "expected": "啊" }
+  ],
+  "invalidHeaders": [
+    "{\"v\":1.0,\"frames\":1,\"manual\":true,\"owner\":null}",
+    "{\"v\":1,\"frames\":1.0,\"manual\":false,\"owner\":null}",
+    "{\"v\":1,\"frames\":1e0,\"manual\":false,\"owner\":null}",
+    "\ufeff{\"v\":1,\"frames\":1,\"manual\":true,\"owner\":null}",
+    "{\"v\":1,\"frames\":1,\"manual\":false}",
+    "{\"v\":1,\"frames\":1,\"manual\":false,\"owner\":null,\"manual\":true}",
+    "[1,1,true,null]",
+    "{}", "[]", "null",
+    "{\"v\":1,\"frames\":0,\"manual\":true,\"owner\":null}",
+    "{\"v\":1,\"frames\":28800001,\"manual\":false,\"owner\":null}",
+    "{\"v\":2,\"frames\":1,\"manual\":true,\"owner\":null}",
+    "{\"v\":1,\"frames\":1,\"manual\":1,\"owner\":null}",
+    "{\"v\":1,\"frames\":1,\"manual\":false,\"manual\":true,\"owner\":null}",
+    "{\"v\":1,\"frames\":1,\"manual\":true,\"owner\":null,\"extra\":0}",
+    "{\"v\":1,\"frames\":1,\"manual\":true,\"owner\":null,}",
+    "{\"v\":1,\"frames\":1,\"manual\":false,\"owner\":{\"vector\":[1],\"threshold\":0.49}}",
+    "{\"v\":1,\"frames\":-1,\"manual\":true,\"owner\":null}"
+  ]
+}

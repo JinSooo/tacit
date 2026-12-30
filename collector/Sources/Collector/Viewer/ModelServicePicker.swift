@@ -103,6 +103,7 @@ extension ModelSettingsInfo {
 struct ServiceIcon: View {
   let id: String
   var size: CGFloat = 22
+  var resources: URL? = ServiceIcon.defaultResources
   @Environment(\.colorScheme) private var colorScheme
   private static let files = ["dashscope": "qwen", "ark": "volcengine", "bigmodel": "zhipu",
     "siliconflow": "siliconcloud", "qianfan": "baiducloud", "claude-code": "claudecode",
@@ -112,23 +113,25 @@ struct ServiceIcon: View {
     "siliconflow", "hunyuan", "qianfan", "stepfun", "mcp", "kimi-cli", "qoder",
     "opencode", "copilot-cli", "cursor", "droid", "t3-code"]
   private static let darkQwenBlue = Color(red: 0x73 / 255, green: 0x94 / 255, blue: 1.0)
-  private static var images: [String: NSImage] = [:]
-
-  private var icon: NSImage? {
-    let file = Self.files[id] ?? id
-    if let cached = Self.images[file] { return cached }
-    guard file.range(of: #"^[a-z0-9-]+$"#, options: .regularExpression) != nil else { return nil }
-    var folder = Bundle.main.resourceURL
+  private static var images: [URL: NSImage] = [:]
+  private static let defaultResources: URL? = {
     #if DEBUG
     if Bundle.main.bundleURL.pathExtension != "app" {
-      folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+      return URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources")
     }
     #endif
+    return Bundle.main.resourceURL
+  }()
+
+  private var icon: NSImage? {
+    let file = Self.files[id] ?? id
+    guard !file.isEmpty, file.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) else { return nil }
     let ext = file == "doubaowork" ? "png" : "svg"
-    guard let source = folder?.appendingPathComponent("AIProviders/\(file).\(ext)"),
-          let image = NSImage(contentsOf: source) else { return nil }
-    Self.images[file] = image
+    guard let source = resources?.appendingPathComponent("AIProviders/\(file).\(ext)") else { return nil }
+    if let cached = Self.images[source] { return cached }
+    guard let image = NSImage(contentsOf: source) else { return nil }
+    Self.images[source] = image
     return image
   }
 

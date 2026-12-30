@@ -107,6 +107,12 @@ package struct SpeechClip {
   let period: Int?
 }
 
+struct ClipAudio {
+  let samples: [Float]
+  let frames: Range<Int>
+  let fingerprint: String?
+}
+
 package enum MusicObservation {
   case notEvaluated, inferenceFailed, evaluated(maximum: Float?)
 }
@@ -317,11 +323,11 @@ package final class AudioAnalyzer {
     return totals
   }
 
-  private func clipAudio(_ clip: SpeechClip, _ meta: AudioMetadata, selected: RecoverableRecording.Clip? = nil) throws -> (samples: [Float], frames: Range<Int>) {
-    let samples = try store.readSamples(meta.segments[clip.source].file, meta: meta, selected: selected, decode: decode)
-    guard let range = clip.samples else { return (samples, samples.indices) }
-    let frames = range.clamped(to: samples.indices)
-    return (Array(samples[frames]), frames)
+  private func clipAudio(_ clip: SpeechClip, _ meta: AudioMetadata, selected: RecoverableRecording.Clip? = nil) throws -> ClipAudio {
+    let file = meta.segments[clip.source].file
+    let (samples, fingerprint) = try store.readSamplesWithFingerprint(file, meta: meta, selected: selected, decode: decode)
+    let frames = clip.samples?.clamped(to: samples.indices) ?? samples.indices
+    return ClipAudio(samples: frames == samples.indices ? samples : Array(samples[frames]), frames: frames, fingerprint: fingerprint)
   }
 
   private func audio(_ clip: SpeechClip, _ meta: AudioMetadata) throws -> [Float] {
@@ -394,8 +400,8 @@ package final class AudioAnalyzer {
     defer { progress.flush() }
     for clip in speechClips(meta, split: true) where clip.period != nil && !progress.contains(clip.segment) {
       guard Date() < deadline else { break }
-      let samples = try audio(clip, meta)
-      if !samples.isEmpty { _ = try progress.recognize(clip.segment, samples: samples, local: localTranscription) }
+      let audio = try clipAudio(clip, meta)
+      if !audio.samples.isEmpty { _ = try progress.recognize(clip.segment, audio: audio, local: localTranscription) }
     }
   }
 
@@ -411,14 +417,15 @@ package final class AudioAnalyzer {
       if segment.track == .sys && clip.period == nil && microphone.overlapping(segment).isEmpty { continue }
       if skipping.contains(i) { continue }
       if let selected, selected[segment.file] == nil { continue }
-      let (samples, frames) = try clipAudio(clip, meta, selected: selected?[segment.file])
+      let audio = try clipAudio(clip, meta, selected: selected?[segment.file])
+      let samples = audio.samples
       guard !samples.isEmpty else { continue }
       // Echo references must never reach the configured provider, even when
       // their text would later be removed from the published transcript.
       let reference = segment.track == .sys && clip.period == nil
       let recognition: Recognition
       if let progress, clip.period != nil, selected == nil {
-        recognition = try progress.recognize(segment, samples: samples, local: localTranscription)
+        recognition = try progress.recognize(segment, audio: audio, local: localTranscription)
       } else {
         recognition = try reference ? localTranscription(samples) :
           (transcriber?.transcribe(samples) ?? localTranscription(samples))
@@ -426,7 +433,7 @@ package final class AudioAnalyzer {
       if !recognition.text.isEmpty {
         var line = TranscriptLine(segment: segment, local: WorkerLogic.majority(windowsByClip[i] ?? []),
           text: recognition.text, confidence: recognition.confidence, language: recognition.language, clipSeconds: Double(samples.count) / 16000)
-        line.clipFrames = frames
+        line.clipFrames = audio.frames
         lines.append(line)
       }
     }
@@ -452,7 +459,11 @@ package final class AudioAnalyzer {
     let lines = try transcribe(meta, clips: clips, windows: windows, skipping: skipping, selected: selected, using: transcriber, progress: progress)
     let bleed = WorkerLogic.confirmedBleed(candidates, segments: segments, lines: lines, meeting: meeting,
                                          sameMeeting: { periods[$0] == periods[$1] })
-    let hidden = Set(bleed.map { segments[$0] })
+    let automaticMeeting = progress != nil && selected == nil && meta.hasTimedMeeting
+    var hidden = Set(bleed.map { segments[$0] })
+    if automaticMeeting {
+      MeetingPlayback.keepDistinctEnglish(in: lines, periods: periods, hidden: &hidden)
+    }
     let kept = WorkerLogic.removeEcho(lines.filter { !hidden.contains($0.segment) }, meeting: meeting)
     if let observeEcho {
       let acoustic = candidates.filter { clips[$0].period == nil }.count
@@ -460,7 +471,12 @@ package final class AudioAnalyzer {
       let keptMic = kept.filter { $0.segment.track == .mic }.count
       observeEcho(.init(acousticClipsSkipped: acoustic, textClipsRemoved: recognizedMic - keptMic))
     }
-    let speech = kept.filter { $0.segment.track == .mic || meeting($0.segment) }
+    var speech = kept.filter { $0.segment.track == .mic || meeting($0.segment) }
+    // Only the fast local path has a progress cache. Keep the original
+    // first pass for echo decisions, manual selections and all other modes.
+    if automaticMeeting {
+      speech = MeetingPlayback.refine(speech, clips: clips, read: { try self.audio($0, meta) }, local: localTranscription)
+    }
     return preserveFragments ? WorkerLogic.transcriptFragments(speech).lines : WorkerLogic.cleanTranscript(speech)
   }
 

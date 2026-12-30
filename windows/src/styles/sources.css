@@ -1,5 +1,9 @@
 .session-note { display: block; }
 .session-status { color: var(--muted); font-size: var(--caption); text-align: end; }
+.source-finder { position: relative; min-height: 38px; }
+.source-finder .icon-button { width: 24px; height: 24px; margin-block: -4px; }
+.card > .source-finder { margin: 10px var(--row-inset); }
+.settings-page > .source-finder + .section { margin-top: 18px; }
 .exclusion-controls { position: relative; display: grid; gap: 8px; padding: 10px var(--row-inset); }
 .exclusion-line { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .exclusion-line input {

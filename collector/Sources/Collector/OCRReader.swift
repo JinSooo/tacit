@@ -1,12 +1,139 @@
 import AppKit
 import ScreenCaptureKit
 import Vision
+import CryptoKit
 import CollectorCore
+
+/// Equality only within a single segment. Keep neither pixels nor recognized
+/// text. Unsupported formats and incomplete backing stores always run Vision.
+struct WindowOCRFrame: Equatable, Sendable {
+  private let size: CGSize
+  private let width, height, stride: Int
+  private let format: UInt32
+  private let intent: Int32
+  private let color: CGColorSpace
+  private let headroom: Float
+  private let interpolate: Bool
+  private let digest: SHA256.Digest
+
+  init?(_ image: CGImage, size: CGSize) {
+    guard !image.isMask, image.decode == nil, image.bitsPerComponent == 8, image.bitsPerPixel == 32,
+          let space = image.colorSpace, space.model == .rgb, space.name != nil,
+          image.bytesPerRow <= 32_000_000 / max(1, image.height),
+          let bytes = image.dataProvider?.data,
+          CFDataGetLength(bytes) == image.bytesPerRow * image.height else { return nil }
+    self.size = size
+    width = image.width
+    height = image.height
+    stride = image.bytesPerRow
+    format = image.bitmapInfo.rawValue
+    intent = image.renderingIntent.rawValue
+    color = space
+    if #available(macOS 15, *) { headroom = image.contentHeadroom } else { headroom = 0 }
+    interpolate = image.shouldInterpolate
+    guard let pointer = CFDataGetBytePtr(bytes) else { return nil }
+    var hasher = SHA256()
+    hasher.update(bufferPointer: UnsafeRawBufferPointer(start: pointer, count: CFDataGetLength(bytes)))
+    digest = hasher.finalize()
+    withExtendedLifetime(bytes) {}
+  }
+}
+
+/// Shared only by the two independent captures started by one observation.
+/// Save a decision on *unfiltered* lines, never the image or recognized text.
+/// If the screenshot is first, it performs its own full check as usual.
+final class WindowTextCheck: @unchecked Sendable {
+  // Only a matching screenshot waits for recognition. Never hold the
+  // publication lock across Vision or while acquiring the reading's lock.
+  private final class Reading {
+    let frame: WindowOCRFrame
+    let lock = NSLock()
+    var allowed: Bool?
+
+    init(_ frame: WindowOCRFrame) { self.frame = frame }
+  }
+
+  private let lock = NSLock()
+  private var current: Reading?
+
+  func read(_ frame: WindowOCRFrame, recognize: () throws -> [OCRLine]) throws -> [OCRLine] {
+    let reading = Reading(frame)
+    return try reading.lock.withLock {
+      lock.withLock { current = reading }
+      let lines = try recognize()
+      try Task.checkCancellation()
+      if !lines.isEmpty { reading.allowed = VisualPolicy.allowsText(lines) }
+      return lines
+    }
+  }
+
+  func result(for image: CGImage, size: CGSize) -> Bool? {
+    guard let reading = lock.withLock({ current }),
+          autoreleasepool(invoking: { WindowOCRFrame(image, size: size) }) == reading.frame else { return nil }
+    return reading.lock.withLock { reading.allowed }
+  }
+}
+
+/// Only accessed on captureQueue. A window can stay open across disabling
+/// and re-enabling OCR, so a segment ID alone cannot identify a callback.
+struct PendingWindowOCR {
+  struct Request {
+    let segment: UUID
+    fileprivate let id = UUID()
+    let previous: WindowOCRFrame?
+  }
+
+  private var jobs = [UUID: (id: UUID, task: Task<Void, Never>)]()
+  private var last: (segment: UUID, frame: WindowOCRFrame)?
+
+  func contains(_ segment: UUID) -> Bool { jobs[segment] != nil }
+
+  mutating func start(_ segment: UUID, run: (Request) -> Task<Void, Never>) {
+    guard !contains(segment) else { return }
+    let request = Request(segment: segment, previous: last?.segment == segment ? last?.frame : nil)
+    jobs[segment] = (request.id, run(request))
+  }
+
+  mutating func finish(_ request: Request, accepted frame: WindowOCRFrame? = nil) -> Bool {
+    guard jobs[request.segment]?.id == request.id else { return false }
+    jobs.removeValue(forKey: request.segment)
+    last = frame.map { (request.segment, $0) }
+    return true
+  }
+
+  mutating func cancel(where shouldCancel: (UUID) -> Bool = { _ in true }) {
+    if let last, shouldCancel(last.segment) { self.last = nil }
+    for (segment, job) in jobs where shouldCancel(segment) {
+      jobs.removeValue(forKey: segment)
+      job.task.cancel()
+    }
+  }
+}
 
 /// 辅助功能读不到正文时的兜底（实测：微信、Zed）。截图只在内存里，识别完就丢。
 /// 需要录屏权限；没有权限时什么都不做。
 final class OCRReader {
   var granted: Bool { CGPreflightScreenCaptureAccess() }
+  struct WindowRead {
+    // Only nil means the previous successful read already added these pixels.
+    let lines: [OCRLine]?
+    let frame: WindowOCRFrame?
+  }
+
+  static func readWindow(_ image: CGImage, size: CGSize, previous: WindowOCRFrame?, reuse: Bool = true,
+                         check: WindowTextCheck? = nil, recognize: (CGImage, CGSize) throws -> [OCRLine] = lines(in:size:)) throws -> WindowRead {
+    try Task.checkCancellation()
+    let frame = reuse ? autoreleasepool { WindowOCRFrame(image, size: size) } : nil
+    if let frame, frame == previous { return WindowRead(lines: nil, frame: frame) }
+    let result: [OCRLine]
+    if let frame, let check {
+      result = try check.read(frame) { try recognize(image, size) }
+    } else {
+      result = try recognize(image, size)
+    }
+    return WindowRead(lines: result, frame: result.isEmpty ? nil : frame)
+  }
+
   /// 截图相对窗口点尺寸的最大放大倍数（Retina 屏 2 倍即原生分辨率）。
   var maxScale: CGFloat = 2
 
@@ -14,23 +141,25 @@ final class OCRReader {
 
   /// 找到 pid 下与 AX 窗口 frame 最接近的屏幕窗口，截图并识别。回调在任意线程。
   func recognize(pid: pid_t, frame: CGRect?, completion: @escaping (_ lines: [String], _ ms: Int) -> Void) {
-    recognizeLines(pid: pid, frame: frame) { lines, _, ms, _ in completion(lines.map(\.text), ms) }
+    recognizeLines(pid: pid, frame: frame, previous: nil, reuse: false) { result, _, ms in
+      completion(result.lines?.map(\.text) ?? [], ms)
+    }
   }
 
-  /// 同上，带每行在窗口里的位置（点，左上为原点）和窗口尺寸，给按版面拆分的读取用（微信）。
-  /// windowRank 按窗口标题挑窗口：返回 nil 的不读，数字小的优先，同级再按位置或大小挑。
+  /// 只在已接收过识别结果的同一段内比较画面。带编辑区时仍逐次按当前布局过滤。
   @discardableResult
-  func recognizeLines(pid: pid_t, frame: CGRect?, windowRank: ((String) -> Int?)? = nil, completion: @escaping (_ lines: [OCRLine], _ window: CGSize, _ ms: Int, _ image: CGImage?) -> Void) -> Task<Void, Never> {
+  func recognizeLines(pid: pid_t, frame: CGRect?, previous: WindowOCRFrame?, reuse: Bool,
+                      check: WindowTextCheck? = nil, completion: @escaping (WindowRead, CGSize, Int) -> Void) -> Task<Void, Never> {
     let started = Date()
     return Task.detached(priority: .utility) {
       do {
-        guard let (image, window) = try await self.capture(pid: pid, frame: frame, windowRank: windowRank) else {
-          completion([], .zero, 0, nil); return
+        guard let (image, window) = try await self.capture(pid: pid, frame: frame) else {
+          completion(WindowRead(lines: [], frame: nil), .zero, 0); return
         }
-        let lines = try Self.lines(in: image, size: window.size)
-        completion(lines, window.size, Int(Date().timeIntervalSince(started) * 1000), image)
+        let result = try Self.readWindow(image, size: window.size, previous: previous, reuse: reuse, check: check)
+        completion(result, window.size, Int(Date().timeIntervalSince(started) * 1000))
       } catch {
-        completion([], .zero, Int(Date().timeIntervalSince(started) * 1000), nil)
+        completion(WindowRead(lines: [], frame: nil), .zero, Int(Date().timeIntervalSince(started) * 1000))
       }
     }
   }
@@ -67,8 +196,21 @@ final class OCRReader {
     return (image, win.frame)
   }
 
+  // Window OCR, visual screening and chat reads can overlap. Keep only one
+  // full-size Vision text request live, releasing its scratch images before
+  // starting the next. No capture, callback or main-thread hop holds the lock.
+  private static let recognition = NSLock()
+
   static func lines(in image: CGImage, size: CGSize) throws -> [OCRLine] {
+    try recognition.withLock {
+      try Task.checkCancellation()
+      return try autoreleasepool { try recognizeText(in: image, size: size) }
+    }
+  }
+
+  private static func recognizeText(in image: CGImage, size: CGSize) throws -> [OCRLine] {
     let request = VNRecognizeTextRequest()
+    request.preferBackgroundProcessing = true
     request.recognitionLevel = .accurate
     request.recognitionLanguages = ["zh-Hans", "en-US"]
     request.usesLanguageCorrection = true

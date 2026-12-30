@@ -63,18 +63,32 @@ import Foundation
   #expect(checked == 1) // Touching either end of the three-second margin does not count.
 }
 
-@Test func audioOverlapPreservesInputOrderAndNestedSpans() {
+@Test func audioOverlapPreservesInputOrderAndNestedSpans() throws {
+  struct Span: Decodable { let track: AudioTrack, start: Double, end: Double }
+  struct Query: Decodable { let start: Double, end: Double, margin: Double, expected: [Int] }
+  struct Vote: Decodable { let segment: Int, local: String }
+  struct Check: Decodable { let candidates: Set<Int>, expected: Set<Int> }
+  struct Fixture: Decodable {
+    let clips: [Span], queries: [Query], tracks: [AudioTrack], votes: [Vote], checks: [Check]
+  }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("schema/fixtures/audio-echo-index.json")
+  let input = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: file))
   let origin = Date(timeIntervalSince1970: 1_700_000_000)
   func clip(_ start: Double, _ end: Double, _ track: AudioTrack = .sys) -> AudioSegment {
     AudioSegment(file: "fixture", track: track, start: origin.addingTimeInterval(start),
                  end: origin.addingTimeInterval(end), dbfs: -20)
   }
-  let clips = [clip(25, 38), clip(0, 60), clip(1, 3), clip(19, 20), clip(0, 60, .mic), clip(30, 44), clip(22, 26)]
+  let clips = input.clips.map { clip($0.start, $0.end, $0.track) }
   let index = AudioOverlapIndex(clips, track: .sys, segment: { $0 })
-  #expect(index.overlapping(clip(20, 30)) == [0, 1, 6])
-  #expect(index.overlapping(clip(26, 29)) == [0, 1])
-  #expect(index.overlapping(clip(60, 61)).isEmpty)
-  #expect(index.overlapping(clip(62, 63), margin: 3) == [1])
+  for query in input.queries {
+    #expect(index.overlapping(clip(query.start, query.end), margin: query.margin) == query.expected)
+  }
+  let segments = input.tracks.map { clip(0, 10, $0) }
+  let windows = input.votes.map { VoiceWindow(segment: $0.segment, offset: 0, count: 48000, local: $0.local) }
+  for check in input.checks {
+    #expect(WorkerLogic.expandBleed(check.candidates, windows: windows, segments: segments) == check.expected)
+  }
 }
 
 @Test func windowsAndAACPadding() {

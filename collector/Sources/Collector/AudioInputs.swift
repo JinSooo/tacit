@@ -96,7 +96,7 @@ final class SystemTap {
         // 只接受明确可解码的 Float32 PCM，避免误读或静默产生错误录音。
         guard asbd.mFormatID == kAudioFormatLinearPCM, asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               asbd.mBitsPerChannel == 32, asbd.mFormatFlags & kAudioFormatFlagIsBigEndian == 0,
-              asbd.mSampleRate > 0, asbd.mChannelsPerFrame > 0 else {
+              asbd.mSampleRate.isFinite, (8000...384000).contains(asbd.mSampleRate), asbd.mChannelsPerFrame > 0 else {
             throw AudioCaptureError("tap 返回非 Float32 little-endian PCM；无法解码该格式")
         }
         let config: [String: Any] = [
@@ -111,44 +111,18 @@ final class SystemTap {
             guard let self else { return }
             guard inputTime.pointee.mFlags.contains(.hostTimeValid) else { buffer.fail(); return }
             let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-            guard !buffers.isEmpty else { return }
-            var frameCount: Int?
-            var totalChannels = 0
-            var hasNonZero = false
-            for b in buffers {
-                guard b.mNumberChannels > 0, let raw = b.mData else { continue }
-                let c = Int(b.mNumberChannels)
-                let n = Int(b.mDataByteSize) / (4 * c)
-                if let count = frameCount, count != n { buffer.fail(); return }
-                frameCount = n; totalChannels += c
-                if !hasNonZero {
-                    let data = raw.assumingMemoryBound(to: Float.self)
-                    let total = n * c
-                    for k in 0..<total where data[k] != 0 { hasNonZero = true; break }
-                }
+            guard let audio = try? PCMInputFormat.downmixTap(buffers, channels: expectedChannels) else {
+                buffer.fail(); return
             }
-            guard let count = frameCount, count > 0 else { return }
-            guard totalChannels == expectedChannels else { buffer.fail(); return }
+            guard audio.frames > 0 else { return }
             buffer.heardCallback()
-            if !hasNonZero {
-                self.batcher.appendZeroFrames(count: count, rate: sampleRate, host: inputTime.pointee.mHostTime, ticksPerSecond: hostTicksPerSecond) {
+            if audio.samples.isEmpty {
+                self.batcher.appendZeroFrames(count: audio.frames, rate: sampleRate, host: inputTime.pointee.mHostTime, ticksPerSecond: hostTicksPerSecond) {
                     buffer.append($0, rate: $1, host: $2)
                 }
                 return
             }
-            var mono = [Float](repeating: 0, count: count)
-            let scale = 1.0 / Float(totalChannels)
-            for b in buffers {
-                guard let raw = b.mData, b.mNumberChannels > 0 else { continue }
-                let data = raw.assumingMemoryBound(to: Float.self), c = Int(b.mNumberChannels)
-                for i in 0..<count {
-                    var sum: Float = 0
-                    let base = i * c
-                    for j in 0..<c { sum += data[base + j] }
-                    mono[i] += sum * scale
-                }
-            }
-            self.batcher.append(mono, rate: sampleRate, host: inputTime.pointee.mHostTime, ticksPerSecond: hostTicksPerSecond) {
+            self.batcher.append(audio.samples, rate: sampleRate, host: inputTime.pointee.mHostTime, ticksPerSecond: hostTicksPerSecond) {
                 buffer.append($0, rate: $1, host: $2)
             }
         }, "创建 IOProc")

@@ -659,7 +659,7 @@ struct SetupChecklist: View {
   }
 
   private var permissions: (required: [DataSourceStatus], optionalSafari: DataSourceStatus?) {
-    TimelineSetup.missingPermissions(in: store.capture.sources)
+    store.displayedPermissions
   }
 
   private var health: DistillHealth? { readiness?.health }

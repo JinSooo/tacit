@@ -1,18 +1,31 @@
 package top.jinso.tacit.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import top.jinso.tacit.R
@@ -58,6 +71,66 @@ class FeedbackTest {
         // Flush the input event and snapshot notification before advancing the paused frame clock.
         compose.waitForIdle()
         compose.mainClock.advanceTimeByFrame()
+    }
+
+    @Test fun readingPagesDoNotShowTwoBodiesEvenWhenReversed() {
+        var detail by mutableStateOf(false)
+        var matched by mutableStateOf(true)
+        lateinit var view: View
+        render {
+            view = LocalView.current
+            Box(Modifier.size(160.dp).background(Color.White).testTag("pages")) {
+                PageStack(Page(if (detail) PageKind.TIMELINE else PageKind.HOME)) { page ->
+                    val open = page.kind == PageKind.TIMELINE
+                    Box(Modifier.fillMaxSize().background(Color.White)) {
+                        // Stand-ins for text at independent sample points and the travelling heading.
+                        Spacer(Modifier.align(if (open) Alignment.BottomCenter else Alignment.TopCenter)
+                            .size(96.dp, 32.dp).background(Color.Black))
+                        Spacer(Modifier.align(if (open) Alignment.CenterStart else Alignment.CenterEnd)
+                            .pageOrigin(if (matched || open) "proof" else "other").size(24.dp).background(Color.Black))
+                    }
+                }
+            }
+        }
+        fun checkFrame(ms: Long, expected: Boolean? = null) {
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(ms)
+            val region = compose.onNodeWithTag("pages").fetchSemanticsNode().boundsInRoot
+            val image = Bitmap.createBitmap(region.width.toInt(), region.height.toInt(), Bitmap.Config.ARGB_8888)
+            compose.runOnUiThread { view.draw(Canvas(image).apply { translate(-region.left, -region.top) }) }
+            val w = image.width
+            val h = image.height
+            fun ink(x: Int, y: Int) = android.graphics.Color.red(image.getPixel(x, y)) < 252
+            val list = ink(w / 2, h / 10)
+            val body = ink(w / 2, h * 9 / 10)
+            val heading = (0 until w).filter { ink(it, h / 2) }
+            image.recycle()
+            assertTrue("Two pages at +${ms}ms", !list || !body)
+            assertTrue("Missing heading at +${ms}ms", heading.isNotEmpty())
+            assertEquals("Two headings at +${ms}ms", heading.last() - heading.first() + 1, heading.size)
+            if (heading.first() > w / 10 && heading.last() < w * 9 / 10) {
+                assertTrue("A moving title crosses text at +${ms}ms", !list && !body)
+            }
+            if (expected != null) assertEquals(expected, body)
+        }
+        duringTransition {
+            for ((reduce, match) in listOf(false to true, true to true, false to false)) {
+                compose.runOnIdle { reduced = reduce; matched = match }
+                checkFrame(64, false)
+                compose.runOnIdle { detail = true }
+                checkFrame(80)
+                checkFrame(32)
+                checkFrame(480, true)
+                compose.runOnIdle { detail = false }
+                checkFrame(112)
+                compose.runOnIdle { detail = true }
+                checkFrame(48)
+                compose.runOnIdle { detail = false }
+                checkFrame(80)
+                checkFrame(32)
+                checkFrame(480, false)
+            }
+        }
     }
 
     @Test fun theRecordingRowRetargetsAsOneSwitchBeforeItsTrackSettles() {
@@ -189,21 +262,30 @@ class FeedbackTest {
         compose.onNodeWithText(point).assertDoesNotExist()
     }
 
-    @Test fun monthYearAndDeviceChangesLeaveTheNextRowInPlaceAtLargeType() {
+    @Test fun monthYearAndDeviceChangesLeaveTheNextRowInPlaceAtLargeType() = checkDateBarPositions(1.6f)
+
+    @Test fun longDatesDoNotPushNavigationDownAtAccessibilitySizes() = checkDateBarPositions(3.1f)
+
+    private fun checkDateBarPositions(fontScale: Float) {
         val today = LocalDate.of(2026, 1, 2)
         var date by mutableStateOf(today)
-        render(1.6f) {
+        render(fontScale) {
             val devices = if (date == today) listOf("android") else listOf("android", "mac")
-            TimelineDateBar(date, today, devices, null, {}, {}, {}, {})
+            TimelineDateBar(date, today, devices, null, {}, {}, {}, {}, date.minusDays(1), today.takeIf { date < it }) { date = it }
             Text("Next row")
         }
         val row = compose.onNodeWithText("Next row")
         val search = compose.onNodeWithContentDescription(strings.text(R.string.search))
+        val previous = compose.onNodeWithContentDescription(strings.text(R.string.previous_day))
         val position = row.getUnclippedBoundsInRoot().top
         val button = search.getUnclippedBoundsInRoot()
+        val arrow = previous.getUnclippedBoundsInRoot()
         compose.runOnIdle { date = LocalDate.of(2025, 9, 28) }
         compose.onNodeWithContentDescription(strings.text(R.string.device_filter)).assertIsDisplayed()
         assertEquals(position, row.getUnclippedBoundsInRoot().top)
         assertEquals(button, search.getUnclippedBoundsInRoot())
+        assertEquals(arrow, previous.getUnclippedBoundsInRoot())
+        previous.assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp).performClick()
+        compose.runOnIdle { assertEquals(LocalDate.of(2025, 9, 27), date) }
     }
 }

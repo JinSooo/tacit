@@ -99,12 +99,13 @@ internal fun pickSpeakerSample(clips: List<JSONObject>, speaker: String, exists:
     var lookingForFallback = false
     val limit = SAMPLE_RATE * 10
     for (clip in clips.asReversed()) {
+        if (clip.isQuietReply()) continue
         val clipId = clip.audioClipId()
         if (!exists(clipId)) continue
         for (row in clip.getJSONArray("utterances").objects()) {
             if (row.getString("speaker") != speaker) continue
-            val from = row.getInt("start")
-            val length = minOf(clip.getInt("samples") - from, row.getInt("length"))
+            val from = row.getInt("start") + row.quietLead()
+            val length = minOf(clip.getInt("samples") - from, row.detectedLength())
             if (length <= 0) continue
             val sample = SpeakerSample(clipId, from, from + minOf(length, limit), null)
             if (!lookingForFallback) {

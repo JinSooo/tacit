@@ -204,8 +204,8 @@ private fun demoScenes(language: String): List<DemoScene> = if (language == "zh"
         2 to "I'll look at the proof on Thursday and ask if the fog will hold up in light gray.",
         0 to "Good, let's leave those three uncertain place names on the proofing list.",
     ), DemoSummary(
-        "The harbor booklet gets a new layout",
-        "Tide Notes split the old harbor interviews into ferries, ropework, and the night shift. The harbor photo gets a full page, and the night shift now starts on page eighteen.",
+        "Tide Notes groups interviews by topic",
+        "The harbor photo gets a full page. The night shift section moves to page 18.",
         listOf("Check the photo caption and contents.", "Review the print proof on Thursday.", "Keep three place names on the proofing list."),
         sourceTurns = harborSources,
     )),
@@ -216,7 +216,7 @@ private fun demoScenes(language: String): List<DemoScene> = if (language == "zh"
         0 to "Yes. We'll add city packs in the next release.",
     ), DemoSummary(
         "Agreed on province-wide offline maps",
-        "Start with province packs and show their size before download. City packs can wait until the next release.",
+        "Show download sizes up front. City maps ship in the next release.",
         emptyList(),
     )),
     DemoScene("captions", 1, 16, 0, 20, listOf(

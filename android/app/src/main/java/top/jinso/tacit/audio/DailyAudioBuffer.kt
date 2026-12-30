@@ -9,6 +9,14 @@ private const val LEVEL_SAMPLES = SAMPLE_RATE / 10
 private const val QUIET_LEVELS = 12
 private const val MIN_SOUND_LEVEL = 100.0
 
+/** Even a tiny tail can finish earlier speech. Only new daily blocks can be checked for quiet replies. */
+internal fun keepDailyBlock(samples: Int, firstFrame: Long, reviewQuietReplies: Boolean): Boolean = when {
+    samples <= 0 -> false
+    firstFrame > 0 -> true
+    reviewQuietReplies -> AudioPolicy.canTag(samples)
+    else -> samples >= MIN_VOICE_SAMPLES
+}
+
 /**
  * A read is tentative until the next output and microphone check. Even a full 30-second
  * block must pass that check before being queued. An interruption keeps only the verified
@@ -95,8 +103,7 @@ internal class DailyAudioBuffer(
     private fun close(count: Int) {
         val id = run ?: return
         try {
-            // Even a very short tail may complete an utterance in the previous file.
-            if (count > 0 && (count >= MIN_VOICE_SAMPLES || firstFrame > 0)) {
+            if (keepDailyBlock(count, firstFrame, reviewQuietReplies = true)) {
                 val tail = pcm.copyOf(count)
                 try { save(tail, start, id, firstFrame, true) } finally { tail.fill(0) }
             } else cancel()

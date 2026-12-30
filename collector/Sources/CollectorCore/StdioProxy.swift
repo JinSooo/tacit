@@ -13,10 +13,12 @@ public enum StdioChannelError: Error, Equatable, Sendable {
 /// 基于 POSIX 文件描述符的行分隔通道（UTF-8 JSONL）。
 /// 写端设置 F_SETNOSIGPIPE，避免子进程异常退出触发 SIGPIPE 终止宿主。
 public final class StdioLineChannel {
+  public static let defaultMaxBytes = 16 * 1024 * 1024
   private let readFD: Int32
   private let writeFD: Int32
   private let closeOnDeinit: Bool
   private var buffer = Data()
+  private var chunk = [UInt8](repeating: 0, count: 16_384)
   private var reachedEOF = false
 
   public init(readFD: Int32, writeFD: Int32, closeOnDeinit: Bool = false) {
@@ -49,29 +51,30 @@ public final class StdioLineChannel {
     return StdioLineChannel(readFD: inFD, writeFD: outFD, closeOnDeinit: true)
   }
 
-  public func readLine(maxBytes: Int = 16 * 1024 * 1024) throws -> Data? {
+  public func readLine(maxBytes: Int = StdioLineChannel.defaultMaxBytes) throws -> Data? {
+    // Only scan bytes appended by the last read. A waveform can span more
+    // than a thousand chunks, and one chunk can also contain many replies.
+    var scanned = 0
     while true {
-      if let newline = buffer.firstIndex(of: 0x0A) {
-        var line = Data(buffer[..<newline])
-        buffer.removeSubrange(...newline)
-        if line.last == 0x0D { line.removeLast() }
-        return line
+      let newline: Int? = buffer.withUnsafeBytes { bytes in
+        guard scanned < bytes.count, let base = bytes.baseAddress,
+              let hit = memchr(base + scanned, 0x0A, bytes.count - scanned) else { return nil }
+        return buffer.startIndex + (UnsafeRawPointer(hit) - base)
       }
-      if buffer.count > maxBytes { throw StdioChannelError.lineTooLong }
-      if reachedEOF {
+      let stop = newline ?? buffer.endIndex
+      let end = stop > buffer.startIndex && buffer[stop - 1] == 0x0D ? stop - 1 : stop
+      guard end - buffer.startIndex <= maxBytes else { throw StdioChannelError.lineTooLong }
+      if newline != nil || reachedEOF {
         guard !buffer.isEmpty else { return nil }
-        var line = buffer
-        buffer.removeAll(keepingCapacity: false)
-        if line.last == 0x0D { line.removeLast() }
+        let line = Data(buffer[..<end])
+        if let newline, newline + 1 < buffer.endIndex { buffer.removeFirst(newline - buffer.startIndex + 1) }
+        else { buffer = Data() }
         return line
       }
-      var chunk = [UInt8](repeating: 0, count: 16_384)
+      scanned = buffer.count
       let n = Darwin.read(readFD, &chunk, chunk.count)
       if n > 0 {
         buffer.append(contentsOf: chunk[..<n])
-        if buffer.count > maxBytes && buffer.firstIndex(of: 0x0A) == nil {
-          throw StdioChannelError.lineTooLong
-        }
       } else if n == 0 {
         reachedEOF = true
       } else if errno == EINTR {
@@ -83,20 +86,29 @@ public final class StdioLineChannel {
   }
 
   public func writeLine(_ data: Data) throws {
-    if data.contains(0x0A) { throw StdioChannelError.embeddedNewline }
-    var framed = data
-    framed.append(0x0A)
-    try framed.withUnsafeBytes { raw in
-      guard let base = raw.baseAddress else { return }
-      var written = 0
-      while written < framed.count {
-        let n = Darwin.write(writeFD, base.advanced(by: written), framed.count - written)
-        if n > 0 {
-          written += n
-        } else if n < 0 && errno == EINTR {
-          continue
-        } else {
-          throw StdioChannelError.brokenPipe
+    try Self.writeFrame(data) { Darwin.writev(writeFD, $0.baseAddress, Int32($0.count)) }
+  }
+
+  static func writeFrame(_ data: Data, send: (UnsafeBufferPointer<iovec>) -> Int) throws {
+    try data.withUnsafeBytes { raw in
+      if let base = raw.baseAddress, memchr(base, 0x0A, raw.count) != nil {
+        throw StdioChannelError.embeddedNewline
+      }
+      // Appending a delimiter to a shared Data copies the whole waveform.
+      // Send both buffers in one write, including for an empty payload.
+      var lf: UInt8 = 0x0A
+      try withUnsafeMutablePointer(to: &lf) { delimiter in
+        try withUnsafeTemporaryAllocation(of: iovec.self, capacity: 2) { parts in
+          parts[0] = iovec(iov_base: UnsafeMutableRawPointer(mutating: raw.baseAddress), iov_len: raw.count)
+          parts[1] = iovec(iov_base: UnsafeMutableRawPointer(delimiter), iov_len: 1)
+          while true {
+            let n = send(UnsafeBufferPointer(parts))
+            if n < 0 && errno == EINTR { continue }
+            guard n > 0 else { throw StdioChannelError.brokenPipe }
+            if n > parts[0].iov_len { return } // The last byte was the delimiter.
+            parts[0].iov_base = parts[0].iov_base.advanced(by: n)
+            parts[0].iov_len -= n
+          }
         }
       }
     }
@@ -303,7 +315,13 @@ public enum AudioProxy {
         response = AudioProxyResponse(id: request.id, ok: false, status: mapped.status, error: mapped.code)
       }
       do {
-        try channel.writeLine(encoder.encode(response))
+        let data = try encoder.encode(response)
+        if data.count > StdioLineChannel.defaultMaxBytes {
+          let refused = AudioProxyResponse(id: request.id, ok: false, status: 413, error: "envelope_too_large")
+          try channel.writeLine(encoder.encode(refused))
+        } else {
+          try channel.writeLine(data)
+        }
       } catch { break }
     }
   }

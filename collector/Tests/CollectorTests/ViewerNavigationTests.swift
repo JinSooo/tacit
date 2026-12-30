@@ -56,6 +56,26 @@ import Testing
   #expect(search.expanded == "matching-segment")
 }
 
+@MainActor @Test func sourceRecordSearchStartsWithJustTheRequestedProduct() throws {
+  let suite = "test.tacit.source-search.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer { preferences.removePersistentDomain(forName: suite) }
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: nil, preferences: preferences)
+  store.showSearch("old")
+  let old = store.reading.state { TimelineSearchReading() }
+  old.filter.project = "other"
+  old.markedOnly = true
+  store.path.append(.reviewRecord("unrelated"))
+  store.showSettings(.sources)
+  store.path.append(.source("workbuddy.session"))
+  store.showSourceRecords("workbuddy.session")
+  #expect(store.section == .search)
+  #expect(store.path.isEmpty && store.timelineSearch.isEmpty && store.wantsSearchFocus)
+  let fresh = store.reading.state { TimelineSearchReading() }
+  #expect(fresh.filter == .init(source: "workbuddy.session"))
+  #expect(!fresh.markedOnly && fresh.result == nil)
+}
+
 @MainActor @Test func sidebarSelectionWriteBackKeepsDirectSettingsDestinationsOpen() throws {
   let suite = "test.tacit.settings-links.\(UUID().uuidString)"
   let preferences = try #require(UserDefaults(suiteName: suite))

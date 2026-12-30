@@ -92,7 +92,7 @@ class ReaderActionsTest {
             count = strings.quantity(R.plurals.organize_day_draft_count, 3, countLabel(3))
             search = strings.text(R.string.search)
             Column(Modifier.safeDrawingPadding().padding(start = 20.dp, top = 8.dp).width(292.dp)) {
-                TimelineDateBar(today, today, devices, selected, { selected = it }, {}, {}, {})
+                TimelineDateBar(today, today, devices, selected, { selected = it }, {}, {}, {}, null, null) {}
                 selected?.let { SelectedTimelineDevice(it) { selected = null } }
                 OrganizeNowLine(action, filtered = selected != null)
             }

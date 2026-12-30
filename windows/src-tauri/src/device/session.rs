@@ -641,13 +641,11 @@ impl DeviceSession {
             nonce: random_nonce_base64url(),
             body,
         };
-        let envelope = seal_request(
-            &self.hub_pk_bytes,
-            Some(&self.device_keys),
-            Some(&device_id),
-            &plaintext,
-        )
-        .map_err(|_| DeviceError::Protocol)?;
+        let seal = |request: &RequestPlaintext| {
+            seal_request(&self.hub_pk_bytes, Some(&self.device_keys), Some(&device_id), request)
+                .map_err(|_| DeviceError::Protocol)
+        };
+        let mut envelope = seal(&plaintext)?;
 
         // 1. Try direct HTTP candidates (last working origin first).
         let active = self.inner.read().await.active_origin.clone();
@@ -665,6 +663,12 @@ impl DeviceSession {
         for origin in ordered {
             if self.inner.read().await.retired {
                 return Err(DeviceError::Offline);
+            }
+            // All addresses share the hub's nonce ledger. A lost reply can
+            // leave the pull committed. Only reissue the read, never a write.
+            if direct_attempted && op == "projection.pull" {
+                plaintext.nonce = random_nonce_base64url();
+                envelope = seal(&plaintext)?;
             }
             direct_attempted = true;
             match self
@@ -736,18 +740,9 @@ impl DeviceSession {
             return Err(DeviceError::Offline);
         };
 
-        let reseal = prepare_relay_read(&mut plaintext, direct_attempted);
-        let envelope = if reseal {
-            seal_request(
-                &self.hub_pk_bytes,
-                Some(&self.device_keys),
-                Some(&device_id),
-                &plaintext,
-            )
-            .map_err(|_| DeviceError::Protocol)?
-        } else {
-            envelope
-        };
+        if prepare_relay_read(&mut plaintext, direct_attempted) {
+            envelope = seal(&plaintext)?;
+        }
         if serde_json::to_vec(&plaintext)
             .map_err(|_| DeviceError::Protocol)?
             .len()
@@ -763,7 +758,12 @@ impl DeviceSession {
         };
         // What somebody asks for in a window is asked anew each time. A background request waits for its earlier answer.
         let reuse = !viewer && repeatable(op);
-        let print = fingerprint(op, &plaintext.body);
+        // A withdrawal or reset can leave the cursor unchanged. Only the
+        // local reuse key includes the revision, never the request on the wire.
+        let print = match (op, self.sync_cache.get()) {
+            ("projection.pull", Some(cache)) => fingerprint(op, &json!([cache.relay_pull_revision().await, plaintext.body])),
+            _ => fingerprint(op, &plaintext.body),
+        };
         let earlier = if reuse {
             self.letters().reserve(op, print, &plaintext.nonce, Instant::now())
         } else {
@@ -1424,6 +1424,18 @@ impl DeviceSession {
         }
     }
 
+    fn keep_late_answer(&self, msg_id: &str, reply: DeviceReply) {
+        let mut letters = self.letters();
+        if letters.answer(msg_id, reply, Instant::now()) {
+            self.answered.notify_one();
+        } else if let Some(cache) = self.sync_cache.get() {
+            // The background poll interval can be as long as the answer's lifetime.
+            if letters.op(msg_id).as_deref() == Some("projection.pull") {
+                cache.wake_sync();
+            }
+        }
+    }
+
     async fn handle_down_message(&self, msg_id: &str, value: Value) -> bool {
         // 1. An answer to one of our requests, whether or not somebody still waits for it.
         let reply = match (value.get("status").and_then(Value::as_u64), value.get("body")) {
@@ -1447,15 +1459,13 @@ impl DeviceSession {
             let delivered = waiters.into_iter().fold(false, |delivered, waiter| waiter.send(reply.clone()).is_ok() || delivered);
             match reply {
                 // Everybody gave up in the meantime: the next identical request takes it.
-                Ok(reply) if !delivered => { self.letters().answer(msg_id, reply, Instant::now()); }
+                Ok(reply) if !delivered => self.keep_late_answer(msg_id, reply),
                 _ => self.letters().remove(msg_id),
             }
             return true;
         }
         if let Ok(reply) = reply {
-            if self.letters().answer(msg_id, reply, Instant::now()) {
-                self.answered.notify_one();
-            }
+            self.keep_late_answer(msg_id, reply);
             return true;
         }
 
@@ -1583,7 +1593,10 @@ fn prepare_relay_read(request: &mut RequestPlaintext, direct_attempted: bool) ->
         .as_object_mut()
         .and_then(|body| body.remove("include_private"))
         .is_some();
-    if !made_public && !(direct_attempted && is_live_record_read(&request.op)) {
+    // A direct pull may have committed before its reply was lost. The
+    // mailbox needs a new read; retain the original cursor and body.
+    let retry_read = direct_attempted && (request.op == "projection.pull" || is_live_record_read(&request.op));
+    if !made_public && !retry_read {
         return false;
     }
     request.nonce = random_nonce_base64url();
@@ -1669,9 +1682,11 @@ mod tests {
         assert_eq!(session.poll_sync_text(&cache, &client).await, Ok(1));
         let reloaded = ProjectionCache::open(&data, &hub_id);
         assert_eq!(reloaded.sync_record(&device, &id).await.unwrap()["body"], "风铃放在东门。");
-        let params = json!({ "q": "东门", "sync_search": true });
-        let search = reloaded.offline_read(&device, "records.list", &params, vec![]).await.unwrap();
-        assert_eq!(search["records"][0]["sync_copy"], true);
+        for prefer_copy in [true, false] {
+            let params = json!({ "q": "东门", "sync_search": prefer_copy });
+            let search = reloaded.offline_read(&device, "records.list", &params, vec![]).await.unwrap();
+            assert_eq!(search["records"][0]["sync_copy"], true);
+        }
         let query = json!({ "q": "东门" });
         let search = reloaded.offline_read(&device, "records.list", &query, vec![]).await.unwrap();
         assert_eq!(search["records"], json!([]));
@@ -1856,6 +1871,74 @@ mod tests {
             assert!(prepare_relay_read(&mut request, true));
             assert_eq!(request.body, body);
             assert_ne!(request.nonce, "direct");
+        }
+    }
+
+    #[test]
+    fn projection_fallback_retries_the_read_but_does_not_reissue_writes() {
+        let page = json!({"cursor": 17, "epoch": 3, "limit": 50});
+        let mut request = RequestPlaintext {
+            op: "projection.pull".into(), ts: Utc::now().to_rfc3339(),
+            nonce: "direct".into(), body: page.clone(),
+        };
+        assert!(!prepare_relay_read(&mut request, false));
+        assert_eq!(request.nonce, "direct");
+        assert!(prepare_relay_read(&mut request, true));
+        assert_ne!(request.nonce, "direct");
+        assert_eq!(request.body, page);
+        let nonce = request.nonce.clone();
+        for op in ["projection.ack", "ingest", "delete"] {
+            request.op = op.into();
+            assert!(!prepare_relay_read(&mut request, true));
+            assert_eq!(request.nonce, nonce);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lost_direct_reply_retries_the_same_page_at_the_next_address_but_never_commits_a_write_twice() {
+        use crate::device::envelope::{open_request_bytes, seal_response_bytes};
+        use crate::operation_trace::test_support::serve;
+
+        for op in ["projection.pull", "projection.ack", "ingest", "delete"] {
+            let dir = tempfile::tempdir().unwrap();
+            let hub = DeviceKeyPair::generate();
+            let device = DeviceKeyPair::generate();
+            let public = device.public_key_bytes();
+            let body = match op {
+                "projection.pull" => json!({"cursor":17,"epoch":3,"limit":50,"desktop_history":{"since":8,"cursor":"next"}}),
+                "projection.ack" => json!({"cursor":17,"epoch":3}),
+                "ingest" => json!({"records":[]}),
+                _ => json!({"ids":["garden"]}),
+            };
+            let (tx, rx) = std::sync::mpsc::channel();
+            let first = hub.clone();
+            let (a, lost) = serve(1, move |_, wire| {
+                let bytes = open_request_bytes(&serde_json::from_value(wire).unwrap(), &first, Some(&public)).unwrap();
+                tx.send(serde_json::from_slice::<RequestPlaintext>(&bytes).unwrap()).unwrap();
+                (200, json!({})) // The hub committed the nonce, but no usable response reached the client.
+            }).await;
+            let second = hub.clone();
+            let (b, retry) = serve(if op == "projection.pull" { 2 } else { 1 }, move |_, wire| {
+                let bytes = open_request_bytes(&serde_json::from_value(wire).unwrap(), &second, Some(&public)).unwrap();
+                let request: RequestPlaintext = serde_json::from_slice(&bytes).unwrap();
+                let response = if request.op == "relay" {
+                    json!({"status":200,"body":{}})
+                } else {
+                    let committed = rx.try_recv().unwrap();
+                    assert_eq!(request.op, op);
+                    assert_eq!(request.body, committed.body);
+                    let status = if request.nonce == committed.nonce { 400 } else { 200 };
+                    json!({"status":status,"body":{"epoch":3,"cursor":18}})
+                };
+                let reply = seal_response_bytes(&second, &public, &request.nonce, response.to_string().as_bytes(), None).unwrap();
+                (200, serde_json::to_value(reply).unwrap())
+            }).await;
+            let session = direct_fixture(dir.path(), format!("http://127.0.0.1:{a}"), &hub, device);
+            session.inner.write().await.link.addrs.push(format!("http://127.0.0.1:{b}"));
+            let reply = session.send(op, body, Duration::from_secs(2)).await.unwrap();
+            assert_eq!(reply.status, if op == "projection.pull" { 200 } else { 400 }, "{op}");
+            lost.await.unwrap();
+            retry.await.unwrap();
         }
     }
 

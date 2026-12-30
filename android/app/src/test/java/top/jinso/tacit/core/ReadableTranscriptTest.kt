@@ -45,6 +45,17 @@ class ReadableTranscriptTest {
         }
     }
 
+    @Test fun anUnidentifiedReplyIsNeverNamedAfterAnExistingSpeaker() {
+        val line = "[10:12:18] 说话人未确认：好。"
+        assertEquals(TranscriptLine(QUIET_REPLY_LABEL, "好。"), transcriptLine(line))
+        assertEquals(line, localizeTranscriptLines(line, AppLang.ZH, TestStrings(AppLang.ZH)))
+        val english = TestStrings(AppLang.EN)
+        assertEquals("Unidentified speaker", speakerDisplayName(QUIET_REPLY_LABEL, AppLang.EN, english))
+        assertEquals("[10:12:18] Unidentified speaker：好。", localizeTranscriptLines(line, AppLang.EN, english))
+        val spoken = "朗读一下说话人未确认：好。"
+        assertEquals(spoken, localizeTranscriptLines(spoken, AppLang.EN, english))
+    }
+
     @Test fun speakerLabelsAreLocalizedOnlyForDisplay() {
         val raw = "[10:00:00] 我：We can ship.\n对方 12：Yes.\n其他人：Yes.\n小林：Ready.\n[我] Draft text\n[AI] Good\nInside the text: [我]"
         val english = TestStrings(AppLang.EN)

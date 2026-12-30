@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
-export function ConfirmDialog({ title, titleAction, initialFocus, children, close }: {
-  title: string; titleAction?: ReactNode; initialFocus?: RefObject<HTMLElement | null>; children: ReactNode; close?: () => void;
+export function ConfirmDialog({ title, titleAction, hideTitle, initialFocus, children, close }: {
+  title: string; titleAction?: ReactNode; hideTitle?: boolean; initialFocus?: RefObject<HTMLElement | null>; children: ReactNode; close?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   // Remember the trigger before React mounts an autoFocus field. A menu has already
@@ -27,7 +27,7 @@ export function ConfirmDialog({ title, titleAction, initialFocus, children, clos
     event.preventDefault();
     close?.();
   }}>
-    {titleAction ? <header className="dialog-heading"><h2>{title}</h2>{titleAction}</header> : <h2>{title}</h2>}
+    {!hideTitle && (titleAction ? <header className="dialog-heading"><h2>{title}</h2>{titleAction}</header> : <h2>{title}</h2>)}
     {children}
   </dialog>;
 }

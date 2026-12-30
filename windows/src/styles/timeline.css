@@ -2,7 +2,7 @@
 .day-line { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; }
 .date-area { position: relative; max-width: 100%; margin-inline-start: -8px; }
 .date-area h1 { font: inherit; }
-.date-button { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; max-width: 100%; padding: 4px 8px; text-align: start; transition: background-color var(--quick); }
+.date-button { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; max-width: 100%; padding: 4px 8px; text-align: start; transition: background-color var(--quick); }
 .date-button:hover, .date-button[aria-expanded="true"] { background: var(--fill); }
 .date-roll { overflow: hidden; padding-block: 2px; margin-block: -2px; }
 .date-number {
@@ -10,15 +10,18 @@
   font: 600 var(--text-display)/1.25 var(--sans);
   letter-spacing: -.025em;
   font-variant-numeric: lining-nums tabular-nums;
-  white-space: nowrap;
+  white-space: normal;
+  text-wrap: balance;
   animation: roll-date var(--standard) var(--ease);
 }
 .date-number.forward { --direction: 1; }
 .date-number.backward { --direction: -1; }
 @keyframes roll-date { from { opacity: .35; translate: 0 calc(var(--direction) * 35%); } }
 .date-unit { font-size: .75em; font-weight: 500; }
-.date-year { font-size: .72em; color: var(--reading-ink); }
-.weekday { margin-inline-start: 4px; color: var(--muted); font: 400 var(--text-meta)/1.5 var(--sans); white-space: nowrap; }
+.date-year, .date-day { display: inline-block; white-space: nowrap; }
+.date-year { font-size: .72em; color: var(--reading-ink); margin-inline-end: .15em; }
+.weekday-control { display: inline-flex; align-items: baseline; gap: 8px; }
+.weekday { color: var(--muted); font: 400 var(--text-meta)/1.5 var(--sans); white-space: nowrap; }
 .date-caret { position: relative; top: 2px; align-self: baseline; color: var(--faint); transition: rotate var(--standard), color var(--quick); }
 .date-button:is(:hover, [aria-expanded="true"]) .date-caret { color: var(--muted); }
 .date-button[aria-expanded="true"] .date-caret { rotate: 180deg; }
@@ -144,15 +147,30 @@
 }
 .timeline-content .activity[data-expanded="true"]:not([data-draft="true"]) > .activity-dot { background: var(--accent); opacity: 1; }
 .activity[data-draft="true"] > .activity-dot { border: 1.5px solid var(--accent); background: transparent; }
-.activity-text { min-width: 0; }
-.activity-head { display: flex; align-items: baseline; gap: 16px; }
-.activity-title { flex: 1; min-width: 0; font-size: var(--text-title); font-weight: 600; line-height: 1.45; }
+.activity-text { min-width: 0; container: timeline-row / inline-size; }
+.activity-head { display: flex; align-items: baseline; gap: 12px; }
+.activity-title { flex: 1; min-width: 0; font-size: var(--text-title); font-weight: 600; line-height: 1.45; text-wrap: balance; }
 .activity[data-draft="true"] .activity-title, .activity[data-focus="true"] .activity-title { font-weight: 400; }
 .activity[data-focus="true"] .activity-title { color: var(--muted); }
 .activity-meta { flex: none; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 4px 8px; max-width: 45%; min-height: calc(1.45 * var(--text-title)); align-self: flex-start; color: var(--muted); font-size: var(--text-meta); }
 .activity-meta > .activity-project { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-meta:not(:has(.activity-recording)) { flex-wrap: nowrap; }
 .activity-meta > .source-icons { flex: none; }
+/* Measure the text column after the clock and sidebar, at the chosen reading size.
+   In narrow columns, move the source to its own line if the title needs space. */
+@container timeline-row (width < 18em) {
+  .activity-head { flex-wrap: wrap; row-gap: 0; }
+  .activity-title { flex-basis: 10em; }
+  .activity-meta { max-width: 100%; margin-inline-start: auto; }
+}
+/* A short preview title can borrow space from a long project name. Keep
+   the icons together and let the project use any remaining width. */
+@container timeline-row (min-width: 23em) {
+  .activity-button[data-preview] .activity-head { display: grid; grid-template-columns: minmax(0, max-content) minmax(min-content, 1fr); }
+  .activity-button[data-preview] .activity-meta { max-width: none; }
+  .activity-button[data-preview] .source-icons { flex-wrap: nowrap; }
+  .activity-button[data-preview] .activity-project { flex: auto; width: 4em; text-align: end; }
+}
 .activity-description { display: block; margin-top: 4px; color: var(--reading-ink); font-size: var(--text-reading); line-height: 1.75; }
 .activity:is([data-dim="true"], [data-focus="true"]) :is(.activity-title, .activity-description) { color: var(--muted); }
 /* The arrow keeps its place, so the icons never move when it shows up. */
@@ -269,10 +287,6 @@ dialog > .recovery-about { margin-top: 6px; }
 .recovery-note { flex: 1; color: var(--muted); font-size: var(--caption); }
 dialog:has(> .recovery-about) .empty-note { flex: 1; display: grid; place-items: center; }
 
-@media (max-width: 660px) {
-  .activity-head { flex-wrap: wrap; gap: 0 12px; }
-  .activity-meta { max-width: 100%; }
-}
 @media (prefers-reduced-motion: reduce) {
   .date-number, .first-read, .setup-done { animation: none; }
   .enso-brush { stroke-dashoffset: 0; animation: none; }
@@ -333,7 +347,13 @@ dialog:has(> .week) { width: min(520px, 100% - 48px); }
 }
 .day-hour [data-day-row], .day-hour [data-day-record] { scroll-margin-block-start: 200px; }
 
-.activity-recording { text-align: end; font-size: var(--text-meta); color: var(--muted); }
+/* With a single conversation, wrap the source and duration below the title
+   before splitting them. The device stays next to the last bit of text. */
+.activity-head:has(.activity-recording) { flex-wrap: wrap; row-gap: 2px; }
+.activity-head:has(.activity-recording) .activity-title { flex-basis: 10em; }
+.activity-meta:has(.activity-recording) { max-width: 100%; margin-inline-start: auto; gap: 2px 16px; }
+.activity-recording { display: inline-flex; flex-wrap: wrap; justify-content: end; align-items: baseline; gap: 2px 5px; text-align: end; }
+.recording-detail { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .record-badge { display: inline-flex; align-items: baseline; white-space: nowrap; font-size: var(--text-meta); margin-inline-start: 0.35em; }
 .timeline-deleted { display: flex; gap: 8px; align-items: center; }
 .note-clock {

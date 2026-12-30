@@ -170,8 +170,8 @@ export function audioMatchTextParts(turn: Pick<AudioMatchTurn, "atMs" | "text">)
   return turn.atMs === null ? turn.text.split(/(?<=[。！？!?；;]|\.)(?:\s+|(?=\p{Script=Han}))/u) : [turn.text];
 }
 
-function prepare(scene: AudioMatchScene): Scene | null {
-  const roots = scene.roots.slice().sort((a, b) => a.startMs - b.startMs || a.rootId.localeCompare(b.rootId));
+function prepareTranscript(input: readonly AudioMatchRoot[], allowLegacy: boolean) {
+  const roots = input.slice().sort((a, b) => a.startMs - b.startMs || a.rootId.localeCompare(b.rootId));
   if (!roots.length || roots.some(root => !Number.isFinite(root.startMs) || !Number.isFinite(root.endMs) || root.endMs < root.startMs)) return null;
   const intervals = union(roots);
   const features: Features = new Map();
@@ -192,10 +192,18 @@ function prepare(scene: AudioMatchScene): Scene | null {
   });
   // A dated line on either side keeps its absolute time. An old Android scene uses
   // root order throughout, so mixed old/new roots cannot impersonate precise timestamps.
-  const legacy = scene.source === "android.audio" && roots.some(root => root.turns.some(turn => turn.atMs === null));
+  const legacy = allowLegacy && roots.some(root => root.turns.some(turn => turn.atMs === null));
   if (!legacy) units.sort((a, b) => a.at - b.at);
-  return { side: { id: scene.id, device: scene.device, source: scene.source, startMs: intervals[0]!.startMs, endMs: intervals.at(-1)!.endMs,
-    roots: roots.map(({ rootId, versionId }) => ({ rootId, versionId })) }, roots, intervals, units, features, legacy };
+  return { roots, intervals, units, features, legacy };
+}
+
+function prepare(scene: AudioMatchScene): Scene | null {
+  const transcript = prepareTranscript(scene.roots, scene.source === "android.audio");
+  if (!transcript) return null;
+  const { intervals, roots } = transcript;
+  return { ...transcript, side: { id: scene.id, device: scene.device, source: scene.source,
+    startMs: intervals[0]!.startMs, endMs: intervals.at(-1)!.endMs,
+    roots: roots.map(({ rootId, versionId }) => ({ rootId, versionId })) } };
 }
 
 function chunks(units: Unit[], legacy: boolean): Chunk[] {
@@ -323,7 +331,7 @@ function matchedLines(scene: Scene, anchors: Anchor[], side: Side): AudioMatchLi
 function hasDialogue(scene: Scene, anchors: Anchor[], side: Side): boolean {
   const participants = anchors.flatMap(anchor => scene.units.slice(anchor[side].start, anchor[side].end + 1))
     .map(unit => unit.speaker.trim().normalize("NFKC"))
-    .filter(speaker => speaker && !/^(?:未知说话人|其他人|unknown|speaker)$/iu.test(speaker));
+    .filter(speaker => speaker && !/^(?:未知说话人|说话人未确认|其他人|unknown|speaker)$/iu.test(speaker));
   // Require an identifiable participant taking turns. Simultaneous playback alone cannot supply that evidence.
   const roles = participants.map(speaker => speaker === "我" || /^me$/i.test(speaker));
   return roles.some((role, i) => i >= 2 && role !== roles[i - 1] && role === roles[i - 2]);
@@ -503,27 +511,35 @@ const timelineMatch = {
   minAnchorSpread: 0.4,
 } as const;
 
+type TimelineScene = Pick<AudioMatchScene, "device" | "roots"> & { source: string };
+
 /** Compare timeline fragments without applying the criteria for folding a saved recording. */
-export function shareTimelineConversation(left: Omit<AudioMatchScene, "source">, right: Omit<AudioMatchScene, "source">): boolean {
+export function shareTimelineConversation(left: TimelineScene, right: TimelineScene): boolean {
   if (left.device === right.device) return false;
   const intervals = [union(left.roots), union(right.roots)] as const;
   const overlap = intersection(...intervals, 0).filter(({ startMs, endMs }) => startMs < endMs);
   const shorter = Math.min(...intervals.map(duration));
   if (duration(overlap) <= shorter * timelineMatch.minTimeOverlap) return false;
 
+  const watch = left.source === "watch.audio" || right.source === "watch.audio";
   const withinOverlap = (roots: readonly AudioMatchRoot[]) => roots.map(root => ({
     ...root,
-    turns: root.turns.filter(({ atMs }) => atMs === null
-      ? overlap.some(({ startMs, endMs }) => startMs < root.endMs && endMs > root.startMs)
-      : overlap.some(({ startMs, endMs }) => startMs <= atMs && atMs <= endMs)),
+    turns: root.turns.filter(({ atMs }) => overlap.some(({ startMs, endMs }) => {
+      if (atMs !== null && startMs <= atMs && atMs <= endMs) return true;
+      if (startMs >= root.endMs || endMs <= root.startMs) return false;
+      if (atMs === null) return true;
+      // The watch sends the span of each sentence. A matching sentence can
+      // already be in progress at the start of that span. Multi-line records
+      // only give whole-second clocks, so allow one tick at the leading edge.
+      return watch && (root.turns.length === 1 && atMs === root.startMs || atMs < startMs && startMs - atMs <= 1000);
+    })),
   }));
   const untimed = (scene: typeof left) => scene.roots.some(root => root.turns.some(turn => turn.atMs === null));
-  // The anchor engine uses Mac/Android as side names. Its ordered legacy path
-  // expects the only side with untimed paragraphs on the right.
+  // The ordered legacy path expects the only side with untimed paragraphs on the right.
   if (untimed(left) && untimed(right)) return false;
   const [timed, other] = untimed(left) ? [right, left] : [left, right];
-  const m = prepare({ ...timed, source: "mac.audio", roots: withinOverlap(timed.roots) });
-  const a = prepare({ ...other, source: "android.audio", roots: withinOverlap(other.roots) });
+  const m = prepareTranscript(withinOverlap(timed.roots), false);
+  const a = prepareTranscript(withinOverlap(other.roots), true);
   if (!m?.units.length || !a?.units.length) return false;
 
   const weights = new Map<string, number>();

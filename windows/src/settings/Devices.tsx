@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState } from "react";
-import { CaretDownIcon, DesktopIcon, DeviceMobileIcon, DotsThreeIcon, HardDrivesIcon, InfoIcon, LaptopIcon, LinkIcon, PlusCircleIcon } from "@phosphor-icons/react";
-import { api, RequestError } from "../api";
+import { CaretDownIcon, DesktopIcon, DeviceMobileIcon, DotsThreeIcon, HardDrivesIcon, InfoIcon, LaptopIcon, LinkIcon, PlusCircleIcon, WatchIcon } from "@phosphor-icons/react";
+import { api, native, RequestError } from "../api";
 import { pairingExpired } from "../captureStatus";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { deviceLabels } from "../deviceLabels";
@@ -12,6 +12,7 @@ import { MenuButton, MenuItem, MenuSeparator, useContextMenu } from "../ui/Menu"
 import { useResource } from "../useResource";
 import { settingsWords, words } from "../words";
 import { AddDevice } from "./AddDevice";
+import { isWatchID } from "./watchPairing";
 import { LinkRow, Message, Row, Section, unreadable } from "./controls";
 import { FirewallLine, keepsDevicesOut } from "./Firewall";
 import { useSettings } from "./pages";
@@ -69,6 +70,7 @@ function displayedRole(device: DeviceInfo): DisplayRole {
 }
 
 function offeredRoles(device: DeviceInfo): DisplayRole[] {
+  if (device.platform === "watch") return [];
   const role = displayedRole(device);
   if (device.platform === "android") {
     switch (role) {
@@ -94,9 +96,11 @@ function roleChange(device: DeviceInfo, role: DisplayRole) {
 }
 
 function DeviceIcon({ platform }: { platform: string }) {
-  const Icon = platform === "android" ? DeviceMobileIcon : platform === "mac" ? LaptopIcon : DesktopIcon;
+  const Icon = platform === "watch" ? WatchIcon : platform === "android" ? DeviceMobileIcon : platform === "mac" ? LaptopIcon : DesktopIcon;
   return <Icon size={20} className="muted" aria-hidden />;
 }
+
+type ManagementTarget = DeviceInfo & { watchGeneration?: number };
 
 export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, local = false, useInvite, retryStatus }: {
   lang: Lang; ready: boolean; revision: number; relay?: RelaySettings; onDeviceCount?: (count: number) => void;
@@ -109,21 +113,24 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string>();
   const [lowering, setLowering] = useState<{ device: DeviceInfo; role: DisplayRole }>();
-  const [renaming, setRenaming] = useState<DeviceInfo>();
-  const [removing, setRemoving] = useState<DeviceInfo>();
+  const [renaming, setRenaming] = useState<ManagementTarget>();
+  const [removing, setRemoving] = useState<ManagementTarget>();
   const [adding, setAdding] = useState(false);
   const [showPermissions, setShowPermissions] = useState(false);
   const guide = useId();
   const stopAdding = useCallback(() => setAdding(false), []);
   const contextMenu = useContextMenu(l("设备权限", "Device permissions"));
 
-  const devices = data && displayedDevices(data);
+  const watchAvailable = local && native;
+  const isCurrent = (target: ManagementTarget) => target.platform !== "watch" || watchAvailable && target.watchGeneration === revision;
+  const devices = data && displayedDevices(data, watchAvailable);
   const label = deviceLabels(devices ?? [], lang);
-  const others = devices?.filter(device => device.id !== data?.current_device_id).length ?? 0;
-  useEffect(() => { onDeviceCount?.(others); }, [onDeviceCount, others]);
+  const others = devices?.filter(device => device.id !== data?.current_device_id) ?? [];
+  const relayPeers = others.filter(device => device.platform !== "watch").length;
+  useEffect(() => { onDeviceCount?.(relayPeers); }, [onDeviceCount, relayPeers]);
   // Another network or another port can shut paired devices out again.
   const [allowed, setAllowed] = useState(0);
-  const watched = ready && local && others > 0 && Boolean(data?.lan.open);
+  const watched = ready && local && others.length > 0 && Boolean(data?.lan.open);
   const firewall = useResource("device-firewall:" + revision, api.deviceFirewall, 60_000, watched, allowed);
 
   async function change(failed: string, operation: () => Promise<unknown>) {
@@ -179,12 +186,14 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
       {devices?.map(device => {
         const name = label(device.id);
         const here = device.id === data?.current_device_id, role = displayedRole(device), roles = here ? [] : offeredRoles(device);
-        const pending = relay?.mode === "custom" ? relay.devices.find(entry => entry.device === device.id)?.pending ?? 0 : 0;
+        const watch = device.platform === "watch";
+        const target = watch ? { ...device, watchGeneration: revision } : device;
+        const pending = !watch && relay?.mode === "custom" ? relay.devices.find(entry => entry.device === device.id)?.pending ?? 0 : 0;
         const actions = <>
-          <MenuItem onSelect={() => { setFailure(undefined); setRenaming(device); }}>{l("改名…", "Rename…")}</MenuItem>
+          <MenuItem onSelect={() => { setFailure(undefined); setRenaming(target); }}>{l("改名…", "Rename…")}</MenuItem>
           {!here && <>
             <MenuSeparator />
-            <MenuItem danger onSelect={() => setRemoving(device)}>{l("移除", "Remove")}</MenuItem>
+            <MenuItem danger onSelect={() => setRemoving(target)}>{l("移除", "Remove")}</MenuItem>
           </>}
         </>;
         return <Row key={device.id} icon={<DeviceIcon platform={device.platform} />}
@@ -198,12 +207,14 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
           </>)}
           title={<>{name}{here && <small className="device-here">{l("本机", "This device")}</small>}</>}
           detail={!here && <>
-            {device.update_required === true
+            {!watch && device.update_required === true
               ? l("同步已暂停，请更新手机上的 Tacit", "Sync paused. Update Tacit on your phone.")
               : device.last_seen ? l(`上次连接 ${relativeTime(device.last_seen, lang)}`, `Last connected ${relativeTime(device.last_seen, lang)}`) : l("暂无连接", "No connection yet")}
             {pending > 0 && <span className="device-mailbox">{l(`信箱待取 ${pending} 条`, `${pending} ${pending === 1 ? "item" : "items"} waiting in mailbox`)}</span>}
           </>}>
-          {roles.length ? <MenuButton label={l(`${name}的权限`, `Permissions for ${name}`)} className="button" disabled={busy}
+          {watch ? <span className="muted" title={l("在这台电脑上转写手表的新录音", "Transcribe new watch recordings on this computer")}>
+            {l("仅接收录音", "Receive recordings only")}</span>
+            : roles.length ? <MenuButton label={l(`${name}的权限`, `Permissions for ${name}`)} className="button" disabled={busy}
             title={roleSummary(role, lang)} value={roleLabel(role, lang)} icon={<CaretDownIcon size={12} aria-hidden />}>
             <MenuItem checked disabled onSelect={() => {}}>
               {roleLabel(role, lang)}<span className="device-role-summary">{roleSummary(role, lang)}</span>
@@ -232,8 +243,10 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
       {data && <LinkRow icon={<PlusCircleIcon size={19} />} title={l("添加设备", "Add device")} disabled={busy} open={() => setAdding(true)} />}
       {invitation}
     </Section>
-    {renaming && <RenameDevice device={renaming} lang={lang} close={() => setRenaming(undefined)} changed={changed} />}
-    {adding && <AddDevice lang={lang} local={local} relay={relay} changed={changed} close={stopAdding} />}
+    {renaming && isCurrent(renaming) && <RenameDevice device={renaming} watchGeneration={renaming.watchGeneration}
+      lang={lang} close={() => setRenaming(undefined)} changed={changed} />}
+    {/* Existing watches stay manageable. New watch invitations wait for the watch app. */}
+    {adding && <AddDevice key={revision} lang={lang} local={local} relay={relay} changed={changed} close={stopAdding} />}
     {lowering && <ConfirmDialog title={l(`取消“${label(lowering.device.id)}”的管理权限？`, `Remove management access for “${label(lowering.device.id)}”?`)} close={() => setLowering(undefined)}>
       <p>{l("这台设备将失去访问私密原文、管理设备和后台设置的权限。恢复管理权限需要用新邀请重新配对。",
         "This device will lose access to private originals, device management, and backend settings. Restoring management access requires pairing again with a new invite.")}</p>
@@ -243,15 +256,15 @@ export function SettingsDevices({ lang, ready, revision, relay, onDeviceCount, l
           {l(`改为${roleLabel(lowering.role, lang)}`, `Change to ${roleLabel(lowering.role, lang).toLowerCase()} access`)}</button>
       </div>
     </ConfirmDialog>}
-    {removing && <ConfirmDialog title={l(`移除“${label(removing.id)}”？`, `Remove “${label(removing.id)}”?`)} close={() => setRemoving(undefined)}>
+    {removing && isCurrent(removing) && <ConfirmDialog title={l(`移除“${label(removing.id)}”？`, `Remove “${label(removing.id)}”?`)} close={() => setRemoving(undefined)}>
       <p>{l("已保存的记录会保留，这台设备要重新配对才能再连接。", "Saved records are kept. This device will need to pair again to connect.")}</p>
       <div className="dialog-actions">
         <button type="button" className="button" onClick={() => setRemoving(undefined)}>{t.cancel}</button>
         <button type="button" className="button attention" onClick={() => {
           noteDiagnosticButton("device.disconnect");
           void change(l("无法移除设备，请重试。", "Couldn't remove the device. Try again."), async () => {
-            await api.removeDevice(removing.id);
-            void api.refreshDeviceDiscovery?.().catch(() => {});
+            await api.removeDevice(removing.id, removing.watchGeneration);
+            if (removing.platform !== "watch") void api.refreshDeviceDiscovery?.().catch(() => {});
           });
         }}>{l("移除", "Remove")}</button>
       </div>
@@ -268,7 +281,8 @@ async function loadDevices() {
 }
 
 /** This device first, the others in the order the Hub gives. AI tools are devices to the Hub, too, but not here. */
-function displayedDevices({ devices, current_device_id: here }: DeviceSettings): DeviceInfo[] {
-  const shown = devices.filter(device => device.role && device.role !== "agent" && ["android", "mac", "windows"].includes(device.platform));
+function displayedDevices({ devices, current_device_id: here }: DeviceSettings, includeWatch: boolean): DeviceInfo[] {
+  const shown = devices.filter(device => device.platform === "watch" ? includeWatch && device.role === "collect" && isWatchID(device.id)
+    : device.role && device.role !== "agent" && ["android", "mac", "windows"].includes(device.platform));
   return [...shown.filter(device => device.id === here), ...shown.filter(device => device.id !== here)];
 }

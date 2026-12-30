@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 // 只引入用到的类型：CollectorCore 里有个叫 Observation 的结构体，会挡住 @Observable 宏展开要找的 Observation 模块。
 import enum CollectorCore.CaptureFooterStatus
+import enum CollectorCore.AgentTools
 import struct CollectorCore.AuditRead
 import struct CollectorCore.Project
 import struct CollectorCore.LoginStartup
@@ -10,6 +11,7 @@ import struct CollectorCore.PageReloadStats
 import struct CollectorCore.PendingItem
 import struct CollectorCore.Speaker
 import struct CollectorCore.DataSourceStatus
+import enum CollectorCore.TimelineSetup
 import enum CollectorCore.MaintenanceTask
 import struct CollectorCore.MicrophoneChoice
 import enum CollectorCore.UserFacingError
@@ -379,7 +381,7 @@ struct HistoryRecordFocus: Equatable {
     case .project(let id): return project(id)?.name ?? L10n.project
     case .thread: return L10n.task
     case .runtime: return L10n.runLog
-    case .source(let id): return capture.source(id)?.title ?? L10n.Settings.sources
+    case .source(let id): return AgentTools.session(source: id)?.label ?? capture.source(id)?.title ?? L10n.Settings.sources
     case .settings: return L10n.Settings.settings
     case nil: break
     }
@@ -421,7 +423,19 @@ struct HistoryRecordFocus: Equatable {
   var pending: [PendingItem] = []
   var speakers: [Speaker] = []
   var sharedError: String?
-  var capture = CaptureSnapshot()
+  // The timeline observes these two parts separately. Counters and audio
+  // status change on most polls without changing either part of the header.
+  var capture = CaptureSnapshot() {
+    didSet {
+      if oldValue.meetings != capture.meetings { displayedMeetings = capture.meetings }
+      if oldValue.sources != capture.sources {
+        let pending = TimelineSetup.missingPermissions(in: capture.sources)
+        if pending != displayedPermissions { displayedPermissions = pending }
+      }
+    }
+  }
+  private(set) var displayedMeetings = [MeetingProgress]()
+  private(set) var displayedPermissions = TimelineSetup.missingPermissions(in: [])
   private(set) var extensions = ExtensionSettings()
   private var deviceNames: [String: String] = [:]
   private var registeredDeviceID: String?
@@ -483,6 +497,7 @@ struct HistoryRecordFocus: Equatable {
   @ObservationIgnored var catchUpRequestedAt: Date?
   @ObservationIgnored private var sharedRequest = 0
   @ObservationIgnored private var bindingRevision = 0
+  private(set) var sessionImport: SessionImportJob?
   /// 进入详细时间线后要定位的原始记录。
   var historyFocus: HistoryRecordFocus?
   /// Cached content is valid only for this revision. Drop it synchronously,
@@ -612,6 +627,7 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func resetForBindingChange() {
+    sessionImport = nil
     segmentCutFlow?.close()
     segmentCutFlow = nil
     closeSegmentAction(notice: L10n.segmentConnectionChanged)
@@ -656,6 +672,7 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func clearViewerCacheState() {
+    sessionImport = nil
     sharedRequest += 1
     bindingRevision += 1
     projects = []
@@ -715,6 +732,19 @@ struct HistoryRecordFocus: Equatable {
 
   func refreshCapture() { if let c = controls?.captureSnapshot(), c != capture { capture = c } }
   func perform(_ action: CaptureAction) { controls?.perform(action); refreshCapture() }
+
+  func importRecentSession(_ source: String) async {
+    guard sessionImport?.running != true, let reader = controls as? SessionHistoryImporting,
+          !capture.isPaused, let parent = capture.source("agent-sessions"), parent.enabled, parent.canRunNow,
+          capture.sessionCapture.importPauses(for: source) != nil else { return }
+    let binding = bindingRevision
+    sessionImport = .init(source: source)
+    let result = await reader.importRecentSession(source)
+    guard binding == bindingRevision else { return }
+    refreshCapture()
+    sessionImport = .init(source: source, finished: Date(), receipt: result)
+    if let result, result.accepted > 0 { refreshContentSoon() }
+  }
 
   func project(_ id: String?) -> Project? { id.flatMap { id in projects.first { $0.id == id } } }
 
@@ -873,6 +903,13 @@ struct HistoryRecordFocus: Equatable {
     setPath([], in: .reading)
     timelineSearch = text
     wantsSearchFocus = true
+  }
+
+  /// Start at this product's records, even if a previous search was pinned to a project, a day or marked quotes.
+  func showSourceRecords(_ source: String) {
+    showSearch("")
+    reading = ReadingSession()
+    reading.state { TimelineSearchReading() }.filter.source = source
   }
 
   /// 弹出删除最近的记录的确认框；这台设备管不了当前后台时什么也不做。

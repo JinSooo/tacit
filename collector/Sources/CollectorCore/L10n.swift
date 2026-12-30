@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum L10n {
   public static func text(zh: @autoclosure () -> String, en: @autoclosure () -> String, lang: AppLanguage = .current) -> String {
@@ -20,6 +21,7 @@ public enum L10n {
     case "我": return "Me"
     case "对方": return "Speaker"
     case "其他人": return "Others"
+    case "说话人未确认": return "Unidentified speaker"
     default:
       guard label.hasPrefix("对方 "), let n = Int(label.dropFirst(3)), n > 0 else { return label }
       return "Speaker \(n)"
@@ -31,6 +33,11 @@ public enum L10n {
     return "\(number(minutes / 60)) hr" + (minutes % 60 == 0 ? "" : " \(minutes % 60) min")
   }
 
+  // Resolving the localized template for every visible row dominates long
+  // English timelines. Keep only the last minute and second configurations.
+  private typealias ClockKey = (Locale, Calendar, TimeZone)
+  private static let clocks = OSAllocatedUnfairLock(initialState: [Bool: (ClockKey, DateFormatter)]())
+
   public static func clock(_ date: Date, lang: AppLanguage = .current, calendar: Calendar = .current,
                            region: String? = Locale.current.region?.identifier, seconds: Bool = false) -> String {
     if lang == .zh {
@@ -38,11 +45,18 @@ public enum L10n {
       if seconds { return String(format: "%02d:%02d:%02d", c.hour ?? 0, c.minute ?? 0, c.second ?? 0) }
       return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
-    let formatter = DateFormatter()
-    formatter.locale = lang.locale(region: region)
-    formatter.calendar = calendar
-    formatter.timeZone = calendar.timeZone
-    formatter.setLocalizedDateFormatFromTemplate(seconds ? "jms" : "jm")
+    let locale = lang.locale(region: region)
+    let key: ClockKey = (locale, calendar, calendar.timeZone)
+    let formatter = clocks.withLock { cache in
+      if let (previous, formatter) = cache[seconds], previous == key { return formatter }
+      let formatter = DateFormatter()
+      formatter.locale = locale
+      formatter.calendar = calendar
+      formatter.timeZone = calendar.timeZone
+      formatter.setLocalizedDateFormatFromTemplate(seconds ? "jms" : "jm")
+      cache[seconds] = (key, formatter)
+      return formatter
+    }
     return formatter.string(from: date)
   }
 

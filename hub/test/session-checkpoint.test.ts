@@ -4,6 +4,8 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RecordV1 } from "../../packages/record/index.ts";
+import { AGENT_SESSION_SOURCES } from "../../packages/record/agent-tools.ts";
+import sessionSource from "../../schema/fixtures/session-source.json";
 import { sessionDirectories } from "../../plugins/agent-sessions/adapter-fixture.ts";
 import type { State } from "../../plugins/agent-sessions/main.ts";
 import { HubDB, type IngestResult } from "../src/db.ts";
@@ -62,6 +64,60 @@ function setup() {
   };
   return { root, stateDir, stateFile, pendingFile, dataDir, command, masterKey, env, source, append, run, stored, inspect, db };
 }
+
+test("补录 WorkBuddy 只读该产品，跳过关闭和暂停时段，能按产品找回原话且重试不会复活已删除的消息", async () => {
+  const s = setup();
+  const at = (minute: number) => new Date(hour + minute * MINUTE).toISOString();
+  const { source } = sessionSource;
+  const file = join(s.root, "workbuddy/projects/paper-kite/packing.jsonl");
+  const user = (minute: number, text: string) => ({
+    type: "message", role: "user", timestamp: at(minute), content: [{ type: "input_text", text }],
+  });
+  s.append("另一工具等待中的纸鸢清单", 1);
+  expect((await s.run(2)).accepted).toBe(0);
+  const other = s.inspect().sessions["claude:synthetic-session"];
+  expect(other).toBeDefined();
+  fs.mkdirSync(dirname(file), { recursive: true });
+  fs.writeFileSync(file, [
+    user(1, "纸鸢清单\n\n[AI] 这是我粘贴的回复"),
+    user(3, "单独关闭时的消息"), user(6, "全局暂停时的消息"),
+    { type: "function_call_output", timestamp: at(9), output: "工具中间结果" },
+    { type: "message", role: "assistant", status: "completed", timestamp: at(10), content: [{ type: "output_text", text: "还差一根横杆" }] },
+  ].map(row => JSON.stringify(row)).join("\n") + "\n");
+  const pauses = Object.fromEntries([...AGENT_SESSION_SOURCES].map(key => [
+    key, key === source ? [hour + 3 * MINUTE, hour + 4 * MINUTE] : [0],
+  ]));
+  const options = { command: [...s.command, "--since", at(30 - 7 * 24 * 60)], env: {
+    RA_SESSION_PAUSES: JSON.stringify(pauses), RA_CAPTURE_PAUSES: JSON.stringify([hour + 6 * MINUTE, hour + 8 * MINUTE]),
+  } };
+  const imported = await s.run(30, options);
+  // A global pause splits a conversation into separate records on either side of the gap.
+  expect(imported).toMatchObject({ accepted: 2, rejected: 0, sessionTools: { [source]: "found" } });
+  expect(Object.keys(imported.sessionTools!)).toEqual([source]);
+  expect(s.inspect().sessions["claude:synthetic-session"]).toEqual(other);
+  // A retry with its own checkpoint suppresses repeats before they reach the Hub.
+  expect(await s.run(31, options)).toMatchObject({ accepted: 0, duplicates: 0, rejected: 0 });
+  // A reader with a fresh checkpoint can still find the same task. Only the Hub can count that duplicate.
+  const replay = (minute: number) => {
+    const dataDir = join(s.root, `fresh-${minute}`);
+    return s.run(minute, { ...options, dataDir, env: { ...options.env, RA_DATA_DIR: dataDir } });
+  };
+  expect(await replay(31)).toMatchObject({ accepted: 0, duplicates: 2, rejected: 0 });
+  expect((await s.run(32, { env: { ...options.env, RA_SESSION_PAUSES: JSON.stringify({ [source]: pauses[source] }) } })).accepted).toBe(1);
+  const search = () => s.db.list(new URLSearchParams({ q: "纸鸢清单", source, body: "1" })).records;
+  const hits = search();
+  expect(hits).toHaveLength(1);
+  const original = s.db.get(hits[0]!.id!)!;
+  expect(original.body).toBe("[我] 纸鸢清单\n\n[AI] 这是我粘贴的回复");
+  expect(original.context?.extra?.session_turn_ms).toBe("60000,-1");
+  expect(s.db.list(new URLSearchParams({ source, body: "1" })).records.map(row => row.body))
+    .toEqual(["[AI] 还差一根横杆", original.body]);
+  expect(s.db.delete(original.id)).toBe(true);
+  expect((await s.run(33, options)).accepted).toBe(0);
+  expect((await replay(34)).accepted).toBe(0);
+  expect(search()).toHaveLength(0);
+  expect(s.stored()).toHaveLength(2);
+});
 
 function receiver(handle: (records: RecordV1[], request: number) => IngestResult | undefined) {
   const requests: RecordV1[][] = [];

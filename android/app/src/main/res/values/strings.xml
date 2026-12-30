@@ -419,6 +419,7 @@
     <string name="source_phone_app">Phone app</string>
     <string name="source_phone_chat">Phone chat</string>
     <string name="source_phone_recording">Phone recording</string>
+    <string name="source_watch_recording">Apple Watch recording</string>
     <string name="source_screen">Screen</string>
     <string name="source_terminal">Terminal</string>
     <string name="source_wechat">WeChat</string>
@@ -506,8 +507,6 @@
     <string name="update_check_failed">Couldn’t connect</string>
     <string name="today">Today</string>
     <string name="today_at">Today at %1$s</string>
-    <string name="transcribe_queued">Queued for transcription</string>
-    <string name="transcribe_queued_models_missing">Queued. Transcription will start once speech models are ready.</string>
     <string name="transcribe_this_clip">Transcribe this</string>
     <string name="turn_on">Turn on</string>
     <string name="undo">Undo</string>
@@ -518,6 +517,12 @@
     <string name="delete_changed_check">Review the updated recording before deleting it.</string>
     <string name="delete_changed_back">Review recording</string>
     <string name="untranscribed_already_transcribed">Already transcribed. Delete the record from the timeline instead.</string>
+    <string name="speaker_unidentified">Unidentified speaker</string>
+    <string name="untranscribed_quiet">Quiet audio. Listen first.</string>
+    <string name="untranscribed_disabled">Recording is off. Turn it on to transcribe.</string>
+    <string name="untranscribed_retry_local">Retry on device</string>
+    <string name="untranscribed_local">Transcribe on device</string>
+    <string name="duration_under_second">Under 1 second</string>
     <string name="untranscribed_audio_title">Untranscribed recordings</string>
     <string name="untranscribed_cleanup_blocked">You can’t play, transcribe, or delete recordings until audio from deleted entries is removed.</string>
     <string name="untranscribed_cleanup_delete_blocked">You can’t delete recordings until audio from deleted entries is removed.</string>

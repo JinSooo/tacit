@@ -51,7 +51,7 @@ struct MeetingProgressLines: View {
 
   var body: some View {
     let now = Date()
-    let meetings = store.capture.meetings
+    let meetings = store.displayedMeetings
     let saved = meetings.isEmpty ? Set<String>() : Set((reading.records.value ?? []).lazy
       .filter { $0.source == "mac.audio" }.compactMap(\.sourceRef))
     ForEach(meetings.filter { $0.visible(on: reading.day, now: now, saved: saved) }) { meeting in

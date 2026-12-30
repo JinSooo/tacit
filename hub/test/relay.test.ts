@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -11,7 +11,8 @@ import { HubDB } from "../src/db.ts";
 import { DistillStore } from "../src/distill/store.ts";
 import { excludedDistillRoot } from "../src/distill/segment-exclusion.ts";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
-import { projectionHead, pruneProjection, resetProjection, relayProjectionBytes } from "../src/devices/projection-store.ts";
+import { flushProjectionDraft, projectionHead, pruneProjection, resetProjection, relayProjectionBytes } from "../src/devices/projection-store.ts";
+import { refreshHistoricalDraftDays } from "../src/devices/historical-drafts.ts";
 import { Projection, type ProjectionPage } from "../src/devices/projection.ts";
 import { dayMs, type RelayConfig } from "../src/devices/relay-store.ts";
 import { updateDeviceRole } from "../src/devices/store.ts";
@@ -1092,8 +1093,13 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
     const restart = (await viewer.send<ProjectionPage>("projection.pull", { cursor: 0 }, { ts: hub.time() })).body;
     expect((await viewer.send("projection.ack", { cursor: restart.cursor, epoch: restart.epoch }, { ts: hub.time() })).status).toBe(200);
     hub.advance(5 * 60_000);
+    // Advancing the clock also makes the pending day and now updates due.
+    // Include them before the active push, so only inactivity changes below.
+    const now = Date.parse(hub.time());
+    flushProjectionDraft(hub.db.db, now, localDateString(now), () => refreshHistoricalDraftDays(hub.db.db, now));
     projectionDay(store, date, [publicRows[0]!]);
     const active = await pushed("projection.delta");
+    expect(active.value.to_seq).toBe(projectionHead(hub.db.db).seq);
     // Mark the viewer inactive and let the relay maintenance loop inspect the existing push.
     hub.db.db.prepare("UPDATE devices SET last_seen=? WHERE id=?").run(new Date(Date.parse(hub.time()) - 2 * dayMs).toISOString(), viewer.device);
     const wake = await pushed("projection.hint", 6_000);
@@ -1101,6 +1107,31 @@ test("真实信箱分页和主动推送：先撤回旧下行正文，再放无�
     expect(await list(config)).toEqual([wake.message]);
   } finally { await hub.dispose(); relay.stop(true); }
 }, 12_000);
+
+test("信箱原文回复在手机失去共享管理权时只提示重试，不清查看缓存", async () => {
+  const relay = relayFixture(), hub = await hubFixture();
+  const read = Projection.prototype.read;
+  const pending = spyOn(Projection.prototype, "read");
+  try {
+    const phone = await hub.pair();
+    const manage = (manageShared: boolean) => updateDeviceRole(hub.db.db, phone.device, "view", { manageShared });
+    manage(true);
+    await configure(hub, relay.url);
+    const box = await deviceConfig(phone);
+    const record = fixture({ source: "manual.note", body: "信箱里的花种清单" });
+    expect(hub.db.ingest([record]).accepted).toBe(1);
+    const get = async () => reply(phone, box, await submit(box, phone, "records.get", { ids: [record.id] }, hub.time()));
+    pending.mockImplementationOnce(function(this: Projection, ...args) {
+      const page = read.apply(this, args);
+      queueMicrotask(() => manage(false));
+      return page;
+    });
+    expect(await get()).toEqual({ status: 409, body: { error: "设备权限已更新，请重试" } });
+    expect(await get()).toMatchObject({ status: 200, body: { records: [{ id: record.id, body: record.body }] } });
+    const history = await submit(box, phone, "history.shared", { kind: "records", epoch: 1 }, hub.time());
+    expect((await reply(phone, box, history)).status).toBe(403);
+  } finally { pending.mockRestore(); await hub.dispose(); await relay.stop(); }
+}, 15_000);
 
 test("降权时真实信箱撤回旧投影和原文回执，只向采集设备发 reset", async () => {
   const relay = relayFixture(), hub = await hubFixture();

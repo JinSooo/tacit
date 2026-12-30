@@ -107,7 +107,7 @@ export type DeviceRole = "collect" | "view" | "admin" | "agent";
 export interface DeviceInfo {
   id: string;
   name: string;
-  platform: "mac" | "windows" | "android" | "agent" | string;
+  platform: "mac" | "windows" | "android" | "watch" | "agent" | string;
   paired_at: string;
   last_seen: string;
   records: number;

@@ -38,6 +38,7 @@ import { ensureDraftCorrectionProjections, ensureTimelineCorrectionProjections, 
 import { deviceRoleSchema, pruneSecurityAudit, securityEventsSchema } from "./security-audit.ts";
 import { ensureHistoryExclusionChanges } from "./devices/history-import.ts";
 import { deviceSchema, sharedManagementSchema } from "./devices/store.ts";
+import { watchReceiptSchema } from "./devices/watch-inbox.ts";
 import { androidAudioOwners, summaryExclusionSyncSchema } from "./devices/summary-exclusions.ts";
 import { excludedDistillRoot, markDistillExclusions } from "./distill/segment-exclusion.ts";
 import { runtimeSchema, runtimeBodySchema, expireSnapshots, eraseSnapshots, purgeSnapshotBodies, sanitizeStoredModelErrors } from "./runtime-log.ts";
@@ -162,6 +163,7 @@ function ensureMigrationBackup(file: string, key: string, version: number): void
 }
 
 const fields = ["id", "schema", "device", "source", "source_ref", "kind", "t_start", "t_end", "context", "people", "title", "body", "media", "capture", "sensitivity", "redactions", "corrects", "t_received"] as const;
+const previewColumns = ["t_start_ms", ...fields.filter(field => field !== "body")].map(field => `r.${field}`).join(",");
 const jsonFields = new Set(["context", "people", "media", "capture"]);
 type Row = { rowid: number; t_start_ms: number } & Record<string, unknown>;
 export function decode(row: Row, body: boolean, received: false): RecordV1;
@@ -196,6 +198,8 @@ export class HubDB {
   private recordFtsMaintenance?: ReturnType<typeof startRecordFtsMaintenance>;
   private insertStoredStmt?: DatabaseTypes.Statement;
   private indexStoredStmt?: DatabaseTypes.Statement;
+  private listWithBodyStmt?: DatabaseTypes.Statement<[string], Row>;
+  private listPreviewStmt?: DatabaseTypes.Statement<[string], Row>;
   private recordByIdStmt?: DatabaseTypes.Statement<[string], Row>;
   private correctionsByTargetStmt?: DatabaseTypes.Statement<[string, string], Row>;
   private screenEndStmt?: DatabaseTypes.Statement<[string, number], { ms: number }>;
@@ -319,6 +323,7 @@ export class HubDB {
         this.db.exec(summaryExclusionSyncSchema);
         this.db.exec(sessionDeletionSchema);
         this.db.exec(participantAliasSchema);
+        this.db.exec(watchReceiptSchema);
         this.db.exec(conversationRelistenSchema);
         this.db.exec(cutSchema);
         ensureTimelineCorrectionProjections(this.db);
@@ -491,7 +496,7 @@ export class HubDB {
           }
         }
         this.insertStoredRecord(record, digest);
-        registerParticipantRoot(this, record, android);
+        registerParticipantRoot(this, record, android, device !== undefined && platform === "watch");
         if (carriedExclusion && record.source === "android.audio") excluded.add(record.id);
         if (record.source === "manual.correction" && record.corrects) {
           const root = this.rootId(record.id);
@@ -741,10 +746,11 @@ export class HubDB {
     return this.db.transaction(() => {
       const { keys, hasMore, aliasHits } = selectRecordPage(this, params, options);
       const body = params.get("body") === "1";
-      const columns = body ? "r.*" : ["t_start_ms", ...fields.filter(field => field !== "body")].map(field => `r.${field}`).join(",");
-      const records = keys.length ? this.db.prepare<[string], Row>(`
-        SELECT r.rowid,${columns} FROM json_each(?) page CROSS JOIN records r ON r.rowid=page.value ORDER BY page.key
-      `).all(JSON.stringify(keys.map(key => key.rowid))).map(row => {
+      const statement = body ? "listWithBodyStmt" : "listPreviewStmt";
+      const records = keys.length ? (this[statement] ??= this.db.prepare<[string], Row>(`
+        SELECT r.rowid,${body ? "r.*" : previewColumns} FROM json_each(?) page
+        CROSS JOIN records r ON r.rowid=page.value ORDER BY page.key
+      `)).all(JSON.stringify(keys.map(key => key.rowid))).map(row => {
         const hit = aliasHits.get(Number(row.rowid));
         return { ...readStoredRecord(row, body), ...(hit ? { participant_match: hit } : {}) };
       }) : [];
@@ -854,7 +860,13 @@ export class HubDB {
       `${deletionTargets} SELECT id FROM targets ORDER BY id`).all(JSON.stringify(roots), null, null, null);
     const signature = createHmac("sha256", this.deletionPreviewKey).update(from).update(to);
     for (const { id } of affected) signature.update(id);
-    return { roots, preview: { minutes, from, to, count: affected.length, selection: signature.digest("hex") } };
+    // A watch transfer may not have a record id yet. Show it in the same
+    // preview and invalidate the selection if it arrives or finishes later.
+    const pending = this.db.prepare<[number, number], { ticket: string }>(`
+      SELECT ticket FROM watch_receipts WHERE state='pending' AND start_ms<=? AND end_ms>? ORDER BY ticket
+    `).all(end, start);
+    for (const { ticket } of pending) signature.update("watch/").update(ticket);
+    return { roots, preview: { minutes, from, to, count: affected.length + pending.length, selection: signature.digest("hex") } };
   }
 
   previewRecentDeletion(minutes: unknown, now = Date.now()) {
@@ -871,7 +883,12 @@ export class HubDB {
     return receiptTransaction(this.db, () => {
       const { roots, preview } = this.recentDeletion(minutes, end);
       if (selection !== preview.selection) throw new WireError(409, "预览已失效，请重新核对删除范围");
-      return { deleted: roots.length ? remove(roots) : 0 };
+      // A result still in local speech processing cannot be found among
+      // preview roots. Fence it in the same transaction as the deletion.
+      const pending = this.db.prepare(`UPDATE watch_receipts SET state='removed', start_ms=NULL, end_ms=NULL
+        WHERE state='pending' AND start_ms<=? AND end_ms>?`).run(end, Date.parse(preview.from)).changes;
+      if (pending) receiptWritten(this.db);
+      return { deleted: pending + (roots.length ? remove(roots) : 0) };
     });
   }
 

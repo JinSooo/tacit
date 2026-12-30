@@ -92,7 +92,7 @@ import Testing
     var selection: ClosedRange<Date>?
     let chart = DayStrata(records: [], chapters: chapters, day: start, selected: nil,
                           brush: Binding(get: { selection }, set: { selection = $0 }),
-                          lane: .constant(nil), onSelect: { _ in })
+                          lane: .constant(nil), isScrolling: .constant(false), onSelect: { _ in })
     // One point per elapsed minute. 09:05 is 485 minutes after the first valid time (01:00).
     let plot = CGRect(x: 0, y: 0, width: 23 * 60, height: 80)
     chart.click(CGPoint(x: 485, y: chart.chapterTop + 1), plot: plot, domain: start...end)

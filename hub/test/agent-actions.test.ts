@@ -124,10 +124,36 @@ test("the unfinished list leaves out private, finished and archived tasks, and n
   expect(hubStatus(ctx.db, { port: null }).agent_reads_today).toBeGreaterThan(0);
 });
 
+test("a task page reads titles only for that page and counts all visible entries past the last cursor", () => {
+  const sql = ctx.db.db;
+  sql.transaction(() => {
+    for (let i = 0; i < 30; i++) {
+      reads.store.upsertThread({ id: "item-" + String(i).padStart(2, "0"), title: "合成展览 " + i,
+        status: i % 2 ? "paused" : "active", last_ms: i > 20 ? 10 : undefined });
+    }
+  })();
+  let materialized = 0;
+  sql.function("read_title", title => { materialized++; return title; });
+  sql.exec("CREATE TEMP VIEW threads AS SELECT read_title(title) AS title,* FROM main.threads");
+  const page = (cursor?: string) => agentOperation(reads, device, "tasks", {
+    tool: "codex", limit: "2", ...(cursor && { cursor }),
+  }).body as { total: number; tasks: { id: string }[]; next_cursor: string | null };
+  const first = page(), second = page(first.next_cursor!);
+  expect(first.tasks.map(t => t.id)).toEqual(["item-29", "item-28"]);
+  expect(second.tasks.map(t => t.id)).toEqual(["item-27", "item-26"]);
+  expect(page(Buffer.from(JSON.stringify([0, "item-00"])).toString("base64url")))
+    .toMatchObject({ tasks: [], total: 30, next_cursor: null });
+  expect(materialized).toBe(4);
+});
+
 test("a long list of unfinished tasks comes in pages that fit, without losing or repeating one", () => {
   task("first", "合成事项");
   const { title: _, ...base } = reads.store.thread("first")!;
-  for (let n = 0; n < 120; n++) reads.store.upsertThread({ ...base, id: `t${n}`, title: `第${n}件 ${"长标题".repeat(40)}`, brief: "进展很长。".repeat(80), last_ms: Date.now() - Math.floor(n / 3) * 60_000 });
+  ctx.db.db.transaction(() => {
+    const now = Date.now();
+    for (let n = 0; n < 120; n++) reads.store.upsertThread({ ...base, id: `t${n}`, title: `第${n}件 ${"长标题".repeat(40)}`,
+      brief: "进展很长。".repeat(80), last_ms: now - Math.floor(n / 3) * 60_000 });
+  })();
   const seen: string[] = [];
   let cursor: string | null = null, pages = 0;
   do {

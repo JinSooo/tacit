@@ -5,6 +5,7 @@ import type { DeviceInfo } from "./settingsTypes";
 function fallback(id: string, lang: Lang) {
   const kind = id.split("-")[0];
   if (kind === "mac") return "Mac";
+  if (kind === "watch") return "Apple Watch";
   if (kind === "win") return lang === "zh" ? "Windows 电脑" : "Windows PC";
   if (kind === "android") return lang === "zh" ? "手机" : "Phone";
   return lang === "zh" ? "其他设备" : "Other device";

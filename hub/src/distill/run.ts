@@ -34,7 +34,7 @@ import { projectRequest, type DecisionReviewOutput, type ProjectModelOutput } fr
 import { decisionReviewStatus, projectDecisions } from "./project-decisions.ts";
 import { factEvidence, publicEvidenceRecord } from "./decision-evidence.ts";
 import { applyFactDelta, threadFactInput, type FactCheckpoint } from "./fact-delta.ts";
-import { groundedQuote } from "./quotes.ts";
+import { groundedQuote, quoteVersion } from "./quotes.ts";
 import { materialBody, skeletonMaterial } from "./material.ts";
 import { conversationReview, type ConversationText } from "./conversation-review.ts";
 import { evidenceTime } from "./evidence-time.ts";
@@ -327,7 +327,7 @@ export function frameView(store: DistillStore, frame: Frame, opts: { maxRecords:
   const records = ids.flatMap<P.FrameView["records"][number]>(id => {
     const original = load(id);
     if (!original || original.source === "manual.correction") return [];
-    const originalEffective = store.hub.effective(id);
+    const originalEffective = quoteVersion(store.hub, store.hub.effective(id), original);
     if (!originalEffective) return [];
     // private 记录的标题和正文都不发给模型；同一片段里的其他记录照常发送。
     if (originalEffective.sensitivity === "private") { hidden++; return []; }
@@ -1060,7 +1060,8 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
     let factInput = threadFactInput(store, id);
     let detail: unknown = rebuild ? { goal: "", progress: "", artifacts: { files: [], urls: [], commands: [], people: [] }, quotes: [] } : thread.detail;
     if (detail && typeof detail === "object" && "quotes" in detail && Array.isArray(detail.quotes)) {
-      detail = { ...detail, quotes: detail.quotes.filter(q => typeof q?.text === "string" && typeof q.record_id === "string" && groundedQuote(publicEvidenceRecord(store.hub, q.record_id), q.text)) };
+      detail = { ...detail, quotes: detail.quotes.filter(q => typeof q?.text === "string" && typeof q.record_id === "string"
+        && groundedQuote(quoteVersion(store.hub, publicEvidenceRecord(store.hub, q.record_id)), q.text)) };
     }
     let title = thread.title, ok = true, contentRefused = false;
     // 被内容审核拦过的片段先排除，其余照常写；缓存过期或清空后，有新内容时顺带再试。
@@ -1078,7 +1079,8 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
       const asOf = factInput.history.length ? { ...(detail as object), decision_history: factInput.history } : detail;
       const views = chunk.map(x => x.v);
       const read = factEvidence(store);
-      const request = threadRequest({ title, detail: asOf }, factInput.views, views, projectHint(store, store.thread(id)!), read, lang);
+      const readQuote = (record: string) => quoteVersion(store.hub, read(record));
+      const request = threadRequest({ title, detail: asOf }, factInput.views, views, projectHint(store, store.thread(id)!), readQuote, lang);
       const req: LLMRequest = { tier: "hour", task: "thread_digest", system: P.getPrompts(lang).THREAD_SYSTEM, prompt: request.prompt, schema: request.schema, refs: request.refs };
       const r = await complete<ThreadModelOutput>(d, req);
       if (!r.ok) {
@@ -1111,7 +1113,7 @@ export async function digestStep(d: Deps, store: DistillStore, now: number, sele
         // 只接受原记录中逐字存在的原话；AI 会话必须来自单段用户发言，不能串到 AI 回复。
         const prevQuotes = ((detail as { quotes?: { record_id: string }[] })?.quotes ?? []).map(q => q.record_id);
         const allowed = new Set([...known, ...prevQuotes]);
-        detail = { ...out.detail, quotes: out.detail.quotes.filter(q => allowed.has(q.record_id) && groundedQuote(read(q.record_id), q.text)) };
+        detail = { ...out.detail, quotes: out.detail.quotes.filter(q => allowed.has(q.record_id) && groundedQuote(readQuote(q.record_id), q.text)) };
         title = out.title.trim() || title;
         store.upsertThread({ ...store.thread(id)!, title, detail });
         for (const piece of chunk) doneParts.add(piece.key);

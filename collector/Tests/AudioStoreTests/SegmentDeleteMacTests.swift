@@ -249,6 +249,8 @@ extension SegmentDeleteMacTests {
     let audio = try Fixture.load().audio
     let plan = try r.prepared()
     let first = try r.meta.segments.map { s in
+      let original = try r.store.readSamplesWithFingerprint(s.file, meta: r.meta, selected: nil, decode: AudioCodec.decode)
+      #expect(original.fingerprint != nil)
       let raw = try AudioCodec.decode(r.store.readSegment(s.file, meta: r.meta))
       return Array(raw[audio.mac.leading..<(raw.count - audio.mac.trailing)])
     }
@@ -259,8 +261,9 @@ extension SegmentDeleteMacTests {
     #expect(done.phase == .acked && peer.installs == [plan.opID] && peer.acks == [plan.opID])
     let reader = try r.reopen()
     for (i, s) in r.meta.segments.enumerated() {
-      let samples = try reader.readSamples(s.file, meta: r.meta, decode: { _ in throw Failure.interrupt })
-      try checkSamples(samples, first[i], audio.cutFrames[0]..<audio.cutFrames[1], audio.mac, tolerance: Self.decoderNoise)
+      let edited = try reader.readSamplesWithFingerprint(s.file, meta: r.meta, selected: nil, decode: { _ in throw Failure.interrupt })
+      #expect(edited.fingerprint == nil)
+      try checkSamples(edited.samples, first[i], audio.cutFrames[0]..<audio.cutFrames[1], audio.mac, tolerance: Self.decoderNoise)
       #expect(try !r.disk.exists(r.disk.directory.appendingPathComponent(s.file)))
       #expect(throws: SegmentCutError.blocked) { try reader.readSegment(s.file, meta: r.meta) }
       #expect(reader.containsSegment(s, in: r.meta))

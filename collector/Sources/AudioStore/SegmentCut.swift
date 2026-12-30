@@ -522,7 +522,7 @@ extension AudioStore {
   }
 
   /// 窗口开着时每秒查一次。5000 段录音逐个查三个文件约占一个核的 9%（2026-12-17 实测），
-  /// 所以按文件夹的变更时间沿用上次结果，每段录音只查一次属性。
+  /// 所以按文件夹的变更时间沿用上次结果。录音多时，先批量核对一天里每个文件夹的属性。
   func cutDirectories(includeUnpublished: Bool = false) throws -> [URL] {
     let manager = FileManager.default
     let previous = cutScanLock.withLock { cutScans }
@@ -532,16 +532,23 @@ extension AudioStore {
       let name = day.lastPathComponent
       guard let stamp = try folderStamp(day) else { continue }
       var scan: CutScan
-      if let known = previous[name], known.stamp == stamp { scan = known }
-      else {
-        let known = Dictionary((previous[name]?.recordings ?? []).map { ($0.directory.lastPathComponent, $0) }, uniquingKeysWith: { $1 })
-        scan = CutScan(stamp: stamp, recordings: try manager.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)
-          .filter { AudioPolicy.validID($0.lastPathComponent) }
-          .map { known[$0.lastPathComponent] ?? .init(directory: $0) })
+      let unchanged: Bool
+      if let known = previous[name], known.stamp == stamp {
+        scan = known
+        unchanged = known.matchesDirectories(in: day)
+      } else {
+        let known = Dictionary((previous[name]?.recordings ?? []).map { ($0.name, $0) }, uniquingKeysWith: { $1 })
+        let entries = try manager.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)
+        scan = CutScan(stamp: stamp, recordings: entries.compactMap { directory in
+          let id = directory.lastPathComponent
+          guard AudioPolicy.validID(id) else { return nil }
+          return known[id] ?? .init(directory: directory, name: id)
+        })
+        unchanged = false
       }
       for i in scan.recordings.indices {
         let dir = scan.recordings[i].directory
-        guard let stamp = try folderStamp(dir) else { continue }
+        guard let stamp = unchanged ? scan.recordings[i].stamp : try folderStamp(dir) else { continue }
         if scan.recordings[i].stamp != stamp {
           #if DEBUG
           countCutFolderCheck()

@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.core.QUIET_REPLY_LABEL
+
 /**
  * An answer quotes a stored passage as one line, speaker marks and clock times included. This splits it back into who
  * said what. Both apps follow schema/fixtures/ask-quote-lines.json.
@@ -10,7 +12,7 @@ internal object AskQuote {
 
     private val session = Regex("""(?:^|\s)\[(我|AI)] """)
     private val recording =
-        Regex("""(?:^|\s)(?:\[\d\d:\d\d(?::\d\d)?] *)?(对方(?: *\d+)?|其他人|我|Speaker(?: *\d+)?|Me) *[：:] *""")
+        Regex("""(?:^|\s)(?:\[\d\d:\d\d(?::\d\d)?] *)?(对方(?: *\d+)?|其他人|$QUIET_REPLY_LABEL|我|Speaker(?: *\d+)?|Me) *[：:] *""")
     // A passage cut out of a long record can begin or end inside a mark.
     private val cutStart = Regex("""^…[^\[\]\s]{0,8}](?=\s)""")
     private val cutEnd = Regex("""\[[^\[\]\s]{0,8}…$""")

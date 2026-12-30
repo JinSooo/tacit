@@ -8,6 +8,12 @@ import AudioStore
 @testable import ra_audio_worker
 
 final class FakeModels: Inference {
+  var originalTiming: WordTiming?
+  func timedText(_ samples: [Float]) throws -> (text: String, timing: WordTiming?) {
+    (try transcribe(samples).text, originalTiming)
+  }
+  var lastWord: ([Float]) throws -> WordTiming? = { _ in nil }
+  func wordTiming(_ samples: [Float]) throws -> WordTiming? { try lastWord(samples) }
   var transcriptions = 0
   var embeddings = 0
   var text: ([Float]) -> String = { _ in "合成测试文字" }
@@ -713,6 +719,51 @@ func clusterProbe() throws {
   hub.ingestOverride = nil; hub.duplicate = true
   #expect(try await worker.run() == 0)
   #expect(try store.conversations().first?.status == .done)
+}
+
+@Test func oversizedAudioMessagesLeaveTheNextRequestUsable() async throws {
+  let outbound = Pipe(), inbound = Pipe()
+  let host = StdioLineChannel(readFD: outbound.fileHandleForReading.fileDescriptor,
+                              writeFD: inbound.fileHandleForWriting.fileDescriptor)
+  let worker = StdioHubTransport(channel: StdioLineChannel(readFD: inbound.fileHandleForReading.fileDescriptor,
+                                                           writeFD: outbound.fileHandleForWriting.fileDescriptor))
+  let large = String(repeating: "x", count: 16 * 1024 * 1024)
+  let task = Task.detached {
+    defer {
+      try? inbound.fileHandleForWriting.close()
+      try? outbound.fileHandleForReading.close()
+    }
+    var operations = [String]()
+    await AudioProxy.serve(channel: host, deviceID: "mac-abcd2345") { op, _ in
+      operations.append(op)
+      let body: [String: DeviceJSON] = op == "audio.samples" ? ["sample": .string(large)] : ["ok": .bool(true)]
+      return DeviceResponsePayload(status: 200, body: body, bodyData: Data())
+    }
+    return operations
+  }
+  defer { try? outbound.fileHandleForWriting.close() }
+  for (op, payload) in [("embeddings", large), ("samples", "")] {
+    do {
+      _ = try await worker.request("/v1/audio/" + op, body: JSONEncoder().encode(["synthetic": payload]))
+      Issue.record("Oversized message was accepted")
+    } catch let error as AudioRequestRefused {
+      #expect(error.status == 413)
+    }
+  }
+  let reply = try await worker.request("/v1/audio/sync")
+  #expect(try JSONDecoder().decode([String: Bool].self, from: reply) == ["ok": true])
+  try outbound.fileHandleForWriting.close()
+  #expect(await task.value == ["audio.samples", "audio.sync"])
+}
+
+@Test(arguments: [false, true])
+func aLostAudioProxyPausesTheBatchWithoutChargingTheNextRecording(brokenWrite: Bool) async throws {
+  let inbound = Pipe(), outbound = Pipe()
+  let worker = StdioHubTransport(channel: StdioLineChannel(readFD: inbound.fileHandleForReading.fileDescriptor,
+                                                           writeFD: outbound.fileHandleForWriting.fileDescriptor))
+  if brokenWrite { try outbound.fileHandleForReading.close() }
+  try inbound.fileHandleForWriting.close()
+  await #expect(throws: WorkerError.deliveryPaused) { try await worker.request("/v1/audio/sync") }
 }
 
 @Test(arguments: [false, true])

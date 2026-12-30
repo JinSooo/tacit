@@ -70,16 +70,23 @@ impl Resampler {
 
     /// Feeds input at the original rate and returns the 16 kHz samples that are now complete.
     pub fn process(&mut self, input: &[f32]) -> Vec<f32> {
+        let mut out = Vec::new();
+        self.process_into(input, &mut out);
+        out
+    }
+
+    /// Append directly to the recorder's batch, without allocating a staging vector per packet.
+    pub fn process_into(&mut self, input: &[f32], out: &mut Vec<f32>) {
         self.buf.extend_from_slice(input);
         let have_end = self.base + self.buf.len() as u64; // exclusive absolute index
-        let mut out = Vec::with_capacity(input.len() * self.q as usize / self.p as usize + 1);
         if self.buf.iter().all(|&sample| sample == 0.0) {
             // With no signal in the filter history, advance the clock without convolution.
             let limit = have_end.saturating_sub(self.half as u64);
             let next = (limit * self.q).div_ceil(self.p);
-            out.resize(next.saturating_sub(self.next_out) as usize, 0.0);
+            out.resize(out.len() + next.saturating_sub(self.next_out) as usize, 0.0);
             self.next_out = self.next_out.max(next);
         } else {
+            out.reserve(input.len() * self.q as usize / self.p as usize + 1);
             let taps = 2 * self.half;
             loop {
                 let center = self.next_out * self.p; // in 1/q input samples
@@ -89,14 +96,15 @@ impl Resampler {
                 if n0 + self.half as u64 + 1 > have_end {
                     break;
                 }
-                let first = n0 as i64 - self.half as i64 + 1;
+                // Missing samples before the first packet are zero. Clip the
+                // left edge once per window, keeping the accumulation order.
+                let left = (n0 - self.base) as usize + 1;
+                let skip = self.half.saturating_sub(left);
+                let first = left.saturating_sub(self.half);
                 let row = &self.table[phase * taps..(phase + 1) * taps];
                 let mut acc = 0.0f32;
-                for (j, &h) in row.iter().enumerate() {
-                    let idx = first + j as i64;
-                    if idx >= self.base as i64 {
-                        acc += h * self.buf[(idx - self.base as i64) as usize];
-                    } // before the stream start: zeros
+                for (&h, &sample) in row[skip..].iter().zip(&self.buf[first..]) {
+                    acc += h * sample;
                 }
                 out.push(acc);
                 self.next_out += 1;
@@ -110,7 +118,12 @@ impl Resampler {
             self.buf.drain(..drop);
             self.base = keep_from;
         }
-        out
+    }
+
+    /// Drain only when retiring a stream. Exactly half a filter of lookahead
+    /// releases all output centers before the input end, with no extra time.
+    pub fn finish(mut self) -> Vec<f32> {
+        self.process(&vec![0.0; self.half])
     }
 }
 
@@ -139,7 +152,9 @@ mod tests {
 
     fn run(rate: u32, input: &[f32], chunk: usize) -> Vec<f32> {
         let mut r = Resampler::new(rate).unwrap();
-        input.chunks(chunk).flat_map(|c| r.process(c)).collect()
+        let mut out: Vec<_> = input.chunks(chunk).flat_map(|c| r.process(c)).collect();
+        out.extend(r.finish());
+        out
     }
 
     #[test]
@@ -147,9 +162,28 @@ mod tests {
         for rate in [48_000u32, 44_100, 32_000, 16_000, 22_050, 96_000, 8_000, 11_025] {
             let input = sine(rate, 440.0, 2.0, 0.5);
             let out = run(rate, &input, 480);
-            let expected = (2.0 * 16_000.0) as i64;
-            // the final `half` input samples are held back until more data arrives
-            assert!((out.len() as i64 - expected).abs() <= 300, "{rate}: {} vs {expected}", out.len());
+            assert_eq!(out.len(), 32_000, "rate {rate}");
+        }
+    }
+
+    #[test]
+    fn finishing_a_stream_keeps_the_last_window_without_extending_it() {
+        for rate in [8_000, 16_000, 22_050, 44_100, 48_000, 96_000, 384_000] {
+            let boundary = (rate * 8 / 5) as usize; // 50 complete 512-sample VAD windows
+            for len in [0, 1, 11, boundary - 1, boundary, boundary + 1] {
+                let expected = (len * TARGET_RATE as usize).div_ceil(rate as usize);
+                let mut input = vec![0.0; len];
+                if let Some(last) = input.last_mut() {
+                    *last = 0.75;
+                }
+                let out = run(rate, &input, 481);
+                let mut padded = input;
+                padded.resize(len + 512, 0.0);
+                let reference = Resampler::new(rate).unwrap().process(&padded);
+                assert_eq!(out.len(), expected, "rate {rate}, {len} frames");
+                assert_eq!(out, reference[..expected], "rate {rate}, {len} frames");
+                assert_eq!(run(rate, &vec![0.0; len], 481), vec![0.0; expected]);
+            }
         }
     }
 

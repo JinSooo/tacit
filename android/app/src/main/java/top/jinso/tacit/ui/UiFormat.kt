@@ -141,6 +141,7 @@ internal class UiFormat(
         "mac.git" -> R.string.source_git
         "mac.browser", "windows.browser" -> R.string.source_browser
         Sources.AUDIO -> R.string.source_phone_recording
+        "watch.audio" -> R.string.source_watch_recording
         Sources.NOTIFICATION -> R.string.source_phone_chat
         Sources.USAGE -> R.string.source_phone_app
         Sources.NOTE -> R.string.source_note
@@ -151,6 +152,7 @@ internal class UiFormat(
 
     fun deviceName(kind: String): String = when (kind) {
         "mac" -> "Mac"
+        "watch" -> "Apple Watch"
         "win" -> strings.text(R.string.device_windows)
         "android" -> strings.text(R.string.device_phone)
         else -> strings.text(R.string.device_other)
@@ -211,7 +213,9 @@ internal class UiFormat(
         else strings.quantity(R.plurals.duration_days, days, countLabel(days))
 }
 
-internal fun isConversation(source: String): Boolean = source in setOf("mac.audio", "windows.audio", Sources.AUDIO)
+internal fun isComputerRecording(source: String): Boolean = source == "mac.audio" || source == "windows.audio"
+
+internal fun isConversation(source: String): Boolean = isComputerRecording(source) || source == Sources.AUDIO || source == "watch.audio"
 
 internal fun hasSpeakerMarkers(source: String): Boolean = isConversation(source) || source in agentSessionTools
 

@@ -43,7 +43,9 @@ test("real HTTP scopes exact quotes and minimal read history to the public recor
     const agentPk = Buffer.from(await suite.kem.serializePublicKey(keys.publicKey)).toString("base64url");
     const enrolled = await admin.send<{ device_id: string }>("agent.enroll", { agent_pk: agentPk });
     expect(enrolled.status).toBe(200);
-    const agent = new DeviceClient(admin.hub, keys, hub.deviceOrigin);
+    expect(admin.origin).not.toBe(hub.origin);
+    expect(viewer.origin).toBe(admin.origin);
+    const agent = new DeviceClient(admin.hub, keys, admin.origin);
     agent.device = enrolled.body.device_id;
     const readHistory = (device: DeviceClient) => device.send("records.agent-reads", { record_id: id });
     expect(await readHistory(admin)).toEqual({ status: 200, body: full });

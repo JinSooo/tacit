@@ -149,10 +149,14 @@ withSnapshot("删除服务失败时保留插件以供重试", async () => {
 // 回归：采集端暂停/停用 runner 后，插件子进程以前仍会存活并继续读取。
 test.skipIf(process.platform === "win32")("停止 runner 会终止忽略 SIGTERM 的插件，不提交中断游标", async () => {
   const childFile = join(source, "wait.ts"), pidFile = join(ctx.dir, "child.pid"), runnerFile = join(ctx.dir, "runner.ts");
-  writeFileSync(childFile, `import {writeFileSync} from 'node:fs';
+  // The runner test polls for a ready file. Publish it only after the PID is
+  // complete: an empty read becomes PID 0, which probes the test process group.
+  writeFileSync(childFile, `import {renameSync,writeFileSync} from 'node:fs';
 process.on('SIGTERM',()=>{});
 console.log(JSON.stringify({type:'checkpoint',state:{shouldNotCommit:true}}));
-writeFileSync(${JSON.stringify(pidFile)},String(process.pid));
+const ready=${JSON.stringify(pidFile)};
+writeFileSync(ready+'.tmp',String(process.pid));
+renameSync(ready+'.tmp',ready);
 setInterval(()=>{},100);`);
   writeFileSync(runnerFile, `import { runPlugin } from ${JSON.stringify(resolve(import.meta.dir, "../src/run-plugin.ts"))};
 import { HubDB } from ${JSON.stringify(resolve(import.meta.dir, "../src/db.ts"))};
@@ -164,6 +168,7 @@ try { console.log(JSON.stringify(await runPlugin({db,name:'ext-example',dataDir:
     const deadline = Date.now() + 4000;
     while (!existsSync(pidFile) && Date.now() < deadline) await Bun.sleep(25);
     expect(existsSync(pidFile)).toBe(true); pid = Number(readFileSync(pidFile, "utf8"));
+    expect(pid).toBeGreaterThan(0);
     p.kill("SIGTERM");
     await p.exited;
     const output = JSON.parse(await new Response(p.stdout).text());

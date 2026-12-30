@@ -292,7 +292,7 @@ export function hubStatus(hub: HubDB, options: {
 
   return {
     language,
-    devices: deviceList(hub),
+    devices: deviceList(hub).filter(d => d.platform !== "watch" || !options.sourceDevice),
     relay: options.relay ?? null,
     generated_at: toLocalIso(now),
     hub: {

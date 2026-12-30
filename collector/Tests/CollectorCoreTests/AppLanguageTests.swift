@@ -35,6 +35,27 @@ import Testing
   #expect(ViewerFormat.date(date, now: date, calendar: calendar, lang: .zh) == "11 月 26 日")
 }
 
+@Test func localizedClockTracksRegionTimeZoneAndSecondsWhenReused() throws {
+  var calendar = Calendar(identifier: .gregorian)
+  let night = Date(timeIntervalSince1970: 3_721)
+  for offset in [0, 28_800, -18_000, 0] {
+    calendar.timeZone = try #require(TimeZone(secondsFromGMT: offset))
+    for region in ["GB", "US", "JP", "GB"] {
+      for seconds in [false, true, false] {
+        let reference = DateFormatter()
+        reference.locale = AppLanguage.en.locale(region: region)
+        reference.calendar = calendar
+        reference.timeZone = calendar.timeZone
+        reference.setLocalizedDateFormatFromTemplate(seconds ? "jms" : "jm")
+        for date in [night, night.addingTimeInterval(43_200)] {
+          #expect(L10n.clock(date, lang: .en, calendar: calendar, region: region, seconds: seconds)
+                  == reference.string(from: date))
+        }
+      }
+    }
+  }
+}
+
 @Test func languageUpgradePinDistinguishesFreshAndExistingInstalls() {
   #expect(!LanguagePreference.hasExistingInstallation(fileNames: ["collector.lock"], defaultsKeys: ["AppleLanguages"]))
   #expect(LanguagePreference.hasExistingInstallation(fileNames: ["history.db"], defaultsKeys: []))

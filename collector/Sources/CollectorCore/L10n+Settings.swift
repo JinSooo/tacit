@@ -125,7 +125,10 @@ public extension L10n {
     public static var viewDetails: String { L10n.text(zh: "查看详情", en: "View details") }
     public static var screenSourceNote: String { L10n.text(zh: "记录应用、窗口标题、网址和文字。使用本机后台时默认加密保存窗口截图，需要录屏权限。", en: "Records the active app, window title, URL and text. The local background service saves encrypted window screenshots by default. This requires Screen Recording permission.") }
     public static var screenTextSourceNote: String { L10n.text(zh: "无法直接读取窗口文字时，在本机从截图中识别文字。关闭识字不影响截图保存。", en: "Recognizes text on this device when it can’t be read directly. Turning this off doesn’t affect screenshot storage.") }
-    public static var wechatSourceNote: String { L10n.text(zh: "记下微信里正打开的聊天，切到别的应用时也尽量记；没点开的聊天不记。", en: "Records the conversation open in WeChat and, when possible, messages that arrive while you use other apps. Conversations you haven’t opened are not recorded.") }
+    public static var wechatSourceNote: String {
+      L10n.text(zh: "只记录微信主窗口当前打开的聊天，切到其他应用后仍会尝试读取。未打开的聊天和输入框草稿不读。截图识字需要录屏权限。",
+                en: "Reads only the open chat in WeChat’s main window, even while you use other apps. Skips unopened chats and drafts. Recognizing text in screenshots requires Screen Recording access.")
+    }
     public static var aiSessionSourceNote: String { L10n.text(zh: "记录 AI 会话里你说的话和 AI 工具的最终回复。", en: "Records your messages and the AI tool’s final replies.") }
     public static var browserSourceNote: String { L10n.text(zh: "Chrome、Arc、Safari 等浏览器的访问记录。", en: "Records visits in Chrome, Arc, Safari, and other supported browsers.") }
     public static var grantPermission: String { L10n.text(zh: "授权…", en: "Grant permission…") }
@@ -412,7 +415,7 @@ public extension L10n {
     }
     public static var updateBackendForDevices: String { L10n.text(zh: "需要更新后台服务才能管理设备。", en: "Update the background service to manage devices.") }
     public static var addDevice: String { L10n.text(zh: "添加设备", en: "Add device") }
-    public static var addPhoneNote: String { L10n.text(zh: "看时间线，手机录的对话也会同步过来", en: "View your timeline and sync conversations recorded on the phone") }
+    public static var addPhoneNote: String { L10n.text(zh: "在 Android 上看时间线，同步手机转写的文字", en: "View the timeline on Android and sync transcripts from your phone") }
     public static var addComputerNote: String { L10n.text(zh: "共用同一份记录", en: "Shares the same records") }
     public static var inviteRelayEnabledNote: String { L10n.text(zh: "不在同一个网络也能连上。", en: "You can pair even when the devices are on different networks.") }
     public static var inviteDirectNote: String { L10n.text(zh: "两台设备要连同一个 Wi-Fi，或在同一个 Tailscale 网络里。", en: "Both devices need to be on the same Wi-Fi or Tailscale network.") }

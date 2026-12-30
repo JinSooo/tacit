@@ -98,7 +98,8 @@ export function ConversationView({ detail: latest, record, lang, hit, participan
   const detail = useMemo(() => latest, [snapshot]);
   const rows = useMemo(() => originalRows(detail.records), [detail]);
   const reading = useMemo(() => paragraphs(detail, rows), [detail, rows]);
-  const audio = useMemo(() => reading.map(paragraph => paragraph.audio), [reading]);
+  const textOnly = record.source === "watch.audio";
+  const audio = useMemo(() => textOnly ? [] : reading.map(paragraph => paragraph.audio), [reading, textOnly]);
   const recordings = useMemo(() => (detail.records ?? []).map(entry => entry.id), [detail]);
   const chapters = useMemo(() => {
     const times = detail.turns.map(turn => Date.parse(turn.at));
@@ -248,7 +249,7 @@ export function ConversationView({ detail: latest, record, lang, hit, participan
       <Segmented label={t.conversationContent} disabled={editBusy} value={raw ? "raw" : "readable"} change={value => show(value === "raw")}
         options={[{ value: "readable", label: t.conversation }, { value: "raw", label: t.transcript }]} />
       {!raw && <div className="conversation-tools">
-        {refreshRefinement && <RefineMenu key={detail.id} roots={recordings} lang={lang} disabled={!!edit} stop={player.stop} refresh={refreshRefinement} />}
+        {!textOnly && refreshRefinement && <RefineMenu key={detail.id} roots={recordings} lang={lang} disabled={!!edit} stop={player.stop} refresh={refreshRefinement} />}
         {chapters.length > 0 && <MenuButton label={t.jump} icon={<>{t.jump}<CaretDownIcon size={10} aria-hidden /></>} className="link">
           {chapters.map(index => <MenuItem key={index} onSelect={() => { if (index >= previewTurns) setAll(true); setJump({ row: String(index), sources: [] }); }}>
             {formatTime(detail.turns[index]!.at, lang, "seconds")}&ensp;{Array.from(detail.turns[index]!.text).slice(0, 22).join("")}

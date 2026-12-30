@@ -36,7 +36,7 @@ class QnnDeviceTest {
     @Test fun unsupportedSocKeepsCpuSpeechWorking() {
         assumeTrue("This check is for a non-SM8650 device",!QnnCatalog.supported())
         val context=InstrumentationRegistry.getInstrumentation().targetContext
-        val cpu=SpeechModels(context).current()
+        val cpu=installedSpeechModels(context)
         assumeTrue("Stage the approved CPU models first",cpu!=null)
         val pcm=fixture(context.filesDir)
         val states=mutableListOf<String>()
@@ -74,7 +74,7 @@ class QnnDeviceTest {
         assumeTrue("HTP evidence requires the exact SM8650 phone",QnnCatalog.supported())
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val model=QnnModels(context).current()
-        val cpu=SpeechModels(context).current()
+        val cpu=installedSpeechModels(context)
         assumeTrue("Stage both approved speech models first",model!=null && cpu!=null)
         val pcm=fixture(context.filesDir)
         val states=mutableListOf<String>()

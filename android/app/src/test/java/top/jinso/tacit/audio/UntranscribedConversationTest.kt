@@ -138,6 +138,18 @@ class UntranscribedConversationTest {
             clipMeta[clip.getString("id")] = clip.toString()
         }
 
+        override fun saveQuietAnalysis(clip: JSONObject, voices: Set<JSONObject>, attached: JSONObject?,
+            replies: List<QuietClip>, retainSource: Boolean) {
+            val source = pcmData.getValue(clip.audioClipId())
+            for (reply in replies) {
+                pcmData[reply.id] = source.copyOfRange(reply.range.first, reply.range.last + 1)
+                index.getJSONArray("clips").put(reply.clip)
+                addConversation(reply.conversation)
+            }
+            if (retainSource) silenceSamples(clip.audioClipId(), replies.map { it.range }) else discard(clip.audioClipId())
+            commit(replies.map { it.clip } + listOfNotNull(clip.takeIf { retainSource }), voices)
+        }
+
         override fun saveSpeakers(speakers: Collection<JSONObject>) {
             speakers.forEach { speakerMeta[it.getString("id")] = it.toString() }
         }

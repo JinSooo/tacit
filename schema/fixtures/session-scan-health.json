@@ -10,7 +10,7 @@
     { "scan": "waiting" },
     { "scan": "unavailable", "paused": true },
     { "scan": "unrecognized", "disabled": true },
-    { "scan": "unavailable", "zh": "暂时无法读取会话，稍后点“运行”重试", "en": "Sessions temporarily unavailable. Choose Run to retry." },
+    { "scan": "unavailable", "zh": "暂时无法读取会话", "en": "Sessions are temporarily unavailable." },
     { "scan": "unrecognized", "zh": "无法识别最近的会话格式，请检查 Tacit 更新", "en": "Recent session format not recognized. Check for Tacit updates." }
   ]
 }

@@ -45,7 +45,7 @@ package struct AudioOverlapIndex {
     for (index, value) in values.enumerated() {
       let clip = segment(value)
       guard clip.track == track else { continue }
-      let end = AudioPolicy.date(clip.t_end)!
+      let end = clip.coverageEnd!
       spans.append(Span(index: index, start: AudioPolicy.date(clip.t_start)!, end: end, latestEnd: end))
     }
     spans.sort { $0.start < $1.start }
@@ -57,7 +57,7 @@ package struct AudioOverlapIndex {
   package func overlapping(_ clip: AudioSegment, margin: TimeInterval = 0) -> [Int] {
     guard !spans.isEmpty else { return [] }
     let start = AudioPolicy.date(clip.t_start)!.addingTimeInterval(-margin)
-    let end = AudioPolicy.date(clip.t_end)!.addingTimeInterval(margin)
+    let end = clip.coverageEnd!.addingTimeInterval(margin)
     var low = 0, high = spans.count
     while low < high {
       let mid = (low + high) / 2
@@ -154,9 +154,11 @@ public enum WorkerLogic {
   /// 漏掉的几乎都归在同一个说话人名下，它 65% 的段是扬声器声音；正常对话和开会里没有说话人超过 15%）。
   public static func expandBleed(_ bleed: Set<Int>, windows: [VoiceWindow], segments: [AudioSegment], share: Double = 0.5,
                                  minimum: Int = 3, including: (AudioSegment) -> Bool = { _ in true }) -> Set<Int> {
+    guard bleed.count >= minimum else { return bleed }
+    let bySegment = Dictionary(grouping: windows, by: \.segment)
     var bySpeaker: [String: [Int]] = [:]
     for i in segments.indices where segments[i].track == .mic && including(segments[i]) {
-      let local = majority(windows.filter { $0.segment == i })
+      let local = majority(bySegment[i] ?? [])
       if !local.isEmpty { bySpeaker[local, default: []].append(i) }
     }
     var out = bleed
@@ -270,6 +272,8 @@ public enum WorkerLogic {
   }
 
   public static func majority(_ windows: [VoiceWindow]) -> String {
+    guard let first = windows.first else { return "" }
+    if windows.allSatisfy({ $0.local == first.local }) { return first.local }
     let counts = Dictionary(grouping: windows, by: \.local).mapValues(\.count)
     return counts.keys.sorted().max { counts[$0]! == counts[$1]! ? $0 > $1 : counts[$0]! < counts[$1]! } ?? ""
   }

@@ -31,6 +31,7 @@ public enum HistoryDeviceFilter {
     if let name = names[device], !name.isEmpty { return name }
     switch device.split(separator: "-").first {
     case "mac": return "Mac"
+    case "watch": return "Apple Watch"
     case "win": return L10n.text(zh: "Windows 电脑", en: "Windows PC", lang: lang)
     case "android": return L10n.text(zh: "手机", en: "Phone", lang: lang)
     default: return L10n.text(zh: "其他设备", en: "Other device", lang: lang)
@@ -40,11 +41,10 @@ public enum HistoryDeviceFilter {
 
 /// 客户端展示用的纯逻辑：时间解析与格式、连续片段合并、泳道归类、日记章节排布。
 
-/// 录音对话来源（Mac 与手机录音采用同一套对话展示规则）。
+/// 各设备录音共用对话阅读规则。
 public enum AudioSource {
-  public static func isAudio(_ source: String) -> Bool {
-    source == "mac.audio" || source == "windows.audio" || source == "android.audio"
-  }
+  public static let sources = ["mac.audio", "windows.audio", "android.audio", "watch.audio"]
+  public static func isAudio(_ source: String) -> Bool { sources.contains(source) }
 }
 
 public enum WeChatSource {
@@ -65,6 +65,7 @@ public enum RecordTitles {
     // 对话标题里是转写当时的说话人编号（"说话人 OK"），对人没有意义；有总结时由调用方换成总结标题。
     if source == "mac.audio" || source == "windows.audio" { return L10n.text(zh: "对话", en: "Conversation", lang: lang) }
     if source == "android.audio" { return L10n.text(zh: "手机录音", en: "Phone recording", lang: lang) }
+    if source == "watch.audio" { return L10n.text(zh: "手表录音", en: "Apple Watch recording", lang: lang) }
     if source == "android.notification" || source == "android.usage" { return t }
     var parts = t.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     // 会话没有项目或没有用户的话时，采集端固定存这两个词。
@@ -597,12 +598,12 @@ public enum Lane: Int, CaseIterable, Sendable {
   case screen, browser, agent, terminal, voice, other
   public static func of(_ source: String) -> Lane {
     if AgentTools.session(source: source) != nil { return .agent }
-    if WeChatSource.contains(source) { return .voice }
+    if WeChatSource.contains(source) || AudioSource.isAudio(source) { return .voice }
     switch source {
     case "mac.screen", "windows.screen", "mac.app", "android.usage": return .screen
     case "mac.browser", "windows.browser": return .browser
     case "mac.shell", "mac.git": return .terminal
-    case "mac.audio", "windows.audio", "android.audio", "mac.calendar", "android.notification": return .voice
+    case "mac.calendar", "android.notification": return .voice
     default: return .other
     }
   }

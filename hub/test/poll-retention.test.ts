@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { OperationLog, inOperation } from "../src/operation-log.ts";
 import { pollRetentionMs, prunePollPage } from "../src/poll-retention.ts";
 import { DiagnosticCases } from "../src/diagnostic-cases.ts";
+import { HubDB } from "../src/db.ts";
 import { fixture, setup } from "./helpers.ts";
 
 let ctx: ReturnType<typeof setup>;
@@ -11,6 +12,31 @@ afterEach(() => ctx.cleanup());
 function poll(name = "projection.pull") {
   return new OperationLog(ctx.db).start(name, { transport:"direct" }, { component:"device", root:true });
 }
+
+test("a burst of direct polls writes nearby trace keys without merging requests or breaking a parent trace", () => {
+  const db = ctx.db.db, log = new OperationLog(ctx.db);
+  const ids = db.transaction(() => Array.from({ length: 48 }, (_, i) => {
+    const request = log.start("projection.pull", { transport:"direct" }, { component:"device", root:true, batchedPull:true });
+    request.finish(i === 17 ? "failed" : "succeeded");
+    return request.span.trace_id;
+  }))();
+  expect(ids.every(id => /^[0-9a-f]{32}$/.test(id))).toBe(true);
+  expect(new Set(ids).size).toBe(ids.length);
+  // Adjacent high bits keep a short burst on neighboring index pages. Even a
+  // burst straddling a timestamp boundary may touch two such prefixes.
+  expect(new Set(ids.map(id => id.slice(0, 6))).size).toBeLessThanOrEqual(2);
+  for (const [i, id] of ids.entries()) {
+    const trace = log.trace(id)!;
+    expect(trace.run?.status).toBe(i === 17 ? "failed" : "succeeded");
+    expect(trace.events.map(e => e.phase)).toEqual(["intent", "accepted", "result"]);
+  }
+  const parent = log.start("sync.upload");
+  const child = inOperation(parent, () => log.start("projection.pull", { transport:"direct" }, { component:"device", batchedPull:true }));
+  expect(child.span.trace_id).toBe(parent.span.trace_id);
+  expect(child.span.parent_span_id).toBe(parent.span.span_id);
+  child.finish("succeeded");
+  parent.finish("succeeded");
+});
 
 test("24h applies only to complete standalone successful polls, including pre-upgrade traces", () => {
   const db = ctx.db.db, log = new OperationLog(ctx.db);
@@ -76,4 +102,44 @@ test("a reported gap or conflicting phase order protects an otherwise successful
   db.exec("DELETE FROM operation_gaps; UPDATE operation_events SET producer_seq=-1 WHERE phase='result'");
   expect(prune.immediate().count).toBe(0);
   expect(new OperationLog(ctx.db).trace(op.span.trace_id).events).toHaveLength(3);
+});
+
+test("pre-upgrade reports expire atomically with a referenced poll, without touching other reports", () => {
+  const old = poll(), failure = poll(), unrelated = poll("projection.ack");
+  old.finishResponse(200);
+  failure.finishResponse(503);
+  unrelated.finishResponse(200);
+  const cases = new DiagnosticCases(ctx.db);
+  const mixed = cases.create({trace_ids:[failure.span.trace_id, old.span.trace_id]});
+  const preserved = cases.create({trace_ids:[unrelated.span.trace_id, failure.span.trace_id]});
+  const original = cases.get(preserved.id);
+  expect(mixed.trace_ids.at(-1)).toBe(old.span.trace_id);
+  ctx.db.db.exec("DROP INDEX diagnostic_cases_traces");
+  // An older release stored a longer expiry even for a successful poll.
+  ctx.db.db.prepare("UPDATE diagnostic_cases SET expires_ms=? WHERE id=?").run(Date.now()+7*pollRetentionMs,mixed.id);
+  ctx.db.close();
+  ctx.db = new HubDB(ctx.file, ctx.config.dbKey, { fileMustExist:true, screenTextClock:()=>0 });
+  const db = ctx.db.db;
+  const reports = () => (db.prepare("SELECT id FROM diagnostic_cases ORDER BY id").all() as {id:string}[]).map(row=>row.id);
+  const prune = db.transaction(() => prunePollPage(db,old.span.started_ms+pollRetentionMs));
+  db.exec("CREATE TRIGGER stop_page BEFORE DELETE ON operation_events BEGIN SELECT RAISE(ABORT,'cancel page'); END");
+  expect(() => prune.immediate()).toThrow("cancel page");
+  expect(reports()).toEqual([mixed.id,preserved.id].sort());
+  db.exec("DROP TRIGGER stop_page");
+  expect(prune.immediate().count).toBe(1);
+  expect(reports()).toEqual([preserved.id]);
+  expect(new DiagnosticCases(ctx.db).get(preserved.id)).toEqual(original);
+  expect(db.pragma("integrity_check",{simple:true})).toBe("ok");
+});
+
+test("a damaged report cannot prevent reopening the library or cause a partial prune", () => {
+  const old = poll();
+  old.finishResponse(200);
+  ctx.db.db.exec("DROP INDEX diagnostic_cases_traces");
+  ctx.db.db.prepare("INSERT INTO diagnostic_cases VALUES(?,?,?)").run("damaged",Date.now()+7*pollRetentionMs,"{");
+  ctx.db.close();
+  ctx.db = new HubDB(ctx.file, ctx.config.dbKey, { fileMustExist:true, screenTextClock:()=>0 });
+  const db = ctx.db.db;
+  expect(() => db.transaction(() => prunePollPage(db,old.span.started_ms+pollRetentionMs)).immediate()).toThrow();
+  expect(new OperationLog(ctx.db).trace(old.span.trace_id).events).toHaveLength(3);
 });

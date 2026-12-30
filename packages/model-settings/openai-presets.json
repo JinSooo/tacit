@@ -18,6 +18,9 @@
       {
         "model_pattern": "^deepseek-(?:flash|v4(?:[.-].*)?)$",
         "parameters": {
+          "response_format": {
+            "type": "json_object"
+          },
           "thinking": {
             "type": "disabled"
           }
@@ -46,6 +49,9 @@
       {
         "model_pattern": "^qwen-(?:flash|plus)(?:-.*)?$",
         "parameters": {
+          "response_format": {
+            "type": "json_object"
+          },
           "enable_thinking": false
         },
         "omit": [],

@@ -20,6 +20,26 @@ const categories: Record<string, string[]> = {
   agent:["agent.*"],
 };
 
+// The latest events usually cover a full page. An older trace can then
+// displace one of them only through a failure. Re-rank every candidate over
+// the original interval, since late arrivals can change the sequence tie-breaker.
+function candidates(db: HubDB["db"], where: string, args: (number | string)[], from: number) {
+  const tail = db.prepare(`SELECT e.trace_id,e.event_ms FROM operation_events e
+    CROSS JOIN operation_runs r ON r.trace_id=e.trace_id WHERE ${where}
+    ORDER BY e.event_ms DESC LIMIT ?`).all(...args,maxEvents+1) as { trace_id:string; event_ms:number }[];
+  const boundary = tail[maxEvents]?.event_ms;
+  const ids = new Set(tail.filter(row => boundary === undefined || row.event_ms > boundary).map(row => row.trace_id));
+  const selected = JSON.stringify([...ids]);
+  if (boundary === undefined) return { query:"SELECT value FROM json_each(?)", args:[selected] };
+  // Do not split a tie or assume that many events mean many distinct traces.
+  if (ids.size <= maxTraces) return;
+  return {
+    query:`SELECT value FROM json_each(?) UNION ALL SELECT trace_id FROM operation_events
+           WHERE outcome='failed' AND event_ms BETWEEN ? AND ?`,
+    args:[selected,from,boundary],
+  };
+}
+
 export class DiagnosticCases {
   constructor(private hub: HubDB) {}
 
@@ -45,11 +65,16 @@ export class DiagnosticCases {
     const log = new OperationLog(this.hub);
     // The report is an immutable snapshot. New attempts and later retries cannot change what someone previewed.
     return this.hub.db.transaction(() => {
+      const where = `r.started_ms>? AND ${recentCutoffSQL("r.")} AND e.event_ms BETWEEN ? AND ?
+        ${showCaptureHistory ? "AND r.operation!='capture.state'" : ""}
+        ${names.length ? "AND (" + names.map(() => "(r.operation GLOB ? OR e.operation GLOB ?)").join(" OR ") + ")" : ""}
+        AND ${visiblePollSQL}`;
+      const args = [now-retentionMs,now-recentRetentionMs,from,to,...names.flatMap(pattern => [pattern,pattern]),now-pollRetentionMs];
+      const subset = wanted.length ? { query:"SELECT value FROM json_each(?)",args:[JSON.stringify(wanted)] }
+        : candidates(this.hub.db,where,args,from);
       const rows = this.hub.db.prepare(`SELECT e.trace_id, ${plainPollSQL} AS poll FROM operation_events e JOIN operation_runs r ON r.trace_id=e.trace_id
-        WHERE r.started_ms>? AND ${recentCutoffSQL("r.")} AND e.event_ms BETWEEN ? AND ? AND ${visiblePollSQL}
-          ${showCaptureHistory ? "AND r.operation!='capture.state'" : ""}
-          ${names.length ? "AND (" + names.map(() => "(r.operation GLOB ? OR e.operation GLOB ?)").join(" OR ") + ")" : ""} ${wanted.length ? `AND e.trace_id IN (${wanted.map(()=>"?").join(",")})` : ""}
-        GROUP BY e.trace_id ORDER BY MAX(e.outcome='failed') DESC,MAX(e.event_ms) DESC,MAX(e.sequence) DESC LIMIT ?`).all(now-retentionMs,now-recentRetentionMs,from,to,now-pollRetentionMs,...names.flatMap(pattern=>[pattern,pattern]),...wanted,maxTraces+1) as { trace_id: string; poll: number }[];
+        WHERE ${where} ${subset ? `AND e.trace_id IN (${subset.query})` : ""}
+        GROUP BY e.trace_id ORDER BY MAX(e.outcome='failed') DESC,MAX(e.event_ms) DESC,MAX(e.sequence) DESC LIMIT ?`).all(...args,...(subset?.args ?? []),maxTraces+1) as { trace_id: string; poll: number }[];
       if (wanted.length && wanted.length !== rows.length) throw new InputError("所选操作在该时间段没有可用事件");
       const traces: ReturnType<OperationLog["trace"]>[] = [];
       let remaining = maxEvents, oldest = now, earliestRecentExpiry = Infinity, truncated = rows.length > maxTraces;

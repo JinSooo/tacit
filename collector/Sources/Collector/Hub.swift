@@ -566,6 +566,7 @@ final class HubClient: @unchecked Sendable {
 /// 所有运行排在一个串行队列里：常规增量、单个"立即运行"和维护导入互不并发，同一插件不会同时跑两份。
 final class PluginScheduler {
   struct Outcome {
+    var sessionReceipt: SessionImportReceipt?
     let ok: Bool; let accepted: Int; let at: Date
     /// 读的时候才按当前显示语言写出来：切换语言后，没再运行的来源也不留旧语言的字。
     private let render: () -> String
@@ -707,11 +708,16 @@ final class PluginScheduler {
 
   /// 指定插件运行一次（立即运行、同步、导入）。完成回调在后台线程，参数是每个插件的结果。
   func run(_ names: [String], since: Date?, completion: (([String: Outcome]) -> Void)? = nil) {
+    enqueue(names, since: since, tool: nil, completion: completion)
+  }
+
+  private func enqueue(_ names: [String], since: Date?, tool: (source: String, route: HubBinding.Route)?,
+                       completion: (([String: Outcome]) -> Void)?) {
     guard available else { completion?([:]); return }
     let queuedAt = Date()
     jobs.async {
       var results: [String: Outcome] = [:]
-      for p in names where self.canRun(p) { results[p] = self.run(p, since: since, queuedAt: queuedAt) }
+      for p in names where self.canRun(p) { results[p] = self.run(p, since: since, queuedAt: queuedAt, tool: tool) }
       completion?(results)
     }
   }
@@ -732,15 +738,28 @@ final class PluginScheduler {
     return try resolved?.get()
   }
 
-  private func run(_ name: String, since: Date?, queuedAt: Date) -> Outcome {
+  func importRecentSession(_ source: String) async -> SessionImportReceipt? {
+    guard available, let route = try? config.hubRoute(), lock.withLock({
+      canLaunch("agent-sessions") && sessions.importPauses(for: source) != nil
+    }) else { return nil }
+    return await withCheckedContinuation { completion in
+      enqueue(["agent-sessions"], since: PluginImport.since(.reimportRecent), tool: (source, route)) { outcomes in
+        completion.resume(returning: outcomes["agent-sessions"]?.sessionReceipt)
+      }
+    }
+  }
+
+  private func run(_ name: String, since: Date?, queuedAt: Date, tool: (source: String, route: HubBinding.Route)? = nil) -> Outcome {
+    // The full scan and the one-tool receipt have different scopes.
+    func finish(_ value: Outcome) -> Outcome { tool == nil ? set(name, value) : value }
     do { try writeGate?.begin() }
     catch { return Outcome(ok: false, accepted: 0, text: L10n.Settings.switchingBackend, at: Date()) }
     defer { writeGate?.end() }
     guard let repo = config.repo else { return Outcome(ok: false, accepted: 0, text: L10n.Settings.repoMissing, at: Date()) }
     lock.lock(); current = name; lock.unlock()
     defer { lock.withLock { current = nil; process = nil; stopReason = nil } }
-    guard let route = try? config.hubRoute() else {
-      return set(name, Outcome(ok: false, accepted: 0, text: L10n.Settings.backendDeviceUnavailable, at: Date()))
+    guard let route = try? config.hubRoute(), tool == nil || tool?.route == route else {
+      return finish(Outcome(ok: false, accepted: 0, text: L10n.Settings.backendDeviceUnavailable, at: Date()))
     }
     let connection: HostDeviceSession.Connection?
     do {
@@ -751,7 +770,7 @@ final class PluginScheduler {
         trace?.queued(at: queuedAt)
         trace?.record(.result, .failed, .failure(error))
       }
-      return set(name, Outcome(ok: false, accepted: 0, text: L10n.Settings.backendDeviceUnavailable, at: Date()))
+      return finish(Outcome(ok: false, accepted: 0, text: L10n.Settings.backendDeviceUnavailable, at: Date()))
     }
     let recorder: OperationRecorder?
     if let diagnosticRecorder, let connection {
@@ -804,7 +823,12 @@ final class PluginScheduler {
         env["RA_CAPTURE_PAUSES"] = String(decoding: try JSONEncoder().encode(intervals), as: UTF8.self)
       }
       if name == "agent-sessions" {
-        env["RA_SESSION_PAUSES"] = String(decoding: try JSONEncoder().encode(sessions.pauses), as: UTF8.self)
+        let pauses: [String: [Int64]]
+        if let tool {
+          guard let scoped = sessions.importPauses(for: tool.source) else { throw CancellationError() }
+          pauses = scoped
+        } else { pauses = sessions.pauses }
+        env["RA_SESSION_PAUSES"] = String(decoding: try JSONEncoder().encode(pauses), as: UTF8.self)
       } else if name.hasPrefix("ext-") {
         // Only the trusted plugin-run process consumes these. The sandbox builds its own environment.
         let times = try SourceToggles(store: settings).extensionPauses(name)
@@ -817,7 +841,7 @@ final class PluginScheduler {
     } catch {
       lock.unlock()
       trace?.record(.result, .failed, .init(code: .unknown))
-      return set(name, Outcome(ok: false, accepted: 0, text: L10n.Settings.failedToStart, at: Date()))
+      return finish(Outcome(ok: false, accepted: 0, text: L10n.Settings.failedToStart, at: Date()))
     }
     let timer = DispatchWorkItem { [weak self] in
       guard let self else { return }
@@ -887,11 +911,21 @@ final class PluginScheduler {
     let stopped = lock.withLock { stopReason }
     let ok = p.terminationStatus == 0 && stopped == nil
     var accepted: Int?, failure: String?, warnings: [String] = []
+    var receipt: SessionImportReceipt?
     if let d = summary.data(using: .utf8), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
       accepted = j["accepted"] as? Int; failure = j["failure"] as? String
       warnings = j["warnings"] as? [String] ?? []
-      if name == "agent-sessions", ok, let scan = j["sessionTools"] as? [String: String] {
-        lock.withLock { sessions.scan = scan }
+      let scan = j["sessionTools"] as? [String: String]
+      if let tool, let accepted, accepted >= 0, stopped == nil {
+        receipt = SessionImportReceipt(accepted: accepted, duplicates: max(0, j["duplicates"] as? Int ?? 0),
+                                       failed: !ok || failure != nil || scan == nil, skippedLines: !warnings.isEmpty,
+                                       scan: scan?[tool.source])
+      }
+      if name == "agent-sessions", ok, failure == nil, let scan {
+        lock.withLock {
+          guard stopReason == nil else { return }
+          sessions.recordScan(scan, only: tool?.source)
+        }
       }
     }
     let cancelled = stopped == .interrupted
@@ -900,8 +934,10 @@ final class PluginScheduler {
                                           accepted: accepted.flatMap { $0 >= 0 ? $0 : nil },
                                           code: stopped ?? (ok ? nil : .unknown)))
     let exitStatus = p.terminationStatus, elapsed = Date().timeIntervalSince(started)
-    return set(name, Outcome(ok: ok, accepted: accepted ?? 0, text: PluginImport.outcomeText(
-      ok: ok, exitStatus: exitStatus, accepted: accepted, elapsed: elapsed, failure: cancelled ? "interrupted" : failure, warnings: warnings), at: Date()))
+    var result = Outcome(ok: ok, accepted: accepted ?? 0, text: PluginImport.outcomeText(
+      ok: ok, exitStatus: exitStatus, accepted: accepted, elapsed: elapsed, failure: cancelled ? "interrupted" : failure, warnings: warnings), at: Date())
+    result.sessionReceipt = receipt
+    return finish(result)
   }
 
   private func set(_ name: String, _ v: Outcome) -> Outcome { lock.lock(); last[name] = v; lock.unlock(); return v }

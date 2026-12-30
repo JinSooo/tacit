@@ -73,9 +73,12 @@ import Testing
 }
 
 @Test @MainActor func sessionToolsHaveDistinctLocalIconsInBothAppearances() throws {
+  // SwiftPM's test host lacks the app's Resources directory, even in Release.
+  let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent("Resources")
   for scheme in [ColorScheme.light, .dark] {
     func rendered(_ id: String) throws -> Data {
-      let image = ImageRenderer(content: ServiceIcon(id: id, size: 24).environment(\.colorScheme, scheme))
+      let image = ImageRenderer(content: ServiceIcon(id: id, size: 24, resources: resources).environment(\.colorScheme, scheme))
       image.scale = 2
       let bitmap = NSBitmapImageRep(cgImage: try #require(image.cgImage))
       return try #require(bitmap.representation(using: .png, properties: [:]))
@@ -96,7 +99,9 @@ import Testing
     elements.filter { $0.role == kAXCheckBoxRole }.count == count
   }) {
     SettingsForm {
-      SessionToolRows(sessions: .init(), health: nil, installed: ["workbuddy.session"], recording: true) { _, _ in }
+      Section {
+        SessionToolRows(sessions: .init(), health: nil, installed: ["workbuddy.session"], recording: true, open: { _ in }) { _, _ in }
+      }
     }
   }
   let switches = rows.filter { $0.role == kAXCheckBoxRole }.sorted { $0.y < $1.y }
@@ -299,6 +304,9 @@ func sourcesKeepWeChatAndExistingPluginsWithoutOfferingLocalInstallation(already
   #expect(!elements.contains { hidden.contains($0.label ?? "") || hidden.contains($0.value ?? "") })
   let addWeChat = L10n.text(zh: "添加并开启微信对话", en: "Add and enable WeChat conversations")
   #expect(buttons.contains { $0.label == addWeChat } == !alreadyAdded)
+  if !alreadyAdded {
+    #expect(elements.contains { $0.value == L10n.Settings.wechatSourceNote || $0.label == L10n.Settings.wechatSourceNote })
+  }
   if alreadyAdded {
     #expect(buttons.filter { $0.label?.contains("wechat") == true }.count == 1)
     #expect(buttons.contains { $0.label?.contains("ext-notes") == true })
@@ -348,6 +356,21 @@ func perTaskModelSettingsOnlyExposeOneEditorAndKeepTheProviderCatalogClosed() as
 
 private typealias SettingsElement = (role: String?, label: String?, value: String?, y: CGFloat)
 
+// Read the same accessibility attributes from this test's own hosting
+// view. SwiftUI nodes expose the selectors without protocol conformance.
+@MainActor private func hostedSettings(_ object: Any, depth: Int = 0) -> [SettingsElement] {
+  guard depth < 12 else { return [] }
+  let node = object as AnyObject
+  let role = node.accessibilityRole?()?.rawValue
+  let label = node.accessibilityLabel?() ?? node.accessibilityTitle?()
+  let value: Any? = node.accessibilityValue?()
+  // AppKit measures screen coordinates up from the bottom. The assertions
+  // use AX's top-to-bottom order and relative distances.
+  let y = -(node.accessibilityFrame?().maxY ?? 0)
+  let children = node.accessibilityChildren?() ?? []
+  return [(role, label, value as? String, y)] + children.flatMap { hostedSettings($0, depth: depth + 1) }
+}
+
 @MainActor private func inspectSettings<Content: View>(
   width: CGFloat, height: CGFloat, snapshot: String? = nil,
   waitFor: (([SettingsElement]) throws -> Bool)? = nil, @ViewBuilder content: () -> Content
@@ -369,7 +392,7 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
   host.layoutSubtreeIfNeeded()
   // Query this process from a worker so AppKit can service the request on the main actor.
   func readTree() async -> [SettingsElement]? {
-    await Task.detached {
+    let (tree, selfReference) = await Task.detached { () -> ([SettingsElement]?, Bool) in
       func read(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
         var value: CFTypeRef?
         AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
@@ -389,20 +412,28 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
       }
       let app = AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier)
       let windows = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
-      return windows.first { read($0, kAXTitleAttribute) as? String == title }.map { elements($0) }
+      // In a locked session AXWindows can contain only the application
+      // itself. Do not hide an ordinary missing window or missing control.
+      let loop = !windows.isEmpty && windows.allSatisfy { CFEqual($0, app) }
+      let window = windows.first { read($0, kAXTitleAttribute) as? String == title }
+      return (window.map { elements($0) }, loop)
     }.value
+    return selfReference ? hostedSettings(host) : tree
   }
 
+  // AXWindows may be temporarily unavailable as another fixture closes,
+  // even for a static page. Still require this window and all its assertions.
+  func ready(_ tree: [SettingsElement]?) throws -> Bool {
+    guard let tree else { return false }
+    if let waitFor { return try waitFor(tree) }
+    return snapshot == nil || tree.contains { $0.role == kAXTextFieldRole }
+  }
   var tree = await readTree()
-  if snapshot != nil || waitFor != nil {
-    // The hub reply, navigation and SwiftUI layout can land on different turns of the main run loop.
-    let ready = waitFor ?? { $0.contains { $0.role == kAXTextFieldRole } }
-    let deadline = ContinuousClock.now + .seconds(4)
-    while try !ready(tree ?? []), ContinuousClock.now < deadline {
-      try await Task.sleep(for: .milliseconds(50))
-      host.layoutSubtreeIfNeeded()
-      tree = await readTree()
-    }
+  let deadline = ContinuousClock.now + .seconds(4)
+  while try !ready(tree), ContinuousClock.now < deadline {
+    try await Task.sleep(for: .milliseconds(50))
+    host.layoutSubtreeIfNeeded()
+    tree = await readTree()
   }
   if let snapshot {
     host.layoutSubtreeIfNeeded()

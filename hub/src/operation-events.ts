@@ -83,6 +83,11 @@ export function makeEvent(span: Span, phase: Phase, outcome: Outcome, attrs: Rec
     attrs: safeOperationAttrs(attrs), link };
 }
 
+// Poll expiry needs only the referenced IDs, even for reports from older
+// versions. Bad JSON must not prevent a library from opening. The empty
+// string makes json_each fail closed during cleanup, as on the original row.
+export const reportTraceListSQL = "CASE WHEN json_valid(report_json) THEN json_quote(json_extract(report_json,'$.trace_ids')) ELSE '' END";
+
 export const operationSchema = `
 CREATE TABLE IF NOT EXISTS operation_runs (
   trace_id TEXT PRIMARY KEY, span_id TEXT NOT NULL, operation TEXT NOT NULL, component TEXT NOT NULL, device TEXT,
@@ -93,6 +98,8 @@ CREATE INDEX IF NOT EXISTS operation_runs_time ON operation_runs(started_ms DESC
 CREATE INDEX IF NOT EXISTS operation_runs_recent_time ON operation_runs(started_ms,trace_id)
   WHERE operation IN ${recentOperationSQL};
 CREATE INDEX IF NOT EXISTS operation_runs_active ON operation_runs(owner_host,owner_pid) WHERE status='running';
+CREATE INDEX IF NOT EXISTS operation_runs_status_time ON operation_runs(status,started_ms DESC,trace_id DESC)
+  WHERE status!='succeeded';
 CREATE TABLE IF NOT EXISTS operation_events (
   sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT,
   operation TEXT NOT NULL, component TEXT NOT NULL, device TEXT, event_ms INTEGER NOT NULL, received_ms INTEGER NOT NULL,
@@ -101,6 +108,7 @@ CREATE TABLE IF NOT EXISTS operation_events (
 CREATE INDEX IF NOT EXISTS operation_events_trace ON operation_events(trace_id,sequence);
 CREATE UNIQUE INDEX IF NOT EXISTS operation_span_result ON operation_events(trace_id,span_id) WHERE phase='result';
 CREATE INDEX IF NOT EXISTS operation_events_time ON operation_events(event_ms);
+CREATE INDEX IF NOT EXISTS operation_events_failed_time ON operation_events(event_ms,trace_id) WHERE outcome='failed';
 CREATE INDEX IF NOT EXISTS operation_capture_state_time ON operation_events(event_ms) WHERE operation='capture.state';
 CREATE TABLE IF NOT EXISTS operation_links (
   entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, trace_id TEXT NOT NULL, span_id TEXT NOT NULL, event_id TEXT NOT NULL,
@@ -116,6 +124,7 @@ CREATE TABLE IF NOT EXISTS diagnostic_cases (
   id TEXT PRIMARY KEY, expires_ms INTEGER NOT NULL, report_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS diagnostic_cases_expiry ON diagnostic_cases(expires_ms);
+CREATE INDEX IF NOT EXISTS diagnostic_cases_traces ON diagnostic_cases(${reportTraceListSQL});
 `;
 
 export function pruneOperationLog(db: HubDB["db"], now = Date.now()) {
@@ -123,7 +132,12 @@ export function pruneOperationLog(db: HubDB["db"], now = Date.now()) {
   db.transaction(() => {
     const expired = `SELECT trace_id FROM operation_runs WHERE started_ms<=? OR (operation IN ${recentOperationSQL} AND started_ms<=?)`;
     const recentCutoff = now - recentRetentionMs;
-    db.prepare(`DELETE FROM operation_links WHERE trace_id IN (${expired}) OR event_id IN (SELECT event_id FROM operation_events WHERE event_ms<=?)`).run(cutoff,recentCutoff,cutoff);
+    db.prepare(`DELETE FROM operation_links WHERE trace_id IN (${expired})`).run(cutoff,recentCutoff);
+    // Links have a trace index, but no event index. Check the event clock first
+    // so a normal launch with nothing to expire does not scan every link.
+    if (db.prepare("SELECT 1 FROM operation_events WHERE event_ms<=? LIMIT 1").get(cutoff)) {
+      db.prepare("DELETE FROM operation_links WHERE event_id IN (SELECT event_id FROM operation_events WHERE event_ms<=?)").run(cutoff);
+    }
     db.prepare(`DELETE FROM operation_events WHERE trace_id IN (${expired}) OR event_ms<=?`).run(cutoff,recentCutoff,cutoff);
     db.prepare(`DELETE FROM operation_runs WHERE trace_id IN (${expired})`).run(cutoff,recentCutoff);
     db.prepare("DELETE FROM diagnostic_cases WHERE expires_ms<=?").run(now);

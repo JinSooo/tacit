@@ -575,7 +575,8 @@ private func locateBun() -> String? {
 
   // MARK: 2. 401 时调 wipe 并退回 HTTP
 
-  @Test(ChineseUITrait(), arguments: [false, true]) func unauthorized401WipesCacheAndFallsBackToHTTP(usingAction: Bool) async throws {
+  @Test(ChineseUITrait(), .timeLimit(.minutes(1)), arguments: [false, true])
+  func unauthorized401WipesCacheAndFallsBackToHTTP(usingAction: Bool) async throws {
     let dir = try makeTempDir()
     defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -608,6 +609,8 @@ private func locateBun() -> String? {
     let removedFlag = LockedValue(false)
     let paths = LockedList<String>()
     let wipedReasons = LockedList<ProjectionWipeReason>()
+    let initialSync = AsyncStream<ProjectionSyncResult>.makeStream()
+    defer { initialSync.continuation.finish() }
     let sampleBytes = WorkerLogic.wav(Array(repeating: 0.2, count: 1_600))
 
     StubURLProtocol.handler = { request in
@@ -684,6 +687,7 @@ private func locateBun() -> String? {
       urlSession: stubSession,
       foregroundPollInterval: 600,
       backgroundPollInterval: 600,
+      onUpdate: { initialSync.continuation.yield($0) },
       onWipe: { reason in wipedReasons.append(reason) },
       sessionFactory: { link, resolvedOrigin, onWipe, onUpdate in
         let transport = try DirectDeviceTransport(origin: resolvedOrigin, session: stubSession)
@@ -713,6 +717,14 @@ private func locateBun() -> String? {
 
     #expect(await adaptive.activateIfLinked() == true)
     #expect(adaptive.isUsingCache == true)
+
+    if usingAction {
+      // Finish the startup pull before projects() can start a second one.
+      // Its transient SQLite journal must not race the sample file check.
+      var updates = initialSync.stream.makeAsyncIterator()
+      let initial = try #require(await updates.next())
+      #expect(initial.upsertedCount == 1)
+    }
 
     // 先从缓存读一次，确认 viewer-cache.db 与小组件快照均存在。
     let cachedProjects = try await adaptive.projects()
@@ -749,7 +761,8 @@ private func locateBun() -> String? {
       #expect(bytes == sampleBytes)
       let playable = await MainActor.run { NSSound(data: bytes) != nil }
       #expect(playable)
-      #expect(try FileManager.default.subpathsOfDirectory(atPath: dir.path).sorted() == contents)
+      let afterSample = try FileManager.default.subpathsOfDirectory(atPath: dir.path).sorted()
+      #expect(afterSample == contents)
       #expect(!paths.snapshot.contains { $0 != "/v1/device" })
 
       removedFlag.set(true)

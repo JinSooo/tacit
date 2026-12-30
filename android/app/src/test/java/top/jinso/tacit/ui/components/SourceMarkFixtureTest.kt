@@ -9,6 +9,7 @@ import java.io.File
 /** 没有应用图标时画什么，和 Mac 共用 schema/fixtures/source-marks.json。 */
 class SourceMarkFixtureTest {
     private val drawables = mapOf(
+        "watch-wave" to R.drawable.src_watch_wave,
         "wave" to R.drawable.src_wave, "phone-wave" to R.drawable.src_phone_wave, "pen" to R.drawable.src_pen,
         "fix" to R.drawable.src_fix, "chats-circle" to R.drawable.src_chats_circle, "globe" to R.drawable.src_globe,
         "terminal-window" to R.drawable.src_terminal_window, "app-window" to R.drawable.src_app_window,

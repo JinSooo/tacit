@@ -265,7 +265,7 @@ struct RecordInspector: View {
         if conversation == nil || matched == cur.id && !inTranscript {
           let hit = matched == cur.id ? range : nil
           if reading.chat.isEmpty {
-            RecordBodyText(compact: compactReading, text: cur.body ?? "", source: r.source, bodyExpired: cur.bodyExpired, searchRange: hit)
+            RecordBodyText(compact: compactReading, text: cur.body ?? "", source: r.source, bodyExpired: cur.bodyExpired, searchRange: hit, record: cur)
           } else {
             ChatExcerpt(name: nil, messages: reading.chat, selected: r.id, focus: .init(text: cur.body ?? "", hit: hit),
                         timeWidth: TimelineReadingLayout.timeWidth(readingScale), gutter: 12, open: show)
@@ -275,14 +275,14 @@ struct RecordInspector: View {
         if showOriginal, cur.id != r.id && (!sentenceEdit || matched == r.id) {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.original).sectionTitle(readingScale: readingScale)
-            RecordBodyText(compact: compactReading, text: r.body ?? "", source: r.source, bodyExpired: r.bodyExpired, searchRange: matched == r.id ? range : nil)
+            RecordBodyText(compact: compactReading, text: r.body ?? "", source: r.source, bodyExpired: r.bodyExpired, searchRange: matched == r.id ? range : nil, record: r)
           }
           .transition(.reveal)
         }
         if let version, matched == version.id, version.id != cur.id, version.id != r.id {
           VStack(alignment: .leading, spacing: 8) {
             Text(L10n.correctedAt(version.start)).sectionTitle(readingScale: readingScale)
-            RecordBodyText(compact: compactReading, text: version.body ?? "", source: r.source, bodyExpired: version.bodyExpired, searchRange: range)
+            RecordBodyText(compact: compactReading, text: version.body ?? "", source: r.source, bodyExpired: version.bodyExpired, searchRange: range, record: version)
           }
         }
         contextGrid(r)
@@ -663,6 +663,7 @@ private struct RecordBodyText: View {
   let source: String
   let bodyExpired: Bool
   var searchRange: NSRange? = nil
+  var record: HistoryRecord? = nil
   @State private var showAll = false
   private let previewLimit = 40
 
@@ -692,7 +693,7 @@ private struct RecordBodyText: View {
 
   /// 命中的文字跨了两个人的发言（或就是标记本身）时不拆，照原文显示。
   private func turns(around hit: NSRange?) -> [SessionDialogue.Turn]? {
-    let turns = SessionDialogue.turns(text)
+    let turns = SessionDialogue.turns(text, record: record)
     guard !turns.isEmpty, hit.map({ hit in turns.contains { NSIntersectionRange($0.range, hit) == hit } }) ?? true else { return nil }
     return turns
   }
@@ -714,13 +715,21 @@ private struct RecordBodyText: View {
       ForEach(Array(shown.enumerated()), id: \.offset) { index, part in
         layout {
           if let speaker = part.turn.speaker {
-            if index == 0 || shown[index - 1].turn.speaker != speaker {
-              SpeakerName(speaker == "AI" ? tool : L10n.speaker(speaker), me: speaker == "我", byline: true)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(width: compact ? nil : ConversationReading.bylineWidth(readingScale), alignment: .leading)
-            } else if !compact {
-              Color.clear.frame(width: ConversationReading.bylineWidth(readingScale), height: 0).accessibilityHidden(true)
+            let name = speaker == "AI" ? tool : L10n.speaker(speaker)
+            let showName = index == 0 || shown[index - 1].turn.speaker != speaker
+            let byline = compact ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+                                 : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            byline {
+              if showName { SpeakerName(name, me: speaker == "我", byline: true) }
+              if let time = part.turn.time {
+                Text(L10n.clock(time)).font(.system(size: TextSize.scaled(TextSize.caption, readingScale)))
+                  .monospacedDigit().foregroundStyle(Palette.muted)
+                  .accessibilityLabel([showName ? "" : name, L10n.clock(time, seconds: true)].filter { !$0.isEmpty }.joined(separator: " "))
+                  .help(L10n.clock(time, seconds: true))
+              }
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(width: compact ? nil : ConversationReading.bylineWidth(readingScale), alignment: .leading)
           }
           if let hit = searchRange, NSIntersectionRange(part.turn.range, hit) == hit {
             searchText(body.substring(with: part.turn.range), NSRange(location: hit.location - part.turn.range.location, length: hit.length))

@@ -498,6 +498,14 @@ impl AudioStore {
         self.scan(None, |_| true, |_| true)
     }
 
+    /// Most retained recordings have no pending text. Avoid opening their
+    /// encrypted metadata on every offline search, but always re-read and
+    /// validate the current metadata, cut state and owner of any candidate.
+    pub(crate) fn pending_previews(&self, device: &str) -> Result<Vec<serde_json::Value>, StoreError> {
+        let scan = self.scan(None, |_| true, |dir| dir.join(TRANSCRIPT).try_exists().unwrap_or(true))?;
+        Ok(scan.conversations.iter().filter_map(|meta| self.preview(meta, device)).collect())
+    }
+
     /// Like `conversations`, but reuses the parsed metadata of files that did not change
     /// (same length and modification time), so a periodic inventory does not decrypt everything again.
     pub fn conversations_cached(&self, cache: &mut MetaCache) -> Result<Scan, StoreError> {
@@ -544,7 +552,7 @@ impl AudioStore {
             }
             for dir in fs::read_dir(&day)? {
                 let dir = dir?.path();
-                if !includes_dir(&dir) || is_link(&dir) || !dir.is_dir() {
+                if is_link(&dir) || !dir.is_dir() || !includes_dir(&dir) {
                     continue;
                 }
                 let stamp = cache.as_deref().and_then(|cache| cache.stamp(&dir));
@@ -908,6 +916,38 @@ mod tests {
 
     const A: &str = "01J00000000000000000000001";
     const B: &str = "01J00000000000000000000002";
+
+    #[test]
+    fn offline_previews_skip_unrelated_metadata_and_recheck_finished_and_removed_items() {
+        let dir = tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), KEY).unwrap();
+        let owner = "win-abcdefgh";
+        let mut a = closed_meta(A, NOW - 10.0, NOW);
+        let b = closed_meta(B, NOW - 40.0, NOW - 30.0);
+        store.write_metadata(&a).unwrap();
+        store.write_metadata(&b).unwrap();
+        let mut row = crate::record::Record::new(owner.into(), "windows.audio".into(), "event".into(),
+            1_794_000_000_000, None, None, "展厅".into(), "待复核".into(),
+            crate::record::Capture { method: "api".into(), confidence: None });
+        row.t_start = a.t_start.clone();
+        row.id = a.id.clone();
+        store.save_preview(&a, &row).unwrap();
+        METADATA_READS.set(0);
+        let result = store.pending_previews(owner).unwrap();
+        assert_eq!(METADATA_READS.get(), 1);
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0]["id"], A);
+        assert!(store.pending_previews("win-bbbbbbbb").unwrap().is_empty());
+        store.remove_preview(&a).unwrap();
+        METADATA_READS.set(0);
+        assert!(store.pending_previews(owner).unwrap().is_empty());
+        assert_eq!(METADATA_READS.get(), 0);
+        store.save_preview(&a, &row).unwrap();
+        a.transition(AudioStatus::Done, NOW + 1.0, None).unwrap();
+        store.write_metadata(&a).unwrap();
+        assert!(store.pending_previews(owner).unwrap().is_empty());
+        assert_eq!(store.conversations().unwrap().conversations.len(), 2);
+    }
     const NOW: f64 = 1_795_000_000.0;
 
     #[cfg(windows)]

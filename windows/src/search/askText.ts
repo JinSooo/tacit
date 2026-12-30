@@ -1,7 +1,7 @@
 import { AGENT_SESSION_NAMES } from "../../../packages/record/agent-tools";
 
 export const sessionSource = (source: string) => Object.hasOwn(AGENT_SESSION_NAMES, source);
-export const audioSource = (source: string) => /^(mac|windows|android)\.audio$/.test(source);
+export const audioSource = (source: string) => /^(mac|windows|android|watch)\.audio$/.test(source);
 
 export interface SpokenTurn { speaker: string | null; text: string }
 
@@ -15,7 +15,7 @@ export function appendTurn(turns: SpokenTurn[], speaker: string | null, text: st
 
 export function askQuoteTurns(quote: string, source: string): SpokenTurn[] {
   const marker = sessionSource(source) ? /(?:^|\s)\[(我|AI)\] /g
-    : audioSource(source) ? /(?:^|\s)(?:\[\d\d:\d\d(?::\d\d)?\] *)?(对方(?: *\d+)?|其他人|我|Speaker(?: *\d+)?|Me) *[：:] */g : undefined;
+    : audioSource(source) ? /(?:^|\s)(?:\[\d\d:\d\d(?::\d\d)?\] *)?(对方(?: *\d+)?|其他人|说话人未确认|我|Speaker(?: *\d+)?|Me) *[：:] */g : undefined;
   if (!marker) return [];
   quote = quote.replace(/^…[^\[\]\s]{0,8}\](?=\s)/, "…").replace(/\[[^\[\]\s]{0,8}…$/, "…");
   if (sessionSource(source)) quote = quote.replace(/^…(?=\[(?:我|AI)\] )/, "… ");

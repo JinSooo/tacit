@@ -19,9 +19,21 @@ For apps that already have dedicated sources (Claude Code, Codex, WeChat), scree
 
 ## AI sessions
 
-On Mac, **Settings › Sources › AI sessions** lists all 16 tools, including those you haven’t installed. Each tool is on by default and has its own switch. The main switch preserves your choices.
+On Mac and Windows, go to **Settings › Sources** and search for a product or a use such as “meeting”. **AI sessions** lists all 16 supported tools, including those you haven’t installed. Each tool is on by default and has its own switch. The main switch preserves your choices.
 
-Turning off a tool keeps existing records. When you turn it back on, Tacit can finish saving earlier messages. It skips messages from the time the tool was off, even during a manual reimport.
+When recording is on, Tacit checks for local conversations about every five minutes. The first scan covers the previous seven days by default. If a conversation is still in progress, Tacit may wait before saving it.
+
+Turning off a tool keeps existing records. When you turn it back on, Tacit can finish saving earlier messages. It skips messages from periods when recording was paused or that individual tool was off, even during a manual reimport.
+
+### Find a missing WorkBuddy conversation
+
+1. In **Sources**, type **WorkBuddy** and open the result. This opens the tool’s settings without starting an import. **Status** describes the local scan. The time under **Find saved conversations** shows when the background service last saved a WorkBuddy record from this computer, when available. Search results use the time of the conversation itself.
+2. Choose **Find saved conversations**, even if recording is off. The search is already filtered to WorkBuddy. Try a phrase from your prompt or a reply, or narrow the date. Open a result to check the original words. Tacit shows the time of each turn when it can verify the timestamps.
+3. If a task is missing, look it up by title in the WorkBuddy sidebar and check that its conversation still opens. With recording and both switches on, choose **Import** under **Import the last 7 days**. This reads only local WorkBuddy sessions and respects recording pauses. You don’t need to export your account or select a file.
+
+The result counts saved records. A record can include several messages, and one task can span multiple records. Rerunning the import skips recognized duplicates. If only part of the import succeeded, check the saved records before you retry. Tacit can’t recover text that the tool no longer keeps locally.
+
+### Supported tools
 
 Mac and Windows can read the local sessions listed below.
 
@@ -81,6 +93,8 @@ To identify speakers, Tacit asks you to confirm **your own voice** just once. Wh
 - Outside meetings on Mac, Tacit skips microphone clips classified as music or singing, including your own singing along. Clips where you are mainly talking over background music are still recorded. TV dialogue or announcements from another device can still be picked up as speech. The music filter starts once its optional model is ready.
 - **On Android**, daily recording uses the microphone. It pauses during speaker playback and continues with headphones or Bluetooth. The local music classifier (`ced-tiny`) filters out music and singing. With your permission, [call and meeting recording](android-and-sync.md#record-calls-and-meetings) can also capture the other side in supported apps. Daily recording needs 20 seconds of speech recognized as yours per conversation for automatic transcription. Newly recorded, confirmed calls and meetings are transcribed even if you only listen. Your current transcription settings apply, including sending speech to a cloud provider if you use one. Earlier recordings keep their existing rules.
 
+On Android 1.1.0 and later, Tacit checks gaps in new daily recordings for quiet, short replies. If it finds one, you can listen to it in **Untranscribed recordings**. Tap **Transcribe on device** to turn that clip into text. A quiet reply does not count toward the 20 seconds that trigger automatic transcription. Noise can hide speech or sound like a reply. Earlier recordings, calls and meetings keep their existing rules.
+
 On the computer that made the recording, open that day's timeline and choose **… → Recordings not transcribed…**. The item appears only when that day has recordings that automatic processing skipped (for example, because it didn't recognize your voice) or that used up their retries, with the original audio still on this computer. The timeline itself only mentions them when transcription failed. Each recording is one row with its time, how long people spoke and why it wasn't transcribed; recordings with only a few seconds of sound aren't listed. Play a whole recording or open it to play and deselect single clips, then choose **Transcribe…** and confirm. This computer transcribes them together and saves one text record on the current background service. Recordings you leave alone are deleted with the rest of the original audio when its retention period ends.
 
 On Mac and Windows, today's timeline flags playable local recordings that have run out of transcription retries and are due for cleanup within 24 hours. With one-day retention the window is six hours. Open the reminder to review the recording on the day it began and decide whether to transcribe it. The reminder never uploads audio or extends retention.
@@ -129,7 +143,8 @@ When a few lines in a conversation come out in another language (say, a stray En
 
 - Adding **WeChat conversations** enables it immediately and places it in your Sources list. If you turn it off later, it stays in the list so you can re-enable it anytime.
 - Existing installs that already had WeChat enabled stay active after upgrading and keep their existing record source identifier and history.
-- Tacit reads the conversation that is open in WeChat, including most messages that arrive while you use other apps. If WeChat is on another desktop, or minimized or closed to the tray on Windows, some messages wait until you return to it. It never decrypts WeChat's local database.
+- Tacit reads the chat open in WeChat’s main window and keeps trying after you switch to another app. If WeChat is on another desktop, or minimized or closed to the tray on Windows, some messages wait until you return to it. Tacit never decrypts WeChat’s local database.
+- On Mac, Tacit first uses the text WeChat makes available to accessibility software. If that fails, Tacit can recognize text from a screenshot when WeChat is in the foreground. This requires Screen Recording permission. On Windows, Tacit masks the message input area before text recognition. It skips the capture if it cannot locate the input area.
 - Group messages appear on your timeline when you take part in the conversation or when they belong to one of your tasks. Other group messages stay searchable.
 - When WeChat conversations is enabled, general Screen text skips WeChat to avoid duplicates; even when off, general Screen text strips WeChat's left chat list.
 - Unopened chats, conversation lists and previews, unsent drafts, text inside images, and media/file preview windows are excluded. For Windows-specific notes and DPI/group-chat caveats, see [Tacit for Windows](windows.md#record-wechat-conversations).
@@ -148,6 +163,14 @@ After that:
 - Tacit reads only the text in the file WeChat hands over. It doesn't open attachments or go online. Photos and videos are skipped; text, links, file names, and emoji are kept.
 - The first time, Tacit asks which name is yours. For a new group chat, it asks you to confirm the group's name once, or uses the first few speakers' names if you leave it blank. Each device remembers both. If Tacit has been reading that chat in the WeChat window on your Mac, both are filled in for you to confirm, on the Mac and on a phone connected to it.
 - Messages appear in your Timeline at the time they were sent. Forwarding the same batch again adds nothing, and messages you deleted don't come back. If Tacit already recorded the same message from the WeChat window, or you forwarded it from another device, Tacit keeps the copy it got first, even when the window showed a different name or misread a character. When Tacit can't tell a copy from a new message, such as a one-character difference at the start or end of what both sides saw, or the same words from two people in a group, it keeps both. If the messages match a chat Tacit read from the WeChat window, they're listed under that chat's name, even if you saved them under another name.
+
+## iPhone and Apple Watch (development builds)
+
+- **iPhone** starts with recording off. Get consent before you start. A saved time on the timeline means audio has reached local storage. If you’re offline, you can record now and download the speech models later. The microphone cannot capture both sides of a phone or WeChat call.
+- **Apple Watch** starts with a tap and can keep recording with your wrist down or your iPhone out of range. After a brief interruption, Tacit can try to resume in the foreground if watchOS allows it. If the arrow appears in the centre, tap to resume manually. Tap the waveform to play originals still on the watch. The paired iPhone handles transcription by default.
+- **Direct to computer** lets the watch send new recordings straight to your Mac or Windows computer for local transcription. [Pair on the same network](../ios/README.md#send-new-recordings-directly-to-your-computer). The watch uses lossless compression and encryption to store new recordings. After stopping, keep Tacit open on the watch to transfer. If the connection drops, reopen Tacit on that network to continue.
+- **Handoff** appears on the iPhone timeline while your watch is recording. Switch to iPhone now, allow auto handoff for this recording or record separately on both devices. For auto handoff, the phone must be unlocked, showing Tacit and able to reach the watch when charging starts or recording is interrupted. The watch checks that the phone is recording before it stops. Reconnecting or resuming a recording while the watch stays on its charger won’t trigger a switch. Expand a grouped entry to see each source. You can play originals saved on the phone. [Retention, transcription and deletion](privacy-and-data.md#apple-watch-development-build)
+- **WeChat on iPhone** imports the ZIP you share or select. It doesn’t monitor WeChat. Tap the number of new messages to jump to the first one. Under **Settings → WeChat history**, search a chat name, sender or phrase to read it in context. An export has no stable chat ID, so different sets of speakers may appear separately.
 
 ## Local file plugins
 

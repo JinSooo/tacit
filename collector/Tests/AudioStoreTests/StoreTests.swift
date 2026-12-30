@@ -197,7 +197,97 @@ func startupPreservesUnverifiedAudioWithoutPublishingOrAcknowledgingIt(mismatche
   #expect(try !FileManager.default.fileExists(atPath: store.directory(for: empty).path))
 }
 
+@Test(arguments: [false, true])
+func recoveryUsesTheFullLastSecondOfLegacyEchoReferences(legacy: Bool) throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let store = try AudioStore(dataDirectory: root, key: SymmetricKey(size: .bits256))
+  let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 120)
+  let stop = start.addingTimeInterval(9)
+  var meta = AudioMetadata(start: start)
+  var sys = AudioSegment(file: "sys-0001.enc", track: .sys, start: start,
+                         end: start.addingTimeInterval(legacy ? 4.8 : 4), dbfs: -24)
+  var mic = AudioSegment(file: "mic-0001.enc", track: .mic,
+                         start: start.addingTimeInterval(legacy ? 4.1 : 4), end: stop, dbfs: -20)
+  if legacy {
+    sys.t_start = LocalTime.iso(start); sys.t_end = LocalTime.iso(start.addingTimeInterval(4))
+    mic.t_start = sys.t_end; mic.t_end = LocalTime.iso(stop)
+  }
+  meta.segments = [sys, mic]
+  meta.t_end = LocalTime.iso(stop)
+  try meta.transition(to: .closed, at: stop)
+  try meta.transition(to: .skipped, at: stop)
+  for segment in meta.segments {
+    try store.writeSegment(Data([1, 2, 3]), file: segment.file, meta: meta)
+  }
+  try store.writeMetadata(meta)
+  func list() throws -> [RecoverableRecording] {
+    try store.recoverableRecordings(from: start.addingTimeInterval(-10), to: stop.addingTimeInterval(5),
+                                    retentionDays: 7, purgeBefore: nil, deleting: [])
+  }
+  let item = try #require(try list().first)
+  #expect(item.clips.map(\.segment) == [mic])
+  let request = item.request(for: item.clips)
+  let resolved = try store.resolveRecovery(request)
+  #expect(resolved.context.segments == (legacy ? [sys, mic] : [mic]))
+  #expect(Set(resolved.selected.keys) == [mic.file])
+  try FileManager.default.removeItem(at: try store.directory(for: meta).appendingPathComponent(sys.file))
+  if legacy {
+    #expect(try list().isEmpty)
+    #expect(throws: RecordingRecoveryError.expired) { try store.resolveRecovery(request) }
+    #expect(throws: RecordingRecoveryError.expired) { try store.resolveRecoveryPlayback(request) }
+  } else {
+    #expect(try list().count == 1)
+    #expect(try store.resolveRecovery(request).context.segments == [mic])
+    #expect(try store.resolveRecoveryPlayback(request).clip.segment == mic)
+  }
+}
+
 #if DEBUG
+@Test func recoveryListingTracksAnotherWritersDayAndRecordingChanges() throws {
+  let fm = FileManager.default, key = SymmetricKey(size: .bits256)
+  let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+  defer { try? fm.removeItem(at: root) }
+  let reader = try AudioStore(dataDirectory: root, key: key)
+  let writer = try AudioStore(dataDirectory: root, key: key)
+  let day = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_794_000_000))
+  let audio = try AudioCodec.encode((0..<64_000).map { Float(sin(Double($0) * 0.08) * 0.15) })
+  func add(at start: Date) throws -> AudioMetadata {
+    let end = start.addingTimeInterval(4)
+    var meta = AudioMetadata(start: start)
+    let clip = AudioSegment(file: "mic-0001.enc", track: .mic, start: start, end: end, dbfs: -20)
+    meta.segments = [clip]
+    meta.t_end = LocalTime.iso(end)
+    try meta.transition(to: .closed, at: end)
+    try meta.transition(to: .skipped, at: end)
+    try writer.writeSegment(audio, file: clip.file, meta: meta)
+    try writer.writeMetadata(meta)
+    return meta
+  }
+  func scan() throws -> [String] {
+    try reader.recoverableRecordings(from: day, to: day.addingTimeInterval(86400), retentionDays: 0,
+                                     purgeBefore: nil, deleting: []).map(\.id)
+  }
+  let first = try add(at: day.addingTimeInterval(600))
+  #expect(try scan() == [first.id])
+  var second = try add(at: day.addingTimeInterval(660))
+  #expect(try scan() == [first.id, second.id])
+  try second.finishRecovery(at: day.addingTimeInterval(720))
+  try writer.updateMetadata(second)
+  #expect(try scan() == [first.id])
+
+  let recording = try writer.directory(for: first)
+  let outside = root.appendingPathComponent("aside", isDirectory: true)
+  for path in [recording, recording.deletingLastPathComponent()] {
+    try fm.moveItem(at: path, to: outside)
+    try fm.createSymbolicLink(at: path, withDestinationURL: outside)
+    #expect(try scan().isEmpty)
+    try fm.removeItem(at: path)
+    try fm.moveItem(at: outside, to: path)
+    #expect(try scan() == [first.id])
+  }
+}
+
 @Test func recoveryListingReusesFingerprintsAcrossRefreshes() throws {
   let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
   defer { try? FileManager.default.removeItem(at: root) }
@@ -232,6 +322,23 @@ func startupPreservesUnverifiedAudioWithoutPublishingOrAcknowledgingIt(mismatche
   #expect(warm.map { $0.clips.map(\.fingerprint) } == cold.map { $0.clips.map(\.fingerprint) })
   #expect(coldReads == 24)
   #expect(warmReads == 0)
+
+  // Replacing just meta.json, without touching its clips or advancing its
+  // modification time, must invalidate the previous listing and selection.
+  let other = warm[1]
+  let stale = other.request(for: [try #require(other.clips.first)])
+  var replacement = try store.recoveryMetadata(for: stale)
+  let file = try store.directory(for: replacement).appendingPathComponent("meta.json")
+  let originalTime = try #require(FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+  replacement.segments[0].dbfs = -21
+  try store.updateMetadata(replacement)
+  try FileManager.default.setAttributes([.modificationDate: originalTime], ofItemAtPath: file.path)
+  let changed = try #require(try scan().first { $0.id == other.id })
+  #expect(changed.version != other.version)
+  #expect(throws: RecordingRecoveryError.expired) { try store.recoveryMetadata(for: stale) }
+  let fresh = changed.request(for: [try #require(changed.clips.first)])
+  #expect(try store.recoveryMetadata(for: fresh) == replacement)
+  #expect(store.recoverySegmentReads == coldReads)
 
   let row = try #require(warm.first)
   #expect(row.clips.count == 2)
@@ -559,6 +666,58 @@ private func populatedStore(_ n: Int) throws -> (root: URL, store: AudioStore, m
   #expect(try store.conversations().count == 3)
   #expect(try Data(contentsOf: file) != legacy)
   #expect(try store.readPrivateData(at: file) == legacy)
+}
+
+@Test func segmentCutScanChecksTheWholeDayAcrossMultipleBatches() throws {
+  let (root, store, _) = try populatedStore(0)
+  let fm = FileManager.default
+  defer { try? fm.removeItem(at: root) }
+  let day = store.root.appendingPathComponent("2026-02-11", isDirectory: true)
+  try fm.createDirectory(at: day, withIntermediateDirectories: false)
+  // Even if a directory entry takes just 116 bytes, these cannot fit in 64 KiB.
+  for i in 0..<640 {
+    let url = day.appendingPathComponent(String(format: "%026d", i), isDirectory: true)
+    try fm.createDirectory(at: url, withIntermediateDirectories: false)
+  }
+  #expect(try store.cutDirectories().isEmpty)
+  let scan = try #require(store.cutScans[day.lastPathComponent])
+  try #require(scan.recordings.count == 640)
+  // Extra files and subfolders can appear anywhere in a batch. They are
+  // filtered by the initial directory listing too. Never skip a recording ID.
+  let canCompare = scan.matchesDirectories(in: day)
+  try Data().write(to: day.appendingPathComponent(".DS_Store"))
+  try fm.createDirectory(at: day.appendingPathComponent("other"), withIntermediateDirectories: false)
+  try Data().write(to: day.appendingPathComponent("00000000000000000000000250.tmp"))
+  #expect(try store.cutDirectories().isEmpty)
+  let withExtras = try #require(store.cutScans[day.lastPathComponent])
+  if canCompare { #expect(withExtras.matchesDirectories(in: day)) }
+  let unexpected = day.appendingPathComponent("00000000000000000000000700")
+  try Data().write(to: unexpected)
+  #expect(!withExtras.matchesDirectories(in: day))
+  #expect(throws: (any Error).self) { try store.cutDirectories() }
+  try fm.removeItem(at: unexpected)
+  let first = scan.recordings[0].directory, last = scan.recordings[639].directory
+  let fence = last.appendingPathComponent(".cut-fence")
+  let writing = first.appendingPathComponent(".cut-write")
+  try Data().write(to: fence)
+  #expect(!withExtras.matchesDirectories(in: day))
+  #expect(try store.cutDirectories() == [last])
+  try Data().write(to: writing)
+  #expect(try store.cutDirectories() == [last])
+  #expect(try Set(store.cutDirectories(includeUnpublished: true)) == Set([first, last]))
+  try fm.removeItem(at: fence)
+  #expect(try store.cutDirectories().isEmpty)
+  #expect(try store.cutDirectories(includeUnpublished: true) == [first])
+
+  // Same names and the same number of children, but a different marker.
+  try fm.moveItem(at: writing, to: first.appendingPathComponent(".cut-fence"))
+  #expect(try store.cutDirectories() == [first])
+  try fm.removeItem(at: first)
+  try fm.createDirectory(at: first, withIntermediateDirectories: false)
+  #expect(try store.cutDirectories().isEmpty)
+  try fm.removeItem(at: last)
+  try fm.createSymbolicLink(at: last, withDestinationURL: first)
+  #expect(throws: (any Error).self) { try store.cutDirectories() }
 }
 
 // 2026-12-17：窗口开着时这个扫描每秒一次，逐个查 5000 个文件夹占一个核的 9%。

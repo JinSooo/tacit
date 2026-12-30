@@ -14,7 +14,7 @@ internal data class TranscriptAudio(
     fun usesClip(matches: (String) -> Boolean) = matches(clipId) || continuation?.let { matches(it.clipId) } == true
 }
 
-internal data class RetainedUtterance(val audio: TranscriptAudio, val expiresAt: Long?)
+internal data class RetainedUtterance(val audio: TranscriptAudio, val expiresAt: Long?, val quiet: Boolean = false)
 
 internal data class TranscriptParticipant(val conversationId: String, val number: Int)
 internal data class TranscriptDetail(
@@ -68,7 +68,7 @@ internal fun retainedTranscriptAudio(
                 }
             }
             val audio = TranscriptAudio(recordId, clipId, index, range.first, range.last + 1, tail)
-            put(index, RetainedUtterance(audio, expiresAt))
+            put(index, RetainedUtterance(audio, expiresAt, clip.isQuietReply()))
         }
     }
 }

@@ -1,5 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
+import { AgentReads } from "../src/agent.ts";
 import { HubDB } from "../src/db.ts";
+import { DirectPulls } from "../src/devices/direct-pulls.ts";
 import { Projection } from "../src/devices/projection.ts";
 import { projectionHead } from "../src/devices/projection-store.ts";
 import { DistillStore } from "../src/distill/store.ts";
@@ -106,6 +108,36 @@ test("now references a confirmed name without reading the entire project and sti
   } finally { ctx.cleanup(); }
 });
 
+test("a prepared visibility lookup rechecks missing rows and the first or last restricted version", () => {
+  const ctx = setup();
+  try {
+    const root = fixture({ source: "manual.note" }), other = fixture({ source: "manual.note" });
+    expect(ctx.db.ingest([root, other]).accepted).toBe(2);
+    const sql = ctx.db.db;
+    const ids = JSON.stringify([root.id, other.id, fixture().id, null]);
+    const read = sql.prepare<[string], { full: number; fast: number }>(`
+      SELECT ${publicRecord} AS full, ${publicThreadInput} AS fast
+      FROM json_each(?) i LEFT JOIN records r ON r.id=i.value ORDER BY i.key`);
+    function check(expected: number[]) {
+      const rows = read.all(ids);
+      expect(rows.map(row => row.full)).toEqual(expected);
+      expect(rows.map(row => row.fast)).toEqual(expected);
+    }
+    const hide = sql.prepare("UPDATE records SET sensitivity=? WHERE id=?");
+    check([1, 1, 0, 0]);
+    sql.transaction(() => {
+      hide.run("private", root.id);
+      check([0, 1, 0, 0]);
+      hide.run("normal", root.id);
+      check([1, 1, 0, 0]);
+    })();
+    sql.prepare("UPDATE records SET source='manual.correction',corrects=? WHERE id=?").run(other.id, other.id);
+    check([1, 0, 0, 0]);
+    hide.run("private", root.id);
+    check([0, 0, 0, 0]);
+  } finally { ctx.cleanup(); }
+});
+
 test("project visibility agrees with full lineage checks after corrections, withdrawals and deletion", () => {
   const ctx = setup();
   try {
@@ -131,6 +163,12 @@ test("project visibility agrees with full lineage checks after corrections, with
     correct.run(revision, latest);
     privacy.run("private", withdrawn);
     check([1, 1, 1, 0, 1]);
+    // Multiple children can name a parent. A private newest child must
+    // still withdraw that parent when the index also contains NULLs.
+    correct.run(original, withdrawn);
+    check([0, 0, 0, 0, 1]);
+    sql.prepare("UPDATE records SET source='manual.note', corrects=NULL WHERE id=?").run(withdrawn);
+    check([1, 1, 1, 0, 1]);
     privacy.run("private", revision);
     check([0, 0, 0, 0, 1]);
     privacy.run("normal", revision);
@@ -141,6 +179,115 @@ test("project visibility agrees with full lineage checks after corrections, with
     check([0, 0, 0, 0, 1]);
     sql.prepare("DELETE FROM records WHERE id=?").run(isolated);
     check([0, 0, 0, 0, 0]);
+  } finally { ctx.cleanup(); }
+});
+
+test("project inputs distinguish private originals, orphaned corrections and late revisions", () => {
+  const ctx = setup();
+  try {
+    const rows = Array.from({ length: 133 }, () => fixture({ source: "manual.note" }));
+    expect(ctx.db.ingest(rows).accepted).toBe(rows.length);
+    const db = ctx.db.db;
+    const root = rows[0]!.id, hidden = rows[131]!.id, orphan = rows[132]!.id;
+    db.prepare("UPDATE records SET sensitivity='private' WHERE id=?").run(hidden);
+    const correct = db.prepare("UPDATE records SET source='manual.correction',corrects=? WHERE id=?");
+    correct.run(null, orphan);
+    const read = db.prepare<[string], { full: number; fast: number }>(`
+      SELECT ${publicRecord} AS full, ${publicThreadInput} AS fast
+      FROM json_each(?) i LEFT JOIN records r ON r.id=i.value ORDER BY i.key`);
+    db.transaction(() => {
+      for (const row of rows.slice(1, 131)) correct.run(root, row.id);
+      const ids = JSON.stringify([root, rows[130]!.id, hidden, orphan, fixture().id]);
+      const check = (expected: number[]) => {
+        const found = read.all(ids);
+        expect(found.map(r => r.full)).toEqual(expected);
+        expect(found.map(r => r.fast)).toEqual(expected);
+      };
+      check([1, 1, 0, 0, 0]);
+      correct.run(root, orphan);
+      check([1, 1, 0, 1, 0]);
+      correct.run(hidden, orphan);
+      check([1, 1, 0, 0, 0]);
+    }).immediate();
+  } finally { ctx.cleanup(); }
+});
+
+test("coalesced projections scan a thread once, but recheck withdrawals and deletions at the next commit", async () => {
+  const ctx = setup(), sql = ctx.db.db;
+  const queue = new DirectPulls(sql);
+  try {
+    const record = fixture({ source: "manual.note" });
+    expect(ctx.db.ingest([record]).accepted).toBe(1);
+    const store = new DistillStore(ctx.db);
+    store.upsertProject({ id: "paint", name: "Palette", brief: "Indigo", keys: { repos: [], hosts: [], chats: [] } });
+    store.upsertThread({ id: "mix", title: "Paint", project_id: "paint", status: "active",
+      detail: { quotes: [{ record_id: record.id, text: "sample" }] } });
+    const read = (device: string, time: number) => queue.run((_, inputs) =>
+      new Projection(ctx.db, time, inputs).pull(device, { cursor: 0 }));
+    const now = Date.now();
+    const prepare = spyOn(sql, "prepare");
+    const timer = spyOn(performance, "now").mockReturnValue(0);
+    const both = async (visible: boolean) => {
+      prepare.mockClear();
+      const pages = await Promise.all([read("east", now), read("west", now + 1)]);
+      expect(pages[0].server_time).not.toBe(pages[1].server_time);
+      for (const page of pages) {
+        const item = page.changes.find(c => c.kind === "project" && c.id === "paint");
+        if (visible) expect(item?.data).toMatchObject({ brief: "Indigo" });
+        else expect(item?.data == null).toBe(true);
+      }
+      expect(prepare.mock.calls.filter(([s]) => s.includes("AS some_public"))).toHaveLength(1);
+    };
+    try {
+      await both(true);
+      // The first page has been prepared before this late failure. Neither a
+      // reply nor an authorization fact may survive the rolled-back group.
+      const failure = new Error("simulated page failure");
+      const aborted = await Promise.allSettled([
+        read("east", now),
+        queue.run(() => { throw failure; }),
+      ]);
+      for (const result of aborted) expect(result).toMatchObject({ status: "rejected", reason: failure });
+      expect(sql.inTransaction).toBe(false);
+      const privacy = sql.prepare("UPDATE records SET sensitivity=? WHERE id=?");
+      privacy.run("private", record.id);
+      await both(false);
+      privacy.run("normal", record.id);
+      await both(true);
+      sql.prepare("DELETE FROM records WHERE id=?").run(record.id);
+      await both(false);
+    } finally { prepare.mockRestore(); timer.mockRestore(); }
+  } finally { queue.stop(); ctx.cleanup(); }
+});
+
+test("a project needs a public input and no hidden input, even after many identical quotes", async () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db);
+    const visible = fixture({ source: "manual.note" });
+    const hidden = fixture({ source: "manual.note", sensitivity: "private" });
+    expect(ctx.db.ingest([visible, hidden]).accepted).toBe(2);
+    store.upsertProject({ id: "clay", name: "Swatches", brief: "Ochre", keys: { repos: [], hosts: [], chats: [] } });
+    async function check(ids: string[], expected: "public" | "mixed" | "hidden") {
+      const quotes = ids.map(record_id => ({ record_id, text: "sample" }));
+      store.upsertThread({ id: "glaze", title: "Glaze", status: "active", project_id: "clay", detail: { quotes } });
+      const project = new Projection(ctx.db, Date.now()).pull("viewer", { cursor: 0 }).changes
+        .find(change => change.kind === "project" && change.id === "clay")?.data;
+      if (expected === "hidden") expect(project == null).toBe(true);
+      else expect(project).toMatchObject({ thread_count: 1, brief: expected === "public" ? "Ochre" : null });
+      const response = await new AgentReads(ctx.db).handle("get", new URLSearchParams({ id: "clay", level: "brief", tool: "test" }));
+      expect(response.status).toBe(200);
+      expect((await response.json()).item.brief).toBe(expected === "public" ? "Ochre" : undefined);
+    }
+    const yes = Array<string>(48).fill(visible.id), no = Array<string>(48).fill(hidden.id);
+    await check([], "hidden");
+    await check(yes, "public");
+    await check([...yes, hidden.id], "mixed");
+    await check(no, "hidden");
+    await check([...no, visible.id], "mixed");
+    await check([hidden.id, ...yes], "mixed");
+    await check([visible.id, ...no], "mixed");
+    await check(yes, "public");
   } finally { ctx.cleanup(); }
 });
 

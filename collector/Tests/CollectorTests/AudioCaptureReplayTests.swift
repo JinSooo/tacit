@@ -9,6 +9,7 @@ import Testing
 /// Optional system integration. Pass TACIT_CAPTURE_MODELS pointing to the speech
 /// model directory and TACIT_CAPTURE_PCM to a synthetic mono 16 kHz signed
 /// little-endian Int16 file with speech in the first 1.6 seconds.
+/// The coordinator checks all AudioModelDownload.files before opening inputs.
 private final class ReplayDevice: AudioInput {
   let buffer: CaptureBuffer
   var stopped = false
@@ -56,10 +57,56 @@ private final class ReplayHardware {
 }
 
 private let replayEnvironment = ProcessInfo.processInfo.environment
+
+@Test(.enabled(if: replayEnvironment["TACIT_CAPTURE_MODELS"] != nil && replayEnvironment["TACIT_CAPTURE_PCM"] != nil))
+func stoppingOrChangingInputKeepsTheLastCompleteSpeechWindow() throws {
+  let models = URL(fileURLWithPath: try #require(replayEnvironment["TACIT_CAPTURE_MODELS"]))
+  let path = models.appendingPathComponent("silero_vad.onnx").path
+  let pcm = try Data(contentsOf: URL(fileURLWithPath: #require(replayEnvironment["TACIT_CAPTURE_PCM"])))
+  let speech = pcm.withUnsafeBytes { $0.bindMemory(to: Int16.self).prefix(25_600).map { Float($0) / 32768 } }
+  try #require(speech.count == 25_600) // 50 complete detection windows at 16 kHz.
+  let input = speech.flatMap { [$0, $0, $0] }
+  let reference = try PCMResampler(rate: 48_000)
+  let complete = try reference.convert(input) + reference.finish()
+
+  func capture(_ samples: [Float], rate: Double, changeRate: Bool = false) throws -> [[Float]] {
+    var segments: [[Float]] = []
+    var indicated: [Bool] = []
+    let pipeline = try AudioPipeline(modelPath: path, emit: { audio, _, _ in
+      segments.append(audio)
+    }, level: { _, _, _ in }, meter: { _, speaking in indicated.append(speaking) })
+    let host = mach_absolute_time()
+    try pipeline.accept(samples, rate: rate, host: host)
+    #expect(indicated == [pipeline.speechActive])
+    if changeRate {
+      var scale = mach_timebase_info_data_t()
+      try #require(mach_timebase_info(&scale) == KERN_SUCCESS)
+      let ticks = UInt64(Double(samples.count) / rate * 1e9 * Double(scale.denom) / Double(scale.numer))
+      try pipeline.accept([Float](repeating: 0.00001, count: 512), rate: 16_000, host: host + ticks)
+    }
+    try pipeline.flush()
+    let count = segments.count
+    try pipeline.flush()
+    #expect(segments.count == count)
+    return segments
+  }
+
+  let expected = try capture(complete, rate: 16_000)
+  try #require(!expected.isEmpty)
+  for change in [false, true] {
+    let actual = try capture(input, rate: 48_000, changeRate: change)
+    #expect(actual.map(\.count) == expected.map(\.count))
+    let identical = actual == expected
+    #expect(identical)
+  }
+}
+
 @Test(.enabled(if: replayEnvironment["TACIT_CAPTURE_MODELS"] != nil && replayEnvironment["TACIT_CAPTURE_PCM"] != nil))
 func replaySyntheticSpeechThroughDevicesWakePauseVADAndEncryptedStorage() async throws {
   guard #available(macOS 14.2, *) else { return }
   let models = URL(fileURLWithPath: try #require(replayEnvironment["TACIT_CAPTURE_MODELS"]))
+  let missing = AudioModelDownload.files.filter { !FileManager.default.fileExists(atPath: models.appendingPathComponent($0).path) }
+  try #require(missing.isEmpty, "TACIT_CAPTURE_MODELS is missing required speech models: \(missing.joined(separator: ", "))")
   let pcm = try Data(contentsOf: URL(fileURLWithPath: #require(replayEnvironment["TACIT_CAPTURE_PCM"])))
   let speech = pcm.withUnsafeBytes { $0.bindMemory(to: Int16.self).prefix(25_600).map { Float($0) / 32768 } }
   let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

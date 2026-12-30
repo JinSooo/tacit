@@ -1,17 +1,21 @@
 package top.jinso.tacit.ui
 
-import top.jinso.tacit.ui.components.PhIcons
-
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CornerSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
 import top.jinso.tacit.audio.AudioCleanupProblem
@@ -23,7 +27,7 @@ import top.jinso.tacit.audio.UntranscribedInfo.State
 import top.jinso.tacit.i18n.UiStrings
 import top.jinso.tacit.audio.conversationPlaybackKey
 import top.jinso.tacit.ui.components.Caption
-import top.jinso.tacit.ui.components.GroupCard
+import top.jinso.tacit.ui.components.GroupDivider
 import top.jinso.tacit.ui.components.NoticeRow
 import top.jinso.tacit.ui.components.TextAction
 import top.jinso.tacit.ui.components.TonalButton
@@ -47,22 +51,27 @@ internal fun UntranscribedAudioSheet(
     cleanup: AudioCleanupProblem? = null,
     onShowCleanup: () -> Unit = {},
     reviewDeletion: (() -> Unit)? = null,
+    recordingEnabled: Boolean = true,
 ) {
     val format = uiFormat()
     val strings = uiStrings()
-    // Both clock labels can still show the same minute. Use the same visible
-    // duration on the sheet and when explaining why a confirmation expired.
+    // Several short replies can share one minute. Identify the same take on the
+    // list, in the player and in the destructive confirmation.
+    fun AudioConversationRow.clockLabel(): String {
+        val from = untranscribedStart ?: start
+        return if (untranscribedInfo?.hasQuietReplies == true) format.clock(from, seconds = true)
+        else format.timeRangeLabel(from, untranscribedEnd ?: end)
+    }
     fun AudioConversationRow.duration(): String? {
         val elapsed = (untranscribedEnd ?: end) - (untranscribedStart ?: start)
-        if (elapsed <= 0) return null
-        if (elapsed >= 60_000L) return format.durationLabel(elapsed)
-        val seconds = ((elapsed + 500) / 1000).toInt().coerceAtLeast(1)
-        return strings.quantity(R.plurals.sample_seconds, seconds, countLabel(seconds))
+        return if (elapsed in 1L..999L) strings.text(R.string.duration_under_second)
+        else format.recordingDuration(elapsed)
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     // A failed read can leave the last successful list on screen. Only an unknown range permits scoped reads.
     val blocked = cleanup == AudioCleanupProblem.RETRY
     val canDelete = cleanup == null && reviewDeletion == null
+    val allQuiet = scenes.isNotEmpty() && scenes.all { it.untranscribedInfo?.hasQuietReplies == true }
     var pendingDelete by remember(canDelete) { mutableStateOf<AudioConversationRow?>(null) }
     val context = LocalContext.current
     val audio = remember(context) { AudioController(context) }
@@ -94,6 +103,11 @@ internal fun UntranscribedAudioSheet(
                     Caption(strings.text(rejection), color = tacitColors.attention)
                 } else if (!blocked && !statusMessage.isNullOrBlank()) {
                     Caption(statusMessage, color = tacitColors.accent)
+                } else if (!blocked && !recordingEnabled) {
+                    Caption(strings.text(R.string.untranscribed_disabled))
+                } else if (!blocked && allQuiet) {
+                    Caption(strings.text(if (modelsReady) R.string.untranscribed_quiet
+                        else R.string.untranscribed_waiting_models))
                 }
             }
 
@@ -105,16 +119,17 @@ internal fun UntranscribedAudioSheet(
             LazyColumn(
                 Modifier.fillMaxWidth().weight(1f, fill = false),
                 state = recordings,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 4.dp),
             ) {
                 if (cleanup != null) item {
                     AudioCleanupNotice(strings.text(if (blocked) R.string.untranscribed_cleanup_blocked
                         else R.string.untranscribed_cleanup_delete_blocked), onShowCleanup)
+                    Spacer(Modifier.height(12.dp))
                 } else if (reviewDeletion != null) item {
                     NoticeRow(strings.text(R.string.finish_audio_delete_title), reviewDeletion)
+                    Spacer(Modifier.height(12.dp))
                 }
-                items(scenes, key = { it.conversationId }) { scene ->
+                itemsIndexed(scenes, key = { _, scene -> scene.conversationId }) { index, scene ->
                     val isPlaying = playingKey == conversationPlaybackKey(scene.conversationId)
                     val manualStatus = statuses[scene.conversationId]
                     val playable = scene.untranscribedAudioAvailable
@@ -124,27 +139,50 @@ internal fun UntranscribedAudioSheet(
                     val running = active == scene.conversationId || manualStatus == ManualTranscriptionStatus.RUNNING
                     val failed = !running && scene.transcribePending &&
                         (manualStatus == ManualTranscriptionStatus.FAILED || info?.state == State.FAILED)
-                    val clipStart = scene.untranscribedStart ?: scene.start
-                    val clipEnd = scene.untranscribedEnd ?: scene.end
-                    GroupCard {
+                    val time = scene.clockLabel()
+                    val quiet = info?.hasQuietReplies == true
+                    val corners = MaterialTheme.shapes.medium
+                    val top = if (index == 0) corners.topStart else CornerSize(0.dp)
+                    val bottom = if (index == scenes.lastIndex) corners.bottomStart else CornerSize(0.dp)
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom))
+                        .background(tacitColors.raised)) {
+                        if (index > 0) GroupDivider(afterIcon = allQuiet)
                         Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
+                            val inline = quiet && canConfirm && !blocked && !scene.transcribePending &&
+                                !scene.userConfirmed && !empty && !running && info?.state == State.WAITING
+                            val transcribe: @Composable () -> Unit = {
+                                TonalButton(
+                                    strings.text(when {
+                                        empty && quiet -> R.string.untranscribed_retry_local
+                                        empty -> R.string.retry
+                                        quiet -> R.string.untranscribed_local
+                                        else -> R.string.transcribe_this_clip
+                                    }),
+                                    modifier = Modifier.semantics { stateDescription = time },
+                                    onClick = {
+                                        retryRejection = null
+                                        onTranscribe(scene)
+                                    },
+                                    enabled = !busy,
+                                )
+                            }
+                            val remove: @Composable () -> Unit = {
+                                if (canDelete) TextAction(
+                                    strings.text(R.string.delete),
+                                    onClick = { pendingDelete = scene },
+                                    enabled = !busy,
+                                    color = tacitColors.attention,
+                                    weight = FontWeight.Normal,
+                                )
+                            }
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        format.timeRangeLabel(clipStart, clipEnd),
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        fontWeight = FontWeight.Medium,
-                                        color = tacitColors.ink,
-                                    )
-                                    scene.duration()?.let { Caption(it) }
-                                }
                                 if (isPlaying || playable && !blocked) {
                                     IconButton(
                                         onClick = {
@@ -152,12 +190,38 @@ internal fun UntranscribedAudioSheet(
                                             onTogglePlay(scene.conversationId)
                                         },
                                         enabled = isPlaying || !busy,
+                                        modifier = Modifier.size(48.dp).semantics { stateDescription = time },
                                     ) {
-                                        Icon(
-                                            if (isPlaying) PhIcons.Pause else PhIcons.Play,
-                                            if (isPlaying) strings.text(R.string.preview_stop) else strings.text(R.string.preview_play),
-                                            tint = if (isPlaying) tacitColors.accent else tacitColors.ink,
+                                        RecordingPlaybackMark(
+                                            isPlaying, strings.text(if (isPlaying) R.string.preview_stop else R.string.preview_play),
+                                            enabled = !busy,
                                         )
+                                    }
+                                }
+                                if (inline) {
+                                    FlowRow(
+                                        Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(Modifier.padding(end = 8.dp)) {
+                                            Text(time, style = timelineClockStyle,
+                                                color = if (isPlaying) tacitColors.accent else tacitColors.ink)
+                                            scene.duration()?.let { Caption(it) }
+                                        }
+                                        if (recordingEnabled) transcribe()
+                                    }
+                                    remove()
+                                } else {
+                                    FlowRow(
+                                        Modifier.weight(1f),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(time, style = timelineClockStyle,
+                                            color = if (isPlaying) tacitColors.accent else tacitColors.ink)
+                                        scene.duration()?.let { Caption(it) }
                                     }
                                 }
                             }
@@ -172,10 +236,10 @@ internal fun UntranscribedAudioSheet(
                             if (!blocked && !running && canConfirm && !scene.transcribePending) {
                                 when {
                                     empty || scene.userConfirmed -> Caption(strings.text(R.string.untranscribed_no_speech))
-                                    else -> Caption(untranscribedExplanation(modelsReady, voice, info, strings))
+                                    !allQuiet && recordingEnabled -> Caption(untranscribedExplanation(modelsReady, voice, info, strings))
                                 }
                             }
-                            if (!blocked) Row(
+                            if (!blocked && !inline) Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -193,7 +257,8 @@ internal fun UntranscribedAudioSheet(
                                             // but its audio is still there to analyze again.
                                             if (scene.untranscribedClipIds.isNotEmpty()) {
                                                 TonalButton(
-                                                    strings.text(R.string.retry),
+                                                    strings.text(if (quiet) R.string.untranscribed_retry_local else R.string.retry),
+                                                    modifier = Modifier.semantics { stateDescription = time },
                                                     onClick = {
                                                         retryRejection = null
                                                         onRetry(scene)
@@ -202,6 +267,7 @@ internal fun UntranscribedAudioSheet(
                                                 )
                                             }
                                         }
+                                        !recordingEnabled && (canConfirm || scene.transcribePending) -> Unit
                                         running || info?.state == State.TRANSCRIBING -> Caption(
                                             strings.text(R.string.untranscribed_transcribing),
                                             color = tacitColors.accent,
@@ -217,23 +283,11 @@ internal fun UntranscribedAudioSheet(
                                             color = tacitColors.accent,
                                         )
                                         scene.callWithoutText || scene.userConfirmed && !empty -> Unit
-                                        canConfirm -> TonalButton(
-                                            strings.text(if (empty) R.string.retry else R.string.transcribe_this_clip),
-                                            onClick = {
-                                                retryRejection = null
-                                                onTranscribe(scene)
-                                            },
-                                            enabled = !busy,
-                                        )
+                                        canConfirm -> transcribe()
                                         else -> Caption(strings.text(R.string.untranscribed_expired))
                                     }
                                 }
-                                if (canDelete) TextAction(
-                                    strings.text(R.string.delete),
-                                    onClick = { pendingDelete = scene },
-                                    enabled = !busy,
-                                    color = tacitColors.attention,
-                                )
+                                remove()
                             }
                         }
                     }
@@ -253,7 +307,7 @@ internal fun UntranscribedAudioSheet(
             (current.untranscribedEnd ?: current.end) != (target.untranscribedEnd ?: target.end) ||
             current.untranscribedInfo?.ownWords != target.untranscribedInfo?.ownWords
         if (changed && !invalidated) SideEffect { invalidated = true }
-        val time = format.timeRangeLabel(target.untranscribedStart ?: target.start, target.untranscribedEnd ?: target.end)
+        val time = target.clockLabel()
         TacitDialog(
             onDismissRequest = { pendingDelete = null },
             title = {
@@ -295,6 +349,9 @@ internal fun UntranscribedAudioSheet(
 // State can change between recording and viewing. Describe the current gate, never guess a past failure.
 internal fun untranscribedExplanation(modelsReady: Boolean, voice: MyVoiceOverview,
     info: UntranscribedInfo?, strings: UiStrings): String {
+    if (info?.hasQuietReplies == true) return strings.text(
+        if (modelsReady) R.string.untranscribed_quiet else R.string.untranscribed_waiting_models,
+    )
     val reason = untranscribedReason(modelsReady, voice)
     val heard = info?.mySpeechMillis ?: 0
     return when {

@@ -6,7 +6,6 @@ import CollectorCore
 
 private struct RecordDetailFixture: Decodable {
   let origin: URL
-  let deviceOrigin: URL
   let token: String
   let agentToken: String
   let id: String
@@ -134,7 +133,8 @@ private actor QuoteReplyHold {
     let data = try await update("POST", "v1/settings/devices/pairing", ["role": "admin"])
     let result = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
     let invitation = try DevicePairingInvitation.parse(#require(result["uri"] as? String))
-    let transport = try DirectDeviceTransport(origin: fixture.deviceOrigin)
+    let origin = try #require(invitation.addresses.first { $0.host == "127.0.0.1" })
+    let transport = try DirectDeviceTransport(origin: origin)
     let client = DeviceClient(invitation: invitation, keyStore: InMemoryDeviceKeyStore(), transport: transport)
     let paired = try await client.pair(invitation: invitation, deviceName: "Synthetic Mac", platform: .mac)
     let target = try HubBinding.Remote(hubID: invitation.hubID, hubPublicKey: invitation.hubPublicKeyBase64URL)

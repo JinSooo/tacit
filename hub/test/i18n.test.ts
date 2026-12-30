@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { formatCount, formatDate, formatDuration } from "../../packages/i18n/format.ts";
 import { parseLang } from "../../packages/i18n/language.ts";
+import quiet from "../../schema/fixtures/android-quiet-reply.json";
 import speechFixtures from "../../scripts/fixtures/i18n/speech-units.json";
 import { resolveLang } from "../src/i18n/accept-language.ts";
 import { speakerDisplayName } from "../src/i18n/speakers.ts";
@@ -28,7 +29,7 @@ test("HTTP language preferences resolve by tag and weight", () => {
 
 test("speaker display only translates canonical labels", () => {
   for (const [original, translated] of Object.entries({
-    我: "Me", 对方: "Speaker", "对方 12": "Speaker 12", 其他人: "Others",
+    我: "Me", 对方: "Speaker", "对方 12": "Speaker 12", 其他人: "Others", [quiet.speaker]: quiet.english,
     "对方 许同学": "对方 许同学", "周同学": "周同学", Alex: "Alex", "[我]": "[我]",
   })) {
     expect(speakerDisplayName(original, "en")).toBe(translated);

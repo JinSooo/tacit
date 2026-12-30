@@ -1,0 +1,48 @@
+{
+  "now": "2030-03-09T07:08:12.000Z",
+  "waiting": {
+    "state": "waiting",
+    "session": "desk-sample",
+    "addrs": ["192.168.1.46", "192.168.204.176:49152"],
+    "expires_at": "2030-03-09T07:13:00.000Z"
+  },
+  "verify": {
+    "state": "verify",
+    "session": "desk-sample",
+    "addrs": ["192.168.1.46", "192.168.204.176:49152"],
+    "expires_at": "2030-03-09T07:13:00.000Z",
+    "code": "00734186"
+  },
+  "approved": {
+    "state": "approved",
+    "session": "desk-sample",
+    "addrs": ["192.168.1.46", "192.168.204.176:49152"],
+    "expires_at": "2030-03-09T07:13:00.000Z",
+    "code": "00734186"
+  },
+  "paired": {
+    "state": "paired",
+    "session": "desk-sample",
+    "expires_at": "2030-03-09T07:13:00.000Z",
+    "device_id": "watch-ax6bcd27"
+  },
+  "watch": {
+    "id": "watch-ax6bcd27",
+    "platform": "watch",
+    "role": "collect",
+    "name": "Apple Watch",
+    "paired_at": "2030-03-09T07:08:48.000Z",
+    "last_seen": "2030-03-09T07:09:06.000Z",
+    "records": 0,
+    "pending_changes": 0
+  },
+  "idle": { "state": "idle" },
+  "replaced": { "state": "verify", "session": "other-desk-sample", "code": "43211234", "expires_at": "2030-03-09T07:13:00.000Z" },
+  "valid_addresses": ["10.0.0.8", "172.16.0.4", "172.31.255.1:65535", "192.168.1.46", "192.168.204.176:49152"],
+  "invalid_addresses": [
+    "", "host.invalid", "http://192.168.1.46", "192.168.1", "192.168.999.46", "192.168.1.46:0", "192.168.1.46:65536",
+    "192.168.1.46\n", "0.0.0.0", "127.0.0.1", "100.64.0.9", "100.127.0.10", "169.254.11.7:49152",
+    "172.15.0.1", "172.32.0.1:49152", "192.0.2.42", "203.0.113.50:49152", "255.255.255.255"
+  ],
+  "invalid_codes": ["", "1234567", "123456789", "１２３４５６７８", "1234 5678", "1234567a", "1234567\n"]
+}

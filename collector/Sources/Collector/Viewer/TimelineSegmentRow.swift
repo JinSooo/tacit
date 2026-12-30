@@ -426,7 +426,7 @@ struct TimelineSegmentRecords: View {
         }
       }
     } else if let tool = AgentTools.session(source: record.source), let body = record.body,
-              case let turns = SpeechExcerpt.turns(session: body, tool: tool.label), !turns.isEmpty {
+              case let turns = SpeechExcerpt.turns(session: body, tool: tool.label, record: record), !turns.isEmpty {
       VStack(alignment: .leading, spacing: 8) {
         // 会话的标题就是第一句话，下面已经列出来了；这一行只写工具和项目。
         RecordRow(record: record, run: nil, selected: false, expanded: false, nested: true,
@@ -723,9 +723,9 @@ struct SpeechExcerpt: View {
   }
 
   /// AI 会话按标记拆开，标记的认法和记录页一样（SessionDialogue）。长会话只取开头几段的文字，多取一段用来判断还有没有。
-  static func turns(session body: String, tool: String) -> [Turn] {
+  static func turns(session body: String, tool: String, record: HistoryRecord? = nil) -> [Turn] {
     let text = body as NSString
-    return Array(SessionDialogue.turns(body).lazy.compactMap { turn -> Turn? in
+    return Array(SessionDialogue.turns(body, record: record).lazy.compactMap { turn -> Turn? in
       let words = text.substring(with: turn.range).trimmingCharacters(in: .whitespacesAndNewlines)
       guard !words.isEmpty else { return nil }
       return Turn(speaker: turn.speaker.map { $0 == "AI" ? tool : L10n.speaker($0) }, text: words, reply: turn.speaker == "AI",

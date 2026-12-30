@@ -334,3 +334,34 @@ test("事实逐字依据回归：错引记录和仅据 AI 建议的决定不入�
     expect(result.dropped_ungrounded).toBe(4);
   } finally { ctx.cleanup(); }
 });
+
+test("手表逐句修正仍按说话人核验事项引语，出处指向修正版本", async () => {
+  const ctx = setup(), store = new DistillStore(ctx.db);
+  try {
+    updateGeneral(ctx.db, { language: "zh" });
+    const words = ["周五上午整理花圃的标牌。", "我来领取仓库的物资。"];
+    const roots = ["我", "对方 2"].map((speaker, i) => fixture({
+      source: "watch.audio", device: "watch-abcde234", source_ref: String(i).repeat(64), capture: { method: "asr" },
+      context: { extra: { conversation_scene_id: "00000000-0000-4000-8000-000000000001" } }, kind: "span",
+      t_start: new Date(now + i * 10_000).toISOString(), t_end: new Date(now + i * 10_000 + 6_000).toISOString(),
+      body: `[03:00:${i}0] ${speaker}：修改前的内容。`,
+    }));
+    const edits = roots.map((root, i) => fixture({ source: "manual.correction", corrects: root.id,
+      t_start: new Date(now + 30_000).toISOString(), body: root.body.replace("修改前的内容。", words[i]!) }));
+    expect(ctx.db.ingest([...roots, ...edits]).accepted).toBe(4);
+    store.upsertThread({ id: "t", title: "合成事项", status: "active", needs_regen: 1 });
+    store.createFrame({ id: "f", key: "audio:sample", record_ids: roots.map(r => r.id), t_start_ms: now,
+      t_end_ms: now + 60_000, chars: 100, private: 0, status: "new" });
+    store.assign("f", "t", "user", 1);
+    const llm: LLM = { async complete<T>(req: LLMRequest) {
+      if (req.task !== "thread_digest") return { ok: true, data: { brief: "合成简略" } as T, ms: 1 };
+      const records = frames(req).flatMap(frame => frame.records), out = output();
+      expect(records.find(r => r.excerpt.includes(words[0]!))).toMatchObject({ source: "watch.audio", user_statements: [words[0]] });
+      expect(records.find(r => r.excerpt.includes(words[1]!))).toMatchObject({ source: "watch.audio", user_statements: [] });
+      out.detail = { ...detail, quotes: words.map(text => ({ text, record_id: records.find(r => r.excerpt.includes(text))!.id })) };
+      return { ok: true, data: out as T, ms: 1 };
+    } };
+    expect((await digestStep({ db: ctx.db, llm }, store, now + 60_000)).updated).toBe(1);
+    expect((store.thread("t")!.detail as ThreadOutput["detail"]).quotes).toEqual([{ text: words[0], record_id: edits[0]!.id }]);
+  } finally { ctx.cleanup(); }
+});

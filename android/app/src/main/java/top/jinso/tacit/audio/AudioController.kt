@@ -229,7 +229,7 @@ class AudioController internal constructor(
     fun conversationAudioAvailable(conversationId: String): CompletableFuture<Boolean> =
         runtime.readRecordings { it.queries.conversationAudioAvailable(conversationId) }
     fun transcribeConversation(conversationId: String, clipIds: Set<String>): CompletableFuture<Unit> =
-        runtime.confirmConversation(conversationId, clipIds)
+        runtime.confirmConversation(conversationId, clipIds.toSet())
     fun retryConversationTranscription(conversationId: String): CompletableFuture<Unit> =
         runtime.retryConversation(conversationId)
     fun deleteConversationAudio(conversationId: String, clipIds: Set<String>): CompletableFuture<DeleteConversationAudioResult> =
@@ -345,10 +345,12 @@ class AudioController internal constructor(
     internal val playingSpeaker get() = runtime.playback.speaker
     fun playSample(id: String) = playPreview(id) { local, clips -> pickSpeakerSample(clips, id, local.store::exists) }
 
-    fun playConversationSample(conversationId: String, clipIds: Set<String>) =
-        playPreview(conversationPlaybackKey(conversationId)) { local, clips ->
-            local.ledger.conversationSample(conversationId, clips, clipIds)
+    fun playConversationSample(conversationId: String, clipIds: Set<String>): CompletableFuture<Unit> {
+        val selected = clipIds.toSet()
+        return playPreview(conversationPlaybackKey(conversationId)) { local, clips ->
+            local.ledger.conversationSample(conversationId, clips, selected)
         }
+    }
 
     private fun playPreview(key: String, pick: (LocalRecordings, List<JSONObject>) -> SpeakerSample?): CompletableFuture<Unit> {
         val request = runtime.playback.toggle(key) ?: return CompletableFuture.completedFuture(Unit)
@@ -356,11 +358,16 @@ class AudioController internal constructor(
             val days = runtime.retentionDays()
             val clips = local.previewClips(days)
             val span = requireNotNull(pick(local, clips)) { "试听已过保留期" }
-            val start = clips.first { it.audioClipId() == span.clipId }.getLong("start")
+            val clip = clips.first { it.audioClipId() == span.clipId }
+            val start = clip.getLong("start")
+            val quiet = clip.isQuietReply()
             runtime.playback.selectClip(request, span.clipId, span.tail?.clipId)
             val pcm = span.read(local.store)
             return@readRecordingsThen {
-                try { runtime.play(request, pcm, AudioPolicy.expiresAt(start, days)) } finally { pcm.fill(0f) }
+                try {
+                    if (quiet) pcm.raiseQuietPlayback()
+                    runtime.play(request, pcm, AudioPolicy.expiresAt(start, days))
+                } finally { pcm.fill(0f) }
             }
         }.whenComplete { _, error -> if (error != null) runtime.playback.finish(request) }
     }
@@ -382,6 +389,7 @@ class AudioController internal constructor(
                 local.store.joinAudio(all, target.startSample, target.endSample, target.continuation)
             } finally { all.fill(0f) }
             try {
+                if (retained.quiet) samples.raiseQuietPlayback()
                 synchronized(vault) {
                     // Start in the same critical section as a correction or withdrawal.
                     check(vault.hasPlayableAudioTranscript(target.clipId, target.recordId))
@@ -925,6 +933,9 @@ internal class AudioRuntime private constructor(val app: TacitApp) {
         invalidatePolicy()
         return changeRecordings { local ->
             store.prune(retentionDays())
+            // Do not remember new consent in a disabled source. Starting the microphone later
+            // must not silently transcribe a request the phone could not accept.
+            if (!allowed()) throw AudioRetryRejected(R.string.untranscribed_disabled)
             local.ledger.confirmConversation(conversationId, clipIds)
             reconcileManualStatusesLocked(source = local.ledger)
             schedule()
@@ -1502,7 +1513,7 @@ internal class AudioRuntime private constructor(val app: TacitApp) {
         val deferred = try {
             AudioProcessor(available.store, lock, speech, voiceprint, pendingWrites = pendingWrites, journal = { observe ->
                 if (destination != null) app.vault.withOperationJournal(destination, observe)
-            }, transcribing = { transcribing.value = it }, onClipFailure = { retryable ->
+            }, retentionDays = ::retentionDays, transcribing = { transcribing.value = it }, onClipFailure = { retryable ->
                 hadFailure = true
                 retry = retry || retryable
             }).drain(

@@ -10,6 +10,9 @@ import Foundation
 enum MusicTaggingPolicy {
   static let sampleRate = 16_000
   static let windowSamples = 3 * sampleRate
+  // The 16 kHz CED model needs 16 feature frames. Reject shorter input
+  // before crossing the C API, where an invalid shape can throw in C++.
+  static let acceptedSamples = 2_480...windowSamples
   static let topK = 10
   // AudioSet indices from class_labels_indices.csv, shared with Android's AudioPolicy.music.
   static let categories = [137, 27, 266, 254, 216]
@@ -76,7 +79,7 @@ final class SherpaMusicTagger: MusicTagging {
   }
 
   func probabilities(_ window: ArraySlice<Float>, topK: Int) throws -> [Int: Float] {
-    guard (400...MusicTaggingPolicy.windowSamples).contains(window.count), window.allSatisfy(\.isFinite),
+    guard MusicTaggingPolicy.acceptedSamples.contains(window.count), window.allSatisfy(\.isFinite),
           let stream = SherpaOnnxAudioTaggingCreateOfflineStream(tagger) else { throw MusicTaggingError.inference }
     defer { SherpaOnnxDestroyOfflineStream(stream) }
     window.withUnsafeBufferPointer {
@@ -159,6 +162,7 @@ package final class MusicTaggerProcess: MusicTagging {
   }
 
   package func probabilities(_ window: ArraySlice<Float>) throws -> [Int: Float] {
+    guard MusicTaggingPolicy.acceptedSamples.contains(window.count) else { throw MusicTaggingError.inference }
     let current = try session ?? start()
     session = current
     let bytes = window.withUnsafeBufferPointer { Data(buffer: $0) }

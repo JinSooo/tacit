@@ -4,6 +4,29 @@ import Testing
 @testable import Collector
 @testable import CollectorCore
 
+@MainActor @Test func shortOverviewsAvoidAOneWordLastLineWithoutAddingHeight() {
+  _ = NSApplication.shared
+  AppLanguage.$scopedLanguage.withValue(.en) {
+    let pointSize = TextSize.overview
+    func phrase(_ n: Int) -> String { Array(repeating: "harbor", count: n).joined(separator: " ") }
+    @MainActor func measure(_ view: some View, width: CGFloat) -> CGSize {
+      NSHostingController(rootView: view.fixedSize(horizontal: false, vertical: true))
+        .sizeThatFits(in: CGSize(width: width, height: 1200))
+    }
+    func plain(_ text: String) -> some View { SwiftUI.Text(text).font(.serif(pointSize)) }
+    let gap = TextSize.serifLineSpacing(pointSize)
+    // Leave enough room for nine words. The original wrap strands the last one.
+    let width = measure(plain(phrase(9)), width: 1200).width + 2
+    for count in [19, 28] {
+      let words = phrase(count)
+      let normal = measure(plain(words).lineSpacing(gap), width: width)
+      let lead = measure(ReviewHeadline(text: words, size: pointSize), width: width)
+      #expect(lead.height == normal.height)
+      #expect(lead.width < normal.width)
+    }
+  }
+}
+
 @MainActor @Test func recentClockKeepsRowsAlignedWithoutReservingAnUnusedDayPeriod() {
   _ = NSApplication.shared
   func measure(_ value: String, latest: Bool) -> CGSize {
@@ -15,6 +38,14 @@ import Testing
   #expect(measure("4:10 PM", latest: true).width == extended.width)
   #expect(compact.width < extended.width)
   #expect(compact.height == extended.height)
+}
+
+@MainActor @Test func detailedTimeColumnOnlyReservesSpaceForAVisibleDayPeriod() {
+  for scale in [CGFloat(1), 1.25] {
+    let compact = RecordRow.timeWidth(scale, lang: .zh, region: "US")
+    #expect(RecordRow.timeWidth(scale, lang: .en, region: "GB") == compact)
+    #expect(RecordRow.timeWidth(scale, lang: .en, region: "US") > compact)
+  }
 }
 
 @MainActor @Test func activityEngravingPreservesGapsAndClipsBothLayers() {
@@ -100,8 +131,9 @@ import Testing
     {"id":"record","source":"mac.audio","t_start":"2026-02-03T09:00:00Z","t_end":"2026-02-03T09:07:00Z"}
     """.utf8))
   let block = SegmentBlock(segment: activity, records: [record])
-  func height(in width: CGFloat) -> CGFloat {
-    let row = SegmentRow(block: block, selected: false, expanded: false, action: {})
+  func height(in width: CGFloat, largestRecordCount: Int = 0) -> CGFloat {
+    let row = SegmentRow(block: block, selected: false, expanded: false,
+                         largestRecordCount: largestRecordCount, action: {})
     return NSHostingView(rootView: row.frame(width: width)).fittingSize.height
   }
 
@@ -109,6 +141,9 @@ import Testing
     let fullHeight = height(in: 700)
     #expect(height(in: 530) == fullHeight)
     #expect(height(in: 345) > fullHeight)
+    // 960-point window with the original open. The count column of a
+    // neighboring group must not squeeze the title onto an extra line.
+    #expect(height(in: 284, largestRecordCount: 12) == height(in: 284))
   }
 
   for language in AppLanguage.allCases {

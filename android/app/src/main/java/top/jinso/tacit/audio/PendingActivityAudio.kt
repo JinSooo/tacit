@@ -105,6 +105,12 @@ private class CapturedAudioStore(private val disk: AudioStore, private val allow
         check(clip.audioClipId() in allowed)
         disk.saveAnalysis(clip, voices, attached)
     }
+    override fun saveQuietAnalysis(clip: JSONObject, voices: Set<JSONObject>, attached: JSONObject?,
+        replies: List<QuietClip>, retainSource: Boolean, next: JSONObject?) {
+        check(clip.audioClipId() in allowed && (next == null || next.audioClipId() in allowed))
+        if (next == null) disk.saveQuietAnalysis(clip, voices, attached, replies, retainSource)
+        else disk.saveQuietAnalysis(clip, voices, attached, replies, retainSource, next)
+    }
     override fun savePublication(clip: JSONObject, recordId: String?) {
         check(clip.audioClipId() in allowed)
         disk.savePublication(clip, recordId)

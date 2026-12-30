@@ -71,9 +71,108 @@ class AudioPipelineDeviceTest {
         }
     }
 
+    @Test fun aQuietReplyStaysAnIndependentSelectionAfterRestartAndDeletion() = isolated { store, context ->
+        val start = System.currentTimeMillis() - 10_000
+        val replies = listOf(1_600 until 5_600, 24_000 until 31_000)
+        val original = ShortArray(2 * SAMPLE_RATE).apply {
+            fill(8, replies.first().first, replies.first().last + 1)
+            fill(-12, replies.last().first, replies.last().last + 1)
+        }
+        val source = store.add(original, start, captureRun = "fixture", dailySession = "fixture")
+        var recognitions = 0
+        val engine = object : SpeechEngine {
+            override fun segments(pcm: FloatArray) = emptyList<VoiceSegment>()
+            override fun quietReplies(samples: FloatArray, occupied: List<IntRange>) = replies
+            override fun transcribe(samples: FloatArray): String = error("Expected local recognition")
+            override fun recognizeOnDevice(samples: FloatArray): SpeechRecognition {
+                assertTrue(samples.size == replies.last().count() && samples.all { it == -12 / 32768f })
+                recognitions++
+                return SpeechRecognition("收到")
+            }
+        }
+        val localOnly = CloudSpeechEngine(engine, { error("No cloud settings lookup") },
+            CloudTranscriptionClient(open = { error("No connection expected") })) { error(it) }
+        fun drain(disk: EncryptedAudioStore, publish: (AudioPublication) -> String) =
+            AudioProcessor(disk, Any(), localOnly).drain({ true }, publish = publish)
+        drain(store) { error("No selection") }
+        assertNotNull(store.indexDbOrNull())
+        assertFalse(store.hasStoredPcm(source))
+        val disk = EncryptedAudioStore(context)
+        val ledger = AudioLedger(disk)
+        val rows = ledger.listConversations().sortedBy { it.start }
+        assertEquals(2, rows.size)
+        assertTrue(rows.all { it.untranscribedInfo?.hasQuietReplies == true && !it.userConfirmed })
+        assertEquals(0, recognitions)
+        val (first, last) = rows
+        val selected = last.untranscribedClipIds.toSet()
+        assertThrows(IllegalArgumentException::class.java) { ledger.confirmConversation(first.id, selected) }
+        ledger.confirmConversation(last.id, selected)
+        val published = mutableListOf<AudioPublication>()
+        drain(EncryptedAudioStore(context)) { published += it; "quiet-test" }
+        assertEquals(selected.single(), published.single().clipId)
+        assertTrue(published.single().body.contains("说话人未确认：收到"))
+        val reopened = EncryptedAudioStore(context)
+        assertEquals(DeleteConversationAudioResult.DELETED,
+            reopened.deleteConversationAudio(first.id, first.untranscribedClipIds.toSet()))
+        val cold = EncryptedAudioStore(context)
+        assertFalse(cold.hasStoredPcm(first.clipIds.single()))
+        assertArrayEquals(FloatArray(replies.last().count()) { -12 / 32768f }, cold.pcm(selected.single()), 0f)
+        drain(cold) { error("Repeated publication") }
+        assertEquals(1, recognitions)
+    }
+
+    @Test fun aQuietReplyStraddlingTwoFilesHasOnePlayableCopyAndOneDeletion() = isolated { store, context ->
+        val n = AUDIO_CLIP_SECONDS * SAMPLE_RATE
+        val before = 640
+        val answer = ShortArray(6000) { (it % 17 - 8).toShort() }
+        val start = System.currentTimeMillis() - 65_000
+        val run = "synthetic"
+        val left = store.add(ShortArray(n).also { answer.copyInto(it, n - before, 0, before) },
+            start, captureRun = run, dailySession = run, firstFrame = 0L)
+        val right = store.add(ShortArray(4 * SAMPLE_RATE).also { answer.copyInto(it, 0, before) },
+            start + AUDIO_CLIP_SECONDS * 1000L, captureRun = run, dailySession = run, firstFrame = n.toLong())
+        val engine = object : SpeechEngine {
+            override fun segments(pcm: FloatArray): List<VoiceSegment> = error("Expected a stream")
+            override fun detector() = object : SpeechDetector {
+                override val speaking = false
+                override fun accept(frame: FloatArray) = Unit
+                override fun next(): DetectedSpeech? = null
+                override fun reset() = Unit
+                override fun flush() = Unit
+            }
+            override fun quietReplies(samples: FloatArray, occupied: List<IntRange>): List<IntRange> {
+                if (samples.size <= n) return emptyList()
+                val span = n - before until n - before + answer.size
+                assertTrue(occupied.isEmpty())
+                return listOf(span)
+            }
+            override fun transcribe(samples: FloatArray): String = error("Not selected")
+        }
+        fun analyze(disk: EncryptedAudioStore) = AudioProcessor(disk, Any(), engine).drain({ true }) {
+            error("No publication without confirmation")
+        }
+        analyze(store)
+        val cold = EncryptedAudioStore(context)
+        assertNotNull(cold.indexDbOrNull())
+        assertFalse(cold.hasStoredPcm(left))
+        assertFalse(cold.hasStoredPcm(right))
+        val ledger = AudioLedger(cold)
+        val row = ledger.listConversations().single()
+        assertEquals(start + (n - before) * 1000L / SAMPLE_RATE, row.start)
+        assertTrue(row.untranscribedInfo?.hasQuietReplies == true && !row.userConfirmed)
+        val ids = row.untranscribedClipIds.toSet()
+        val data = ledger.conversationSample(row.id, cold.clips(), ids)!!.read(cold)
+        assertArrayEquals(FloatArray(answer.size) { answer[it] / 32768f }, data, 0f)
+        assertEquals(DeleteConversationAudioResult.DELETED, cold.deleteConversationAudio(row.id, ids))
+        val deleted = EncryptedAudioStore(context)
+        analyze(deleted)
+        assertFalse(deleted.hasStoredPcm(ids.single()))
+        assertTrue(AudioLedger(deleted).listConversations().isEmpty())
+    }
+
     @Test fun realSpeechModelsAreReleasedBetweenCaptureBatches() = isolated { store, isolatedContext ->
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val directory = SpeechModels(context).current()
+        val directory = installedSpeechModels(context)
         val fixture = File(context.filesDir, "speech-fixture.pcm")
         assumeTrue(directory != null && fixture.isFile)
         val bytes = fixture.readBytes()
@@ -118,7 +217,7 @@ class AudioPipelineDeviceTest {
     // Reuse the provisioned synthetic Chinese fixture from realSpeechModelsAreReleasedBetweenCaptureBatches.
     @Test fun localAsrTranscribesOnlyTheNewListenOnlyMeetingBeforeVoiceEnrollment() = isolated { store, context ->
         val base = InstrumentationRegistry.getInstrumentation().targetContext
-        val models = SpeechModels(base).current()
+        val models = installedSpeechModels(base)
         val fixture = File(base.filesDir, "speech-fixture.pcm")
         assumeTrue(models != null && fixture.isFile)
         val audio = ByteBuffer.wrap(fixture.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()

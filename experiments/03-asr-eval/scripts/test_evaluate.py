@@ -4,6 +4,7 @@ import json
 import importlib.util
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 import runpy
 
@@ -18,6 +19,22 @@ class EvaluateTests(unittest.TestCase):
         fold = module["chinese_spelling_fold"]()
         self.assertEqual(fold("二〇一一年八月，開放十五米"), fold("2011年8月，开放15米"))
         self.assertNotEqual(fold("五十米"), fold("十五米"))
+
+    @unittest.skipUnless(importlib.util.find_spec("cn2an") and importlib.util.find_spec("opencc"), "optional spelling fold")
+    def test_spelling_fold_keeps_an_unsupported_number_and_continues(self):
+        import cn2an
+
+        convert = cn2an.cn2an
+
+        def convert_numbers(text, mode):
+            if text == "一亿二":
+                raise KeyError(10000000)  # cn2an 0.5.24 has no shorthand unit for this input.
+            return convert(text, mode)
+
+        fold = module["chinese_spelling_fold"]()
+        with patch.object(cn2an, "cn2an", side_effect=convert_numbers):
+            self.assertEqual(fold("一億二，另外十五米"), "一亿二，另外15米")
+
     def test_normalize_removes_punctuation_and_casefolds(self):
         self.assertEqual(module["normalize"]("你好， World！\nＡBC"), "你好worldabc")
         self.assertEqual(module["normalize"]("ABC", case_sensitive=True), "ABC")

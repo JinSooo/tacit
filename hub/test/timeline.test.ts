@@ -23,6 +23,32 @@ function segment(id: string, recordIds: string[], project: string | null = "trai
   };
 }
 
+test("live and historical drafts resolve all devices in one read and refresh them on the next visit", () => {
+  const ctx = setup();
+  try {
+    const store = new DistillStore(ctx.db);
+    const notes = ["win", "phone-2", "mac", "mac"].map((device, i) => fixture({
+      device, source: "manual.note", body: "Seedling batch " + i, t_start: at(60 + i * 30),
+    }));
+    expect(ctx.db.ingest(notes).accepted).toBe(notes.length);
+    const sql = ctx.db.db, lookups = spyOn(store, "recordDevices");
+    const read = (historicalDrafts: boolean) => {
+      lookups.mockClear();
+      const drafts = store.dayView(day, { now: Date.parse(at(historicalDrafts ? 1500 : 300)), historicalDrafts })!.drafts as DraftItem[];
+      expect(drafts).toHaveLength(4);
+      expect(lookups).not.toHaveBeenCalled();
+      for (const draft of drafts) expect(draft.devices).toEqual(store.recordDevices(draft.record_ids));
+      return drafts.find(draft => draft.record_ids.includes(notes[0]!.id))!.devices;
+    };
+    try {
+      expect(read(false)).toEqual(["win"]);
+      sql.prepare("UPDATE records SET device = ? WHERE id = ?").run("laptop", notes[0]!.id);
+      expect(read(false)).toEqual(["laptop"]);
+      expect(read(true)).toEqual(["laptop"]);
+    } finally { lookups.mockRestore(); }
+  } finally { ctx.cleanup(); }
+});
+
 test("reading a day resolves devices in bulk in the same order as SQLite, including missing and duplicate members", () => {
   const ctx = setup();
   try {

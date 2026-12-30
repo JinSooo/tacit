@@ -416,6 +416,7 @@
     <string name="source_phone_app">手机应用</string>
     <string name="source_phone_chat">手机聊天</string>
     <string name="source_phone_recording">手机录音</string>
+    <string name="source_watch_recording">手表录音</string>
     <string name="source_screen">屏幕</string>
     <string name="source_terminal">终端</string>
     <string name="source_wechat">微信</string>
@@ -503,8 +504,6 @@
     <string name="update_check_failed">暂时连不上</string>
     <string name="today">今天</string>
     <string name="today_at">今天 %1$s</string>
-    <string name="transcribe_queued">已开始补转写</string>
-    <string name="transcribe_queued_models_missing">已加入补转写，准备好语音模型后会自动处理</string>
     <string name="transcribe_this_clip">补转写这段</string>
     <string name="turn_on">开启</string>
     <string name="undo">撤销</string>
@@ -515,6 +514,12 @@
     <string name="delete_changed_check">请先核对更新后的录音。</string>
     <string name="delete_changed_back">返回查看</string>
     <string name="untranscribed_already_transcribed">这段录音已转成文字，请在时间线中删除记录</string>
+    <string name="speaker_unidentified">说话人未确认</string>
+    <string name="untranscribed_quiet">声音较轻，可先回听</string>
+    <string name="untranscribed_disabled">录音已关闭，开启后可转写</string>
+    <string name="untranscribed_retry_local">在本机重试</string>
+    <string name="untranscribed_local">在本机转写</string>
+    <string name="duration_under_second">不到 1 秒</string>
     <string name="untranscribed_audio_title">未转写录音</string>
     <string name="untranscribed_cleanup_blocked">已删记录的原声待清理，暂时无法试听、转写或删除录音。</string>
     <string name="untranscribed_cleanup_delete_blocked">已删记录的原声待清理，暂时无法删除录音。</string>

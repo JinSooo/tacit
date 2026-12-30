@@ -286,6 +286,7 @@ function removeRecord(id: string) {
 
 let snapshot: StatusSnapshot = {
   lang, paused: scenario === "welcome",
+  ...(scenario === "settings-sources" && { sourceDevice: "win-sample01" }),
   ...(scenario === "welcome" && { initialHistoryChoice: true, firstSpeechModelDownload: true }),
   hub: ["offline", "settings-offline"].includes(scenario) ? { state: "failed", message: text("后台服务未启动", "Background service isn’t running") } : { state: "running" },
   remote: {
@@ -295,7 +296,8 @@ let snapshot: StatusSnapshot = {
   },
   settings: { agentSessions: true, browser: true, screen: true, ocr: true, audio: true, wechat: false, wechatAdded: false },
   wechat: { added: 0 },
-  agentSessions: { running: false, lastRunAt: at(today, "10:50"), accepted: 4 },
+  agentSessions: { running: false, lastRunAt: scenario === "settings-sources"
+    ? new Date(Date.now() - 10 * 60_000).toISOString() : at(today, "10:50"), accepted: 4 },
   browser: { running: false, lastRunAt: at(today, "10:45"), accepted: 2 },
   screen: { acceptedTotal: 12, lastRunAt: at(today, "10:48"), ocrLanguage: scenario === "ocr-english" ? "english" : "chinese" },
   delivery: scenario.startsWith("delivery-") ? { waiting: 12, issue: scenario.slice(9) as SaveIssue } : { waiting: 0 },
@@ -658,8 +660,10 @@ const sourceKeys: Record<Source, keyof StatusSnapshot["settings"]> = { "agent-se
 
 const demoSessions: SessionState = { scanned: true, tools: AGENT_SESSIONS.map(tool => ({
   source: tool.source, enabled: true,
-  scan: tool.id === "codex" ? "found" : tool.id === "trae" ? "no_transcript" : tool.id === "t3-code" ? "waiting" : null,
+  scan: scenario === "settings-sources" && tool.id === "workbuddy" ? "unavailable"
+    : tool.id === "codex" ? "found" : tool.id === "trae" ? "no_transcript" : tool.id === "t3-code" ? "waiting" : null,
 })) };
+let demoWorkBuddySaved: string | undefined;
 const demoExclusions: ScreenExclusions = {
   active: [{ kind: "site", value: "private.example", since: 1 }], recentApps: ["notepad.exe", "msedge.exe"],
 };
@@ -676,6 +680,29 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
     case "note_page_reload": return;
     case "diagnostic_report_context": return { version: "0.4.0", system: { platform: "Windows", build: 26100 }, buttons: ["retry"], incomplete: true };
     case "session_tools": return structuredClone(demoSessions);
+    case "import_recent_session": {
+      const tool = demoSessions.tools.find(tool => tool.source === args.source);
+      if (!tool?.enabled || !snapshot.settings.agentSessions || snapshot.paused) throw "source_inactive";
+      if (scenario === "settings-sources" && tool.source === "workbuddy.session") {
+        const id = "demo-kite-session";
+        const exists = records.has(id);
+        if (!exists) {
+          const row = record(shiftDay(today, -1), id, tool.source, text("核对纸鸢样机的清单", "Check the kite prototype list"),
+            text("[我] 帮我核对纸鸢样机的装箱清单。\n\n[AI] 还缺一根横杆。\n\n[我] 加上备用的那根。\n\n[AI] 清单已更新，一共两根横杆。",
+              "[我] Check the kite prototype packing list.\n\n[AI] One crossbar is missing.\n\n[我] Add the spare.\n\n[AI] The list now includes two crossbars."),
+            "10:01", "10:05", "workbuddy");
+          const first = Date.parse(row.t_start);
+          const hour = Math.floor(first / 3_600_000) * 3_600_000;
+          row.source_ref = "demo-kite#" + new Date(hour).toISOString();
+          row.context!.extra = { session_turn_ms: [0, 1, 3, 4].map(m => first - hour + m * 60_000).join(",") };
+          demoWorkBuddySaved = new Date().toISOString();
+        }
+        tool.scan = "found";
+        const result = { accepted: exists ? 0 : 1, duplicates: exists ? 1 : 0, failed: false, skippedLines: false, scan: tool.scan };
+        return new Promise(resolve => setTimeout(() => resolve(result), 420));
+      }
+      return { accepted: 0, duplicates: 0, failed: false, skippedLines: false, scan: tool.scan };
+    }
     case "set_session_tool_enabled": {
       const tool = demoSessions.tools.find(tool => tool.source === args.source);
       if (tool) tool.enabled = Boolean(args.enabled);
@@ -696,7 +723,7 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
       }
       return structuredClone({ ...snapshot,
         ...(scenario === "tray-paused" && { paused: true, pausedUntil: new Date(Date.now() + 3_600_000).toISOString() }),
-        sourceDevice: params.has("hub") ? "mac" : undefined });
+        sourceDevice: params.has("hub") ? "mac" : snapshot.sourceDevice });
     case "settings_finish_initial_history_choice":
       snapshot = { ...snapshot, paused: false, initialHistoryChoice: false };
       return structuredClone(snapshot);
@@ -809,6 +836,11 @@ export function mockCommand(name: string, args: Record<string, unknown> = {}): u
           if (item) days.get(today)!.detail!.items = days.get(today)!.detail!.items!.map(row =>
             row === item ? activity(item.id, next.title, "", [next]) : row);
         });
+      }
+      if (scenario === "settings-sources" && args.path === "/v1/status" && (args.query as { source_device?: string })?.source_device) {
+        return response({ source_health: { issues: [], session_last_received: {
+          "codex.session": at(earlier, "10:45"), ...(demoWorkBuddySaved && records.has("demo-kite-session") && { "workbuddy.session": demoWorkBuddySaved }),
+        } } });
       }
       if (remoteScenario && args.path === "/v1/status") return response({
         records: { total: 120 }, timezone: { current: "Europe/London", warning: "fixture" },

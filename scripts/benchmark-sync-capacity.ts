@@ -89,7 +89,9 @@ async function prepare(client: DeviceClient, { request, reference }: Work, socke
     const encrypted = JSON.parse(response.slice(response.indexOf("\r\n\r\n") + 4)) as ResponseEnvelope;
     const reply = await client.open<ProjectionPage>(encrypted, nonce);
     assert.equal(reply.status, 200);
-    assert.deepEqual(reply.body, reference);
+    // Local bootstrap registers a desktop admin. The device service adds
+    // the write guard to the raw projection page for that role.
+    assert.deepEqual(reply.body, { ...reference, write_guard: true });
     return { elapsed, lag: start - planned };
   };
 }

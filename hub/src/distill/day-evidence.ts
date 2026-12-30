@@ -99,13 +99,23 @@ function spoken(record: Pick<RecordV1, "source" | "body" | "context">, original:
   const body = materialBody(record);
   const context = original.context;
   const chat = dayDisplayName(recordChat(original));
-  if (record.source === "manual.correction") return [{ role: "user", text: body, at, chat }];
+  // A watch sends an edited sentence as a complete timed transcript, including who spoke.
+  // Keep the edit separate from automatic matches. Free-form corrections remain user notes.
+  const corrected = record.source === "manual.correction";
+  const transcript = AUDIO_SOURCES.has(original.source) && (!corrected || original.source === "watch.audio")
+    ? parseTranscript(body, at, original.source) : undefined;
+  if (corrected && !transcript?.length) return [{ role: "user", text: body, at, chat }];
   // 补写常常只有一句标题，标题和正文都是用户自己写的。
   if (original.source === "manual.note") return [redactString(original.title).text, body].map(text => ({ role: "user" as const, text, at }));
-  if (AUDIO_SOURCES.has(original.source)) return parseTranscript(body, at, original.source).map(line => ({
-    role: line.label === "我" ? "user" : "other", text: line.text, at: toLocalIso(line.at_ms),
-    ...(line.clock ? { audioTimed: true as const } : {}),
-    speaker: (original.source === "android.audio" ? line.label === "我"
+  // The body clock is written to seconds. The first turn of a fractional
+  // span belongs inside the recording, including at a day or segment cut.
+  const begin = Date.parse(at);
+  if (transcript) return transcript.map(line => ({
+    role: line.label === "我" ? "user" : "other", text: line.text,
+    at: line.at_ms === begin || (line.at_ms < begin && line.at_ms === Math.floor(begin / 1000) * 1000)
+      ? at : toLocalIso(line.at_ms),
+    ...(line.clock && !corrected ? { audioTimed: true as const } : {}),
+    speaker: (original.source === "android.audio" || original.source === "watch.audio" ? line.label === "我" || line.label === "说话人未确认"
       : /^(?:我|对方\s*\d*|说话人\s*[A-Z0-9]+|未知说话人|其他人)$/iu.test(line.label))
       ? undefined : dayDisplayName(line.label),
   }));

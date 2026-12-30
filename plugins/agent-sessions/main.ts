@@ -282,8 +282,11 @@ async function collectSessions(options: Options, getBuffer: () => ReturnType<typ
   // tools, old copies, and unrelated files cannot clear a later failed read.
   const observeFormat = (source: string, progress: ScanProgress, mtime?: number) => {
     let latest = typeof progress.formatIssue === "number" ? progress.formatIssue : 0;
+    // A retry consumes the incremental cursor too. Re-evaluate an existing warning on this
+    // cursor, without raising a new warning just because we revisited historical files.
+    const retrying = rescan && !state.recovering && latest > 0 && recent(source, latest);
     return (result: Parsed) => {
-      if (!liveScan || result.inherited) return;
+      if ((!liveScan && !retrying) || result.inherited) return;
       const time = result.message?.time ?? (result.unreadableAt === null
         && !options.capturePauses?.length && !pauses[source]?.length ? mtime : result.unreadableAt);
       if (time == null || time < latest || !recent(source, time)) return;

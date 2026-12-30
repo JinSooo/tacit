@@ -14,13 +14,19 @@ import java.nio.ByteOrder
 import java.util.UUID
 import kotlin.math.abs
 
+// The runner can start with any test, including a split-file or pipeline regression.
+// The same installer validates and activates the explicitly staged fixture only once.
+internal fun installedSpeechModels(context: Context): File? {
+    val models = SpeechModels(context)
+    if (File(context.noBackupFilesDir, "speech-models/incoming").isDirectory) models.installStaged()
+    return models.current()
+}
+
 @RunWith(AndroidJUnit4::class)
 class SpeechDeviceTest {
     @Test fun loadInstalledModelsAndRecognizeKnownSyntheticFixture() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
-        val models=SpeechModels(context)
-        if(File(context.noBackupFilesDir,"speech-models/incoming").isDirectory)models.installStaged()
-        val directory=models.current();assumeTrue("Install approved model resources before running this device check",directory!=null)
+        val directory=installedSpeechModels(context);assumeTrue("Install approved model resources before running this device check",directory!=null)
         val fixture=File(context.filesDir,"speech-fixture.pcm")
         assumeTrue("Provide the synthetic speech fixture",fixture.isFile)
         val bytes=fixture.readBytes();val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -62,7 +68,7 @@ class SpeechDeviceTest {
     // split anywhere between two files must come out as the same spans as when it is read in one piece.
     @Test fun realVadFindsTheSameSentenceWhenItIsSplitAcrossTwoFiles() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
-        val directory=SpeechModels(context).current();assumeTrue("Install approved model resources first",directory!=null)
+        val directory=installedSpeechModels(context);assumeTrue("Install approved model resources first",directory!=null)
         val fixture=File(context.filesDir,"speech-fixture.pcm");assumeTrue("Provide the synthetic speech fixture",fixture.isFile)
         val bytes=fixture.readBytes();val buffer=ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val pcm=FloatArray(SAMPLE_RATE+bytes.size/2+SAMPLE_RATE).also{for(i in 0 until bytes.size/2)it[SAMPLE_RATE+i]=buffer.short/32768f}
@@ -94,7 +100,7 @@ class SpeechDeviceTest {
     // model calls the end quiet, reading the two sides separately must keep the same speech, down to its first sound.
     @Test fun realVadLosesNoSpeechWhereverItCallsTheEndOfAFileQuiet() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
-        val directory=SpeechModels(context).current();assumeTrue("Install approved model resources first",directory!=null)
+        val directory=installedSpeechModels(context);assumeTrue("Install approved model resources first",directory!=null)
         val fixture=File(context.filesDir,"speech-fixture.pcm");assumeTrue("Provide the synthetic speech fixture",fixture.isFile)
         val audio=ByteBuffer.wrap(fixture.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
         val pad=3*SAMPLE_RATE

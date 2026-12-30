@@ -40,13 +40,14 @@ const BROWSER_SOURCES = new Set<string>([MAC_BROWSER_SOURCE, WINDOWS_BROWSER_SOU
 export const SCREEN_SOURCES = new Set<string>([MAC_SCREEN_SOURCE, WINDOWS_SCREEN_SOURCE]);
 
 export function deviceAllowsSource(platform: string, source: string): boolean {
+  if (platform === "watch") return source === "watch.audio";
   if (platform === "android") return source.startsWith("android.");
   if (platform !== "mac" && platform !== "windows") return false;
   if (source.startsWith(PLUGIN_SOURCE_PREFIX) || isAgentSessionRecord(source)) return true;
   return platform === "mac" ? source.startsWith("mac.") : source === WINDOWS_SCREEN_SOURCE || source === WINDOWS_BROWSER_SOURCE || source === WINDOWS_AUDIO_SOURCE || source === WINDOWS_WECHAT_SOURCE;
 }
 
-export const AUDIO_SOURCES = new Set([...DESKTOP_AUDIO_SOURCES, "android.audio"]);
+export const AUDIO_SOURCES = new Set([...DESKTOP_AUDIO_SOURCES, "android.audio", "watch.audio"]);
 export const SKELETON_SOURCES = new Set([...SCREEN_SOURCES, ...BROWSER_SOURCES, "mac.app", "android.usage"]);
 
 // 模块内固定来源集合共用同一份 SQL 和 TypeScript 口径。
@@ -117,8 +118,10 @@ export function ingestLocalAudio<T>(hub: HubDB, device: string, ingest: () => T)
   return receiptTransaction(hub.db, () => {
     const before = hub.db.prepare<[], { seq: number }>("SELECT COALESCE(MAX(seq),0) AS seq FROM record_ingest_seq").get()!.seq;
     const result = ingest();
+    // Start with this batch's sequence range. A device-first plan reads the
+    // entire local history even when the batch contains no new audio.
     hub.db.prepare(`INSERT INTO local_audio_capture(record_id,installation)
-      SELECT r.id,? FROM record_ingest_seq i JOIN records r ON r.id=i.record_id
+      SELECT r.id,? FROM record_ingest_seq i CROSS JOIN records r ON r.id=i.record_id
       WHERE i.seq>? AND r.device=? AND r.source IN (${sourceList(DESKTOP_AUDIO_SOURCES)}) AND r.corrects IS NULL
         AND json_extract(r.capture,'$.method')='asr'`).run(installation, before, device);
     return result;

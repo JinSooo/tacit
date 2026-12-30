@@ -26,11 +26,22 @@ package struct Recognition: Codable {
 package protocol Transcription {
   func transcribe(_ samples: [Float]) throws -> Recognition
 }
+// A missing or malformed token array is unknown, never punctuation.
+package enum WordTiming {
+  case punctuation
+  case word(String, at: Float)
+}
 package protocol Inference: Transcription {
   func embedding(_ samples: [Float]) throws -> [Float]
+  func timedText(_ samples: [Float]) throws -> (text: String, timing: WordTiming?)
+  func wordTiming(_ samples: [Float]) throws -> WordTiming?
   func makeRelistener(language: String) throws -> any Transcription
 }
 package extension Inference {
+  func timedText(_ samples: [Float]) throws -> (text: String, timing: WordTiming?) {
+    (try transcribe(samples).text, nil)
+  }
+  func wordTiming(_ samples: [Float]) throws -> WordTiming? { try timedText(samples).timing }
   func makeRelistener(language: String) throws -> any Transcription { throw WorkerError.models }
   func embedding(_ window: VoiceWindow, in samples: [Float]) throws -> [Float] {
     guard window.offset >= 0, window.offset <= samples.count, window.count > 0,
@@ -98,7 +109,7 @@ package final class Models: Inference {
     let result = WorkerLogic.unit(Array(UnsafeBufferPointer(start: vector, count: 512)))
     guard result.count == 512 else { throw WorkerError.embedding }; return result
   }
-  package func transcribe(_ samples: [Float]) throws -> Recognition {
+  private func decode<T>(_ samples: [Float], read: (SherpaOnnxOfflineRecognizerResult) -> T) throws -> T {
     let recognizer = try transcriptionModel()
     guard !samples.isEmpty, samples.count <= Int(Int32.max), let stream = SherpaOnnxCreateOfflineStream(recognizer) else { throw WorkerError.transcription }
     defer { SherpaOnnxDestroyOfflineStream(stream) }
@@ -106,7 +117,49 @@ package final class Models: Inference {
     SherpaOnnxDecodeOfflineStream(recognizer, stream)
     guard let result = SherpaOnnxGetOfflineStreamResult(stream) else { throw WorkerError.transcription }
     defer { SherpaOnnxDestroyOfflineRecognizerResult(result) }
-    let value = result.pointee
+    return read(result.pointee)
+  }
+
+  // Read the parallel token arrays while the native result is alive.
+  // Punctuation often lands at the end of the recording, even for a word
+  // the model emitted entirely in a zero prefix. No timing is persisted.
+  private func timing(_ value: SherpaOnnxOfflineRecognizerResult) -> WordTiming? {
+    guard value.count > 0, let times = value.timestamps, let tokens = value.tokens_arr,
+          let bytes = value.text, let text = String(validatingCString: bytes) else { return nil }
+    var last: Float?
+    for i in 0..<Int(value.count) {
+      guard let bytes = tokens[i], let token = String(validatingCString: bytes),
+            !token.isEmpty, times[i].isFinite, times[i] >= 0 else { return nil }
+      if token.contains(where: { $0.isLetter || $0.isNumber }) {
+        last = max(last ?? 0, times[i])
+      }
+    }
+    if let last { return .word(text, at: last) }
+    let mark = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    return mark == "." || mark == "。" ? .punctuation : nil
+  }
+
+  package func timedText(_ samples: [Float]) throws -> (text: String, timing: WordTiming?) {
+    // The native decoder can turn a stuck input into a word. Excluding
+    // zero padding, require a bit-exact DC or two-sample loop for the
+    // entire signal, at least 20 ms. Any actual variation goes through.
+    if let start = samples.firstIndex(where: { $0 != 0 }),
+       let last = samples.lastIndex(where: { $0 != 0 }), last - start >= 319,
+       ((start + 2)...last).allSatisfy({ samples[$0] == samples[$0 - 2] }) {
+      return ("", nil)
+    }
+    return try decode(samples) { (recognition($0).text, timing($0)) }
+  }
+
+  package func wordTiming(_ samples: [Float]) throws -> WordTiming? {
+    try decode(samples, read: timing)
+  }
+
+  package func transcribe(_ samples: [Float]) throws -> Recognition {
+    try decode(samples, read: recognition)
+  }
+
+  private func recognition(_ value: SherpaOnnxOfflineRecognizerResult) -> Recognition {
     var confidence: Double?
     if value.count > 0, let probabilities = value.ys_log_probs {
       let scores = Array(UnsafeBufferPointer(start: probabilities, count: Int(value.count)))

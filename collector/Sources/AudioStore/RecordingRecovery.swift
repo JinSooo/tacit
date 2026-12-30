@@ -64,7 +64,8 @@ extension AudioStore {
     let deleting = Set(deleting)
     return try withRecoveryListing { listingFingerprint in
       var result = RecoveryListing()
-      for meta in try recoveryMetadata(from: from, to: to, expiring: window) {
+      for snapshot in try recoveryMetadata(from: from, to: to, expiring: window) {
+        let meta = snapshot.meta
         guard meta.canRecoverRecording, !deleting.contains(meta.id),
               let start = AudioPolicy.date(meta.t_start), start < to,
               let end = meta.t_end, let finished = AudioPolicy.date(end),
@@ -73,14 +74,15 @@ extension AudioStore {
         if earlier {
           guard let window, meta.status == .failed, finished > window.start, finished <= window.end else { continue }
         }
-        guard (try? isLegacy(directory(for: meta))) == true else { continue }
-        let retained = try recoveryFingerprints(in: meta) { listingFingerprint($0, earlier) }
+        guard (try? isLegacy(directory(for: snapshot))) == true else { continue }
+        let directory = try directory(for: snapshot)
+        let retained = recoveryFingerprints(in: meta, directory: directory) { listingFingerprint($0, earlier) }
         let clips = recoveryEligible(meta, retained: Set(retained.keys)).map {
           RecoverableRecording.Clip(segment: $0, fingerprint: retained[$0.file]!)
         }
         guard !clips.isEmpty else { continue }
         let recording = RecoverableRecording(id: meta.id, start: meta.t_start, end: end, reason: meta.status,
-                                             version: Self.fingerprint(try meta.encoded()), clips: clips)
+                                             version: try recoveryVersion(of: snapshot, in: directory), clips: clips)
         if earlier {
           result.expiring.append(.init(recording: recording, deadline: finished.addingTimeInterval(lifetime)))
         } else {
@@ -105,7 +107,7 @@ extension AudioStore {
   /// Returns the still-retained context for local echo/speaker analysis and the exact clips approved for transcription.
   public func resolveRecovery(_ request: RecordingRecoveryRequest) throws -> (original: AudioMetadata, context: AudioMetadata, selected: [String: RecoverableRecording.Clip]) {
     let meta = try recoveryMetadata(for: request)
-    let retained = try recoveryFingerprints(in: meta) { try? readRecoverySegment(at: $0).fingerprint }
+    let retained = try recoveryFingerprints(in: meta, directory: directory(for: meta)) { try? readRecoverySegment(at: $0).fingerprint }
     let available = recoveryEligible(meta, retained: Set(retained.keys))
     var selected: [String: RecoverableRecording.Clip] = [:]
     for clip in request.clips {
@@ -131,13 +133,13 @@ extension AudioStore {
     let meta = try recoveryMetadata(for: request)
     guard request.clips.count == 1, let clip = request.clips.first else { throw RecordingRecoveryError.expired }
     // 能不能放只取决于这一段在不在、和它重叠的会议声音在不在；连播几百段时不必每段都把整场的文件查一遍。
-    guard let start = AudioPolicy.date(clip.segment.t_start), let end = AudioPolicy.date(clip.segment.t_end) else {
+    guard let start = AudioPolicy.date(clip.segment.t_start), let end = clip.segment.coverageEnd else {
       throw RecordingRecoveryError.expired
     }
     let directory = try self.directory(for: meta)
     let relevant = meta.segments.filter { segment in
       segment == clip.segment || segment.track == .sys
-        && start < AudioPolicy.date(segment.t_end)! && AudioPolicy.date(segment.t_start)! < end
+        && start < segment.coverageEnd! && AudioPolicy.date(segment.t_start)! < end
     }
     let pack = try AudioPack(CutDisk(directory: directory, key: key), cache: packCache)
     let present = Set(relevant.map(\.file).filter {
@@ -166,19 +168,17 @@ extension AudioStore {
   }
 
   private func recoveryEligible(_ meta: AudioMetadata, retained: Set<String>) -> [AudioSegment] {
-    let missingSystem = meta.segments.filter { $0.track == .sys && !retained.contains($0.file) }
+    let missingSystem = AudioOverlapIndex(meta.segments.filter { !retained.contains($0.file) }, track: .sys, segment: { $0 })
     return meta.segments.filter { clip in
       guard retained.contains(clip.file), clip.track == .mic || meta.isMeeting(clip) else { return false }
       // Without the overlapping system clip, a microphone echo could be mistaken for speech.
       guard clip.track == .mic else { return true }
-      let start = AudioPolicy.date(clip.t_start)!, end = AudioPolicy.date(clip.t_end)!
-      return !missingSystem.contains { start < AudioPolicy.date($0.t_end)! && AudioPolicy.date($0.t_start)! < end }
+      return missingSystem.overlapping(clip).isEmpty
     }
     .sorted { ($0.t_start, $0.file) < ($1.t_start, $1.file) }
   }
 
-  private func recoveryFingerprints(in meta: AudioMetadata, read: (URL) -> String?) throws -> [String: String] {
-    let directory = try self.directory(for: meta)
+  private func recoveryFingerprints(in meta: AudioMetadata, directory: URL, read: (URL) -> String?) -> [String: String] {
     var retained: [String: String] = [:]
     for segment in meta.segments {
       if let fingerprint = read(directory.appendingPathComponent(segment.file)) {
@@ -205,7 +205,7 @@ extension AudioStore {
       .appendingPathComponent("retry-\(nonce.uuidString).json")
   }
 
-  private static func fingerprint(_ bytes: Data) -> String {
+  static func fingerprint(_ bytes: Data) -> String {
     Data(SHA256.hash(data: bytes)).base64EncodedString()
   }
 }

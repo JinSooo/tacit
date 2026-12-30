@@ -4,7 +4,7 @@ import { toLocalIso } from "../../../packages/record/index.ts";
 import { recordedAppName } from "../../../packages/record/recorded-app-name.ts";
 import { chatApp, chatBodyKey, chatKey, isForwardImport, recordChat } from "../chat.ts";
 import { chatAliases } from "../chat-aliases.ts";
-import { CONVERSATION_GAP_MS, groupConversations } from "../conversations.ts";
+import { CONVERSATION_GAP_MS, groupConversations, recordingScene } from "../conversations.ts";
 import { shareTimelineConversation } from "../audio-match.ts";
 import { readGeneral } from "../general-settings.ts";
 import type { Lang } from "../../../packages/i18n/language.ts";
@@ -58,7 +58,7 @@ const clipTitle = (text: string) => {
 type ReviewRecord = DayReference & {
   start: number; end: number; lastActivity: number; key: string; thread: string | null; projectId: string | null; session: string | null; isSession: boolean;
   projectName: string | null; threadTitle?: string;
-  related?: ReviewRecord[]; app: string | null; name?: string; chat: string | null; chatApp: string; device: string; evidence: UnnumberedEvidence[];
+  related?: ReviewRecord[]; scene?: string; app: string | null; name?: string; chat: string | null; chatApp: string; device: string; evidence: UnnumberedEvidence[];
   /** Full effective batch, before excerpting. Used only to share limited candidate slots. */
   batchDigest?: string;
   /** Last input before reserving published records, even if that input isn't selected. */
@@ -88,8 +88,10 @@ type Activity = {
   start: number; end: number; records: ReviewRecord[]; audioClaims?: Span[]; combinedAudio?: true;
 };
 type Piece = { activity: Activity; start: number; end: number };
-/** peers：同一时间各自成段的其他活动的记录，不算进这一段。 */
-type Candidate = Piece & { primary: ReviewRecord[]; seconds: number; spans: Span[]; peers?: ReadonlySet<ReviewRecord> };
+/** One owner per input in a concurrent window. Keep the original key for
+ * each window when two pieces are joined later. */
+type PeerWindow = { owners: ReadonlyMap<ReviewRecord, string>; key: string };
+type Candidate = Piece & { primary: ReviewRecord[]; seconds: number; spans: Span[]; peers?: ReadonlySet<PeerWindow> };
 export interface ReviewItem {
   reading_group?: string;
   id: string; title: string; description: string; t_start: string; t_end: string;
@@ -487,6 +489,7 @@ function readWindow(hub: HubDB, start: number, end: number, lang: Lang, initial:
       replyOnly: isSession && !sessionDialogue(row.body ?? "", context).some(turn => turn.role === "我"),
       ...(opening ? { opening } : {}), ...(threadTitle ? { threadTitle } : {}),
       ...(isSession ? { batch: batchClaim(row) } : {}),
+      scene: recordingScene(row.source, context),
       app: context?.app ? label(context.app) : null, chat: label(recordChat(original) ?? "") || null,
       name: pluginSessionName(row.source, context) ?? recordedAppName(row.source, context?.app, title),
       // One chat is one activity whichever device saved it: a phone export joins the Mac window's chat, as frames do.
@@ -630,7 +633,7 @@ function presenceRecords(records: ReviewRecord[], dayStart: number, dayEnd: numb
   return result.sort((a,b) => a.start-b.start);
 }
 
-type Recording = Pick<ReviewRecord, "id" | "source" | "device" | "start" | "end" | "app" | "corrected" | "evidence">;
+type Recording = Pick<ReviewRecord, "id" | "source" | "device" | "scene" | "start" | "end" | "app" | "corrected" | "evidence">;
 
 export function recordingBundles<T extends Recording>(rows: T[], normalizeDevice: ((device: string | undefined) => string | undefined) | undefined,
   combineDevices: boolean) {
@@ -638,11 +641,11 @@ export function recordingBundles<T extends Recording>(rows: T[], normalizeDevice
   // must identify the fragment, while published references still use the raw ID.
   const recordings = new Map(rows.filter(r => AUDIO_SOURCES.has(r.source)).map(r => [`${r.id}:${r.start}`, r]));
   const audio = groupConversations([...recordings].map(([id, r]) =>
-    ({ id, source: r.source, device: r.device, start_ms: r.start, end_ms: r.end, app: r.app, private: false })), normalizeDevice);
+    ({ id, source: r.source, device: r.device, scene: r.scene, start_ms: r.start, end_ms: r.end, app: r.app, private: false })), normalizeDevice);
   const scenes = audio.map(conversation => {
     const members = conversation.record_ids.map(id => recordings.get(id)!);
     const device = normalizeDevice?.(conversation.device) ?? conversation.device ?? "";
-    return { conversation, members, scene: { id: conversation.id, device, roots: combineDevices ? members.map(record => ({
+    return { conversation, members, scene: { source: members[0]!.source, device, roots: combineDevices ? members.map(record => ({
       rootId: record.id, versionId: record.id, startMs: record.start, endMs: record.end,
       turns: record.corrected ? [] : record.evidence.map((entry, lineIndex) => ({
         atMs: entry.audioTimed ? Date.parse(entry.at) : null, text: entry.text, speaker: entry.speaker ?? "", lineIndex,
@@ -898,8 +901,12 @@ function splitOverlaps(activities: Activity[], accepts = eligible): Candidate[] 
     const whole = members.filter(a => a.start < piece.end && a.end > piece.start)
       .flatMap(activity => candidatesIn({ activity, start: piece.start, end: piece.end })).filter(accepted);
     // 按 key 认“另一件事”：同一场对话、同一会话断开的小组随后可能接回一段，彼此的记录不能互相排除。
-    const shown = whole.flatMap(c => splitAtSwitches(c, whole.filter(o => o.activity.key !== c.activity.key))).filter(accepted);
-    return shown.map(c => ({ ...c, peers: new Set(shown.filter(o => o.activity.key !== c.activity.key).flatMap(o => o.activity.records)) }));
+    const shown = whole.flatMap(c => splitAtSwitches(c, whole)).filter(accepted);
+    // groupRecords assigns each row to one activity. Share that index instead
+    // of copying every other activity's records into every candidate.
+    const owners = new Map<ReviewRecord, string>();
+    for (const { activity } of shown) for (const record of activity.records) owners.set(record, activity.key);
+    return shown.map(c => ({ ...c, peers: new Set([{ owners, key: c.activity.key }]) }));
   });
   // 即使用户在场时间为零，独立会话也不借另一件事的时段和标题。
   points.sort((a, b) => a.start - b.start || eventRank(b.records[0]!) - eventRank(a.records[0]!) || a.key.localeCompare(b.key));
@@ -920,7 +927,8 @@ function splitAtSwitches(candidate: Candidate, others: Candidate[]): Candidate[]
   const groups: Span[] = [];
   for (const [from, to] of spans) {
     const last = groups.at(-1);
-    if (last && (from - last[1] < PAUSE || !others.some(o => o.start >= last[1] && o.end <= from))) last[1] = Math.max(last[1], to);
+    if (last && (from - last[1] < PAUSE || !others.some(o =>
+      o.activity.key !== candidate.activity.key && o.start >= last[1] && o.end <= from))) last[1] = Math.max(last[1], to);
     else groups.push([from, to]);
   }
   if (groups.length < 2) return [candidate];
@@ -952,16 +960,13 @@ function canMerge(a: Candidate, b: Candidate, gap: number) {
  * 排在 i 后面、可与它接续的同活动段。和它同时进行的其他段不算隔开；
  * 完全落在两段空档里的段说明中途换了事，照旧挡在中间。
  */
-function nextNeighbor<T>(list: T[], i: number, candidate: (item: T) => Candidate) {
-  const a = candidate(list[i]!);
-  const j = list.findIndex((item, k) => k > i && candidate(item).activity.key === a.activity.key);
-  if (j < 0) return -1;
-  const b = candidate(list[j]!);
+function neighbors<T>(list: T[], i: number, j: number, candidate: (item: T) => Candidate) {
+  const a = candidate(list[i]!), b = candidate(list[j]!);
   for (let k = i + 1; k < j; k++) {
     const c = candidate(list[k]!);
-    if (!concurrentActivity(a.activity) || !concurrentActivity(c.activity) || (c.start >= a.end && c.end <= b.start)) return -1;
+    if (!concurrentActivity(a.activity) || !concurrentActivity(c.activity) || (c.start >= a.end && c.end <= b.start)) return false;
   }
-  return j;
+  return true;
 }
 
 function mergedCandidate(a: Candidate, b: Candidate): Candidate {
@@ -975,11 +980,15 @@ function mergeAdjacent(candidates: Candidate[], gap: number) {
   // 每次优先合并最短的一对，合并后重新检查两侧，直到没有合规的相邻段。
   for (;;) {
     let merge = -1, partner = -1, shortest = Infinity;
-    for (let i = 0; i + 1 < candidates.length; i++) {
-      const j = nextNeighbor(candidates, i, c => c);
-      if (j < 0) continue;
-      const a = candidates[i]!, b = candidates[j]!;
-      if (a.seconds + b.seconds >= shortest || !canMerge(a, b, gap)) continue;
+    // A reverse scan gives each segment its nearest successor. Take equal
+    // durations too so the leftmost pair still wins. Rebuild after a merge.
+    const next = new Map<string, number>();
+    for (let i = candidates.length - 1; i >= 0; i--) {
+      const a = candidates[i]!, j = next.get(a.activity.key);
+      next.set(a.activity.key, i);
+      if (j === undefined) continue;
+      const b = candidates[j]!;
+      if (a.seconds + b.seconds > shortest || !canMerge(a, b, gap) || !neighbors(candidates, i, j, c => c)) continue;
       merge = i; partner = j; shortest = a.seconds + b.seconds;
     }
     if (merge < 0) break;
@@ -1131,13 +1140,21 @@ function verifiedOmission(entries: UnnumberedEvidence[]): "request_only" | "empt
   return null;
 }
 
+function belongsToPeer(record: ReviewRecord, windows: Candidate["peers"]) {
+  if (windows) for (const { owners, key } of windows) {
+    const owner = owners.get(record);
+    if (owner !== undefined && owner !== key) return true;
+  }
+  return false;
+}
+
 function recordsInPiece(rows: ReviewRecord[], candidate: Candidate) {
-  const own = new Set(candidate.primary);
   if (candidate.start === candidate.end && candidate.primary.some(r => r.isSession || pointNote(r)))
     return candidate.primary.flatMap(r => [r, ...r.related ?? []]);
+  const own = new Set(candidate.primary);
   // 同时进行的其他活动有自己的段，它们的记录不算进这一段的记录和依据。
   return rows.filter(r => (own.has(r) || !r.isSession && !pointNote(r)) &&
-      inPiece(r, candidate) && !candidate.peers?.has(r) && !overheard(r))
+      inPiece(r, candidate) && !belongsToPeer(r, candidate.peers) && !overheard(r))
     .flatMap(r => [r, ...(r.related ?? [])]);
 }
 
@@ -1147,26 +1164,41 @@ function overlappingRecords(rows: ReviewRecord[], candidate: Candidate) {
   return [...new Set(recordsInPiece(rows, candidate))].sort(byRecordedTime);
 }
 
-export function timedSpeechKey(entry: UnnumberedEvidence) {
+export function timedSpeech(entry: UnnumberedEvidence, record: { start: number; end: number }) {
   if (!entry.audioTimed || !AUDIO_SOURCES.has(entry.source)) return;
   // The phone retains its device-local "对方 N" marker. Mac omits the generic label.
   const speaker = entry.speaker?.match(/^对方\s*\d*$/u) ? undefined : entry.speaker;
-  return JSON.stringify([entry.at, entry.role, speaker, entry.text]);
+  // Different devices retain different fractions of the same printed clock.
+  const second = Math.floor(Date.parse(entry.at) / 1000) * 1000;
+  const start = Math.max(second, record.start), end = Math.min(second + 1000, record.end);
+  if (!(start < end)) return;
+  return { key: JSON.stringify([second, entry.role, speaker, entry.text]), start, end };
 }
 
 // Only an already-matched conversation can share an utterance. Keep the original
 // records, their dependencies and every differing word, including late corrections.
 function sharedSpeech(entries: UnnumberedEvidence[], primary: ReviewRecord[]) {
-  const devices = new Map(primary.map(r => [r.id, r.device]));
-  const first = new Map<string, string>();
+  const records = new Map(primary.map(r => [r.id, r]));
+  const turns = new Map<string, { start: number; end: number; devices: Set<string> }[]>();
   return entries.filter(entry => {
-    const device = devices.get(entry.reference.id);
-    const key = timedSpeechKey(entry);
-    if (!device || !key) return true;
-    const prior = first.get(key);
-    if (prior !== undefined) return prior === device;
-    first.set(key, device);
-    return true;
+    const record = records.get(entry.reference.id);
+    if (!record?.device) return true;
+    const speech = timedSpeech(entry, record);
+    if (!speech) return true;
+    // The displayed clock can be identical for two successive replies.
+    // Each occurrence needs a common interval and at most one per device.
+    const { key, start, end } = speech;
+    const same = turns.get(key) ?? [];
+    const turn = same.find(t => !t.devices.has(record.device) && t.start < end && start < t.end);
+    if (!turn) {
+      same.push({ start, end, devices: new Set([record.device]) });
+      turns.set(key, same);
+      return true;
+    }
+    turn.start = Math.max(turn.start, start);
+    turn.end = Math.min(turn.end, end);
+    turn.devices.add(record.device);
+    return false;
   });
 }
 
@@ -1344,9 +1376,14 @@ export function dayDrafts(hub: HubDB, start: number, end: number, window: DraftW
   const rows = loadRecords(hub, start, end, readGeneral(hub).language, ownership, { ...window, includeRelated: window.cutoff === undefined });
   const candidates = draftCandidates(rows, audioDeviceGroup(hub));
   const selected = limit === undefined ? candidates : limitCandidates(candidates, undefined, limit);
+  // Drafts display members, not dependencies from other overlapping activities.
+  // Linked replies and chat copies are attached to their owner by loadRecords.
+  // Keep the original window order for segments assembled from several pieces.
+  const order = new Map(rows.map((row, index) => [row, index]));
   return selected.map(a => {
-    const overlapping = recordsInPiece(rows, a);
-    return draftItem(a, segmentId(a), [...new Set(recordMembership(a, overlapping).map(r => r.id))], end);
+    const own = a.primary.length < 2 ? a.primary : [...a.primary].sort((x, y) => order.get(x)! - order.get(y)!);
+    const members = recordsInPiece(own, a);
+    return draftItem(a, segmentId(a), [...new Set(members.map(r => r.id))], end);
   });
 }
 
@@ -2034,9 +2071,11 @@ export function composeReview(segments: ReviewSegment[], output: DayOutput, dayE
   }
   // 模型省略中间候选后可能产生新的相邻段；同事项按相同规则兜底，不凭项目猜事项。
   for (let i = 0; i + 1 < result.length;) {
-    const j = nextNeighbor(result, i, r => r.a);
-    const x = result[i]!, y = result[j]!;
-    if (j < 0 || x.segment.quiet !== y.segment.quiet || previous?.edited.has(x.segment.id) || previous?.edited.has(y.segment.id) ||
+    const x = result[i]!;
+    const j = result.findIndex((item, k) => k > i && item.a.activity.key === x.a.activity.key);
+    if (j < 0 || !neighbors(result, i, j, r => r.a)) { i++; continue; }
+    const y = result[j]!;
+    if (x.segment.quiet !== y.segment.quiet || previous?.edited.has(x.segment.id) || previous?.edited.has(y.segment.id) ||
         x.segment.conversation_summary || y.segment.conversation_summary || !canMerge(x.a, y.a, 30 * MINUTE) ||
         unfinished.some(({ candidate }) => candidate.start >= x.a.end && candidate.end <= y.a.start)) { i++; continue; }
     const superseded = conflictsWithRelease([y.segment.title, y.segment.description], x.segment.title + "\n" + x.segment.description);

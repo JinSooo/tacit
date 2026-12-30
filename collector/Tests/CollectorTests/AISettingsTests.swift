@@ -118,7 +118,7 @@ func modelFixture() throws -> Data {
   }
 }
 
-@MainActor @Test func openRouterGrantBindsToOneLocalCallbackAndNeverSendsVerifierToBrowser() async throws {
+@MainActor @Test(.timeLimit(.minutes(1))) func openRouterGrantBindsToOneLocalCallbackAndNeverSendsVerifierToBrowser() async throws {
   let grant = OpenRouterAuthorization.Grant()
   let sample = "GET \(grant.path)?state=\(grant.state)&code=synthetic HTTP/1.1\r\nHost: localhost:81\r\n\r\n"
   #expect(grant.code(sample, port: 81) == "synthetic")
@@ -130,35 +130,38 @@ func modelFixture() throws -> Data {
     #expect(grant.code(wrong, port: 81) == nil)
   }
   let callback = try OpenRouterAuthorization.Callback(grant: grant)
-  let result = Task { @MainActor in
-    try await callback.wait { authorization in
-      #expect(authorization.host == "openrouter.ai")
-      #expect(!authorization.absoluteString.contains(grant.verifier))
-      let query = URLComponents(url: authorization, resolvingAgainstBaseURL: false)?.queryItems
-      guard let callback = query?.first(where: { $0.name == "callback_url" })?.value,
-            let state = query?.first(where: { $0.name == "state" })?.value,
-            let url = URL(string: callback + "?code=synthetic&state=" + state), url.host == "localhost" else { return false }
-      Task {
-        let session = URLSession(configuration: .ephemeral)
-        defer { session.invalidateAndCancel() }
-        do {
-          // Contact each address explicitly. Numeric Host headers must fail, without
-          // consuming the valid localhost grant that follows.
-          for host in ["[::1]", "127.0.0.1"] {
-            let probe = try #require(URL(string: url.absoluteString.replacingOccurrences(of: "localhost", with: host)))
-            let (body, reply) = try await session.data(from: probe)
-            #expect((reply as? HTTPURLResponse)?.statusCode == 400)
-            #expect(!String(decoding: body, as: UTF8.self).contains("synthetic"))
-          }
-          _ = try await session.data(from: url)
-        } catch { Issue.record("Loopback callback failed: \(error)") }
-      }
-      return true
+  // Both listeners and the simulated browser share the main actor with layout tests.
+  // Bound the test as a whole and wait for the final HTTP response too.
+  var browser: Task<Void, Never>?
+  defer { browser?.cancel() }
+  let result = try await callback.wait { authorization in
+    #expect(authorization.host == "openrouter.ai")
+    #expect(!authorization.absoluteString.contains(grant.verifier))
+    let query = URLComponents(url: authorization, resolvingAgainstBaseURL: false)?.queryItems
+    guard let callback = query?.first(where: { $0.name == "callback_url" })?.value,
+          let state = query?.first(where: { $0.name == "state" })?.value,
+          let url = URL(string: callback + "?code=synthetic&state=" + state), url.host == "localhost" else { return false }
+    browser = Task {
+      let session = URLSession(configuration: .ephemeral)
+      defer { session.invalidateAndCancel() }
+      do {
+        // Contact each address explicitly. Numeric Host headers must fail, without
+        // consuming the valid localhost grant that follows.
+        for host in ["[::1]", "127.0.0.1"] {
+          let probe = try #require(URL(string: url.absoluteString.replacingOccurrences(of: "localhost", with: host)))
+          let (body, reply) = try await session.data(from: probe)
+          #expect((reply as? HTTPURLResponse)?.statusCode == 400)
+          #expect(!String(decoding: body, as: UTF8.self).contains("synthetic"))
+        }
+        let (body, reply) = try await session.data(from: url)
+        #expect((reply as? HTTPURLResponse)?.statusCode == 200)
+        #expect(!String(decoding: body, as: UTF8.self).contains("synthetic"))
+      } catch { Issue.record("Loopback callback failed: \(error)") }
     }
+    return true
   }
-  let stop = Task { try await Task.sleep(for: .seconds(5)); result.cancel() }
-  defer { stop.cancel() }
-  #expect(try await result.value == "synthetic")
+  await browser?.value
+  #expect(result == "synthetic")
 }
 
 @MainActor @Test func desktopVisionUsesTheSharedEditorWithoutAddingARemoteTask() throws {

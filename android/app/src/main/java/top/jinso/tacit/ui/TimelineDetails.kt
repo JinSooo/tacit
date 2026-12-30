@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -50,6 +51,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.buildAnnotatedString
@@ -85,8 +87,9 @@ import androidx.compose.ui.semantics.semantics
 import java.util.concurrent.atomic.AtomicReference
 
 @Composable
-private fun ActivityMark(draft: Boolean, visible: Boolean) {
-    val dot = tacitColors.accent
+private fun ActivityMark(draft: Boolean, visible: Boolean, member: Boolean = false) {
+    val dot = tacitColors.muted
+    val paper = tacitColors.paper
     val draftLabel = uiStrings().text(R.string.timeline_draft)
     val animate = visible && feedbackEnabled
     val end = Motion.INK_RIPPLE_DELAY_MS + Motion.INK_RIPPLE_MS
@@ -100,7 +103,8 @@ private fun ActivityMark(draft: Boolean, visible: Boolean) {
     Spacer(Modifier.size(8.dp).semantics {
         if (draft) contentDescription = draftLabel
     }.drawBehind {
-        val stroke = Stroke(1.25.dp.toPx())
+        val stroke = Stroke(1.dp.toPx())
+        drawCircle(paper, 3.dp.toPx(), center)
         val time = if (draft) 0f else if (animate) elapsed else end.toFloat()
         val ring = 1f - Motion.MomentEase.at(time, Motion.INK_RING_OUT_DELAY_MS, Motion.INK_RING_OUT_MS)
         if (ring > 0f) {
@@ -109,7 +113,7 @@ private fun ActivityMark(draft: Boolean, visible: Boolean) {
         if (!draft) {
             val fill = Motion.InkFillEase.at(time, 0, Motion.INK_FILL_MS)
             val dry = Motion.InkFillEase.at(time, Motion.INK_FILL_MS, Motion.INK_DRY_MS)
-            drawCircle(dot, lerp(3.5.dp, 2.5.dp, dry).toPx() * fill, center)
+            drawCircle(dot, lerp(3.5.dp, if (member) 1.75.dp else 2.5.dp, dry).toPx() * fill, center)
             val release = LinearEasing.at(time, Motion.INK_SPECK_DELAY_MS, Motion.INK_SPECK_MS)
             if (release > 0f && release < 1f) disperseInk(center, dot, release)
             if (time >= Motion.INK_RIPPLE_DELAY_MS && time < end) {
@@ -182,24 +186,26 @@ private fun draftTextTiming(
 
 /** Preserve a single spoken range, including AM/PM and the next-day label. */
 @Composable
-private fun TimelineClock(from: String, to: String?) {
+private fun TimelineClock(from: String, to: String?, modifier: Modifier, member: Boolean) {
     val colors = tacitColors
+    val ink = if (member) colors.muted else colors.ink
+    val style = if (member) timelineClockStyle.copy(fontWeight = FontWeight.Medium) else timelineClockStyle
     if (to == null) {
         // A collapsed group supplies just its most recent time.
-        Text(from, style = timelineClockStyle, color = colors.ink)
+        Text(from, modifier, style = style, color = ink)
         return
     }
     val label = buildAnnotatedString {
         append(from)
-        withStyle(SpanStyle(color = colors.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)) {
+        withStyle(SpanStyle(color = colors.muted, fontSize = 13.sp, fontWeight = FontWeight.Normal)) {
             append("–")
             append(to)
         }
     }
     if (' ' in from || ' ' in to) {
-        ReadingText(label, style = timelineClockStyle, color = colors.ink, breakAt = from.length + 1)
+        ReadingText(label, modifier, style = style, color = ink, breakAt = from.length + 1)
     } else {
-        Text(label, style = timelineClockStyle, color = colors.ink)
+        Text(label, modifier, style = style, color = ink)
     }
 }
 
@@ -207,23 +213,11 @@ private fun TimelineClock(from: String, to: String?) {
 @Composable
 internal fun ActivityByline(
     from: String, to: String? = null, sources: List<String> = emptyList(), private: Boolean = false,
-    draft: Boolean? = null, visible: Boolean = false, trailing: @Composable () -> Unit = {},
+    draft: Boolean? = null, visible: Boolean = false, member: Boolean = false,
+    trailing: @Composable () -> Unit = {},
 ) {
     val format = uiFormat()
-    FlowRow(
-        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (draft == null) {
-            Text(if (to == null) from else "$from–$to", style = clockStyle, color = tacitColors.readingBody)
-        } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // Anchor the dot to the first line even at accessibility text sizes.
-                val line = with(LocalDensity.current) { timelineClockStyle.lineHeight.toDp() }
-                Box(Modifier.height(line), contentAlignment = Alignment.Center) { ActivityMark(draft, visible) }
-                TimelineClock(from, to)
-            }
-        }
+    val metadata: @Composable () -> Unit = {
         val distinct = sources.distinct()
         for (source in distinct) {
             if (distinct.size == 1) {
@@ -236,12 +230,127 @@ internal fun ActivityByline(
         if (private) PrivacyLock()
         trailing()
     }
+    if (draft == null) {
+        // Search includes a calendar date in its leading field.
+        FlowRow(
+            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(if (to == null) from else "$from–$to", style = clockStyle, color = tacitColors.readingBody)
+            metadata()
+        }
+        return
+    }
+    // The time shares the same left edge as the title. Source and disclosure read as a
+    // single unit on the right, wrapping below the clock only when the two cannot fit.
+    FlowRow(
+        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp), itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.padding(end = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val line = with(LocalDensity.current) { timelineClockStyle.lineHeight.toDp() }
+            TimelineClock(from, to, Modifier.weight(1f, fill = false), member)
+            // With no vertical rail a solid dot would read as punctuation. Keep the draft indicator.
+            if (draft) Box(Modifier.height(line), contentAlignment = Alignment.Center) {
+                ActivityMark(true, visible, member)
+            }
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) { metadata() }
+    }
+}
+
+/** Keep a single time margin through conversations, shared entries and expanded groups.
+ * Long next-day times and large type get the full line above the text. */
+@Composable
+internal fun TimelineReadingRow(
+    from: String, to: String?, draft: Boolean, visible: Boolean, modifier: Modifier,
+    sources: List<String> = emptyList(), private: Boolean = false, member: Boolean = false,
+    trailing: (@Composable () -> Unit)? = null,
+    content: @Composable (badges: @Composable () -> Unit) -> Unit,
+) {
+    val colors = tacitColors
+    val density = LocalDensity.current
+    val timeWidth = with(density) { (if (from.length > 5) 68.sp else 44.sp).toDp() }
+    val space = if (member) 8.dp else 12.dp
+    val lineHeight = with(density) { timelineClockStyle.lineHeight.toDp() }
+    val minimumHeight = if (member) 48.dp else 56.dp
+    BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = minimumHeight), propagateMinConstraints = true) {
+        val tight = density.fontScale >= 1.35f || maxWidth - timeWidth < 216.dp ||
+            from.length > 8 || (to?.length ?: 0) > 8
+        if (tight) {
+            // Without the shared time margin, a small indent distinguishes
+            // members from the next top-level entry at large text sizes.
+            Column(Modifier.padding(vertical = space).padding(start = if (member) 12.dp else 0.dp, end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                ActivityByline(from, to, sources, private, draft, visible, member) { trailing?.invoke() }
+                content {}
+            }
+        } else {
+            val distinct = sources.distinct()
+            val badges: @Composable () -> Unit = {
+                if (distinct.isNotEmpty() || private || trailing != null) FlowRow(
+                    modifier = Modifier.padding(start = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for (source in distinct) SourceIcon(source)
+                    if (private) PrivacyLock()
+                    trailing?.invoke()
+                }
+            }
+            Row(Modifier.fillMaxWidth().drawBehind {
+                val axis = timeWidth.toPx() + 12.dp.toPx()
+                drawLine(colors.line, Offset(axis, 0f), Offset(axis, size.height), strokeWidth = 1f)
+            }.padding(vertical = space).padding(end = 12.dp)) {
+                // All three cells use the first line’s height. Querying the
+                // shared title’s baseline forces placement before PageStack
+                // has its coordinates in the transition lookahead pass.
+                Column(Modifier.width(timeWidth).clearAndSetSemantics {
+                    text = AnnotatedString(if (to == null) from else "$from–$to")
+                }) {
+                    Text(from, style = timelineClockStyle, color = if (member) colors.muted else colors.ink,
+                        fontWeight = if (member) FontWeight.Medium else null)
+                    if (to != null) Text(to, style = clockStyle.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    fontWeight = FontWeight.Normal, color = colors.muted)
+                }
+                Box(Modifier.width(24.dp).height(lineHeight), contentAlignment = Alignment.Center) {
+                    ActivityMark(draft, visible, member)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    content(badges)
+                }
+            }
+        }
+    }
+}
+
+/** Larger text often doubles the wrapping of the same sentence. */
+@Composable
+internal fun timelinePreviewLines(member: Boolean = false, normal: Int = 3): Int = when {
+    member -> Int.MAX_VALUE
+    LocalDensity.current.fontScale >= 1.35f -> normal * 2
+    else -> normal
+}
+
+@Composable
+internal fun TimelineHeadline(badges: @Composable () -> Unit, headline: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth()) {
+        Box(Modifier.weight(1f)) { headline() }
+        Box(Modifier.widthIn(max = 108.dp).heightIn(min = 24.dp), contentAlignment = Alignment.CenterEnd) {
+            badges()
+        }
+    }
 }
 
 @Composable
 internal fun ProjectedTimelineRow(
     item: TimelineItem, modifier: Modifier, visible: Boolean, dim: Boolean = false,
-    segment: LocalTimelineItem? = null, member: Boolean = false, onClick: () -> Unit,
+    segment: LocalTimelineItem? = null, member: Boolean = false, usesGroupHeading: Boolean = false,
+    note: @Composable () -> Unit = {}, onClick: () -> Unit,
 ) {
     val editable = segment?.takeIf { it.manageable && LocalSharedActions.current != null }
     var menu by remember(editable) { mutableStateOf(false) }
@@ -250,28 +359,33 @@ internal fun ProjectedTimelineRow(
     val subdued = dim || item.focus
     val (from, to) = if (member) uiFormat().readingTimes(item.start, item.lastActivity)
         else uiFormat().recentTime(item.start, item.lastActivity)
-    Column(
-        modifier.fillMaxWidth().heightIn(min = 56.dp).then(interaction)
-            .padding(top = 12.dp, bottom = 12.dp, end = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
+    TimelineReadingRow(from, to, item.draft, visible, modifier.then(interaction), item.sources, member = member) { badges ->
         if (menu && editable != null) SharedSegmentMenu(editable) { menu = false }
-        ActivityByline(from, to, item.sources, draft = item.draft, visible = visible)
         // A draft's sentence gives way to the written title and description with a cross-fade, in place.
         val quoted = item.quotedTitle
         DraftTextSwap(quoted ?: uiFormat().segmentTitle(item), item.description.takeIf { quoted == null }, item.draft, visible,
         ) { title, description, titleLayer, descriptionLayer ->
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(title, Modifier.fillMaxWidth().pageOrigin(item.id).then(titleLayer),
-                    style = if (member) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge,
-                    color = if (subdued) tacitColors.muted else tacitColors.ink,
-                    fontWeight = if (subdued) FontWeight.Normal else null,
-                    maxLines = if (quoted == null) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis)
-                if (!description.isNullOrBlank()) ReadingText(description, descriptionLayer,
+            // A shared heading stays in the accessible name of each independently actionable row.
+            val repeated = usesGroupHeading && title == item.title && !description.isNullOrBlank()
+            val label = if (repeated) Modifier.semantics { text = AnnotatedString(title) } else Modifier
+            Column(label, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TimelineHeadline(badges) {
+                    if (repeated) {
+                        ReadingText(description.orEmpty(), descriptionLayer, style = timelineSummaryStyle)
+                    } else {
+                        Text(title, Modifier.pageOrigin(item.id).then(titleLayer),
+                            style = if (member) MaterialTheme.typography.titleSmall else timelineTitleStyle,
+                            color = if (subdued) tacitColors.muted else tacitColors.ink,
+                            fontWeight = if (subdued) FontWeight.Normal else null,
+                            maxLines = if (quoted == null) Int.MAX_VALUE else timelinePreviewLines(member, 4), overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (!repeated && !description.isNullOrBlank()) ReadingText(description, descriptionLayer, style = timelineSummaryStyle,
                     color = if (subdued) tacitColors.muted else tacitColors.readingBody,
-                    maxLines = if (member) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+                    maxLines = timelinePreviewLines(member), overflow = TextOverflow.Ellipsis)
             }
         }
+        note()
     }
 }
 
@@ -294,52 +408,63 @@ internal fun TimelineActivityRow(
     }
     val (from, to) = if (line.continued) format.clock(group.lastActivity.toEpochMilli()) to null
         else format.recentTime(group.start, group.lastActivity)
-    Column(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .clickable(role = Role.Button, onClick = toggle).disclosureState(line.open)
-            .padding(vertical = 12.dp).padding(end = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        ActivityByline(from, to, shared?.sources ?: listOf(Sources.AUDIO), private = local?.private == true,
-            draft = shared?.draft ?: (summary == null), visible = visible) {
+    // The count identifies a group. Its members carry the individual source icons.
+    val sources = shared?.sources?.distinct() ?: listOf(Sources.AUDIO)
+    val sourceNames = sources.joinToString(", ") { format.sourceName(it) }
+    val grouped = sources.size > 1
+    val label = if (grouped) Modifier.semantics { text = AnnotatedString(sourceNames) } else Modifier
+    TimelineReadingRow(from, to, shared?.draft ?: (summary == null), visible,
+        Modifier.clickable(role = Role.Button, onClick = toggle).disclosureState(line.open).then(label),
+        if (grouped) emptyList() else sources, private = local?.private == true,
+        trailing = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Caption(if (line.continued) strings.text(R.string.timeline_continued)
                     else strings.text(R.string.timeline_parts, countLabel(group.members.size)), color = tacitColors.accent)
                 ExpandChevron(line.open, tacitColors.accent, count = group.members.size)
             }
+        },
+    ) { badges ->
+        TimelineHeadline(badges) {
+            Text(title, if (line.open) Modifier.pageOrigin(line.key) else Modifier,
+                style = if (line.continued) readingTextStyle else timelineTitleStyle,
+                color = if (line.continued) tacitColors.muted else tacitColors.ink,
+                maxLines = if (shared?.quotedTitle == null) Int.MAX_VALUE else timelinePreviewLines(normal = 4), overflow = TextOverflow.Ellipsis)
         }
-        Text(title, style = if (line.continued) readingTextStyle else MaterialTheme.typography.titleLarge,
-            color = if (line.continued) tacitColors.muted else tacitColors.ink)
         if (!line.continued && !line.open && shared != null && shared.quotedTitle == null && shared.description.isNotBlank()) {
-            ReadingText(shared.description, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            ReadingText(shared.description, style = timelineSummaryStyle, maxLines = timelinePreviewLines(), overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
-internal fun TimelineFoldedRow(count: Int, open: Boolean, modifier: Modifier, onToggle: () -> Unit) {
+internal fun TimelineFoldedRow(line: TimelineLine.Fold, modifier: Modifier, onToggle: () -> Unit) {
     val strings = uiStrings()
-    val number = countLabel(count)
+    val number = countLabel(line.entries.size)
     val sentence = strings.text(R.string.minor_items_count, number)
-    val state = strings.text(if (open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
-    val action = strings.text(if (open) R.string.minor_items_collapse else R.string.minor_items_expand, number)
-    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
-        .padding(top = 12.dp, bottom = 12.dp, end = 12.dp)
-        .clearAndSetSemantics {
-            contentDescription = sentence
-            stateDescription = state
-            role = Role.Button
-            onClick(action) { onToggle(); true }
-        }, verticalAlignment = Alignment.CenterVertically) {
-        Text(sentence, Modifier.weight(1f), color = tacitColors.muted, style = readingTextStyle)
-        ExpandChevron(open, tacitColors.muted, Modifier.padding(start = 12.dp).size(16.dp), count)
+    val state = strings.text(if (line.open) R.string.minor_items_expanded else R.string.minor_items_collapsed)
+    val action = strings.text(if (line.open) R.string.minor_items_collapse else R.string.minor_items_expand, number)
+    val latest = line.entries.first().segment.item
+    val from = uiFormat().clock(latest.lastActivity.toEpochMilli())
+    TimelineReadingRow(from, null, latest.draft, false,
+        modifier.clickable(role = Role.Button, onClickLabel = action, onClick = onToggle)
+            .clearAndSetSemantics {
+                contentDescription = "$from, $sentence"
+                stateDescription = state
+                role = Role.Button
+                onClick(action) { onToggle(); true }
+            },
+        trailing = { ExpandChevron(line.open, tacitColors.muted, Modifier.size(16.dp), line.entries.size) },
+    ) { badges ->
+        TimelineHeadline(badges) {
+            Text(sentence, color = tacitColors.muted, style = readingTextStyle)
+        }
     }
 }
 
 @Composable
 internal fun TimelineDetails(
     app: TacitApp, entry: PhoneTimelineEntry.Shared, invalidation: Long, onBack: () -> Unit,
-    onOpenLocal: (List<HistoryRecord>) -> Unit,
+    groupHeadingKey: String?, onOpenLocal: (List<HistoryRecord>) -> Unit,
 ) {
     val format = uiFormat()
     val strings = uiStrings()
@@ -426,14 +551,14 @@ internal fun TimelineDetails(
         (local.isNotEmpty() || !repeatsOriginals(item, blocks) && !(item.draft && loading))
     Column(Modifier.fillMaxSize()) {
         PageBar("", onBack) { SharedActionsButton(segment = entry.segment) }
-        LazyColumn(contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp)) {
+        LazyColumn(Modifier.timelineDetailBody(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp)) {
             // Blocks from different sources sit well apart; lines inside one block stay close.
             val gap = Modifier.padding(top = 32.dp)
             item(key = "head") {
                 // The timeline names the sources a segment quotes. The originals can hold more.
                 val sources = blocks.map { it.first.source }.toSet()
                 val mixed = local.isNotEmpty() || headed == null && sources.isNotEmpty() && sources != item.sources.toSet()
-                TimelineDetailHeading(item, headed, described, mixed)
+                TimelineDetailHeading(item, headed, described, mixed, groupHeadingKey)
             }
             local.forEach { row ->
                 item(key = row.key) {
@@ -510,6 +635,7 @@ internal fun TimelineDetails(
 @Composable
 internal fun TimelineDetailHeading(
     item: TimelineItem, headed: OriginalBlock? = null, described: Boolean = true, mixed: Boolean = false,
+    groupHeadingKey: String? = null,
 ) {
     val format = uiFormat()
     val strings = uiStrings()
@@ -520,7 +646,7 @@ internal fun TimelineDetailHeading(
     val source = headed?.first?.source ?: item.sources.distinct().singleOrNull().takeUnless { mixed }
     val recording = source != null && isConversation(source)
     Column {
-        DetailHeading(format.segmentTitle(item), Modifier.pageOrigin(item.id)) {
+        DetailHeading(format.segmentTitle(item), Modifier.pageOrigin(groupHeadingKey ?: item.id)) {
             if (source == null) Caption(time) else {
                 // "Conversation" as a title already says what the source name would.
                 val name = format.sourceName(source).takeUnless { recording && item.untitled }

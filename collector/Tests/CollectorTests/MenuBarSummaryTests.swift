@@ -1,6 +1,37 @@
+import AppKit
+import CollectorCore
 import Foundation
 import Testing
 @testable import Collector
+
+@Test @MainActor func menuBarKeepsStaticImagesAndHonorsCaptureOverrides() throws {
+  let icon = MenuBarIcon()
+  defer { icon.stop() }
+  let button = NSStatusBarButton(frame: NSRect(x: 0, y: 0, width: 22, height: 22))
+  icon.show(on: button, capture: .recording, summarizing: false)
+  let idle = try #require(button.image)
+  icon.show(on: button, capture: .recording, summarizing: false)
+  #expect(button.image === idle)
+  #expect(button.accessibilityLabel() == "Tacit")
+  icon.show(on: button, capture: .recording, summarizing: true, reduced: true)
+  let summary = try #require(button.image)
+  #expect(summary !== idle)
+  #expect(button.accessibilityLabel() == "Tacit" + L10n.comma + L10n.summarizing)
+  icon.show(on: button, capture: .recording, summarizing: true, reduced: true)
+  #expect(button.image === summary)
+  icon.show(on: button, capture: .paused, summarizing: true)
+  let paused = try #require(button.image)
+  #expect(paused !== idle && paused !== summary)
+  #expect(button.accessibilityLabel() == "Tacit")
+  icon.show(on: button, capture: .paused, summarizing: false)
+  #expect(button.image === paused)
+  icon.show(on: button, capture: .warning, summarizing: true)
+  let warning = try #require(button.image)
+  #expect(warning !== paused && warning !== summary)
+  #expect(button.accessibilityLabel() == "Tacit")
+  icon.show(on: button, capture: .recording, summarizing: false)
+  #expect(button.image === idle)
+}
 
 /// Exercise the actual Bun and Swift endpoints. A worker can also exit without sending “done”.
 @Test(arguments: [false, true])

@@ -41,6 +41,24 @@
 - **Windows OCR。** 沿用系统识字定位文字行，再用 PP-OCRv6 small 重读含英文字母的行。项目已有 528 行对照，英文错误率约从 5.9% 降到 0.7%，混排从 7.1% 降到 1.6%。这是已有的 Windows 实测，本轮在 Mac 上复核了选型记录。Android 按现有产品规则只采集必要内容，不增加屏幕 OCR。 [项目规则](../../AGENTS.md)
 - **语音前后处理。** Silero VAD 负责切出有说话声的段，3D-Speaker 负责比对声音身份，Android 还用 CED-tiny 过滤音乐。本轮给识别器相同的预切音频，单独选转写模型。这些结果不提供改切段、声纹阈值或音乐分类模型的依据。
 
+## 单独检查轻声短答
+
+在 Apple Silicon Mac 的仓库根目录运行。前两步会准备依赖和测试模型，识别在本机进行。脚本用合成的「好」和人造背景声，不读取录音库。
+
+```sh
+sh scripts/fetch-audio-lib.sh
+bash ios/prepare.sh
+swift build --package-path collector -c release --product ra-audio-worker
+lib="$PWD/collector/vendor/sherpa-onnx-v2.0.1-osx-arm64-shared-no-tts-lib/lib"
+DYLD_LIBRARY_PATH="$lib" TACIT_SHERPA_DIR="$lib" \
+  python3 -B experiments/03-asr-eval/scripts/check_quiet_replies.py \
+  collector/.build/release/ra-audio-worker ios/.build/Speech ios/.build/test-reply.wav
+```
+
+脚本调用手表录音的桌面处理程序。四档峰值从 −42 到 −66 dBFS，覆盖句首、前后静音和跨过 20 秒分段点的短答。跨界时分别在说完的瞬间和两秒后停止，检查能否一次回听整个字。另用静音、白噪声、三个频率的单音，以及卡在单值或两个采样值间反复跳动的输入检查误报。每段各跑一次没有本人声纹的自动处理和一次手动转写。
+
+通过时 `requests` 为 84，`missed`、`unexpected` 为空，退出码为 0。跨界短答必须完整落在同一条可回听的时间范围内。卡音前后夹着一句轻声的「好」时，必须识别出这个字并保留完整的回听范围。未授权的自动处理不能产出文字。比较运行结果时也要核对测试音频和模型版本。这里测的是固定样本上的回归，不能用来估算真实场景的准确率或手表续航。
+
 ## 复现
 
 在本目录运行。原始音频、参考稿、识别出的文本和权重在本机的 `data/`、`out/` 中，Git 忽略这两个目录。对外报告只含样本 ID 和统计。环境为 Apple Silicon、macOS 26 或以上及对应 SDK，另需 Git、CMake、Python 3.10+、ffmpeg。系统语音模块使用本机已有的语言资源。

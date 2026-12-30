@@ -861,10 +861,18 @@ extension HubAPI {
   func cancelDeviceInvitation() async throws {
     try await send("DELETE", "/v1/settings/devices/pairing", device: .init("devices.pairing.cancel"))
   }
-  func removeDevice(_ id: String) async throws {
+  func removeDevice(_ id: String, on watchBinding: HubBinding.Route? = nil) async throws {
+    if id.hasPrefix("watch-") {
+      guard let watchBinding, watchPairingBinding == watchBinding else { throw HubError.needsLocalHub }
+      return try await send("DELETE", "/v1/settings/devices/\(id)", expectedBinding: watchBinding)
+    }
     try await send("DELETE", "/v1/settings/devices/\(id)", device: .init("devices.remove", ["id": .string(id)]))
   }
   func renameDevice(_ id: String, name: String, on binding: HubBinding.Route) async throws {
+    if id.hasPrefix("watch-") {
+      guard watchPairingBinding == binding else { throw HubError.needsLocalHub }
+      return try await send("PUT", "/v1/settings/devices/\(id)/name", ["name": name], expectedBinding: binding)
+    }
     try await send("PUT", "/v1/settings/devices/\(id)/name", ["name": name],
                    device: .init("devices.rename", ["id": .string(id)]), expectedBinding: binding)
   }

@@ -13,6 +13,7 @@ struct HistoryPage<Header: View>: View {
   @FocusState private var listFocused: Bool
   @State private var picked: String?
   @State private var scrollTarget: String?
+  @State private var isScrolling = false
   @State private var measuringRow: String?
   /// 要滚到的那句聊天。每句话读到正文才出现，出现后再滚过去。
   @State private var awaitedMessage: String?
@@ -98,6 +99,7 @@ struct HistoryPage<Header: View>: View {
       ScrollView {
         dayList.rememberReadingPosition(reading.position, ready: loadedKey == loadKey || dayError != nil,
           onUserScrollChanged: { scrolling in
+            isScrolling = scrolling
             if scrolling { cancelReveal() }
           }, onSettled: {
             // 列表换日、折叠行展开和右栏出现都会重排。等这次布局把目标行交给滚动视图再定位。
@@ -272,7 +274,7 @@ struct HistoryPage<Header: View>: View {
   private var strataHeader: some View {
     VStack(alignment: .leading, spacing: 8) {
       DayStrata(records: derivation.deviceRecords, chapters: DayStrata.chapters(from: diary, on: day), day: day, selected: selectedRecord,
-                brush: $reading.brush, lane: $reading.lane,
+                brush: $reading.brush, lane: $reading.lane, isScrolling: $isScrolling,
                 conversationTitles: derivation.conversationTitles) { r in reveal(r.id) }
       if reading.hasFilter {
         HStack(spacing: 8) {
@@ -584,7 +586,13 @@ struct HourMark: View {
 
 struct RecordRow: View {
   @Environment(\.readingScale) private var readingScale
-  static func timeWidth(_ scale: CGFloat) -> CGFloat { TextSize.scaled(AppLanguage.current == .zh ? 86 : 128, scale) }
+  static func timeWidth(_ scale: CGFloat, lang: AppLanguage = .current,
+                        region: String? = Locale.current.region?.identifier) -> CGFloat {
+    // An English 24-hour clock has the same footprint as the Chinese one.
+    let cycle = lang == .zh ? .zeroToTwentyThree : lang.locale(region: region).hourCycle
+    let dayPeriod = cycle == .oneToTwelve || cycle == .zeroToEleven
+    return TextSize.scaled(dayPeriod ? 128 : 86, scale)
+  }
   let record: HistoryRecord
   let run: RecordRun?
   let selected: Bool
@@ -727,12 +735,15 @@ struct RecordRow: View {
     // 一场对话按整场的起止，和右侧详情一致（有几段可能落在别的活动段里）。
     if let c = run?.conversation {
       let a = Date(timeIntervalSince1970: c.startMs / 1000), b = Date(timeIntervalSince1970: c.endMs / 1000)
-      return ViewerFormat.clock(a) == ViewerFormat.clock(b) ? ViewerFormat.clock(a) : ViewerFormat.clock(a) + "–" + ViewerFormat.clock(b)
+      let first = ViewerFormat.clock(a), last = ViewerFormat.clock(b)
+      return first == last ? first : first + "–" + last
     }
     let start = run?.start ?? record.start
     let end = run?.end ?? record.end
-    if let end, ViewerFormat.clock(end) != ViewerFormat.clock(start), !nested || record.isSpan {
-      return ViewerFormat.clock(start) + "–" + ViewerFormat.clock(end)
+    if let end, !nested || record.isSpan {
+      let first = ViewerFormat.clock(start), last = ViewerFormat.clock(end)
+      if first != last { return first + "–" + last }
+      if start == record.start { return first }
     }
     return ViewerFormat.clock(record.start)
   }

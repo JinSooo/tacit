@@ -3,18 +3,24 @@ package top.jinso.tacit.ui
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.*
 import org.junit.Rule
@@ -23,8 +29,10 @@ import top.jinso.tacit.R
 import top.jinso.tacit.data.Appearance
 import top.jinso.tacit.data.DisplayMode
 import top.jinso.tacit.data.ThemeAccent
+import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.sync.TimelineDayRange
 import top.jinso.tacit.sync.TimelineItem
+import top.jinso.tacit.ui.components.PhIcons
 import top.jinso.tacit.ui.components.SettingsRow
 import java.time.LocalDate
 import java.time.ZoneId
@@ -53,6 +61,28 @@ class ReadingLayoutTest {
         val results = mutableListOf<TextLayoutResult>()
         performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
         return results.single()
+    }
+
+    @Test fun firstDayMakesRoomForTheTitleWhenOnlyTheWindowGetsShorter() {
+        val height = mutableStateOf(700.dp)
+        val title = "还没有记录"
+        compose.setContent {
+            val window = LocalWindowInfo.current
+            val density = Density(LocalDensity.current.density, 1f)
+            val size = IntSize(window.containerSize.width, with(density) { height.value.roundToPx() })
+            val resized = object : WindowInfo by window {
+                override val containerSize = size
+            }
+            CompositionLocalProvider(LocalDensity provides density, LocalWindowInfo provides resized) {
+                TacitTheme(Appearance(DisplayMode.DARK, ThemeAccent.ULTRAMARINE)) { FirstDayIntro(title) }
+            }
+        }
+        fun titleTop() = compose.onNodeWithText(title).assertIsDisplayed().getUnclippedBoundsInRoot().top
+        val full = titleTop()
+        compose.runOnIdle { height.value = 360.dp }
+        assertTrue(titleTop() < full)
+        compose.runOnIdle { height.value = 700.dp }
+        assertEquals(full, titleTop())
     }
 
     @Test fun shortParagraphsWrapAtAPauseWithoutMovingTheSearchHit() {
@@ -152,6 +182,25 @@ class ReadingLayoutTest {
         }
     }
 
+    @Test fun theFirstDayUsesTheSpaceBesideSearchWhenThereAreNoOtherDates() {
+        val today = LocalDate.of(2026, 5, 13)
+        lateinit var search: String
+        lateinit var previous: String
+        lateinit var next: String
+        narrow {
+            search = uiStrings().text(R.string.search)
+            previous = uiStrings().text(R.string.previous_day)
+            next = uiStrings().text(R.string.next_day)
+            TimelineDateBar(today, today, emptyList(), null, {}, {}, {}, {}, null, null) {}
+        }
+        compose.onNodeWithContentDescription(previous).assertDoesNotExist()
+        compose.onNodeWithContentDescription(next).assertDoesNotExist()
+        val note = compose.onNode(hasContentDescription("Today, Wednesday") or hasContentDescription("今天，星期三"))
+            .getUnclippedBoundsInRoot()
+        val tool = compose.onNodeWithContentDescription(search).getUnclippedBoundsInRoot()
+        assertTrue(note.right <= tool.left && note.top < tool.bottom && note.bottom > tool.top)
+    }
+
     @Test fun aTimeRangeWrapsBetweenClocksAndTheDraftDotStaysWithTheStart() {
         val start = "11:05 AM"
         val end = "11:09 AM"
@@ -183,6 +232,139 @@ class ReadingLayoutTest {
             val start = text.indexOf(part)
             assertEquals(part, range.getLineForOffset(start), range.getLineForOffset(start + part.lastIndex))
         }
+    }
+
+    @Test fun aDetailRangeWrapsBeforeTheClockInsteadOfLeavingPmBehind() {
+        val time = "Dec 18, 6:31 PM–6:42 PM"
+        narrow { RecordByline("mac.audio", "Conversation", time, "11 min") }
+        val result = compose.onNodeWithText(time, useUnmergedTree = true).layout()
+        assertFalse(result.hasVisualOverflow)
+        assertEquals(time, result.layoutInput.text.text)
+        assertEquals(2, result.lineCount)
+        assertEquals(1, result.getLineForOffset(time.indexOf("6:31")))
+        assertEquals(1, result.getLineForOffset(time.lastIndex))
+    }
+
+    @Test fun theRecordingToolbarKeepsFourSeparateTouchTargetsAtLargeType() {
+        var clicks = 0
+        lateinit var back: String
+        lateinit var refine: String
+        narrow {
+            back = uiStrings().text(R.string.back)
+            refine = uiStrings().text(R.string.asr_refine)
+            RecordingPageBar({}, { clicks++ }, true) {
+                IconButton({}) { Icon(PhIcons.Copy, "copy") }
+                IconButton({}) { Icon(PhIcons.Share, "share") }
+            }
+        }
+        val buttons = listOf(back, refine, "copy", "share").map {
+            compose.onNodeWithContentDescription(it).assertIsDisplayed()
+                .assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+        }
+        for ((left, right) in buttons.zipWithNext()) {
+            assertTrue(left.fetchSemanticsNode().touchBoundsInRoot.right <= right.fetchSemanticsNode().touchBoundsInRoot.left)
+        }
+        buttons[1].performClick()
+        compose.runOnIdle { assertEquals(1, clicks) }
+    }
+
+    @Test fun aTimelineTitleCanMoveToTheDetailPageFromTheFirstLayout() {
+        // The real page transition measures the shared title in a lookahead pass.
+        // Reading its baseline before the first placement used to crash this layout.
+        val item = TimelineItem("pier", start, "港口图", "桥在南边。",
+            listOf("mac.browser"), setOf("mac"), emptySet())
+        val selected = mutableStateOf(false)
+        compose.setContent {
+            ProvideUiLocalization(zone) {
+                TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.ULTRAMARINE)) {
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f),
+                        LocalReduceMotion provides false) {
+                        Column(Modifier.safeDrawingPadding().width(352.dp)) {
+                            PageStack(if (selected.value) Page(PageKind.TIMELINE, item.id) else Page(PageKind.HOME)) { page ->
+                                if (page.kind == PageKind.HOME) {
+                                    ProjectedTimelineRow(item, Modifier, visible = true) { selected.value = true }
+                                } else {
+                                    Column(Modifier.timelineDetailBody()) { TimelineDetailHeading(item) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNode(hasClickAction() and hasText(item.title)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(item.title).assertIsDisplayed()
+        compose.runOnIdle {
+            assertTrue(selected.value)
+            selected.value = false
+        }
+        compose.waitForIdle()
+        compose.onNode(hasClickAction() and hasText(item.title) and hasText(item.description)).assertIsDisplayed()
+    }
+
+    @Test fun aSharedHeadingAndItsMembersKeepOneTimeMarginAndSeparateActions() {
+        val first = TimelineItem("sketch", start, "标出旧码头", "先画出防波堤。",
+            listOf("mac.browser", "codex.session"), setOf("mac"), emptySet(), readingGroup = "map")
+        val second = first.copy(id = "map", start = start.plusSeconds(60), title = "港口图", description = "桥在南边。")
+        val entries = listOf(first, second).map {
+            PhoneTimelineEntry.Shared(LocalTimelineItem(day, it), emptyList(), emptySet())
+        }
+        val groups = readingGroups(entries, day, zone)
+        val line = timelineLines(groups, emptySet(), day, zone).single() as TimelineLine.Activity
+        var action = ""
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
+                ProvideUiLocalization(zone) {
+                    TacitTheme(Appearance(DisplayMode.LIGHT, ThemeAccent.ULTRAMARINE)) {
+                        Column(Modifier.safeDrawingPadding().width(352.dp)) {
+                            TimelineActivityRow(line, recorded = null) { action = "expand" }
+                            ProjectedTimelineRow(first, Modifier, visible = false, member = true) { action = "open" }
+                        }
+                    }
+                }
+            }
+        }
+        val heading = compose.onNode(hasText(second.title) and hasClickAction())
+        val member = compose.onNode(hasText(first.title) and hasClickAction())
+        fun left(title: String) = compose.onNodeWithText(title, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.left
+        assertEquals(left(second.title), left(first.title), 1f)
+        assertEquals(left(first.title), left(first.description), 1f)
+        assertTrue(left(first.title) > member.fetchSemanticsNode().boundsInRoot.left)
+        heading.assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertEquals("expand", action) }
+        member.assertHeightIsAtLeast(48.dp).performClick()
+        compose.runOnIdle { assertEquals("open", action) }
+    }
+
+    @Test fun expandedMembersKeepTheGroupNameForSpeechAndKeepAnyUniqueVisibleText() {
+        val title = "展厅导览图"
+        val body = "电梯在一层。"
+        val first = TimelineItem("first", start, title, body, listOf("mac.browser"), setOf("mac"),
+            emptySet(), readingGroup = "guide")
+        val entries = listOf(first, first.copy(id = "next", start = start.plusSeconds(60), title = "展厅导览图修订"),
+            first.copy(id = "last", start = start.plusSeconds(120), description = "")).map {
+            PhoneTimelineEntry.Shared(LocalTimelineItem(day, it), emptyList(), emptySet())
+        }
+        val groups = readingGroups(entries, day, zone)
+        val key = timelineLines(groups, emptySet(), day, zone).single().key
+        val members = timelineLines(groups, setOf(key), day, zone).filterIsInstance<TimelineLine.Row>()
+        var opened: String? = null
+        narrow {
+            for (row in members) {
+                val item = (row.entry as PhoneTimelineEntry.Shared).segment.item
+                ProjectedTimelineRow(item, Modifier, visible = false, member = row.member, usesGroupHeading = row.groupHeadingKey != null) {
+                    opened = item.id
+                }
+            }
+        }
+        val rendered = SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult)
+        // Only the member without a description needs the repeated title on screen.
+        compose.onAllNodes(hasText(title) and rendered, useUnmergedTree = true).assertCountEquals(1)
+        compose.onNode(hasText("展厅导览图修订") and rendered, useUnmergedTree = true).assertExists()
+        compose.onNode(hasText(title) and hasText(body) and hasClickAction()).performClick()
+        compose.runOnIdle { assertEquals("first", opened) }
     }
 
     @Test fun theDraftAndSourcesLeaveTheEntireLineForALongTitle() {

@@ -169,6 +169,8 @@ export interface DayView {
 // GET /v1/records/:id (hub/src/server.ts, StoredRecord in hub/src/db.ts).
 export interface RecordSummary {
   id: string;
+  /** Offline projections keep the original ID while replacing the body with the latest version. */
+  version_id?: string;
   sync_copy?: boolean;
   kind?: "span" | "event";
   source: string;

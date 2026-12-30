@@ -56,6 +56,7 @@ data class UntranscribedInfo(
     val state: State,
     /** Oldest first. Stays on this phone: no record, no upload, nothing an AI tool or the search can read. */
     val ownWords: List<OwnWords> = emptyList(),
+    val hasQuietReplies: Boolean = false,
 ) {
     // A failed part needs an action even if a different part is running.
     enum class State { PREVIEW_ONLY, WAITING, NO_WORDS, QUEUED, RETRYING, TRANSCRIBING, FAILED }
@@ -85,6 +86,9 @@ data class AudioConversation(
 
 /** Pure policy, independently testable without microphone/native libraries. */
 internal object AudioPolicy {
+    // At 16 kHz CED needs 16 feature frames. Shorter inputs can throw inside the native runtime.
+    fun canTag(samples: Int): Boolean = samples >= 2_480
+
     /** Output types that keep media out of the microphone; anything else counts as the phone's own speaker. */
     private val privateOutputs = setOf(
         android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,

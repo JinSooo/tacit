@@ -1,6 +1,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act } from "react";
 import sessionHealth from "../../../schema/fixtures/session-scan-health.json";
+import sessionSource from "../../../schema/fixtures/session-source.json";
 import initialAppearances from "../../../schema/fixtures/initial-appearance.json";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { enabledSourceCount } from "../captureSources";
@@ -17,6 +18,8 @@ let currentExtensionSnapshot: (() => StatusSnapshot) | undefined;
 let extensionRun: ((id: string) => StatusSnapshot) | undefined;
 let exclusions: import("./SourceTypes").ScreenExclusions;
 let sessions: import("./SourceTypes").SessionState;
+let sessionToolsUnavailable = false;
+let importSession: (source: string) => Promise<import("./SourceTypes").SessionImportReceipt>;
 let health: import("./SourceTypes").SourceHealth | undefined;
 let microphones: MicrophoneChoices;
 const calls = { sources: [] as [string, boolean][], microphones: [] as string[], language: 0 };
@@ -43,7 +46,11 @@ mock.module("../api", () => ({
     audioRetention: async () => 7,
     purgeAudio: async () => {},
     status: async () => currentExtensionSnapshot?.() ?? snapshot(),
-    sessionTools: async () => sessions,
+    sessionTools: async () => {
+      if (sessionToolsUnavailable) throw new Error("tool settings unavailable");
+      return sessions;
+    },
+    importRecentSession: (source: string) => importSession(source),
     setSessionTool: async (source: string, enabled: boolean) => {
       sessions = { ...sessions, tools: sessions.tools.map(tool => tool.source === source ? { ...tool, enabled } : tool) };
       return sessions;
@@ -86,6 +93,7 @@ const goBack = (container: HTMLElement) => click(byText(container, "button", "To
 beforeAll(installDom);
 afterAll(removeDom);
 beforeEach(() => {
+  sessionToolsUnavailable = false;
   calls.sources = []; calls.language = 0; overrides = {};
   calls.microphones = [];
   microphones = { setting: "builtin", listed: true, devices: [] };
@@ -95,6 +103,7 @@ beforeEach(() => {
     { source: "trae.session", enabled: true, scan: "no_transcript" },
   ] };
   health = undefined;
+  importSession = async () => { throw "source_failed"; };
 });
 
 test("recording settings use the reader's colored source marks and the desktop WeChat identity", async () => {
@@ -135,12 +144,13 @@ test("saved screenshots are managed beside screen recording, outside data manage
   }
 });
 
-test("Sources are grouped by how they are added, and what only frames the day shares one page", async () => {
+test("Sources group conversations, computer activity and added products without exposing installation", async () => {
   const view = await open("sources", snapshot());
   const titles = () => [...frontPage(view.container).querySelectorAll("section.section")].map(section =>
     [section.getAttribute("aria-label"), ...[...section.querySelectorAll(".row .row-text")].map(item => item.firstChild?.textContent)]);
   expect(titles()).toEqual([
-    ["Standard sources", "Recording", "AI sessions", "Screen and web"],
+    ["Conversations", "Recording", "AI sessions"],
+    ["Computer activity", "Screen and web"],
     ["Source plugins", "WeChat conversations"],
     [null, "Import and summarize history"],
   ]);
@@ -310,7 +320,9 @@ test("WeChat is added and enabled on demand and stays in the list after turning 
   let view = await open("sources", current());
   try {
     expect(toggle(view.container, title)).toBeNull();
-    expect(row(view.container, title).textContent).toContain("Records the open chat in WeChat.");
+    expect(row(view.container, title).textContent).toContain("open chat in WeChat’s main window");
+    expect(row(view.container, title).textContent).toContain("unopened chats and drafts");
+    expect(row(view.container, title).textContent).toContain("masked before text recognition");
     await click(byText(frontPage(view.container), "button", "Add and enable"));
     await settle();
     expect(calls.sources).toEqual([["wechat", true]]);
@@ -345,6 +357,18 @@ test("an enabled WeChat source is shown directly in the Chinese list", async () 
   await view.unmount();
 });
 
+test("opening saved WeChat conversations keeps the source off", async () => {
+  overrides = { wechat: false, wechatAdded: true };
+  const searches: string[] = [];
+  const view = await render(<SettingsStage panel="sources" page={{ page: "source", id: "wechat" }}
+    snapshot={snapshot()} searchSource={source => searches.push(source)} />);
+  try {
+    await click(link(view.container, "Find WeChat conversations from Windows"));
+    expect(searches).toEqual(["windows.wechat"]);
+    expect(calls.sources).toEqual([]);
+  } finally { await view.unmount(); }
+});
+
 test("an updated plugin asks for new path access, explains that it turns off, and resumes only when enabled", async () => {
   const plugin: InstalledPlugin = {
     manifest: {
@@ -375,8 +399,13 @@ test("an updated plugin asks for new path access, explains that it turns off, an
     } else if (request.action === "enable") enabled = request.enabled;
     return { plugin: { ...plugin, ...code } };
   };
-  const view = await open("sources", current(), { page: "source", id: plugin.manifest.id });
+  const searches: string[] = [];
+  const view = await render(<SettingsStage panel="sources" page={{ page: "source", id: plugin.manifest.id }}
+    snapshot={current()} searchSource={source => searches.push(source)} />);
   try {
+    await click(link(view.container, "Find saved records"));
+    expect(searches).toEqual(["plugin.ext_paper_kite"]);
+    expect(enabled).toBe(false);
     expect(view.container.textContent).toContain("Plugin purpose");
     expect(view.container.textContent).toContain("Plugins can only read approved content");
     // Windows asks no permission for the files a plugin reads, so there is no privacy settings button to open.
@@ -451,7 +480,7 @@ test.each(["zh", "en"] as const)("session notices distinguish verified read fail
     const view = await open("sources", device, { page: "source", id: "agent-sessions" }, lang);
     try {
       const codex = row(view.container, "Codex");
-      expect(codex.textContent).toContain(lang === "zh" ? "最近记录" : "Last recorded");
+      expect(codex.textContent).toContain(lang === "zh" ? "最近入库" : "Last saved");
       expect(codex.querySelector(".session-note.attention")?.textContent).toBe(sample[lang]);
     } finally { await view.unmount(); }
   }
@@ -464,7 +493,7 @@ test("session tool switches keep their order and reports distinguish last record
   const order = () => [...frontPage(view.container).querySelectorAll(".service-icon")].map(el => el.getAttribute("data-service"));
   const before = order();
   expect(before.slice(0, 3)).toEqual(["claude-code", "codex", "antigravity"]);
-  expect(row(view.container, "Codex").textContent).toContain("Last recorded");
+  expect(row(view.container, "Codex").textContent).toContain("Last saved");
   expect(row(view.container, "Codex").textContent).toContain("during 26 min of use");
   expect(row(view.container, "TRAE").textContent).toContain("No readable local transcript");
   await click(toggle(view.container, "Codex"));
@@ -473,6 +502,172 @@ test("session tool switches keep their order and reports distinguish last record
   expect(row(view.container, "Codex").textContent).not.toContain("during 26 min of use");
   expect(order()).toEqual(before);
   await view.unmount();
+});
+
+test("Return only opens an unambiguous tool, never starts recording or confirms a composition", async () => {
+  const view = await open("sources", snapshot(), undefined, "zh");
+  try {
+    const page = () => frontPage(view.container);
+    const finder = page().querySelector<HTMLInputElement>('input[aria-label="查找来源或工具"]')!;
+    const type = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(finder, text);
+      finder.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const enter = (composing = false) => act(async () => {
+      const event = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+      Object.defineProperty(event, "isComposing", { value: composing });
+      finder.dispatchEvent(event);
+    });
+    await type("微信");
+    await enter();
+    expect(page().textContent).toContain("添加并开启");
+    expect(calls.sources).toEqual([]);
+    await type("腾讯");
+    await enter();
+    expect(page().contains(finder)).toBe(true);
+    await type("Chrome");
+    await enter();
+    expect(page().textContent).toContain("截图识字");
+    await goBack(view.container);
+    await type("Codex");
+    await enter(true);
+    expect(page().contains(finder)).toBe(true);
+    await enter();
+    expect(page().textContent).toContain("补录最近 7 天");
+    expect(calls.sources).toEqual([]);
+  } finally { await view.unmount(); }
+});
+
+test("an unavailable switch has a safe retry and never prevents opening saved conversations", async () => {
+  sessionToolsUnavailable = true;
+  const searches: string[] = [];
+  const view = await render(<SettingsStage panel="sources" page={{ page: "source", id: "codex.session" }}
+    snapshot={snapshot()} searchSource={source => searches.push(source)} />);
+  try {
+    const page = () => frontPage(view.container);
+    expect(page().textContent).toContain("Tool settings are unavailable");
+    expect(page().querySelector("[role=switch]")).toBeNull();
+    expect(page().textContent).not.toContain("Import the last 7 days");
+    await click(link(view.container, "Find saved conversations"));
+    expect(searches).toEqual(["codex.session"]);
+    sessionToolsUnavailable = false;
+    await click(byText(page(), "button", "Retry"));
+    expect(toggle(view.container, "Codex")?.getAttribute("aria-checked")).toBe("true");
+    expect(page().textContent).toContain("Import the last 7 days");
+    expect(calls.sources).toEqual([]);
+  } finally { await view.unmount(); }
+});
+
+test("find a product by name, retry just that tool, and search its history even when off", async () => {
+  const { source } = sessionSource;
+  const ran: string[] = [], searches: string[] = [];
+  const pending = deferred<import("./SourceTypes").SessionImportReceipt>();
+  importSession = async key => {
+    ran.push(key);
+    if (ran.length === 1) throw "background_unavailable";
+    return pending.promise;
+  };
+  sessions.tools.push({ source, enabled: true, scan: "unavailable" });
+  health = { issues: [], session_last_received: { [source]: sessionSource.record.t_end } };
+  const view = await render(<SettingsStage panel="sources" snapshot={{ ...snapshot(), sourceDevice: "win-example" }}
+    searchSource={id => searches.push(id)} lang="zh" />);
+  const page = () => frontPage(view.container);
+  try {
+    const finder = page().querySelector<HTMLInputElement>('input[aria-label="查找来源或工具"]')!;
+    const type = (text: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(finder, text);
+      finder.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await type("不支持的产品");
+    expect(page().textContent).toContain("没有匹配的来源");
+    await type("腾讯 办公");
+    expect(page().querySelectorAll(".service-icon")).toHaveLength(1);
+    await click(link(view.container, "WorkBuddy"));
+    expect(page().textContent).toContain("任务主对话");
+    expect(page().textContent).toContain("暂时无法读取");
+    expect(page().textContent).toContain("本机最近入库");
+    expect(page().textContent).toContain("搜索结果按会话时间排列");
+    expect(page().textContent).toContain("约每 5 分钟");
+    expect(page().textContent).toContain("首次默认读取最近 7 天");
+    expect(page().textContent).toContain("恢复后也不会补录");
+    expect(page().textContent).toContain("先在 WorkBuddy 侧栏");
+    expect(calls.sources).toHaveLength(0);
+    expect(ran).toHaveLength(0);
+    await click(byText(page(), "button", "补录"));
+    expect(page().textContent).toContain("后台服务还没准备好");
+    expect(page().querySelectorAll(".attention[role=status]")).toHaveLength(1);
+    await click(byText(page(), "button", "重试"));
+    expect(page().textContent).toContain("正在补录");
+    expect(page().textContent).not.toContain("暂时无法读取会话");
+    expect(page().textContent).not.toContain("先在 WorkBuddy 侧栏");
+    expect((byText(page(), "button", "补录") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => pending.resolve({ accepted: 2, duplicates: 1, failed: false, skippedLines: true, scan: "found" }));
+    expect(page().textContent).toContain("新增 2 条");
+    expect(page().textContent).toContain("跳过 1 条重复记录");
+    expect(page().textContent).toContain("已跳过无法识别的内容");
+    expect(ran).toEqual([source, source]);
+    await click(link(view.container, "查找已保存的会话"));
+    expect(searches).toEqual([source]);
+    await click(toggle(view.container, "WorkBuddy"));
+    expect(byText(page(), "button", "补录")).toBeUndefined();
+    await click(link(view.container, "查找已保存的会话"));
+    expect(searches).toEqual([source, source]);
+    expect(calls.sources).toHaveLength(0);
+    await goBack(view.container);
+    expect(finder.value).toBe("腾讯 办公");
+    expect(toggle(view.container, "WorkBuddy")?.getAttribute("aria-checked")).toBe("false");
+  } finally { await view.unmount(); }
+});
+
+test.each(["unavailable", "waiting"] as const)("the first %s scan survives another tool's import and does not mark others checked", async scan => {
+  const { source, otherSource, uncheckedSource } = sessionSource;
+  sessions = { scanned: false, tools: [source, otherSource, uncheckedSource].map(key =>
+    ({ source: key, enabled: true, installed: true, scanned: false, scan: null })) };
+  const ran: string[] = [];
+  importSession = async key => {
+    ran.push(key);
+    const result = key === source ? scan : null;
+    sessions = { ...sessions, tools: sessions.tools.map(tool =>
+      tool.source === key ? { ...tool, scanned: true, scan: result } : tool) };
+    return { accepted: 0, duplicates: 0, failed: false, skippedLines: false, scan: result };
+  };
+  const view = await open("sources", snapshot(), { page: "source", id: "agent-sessions" });
+  const page = () => frontPage(view.container);
+  try {
+    for (const name of ["WorkBuddy", "Codex"]) {
+      await click(link(view.container, name));
+      expect(page().textContent).toContain("Not scanned yet");
+      await click(byText(page(), "button", "Import"));
+      await settle();
+      await goBack(view.container);
+    }
+    expect(row(view.container, "WorkBuddy").textContent).toContain(scan === "waiting" ? "Pending" : "temporarily unavailable");
+    expect(row(view.container, "Codex").textContent).toContain("No local sessions found");
+    expect(row(view.container, "Claude Code").textContent).toContain("Not scanned yet");
+    await click(link(view.container, "WorkBuddy"));
+    expect(page().textContent).toContain(scan === "waiting" ? "New messages are pending" : "temporarily unavailable");
+    expect(page().textContent).not.toContain("No new records");
+    expect(ran).toEqual([source, otherSource]);
+  } finally { await view.unmount(); }
+});
+
+test("a paused or disabled source keeps history available without starting a reader", async () => {
+  const searches: string[] = [];
+  for (const [paused, master, expected] of [[true, true, "Recording paused"], [false, false, "AI session recording is off"]] as const) {
+    const current = snapshot();
+    current.settings.agentSessions = master;
+    current.paused = paused;
+    const view = await render(<SettingsStage panel="sources" page={{ page: "source", id: "agent-sessions" }}
+      snapshot={current} searchSource={source => searches.push(source)} />);
+    try {
+      await click(link(view.container, "Codex"));
+      expect(frontPage(view.container).textContent).toContain(expected);
+      expect(frontPage(view.container).textContent).not.toContain("Import the last 7 days");
+      await click(link(view.container, "Find saved conversations"));
+    } finally { await view.unmount(); }
+  }
+  expect(searches).toEqual(["codex.session", "codex.session"]);
+  expect(calls.sources).toEqual([]);
 });
 
 test("the overview shows incomplete WeChat and AI reads only while those sources are recording", async () => {

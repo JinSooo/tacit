@@ -20,13 +20,13 @@ const segment = (records: HistoryRecord[], title: string): TimelineItem => ({
   id: "segment", title, t_start: records[0].t_start, t_end: records.at(-1)!.t_end ?? records.at(-1)!.t_start, active_seconds: 600,
   sources: [...new Set(records.map(item => item.source))], record_ids: records.map(item => item.id),
 });
-async function open(records: HistoryRecord[], title = "Plan a seed swap", scenes: ConversationDetail[] = [], draft = false, over: Partial<TimelineItem> = {}) {
+async function open(records: HistoryRecord[], title = "Plan a seed swap", scenes: ConversationDetail[] = [], draft = false, over: Partial<TimelineItem> = {}, project?: string) {
   spies.push(spyOn(api, "record").mockImplementation(async id => records.find(item => item.id === id) ?? null));
   const conversation = spyOn(api, "conversation").mockImplementation(async id => scenes.find(scene => scene.record_ids.includes(id)) ?? null);
   spies.push(conversation);
   const opened: string[] = [];
   const item = { ...segment(records, title), ...over };
-  const view = await render(<ol><SegmentRow item={item} day={day} lang="en" open toggle={() => {}}>
+  const view = await render(<ol><SegmentRow item={item} day={day} lang="en" open project={project} toggle={() => {}}>
     <SegmentRecords item={item} day={day} date={day} draft={draft} lang="en" changed={() => {}} openRecord={id => opened.push(id)} />
   </SegmentRow></ol>);
   await settle(10);
@@ -65,6 +65,23 @@ test("a segment that is one recording shows its words without repeating the line
     await click(view.container.querySelector('button[aria-label="Read the whole conversation"]'));
     expect(view.opened).toEqual(["talk"]);
   } finally { await view.unmount(); }
+});
+
+test("a watch recording can wrap below the project without a leading separator or a second spoken source", async () => {
+  for (const [end, expected] of [["10:00:44", "Apple Watch recording"], ["21:36:00", "Apple Watch recording · 11 hr 36 min"]]) {
+    const title = "Organize the field notes";
+    const audio = record("talk", "watch.audio", "10:00", title, "stored", { t_end: `${day}T${end}` });
+    const talk = { ...scene(["talk"], title, [["10:00", "我", "The notebook is on the desk."]]), end: audio.t_end! };
+    const view = await open([audio], title, [talk], false, {}, "Migratory Bird Atlas");
+    try {
+      const meta = view.container.querySelector(".activity-meta")!;
+      expect(meta.querySelector(".activity-project")?.textContent).toBe("Migratory Bird Atlas");
+      expect(meta.querySelector(".activity-recording")?.textContent).toBe(expected);
+      expect(meta.querySelectorAll(".source-icons")).toHaveLength(1);
+      expect(meta.querySelector(".source-icons")?.getAttribute("aria-hidden")).toBe("true");
+      expect(view.container.querySelector(".record-row")).toBeNull();
+    } finally { await view.unmount(); }
+  }
 });
 
 test("two conversations in one segment each keep their own line, and a private one is not read", async () => {

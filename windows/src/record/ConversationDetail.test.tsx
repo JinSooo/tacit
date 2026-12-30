@@ -361,6 +361,25 @@ test("the time of a paragraph plays it; another paragraph, the transcript and le
   } finally { globalThis.Audio = originalAudio; }
 });
 
+test("watch transcripts never offer playback or another transcription even if local audio reports a match", async () => {
+  const original = storedRecords.get("r1")!;
+  storedRecords.set("r1", { ...original, source: "watch.audio", device: "watch-abcde234" });
+  reply = detail();
+  refinable = ["r1"];
+  const view = await open();
+  try {
+    await settle(30);
+    expect(view.container.querySelector(".inspector-meta")?.textContent).toContain("Apple Watch recording");
+    expect(view.container.querySelector(".turn time")?.getAttribute("datetime")).toBe(reply.turns[0]!.at);
+    expect(view.container.querySelector(".conversation-time")).toBeNull();
+    expect(view.container.querySelector('[aria-label="Transcribe again"]')).toBeNull();
+  } finally {
+    await view.unmount();
+    storedRecords.set("r1", original);
+    refinable = [];
+  }
+});
+
 test("without the sound on this computer a paragraph only shows its time", async () => {
   reply = detail();
   playable = false;

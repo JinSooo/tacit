@@ -150,6 +150,41 @@ test("single Han suffixes stay searchable across gaps, block boundaries and quer
   expect(allPages(ctx.db, { q: "龘", limit: "2" }, {})).toEqual(expected);
 });
 
+test("a high rowid alone changes the single-Han plan, never the matches", () => {
+  seedRecent(ctx.db);
+  const sql = ctx.db.db;
+  // A delete can leave a large gap. Keep a small fixture while exercising
+  // the plan that avoids stepping through high-frequency vocabulary pages.
+  sql.exec(`INSERT INTO records(rowid,id,schema,device,source,kind,t_start,title,body,capture,sensitivity,redactions,t_received,t_start_ms)
+    SELECT 1000000,printf('%026d',1000000),schema,device,source,kind,t_start,title,body,capture,sensitivity,redactions,t_received,t_start_ms
+      FROM records WHERE rowid=1;
+    INSERT INTO records_fts(rowid,title,body) SELECT rowid,title,body FROM records WHERE rowid=1000000`);
+  const notes = ["㐀鸮", "㓿鸮", "㔀鸮", "﨎鸮", "鸮巢", "鸮"].map((body, i) =>
+    screen(i, { source: "manual.note", body }));
+  expect(ctx.db.ingest(notes).accepted).toBe(notes.length);
+  expect(allPages(ctx.db, { q: "鸮", limit: "3" }, {})).toEqual(notes.map(n => n.id).reverse());
+  expect(sql.prepare("SELECT 1 FROM temp.sqlite_schema WHERE name='record_search_terms'").get()).toBeUndefined();
+  sql.pragma("query_only=ON");
+  try {
+    expect(allPages(ctx.db, { q: "龘" }, {})).toEqual([]);
+  } finally { sql.pragma("query_only=OFF"); }
+});
+
+test("switching between previews and full records never reuses a previous page or exposes its body", () => {
+  const first = screen(0, { source: "manual.note", body: "温室样品" });
+  const next = screen(1, { source: "manual.note", body: "苗圃记录" });
+  const latest = (full: boolean) => ctx.db.list(new URLSearchParams(full ? "limit=1&body=1" : "limit=1")).records[0];
+  expect(ctx.db.ingest([first]).accepted).toBe(1);
+  expect(latest(false)).not.toHaveProperty("body");
+  expect(latest(true)?.body).toBe(first.body);
+  expect(ctx.db.ingest([next]).accepted).toBe(1);
+  expect(latest(true)?.body).toBe(next.body);
+  expect(latest(false)?.id).toBe(next.id);
+  expect(latest(false)).not.toHaveProperty("body");
+  expect(ctx.db.delete(next.id!)).toBe(true);
+  expect(latest(true)?.body).toBe(first.body);
+});
+
 test("single Han candidate seeks see sync, true deletion and rowid reuse from a second connection", () => {
   seedRecent(ctx.db);
   const peer = new HubDB(ctx.file, ctx.config.dbKey, { fileMustExist: true });

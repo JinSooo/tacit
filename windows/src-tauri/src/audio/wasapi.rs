@@ -602,26 +602,68 @@ fn capture_thread(source: Source, sink: FrameSink, stop: Arc<AtomicBool>, ready:
     }
 }
 
+/// One continuous stretch of input. Sending a batch keeps filter history;
+/// only a discontinuity, device loss or stop retires the resampler.
+struct CaptureBatch {
+    resampler: Resampler,
+    origin: UnixSeconds,
+    received: u64,
+    sent: u64,
+    pending: Vec<f32>,
+}
+
+impl CaptureBatch {
+    fn new(rate: u32, origin: UnixSeconds) -> Result<Self, CaptureFailure> {
+        Ok(Self {
+            resampler: Resampler::new(rate).ok_or(CaptureFailure::Format)?,
+            origin,
+            received: 0,
+            sent: 0,
+            pending: Vec::with_capacity(BATCH * 2),
+        })
+    }
+
+    fn push(&mut self, mono: &[f32]) {
+        self.received += mono.len() as u64;
+        self.resampler.process_into(mono, &mut self.pending);
+    }
+
+    fn start(&self) -> UnixSeconds {
+        self.origin + self.sent as f64 / f64::from(TARGET_RATE)
+    }
+
+    fn send(&mut self, sink: &FrameSink, minimum: usize) -> bool {
+        if self.pending.len() < minimum {
+            return true;
+        }
+        let start = self.start();
+        self.sent += self.pending.len() as u64;
+        sink.frames(start, std::mem::take(&mut self.pending))
+    }
+
+    fn finish(mut self, sink: &FrameSink) -> bool {
+        let start = self.start();
+        self.pending.extend(self.resampler.finish());
+        self.pending.is_empty() || sink.frames(start, self.pending)
+    }
+}
+
 fn run(stream: &Stream, sink: &FrameSink, stop: &AtomicBool) -> Result<(), CaptureFailure> {
+    let mut active = None;
+    let result = capture_packets(stream, sink, stop, &mut active);
+    // Deliver already accepted packets before notifying the recorder of a
+    // device error. The sink reports its own queue failures.
+    if active.is_some_and(|batch| !batch.finish(sink)) {
+        return Ok(());
+    }
+    result
+}
+
+fn capture_packets(
+    stream: &Stream, sink: &FrameSink, stop: &AtomicBool, active: &mut Option<CaptureBatch>,
+) -> Result<(), CaptureFailure> {
     let clock = Clock::now();
     let format = &stream.format;
-    let mut resampler: Option<Resampler> = None;
-    let mut origin: Option<UnixSeconds> = None; // wall-clock time of input sample 0 of the current stream
-    let mut input_total: u64 = 0;
-    let mut output_total: u64 = 0;
-    let mut batch: Vec<f32> = Vec::with_capacity(BATCH * 2);
-    let mut batch_start: UnixSeconds = 0.0;
-
-    macro_rules! flush_batch {
-        () => {
-            if !batch.is_empty() {
-                let samples = std::mem::take(&mut batch);
-                if !sink.frames(batch_start, samples) {
-                    return Ok(());
-                }
-            }
-        };
-    }
 
     while !stop.load(Ordering::Relaxed) {
         match &stream.event {
@@ -657,44 +699,36 @@ fn run(stream: &Stream, sink: &FrameSink, stop: &AtomicBool) -> Result<(), Captu
             };
             unsafe { stream.capture.ReleaseBuffer(frames) }.map_err(|_| CaptureFailure::Stream)?;
 
-            let expected = origin.map(|o| o + input_total as f64 / f64::from(format.rate));
+            let expected = active.as_ref().map(|b| b.origin + b.received as f64 / f64::from(format.rate));
             let packet_time = if qpc != 0 && flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0 {
                 clock.at(qpc)
             } else {
                 expected.unwrap_or_else(|| clock.at(qpc_100ns() as u64) - f64::from(frames) / f64::from(format.rate))
             };
-            if resampler.is_none() || discontinuity || expected.is_some_and(|e| (packet_time - e).abs() > MAX_DRIFT) {
-                flush_batch!();
-                resampler = Some(Resampler::new(format.rate).ok_or(CaptureFailure::Format)?);
-                origin = Some(packet_time);
-                input_total = 0;
-                output_total = 0;
+            if discontinuity || expected.is_some_and(|e| (packet_time - e).abs() > MAX_DRIFT) {
+                if active.take().is_some_and(|batch| !batch.finish(sink)) {
+                    return Ok(());
+                }
             }
-            let Some(resampler) = resampler.as_mut() else { continue };
-            input_total += mono.len() as u64;
-            let out = resampler.process(&mono);
-            if out.is_empty() {
-                continue;
-            }
-            if batch.is_empty() {
-                batch_start = origin.unwrap_or(packet_time) + output_total as f64 / f64::from(TARGET_RATE);
-            }
-            output_total += out.len() as u64;
-            batch.extend_from_slice(&out);
-            if batch.len() >= BATCH {
-                flush_batch!();
+            let batch = match active {
+                Some(batch) => batch,
+                None => active.insert(CaptureBatch::new(format.rate, packet_time)?),
+            };
+            batch.push(&mono);
+            if !batch.send(sink, BATCH) {
+                *active = None;
+                return Ok(());
             }
         }
         if stream.target.as_ref().is_some_and(|target| !sessions::running(target)) {
-            flush_batch!();
             return Err(CaptureFailure::Stream);
         }
         // A quiet loopback never fills a batch; do not hold audio back.
-        if !batch.is_empty() && batch.len() >= BATCH / 4 {
-            flush_batch!();
+        if active.as_mut().is_some_and(|batch| !batch.send(sink, BATCH / 4)) {
+            *active = None;
+            return Ok(());
         }
     }
-    flush_batch!();
     Ok(())
 }
 
@@ -710,6 +744,33 @@ pub fn signal(event: HANDLE) {
 mod tests {
     use super::*;
     use windows::Win32::System::Com::StructuredStorage::InitPropVariantFromCLSID;
+
+    #[test]
+    fn stopping_after_a_batch_preserves_the_filter_tail_and_its_timestamp() {
+        use crate::audio::logic::Track;
+        for packet in [441, 480, 4_800, 76_800] {
+            let (tx, rx) = mpsc::channel();
+            let sink = FrameSink::new(tx, Track::Mic, 7, Default::default());
+            let mut batch = CaptureBatch::new(48_000, 100.0).unwrap();
+            let mut input = vec![0.0; 76_800];
+            input[76_799] = 1.0;
+            for chunk in input.chunks(packet) {
+                batch.push(chunk);
+                assert!(batch.send(&sink, BATCH));
+                assert!(batch.send(&sink, BATCH / 4));
+            }
+            assert!(batch.finish(&sink));
+            let mut samples = Vec::new();
+            for msg in rx.try_iter() {
+                let Msg::Frames { start, samples: part, generation: 7, .. } = msg else { panic!("unexpected message") };
+                assert_eq!(start, 100.0 + samples.len() as f64 / 16_000.0);
+                assert!(!part.is_empty());
+                samples.extend(part);
+            }
+            assert_eq!(samples.len(), 25_600);
+            assert!(samples.last().unwrap().abs() > 0.01);
+        }
+    }
 
     #[test]
     fn only_the_pc_container_marks_an_endpoint_built_in() {

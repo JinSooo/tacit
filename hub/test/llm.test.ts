@@ -753,18 +753,21 @@ test("Anthropic 兼容：仅允许简略版在正常结束时接收文本块", a
 });
 
 // 2026-11-18：MiniMax 解析不了 response_format 里的 "type":["string","null"]，整次 400。
-test("OpenAI 兼容服务拒收 response_format 时去掉它重发，同一地址之后不再带", async () => {
-  const dir = await directory(); await configure(dir, "openai-compatible", { base_url: "https://no-format.synthetic.invalid/v1" });
+test("OpenAI 兼容服务拒收 response_format 时重发，只对同一地址的同一个模型记住降级", async () => {
+  const base_url = "https://no-format.synthetic.invalid/v1";
+  const dir = await directory(); await configure(dir, "openai-compatible", { base_url });
   const sent: boolean[] = [];
   globalThis.fetch = (async (_url: any, options: any) => {
     const body = JSON.parse(options.body); sent.push("response_format" in body);
-    if ("response_format" in body) return new Response("invalid params", { status: 400 });
+    if (body.model !== "strict-synthetic" && "response_format" in body) return new Response("invalid params", { status: 400 });
     return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"text":"hello"}' } }], usage: { prompt_tokens: 4, completion_tokens: 2 } });
   }) as typeof fetch;
   const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage: () => {} });
   expect((await llm.complete(request)).ok).toBe(true);
   expect((await llm.complete(request)).ok).toBe(true);
-  expect(sent).toEqual([true, false, false]);
+  await configure(dir, "openai-compatible", { base_url, model: "strict-synthetic" });
+  expect((await llm.complete(request)).ok).toBe(true);
+  expect(sent).toEqual([true, false, false, true]);
 });
 
 // 2026-11-18：错误信息只带状态码时，MiniMax 的余额不足等错误认不出是额度问题，每轮都会接着调用。
@@ -843,10 +846,14 @@ for (const sample of presetRequestCases) {
     let calls = 0;
     globalThis.fetch = (async (_url: unknown, options: RequestInit) => {
       calls++;
-      const { model, messages, response_format, ...parameters } = JSON.parse(String(options.body));
+      const { model, messages, ...parameters } = JSON.parse(String(options.body));
       expect(model).toBe(sample.model);
       expect(messages[0].content).toContain(JSON.stringify(schema));
-      expect(response_format === undefined).toBe(sample.omit_response_format);
+      if (!("response_format" in sample.parameters)) {
+        if (sample.omit_response_format) expect(parameters.response_format).toBeUndefined();
+        else expect(parameters.response_format?.type).toBe("json_schema");
+        delete parameters.response_format;
+      }
       expect(parameters).toEqual(sample.parameters);
       return Response.json({ choices: [{ finish_reason: "stop", message: {
         content: '{"text":"synthetic answer"}', reasoning_content: '{"text":"synthetic thinking"}',
@@ -857,6 +864,47 @@ for (const sample of presetRequestCases) {
     expect(calls).toBe(1);
   });
 }
+
+const bailianBase = "https://example-42.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+test.each([
+  { base_url: "https://api.deepseek.com", model: "deepseek-flash", options: { thinking: { type: "disabled" } } },
+  { base_url: bailianBase, model: "qwen-flash", options: { enable_thinking: false } },
+  { base_url: bailianBase, model: "qwen-plus", options: { enable_thinking: false } },
+])("$model 连接测试和整理首次请求都用 JSON 对象，仍在本地校验结构", async ({ base_url, model, options }) => {
+  const dir = await directory();
+  await configure(dir, "openai-compatible", { base_url, model });
+  const sent: Record<string, unknown>[] = [];
+  globalThis.fetch = (async (_url, options) => {
+    const body = JSON.parse(String(options?.body));
+    sent.push(body);
+    if (body.response_format?.type !== "json_object") return new Response("invalid params", { status: 400 });
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: sent.length === 2 ? '{"wrong":true}' : '{"text":"ok"}' } }] });
+  }) as typeof fetch;
+  const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage() {} });
+  expect(await llm.complete({ ...request, task: "connection_test" })).toMatchObject({ ok: true });
+  expect(sent).toHaveLength(1);
+  expect(await llm.complete(request)).toMatchObject({ ok: true, data: { text: "ok" } });
+  expect(sent).toHaveLength(3);
+  for (const body of sent) {
+    expect(body.response_format).toEqual({ type: "json_object" });
+    expect(JSON.stringify(body.messages)).toContain("JSON");
+  }
+  expect(Object.keys(sent[0]).sort()).toEqual(["messages", "model", "response_format"]);
+  expect(sent[1]).toMatchObject(options);
+});
+
+test("百炼能按 JSON Schema 输出的型号继续收到严格结构", async () => {
+  const dir = await directory();
+  await configure(dir, "openai-compatible", { base_url: bailianBase, model: "qwen3.7-flash" });
+  const formats: unknown[] = [];
+  globalThis.fetch = (async (_url, options) => {
+    formats.push(JSON.parse(String(options?.body)).response_format);
+    return Response.json({ choices: [{ finish_reason: "stop", message: { content: '{"text":"ok"}' } }] });
+  }) as typeof fetch;
+  const llm = createLLM({ dataDir: dir, readKey: () => "synthetic-key", recordUsage() {} });
+  expect(await llm.complete(request)).toMatchObject({ ok: true });
+  expect(formats).toEqual([{ type: "json_schema", json_schema: { name: "result", strict: true, schema } }]);
+});
 
 test("OpenAI 连接测试继续用原有请求参数", async () => {
   const dir = await directory();

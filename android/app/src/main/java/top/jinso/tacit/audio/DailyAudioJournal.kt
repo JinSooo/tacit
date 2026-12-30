@@ -23,6 +23,7 @@ private val replacementStages = listOf(TRIM_STAGE, STOP_STAGE)
 internal data class DailyBlock(
     val start: Long, val run: String, val firstFrame: Long, val session: String, val scope: String?,
     val id: String = UUID.randomUUID().toString(), val captureStamp: String? = null,
+    val reviewQuietReplies: Boolean = true,
 )
 
 /**
@@ -66,7 +67,8 @@ internal class DailyAudioJournal(
         require(offset >= 0 && pcm.size in 1..(BLOCK - offset))
         val header = if (offset == 0) JSONObject().put("start", block.start).put("run", block.run)
             .put("frame", block.firstFrame).put("session", block.session).put("scope", block.scope)
-            .put(CAPTURE_DURING_ERASURE, block.captureStamp).toString().encodeToByteArray() else null
+            .put(CAPTURE_DURING_ERASURE, block.captureStamp).apply { if (block.reviewQuietReplies) put(REVIEW_QUIET, true) }
+            .toString().encodeToByteArray() else null
         val bytes = ByteBuffer.allocate(pcm.size * 2 + if (header == null) 0 else 4 + header.size)
             .order(ByteOrder.LITTLE_ENDIAN)
         val encrypted = try {
@@ -355,7 +357,7 @@ internal class DailyAudioJournal(
                     continue
                 }
                 val saved = readChecked(file, buffer) { block, pcm ->
-                    (pcm.size >= MIN_VOICE_SAMPLES || block.firstFrame > 0) && commit(block, pcm)
+                    keepDailyBlock(pcm.size, block.firstFrame, block.reviewQuietReplies) && commit(block, pcm)
                 }
                 // Until a repaired notice is durable, the checked journal is the
                 // only proof across restarts. Its committed ID prevents a duplicate.
@@ -399,7 +401,7 @@ internal class DailyAudioJournal(
                         val header = JSONObject(String(plain, 4, length, Charsets.UTF_8))
                         block = DailyBlock(header.getLong("start"), header.getString("run"), header.getLong("frame"),
                             header.getString("session"), header.optString("scope").ifEmpty { null }, id,
-                            header.optString(CAPTURE_DURING_ERASURE).ifEmpty { null })
+                            header.optString(CAPTURE_DURING_ERASURE).ifEmpty { null }, header.optBoolean(REVIEW_QUIET))
                         part.position(4 + length)
                     }
                     val length = part.remaining()

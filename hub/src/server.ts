@@ -1,3 +1,4 @@
+import { installedWatchWorker } from "./devices/watch-worker.ts";
 import { localTranscriptionTerms } from "./distill/known-terms.ts";
 import { QuoteMarks, quoteMarkQuery } from "./quote-marks.ts";
 import { object, WireError } from "./devices/envelope.ts";
@@ -522,12 +523,17 @@ function startListeners(options: StartServerOptions): RunningServer {
   const env = options.env ?? options.settings?.env ?? process.env;
   const mode = options.mode ?? options.settings?.mode ?? hubModeOf(env);
   const databaseFile = options.db.db.name;
+  // The task page and its project visibility check revisit the same encrypted
+  // pages. Keep that working set on the serving connection only. SQLite grows
+  // this cache on demand, without changing the file or backup connections.
+  if (!options.db.db.memory) options.db.db.pragma("cache_size=-24576");
   const dataDir = options.settings?.dataDir ?? (databaseFile === ":memory:" ? null : dirname(databaseFile));
   const lanPort = options.lanPort ?? (dataDir === null ? DEFAULT_LAN_PORT : resolveLanPort(dataDir, env));
   let localServer: Bun.Server<unknown> | undefined;
   const cutDir = databaseFile === ":memory:" ? null : dataDir;
   const devices = new DeviceService(options.db, lanPort, {
     ...options.deviceDeps,
+    watchWorker: mode === "mac" ? options.deviceDeps?.watchWorker ?? (dataDir ? installedWatchWorker(dataDir) : undefined) : undefined,
     segmentDelete: cutDir ? segmentCutKeys(options.db, cutDir, env) : undefined,
     // Mirror the deletion watermark next to the backups after each committed cut.
     // A failure stays pending and the next scheduled backup retries it.

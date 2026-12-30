@@ -289,7 +289,8 @@ export function RecordInspector({ id, lang, close, deleted, reading, toggleReadi
           {readingRecord.context?.extra?.body_expired_at ? t.screenTextExpired : t.thisRecordHasNoText}
         </p> : chat.length ? <ChatRecord record={readingRecord} messages={chat} lang={lang} hit={currentHit}
           open={next => { if (marked) openRecord?.(next); else { setSelectedChat(next); setOriginalVisible(undefined); } }} />
-          : AGENT_SESSION_SOURCES.has(record.source) ? <SessionBody record={readingRecord} lang={lang} hit={currentHit} />
+          : AGENT_SESSION_SOURCES.has(record.source) && !correction
+            ? <SessionBody record={readingRecord} lang={lang} hit={currentHit} />
           : <RecordText record={readingRecord} lang={lang} showCopy={false} searchRange={currentHit} />}
       {detail && currentHit && (mark || !detail.records.some(row => row.id === record.id && (row.revision_id ?? row.id) === current.id && row.body === current.body))
         && <RecordText record={readingRecord} lang={lang} showCopy={false} searchRange={currentHit} />}

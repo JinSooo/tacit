@@ -29,17 +29,17 @@ export function DayHeader({ stats, ...choice }: DayChoice & { stats?: ReactNode 
   const weekday = new Intl.DateTimeFormat(locale, { weekday: "long" }).format(date);
   const stamp = lang === "zh" ? <>
     {olderYear && <span className="date-year">{date.getFullYear()}<span className="date-unit"> 年 </span></span>}
-    {date.getMonth() + 1}<span className="date-unit"> 月 </span>{date.getDate()}<span className="date-unit"> 日</span>
+    <span className="date-day">{date.getMonth() + 1}<span className="date-unit"> 月 </span>{date.getDate()}<span className="date-unit"> 日</span></span>
   </> : new Intl.DateTimeFormat(locale, { month: "long", day: "numeric", year: olderYear ? "numeric" : undefined }).format(date);
   return <div className="day-line">
     <div className="date-area" ref={title}>
-      <h1><DateButton {...choice} className="date-button" labelledBy={`${label}-date ${label}-weekday`}>
+      <h1><DateButton {...choice} className="date-button" labelledBy={`${label}-date ${label}-weekday`}
+        weekday={<span className="weekday" id={`${label}-weekday`}>{weekday}
+          {!olderYear && <span className="visually-hidden"> {date.getFullYear()}{lang === "zh" && "年"}</span>}
+        </span>}>
         <span id={`${label}-date`} className="date-roll">
           <span key={day} className={previous.forward ? "date-number forward" : "date-number backward"}>{stamp}</span>
         </span>{" "}
-        <span className="weekday" id={`${label}-weekday`}>{weekday}
-          {!olderYear && <span className="visually-hidden"> {date.getFullYear()}{lang === "zh" && "年"}</span>}
-        </span>
       </DateButton></h1>
     </div>
     {stats}

@@ -29,11 +29,11 @@ type Recent = { entries: string[]; remember: (query: string) => void; clear: () 
 type SearchState = { key: string; scope: string; query: string; result?: SearchResults; error?: unknown };
 
 export function SearchPage({ lang, projects, open, openTask, openRecord, query, setQuery, ready, openMarked, marksActive = true, sectionActive = true,
-  recent, contentVersion = "", focusRequest = 0, askEpoch = 0 }: {
+  recent, contentVersion = "", focusRequest = 0, askEpoch = 0, initialSource }: {
   lang: Lang; projects: Project[]; open: (focus: TimelineFocus) => void; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
   query: string; setQuery: (query: string) => void; ready: boolean;
   openMarked?: OpenMarked; marksActive?: boolean; sectionActive?: boolean;
-  recent?: Recent; contentVersion?: string; focusRequest?: number;
+  recent?: Recent; contentVersion?: string; focusRequest?: number; initialSource?: string;
   /** Changes when the page is left, so an answer that arrives later is not shown. Results and filters stay. */
   askEpoch?: number;
 }) {
@@ -41,7 +41,7 @@ export function SearchPage({ lang, projects, open, openTask, openRecord, query, 
   const visit = useReaderVersion();
   const access = useContext(RecordLiveAccess);
   const normalized = query.trim();
-  const [filter, setFilter] = useReadingPlace<SearchFilter>("search:filter", {});
+  const [filter, setFilter] = useReadingPlace<SearchFilter>("search:filter", initialSource ? { source: initialSource } : {});
   const [markedOnly, setMarkedOnly] = useReadingPlace("search:marked", false);
   const [submitted, setSubmitted] = useState(normalized);
   const [revision, setRevision] = useState(0);

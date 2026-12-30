@@ -62,7 +62,7 @@
       "end": "09:24",
       "title": { "en": "Grouped the harbor interviews by topic", "zh": "把码头访谈按话题分段" },
       "summary": {
-        "en": "Kept the pauses in the transcript and flagged three uncertain place names for the archive team.",
+        "en": "Kept the pauses and flagged three place names for review.",
         "zh": "保留转写稿里的停顿，把三处拿不准的地名标给档案组核对。"
       },
       "recordIds": ["01KBEAC0000000000000000001"],
@@ -79,7 +79,7 @@
       "end": "10:20",
       "title": { "en": "Scheduled the offline map beta", "zh": "约好离线地图的内测时间" },
       "summary": {
-        "en": "The map team will send the Android beta on Friday and ask testers to try a download on mobile data.",
+        "en": "Friday’s Android beta will test downloads over mobile data.",
         "zh": "地图组周五发安卓版内测包，请测试者用移动数据试一次下载。"
       },
       "recordIds": ["01KBEAC0000000000000000002", "01KBEAC0000000000000000003"],
@@ -96,7 +96,7 @@
       "end": "11:34",
       "title": { "en": "Fixed the PDF contents page", "zh": "修好 PDF 目录页码" },
       "summary": {
-        "en": "The cover was missing from the page count. Three older drafts now export with the right page numbers.",
+        "en": "Counting the cover fixed the page numbers in all three drafts.",
         "zh": "封面没有计入总页数。重新导出三份旧稿后，页码都对上了。"
       },
       "recordIds": ["01KBEAC0000000000000000004"],
@@ -114,7 +114,7 @@
       "end": "13:17",
       "title": { "en": "Agreed on province-wide offline maps", "zh": "定下先按省下载离线地图" },
       "summary": {
-        "en": "Start with province packs and show their size before download. City packs can wait until the next release.",
+        "en": "Show download sizes up front. City maps ship in the next release.",
         "zh": "先做省级地图包，下载前显示大小。城市级地图包留到下个版本。"
       },
       "recordIds": ["01KBEAC0000000000000000005"],

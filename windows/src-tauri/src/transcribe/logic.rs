@@ -72,6 +72,45 @@ fn end_of(segment: &AudioSegment) -> f64 {
     segment.coverage_end().unwrap_or(0.0)
 }
 
+// A segment may contain a shorter one. Stop scanning only when the entire
+// earlier prefix has ended. Return source order for deterministic text joins.
+struct Span {
+    index: usize,
+    start: f64,
+    end: f64,
+    latest_end: f64,
+}
+
+pub(super) struct OverlapIndex(Vec<Span>);
+
+impl OverlapIndex {
+    pub(super) fn new<'a>(segments: impl Iterator<Item = &'a AudioSegment>, track: Track) -> Self {
+        let mut spans: Vec<_> = segments.enumerate().filter(|(_, s)| s.track == track)
+            .map(|(index, segment)| {
+                let end = end_of(segment);
+                Span { index, start: start_of(segment), end, latest_end: end }
+            }).collect();
+        spans.sort_unstable_by(|a, b| a.start.total_cmp(&b.start));
+        let mut latest = f64::NEG_INFINITY;
+        for span in &mut spans {
+            latest = latest.max(span.end);
+            span.latest_end = latest;
+        }
+        Self(spans)
+    }
+
+    pub(super) fn overlapping(&self, segment: &AudioSegment, margin: f64) -> Vec<usize> {
+        if self.0.is_empty() { return Vec::new(); }
+        let start = start_of(segment) - margin;
+        let end = end_of(segment) + margin;
+        let upper = self.0.partition_point(|s| s.start < end);
+        let mut matches: Vec<_> = self.0[..upper].iter().rev().take_while(|s| s.latest_end > start)
+            .filter(|s| s.end > start).map(|s| s.index).collect();
+        matches.sort_unstable();
+        matches
+    }
+}
+
 /// Windows of one segment: 3 s each, the tail only when it is at least 1.5 s.
 pub fn windows(count: usize, segment: usize) -> Vec<VoiceWindow> {
     if count < MIN_WINDOW_SAMPLES {
@@ -257,15 +296,36 @@ pub fn windows_of(all: &[VoiceWindow], segment: usize) -> Vec<&VoiceWindow> {
     all.iter().filter(|w| w.segment == segment).collect()
 }
 
+/// Repeated lookups preserve source order, including short windows appended after clustering.
+pub(super) struct VoiceWindows<'a>(HashMap<usize, Vec<&'a VoiceWindow>>);
+
+impl<'a> VoiceWindows<'a> {
+    pub(super) fn new(all: &'a [VoiceWindow]) -> Self {
+        let mut by_segment = HashMap::<_, Vec<_>>::new();
+        for window in all {
+            by_segment.entry(window.segment).or_default().push(window);
+        }
+        Self(by_segment)
+    }
+
+    pub(super) fn get(&self, segment: usize) -> &[&'a VoiceWindow] {
+        self.0.get(&segment).map(Vec::as_slice).unwrap_or_default()
+    }
+}
+
+pub(super) const MINIMUM_BLEED_HITS: usize = 3;
+
 /// When most segments of a mic speaker are loudspeaker sound, that speaker *is* the loudspeaker voice
 /// (music, video): drop the rest of its segments too.
 pub fn expand_bleed(bleed: &std::collections::BTreeSet<usize>, windows: &[VoiceWindow], segments: &[AudioSegment], share: f64, minimum: usize) -> std::collections::BTreeSet<usize> {
+    if bleed.len() < minimum { return bleed.clone(); }
+    let windows = VoiceWindows::new(windows);
     let mut by_speaker: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, segment) in segments.iter().enumerate() {
         if segment.track != Track::Mic {
             continue;
         }
-        let local = majority(&windows_of(windows, i));
+        let local = majority(windows.get(i));
         if !local.is_empty() {
             by_speaker.entry(local).or_default().push(i);
         }
@@ -281,7 +341,7 @@ pub fn expand_bleed(bleed: &std::collections::BTreeSet<usize>, windows: &[VoiceW
 }
 
 pub fn expand_bleed_default(bleed: &std::collections::BTreeSet<usize>, windows: &[VoiceWindow], segments: &[AudioSegment]) -> std::collections::BTreeSet<usize> {
-    expand_bleed(bleed, windows, segments, 0.5, 3)
+    expand_bleed(bleed, windows, segments, 0.5, MINIMUM_BLEED_HITS)
 }
 
 pub fn is_bleed(mic: &[f32], sys: &[Vec<f32>]) -> bool {
@@ -535,26 +595,21 @@ fn remove_echo(lines: Vec<TranscriptLine>) -> Vec<TranscriptLine> {
 }
 
 pub(super) fn remove_echo_excluding(lines: Vec<TranscriptLine>, in_meeting: impl Fn(&AudioSegment) -> bool) -> Vec<TranscriptLine> {
-    let all = lines.clone();
-    let mut kept: Vec<TranscriptLine> = lines
-        .into_iter()
-        .filter(|mic| {
-            if mic.segment.track != Track::Mic || in_meeting(&mic.segment) {
-                return true;
-            }
-            let (a, b) = (start_of(&mic.segment), end_of(&mic.segment));
-            let overlapping: Vec<&TranscriptLine> =
-                all.iter().filter(|sys| sys.segment.track == Track::Sys && a < end_of(&sys.segment) && start_of(&sys.segment) < b).collect();
-            if overlapping.is_empty() {
-                return true;
-            }
-            if overlapping.iter().any(|sys| similarity(&mic.text, &sys.text) >= 0.6) {
-                return false;
-            }
-            let letters = letters_and_digits(&mic.text).graphemes(true).count();
-            letters < 4 || coverage(&mic.text, &overlapping.iter().map(|s| s.text.as_str()).collect::<String>()) < 0.6
-        })
-        .collect();
+    let system = OverlapIndex::new(lines.iter().map(|l| &l.segment), Track::Sys);
+    let keep = lines.iter().map(|mic| {
+        if mic.segment.track != Track::Mic || in_meeting(&mic.segment) {
+            return true;
+        }
+        let overlapping = system.overlapping(&mic.segment, 0.0);
+        if overlapping.is_empty() { return true; }
+        if overlapping.iter().any(|&i| similarity(&mic.text, &lines[i].text) >= 0.6) {
+            return false;
+        }
+        let letters = letters_and_digits(&mic.text).graphemes(true).count();
+        letters < 4 || coverage(&mic.text, &overlapping.iter().map(|&i| lines[i].text.as_str()).collect::<String>()) < 0.6
+    }).collect::<Vec<_>>();
+    // All decisions use the original indices. Move the surviving strings only once.
+    let mut kept: Vec<_> = lines.into_iter().zip(keep).filter_map(|(line, keep)| keep.then_some(line)).collect();
     kept.sort_by(|a, b| start_of(&a.segment).partial_cmp(&start_of(&b.segment)).unwrap_or(std::cmp::Ordering::Equal));
     kept
 }
@@ -705,6 +760,65 @@ mod tests {
 
     fn line(track: Track, offset: f64, length: f64, text: &str) -> TranscriptLine {
         TranscriptLine::new(segment(&format!("{}-{}.enc", track.prefix(), offset as i64), track, 1_794_000_000.0 + offset, 1_794_000_000.0 + offset + length), "S1", text)
+    }
+
+    #[test]
+    fn echo_index_preserves_nested_spans_source_order_and_mixed_votes() {
+        #[derive(Deserialize)]
+        struct Clip { track: Track, start: f64, end: f64 }
+        #[derive(Deserialize)]
+        struct Query { start: f64, end: f64, margin: f64, expected: Vec<usize> }
+        #[derive(Deserialize)]
+        struct Vote { segment: usize, local: String }
+        #[derive(Deserialize)]
+        struct Check { candidates: BTreeSet<usize>, expected: BTreeSet<usize> }
+        #[derive(Deserialize)]
+        struct Fixture {
+            clips: Vec<Clip>, queries: Vec<Query>, tracks: Vec<Track>, votes: Vec<Vote>, checks: Vec<Check>,
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/fixtures/audio-echo-index.json");
+        let input: Fixture = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let clip = |track, a, b| segment("fixture", track, 1_700_000_000.0 + a, 1_700_000_000.0 + b);
+        let clips: Vec<_> = input.clips.iter().map(|s| clip(s.track, s.start, s.end)).collect();
+        let system = OverlapIndex::new(clips.iter(), Track::Sys);
+        for q in input.queries {
+            assert_eq!(system.overlapping(&clip(Track::Mic, q.start, q.end), q.margin), q.expected);
+        }
+        let segments: Vec<_> = input.tracks.iter().map(|&t| clip(t, 0.0, 10.0)).collect();
+        let windows: Vec<_> = input.votes.into_iter().map(|v|
+            VoiceWindow { segment: v.segment, offset: 0, count: 48_000, local: v.local }).collect();
+        let grouped = VoiceWindows::new(&windows);
+        for i in 0..segments.len() {
+            assert_eq!(grouped.get(i), windows_of(&windows, i));
+        }
+        for check in input.checks {
+            assert_eq!(expand_bleed_default(&check.candidates, &windows, &segments), check.expected);
+        }
+    }
+
+    #[test]
+    fn overlap_matches_scan_for_legacy_seconds_and_precise_clip_boundaries() {
+        let base = 1_790_000_000.0;
+        let mut clips: Vec<_> = (0..160).map(|i| {
+            let start = base + ((i * 13) % 37) as f64 / 2.0;
+            let track = if i % 3 == 0 { Track::Sys } else { Track::Mic };
+            let mut s = segment("clip", track, start, start + (i % 9 + 1) as f64 / 3.0);
+            if i % 4 == 0 { s.sample_start_us = None; }
+            if i % 5 == 0 { s.t_end = iso(start + 4.0); }
+            s
+        }).collect();
+        clips.push(segment("all", Track::Sys, base, base + 120.0));
+        for track in [Track::Sys, Track::Mic] {
+            let index = OverlapIndex::new(clips.iter(), track);
+            for query in &clips {
+                for margin in [0.0, 3.0] {
+                    let expected: Vec<_> = clips.iter().enumerate().filter(|(_, s)|
+                        s.track == track && start_of(query) - margin < end_of(s) && start_of(s) < end_of(query) + margin)
+                        .map(|(i, _)| i).collect();
+                    assert_eq!(index.overlapping(query, margin), expected);
+                }
+            }
+        }
     }
 
     #[test]

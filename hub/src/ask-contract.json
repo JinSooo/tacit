@@ -12,6 +12,7 @@
     "lineWhitespace": "[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]+",
     "guards": {
       "topic": "^[\\u3400-\\u9fff]{3,}$",
+      "namedTopic": "^(?:[\\u3400-\\u9fff]{3,}|[a-z]{4,})$",
       "compound": "^[\\u3400-\\u9fff]{4}$",
       "protectedCompound": "[不没沒別别未無无非勿否禁莫零〇一二三四五六七八九十百千万萬亿億两兩廿卅年月日时時分秒刻点點周週今昨明]|版本|拒绝|撤回|取消|延期|作废|暂缓|放弃|禁止|停用|推迟|否决|终止",
       "count": "总共|一共|合计|总计|总数|总量|累计|总额|统计(?!表|图|员|学|局)|共(?:有|计|[0-9一二三四五六七八九十])|\\b(?:total|altogether|how often|count|sum of)\\b",
@@ -30,6 +31,8 @@
       "heading": "^([^，,：:。！？!?\\n]{2,32})[，,：:]",
       "clause": "[，,。！？!?；;]+",
       "valueClause": "[,。.!?;\\n]+",
+      "contentWord": "(?=([\\u3400-\\u9fff]{2}|\\b[a-z]{2,}\\b))",
+      "direction": "[左右](?:手[边邊]|[边邊侧側转轉]|[上下]角)|(?:[东東西][南北]?|[南北])(?:大?[门門]|[侧側口区區面翼边邊])|[前后後正侧側][门門]|[进進出]口|\\b(?:(?:turn|on (?:the|your)|to (?:the|your)) (?:left|right)|(?:left|right)(?:[ -]hand)? (?:side|counter|desk|door|gate|turn|lane|corner|wall)|(?:north|south|east|west|northeast|northwest|southeast|southwest)(?:ern)? (?:gate|entrance|exit|wing|side|door))\\b",
       "valuePrefix": "^(.*)(?:[:：]|(?:是|(?<!因)为(?!了)|在|从|去|到|往|用|叫|选(?:择|定|中)?|定了)(?:了|的)?|\\b(?:is|are|was|were|at|from|via|through|use[sd]?|chose|selected|called) +(?:the +|an? +)?) *",
       "asksReason": "为什么|为何|原因|\\bwhy\\b",
       "shortValue": "^(?:[\\u3400-\\u9fff]{1,8}|[a-z]{1,20}(?: +[a-z]{1,20}){0,2}|[a-z] *[\\u3400-\\u9fff]{1,6}|[\\u3400-\\u9fff]{1,6} *[a-z])$",
@@ -242,6 +245,7 @@
       "incomplete": "只核对了部分原文，无法确认完整结果。",
       "quoted": "原话是“{quote}”",
       "uncertain": "现有原文不足以确认这个说法。",
+      "relevance": "无法确认这条原文是否相关。",
       "preliminary": "只查到当时的说法，未找到定论。",
       "decisionKeyword": "定稿"
     },
@@ -288,6 +292,7 @@
       "incomplete": "Only part of the original text was checked. The complete result is unknown.",
       "quoted": "The record says “{quote}”",
       "uncertain": "The original text does not establish this claim.",
+      "relevance": "This passage may not answer the question. ",
       "preliminary": "Only a preliminary account was found. ",
       "decisionKeyword": "final"
     }

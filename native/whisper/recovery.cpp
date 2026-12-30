@@ -52,6 +52,9 @@ int tacit_whisper_transcribe(void *context, const float *samples, int32_t count,
     if (!context || !samples || count <= 0) return -1;
     try {
         if (!std::all_of(samples, samples + count, [](float x) { return std::isfinite(x); })) return -1;
+        // A meeting boundary can leave a few samples. They cannot form even the
+        // reflected half-window Whisper needs for its first frame.
+        if (count <= WHISPER_N_FFT / 2) return 0;
         if (std::all_of(samples, samples + count, [](float x) { return x == 0.0f; })) return 0;
 
         auto &recovery = *static_cast<Recovery *>(context);

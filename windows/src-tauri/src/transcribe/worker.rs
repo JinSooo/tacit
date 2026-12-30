@@ -6,6 +6,7 @@
 //! Left out on purpose: the Mac's second look at records written under older rules. Windows has none.
 
 use super::music;
+use super::playback;
 use super::logic::{self, Decision, LocalSpeaker, TranscriptLine, VoiceWindow, EMBEDDING_DIM};
 use crate::audio::logic::{parse_time, AudioMetadata, AudioSegment, AudioStatus, Track};
 use crate::audio::store::{AudioStore, StoreError};
@@ -138,10 +139,6 @@ struct SpeechClip {
 }
 
 impl SpeechClip {
-    fn overlaps(&self, other: &Self) -> bool {
-        self.segment.sample_start() < other.segment.coverage_end() && other.segment.sample_start() < self.segment.coverage_end()
-    }
-
     fn samples<'a>(&self, samples: &'a [f32]) -> &'a [f32] {
         let end = self.frames.end.min(samples.len());
         &samples[self.frames.start.min(end)..end]
@@ -571,6 +568,12 @@ impl Unconfirmed {
         if meta.meeting_periods.is_none() {
             return found;
         }
+        let mut by_file: HashMap<&str, Vec<&VoiceWindow>> = HashMap::new();
+        for window in &cache.windows {
+            if let Some(segment) = meta.segments.get(window.segment) {
+                by_file.entry(&segment.file).or_default().push(window);
+            }
+        }
         for (start, end) in meta.meeting_intervals(f64::MIN, f64::MAX) {
             let within = |line: &TranscriptLine| line.segment.sample_start().is_some_and(|at| start - 0.5 / 16_000.0 <= at && at < end);
             let lines: Vec<_> = speech.iter().enumerate().filter(|(_, line)| within(line)).collect();
@@ -579,9 +582,8 @@ impl Unconfirmed {
             let mut voices = BTreeSet::new();
             for (_, line) in &microphone {
                 let last = line.first_frame + (line.clip_seconds.unwrap_or(0.0) * 16_000.0).round() as usize;
-                voices.extend(cache.windows.iter().filter(|window| {
-                    meta.segments.get(window.segment).is_some_and(|segment| segment.file == line.segment.file)
-                        && window.offset < last && line.first_frame < window.offset + window.count
+                voices.extend(by_file.get(line.segment.file.as_str()).into_iter().flatten().filter(|window| {
+                    window.offset < last && line.first_frame < window.offset + window.count
                 }).map(|window| window.local.as_str()));
             }
             let seconds: f64 = microphone.iter().filter_map(|(_, line)| line.clip_seconds).sum();
@@ -759,21 +761,22 @@ impl<H: Hub, I: Inference> Worker<H, I> {
     }
 
     fn bleed_segments(
-        &mut self, meta: &AudioMetadata, clips: &[SpeechClip], windows: &[VoiceWindow], skipping: &BTreeSet<usize>,
+        &mut self, meta: &AudioMetadata, clips: &[SpeechClip], windows: &logic::VoiceWindows<'_>, skipping: &BTreeSet<usize>,
     ) -> Result<BTreeSet<usize>, WorkerError> {
+        let system = logic::OverlapIndex::new(clips.iter().map(|clip| &clip.segment), Track::Sys);
         let mut sys_voice = HashMap::new();
         let mut candidates = BTreeSet::new();
         for (i, clip) in clips.iter().enumerate().filter(|(_, clip)| clip.segment.track == Track::Mic && !skipping.contains(&clip.source)) {
-            let overlapping: Vec<_> = clips.iter().enumerate().filter(|(_, sys)| {
-                sys.segment.track == Track::Sys && (clip.period.is_none() || clip.period == sys.period) && clip.overlaps(sys)
-            }).collect();
+            let mut overlapping = system.overlapping(&clip.segment, 0.0);
+            overlapping.retain(|&j| clip.period.is_none() || clip.period == clips[j].period);
             if overlapping.is_empty() { continue; }
             let audio = self.audio(meta, &meta.segments[clip.source])?;
             let mic = clip.samples(&audio);
             if mic.len() < logic::SHORT_SEGMENT_SAMPLES { continue; }
             let mic = self.inference.embedding(mic)?;
             let mut sys = Vec::new();
-            for (j, clip) in overlapping {
+            for j in overlapping {
+                let clip = &clips[j];
                 if let std::collections::hash_map::Entry::Vacant(slot) = sys_voice.entry(j) {
                     let audio = self.audio(meta, &meta.segments[clip.source])?;
                     let samples = clip.samples(&audio);
@@ -783,10 +786,11 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             }
             if logic::is_bleed(&mic, &sys) { candidates.insert(i); }
         }
-        let outside = candidates.iter().copied().filter(|&i| clips[i].period.is_none()).collect();
+        let outside: BTreeSet<_> = candidates.iter().copied().filter(|&i| clips[i].period.is_none()).collect();
+        if outside.len() < logic::MINIMUM_BLEED_HITS { return Ok(candidates); }
         let segments = clips.iter().map(|clip| clip.segment.clone()).collect::<Vec<_>>();
         let windows = clips.iter().enumerate().filter(|(_, clip)| clip.period.is_none()).flat_map(|(i, clip)| {
-            logic::windows_of(windows, clip.source).into_iter().filter_map(move |window| {
+            windows.get(clip.source).iter().filter_map(move |window| {
                 let start = window.offset.max(clip.frames.start);
                 let end = (window.offset + window.count).min(clip.frames.end);
                 (start < end).then(|| VoiceWindow { segment: i, offset: start, count: end - start, local: window.local.clone() })
@@ -823,6 +827,41 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         progress.flush(&self.store, meta);
     }
 
+    // Only fast, local meetings have a progress cache. Reuse the first
+    // transcription for admission and never modify playback or the cache.
+    fn refine_meeting(&mut self, meta: &AudioMetadata, clips: &[SpeechClip], lines: &mut [(usize, TranscriptLine)], keep: &[bool]) {
+        let by_clip: HashMap<usize, usize> = lines.iter().enumerate()
+            .filter(|(_, (_, line))| line.segment.track == Track::Sys && line.clip_seconds.unwrap_or(0.0) >= 3.0)
+            .map(|(j, (i, _))| (*i, j)).collect();
+        if by_clip.is_empty() { return; }
+        let system = logic::OverlapIndex::new(clips.iter().map(|c| &c.segment), Track::Sys);
+        for j in 0..lines.len() {
+            let (source, line) = &lines[j];
+            if !keep[j] || line.segment.track != Track::Mic || line.clip_seconds.unwrap_or(0.0) < 3.0
+                || !matches!(line.language.as_deref(), Some("zh" | "yue" | "en")) { continue; }
+            let mic = &clips[*source];
+            let Some(period) = mic.period else { continue };
+            let hits = system.overlapping(&line.segment, 0.0);
+            let &[other] = hits.as_slice() else { continue };
+            let far = &clips[other];
+            if far.period != Some(period) { continue; }
+            let Some(&r) = by_clip.get(&other) else { continue };
+            let reference = &lines[r].1.text;
+            if !playback::can_check(&line.text, reference) { continue; }
+            let (Some(a), Some(b)) = (mic.segment.sample_start(), far.segment.sample_start()) else { continue };
+            let offset = ((b - a) * 16_000.0).round() as isize;
+            // A second reading is optional. Re-read only the approved portions.
+            let Ok(near) = self.audio(meta, &meta.segments[mic.source]) else { continue };
+            let Ok(remote) = self.audio(meta, &meta.segments[far.source]) else { continue };
+            let Some(clean) = playback::subtract(mic.samples(&near), far.samples(&remote), offset) else { continue };
+            let Ok(second) = self.inference.recognize_echo_reference(&clean) else { continue };
+            if second.language == line.language && playback::accepts(&second.text, &line.text, reference) {
+                lines[j].1.text = second.text;
+                lines[j].1.confidence = second.confidence;
+            }
+        }
+    }
+
     async fn speech(&mut self, meta: &AudioMetadata, cache: &SpeakerCache,
         allow_cloud: bool, mut selected: Option<SelectedSpeech<'_>>) -> Result<Vec<TranscriptLine>, WorkerError> {
         let mut progress = (selected.is_none() && meta.has_timed_meeting() && self.inference.fast_local())
@@ -830,7 +869,9 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         let clips = Self::speech_clips(meta, selected.is_none() && meta.has_timed_meeting());
         let nothing = BTreeSet::new();
         let rejected = cache.music.as_ref().map_or(&nothing, |music| &music.rejected);
-        let candidates = self.bleed_segments(meta, &clips, &cache.windows, rejected)?;
+        let windows = logic::VoiceWindows::new(&cache.windows);
+        let candidates = self.bleed_segments(meta, &clips, &windows, rejected)?;
+        let microphone = logic::OverlapIndex::new(clips.iter().map(|clip| &clip.segment), Track::Mic);
         let mut lines = Vec::new();
         let mut audio = Vec::new();
         let mut loaded = None;
@@ -840,9 +881,8 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             if rejected.contains(&clip.source) || (clip.period.is_none() && candidates.contains(&i)) {
                 continue;
             }
-            if echo_reference && !clips.iter().any(|mic| {
-                mic.segment.track == Track::Mic && clip.overlaps(mic)
-                    && selected.as_ref().is_none_or(|selected| selected.clips.contains_key(&mic.segment.file))
+            if echo_reference && !microphone.overlapping(&clip.segment, 0.0).into_iter().any(|j| {
+                selected.as_ref().is_none_or(|selected| selected.clips.contains_key(&clips[j].segment.file))
             }) {
                 continue;
             }
@@ -876,7 +916,7 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             if !text.is_empty() {
                 let first_frame = clip.frames.start;
                 let end_frame = first_frame + samples.len();
-                let local = logic::majority(&logic::windows_of(&cache.windows, clip.source).into_iter()
+                let local = logic::majority(&windows.get(clip.source).iter().copied()
                     .filter(|w| w.offset < end_frame && first_frame < w.offset + w.count).collect::<Vec<_>>());
                 lines.push((i, TranscriptLine {
                     segment: clip.segment.clone(), local, text, confidence: recognition.confidence,
@@ -885,12 +925,28 @@ impl<H: Hub, I: Inference> Worker<H, I> {
             }
         }
         if let Some(cache) = &mut progress { cache.flush(&self.store, meta); }
-        let kept = lines.iter().filter(|(i, line)| {
+        let system = logic::OverlapIndex::new(lines.iter().map(|(_, line)| &line.segment), Track::Sys);
+        let keep = lines.iter().map(|(i, line)| {
             let Some(period) = clips[*i].period else { return true };
-            line.segment.track != Track::Mic || !candidates.contains(i) || !logic::confirmed_bleed_line(line,
-                lines.iter().filter(|(j, other)| clips[*j].period == Some(period) && other.segment.track == Track::Sys).map(|(_, other)| other))
-        }).map(|(_, line)| line.clone()).collect::<Vec<_>>();
-        let in_meeting = |segment: &AudioSegment| clips.iter().any(|clip| clip.period.is_some() && &clip.segment == segment);
+            if line.segment.track != Track::Mic || !candidates.contains(i) { return true; }
+            let mut nearby = system.overlapping(&line.segment, 3.0).into_iter()
+                .filter(|&j| clips[lines[j].0].period == Some(period));
+            if !logic::confirmed_bleed_line(line, nearby.clone().map(|j| &lines[j].1)) { return true; }
+            if progress.is_none() || line.language.as_deref() != Some("en") { return false; }
+            let (Some(j), None) = (nearby.next(), nearby.next()) else { return false; };
+            lines[j].1.language.as_deref() == Some("en") && system.overlapping(&line.segment, 0.0).contains(&j)
+                && playback::distinct_english(&line.text, &lines[j].1.text)
+        }).collect::<Vec<_>>();
+        if progress.is_some() {
+            self.refine_meeting(meta, &clips, &mut lines, &keep);
+        }
+        let kept = lines.into_iter().zip(keep).filter_map(|((_, line), keep)| keep.then_some(line)).collect();
+        // One file can straddle several meeting periods. Test the exact clip.
+        let mut meetings: HashMap<&str, Vec<&AudioSegment>> = HashMap::new();
+        for clip in clips.iter().filter(|c| c.period.is_some()) {
+            meetings.entry(&clip.segment.file).or_default().push(&clip.segment);
+        }
+        let in_meeting = |segment: &AudioSegment| meetings.get(segment.file.as_str()).is_some_and(|v| v.contains(&segment));
         let mut lines = logic::remove_echo_excluding(kept, in_meeting);
         lines.retain(|line| line.segment.track == Track::Mic || in_meeting(&line.segment));
         lines.sort_by(|a, b| a.segment.sample_start().partial_cmp(&b.segment.sample_start())
@@ -1052,8 +1108,9 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         let own: BTreeSet<&str> = cache.speakers.iter().filter(|speaker| voiceprint.is_self(speaker)).map(|speaker| speaker.local.as_str()).collect();
         let files: BTreeSet<&str> = speech.iter().filter(|line| line.segment.track == Track::Mic && own.contains(line.local.as_str()))
             .map(|line| line.segment.file.as_str()).collect();
+        let indexed = logic::VoiceWindows::new(&cache.windows);
         for (index, segment) in meta.segments.iter().enumerate().filter(|(_, segment)| files.contains(segment.file.as_str())) {
-            let windows = logic::windows_of(&cache.windows, index);
+            let windows = indexed.get(index);
             if windows.is_empty() {
                 continue;
             }
@@ -1123,9 +1180,9 @@ impl<H: Hub, I: Inference> Worker<H, I> {
         if !cache.hub.iter().any(|s| s.local == request.local && s.speaker_id == request.speaker_id) {
             return Ok(());
         }
-        let mut candidates: Vec<usize> = (0..meta.segments.len())
-            .filter(|i| cache.windows.iter().any(|w| w.segment == *i && w.local == request.local && w.count >= 24_000))
-            .collect();
+        let mut candidates: Vec<usize> = cache.windows.iter()
+            .filter(|w| w.segment < meta.segments.len() && w.local == request.local && w.count >= 24_000)
+            .map(|w| w.segment).collect::<BTreeSet<_>>().into_iter().collect();
         candidates.sort_by(|a, b| meta.segments[*b].dbfs.partial_cmp(&meta.segments[*a].dbfs).unwrap_or(std::cmp::Ordering::Equal));
         let mut best: Option<(usize, std::ops::Range<usize>, f64)> = None;
         for i in candidates.into_iter().take(3) {
@@ -1737,6 +1794,103 @@ mod tests {
 
     fn spoken(record: &Value) -> Vec<String> {
         record["body"].as_str().unwrap().lines().map(|line| line[11..].to_owned()).collect()
+    }
+
+    #[tokio::test]
+    async fn meeting_playback_compares_english_words_only_with_a_single_matching_local_reference() {
+        // A short statement and a longer, unrelated one can share enough
+        // letters in order to meet the ordinary echo threshold.
+        let mic = "We met near the blue gate before noon at the old pier.";
+        let playback = "When a winter storm reached our town every shopkeeper hurried inside. Most people went straight home. Roads closed several hours later and all outdoor performances were cancelled for safety.";
+        assert!(logic::coverage(mic, playback) >= 0.6);
+        for extra in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut w, _) = meeting_worker(dir.path(), 0);
+            w.inference.local_progress = true;
+            let mut sources = vec![(Track::Mic, 0.0, 4.0, 0.1), (Track::Sys, 0.0, 4.0, 0.1)];
+            if extra { sources.push((Track::Sys, 5.0, 3.0, 0.1)); }
+            let meta = meeting(&w.store, &sources, &[(0.0, 8.0)]);
+            let cache = w.compute_clusters(&meta, false, None, None, true).unwrap();
+            let clips = Worker::<FakeHub, FakeInference>::speech_clips(&meta, true);
+            w.speech(&meta, &cache, false, None).await.unwrap();
+            let mut progress = MeetingProgress::load(&w.store, &meta);
+            assert_eq!(progress.clips.len(), sources.len());
+            let initial = w.inference.calls.borrow().1;
+            for (text, lang, keep) in [(playback, None, false), (mic, Some("en"), false), (playback, Some("en"), !extra)] {
+                for clip in &clips {
+                    let result = &mut progress.clips.get_mut(&MeetingProgress::key(clip)).unwrap().1;
+                    let local = clip.segment.track == Track::Mic;
+                    result.text = if local { mic } else { text }.to_string();
+                    result.language = if local { Some("en") } else { lang }.map(str::to_string);
+                }
+                progress.dirty = clips.len();
+                progress.flush(&w.store, &meta);
+                let lines = w.speech(&meta, &cache, true, None).await.unwrap();
+                assert_eq!(lines.iter().any(|line| line.segment.track == Track::Mic && line.text == mic), keep);
+                assert_eq!(lines.iter().filter(|line| line.segment.track == Track::Sys).count(), sources.len() - 1);
+                assert!(w.inference.cloud_permissions.is_empty());
+                assert_eq!(w.inference.calls.borrow().1, initial);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn meeting_playback_only_rechecks_kept_microphone_speech_locally() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut w, _, _) = worker(dir.path(), false, json!({}));
+        let start = now_seconds() - 300.0;
+        let mut meta = AudioMetadata::with_id(ME.into(), start);
+        meta.meeting_apps.push("test.meeting".into());
+        meta.meeting_periods = Some(vec![crate::audio::logic::MeetingPeriod {
+            app: "test.meeting".into(), start: start + 1.0, end: start + 5.0,
+        }]);
+        let mut seed = 71_u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            ((seed >> 16) as i32 - 32768) as f32 / 131072.0
+        };
+        let far: Vec<_> = (0..96000).map(|_| noise()).collect();
+        let mut mic: Vec<_> = far.iter().map(|&y| noise() - 0.01 + y * 0.3).collect();
+        // Both out-of-meeting parts have the opposite sign. The fake recognizer
+        // would say something else if it received those samples.
+        mic[..16000].fill(0.25);
+        mic[80000..].fill(0.25);
+        for (track, file, samples) in [(Track::Mic, "mic-0001.enc", mic), (Track::Sys, "sys-0002.enc", far)] {
+            w.store.write_segment(&meta, file, &codec::encode(&samples).unwrap()).unwrap();
+            meta.segments.push(AudioSegment::new(file.into(), track, start, start + 6.0, -20.0));
+        }
+        meta.t_end = Some(iso(start + 6.0));
+        meta.transition(AudioStatus::Closed, start + 6.0, None).unwrap();
+        w.store.write_metadata(&meta).unwrap();
+        let clips = Worker::<FakeHub, FakeInference>::speech_clips(&meta, true);
+        let mut first = TranscriptLine::new(clips[0].segment.clone(), "A", "好的我会场准时到");
+        first.language = Some("zh".into());
+        first.clip_seconds = Some(4.0);
+        let mut remote = TranscriptLine::new(clips[1].segment.clone(), "B", "会场里面有地图");
+        remote.clip_seconds = Some(4.0);
+        let mut lines = vec![(0, first), (1, remote)];
+        let original = lines.clone();
+        for i in 0..2 {
+            let mut short = original.clone();
+            short[i].1.clip_seconds = Some(2.999);
+            w.refine_meeting(&meta, &clips, &mut short, &[true, true]);
+        }
+        let mut unsupported = original.clone();
+        unsupported[0].1.language = Some("ja".into());
+        w.refine_meeting(&meta, &clips, &mut unsupported, &[true, true]);
+        let mut unrelated = original.clone();
+        unrelated[1].1.text = "大厅里面有地图".into();
+        w.refine_meeting(&meta, &clips, &mut unrelated, &[true, true]);
+        w.refine_meeting(&meta, &clips, &mut lines, &[false, true]);
+        assert_eq!(w.inference.calls.borrow().1, 0);
+        assert_eq!(lines, original);
+        w.refine_meeting(&meta, &clips, &mut lines, &[true, true]);
+        assert_eq!(w.inference.calls.borrow().1, 1);
+        assert!(w.inference.cloud_permissions.is_empty());
+        assert_eq!(lines[0].1.text, "好的我会准时到");
+        assert_eq!(lines[0].1.segment, original[0].1.segment);
+        assert_eq!(lines[0].1.local, original[0].1.local);
+        assert_eq!(lines[1], original[1]);
     }
 
     #[tokio::test]

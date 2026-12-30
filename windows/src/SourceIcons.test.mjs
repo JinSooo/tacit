@@ -2,9 +2,19 @@ import { expect, test } from "bun:test";
 import { AGENT_SESSIONS } from "../../packages/record/agent-tools";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { deviceLabels } from "./deviceLabels";
 import sourceMarks from "../../schema/fixtures/source-marks.json";
 import fixture from "../../schema/fixtures/timeline-app-icons.json";
 import { recordDisplayTitle, recordSourceApp, searchSourceName, SourceIcon, sourceLabel, sourcePresentation, timelineSourceApps } from "./SourceIcons";
+
+test("watch recordings keep their own name and mark even when a desktop app is known", () => {
+  const source = "watch.audio";
+  expect(sourcePresentation({ source, app: "zoom.exe" }, "en")).toMatchObject({
+    label: "Apple Watch recording", key: source, executables: [],
+  });
+  expect(searchSourceName(source, "zh")).toBe("手表录音");
+  expect(deviceLabels([], "en", ["watch-abcde234"])("watch-abcde234")).toBe("Apple Watch");
+});
 
 test("app and source names that match Object.prototype members are plain text", () => {
   expect(sourceLabel({ source: "windows.screen", app: "constructor" }, "en")).toBe("constructor");

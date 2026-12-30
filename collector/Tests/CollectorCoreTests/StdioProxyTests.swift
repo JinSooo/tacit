@@ -1,9 +1,112 @@
-import CollectorCore
+@testable import CollectorCore
 import CryptoKit
 import Foundation
 import Testing
 
 @Suite struct StdioProxyTests {
+  private func withChannel(_ bytes: Data, check: (StdioLineChannel) throws -> Void) throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try bytes.write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let source = try FileHandle(forReadingFrom: file)
+    defer { try? source.close() }
+    try check(StdioLineChannel(readFD: source.fileDescriptor, writeFD: -1))
+  }
+
+  @Test func linesPreserveUTF8AcrossChunksAndAnUnterminatedTail() throws {
+    let text = String(repeating: "叶", count: 21_845)
+    let bytes = Data(text.utf8) // 65,535 bytes: CR and LF land in different reads.
+    try withChannel(bytes + Data("\r\n\n一\n二\r\n尾\r".utf8)) { channel throws in
+      #expect(try channel.readLine(maxBytes: bytes.count) == bytes)
+      #expect(try channel.readLine(maxBytes: 0)?.isEmpty == true)
+      for value in ["一", "二", "尾"] {
+        #expect(try channel.readLine(maxBytes: 3) == Data(value.utf8))
+      }
+      #expect(try channel.readLine() == nil)
+      #expect(try channel.readLine() == nil)
+    }
+  }
+
+  @Test func consecutiveLinesKeepTheirExactBytesAfterPartialReads() throws {
+    var input = Data()
+    let lines = (0..<100).map { index in
+      Data(repeating: UInt8(65 + index % 26), count: (index * 8_191) % 65_537)
+    }
+    for (i, line) in lines.enumerated() {
+      input.append(line)
+      if i.isMultiple(of: 2) { input.append(13) }
+      input.append(10)
+    }
+    try withChannel(input) { channel throws in
+      for line in lines { #expect(try channel.readLine(maxBytes: line.count) == line) }
+      #expect(try channel.readLine() == nil)
+    }
+  }
+
+  @Test func lineLimitAlsoAppliesWhenTheNewlineArrivesInTheSameRead() throws {
+    for length in [4, 16_384, 16_385, 32_770] {
+      let bytes = Data(repeating: 65, count: length)
+      try withChannel(Data("A\n".utf8) + bytes + Data("\nB\n".utf8)) { channel throws in
+        #expect(try channel.readLine(maxBytes: 1) == Data("A".utf8))
+        #expect(throws: StdioChannelError.lineTooLong) { try channel.readLine(maxBytes: length - 1) }
+      }
+    }
+  }
+
+  @Test func framedWritesKeepSlicesEmptyLinesAndLargePipeMessagesIntact() throws {
+    let pipe = Pipe()
+    let reader = pipe.fileHandleForReading, writer = pipe.fileHandleForWriting
+    defer { try? reader.close() }
+    let channel = StdioLineChannel(readFD: -1, writeFD: writer.fileDescriptor)
+    #expect(throws: StdioChannelError.embeddedNewline) { try channel.writeLine(Data("first\nsecond".utf8)) }
+    try channel.writeLine(Data())
+    try channel.writeLine(Data("\n三\n".utf8).dropFirst().dropLast())
+    let large = Data(repeating: 65, count: 1_048_577)
+    DispatchQueue.global().async {
+      defer { try? writer.close() }
+      let output = StdioLineChannel(readFD: -1, writeFD: writer.fileDescriptor)
+      do { try output.writeLine(large) }
+      catch { Issue.record(error) }
+    }
+    let received = try reader.readToEnd()
+    #expect(received == Data("\n三\n".utf8) + large + Data([10]))
+  }
+
+  @Test func shortWritesRetryOnlyUnsentBytesIncludingTheDelimiter() throws {
+    var sizes: [Int] = []
+    var bytes = Data()
+    try StdioLineChannel.writeFrame(Data("abc".utf8)) { parts in
+      sizes.append(parts[0].iov_len)
+      switch sizes.count {
+      case 1, 4:
+        errno = EINTR
+        return -1
+      case 2, 3:
+        let count = sizes.count == 2 ? 1 : 2
+        guard parts[0].iov_len >= count else { return 0 }
+        bytes.append(parts[0].iov_base.assumingMemoryBound(to: UInt8.self), count: count)
+        return count
+      case 5:
+        guard parts[1].iov_len == 1 else { return 0 }
+        bytes.append(parts[1].iov_base.load(as: UInt8.self))
+        return 1
+      default: return 0
+      }
+    }
+    #expect(sizes == [3, 3, 2, 0, 0])
+    #expect(bytes == Data("abc\n".utf8))
+    #expect(throws: StdioChannelError.brokenPipe) {
+      try StdioLineChannel.writeFrame(Data()) { _ in 0 }
+    }
+  }
+
+  @Test func closedWriteEndpointReturnsAnError() throws {
+    let pipe = Pipe()
+    let channel = StdioLineChannel(readFD: -1, writeFD: pipe.fileHandleForWriting.fileDescriptor)
+    try pipe.fileHandleForReading.close()
+    #expect(throws: StdioChannelError.brokenPipe) { try channel.writeLine(Data([65])) }
+  }
+
   @Test func audioPathTranslationAndSanitization() throws {
     let (syncOp, syncBody) = try AudioProxy.translateHTTPPath("/v1/audio/sync?device=mac", body: nil)
     #expect(syncOp == "audio.sync")

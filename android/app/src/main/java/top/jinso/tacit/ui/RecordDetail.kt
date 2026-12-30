@@ -57,7 +57,8 @@ import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.ui.components.*
 
 internal fun recordTitle(title: String, source: String, strings: UiStrings): String =
-    if (source == Sources.AUDIO && title == STORED_CONVERSATION_TITLE) strings.text(R.string.stored_conversation_title) else title
+    if ((source == Sources.AUDIO || source == "watch.audio") && title == STORED_CONVERSATION_TITLE)
+        strings.text(R.string.stored_conversation_title) else title
 
 internal val correctionOrder = compareBy<HistoryRecord> { it.start }.thenBy { it.id }
 
@@ -276,6 +277,8 @@ internal fun DetailInfo(source: String, start: Long, end: Long?, private: Boolea
     )
 }
 
+private val clockStart = Regex("""[0-9]{1,2}:[0-9]{2}""")
+
 /** Local and synced records keep the source, date range and duration together as units when wrapping. */
 @Composable
 internal fun RecordByline(
@@ -291,7 +294,9 @@ internal fun RecordByline(
             name?.let { Caption(it) }
             if (private) PrivacyLock()
         }
-        Text(time, style = clockStyle, color = tacitColors.muted)
+        // Prefer the boundary between the date and the whole range over an orphaned AM or PM.
+        val clock = remember(time) { clockStart.find(time)?.range?.first?.takeIf { it > 0 } }
+        ReadingText(time, style = clockStyle, color = tacitColors.muted, breakAt = clock)
         duration?.let { Caption(it) }
         context?.let { Caption(it) }
     }

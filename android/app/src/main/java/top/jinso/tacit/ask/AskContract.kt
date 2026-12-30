@@ -122,8 +122,10 @@ internal val askTopic = AskContract.guard("topic")
 private val proposal = AskContract.guard("proposal")
 private val decision = AskContract.guard("decision")
 private val heading = AskContract.guard("heading")
+private val namedTopic = AskContract.guard("namedTopic")
 private val clause = AskContract.guard("clause")
 private val valueClause = AskContract.guard("valueClause")
+private val direction = AskContract.guard("direction")
 private val valuePrefix = AskContract.guard("valuePrefix")
 private val asksReason = AskContract.guard("asksReason")
 private val shortValue = AskContract.guard("shortValue")
@@ -169,7 +171,7 @@ private fun sameMatter(old: AskEvidence, other: AskEvidence, keywords: List<Stri
     }
 }
 
-private val questionTerm = Regex("""(?=([\u3400-\u9fff]{2}|\b[a-z]{2,}\b))""")
+private val questionTerm = AskContract.guard("contentWord")
 private val compoundWord = AskContract.guard("compound")
 
 /** As in the hub: keep the half of a draft compound that the question does not already supply. */
@@ -221,7 +223,7 @@ internal fun decisionLookup(
         val keep = terms.filterNot { it == "日期" || it.equals("date", ignoreCase = true) }
         if (keep.size == terms.size) continue
         val retry = query.copy(keywords = keep.joinToString(" "))
-        if (subjectTerms(listOf(retry)).none { it in question.lowercase() }) continue
+        if (subjectTerms(retry).none { it in question.lowercase() }) continue
         if (refs.none { ref -> terms.all { it.lowercase() in ref.content() } }) continue
         if (queries.none { it.keywords.equals(retry.keywords, ignoreCase = true) && it.copy(keywords = retry.keywords) == retry }) return retry
     }
@@ -256,7 +258,7 @@ internal fun decisionLookup(
     return fallback
 }
 
-private fun subjectTerms(queries: List<AskQuery>) = queries.flatMap { it.keywords.lowercase().split(' ') }.filter {
+private fun subjectTerms(query: AskQuery) = query.keywords.lowercase().split(' ').filter {
     it.length >= 2 && !generic.matches(it) && !change.containsMatchIn(it) && !proposal.containsMatchIn(it)
 }
 
@@ -265,7 +267,7 @@ private fun subjectTerms(queries: List<AskQuery>) = queries.flatMap { it.keyword
 internal fun progressLookup(question: String, queries: List<AskQuery>, evidence: List<AskEvidence>, more: MutableList<AskQuery>) {
     if (!all.containsMatchIn(question) || !whole.containsMatchIn(question) || evidence.size != 1 || more.isEmpty()) return
     val quote = evidence.single().content()
-    val subjects = subjectTerms(queries).filter { it in question }
+    val subjects = queries.flatMap(::subjectTerms).filter { it in question }
     for ((index, query) in more.withIndex()) {
         val words = query.keywords.split(' ')
         val name = words.first()
@@ -291,6 +293,11 @@ private fun states(quote: String, claim: String): Boolean {
 
 /** Keep the shared short-value check local to each sentence's citations, as in Hub. */
 private fun unsupportedValue(claim: String, quotes: List<String>, question: String): Boolean {
+    val places = direction.findAll(claim).map { it.value }.toSet()
+    if (places.isNotEmpty()) {
+        val cited = quotes.flatMap { text -> direction.findAll(text).map { it.value } }.toSet()
+        if (cited.size != 1 || !cited.containsAll(places)) return true
+    }
     fun split(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase().replace(quoteMarks, "")
         .split(valueClause).map { it.trim() }.filter { it.isNotEmpty() }
     fun words(s: String) = s.replace(latinWords, " $0 ").replace(spaces, " ")
@@ -323,7 +330,8 @@ internal fun checkAskAnswer(
     val lines = checkCitations(raw, known.keys.toList()).sentences.toMutableList()
     val p = AskContract.prompts(language)
     val request = question.replace(calendar, " ")
-    val keywords = subjectTerms(queries)
+    val termGroups = queries.map(::subjectTerms)
+    val keywords = termGroups.flatten()
     // An invalid citation is not an abstention. A shared heading alone is insufficient.
     if (raw.length() == 0 && evidence.size == 1 && evidence.single().preliminary()) {
         val item = evidence.single()
@@ -334,9 +342,38 @@ internal fun checkAskAnswer(
     }
     val quoted = mutableSetOf<Int>()
     val sentences = mutableListOf<AskSentence>()
+    // A shared heading does not establish that the record answers the specific question.
+    val lowerRequest = request.lowercase()
+    val names = queries.map { it.keywords.lowercase() }.distinct().filter {
+        namedTopic.matches(it) && it in keywords && it in lowerRequest
+    }
+    fun namedHeading(text: String) = heading.find(text)?.groupValues?.get(1)?.trim()?.takeIf {
+        namedTopic.matches(it) && !generic.matches(it)
+    }
+    val requested = namedHeading(lowerRequest) ?: names.singleOrNull()
+    fun headerOnly(item: AskEvidence, claim: String): Boolean {
+        val source = item.content()
+        val prefix = heading.find(source) ?: return false
+        val title = requested ?: namedHeading(source) ?: return false
+        if (title !in keywords || title !in lowerRequest || keywords.none { it !in title && it in lowerRequest }) return false
+        val body = source.drop(prefix.value.length).replace(title, " ")
+        if (states(source, claim) || states(body, claim)) return false
+        val matchesQuery = termGroups.any { group ->
+            val detail = group.filterNot { it in title }
+            detail.isNotEmpty() && detail.all { it in body }
+        }
+        if (matchesQuery) return false
+        val words = questionTerm.findAll(body).map { it.groupValues[1] }.toSet()
+        return questionTerm.findAll(lowerRequest + " " + claim.replace(decision, " ")).none {
+            val word = it.groupValues[1]
+            (word.length >= 4 || word.first() !in 'a'..'z') && word !in title && !generic.matches(word) && word in words
+        }
+    }
     val onlyDrafts = lines.all { line -> line.cites.all { known.getValue(it).preliminary() } }
     for (line in lines) {
         val refs = line.cites.map(known::getValue)
+        val claim = line.text.lowercase()
+        val uncertain = refs.filter { headerOnly(it, claim) }
         val wording = (question + " " + line.text).lowercase()
         fun related(item: AskEvidence) = refs.any { sameMatter(it, item, keywords, wording) }
         val newer = evidence.filter { item ->
@@ -364,7 +401,11 @@ internal fun checkAskAnswer(
         fun showQuote(item: AskEvidence) {
             if (!quoted.add(item.n)) return
             val quote = if (item.quote.isNotEmpty()) p.getString("quoted").replace("{quote}", item.quote) else p.getString("uncertain")
-            val prefix = if (onlyDrafts && (newer == null || newer.preliminary()) && quoted.size == 1) p.getString("preliminary") else ""
+            val prefix = when {
+                item in uncertain -> p.getString("relevance")
+                onlyDrafts && (newer == null || newer.preliminary()) && quoted.size == 1 -> p.getString("preliminary")
+                else -> ""
+            }
             sentences += AskSentence(prefix + quote, listOf(item.n))
         }
         if (warnCount || partial && extremes) {
@@ -395,17 +436,19 @@ internal fun checkAskAnswer(
             }
             continue
         }
-        val claim = line.text.lowercase()
         val quotes = refs.map(AskEvidence::content)
         fun supported(word: String) = word in claim && quotes.any { word in it }
         val rewrittenOnly = request.isNotBlank() && keywords.any(::supported) &&
-            questionTerm.findAll(request.lowercase()).none { supported(it.groupValues[1]) }
+            questionTerm.findAll(lowerRequest).none { supported(it.groupValues[1]) }
+        val details = questionTerm.findAll(claim).map { it.groupValues[1] }
+            .filter { (it.length >= 4 || it.first() !in 'a'..'z') && it !in lowerRequest }.toSet()
+        val unrelated = details.size >= 3 && quotes.any { it.isNotEmpty() } && details.none(::supported)
         val partialTopic = askTopic.matches(request) && request in claim && quotes.none { request in it }
-        val risky = partialTopic || rewrittenOnly || sensitive.containsMatchIn(question) ||
+        val risky = partialTopic || rewrittenOnly || unrelated || sensitive.containsMatchIn(question) ||
             (listOf(line.text) + refs.map { it.quote.replace(speechMarker, "") }).any {
                 sensitive.containsMatchIn(it) || negative.containsMatchIn(it) || change.containsMatchIn(it) || proposal.containsMatchIn(it)
             } || !direct && unsupportedValue(claim, quotes, request)
-        if (newer == null && !onlyDrafts && refs.none { it.n <= quoteOnlyThrough } && (!risky || direct)) {
+        if (newer == null && !onlyDrafts && uncertain.isEmpty() && refs.none { it.n <= quoteOnlyThrough } && (!risky || direct)) {
             sentences += line
             continue
         }

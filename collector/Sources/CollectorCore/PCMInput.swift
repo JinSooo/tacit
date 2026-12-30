@@ -61,38 +61,83 @@ public struct PCMInputFormat {
     let scale = 1.0 / Float(channels)
     for (buffer, format) in zip(buffers, layouts) {
       if format.floating && format.bytesPerSample == 4 {
-        let raw = buffer.bytes.assumingMemoryBound(to: Float.self)
-        let ch = buffer.channels
-        if ch == 1 && channels == 1 {
-          for i in 0..<mono.count {
-            let sample = raw[i]
-            guard sample.isFinite else { throw PCMInputError.buffers }
-            mono[i] = sample
-          }
-        } else {
-          for i in 0..<mono.count {
-            var sum: Float = 0
-            let base = i * ch
-            for channel in 0..<ch {
-              let sample = raw[base + channel]
-              guard sample.isFinite else { throw PCMInputError.buffers }
-              sum += sample
-            }
-            mono[i] += sum * scale
-          }
-        }
+        try mixFloat32(buffer.bytes, channels: buffer.channels, scale: scale, into: &mono)
         continue
       }
       for i in mono.indices {
         for channel in 0..<buffer.channels {
           let sample = format.sample(buffer.bytes, i * buffer.channels + channel)
-          guard sample.isFinite else { throw PCMInputError.buffers }
           mono[i] += sample * scale
+          guard mono[i].isFinite else { throw PCMInputError.buffers }
         }
       }
     }
     return mono
   }
+
+  // Validate the result too. A finite input in every channel can still
+  // overflow the sum. The input callbacks never publish a partial batch.
+  private static func mixFloat32(_ bytes: UnsafeRawBufferPointer, channels: Int, scale: Float,
+                                 into mono: inout [Float]) throws {
+    func sample(_ i: Int) -> Float { bytes.loadUnaligned(fromByteOffset: i * 4, as: Float.self) }
+    // Keep the two common Core Audio layouts out of the nested channel loop.
+    if channels == 1 && scale == 1 {
+      for i in mono.indices {
+        let value = sample(i)
+        guard value.isFinite else { throw PCMInputError.buffers }
+        mono[i] = value
+      }
+    } else if channels == 2 {
+      for i in mono.indices {
+        mono[i] += (sample(i * 2) + sample(i * 2 + 1)) * scale
+        guard mono[i].isFinite else { throw PCMInputError.buffers }
+      }
+    } else {
+      for i in mono.indices {
+        var sum: Float = 0
+        for channel in 0..<channels { sum += sample(i * channels + channel) }
+        mono[i] += sum * scale
+        guard mono[i].isFinite else { throw PCMInputError.buffers }
+      }
+    }
+  }
+
+  #if os(macOS)
+  /// A tap can supply either packed channels or separate planes. An empty
+  /// result with a positive frame count is digital silence, still a heartbeat.
+  package static func downmixTap(_ buffers: UnsafeMutableAudioBufferListPointer, channels: Int) throws
+    -> (samples: [Float], frames: Int) {
+    var frames: Int?, totalChannels = 0, silent = true
+    for buffer in buffers {
+      // Core Audio also reports byte sizes for disabled streams with nil data.
+      guard let data = buffer.mData else { continue }
+      let width = Int(buffer.mNumberChannels), size = Int(buffer.mDataByteSize)
+      guard width > 0, size % (width * 4) == 0 else { throw PCMInputError.buffers }
+      let count = size / (width * 4)
+      guard frames == nil || frames == count else { throw PCMInputError.buffers }
+      frames = count
+      totalChannels += width
+      if silent {
+        let bytes = UnsafeRawBufferPointer(start: data, count: size)
+        for i in 0..<(size / 4) where bytes.loadUnaligned(fromByteOffset: 4 * i, as: Float.self) != 0 {
+          silent = false
+          break
+        }
+      }
+    }
+    guard let frames, frames > 0 else { return ([], 0) }
+    guard totalChannels == channels else { throw PCMInputError.buffers }
+    if silent { return ([], frames) }
+    var mono = [Float](repeating: 0, count: frames)
+    let scale = 1 / Float(channels)
+    for buffer in buffers {
+      guard let data = buffer.mData else { continue }
+      let bytes = UnsafeRawBufferPointer(start: data, count: Int(buffer.mDataByteSize))
+      try mixFloat32(bytes, channels: Int(buffer.mNumberChannels), scale: scale, into: &mono)
+    }
+    return (mono, frames)
+  }
+  #endif
 }
 
 public struct PCMInputBuffer {

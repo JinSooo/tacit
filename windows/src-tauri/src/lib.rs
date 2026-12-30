@@ -503,6 +503,7 @@ pub fn run() {
             settings_cmds::pick_exclusion_app,
             session_tools::session_tools,
             session_tools::set_session_tool_enabled,
+            session_tools::import_recent_session,
             sync_plugins_now,
             settings_cmds::prepare_backend_again,
             settings_cmds::settings_local,

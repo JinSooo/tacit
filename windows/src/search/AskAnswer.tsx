@@ -8,6 +8,7 @@ import { ReplyText } from "../ui/ReplyText";
 import { AGENT_SESSION_NAMES } from "../../../packages/record/agent-tools";
 import { askQuoteLead, askQuoteTurns, audioSource } from "./askText";
 import type { AskEvidence, AskQuery, AskReply } from "./askTypes";
+import { speakerDisplayName } from "../audioWords";
 import { searchWords } from "./words";
 
 export type AskTurn = { question: string; reply?: AskReply; failure?: unknown };
@@ -34,11 +35,8 @@ function modelMessage(code: string, until: string | undefined, lang: Lang) {
 }
 
 function speakerName(speaker: string, source: string, lang: Lang) {
-  const t = searchWords(lang);
   if (speaker === "AI") return AGENT_SESSION_NAMES[source] ?? speaker;
-  if (speaker === "我") return t.me;
-  if (speaker === "其他人") return t.otherPeople;
-  return speaker.replace(/^对方/, t.other);
+  return speakerDisplayName(speaker, lang);
 }
 
 function subject(item: AskEvidence, lang: Lang) {

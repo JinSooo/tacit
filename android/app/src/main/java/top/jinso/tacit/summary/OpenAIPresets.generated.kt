@@ -23,6 +23,9 @@ internal const val OPENAI_PRESETS_JSON = """
       {
         "model_pattern": "^deepseek-(?:flash|v4(?:[.-].*)?)${'$'}",
         "parameters": {
+          "response_format": {
+            "type": "json_object"
+          },
           "thinking": {
             "type": "disabled"
           }
@@ -51,6 +54,9 @@ internal const val OPENAI_PRESETS_JSON = """
       {
         "model_pattern": "^qwen-(?:flash|plus)(?:-.*)?${'$'}",
         "parameters": {
+          "response_format": {
+            "type": "json_object"
+          },
           "enable_thinking": false
         },
         "omit": [],

@@ -1,4 +1,4 @@
-use crate::config::{save_collector_settings, CollectorSettings};
+use crate::config::{save_collector_settings, CollectorSettings, SessionPauses};
 use crate::{emit_status_changed, AppState};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,11 +17,75 @@ pub enum SessionScan {
 }
 pub type SessionScans = BTreeMap<String, SessionScan>;
 
+/// Missing keys have not been checked. A present key with None means the reader found no sessions.
+#[derive(Clone, Default)]
+pub(crate) struct SessionScanHistory {
+    full_scan: bool,
+    tools: BTreeMap<String, Option<SessionScan>>,
+}
+
+impl SessionScanHistory {
+    pub(crate) fn record(&mut self, scans: &SessionScans, only: Option<&str>) {
+        if let Some(source) = only {
+            self.tools.insert(source.to_owned(), scans.get(source).copied());
+        } else {
+            self.full_scan = true;
+            self.tools = SOURCES.iter().map(|&source| (source.to_owned(), scans.get(source).copied())).collect();
+        }
+    }
+
+    pub(crate) fn forget(&mut self, source: &str) {
+        self.tools.remove(source);
+    }
+
+    pub(crate) fn get(&self, source: &str) -> Option<SessionScan> {
+        self.tools.get(source).copied().flatten()
+    }
+}
+
+/// Only passed to this reader process. Keep the selected tool's actual off periods intact.
+pub(crate) fn import_pauses(settings: &CollectorSettings, source: &str) -> Option<SessionPauses> {
+    if !settings.agent_sessions || !SOURCES.contains(&source) || !settings.session_enabled(source) {
+        return None;
+    }
+    let mut scoped = settings.session_pauses.clone();
+    for &other in SOURCES {
+        if other != source {
+            scoped.insert(other.to_owned(), vec![0]);
+        }
+    }
+    Some(scoped)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SessionImportReceipt {
+    pub accepted: u64,
+    pub duplicates: u64,
+    pub failed: bool,
+    pub skipped_lines: bool,
+    pub scan: Option<SessionScan>,
+}
+
+#[tauri::command]
+pub(crate) async fn import_recent_session(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Arc<AppState>>,
+    source: String,
+) -> Result<SessionImportReceipt, String> {
+    if state.quitting.load(std::sync::atomic::Ordering::SeqCst) || !SOURCES.contains(&source.as_str()) {
+        return Err("source_inactive".into());
+    }
+    let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || emit_status_changed(&app));
+    state.plugins.import_recent_session(&source, &on_change).await
+}
+
 #[derive(Serialize)]
 struct SessionTool {
     source: &'static str,
     enabled: bool,
     installed: bool,
+    scanned: bool,
     scan: Option<SessionScan>,
 }
 
@@ -31,16 +95,17 @@ pub(crate) struct SessionTools {
     tools: Vec<SessionTool>,
 }
 
-fn snapshot(settings: &CollectorSettings, scans: Option<&SessionScans>, installed: &[&str]) -> SessionTools {
+fn snapshot(settings: &CollectorSettings, scans: &SessionScanHistory, installed: &[&str]) -> SessionTools {
     SessionTools {
-        scanned: scans.is_some(),
+        scanned: scans.full_scan,
         tools: SOURCES
             .iter()
             .map(|&source| SessionTool {
                 source,
                 enabled: settings.session_enabled(source),
                 installed: installed.contains(&source),
-                scan: scans.and_then(|scans| scans.get(source).copied()),
+                scanned: settings.session_enabled(source) && scans.tools.contains_key(source),
+                scan: scans.get(source),
             })
             .collect(),
     }
@@ -99,7 +164,7 @@ pub(crate) async fn session_tools(
     let settings = state.settings.read().await;
     Ok(snapshot(
         &settings,
-        state.plugins.session_scans().await.as_ref(),
+        &state.plugins.session_scans().await,
         &installed,
     ))
 }
@@ -138,7 +203,7 @@ pub(crate) async fn set_session_tool_enabled(
     }
     Ok(snapshot(
         &settings,
-        state.plugins.session_scans().await.as_ref(),
+        &state.plugins.session_scans().await,
         &installed,
     ))
 }
@@ -148,11 +213,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_tool_import_keeps_off_periods_and_does_not_modify_preferences() {
+        let sample: serde_json::Value = serde_json::from_str(include_str!("../../../schema/fixtures/session-source.json")).unwrap();
+        let mut settings = CollectorSettings {
+            session_pauses: serde_json::from_value(sample["pauses"].clone()).unwrap(),
+            ..Default::default()
+        };
+        let source = sample["source"].as_str().unwrap();
+        let scoped = import_pauses(&settings, source).unwrap();
+        for &tool in SOURCES {
+            if tool == source {
+                assert_eq!(scoped[tool], settings.session_pauses[tool]);
+            } else {
+                assert_eq!(scoped[tool], vec![0]);
+            }
+        }
+        for blocked in sample["blocked"].as_array().unwrap() {
+            assert!(import_pauses(&settings, blocked.as_str().unwrap()).is_none());
+        }
+        assert_eq!(serde_json::to_value(&settings.session_pauses).unwrap(), sample["pauses"]);
+        settings.agent_sessions = false;
+        assert!(import_pauses(&settings, source).is_none());
+    }
+
+    #[test]
     fn state_reports_order_enabled_and_unscanned_sources() {
         let mut settings = CollectorSettings::default();
         settings.set_session_enabled("codex.session", false, 80);
-        let scans = BTreeMap::from([("claude_code.session".into(), SessionScan::Found)]);
-        let state = snapshot(&settings, Some(&scans), &["cursor.session"]);
+        let mut scans = SessionScanHistory::default();
+        assert!(!snapshot(&settings, &scans, &[]).scanned);
+        scans.record(&BTreeMap::from([("claude_code.session".into(), SessionScan::Found)]), None);
+        let state = snapshot(&settings, &scans, &["cursor.session"]);
         assert!(state.scanned);
         assert_eq!(
             state
@@ -166,6 +257,33 @@ mod tests {
         assert!(!state.tools[1].enabled);
         assert_eq!(state.tools[1].scan, None);
         assert!(state.tools.iter().any(|tool| tool.source == "cursor.session" && tool.installed && tool.scan.is_none()));
-        assert!(!snapshot(&settings, None, &[]).scanned);
+        assert!(!state.tools[1].scanned);
+    }
+
+    #[test]
+    fn scoped_scans_survive_another_import_without_marking_other_tools_checked() {
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../../schema/fixtures/session-source.json")).unwrap();
+        let source = sample["source"].as_str().unwrap();
+        let other = sample["otherSource"].as_str().unwrap();
+        let unchecked = sample["uncheckedSource"].as_str().unwrap();
+        let settings = CollectorSettings::default();
+        let mut history = SessionScanHistory::default();
+        for status in [SessionScan::Unavailable, SessionScan::Waiting] {
+            history.record(&SessionScans::from([(source.into(), status)]), Some(source));
+            history.record(&SessionScans::new(), Some(other));
+            let state = snapshot(&settings, &history, &[]);
+            assert!(!state.scanned);
+            let tool = |name: &str| state.tools.iter().find(|tool| tool.source == name).unwrap();
+            assert_eq!(tool(source).scan, Some(status));
+            assert!(tool(source).scanned);
+            assert!(tool(other).scanned && tool(other).scan.is_none());
+            assert!(!tool(unchecked).scanned);
+        }
+        history.forget(source);
+        assert_eq!(history.get(source), None);
+        history.record(&SessionScans::new(), None);
+        let full = snapshot(&settings, &history, &[]);
+        assert!(full.scanned && full.tools.iter().all(|tool| tool.scanned));
     }
 }

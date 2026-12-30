@@ -73,7 +73,7 @@ export function deviceAccess(sql: SQL, id: string) {
   ).get(id);
 }
 
-export function allocateDeviceID(sql: SQL, platform: "mac" | "windows" | "android" | "agent") {
+export function allocateDeviceID(sql: SQL, platform: "mac" | "windows" | "android" | "agent" | "watch") {
   const prefix = platform === "windows" ? "win" : platform;
   const allocate = sql.prepare("INSERT OR IGNORE INTO issued_device_ids VALUES(?)");
   let id: string;
@@ -194,7 +194,7 @@ export function renameDevice(sql: SQL, id: unknown, input: unknown) {
   if (!name) throw new WireError(400, "设备名称无效");
   return receiptTransaction(sql, () => {
     const target = targetDevice(sql, id);
-    if (target.role === "agent" || !["mac", "windows", "android"].includes(target.platform))
+    if (target.role === "agent" || !["mac", "windows", "android", "watch"].includes(target.platform))
       throw new WireError(403, devicePermissionDenied);
     if (sql.prepare("UPDATE devices SET name=? WHERE id=? AND name<>?").run(name, target.id, name).changes) receiptWritten(sql);
     return { id: target.id, name };
@@ -211,7 +211,7 @@ export function updateDeviceRole(sql: SQL, id: unknown, role: unknown, options: 
     if (manage !== undefined && (role !== "view" || target.platform !== "android" || manage && !local))
       throw new WireError(403, devicePermissionDenied);
     if (target.role === role && !!target.manage_shared === !!manage) return { id: target.id, role };
-    if (target.role === "agent" || (options.actor && role === "admin")) {
+    if (target.platform === "watch" || target.role === "agent" || (options.actor && role === "admin")) {
       throw new WireError(403, devicePermissionDenied);
     }
     if (target.platform === "android" && role === "admin") throw new WireError(403, devicePermissionDenied);

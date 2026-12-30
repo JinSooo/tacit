@@ -492,6 +492,62 @@ func meetingEvidenceOnlyDuringSilenceDoesNotExemptDailyAudio(confirmed: Bool) as
   #expect(!FileManager.default.fileExists(atPath: file.path))
 }
 
+@Test func meetingProgressSurvivesDecodeRoundoffButRechecksReplacementAndFrameRange() throws {
+  let (root, store, meta, _) = try meetingFixture([
+    .init(track: .mic, start: 0, tones: [(4, 0.2)])
+  ], periods: [0..<4])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let models = FakeModels()
+  models.text = { $0.first == 0.2 ? "会议原话" : "另一段声音" }
+  let initial = Float(0.2)
+  var next = initial
+  let analyzer = AudioAnalyzer(store: store, decode: { data in
+    // The same encrypted AAC can decode one ULP differently on a later pass.
+    SyntheticClip(track: .mic, start: 0, tones: [(4, data[0] == 0 ? next : 0.3)]).samples
+  }) { models }
+  let clip = try #require(analyzer.speechClips(meta, split: true).first)
+  func read(_ clip: SpeechClip) throws -> String? {
+    let progress = try MeetingProgress(store: store, meta: meta)
+    defer { progress.flush() }
+    return try analyzer.transcribe(meta, clips: [clip], windows: [], progress: progress).first?.text
+  }
+  #expect(try read(clip) == "会议原话")
+  next = initial.nextUp
+  #expect(try read(clip) == "会议原话")
+  #expect(models.transcriptions == 1)
+  try store.writeSegment(Data([1]), file: clip.segment.file, meta: meta)
+  #expect(try read(clip) == "另一段声音")
+  #expect(models.transcriptions == 2)
+  var partial = clip
+  partial.samples = 0..<32_000
+  #expect(try read(partial) == "另一段声音")
+  #expect(models.transcriptions == 3)
+  // Identical PCM in a different part of the file is still a different selection.
+  partial.samples = 32_000..<64_000
+  #expect(try read(partial) == "另一段声音")
+  #expect(models.transcriptions == 4)
+  #expect(try read(partial) == "另一段声音")
+  #expect(models.transcriptions == 4)
+}
+
+@Test func meetingProgressChecksTheSurvivingSamplesOfEveryCut() throws {
+  let (root, store, meta, _) = try meetingFixture([
+    .init(track: .mic, start: 0, tones: [(4, 0.2)])
+  ], periods: [0..<4])
+  defer { try? FileManager.default.removeItem(at: root) }
+  let segment = try #require(meta.segments.first)
+  func recognize(_ samples: [Float], fingerprint: String?, text: String) throws -> String {
+    let progress = try MeetingProgress(store: store, meta: meta)
+    defer { progress.flush() }
+    let audio = ClipAudio(samples: samples, frames: samples.indices, fingerprint: fingerprint)
+    return try progress.recognize(segment, audio: audio) { _ in Recognition(text: text, confidence: nil) }.text
+  }
+  #expect(try recognize([0.2, 0.4], fingerprint: "original", text: "第一行") == "第一行")
+  #expect(try recognize([0, 0.4], fingerprint: nil, text: "剩余行") == "剩余行")
+  #expect(try recognize([0, 0.4], fingerprint: nil, text: "不该重听") == "剩余行")
+  #expect(try recognize([0, 0], fingerprint: nil, text: "") == "")
+}
+
 @Test func meetingProgressDoesNotTrustPlaintextOrPersistSecretRecognition() throws {
   let (root, store, meta, _) = try meetingFixture([
     .init(track: .mic, start: 0, tones: [(4, 0.2)])
@@ -503,7 +559,8 @@ func meetingEvidenceOnlyDuringSilenceDoesNotExemptDailyAudio(confirmed: Bool) as
   try store.clearMeetingProgress(meta)
   let cache = try MeetingProgress(store: store, meta: meta)
   let segment = try #require(meta.segments.first)
-  _ = try cache.recognize(segment, samples: [0.2]) { _ in
+  let audio = ClipAudio(samples: [0.2], frames: 0..<1, fingerprint: nil)
+  _ = try cache.recognize(segment, audio: audio) { _ in
     Recognition(text: "ghp_" + String(repeating: "x", count: 30), confidence: nil)
   }
   cache.flush()

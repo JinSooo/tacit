@@ -27,11 +27,14 @@ struct DayStrata: View {
   let selected: String?
   @Binding var brush: ClosedRange<Date>?
   @Binding var lane: Lane?
+  @Binding var isScrolling: Bool
   /// 对话记录的总结标题（记录 id → 标题），悬停时代替"对话"二字。
   var conversationTitles: [String: String] = [:]
   let onSelect: (HistoryRecord) -> Void
 
-  @State private var hover: CGPoint?
+  // 竖向滚动会让图表扫过不动的指针。保留落点供缩放和停稳后使用，滚动途中不做命中查询和提示卡布局。
+  @State private var pointer: CGPoint?
+  private var hover: CGPoint? { isScrolling && dragStart == nil ? nil : pointer }
   @State private var dragStart: CGFloat?
   @State private var zoom = StrataZoom()
   @State private var cache = StrataLayoutCache()
@@ -84,19 +87,19 @@ struct DayStrata: View {
       }
       .contentShape(Rectangle())
       .onContinuousHover { phase in
-        // 提示卡出现和收起时淡入淡出，跟着指针移动时不加动画。
-        if case .active(let p) = phase {
-          if hover == nil { withAnimation(Motion.quick) { hover = p } } else { hover = p }
-          zoom.hoverX = p.x
+        let next: CGPoint?
+        if case .active(let point) = phase { next = point } else { next = nil }
+        zoom.hoverX = next?.x
+        if !isScrolling && (next == nil) != (pointer == nil) {
+          withAnimation(Motion.quick) { pointer = next }
         } else {
-          withAnimation(Motion.quick) { hover = nil }
-          zoom.hoverX = nil
+          pointer = next
         }
       }
       .gesture(
         DragGesture(minimumDistance: 0)
           .onChanged { g in
-            hover = g.location
+            pointer = g.location
             if dragStart == nil { dragStart = g.startLocation.x }
             if abs(g.translation.width) > 4, let s = dragStart, s >= plot.minX {
               let a = time(s, plot, d), b = time(g.location.x, plot, d)

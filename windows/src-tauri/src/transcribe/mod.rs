@@ -16,10 +16,12 @@ pub(crate) mod cloud;
 pub mod launcher;
 pub mod logic;
 pub(crate) mod music;
+mod playback;
 pub(crate) mod quality;
 pub(crate) mod relisten;
 pub(crate) mod registration;
 pub mod sherpa;
+pub mod watch;
 pub(crate) mod whisper;
 pub mod worker;
 

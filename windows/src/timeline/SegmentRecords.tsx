@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useState, type ReactNode } from "re
 import { CaretRightIcon } from "@phosphor-icons/react";
 import { AGENT_SESSION_SOURCES } from "../../../packages/record/agent-tools";
 import { isWeChatSource } from "../../../packages/record/desktop-sources";
-import { splitSession } from "../../../packages/record/session-dialogue";
+import { sessionReadback } from "../record/sessionReadback";
 import { durationText, fetchRecords, RecordRow, type OpenRecord } from "../ActivityRecords";
 import { api } from "../api";
 import { speakerDisplayName } from "../audioWords";
@@ -62,7 +62,7 @@ export function conversationTurns(scene: ConversationDetail, members: HistoryRec
 
 export function sessionTurns(record: HistoryRecord, lang: Lang): SpokenTurn[] {
   const tool = sourceLabel(recordSourceApp(record), lang);
-  return splitSession(record.body).turns.filter(turn => turn.text).slice(0, turnLimit + 1)
+  return sessionReadback(record).turns.filter(turn => turn.text).slice(0, turnLimit + 1)
     .map(({ role, text }) => role === "AI" ? { speaker: tool, reply: true, text } : { speaker: speakerDisplayName("我", lang), me: true, text });
 }
 
@@ -130,12 +130,12 @@ export function SegmentRecords({ item, day, date, draft = false, lang, changed, 
     && data.records.every(record => record.source === first.source && onlyScene.record_ids.includes(record.id)
       && record.sensitivity !== "private" && record.sensitivity !== "redacted" && !record.redactions)
     && conversationTurns(onlyScene, data.records, lang).length);
-  const recordingLabel = inline && first ? [sourceLabel(recordSourceApp(first), lang),
-    end - start >= 60_000 ? durationText(end - start, lang) : undefined].filter(Boolean).join(" · ") : undefined;
+  const source = inline && first ? sourceLabel(recordSourceApp(first), lang) : undefined;
+  const duration = source && end - start >= 60_000 ? durationText(end - start, lang) : undefined;
   useEffect(() => {
-    setRecordingLabel?.(recordingLabel);
+    setRecordingLabel?.(source ? { source, duration } : undefined);
     return () => setRecordingLabel?.(undefined);
-  }, [setRecordingLabel, recordingLabel]);
+  }, [setRecordingLabel, source, duration]);
 
   let body: ReactNode = null;
   if (data) {

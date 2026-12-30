@@ -1,0 +1,50 @@
+{
+  "clips": [
+    { "track": "sys", "start": 25, "end": 38 },
+    { "track": "sys", "start": 0, "end": 60 },
+    { "track": "sys", "start": 1, "end": 3 },
+    { "track": "sys", "start": 19, "end": 20 },
+    { "track": "mic", "start": 0, "end": 60 },
+    { "track": "sys", "start": 30, "end": 44 },
+    { "track": "sys", "start": 22, "end": 26 }
+  ],
+  "queries": [
+    { "start": 20, "end": 30, "margin": 0, "expected": [0, 1, 6] },
+    { "start": 26, "end": 29, "margin": 0, "expected": [0, 1] },
+    { "start": 60, "end": 61, "margin": 0, "expected": [] },
+    { "start": 62, "end": 63, "margin": 3, "expected": [1] },
+    { "start": 63, "end": 64, "margin": 3, "expected": [] },
+    { "start": 20, "end": 22, "margin": 0, "expected": [1] },
+    { "start": 0, "end": 60, "margin": 0, "expected": [0, 1, 2, 3, 5, 6] }
+  ],
+  "tracks": ["mic", "mic", "mic", "mic", "mic", "mic", "mic", "sys", "mic", "mic"],
+  "votes": [
+    { "segment": 3, "local": "S2" },
+    { "segment": 4, "local": "S1" },
+    { "segment": 1, "local": "S1" },
+    { "segment": 6, "local": "S1" },
+    { "segment": 9, "local": "S2" },
+    { "segment": 0, "local": "S3" },
+    { "segment": 5, "local": "S1" },
+    { "segment": 3, "local": "S1" },
+    { "segment": 4, "local": "S2" },
+    { "segment": 1, "local": "S3" },
+    { "segment": 7, "local": "S1" },
+    { "segment": 0, "local": "S1" },
+    { "segment": 2, "local": "S1" },
+    { "segment": 2, "local": "S4" },
+    { "segment": 2, "local": "S1" },
+    { "segment": 6, "local": "S2" },
+    { "segment": 6, "local": "S2" },
+    { "segment": 9, "local": "S1" },
+    { "segment": 9, "local": "S2" }
+  ],
+  "checks": [
+    { "candidates": [], "expected": [] },
+    { "candidates": [0, 1], "expected": [0, 1] },
+    { "candidates": [0, 1, 7], "expected": [0, 1, 7] },
+    { "candidates": [0, 1, 2], "expected": [0, 1, 2, 3, 4, 5] },
+    { "candidates": [0, 1, 2, 6], "expected": [0, 1, 2, 3, 4, 5, 6] },
+    { "candidates": [0, 2, 6, 9], "expected": [0, 2, 6, 9] }
+  ]
+}

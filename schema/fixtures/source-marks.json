@@ -1,9 +1,10 @@
 {
-  "about": "What the timeline draws when a record has no installed app icon (docs/rules/reading-ui.md). Marks are frameless mineral-color glyphs with no background tile or border. family: recording = made by Tacit, written = typed in by you or an AI tool, stand-in = an app that is not installed here. tone: accent (recording), ochre (written), plum (AI sessions), blue (screen/browser/terminal/mobile), jade (chat), neutral (fallback). glyph: wave, phone-wave, pen, fix, sparkle, app-window, globe and squares-four are drawn by Tacit; anything else uses Phosphor fill/bold. Mac and Android both check this list.",
+  "about": "What the timeline draws when a record has no installed app icon (docs/rules/reading-ui.md). Marks are frameless mineral-color glyphs with no background tile or border. family: recording = made by Tacit, written = typed in by you or an AI tool, stand-in = an app that is not installed here. tone: accent (recording), ochre (written), plum (AI sessions), blue (screen/browser/terminal/mobile), jade (chat), neutral (fallback). glyph: wave, phone-wave, watch-wave, pen, fix, sparkle, app-window, globe and squares-four are drawn by Tacit; anything else uses Phosphor fill/bold. Mac, Windows and Android check this list.",
   "cases": [
     { "source": "mac.audio", "family": "recording", "tone": "accent", "glyph": "wave" },
     { "source": "windows.audio", "family": "recording", "tone": "accent", "glyph": "wave" },
     { "source": "android.audio", "family": "recording", "tone": "accent", "glyph": "phone-wave" },
+    { "source": "watch.audio", "family": "recording", "tone": "accent", "glyph": "watch-wave" },
     { "source": "manual.note", "family": "written", "tone": "ochre", "glyph": "pen" },
     { "source": "manual.agent", "family": "written", "tone": "ochre", "glyph": "pen" },
     { "source": "manual.correction", "family": "written", "tone": "ochre", "glyph": "fix" },

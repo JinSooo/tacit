@@ -306,7 +306,10 @@ struct ReadingPositionProbe: NSViewRepresentable {
       settling = Task { [weak self] in
         do { try await Task.sleep(for: .milliseconds(200)) }
         catch { return }
-        self?.keepCurrentPosition()
+        // A refresh can replace the list with a short loading view, or its
+        // next layout can already be queued. Neither is a settled position.
+        guard !Task.isCancelled, let self, self.ready, !self.scheduled else { return }
+        self.keepCurrentPosition()
       }
     }
 

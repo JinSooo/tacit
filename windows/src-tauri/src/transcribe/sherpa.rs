@@ -284,28 +284,49 @@ impl Api {
 
 /// Models are loaded on first use, so a run that only needs sync and bookkeeping never pays for them.
 pub struct SherpaInference {
-    models: std::path::PathBuf,
+    local: LocalModels,
     music: super::music::MusicTagger,
     settings: Settings,
     cloud: super::cloud::Cloud,
     qwen: Decoder,
     vocabulary: Vocabulary,
+    relistener: Option<Box<SherpaInference>>,
+}
+
+// A missing result or malformed token array is not a punctuation-only read.
+pub(super) enum WordTiming {
+    Punctuation,
+    Word(String, f32),
+}
+
+/// Only the two local CPU models. This type cannot read preferences, run
+/// cloud transcription or start the normal worker's auxiliary processes.
+pub(super) struct LocalModels {
+    models: std::path::PathBuf,
     api: Option<Api>,
     recognizer: *const c_void,
     language: Option<String>,
-    relistener: Option<Box<SherpaInference>>,
     extractor: *const c_void,
 }
 
 impl SherpaInference {
     pub fn new(models: &Path) -> Self {
         Self {
-            models: models.to_path_buf(),
+            local: LocalModels::new(models),
             music: super::music::MusicTagger::new(models),
             settings: models.parent().map(Settings::load).unwrap_or_default(),
             cloud: super::cloud::Cloud::default(), qwen: Decoder::default(), vocabulary: Vocabulary::default(),
+            relistener: None,
+        }
+    }
+}
+
+impl LocalModels {
+    pub(super) fn new(models: &Path) -> Self {
+        Self {
+            models: models.to_path_buf(),
             api: None, recognizer: std::ptr::null(), extractor: std::ptr::null(),
-            language: None, relistener: None,
+            language: None,
         }
     }
 
@@ -371,20 +392,25 @@ impl SherpaInference {
         self.recognizer = recognizer;
         Ok(recognizer)
     }
-}
 
-impl Drop for SherpaInference {
-    fn drop(&mut self) {
+    pub(super) fn release_extractor(&mut self) {
         if let Some(api) = &self.api {
-            unsafe {
-                if !self.recognizer.is_null() {
-                    (api.destroy_recognizer)(self.recognizer);
-                }
-                if !self.extractor.is_null() {
-                    (api.destroy_extractor)(self.extractor);
-                }
+            if !self.extractor.is_null() {
+                unsafe { (api.destroy_extractor)(self.extractor) };
+                self.extractor = std::ptr::null();
             }
         }
+    }
+}
+
+impl Drop for LocalModels {
+    fn drop(&mut self) {
+        if let Some(api) = &self.api {
+            if !self.recognizer.is_null() {
+                unsafe { (api.destroy_recognizer)(self.recognizer) };
+            }
+        }
+        self.release_extractor();
     }
 }
 
@@ -410,6 +436,67 @@ impl Inference for SherpaInference {
     }
 
     fn embedding(&mut self, samples: &[f32]) -> Result<Vec<f32>, InferenceError> {
+        self.local.embedding(samples)
+    }
+
+    fn fast_local(&self) -> bool {
+        self.local.models.parent().is_some_and(|dir| Settings::load(dir).fast_local())
+    }
+
+    async fn recognize_clip(&mut self, samples: &[f32], allow_cloud: bool) -> Result<Recognition, InferenceError> {
+        if let Some(data_dir) = self.local.models.parent() {
+            let settings = Settings::load(data_dir);
+            if settings.local_quality() != self.settings.local_quality() { self.qwen = Decoder::default(); }
+            self.settings = settings;
+            if allow_cloud {
+                if let Some(text) = self.cloud.recognize(data_dir, &self.settings, samples).await {
+                    return Ok(Recognition { text, confidence: None, language: None });
+                }
+            }
+        }
+        self.transcribe(samples)
+    }
+
+    fn recognize_echo_reference(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
+        self.local.fast(samples)
+    }
+
+    fn relisten(&mut self, samples: &[f32], language: &str) -> Result<Recognition, InferenceError> {
+        if self.relistener.as_ref().and_then(|engine| engine.local.language.as_deref()) != Some(language) {
+            if !matches!(language, "zh" | "yue" | "en" | "ja" | "ko") { return Err(InferenceError::Models); }
+            let mut engine = Self::new(&self.local.models);
+            engine.local.language = Some(language.into());
+            self.relistener = Some(Box::new(engine));
+        }
+        self.relistener.as_mut().ok_or(InferenceError::Models)?.local.fast(samples)
+    }
+
+    fn end_relisten(&mut self) { self.relistener = None; }
+
+    fn wants_terms(&self) -> bool {
+        self.settings.local_quality() != Quality::Fast
+    }
+
+    fn set_terms(&mut self, terms: &[String]) {
+        self.vocabulary = Vocabulary::new(terms);
+    }
+
+    fn transcribe(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
+        let quality = self.settings.local_quality();
+        if quality == Quality::Fast || self.qwen.get(|| super::quality::Qwen::open(&self.local.models, quality)).is_none() {
+            return self.local.fast(samples);
+        }
+        let draft = if self.vocabulary.is_empty() { None } else { self.local.fast(samples).ok() };
+        let hints = self.vocabulary.supported(draft.as_ref().map_or("", |draft| draft.text.as_str()));
+        if let Decoder::Ready(decoder) = &mut self.qwen {
+            if let Ok(result) = decoder.recognize(samples, &hints) { return Ok(result); }
+        }
+        draft.map_or_else(|| self.local.fast(samples), Ok)
+    }
+}
+
+impl LocalModels {
+    pub(super) fn embedding(&mut self, samples: &[f32]) -> Result<Vec<f32>, InferenceError> {
         let extractor = self.speaker_model()?;
         let api = self.api()?;
         let (create, destroy, accept, finished, ready, compute, free) =
@@ -438,64 +525,68 @@ impl Inference for SherpaInference {
         }
     }
 
-    fn fast_local(&self) -> bool {
-        self.models.parent().is_some_and(|dir| Settings::load(dir).fast_local())
+    pub(super) fn fast(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
+        self.with_fast_result(samples, |value| unsafe {
+            let text = if value.text.is_null() { String::new() } else { CStr::from_ptr(value.text).to_string_lossy().into_owned() };
+            let scores = if value.count > 0 && !value.ys_log_probs.is_null() {
+                confidence(std::slice::from_raw_parts(value.ys_log_probs, value.count as usize))
+            } else {
+                None
+            };
+            let language = if value.lang.is_null() { None } else { language_code(&CStr::from_ptr(value.lang).to_string_lossy()) };
+            Recognition { text, confidence: scores, language }
+        })
     }
 
-    async fn recognize_clip(&mut self, samples: &[f32], allow_cloud: bool) -> Result<Recognition, InferenceError> {
-        if let Some(data_dir) = self.models.parent() {
-            let settings = Settings::load(data_dir);
-            if settings.local_quality() != self.settings.local_quality() { self.qwen = Decoder::default(); }
-            self.settings = settings;
-            if allow_cloud {
-                if let Some(text) = self.cloud.recognize(data_dir, &self.settings, samples).await {
-                    return Ok(Recognition { text, confidence: None, language: None });
-                }
+    fn timing(value: &OfflineResult) -> Option<WordTiming> {
+        if value.count <= 0 || value.tokens_arr.is_null() || value.timestamps.is_null() || value.text.is_null() {
+            return None;
+        }
+        let mut last: Option<f32> = None;
+        // Read the parallel token arrays while the native result is alive.
+        for i in 0..value.count as usize {
+            let (token, time) = unsafe { (*value.tokens_arr.add(i), *value.timestamps.add(i)) };
+            if token.is_null() || !time.is_finite() || time < 0.0 {
+                return None;
+            }
+            let word = unsafe { CStr::from_ptr(token) }.to_str().ok()?;
+            if word.is_empty() { return None; }
+            if word.chars().any(char::is_alphanumeric) {
+                last = Some(last.unwrap_or_default().max(time));
             }
         }
-        self.transcribe(samples)
-    }
-
-    fn recognize_echo_reference(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
-        self.fast(samples)
-    }
-
-    fn relisten(&mut self, samples: &[f32], language: &str) -> Result<Recognition, InferenceError> {
-        if self.relistener.as_ref().and_then(|engine| engine.language.as_deref()) != Some(language) {
-            if !matches!(language, "zh" | "yue" | "en" | "ja" | "ko") { return Err(InferenceError::Models); }
-            let mut engine = Self::new(&self.models);
-            engine.language = Some(language.into());
-            self.relistener = Some(Box::new(engine));
+        let text = unsafe { CStr::from_ptr(value.text) }.to_str().ok()?;
+        match last {
+            Some(time) => Some(WordTiming::Word(text.to_owned(), time)),
+            None if matches!(text.trim(), "." | "。") => Some(WordTiming::Punctuation),
+            None => None,
         }
-        self.relistener.as_mut().ok_or(InferenceError::Models)?.fast(samples)
     }
 
-    fn end_relisten(&mut self) { self.relistener = None; }
-
-    fn wants_terms(&self) -> bool {
-        self.settings.local_quality() != Quality::Fast
-    }
-
-    fn set_terms(&mut self, terms: &[String]) {
-        self.vocabulary = Vocabulary::new(terms);
-    }
-
-    fn transcribe(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
-        let quality = self.settings.local_quality();
-        if quality == Quality::Fast || self.qwen.get(|| super::quality::Qwen::open(&self.models, quality)).is_none() {
-            return self.fast(samples);
+    pub(super) fn timed_text(&mut self, samples: &[f32]) -> Result<(String, Option<WordTiming>), InferenceError> {
+        // The native decoder can invent a word on a stuck input. Ignore
+        // only an exact DC or two-sample loop of at least 20 ms, with
+        // no variation anywhere between the first and last sound.
+        if let (Some(start), Some(last)) = (samples.iter().position(|&x| x != 0.0),
+                                            samples.iter().rposition(|&x| x != 0.0)) {
+            let signal = &samples[start..=last];
+            if signal.len() >= 320 && signal.windows(3).all(|w| w[0] == w[2]) {
+                return Ok((String::new(), None));
+            }
         }
-        let draft = if self.vocabulary.is_empty() { None } else { self.fast(samples).ok() };
-        let hints = self.vocabulary.supported(draft.as_ref().map_or("", |draft| draft.text.as_str()));
-        if let Decoder::Ready(decoder) = &mut self.qwen {
-            if let Ok(result) = decoder.recognize(samples, &hints) { return Ok(result); }
-        }
-        draft.map_or_else(|| self.fast(samples), Ok)
+        self.with_fast_result(samples, |value| {
+            let text = if value.text.is_null() { String::new() } else {
+                unsafe { CStr::from_ptr(value.text) }.to_string_lossy().into_owned()
+            };
+            (text, Self::timing(value))
+        })
     }
-}
 
-impl SherpaInference {
-    fn fast(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
+    pub(super) fn word_timing(&mut self, samples: &[f32]) -> Option<WordTiming> {
+        self.with_fast_result(samples, Self::timing).ok().flatten()
+    }
+
+    fn with_fast_result<T>(&mut self, samples: &[f32], read: impl FnOnce(&OfflineResult) -> T) -> Result<T, InferenceError> {
         let recognizer = self.transcription_model()?;
         let api = self.api()?;
         let (create, destroy, accept, decode, get, free) =
@@ -514,16 +605,9 @@ impl SherpaInference {
             let out = if result.is_null() {
                 Err(InferenceError::Transcription)
             } else {
-                let value = &*result;
-                let text = if value.text.is_null() { String::new() } else { CStr::from_ptr(value.text).to_string_lossy().into_owned() };
-                let scores = if value.count > 0 && !value.ys_log_probs.is_null() {
-                    confidence(std::slice::from_raw_parts(value.ys_log_probs, value.count as usize))
-                } else {
-                    None
-                };
-                let language = if value.lang.is_null() { None } else { language_code(&CStr::from_ptr(value.lang).to_string_lossy()) };
+                let value = read(&*result);
                 free(result);
-                Ok(Recognition { text, confidence: scores, language })
+                Ok(value)
             };
             destroy(stream);
             out

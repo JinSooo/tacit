@@ -212,6 +212,15 @@ impl Letters {
     pub(super) fn reserve(&mut self, op: &str, fingerprint: [u8; 32], nonce: &str, now: Instant) -> Earlier {
         self.0.retain(|letter| letter.owned || now.duration_since(letter.sent) < PATIENCE
             && letter.answer.as_ref().is_none_or(|(_, at)| now.duration_since(*at) < KEPT_ANSWER));
+        if op == "projection.pull" {
+            // Pulls are serialized. A superseded page must not occupy a slot
+            // for 24 hours after the hub purges its reply. Still honor a late 401.
+            self.0.retain_mut(|letter| {
+                if letter.op != op || letter.fingerprint == fingerprint { return true; }
+                letter.late = true;
+                letter.answer.is_none()
+            });
+        }
         let same = self.0.iter().position(|letter| !letter.owned && !letter.late && letter.op == op && letter.fingerprint == fingerprint);
         if let Some(index) = same {
             return match self.0[index].answer {
@@ -579,6 +588,18 @@ mod tests {
         for reply in [first.await.unwrap().unwrap(), second.await.unwrap().unwrap()] {
             assert_eq!((reply.status, &reply.body["retention_days"]), (200, &json!(7)));
         }
+    }
+
+    #[test]
+    fn superseded_pulls_release_their_slot_without_displacing_a_write() {
+        let (mut letters, now) = (Letters::default(), Instant::now());
+        let ack = fingerprint("projection.ack", &json!({"epoch":3,"cursor":18}));
+        assert!(matches!(letters.reserve("projection.ack", ack, "ack", now), Earlier::None));
+        for page in 0..=LIMIT {
+            let print = fingerprint("projection.pull", &json!({"epoch":3,"cursor":page}));
+            assert!(matches!(letters.reserve("projection.pull", print, &page.to_string(), now), Earlier::None));
+        }
+        assert!(matches!(letters.reserve("projection.ack", ack, "other", now), Earlier::Waiting(id) if id == "ack"));
     }
 
     #[test]

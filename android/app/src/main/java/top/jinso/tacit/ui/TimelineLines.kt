@@ -139,7 +139,10 @@ internal fun readingGroups(entries: List<PhoneTimelineEntry>, date: LocalDate, z
 internal sealed interface TimelineLine {
     val key: String
 
-    data class Row(val entry: PhoneTimelineEntry, val dim: Boolean = false, val focus: Boolean = false, val member: Boolean = false) : TimelineLine {
+    data class Row(
+        val entry: PhoneTimelineEntry, val dim: Boolean = false, val focus: Boolean = false,
+        val member: Boolean = false, val groupHeadingKey: String? = null,
+    ) : TimelineLine {
         override val key get() = entry.key
     }
 
@@ -158,8 +161,13 @@ internal fun timelineLines(groups: List<ReadingGroup>, openFolds: Set<String>, d
                 else {
                     val key = "$day|activity-${group.members.first().key}"
                     val open = key in openFolds
-                    listOf<TimelineLine>(TimelineLine.Activity(key, group, continued, open)) +
-                        if (open) group.members.map { TimelineLine.Row(it, member = true) } else emptyList()
+                    val title = group.latest.item?.takeUnless { it.untitled }?.title
+                    listOf<TimelineLine>(TimelineLine.Activity(key, group, continued, open)) + if (open) group.members.map { entry ->
+                        // A quote or a title without a body is the row's only visible text.
+                        val item = entry.item
+                        val repeated = item != null && !item.untitled && item.title == title && item.description.isNotBlank()
+                        TimelineLine.Row(entry, member = true, groupHeadingKey = key.takeIf { repeated })
+                    } else emptyList()
                 }
             }
             is TimelineDisplayRow.Focus -> listOf(TimelineLine.Row(row.value.latest, focus = true))

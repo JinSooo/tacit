@@ -17,7 +17,8 @@ export function TimeColumn({ times, children }: { times: string[]; children?: Re
   return <span className="activity-time">{times.map((time, index) => <span key={index}>{time}</span>)}{children}</span>;
 }
 
-export const InlineRecordingLabel = createContext<((label?: string) => void) | undefined>(undefined);
+type RecordingLabel = { source: string; duration?: string };
+export const InlineRecordingLabel = createContext<((label?: RecordingLabel) => void) | undefined>(undefined);
 
 export function SegmentRow({ item, day, lang, draft = false, dim = false, organizing = false, open, project, toggle, menu, hint, children, rowRef, title, description, member = false, compact = false }: {
   item: TimelineItem; day: string; lang: Lang; draft?: boolean; dim?: boolean; organizing?: boolean; open: boolean; project?: string;
@@ -29,7 +30,7 @@ export function SegmentRow({ item, day, lang, draft = false, dim = false, organi
 }) {
   const listed = listedText(item, draft, lang);
   const context = useContextMenu(listed.title);
-  const [recording, setRecording] = useState<string>();
+  const [recording, setRecording] = useState<RecordingLabel>();
   const [polish, setPolish] = useState<typeof listed>();
   const finish = useCallback(() => setPolish(undefined), []);
   const front = useContext(FrontPage);
@@ -58,8 +59,13 @@ export function SegmentRow({ item, day, lang, draft = false, dim = false, organi
           <span className="activity-meta">
             {organizing && <i className="summarizing-indicator" role="status" aria-label={timelineWords(lang).summarizing} title={timelineWords(lang).summarizing} />}
             {project && <span className="activity-project" title={project}>{project}</span>}
-            {open && recording && <span className="activity-recording">{project ? "· " : ""}{recording}</span>}
-            <SourceIcons item={item} lang={lang} decorative={open && recording ? true : undefined} />
+            {open && recording ? <span className="activity-recording">
+              {recording.duration && recording.source}
+              <span className="recording-detail">
+                {recording.duration ? ` · ${recording.duration}` : recording.source}
+                <SourceIcons item={item} lang={lang} decorative />
+              </span>
+            </span> : <SourceIcons item={item} lang={lang} />}
           </span>
         </span>
         {(listed.description || polish?.description) && <span className="activity-description ink-text">

@@ -1,5 +1,8 @@
 [
   {"name":"no tags","probabilities":{},"music":false},
+  {"name":"one sample short of a complete CED input","samples":2479,"canTag":false,"probabilities":{},"music":false},
+  {"name":"shortest CED input at 16 kHz","samples":2480,"canTag":true,"probabilities":{"0":0.8},"music":false},
+  {"name":"full three-second CED window","samples":48000,"canTag":true,"probabilities":{"137":0.8},"music":true},
   {"name":"just below the threshold","probabilities":{"137":0.39},"music":false},
   {"name":"music at the threshold","probabilities":{"137":0.40},"music":true},
   {"name":"singing at the threshold","probabilities":{"27":0.40},"music":true},

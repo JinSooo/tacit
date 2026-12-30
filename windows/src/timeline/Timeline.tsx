@@ -41,7 +41,7 @@ const noOmissions: string[] = [];
 const dayModule = pageModule(() => import("../DetailedDay"));
 
 interface Props {
-  place?: string;
+  place?: "timeline" | "search-day";
   focus?: TimelineFocus; openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
   openTaskDetail?: (id: string, changed: () => void, anchor: DecisionAnchor) => void;
   day: string; today: string; setDay: (day: string) => void;
@@ -287,10 +287,13 @@ export function Timeline({ day, today, setDay, detailed: wantsDetail, setDetaile
   return <section ref={page} lang={lang} aria-busy={loadingDetail || undefined}
     className={`reading-column${front ? " timeline" : ""}${detailed ? " is-detailed" : ""}`}>
     {loadingDetail && <ToolbarItems><Loading lang={lang} label={common.readingRecords} /></ToolbarItems>}
-    <DayToolbar day={day} today={today} pick={pick} lang={lang} back={detailed ? () => setDetailed(false) : undefined}
+    {/* A day opened over a search already has its own Back action and Ctrl+[ shortcut. */}
+    <DayToolbar day={day} today={today} pick={pick} lang={lang}
+      back={detailed && place === "timeline" ? () => setDetailed(false) : undefined}
       filters={!detailed && <FilterMenu icon={DevicesIcon} title={t.device} all={t.allDevices} options={devices} value={visibleDevice} change={setDevice} name={deviceName} lang={lang} />}
       organize={isToday && canManage && loaded && hasDrafts && <OrganizeButton state={organizing} filtered={detailed ? detailedFiltered : !!visibleDevice} lang={lang} />}
       more={<>
+        {detailed && place === "search-day" && <MenuItem onSelect={() => setDetailed(false)}>{t.openSimpleDay}</MenuItem>}
         {addNote && <MenuItem hint="Ctrl+N" onSelect={addNote}>{t.addNote}</MenuItem>}
         {isToday && canManage && !hasDrafts && <MenuItem disabled={organizing.running} onSelect={organizing.start}>{organizeTitle(lang, organizing.running, detailed ? detailedFiltered : !!visibleDevice)}</MenuItem>}
         {!detailed && <>

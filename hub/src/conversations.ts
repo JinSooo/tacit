@@ -8,6 +8,7 @@ import { newestCorrection, privateLineage } from "./record-catalog.ts";
 import type { HubDB, StoredRecord } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { AUDIO_SOURCES, audioDeviceGroup, audioEquivalentDevices, DESKTOP_AUDIO_SOURCES, isLocalAudio, recordDeviceFilter, sourceList } from "./record-sources.ts";
+import type { RecordContext } from "../../packages/record/index.ts";
 import type { Lang } from "../../packages/i18n/language.ts";
 import { speakerDisplayName } from "./i18n/speakers.ts";
 import { matchingAliasRevisions, numberedParticipant, participantAliasReader, participantAliasRevisions } from "./conversation-participant-alias.ts";
@@ -173,7 +174,7 @@ function summaryBody(lines: { text: string }[]): string {
   return lines.map(line => line.text).join("\n");
 }
 
-export interface AudioRow { id: string; start_ms: number; end_ms: number; app: string | null; private: boolean; device?: string; source?: string }
+export interface AudioRow { id: string; start_ms: number; end_ms: number; app: string | null; private: boolean; device?: string; source?: string; scene?: string }
 export interface ConversationGroup { id: string; record_ids: string[]; start_ms: number; end_ms: number; app: string | null; private: boolean; device?: string }
 
 /** 在同一设备和来源内，按会议软件和间隔连成一场。 */
@@ -182,7 +183,7 @@ export function groupConversations(rows: AudioRow[], normalizeDevice?: (device: 
   const out: ConversationGroup[] = [];
   const latest = new Map<string, ConversationGroup>();
   for (const r of sorted) {
-    const key = JSON.stringify([normalizeDevice ? normalizeDevice(r.device) : r.device, r.source]);
+    const key = JSON.stringify([normalizeDevice ? normalizeDevice(r.device) : r.device, r.source, r.scene]);
     const g = latest.get(key);
     if (g && g.app === r.app && r.start_ms - g.end_ms <= CONVERSATION_GAP_MS) {
       g.record_ids.push(r.id); g.end_ms = Math.max(g.end_ms, r.end_ms); g.private ||= r.private;
@@ -250,30 +251,40 @@ export function speakerNamer(db: Pick<HubDB, "db">) {
 interface RecordRow { id: string; t_start: string; t_start_ms: number; t_end: string | null; context: string | null; sensitivity: string; body: string }
 type AudioMetaRow = Omit<RecordRow, "body"> & { source: string; device: string; version_id: string };
 
-function appOf(context: string | null): string | null {
-  if (!context) return null;
-  try { const app = (JSON.parse(context) as { app?: unknown }).app; return typeof app === "string" && app ? app : null; } catch { return null; }
+/** A watch saves one record per sentence. Adjacent recordings on that same watch stay separate. */
+export function recordingScene(source: string, context?: RecordContext | null) {
+  const scene = context?.extra?.conversation_scene_id;
+  return source === "watch.audio" && typeof scene === "string" && scene ? scene : undefined;
 }
+
 const crossDeviceSources = new Set<string>(["mac.audio", "android.audio"]);
 const audioDuration = "round(unixepoch(t_end,'subsec')*1000)-t_start_ms";
-const audioSources = `source IN (${sourceList(AUDIO_SOURCES)})`;
-export const audioDurationIndex = `CREATE INDEX IF NOT EXISTS records_audio_duration ON records(source,${audioDuration}) WHERE ${audioSources}`;
+// SQLite needs the same partial-index predicate on upgraded databases. Keep the
+// original three-source index usable without rebuilding it on existing records.
+const durationIndexes = [
+  { name: "records_audio_duration", sources: [...DESKTOP_AUDIO_SOURCES, "android.audio"] },
+  { name: "records_watch_duration", sources: ["watch.audio"] },
+].map(index => ({ ...index, where: `source IN (${sourceList(index.sources)})` }));
+export const audioDurationIndex = durationIndexes.map(({ name, where }) =>
+  `CREATE INDEX IF NOT EXISTS ${name} ON records(source,${audioDuration}) WHERE ${where}`).join(";\n");
 
 function maxAudioDuration(db: HubDB["db"], sources: Set<string>) {
-  // One index seek per source. A single MAX over an IN list scans every audio row.
-  const longest = db.prepare<[string], { ms: number | null }>(
-    `SELECT max(${audioDuration}) AS ms FROM records WHERE ${audioSources} AND source=?`);
-  // Older databases can contain offsets such as +0800. SQLite returns NULL
-  // for these but Date.parse (used to group the rows) accepts them. Look up
-  // only the NULL entries of the same index before deciding a boundary is safe.
-  const legacy = db.prepare<[string], { t_start_ms: number; t_end: string }>(
-    `SELECT t_start_ms,t_end FROM records WHERE ${audioSources} AND source=? AND (${audioDuration}) IS NULL AND t_end IS NOT NULL`);
   let max = 0;
-  for (const source of sources) {
-    max = Math.max(max, longest.get(source)!.ms ?? 0);
-    for (const row of legacy.iterate(source)) {
-      const end = Date.parse(row.t_end);
-      if (Number.isFinite(end)) max = Math.max(max, end - row.t_start_ms);
+  for (const index of durationIndexes) {
+    const included = index.sources.filter(source => sources.has(source));
+    if (!included.length) continue;
+    // One index seek per source. A single MAX over an IN list scans every audio row.
+    const longest = db.prepare<[string], { ms: number | null }>(
+      `SELECT max(${audioDuration}) AS ms FROM records WHERE ${index.where} AND source=?`);
+    // Older offsets such as +0800 parse with Date.parse but not SQLite. Only inspect those NULL entries.
+    const legacy = db.prepare<[string], { t_start_ms: number; t_end: string }>(
+      `SELECT t_start_ms,t_end FROM records WHERE ${index.where} AND source=? AND (${audioDuration}) IS NULL AND t_end IS NOT NULL`);
+    for (const source of included) {
+      max = Math.max(max, longest.get(source)!.ms ?? 0);
+      for (const row of legacy.iterate(source)) {
+        const end = Date.parse(row.t_end);
+        if (Number.isFinite(end)) max = Math.max(max, end - row.t_start_ms);
+      }
     }
   }
   return max;
@@ -288,7 +299,14 @@ function audioRows(db: HubDB["db"], from: number, to: number, sources: Set<strin
     WHERE r.source IN (${sourceList(sources)}) AND r.t_start_ms>=? AND r.t_start_ms<=?${deviceClause}
     ORDER BY r.t_start_ms,r.id`).all(from, to, ...deviceArgs);
 }
-const toAudio = (r: AudioMetaRow): AudioRow => ({ id: r.id, source: r.source, device: r.device, start_ms: r.t_start_ms, end_ms: Math.max(r.t_start_ms, r.t_end ? Date.parse(r.t_end) || r.t_start_ms : r.t_start_ms), app: appOf(r.context), private: r.sensitivity === "private" });
+function toAudio(r: AudioMetaRow): AudioRow {
+  let context: RecordContext | undefined;
+  try { if (r.context) context = JSON.parse(r.context); } catch { /* Invalid legacy context. */ }
+  return { id: r.id, source: r.source, device: r.device, start_ms: r.t_start_ms,
+    end_ms: Math.max(r.t_start_ms, r.t_end ? Date.parse(r.t_end) || r.t_start_ms : r.t_start_ms),
+    app: typeof context?.app === "string" && context.app ? context.app : null,
+    scene: recordingScene(r.source, context), private: r.sensitivity === "private" };
+}
 
 function groupedAudio(db: HubDB["db"], from: number, to: number, sources: Set<string>, deviceClause = "", deviceArgs: string[] = []) {
   // A scene can last much longer than a single recording. An earlier recording can
@@ -354,7 +372,7 @@ function visibleRecordLines<T extends { clock?: string; label: string; speaker_i
   db: HubDB["db"], record: { id: string; source: string; source_ref: string | null }, original: boolean,
   lines: T[], lineIndex: (line: T) => number, temporarySelf: ReadonlySet<string> = new Set(),
   relabeled: ReadonlySet<number> = new Set()): T[] {
-  if (record.source === "android.audio") return lines;
+  if (!DESKTOP_AUDIO_SOURCES.has(record.source)) return lines;
   const overrides = new Map(db.prepare<[string], { at: string; speaker_id: string | null; hidden: number }>(
     "SELECT at,speaker_id,hidden FROM conversation_lines WHERE conversation_ref=?").all(record.source_ref ?? "").map(o => [o.at, o]));
   // Once the user changed a speaker, this recording's written labels say who is who. A voice id stored for a
@@ -506,7 +524,7 @@ function groupLines(db: HubDB, g: ConversationGroup, showTemporarySelf = false, 
     const { scope, aliases: participants } = names(id, version.body);
     const aliases = new Map(participants.map(a => [a.participant, a.name]));
     const raw = version.body.split("\n");
-    const relisten = applyRelisten && AUDIO_SOURCES.has(r.source)
+    const relisten = applyRelisten && AUDIO_SOURCES.has(r.source) && r.source !== "watch.audio"
       ? conversationRelistenReading(db, r.id, version) : undefined;
     const results = relisten && new Map(relisten.lines.map(line => [line.line_index, line]));
     const lines = timedTranscriptRows(version.body, r.t_start, r.source).flatMap(({ line_index, ...line }) => {

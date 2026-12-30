@@ -44,6 +44,91 @@ class DailyAudioSheetDeviceTest {
         compose.waitForIdle()
     }
 
+    @Test fun twoQuietRepliesInOneMinutePlayAndTranscribeIndependently() {
+        fun quiet(id: String, from: Long) = AudioConversation(
+            id, from, from + 580, listOf(id), emptyList(),
+            hasUntranscribedClips = true, untranscribedClipIds = listOf(id), untranscribedAudioAvailable = true,
+            untranscribedInfo = UntranscribedInfo(from, 0, State.WAITING, hasQuietReplies = true),
+        )
+        val items = audioConversationRows(listOf(quiet("early", start), quiet("late", start + 3_000)), emptyMap())
+        var playing by mutableStateOf<String?>(null)
+        var request: AudioConversationRow? = null
+        render {
+            UntranscribedAudioSheet(
+                items, MyVoiceOverview(emptyList(), false, null), true, false, playing, emptyMap(), null,
+                onTogglePlay = { id -> playing = conversationPlaybackKey(id).takeUnless { it == playing } },
+                onTranscribe = { request = it }, onRetry = { fail() }, onDelete = { fail() }, onDismiss = {},
+            )
+        }
+        val time = format.clock(start + 3_000, seconds = true)
+        val chosen = hasStateDescription(time)
+        val play = chosen and hasContentDescription(strings.text(R.string.preview_play))
+        val stop = chosen and hasContentDescription(strings.text(R.string.preview_stop))
+        compose.onNodeWithText(time).assertIsDisplayed()
+        compose.onAllNodesWithText(strings.text(R.string.duration_under_second)).onFirst().assertIsDisplayed()
+        compose.onNodeWithText(strings.text(R.string.untranscribed_quiet)).assertIsDisplayed()
+        compose.onNodeWithText(strings.text(R.string.untranscribed_voice_sample)).assertDoesNotExist()
+        val bounds = compose.onNode(play).getUnclippedBoundsInRoot()
+        val deleteBounds = compose.onAllNodesWithText(strings.text(R.string.delete)).onFirst()
+            .getUnclippedBoundsInRoot()
+        assertTrue("Separate playback from deletion", bounds.right + 48.dp <= deleteBounds.left)
+        compose.onNode(play).assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(conversationPlaybackKey("late"), playing)
+        assertEquals(bounds, compose.onNode(stop).getUnclippedBoundsInRoot())
+        compose.onNode(stop).performClick()
+        assertNull(playing)
+        assertNull(request)
+        compose.onNode(chosen and hasText(strings.text(R.string.untranscribed_local))).performScrollTo().performClick()
+        assertEquals(listOf("late"), request?.untranscribedClipIds)
+        assertEquals("late", request?.conversationId)
+    }
+
+    @Test fun aDisabledAudioSourceKeepsPlaybackAndCannotQueueConsentOnReopening() {
+        val row = AudioConversation("quiet", start, start + 450, listOf("quiet"), emptyList(),
+            hasUntranscribedClips = true, untranscribedAudioAvailable = true, untranscribedClipIds = listOf("quiet"),
+            untranscribedInfo = UntranscribedInfo(start, 0, State.WAITING, hasQuietReplies = true))
+        var enabled by mutableStateOf(false)
+        var plays = 0
+        var requested = 0
+        render {
+            UntranscribedAudioSheet(audioConversationRows(listOf(row), emptyMap()),
+                MyVoiceOverview(emptyList(), false, null), true, false, null, emptyMap(), null,
+                onTogglePlay = { plays++ }, onTranscribe = { requested++ }, onRetry = { fail() },
+                onDelete = { fail() }, onDismiss = {}, recordingEnabled = enabled)
+        }
+        compose.onNodeWithText(strings.text(R.string.untranscribed_disabled)).assertIsDisplayed()
+        compose.onNodeWithText(strings.text(R.string.untranscribed_local)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(strings.text(R.string.preview_play)).performClick()
+        assertEquals(1, plays)
+        compose.runOnIdle { enabled = true }
+        compose.onNodeWithText(strings.text(R.string.untranscribed_disabled)).assertDoesNotExist()
+        assertEquals(0, requested)
+        compose.onNodeWithText(strings.text(R.string.untranscribed_local)).performClick()
+        assertEquals(1, requested)
+    }
+
+    @Test fun quietReplyKeepsItsPlaybackWhenModelsAreMissingAndNamesTheTakeWhenDeleting() {
+        val row = AudioConversation(
+            "quiet", start, start + 300, listOf("quiet"), emptyList(),
+            hasUntranscribedClips = true, untranscribedAudioAvailable = true, untranscribedClipIds = listOf("quiet"),
+            untranscribedInfo = UntranscribedInfo(start, 0, State.WAITING, hasQuietReplies = true),
+        )
+        var played: String? = null
+        render {
+            UntranscribedAudioSheet(audioConversationRows(listOf(row), emptyMap()),
+                MyVoiceOverview(emptyList(), true, null), false, false, null, emptyMap(), null,
+                onTogglePlay = { played = it }, onTranscribe = { fail() }, onRetry = { fail() },
+                onDelete = { fail() }, onDismiss = {})
+        }
+        compose.onNodeWithText(strings.text(R.string.untranscribed_waiting_models)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(strings.text(R.string.preview_play)).performClick()
+        assertEquals("quiet", played)
+        compose.onNodeWithText(strings.text(R.string.delete)).performScrollTo().performClick()
+        compose.onNodeWithText(strings.text(R.string.delete_untranscribed_title,
+            format.clock(start, seconds = true))).assertIsDisplayed()
+        compose.onNodeWithText(strings.text(R.string.cancel)).performClick()
+    }
+
     @Test fun viewOpensTheDayOfTheShortConversationAndManualConsentCoversOnlyTheListedAudio() {
         val row = AudioConversation("daily", start, start + 19_500, listOf("already-saved", "short"), emptyList(),
             hasUntranscribedClips = true, untranscribedClipIds = listOf("short"), untranscribedAudioAvailable = true,

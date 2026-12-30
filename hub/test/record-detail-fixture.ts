@@ -11,12 +11,10 @@ export const originalBody = "First draft.\r\n" + sentence + "\nMore notes.";
 
 export async function recordDetailFixture() {
   const ctx = setup();
-  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() });
-  const lanPort = probe.port!;
-  await probe.stop(true);
   let key: string | null = null;
   const server = startServer({
-    db: ctx.db, mode: "mac", port: 0, lanPort,
+    // Let the pairing listener claim its port atomically. A released probe port can be reused during seeding.
+    db: ctx.db, mode: "mac", port: 0, lanPort: 0,
     token: ctx.config.token, agentToken: ctx.config.agentToken,
     settings: { dataDir: ctx.dir, env: {} },
     deviceDeps: { name: "Synthetic hub", addresses: () => ["127.0.0.1"],
@@ -24,7 +22,6 @@ export async function recordDetailFixture() {
   });
   const stop = async () => { await server.stop(true); ctx.cleanup(); };
   const origin = server.url!.origin;
-  const deviceOrigin = "http://127.0.0.1:" + lanPort;
   const call = (path: string, token = ctx.config.token, method = "GET", body?: object) =>
     fetch(origin + path, { method, headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body) });
@@ -77,18 +74,20 @@ export async function recordDetailFixture() {
     ctx.db.db.prepare("DELETE FROM threads WHERE id=?").run(unrelated.id);
     async function invite(role: PairingRole) {
       const response = await call("/v1/settings/devices/pairing", undefined, "POST", { role });
-      if (!response.ok) throw new Error("Synthetic invitation failed");
+      if (!response.ok) throw new Error(`Synthetic invitation failed (HTTP ${response.status})`);
       return (await response.json()).uri as string;
     }
     async function pair(role: PairingRole) {
       const invitation = decodePairing(await invite(role));
-      const device = await DeviceClient.fromInvite(invitation, deviceOrigin);
+      const address = invitation.addrs.find(value => value.startsWith("127.0.0.1:"));
+      if (!address) throw new Error("Missing loopback address in synthetic invitation");
+      const device = await DeviceClient.fromInvite(invitation, "http://" + address);
       if ((await device.pair(invitation, role === "collect" ? "android" : "mac")).status !== 200) throw new Error("Synthetic pairing failed");
       return device;
     }
     const makePrivate = () => write(fixture({ source: "manual.correction", corrects: original.id,
       t_start: "2026-11-08T10:20:00+08:00", sensitivity: "private", body: "Synthetic private correction." }));
-    return { origin, deviceOrigin, token: ctx.config.token, agentToken: ctx.config.agentToken,
+    return { origin, token: ctx.config.token, agentToken: ctx.config.agentToken,
       original, old, latest, unrelated, appended: appended.id as string, call, write, agent, invite, pair, makePrivate, stop };
   } catch (error) { await stop(); throw error; }
 }
@@ -99,7 +98,7 @@ if (import.meta.main) {
   process.on("SIGTERM", finish);
   process.on("SIGINT", finish);
   writeFileSync(process.argv[2]!, JSON.stringify({
-    origin: fixture.origin, deviceOrigin: fixture.deviceOrigin, token: fixture.token, agentToken: fixture.agentToken,
+    origin: fixture.origin, token: fixture.token, agentToken: fixture.agentToken,
     id: fixture.original.id, version: fixture.old.id, unrelated: fixture.unrelated.id, sentence,
   }), { mode: 0o600, flag: "wx" });
 }

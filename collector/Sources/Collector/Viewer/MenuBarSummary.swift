@@ -47,22 +47,35 @@ import CollectorCore
 
 @MainActor final class MenuBarIcon {
   private var animation: Task<Void, Never>?
+  private weak var animatedButton: NSStatusBarButton?
   private static let written = StatusIconArt.summaryImage(lines: 3)
   private static let writing = (1...21).map { StatusIconArt.summaryImage(lines: CGFloat($0) / 7) }
   private static let fading = (1...9).map { StatusIconArt.summaryImage(lines: 3, opacity: 1 - CGFloat($0) / 10) }
   private static let idle = StatusIconArt.image(.recording)
+  private static let paused = StatusIconArt.image(.paused)
+  private static let warning = StatusIconArt.image(.warning)
 
   func show(on button: NSStatusBarButton, capture: StatusIconArt.State, summarizing: Bool,
             reduced: Bool = Motion.reduced) {
     let showSummary = capture == .recording && summarizing
-    button.setAccessibilityLabel(showSummary ? "Tacit" + L10n.comma + L10n.summarizing : "Tacit")
+    let label = showSummary ? "Tacit" + L10n.comma + L10n.summarizing : "Tacit"
+    if button.accessibilityLabel() != label { button.setAccessibilityLabel(label) }
     guard showSummary, !reduced else {
       stop()
-      button.image = showSummary ? Self.written : StatusIconArt.image(capture)
+      // AppKit snapshots the status item even for a visually identical
+      // assignment. Reuse its template until the displayed state changes.
+      let image: NSImage = switch capture {
+      case .recording: showSummary ? Self.written : Self.idle
+      case .paused: Self.paused
+      case .warning: Self.warning
+      }
+      if button.image !== image { button.image = image }
       return
     }
-    guard animation == nil else { return }
-    button.image = Self.idle
+    guard animatedButton !== button || animation == nil else { return }
+    stop()
+    animatedButton = button
+    if button.image !== Self.idle { button.image = Self.idle }
     animation = Task { @MainActor [weak button] in
       do {
         try await Task.sleep(for: Motion.loadingDelay)
@@ -86,5 +99,6 @@ import CollectorCore
   func stop() {
     animation?.cancel()
     animation = nil
+    animatedButton = nil
   }
 }

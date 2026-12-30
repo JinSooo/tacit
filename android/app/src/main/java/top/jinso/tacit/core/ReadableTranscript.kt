@@ -6,6 +6,7 @@ import top.jinso.tacit.i18n.UiStrings
 
 internal const val SPEAKER_ME = "我"
 internal const val SPEAKER_OTHER = "对方"
+internal const val QUIET_REPLY_LABEL = "说话人未确认"
 private const val SPEAKER_OTHERS = "其他人"
 private val numberedSpeaker = Regex("^$SPEAKER_OTHER[ 　]*([0-9]+)$")
 internal val transcriptClockPrefix = Regex("^\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*")
@@ -19,6 +20,7 @@ internal fun speakerDisplayName(speaker: String, lang: AppLang, strings: UiStrin
     if (lang == AppLang.ZH) return speaker
     return when (speaker) {
         SPEAKER_ME -> strings.text(R.string.speaker_me)
+        QUIET_REPLY_LABEL -> strings.text(R.string.speaker_unidentified)
         SPEAKER_OTHER, SPEAKER_OTHERS -> strings.text(R.string.speaker_others)
         else -> numberedSpeaker.matchEntire(speaker)?.groupValues?.get(1)
             ?.let { strings.text(R.string.speaker_number, it) } ?: speaker
@@ -26,7 +28,7 @@ internal fun speakerDisplayName(speaker: String, lang: AppLang, strings: UiStrin
 }
 
 private val storedSpeakerPrefix =
-    Regex("""(?m)^([ \t]*(?:\[\d{2}:\d{2}:\d{2}\][ \t]*)?)($SPEAKER_ME|$SPEAKER_OTHERS|$SPEAKER_OTHER(?:[ 　]*[0-9]+)?)([:：])""")
+    Regex("""(?m)^([ \t]*(?:\[\d{2}:\d{2}:\d{2}\][ \t]*)?)($SPEAKER_ME|$QUIET_REPLY_LABEL|$SPEAKER_OTHERS|$SPEAKER_OTHER(?:[ 　]*[0-9]+)?)([:：])""")
 private val storedAiMePrefix = Regex("""(?m)^([ \t]*)\[$SPEAKER_ME\](?=\s|$)""")
 
 internal fun localizeTranscriptLines(body: String, lang: AppLang, strings: UiStrings): String {

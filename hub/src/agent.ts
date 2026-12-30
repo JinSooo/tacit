@@ -160,9 +160,10 @@ function truncateOpen(text: string, lang: Lang) {
 
 const recordTier = (source: string) => SKELETON_SOURCES.has(source) ? 1 : 0;
 
-// A digest may retain earlier frames, superseded facts and quotes. We only need to
-// distinguish none, some and all, so repeated IDs need no sort or deduplication.
-export function threadInputCountsSQL(hub: HubDB, id: "?" | "child.id") {
+// A digest may retain earlier frames, superseded facts and quotes. Keep
+// duplicates in the inputs. Once we have seen both visibility values, no
+// later input can change the result. An empty thread is never shareable.
+export function threadVisibilitySQL(hub: HubDB, id: "?" | "child.id") {
   // A read-only v19 snapshot can predate the sparse visibility index.
   const visible = hub.frozen ? publicRecord : publicThreadInput;
   return `
@@ -173,8 +174,12 @@ export function threadInputCountsSQL(hub: HubDB, id: "?" | "child.id") {
         JOIN frame_records fr ON fr.frame_id=f.value WHERE s.k='digest:' || ${id}
       UNION ALL SELECT json_extract(q.value,'$.record_id') FROM threads t JOIN json_each(t.detail,'$.quotes') q WHERE t.id=${id}
     )
-    SELECT count(*) AS total, coalesce(sum(${visible}),0) AS allowed
-    FROM inputs LEFT JOIN records r ON r.id=inputs.id`;
+    SELECT coalesce(max(v),0) AS some_public, coalesce(min(v),0) AS all_public
+    FROM (
+      SELECT DISTINCT ${visible} AS v
+      FROM inputs LEFT JOIN records r ON r.id=inputs.id
+      LIMIT 2
+    )`;
 }
 
 // A project digest can quote a child task even when its facts have no project_id.
@@ -186,7 +191,7 @@ function shareableSummary(table: "threads" | "projects", hub: HubDB) {
         JOIN records r ON r.id=fr.record_id WHERE a.thread_id=threads.id AND ${publicRecord}))`
     : `EXISTS (SELECT 1 FROM threads WHERE project_id=projects.id)
       AND NOT EXISTS (SELECT 1 FROM threads child WHERE child.project_id=projects.id
-        AND (SELECT allowed=0 OR allowed<>total FROM (${threadInputCountsSQL(hub, "child.id")})))`;
+        AND (SELECT NOT all_public FROM (${threadVisibilitySQL(hub, "child.id")})))`;
   return `${inputs}
     AND NOT EXISTS (SELECT 1 FROM derived_record_refs ref LEFT JOIN records r ON r.id=ref.record_id
       WHERE ref.kind='${thread ? "thread" : "project"}' AND ref.owner_id=${table}.id AND NOT ${publicRecord})
@@ -213,12 +218,19 @@ const evidenceRoot = `r.id=(SELECT ${recordRoot("v")} FROM records v WHERE v.id=
 // Only the published brief checkpoint proves which frames it includes. A newer
 // detail, a late arrival or activity on a screen can make the two timestamps misleading.
 function pendingSummaryRecords(scope: "project" | "task") {
-  // With one task bound, SQLite can build the membership set just once, even
-  // when the published digest contains thousands of frames.
+  const tasks = scope === "task" ? "t.id=@id" : `t.project_id=@project AND t.domain='work'
+    AND (t.status='active' OR (t.status='paused' AND t.last_ms>=@pausedAfter))`;
+  // Build the covered set once. A frame can move after publication, so only
+  // its current owner's digest counts. CROSS JOIN keeps the assignment lookup
+  // inside the JSON walk, otherwise SQLite can rescan the array for every frame.
   const uncovered = (field: "brief_frames" | "frames") => scope === "task"
     ? `a.frame_id NOT IN (SELECT j.value FROM distill_state s CROSS JOIN json_each(s.v,'$.${field}') j
         WHERE s.k='digest:' || @id AND j.value IS NOT NULL)`
-    : `NOT EXISTS (SELECT 1 FROM json_each(d.v,'$.${field}') WHERE value=a.frame_id)`;
+    : `a.frame_id NOT IN (SELECT current.frame_id FROM threads t
+        JOIN distill_state s ON s.k='digest:' || t.id
+        CROSS JOIN json_each(s.v,'$.${field}') j
+        CROSS JOIN assignments current ON current.frame_id=j.value AND current.thread_id=t.id
+        WHERE ${tasks} AND json_valid(s.v))`;
   // Legacy digests may checkpoint only the detail. Tasks report pending work
   // separately, so a known brief timestamp can identify later receipts even
   // after the scheduling flag was cleared. Keep project context's prior rule.
@@ -229,7 +241,7 @@ function pendingSummaryRecords(scope: "project" | "task") {
   return `FROM threads t JOIN assignments a ON a.thread_id=t.id JOIN frame_records fr ON fr.frame_id=a.frame_id
 JOIN records r ON r.id=fr.record_id
 LEFT JOIN distill_state d ON d.k='digest:' || t.id
-WHERE ${publicRecord} AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
+WHERE ${tasks} AND ${publicRecord} AND ${eligibleDistillRoot} AND ${notApprovalReviewSql}
   AND (r.source IN (${projectEvidenceSources})
     OR ${agentSessionSql("r")}
     OR (r.source NOT IN (${sourceList(SKELETON_SOURCES)},'mac.shell','mac.git','mac.file','mac.clipboard','android.notification','manual.correction')
@@ -399,7 +411,7 @@ export class AgentReads {
     // Nothing recent to list is still a match: say which project this is, so it can be renamed or asked about.
     if (onRequest && !result.value.text) {
       return { ids: [], value: { ...result.value, ...(this.readableProject(project) && { name: line(project.name) }),
-        unfinished: this.unfinishedTasks(project.id).length } };
+        unfinished: this.unfinishedTaskKeys(project.id).length } };
     }
     if (!includeCache) return result;
     const { repos, remotes } = project.keys;
@@ -425,8 +437,8 @@ export class AgentReads {
   }
 
   /** What the user has not finished and an AI tool may read, latest activity first. */
-  private unfinishedTasks(project?: string | null) {
-    return this.hub.db.prepare<unknown[], Thread>(`SELECT id,title,brief,status,project_id,last_ms,updated_at,needs_regen FROM threads
+  private unfinishedTaskKeys(project?: string | null) {
+    return this.hub.db.prepare<unknown[], Pick<Thread, "id" | "last_ms">>(`SELECT id,last_ms FROM threads
       WHERE status IN ('active','paused') ${project ? "AND project_id=? AND domain IS NOT 'life'" : ""} AND ${shareableSummary("threads", this.hub)}
       ORDER BY COALESCE(last_ms,0) DESC,id DESC`).all(...(project ? [project] : []));
   }
@@ -437,17 +449,22 @@ export class AgentReads {
   }
 
   pendingProjectEvidence(projectId: string, now: number, visible?: (id: string) => boolean,
-    context?: { pending: Set<string>; thread?: (thread: Thread) => boolean }) {
+    context?: { pending: Set<string>; thread?: (thread: Pick<Thread, "id">) => boolean }) {
     type Evidence = { id: string; source: string; t_start_ms: number; thread_id: string; source_name?: string };
-    const rows = this.hub.db.prepare<[string, number], Evidence & { is_session: number }>(`SELECT DISTINCT r.id,r.source,r.t_start_ms,t.id AS thread_id,
+    const rows = this.hub.db.prepare<{ project: string; pausedAfter: number }, Evidence & { is_session: number }>(`SELECT DISTINCT r.id,r.source,r.t_start_ms,t.id AS thread_id,
         ${agentSessionSql("r")} AS is_session
       ${pendingSummaryRecords("project")}
-      AND t.project_id=? AND t.domain='work'
-      AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?))
-      ORDER BY r.t_start_ms DESC,r.id DESC,t.id DESC`).iterate(projectId, now - PAUSED_CONTEXT_MS);
+      ORDER BY r.t_start_ms DESC,r.id DESC,t.id DESC`).iterate({ project: projectId, pausedAfter: now - PAUSED_CONTEXT_MS });
     const firstByThread = new Map<string, Evidence>();
     const firstIds = new Set<string>();
     const extra = new Map<string, Evidence>();
+    // All candidates in this iterator share a snapshot. Recheck on the next read.
+    const readable = new Map<string, boolean>();
+    // A bare get resolves a thread, redirect or project before trying the record.
+    // Check only the keys. A null or self redirect still resolves to the original ID.
+    const shadowed = this.hub.db.prepare(`SELECT 1 FROM threads WHERE id=@id
+      UNION ALL SELECT 1 FROM projects WHERE id=@id
+      UNION ALL SELECT 1 FROM distill_state WHERE k='thread_redirect:' || @id AND json_extract(v,'$')<>@id`);
     // The query walks newest first. Keep the first readable record for each task
     // and a small reserve of repeats to fill slots left after task coverage.
     for (const { is_session, ...row } of rows) {
@@ -457,8 +474,10 @@ export class AgentReads {
       if (!canSelect && (!context || context.pending.has(row.thread_id))) continue;
       if (visible && !visible(row.id)) continue;
       if (context?.thread && !context.pending.has(row.thread_id)) {
-        const thread = this.store.thread(row.thread_id);
-        if (!thread || !context.thread(thread)) continue;
+        if (!readable.has(row.thread_id)) {
+          readable.set(row.thread_id, context.thread({ id: row.thread_id }));
+        }
+        if (!readable.get(row.thread_id)) continue;
       }
       if (is_session) {
         const record = this.hub.stored(row.id);
@@ -466,9 +485,7 @@ export class AgentReads {
         const name = pluginSessionName(row.source, record.context);
         if (name) row.source_name = name;
       }
-      // get resolves thread aliases and project IDs before it falls back to a source record.
-      const id = this.store.threadId(row.id);
-      if (id !== row.id || this.store.thread(id) || this.store.project(id)) continue;
+      if (shadowed.get({ id: row.id })) continue;
       context?.pending.add(row.thread_id);
       if (!canSelect) continue;
       if (repeat) extra.set(row.id, row);
@@ -484,7 +501,7 @@ export class AgentReads {
 
   /** `onRequest`: an AI tool asked for this project, so also give its ID, its limits and how much is left out. */
   projectContext(project: Pick<Project, "id" | "name">, options?: {
-    thread?: (thread: Thread) => boolean; openFacts?: (id: string) => string[]; now?: number; includeEvidence?: boolean; onRequest?: boolean;
+    thread?: (thread: Pick<Thread, "id">) => boolean; openFacts?: (id: string) => string[]; now?: number; includeEvidence?: boolean; onRequest?: boolean;
   }) {
     const { language: lang, inject_tokens } = readGeneral(this.hub);
     const limit = Math.min(inject_tokens, GENERAL_DEFAULTS.inject_tokens);
@@ -493,7 +510,9 @@ export class AgentReads {
     const pausedAfter = now - PAUSED_CONTEXT_MS;
     const empty = { value: { text: "", project_id: project.id, tokens_est: 0 }, ids: [], threads: [] };
     // 带入已整理的公开事项；有其他来源且最新修正为私密时，也不能把它误作公开依据。
-    const threads = this.hub.db.prepare<[string, number], Thread>(`SELECT t.* FROM threads t WHERE t.project_id=? AND (t.domain IS NULL OR t.domain='work')
+    const threads = this.hub.db.prepare<[string, number], Thread>(`SELECT t.id,t.project_id,t.status,t.title,t.brief,
+        t.first_ms,t.last_ms,t.active_minutes,t.sessions,t.needs_regen,t.updated_at,t.domain,t.project_hint
+      FROM threads t WHERE t.project_id=? AND (t.domain IS NULL OR t.domain='work')
       AND (t.status='active' OR (t.status='paused' AND t.last_ms>=?)) AND COALESCE(trim(t.brief),'')<>''
       AND (NOT EXISTS(SELECT 1 FROM assignments a WHERE a.thread_id=t.id)
         OR EXISTS(SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id JOIN records r ON r.id=fr.record_id
@@ -525,10 +544,12 @@ export class AgentReads {
       ? "只含已归入项目的记录，近期变化可能尚未收录。确认最新决定和是否完成，请核对原文。"
       : PROJECT_SCOPE);
     const refs: { id: string; thread: string; text: string }[] = [];
-    const unfinished = options?.onRequest ? this.unfinishedTasks(project.id).map(t => t.id) : [];
+    const unfinished = new Set(options?.onRequest ? this.unfinishedTaskKeys(project.id).map(t => t.id) : []);
     const left = () => {
+      if (!unfinished.size) return [];
       const listed = new Set([...entries.map(e => e.thread.id), ...refs.map(r => r.thread)]);
-      const count = unfinished.filter(id => !listed.has(id)).length;
+      let count = unfinished.size;
+      for (const id of listed) if (unfinished.has(id)) count--;
       if (!count) return [];
       return [lang === "zh" ? `另有 ${count} 件未完成的事项没列在这里。` : `${count} more unfinished ${count === 1 ? "task is" : "tasks are"} not listed here.`];
     };
@@ -570,7 +591,7 @@ export class AgentReads {
     if (project === null) return { value: { ...value, notice: NO_PROJECT }, ids: [] };
     value.notice += ` paused only means no recent activity. Tacit archives a task after ${readGeneral(this.hub).archive_days} days of use without activity and leaves it out here. search still finds it.`;
     value.notice += " Check summary_updated_at separately from last_activity. When summary_pending is true, use get with the task ID at level evidence and check the original records at level detail.";
-    const all = this.unfinishedTasks(project);
+    const all = this.unfinishedTaskKeys(project);
     value.total = all.length;
     const rest = after ? all.filter(({ id, last_ms }) => (last_ms ?? 0) < after[0] || (last_ms ?? 0) === after[0] && id < after[1]) : all;
     const names = new Map<string, string | null>();
@@ -584,7 +605,7 @@ export class AgentReads {
     // Check only this page. Unlike project context, tasks also lists older
     // paused tasks and can include tasks with no project.
     const pending = this.hub.db.prepare<{ id: string }, { id: string; is_session: number }>(`SELECT r.id,${agentSessionSql("r")} AS is_session
-      ${pendingSummaryRecords("task")} AND t.id=@id
+      ${pendingSummaryRecords("task")}
       AND NOT EXISTS (SELECT 1 FROM frame_rejections x WHERE x.frame_id=a.frame_id AND x.thread_id=t.id)`);
     const hasNewRecords = (id: string) => {
       for (const row of pending.iterate({ id })) {
@@ -594,7 +615,12 @@ export class AgentReads {
       }
       return false;
     };
-    for (const [index, { id, title, status, brief, project_id, last_ms, updated_at, needs_regen }] of rest.slice(0, limit).entries()) {
+    // Visibility and total cover the whole list. Load text only as each item
+    // enters the response, within the same read transaction.
+    const detail = this.hub.db.prepare<[string], Thread>(`SELECT title,status,brief,project_id,updated_at,needs_regen
+      FROM threads WHERE id=?`);
+    for (const [index, { id, last_ms }] of rest.slice(0, limit).entries()) {
+      const { title, status, brief, project_id, updated_at, needs_regen } = detail.get(id)!;
       const name = project_id && nameOf(project_id);
       const has_new_records = hasNewRecords(id);
       value.tasks.push({ id, title: clip(title, 120), status, ...(brief?.trim() && {
@@ -919,7 +945,7 @@ export class AgentReads {
       SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
       JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=? AND t.domain IS NOT 'life')` : "";
     const recordOptions = {
-      collapseScreenMatches: !!q, prioritizeContent: true, publicAliasesOnly: true,
+      collapseScreenMatches: !!q, prioritizeContent: true, publicAliasesOnly: true, projectId: project,
       recordFilter: [publicRecord, projectFilter, activity && `(${activity.filter})`].filter(Boolean).join(" AND "),
       recordFilterArgs: [...(project ? [project] : []), ...activity?.args ?? []],
     };

@@ -4,6 +4,7 @@ import type { StatusSnapshot } from "../backendTypes";
 import type { Lang } from "../i18n";
 import type { LanguagePreference, LocalSettings, OpenAuditTarget } from "../settingsTypes";
 import { settingsWords } from "../words";
+import type { SessionImportJob } from "./SourceTypes";
 
 /** The six pages in the settings list, in their order. */
 export const panels = ["general", "sources", "ai", "devices", "privacy", "advanced"] as const;
@@ -19,7 +20,8 @@ export interface Subpage { page: DataPage | AiPage; id?: string }
 export type CatchUpTask = "sync" | "recent" | "all" | "backfill";
 export type CatchUpReceipt = ImportReceipt & { summaryError?: string };
 type CatchUpJob = { running?: boolean; error?: string; receipt?: CatchUpReceipt };
-type SettingsMemory = { generation: number; backupKeyHint: boolean; summaryRevision: number; jobs: Partial<Record<CatchUpTask, CatchUpJob>> };
+type SettingsMemory = { generation: number; backupKeyHint: boolean; summaryRevision: number; jobs: Partial<Record<CatchUpTask, CatchUpJob>>;
+  sessionImport?: SessionImportJob };
 
 export function useSettingsMemory(generation: number, initialBackupHint = false) {
   const empty = (): SettingsMemory => ({ generation, backupKeyHint: false, summaryRevision: 0, jobs: {} });
@@ -31,6 +33,9 @@ export function useSettingsMemory(generation: number, initialBackupHint = false)
     setBackupKeyHint: (backupKeyHint: boolean) =>
       setSaved(state => state.generation === generation ? { ...state, backupKeyHint } : state),
     catchUpJobs: current.jobs,
+    sessionImport: current.sessionImport,
+    setSessionImport: (sessionImport: SessionImportJob) =>
+      setSaved(state => state.generation === generation ? { ...state, sessionImport } : state),
     summaryRevision: current.summaryRevision,
     setCatchUpJob: (task: CatchUpTask, job: CatchUpJob) =>
       setSaved(state => state.generation === generation ? { ...state, jobs: { ...state.jobs, [task]: job },
@@ -63,6 +68,7 @@ export interface SettingsScope extends ReturnType<typeof useSettingsMemory> {
   show: (panel: Panel, page?: Subpage) => void;
   /** Leaves settings for a record, a task or a project. */
   openAuditTarget: OpenAuditTarget;
+  searchSource: (source: string) => void;
   /** Everything read so far may be out of date: the cache was cleared or a backup was restored. */
   resetReader: () => void;
   deleteRecent?: () => void;

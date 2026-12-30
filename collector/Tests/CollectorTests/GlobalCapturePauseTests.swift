@@ -299,6 +299,80 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("browser").path))
   }
 
+  @Test func recentImportRunsOnlyTheSelectedToolAndKeepsTheFullScan() async throws {
+    struct Example: Decodable {
+      let source: String
+      let pauses: [String: [Int64]]
+      let blocked: [String]
+    }
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/session-source.json").standardizedFileURL
+    let sample = try JSONDecoder().decode(Example.self, from: Data(contentsOf: fixture))
+    let root = try makeProbe()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let settings = MemorySettings(["sessionRecordingPauses": sample.pauses])
+    let config = Config(dataDir: root, repo: root.path, bun: root.appendingPathComponent("plugin-probe").path)
+    let scheduler = PluginScheduler(config: config, settings: settings)
+    scheduler.setActive("agent-sessions", true)
+    scheduler.setActive("browser", true)
+    let sessionFile = root.appendingPathComponent("agent-sessions")
+    for key in sample.blocked { #expect(await scheduler.importRecentSession(key) == nil) }
+    #expect(!FileManager.default.fileExists(atPath: sessionFile.path))
+    let full = await run(scheduler, ["agent-sessions"])
+    let receipt = await scheduler.importRecentSession(sample.source)
+    #expect(receipt == .init(accepted: 2, duplicates: 1, failed: false, skippedLines: false, scan: "found"))
+    #expect(scheduler.sessionCapture.scan == ["codex.session": "waiting", sample.source: "found"])
+    #expect(scheduler.outcome("agent-sessions")?.at == full["agent-sessions"]?.at)
+    #expect(scheduler.sessionCapture.pauses == sample.pauses)
+    #expect(SessionCapture(preferences: settings).pauses == sample.pauses)
+    let output = try String(contentsOf: sessionFile, encoding: .utf8).components(separatedBy: "\n")
+    let mask = try JSONDecoder().decode([String: [Int64]].self, from: Data(output[1].utf8))
+    for key in AgentTools.sessionSources { #expect(mask[key] == (key == sample.source ? sample.pauses[key] : [0])) }
+    let limit = try #require(output[2].components(separatedBy: "--since ").last.flatMap(ViewerTime.parse))
+    #expect(abs(limit.timeIntervalSinceNow + 7 * 86400) < 10)
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("browser").path))
+    scheduler.setActive("agent-sessions", false)
+    #expect(await scheduler.importRecentSession(sample.source) == nil)
+  }
+
+  @Test func scopedScansSurviveAnotherImportBeforeTheFirstFullScan() async throws {
+    struct Example: Decodable { let source, otherSource, uncheckedSource: String }
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("../../../schema/fixtures/session-source.json").standardizedFileURL
+    let sample = try JSONDecoder().decode(Example.self, from: Data(contentsOf: fixture))
+    let root = try makeProbe()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let config = Config(dataDir: root, repo: root.path, bun: root.appendingPathComponent("plugin-probe").path)
+    let scheduler = PluginScheduler(config: config, settings: MemorySettings())
+    scheduler.setActive("agent-sessions", true)
+    func receive(_ source: String, _ status: String?) async throws {
+      let reply: [String: Any] = ["accepted": 0, "sessionTools": status.map { [source: $0] } ?? [:]]
+      try JSONSerialization.data(withJSONObject: reply).write(to: root.appendingPathComponent("result"))
+      #expect(await scheduler.importRecentSession(source) != nil)
+    }
+    for status in ["unavailable", "waiting"] {
+      try await receive(sample.source, status)
+      try await receive(sample.otherSource, "found")
+      let snapshot = scheduler.sessionCapture
+      #expect(snapshot.scan == [sample.source: status, sample.otherSource: "found"])
+      #expect(snapshot.scanned(sample.source) && snapshot.scanned(sample.otherSource))
+      #expect(!snapshot.scanned(sample.uncheckedSource))
+      #expect((snapshot.readFailureHint?.contains("WorkBuddy") == true) == (status == "unavailable"))
+      #expect(scheduler.outcome("agent-sessions") == nil)
+    }
+    try await receive(sample.otherSource, nil)
+    #expect(scheduler.sessionCapture.scanned(sample.otherSource))
+    #expect(scheduler.sessionCapture.scan[sample.otherSource] == nil)
+    #expect(scheduler.sessionCapture.scan[sample.source] == "waiting")
+    #expect(!scheduler.sessionCapture.scanned(sample.uncheckedSource))
+    scheduler.setSessionEnabled(sample.source, false)
+    #expect(!scheduler.sessionCapture.scanned(sample.source))
+    #expect(scheduler.sessionCapture.scan[sample.source] == nil)
+    _ = await run(scheduler, ["agent-sessions"])
+    #expect(scheduler.sessionCapture.scanned(sample.uncheckedSource))
+    #expect(!scheduler.sessionCapture.scanned(sample.source))
+  }
+
   private func makeProbe() throws -> URL {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -306,8 +380,13 @@ import Testing
     // Record the actual child process environment and never read a real plugin's files.
     try Data("""
       #!/bin/sh
+      if [ -f "$RA_DATA_DIR/result" ]; then cat "$RA_DATA_DIR/result"; exit; fi
       printf '%s\\n%s\\n%s\\n%s\\n' "${RA_CAPTURE_PAUSES-}" "${RA_SESSION_PAUSES-}" "$*" "${RA_EXTENSION_PAUSES-}" > "$RA_DATA_DIR/$3"
-      printf '%s\\n' '{"accepted":0}'
+      case "$3 $*" in
+        "agent-sessions "*--since*) printf '%s\\n' '{"accepted":2,"duplicates":1,"sessionTools":{"workbuddy.session":"found"}}' ;;
+        "agent-sessions "*) printf '%s\\n' '{"accepted":0,"sessionTools":{"codex.session":"waiting","workbuddy.session":"unrecognized"}}' ;;
+        *) printf '%s\\n' '{"accepted":0}' ;;
+      esac
       """.utf8).write(to: probe)
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: probe.path)
     return root

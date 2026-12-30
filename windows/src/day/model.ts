@@ -4,6 +4,7 @@ import type { ExtensionSource, HistoryGroups, HistorySegment, RecordSearchFocus,
 import { speakerDisplayName } from "../audioWords";
 import { formatTime, type Lang } from "../i18n";
 import { recordDisplayTitle, recordSourceApp, searchSourceName, sourceLabel } from "../SourceIcons";
+import { audioSource } from "../search/askText";
 import { unionRanges, type TimeRange } from "../timeRanges";
 
 export type Conversation = HistoryGroups["conversations"][number];
@@ -25,7 +26,7 @@ export interface Block {
 export type ListItem = { id: string; blocks: Block[]; folded: boolean };
 export type Selection = { kind: "segment"; id: string } | { kind: "record"; id: string; search?: RecordSearchFocus };
 
-export const audio = (record: RecordSummary) => ["mac.audio", "windows.audio", "android.audio"].includes(record.source);
+export const audio = (record: RecordSummary) => audioSource(record.source);
 export const chatName = (record: RecordSummary) => isWeChatSource(record.source) ? record.context?.chat ?? undefined : undefined;
 /** Who wrote a chat message, as the chat window names them. */
 export function chatSpeaker({ context }: RecordSummary, lang: Lang): { name?: string; me: boolean } {

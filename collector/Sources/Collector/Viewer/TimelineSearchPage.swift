@@ -886,9 +886,16 @@ enum SearchResultRow: Identifiable {
       let line = raw[raw.lineRange(for: hit.lowerBound..<hit.lowerBound)]
       return SearchSnippet.forSearchResult(String(line), query: query)
     }
+    let source = excerptSource(record)
+    if query.isEmpty, record.body != nil, AgentTools.session(source: source) != nil {
+      // A short question is often the best way to recognize the task. Never run the answer into it.
+      let turns = SessionDialogue.turns(raw, record: record)
+      let first = turns.first { $0.speaker == "我" && $0.range.length > 0 } ?? turns.first { $0.range.length > 0 }
+      return SearchSnippet.browsingPreview(first.map { (raw as NSString).substring(with: $0.range) } ?? raw)
+    }
     let body = spokenExcerptText(record, raw: raw)
     // 只摘命中的那一次发言：去掉标记后把两个人的话接成一句，读起来像同一个人说的。
-    let turns = record.body == nil ? [] : SpokenExcerpt.turns(raw, source: excerptSource(record))
+    let turns = record.body == nil ? [] : SpokenExcerpt.turns(raw, source: source, record: record)
     if !query.isEmpty, !turns.isEmpty {
       let phrase = query.split(whereSeparator: \.isWhitespace).joined(separator: " ")
       let whole = turns.first { $0.range(of: phrase, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
@@ -930,7 +937,7 @@ enum SearchResultRow: Identifiable {
       }
     } else if AudioSource.isAudio(source) {
       if clippedStart {
-        text = text.replacingOccurrences(of: #"^…[0-9]{2}:[0-9]{2}\][ \t]*(?:我|对方(?: *[0-9]+)?|其他人)[：:][ \t]*"#,
+        text = text.replacingOccurrences(of: #"^…[0-9]{2}:[0-9]{2}\][ \t]*(?:我|对方(?: *[0-9]+)?|其他人|说话人未确认)[：:][ \t]*"#,
                                          with: "…", options: .regularExpression)
       }
       if clippedEnd {
@@ -944,7 +951,7 @@ enum SearchResultRow: Identifiable {
 
 enum SpokenExcerpt {
   /// 一次次发言，不带标记；同一个人接连说的算一次。没有标记时为空。
-  static func turns(_ text: String, source: String) -> [String] {
+  static func turns(_ text: String, source: String, record: HistoryRecord? = nil) -> [String] {
     var turns: [(speaker: String?, text: String)] = []
     func add(_ speaker: String?, _ words: String) {
       let words = words.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -953,11 +960,11 @@ enum SpokenExcerpt {
       else { turns.append((speaker, words)) }
     }
     if AgentTools.session(source: source) != nil {
-      for turn in SessionDialogue.turns(text) { add(turn.speaker, (text as NSString).substring(with: turn.range)) }
+      for turn in SessionDialogue.turns(text, record: record) { add(turn.speaker, (text as NSString).substring(with: turn.range)) }
     } else if AudioSource.isAudio(source) {
       var marked = false
       for line in text.split(whereSeparator: \.isNewline).map(String.init) {
-        if let mark = line.prefixMatch(of: #/\s*(?:\[\d\d:\d\d(?::\d\d)?\][ \t]*([^\[\]…：:]{1,24})|(我|对方(?: *\d+)?|其他人))[：:]/#) {
+        if let mark = line.prefixMatch(of: #/\s*(?:\[\d\d:\d\d(?::\d\d)?\][ \t]*([^\[\]…：:]{1,24})|(我|对方(?: *\d+)?|其他人|说话人未确认))[：:]/#) {
           marked = true
           add(String(mark.1 ?? mark.2 ?? ""), String(line[mark.range.upperBound...]))
         } else { add(turns.last?.speaker, line) }

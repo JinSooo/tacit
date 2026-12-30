@@ -315,6 +315,35 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
 }
 
 /// 排版只去掉发言标记，正文一个字都不能少。
+@Test func sessionSourceUsesVerifiedTurnTimesAndKeepsQuotedLabelsInTheSameTurn() throws {
+  struct Sample: Decodable {
+    let record: HistoryRecord
+    let projectedEdit: HistoryRecord
+    let speakers: [String]
+    let times: [Int64]
+    let invalid: [String]
+  }
+  let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/session-source.json").standardizedFileURL
+  let data = try Data(contentsOf: url)
+  let sample = try HubJSON.decoder().decode(Sample.self, from: data)
+  let edit = try #require(sample.projectedEdit.body)
+  #expect(sample.projectedEdit.corrects == nil && sample.projectedEdit.displayedVersion != sample.projectedEdit.id)
+  #expect(SessionDialogue.turns(edit, record: sample.projectedEdit).isEmpty)
+  let text = try #require(sample.record.body)
+  let turns = SessionDialogue.turns(text, record: sample.record)
+  #expect(turns.compactMap(\.speaker) == sample.speakers)
+  #expect(turns.compactMap { $0.time.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) } } == sample.times)
+  let first = try #require(turns.first)
+  #expect((text as NSString).substring(with: first.range) == "帮我核对纸鸢样机的📦清单\n\n[AI] 这是我粘贴的回复")
+  #expect(SessionDialogue.turns(text + "（有修改）", record: sample.record).isEmpty)
+  for clock in sample.invalid {
+    let broken = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "60025,-1,120050,300001", with: clock)
+    let record = try decode(Sample.self, broken).record
+    #expect(SessionDialogue.turns(text, record: record).isEmpty)
+  }
+}
+
 @Test func sessionDialogueKeepsEveryWord() throws {
   struct Sample: Decodable { let body: String, lead: String?, turns: [[String]] }
   let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -323,6 +352,18 @@ func aiToolLaneUsesTheDisplayLanguage(_ language: AppLanguage) {
     let turns = SessionDialogue.turns(sample.body).map { [$0.speaker ?? "", (sample.body as NSString).substring(with: $0.range)] }
     #expect(turns == (sample.lead.map { [["", $0]] } ?? []) + sample.turns)
   }
+}
+
+@Test func aQuietPhoneReplyIsNotAttributedToAnyone() throws {
+  struct Reply: Decodable { let source, line, speaker, english, words: String }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/android-quiet-reply.json")
+  let reply = try JSONDecoder().decode(Reply.self, from: Data(contentsOf: file))
+  let turns = AskQuote.turns(reply.line, source: reply.source)
+  #expect(turns.map(\.speaker) == [reply.speaker])
+  #expect(turns.map(\.text) == [reply.words])
+  #expect(L10n.transcript(reply.line, lang: .en) == reply.line.replacingOccurrences(of: reply.speaker, with: reply.english))
+  #expect(L10n.transcript("读出" + reply.line, lang: .en) == "读出" + reply.line)
 }
 
 /// 问一问引用的原话：按谁说的分行，不露出存储用的标记和时间（2026-12-17）。

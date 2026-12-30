@@ -28,6 +28,66 @@ class DailyAudioJournalTest {
         disk.dailyJournal.appendRetained(block, offset, pcm.copyOfRange(offset, end), queue.samplesToSkip(block.start, end))
     }
 
+    @Test fun restartRecoversTheCheckedShortFirstBlockOnceWithoutTheUncheckedSuffix() {
+        val buffer = DailyAudioBuffer({}, { _, _, _, _, _ -> error("No stop before restart") }, {},
+            protect = { samples, count, start, run, frame ->
+                disk.dailyJournal.append(block.copy(start = start, run = run, firstFrame = frame), 0, samples.copyOf(count))
+            })
+        buffer.append(pcm, 6_400, block.start + 400)
+        buffer.checkpoint()
+        buffer.append(ShortArray(1_600) { -1 }, 1_600, block.start + 500)
+        val draft = file.readBytes()
+        repeat(2) { attempt ->
+            // A second restart can see the same journal if the index committed before cleanup.
+            if (attempt == 1) file.writeBytes(draft)
+            val next = open()
+            assertTrue(next.recoverDailyAudio(0, block.start + 1_000) { AudioStage.QUEUE })
+            val clip = next.clips().single()
+            assertEquals(block.id, clip.audioClipId())
+            assertEquals(block.start, clip.getLong("start"))
+            assertEquals(0L, clip.getLong("cutFirst"))
+            assertTrue(clip.reviewQuietReplies())
+            assertFalse(clip.getBoolean("analyzed"))
+            assertArrayEquals(FloatArray(6_400) { pcm[it] / 32768f }, next.pcm(block.id), 0f)
+            assertFalse(file.exists())
+        }
+
+        // A whole-block reply is available for review without entering speaker matching or ASR.
+        val restored = open()
+        val speech = object : SpeechEngine {
+            override fun detector() = SampleSpeechDetector()
+            override fun segments(pcm: FloatArray): List<VoiceSegment> = error("Expected streaming analysis")
+            override fun embedding(samples: FloatArray): FloatArray = throw AssertionError("Unexpected voiceprint")
+            override fun quietReplies(samples: FloatArray, occupied: List<IntRange>) = listOf(samples.indices)
+            override fun transcribe(samples: FloatArray): String = throw AssertionError("Unconfirmed reply")
+        }
+        AudioProcessor(restored, Any(), speech).drain({ true }) { throw AssertionError("Unexpected publication") }
+        val row = AudioLedger(restored).listConversations().single()
+        assertTrue(row.untranscribedInfo?.hasQuietReplies == true)
+        assertFalse(row.userConfirmed || row.transcribePending)
+        assertTrue(restored.speakers().isEmpty() && restored.transcripts().isEmpty())
+    }
+
+    @Test fun onlyNewFirstBlocksUseTheTaggingMinimumOnRestart() {
+        fun stage(size: Int, review: Boolean, frame: Long = 0L): String {
+            val draft = DailyBlock(block.start, "run-$size-$review", frame, block.session, null, reviewQuietReplies = review)
+            disk.dailyJournal.append(draft, 0, pcm.copyOf(size))
+            return draft.id
+        }
+        stage(2_479, review = true)
+        stage(6_400, review = false)
+        stage(7_999, review = false)
+        val expected = mapOf(
+            stage(2_480, review = true) to true,
+            stage(8_000, review = false) to false,
+            stage(1_600, review = false, frame = block.firstFrame) to false,
+        )
+        val next = open()
+        assertTrue(next.recoverDailyAudio(0, block.start + 1_000) { AudioStage.QUEUE })
+        assertEquals(expected, next.clips().associate { it.audioClipId() to it.reviewQuietReplies() })
+        assertFalse(next.dailyJournal.hasResidualFiles())
+    }
+
     private fun erase(ms: Int, from: Long = block.start - 900_000): Boolean {
         val until = block.start + ms
         return disk.deleteBetween(from, until) { queue.forget(from, until) }

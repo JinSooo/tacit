@@ -178,7 +178,7 @@ export class RelayService {
     if (!this.defaultSyncURL) return;
     this.sql.prepare(`INSERT OR IGNORE INTO distill_state(k,v)
       SELECT 'relay_default','pending'
-      WHERE NOT EXISTS (SELECT 1 FROM devices WHERE local_only=0 AND role<>'agent')
+      WHERE NOT EXISTS (SELECT 1 FROM devices WHERE local_only=0 AND role<>'agent' AND platform<>'watch')
         AND NOT EXISTS (SELECT 1 FROM security_audit WHERE action='relay.change' AND ok=1 AND detail_code='off')`).run();
   }
 
@@ -186,7 +186,7 @@ export class RelayService {
     if (!this.defaultSyncURL) return false;
     if (current ? this.sync.enabled(current.space) :
         !this.sql.prepare("SELECT 1 FROM distill_state WHERE k='relay_default' AND v='pending'").get()) return false;
-    return !!this.sql.prepare("SELECT 1 FROM devices WHERE local_only=0 AND role<>'agent'").get();
+    return !!this.sql.prepare("SELECT 1 FROM devices WHERE local_only=0 AND role<>'agent' AND platform<>'watch'").get();
   }
 
   private async enableDefault() {
@@ -501,7 +501,7 @@ export class RelayService {
     const old = this.current();
     if (url !== null) await this.hello(url);
     if (old?.url === url && this.sync.enabled(old.space)) return;
-    const devices = this.sql.prepare<[], { id: string; public_key: Buffer }>("SELECT id, public_key FROM devices WHERE local_only=0 AND role<>'agent'").all();
+    const devices = this.sql.prepare<[], { id: string; public_key: Buffer }>("SELECT id, public_key FROM devices WHERE local_only=0 AND role<>'agent' AND platform<>'watch'").all();
     let next: Space | null = null;
     const configs = new Map<string, ReturnType<typeof relayConfig>>();
     try {

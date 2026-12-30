@@ -50,6 +50,7 @@ internal data class SourceMark(
 )
 
 internal fun sourceMark(source: String): SourceMark = when (source) {
+    "watch.audio" -> SourceMark(R.drawable.src_watch_wave, SourceMarkFamily.RECORDING, SourceMarkTone.ACCENT)
     Sources.AUDIO -> SourceMark(R.drawable.src_phone_wave, SourceMarkFamily.RECORDING, SourceMarkTone.ACCENT)
     "mac.audio", "windows.audio" -> SourceMark(R.drawable.src_wave, SourceMarkFamily.RECORDING, SourceMarkTone.ACCENT)
     Sources.NOTE, "manual.agent" -> SourceMark(R.drawable.src_pen, SourceMarkFamily.WRITTEN, SourceMarkTone.OCHRE)

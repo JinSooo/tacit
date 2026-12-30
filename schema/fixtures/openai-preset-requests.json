@@ -4,6 +4,9 @@
     "base_url": "https://api.deepseek.com",
     "model": "deepseek-flash",
     "parameters": {
+      "response_format": {
+        "type": "json_object"
+      },
       "thinking": {
         "type": "disabled"
       }
@@ -15,6 +18,9 @@
     "base_url": "https://api.deepseek.com/",
     "model": "deepseek-v4-pro",
     "parameters": {
+      "response_format": {
+        "type": "json_object"
+      },
       "thinking": {
         "type": "disabled"
       }
@@ -26,6 +32,9 @@
     "base_url": "https://synthetic-42.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
     "model": "qwen-flash",
     "parameters": {
+      "response_format": {
+        "type": "json_object"
+      },
       "enable_thinking": false
     },
     "omit_response_format": false
@@ -35,6 +44,9 @@
     "base_url": "https://synthetic-42.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
     "model": "qwen-plus",
     "parameters": {
+      "response_format": {
+        "type": "json_object"
+      },
       "enable_thinking": false
     },
     "omit_response_format": false

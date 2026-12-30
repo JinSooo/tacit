@@ -14,6 +14,9 @@ import Foundation
     var mayImport: (HubBinding.Route) async -> Bool = { _ in true }
     var now: () -> Date = Date.init
     var deviceID: (HubBinding.Remote) throws -> String? = { _ in nil }
+    var writeCheckpoint: @Sendable (Data, URL, HubBinding.Remote) throws -> Void = {
+      try HistoryImportJournalFile.write($0, in: $1, for: $2)
+    }
   }
 
   let operations: Operations
@@ -26,7 +29,13 @@ import Foundation
   private var lastError: String?
   private var nextCheck: Date = .distantPast
   private var lastRoute: HubBinding.Route?
-  private var lastPresentation: (route: HubBinding.Route, progress: HistoryImportProgress, backup: HistoryBackupInfo?)?
+  private struct IdleCheckpoint: Equatable {
+    let binding: HubBinding
+    let deviceID: String?
+    let digest: SHA256.Digest
+  }
+  private var lastPresentation: (route: HubBinding.Route, progress: HistoryImportProgress,
+                                 backup: HistoryBackupInfo?, idle: IdleCheckpoint?)?
   var onChange: ((HistoryImportProgress?, HistoryBackupInfo?) -> Void)?
 
   init(directory: URL, gate: RemoteSwitchWriteGate, pageSize: Int = 40, operations: Operations) {
@@ -47,7 +56,7 @@ import Foundation
       let binding = try operations.binding()
       guard binding.phase == .committed, binding.route.remote != nil else {
         lastRoute = nil
-        onChange?(nil, nil)
+        clearPresentation()
         return
       }
       if lastRoute != binding.route {
@@ -55,23 +64,48 @@ import Foundation
         nextCheck = .distantPast
         lastError = nil
       }
+      if let checkpoint = lastPresentation?.idle {
+        if await unchangedSinceCompletion(binding, checkpoint) { return }
+        // A switch or another action could start during the read-only check.
+        guard !active, !gate.isPaused, try operations.binding() == binding else { return }
+      }
       try gate.begin()
       active = true
       if var presentation = lastPresentation, presentation.route == binding.route, presentation.backup?.canDelete == true {
         presentation.backup?.canDelete = false
         onChange?(presentation.progress, presentation.backup)
       }
-      defer { active = false; gate.end(); publish() }
-      try await step(on: binding.route)
-      lastError = nil
+      var committed: HistoryImportJournal?
+      var idle: IdleCheckpoint?
+      defer {
+        active = false
+        gate.end()
+        if let committed, (try? operations.binding()) == binding {
+          publish(binding, state: committed, idle: idle)
+        } else {
+          clearPresentation()
+        }
+      }
+      do {
+        try await step(on: binding.route, unchanged: &committed)
+        lastError = nil
+      } catch {
+        lastError = Self.category(error)
+      }
+      // Even a failed attempt may have durably saved a partial receipt.
+      if committed == nil, let saved = try? await checkpoint(on: binding.route, publishing: binding) {
+        committed = saved.state
+        idle = saved.idle
+      }
     } catch {
       lastError = Self.category(error)
-      publish()
+      await refreshPresentation()
     }
   }
 
-  private func step(on route: HubBinding.Route) async throws {
-    var state = try load(on: route)
+  private func step(on route: HubBinding.Route, unchanged: inout HistoryImportJournal?) async throws {
+    var state = try await loadForImport(on: route)
+    let recovering = state.legacyWriter != nil || state.retry != nil
     if let legacy = state.legacyWriter, let session = legacy.session {
       do {
         let status: HistoryImportRemoteProgress = try await send("status", ["session_id": .string(session)], on: route)
@@ -85,7 +119,7 @@ import Foundation
         // This identity cannot upload into the old writer's session.
       }
       state.legacyWriter = nil
-      try save(state, on: route)
+      try await save(state, on: route)
     }
     if state.backup == .deleting {
       guard let remote = route.remote else { throw Failure.backupUnavailable }
@@ -98,7 +132,7 @@ import Foundation
     guard state.backup == .available else { return }
     if let retry = state.retry, retry.exclusionProtocol != true {
       try await recoverStaleRetry(retry, state: &state, on: route)
-      try save(state, on: route)
+      try await save(state, on: route)
     }
     if let attempt = state.attempt, attempt.exclusionProtocol != true {
       try await restart(attempt, state: &state, on: route)
@@ -113,7 +147,7 @@ import Foundation
       }
       state.backupPrivateCount = first.private_count
       state.sourceCheckedGeneration = route.generation
-      try save(state, on: route)
+      try await save(state, on: route)
       return
     }
     if attempt?.pending != nil {
@@ -145,6 +179,10 @@ import Foundation
       if !state.sessions.isEmpty, operations.now() >= nextCheck {
         nextCheck = operations.now().addingTimeInterval(60)
         try await reconcileSessions(&state, on: route)
+      } else if !recovering {
+        // No suspension or mutation since loading. Reuse only for this
+        // tick, never across pauses, re-pairing or a later checkpoint.
+        unchanged = state
       }
       return
     }
@@ -156,7 +194,7 @@ import Foundation
       let first = try await operations.export(nil, pageSize)
       state.attempt = try newAttempt(first)
       state.backupPrivateCount = first.private_count
-      try save(state, on: route)
+      try await save(state, on: route)
       return
     }
     if attempt.session == nil {
@@ -164,20 +202,22 @@ import Foundation
       return
     }
     if attempt.offset == page.records.count {
-      try advance(page, by: 0, state: &state, on: route)
+      try await advance(page, by: 0, state: &state, on: route)
       return
     }
     let budget = try await operations.budget(route)
-    guard await operations.mayImport(route), !gate.isPaused, try !load(on: route).paused else { return }
+    guard await operations.mayImport(route), !gate.isPaused else { return }
+    let paused = try await loadForImport(on: route).paused
+    guard !paused, !gate.isPaused else { return }
     let ids = try Self.batchIDs(page.records.dropFirst(attempt.offset), budget: budget)
     if ids.isEmpty {
       guard let id = page.records[attempt.offset]["id"]?.stringValue else { throw Failure.invalidReceipt }
       state.attempt?.issues.append(.init(id: id, category: "batch_too_large"))
-      try advance(page, by: 1, state: &state, on: route)
+      try await advance(page, by: 1, state: &state, on: route)
     } else {
       state.attempt?.pending = ids
       state.attempt?.pendingSent = false
-      try save(state, on: route)
+      try await save(state, on: route)
       try await uploadPending(&state, on: route, page: page)
     }
   }
@@ -212,7 +252,7 @@ import Foundation
     }
     state.attempt = nil
     state.sourceCheckedGeneration = nil
-    try save(state, on: route)
+    try await save(state, on: route)
   }
 
   private func recoverStaleRetry(_ retry: HistoryImportJournal.Retry, state: inout HistoryImportJournal,
@@ -254,7 +294,7 @@ import Foundation
     }
     state.attempt?.session = reply.session_id
     state.sessions[reply.session_id] = .init()
-    try save(state, on: route)
+    try await save(state, on: route)
   }
 
   private func beginBody(_ page: HistoryExportPage, route: HubBinding.Route) -> [String: DeviceJSON] {
@@ -277,7 +317,7 @@ import Foundation
     if sending.isEmpty { body["seal_empty"] = .bool(true) }
     let definitelyUnsent = attempt.pendingSent == false
     state.attempt?.pendingSent = true
-    try save(state, on: route)
+    try await save(state, on: route)
     let reply: HistoryImportReceipt
     do {
       reply = try await sendBatch(body, session: session, source: source, on: route)
@@ -296,13 +336,13 @@ import Foundation
     }
     try reply.validate(session: session, batch: attempt.batch, ids: sendingIDs)
     if sending.isEmpty {
-      try recordFencedOversize(&state, id: ids[0], source: source, on: route)
+      try await recordFencedOversize(&state, id: ids[0], source: source, on: route)
       return
     }
     let mapped = reply.items.filter { [.added, .exists, .deleted].contains($0.status) }.map(\.id)
     let issues = reply.items.filter { [.rejected, .conflict].contains($0.status) }
       .map { HistoryImportProgress.Issue(id: $0.id, category: Self.issueCategory($0)) }
-    try acceptBatch(counts: reply.counts, mapped: mapped, issues: issues, state: &state,
+    try await acceptBatch(counts: reply.counts, mapped: mapped, issues: issues, state: &state,
                     source: source, session: session, on: route)
   }
 
@@ -334,7 +374,7 @@ import Foundation
             let counts = totals.subtracting(attempt.counts, batchSize: ids.count) else { throw Failure.invalidReceipt }
       if counts.total == 0 {
         guard attempt.pendingLimit == 0 else { throw Failure.invalidReceipt }
-        try recordFencedOversize(&state, id: ids[0], source: source, on: route)
+        try await recordFencedOversize(&state, id: ids[0], source: source, on: route)
         return
       }
       let verification = try await verification(Array(ids.prefix(counts.total)), session: session, route: route)
@@ -342,7 +382,7 @@ import Foundation
       let issues = verification.filter { $0.status == .unknown }
         .map { HistoryImportProgress.Issue(id: $0.id, category: "batch_item_not_imported") }
       guard issues.count == counts.conflict + counts.rejected else { throw Failure.unreconciled }
-      try acceptBatch(counts: counts, mapped: mapped, issues: issues, state: &state,
+      try await acceptBatch(counts: counts, mapped: mapped, issues: issues, state: &state,
                       source: source, session: session, on: route)
       return
     }
@@ -352,7 +392,7 @@ import Foundation
       guard attempt.pendingSent == false else { throw Failure.unreconciled }
       state.attempt?.pending = nil
       state.attempt?.pendingLimit = nil
-      try save(state, on: route)
+      try await save(state, on: route)
       return
     }
     let budget = try await operations.budget(route)
@@ -365,30 +405,30 @@ import Foundation
       state.attempt?.pendingLimit = nil
       state.attempt?.pendingSent = nil
       state.attempt?.issues.append(.init(id: ids[0], category: "batch_too_large"))
-      try advance(source, by: 1, state: &state, on: route)
+      try await advance(source, by: 1, state: &state, on: route)
     } else {
       // A prefix (or the empty fence) competes for the existing batch number.
       // Preserve the original IDs until one fingerprint is durably confirmed.
       guard sendingCount > 0 else { throw Failure.unreconciled }
       state.attempt?.pendingLimit = reducedCount
       state.attempt?.pendingSent = !definitivelyRejected
-      try save(state, on: route)
+      try await save(state, on: route)
     }
   }
 
   private func recordFencedOversize(_ state: inout HistoryImportJournal, id: String,
-                                     source: HistoryExportPage, on route: HubBinding.Route) throws {
+                                     source: HistoryExportPage, on route: HubBinding.Route) async throws {
     state.attempt?.pending = nil
     state.attempt?.pendingLimit = nil
     state.attempt?.pendingSent = nil
     state.attempt?.batch += 1
     state.attempt?.issues.append(.init(id: id, category: "batch_too_large"))
-    try advance(source, by: 1, state: &state, on: route)
+    try await advance(source, by: 1, state: &state, on: route)
   }
 
   private func acceptBatch(counts: HistoryImportCounts, mapped: [String], issues: [HistoryImportProgress.Issue],
                            state: inout HistoryImportJournal, source: HistoryExportPage, session: String,
-                           on route: HubBinding.Route) throws {
+                           on route: HubBinding.Route) async throws {
     guard var updated = state.attempt, var mapping = state.sessions[session] else { throw Failure.invalidReceipt }
     mapping.ids.append(contentsOf: mapped)
     state.unverifiedPreviousIDs?.subtract(mapped)
@@ -401,10 +441,10 @@ import Foundation
     updated.batch += 1
     state.attempt = updated
     state.sessions[session] = mapping
-    try advance(source, by: counts.total, state: &state, on: route)
+    try await advance(source, by: counts.total, state: &state, on: route)
   }
 
-  private func advance(_ page: HistoryExportPage, by count: Int, state: inout HistoryImportJournal, on route: HubBinding.Route) throws {
+  private func advance(_ page: HistoryExportPage, by count: Int, state: inout HistoryImportJournal, on route: HubBinding.Route) async throws {
     guard var attempt = state.attempt, attempt.offset + count <= page.records.count else { throw Failure.invalidReceipt }
     attempt.offset += count
     if attempt.offset == page.records.count {
@@ -413,7 +453,7 @@ import Foundation
       attempt.reachedEnd = page.next_cursor == nil
     }
     state.attempt = attempt
-    try save(state, on: route)
+    try await save(state, on: route)
   }
 
   private func finish(_ attempt: HistoryImportJournal.Attempt, state: inout HistoryImportJournal, on route: HubBinding.Route) async throws {
@@ -435,7 +475,7 @@ import Foundation
           reply.hub_id == route.remote?.hub_id, reply.next_batch_number == attempt.batch else { throw Failure.invalidReceipt }
     state.attempt?.finished = true
     state.paused = false
-    try save(state, on: route, preservePause: false)
+    try await save(state, on: route, preservePause: false)
   }
 
   static func batchIDs(_ records: ArraySlice<DeviceJSON>, budget: Int) throws -> [String] {
@@ -468,17 +508,59 @@ import Foundation
     return try JSONDecoder().decode(T.self, from: bytes)
   }
 
-  private func load(on route: HubBinding.Route) throws -> HistoryImportJournal {
+  // Between scheduled reconciliations, a finished library needs no work
+  // when the durable bytes, destination and displayed backup are unchanged.
+  // Never retain the receipt list or skip a read for a write or a switch.
+  private func unchangedSinceCompletion(_ binding: HubBinding, _ previous: IdleCheckpoint) async -> Bool {
+    guard previous.binding == binding, let remote = binding.remote,
+          operations.now() < nextCheck, lastError == nil,
+          let backup = lastPresentation?.backup, backup.canDelete, !gate.isReturning else { return false }
+    let matches = try? await Task.detached(priority: .utility) { [directory, files] in
+      guard let bytes = try HistoryImportJournalFile.read(in: directory, for: remote),
+            SHA256.hash(data: bytes) == previous.digest, try files.size() == backup.bytes else { return false }
+      _ = try HistoryImportJournalFile.pause(in: directory, for: binding.route)
+      return true
+    }.value
+    guard matches == true, previous == lastPresentation?.idle, operations.now() < nextCheck,
+          !gate.isReturning, !gate.isPaused, (try? operations.binding()) == binding else { return false }
+    do { return try operations.deviceID(remote) == previous.deviceID }
+    catch { return false }
+  }
+
+  private func loadForImport(on route: HubBinding.Route) async throws -> HistoryImportJournal {
+    try await checkpoint(on: route).state
+  }
+
+  private func checkpoint(on route: HubBinding.Route, publishing binding: HubBinding? = nil) async throws
+    -> (state: HistoryImportJournal, idle: IdleCheckpoint?) {
     guard let remote = route.remote else { throw Failure.backupUnavailable }
+    // Receipt mappings can contain a whole library. Resolve the current
+    // identity and independent pause flag after the expensive decode.
+    let remember = binding != nil && lastError == nil && operations.now() < nextCheck
+    let (raw, digest) = try await Task.detached(priority: .utility) { [directory] in
+      let bytes = try HistoryImportJournalFile.read(in: directory, for: remote)
+      let saved = try Self.decode(bytes)
+      let digest = remember && saved?.attempt?.finished == true ? bytes.map { SHA256.hash(data: $0) } : nil
+      return (saved, digest)
+    }.value
+    guard try operations.binding().route == route else { throw HubBinding.Failure.changed }
     let deviceID = try operations.deviceID(remote)
-    return try Self.readJournal(in: directory, route: route, remote: remote, deviceID: deviceID)
+    let saved = raw ?? .init(generation: route.generation, deviceID: deviceID)
+    let state = try Self.normalize(saved, on: route, deviceID: deviceID, directory: directory)
+    if let binding, let digest, saved.generation == route.generation, saved.deviceID == deviceID,
+       state.legacyWriter == nil, state.attempt?.exclusionProtocol == true, Self.canDelete(state, generation: route.generation) {
+      return (state, .init(binding: binding, deviceID: deviceID, digest: digest))
+    }
+    return (state, nil)
+  }
+
+  private nonisolated static func decode(_ bytes: Data?) throws -> HistoryImportJournal? {
+    try bytes.map { try JSONDecoder().decode(HistoryImportJournal.self, from: $0) }
   }
 
   private nonisolated static func readJournal(in directory: URL, route: HubBinding.Route,
                                               remote: HubBinding.Remote, deviceID: String?) throws -> HistoryImportJournal {
-    let bytes = try HistoryImportJournalFile.read(in: directory, for: remote)
-    let saved = try bytes.map { try JSONDecoder().decode(HistoryImportJournal.self, from: $0) }
-      ?? .init(generation: route.generation, deviceID: deviceID)
+    let saved = try decode(HistoryImportJournalFile.read(in: directory, for: remote)) ?? .init(generation: route.generation, deviceID: deviceID)
     return try Self.normalize(saved, on: route, deviceID: deviceID, directory: directory)
   }
 
@@ -527,14 +609,22 @@ import Foundation
     return state
   }
 
-  private func save(_ state: HistoryImportJournal, on route: HubBinding.Route, preservePause: Bool = true) throws {
+  private func save(_ state: HistoryImportJournal, on route: HubBinding.Route, preservePause: Bool = true) async throws {
     let binding = try operations.binding()
     guard binding.route == route, let remote = route.remote else { throw HubBinding.Failure.changed }
-    var state = state
-    if preservePause { state.paused = try load(on: route).paused }
-    state.generation = route.generation
-    if state.frozenAt == nil { state.frozenAt = DeviceProtocol.parseRFC3339(binding.updated_at) }
-    try HistoryImportJournalFile.write(JSONEncoder().encode(state), in: directory, for: remote)
+    let deviceID = preservePause ? try operations.deviceID(remote) : nil
+    // Keep the write lease until the durable checkpoint completes. Sending
+    // the next batch early would make an interrupted import ambiguous.
+    try await Task.detached(priority: .utility) { [directory, write = operations.writeCheckpoint] in
+      var journal = state
+      if preservePause {
+        journal.paused = try Self.readJournal(in: directory, route: route, remote: remote, deviceID: deviceID).paused
+      }
+      journal.generation = route.generation
+      if journal.frozenAt == nil { journal.frozenAt = DeviceProtocol.parseRFC3339(binding.updated_at) }
+      try write(JSONEncoder().encode(journal), directory, remote)
+    }.value
+    guard try operations.binding().route == route else { throw HubBinding.Failure.changed }
   }
 
   private struct Changes: Decodable {
@@ -564,7 +654,7 @@ import Foundation
       for session in state.sessions.keys.sorted() {
         guard let known = state.sessions[session] else { throw Failure.invalidReceipt }
         if known.ids.isEmpty { continue }
-        let ids = Set(known.ids)
+        var ids: Set<String>?
         var body: [String: DeviceJSON] = ["session_id": .string(session), "distill_exclusions": .bool(true)]
         if known.withdrawalOnly == true { body["withdrawal_only"] = .bool(true) }
         var cursor = known.cursor
@@ -583,19 +673,30 @@ import Foundation
             continue
           }
           guard reply.distill_exclusions == true, let head = reply.withdrawal_head, head >= reply.cursor, reply.cursor >= cursor, reply.changes.count <= 200,
-                reply.changes.allSatisfy({ ids.contains($0.id) }),
                 reply.changes.isEmpty == (reply.cursor == cursor),
                 !reply.more || !reply.changes.isEmpty else { throw Failure.invalidReceipt }
-          if !reply.changes.isEmpty {
-            try await applyWithdrawals(reply.changes, session: session, state: &state)
-            appliedChanges = true
-          }
-          state.sessions[session]?.cursor = reply.cursor
-          try save(state, on: route)
           if reply.changes.isEmpty {
+            // A normal empty page cannot move the cursor. Verification
+            // after a cursor reset can still have applied withdrawals.
+            if verified {
+              state.sessions[session]?.cursor = reply.cursor
+              try await save(state, on: route)
+            }
             heads.insert(head)
             break
           }
+          // Most checks return no withdrawals. Build the membership set
+          // off the main thread, and only once for the pages that need it.
+          if ids == nil {
+            ids = await Task.detached(priority: .utility) { Set(known.ids) }.value
+          }
+          guard let ids, reply.changes.allSatisfy({ ids.contains($0.id) }) else { throw Failure.invalidReceipt }
+          try Task.checkCancellation()
+          guard try operations.binding().route == route else { throw HubBinding.Failure.changed }
+          try await applyWithdrawals(reply.changes, session: session, state: &state)
+          appliedChanges = true
+          state.sessions[session]?.cursor = reply.cursor
+          try await save(state, on: route)
           cursor = reply.cursor
         }
       }
@@ -606,7 +707,7 @@ import Foundation
       state.backupPrivateCount = try await operations.export(nil, 1).private_count
     }
     state.lastReconciledAt = operations.now()
-    try save(state, on: route)
+    try await save(state, on: route)
   }
 
   private func verify(_ ids: [String], session: String, state: inout HistoryImportJournal,
@@ -662,14 +763,25 @@ import Foundation
   func reconcileForReturn(on route: HubBinding.Route) async -> HistoryReconcileResult {
     guard !active else { return .incomplete }
     active = true
-    defer { active = false; publish() }
+    let result = await reconcileBackup(on: route)
+    let state = try? await loadForImport(on: route)
+    active = false
+    if let binding = try? operations.binding(), binding.phase == .committed, binding.route == route, let state {
+      publish(binding, state: state)
+    } else {
+      clearPresentation()
+    }
+    return result
+  }
+
+  private func reconcileBackup(on route: HubBinding.Route) async -> HistoryReconcileResult {
     do {
-      var state = try load(on: route)
+      var state = try await loadForImport(on: route)
       if state.backup == .deleted { return .emptyLocalBackend }
       guard state.backup == .available, FileManager.default.fileExists(atPath: files.database.path) else { return .incomplete }
       if let retry = state.retry, retry.exclusionProtocol != true {
         try await recoverStaleRetry(retry, state: &state, on: route)
-        try save(state, on: route)
+        try await save(state, on: route)
       }
       guard state.retry == nil else { throw Failure.unreconciled }
       if let attempt = state.attempt, attempt.exclusionProtocol != true {
@@ -755,14 +867,14 @@ import Foundation
       var fencedEmpty = false
       guard let record = try await findRetryRecord(retry.id, snapshot: retry.snapshot, first: first) else {
         state.retry = nil
-        try save(state, on: route)
+        try await save(state, on: route)
         throw Failure.issueUnavailable
       }
       var batch = [record]
       if let corrects = record["corrects"]?.stringValue {
         guard let original = try await findRetryRecord(corrects, snapshot: retry.snapshot, first: first) else {
           state.retry = nil
-          try save(state, on: route)
+          try await save(state, on: route)
           throw Failure.issueUnavailable
         }
         batch.insert(original, at: 0)
@@ -771,7 +883,7 @@ import Foundation
       if retry.session == nil {
         guard try await Self.batchIDs(batch[...], budget: operations.budget(route)).count == ids.count else {
           state.retry = nil
-          try save(state, on: route)
+          try await save(state, on: route)
           throw DeviceClientError.envelopeTooLarge(message: nil)
         }
       }
@@ -780,7 +892,7 @@ import Foundation
       retry.session = remote.session_id
       retry.identities = identities
       state.retry = retry
-      try save(state, on: route)
+      try await save(state, on: route)
       var items: [HistoryImportReceipt.Item] = []
       var mapped: [String] = []
       let body: [String: DeviceJSON] = ["session_id": .string(remote.session_id), "batch_number": .int(1)]
@@ -802,7 +914,7 @@ import Foundation
               DeviceClientError.operationError(_, _, "batch_too_large") where retry.fencing != true {
         // 用同一批次号的空批封口，防止直连上的旧请求稍后落库。
         state.retry?.fencing = true
-        try save(state, on: route)
+        try await save(state, on: route)
         return
       } catch DeviceClientError.operationError(_, 409, "batch_changed") where retry.fencing == true {
         let status: HistoryImportRemoteProgress = try await send("status", [
@@ -837,7 +949,7 @@ import Foundation
       }
       retry.received = true
       state.retry = retry
-      try save(state, on: route)
+      try await save(state, on: route)
     }
     guard let session = retry.session else { throw Failure.invalidReceipt }
     let body: [String: DeviceJSON] = ["session_id": .string(session), "distill_exclusions": .bool(true)]
@@ -853,7 +965,7 @@ import Foundation
     guard reply.distill_exclusions == true, reply.session_id == session, reply.hub_id == identity.hub_id, reply.snapshot_id == retry.requestSnapshot,
           reply.next_batch_number == 2, reply.finished_at != nil else { throw Failure.invalidReceipt }
     state.retry = nil
-    try save(state, on: route)
+    try await save(state, on: route)
   }
 
   private func renewRetry(_ retry: HistoryImportJournal.Retry, identities: [DeviceJSON],
@@ -886,10 +998,12 @@ import Foundation
     }
   }
 
-  func backupInfo() throws -> HistoryBackupInfo {
+  func backupInfo() async throws -> HistoryBackupInfo {
     let binding = try operations.binding()
     guard binding.phase == .committed, binding.route.remote != nil else { throw Failure.backupUnavailable }
-    return try backupInfo(binding, state: load(on: binding.route))
+    let state = try await loadForImport(on: binding.route)
+    guard try operations.binding() == binding else { throw HubBinding.Failure.changed }
+    return try backupInfo(binding, state: state)
   }
 
   func deleteBackup() async throws {
@@ -968,16 +1082,13 @@ import Foundation
       canDelete: !active && !gate.isPaused && !gate.isReturning && Self.canDelete(state, generation: binding.generation))
   }
 
-  private func publish() {
-    guard let binding = try? operations.binding(), binding.phase == .committed,
-          binding.route.remote != nil, let state = try? load(on: binding.route) else {
-      onChange?(nil, nil)
-      return
-    }
-    publish(binding, state: state)
+  private func clearPresentation() {
+    lastPresentation = nil
+    onChange?(nil, nil)
   }
 
-  private func publish(_ binding: HubBinding, state: HistoryImportJournal, backupSize: Int64? = nil) {
+  private func publish(_ binding: HubBinding, state: HistoryImportJournal, backupSize: Int64? = nil,
+                       idle: IdleCheckpoint? = nil) {
     let sourceChecked = state.sourceCheckedGeneration == binding.generation
     let attempt = sourceChecked ? state.attempt : nil
     let progress = HistoryImportProgress(confirmed: attempt.map(Self.confirmed) ?? 0, total: attempt?.total,
@@ -988,7 +1099,7 @@ import Foundation
       isComplete: state.backup == .deleted || attempt?.finished == true,
       hasPendingReceipt: attempt?.pending != nil || state.retry != nil, errorCategory: lastError)
     let backup = try? backupInfo(binding, state: state, size: backupSize)
-    lastPresentation = (binding.route, progress, backup)
+    lastPresentation = (binding.route, progress, backup, idle)
     onChange?(progress, backup)
   }
 

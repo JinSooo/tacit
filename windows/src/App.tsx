@@ -113,6 +113,7 @@ export default function App() {
   const [day, setDay] = useState(toDayKey);
   const [focus, setFocus] = useState<TimelineFocus>();
   const [searchQuery, setSearchQuery] = useState("");
+  const [sourceSearch, setSourceSearch] = useState<{ source: string; visit: number }>();
   const [searchContentRevision, setSearchContentRevision] = useState(0);
   const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const [searchVisit, setSearchVisit] = useState(0);
@@ -210,6 +211,7 @@ export default function App() {
     savedScrolls.current.clear();
     setFocus(undefined);
     setSearchQuery("");
+    setSourceSearch(undefined);
     setRecentSearches([]);
     setNavigation({ entries: [] });
     setSettings(previous => previous && { ...previous, readerDepth: 0 });
@@ -687,6 +689,12 @@ export default function App() {
     open: page => setSettings(previous => previous && { ...previous, path: [...previous.path, page] }),
     back: () => leaveSubpage?.(),
     show: selectSettings,
+    searchSource: source => {
+      if (readerEpoch !== activeReaderEpoch.current) return;
+      setSearchQuery("");
+      setSourceSearch(previous => ({ source, visit: (previous?.visit ?? 0) + 1 }));
+      findRecords();
+    },
     openAuditTarget: async (kind, id) => {
       if (readerEpoch !== activeReaderEpoch.current) return;
       if (kind === "task") openTask(id, () => {});
@@ -736,7 +744,9 @@ export default function App() {
           ? visibleProjects.find(project => project.id === page.id) ?? (active ? waitingProject : undefined) : undefined;
         const front = active && originFront;
         const stack = active ? readerEntries : savedPaths.current.get(key) ?? [];
-        return <ReaderState key={`${readerEpoch}:${key}`} version={`${remoteGen}:${readerRevision}`} extensions={snapshot?.extensionSources?.items}>
+        // A deliberate jump from a source starts a fresh search, before the first results request.
+        const place = page.page === "search" && sourceSearch ? key + ":" + sourceSearch.visit : key;
+        return <ReaderState key={`${readerEpoch}:${place}`} version={`${remoteGen}:${readerRevision}`} extensions={snapshot?.extensionSources?.items}>
           {mounted && <Activity key={withdrawal} mode={active && !settings && !showPairing ? "visible" : "hidden"}>
             <div className="reader-place" data-reader-active={active && !settings ? "" : undefined}>
               <FrontPage.Provider value={front}><div className="reader-layer" data-reader-layer={active ? "origin" : undefined} inert={!front}>
@@ -747,7 +757,7 @@ export default function App() {
                     openTask={openTask} openTaskDetail={openTaskDetail} openRecord={openRecord} onProjectChange={() => setProjectRevision(n => n + 1)} statusError={Boolean(status.error)}
                     canManage={canManage} addNote={addNote} openWeek={hubReady ? setWeek : undefined} deletedRecords={deletedRecords} />}
                   {page.page === "search" && <SearchPage lang={lang} projects={visibleProjects} ready={hubReady} marksActive={front} sectionActive={active} focusRequest={searchFocusRequest} askEpoch={searchVisit}
-                    query={searchQuery} setQuery={setSearchQuery} open={openSearchLocation} openTask={openTask} openRecord={openRecord}
+                    query={searchQuery} setQuery={setSearchQuery} initialSource={sourceSearch?.source} open={openSearchLocation} openTask={openTask} openRecord={openRecord}
                     contentVersion={`${snapshot?.remote?.projection_generation ?? 0}:${searchContentRevision}`}
                     recent={{ entries: recentSearches, remember: rememberSearch, clear: () => setRecentSearches([]) }}
                     openMarked={(record, marked) => openDetail("record", record, () => {}, { marked })} />}

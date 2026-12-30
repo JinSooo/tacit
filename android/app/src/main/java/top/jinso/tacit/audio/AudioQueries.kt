@@ -70,6 +70,7 @@ internal class AudioQueries(private val store: AudioStore, private val ledger: A
             voiceprint(),
             ledger.conversationEnds(),
             store.clips().mapNotNull { clip ->
+                if (clip.isQuietReply()) return@mapNotNull null
                 val speakers = clip.getJSONArray("utterances").objects().map { it.getString("speaker") }
                 if (speakers.isEmpty()) null else clip.audioClipId() to speakers
             },

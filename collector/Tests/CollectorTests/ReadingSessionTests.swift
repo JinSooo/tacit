@@ -259,7 +259,11 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
   document.addSubview(probe)
   defer { probe.stop() }
 
-  func waitForFrame() async throws { try await Task.sleep(for: .milliseconds(80)) }
+  // Wait for the queued AppKit connection, without guessing how many
+  // milliseconds the main actor will take to run it under load.
+  func afterLayout() async {
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+  }
   func move(to offset: CGFloat) {
     scroll.contentView.scroll(to: CGPoint(x: 0, y: offset))
     scroll.reflectScrolledClipView(scroll.contentView)
@@ -267,31 +271,46 @@ private final class HeldDetailRequest: ViewerFixtureProtocol, @unchecked Sendabl
 
   let delayed = ReadingPosition(offset: 1200)
   probe.configure(delayed, ready: true)
-  try await waitForFrame()
+  await afterLayout()
   #expect(delayed.offset == 1200)
   #expect(scroll.contentView.bounds.minY < 1200)
   document.setFrameSize(CGSize(width: 300, height: 1900))
-  try await waitForFrame()
+  await afterLayout()
+  #expect(abs(scroll.contentView.bounds.minY - 1200) < 1)
+
+  // The data can be invalidated while a lazy list is waiting to grow.
+  move(to: 0)
+  document.setFrameSize(CGSize(width: 300, height: 220))
+  let refreshing = ReadingPosition(offset: 1200)
+  probe.configure(refreshing, ready: true)
+  await afterLayout()
+  probe.configure(refreshing, ready: false)
+  try await Task.sleep(for: .milliseconds(320))
+  #expect(refreshing.offset == 1200)
+  document.setFrameSize(CGSize(width: 300, height: 1900))
+  probe.configure(refreshing, ready: true)
+  await afterLayout()
   #expect(abs(scroll.contentView.bounds.minY - 1200) < 1)
 
   move(to: 0)
   document.setFrameSize(CGSize(width: 300, height: 220))
   let cancelled = ReadingPosition(offset: 1200)
   probe.configure(cancelled, ready: true)
-  try await waitForFrame()
+  await afterLayout()
   move(to: 31)
   NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
   #expect(cancelled.offset == 31)
   document.setFrameSize(CGSize(width: 300, height: 1900))
-  try await waitForFrame()
+  await afterLayout()
   #expect(abs(scroll.contentView.bounds.minY - 31) < 1)
 
   let unreachable = ReadingPosition(offset: 4000)
   probe.configure(unreachable, ready: true)
-  try await Task.sleep(for: .milliseconds(2200))
+  let deadline = ContinuousClock.now + .milliseconds(2200)
+  while unreachable.offset == 4000, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
   #expect(unreachable.offset == scroll.contentView.bounds.minY)
   document.setFrameSize(CGSize(width: 300, height: 5000))
-  try await waitForFrame()
+  await afterLayout()
   #expect(scroll.contentView.bounds.minY < 4000)
 }
 

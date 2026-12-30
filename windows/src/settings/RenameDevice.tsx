@@ -8,8 +8,8 @@ import { useCompositionGuard } from "../ui/useCompositionGuard";
 import { settingsWords } from "../words";
 import { deviceActionMessage } from "../deviceErrors";
 
-export function RenameDevice({ device, lang, close, changed }: {
-  device: DeviceInfo; lang: Lang; close: () => void; changed: () => void;
+export function RenameDevice({ device, watchGeneration, lang, close, changed }: {
+  device: DeviceInfo; watchGeneration?: number; lang: Lang; close: () => void; changed: () => void;
 }) {
   const t = settingsWords(lang), { l } = t;
   const [draft, setDraft] = useState(device.name);
@@ -25,7 +25,7 @@ export function RenameDevice({ device, lang, close, changed }: {
     setBusy(true);
     setError(undefined);
     try {
-      await api.renameDevice(device.id, name);
+      await api.renameDevice(device.id, name, watchGeneration);
       changed();
       close();
     } catch (cause) {

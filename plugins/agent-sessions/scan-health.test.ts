@@ -48,6 +48,33 @@ test.each(["darwin", "win32"] as const)("%s 同批较早的成功不能掩盖后
   } finally { f.close(); }
 });
 
+test.each(["darwin", "win32"] as const)("%s WorkBuddy 补录只在同一份会话恢复可读时解除原有提醒", async platform => {
+  const f = fixture();
+  try {
+    const file = f.file("workbuddy/projects/kite/task.jsonl");
+    const row = (n: number, text: string | number) => ({
+      type: "message", role: "user", timestamp: ms(n), content: [{ type: "input_text", text }],
+    });
+    const retry = { platform, since: base };
+    f.write(file, [row(1, "核对清单"), row(2, 42)]);
+    const failed = await f.scan(10, undefined, { platform });
+    expect(failed.tools).toEqual({ "workbuddy.session": "unrecognized" });
+    f.write(f.file("workbuddy/projects/kite/other.jsonl"), [row(11, "另一项任务")]);
+    const other = await f.scan(20, failed.state, retry);
+    expect(other.tools).toEqual(failed.tools);
+    f.write(file, [row(22, "中途恢复"), row(23, 42)], true);
+    const newer = await f.scan(30, other.state, retry);
+    expect(newer.tools).toEqual(failed.tools);
+    f.write(file, [row(35, "补上两根横杆")], true);
+    const recovered = await f.scan(40, newer.state, retry);
+    expect(recovered.records.map(record => record.body)).toEqual(["[我] 补上两根横杆"]);
+    expect(recovered.tools).toEqual({ "workbuddy.session": "found" });
+    const next = await f.scan(50, recovered.state, { platform });
+    expect(next.tools).toEqual(recovered.tools);
+    expect(next.records).toEqual([]);
+  } finally { f.close(); }
+});
+
 test("已读过的主会话被索引故障阻断，另一目录正常推进也要显示暂时无法读取", async () => {
   const f = fixture();
   try {

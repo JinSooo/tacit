@@ -1,10 +1,17 @@
 package top.jinso.tacit.ui
 
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import top.jinso.tacit.R
 import top.jinso.tacit.TacitApp
@@ -14,6 +21,7 @@ import top.jinso.tacit.audio.SpeechModelTarget
 import top.jinso.tacit.audio.SpeechPreparationPhase
 import top.jinso.tacit.data.DiagnosticButton
 import top.jinso.tacit.ui.components.PageBar
+import top.jinso.tacit.ui.components.PhIcons
 import top.jinso.tacit.ui.components.TextAction
 
 @Composable
@@ -32,12 +40,10 @@ internal fun RefineRecordingBar(
         runCatching { audio.refineRecording(roots, allowDownload) }.onFailure { notify(strings.text(R.string.models_preparing)) }
     }
 
-    PageBar("", onBack) {
-        if (roots.isNotEmpty() && !failed && !(mine && task.busy)) {
-            TextAction(strings.text(R.string.asr_refine), { confirm = true }, enabled = !task.busy)
-        }
-        actions()
-    }
+    val refine: (() -> Unit)? = if (roots.isNotEmpty() && !failed && !(mine && task.busy)) {
+        { confirm = true }
+    } else null
+    RecordingPageBar(onBack, refine, enabled = !task.busy, actions = actions)
     // Outside the app bar so the percentage and cancel action never squeeze out Copy or Share.
     if (mine && (task.busy || failed)) {
         SpeechPreparationStatus(task, audio::cancelModelDownload, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -63,5 +69,26 @@ internal fun RefineRecordingBar(
                 })
             },
         )
+    }
+}
+
+/** Keep Back, Copy and Share reachable when the localized label no longer fits the app bar. */
+@Composable
+internal fun RecordingPageBar(
+    onBack: () -> Unit, onRefine: (() -> Unit)?, enabled: Boolean, actions: @Composable RowScope.() -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val label = uiStrings().text(R.string.asr_refine)
+        val textWidth = rememberTextMeasurer().measure(label, MaterialTheme.typography.labelLarge, softWrap = false).size.width
+        // Three 48dp buttons, two app bar insets and the text button's horizontal padding.
+        val compact = with(LocalDensity.current) { textWidth.toDp() + 48.dp * 3 + 8.dp + 24.dp > maxWidth }
+        PageBar("", onBack) {
+            if (onRefine != null) {
+                if (compact) IconButton(onClick = onRefine, enabled = enabled) {
+                    Icon(PhIcons.Subtitles, label)
+                } else TextAction(label, onRefine, enabled = enabled)
+            }
+            actions()
+        }
     }
 }

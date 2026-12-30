@@ -1,4 +1,5 @@
-import { ClockCounterClockwiseIcon } from "@phosphor-icons/react";
+import { ClockCounterClockwiseIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { AGENT_SESSIONS } from "../../../packages/record/agent-tools";
 import { VisualSettings } from "./Visual";
 import { useState, type ReactNode } from "react";
 import { WINDOWS_WECHAT_SOURCE } from "../../../packages/record/desktop-sources";
@@ -13,7 +14,8 @@ import { settingsWords } from "../words";
 import { AudioDetail } from "./AudioSource";
 import { Actions, dateTime, LinkRow, Message, Row, Section, Switch, type Run } from "./controls";
 import { ExclusionSettings } from "./ExclusionSettings";
-import { SessionTools, sessionOverview, useSessionTools, useSourceHealth } from "./SessionTools";
+import { findSessionTools, SessionToolRows, SessionTools, sessionOverview, SourceFinder, useSessionTools, useSourceHealth } from "./SessionTools";
+import { SessionSourcePage } from "./SessionSourcePage";
 import { extensionStatus, pluginResult, SettingsExtensions } from "./Extensions";
 import { useSettings } from "./pages";
 import { cloudNotice, modeSummary } from "./Transcription";
@@ -39,6 +41,7 @@ function sourceNames(lang: Lang): Record<Source, string> {
 
 export function sourceTitle(id: string | undefined, lang: Lang, snapshot?: StatusSnapshot) {
   return (sourceNames(lang) as Record<string, string>)[id ?? ""]
+    ?? AGENT_SESSIONS.find(tool => tool.source === id)?.label
     ?? snapshot?.extensionSources?.items.find(item => item.id === id)?.name ?? settingsWords(lang).sources;
 }
 
@@ -50,7 +53,8 @@ function sourceNotes(lang: Lang): Record<Source, string> {
     browser: t.l("Chrome、Edge、Firefox 等浏览器的访问记录。", "Records visits in Chrome, Edge, Firefox, and other supported browsers."),
     screen: t.l("记录应用、窗口标题、网址和文字。使用本机后台时默认加密保存窗口截图，需要系统识字功能。", "Records the active app, window title, URL and text. The local background service saves encrypted window screenshots by default. This requires Windows text recognition."),
     ocr: t.screenTextNote,
-    wechat: t.l("记下微信里正打开的聊天，切到别的应用时也尽量记；没点开的聊天不记。", "Records the conversation open in WeChat and, when possible, messages that arrive while you use other apps. Conversations you haven’t opened are not recorded."),
+    wechat: t.l("只记录微信主窗口当前打开的聊天，切到其他应用后仍会尝试截图识字。未打开的聊天和输入框草稿不读。识字前会遮住输入区，找不到输入区就跳过。",
+      "Reads only the open chat in WeChat’s main window, even while you use other apps. Skips unopened chats and drafts. The input area is masked before text recognition. If it can’t be located, the screenshot is skipped."),
     audio: audioWords(lang).note,
   };
 }
@@ -117,12 +121,13 @@ function sourceStatus(id: Source, snapshot: StatusSnapshot, lang: Lang): SourceS
   };
 }
 
-/** Sources grouped by how they are added. A row opens the source, its switch only turns it on or off. */
+/** Browse by activity or jump straight to a known product. Searching never runs a reader. */
 export function Sources() {
   const { lang, snapshot, update, open } = useSettings();
   const t = settingsWords(lang), { l } = t;
   const health = useSourceHealth(snapshot);
-  const { sessions } = useSessionTools(snapshot);
+  const { sessions, refresh, error } = useSessionTools(snapshot);
+  const [query, setQuery] = useState("");
   const { status: transcription } = useTranscription();
   if (!snapshot) return null;
   const sessionHint = snapshot.settings.agentSessions && !snapshot.paused ? sessionOverview(sessions, health, lang) : undefined;
@@ -131,20 +136,45 @@ export function Sources() {
   const on = activity.filter(id => sourceStatus(id, snapshot, lang).enabled).length;
   const limited = activity.some(id => sourceStatus(id, snapshot, lang).attention);
   const wechat = sourceNames(lang).wechat;
+  const text = query.trim().toLowerCase();
+  const matches = (words: string) => words.toLowerCase().includes(text);
+  const tools = text ? findSessionTools(text) : [];
+  const standardRows = standard.filter(id => matches(sourceNames(lang)[id]) ||
+    matches(id === "audio" ? "录音 会议 语音 麦克风 Recording Meeting Audio Microphone" : "AI 会话 AI sessions"));
+  const showActivity = activity.some(id => matches(sourceNames(lang)[id])) ||
+    matches("屏幕和网页 截图识字 浏览器 Screen and web OCR Browser Chrome Edge Firefox");
+  const showWeChat = matches(wechat) || matches("微信 WeChat Weixin");
+  const plugins = snapshot.extensionSources?.items.filter(item => matches(item.name) || matches(item.id)) ?? [];
   return <Actions lang={lang} errorText={maintenanceErrorText}>{(run, busy) => <>
-    <Section title={l("基础记录", "Standard sources")}>
-      {standard.map(id => <SourceRow key={id} id={id} run={run} busy={busy} hint={id === "agent-sessions" ? sessionHint : undefined}
+    <SourceFinder query={query} change={setQuery} label={l("查找来源或工具", "Find a source or tool")} openMatch={() => {
+      // Return opens an unambiguous result. It never grants access or installs a source.
+      if (showWeChat && !snapshot.settings.wechatAdded) return;
+      const choices = [...standardRows, ...tools.map(tool => tool.source), ...plugins.map(plugin => plugin.id)];
+      if (showWeChat) choices.push("wechat");
+      if (showActivity) {
+        if (!choices.length) open({ page: "screenSources" });
+      } else if (choices.length === 1) open({ page: "source", id: choices[0] });
+    }} />
+    {!!standardRows.length && <Section title={l("对话", "Conversations")}>
+      {standardRows.map(id => <SourceRow key={id} id={id} run={run} busy={busy} hint={id === "agent-sessions" ? sessionHint : undefined}
         how={id === "audio" && transcription ? modeSummary(lang, transcription.settings.mode) : undefined} />)}
+    </Section>}
+    {!!tools.length && <Section title={sourceNames(lang)["agent-sessions"]}>
+      {Boolean(error) && <Message attention>{l("暂时无法读取工具开关", "Tool settings are unavailable")}</Message>}
+      <SessionToolRows {...{ snapshot, busy, run, sessions, refresh, health, tools }} explainScope />
+    </Section>}
+    {showActivity && <Section title={l("电脑活动", "Computer activity")}>
       <LinkRow icon={<SourceMark id="screen" />} title={l("屏幕和网页", "Screen and web")} open={() => open({ page: "screenSources" })}
         value={limited ? l("需要处理", "Needs attention") : on ? l(`已开 ${on} 项`, `${on} on`) : l("都关着", "All off")} attention={limited ? "value" : undefined} />
-    </Section>
-    <Section title={l("数据源插件", "Source plugins")}>
-      {snapshot.settings.wechatAdded ? <SourceRow id="wechat" run={run} busy={busy} origin={l("内置", "Built in")} hint={wechatHint} />
-        : <Row icon={<SourceMark id="wechat" />} title={wechat} detail={l("只记录微信窗口里打开的聊天。", "Records the open chat in WeChat.")}>
-          <button type="button" className="button" aria-label={l(`添加并开启${wechat}`, `Add and enable ${wechat}`)} disabled={busy}
+    </Section>}
+    {(showWeChat || !!plugins.length) && <Section title={l("数据源插件", "Source plugins")}>
+      {!showWeChat ? null : snapshot.settings.wechatAdded ? <SourceRow id="wechat" run={run} busy={busy} origin={l("内置", "Built in")} hint={wechatHint} />
+        : <Row icon={<SourceMark id="wechat" />} title={wechat} detail={<span id="wechat-capture-scope">{sourceNotes(lang).wechat}</span>}>
+          <button type="button" className="button" aria-label={l(`添加并开启${wechat}`, `Add and enable ${wechat}`)}
+            aria-describedby="wechat-capture-scope" disabled={busy}
             onClick={() => void run(async () => { update(await api.source("wechat", true)); open({ page: "source", id: "wechat" }); })}>{t.addAndEnableSource}</button>
         </Row>}
-      {snapshot.extensionSources?.items.map(item => <LinkRow key={item.id} icon={<SourceMark id={item.id} />} title={item.name} label={[item.name, item.origin === "git" ? "Git" : item.origin === "local" ? l("本地", "Local") : "",
+      {plugins.map(item => <LinkRow key={item.id} icon={<SourceMark id={item.id} />} title={item.name} label={[item.name, item.origin === "git" ? "Git" : item.origin === "local" ? l("本地", "Local") : "",
           extensionStatus(item, snapshot.paused, lang), l("查看详情", "View details")].filter(Boolean).join(l("，", ", "))}
         detail={extensionStatus(item, snapshot.paused, lang)} value={item.origin === "git" ? "Git" : item.origin === "local" ? l("本地", "Local") : undefined} attention={item.enabled && item.error != null ? "detail" : undefined} open={() => open({ page: "source", id: item.id })}>
         <Switch label={[item.name, item.origin === "git" ? "Git" : item.origin === "local" ? l("本地", "Local") : "",
@@ -154,8 +184,10 @@ export function Sources() {
             update(await api.status());
           })} />
       </LinkRow>)}
-    </Section>
-    <Section><LinkRow icon={<ClockCounterClockwiseIcon size={19} />} title={l("补录与整理历史", "Import and summarize history")} open={() => open({ page: "catchUp" })} /></Section>
+    </Section>}
+    {!text && <Section><LinkRow icon={<ClockCounterClockwiseIcon size={19} />} title={l("补录与整理历史", "Import and summarize history")} open={() => open({ page: "catchUp" })} /></Section>}
+    {text && !tools.length && !standardRows.length && !showActivity && !showWeChat && !plugins.length &&
+      <Message>{l("没有匹配的来源。试试应用名称。", "No matching sources. Try the app name.")}</Message>}
   </>}</Actions>;
 }
 
@@ -190,17 +222,23 @@ function SourceSwitch({ id, run, busy }: { id: Source; run: Run; busy: boolean }
 
 /** One source: what it reads, how the last run went, and what can be chosen for it. */
 export function SourcePage({ id = "" }: { id?: string }) {
-  const { lang, snapshot, update, back, open } = useSettings();
+  const { lang, snapshot, update, back, open, searchSource, generation } = useSettings();
   if (!snapshot) return null;
+  const tool = AGENT_SESSIONS.find(tool => tool.source === id);
+  if (tool) return <SessionSourcePage key={generation} tool={tool} snapshot={snapshot} />;
   if (!builtIn.includes(id)) {
     const source = snapshot.extensionSources?.items.find(item => item.id === id);
-    return source ? <SettingsExtensions lang={lang} snapshot={snapshot} source={source} update={update} close={back} open={id => open({ page: "source", id })} /> : null;
+    return source ? <>
+      <SettingsExtensions lang={lang} snapshot={snapshot} source={source} update={update} close={back} open={id => open({ page: "source", id })} />
+      <Section><LinkRow icon={<MagnifyingGlassIcon size={19} />} title={settingsWords(lang).l("查找已保存的记录", "Find saved records")}
+        open={() => searchSource("plugin." + id.replaceAll("-", "_"))} /></Section>
+    </> : null;
   }
   return <BuiltInSource id={id as Source} snapshot={snapshot} />;
 }
 
 function BuiltInSource({ id, snapshot }: { id: Source; snapshot: StatusSnapshot }) {
-  const { lang, update, ready } = useSettings();
+  const { lang, update, ready, searchSource } = useSettings();
   const t = settingsWords(lang), s = stringsFor(lang), { l } = t;
   const status = sourceStatus(id, snapshot, lang);
   const { status: transcription } = useTranscription();
@@ -244,5 +282,9 @@ function BuiltInSource({ id, snapshot }: { id: Source; snapshot: StatusSnapshot 
       </Section>}
     {id === "audio" && <AudioDetail lang={lang} ready={ready} paused={snapshot.paused || !status.enabled} audio={snapshot.audio} busy={busy} run={run} />}
     {id === "agent-sessions" && <SessionTools snapshot={snapshot} busy={busy} run={run} />}
+    {id === "wechat" && <Section><LinkRow icon={<MagnifyingGlassIcon size={19} />}
+      title={l("查找 Windows 微信对话", "Find WeChat conversations from Windows")}
+      detail={l("可搜聊天名、发言人或原话", "Search by chat, sender or exact words")}
+      open={() => searchSource(WINDOWS_WECHAT_SOURCE)} /></Section>}
   </>}</Actions>;
 }

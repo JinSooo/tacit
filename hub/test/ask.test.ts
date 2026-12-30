@@ -273,6 +273,28 @@ for (const sample of askAnswers) {
   });
 }
 
+test("a near match alone can only supply its original words", async () => {
+  const row = note("藤萝庭院，领取时请带上预约凭证。");
+  const query = { keywords:"藤萝庭院 领取时请带上预约平证", from:null, to:null, source:"manual.note" };
+  const { calls, deps } = fakeModel([answer([{ text:"带上预约凭证可以领取礼盒和纪念卡。", cites:[1] }])],
+    { queries:[query], date_range:null });
+  const result = await ask(ctx.db, { question:"藤萝庭院领取时要带什么？", language:"zh" }, deps);
+  expect(calls[1]!.prompt).toContain(row.body);
+  expect(result).toMatchObject({ status:"answered", sentences:[{ text:"原话是“" + row.body + "”", cites:[1] }] });
+});
+
+test("an exact hit confirms a passage regardless of the order of approximate queries", async () => {
+  const row = note("藤萝庭院，领取时请带上预约凭证。");
+  const partial = { keywords:"藤萝庭院 领取 凭条", from:null, to:null, source:"manual.note" };
+  const exact = { ...partial, keywords:"藤萝庭院 领取 预约凭证" };
+  for (const queries of [[partial, exact], [exact, partial]]) {
+    const expected = { text:"请携带预约凭证前往领取。", cites:[1] };
+    const { deps } = fakeModel([answer([expected])], { queries, date_range:null });
+    const result = await ask(ctx.db, { question:"藤萝庭院领取时要带什么？", language:"zh" }, deps);
+    expect(result).toMatchObject({ status:"answered", sentences:[expected], evidence:[{ record_id:row.id }] });
+  }
+});
+
 for (const sample of compounds) {
   test("compound recovery: " + sample.question, async () => {
     const target = note(sample.body);
@@ -298,6 +320,192 @@ for (const sample of compounds) {
     } else expect(result.status).toBe("not_found");
   });
 }
+
+const shortScope = { from: "2026-02-14T00:00:00+08:00", to: "2026-02-14T23:59:59+08:00", source: "manual.note", time_zone: "Asia/Shanghai" };
+const termQuery = (keywords: string) => ({ keywords, from: null, to: null, source: null });
+
+for (const item of [
+  { term: "校车通行证", hint: "领取", key: "校车通行证", question: "要带什么？", fact: "校车证要带上照片。", wrong: "校车证件包在前台。" },
+  { term: "自助打票机", hint: "维修", key: "自助机", question: "出了故障怎么办？", fact: "自助机报错请找值班员。", wrong: "自助机房在北侧。" },
+]) {
+  test("简称补查仅替换已有空结果的细化条件，并保留原话 " + item.term, async () => {
+    const row = { t_start: shortScope.from }, title = "望江学园", text = title + "，" + item.fact;
+    const target = note(text, row);
+    note("其他场地，" + text, row);
+    note(title + "，" + item.wrong, row);
+    note(text + "不同来源", { ...row, source: "manual.agent" });
+    note(text + "私密", { ...row, sensitivity: "private" });
+    note(text + "隔日", { t_start: "2026-02-15T00:00:00+08:00" });
+    const first = [title + " " + item.term.slice(2), title + " " + item.hint, title + " 规则", title + " 咨询"];
+    const more = [title + " 规则 详解", title + " " + item.term + " " + item.hint, title + " 咨询 细则", title + " 解答"];
+    const { calls, deps } = fakeModel([answer([], "need_more", more.map(termQuery)),
+      answer([{ text: "管理员规定所有人缴纳二百元。", cites: [1] }])],
+      { queries: first.map(termQuery), date_range: null });
+    const result = await ask(ctx.db, { question: title + "，" + item.term + item.question, scope: shortScope }, deps);
+    expect(result).toMatchObject({ status: "answered", sentences: [
+      { text: "原话是“" + text + "”", cites: [1] },
+      ...(item.key === item.term ? [{ text: "只核对了部分原文，无法确认完整结果。", cites: [1] }] : []),
+    ], evidence: [{ record_id: target.id, quote: text }] });
+    expect(result.queries.map(q => q.keywords)).toEqual([...first, ...more.with(1, title + " " + item.key)]);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]!.prompt.match(/^\[\d+\] /gm)).toHaveLength(1);
+  });
+}
+
+test("简称补查不能省略用户条件、日期、否定词，也不能推测其他设备或事项", async () => {
+  note("望江学园，校车证要带上照片。", { t_start: shortScope.from });
+  note("望江学园，自助机报错请找值班员。", { t_start: shortScope.from });
+  for (const [term, hint, request] of [
+    ["校车通行证", "补办", "如何补办？"],
+    ["校车通行证", "周六", "是否发放？"],
+    ["校车通行证", "不能", "如何申领？"],
+    ["校车通行证", "2026", "如何申领？"],
+    ["自助打票机", "检修", "在哪里？"],
+    ["自助二号机", "检修", "故障时怎么办？"],
+  ] as const) {
+    const first = ["望江学园 " + term.slice(2), "望江学园 " + hint];
+    const more = ["望江学园 " + term + " " + hint];
+    const { deps } = fakeModel([answer([], "need_more", more.map(termQuery)), answer([])],
+      { queries: first.map(termQuery), date_range: null });
+    const result = await ask(ctx.db, { question: "望江学园，" + term + request, scope: shortScope }, deps);
+    expect(result.queries.map(q => q.keywords)).toEqual([...first, ...more]);
+    expect(result.status).toBe("not_found");
+  }
+});
+
+for (const [item, question, wrong, valid] of [
+  ["自助取号机", "故障怎么处理？", "自助机房故障请联系自助机房的维护人员。", "自助机出现故障请到一楼。"],
+  ["自助存款机", "报错怎么办？", "自助机房出了故障。", "自助机房的存款机报错请联系值班员。"],
+  ["停车许可证", "要带什么？", "停车证件袋有带扣款。", "停车证原件记得带好。"],
+  ["进场登记表", "在哪里？", "进场表演安排在东门。", "进场表演前，进场登记表放在前台。"],
+] as const) {
+  test("完整题头和相同动作不能让另一个名词变成所问物品 " + item, async () => {
+    const title = "云溪学舍";
+    const record = (value: string) => note(title + "，" + value, { t_start: shortScope.from });
+    record(wrong);
+    async function lookup(claim: string) {
+      const { deps } = fakeModel([answer([], "need_more", [termQuery(title)]),
+        answer([{ text: claim, cites: [1] }])], {
+        queries: [termQuery(title + " " + item), termQuery(title + " " + item.slice(0, 2))], date_range: null,
+      });
+      return await ask(ctx.db, { question: title + "，" + item + question, scope: shortScope }, deps);
+    }
+    expect((await lookup(wrong)).status).toBe("not_found");
+    const good = record(valid);
+    const hit = await lookup(valid);
+    expect(hit.status).toBe("answered");
+    if (hit.status === "answered") expect(hit.evidence.map(r => r.record_id)).toEqual([good.id]);
+  });
+}
+
+test("同题头下的近似原话不夹入其他场地的转述，精确查找仍保留转述", async () => {
+  const title = "望江学园", text = title + "，自助机报错请联系窗口。", nested = "其他场地，" + text;
+  note(text, { t_start: shortScope.from });
+  note(nested, { t_start: shortScope.from });
+  for (const exact of [false, true]) {
+    const { calls, deps } = fakeModel([answer([])],
+      { queries: [termQuery(title + (exact ? " 联系" : " 联系 疑问"))], date_range: null });
+    await ask(ctx.db, { question: title + "，自助打印机如何处理？", scope: shortScope }, deps);
+    expect(calls[1]!.prompt).toContain(text);
+    expect(calls[1]!.prompt.includes(nested)).toBe(exact);
+  }
+});
+
+for (const item of [
+  { question: "栖云书展，图书寄存如何办理？", queries: ["栖云书展 图书寄存", "栖云书展 图书 暂存"],
+    more: ["栖云书展 图书 保管", "栖云书展 图书寄放"], key: "寄存", fact: "寄存在南门，请留好小票。" },
+  { question: "栖云书展，展台布置交给谁？", queries: ["栖云书展 展台布置", "栖云书展 布置 责任人"],
+    more: ["栖云书展 展台搭建"], key: "展台", fact: "展台由木工组负责。" },
+  { question: "栖云书展，排练室顺序呢？", queries: ["栖云书展 排练室", "排练室 顺序", "栖云书展 排练间"],
+    more: ["排练室 次序"], key: "排练", fact: "排练先大班再小班。" },
+]) {
+  test("同一天两轮无结果时，复用不同写法都能辨认的问句成分，只引用同一标题下的原话：" + item.key, async () => {
+    const row = { t_start: shortScope.from }, text = "栖云书展，" + item.fact;
+    const target = note(text, row);
+    note("白桦书展，栖云书展曾来参观。" + item.fact, row);
+    note("栖云书展，安排在大厅。", { ...row, title: item.key });
+    note("栖云书展，" + item.key + "器的配件放在北侧。", row);
+    note("栖云书展，庆功会之前另有一轮" + item.key + "。", row);
+    note("栖云书展，私密。" + item.fact, { ...row, sensitivity: "private" });
+    note("栖云书展，另一天。" + item.fact, { t_start: "2026-02-15T00:00:00+08:00" });
+    note("栖云书展，另一个来源。" + item.fact, { ...row, source: "manual.agent" });
+    const { calls, deps } = fakeModel([answer([], "need_more", item.more.map(termQuery)),
+      answer([{ text: "规定都交给前台处理。", cites: [1] }])],
+      { queries: item.queries.map(termQuery), date_range: null });
+    const result = await ask(ctx.db, { question: item.question, scope: shortScope }, deps);
+    expect(result).toMatchObject({ status: "answered", sentences: [{ text: "原话是“" + text + "”", cites: [1] }],
+      evidence: [{ record_id: target.id, quote: text }] });
+    expect(calls).toHaveLength(3);
+    expect(calls[1]!.prompt).not.toContain(item.fact);
+    expect(calls[2]!.prompt.match(/^\[\d+\] /gm)).toHaveLength(1);
+    expect(result.queries.at(-1)).toMatchObject({ keywords: "栖云书展 " + item.key, source: "manual.note",
+      from: "2026-02-13T16:00:00.000Z", to: "2026-02-14T15:59:59.000Z" });
+  });
+}
+
+test("不因标题相同而放宽事项、否定、日期、重点选区或用满的补查额度", async () => {
+  for (const word of ["图书", "寄存", "退货", "退款", "排练", "管理"]) {
+    note("栖云书展，" + word + "事项与本题无关。", { t_start: shortScope.from });
+  }
+  const wide = { ...shortScope, from: "2026-02-13T23:59:59+08:00" };
+  for (const { question, queries, more, scope = shortScope } of [
+    { question: "栖云书展，道具管理如何？", queries: ["栖云书展 道具管理"], more: ["栖云书展 存放"] },
+    { question: "栖云书展，禁止退货吗？", queries: ["栖云书展 禁止退货", "栖云书展 禁止 规则"], more: ["禁止办理"] },
+    { question: "栖云书展，退款两次吗？", queries: ["栖云书展 退款两次", "栖云书展 两次 限制"], more: ["退款流程 限制"] },
+    { question: "栖云书展，排练室安排呢？", queries: ["栖云书展 排练室", "栖云书展 排练间"], more: ["场次"], scope: wide },
+    { question: "栖云书展，排练室安排呢？", queries: ["栖云书展 排练室", "栖云书展 排练间"], more: ["场次", "预订", "次序", "轮班"] },
+    { question: "栖云书展，排练室安排呢？", queries: ["栖云书展 排练室", "栖云书展 排练间"], more: ["已取消"], scope: { ...shortScope, marked_only: true } },
+  ]) {
+    const { calls, deps } = fakeModel([answer([], "need_more", more.map(termQuery)), answer([{ text: "前台", cites: [1] }])],
+      { queries: queries.map(termQuery), date_range: null });
+    const result = await ask(ctx.db, { question, scope }, deps);
+    expect(result.status).toBe("not_found");
+    expect(calls).toHaveLength(2);
+    expect(result.queries.length).toBeLessThanOrEqual(queries.length + 4);
+  }
+});
+
+test("同日按标题补查时为下一页更贴题的原话留位置，最多六条，单字接近不能变成结论", async () => {
+  const add = (body: string, minute: number, extra = {}) => note("云山琴行，" + body, {
+    t_start: new Date(Date.parse(shortScope.from) + minute * 60_000).toISOString(), ...extra,
+  });
+  add("琴和外衣的事还在讨论，没定下来。", 0);
+  const target = add("可以借走备用弓，限当天归还。", 1);
+  for (let i = 2; i <= 7; i++) add("新书到了，放在西边书架第" + i + "格。", i);
+  add("私密对照，可以借走备用弓。", 8, { sensitivity: "private" });
+  add("异源对照，可以借走备用弓。", 9, { source: "manual.agent" });
+  add("跨日对照，可以借走备用弓。", 1450);
+  const { calls, deps } = fakeModel([answer([], "need_more", [termQuery("云山琴行")]),
+    answer([{ text: "已经确定可以带回家一个月。", cites: [6] }])],
+    { queries: ["云山琴行 借琴", "云山琴行 外带"].map(termQuery), date_range: null });
+  const result = await ask(ctx.db, { question: "云山琴行，可以往外借琴吗？", scope: shortScope }, deps);
+  expect(calls).toHaveLength(3);
+  const prompt = calls[2]!.prompt;
+  expect(prompt.match(/^\[\d+\] /gm)).toHaveLength(6);
+  expect(prompt).toContain("可以借走备用弓");
+  expect(prompt).toContain("第7格");
+  expect(prompt).not.toContain("还在讨论");
+  expect(prompt).not.toContain("对照");
+  expect(result.queries.map(q => q.keywords)).toEqual(["云山琴行 借琴", "云山琴行 外带", "云山琴行"]);
+  expect(result).toMatchObject({ status: "answered", evidence: [{ record_id: target.id }] });
+  expect(JSON.stringify(result)).not.toContain("一个月");
+});
+
+test("后页只有复合词里碰巧相同的字时，保留较新的第六条", async () => {
+  const add = (body: string, minute: number) => note("白鹭码头，" + body, {
+    t_start: new Date(Date.parse(shortScope.from) + minute * 60_000).toISOString(),
+  });
+  add("驳船进港要先接电话。", 0);
+  add("短途车每半小时一班。", 1);
+  for (let i = 2; i <= 6; i++) add("轮值表贴在第" + i + "号窗口。", i);
+  const { calls, deps } = fakeModel([answer([], "need_more", [termQuery("白鹭码头")]), answer([])],
+    { queries: ["白鹭码头 接驳", "白鹭码头 巴士"].map(termQuery), date_range: null });
+  await ask(ctx.db, { question: "白鹭码头，接驳车多久来一趟？", scope: shortScope }, deps);
+  const prompt = calls[2]!.prompt;
+  expect(prompt.match(/^\[\d+\] /gm)).toHaveLength(6);
+  expect(prompt).toContain("短途车每半小时一班");
+  expect(prompt).not.toContain("驳船进港");
+});
 
 for (const sample of askLookups) {
   test('shared Ask lookup: ' + sample.name, async () => {

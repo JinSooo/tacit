@@ -56,7 +56,8 @@ def chinese_spelling_fold():
         token = match.group()
         try:
             return str(cn2an.cn2an(token.replace("〇", "零"), "normal"))
-        except ValueError:
+        except (ValueError, KeyError):
+            # cn2an may fail its unit lookup for abbreviated or partial numbers.
             return token
 
     return lambda value: integers.sub(integer, converter.convert(value))

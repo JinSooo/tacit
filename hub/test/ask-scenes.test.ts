@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { toLocalIso } from "../../packages/record/index.ts";
 import { stopAgentAudit } from "../src/agent-audit.ts";
@@ -118,4 +119,33 @@ test("长录音只标记片段里的完整同句，不带出截掉的后文", as
   expect(prompt).not.toContain("未截取的远处尾句");
   expect(JSON.stringify(evidence)).not.toContain("未截取的远处尾句");
   expect(prompt.split("志愿者核对入口名单。").length).toBeGreaterThan(2);
+});
+
+test.each(["全部", "watch.audio"])("三端同一句仅合并选中的出处（%s）", async scope => {
+  const source = scope === "全部" ? undefined : scope;
+  const texts = shared.map(text => text === plan ? text : `苗圃导览图，${text}`);
+  const scene = randomUUID();
+  const wrist = texts.map((text, i) => fixture({
+    source: "watch.audio", device: "watch-abcde234", title: "对话记录", kind: "span", capture: { method: "asr" },
+    source_ref: createHash("sha256").update(`${scene}:${i}`).digest("hex"),
+    context: { extra: { conversation_scene_id: scene } }, t_start: at(4 + i), t_end: at(4 + i + 0.1),
+    body: `[${at(4 + i).slice(11, 19)}] 我：${text}`,
+  }));
+  const records = [recording("mac.audio", 0, texts), recording("android.audio", 3, [...texts, final]), ...wrist];
+  const { prompt, evidence } = await run(records, source, [1]);
+  for (const text of texts) expect(prompt.split(text)).toHaveLength(2);
+  if (source) {
+    expect(prompt).not.toContain(final);
+    expect(evidence.every(e => e.source === source && !e.shared_utterances)).toBe(true);
+  } else {
+    expect(prompt.split("\n").find(line => line.includes(plan))).toMatch(/^\[\d+\]\[\d+\]\[\d+\]/);
+    // Even if only one number was cited, both matching recordings remain verifiable.
+    expect(evidence).toHaveLength(1);
+    const item = evidence[0]!;
+    const text = texts.find(value => item.quote.includes(value))!;
+    const other = item.shared_utterances!.filter(e => e.quote.endsWith(text));
+    expect([item.source, ...other.map(e => e.source)].sort()).toEqual(["android.audio", "mac.audio", "watch.audio"]);
+    for (const ref of other) expect(records.find(r => r.id === ref.version_id)?.body).toContain(ref.quote);
+    expect(evidence.flatMap(e => e.shared_utterances ?? []).some(e => e.quote.includes(final))).toBe(false);
+  }
 });

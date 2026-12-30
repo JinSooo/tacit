@@ -9,11 +9,8 @@ import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.EnterExitState
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -67,7 +64,6 @@ import top.jinso.tacit.ui.components.*
 import top.jinso.tacit.ui.onboarding.*
 import java.time.LocalDate
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun TacitRoot(
     app: TacitApp, resumed: Int, timeline: TimelineSnapshot, clock: TimelineClock,
@@ -248,13 +244,8 @@ internal fun TacitRoot(
                 !settingsOpen -> Page(PageKind.HOME)
                 else -> Page(PageKind.SETTINGS)
                 }
-            val reduceMotion = LocalReduceMotion.current
             val places = rememberSaveableStateHolder()
-            SharedTransitionLayout { CompositionLocalProvider(LocalPageTransitions provides this, LocalSharedActions provides sharedActions) { AnimatedContent(
-                current,
-                transitionSpec = { pageTransform(initialState.kind.depth, targetState.kind.depth, reduceMotion) },
-                label = "page",
-            ) { page -> CompositionLocalProvider(LocalPageVisibility provides this) {
+            CompositionLocalProvider(LocalSharedActions provides sharedActions) { PageStack(current) { page ->
                 // A page animating out is only a picture of where you were: it no longer takes back presses or taps.
                 val active = transition.targetState == EnterExitState.Visible
                 // A page animating out keeps the data it was showing after the state has moved on.
@@ -362,18 +353,21 @@ internal fun TacitRoot(
                             SelectedOriginalDetail(app.sync, shownAskOriginal, timeline.invalidation, ::back)
                         }
                         page.kind.timeline -> if (shownItem != null) {
+                            val groupHeading = rememberLatest(selectedItem?.takeIf { it.key == page.id }?.groupHeadingKey)
                             // Once a connection or segment is withdrawn, drop its originals even during page exit.
                             if (destination != null && destination == page.destination &&
                                 timelineDays.values.any { it.entries.any { segment -> "projected-${segment.key}" == page.id } }
-                            ) TimelineDetails(app, shownItem, timeline.invalidation, ::back) { reading.conversation = it }
+                            ) TimelineDetails(app, shownItem, timeline.invalidation, ::back, groupHeading) { reading.conversation = it }
                         }
                         page.kind == PageKind.HOME -> AudioPage(
                             app, reading, resumed, ::notify, ::offerUndo, ::settings, { reading.search = ConversationSearchState() },
                             { reading.conversation = it }, localDays, timelineDays.takeIf { recorded != null }.orEmpty(),
                             timeline.staleSync(clock.today, zone = clock.zone), clock, day,
                             { dayEpoch = it.takeUnless { it == clock.today }?.toEpochDay() },
-                            { entry, date, device ->
-                                destination?.let { selectedItem = SharedTimelineSelection(entry.key, date, device, it) }
+                            { entry, date, device, groupHeading ->
+                                destination?.let {
+                                    selectedItem = SharedTimelineSelection(entry.key, date, device, it, groupHeadingKey = groupHeading)
+                                }
                             },
                             macRemoved = mac?.status?.removed == true, health = health,
                             recordingsLoadFailed = loadFailed, retryRecordings = retryRecordings, organizeNow = organizeNow,
@@ -389,7 +383,7 @@ internal fun TacitRoot(
                         }
                     })
                 } } }
-            } } } }
+            } }
         }
     }
 }
@@ -480,17 +474,17 @@ internal fun waitingForFirstContent(): Boolean {
 }
 
 /** Depth orders the pages: going to a deeper one pushes in, going to a shallower one comes back. */
-private enum class PageKind(val depth: Int) {
+internal enum class PageKind(val depth: Int) {
     LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), SEARCH(1), TIMELINE(1), SEARCH_TIMELINE(2), ASK_ORIGINAL(2), CONVERSATION(2), RECORD(3);
 
     val timeline get() = this == TIMELINE || this == SEARCH_TIMELINE
 }
 
-private data class Page(val kind: PageKind, val id: String? = null, val destination: SyncDestination? = null)
+internal data class Page(val kind: PageKind, val id: String? = null, val destination: SyncDestination? = null)
 
 private data class SharedTimelineSelection(
     val key: String, val day: LocalDate, val device: String?, val destination: SyncDestination,
-    val searchRows: List<AudioConversationRow>? = null,
+    val searchRows: List<AudioConversationRow>? = null, val groupHeadingKey: String? = null,
 )
 
 private data class ConnectionSummary(

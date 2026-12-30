@@ -31,13 +31,15 @@ function seed() {
     store.assign(r.id, thread, "user", 1);
   }
   function add(id: string, thread: string, text: string, kind: Fact["kind"], r: RecordV1, origin: Fact["origin"] = "llm", project = "p") {
-    store.upsertThread({ id: thread, title: `展板 ${thread}`, project_id: project, project_hint: project, domain: "work",
-      status: "paused", detail: { ...detail, progress: text }, brief: text, last_ms: Date.parse(r.t_start), needs_regen: 0 });
-    attach(thread, r);
-    store.writeFact({ id, thread_id: thread, project_id: project, kind, text, origin, evidence: [r.id],
-      valid_at: r.t_start, created_at: r.t_start });
-    store.setState(`digest:${thread}`, { frames: [r.id], records: 1,
-      brief_frames: [r.id], fact_ids: [id], user_facts: origin === "user" ? [id] : [] });
+    receiptTransaction(ctx.db.db, () => {
+      store.upsertThread({ id: thread, title: `展板 ${thread}`, project_id: project, project_hint: project, domain: "work",
+        status: "paused", detail: { ...detail, progress: text }, brief: text, last_ms: Date.parse(r.t_start), needs_regen: 0 });
+      attach(thread, r);
+      store.writeFact({ id, thread_id: thread, project_id: project, kind, text, origin, evidence: [r.id],
+        valid_at: r.t_start, created_at: r.t_start });
+      store.setState(`digest:${thread}`, { frames: [r.id], records: 1,
+        brief_frames: [r.id], fact_ids: [id], user_facts: origin === "user" ? [id] : [] });
+    });
   }
   return { ...ctx, store, add, attach };
 }

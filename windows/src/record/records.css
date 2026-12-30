@@ -48,6 +48,8 @@
 .record-session dl { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; width: 100%; margin: 0; }
 .record-session > .link { margin-inline: 0; padding-inline: 0; font-size: var(--body); }
 .record-session dt { color: var(--ink); overflow-wrap: anywhere; font-size: var(--text-meta); font-weight: 600; }
+.record-session dt time { margin-inline-start: 8px; font-size: var(--caption); font-weight: 400; white-space: nowrap; }
+.record-session dt:has(.visually-hidden) time { margin-inline-start: 0; }
 .record-session dd {
   margin: 6px 0 0; color: var(--reading-ink); font-size: var(--text-reading); line-height: 1.75; white-space: pre-wrap; overflow-wrap: anywhere;
 }
@@ -58,6 +60,7 @@
   }
   .record-session dl:lang(en) > div:has(dt) { grid-template-columns: min(calc(120px * var(--reading-scale)), 30%) minmax(0, 1fr); }
   .record-session dd { margin: 0; }
+  .record-session dt time { display: block; margin-inline-start: 0; }
 }
 /* A message in the chat around it. The times start where the text starts. */
 .record-chat { --axis-gutter: 12px; margin-inline: calc(-1 * var(--row-edge)); }

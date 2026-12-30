@@ -11,7 +11,7 @@ public enum AskQuote {
 
   private static let session = try! NSRegularExpression(pattern: #"(?:^|\s)\[(我|AI)\] "#)
   private static let recording = try! NSRegularExpression(
-    pattern: #"(?:^|\s)(?:\[\d\d:\d\d(?::\d\d)?\] *)?(对方(?: *\d+)?|其他人|我|Speaker(?: *\d+)?|Me) *[：:] *"#)
+    pattern: #"(?:^|\s)(?:\[\d\d:\d\d(?::\d\d)?\] *)?(对方(?: *\d+)?|其他人|说话人未确认|我|Speaker(?: *\d+)?|Me) *[：:] *"#)
 
   /// Empty when this source keeps no speakers, or the passage names none.
   public static func turns(_ quote: String, source: String) -> [Turn] {

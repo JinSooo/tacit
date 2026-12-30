@@ -23,10 +23,20 @@ package final class MeetingProgress {
 
   func contains(_ segment: AudioSegment) -> Bool { entries[segment] != nil }
 
-  func recognize(_ segment: AudioSegment, samples: [Float], local: ([Float]) throws -> Recognition) throws -> Recognition {
-    let digest = samples.withUnsafeBytes { Data(SHA256.hash(data: $0)) }
+  func recognize(_ segment: AudioSegment, audio: ClipAudio, local: ([Float]) throws -> Recognition) throws -> Recognition {
+    // Core Audio can round the same AAC differently after inference. Use the
+    // verified file and exact slice. For edited audio, check the actual surviving PCM.
+    var hash = SHA256()
+    let range = "\(audio.frames.lowerBound):\(audio.frames.upperBound)"
+    if let file = audio.fingerprint {
+      hash.update(data: Data("aac:\(range):\(file)".utf8))
+    } else {
+      hash.update(data: Data("pcm:\(range):".utf8))
+      audio.samples.withUnsafeBytes { hash.update(bufferPointer: $0) }
+    }
+    let digest = Data(hash.finalize())
     if let saved = entries[segment], saved.digest == digest { return saved.recognition }
-    let result = try local(samples)
+    let result = try local(audio.samples)
     // A redacted result would change retry behaviour. Never cache the sensitive original either.
     if RecordRedaction.string(result.text).count == 0 {
       entries[segment] = Entry(digest: digest, recognition: result)

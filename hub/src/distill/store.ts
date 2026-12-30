@@ -77,6 +77,17 @@ function decode<T>(row: Row): T {
   return Object.fromEntries(Object.entries(row).map(([k,v]) => [k, jsonColumns.has(k) && v !== null ? JSON.parse(v) : v])) as T;
 }
 
+// Device IDs are ASCII. Match SELECT DISTINCT ... ORDER BY device for
+// each group, including missing records and repeated members.
+function memberDevices(ids: readonly string[] | undefined, records: ReadonlyMap<string, { device: string }>) {
+  const devices = new Set<string>();
+  for (const id of ids ?? []) {
+    const row = records.get(id);
+    if (row) devices.add(row.device);
+  }
+  return [...devices].sort();
+}
+
 export class DistillStore {
   constructor(readonly hub: HubDB) {}
   private get sql() { return this.hub.db; }
@@ -185,6 +196,13 @@ export class DistillStore {
     ).all(JSON.stringify(unique));
     return rows.map(row => row.device);
   }
+  private draftDeviceIndex(drafts: DraftItem[] = []) {
+    const ids = [...new Set(drafts.flatMap(draft => draft.record_ids ?? []))];
+    const rows = ids.length ? this.sql.prepare<[string], { id: string; device: string }>(
+      "SELECT id,device FROM records WHERE id IN (SELECT value FROM json_each(?))",
+    ).all(JSON.stringify(ids)) : [];
+    return new Map(rows.map(row => [row.id, row]));
+  }
   /** 给人看的投影。按引用原文的现有归属串联事项，不按相似标题猜测。 */
   readingItems(items: StoredReviewItem[]) {
     const readable = readableTimelineItems(items);
@@ -208,14 +226,8 @@ export class DistillStore {
         const name = pluginSessionName(source, context) ?? (row?.title && recordedAppName(source, app, row.title));
         return { source, app, ...(name ? { name: redactString(name).text } : {}) };
       }));
-      // Device IDs are ASCII. Match SELECT DISTINCT ... ORDER BY device without another query per item.
-      const devices = new Set<string>();
-      for (const id of item.record_ids ?? []) {
-        const row = records.get(id);
-        if (row) devices.add(row.device);
-      }
       return { ...item, ...(thread ? { thread_id: thread } : {}),
-        devices: [...devices].sort(),
+        devices: memberDevices(item.record_ids, records),
         ...(apps.length ? { apps, sources: [...new Set(apps.map(app => app.source))] } : {}) } as ReviewItem;
     });
   }
@@ -422,8 +434,9 @@ export class DistillStore {
     const chapters = !agent && adjusted?.every(isTimelineItem) ? reading?.map(item => ({
       start: item.t_start.slice(11, 16), end: item.t_end.slice(0, 10) > date ? "24:00" : item.t_end.slice(11, 16), text: item.title,
     })).filter(item => item.start !== item.end) : timeline;
+    const draftDevices = this.draftDeviceIndex(drafts);
     drafts = drafts?.map(item => {
-      const edit = anchored.get(item), devices = this.recordDevices(item.record_ids);
+      const edit = anchored.get(item), devices = memberDevices(item.record_ids, draftDevices);
       if (!edit) return { ...item, devices };
       // What the user wrote about it is worth its own row.
       const { quiet: _quiet, ...kept } = item;

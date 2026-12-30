@@ -9,7 +9,6 @@ import top.jinso.tacit.core.SPEAKER_ME
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.data.ConversationSummary
 import top.jinso.tacit.i18n.speechUnits
-import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.LocalTimelineDay
 import top.jinso.tacit.sync.LocalTimelineItem
 import top.jinso.tacit.sync.deviceKind
@@ -118,7 +117,7 @@ internal fun AudioConversationRow.ownWordsRow(heardElsewhere: List<LongRange> = 
 
 /** When this day's computers recorded a conversation. Their rows tell it in full, next to the phone's few words. */
 private fun LocalTimelineDay?.heardByComputer(): List<LongRange> = this?.entries.orEmpty().map { it.item }
-    .filter { item -> item.sources.any { isConversation(it) && it != Sources.AUDIO } }
+    .filter { item -> item.sources.any(::isComputerRecording) }
     .map { it.start.toEpochMilli()..(it.end ?: it.start).toEpochMilli() }
 
 internal fun List<OwnWords>.excerpt(): String =

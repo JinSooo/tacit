@@ -8,6 +8,7 @@ import * as files from "../src/file-operations.ts";
 import { receiptTransaction, receiptWritten } from "../src/history-durability.ts";
 import { exportHistory } from "../src/history-export.ts";
 import { reconcileHistory } from "../src/history-reconcile.ts";
+import { ingestLocalAudio, isLocalAudio } from "../src/record-sources.ts";
 import { fixture, ingestMacCapture, setup } from "./helpers.ts";
 
 // Windows cannot flush a removed journal. SQLite flushes a truncated one itself.
@@ -60,6 +61,39 @@ test("fullSync requests Darwin F_FULLFSYNC and falls back only when needed", () 
 });
 
 const mac = test.skipIf(process.platform !== "darwin");
+
+for (const device of ["mac", "windows"] as const) {
+  test(`${device} capture receipts start at the new ingest range, even when retrying an older recording`, () => {
+    const ctx = setup();
+    const sql = ctx.db.db;
+    const prepare = spyOn(sql, "prepare");
+    try {
+      const voice = (ref: string, origin = String(device)) => fixture({
+        source: `${device}.audio`, device: origin, source_ref: ref, capture: { method: "asr" },
+        kind: "span", t_end: "2026-11-08T10:01:00+08:00", body: "合成的布样检查记录",
+      });
+      const old = voice("older"), local = voice("local"), remote = voice("remote", "another-host");
+      const note = fixture({ source: "manual.note", device, capture: { method: "manual" } });
+      expect(ctx.db.ingest([old]).accepted).toBe(1);
+      const batch = [old, local, remote, note];
+      const write = () => ingestLocalAudio(ctx.db, device, () => ctx.db.ingest(batch));
+      expect(write()).toMatchObject({ accepted: 3, duplicates: 1 });
+      expect(write().duplicates).toBe(4);
+      expect(isLocalAudio(ctx.db, [local.id])).toBe(true);
+      for (const other of [old, remote, note]) expect(isLocalAudio(ctx.db, [other.id])).toBe(false);
+
+      // Even a duplicate-only batch must not scan this device's entire recording history.
+      const receipt = prepare.mock.calls.find(([query]) => query.includes("INSERT INTO local_audio_capture"))![0];
+      const plan = sql.prepare<[Buffer, number, string], { detail: string }>("EXPLAIN QUERY PLAN " + receipt)
+        .all(Buffer.alloc(32), 1, device).map(row => row.detail);
+      expect(plan[0]).toMatch(/SEARCH i USING INTEGER PRIMARY KEY \(rowid>\?\)/);
+      expect(plan[1]).toMatch(/SEARCH r .*\(id=\?\)/);
+    } finally {
+      prepare.mockRestore();
+      ctx.cleanup();
+    }
+  });
+}
 
 mac("Darwin binds the real two-argument fcntl for a directory", () => {
   const fd = openSync(import.meta.dir, "r");

@@ -9,15 +9,20 @@ private struct MusicFixture: Decodable {
   let name: String
   let probabilities: [Int: Float]
   let music: Bool
+  let samples: Int?
+  let canTag: Bool?
 }
 
 @Test func musicDecisionMatchesAndroidFixtures() throws {
-  // Only the tag decision is shared. Android requires 20 seconds of confirmed speech and pauses
+  // Only the input bounds and tag decision are shared. Android requires 20 seconds of confirmed speech and pauses
   // recording during speaker playback, so the direct voiceprint exception below is Mac-only.
   let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .appendingPathComponent("../../../schema/fixtures/audio-music-policy.json").standardizedFileURL
   let cases = try JSONDecoder().decode([MusicFixture].self, from: Data(contentsOf: path))
   for fixture in cases {
+    if let count = fixture.samples {
+      #expect(MusicTaggingPolicy.acceptedSamples.contains(count) == fixture.canTag, Comment(rawValue: fixture.name))
+    }
     #expect(MusicTaggingPolicy.isMusic(fixture.probabilities) == fixture.music, Comment(rawValue: fixture.name))
   }
 }
@@ -376,7 +381,10 @@ func firstVoiceConfirmationRechecksCachedMusic(legacy: Bool) async throws {
   try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
   let loaded = try MusicTaggerProcess.load(directory: dir, executable: executable)
   let tagger = try #require(loaded)
-  let samples = [Float](repeating: 0.1, count: 400)
+  let samples = [Float](repeating: 0.1, count: 2_480)
+  // A too-short clip must not reach the process or cause it to restart.
+  #expect(throws: (any Error).self) { try tagger.probabilities(samples.dropLast()) }
+  #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("attempted").path))
   #expect(throws: (any Error).self) { try tagger.probabilities(samples[...]) }
   #expect(try tagger.probabilities(samples[...])[137] == 0.8)
 }

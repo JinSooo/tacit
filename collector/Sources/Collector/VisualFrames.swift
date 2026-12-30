@@ -96,13 +96,18 @@ struct FrameVault {
 enum VisualPolicy {
   /// A detected code rules out both storage and description. Avoid running
   /// full-window text recognition on a frame that cannot leave this check.
-  static func allowsFrame(_ image: CGImage, size: CGSize,
+  static func allowsFrame(_ image: CGImage, size: CGSize, check: WindowTextCheck? = nil,
                           recognize: (CGImage, CGSize) throws -> [OCRLine] = OCRReader.lines(in:size:)) throws -> Bool {
     let codes = VNDetectBarcodesRequest()
+    codes.preferBackgroundProcessing = true
     try VNImageRequestHandler(cgImage: image).perform([codes])
     guard codes.results?.isEmpty == true else { return false }
-    let lines = try recognize(image, size)
-    return OCRLine.redactingPrivateKeys(in: lines) == lines && safe(lines.map(\.text).joined(separator: "\n"))
+    if let result = check?.result(for: image, size: size) { return result }
+    return try allowsText(recognize(image, size))
+  }
+
+  static func allowsText(_ lines: [OCRLine]) -> Bool {
+    OCRLine.redactingPrivateKeys(in: lines) == lines && safe(lines.map(\.text).joined(separator: "\n"))
   }
 
   static func safe(_ text: String) -> Bool {
@@ -487,17 +492,19 @@ final class VisualCapture: @unchecked Sendable {
     return first[kCGWindowNumber as String] as? UInt32
   }
 
-  func consider(_ app: AppDelegate, pid: pid_t, observation o: Observation, frame: CGRect, exclusions: ScreenExclusions) {
+  func consider(_ app: AppDelegate, pid: pid_t, observation o: Observation, frame: CGRect,
+                exclusions: ScreenExclusions) -> WindowTextCheck? {
     let options = VisualOptions()
-    guard let send = begin(at: o.time, key: o.key, options: options) else { return }
+    guard let send = begin(at: o.time, key: o.key, options: options) else { return nil }
     let root = app.config.dataDir
     let model = send ? VisionModel.selected(root, options: options) : nil
     guard options.save || model != nil,
           app.ocr.granted, let route = try? app.config.hubRoute(), route.remote == nil,
           let window = Self.front(pid), VisualPolicy.safe(o.key), VisualPolicy.safe(o.lines.joined(separator: "\n")) else {
       lock.withLock { schedule.finishCapture() }
-      return
+      return nil
     }
+    let check = WindowTextCheck()
     nonisolated(unsafe) let delegate = app
     let authorization = VisualAuthorization(defaults: .standard) {
       guard VisualOptions() == options else { return false }
@@ -532,7 +539,7 @@ final class VisualCapture: @unchecked Sendable {
         }
         let sample = VisualSchedule.Frame(time: o.time, key: o.key, options: options, pixels: thumb)
         guard drawn, lock.withLock({ schedule.changed(sample) }) else { return }
-        guard try VisualPolicy.allowsFrame(image, size: rect.size), allowed(),
+        guard try VisualPolicy.allowsFrame(image, size: rect.size, check: check), allowed(),
               let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.78]),
               jpeg.count <= 5_000_000 else { return }
         func publish(_ detail: String?) throws -> Bool {
@@ -577,5 +584,6 @@ final class VisualCapture: @unchecked Sendable {
                           report: { UserDefaults.standard.set($0, forKey: Self.issue) })
       } catch { UserDefaults.standard.set(true, forKey: Self.issue) }
     }
+    return check
   }
 }

@@ -833,8 +833,8 @@ impl Uploader {
             serde_json::to_value(row).ok()
         }).collect();
         if let Ok(Some(audio)) = crate::audio::store::AudioStore::open_existing(&self.data_dir) {
-            if let Ok(scan) = audio.conversations() {
-                result.extend(scan.conversations.iter().filter_map(|meta| audio.preview(meta, device)));
+            if let Ok(previews) = audio.pending_previews(device) {
+                result.extend(previews);
             }
         }
         result

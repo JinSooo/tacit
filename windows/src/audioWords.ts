@@ -7,6 +7,7 @@ export function speakerDisplayName(label: string, lang: Lang): string {
   if (label === "我") return "Me";
   if (label === "对方") return "Speaker";
   if (label === "其他人") return "Others";
+  if (label === "说话人未确认") return "Unidentified speaker";
   const numbered = /^对方\s*([0-9]+)$/.exec(label);
   if (numbered) return `Speaker ${numbered[1]}`;
   return label.replace(/^说话人 ([A-Z]+)$/, "Speaker $1");

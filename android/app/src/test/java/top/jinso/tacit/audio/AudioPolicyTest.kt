@@ -33,6 +33,10 @@ class AudioPolicyTest {
         for (i in 0 until fixtures.length()) {
             val fixture = fixtures.getJSONObject(i)
             val values = fixture.getJSONObject("probabilities")
+            if (fixture.has("samples")) {
+                assertEquals(fixture.getString("name"), fixture.getBoolean("canTag"),
+                    AudioPolicy.canTag(fixture.getInt("samples")))
+            }
             val probabilities = values.keys().asSequence().associate { it.toInt() to values.getDouble(it).toFloat() }
             assertEquals(fixture.getString("name"), fixture.getBoolean("music"), AudioPolicy.music(probabilities))
         }

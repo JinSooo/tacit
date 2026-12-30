@@ -6,6 +6,8 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.InstrumentationInfo;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -23,8 +25,23 @@ import java.util.zip.ZipOutputStream;
 
 /** Both components run in the test APK's UID and use only platform classes. */
 public final class WeChatFixtureSender extends Activity {
-    private static final Uri URI = Uri.parse("content://top.jinso.tacit.test.wechat-file/fixture.zip");
     private static final String MIME = "application/octet-stream";
+
+    private static Uri fixtureUri(Context context) {
+        return Uri.parse("content://" + context.getPackageName() + ".wechat-file/fixture.zip");
+    }
+
+    // Never send the test ZIP to a different installation on the same device.
+    private String testTarget() {
+        try {
+            InstrumentationInfo[] runners = getPackageManager()
+                .getPackageInfo(getPackageName(), PackageManager.GET_INSTRUMENTATION).instrumentation;
+            if (runners != null && runners.length == 1) return runners[0].targetPackage;
+            throw new IllegalStateException("Expected one instrumentation target");
+        } catch (PackageManager.NameNotFoundException error) {
+            throw new IllegalStateException("Missing instrumentation package", error);
+        }
+    }
 
     private static File archive(Context context) {
         return new File(context.getCacheDir(), "wechat-fixture.zip");
@@ -44,16 +61,17 @@ public final class WeChatFixtureSender extends Activity {
         }
 
         boolean multiple = getIntent().getBooleanExtra("multiple", false);
+        Uri fixture = fixtureUri(this);
         Intent share = new Intent(multiple ? Intent.ACTION_SEND_MULTIPLE : Intent.ACTION_SEND)
-            .setClassName("top.jinso.tacit", "top.jinso.tacit.wechat.WeChatShareActivity")
+            .setClassName(testTarget(), "top.jinso.tacit.wechat.WeChatShareActivity")
             .setType(multiple ? "application/zip" : MIME)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if (multiple) {
-            share.putParcelableArrayListExtra(Intent.EXTRA_STREAM, new ArrayList<>(Collections.singletonList(URI)));
+            share.putParcelableArrayListExtra(Intent.EXTRA_STREAM, new ArrayList<>(Collections.singletonList(fixture)));
         } else {
-            share.putExtra(Intent.EXTRA_STREAM, URI);
+            share.putExtra(Intent.EXTRA_STREAM, fixture);
         }
-        share.setClipData(ClipData.newRawUri("fixture", URI));
+        share.setClipData(ClipData.newRawUri("fixture", fixture));
         startActivity(share);
         finish();
     }
@@ -61,10 +79,10 @@ public final class WeChatFixtureSender extends Activity {
     /** The instrumentation APK excludes the target's AndroidX classes in a standalone process. */
     public static final class FileProvider extends ContentProvider {
         @Override public boolean onCreate() { return true; }
-        @Override public String getType(Uri uri) { return URI.equals(uri) ? MIME : null; }
+        @Override public String getType(Uri uri) { return fixtureUri(getContext()).equals(uri) ? MIME : null; }
 
         @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-            if (!URI.equals(uri) || !"r".equals(mode)) throw new FileNotFoundException("Read-only test ZIP");
+            if (!fixtureUri(getContext()).equals(uri) || !"r".equals(mode)) throw new FileNotFoundException("Read-only test ZIP");
             File file = archive(getContext());
             ParcelFileDescriptor descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY);
             // The reader keeps the already-open file descriptor.

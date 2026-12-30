@@ -27,7 +27,7 @@ import type { HubMode } from "./hub-json.ts";
 import contract from "./ask-contract.json";
 import { sceneQuotes } from "./ask-scenes.ts";
 import { recordStatistics } from "./ask-statistics.ts";
-import { recordSearchExcerpt } from "./record-search.ts";
+import { abbreviatedDocument, recordSearchExcerpt } from "./record-search.ts";
 import { applyAskScope, markedEvidence, parseAskScope, withdrawnAskMark, type AskScope } from "./ask-scope.ts";
 
 /** 用途单独记为问问：模型用量、运行记录和读取审计都用这个名字。 */
@@ -206,25 +206,42 @@ function normalizeQueries(raw: AskQuery[], scope?: AskScope): AskQuery[] {
 
 class EvidenceSet {
   readonly items: AskEvidence[] = [];
+  readonly quoteOnly = new Set<AskEvidence>();
   partial = false;
   private readonly reads: AgentReads;
   private readonly store: DistillStore;
-  constructor(private readonly hub: HubDB, private readonly scope?: AskScope) { this.reads = new AgentReads(hub); this.store = new DistillStore(hub); }
+  constructor(private readonly hub: HubDB, private readonly scope?: AskScope, private readonly accepts?: ReturnType<typeof scopedPassage>) {
+    this.reads = new AgentReads(hub);
+    this.store = new DistillStore(hub);
+  }
 
   /** Different passages in the same version can contain different decisions. */
-  private append(item: Omit<AskEvidence, "n">): boolean {
-    if (this.items.some(old => old.version_id === item.version_id && old.quote === item.quote)) return false;
-    this.items.push({ ...item, n: this.items.length + 1 });
+  private append(item: Omit<AskEvidence, "n">, quoteOnly = false): boolean {
+    const existing = this.items.find(old => old.version_id === item.version_id && old.quote === item.quote);
+    if (existing) {
+      if (!quoteOnly) this.quoteOnly.delete(existing);
+      return false;
+    }
+    const added = { ...item, n: this.items.length + 1 };
+    if (quoteOnly) this.quoteOnly.add(added);
+    this.items.push(added);
     if (item.quote.startsWith("…") || item.quote.endsWith("…")) this.partial = true;
     return true;
   }
 
   /** Keep all first-round evidence unless new passages actually need the space. */
-  finishRound(more: AskQuery[] = [], strict?: AskQuery) {
+  finishRound(more: AskQuery[] = [], strict?: AskQuery, priority?: ReturnType<typeof topicPriority>,
+    retry?: ReturnType<typeof retryShortName>) {
     const previous = this.items.length;
     const groups = more.map(query => {
       const start = this.items.length;
-      this.search(query, query === strict);
+      const rank = priority?.name === query.keywords ? priority.score : undefined;
+      if (retry?.query === query) {
+        this.supplementDay(query, retry.name, retry.matches, retry.approximate);
+      } else {
+        this.search(query, query === strict, rank ? 2 * PER_QUERY : PER_QUERY);
+      }
+      if (rank) this.chooseTopicExcerpt(start, rank);
       return this.items.slice(start);
     });
     if (this.items.length <= MAX_EVIDENCE) return;
@@ -236,13 +253,33 @@ class EvidenceSet {
     for (let i = 0; i < PER_QUERY; i++) for (const group of groups) {
       if (this.items.length === MAX_EVIDENCE) return;
       const item = group[i];
-      if (item) this.items.push({ ...item, n: this.items.length + 1 });
+      if (item) {
+        // Only newly fetched passages move. Keep their match provenance.
+        item.n = this.items.length + 1;
+        this.items.push(item);
+      }
     }
+  }
+
+  // A bare topic can match many newer, unrelated notes. Keep the newest
+  // five and let one older, closer match displace only the final slot.
+  private chooseTopicExcerpt(start: number, score: (item: AskEvidence) => number) {
+    if (this.items.length - start <= PER_QUERY) return;
+    this.partial = true;
+    const rest = this.items.splice(start + PER_QUERY - 1);
+    let selected = rest[0]!, best = score(selected);
+    for (const item of rest.slice(1)) {
+      const rank = score(item);
+      if (rank > best) { selected = item; best = rank; }
+    }
+    selected.n = this.items.length + 1;
+    this.items.push(selected);
+    if (selected !== rest[0]) this.quoteOnly.add(selected);
   }
 
   /** 私密、已退出整理的不进证据；屏幕和网页只给标题（正文不进整理）。 */
   private add(versionId: string, snippet: string | undefined, activity?: string,
-    currentExcerpt?: ReturnType<typeof recordSearchExcerpt>) {
+    currentExcerpt?: ReturnType<typeof recordSearchExcerpt>, quoteOnly = false) {
     const ref = versionReferences(this.hub.db, [versionId]).get(versionId);
     if (!ref || ref.private || excludedDistillRoot(this.hub, ref.record_id)) return;
     const record = this.hub.effective(ref.record_id);
@@ -251,14 +288,29 @@ class EvidenceSet {
     if (!root) return;
     const excerpt = record.id === versionId ? snippet : currentExcerpt?.(record.title, record.body);
     const quote = SKELETON_SOURCES.has(root.source) ? "" : quoteAround(record.body, excerpt);
+    if (this.accepts && !this.accepts(quote, quoteOnly)) return;
     this.append({
       id: `v:${record.id}`, record_id: root.id, version_id: record.id,
       title: clip(oneLine(record.title), 120), source: root.source, t_start: root.t_start,
       quote, ...(activity ? { activity: clip(oneLine(activity), 120) } : {}),
-    });
+    }, quoteOnly);
   }
 
-  search(query: AskQuery, strictOnly = false) {
+  /** The name alone may also occur in an unrelated note. Only use a
+   * matching heading and only as a quotation. Looking it up must not
+   * upgrade a preceding approximate match to an exact one. */
+  supplementDay(query: AskQuery, name = query.keywords, matches?: (body: string) => boolean, allowApproximate = false) {
+    if (!query.keywords) return this.search(query);
+    const named = new EvidenceSet(this.hub, this.scope, this.accepts);
+    named.search(query, !allowApproximate);
+    this.partial ||= named.partial;
+    for (const item of named.items) {
+      const quote = content(item), title = heading.exec(quote);
+      if (title && title[1]?.trim() === name && (!matches || matches(quote.slice(title[0].length).trimStart()))) this.append(item, true);
+    }
+  }
+
+  search(query: AskQuery, strictOnly = false, limit = PER_QUERY) {
     if (this.scope?.marked_only) {
       const { added, partial } = markedEvidence(this.hub, query, this.items);
       this.items.push(...added);
@@ -283,12 +335,12 @@ class EvidenceSet {
       if (approximate.length) this.partial = true;
       const hits = [...(value.records ?? []), ...approximate] as { id: string; snippet?: string }[];
       for (const hit of hits) {
-        if (this.items.length - before >= PER_QUERY) { this.partial = true; return; }
+        if (this.items.length - before >= limit) { this.partial = true; return; }
         const version = /^v:([0-9A-HJKMNP-TV-Z]{26})$/.exec(hit.id)?.[1];
-        if (version) this.add(version, hit.snippet, undefined, currentExcerpt);
+        if (version) this.add(version, hit.snippet, undefined, currentExcerpt, approximate.includes(hit));
       }
       if (!value.next_cursor) return;
-      if (this.items.length - before >= PER_QUERY) break;
+      if (this.items.length - before >= limit) break;
       params.set("cursor", value.next_cursor);
     }
     this.partial = true;
@@ -343,14 +395,186 @@ function shorterLookup(question: string, queries: AskQuery[]): AskQuery | undefi
 }
 
 const pair = guard("pair"), proposal = guard("proposal"), decision = guard("decision"), heading = guard("heading");
+const namedTopic = guard("namedTopic");
+const decisions = new RegExp(contract.rules.guards.decision, "giu");
 const clause = guard("clause"), all = guard("all"), recordScope = guard("recordScope"), generic = guard("generic");
 const valueClause = guard("valueClause"), valuePrefix = guard("valuePrefix");
+const direction = new RegExp(contract.rules.guards.direction, "giu");
+const wordPattern = new RegExp(contract.rules.guards.contentWord, "gu");
+const textWords = (text: string) => Array.from(text.matchAll(wordPattern), hit => hit[1]!);
 const shortValue = guard("shortValue"), bareValue = guard("bareValue"), asksReason = guard("asksReason");
 const preliminary = (item: AskEvidence) => proposal.test(item.quote) && !decision.test(item.quote);
 const content = (item: AskEvidence) => item.quote.replace(speechMarker, "").trim().toLowerCase();
 
 function subjectTerms(keywords: string[]) {
   return keywords.filter(word => word.length >= 2 && !generic.test(word) && !change.test(word) && !proposal.test(word));
+}
+
+// A weekday can qualify an existing subject. Keep it in the actual
+// search and the evidence checks, but don't let it trigger a topic scan.
+const dayQualifier = /^(?:[上下本这]?(?:周|星期|礼拜)[一二三四五六日天末]?|[昨今明后前]天|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|today|yesterday|tomorrow)$/u;
+
+function namedHeading(text: string) {
+  const name = heading.exec(text)?.[1]?.trim();
+  return name && namedTopic.test(name) && !generic.test(name) ? name : undefined;
+}
+
+function selectedHeading(input: AskInput, queries: AskQuery[]) {
+  const first = queries[0], scope = input.scope;
+  if (!scope?.from || !scope.to || !scope.source || scope.marked_only || !first?.from || !first.to ||
+      !queries.every(q => q.source === first.source && q.from === first.from && q.to === first.to)) return;
+  const question = input.question.toLowerCase(), name = namedHeading(question);
+  if (!name || !topic.test(name)) return;
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: scope.time_zone });
+  if (day.format(Date.parse(first.from)) !== day.format(Date.parse(first.to))) return;
+  return name;
+}
+
+const deviceFault = /故障|报错|出错|失灵|异常|卡住|死机|坏了/;
+function shortDevice(term: string) {
+  if (!/^[\u3400-\u9fff]{4}[机柜灯器]$/u.test(term) || protectedCompound.test(term) ||
+      /[新旧版]|升级|降级|替换|维修|备用/.test(term.slice(2))) return;
+  return term.slice(0, 2) + term.slice(-1);
+}
+
+/** A model can also find a misleading abbreviation through a *strict*
+ * query for the heading or an action. Drop only an unambiguous collision
+ * at the start of the named passage. A separate mention stays eligible. */
+function scopedPassage(input: AskInput, queries: AskQuery[]) {
+  const name = selectedHeading(input, queries);
+  if (!name) return;
+  const detail = input.question.slice(heading.exec(input.question)![0].length).trimStart();
+  const device = deviceFault.test(detail) && shortDevice(detail.slice(0, 5));
+  const noun = device ? { term: detail.slice(0, 5), short: device } :
+    [detail.slice(0, 5), detail.slice(0, 4)].map(term => ({ term, short: abbreviatedDocument(name, term) }))
+      .find(item => item.short);
+  return (quote: string, approximate: boolean) => {
+    const text = quote.replace(speechMarker, "").trim().toLowerCase();
+    const title = namedHeading(text);
+    if (!title) return true;
+    const body = text.slice(heading.exec(text)![0].length).trimStart();
+    if (title !== name) return !approximate || namedHeading(body) !== name;
+    if (!noun?.short || !body.startsWith(noun.short) || body.includes(noun.term) ||
+        device && body.includes(noun.term.slice(2))) return true;
+    const short = noun.short;
+    return body.split(short).slice(1).some(rest => {
+      const longer = /^(?:机房|机票|机场|机器人|器材|证件[袋包夹套]|单价|表演|卡通|码头)/u.exec(short.slice(-1) + rest);
+      return !longer || detail.includes(longer[0]);
+    });
+  };
+}
+
+/** A third term prevents a lookup by short name. A failed topic/qualifier
+ * pair rules out an exact hit for its stricter expansion. Reuse only that
+ * slot, without dropping a word supplied by the user. */
+function retryShortName(input: AskInput, prior: AskQuery[], more: AskQuery[]) {
+  const name = selectedHeading(input, [...prior, ...more]);
+  if (!name) return;
+  const seen = new Set(prior.map(q => q.keywords));
+  for (const [i, query] of more.entries()) {
+    const [topic, term, hint, extra] = query.keywords.split(" ");
+    if (topic !== name || !term || !hint || extra || !input.question.slice(name.length).includes(term) ||
+        !pair.test(hint) || input.question.includes(hint) || protectedCompound.test(hint) || change.test(hint) ||
+        !seen.has(name + " " + hint)) continue;
+    const short = abbreviatedDocument(name, term);
+    let keywords = name + " " + term;
+    let matches: (body: string) => boolean;
+    if (short) {
+      matches = body => body.startsWith(term) || body.startsWith(short);
+    } else {
+      // A device may be referred to by its short name. Require a separate
+      // failed lookup of its function, and a fault on both sides.
+      const key = shortDevice(term);
+      if (!key || !deviceFault.test(input.question) || !seen.has(name + " " + term.slice(2))) continue;
+      keywords = name + " " + key;
+      matches = body => body.startsWith(key) && body.slice(key.length).search(deviceFault) === 0;
+    }
+    if (seen.has(keywords) || more.some(q => q.keywords === keywords)) continue;
+    const retry = { ...query, keywords };
+    more[i] = retry;
+    return { name, query: retry, matches, approximate: !!short };
+  }
+}
+
+/** Compare complete words on both sides. Scattered characters in unrelated
+ * compounds (接驳 vs 驳船) must not displace a newer quote. Even an exact
+ * word match here is only a ranking hint, never proof for an answer. */
+function topicPriority(input: AskInput, queries: AskQuery[], more: AskQuery[]) {
+  const name = selectedHeading(input, queries);
+  if (!name || !more.some(q => q.keywords === name)) return;
+  const words = subjectTerms(queries.flatMap(q => q.keywords.split(" ")))
+    .filter(word => !name.includes(word) && !dayQualifier.test(word) && !protectedCompound.test(word));
+  const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
+  const tokens = (s: string) => Array.from(segmenter.segment(s), part => part.segment)
+    .filter(word => /^[\u3400-\u9fff]+$/u.test(word));
+  const subjects = new Set(words.flatMap(tokens));
+  if (!subjects.size) return;
+  return { name, score(item: AskEvidence) {
+    const text = content(item), title = heading.exec(text);
+    if (title?.[1]?.trim() !== name || preliminary(item)) return 0;
+    const body = text.slice(title[0].length).replaceAll(name, " ");
+    return tokens(body).reduce((best, word) => subjects.has(word) ? Math.max(best, word.length) : best, 0);
+  } };
+}
+
+/** A compound may have independent wording in the follow-up, e.g. 图书寄存
+ * and 图书 保管. Only try the remaining word after both rounds returned
+ * nothing. Restrict it to an explicit topic and one selected day and source. */
+function scopedTermLookup(input: AskInput, queries: AskQuery[]) {
+  const name = selectedHeading(input, queries);
+  if (!name) return;
+  const first = queries[0]!, question = input.question.toLowerCase();
+  const words = queries.map(q => q.keywords.split(" "));
+  const terms = new Set(words.flat());
+  const segmenter = new Intl.Segmenter("zh", { granularity: "word" });
+  for (const [title, word, extra] of words) {
+    if (title !== name || !word || extra || !question.slice(name.length).includes(word) || protectedCompound.test(word)) continue;
+    const head = word.slice(0, 2), tail = word.slice(2);
+    let key: string;
+    if (compound.test(word) && terms.has(head) !== terms.has(tail) && segmenter.segment(word).containing(2)?.index === 2) {
+      key = terms.has(head) ? tail : head;
+    } else if (pair.test(head) && (tail === "室" || tail === "间") && terms.has(head + (tail === "室" ? "间" : "室"))) {
+      key = head;
+    } else continue;
+    if (name.includes(key) || generic.test(key) || dayQualifier.test(key)) continue;
+    const keywords = name + " " + key;
+    if (queries.some(q => q.keywords === keywords)) continue;
+    // A hit in the note title or a longer noun (寄存器, 管理处) is not the
+    // requested action. Require a leading clause, or a second independently
+    // suggested word next to it. The passage is still only a possible match.
+    const matches = (body: string) => {
+      if (!body.startsWith(key)) return false;
+      const rest = body.slice(key.length);
+      if (/^(?:[\s，,：:。]|[由在是要需已请先再可须将应仅只按]|会[在由]|交[给由]|不得|暂不|不再|暂停|改为)/u.test(rest)) return true;
+      if ((quantityQuestion.test(question) || question.includes("多少")) && rest.search(quantity) === 0) return true;
+      return words.some(group => group.some(term => term !== name && term !== word &&
+        compound.test(term) && !protectedCompound.test(term) && rest.startsWith(term.slice(2))));
+    };
+    return { query: { ...first, keywords }, name, matches };
+  }
+}
+
+/** Prefer the named topic to the whole day when a specific item is missing.
+ * With no exact evidence the user must have supplied the heading explicitly. */
+function scopedDayLookup(input: AskInput, scoped: AskQuery, queries: AskQuery[], evidence: EvidenceSet): AskQuery | null {
+  if (queries.length < 2 || !scoped.from || !scoped.to ||
+      !queries.every(q => q.from === scoped.from && q.to === scoped.to && q.source === scoped.source && q.keywords)) return scoped;
+  const question = input.question.replace(calendar, " ").toLowerCase();
+  if (whole.test(question) || /其他|其它|另[外有]|还有|\b(?:else|other|overview|recap)\b/u.test(question)) return scoped;
+  const day = new Intl.DateTimeFormat("en-CA", { timeZone: input.scope?.time_zone });
+  if (day.format(Date.parse(scoped.from)) !== day.format(Date.parse(scoped.to))) return scoped;
+  const groups = queries.map(q => q.keywords.toLowerCase().split(" "));
+  const exact = evidence.items.filter(item => !evidence.quoteOnly.has(item)).map(content);
+  for (const text of exact.length ? exact : [question]) {
+    const name = namedHeading(text);
+    if (!name || !question.includes(name) || !groups.every(words => words.length >= 2 && words.includes(name))) continue;
+    const request = question.replaceAll(name, " ");
+    const missing = groups.some(words => words.some(word => word.length >= 2 && request.includes(word) &&
+      !generic.test(word) && !dayQualifier.test(word) && !exact.some(quote => quote.includes(name) && quote.includes(word))));
+    if (!exact.length && !missing) continue;
+    return missing && queries.length < MAX_QUERIES ? { ...scoped, keywords: name } : null;
+  }
+  return scoped;
 }
 
 // A two-character term coined by the planner can be separated in the question
@@ -496,6 +720,13 @@ function states(quote: string, claim: string) {
 /** Check short values, not the surrounding paraphrase. Only this line's
  * citations count. A letter choice must be a whole word even next to Han. */
 function unsupportedValue(claim: string, quotes: string[], question: string) {
+  // A direction can be embedded in a long instruction. If the cited passage
+  // names several places, keep the original wording so their roles cannot swap.
+  const places = claim.match(direction);
+  if (places) {
+    const cited = new Set(quotes.flatMap(text => text.match(direction) ?? []));
+    if (cited.size !== 1 || places.some(place => !cited.has(place))) return true;
+  }
   const split = (s: string) => s.normalize("NFKC").toLowerCase().replace(/[「」『』“”"‘’']/gu, "")
     .split(valueClause).map(part => part.trim()).filter(Boolean);
   const words = (s: string) => s.replace(/[a-z]+/gu, " $& ").replace(/ +/gu, " ");
@@ -524,7 +755,7 @@ function unsupportedValue(claim: string, quotes: string[], question: string) {
 export function checkAskAnswer(
   raw: AnswerOutput["sentences"], evidence: AskEvidence[], queries: AskQuery[],
   input: Pick<AskInput, "question" | "language"> = { question: "", language: "zh" }, partial = false,
-  quoteOnlyThrough = 0,
+  quoteOnlyThrough = 0, quoteOnly?: ReadonlySet<AskEvidence>,
 ): Exclude<AskResult, { status: "error" }> {
   const known = new Map(evidence.map(item => [item.n, item]));
   const lines = (raw ?? []).flatMap(sentence => {
@@ -534,9 +765,12 @@ export function checkAskAnswer(
   });
   const p = PROMPTS[input.language];
   const question = input.question.replace(calendar, " ");
+  const lowerQuestion = question.toLowerCase();
+  const questionWords = textWords(lowerQuestion);
   const sentences: AnswerOutput["sentences"] = [];
   const quoted = new Set<number>();
-  const keywords = subjectTerms(queries.flatMap(query => query.keywords.toLowerCase().split(" ")));
+  const termGroups = queries.map(query => subjectTerms(query.keywords.toLowerCase().split(" ")));
+  const keywords = termGroups.flat();
   // Never repair invalid citations. On abstention, quote a sole draft only when
   // a subject in the question occurs outside the common topic heading.
   if (!raw?.length && evidence.length === 1 && preliminary(evidence[0])) {
@@ -547,9 +781,33 @@ export function checkAskAnswer(
       lines.push({ text: evidence[0].quote, cites: [evidence[0].n] });
     }
   }
+  // A topic-only lookup can return the right heading and a different item.
+  // Keep possible paraphrases inspectable without vouching for their relevance.
+  const names = [...new Set(queries.map(q => q.keywords.toLowerCase()).filter(word =>
+    namedTopic.test(word) && keywords.includes(word) && lowerQuestion.includes(word)))];
+  const requested = namedHeading(lowerQuestion) ?? (names.length === 1 ? names[0] : undefined);
+  function headerOnly(item: AskEvidence, claim: string) {
+    const quote = content(item), source = heading.exec(quote);
+    if (!source || states(quote, claim)) return false;
+    const title = requested ?? namedHeading(quote);
+    if (!title || !keywords.includes(title) || !lowerQuestion.includes(title) ||
+        !keywords.some(term => !title.includes(term) && lowerQuestion.includes(term))) return false;
+    const body = quote.slice(source[0].length).replaceAll(title, " ");
+    if (states(body, claim)) return false;
+    // A rewrite can name a synonym, but a context word from one rewrite cannot stand in for the whole item.
+    if (termGroups.some(group => {
+      const detail = group.filter(term => !title.includes(term));
+      return detail.length > 0 && detail.every(term => body.includes(term));
+    })) return false;
+    const words = new Set(textWords(body));
+    const details = textWords(claim.replace(decisions, " "));
+    return ![...questionWords, ...details].some(word => (word.length >= 4 || !/^[a-z]/.test(word)) &&
+      !title.includes(word) && !generic.test(word) && words.has(word));
+  }
   const onlyDrafts = lines.every(line => line.cites.every(n => preliminary(known.get(n)!)));
   for (const line of lines) {
     const refs = line.cites.map(n => known.get(n)!);
+    const uncertain = refs.filter(item => headerOnly(item, line.text.toLowerCase()));
     const wording = (input.question + " " + line.text).toLowerCase();
     const related = (item: AskEvidence) => refs.some(old => sameMatter(old, item, keywords, wording));
     const newer = evidence.filter(item => !line.cites.includes(item.n) && refs.some(old =>
@@ -578,7 +836,8 @@ export function checkAskAnswer(
       if (quoted.has(item.n)) return;
       quoted.add(item.n);
       const quote = item.quote ? p.quoted.replace("{quote}", () => item.quote) : p.uncertain;
-      const prefix = onlyDrafts && (!newer || preliminary(newer)) && quoted.size === 1 ? p.preliminary : "";
+      const prefix = uncertain.includes(item) ? p.relevance :
+        onlyDrafts && (!newer || preliminary(newer)) && quoted.size === 1 ? p.preliminary : "";
       sentences.push({ text: prefix + quote, cites: [item.n] });
     }
     if (warnCount || partial && extremes) {
@@ -610,15 +869,20 @@ export function checkAskAnswer(
     const claim = line.text.toLowerCase(), quotes = refs.map(content);
     const rewrittenOnly = question.trim().length > 0 &&
       keywords.some(word => claim.includes(word) && quotes.some(quote => quote.includes(word))) &&
-      !Array.from(question.toLowerCase().matchAll(/(?=([\u3400-\u9fff]{2}|\b[a-z]{2,}\b))/g), match => match[1])
-        .some(word => claim.includes(word) && quotes.some(quote => quote.includes(word)));
+      !questionWords.some(word => claim.includes(word) && quotes.some(quote => quote.includes(word)));
+    // Repeating the question or a project name does not ground a longer claim.
+    // A short paraphrase may share very little wording, so only check longer additions.
+    const details = new Set(textWords(claim).filter(word => (word.length >= 4 || !/^[a-z]/.test(word)) &&
+      !lowerQuestion.includes(word)));
+    const unrelated = details.size >= 3 && quotes.some(Boolean) &&
+      ![...details].some(word => quotes.some(quote => quote.includes(word)));
     // A bare compound copied from the search box may only match in part (录音 vs 录音带).
     const partialTopic = topic.test(question) && claim.includes(question) && !quotes.some(quote => quote.includes(question));
-    const risky = partialTopic || rewrittenOnly || sensitive.test(input.question) ||
+    const risky = partialTopic || rewrittenOnly || unrelated || sensitive.test(input.question) ||
       [line.text, ...refs.map(item => item.quote.replace(speechMarker, ""))]
         .some(value => sensitive.test(value) || negative.test(value) || change.test(value) || proposal.test(value)) ||
       !direct && unsupportedValue(claim, quotes, question);
-    if (!newer && !onlyDrafts && !refs.some(ref => ref.n <= quoteOnlyThrough) && (!risky || direct)) {
+    if (!newer && !onlyDrafts && !uncertain.length && !refs.some(ref => ref.n <= quoteOnlyThrough || quoteOnly?.has(ref)) && (!risky || direct)) {
       sentences.push(line);
       continue;
     }
@@ -717,7 +981,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
     const plan = await call<Plan>(p.planSystem.join("\n"), planPrompt(input, now()), PLAN_SCHEMA, PLAN_TIMEOUT_MS);
     if (!plan.ok) return { status: "error", error: plan.error, queries };
     queries.push(...normalizeQueries(plan.data.queries, input.scope));
-    const evidence = new EvidenceSet(hub, input.scope);
+    const evidence = new EvidenceSet(hub, input.scope, scopedPassage(input, queries));
     const range = plan.data.date_range && validDay(plan.data.date_range.from) && validDay(plan.data.date_range.to)
       ? { from: plan.data.date_range.from, to: plan.data.date_range.to } : null;
     if (range && range.from > range.to) [range.from, range.to] = [range.to, range.from];
@@ -727,15 +991,25 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
       // A segment can span several sources or days. Read records in the intersection, never a mixed title.
       const scoped = applyAskScope({ keywords: "", ...range, source: null }, input.scope);
       if (scoped && !queries.some(old => JSON.stringify(old) === JSON.stringify(scoped))) {
-        queries.push(scoped);
-        evidence.search(scoped);
+        const supplement = scopedDayLookup(input, scoped, queries, evidence);
+        if (supplement) {
+          queries.push(supplement);
+          evidence.supplementDay(supplement);
+        }
       }
     }
 
     evidence.finishRound();
     let recovered = false, quoteOnlyThrough = 0;
-    function recoverIfEmpty(usedSlots: number) {
-      if (recovered || usedSlots >= MAX_QUERIES || range || evidence.items.length || evidence.partial) return;
+    function recoverIfEmpty(usedSlots: number, last = false) {
+      if (usedSlots >= MAX_QUERIES || range || evidence.items.length || evidence.partial) return;
+      const scoped = last && scopedTermLookup(input, queries);
+      if (scoped) {
+        queries.push(scoped.query);
+        evidence.supplementDay(scoped.query, scoped.name, scoped.matches);
+        return;
+      }
+      if (recovered) return;
       const retry = shorterLookup(input.question, queries);
       if (!retry) return;
       recovered = true;
@@ -757,6 +1031,7 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
       const more = answer.data.status === "need_more"
         ? normalizeQueries(answer.data.queries ?? [], input.scope).filter(query => !queries.some(old => JSON.stringify(old) === JSON.stringify(query)))
         : [];
+      const shortened = !range && !current.length && !evidence.partial ? retryShortName(input, queries, more) : undefined;
       const requested = more.length;
       const retry = more.length < MAX_QUERIES
         ? decisionLookup(input, queries, evidence.items, (answer.data.sentences ?? []).flatMap(line => line.cites)) : undefined;
@@ -765,13 +1040,15 @@ export async function ask(hub: HubDB, body: unknown, deps: AskDeps): Promise<Ask
       if (!more.length) break;
       final = true;
       queries.push(...more);
-      evidence.finishRound(more, strict);
+      const priority = !range && !current.length && !evidence.partial ? topicPriority(input, queries, more) : undefined;
+      evidence.finishRound(more, strict, priority, shortened);
       // A local check that finds nothing new need not send the same prompt twice.
       if (!requested && evidence.items.every(item => current.includes(item))) break;
-      recoverIfEmpty(more.length);
+      recoverIfEmpty(more.length, true);
     }
 
-    const checked = checkAskAnswer(answer.data.sentences, evidence.items, queries, input, evidence.partial, quoteOnlyThrough);
+    const checked = checkAskAnswer(answer.data.sentences, evidence.items, queries, input, evidence.partial,
+      quoteOnlyThrough, evidence.quoteOnly);
     if (checked.status !== "answered") return checked;
     for (const id of used) {
       try { appliedCall(hub, id); } catch { /* 记录在等待期间变了：回答照样给，运行记录里不标“已采用”。 */ }

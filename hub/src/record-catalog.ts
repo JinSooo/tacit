@@ -122,14 +122,28 @@ export const publicRecord = `EXISTS (
     AND ${publicVersion("r", newestCorrection("root.id"))}
 )`;
 
-/** For a LEFT JOIN on the IDs in one thread. Verify existence from the ID index,
- * then prove this is an ordinary public original with no child before skipping
- * lineage traversal. Every exception still uses the complete visibility rule. */
+// IN can return NULL on a miss because many rows have no parent. Only a
+// positive match proves that this version has a child.
+const hasChild = "r.id IN (SELECT c.corrects FROM records c INDEXED BY records_corrects)";
+// SQLite stores rowid alongside the indexed parent ID. Test both together,
+// so we don't read a body page or enumerate every correction in the library.
+const noParent = `EXISTS (SELECT 1 FROM records p INDEXED BY records_corrects
+                         WHERE p.corrects IS NULL AND p.rowid=r.rowid)`;
+
+/** Used on one thread's inputs, including IDs missing after a deletion.
+ * Ordinary originals without a child are public. An exception with no
+ * parent and no child is either private or an orphaned correction, both
+ * hidden. Every possible lineage still goes through the full rule. */
 export const publicThreadInput = `CASE WHEN r.id IS NULL THEN 0
-  WHEN NOT EXISTS (SELECT 1 FROM records c INDEXED BY records_corrects WHERE c.corrects=r.id)
-   AND NOT EXISTS (SELECT 1 FROM records x INDEXED BY records_visibility_exceptions
-                   WHERE x.id=r.id AND ${visibilityException("x.")}) THEN 1
-  ELSE ${publicRecord} END`;
+  -- Check the sparse index once per statement. If empty, every existing
+  -- input is an ordinary public original, even if its body isn't cached.
+  WHEN NOT EXISTS (SELECT 1 FROM records x INDEXED BY records_visibility_exceptions
+                   WHERE ${visibilityException("x.")}) THEN 1
+  WHEN ${hasChild}
+    OR EXISTS (SELECT 1 FROM records x INDEXED BY records_visibility_exceptions
+               WHERE x.id=r.id AND ${visibilityException("x.")}) THEN
+    CASE WHEN ${hasChild} OR NOT ${noParent} THEN ${publicRecord} ELSE 0 END
+  ELSE 1 END`;
 
 export interface VersionReference {
   record_id: string;

@@ -155,9 +155,14 @@ struct DocsScreenshotFixture {
             Issue.record(Comment(rawValue: failure))
           }
         }
-        print("Finished screenshot session (\(language), \(hub.setup ? "setup" : "ready")).")
       }
     }
+    // SwiftPM can report exit 0 even if the AppKit loop never returned to the
+    // test runner. A staged image alone is not proof the session completed.
+    guard scenes.allSatisfy({ fm.fileExists(atPath: shotDirectory.appendingPathComponent($0.file).path) }) else { return }
+    let batch = language + (hub.setup ? "-setup" : "-ready")
+    try "done".write(to: work.appendingPathComponent(batch + ".complete"), atomically: true, encoding: .utf8)
+    print("Finished screenshot session (\(batch)).")
   }
 
   @MainActor
@@ -168,6 +173,9 @@ struct DocsScreenshotFixture {
     defer { preferences.removePersistentDomain(forName: domain) }
     let controls = DocsCaptureControls(needsSetup: hub.setup)
     let store = ViewerStore(api: api, device: hub.device, controls: controls, preferences: preferences)
+    // The two reading views show the same returning reader. Keep the setup
+    // example fresh and all hint state in this scene's disposable defaults.
+    if scene.page == .timeline || scene.page == .expanded { store.editHints.recordCompletion(.timeline) }
     store.refreshCapture()
     await store.refreshShared()
     // A first-run capture shows the idle checklist. Respect the viewer's existing
@@ -176,11 +184,10 @@ struct DocsScreenshotFixture {
     let review = store.reading.state { ReviewDayReading(day: day) }
 
     let app = NSApplication.shared
-    let previousWindows = Set(app.windows.map(ObjectIdentifier.init))
     app.appearance = NSAppearance(named: scene.theme == .dark ? .darkAqua : .aqua)
     let viewer = ViewerWindow(store: store)
     viewer.show(.timelineDay(day))
-    let window = try #require(app.windows.first { !previousWindows.contains(ObjectIdentifier($0)) && $0.isVisible })
+    let window = try #require(app.windows.first { $0.delegate === viewer && $0.isVisible })
     defer {
       window.close()
       withExtendedLifetime(viewer) {}
@@ -323,11 +330,14 @@ struct DocsScreenshotFixture {
       text.recognitionLanguages = language == "zh" ? ["zh-Hans", "en-US"] : ["en-US"]
       let handler = VNImageRequestHandler(cgImage: image)
       try handler.perform([text])
-      let lines = (text.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+      // Keep the same indices for a second read of a candidate's pixels.
+      let observations = text.results ?? []
+      let lines = observations.map { $0.topCandidates(1).first?.string ?? "" }
       guard labels.allSatisfy({ label in
-        matchesRenderedLabel(label, lines: lines, language: language) {
-          hasVisibleLabel(label, in: window, bounds: window.frame) ||
-            confirmsLine(label, text: text, handler: handler)
+        matchesRenderedLabel(label, lines: lines, language: language, reread: { index in
+          self.readTitle(in: observations[index].boundingBox, image: image, languages: text.recognitionLanguages, handler: handler)
+        }) {
+          hasVisibleLabel(label, in: window, bounds: window.frame)
         }
       }) else { return false }
     }
@@ -335,28 +345,21 @@ struct DocsScreenshotFixture {
     return true
   }
 
-  // A cold SwiftUI window may not publish accessibility children until a client connects.
-  // Read the actual candidate line again at a tighter scale. Only spacing may differ.
-  private func confirmsLine(_ label: String, text: VNRecognizeTextRequest, handler: VNImageRequestHandler) -> Bool {
-    let title = label.filter { !$0.isWhitespace }
-    let candidate = title.replacingOccurrences(of: "的", with: "")
-    for line in text.results ?? [] {
-      guard let value = line.topCandidates(1).first?.string.filter({ !$0.isWhitespace }),
-            value.contains(title) || value.contains(candidate) else { continue }
+  // Vision sometimes joins the checklist's help line to its title. Read the
+  // original pixels in isolation, leaving room for the last character.
+  private func readTitle(in box: CGRect, image: CGImage, languages: [String], handler: VNImageRequestHandler) -> [String] {
+    // Vision uses normalized coordinates. Size the horizontal margin in
+    // glyph heights so a different window width does not change the crop.
+    let margin = 1.5 * box.height * CGFloat(image.height) / CGFloat(image.width)
+    return [0.25, 0.5].flatMap { (scale: CGFloat) -> [String] in
       let close = VNRecognizeTextRequest()
       close.recognitionLevel = .accurate
-      close.recognitionLanguages = text.recognitionLanguages
-      // Let Vision read the title in isolation. A fixed 2.5% vertical margin
-      // also included its help line and dropped 的 from the light checklist.
-      let padding = min(0.025, line.boundingBox.height * 0.47)
-      close.regionOfInterest = line.boundingBox.insetBy(dx: -0.025, dy: -padding)
+      close.recognitionLanguages = languages
+      close.regionOfInterest = box.insetBy(dx: -margin, dy: -box.height * scale)
         .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
-      guard (try? handler.perform([close])) != nil else { continue }
-      if (close.results ?? []).contains(where: { result in
-        result.topCandidates(1).first?.string.filter { !$0.isWhitespace }.contains(title) == true
-      }) { return true }
+      guard (try? handler.perform([close])) != nil else { return [] }
+      return (close.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
-    return false
   }
 
   @MainActor
@@ -389,12 +392,13 @@ struct DocsScreenshotFixture {
 // SettingsLinkRow announces the value after a comma. SwiftUI combines the setup
 // title with the next line of help. Match only the complete first component.
 private func hasAccessibleTitle(_ title: String, in label: String) -> Bool {
-  label == title || ["，", ", ", "\n"].contains { label.hasPrefix(title + $0) }
+  label == title || ["，", "、", ", ", "\n"].contains { label.hasPrefix(title + $0) }
 }
 
 @Test func combinedScreenshotLabelMustBeginWithTheExactTitle() {
   #expect(hasAccessibleTitle("整理用的模型", in: "整理用的模型，Claude Code 账号"))
   #expect(hasAccessibleTitle("让 AI 整理你的记录", in: "让 AI 整理你的记录, 第一次整理会在 15 分钟内完成。"))
+  #expect(hasAccessibleTitle("让 AI 整理你的记录", in: "让 AI 整理你的记录、等待首次整理。"))
   #expect(hasAccessibleTitle("让 AI 整理你的记录", in: "让 AI 整理你的记录\n第一次整理会在 15 分钟内完成。"))
   #expect(!hasAccessibleTitle("整理用的模型", in: "整理用的模型设置"))
   #expect(!hasAccessibleTitle("整理用的模型", in: "没有配置整理用的模型"))
@@ -402,7 +406,8 @@ private func hasAccessibleTitle(_ title: String, in label: String) -> Bool {
 
 // When Vision omits 的 or spaces around AI require both a matching line of pixels
 // and an independent reading of the complete title (accessibility or local OCR).
-private func matchesRenderedLabel(_ label: String, lines: [String], language: String, exactLabelVisible: () -> Bool) -> Bool {
+private func matchesRenderedLabel(_ label: String, lines: [String], language: String,
+                                  reread: (Int) -> [String] = { _ in [] }, exactLabelVisible: () -> Bool) -> Bool {
   if lines.contains(where: { $0.localizedCaseInsensitiveContains(label) }) { return true }
   // Vision reads the capital I in this English section heading as a lowercase L.
   // Limit that ambiguity to the full line. Task title, count and connection are checked separately.
@@ -410,11 +415,33 @@ private func matchesRenderedLabel(_ label: String, lines: [String], language: St
   guard language == "zh" else { return false }
   let compact = label.filter { !$0.isWhitespace }
   let withoutParticle = compact.replacingOccurrences(of: "的", with: "")
-  guard withoutParticle.count >= 4, lines.contains(where: { line in
+  guard withoutParticle.count >= 4 else { return false }
+  for (index, line) in lines.enumerated() {
     let text = line.filter { !$0.isWhitespace }
-    return text.contains(compact) || text.contains(withoutParticle)
-  }) else { return false }
-  return exactLabelVisible()
+    let candidate = text.contains(compact) || text.contains(withoutParticle)
+    if candidate && exactLabelVisible() { return true }
+    // A partial match only locates a crop. A clipped heading or a misread
+    // glyph still needs a complete, independent reading of the pixels.
+    guard candidate || text.contains(compact.prefix(3)) || text.contains(compact.suffix(3)) else { continue }
+    if reread(index).contains(where: { $0.filter { !$0.isWhitespace }.contains(compact) }) { return true }
+  }
+  return false
+}
+
+@Test func truncatedChecklistTitleRequiresTheFullLineInTheScreenshot() {
+  func visible(_ region: [String]) -> Bool {
+    matchesRenderedLabel("准备清单", lines: ["今天", "◎准备清"], language: "zh",
+                         reread: { $0 == 1 ? region : [] }) { true }
+  }
+  #expect(visible(["◎准备清单"]))
+  #expect(!visible(["◎准备清"]))
+  #expect(!visible(["准备", "清单"]))
+  #expect(!visible([]))
+  #expect(!matchesRenderedLabel("让 AI 整理你的记录", lines: ["让AI整理你旳记录"], language: "zh") { true })
+  #expect(matchesRenderedLabel("让 AI 整理你的记录", lines: ["让AI整理你旳记录"], language: "zh",
+                               reread: { _ in ["让 AI 整理你的记录"] }) { false })
+  #expect(matchesRenderedLabel("让 AI 整理你的记录", lines: ["让AI整理你记录"], language: "zh",
+                               reread: { _ in ["让AI整理你的记录"] }) { false })
 }
 
 @Test func screenshotNeedsBothTheVisibleWordsAndTheExactChineseLabel() {

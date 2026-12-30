@@ -219,6 +219,13 @@ public final class AudioStore {
   }
   private var inventory: [String: InventoryDay] = [:]
 
+  private func inventoryDay(_ day: URL, previous: InventoryDay?) throws -> InventoryDay? {
+    guard let stamp = try inventoryDirectoryStamp(day) else { return nil }
+    if let previous, previous.stamp == stamp { return previous }
+    let children = try fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)
+    return InventoryDay(stamp: stamp, entries: children.map(InventoryDay.Entry.init))
+  }
+
   public func conversations(readOnly: Bool = false) throws -> [AudioMetadata] {
     try conversations(readOnly: readOnly, onBlocked: { _ in })
   }
@@ -230,14 +237,8 @@ public final class AudioStore {
     var result: [AudioMetadata] = [], seen: Set<String> = []
     try rejectLink(root)
     for day in try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
-      guard let stamp = try inventoryDirectoryStamp(day) else { continue }
       let name = day.lastPathComponent
-      var listing: InventoryDay
-      if let old = previous[name], old.stamp == stamp { listing = old }
-      else {
-        let children = try fm.contentsOfDirectory(at: day, includingPropertiesForKeys: nil)
-        listing = InventoryDay(stamp: stamp, entries: children.map(InventoryDay.Entry.init))
-      }
+      guard var listing = try inventoryDay(day, previous: previous[name]) else { continue }
       for i in listing.entries.indices {
         let entry = listing.entries[i]
         guard let stamp = try inventoryDirectoryStamp(entry.directory) else { continue }
@@ -257,7 +258,7 @@ public final class AudioStore {
         // The first encrypted segment can reach disk before meta.json. Keep
         // its directory intact and withhold deletion receipts until a later
         // scan can authenticate the metadata. Other conversations can resume.
-        guard let meta = try cachedMetadata(at: entry.directory, key: entry.path, readOnly: readOnly, file: entry.file) else {
+        guard let snapshot = try cachedMetadata(at: entry.directory, key: entry.path, readOnly: readOnly, file: entry.file) else {
           // A crash between mkdir and the first write can leave only an
           // empty directory. A failed listing is not proof that it is empty.
           if (try? fm.contentsOfDirectory(atPath: entry.directory.path).isEmpty) != true {
@@ -265,7 +266,7 @@ public final class AudioStore {
           }
           continue
         }
-        result.append(meta)
+        result.append(snapshot.meta)
         seen.insert(entry.path)
       }
       days[name] = listing
@@ -292,15 +293,27 @@ public final class AudioStore {
   }
   /// 一天里每段录音有没有单段删除的文件。文件夹里新增、替换或删除文件都会改它的修改时间，没变就沿用上次的结果。
   struct CutScan {
-    struct Recording { let directory: URL; var stamp: FileStamp?; var published = false, unpublished = false }
+    struct Recording {
+      let directory: URL
+      let name: String
+      var stamp: FileStamp?
+      var published = false, unpublished = false
+    }
     let stamp: FileStamp
     var recordings: [Recording]
   }
   var cutScans: [String: CutScan] = [:]
   let cutScanLock = NSLock()
-  private var metaCache: [String: (stamp: FileStamp, meta: AudioMetadata)] = [:]
+  struct MetadataSnapshot {
+    fileprivate let stamp: FileStamp
+    let meta: AudioMetadata
+    fileprivate var recoveryVersion: String?
+  }
+  private var metaCache: [String: MetadataSnapshot] = [:]
   private let cacheLock = NSLock()
   private var recoveryListingCache: [URL: (stamp: FileStamp, fingerprint: String, decoded: Bool)] = [:]
+  // Only the last selection and its expiry window, protected by recoveryListingLock.
+  private var recoveryDays: [String: InventoryDay] = [:]
   private let recoveryListingLock = NSLock()
 
   func stamp(_ url: URL, type: mode_t = S_IFREG) throws -> FileStamp {
@@ -356,7 +369,7 @@ public final class AudioStore {
       }
     }
   }
-  func recoveryMetadata(from: Date, to: Date, expiring: DateInterval?) throws -> [AudioMetadata] {
+  func recoveryMetadata(from: Date, to: Date, expiring: DateInterval?) throws -> [MetadataSnapshot] {
     // The directory date is the clock at capture. Include neighboring dates after a time-zone change.
     func directories(_ from: Date, _ to: Date) -> ClosedRange<String> {
       let utc = TimeZone(secondsFromGMT: 0)!
@@ -368,32 +381,56 @@ public final class AudioStore {
     // The deadline follows the end, the directory follows the start. Allow for an
     // overnight recording without walking the intervening weeks of a long retention.
     let due = expiring.map { directories($0.start.addingTimeInterval(-86400), $0.end) }
-    return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-      .filter { (selected.contains($0.lastPathComponent) || due?.contains($0.lastPathComponent) == true)
-        && (try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])).map {
-          $0.isDirectory == true && $0.isSymbolicLink != true
-        } == true }
-      .flatMap { day in
-        (try? fm.contentsOfDirectory(at: day, includingPropertiesForKeys: [.isDirectoryKey]))?
-          .compactMap { dir in
-            guard (try? dir.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
-            return try? cachedMetadata(at: dir, key: dir.standardizedFileURL.path, readOnly: true)
-          } ?? []
+    try rejectLink(root)
+    var result: [MetadataSnapshot] = []
+    var days: [String: InventoryDay] = [:]
+    for name in try fm.contentsOfDirectory(atPath: root.path) {
+      guard selected.contains(name) || due?.contains(name) == true else { continue }
+      let day = root.appendingPathComponent(name, isDirectory: true)
+      guard let listing = try? inventoryDay(day, previous: recoveryDays[name]) else { continue }
+      days[name] = listing
+      // A day stamp covers membership only. A writer can replace a recording
+      // or its metadata without changing the day directory.
+      for entry in listing.entries {
+        guard (try? inventoryDirectoryStamp(entry.directory)) != nil else { continue }
+        if let snapshot = try? cachedMetadata(at: entry.directory, key: entry.path, readOnly: true, file: entry.file) {
+          result.append(snapshot)
+        }
       }
+    }
+    recoveryDays = days
+    return result
   }
 
-  private func cachedMetadata(at dir: URL, key: String, readOnly: Bool, file: URL? = nil) throws -> AudioMetadata? {
+  // The snapshot was validated when decoded. Still check both directories
+  // for symlink changes on every listing, including a metadata cache hit.
+  func directory(for snapshot: MetadataSnapshot) throws -> URL {
+    try directory(forValidated: snapshot.meta)
+  }
+
+  func recoveryVersion(of snapshot: MetadataSnapshot, in directory: URL) throws -> String {
+    if let version = snapshot.recoveryVersion { return version }
+    let version = Self.fingerprint(try snapshot.meta.encoded())
+    let path = directory.standardizedFileURL.path
+    cacheLock.withLock {
+      // A concurrent inventory may already have read a replacement.
+      if metaCache[path]?.stamp == snapshot.stamp { metaCache[path]?.recoveryVersion = version }
+    }
+    return version
+  }
+
+  private func cachedMetadata(at dir: URL, key: String, readOnly: Bool, file: URL? = nil) throws -> MetadataSnapshot? {
     let file = file ?? dir.appendingPathComponent("meta.json", isDirectory: false)
     let before: FileStamp
     do { before = try stamp(file) }
     catch let error as POSIXError where error.code == .ENOENT { return nil }
     // 可写的那一遍还要迁移旧明文，总是重读；读完留给同一进程后面的只读盘点。
     cacheLock.lock(); let hit = readOnly ? metaCache[key] : nil; cacheLock.unlock()
-    if let hit, hit.stamp == before { return hit.meta }
-    let meta = try readMetadata(at: dir, readOnly: readOnly)
+    if let hit, hit.stamp == before { return hit }
+    let snapshot = MetadataSnapshot(stamp: before, meta: try readMetadata(at: dir, readOnly: readOnly))
     // 读的同时被替换时不缓存，下次重读。
-    if (try? stamp(file)) == before { cacheLock.lock(); metaCache[key] = (before, meta); cacheLock.unlock() }
-    return meta
+    if (try? stamp(file)) == before { cacheLock.withLock { metaCache[key] = snapshot } }
+    return snapshot
   }
   public func writeSegment(_ aac: Data, file: String, meta: AudioMetadata) throws {
     try validateFile(file)

@@ -63,6 +63,22 @@ struct TimelineReadingWidth: ViewModifier {
   }
 }
 
+/// Observe the header threshold in the title itself. Crossing it must not
+/// rebuild the day's groups, records and toolbars on the scrolling frame.
+private struct ScrolledDayTitle<Title: View>: View {
+  let position: ReadingPosition
+  @ViewBuilder let title: () -> Title
+
+  var body: some View {
+    if position.isPastTitle {
+      title()
+    } else {
+      // An invisible full-size date would still displace the day controls.
+      Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
+    }
+  }
+}
+
 struct ReviewDayContent: View {
   @Environment(\.readingScale) private var readingScale
   @Environment(\.viewerAccent) private var accent
@@ -239,12 +255,7 @@ struct ReviewDayContent: View {
     .onGeometryChange(for: Bool.self) { $0.size.width >= 980 } action: { wideToolbar = $0 }
     .toolbar {
       PrincipalSlot {
-        if position.isPastTitle {
-          toolbarDate
-        } else {
-          // An invisible full-size date would still displace the day controls.
-          Color.clear.frame(width: 1, height: 1).accessibilityHidden(true)
-        }
+        ScrolledDayTitle(position: position) { toolbarDate }
       }
       // 后台还没装好时没有可翻的天，也没有可筛的内容。
       if localSetup == nil {
@@ -508,7 +519,7 @@ struct ReviewDayContent: View {
         if slot == .pending { TimelinePendingLine().transition(.notice) }
         if showsLocalRecovery(device: activeDevice) {
           if showsExpiry, let target = reading.recovery.notice(today: today, now: Date(), viewed: reading.viewedFailures,
-                                                              meetings: store.capture.meetings) {
+                                                              meetings: store.displayedMeetings) {
             RecordingRecoveryNotice(report: { dayIssue(.recordingRecovery, on: target.day) }, failed: target.ids.count, target: target) {
               openRecovery(target, device: activeDevice)
             }.transition(.notice)
@@ -529,7 +540,7 @@ struct ReviewDayContent: View {
     let tools = store.isRemoteBackend ? nil : reading.setupTools
     return SetupChecklist.slot(
       backend: localSetup, backendChecked: store.backendChecked || store.isRemoteBackend,
-      missingPermissions: !TimelineSetup.missingPermissions(in: store.capture.sources).required.isEmpty,
+      missingPermissions: !store.displayedPermissions.required.isEmpty,
       health: health,
       modelMissing: SetupChecklist.modelMissing(health: health, remote: store.isRemoteBackend,
                                                 minuteModel: reading.setup?.minuteModel, tools: tools),
@@ -561,7 +572,7 @@ struct ReviewDayContent: View {
       // 简约档只应用当天有的设备，保留从其他日期记住的选择。
       let selection = Binding(get: { density == .compact ? selectedDevice(in: devices) : filter.device }, set: { filter.device = $0 })
       TimelineFilterMenu(icon: "devices", title: L10n.device, all: L10n.allDevices, options: devices,
-                         labelWidth: wideToolbar ? 240 : (position.isPastTitle && compactToolbarDate ? 100 : 144),
+                         labelWidth: wideToolbar ? 240 : (compactToolbarDate && position.isPastTitle ? 100 : 144),
                          selection: selection, name: { names[$0] ?? store.deviceName($0) }) { filter.clearToolbarFilter(.device) }
     }
   }
@@ -1032,24 +1043,34 @@ struct ReviewHeadline: View {
 
   var body: some View {
     let scaledSize = TextSize.scaled(size, readingScale)
-    BalancedLead {
-      Text(text).font(.serif(scaledSize)).lineSpacing(TextSize.serifLineSpacing(scaledSize))
+    let spacing = TextSize.serifLineSpacing(scaledSize)
+    BalancedLead(spacing: spacing) {
+      Text(text).font(.serif(scaledSize)).lineSpacing(spacing)
     }
   }
 }
 
-/// Short introductions often wrap just the final words onto a second line.
-/// Measure the same selectable Text in both widths. Never insert line breaks or add an extra line.
+/// Balance short leads using the original selectable Text. A long word can
+/// force an extra wrap, so only accept a width that preserves the line count.
 private struct BalancedLead: Layout {
+  let spacing: CGFloat
+
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     guard let text = subviews.first else { return .zero }
     let size = text.sizeThatFits(proposal)
     guard let width = proposal.width, width.isFinite, width > 0 else { return size }
     let ideal = text.sizeThatFits(.unspecified)
-    guard ideal.width > width, ideal.width < 1.65 * width else { return size }
-    let candidate = min(width, ceil(ideal.width * 0.56))
-    let balanced = text.sizeThatFits(.init(width: candidate, height: nil))
-    return balanced.height <= size.height ? CGSize(width: candidate, height: balanced.height) : size
+    guard ideal.width > width, ideal.height > 0 else { return size }
+    // Use the measured height. Two lines of unbroken width can take three
+    // lines at word boundaries, leaving the last word by itself.
+    let lines = ((size.height + spacing) / (ideal.height + spacing)).rounded()
+    guard (2...4).contains(lines), ideal.width < (lines - 0.35) * width else { return size }
+    let target = ceil(ideal.width / lines * 1.12)
+    for candidate in [target, ceil((target + width) / 2)] where candidate < width {
+      let fit = text.sizeThatFits(.init(width: candidate, height: nil))
+      if fit.height <= size.height { return CGSize(width: candidate, height: fit.height) }
+    }
+    return size
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

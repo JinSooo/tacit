@@ -63,6 +63,52 @@ private func format(_ rate: Double, _ channels: UInt32, planar: Bool = false, in
   }
 }
 
+@Test func systemTapRejectsTruncatedFramesAndNonFiniteMixes() throws {
+  func stereo(_ values: [Float], trim: UInt32 = 0) throws -> [Float] {
+    var input = values
+    return try input.withUnsafeMutableBytes { bytes in
+      let buffer = AudioBuffer(mNumberChannels: 2, mDataByteSize: UInt32(bytes.count) - trim, mData: bytes.baseAddress)
+      var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
+      return try withUnsafeMutablePointer(to: &list) {
+        try PCMInputFormat.downmixTap(UnsafeMutableAudioBufferListPointer($0), channels: 2).samples
+      }
+    }
+  }
+  #expect(try stereo([1, 0, -1, 0]) == [0.5, -0.5])
+  #expect(throws: PCMInputError.self) { try stereo([1, 0, 1]) }
+  #expect(throws: PCMInputError.self) { try stereo([0, 0, 0, 0], trim: 1) }
+  #expect(throws: PCMInputError.self) { try stereo([1, 0, 0, .nan]) }
+  #expect(throws: PCMInputError.self) { try stereo([.infinity, 0]) }
+  let hot = [Float](repeating: .greatestFiniteMagnitude, count: 2)
+  #expect(throws: PCMInputError.self) { try stereo(hot) }
+  let mic = try PCMInputFormat(format(48000, 2))
+  _ = hot.withUnsafeBytes { bytes in
+    #expect(throws: PCMInputError.self) { try PCMInputFormat.downmix(formats: [mic], buffers: [.init(channels: 2, bytes: bytes)]) }
+  }
+}
+
+@Test func systemTapChecksAllPlanesAndKeepsDigitalSilenceDistinctFromAnAbsentStream() throws {
+  let list = AudioBufferList.allocate(maximumBuffers: 3)
+  defer { free(list.unsafeMutablePointer) }
+  list.unsafeMutablePointer.pointee.mNumberBuffers = 3
+  // A disabled Core Audio stream can report a nonzero size with no data.
+  list[0] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 16, mData: nil)
+  var values: [Float] = [0, -0.0, 0, 0]
+  try values.withUnsafeMutableBufferPointer { input in
+    list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 8, mData: input.baseAddress)
+    list[2] = AudioBuffer(mNumberChannels: 1, mDataByteSize: 8, mData: input.baseAddress?.advanced(by: 2))
+    let silent = try PCMInputFormat.downmixTap(list, channels: 2)
+    #expect(silent.samples.isEmpty && silent.frames == 2)
+    input[3] = -0.5
+    #expect(try PCMInputFormat.downmixTap(list, channels: 2).samples == [0, -0.25])
+    #expect(throws: PCMInputError.self) { try PCMInputFormat.downmixTap(list, channels: 1) }
+    list[2].mDataByteSize = 4
+    #expect(throws: PCMInputError.self) { try PCMInputFormat.downmixTap(list, channels: 2) }
+    list.unsafeMutablePointer.pointee.mNumberBuffers = 1
+    #expect(try PCMInputFormat.downmixTap(list, channels: 2).frames == 0)
+  }
+}
+
 @Test func multipleInputStreamsRequireMatchingRatesAndFrames() throws {
   let a = try PCMInputFormat(format(16000, 1)), b = try PCMInputFormat(format(48000, 1))
   let values: [Float] = [0.5, -0.5]

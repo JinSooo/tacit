@@ -1,3 +1,5 @@
+import Foundation
+
 public enum AgentTools {
   public struct Tool: Sendable {
     public let id: String
@@ -7,6 +9,16 @@ public enum AgentTools {
     public let symbol: String
     let alias: String?
     let substitute: String?
+
+    public var recordingScope: String {
+      guard let guide = AgentTools.sessionGuides[id] else { return "" }
+      return L10n.text(zh: guide.zh, en: guide.en)
+    }
+
+    public func matchesSource(_ query: String) -> Bool {
+      let names = [label, id, AgentTools.sessionGuides[id]?.keywords ?? ""].joined(separator: " ")
+      return query.split(whereSeparator: \.isWhitespace).allSatisfy { names.localizedCaseInsensitiveContains(String($0)) }
+    }
   }
 
   public static let sessionSources = entries.compactMap(\.source)

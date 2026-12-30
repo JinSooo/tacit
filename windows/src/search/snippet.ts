@@ -1,4 +1,4 @@
-import { splitSession } from "../../../packages/record/session-dialogue";
+import { sessionReadback } from "../record/sessionReadback";
 import { searchHitRange } from "../../../packages/record/search-snippet";
 import { graphemes, searchSnippet } from "./highlight";
 import type { RecordSummary } from "../backendTypes";
@@ -11,7 +11,7 @@ export type SearchHit = RecordSummary & {
 };
 export type SearchRecord = RecordSummary & { snippet?: ReturnType<typeof searchSnippet>; passage?: SearchHit["participant_match"] };
 
-const recordingMarker = /^\s*(?:\[\d\d:\d\d(?::\d\d)?\][ \t]*([^\[\]…：:]{1,24})|(我|对方(?: *\d+)?|其他人))[：:]/;
+const recordingMarker = /^\s*(?:\[\d\d:\d\d(?::\d\d)?\][ \t]*([^\[\]…：:]{1,24})|(我|对方(?: *\d+)?|其他人|说话人未确认))[：:]/;
 const flatten = (text: string) => text.trim().replace(/\s+/gu, " ");
 const screenSources = new Set(["mac.screen", "windows.screen"]);
 const lineBreak = /[\n\r\u0085\u2028\u2029]/u;
@@ -24,10 +24,10 @@ function lineAt(text: string, at: number) {
   return text.slice(start, end);
 }
 
-function spokenTurns(raw: string, source: string) {
+function spokenTurns(raw: string, source: string, record: SearchHit) {
   const turns: SpokenTurn[] = [];
   if (sessionSource(source)) {
-    const session = splitSession(raw);
+    const session = sessionReadback({ ...record, body: raw });
     if (session.turns.length) appendTurn(turns, null, flatten(session.lead));
     for (const { role, text } of session.turns) appendTurn(turns, role, flatten(text));
   } else if (audioSource(source)) {
@@ -54,7 +54,7 @@ export function withoutSpeakerMarkers(raw: string, source: string, clippedStart 
     let text = raw.replace(!startsAtBody
       ? /(?<=\n)\[\d\d:\d\d:\d\d\][ \t]*[^\[\]…：:\r\n]+[：:][ \t]*/g
       : /^\[\d\d:\d\d:\d\d\][ \t]*[^\[\]…：:\r\n]+[：:][ \t]*/gm, "");
-    if (clippedStart) text = text.replace(/^…\d\d:\d\d\][ \t]*(?:我|对方(?: *\d+)?|其他人)[：:][ \t]*/, "…");
+    if (clippedStart) text = text.replace(/^…\d\d:\d\d\][ \t]*(?:我|对方(?: *\d+)?|其他人|说话人未确认)[：:][ \t]*/, "…");
     if (clippedEnd) text = text.replace(/(?<!\S)\[\d\d:\d\d:\d{0,2}…$/, "…");
     return text;
   }
@@ -87,7 +87,12 @@ export function recordSnippet(record: SearchHit, query: string) {
     return hit && searchSnippet(lineAt(record.body, hit.start), query);
   }
   const raw = record.body ?? (remote ? remote.before + remote.match + remote.after : "");
-  const turns = query && record.body !== undefined ? spokenTurns(raw, source) : [];
+  if (!query && record.body !== undefined && sessionSource(source)) {
+    // Keep the first prompt recognizable even when it is shorter than the answer.
+    const { lead, turns } = sessionReadback({ ...record, body: raw });
+    return browsingSnippet(turns.find(turn => turn.role === "我" && turn.text)?.text || lead || turns.find(turn => turn.text)?.text || raw);
+  }
+  const turns = query && record.body !== undefined ? spokenTurns(raw, source, record) : [];
   if (turns.length) {
     const fold = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
     const phrase = fold(flatten(query));

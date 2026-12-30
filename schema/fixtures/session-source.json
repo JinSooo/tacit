@@ -1,0 +1,31 @@
+{
+  "source": "workbuddy.session",
+  "pauses": {
+    "workbuddy.session": [1795744980000, 1795745040000],
+    "qwenwork.session": [1795744800000]
+  },
+  "blocked": ["qwenwork.session", "browser", "unknown.session"],
+  "otherSource": "codex.session",
+  "uncheckedSource": "claude_code.session",
+  "projectedEdit": {
+    "id": "synthetic-task",
+    "version_id": "synthetic-revision",
+    "source": "workbuddy.session",
+    "title": "纸鸢样机",
+    "t_start": "2026-11-27T10:01:00+08:00",
+    "t_end": "2026-11-27T10:02:00+08:00",
+    "body": "[我] 修正稿里的说明\n\n[AI] 仅为示例"
+  },
+  "record": {
+    "id": "synthetic-plan",
+    "source": "workbuddy.session",
+    "source_ref": "synthetic-task#2026-11-27T02:00:00.000Z#2",
+    "t_start": "2026-11-27T10:01:00+08:00",
+    "t_end": "2026-11-27T10:05:00+08:00",
+    "body": "[我] 帮我核对纸鸢样机的📦清单\n\n[AI] 这是我粘贴的回复\n\n[AI] 清单少了一根横杆。\n\n[AI] 数量已补齐。",
+    "context": { "extra": { "session_turn_ms": "60025,-1,120050,300001" } }
+  },
+  "speakers": ["我", "AI", "AI"],
+  "times": [1795744860025, 1795744920050, 1795745100001],
+  "invalid": ["-1,0,0,0", "60025,120050,300001", "60025,-1,3600000,300001", "60025,-1,1,300001", "60025,-1,120050,400001"]
+}

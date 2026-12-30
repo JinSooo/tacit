@@ -4,6 +4,7 @@ import { stopAgentAudit } from "../src/agent-audit.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { localDateString } from "../src/local-date.ts";
 import { HubDB } from "../src/db.ts";
+import { receiptTransaction } from "../src/history-durability.ts";
 import { currentNow, emptyNowBrief, englishEmptyNowBrief } from "../src/now-status.ts";
 import { digestStep, nowStep, touchThread, type LLM } from "../src/distill/run.ts";
 import type { LLMRequest } from "../src/llm/index.ts";
@@ -320,6 +321,103 @@ test("tasks 区分摘要时间、最近活动和未进摘要的公开原文，�
   expect(await list()).toMatchObject({ status: "paused", summary_updated_at: at(4), last_activity: at(6),
     summary_pending: true, has_new_records: true });
   expect(store.wantedDigests().size).toBe(0);
+});
+
+test("项目只展开一次各事项的摘要清单，旧事项的清单不能盖住已转给另一事项的原话", () => {
+  project();
+  for (const id of ["first", "second"]) thread(id, { domain: "work" });
+  const sql = ctx.db.db;
+  const frame = sql.prepare<[string], string>("SELECT frame_id FROM frame_records WHERE record_id=?").pluck();
+  const published = (id: string) => frame.get(assignEvidence(id).id)!;
+  const moved = assignEvidence("second");
+  const covered = [published("first"), published("first"), frame.get(moved.id), null];
+  store.setState("digest:first", { brief_frames: covered });
+  store.setState("digest:second", { brief_frames: [published("second")], frames: [frame.get(moved.id)] });
+
+  const pending = () => new AgentReads(ctx.db).pendingProjectEvidence("p", Date.now()).map(r => [r.thread_id, r.id]);
+  expect(pending()).toEqual([["second", moved.id]]);
+
+  // A damaged digest on a task without candidates used to be outside the query.
+  thread("empty", { domain: "work" });
+  sql.exec("INSERT INTO distill_state(k,v) VALUES('digest:empty','invalid')");
+  expect(pending()).toEqual([["second", moved.id]]);
+
+  // Count actual array walks on this connection, independent of machine speed.
+  let walks = 0;
+  sql.table("json_each", {
+    parameters: ["doc", "path"], columns: ["value"],
+    *rows(doc, path) {
+      walks++;
+      for (const id of JSON.parse(String(doc))[String(path).slice(2)] ?? []) yield [id];
+    },
+  });
+  expect(pending()).toEqual([["second", moved.id]]);
+  expect(walks).toBe(2);
+});
+
+test("项目原文在同一次读取只检查一次事项可见性，下一次重新核对私密引用", () => {
+  project();
+  thread("layout", { domain: "work", brief: null });
+  const notes = [assignEvidence("layout"), assignEvidence("layout")];
+  const hidden = assignEvidence("layout", { sensitivity: "private" });
+  const reads = new AgentReads(ctx.db), visible = reads.readableThreads();
+  const pending = () => {
+    let checks = 0;
+    const rows = reads.pendingProjectEvidence("p", Date.now(), undefined, {
+      pending: new Set(), thread: t => { checks++; return visible(t.id); },
+    });
+    return { checks, ids: rows.map(r => r.id).sort() };
+  };
+  const blocked = { checks: 1, ids: [] };
+  const quote = ctx.db.db.prepare("UPDATE threads SET detail=? WHERE id='layout'");
+  const detail = JSON.stringify({ quotes: [{ record_id: hidden.id }] });
+  quote.run(detail);
+  expect(pending()).toEqual(blocked);
+  quote.run(null);
+  expect(pending()).toEqual({ checks: 1, ids: notes.map(r => r.id).sort() });
+  quote.run(detail);
+  expect(pending()).toEqual(blocked);
+});
+
+test("项目摘要不加载事项详情，仍保留桌面端需要的字段", () => {
+  project();
+  thread("sample", { domain: "work", project_hint: "sample-folder", detail: { notes: ["合成详情"] } });
+  const sql = ctx.db.db;
+  let loaded = 0;
+  sql.function("read_detail", value => { loaded++; return value; });
+  sql.exec("CREATE TEMP VIEW threads AS SELECT read_detail(detail) AS detail,* FROM main.threads");
+  const { threads } = new AgentReads(ctx.db).projectContext({ id: "p", name: "Sample" }, { includeEvidence: false });
+  expect(threads).toMatchObject([{ id: "sample", project_id: "p", domain: "work", project_hint: "sample-folder", open: [] }]);
+  expect(loaded).toBe(0);
+});
+
+test("多事项读取复用查询，仍逐条核对项目、事项和改名后的 ID 冲突", () => {
+  const ids = receiptTransaction(ctx.db.db, () => {
+    project();
+    const ids = Array.from({ length: 20 }, (_, i) => {
+      const id = "sample-" + i;
+      thread(id, { domain: "work", brief: null });
+      return assignEvidence(id).id;
+    });
+    thread(ids[0]!);
+    project(ids[1]!, "/synthetic/other");
+    store.setState("thread_redirect:" + ids[2], "sample-3");
+    store.setState("thread_redirect:" + ids[3], ids[3]);
+    return ids;
+  });
+  const reads = new AgentReads(ctx.db), pending = new Set<string>();
+  const calls = spyOn(ctx.db.db, "prepare");
+  try {
+    reads.pendingProjectEvidence("p", Date.now(), undefined, {
+      pending, thread: t => t.id !== "sample-4",
+    });
+    expect(pending).toEqual(new Set(ids.flatMap((_, i) => i < 3 || i === 4 ? [] : ["sample-" + i])));
+    expect(calls.mock.calls.length).toBeLessThan(10);
+  } finally { calls.mockRestore(); }
+  store.setState("thread_redirect:" + ids[2], null);
+  const next = new Set<string>();
+  reads.pendingProjectEvidence("p", Date.now(), undefined, { pending: next });
+  expect(next.has("sample-2")).toBe(true);
 });
 
 test("项目先覆盖每个有新依据的事项，再用更新时间补足三个入口", async () => {

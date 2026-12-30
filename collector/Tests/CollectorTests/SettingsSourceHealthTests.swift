@@ -51,7 +51,7 @@ import CollectorCore
     for sample in try JSONDecoder().decode(Examples.self, from: data).cases {
       var sessions = SessionCapture()
       if sample.disabled == true { sessions.set(key, enabled: false, preferences: settings) }
-      sessions.scan = sample.scan.map { [key: $0] }
+      if let scan = sample.scan { sessions.recordScan([key: scan]) }
       let recording = sample.paused != true
       #expect(sessions.readWarning(for: key, recording: recording, lang: .zh) == sample.zh)
       #expect(sessions.readWarning(for: key, recording: recording, lang: .en) == sample.en)
@@ -97,7 +97,7 @@ import CollectorCore
     defer { settings.removePersistentDomain(forName: suite) }
     settings.set(["workbuddy.session": [Int64(10)]], forKey: "sessionRecordingPauses")
     var sessions = SessionCapture(preferences: settings)
-    sessions.scan = ["trae.session": "no_transcript", "doubaowork.session": "found"]
+    sessions.recordScan(["trae.session": "no_transcript", "doubaowork.session": "found"])
     #expect(!sessions.enabled("workbuddy.session"))
     #expect(sessions.readFailureHint?.contains("TRAE") == true)
     #expect(sessions.readFailureHint?.contains("豆包工作") == false)

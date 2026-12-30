@@ -32,6 +32,8 @@ After the conversation ends, wait for Tacit to transcribe it on the phone. Durin
 
 In versions after 0.25.0, **Untranscribed recordings** shows why a conversation is still waiting. For a short daily conversation, play a sample and tap **Transcribe this** to include just the listed clips. If transcription finished without readable words, you can listen and tap **Retry**. Your current transcription and sync settings apply.
 
+For a quiet reply, check the time down to the second, then tap the play button. **Transcribe on device** processes just that clip on this phone. The transcript shows **Unidentified speaker**. If two replies came seconds apart, you can listen to both and choose just one. To delete a clip, check the time in the confirmation dialog.
+
 The home screen warns you when the first part of an important pending recording is about to expire. Tap **Review audio** to open the correct day. If the phone hasn't analyzed the audio yet, the shortcut leads to speech or retention settings. The warning appears in the last 24 hours, or the last 6 hours if you keep audio for just one day. It doesn’t extend retention or trigger another upload.
 
 <img src="../site/src/assets/product/android-home-en-light.png" width="280" alt="The Android home screen lists two conversations for the day"> <img src="../site/src/assets/product/android-conversation-en-light.png" width="280" alt="A conversation opened on Android with its summary and transcript by speaker">

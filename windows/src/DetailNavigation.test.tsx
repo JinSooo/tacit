@@ -865,10 +865,25 @@ async function registerNavigationTests() {
       const input = currentPage(container).querySelector<HTMLInputElement>("input[type=search]")!;
       await enterText(input, "Garden");
       await settle(260);
-      const hit = (id: string) => click(byText(container, ".search-record", `Garden ${id}`));
+      const hit = async (id: string) => {
+        await click(byText(container, ".search-record", `Garden ${id}`));
+        // The detailed day is a separate chunk on a cold search.
+        await waitForPage(container, ".reader-layer:not([inert]) .raw-body");
+      };
       await hit("first");
       expect(currentPage(container).querySelector(".raw-body")?.textContent).toBe("Garden map first");
+      expect(container.querySelectorAll('.window-toolbar button[title*="Ctrl+["]')).toHaveLength(1);
       await click(container.querySelector('.window-toolbar button[aria-label="Back"]'));
+      expect(input.value).toBe("Garden");
+      await hit("first");
+      await shortcut("BracketLeft");
+      expect(currentPage(container).querySelector("input[type=search]")).toBe(input);
+      await hit("first");
+      await click(container.querySelector('.window-toolbar [aria-label="More"]'));
+      await click(byText(document, ".menu-item", "Show day in Simple view"));
+      expect(currentPage(container).querySelector(".date-button")?.getAttribute("aria-label")).toContain("February 2, 2026");
+      expect(currentPage(container).querySelector(".timeline.is-detailed")).toBeNull();
+      await shortcut("KeyF");
       await hit("second");
       expect(currentPage(container).querySelector(".raw-body")?.textContent).toBe("Garden map second");
       await click(container.querySelector('.window-toolbar [aria-label="More"]'));
