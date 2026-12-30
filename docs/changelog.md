@@ -14,6 +14,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 1.1.0 (2026-12-30)
+
+- In **Settings › Sources**, search by app or activity. Select an AI tool to see when Tacit last saved a message, search its conversations or import the past seven days from that tool alone. Import starts only when you choose it.
+- Search handles common Chinese terms more efficiently in long histories. When you ask about an earlier decision, Tacit checks more of the original messages before choosing which lines to cite.
+- If a timeline update times out, Tacit picks up where it left off, even if no new records arrive.
+- If you change a paired phone’s management permissions while it syncs, it keeps the offline history it still has permission to view.
+- When two frames match during a single screen capture, Tacit can reuse the text it has already read.
+
 ### 1.0.1 (2026-12-28)
 
 - The menu bar now uses Tacit’s sound ring for recording, pause and warning states.
@@ -378,6 +386,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 1.1.0 (2026-12-30)
+
+- A bolder start time lines up with each timeline entry. With larger text, the time moves above the entry. The strip at the top shows when you had activity during the day.
+- For a quiet reply, open **Untranscribed recordings** and check the time down to the second. Play the clip, then tap **Transcribe on device** to process just that clip. The transcript labels the voice **Unidentified speaker**.
+- This extra check applies to new daily recordings. Tacit can keep a quiet reply together even when it spans two audio files. Its audio follows your retention and encrypted backup settings. Earlier recordings, calls and meetings keep their existing rules.
+- Playback and deletion are on opposite sides of the list. The confirmation dialog shows the time of the clip you are about to delete.
+
 ### 1.0.1 (2026-12-28)
 
 - The status bar and notifications now use Tacit’s sound ring for recording, call reminders and pairing.
@@ -645,6 +660,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 1.1.0 (2026-12-30)
+
+- In **Settings › Sources**, search by app or activity. Select an AI tool to see when Tacit last saved a message, search its conversations or import the past seven days from that tool alone. Import starts only when you choose it.
+- Search handles common Chinese terms more efficiently in long histories. When you ask about an earlier decision, Tacit checks more of the original messages before choosing which lines to cite.
+- If a direct sync loses its reply, Windows can ask for the same page through the encrypted relay without resending an edit.
+- If you change a paired phone’s management permissions while it syncs, it keeps the offline history it still has permission to view.
+- Recording keeps the microphone’s audio continuous across processing batches. When the input disconnects, Tacit passes on the samples it has already received.
 
 ### 1.0.1 (2026-12-28)
 
