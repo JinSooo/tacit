@@ -92,6 +92,60 @@ exit 42
   }
 });
 
+test("retries only public reads while the mirror catches up after a single push", async () => {
+  const temp = mkdtempSync(join(tmpdir(), "tacit-mirror-test-"));
+  try {
+    const file = join(temp, "Tacit-1.2.0.apk");
+    const url = "https://www.modelscope.cn/models/example/releases/resolve/master/android/Tacit-1.2.0.apk";
+    writeFileSync(file, "verified bytes");
+    const operations: string[] = [];
+    const reads: string[] = [];
+    const waits: number[] = [];
+    const publish = (response: () => Response, changed = true) => {
+      operations.length = reads.length = waits.length = 0;
+      return publishReleaseMirror("android", "1.2.0", file, "example/releases", {
+        execute: async cmd => {
+          if (cmd[0] === "security") return { code: 0, stdout: "example" };
+          operations.push(cmd[9]!);
+          return { code: 0, stdout: cmd[9] === "diff" && changed ? "android/Tacit-1.2.0.apk" : "" };
+        },
+        download: async address => { reads.push(address); return response(); },
+        wait: async delay => { waits.push(delay); },
+      });
+    };
+
+    expect(await publish(() => {
+      if (reads.length === 1) return new Response(null, { status: 404 });
+      if (reads.length === 2) throw new Error("network interrupted");
+      if (reads.length === 3) return new Response(null, { status: 503 });
+      return new Response("verified bytes");
+    })).toBe(url);
+    expect(reads).toEqual([url, url, url, url]);
+    expect(waits).toHaveLength(3);
+    expect(operations.filter(op => ["commit", "push"].includes(op))).toEqual(["commit", "push"]);
+
+    // If a prior invocation has already pushed, verify without publishing again.
+    expect(await publish(() => reads.length === 1
+      ? new Response(new ReadableStream({ start(controller) { controller.error(new Error("stream closed")); } }))
+      : new Response("verified bytes"), false)).toBe(url);
+    expect(reads).toEqual([url, url]);
+    expect(operations).not.toContain("push");
+
+    await expect(publish(() => new Response(null, { status: 429 }))).rejects.toThrow("429");
+    expect(reads).toHaveLength(4);
+    expect(waits).toHaveLength(3);
+    expect(operations.filter(op => op === "push")).toHaveLength(1);
+    for (const status of [200, 206, 403]) {
+      await expect(publish(() => new Response(status === 200 ? "wrong" : "verified bytes", { status })))
+        .rejects.toThrow(status === 200 ? "SHA-256" : String(status));
+      expect(reads).toHaveLength(1);
+      expect(waits).toEqual([]);
+    }
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test.each([["android", ".apk"], ["windows", "-setup.exe"]] as const)("publishes and verifies the %s installer and keeps three versions", async (platform, suffix) => {
   const temp = mkdtempSync(join(tmpdir(), "tacit-mirror-test-"));
   try {

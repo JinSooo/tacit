@@ -43,9 +43,46 @@ export interface ReleaseServices {
   publishMirror?: typeof publishReleaseMirror;
 }
 
+type Wait = (milliseconds: number) => Promise<void>;
+
+// A successful LFS push can precede public availability. Share the original
+// time budget across GETs and never retry a write or a checksum mismatch.
+async function verifyMirror(url: string, expectedSha: string, download: Download, wait: Wait) {
+  const signal = AbortSignal.timeout(10 * 60_000);
+  const delays = [1_500, 4_000, 10_000];
+  let reason = "网络中断";
+  for (let attempt = 0; !signal.aborted; attempt++) {
+    let digest: string | undefined;
+    try {
+      const response = await download(url, { signal });
+      if (response.status === 200 && response.body) {
+        digest = await sha256(response.body);
+      } else {
+        const status = response.status;
+        await response.body?.cancel().catch(() => {});
+        reason = status === 200 ? "响应没有正文" : `HTTP ${status}`;
+        if (![404, 408, 425, 429].includes(status) && status < 500) break;
+      }
+    } catch {
+      // A redirect or network error may contain a temporary signed URL.
+      reason = "网络中断";
+    }
+    if (digest !== undefined) {
+      if (digest !== expectedSha) throw new Error("魔搭安装包的 SHA-256 与已核对的安装包不一致。");
+      return;
+    }
+    const delay = delays[attempt];
+    if (delay === undefined || signal.aborted) break;
+    await wait(delay);
+  }
+  throw new Error(`无法从魔搭下载并核对安装包的 SHA-256（${signal.aborted ? "超时" : reason}）。`);
+}
+
 export async function publishReleaseMirror(
   platform: Platform, version: string, artifact: string, repo: string,
-  { execute = run, download = fetch, verifiedSha }: { execute?: Run; download?: Download; verifiedSha?: string } = {},
+  { execute = run, download = fetch, verifiedSha, wait = Bun.sleep }: {
+    execute?: Run; download?: Download; verifiedSha?: string; wait?: Wait;
+  } = {},
 ): Promise<string> {
   releaseMirrorRepo([], repo);
   if (!VERSION.test(version)) throw new Error("魔搭安装包版本号须为 x.y.z。");
@@ -112,14 +149,7 @@ export async function publishReleaseMirror(
     }
 
     const url = `${ORIGIN}/models/${repo}/resolve/master/${path}`;
-    try {
-      const response = await download(url, { signal: AbortSignal.timeout(10 * 60_000) });
-      if (!response.ok || !response.body || await sha256(response.body) !== expectedSha) {
-        throw new Error("mirror verification failed");
-      }
-    } catch {
-      throw new Error("无法从魔搭下载并核对安装包的 SHA-256。");
-    }
+    await verifyMirror(url, expectedSha, download, wait);
     return url;
   } finally {
     rmSync(temp, { recursive: true, force: true });
