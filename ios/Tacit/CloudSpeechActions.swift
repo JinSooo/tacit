@@ -8,6 +8,7 @@ struct CloudSpeechActions: View {
   @State private var operation: Task<Void, Never>?
   @State private var message: String?
   @State private var failed = false
+  @State private var removingSummary = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 4) {
@@ -21,15 +22,27 @@ struct CloudSpeechActions: View {
           }
         }
       } else if !finding {
-        if talk.lines.contains(where: talk.mayRedoSpeech) {
-          Button(action: prepare) {
-            SwiftUI.Text(words("重新转写…", "Transcribe again…")).frame(minHeight: 48).contentShape(Rectangle())
+        let redo = talk.lines.contains(where: talk.mayRedoSpeech)
+        let restore = talk.lines.contains(where: { talk.speechReadingText(for: $0) != nil })
+        let removable = talk.isPrivate != true && talk.excludedFromSummary != true
+        if redo || restore || removable {
+          Menu {
+            if redo {
+              Button(action: prepare) { Label(words("重新转写…", "Transcribe again…"), systemImage: "waveform") }
+            }
+            if restore {
+              Button(action: undo) { Label(words("恢复转写原稿", "Restore original transcript"), systemImage: "arrow.uturn.backward") }
+            }
+            if removable {
+              if redo || restore { Divider() }
+              Button(role: .destructive) { removingSummary = true } label: {
+                Label(words("撤下这段…", "Remove from summaries…"), systemImage: "text.badge.minus")
+              }
+            }
+          } label: {
+            ActionIcon(name: "ellipsis.circle", label: words("更多对话操作", "More conversation actions")).foregroundStyle(Paper.text)
           }
-        }
-        if talk.lines.contains(where: { talk.speechReadingText(for: $0) != nil }) {
-          Button(action: undo) {
-            SwiftUI.Text(words("恢复转写原稿", "Restore original transcript")).frame(minHeight: 48).contentShape(Rectangle())
-          }
+          .accessibilityLabel(words("更多对话操作", "More conversation actions"))
         }
       }
       if let message {
@@ -37,6 +50,8 @@ struct CloudSpeechActions: View {
       }
     }
     .font(.footnote)
+    .layoutValue(key: TrailingTranscriptMenu.self, value: message == nil && operation == nil && !finding)
+    .modifier(TranscriptRetention(talk: talk, confirming: $removingSummary))
     .confirmationDialog(words("重新转写这场对话？", "Transcribe this conversation again?"),
                         isPresented: Binding(get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }),
                         titleVisibility: .visible, presenting: confirmation) { plan in
@@ -45,9 +60,12 @@ struct CloudSpeechActions: View {
         Button(words("上传至\(provider.label)转写", "Upload to \(provider.label)")) { start(plan, cloud: true) }
       }
       Button(words("取消", "Cancel"), role: .cancel) {}
-    } message: { _ in
-      let explanation = words("有原声且未手改的句子会重新转写，结果用于可读版。",
-                              "Unedited sentences with original audio will be transcribed again for the reading view.")
+    } message: { plan in
+      let explanation = plan.provider != nil && plan.cloudLines.count < plan.lines.count
+        ? words("云端只转写可上传的句子。要一起转写轻声片段，请选「在本机重新转写」。",
+                "Cloud transcription skips quiet clips. Choose “Transcribe on this iPhone” to include them.")
+        : words("有原声且未手改的句子会重新转写，结果用于可读版。",
+                "Unedited sentences with original audio will be transcribed again for the reading view.")
       SwiftUI.Text([explanation, phone.downloadNotice].compactMap { $0 }.joined(separator: "\n"))
     }
   }

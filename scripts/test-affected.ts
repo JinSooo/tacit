@@ -212,7 +212,11 @@ function swiftTestsFor(files: string[]): { filter: string[] } | "all" | "build" 
   return ids.length ? { filter: ids } : build ? "build" : null;
 }
 
-// ---------- iPhone ----------
+// ---------- iPhone and Apple Watch ----------
+const watchSource = /^ios\/(?:Watch(?:App|Shared|Experience|Tests)\/|WatchInfo\.plist$|Tacit\.xcodeproj\/|(?:Tacit|Tests)\/Watch)/;
+function affectsWatch(file: string) {
+  return watchSource.test(file) && !file.endsWith(".md");
+}
 function affectsPhone(files: string[]) {
   if (files.some(file => /^ios\/(Tacit\/|Tests\/|Tacit\.xcodeproj\/|Info\.plist$|prepare\.sh$)/.test(file))) return true;
   const project = join(root, "ios/Tacit.xcodeproj/project.pbxproj");
@@ -343,10 +347,18 @@ else if (swift) {
   steps.push({ label: `swift (${swift.filter.length} suites/tests)`, cwd: swiftDir,
     cmd: ["./swift.sh", "test", "--filter", `\\.(${swift.filter.join("|")})\\b`] });
 }
-const ios = affectsPhone(changed);
+const watch = changed.some(affectsWatch);
+const ios = watch || affectsPhone(changed);
+if (process.platform === "darwin" && (watch || changed.some(file => /^ios\/(?:test_verify_release|verify-release)\.py$/.test(file)))) {
+  steps.push({ label: "iOS and watchOS archive checks", cmd: ["python3", "-B", "ios/test_verify_release.py"] });
+}
 if (ios && process.platform === "darwin") {
   steps.push({ label: "iOS (compile tests only)", cmd: ["xcodebuild", "-project", "ios/Tacit.xcodeproj", "-scheme", "Tacit",
     "-derivedDataPath", "ios/.build/Xcode", "-destination", "generic/platform=iOS Simulator", "CODE_SIGNING_ALLOWED=NO", "build-for-testing"] });
+}
+if (watch && process.platform === "darwin") {
+  steps.push({ label: "watchOS (compile tests only)", cmd: ["xcodebuild", "-project", "ios/Tacit.xcodeproj", "-scheme", "Tacit Watch",
+    "-derivedDataPath", "ios/.build/WatchXcode", "-destination", "generic/platform=watchOS Simulator", "CODE_SIGNING_ALLOWED=NO", "build-for-testing"] });
 }
 const android = androidTestsFor(changed);
 const deviceTests = changed.filter(file => file.startsWith(deviceSource) && !file.endsWith(".md"));
@@ -370,6 +382,7 @@ if (android || deviceTests.length) {
 console.log(`base ${base.slice(0, 10)}, ${changed.length} changed file(s)`);
 if (windowsNotice) console.log("- Windows Rust (run on Windows from the repository root): bun run --cwd windows build && cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib");
 if (ios) console.log("- iOS simulator tests (separate, on macOS): see ios/README.md for preparation and test commands.");
+if (watch) console.log("- watchOS simulator tests (separate, on macOS): use the Tacit Watch scheme. Check file transfers on a real pair.");
 if (!steps.length) {
   if (!windowsNotice && !ios) console.log("nothing to check");
   process.exit(0);

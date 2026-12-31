@@ -15,10 +15,16 @@ final class Phone {
   @ObservationIgnored private var installationDelay = 60
   @ObservationIgnored private var retryInstallationWhenNeeded = false
   let connection = Connection()
+  let relay = PhoneRelay()
   private(set) var book = Daybook()
   private(set) var status = MicrophoneStatus.off
   private(set) var enabled = false
   private(set) var playing: UUID?
+  private(set) var loadingClip: UUID?
+  private(set) var playbackQueue: TranscriptPlaybackQueue?
+  private(set) var recordingProgress: RecordingProgress?
+  private(set) var queuedRecordingEnd: Date?
+  var selectedClip: UUID? { loadingClip ?? playing }
   private(set) var ready = false
   private(set) var processingError = false
   private(set) var restoringAudio = false
@@ -31,13 +37,14 @@ final class Phone {
   @ObservationIgnored private var opening = false
   @ObservationIgnored private var audioRequest = UUID()
   @ObservationIgnored private var snapshotNumber = 0
-  @ObservationIgnored private var removalInProgress = false
+  @ObservationIgnored private(set) var removalInProgress = false
   @ObservationIgnored private var deferUntil = Date.distantPast
   @ObservationIgnored private var speechRetry: Task<Void, Never>?
 
   func open() async {
     // Hosted tests only touch their own temporary vaults.
     guard !opening, NSClassFromString("XCTestCase") == nil else { return }
+    defer { if ready { WatchReceiver.shared.connect(self) } }
     guard library == nil else {
       mic?.foreground()
       lastSweep = .distantPast
@@ -50,22 +57,16 @@ final class Phone {
       let (vault, library) = try await Task.detached(priority: .userInitiated) {
         StorageWaveFile.discardInterruptedExports()
         let vault = try Vault.open()
-        let library = try Library(vault: vault)
+        let library = try Library(vault: vault, watchInbox: .local)
         try await library.consumeSeed()
         try await library.maintain(at: Date(), opening: true)
         return (vault, library)
       }.value
       let mic = try Microphone(vault: vault)
       connect(library, microphone: mic)
-      await connection.load(library)
-      await refresh()
-      _ = try? await library.events()
-      if let bytes = try? await SpeechInstaller.shared.missingBytes() {
-        speechDownloadMB = (bytes + 999_999) / 1_000_000
-      }
-      ready = true
-      scheduleIntelligence()
       mic.foreground()
+      await loadLocalRecords()
+      scheduleIntelligence()
       schedule()
     } catch LocalError.storage {
       report(LocalError.storage)
@@ -74,18 +75,33 @@ final class Phone {
     }
   }
 
+  func loadLocalRecords() async {
+    guard let library else { return }
+    await connection.load(library)
+    await refresh()
+    _ = try? await library.events()
+    if let bytes = try? await library.missingSpeechBytes(), speechSetup != .ready {
+      speechDownloadMB = (bytes + 999_999) / 1_000_000
+    }
+    ready = true
+  }
+
   func connect(_ library: Library, microphone mic: Microphone) {
     self.mic = mic
     self.library = library
+    relay.connect(to: self, microphone: mic)
     lastSweep = .distantPast
-    mic.changed = { [weak self] status, on, playing in
+    mic.changed = { [weak self, weak mic] status, on, playing in
       if self?.status != status, let code = PhoneEvent.recordingChange(status) { self?.record(code) }
       self?.status = status
       self?.enabled = on
       self?.playing = playing
+      self?.recordingProgress = mic?.savedThrough.map { RecordingProgress(end: $0, input: mic?.input) }
     }
+    mic.gapsClosed = { [weak self] gaps in self?.book.gaps = gaps }
     mic.pending = { [weak self] in self?.schedule() }
-    mic.cancelPendingPlayback = { [weak self] in self?.audioRequest = UUID() }
+    mic.cancelPendingPlayback = { [weak self] in self?.clearPlayback() }
+    mic.playedToEnd = { [weak self] id in self?.advancePlayback(after: id) ?? false }
     status = mic.status
     enabled = mic.wanted
   }
@@ -95,15 +111,49 @@ final class Phone {
     snapshotNumber += 1
     let generation = snapshotNumber
     do {
-      if let updated = try await library.snapshot(ifChangedSince: ready ? book.revision : nil, gaps: book.gaps),
+      let gaps = book.gaps
+      if var updated = try await library.snapshot(ifChangedSince: ready ? book.revision : nil, gaps: gaps),
          generation == snapshotNumber {
+        // A recording can resume while the library is preparing a snapshot.
+        // Keep its committed end time without discarding other library changes.
+        if book.gaps != gaps, let closed = book.gaps.last, !updated.gaps.contains(closed) {
+          updated.gaps = book.gaps
+        }
+        if ready, updated.days != book.days { WatchReceiver.shared.retentionChanged(self) }
+        let previous = book
         book = updated
+        if let id = selectedClip {
+          let available = updated.talks.contains { talk in
+            guard talk.lines.contains(where: { $0.id == id && $0.canPlay }) else { return false }
+            return playbackQueue?.availableIDs(in: talk).contains(id) ?? true
+          }
+          if !available {
+            // A tap can land after the model has committed a new set of
+            // line IDs but before the UI has received this snapshot.
+            if loadingClip == id, playbackQueue?.originalMemo == true, playbackQueue?.position == 1,
+               let old = previous.talks.first(where: { $0.pendingWatchAudio && $0.lines.first?.id == id }),
+               let replacement = originalMemoIDs(for: old), let first = replacement.first {
+              playbackQueue = TranscriptPlaybackQueue(ids: replacement, originalMemo: true)
+              fetchClip(first)
+            } else { stopPlayback() }
+          }
+        }
         if ready { scheduleIntelligence() }
+      }
+      if generation == snapshotNumber, speechSetup != .ready {
+        let saved = try await library.queuedRecordingEnd()
+        if generation == snapshotNumber, speechSetup != .ready { queuedRecordingEnd = saved }
       }
     } catch { report(error) }
   }
 
   var canStopRecording: Bool { enabled || status == .starting }
+  var canAcceptWatch: Bool {
+    ready && !restoringAudio && !removalInProgress && selectedClip == nil && !recordingBlocksAudioRestore && status == .off
+  }
+  var recordingBlocksAudioRestore: Bool {
+    canStopRecording || mic?.hasPendingSave == true || status == .saving || status == .storage
+  }
 
   var downloadNotice: String? {
     guard speechSetup == .idle, speechDownloadMB > 0 else { return nil }
@@ -116,8 +166,8 @@ final class Phone {
     guard !restoringAudio, !removalInProgress else { throw StorageError.busy }
     guard prepared.summary.audio > 0 else { return try await prepared.restore(into: library) }
     // An atomic audio restore can hold the vault lock longer than the input
-    // buffer. Never make starting, running or interrupted capture wait on it.
-    guard !canStopRecording else { throw StorageError.recording }
+    // buffer. A failed final write still owns that queue after a manual stop.
+    guard !recordingBlocksAudioRestore else { throw StorageError.recording }
     restoringAudio = true
     defer { restoringAudio = false }
     return try await prepared.restore(into: library)
@@ -125,11 +175,13 @@ final class Phone {
 
   func setRecording(_ value: Bool) {
     guard !value || !restoringAudio else { return }
+    let tentative = relay.phase == .starting
+    relay.cancel()
     if value { mic?.enable() }
-    else { mic?.disable() }
+    else if !tentative { mic?.disable() }
   }
 
-  func resume() { mic?.foreground() }
+  func resume() { mic?.resume() }
 
   func pressure() {
     deferUntil = Date().addingTimeInterval(60)
@@ -169,6 +221,7 @@ final class Phone {
     do {
       try await job.value
       speechSetup = .ready
+      queuedRecordingEnd = nil
       speechDownloadMB = 0
       lastSweep = .distantPast
       schedule()
@@ -246,26 +299,102 @@ final class Phone {
   }
 
   func play(_ id: UUID) {
-    guard let library else { return }
-    if playing == id { stopPlayback(); return }
-    let request = UUID()
-    audioRequest = request
-    Task {
-      guard audioRequest == request else { return }
-      let samples: PCM
-      do {
-        samples = try await library.audio(id)
-      } catch {
-        if audioRequest == request { report(error) }
-        return
-      }
-      guard audioRequest == request else { return }
-      do { try mic?.play(samples, id: id) } catch { report(error) }
+    if selectedClip == id { stopPlayback(); return }
+    playbackQueue = nil
+    mic?.replacePlayback()
+    fetchClip(id)
+  }
+
+  // Only the intact original can follow a re-segmentation. Never jump
+  // across a cut, replay an expired clip or substitute another recording.
+  private func originalMemoIDs(for old: Conversation) -> [UUID]? {
+    guard !old.watchMemoPlaybackIDs.isEmpty,
+          let live = book.talks.first(where: { $0.id == old.id && $0.session == old.session }),
+          !live.lines.isEmpty,
+          abs(live.start.timeIntervalSince(old.start)) <= 0.5 / Double(PCM.rate),
+          abs(live.end.timeIntervalSince(old.end)) <= 0.5 / Double(PCM.rate) else { return nil }
+    let ids = live.watchMemoPlaybackIDs
+    return ids.isEmpty ? nil : ids
+  }
+
+  func playContinuously(_ talk: Conversation) {
+    guard playbackQueue == nil else { stopPlayback(); return }
+    let ids = talk.pendingWatchAudio && talk.transcript.isEmpty
+      ? originalMemoIDs(for: talk) ?? [] : talk.continuousPlaybackIDs
+    guard let first = ids.first else { return }
+    playbackQueue = TranscriptPlaybackQueue(ids: ids, originalMemo: talk.transcript.isEmpty)
+    if selectedClip != first {
+      mic?.replacePlayback()
+      fetchClip(first)
     }
   }
 
-  func stopPlayback() {
+  private func advancePlayback(after id: UUID) -> Bool {
+    guard var queue = playbackQueue, queue.current == id,
+          let talk = book.talks.first(where: { $0.lines.contains { $0.id == id } }) else { return false }
+    let available = queue.availableIDs(in: talk)
+    guard available.contains(id), let next = queue.advance(after: id, available: available) else { return false }
+    playbackQueue = queue
+    fetchClip(next)
+    return true
+  }
+
+  private func fetchClip(_ id: UUID) {
+    guard let library, let mic else { clearPlayback(); return }
+    let memo = book.talks.first { talk in
+      talk.pendingWatchAudio && talk.lines.contains { $0.id == id }
+    }
+    if library.holdMemo(memo?.id) { schedule() }
+    let request = UUID()
+    audioRequest = request
+    loadingClip = id
+    Task {
+      await mic.waitForSave()
+      guard audioRequest == request else { return }
+      let samples: PCM
+      do {
+        if memo != nil, playbackQueue?.originalMemo == true, playbackQueue?.position == 1 {
+          // The hold is already registered, so this actor hop also waits
+          // out any last transaction that preceded the tap.
+          await refresh()
+          guard audioRequest == request else { return }
+        }
+        samples = try await library.audio(id, forPlayback: true)
+      } catch {
+        guard audioRequest == request else { return }
+        stopPlayback()
+        report(error)
+        return
+      }
+      guard audioRequest == request else { return }
+      do {
+        try await mic.play(samples, id: id)
+        if audioRequest == request { loadingClip = nil }
+      }
+      catch {
+        stopPlayback()
+        switch error {
+        case PlaybackError.outputChanged:
+          self.error = words("播放设备已改变。请确认声音会从哪里播放，再点回听。",
+                             "Audio output changed. Check the output before playing again.")
+        case LocalError.storage:
+          self.error = words("录音未能保存。请先腾出空间，回到时间线重试保存。",
+                             "Couldn’t save the recording. Free up space and retry saving on the timeline.")
+        default:
+          self.error = words("无法回听，请检查音频设备后重试。", "Can’t play this clip. Check your audio device and try again.")
+        }
+      }
+    }
+  }
+
+  private func clearPlayback() {
     audioRequest = UUID()
+    loadingClip = nil
+    playbackQueue = nil
+    if library?.holdMemo(nil) == true { schedule() }
+  }
+
+  func stopPlayback() {
     mic?.endPlayback()
   }
 
@@ -277,17 +406,26 @@ final class Phone {
   func forget() { change { try await $0.forgetVoice() } }
 
   func transcribe(_ talk: Conversation) {
-    let ids = Set(talk.lines.filter(\.hasAudio).map(\.id))
+    // The frozen confirmation must not reclassify a published sentence as
+    // manual consent, or include any new line recorded since it appeared.
+    let ids = talk.untranscribedClips
     if speechSetup == .waiting { retryInstallationWhenNeeded = true }
     change { try await $0.requestText(talk: talk.id, selected: ids) }
   }
 
-  func impact(days: Int, at now: Date) async throws -> Int {
+  func changeRecordingHold(_ selection: RecordingHold) async {
+    guard let library else { return }
+    do { try await library.changeRecordingHold(selection) }
+    catch { report(error) }
+    await refresh()
+  }
+
+  func impact(days: Int, at now: Date) async throws -> RetentionImpact {
     guard let library else { throw LocalError.unavailable }
     return try await library.retentionImpact(days, at: now)
   }
 
-  func retain(days: Int, at now: Date, approved: Int) {
+  func retain(days: Int, at now: Date, approved: RetentionImpact) {
     stopPlayback()
     change { try await $0.maintain(at: now, retention: days, approved: approved) }
   }
@@ -301,41 +439,80 @@ final class Phone {
     }
   }
 
-  func delete(_ selection: Erasure) async -> Bool {
-    guard !removalInProgress, let library else { return false }
-    removalInProgress = true
-    audioRequest = UUID()
-    var seal: Bool
-    switch selection {
-    case .since: seal = true
-    case .conversation(let id):
-      seal = book.talks.first?.id == id && book.talks.first?.session == mic?.activeSession
+  func delete(_ selection: Erasure, through confirmed: Date = .now, onFailure: ((String) -> Void)? = nil) async -> Bool {
+    guard !removalInProgress, !restoringAudio, let library else {
+      onFailure?(words("本机记录正在更新，请稍后重试。", "Local records are being updated. Try again shortly."))
+      return false
     }
+    removalInProgress = true
+    let wasPlaying = selectedClip != nil
+    mic?.endPlayback(resume: false)
+    var seal = false
     defer {
       removalInProgress = false
       if seal { mic?.resumeAfterRemoval() }
       schedule()
     }
     do {
-      if seal {
-        try mic?.pauseForRemoval()
-        // New input has a new session, so draining the old conversation cannot
-        // include it. Time-range erasure must keep input paused until commit.
-        if case .conversation = selection {
-          mic?.resumeAfterRemoval()
-          seal = false
+      var sealedTakes: SealedCapture?
+      switch selection {
+      case .since(let cutoff):
+        // Keep the retiring run until pauseForRemoval has prevented a
+        // replacement. Its last input may be just ahead of wall time.
+        guard cutoff < confirmed else { throw LocalError.changed }
+        seal = true
+      case .conversation(let id):
+        await mic?.waitForSave()
+        // Compare after the actor hop. Stop may have retired this mic, with a
+        // final failed write still belonging to the original session.
+        if let session = try await library.growingSession(of: id) {
+          seal = session == mic?.activeSession
         }
-      } else { stopPlayback() }
-      try await library.erase(selection)
+      }
+      if seal {
+        let previousRun = mic?.activeRun
+        try await mic?.pauseForRemoval()
+        if case .since = selection {
+          // A new microphone run's first buffer can be timestamped just
+          // before the tap. Only the queue sealed here belongs to this cut.
+          sealedTakes = try await SealedCapture.snapshot(in: library.vault, lastRun: previousRun)
+        }
+        mic?.resumeAfterRemoval()
+        seal = false
+      } else { mic?.tick() }
+      // Neither watch file verification nor cleanup should pause capture.
+      let plan = try await library.prepareWatchCut(selection, through: confirmed)
+      let result = try await library.commitErasure(selection, plan: plan, sealedTakes: sealedTakes)
       record(.deleted)
       await refresh()
+      if result == .cleanupPending {
+        error = words("已删除记录。本机仍有加密文件待清理，请检查可用空间后重新打开 Tacit。",
+                      "Records deleted. Some encrypted files still need cleanup. Check storage and reopen Tacit.")
+      }
       Task {
         await revokeOldBackups()
         await connection.sync(self, retry: true)
       }
       return true
     } catch {
-      report(error)
+      // A failed seal or an interrupted playback must not strand the mic.
+      if seal {
+        mic?.resumeAfterRemoval()
+        seal = false
+      } else if wasPlaying {
+        mic?.tick()
+      }
+      if let onFailure {
+        switch error {
+        case WatchInbox.ErasureIssue.unreadableDelivery:
+          onFailure(words("有一份手表录音无法核对时间，未执行删除。请检查手表上的待同步录音。",
+                          "A watch recording’s time couldn’t be verified. Nothing was deleted. Check pending recordings on the watch."))
+        case LocalError.changed:
+          onFailure(words("录音已变化，未执行删除。请重新核对范围。", "Recordings changed. Nothing was deleted. Review the time range again."))
+        default:
+          onFailure(words("未能删除。请检查本机可用空间，解锁后重试。", "Couldn’t delete. Check free space, unlock this iPhone and try again."))
+        }
+      } else { report(error) }
       await refresh()
       return false
     }
@@ -363,6 +540,8 @@ final class Phone {
 
 @main
 struct TacitApp: App {
+  init() { WatchReceiver.shared.start() }
+
   @AppStorage("appearance") private var appearance = PhoneAppearance.system
   @State private var phone = Phone()
   @State private var imported: ForwardedChat?
@@ -388,6 +567,10 @@ struct TacitApp: App {
       .tint(Paper.accent)
       .modifier(PhonePaperLight(appearance: appearance))
       .preferredColorScheme(appearance.scheme)
+      .onChange(of: phase, initial: true) { _, current in
+        phone.relay.setActive(current == .active, background: current == .background)
+        if current != .active { phone.stopPlayback() }
+      }
       .task(id: phase) {
         guard phase == .active else { return }
         await phone.open()

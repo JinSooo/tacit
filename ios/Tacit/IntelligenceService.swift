@@ -250,7 +250,8 @@ struct IntelligenceClient {
   }
 
   func test() async throws {
-    let answer = try await chat(system: "Reply with OK only.", prompt: "Connection test. Reply with OK.", timeout: 45)
+    // JSON mode also applies to the connection probe. Give it a valid, content-free example.
+    let answer = try await chat(system: #"Reply with only this JSON object: {"ok":true}"#, prompt: "Connection test.", timeout: 45)
     guard !answer.intelligenceTrimmed.isEmpty else { throw IntelligenceIssue(.format) }
   }
 

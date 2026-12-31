@@ -103,6 +103,7 @@ enum DesktopAskLabels {
     case "mac.audio": return words("Mac 录音", "Mac recording")
     case "windows.audio": return words("Windows 录音", "Windows recording")
     case "android.audio", "ios.audio": return words("手机录音", "Phone recording")
+    case "watch.audio": return words("手表录音", "Apple Watch recording")
     case "manual.note": return words("补写", "Note")
     case "manual.agent": return words("AI 补写", "AI note")
     case "claude_code.session": return "Claude Code"

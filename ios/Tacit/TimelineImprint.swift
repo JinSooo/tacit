@@ -45,52 +45,358 @@ enum TimelineActivity {
   }
 }
 
+extension EnvironmentValues {
+  @Entry var timelineReader: ScrollViewProxy?
+}
+
+/// Markers locate entries, including instant messages. Only the measured
+/// interval union supplies the width of the orange activity marks.
+struct TimelineScale {
+  struct Point {
+    let id: TimelineEntry.ID
+    let time: Date
+  }
+  let start: Date
+  let end: Date
+  let points: [Point]
+
+  init?(date: Date, intervals: [DateInterval], entries: [TimelineEntry], calendar: Calendar = .current) {
+    guard let day = calendar.dateInterval(of: .day, for: date) else { return nil }
+    points = entries.compactMap { item in
+      guard item.time >= day.start, item.time < day.end else { return nil }
+      return Point(id: item.id, time: item.time)
+    }
+    guard let first = points.last, let last = points.first, first.time < last.time else { return nil }
+    start = min(first.time, intervals.first?.start ?? first.time)
+    end = max(last.time, intervals.last?.end ?? last.time)
+    guard start.clock != end.clock || end.timeIntervalSince(start) > 3600 else { return nil }
+  }
+
+  func position(_ time: Date) -> CGFloat {
+    min(1, max(0, time.timeIntervalSince(start) / end.timeIntervalSince(start)))
+  }
+
+  func nearest(to fraction: CGFloat) -> Point? {
+    let time = start.addingTimeInterval(end.timeIntervalSince(start) * min(1, max(0, fraction)))
+    // Entries are newest first. Prefer the first visible entry for a tie,
+    // including repeated message times. A swipe may ask on every frame.
+    func first(atOrBefore date: Date) -> Int {
+      var low = 0, high = points.count
+      while low < high {
+        let middle = low + (high - low) / 2
+        if points[middle].time > date { low = middle + 1 } else { high = middle }
+      }
+      return low
+    }
+    let index = first(atOrBefore: time)
+    guard index > 0 else { return points.first }
+    let later = points[index - 1].time
+    if index < points.count, time.timeIntervalSince(points[index].time) < later.timeIntervalSince(time) {
+      return points[index]
+    }
+    return points[first(atOrBefore: later)]
+  }
+
+  /// Short, medium and full marks share one clock with the printed labels.
+  /// Even the shortest tick lands on a real second rather than a pixel grid.
+  func ticks(width: CGFloat, calendar: Calendar = .current) -> [(date: Date, major: Bool)] {
+    let span = end.timeIntervalSince(start)
+    guard width > 8, span > 0,
+          let step = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600]
+            .first(where: { width * Double($0) / span >= 3.6 }) else { return [] }
+    let hour = calendar.dateInterval(of: .hour, for: start)?.start ?? start
+    let strideSeconds = Double(step)
+    let index = Int(ceil(start.timeIntervalSince(hour) / strideSeconds))
+    let first = hour.addingTimeInterval(Double(index * step))
+    let major: Int = switch step {
+    case 1, 2, 60, 120: step * 5
+    case 5, 10, 300, 600: step * 3
+    case 15, 30: 60
+    default: 3600
+    }
+    var ticks: [(Date, Bool)] = []
+    for (i, tick) in stride(from: first, to: end, by: strideSeconds).enumerated() {
+      let x = width * position(tick)
+      if x >= 3, x <= width - 3 { ticks.append((tick, ((index + i) * step).isMultiple(of: major))) }
+    }
+    return ticks
+  }
+
+  func adjusted(from current: TimelineEntry.ID?, later: Bool) -> Point? {
+    let selected = points.firstIndex { $0.id == current }
+    let index = later ? (selected ?? points.count) - 1 : (selected ?? -1) + 1
+    return points.indices.contains(index) ? points[index] : nil
+  }
+}
+
 struct TimelineImprint: View {
+  @Environment(\.timelineReader) private var reader
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @State private var selection: TimelineEntry.ID?
   let date: Date
   let talks: [Conversation]
-  var segments: [ComputerSegment] = []
+  let segments: [ComputerSegment]
+  let entries: [TimelineEntry]
+  @Binding var target: TimelineEntry.ID?
 
   var body: some View {
     let ranges = TimelineActivity.intervals(on: date, talks: talks, segments: segments)
-    if let start = ranges.first?.start, let end = ranges.last?.end {
-      VStack(spacing: 4) {
-        Canvas { context, size in
-          let scale = size.width / end.timeIntervalSince(start)
-          let middle = size.height * 0.62
-          var rule = Path()
-          rule.move(to: CGPoint(x: 0, y: middle))
-          rule.addLine(to: CGPoint(x: size.width, y: middle))
-          context.stroke(rule, with: .color(Paper.muted.opacity(0.23)), lineWidth: 0.5)
-          var wash = Path(), ink = Path()
-          for range in ranges {
-            let left = range.start.timeIntervalSince(start) * scale
-            let (count, pitch, thickness) = TimelineActivity.cuts(width: range.duration * scale)
-            for index in 0..<count {
-              let x = left + (CGFloat(index) + 0.5) * pitch
-              let edge = min(1, CGFloat(min(index + 1, count - index)) / 4)
-              let ridge = 0.64 + 0.18 * sin(x * 0.075) + 0.11 * sin(x * 0.24) + 0.07 * cos(x * 0.83)
-              let top = middle * (0.36 + edge * (ridge - 0.16) * 0.76)
-              let bottom = (size.height - middle) * (0.25 + edge * (0.37 + 0.13 * sin(x * 0.16)))
-              let core = top * (0.7 + 0.18 * sin(x * 0.46))
-              let origin = x - thickness / 2
-              wash.addRect(CGRect(x: origin, y: middle - top, width: thickness, height: top + bottom))
-              ink.addRect(CGRect(x: origin, y: middle - core, width: thickness, height: core + bottom * 0.44))
-            }
-          }
-          context.fill(wash, with: .color(Paper.accent.opacity(0.32)))
-          context.fill(ink, with: .color(Paper.accent))
-        }.frame(height: 32)
-        HStack {
-          SwiftUI.Text(start.clock)
-          Spacer()
-          if end.clock != start.clock { SwiftUI.Text(end.clock) }
-        }.font(.caption.monospacedDigit()).foregroundStyle(Paper.muted)
-      }
+    if let scale = TimelineScale(date: date, intervals: ranges, entries: entries) {
+      TimelineRuler(scale: scale, ranges: ranges, select: select)
       .accessibilityElement(children: .ignore)
-      .accessibilityLabel(words("有记录的时段", "Recorded intervals"))
-      .accessibilityValue(words("\(start.clock) 到 \(end.clock) 之间共 \(ranges.count) 段",
-                                "\(ranges.count) intervals between \(start.clock) and \(end.clock)"))
+      .accessibilityLabel(words("按时间定位", "Jump to a time"))
+      .accessibilityValue(scale.points.first { $0.id == selection }?.time.clock ??
+        words("\(scale.start.clock) 到 \(scale.end.clock)", "\(scale.start.clock) to \(scale.end.clock)"))
+      .accessibilityHint(words("上下轻扫，逐条定位", "Swipe up or down to move between entries"))
+      .accessibilityAdjustableAction { change in
+        if let point = scale.adjusted(from: selection, later: change == .increment) { select(point) }
+      }
+      .sensoryFeedback(.selection, trigger: selection)
     }
+  }
+
+  private func select(_ point: TimelineScale.Point) {
+    selection = point.id
+    target = point.id
+    // Leave the timestamp below the fixed header’s fading edge.
+    withAnimation(reduceMotion ? nil : PaperMotion.turn) {
+      reader?.scrollTo(point.id, anchor: UnitPoint(x: 0.5, y: 0.04))
+    }
+  }
+}
+
+/// Don’t let a vertical scroll turn into a jump when it starts on the ruler.
+private struct RulerDrag: UIGestureRecognizerRepresentable {
+  let update: (CGFloat?, Bool) -> Void
+
+  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+      guard let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+      let velocity = pan.velocity(in: pan.view)
+      return abs(velocity.x) > 1.4 * abs(velocity.y)
+    }
+  }
+
+  func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+  func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+    let pan = UIPanGestureRecognizer()
+    pan.delegate = context.coordinator
+    pan.maximumNumberOfTouches = 1
+    return pan
+  }
+
+  func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+    let location = context.converter.localLocation
+    // Move away from the strip to cancel without losing the reading position.
+    let x = (-56...104).contains(location.y) ? location.x : nil
+    switch recognizer.state {
+    case .began, .changed: update(x, false)
+    case .ended: update(x, true)
+    default: update(nil, false)
+    }
+  }
+}
+
+private struct TimelineRuler: View {
+  let scale: TimelineScale
+  let ranges: [DateInterval]
+  let select: (TimelineScale.Point) -> Void
+  @State private var preview: TimelineScale.Point?
+
+  @ScaledMetric(relativeTo: .caption) private var shortInset = 44.0
+  @ScaledMetric(relativeTo: .caption) private var longInset = 67.0
+
+  var body: some View {
+    let start = scale.start.clock, end = scale.end.clock
+    let labelWidth = max(start.count, end.count) > 5 ? longInset : shortInset
+    GeometryReader { proxy in
+      let inset = max(8, min(labelWidth, proxy.size.width * 0.35))
+      let width = max(1, proxy.size.width - 2 * inset)
+      HStack(spacing: 0) {
+        SwiftUI.Text(start).frame(width: inset - 8, alignment: .leading)
+        Canvas { context, size in draw(&context, size: size) }
+          .padding(.horizontal, 8)
+        SwiftUI.Text(end).frame(width: inset - 8, alignment: .trailing)
+      }
+      .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+      .foregroundStyle(Paper.muted)
+      .contentShape(Rectangle())
+      .onTapGesture { location in
+        if let point = scale.nearest(to: (location.x - inset) / width) { select(point) }
+      }
+      .gesture(RulerDrag { x, ended in
+        let point = x.flatMap { scale.nearest(to: ($0 - inset) / width) }
+        if ended {
+          preview = nil
+          if let point { select(point) }
+        } else if preview?.id != point?.id {
+          preview = point
+        }
+      })
+      if let preview {
+        let x = inset + scale.position(preview.time) * width
+        Capsule().fill(Paper.accent).frame(width: 3, height: 16)
+          .position(x: x, y: proxy.size.height / 2).allowsHitTesting(false)
+        SwiftUI.Text(preview.time.clock)
+          .font(.callout.monospacedDigit().weight(.semibold))
+          .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+          .padding(.horizontal, 12).padding(.vertical, 3)
+          .foregroundStyle(Paper.canvas).background(Paper.ink, in: Capsule())
+          .fixedSize()
+          .alignmentGuide(.leading) { -max(0, min(proxy.size.width - $0.width, x - $0.width / 2)) }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .offset(y: -18).allowsHitTesting(false)
+      }
+    }
+    .frame(height: 48)
+    .sensoryFeedback(.selection, trigger: preview?.id) { _, id in id != nil }
+    .onDisappear { preview = nil }
+  }
+
+  private func draw(_ context: inout GraphicsContext, size: CGSize) {
+    let mid = size.height / 2
+    var guide = Path()
+    guide.move(to: CGPoint(x: 0, y: mid))
+    guide.addLine(to: CGPoint(x: size.width, y: mid))
+    for tick in scale.ticks(width: size.width) where tick.major {
+      let x = size.width * scale.position(tick.date)
+      guide.move(to: CGPoint(x: x, y: mid - 3))
+      guide.addLine(to: CGPoint(x: x, y: mid + 3))
+    }
+    context.stroke(guide, with: .color(Paper.muted.opacity(0.3)), lineWidth: 0.75)
+    var ink = Path()
+    for range in ranges {
+      let left = scale.position(range.start) * size.width
+      let (count, pitch, thickness) = TimelineActivity.cuts(width: scale.position(range.end) * size.width - left)
+      for k in 0..<count {
+        let x = left + (CGFloat(k) + 0.5) * pitch
+        ink.addRect(CGRect(x: x - thickness / 2, y: mid - 2, width: thickness, height: 4))
+      }
+    }
+    context.fill(ink, with: .color(Paper.accent))
+    var pins = Path()
+    for point in scale.points {
+      let x = size.width * scale.position(point.time)
+      pins.move(to: CGPoint(x: x, y: mid - 3))
+      pins.addLine(to: CGPoint(x: x, y: mid - 7))
+    }
+    context.stroke(pins, with: .color(Paper.ink.opacity(0.68)),
+                   style: StrokeStyle(lineWidth: 2, lineCap: .round))
+  }
+}
+
+/// A record and its original recordings share one clock column and axis.
+struct TimelineSpine: DynamicProperty {
+  @Environment(\.dynamicTypeSize) private var typeSize
+  @Environment(\.displayScale) private var scale
+  @ScaledMetric(relativeTo: .subheadline) private var shortWidth = 44.0
+  @ScaledMetric(relativeTo: .subheadline) private var longWidth = 70.0
+
+  func width(_ time: String) -> CGFloat { time.count <= 5 ? shortWidth : longWidth }
+
+  func visible(start: Date, end: Date?) -> Bool {
+    guard typeSize < .xxLarge else { return false }
+    guard let end, end > start else { return true }
+    return Calendar.current.isDate(start, inSameDayAs: end)
+  }
+
+  func rule(width: CGFloat) -> some View {
+    Rectangle().fill(Paper.muted.opacity(0.32)).frame(width: 1 / scale)
+      .padding(.leading, width + 12)
+  }
+}
+
+/// Time and the first line share a baseline. Every row draws its own piece of the
+/// spine, so a lazy day never needs to measure the height of all its entries.
+struct TimelineReadingRow<Source: View, Headline: View, Detail: View>: View {
+  @Environment(\.timelineFoldTab) private var tab
+  @ScaledMetric(relativeTo: .body) private var readingWidth = 136.0
+  var spine = TimelineSpine()
+  let start: Date
+  var end: Date?
+  var draft: Bool?
+  var member = false
+  @ViewBuilder var source: () -> Source
+  @ViewBuilder var headline: () -> Headline
+  @ViewBuilder var detail: () -> Detail
+
+  var body: some View {
+    let time = start.clock
+    let stop = end.flatMap { $0 > start && $0.clock != time ? $0.clock : nil }
+    let width = spine.width(time)
+    Group {
+      if spine.visible(start: start, end: end) {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+          VStack(alignment: .leading, spacing: 4) {
+            SwiftUI.Text(time).fontWeight(member ? .medium : .semibold)
+              .foregroundStyle(member ? Paper.muted : Paper.ink)
+            if let stop { SwiftUI.Text(stop).foregroundStyle(Paper.muted) }
+          }
+          .font(.subheadline.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.9)
+          .frame(width: width, alignment: .leading)
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(stop.map { words("\(time) 到 \($0)", "\(time) to \($0)") } ?? time)
+          marker
+          ViewThatFits(in: .horizontal) {
+            VStack(alignment: .leading, spacing: 4) {
+              HStack(alignment: .firstTextBaseline, spacing: 12) {
+                // Reserve room for roughly eight characters before placing
+                // badges beside a title. Ignore the unwrapped body width.
+                headline().fixedSize(horizontal: false, vertical: true)
+                  .frame(idealWidth: readingWidth, maxWidth: .infinity, alignment: .leading)
+                badges.fixedSize()
+              }
+              detail().frame(idealWidth: 0, maxWidth: .infinity, alignment: .leading)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+              headline().fixedSize(horizontal: false, vertical: true)
+              detail()
+              badges
+            }
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, member ? 8 : 12)
+        .frame(minHeight: 48)
+        .background(alignment: .leading) { spine.rule(width: width) }
+      } else {
+        VStack(alignment: .leading, spacing: 6) {
+          TimelineByline(start: start, end: end, draft: draft) { badges }
+          headline()
+          detail()
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, member ? 8 : 12)
+      }
+    }
+    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+    .contentShape(Rectangle())
+  }
+
+  private var badges: some View {
+    HStack(spacing: 8) { icons; disclosure }
+  }
+
+  // The tab travels with its badges when a narrow title needs the full
+  // width. The entire row remains the disclosure button.
+  @ViewBuilder private var disclosure: some View {
+    if let tab {
+      tab.scaleEffect(0.75).frame(width: 28, height: 20)
+        .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 6 }
+    }
+  }
+
+  private var icons: some View {
+    source().labelStyle(.iconOnly).font(.footnote).foregroundStyle(Paper.muted)
+      .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+  }
+
+  @ViewBuilder private var marker: some View {
+    let dot = Circle().fill(draft == true ? Paper.canvas : Paper.muted)
+      .overlay { Circle().strokeBorder(Paper.muted, lineWidth: 1) }
+      .frame(width: member && draft != true ? 3 : 5, height: member && draft != true ? 3 : 5)
+      .frame(width: 24)
+      .alignmentGuide(.firstTextBaseline) { $0.height / 2 + 6 }
+    if let draft {
+      dot.accessibilityLabel(draft ? words("草稿", "Draft") : words("已整理", "Organized"))
+    } else { dot.accessibilityHidden(true) }
   }
 }
 
@@ -99,41 +405,70 @@ struct TimelineByline<Source: View>: View {
   let end: Date?
   var draft: Bool? = nil
   var showsDate = false
+  var prominent = false
   @ViewBuilder var source: () -> Source
 
   // The undated rows belong to a single day. Dated search and detail metadata stay compact.
-  private var startFont: Font { (showsDate ? Font.footnote : .body.bold()).monospacedDigit() }
-  private var endFont: Font { (showsDate ? Font.footnote : .subheadline.weight(.medium)).monospacedDigit() }
+  private var startFont: Font {
+    if prominent { return .system(.title, design: .rounded, weight: .semibold).monospacedDigit() }
+    return (showsDate ? Font.footnote : .subheadline.weight(.semibold)).monospacedDigit()
+  }
+  private var endFont: Font {
+    if prominent { return .system(.title3, design: .rounded, weight: .medium).monospacedDigit() }
+    return (showsDate ? Font.footnote : .subheadline.weight(.medium)).monospacedDigit()
+  }
 
   var body: some View {
     ViewThatFits(in: .horizontal) {
-      HStack(spacing: 8) {
-        if showsDate { SwiftUI.Text(start.calendarLabel).fixedSize() }
+      HStack(spacing: prominent ? 6 : 8) {
+        if showsDate { SwiftUI.Text(start.calendarLabel(month: .wide, through: end)).fixedSize() }
         time.fixedSize()
         Spacer(minLength: 0)
-        source().fixedSize()
+        metadata(alignment: .trailing).fixedSize()
       }
       VStack(alignment: .leading, spacing: 4) {
-        if showsDate { SwiftUI.Text(start.calendarLabel) }
         ViewThatFits(in: .horizontal) {
-          time.fixedSize()
+          if showsDate && draft == nil {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+              SwiftUI.Text(start.calendarLabel(month: .abbreviated, through: end))
+              if let end, stop != nil, Calendar.current.isDate(start, inSameDayAs: end),
+                 Bundle.main.preferredLocalizations.first?.hasPrefix("zh") != true {
+                SwiftUI.Text((start..<end).formatted(.interval.hour().minute()))
+                  .font(startFont).foregroundStyle(Paper.ink)
+              } else {
+                time
+              }
+            }.fixedSize()
+          }
           VStack(alignment: .leading, spacing: 4) {
-            startTime
-            if let stop {
-              SwiftUI.Text(words("至 \(stop)", "to \(stop)")).font(endFont)
+            if showsDate { SwiftUI.Text(start.calendarLabel(month: .wide, through: end)) }
+            ViewThatFits(in: .horizontal) {
+              time.fixedSize()
+              VStack(alignment: .leading, spacing: 4) {
+                startTime
+                if let stop { SwiftUI.Text(words("至 \(stop)", "to \(stop)")).font(endFont) }
+              }
             }
           }
         }
-        source()
+        metadata(alignment: .leading)
       }
     }
     .font(.footnote).foregroundStyle(Paper.muted)
   }
 
-  private var stop: String? {
-    guard let end, end > start, end.clock != start.clock else { return nil }
-    return end.clock
+  @ViewBuilder private func metadata(alignment: HorizontalAlignment) -> some View {
+    if prominent {
+      VStack(alignment: alignment, spacing: 4) {
+        SwiftUI.Text(start.calendarLabel(month: .wide, through: end))
+        source()
+      }
+    } else {
+      source()
+    }
   }
+
+  private var stop: String? { end?.endClock(from: start, datesShown: showsDate || prominent) }
 
   private var startTime: some View {
     HStack(spacing: 6) {

@@ -270,14 +270,26 @@ test("Windows UI edits and imported shared changes select the Windows test from 
 
 test("iPhone 源码和 Xcode 引用的共享源码选中测试构建，模拟器实跑单列", () => {
   const project = { "ios/Tacit.xcodeproj/project.pbxproj": 'path = "../collector/Sources/CollectorCore/Probe.swift";' };
-  for (const file of ["ios/Tacit/Recorder.swift", "ios/Tests/RecorderTests.swift", "collector/Sources/CollectorCore/Probe.swift"]) {
+  for (const file of ["ios/Tacit/Recorder.swift", "ios/Tests/RecorderTests.swift", "ios/WatchApp/Recording.swift",
+    "ios/WatchShared/Transfer.swift", "ios/WatchTests/TransferTests.swift", "ios/WatchInfo.plist",
+    "collector/Sources/CollectorCore/Probe.swift"]) {
     const plan = planFor({ [file]: "struct Probe {}" }, project);
     expect(plan).toContain("iOS simulator tests");
     expect(plan).not.toContain("nothing to check");
+    if (file.startsWith("ios/Watch")) {
+      expect(plan).toContain("watchOS simulator tests");
+      if (process.platform === "darwin") expect(plan).toContain("generic/platform=watchOS Simulator");
+    }
     if (process.platform === "darwin") expect(plan).toContain("CODE_SIGNING_ALLOWED=NO build-for-testing");
     else expect(plan).not.toContain("xcodebuild");
   }
   expect(planFor({ "ios/README.md": "Guide" }, project)).not.toContain("iOS simulator tests");
+  expect(planFor({ "ios/WatchApp/README.md": "Guide" }, project)).not.toContain("watchOS simulator tests");
+  if (process.platform === "darwin") {
+    const preflight = planFor({ "ios/verify-release.py": "# changed" }, project);
+    expect(preflight).toContain("python3 -B ios/test_verify_release.py");
+    expect(preflight).not.toContain("xcodebuild");
+  }
 });
 
 test.skipIf(process.platform === "win32")("删除 iPhone 链接指向的样例仍选中模拟器验证，包括 Git 把链接检出为普通文件时", () => {

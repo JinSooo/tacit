@@ -83,40 +83,92 @@ struct PhoneCleanup {
 }
 
 extension Library {
-  // This operation has no access to the local retention setting or the voice model.
-  func apply(_ cleanup: PhoneCleanup, binding: PhoneBinding) throws {
-    guard try PhoneBinding.load(vault)?.device == binding.device else { throw LocalError.changed }
+  // The hub will stop sending this request after acknowledgement. Include
+  // complete deliveries already on disk, without imposing a permanent
+  // time filter on recordings which have never reached this phone.
+  func apply(_ cleanup: PhoneCleanup, binding: PhoneBinding) async throws {
+    guard try binding.matches(PhoneBinding.load(vault)) else { throw LocalError.changed }
+    var plan: WatchCut?
+    if let cutoff = cleanup.cutoff, watchInbox != nil {
+      plan = try await prepareWatchCut(.since(.distantPast), through: cutoff, checkedAt: .now)
+    }
+    do {
+      try Task.checkCancellation()
+      // Long recordings release the actor while their retained parts are
+      // being prepared. Pairing and an earlier cleanup may have changed.
+      guard try binding.matches(PhoneBinding.load(vault)) else { throw LocalError.changed }
+      if plan != nil { try watchInbox?.finishErasure(vault) }
+      try commitCleanup(cleanup, plan: plan)
+    } catch {
+      if let plan { try abandonWatchCut(plan) }
+      throw error
+    }
+    if let plan {
+      try abandonWatchCut(plan)
+      try watchInbox?.finishErasure(vault)
+    }
+    try vault.checkpoint()
+  }
+
+  private func commitCleanup(_ cleanup: PhoneCleanup, plan: WatchCut?) throws {
     var revised: [Conversation] = []
-    try vault.transaction {
+    var unpublished = Set<UUID>()
+    let now = Date()
+    try withSwitchRemoval { handoffs in
+      if let plan, let watchInbox {
+        let inbox = try eraseWatchInbox(watchInbox, since: .distantPast, plan: plan)
+        revised.append(contentsOf: inbox.kept)
+        handoffs.events.formUnion(inbox.interruptions)
+      }
       for var talk in talks {
         var changed = false
+        var retained = [SpokenLine]()
         for j in talk.lines.indices {
           let line = talk.lines[j]
           guard line.hasAudio, (cleanup.cutoff.map { line.start < $0 } ?? false) ||
             cleanup.refs.contains(line.syncReference) else { continue }
           try SegmentLedger.requireUnlocked([line.id], vault: vault)
+          // Keep the same samples on both sides of import. A targeted
+          // removal still erases the entire explicitly named recording.
+          if let cutoff = cleanup.cutoff, line.end > cutoff, talk.watchRecording != nil,
+             !cleanup.refs.contains(line.syncReference) {
+            for slice in try WatchAudioSlice.retaining(line, outside: Date.distantPast..<cutoff, at: now, days: days) {
+              try slice.save(vault)
+              retained.append(slice.kept)
+            }
+          }
           try vault.remove(line.audioKey)
           talk.lines[j].hasAudio = false
           changed = true
         }
         if changed {
-          let admitted = talk.admitted
-          talk.lines.removeAll { !$0.hasAudio && ((!admitted && !$0.manual) || $0.text?.isEmpty != false) }
-          talk.discardDerivedVoices()
+          let event = talk.watchInterruption
+          let first = talk.lines.first?.id
+          talk.removeExpiredClips(unpublished: &unpublished)
+          if !retained.isEmpty {
+            talk.lines.append(contentsOf: retained)
+            talk.lines.sort { $0.start < $1.start }
+          }
+          handoffs.includeLoss(of: event, first: first, in: talk)
+          talk.recheckAfterCut()
           if talk.lines.isEmpty { try vault.remove(talk.key); continue }
           try vault.put(talk, talk.key)
         }
         revised.append(talk)
       }
+      try StorageLedger.forgetUnpublished(unpublished, in: vault)
       if let cutoff = cleanup.cutoff {
-        for key in try vault.keys("take/") where try vault.require(Take.self, key).start < cutoff {
+        for key in try vault.keys("take/") {
+          let take = try vault.require(Take.self, key)
+          pendingSwitch?.observe(take)
+          guard take.start < cutoff else { continue }
+          try handoffs.include(take, in: vault, pending: pendingSwitch)
           try vault.remove(key)
         }
       }
     }
     talks = revised
     if let cutoff = cleanup.cutoff { discardQueuedReminders(before: cutoff) }
-    try vault.checkpoint()
   }
 
   func apply(_ changes: PhoneChanges, binding: PhoneBinding) throws {
@@ -131,7 +183,7 @@ extension Library {
     let refs = Set(removals.filter { $0["source"] != .string("manual.correction") }.compactMap { $0["source_ref"]?.stringValue })
     var withdrawn = ledger.withdrawn ?? []
     withdrawn.formUnion(removals.filter { $0["source"] == .string("manual.correction") }.compactMap { $0["id"]?.stringValue })
-    try vault.transaction {
+    try withSwitchRemoval { handoffs in
       for var talk in talks {
         var changed = false
         for j in talk.lines.indices {
@@ -189,9 +241,10 @@ extension Library {
         if changed {
           try vault.intelligenceErase([talk.id])
           if talk.lines.contains(where: { affected.contains($0.id) }) {
+            handoffs.includeDeletion(in: talk, removing: affected)
             talk.activityDescription = nil
             talk.lines.removeAll { affected.contains($0.id) }
-            talk.discardDerivedVoices()
+            talk.recheckAfterCut()
           }
           if talk.lines.isEmpty { try vault.remove(talk.key); continue }
           try vault.put(talk, talk.key)

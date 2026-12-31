@@ -43,7 +43,7 @@ private func storageMessage(_ error: Error) -> String? {
   case .access: return words("无法访问存储位置，请检查账号和权限。", "Can’t access this location. Check the account and permissions.")
   case .unsupported: return words("存储服务缺少安全完成此操作所需的版本信息。", "The storage service lacks the version information needed for this operation.")
   case .busy: return words("正在处理另一项备份操作。", "Another backup operation is running.")
-  case .recording: return words("请先停止录音，再恢复含原声的备份。", "Stop recording before restoring a backup with audio.")
+  case .recording: return words("请先停止并保存录音，再恢复含原声的备份。", "Stop and save the recording before restoring a backup with audio.")
   case .empty: return words("当前没有可用的记录或备份。", "There are no eligible records or backups.")
   case .legacyOnly: return words("归档里只有旧版 Android 的使用记录、通知或笔记，iPhone 无法导入。可在归档中阅读。",
                                  "This archive contains only older Android usage records, notifications or notes. Read them in the archive.")
@@ -255,14 +255,17 @@ private struct StorageLocalSettings: View {
     .onChange(of: confirming) { _, shown in if !shown { staged = nil } }
     .confirmationDialog(words("将记录补入本机？", "Add records to this iPhone?"),
                         isPresented: $confirming, titleVisibility: .visible, presenting: staged) { payload in
-      if payload.summary.audio == 0 || !phone.canStopRecording {
+      if payload.summary.audio == 0 || !phone.recordingBlocksAudioRestore {
         Button(words("补入记录", "Add records")) { restore(payload); staged = nil }
       }
       Button(words("取消", "Cancel"), role: .cancel) { staged = nil }
     } message: { payload in
-      let needsStop = payload.summary.audio > 0 && phone.canStopRecording
-      SwiftUI.Text(storageRestoreSummary(payload.summary, skippedLegacy: payload.payload.skippedLegacy) + (needsStop ?
+      let blocked = payload.summary.audio > 0 && phone.recordingBlocksAudioRestore
+      let instruction = phone.canStopRecording ?
         words("\n\n请先停止录音，再恢复含原声的备份。", "\n\nStop recording before restoring a backup with audio.") :
+        words("\n\n录音尚未保存。请先回到时间线重试保存。", "\n\nThe recording hasn’t been saved. Retry saving on the timeline first.")
+      SwiftUI.Text(storageRestoreSummary(payload.summary, skippedLegacy: payload.payload.skippedLegacy) + (blocked ?
+        instruction :
         phone.connection.name == nil ? "" :
         words("\n\n符合条件的导入文字会同步到已连接的电脑。", "\n\nEligible imported records will sync to the connected computer.")))
     }

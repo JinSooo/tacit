@@ -66,7 +66,7 @@ struct PhoneEvent: Codable, Equatable {
     case .denied: .permissionDenied
     case .failed, .silent: .captureFailed
     case .storage: .storageFailed
-    case .interrupted: .interrupted
+    case .interrupted, .paused: .interrupted
     default: nil
     }
   }
@@ -114,7 +114,7 @@ struct PhoneDiagnostics: View {
     let totals = Dictionary(grouping: events, by: \.code.rawValue).map { "\($0.key)=\($0.value.count)" }.sorted()
     return ([
       "Tacit \(version) (\(number)) • iOS \(UIDevice.current.systemVersion)",
-      "microphone=\(access) capture=\(phone.status.message)",
+      "microphone=\(access) capture=\(phone.recordingTitle)",
       "processingError=\(phone.processingError) gaps=\(phone.book.gaps.count)",
       "paired=\(phone.connection.name != nil) syncError=\(phone.connection.issue != nil)",
       "pendingDeletes=\(phone.connection.deletes) rejected=\(phone.connection.rejected)"
@@ -128,7 +128,7 @@ struct PhoneDiagnostics: View {
           SwiftUI.Text(access).foregroundStyle(permission == .denied ? Paper.warning : Paper.muted)
         } label: { PreferenceLabel(words("麦克风", "Microphone"), "mic") }
         LabeledContent {
-          SwiftUI.Text(phone.status.message).foregroundStyle(phone.status.needsAttention ? Paper.warning : Paper.muted)
+          SwiftUI.Text(phone.recordingTitle).foregroundStyle(phone.status.needsAttention ? Paper.warning : Paper.muted)
         } label: { PreferenceLabel(words("录音", "Recording"), "waveform") }
         if phone.processingError {
           Button(words("重试转写", "Retry transcription")) { phone.record(.retry); phone.schedule() }
@@ -138,8 +138,8 @@ struct PhoneDiagnostics: View {
             if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
           }
         }
-        if phone.enabled && phone.status != .recording {
-          Button(words("恢复录音", "Resume recording")) { phone.resume() }
+        if phone.status.needsRetry {
+          Button(phone.recoveryLabel) { phone.resume() }
         }
       } footer: {
         PreferenceNote(words("录音中可以锁屏。若系统结束应用，请重新打开。停止期间的声音无法补录。",

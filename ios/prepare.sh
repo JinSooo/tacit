@@ -67,6 +67,9 @@ fetch .build/Speech/audio-tagging/class_labels_indices.csv cdd1049833c4b86127c27
 say -v Tingting -o "$temp/test-voice.wav" --file-format=WAVE --data-format=LEI16@16000 \
   "明天下午三点，我们在蓝色会议室讨论春天的旅行计划。"
 mv "$temp/test-voice.wav" .build/test-voice.wav
+# Short enough to miss the half-second voice detector.
+say -v Tingting -o "$temp/test-reply.wav" --file-format=WAVE --data-format=LEI16@16000 "好。"
+mv "$temp/test-reply.wav" .build/test-reply.wav
 # Reproduce the 48 kHz capture path that delayed detection of the second sentence.
 say -v Tingting -o "$temp/onset.wav" --file-format=WAVE --data-format=LEI16@16000 \
   "午饭以后去植物园看看，那里有一大片盛开的向日葵。"

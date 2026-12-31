@@ -94,10 +94,10 @@ final class WeChatImportTests: XCTestCase {
     XCTAssertTrue(draft.naming(.sender("样本松")).asksName)
     XCTAssertEqual(draft.previews.map(\.body), ["好的", "好的", "Map PIN [已脱敏:OpenAI]"])
     let counts = try await library.importWeChat(draft, owner: .sender("样本松"), name: "样本小组")
-    XCTAssertEqual(counts, .init(saved: 3, skipped: 1, previous: 0))
 
     let reopened = try Library(vault: Vault(file: file, key: key))
     let all = try await reopened.weChatEntries()
+    XCTAssertEqual(counts, .init(saved: 3, skipped: 1, previous: 0, firstAdded: all.first?.id))
     XCTAssertEqual(all.map(\.body), draft.previews.map(\.body))
     XCTAssertEqual(all.map(\.sender), ["我", "我", "样本桥"])
     XCTAssertEqual(Set(all.map(\.sourceRef)).count, 3)
@@ -164,9 +164,141 @@ final class WeChatImportTests: XCTestCase {
     XCTAssertFalse(overlap.naming(nil).asksName)
     XCTAssertEqual(overlap.naming(nil).remembered, "排练组")
     let result = try await library.importWeChat(overlap, owner: nil, name: "")
-    XCTAssertEqual(result, .init(saved: 1, skipped: 0, previous: 3))
     let remaining = try await library.weChatEntries()
+    XCTAssertEqual(result, .init(saved: 1, skipped: 0, previous: 3, firstAdded: remaining.first?.id))
     XCTAssertEqual(remaining.map(\.body), ["[链接] https://example.org/"])
+  }
+
+  func testChatContextSurvivesReopenAcrossDaysAndKeepsIdenticalMinutesInOrder() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    let first = try await prepare(library, makeBatch("""
+    ·样本甲
+    2026-2-3 23:59
+    明天几点到？
+    ·样本乙
+    2026-2-3 23:59
+    九点，在南门。
+    ·样本甲
+    2026-2-3 23:59
+    好的
+    """))
+    _ = try await library.importWeChat(first, owner: .nobody, name: "排练组")
+    let more = try await prepare(library, makeBatch("""
+    ·样本甲
+    2026-2-3 23:59
+    好的
+    ·样本乙
+    2026-2-4 00:02
+    改从北门进吧。
+    """))
+    XCTAssertEqual(more.naming(nil).remembered, "排练组")
+    let counts = try await library.importWeChat(more, owner: nil, name: "")
+    let reopened = try Library(vault: Vault(file: file, key: key))
+    let hits = try await reopened.searchWeChat("南门")
+    let hit = try XCTUnwrap(hits.first)
+    let window = try await reopened.weChatContext(around: hit.id, before: 1, after: 1)
+    XCTAssertEqual(window?.entries.map(\.body), ["明天几点到？", "九点，在南门。", "好的"])
+    XCTAssertEqual(window?.earlier, 0)
+    XCTAssertEqual(window?.later, 1)
+    let expanded = try await reopened.weChatContext(around: hit.id, before: 0, after: 4)
+    XCTAssertEqual(counts, .init(saved: 1, skipped: 0, previous: 1, firstAdded: expanded?.entries.last?.id))
+    XCTAssertEqual(expanded?.entries.map(\.body), ["九点，在南门。", "好的", "改从北门进吧。"])
+    XCTAssertEqual(expanded?.earlier, 1)
+    let chats = try await reopened.savedWeChatChats()
+    XCTAssertEqual(chats.map(\.count), [4])
+    XCTAssertEqual(chats.first?.latest, expanded?.entries.last?.id)
+    try await reopened.eraseWeChat(since: hit.start.addingTimeInterval(-1))
+    let deleted = try await reopened.weChatContext(around: hit.id)
+    let gone = try await reopened.savedWeChatChats()
+    XCTAssertNil(deleted)
+    XCTAssertTrue(gone.isEmpty)
+  }
+
+  func testSameNameDifferentChatsDoNotShareContextOrResurrectDeletedRows() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    for pair in [["样本甲", "样本乙"], ["样本丙", "样本丁"]] {
+      let draft = try await prepare(library, makeBatch("""
+      ·\(pair[0])
+      2026-2-3 10:00
+      \(pair[0])问
+      ·\(pair[1])
+      2026-2-3 10:02
+      \(pair[1])答
+      """))
+      _ = try await library.importWeChat(draft, owner: .nobody, name: "同名群")
+    }
+    let groups = try await library.savedWeChatChats()
+    XCTAssertEqual(groups.map(\.count), [2, 2])
+    let matches = try await library.searchWeChat("样本乙答")
+    let entry = try XCTUnwrap(matches.first)
+    let transcript = try await library.weChatContext(around: entry.id)
+    XCTAssertEqual(transcript?.entries.map(\.body), ["样本甲问", "样本乙答"])
+    _ = try await library.eraseWeChat(wireIDs: [entry.wireID])
+    let missing = try await library.weChatContext(around: entry.id)
+    XCTAssertNil(missing)
+    let remaining = try await library.savedWeChatChats()
+    XCTAssertEqual(remaining.map(\.count).sorted(), [1, 2])
+  }
+
+  func testPartialGroupMatchDoesNotSplitTheNextExactMatchOrJoinAnotherGroup() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    for (i, speakers) in [["甲", "乙"], ["甲", "乙", "丙"], ["乙", "甲"]].enumerated() {
+      let text = speakers.map { "·样本\($0)\n2026-2-3 10:0\(i)\n第\(i)轮\($0)" }.joined(separator: "\n")
+      let draft = try await prepare(library, makeBatch(text))
+      _ = try await library.importWeChat(draft, owner: .nobody, name: i == 0 ? "试灯组" : "")
+    }
+    let items = try await library.savedWeChatChats()
+    XCTAssertEqual(items.map(\.count), [4, 3])
+    let id = try XCTUnwrap(items.first?.latest)
+    let context = try await library.weChatContext(around: id)
+    XCTAssertEqual(context?.entries.map(\.body), ["第0轮甲", "第0轮乙", "第2轮乙", "第2轮甲"])
+  }
+
+  func testRestoredMessagesRemainSearchableWithoutGuessingTheirConversation() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    let archive = try await prepare(library, makeBatch("·样本甲\n2026-2-3 10:00\n第一行\n·样本乙\n2026-2-3 10:01\n另一个房间"))
+    _ = try await library.importWeChat(archive, owner: .nobody, name: "展览组")
+    var entries = try await library.weChatEntries()
+    entries[1].isPrivate = true
+    let restored = try Library(vault: Vault(file: directory.appending(path: "restored.sqlite"), key: key))
+    var occupied: Set<UUID> = []
+    let ids = try await restored.restoreMessages(entries, blocked: [], occupied: &occupied)
+    let recent = try await restored.savedWeChatChats()
+    XCTAssertTrue(recent.isEmpty)
+    XCTAssertEqual(ids.count, 2)
+    let results = try await restored.searchWeChat("第一行")
+    XCTAssertEqual(results.map(\.id), [entries[0].id])
+    let context = try await restored.weChatContext(around: ids[0])
+    XCTAssertEqual(context?.entries.map(\.body), ["第一行"])
+    let sync = try await restored.weChatEntries(includePrivate: false)
+    XCTAssertEqual(sync.map(\.id), [ids[0]])
+  }
+
+  func testLargeConversationOpensAroundTheHitAndCanReachBothEnds() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    let lines = (0..<53).map { "·样本甲\n2026-2-3 10:\(String(format: "%02d", $0))\n卡片\($0)" }
+    let draft = try await prepare(library, makeBatch(lines.joined(separator: "\n")))
+    _ = try await library.importWeChat(draft, owner: .nobody, name: "样本甲")
+    let hits = try await library.searchWeChat("卡片25")
+    let id = try XCTUnwrap(hits.first?.id)
+    let context = try await library.weChatContext(around: id)
+    XCTAssertEqual(context?.entries.count, 25)
+    XCTAssertEqual(context?.earlier, 13)
+    XCTAssertEqual(context?.later, 15)
+    XCTAssertEqual(context?.entries.dropFirst(12).first?.id, id)
+    let more = try await library.weChatContext(around: id, before: 36, after: 36)
+    XCTAssertEqual(more?.entries.first?.body, "卡片0")
+    XCTAssertEqual(more?.entries.last?.body, "卡片52")
   }
 
   func testOnlyMediaAndOwnerConfirmationDoNotWrite() async throws {
@@ -186,6 +318,168 @@ final class WeChatImportTests: XCTestCase {
     XCTAssertTrue(entries.isEmpty)
     let count = try await library.importWeChat(message, owner: .nobody, name: "样本狐")
     XCTAssertEqual(count.saved, 1)
+  }
+
+  func testNarrowerForwardCannotPublishAPrivateOrErasedGroupMessage() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let original = "·样本甲\n2026-2-3 10:00\n明天来试灯。\n·样本乙\n2026-2-3 10:01\n在北门碰头。"
+    let source = try Library(vault: Vault(file: file, key: key))
+    let draft = try await prepare(source, makeBatch(original))
+    _ = try await source.importWeChat(draft, owner: .nobody, name: "排练组")
+    var messages = try await source.weChatEntries()
+    messages[0].isPrivate = true
+    for scenario in ["recent", "withdrawn", "private"] {
+      let url = directory.appending(path: scenario + ".sqlite")
+      let store = try Vault(file: url, key: key)
+      let library = try Library(vault: store)
+      if scenario == "private" {
+        var occupied = Set<UUID>()
+        _ = try await library.restoreMessages(messages, blocked: [], occupied: &occupied)
+      } else {
+        let preview = try await prepare(library, makeBatch(original))
+        _ = try await library.importWeChat(preview, owner: .nobody, name: "排练组")
+        if scenario == "recent" {
+          try await library.eraseWeChat(since: .distantPast)
+        } else {
+          let published = try await library.weChatEntries()
+          _ = try await library.eraseWeChat(wireIDs: [published[0].wireID])
+        }
+      }
+      let reopened = try Library(vault: store)
+      let subset = try await prepare(reopened, makeBatch("·样本甲\n2026-2-3 10:00\n明天来试灯。\n·样本甲\n2026-2-3 10:02\n再带一把梯子。"))
+      let counts = try await reopened.importWeChat(subset, owner: .nobody, name: "样本甲")
+      let visible = try await reopened.weChatEntries(includePrivate: false)
+      XCTAssertEqual(counts.saved, 1, scenario)
+      XCTAssertFalse(visible.contains { $0.body == messages[0].body }, scenario)
+      XCTAssertTrue(visible.contains { $0.body == "再带一把梯子。" })
+    }
+  }
+
+  func testSameNamedGroupsCanShareOneSenderAndAnIdenticalMinuteWithoutDroppingSpeech() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    for other in ["样本乙", "样本丙"] {
+      let text = "·样本甲\n2026-2-3 10:00\n收到\n·\(other)\n2026-2-3 10:00\n\(other)在门口"
+      let draft = try await prepare(library, makeBatch(text))
+      let counts = try await library.importWeChat(draft, owner: .nobody, name: "同名群")
+      XCTAssertEqual(counts.saved, 2)
+      let extended = try await prepare(library, makeBatch(text + "\n·\(other)\n2026-2-3 10:01\n好"))
+      let more = try await library.importWeChat(extended, owner: nil, name: "")
+      XCTAssertEqual(more.saved, 1)
+    }
+    let chats = try await library.savedWeChatChats()
+    XCTAssertEqual(chats.map(\.count), [3, 3])
+    let rows = try await library.searchWeChat("收到")
+    XCTAssertEqual(Set(rows.map(\.sourceRef)).count, 2)
+    for row in rows {
+      let context = try await library.weChatContext(around: row.id)
+      XCTAssertEqual(context?.entries.count, 3)
+      XCTAssertEqual(Set((context?.entries ?? []).map(\.sender)).count, 2)
+    }
+    let snapshot = try await library.storageSnapshot(includePrivate: true, includeAudio: true)
+    XCTAssertEqual(snapshot.messages?.count, 6)
+  }
+
+  func testExpandedAndNarrowedForwardsKeepTheOverlappingLinesOnce() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let pair = "·样本甲\n2026-2-3 10:00\n纸裁好了\n·样本乙\n2026-2-3 10:01\n收到"
+    let larger = pair + "\n·样本丙\n2026-2-3 10:02\n带上颜料"
+    for (name, first, second) in [("grow", pair, larger), ("trim", larger, pair)] {
+      let url = file.appendingPathExtension(name)
+      let library = try Library(vault: Vault(file: url, key: key))
+      let initial = try await prepare(library, makeBatch(first))
+      _ = try await library.importWeChat(initial, owner: .nobody, name: "版画课")
+      let reopened = try Library(vault: Vault(file: url, key: key))
+      let next = try await prepare(reopened, makeBatch(second))
+      let counts = try await reopened.importWeChat(next, owner: .nobody, name: "")
+      XCTAssertEqual(counts.previous, 2, name)
+      let all = try await reopened.weChatEntries()
+      XCTAssertEqual(all.map(\.body), ["纸裁好了", "收到", "带上颜料"], name)
+    }
+  }
+
+  func testErasedOwnersReplyCannotReturnOrHideAnotherPersonsReply() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    let mine = "·样本甲\n2026-2-3 10:00\n收到"
+    let initial = try await prepare(library, makeBatch(mine + "\n·样本乙\n2026-2-3 10:01\n带上颜料"))
+    _ = try await library.importWeChat(initial, owner: .sender("样本甲"), name: "样本乙")
+    try await library.eraseWeChat(since: .distantPast)
+    let reopened = try Library(vault: Vault(file: file, key: key))
+    let other = try await prepare(reopened, makeBatch("·样本丙\n2026-2-3 10:00\n收到"))
+    let saved = try await reopened.importWeChat(other, owner: .nobody, name: "样本丙")
+    XCTAssertEqual(saved.saved, 1)
+    let shifted = try await prepare(reopened, makeBatch(mine, zone: TimeZone(secondsFromGMT: 28_800)!))
+    let blocked = try await reopened.importWeChat(shifted, owner: .nobody, name: "样本甲")
+    XCTAssertEqual(blocked.saved, 0)
+    let all = try await reopened.weChatEntries()
+    XCTAssertEqual(all.map(\.sender), ["样本丙"])
+  }
+
+  func testEarlierSameMinuteImportSplicesBeforeExistingMessageAndKeepsNewestSpeaker() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    let tail = "·样本甲\n2026-2-3 13:04\n第二句\n·样本乙\n2026-2-3 13:04\n第三句"
+    let short = try await prepare(library, makeBatch(tail))
+    _ = try await library.importWeChat(short, owner: .nobody, name: "工作坊")
+    let longer = try await prepare(library, makeBatch("·样本甲\n2026-2-3 13:04\n第一句\n" + tail))
+    _ = try await library.importWeChat(longer, owner: nil, name: "")
+    let reopened = try Library(vault: Vault(file: file, key: key))
+    let entries = try await reopened.weChatEntries()
+    XCTAssertEqual(entries.map(\.body), ["第一句", "第二句", "第三句"])
+    let context = try await reopened.weChatContext(around: entries[1].id)
+    XCTAssertEqual(context?.entries.map(\.body), entries.map(\.body))
+    let chats = try await reopened.savedWeChatChats()
+    XCTAssertEqual(chats.first?.lastSpeaker, "样本乙")
+  }
+
+  func testOutdatedReviewCannotSilentlyReassignAuthors() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    let original = try await prepare(library, makeBatch("·样本甲\n2026-2-3 10:00\n见过。\n·样本乙\n2026-2-3 10:01\n好。"))
+    _ = try await library.importWeChat(original, owner: .nobody, name: "练习组")
+    let preview = try await prepare(library, makeBatch("·样本甲\n2026-2-3 11:00\n先前一份。"))
+    XCTAssertFalse(preview.asksWho)
+    let other = try await prepare(library, makeBatch("·样本甲\n2026-2-3 11:04\n傍晚。\n·样本丙\n2026-2-3 11:05\n好。"))
+    _ = try await library.importWeChat(other, owner: .sender("样本甲"), name: "样本丙")
+    do {
+      _ = try await library.importWeChat(preview, owner: nil, name: "样本甲")
+      XCTFail("A review may not change authorship silently.")
+    } catch LocalError.changed {}
+    let stored = try await library.searchWeChat("先前一份。")
+    XCTAssertTrue(stored.isEmpty)
+  }
+
+  func testInvalidRowsAndOversizedNamesCannotPoisonAnExistingBackup() async throws {
+    let (directory, file, key) = try temporaryVault()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let library = try Library(vault: Vault(file: file, key: key))
+    let original = try await prepare(library, makeBatch("·样本甲\n2026-2-3 10:00\n装框完成。"))
+    _ = try await library.importWeChat(original, owner: .nobody, name: "样本甲")
+    for text in ["·样本乙\n2026-2-3 10:01\n \n·样本甲\n2026-2-3 10:02\n下一条。",
+                 "·样本乙\n2026-2-3 10:03\n" + String(repeating: "a", count: 256_001),
+                 "·" + String(repeating: "音", count: 2800) + "\n2026-2-3 10:05\n短句。"] {
+      do {
+        let draft = try await prepare(library, makeBatch(text))
+        _ = try await library.importWeChat(draft, owner: .nobody, name: "同名群")
+        XCTFail("An invalid archive must not commit any rows.")
+      } catch StorageError.invalid {}
+    }
+    let normal = try await prepare(library, makeBatch("·样本乙\n2026-2-3 10:06\n第二条。\n·样本丙\n2026-2-3 10:07\n第三条。"))
+    do {
+      _ = try await library.importWeChat(normal, owner: .nobody, name: String(repeating: "画", count: 2800))
+      XCTFail("An oversized name must be editable before saving.")
+    } catch StorageError.tooLarge {}
+    let payload = try await library.storageSnapshot(includePrivate: true, includeAudio: true)
+    XCTAssertEqual(payload.messages?.map(\.body), ["装框完成。"])
+    let saved = try await library.importWeChat(normal, owner: .nobody, name: "试画")
+    XCTAssertEqual(saved.saved, 2)
   }
 
   private func makeBatch(_ text: String, zone: TimeZone = TimeZone(secondsFromGMT: 0)!) throws -> WeChatForwardBatch {

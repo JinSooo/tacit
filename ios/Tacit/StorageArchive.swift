@@ -117,8 +117,7 @@ struct StoragePayload: Codable {
       var refs = Set<String>()
       for entry in messages {
         guard segmentULID(entry.wireID), entry.sourceRef.storageMatches("wxf:[a-f0-9]{24}"),
-              !entry.body.isEmpty, entry.body.utf8.count <= 256_000,
-              entry.chat.utf8.count <= 8192, entry.sender.utf8.count <= 8192,
+              entry.fitsArchive,
               entry.start.timeIntervalSince1970.isFinite, !removed.contains(entry.id),
               wires.insert(entry.wireID).inserted, ids.insert(entry.id).inserted,
               refs.insert(entry.sourceRef).inserted else { throw StorageError.invalid }

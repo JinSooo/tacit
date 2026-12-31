@@ -25,7 +25,7 @@
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
   <key>NSLocalNetworkUsageDescription</key><string>Connect to Tacit on your computer and sync records over the local network.</string>
   <key>NSCameraUsageDescription</key><string>Scan a Tacit pairing code shown on your computer.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Record conversations, including while locked, for transcription. Get everyone’s consent before recording.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Record conversations for playback and transcription, including while locked or taking over from Apple Watch. Get everyone’s consent first.</string>
   <key>UIBackgroundModes</key><array><string>audio</string></array>
   <key>UILaunchScreen</key><dict/>
   <key>UIApplicationSceneManifest</key>

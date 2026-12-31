@@ -7,7 +7,6 @@ struct PhoneAppearancePicker: View {
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceMotion) private var reduced
   @Environment(\.dynamicTypeSize) private var typeSize
-  @Namespace private var ring
   @State private var previous: ColorScheme?
 
   private var animate: Bool { !reduced && contrast == .standard }
@@ -30,20 +29,11 @@ struct PhoneAppearancePicker: View {
               .transaction { $0.animation = nil }
               .aspectRatio(68 / 44, contentMode: .fit).frame(maxWidth: 78)
               .clipShape(.rect(cornerRadius: 6))
-              .anchorPreference(key: SampleBounds.self, value: .bounds) { [$0] }
+              .anchorPreference(key: SampleBounds.self, value: .bounds) {
+                SampleBounds(tiles: [mode: $0], manual: previous != nil)
+              }
               .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Paper.ink.opacity(0.18), lineWidth: 0.5) }
               .padding(4)
-              .overlay {
-                if selected {
-                  RoundedRectangle(cornerRadius: 10).strokeBorder(Paper.accent, lineWidth: 2)
-                    .overlay {
-                      if animate, let previous, previous != scheme {
-                        MirrorEdges().id(mode)
-                      }
-                    }
-                    .matchedGeometryEffect(id: "choice", in: ring)
-                }
-              }
             SwiftUI.Text(mode.label).font(.footnote.weight(selected ? .semibold : .regular))
               .foregroundStyle(selected ? Paper.ink : Paper.muted)
               .fixedSize(horizontal: false, vertical: true)
@@ -56,7 +46,25 @@ struct PhoneAppearancePicker: View {
       }
     }
     .padding(.vertical, 4)
-    .animation(animate ? PaperMotion.unfold : nil, value: appearance)
+    // Move a single outline. Rapid taps retarget the in-flight position and
+    // cannot leave a second outline or fade the label through the paper.
+    .overlayPreferenceValue(SampleBounds.self) { samples in
+      GeometryReader { proxy in
+        if let selected = samples.tiles[appearance] {
+          let bounds = proxy[selected].insetBy(dx: -4, dy: -4)
+          RoundedRectangle(cornerRadius: 10).strokeBorder(Paper.accent, lineWidth: 2)
+            .overlay {
+              if animate, let previous, previous != scheme {
+                MirrorEdges().id(appearance)
+              }
+            }
+            .frame(width: bounds.width, height: bounds.height)
+            .position(x: bounds.midX, y: bounds.midY)
+            .animation(animate ? PaperMotion.unfold : nil, value: appearance)
+        }
+      }
+      .allowsHitTesting(false).accessibilityHidden(true)
+    }
     .task(id: appearance) {
       guard previous != nil else { return }
       do { try await Task.sleep(for: .milliseconds(420)) } catch { return }
@@ -133,7 +141,7 @@ private struct MirrorEdges: View {
   }
 }
 
-/// The live page changes brightness as one surface, including navigation.
+/// Reveal the new paper symmetrically. Only the mask moves, never the text.
 struct PhonePaperLight: ViewModifier {
   let appearance: PhoneAppearance
   @Environment(\.colorScheme) private var scheme
@@ -146,38 +154,67 @@ struct PhonePaperLight: ViewModifier {
     let enabled = !reduced && !opaque && contrast == .standard && phase == .active
     let mode = appearance.scheme ?? scheme
     content
-      .modifier(Lighting(night: mode == .dark ? 1 : 0))
-      .animation(enabled ? .timingCurve(0.28, 0.11, 0.72, 0.89, duration: 0.28) : nil, value: mode)
+      .environment(\.colorScheme, mode)
+      .transaction(value: mode) { $0.animation = nil }
+      .overlayPreferenceValue(SampleBounds.self) { samples in
+        let animate = enabled && samples.manual
+        Reflection(samples: samples, dark: mode == .dark, night: mode == .dark ? 1 : 0)
+          .animation(animate ? .timingCurve(0.27, 0.12, 0.55, 0.94, duration: 0.30) : nil, value: mode)
+          .allowsHitTesting(false).accessibilityHidden(true)
+      }
   }
 
-  private struct Lighting: ViewModifier, Animatable {
+  private struct Reflection: View, Animatable {
+    let samples: SampleBounds
+    let dark: Bool
     var night: Double
     var animatableData: Double {
       get { night }
       set { night = newValue }
     }
 
-    func body(content: Content) -> some View {
-      let dark = night >= 0.56
-      let gray = dark ? 0.46 * (1 - night) / 0.44 : 1 - 0.54 * night / 0.56
-      content
-        .transaction { if night > 0 && night < 1 { $0.animation = nil } }
-        .environment(\.colorScheme, dark ? .dark : .light)
-        .overlayPreferenceValue(SampleBounds.self) { samples in
-          if night > 0 && night < 1 {
-            GeometryReader { proxy in
-              Path { path in
-                path.addRect(CGRect(origin: .zero, size: proxy.size))
-                for sample in samples {
-                  path.addRoundedRect(in: proxy[sample], cornerSize: CGSize(width: 6, height: 6))
-                }
-              }
-              .fill(Color(white: gray), style: FillStyle(eoFill: true))
-              .blendMode(dark ? .lighten : .darken)
+    var body: some View {
+      if night != (dark ? 1 : 0) && samples.manual {
+        GeometryReader { proxy in
+          let page = CGRect(origin: .zero, size: proxy.size)
+          let ribbon = reflection(in: page)
+          let paper = Path { path in
+            path.addRect(page)
+            for area in samples.tiles.values {
+              path.addPath(RoundedRectangle(cornerRadius: 6).path(in: proxy[area]))
             }
-            .ignoresSafeArea().transition(.identity).allowsHitTesting(false).accessibilityHidden(true)
           }
+          let fill = FillStyle(eoFill: true)
+          // Only the moving edges are softened. Leave the text, swatches
+          // and system status bar untouched, and preserve the warning hue.
+          ZStack {
+            ribbon.fill(Color(white: dark ? 1 : 0.92), style: fill).blur(radius: 1.5).blendMode(.exclusion)
+            if dark { ribbon.fill(Color(white: 0.08), style: fill).blur(radius: 1.5).blendMode(.plusLighter) }
+            ribbon.fill(Paper.accent, style: fill).blendMode(.hue)
+            if let warning = samples.warning {
+              ribbon.fill(Paper.warning, style: fill).clipShape(Path(proxy[warning])).blendMode(.hue)
+            }
+          }
+          .clipShape(paper, style: fill)
         }
+        .transition(.identity)
+      }
+    }
+
+    private func reflection(in page: CGRect) -> Path {
+      let front = page.midY * night
+      let curve = sin(night * .pi) * min(page.width * 0.06, 25)
+      return Path { path in
+        if !dark { path.addRect(page.insetBy(dx: -12, dy: -12)) }
+        path.move(to: CGPoint(x: -12, y: front + curve))
+        path.addQuadCurve(to: CGPoint(x: page.maxX + 12, y: front + curve),
+                          control: CGPoint(x: page.midX, y: front - 2 * curve))
+        let bottom = page.height - front
+        path.addLine(to: CGPoint(x: page.maxX + 12, y: bottom - curve))
+        path.addQuadCurve(to: CGPoint(x: -12, y: bottom - curve),
+                          control: CGPoint(x: page.midX, y: bottom + 2 * curve))
+        path.closeSubpath()
+      }
     }
   }
 }
@@ -185,8 +222,20 @@ struct PhonePaperLight: ViewModifier {
 /// The user compares these swatches while the surrounding page changes.
 /// Resolve their positions at drawing time, including scrolling and large text.
 private struct SampleBounds: PreferenceKey {
-  static var defaultValue: [Anchor<CGRect>] { [] }
-  static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
-    value.append(contentsOf: nextValue())
+  var tiles: [PhoneAppearance: Anchor<CGRect>] = [:]
+  var manual = false
+  var warning: Anchor<CGRect>?
+  static var defaultValue: Self { Self() }
+  static func reduce(value: inout Self, nextValue: () -> Self) {
+    let next = nextValue()
+    value.tiles.merge(next.tiles) { _, new in new }
+    value.manual = value.manual || next.manual
+    value.warning = next.warning ?? value.warning
+  }
+}
+
+extension View {
+  func preserveWarningHue() -> some View {
+    anchorPreference(key: SampleBounds.self, value: .bounds) { SampleBounds(warning: $0) }
   }
 }

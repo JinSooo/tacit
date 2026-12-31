@@ -58,8 +58,9 @@ private struct StorageFolderObjects: StorageRemote {
     return try result.get()
   }
 
-  func put(_ name: String, _ data: Data, match: String?, create: Bool) async throws {
+  func put(_ name: String, _ data: Data, match: String?, create: Bool, beforeWrite: @Sendable () throws -> Void) async throws {
     guard writing, create, match == nil else { throw StorageError.changed }
+    try beforeWrite()
     try data.write(to: item(name), options: [.withoutOverwriting, .completeFileProtection])
   }
 
@@ -68,24 +69,26 @@ private struct StorageFolderObjects: StorageRemote {
   func removable(_ object: StorageRemoteObject) -> Bool { false }
 }
 
-private final class StorageScratch: Sendable {
+final class StorageScratch: Sendable {
   let url = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
   init() throws {
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false,
       attributes: [.protectionKey: FileProtectionType.complete])
   }
   deinit { try? FileManager.default.removeItem(at: url) }
+
+  func audioVault() throws -> Vault {
+    try Vault(file: url.appending(path: "clips.sqlite"), key: SymmetricKey(size: .bits256), retaining: self)
+  }
 }
 
 // The key is never persisted. A failed read or cancelled confirmation can
 // discard this vault without touching the recording library or its ledger.
 final class StorageStagedAudio: Sendable {
-  private let directory: StorageScratch
   private let vault: Vault
   let ids: Set<UUID>
 
-  fileprivate init(directory: StorageScratch, vault: Vault, ids: Set<UUID>) {
-    self.directory = directory
+  fileprivate init(vault: Vault, ids: Set<UUID>) {
     self.vault = vault
     self.ids = ids
   }
@@ -163,6 +166,7 @@ enum StorageFolder {
           return try autoreleasepool {
             let bytes = try Data(contentsOf: url)
             let item = pending.appendingPathComponent(url.lastPathComponent)
+            try plan.checkAudioWindow()
             try manager.moveItem(at: url, to: item)
             return (url.lastPathComponent, bytes.count, SHA256.hash(data: bytes))
           }
@@ -252,14 +256,13 @@ enum StorageFolder {
       try await library.storageCheckRecovery(source: source, generation: generation)
     }
     let payload = try await repository.load(point, check: check)
-    let stage = try StorageScratch()
-    let vault = try Vault(file: stage.url.appending(path: "clips.sqlite"), key: SymmetricKey(size: .bits256))
+    let vault = try StorageScratch().audioVault()
     var ids = Set<UUID>()
     try await repository.readAudio(point, text: payload, check: check) { id, pcm in
       try Task.checkCancellation()
       guard ids.insert(id).inserted else { throw StorageError.invalid }
       try vault.put(pcm, id.uuidString)
     }
-    return StoragePreparedRestore(payload, audio: StorageStagedAudio(directory: stage, vault: vault, ids: ids))
+    return StoragePreparedRestore(payload, audio: StorageStagedAudio(vault: vault, ids: ids))
   }
 }

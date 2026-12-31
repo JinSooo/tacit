@@ -1,10 +1,75 @@
-import AVFoundation
 import SwiftUI
+
+private struct TranscriptAudioDeadline: View {
+  @Environment(Phone.self) private var phone
+  let talk: Conversation
+  @State private var now = Date()
+  @State private var saving = false
+
+  var body: some View {
+    let days = phone.book.days
+    let item = talk.recordingExpiry(at: now, days: days, forTimeline: false)
+    let hold = talk.recordingHold(at: now, days: days)
+    let next = [item?.nextChange(at: now), hold?.originalEnd.addingTimeInterval(0.001),
+                hold?.until.addingTimeInterval(0.001)].compactMap { $0 }.filter { $0 > now }.min()
+    Group {
+      if let hold, hold.applied {
+        let date = hold.until.calendarLabel(month: .abbreviated) + " " + hold.until.clock
+        let earlier = item.map { $0.deadline < hold.until } ?? false
+        VStack(alignment: .leading, spacing: 0) {
+          if let item, earlier {
+            SwiftUI.Text(item.warning)
+              .font(.footnote).foregroundStyle(item.isDue(at: now) ? Paper.warning : Paper.muted)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          SwiftUI.Text(earlier ? words("已延期的片段保留至 \(date)", "Extended clips kept until \(date)") :
+                         words("原声已延至 \(date)", "Audio kept until \(date)"))
+            .font(.footnote).foregroundStyle(!earlier && item?.isDue(at: now) == true ? Paper.warning : Paper.muted)
+            .fixedSize(horizontal: false, vertical: true)
+          if hold.canChange(at: now) { button(hold) }
+        }
+      } else if let item {
+        VStack(alignment: .leading, spacing: 0) {
+          SwiftUI.Text(talk.transcript.isEmpty ? item.earliest : item.warning)
+            .font(.footnote).foregroundStyle(item.isDue(at: now) ? Paper.warning : Paper.muted)
+            .fixedSize(horizontal: false, vertical: true)
+          if let hold { button(hold) }
+        }
+      }
+    }
+    .task(id: [now, next]) {
+      guard let next else { return }
+      do { try await Task.sleep(for: .seconds(max(0, next.timeIntervalSinceNow))) }
+      catch { return }
+      now = Date()
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in now = Date() }
+    .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in now = Date() }
+  }
+
+  private func button(_ hold: RecordingHold) -> some View {
+    Button {
+      guard !saving else { return }
+      saving = true
+      Task {
+        await phone.changeRecordingHold(hold)
+        now = Date()
+        saving = false
+      }
+    } label: {
+      SwiftUI.Text(hold.applied ? words("撤销延期", "Undo extension") : words("再留 7 天", "Keep 7 more days"))
+        .font(Paper.body).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 48).contentShape(Rectangle())
+    }
+    .accessibilityLabel(hold.applied ? words("撤销本场原声延期", "Undo this recording’s extension") :
+                          words("这场未转写的原声再留 7 天", "Keep untranscribed audio in this recording for 7 more days"))
+    .disabled(saving)
+  }
+}
 
 struct TranscriptReading: View {
   @Environment(Phone.self) private var phone
   @Environment(\.dynamicTypeSize) private var typeSize
-  @Environment(\.scenePhase) private var phase
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   let talk: Conversation
   let target: UUID?
@@ -17,6 +82,9 @@ struct TranscriptReading: View {
 
   @State private var originals = false
   @State private var initialHighlight = true
+  @State private var visibleSentences = Set<UUID>()
+  @State private var headingHeight: CGFloat = 0
+  @State private var headingVisible = true
   @State private var find = false
   @State private var localQuery = ""
   @State private var matchIndex = 0
@@ -25,7 +93,7 @@ struct TranscriptReading: View {
   @State private var expanded = Set<UUID>()
   @State private var editor: TranscriptEditorRequest?
   @State private var preview = false
-  @State private var queue: TranscriptPlaybackQueue?
+  private var queue: TranscriptPlaybackQueue? { phone.playbackQueue }
   @State private var segmentOptions: SegmentOptions?
   @State private var segmentStart: SegmentStart?
   @FocusState private var finding: Bool
@@ -34,6 +102,7 @@ struct TranscriptReading: View {
     let id = UUID()
     let anchor: UUID
     var sources: Set<UUID> = []
+    var alignment = UnitPoint(x: 0.5, y: 0.28)
   }
 
   init(talk: Conversation, target: UUID?, query: String, requestTranscription: @escaping () -> Void,
@@ -54,21 +123,56 @@ struct TranscriptReading: View {
     (find ? localQuery : (initialHighlight ? query : "")).trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  private var playable: [UUID] { transcript.filter(\.canPlay).map(\.id) }
+  private var searchSource: PageSource? {
+    guard target != nil, !query.isEmpty, !headingVisible else { return nil }
+    let watch = talk.watchRecording != nil
+    return PageSource(name: watch ? "Apple Watch" : "iPhone", symbol: watch ? "applewatch" : "iphone",
+                      date: talk.start.calendarLabel(month: .abbreviated, through: talk.end))
+  }
+
+  private var playable: [UUID] { queue?.availableIDs(in: talk) ?? talk.continuousPlaybackIDs }
+  private var watchMemo: Bool { talk.watchRecording != nil && transcript.isEmpty }
+  private var singleMemo: SpokenLine? {
+    guard watchMemo, talk.lines.count == 1, let line = talk.lines.first, line.canPlay else { return nil }
+    return line
+  }
+  private var needsConsent: Bool {
+    watchMemo && !talk.admitted && !talk.awaitingText && !talk.lines.contains(where: \.failed) &&
+      phone.book.canRequestTranscription(talk)
+  }
+
+  private func displayRows(originals: Bool) -> [TranscriptReadingRow] {
+    let text = originals ? transcript.map(TranscriptReadingRow.original)
+      : TranscriptReadingRow.rows(paragraphs, expanded: expanded)
+    // Search and the switchable original transcript show published text
+    // only. A single search result may have no switch back to reading.
+    guard !find, singleMemo == nil, !originals || !canSwitchView else { return text }
+    return TranscriptReadingRow.interleaving(text, audioIn: talk, originals: originals)
+  }
 
   var body: some View {
     let summary = transcript.isEmpty ? nil : phone.intelligenceSummary(talk)
+    let topInset: CGFloat = typeSize.isAccessibilitySize ? 8 : 20
+    let gap: CGFloat = watchMemo ? 8 : (typeSize.isAccessibilitySize ? 12 : 20)
+    let fromSearch = target != nil && !query.isEmpty
     let search = needle
+    let showingOriginals = originals || !search.isEmpty
     let matches = talk.matchingLines(in: transcript, query: search).map(\.id)
     let current = find ? (matches.indices.contains(matchIndex) ? matches[matchIndex] : nil) : target
     ScrollViewReader { proxy in
       VStack(spacing: 0) {
         if find { findBar(matches, proxy: proxy) }
         ScrollView {
-          LazyVStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 12) {
+          LazyVStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? 4 : 12) {
               heading(summary: summary)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                  if fromSearch { headingHeight = height }
+                }
               if talk.hasUnpublishedAudio || talk.awaitingText { transcriptionStatus }
+              if talk.lines.contains(where: { $0.audioHold != nil || ($0.hasAudio && !$0.hasPublishedText(admitted: talk.admitted)) }) {
+                TranscriptAudioDeadline(talk: talk)
+              }
               if !transcript.isEmpty {
                 ConversationIntelligence(talk: talk, summary: summary, finding: find) { ids in
                   guard let first = ids.first else { return }
@@ -79,41 +183,69 @@ struct TranscriptReading: View {
                 if !find { viewMode }
               }
             }
-            if originals || !needle.isEmpty {
-              ForEach(transcript) { line in
-                sentence(line, selected: current == line.id)
-                  .id(line.id)
+            ForEach(displayRows(originals: showingOriginals)) { row in
+              readingRow(row, gap: gap, current: current).id(row.id)
+            }
+            if let singleMemo {
+              // The header already shows the time, duration and playback
+              // control. Keep a private preview without duplicating its row.
+              if singleMemo.matched, let text = singleMemo.effectiveText, !text.isEmpty {
+                SwiftUI.Text(text).font(Paper.body).foregroundStyle(Paper.muted).lineSpacing(7)
+                  .padding(.top, gap)
               }
-            } else {
-              ForEach(paragraphs) { paragraph in paragraphRow(paragraph).id(paragraph.id) }
             }
-            ForEach(talk.lines.filter { !(talk.admitted || $0.manual) || $0.effectiveText?.isEmpty != false }) { line in
-              if !originals && needle.isEmpty { pendingLine(line) }
+            if !find {
+              Button {
+                stop()
+                requestRemoval()
+              } label: {
+                SwiftUI.Text(words("删除这场对话…", "Delete conversation…"))
+                  .font(.footnote).foregroundStyle(Paper.warning).frame(minHeight: 48).contentShape(Rectangle())
+              }.padding(.top, gap + (singleMemo == nil ? 16 : 36))
             }
-            if !transcript.isEmpty {
-              TranscriptRetention(talk: talk).padding(.top, 16)
-            }
-            Button {
-              stop()
-              requestRemoval()
-            } label: {
-              SwiftUI.Text(words("删除这场对话…", "Delete conversation…"))
-                .font(.footnote).foregroundStyle(Paper.warning).frame(minHeight: 48).contentShape(Rectangle())
-            }.padding(.top, 16)
-          }.padding(20)
+          }.scrollTargetLayout(isEnabled: target != nil || find)
+            .padding(.horizontal, 20).padding(.bottom, 20).padding(.top, topInset)
         }.scrollDismissesKeyboard(.interactively)
+          .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.98) { visible in
+            if target != nil || find { visibleSentences = Set(visible) }
+          }
+          // A lazy heading may already be out of the hierarchy after a jump.
+          // At large text sizes even a single row can exceed the viewport.
+          .onScrollGeometryChange(for: Bool.self) { scroll in
+            !fromSearch || scroll.contentOffset.y + scroll.contentInsets.top < topInset + headingHeight
+          } action: { _, visible in headingVisible = visible }
+          // Opening Find with the existing search term leaves the match list
+          // unchanged. Its selected line can end up behind the keyboard.
+          .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { old, height in
+            guard find, finding, !browsedDuringFind, height < old, let current else { return }
+            proxy.scrollTo(current, anchor: .center)
+          }
           .onScrollPhaseChange { _, phase in
             guard phase == .interacting else { return }
             destination = nil
             if find { browsedDuringFind = true }
           }
       }
+      .safeAreaInset(edge: .bottom, spacing: 0) {
+        if let id = phone.selectedClip, let line = talk.lines.first(where: { $0.id == id }),
+           !(line.isQuietReply && talk.lines.count == 1 && transcript.isEmpty) {
+          playbackBar(line, matches: matches)
+            .task {
+              // Uncover a manually tapped row just once as the bar takes
+              // space. No anchor means minimum movement, not recentering.
+              guard queue == nil, singleMemo == nil else { return }
+              await Task.yield()
+              guard !Task.isCancelled, phone.selectedClip == id else { return }
+              proxy.scrollTo(id)
+            }
+        }
+      }
       .task(id: destination?.id) {
         guard let jump = destination else { return }
         await Task.yield()
         guard !Task.isCancelled, destination?.id == jump.id else { return }
         withAnimation(reduceMotion || jump.sources.isEmpty ? nil : PaperMotion.unfold) {
-          proxy.scrollTo(jump.anchor, anchor: UnitPoint(x: 0.5, y: 0.28))
+          proxy.scrollTo(jump.anchor, anchor: jump.alignment)
         }
         if !jump.sources.isEmpty { try? await Task.sleep(for: .milliseconds(1500)) }
         guard !Task.isCancelled, destination?.id == jump.id else { return }
@@ -124,7 +256,9 @@ struct TranscriptReading: View {
           if needle.isEmpty { originals = true }
           await Task.yield()
           guard !Task.isCancelled else { return }
-          proxy.scrollTo(target, anchor: .center)
+          // Preserve the heading for a visible hit. Leave reading context
+          // around an offscreen hit instead of placing it against the edge.
+          if !visibleSentences.contains(target) { proxy.scrollTo(target, anchor: .center) }
         }
       }
       .onChange(of: matches) { _, ids in
@@ -134,15 +268,8 @@ struct TranscriptReading: View {
           if let first = ids.first { proxy.scrollTo(first, anchor: .center) }
         }
       }
-      .onChange(of: phone.playing) { previous, current in
-        if queue != nil, current == nil, let previous, let next = queue?.advance(after: previous, available: playable) {
-          phone.play(next)
-        } else if queue?.isFinished == true || (current != nil && current != queue?.current) {
-          queue = nil
-        }
-      }
     }
-    .page(words("对话", "Conversation")) {
+    .page(words("对话", "Conversation"), source: searchSource) {
       if !transcript.isEmpty { actions(current: current) }
     }
     .sheet(item: $segmentStart) { selection in SegmentDeleteSheet(talk: talk.id, selection: selection) }
@@ -154,31 +281,24 @@ struct TranscriptReading: View {
     }
     .sheet(item: $editor) { request in TranscriptEditor(talkID: talk.id, request: request) }
     .sheet(isPresented: $preview) { TranscriptShareSheet(talkID: talk.id, summary: summary?.summary) }
-    .onChange(of: originals) { _, value in
-      initialHighlight = false
-      if !value { destination = nil }
-    }
     .onChange(of: phone.book.revision) { _, _ in destination = nil }
-    .onChange(of: phase) { _, value in if value != .active { stop() } }
     .onChange(of: playable) { _, ids in
       if let current = queue?.current, !ids.contains(current) { stop() }
     }
     .onChange(of: talk.lines.filter(\.canPlay).map(\.id)) { _, allowed in
-      if let current = phone.playing, !allowed.contains(current) { stop() }
+      if let current = phone.selectedClip, !allowed.contains(current) { stop() }
     }
     .onChange(of: phone.error) { _, error in if error != nil && queue != nil { stop() } }
-    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
-      if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
-        stop()
-      }
+    .onDisappear {
+      if let selected = phone.selectedClip, talk.lines.contains(where: { $0.id == selected }) { stop() }
     }
-    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
-      guard let value = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-            let reason = AVAudioSession.RouteChangeReason(rawValue: value) else { return }
-      if [.oldDeviceUnavailable, .newDeviceAvailable, .noSuitableRouteForCategory].contains(reason) { stop() }
-    }
-    .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)) { _ in stop() }
-    .onDisappear { stop() }
+  }
+
+  private func audioLength(_ seconds: TimeInterval) -> String {
+    guard seconds >= 1 else { return words("不到 1 秒", "less than 1 sec") }
+    // A 19.8-second memo should never read “20 seconds” next to “Under 20 seconds”.
+    return Duration.seconds(seconds.rounded(.down)).formatted(
+      .units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
   }
 
   private func heading(summary: IntelligenceSummary?) -> some View {
@@ -191,33 +311,199 @@ struct TranscriptReading: View {
         SwiftUI.Text(words("未转写录音", "Untranscribed recording"))
           .font(Paper.title).foregroundStyle(Paper.ink).accessibilityAddTraits(.isHeader)
       }
-      let duration = Duration.seconds(talk.lines.reduce(0) { $0 + $1.duration })
-      let length = duration.formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
-      TimelineByline(start: talk.start, end: talk.end, showsDate: true) {
-        HStack(spacing: 6) {
-          if talk.isPrivate == true {
-            Image(systemName: "lock.fill").accessibilityLabel(words("私密", "Private"))
-          }
-          Image(systemName: "waveform").accessibilityLabel(words("手机录音", "Phone recording"))
-          SwiftUI.Text(length)
-        }
+      let duration = talk.lines.reduce(0) { $0 + $1.duration }
+      let length = audioLength(duration)
+      let headlineClock = !transcript.isEmpty && (title ?? "").isEmpty
+      TimelineByline(start: talk.start, end: talk.end, showsDate: !headlineClock, prominent: headlineClock) {
+        source(length: length)
+      }
+      if talk.excludedFromSummary == true {
+        SwiftUI.Text(words("已撤下，不再参与整理", "Removed from summaries"))
+          .font(.footnote).foregroundStyle(Paper.muted)
+      }
+      if let watch = talk.watchRecording, watchMemo || watch.interrupted {
+        WatchTranscriptionNote(interrupted: watch.interrupted, needsConsent: needsConsent,
+                               short: duration < 20, awaitingTranscript: watchMemo)
       }
     }
   }
 
-  private var transcriptionStatus: some View {
-    HStack {
-      SwiftUI.Text(talk.reason).foregroundStyle(Paper.muted)
-      Spacer()
-      if phone.book.canRequestTranscription(talk) {
-        Button {
-          stop()
-          requestTranscription()
-        } label: {
-          SwiftUI.Text(words("补转写", "Transcribe")).frame(minHeight: 48).contentShape(Rectangle())
-        }
+  private func source(length: String) -> some View {
+    let watch = talk.watchRecording != nil
+    let device = HStack(spacing: 6) {
+      if talk.isPrivate == true {
+        Image(systemName: "lock.fill").accessibilityLabel(words("私密", "Private"))
       }
-    }.font(Paper.body)
+      Image(systemName: watch ? "applewatch" : "iphone").accessibilityHidden(true)
+      SwiftUI.Text(watch ? "Apple Watch" : "iPhone")
+    }
+    let duration = SwiftUI.Text(talk.lines.count == 1 && talk.lines[0].isQuietReply ? length :
+      watch ? words("录音共 \(length)", "\(length) of audio") :
+      words("语音共 \(length)", "\(length) of speech"))
+    return ViewThatFits(in: .horizontal) {
+      HStack(spacing: 4) {
+        device
+        SwiftUI.Text("·").accessibilityHidden(true)
+        duration
+      }.fixedSize()
+      VStack(alignment: .leading, spacing: 4) { device; duration }
+    }
+    .accessibilityElement(children: .combine)
+  }
+
+  @ViewBuilder private var transcriptionStatus: some View {
+    if watchMemo {
+      if talk.awaitingText && (phone.speechSetup == .waiting || phone.speechSetup == .preparing) {
+        SpeechSetupNote(awaitingText: true)
+      } else if !needsConsent || talk.pendingWatchAudio {
+        SwiftUI.Text(talk.transcriptionReason(confirmed: phone.book.confirmed))
+          .font(Paper.body).foregroundStyle(Paper.muted).fixedSize(horizontal: false, vertical: true)
+      }
+      let actions = typeSize >= .xxLarge
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+        : AnyLayout(HStackLayout(spacing: 24))
+      actions {
+        if singleMemo != nil || playable.count > 1 {
+          memoPlayback
+        }
+        if phone.book.canRequestTranscription(talk) { transcribeButton }
+      }.font(Paper.body)
+    } else {
+      phoneTranscriptionStatus
+    }
+  }
+
+  private var memoPlayback: some View {
+    let active = queue != nil
+    let loading = phone.loadingClip != nil
+    let label = singleMemo == nil ? words("连续回听", "Play all") : words("回听", "Play")
+    // Hold the width as playback starts. The persistent player owns Stop.
+    return ZStack(alignment: .leading) {
+      Button {
+        // Even one unanalysed clip may become several before the tap arrives.
+        phone.playContinuously(talk)
+      } label: {
+        Label(label, systemImage: "play.circle.fill").frame(minHeight: 48).contentShape(Rectangle())
+      }
+      .opacity(active ? 0 : 1).disabled(active).accessibilityHidden(active)
+      .accessibilityHint(phone.status == .recording ?
+        words("回听时会暂停录音", "Recording pauses during playback") : "")
+      Label(loading ? words("读取中", "Loading") : words("回听中", "Playing"),
+            systemImage: loading ? "ellipsis.circle" : "waveform")
+        .foregroundStyle(Paper.muted).opacity(active ? 1 : 0)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+  }
+
+  private var transcribeButton: some View {
+    Button {
+      stop()
+      requestTranscription()
+    } label: {
+      SwiftUI.Text(transcript.isEmpty ? words("补转写", "Transcribe") : words("补转剩余录音", "Transcribe remaining audio"))
+        .fixedSize(horizontal: false, vertical: true).frame(minHeight: 48).contentShape(Rectangle())
+    }
+  }
+
+  @ViewBuilder private var phoneTranscriptionStatus: some View {
+    if talk.awaitingText && (phone.speechSetup == .waiting || phone.speechSetup == .preparing) {
+      SpeechSetupNote(awaitingText: true)
+    } else {
+      let layout = typeSize >= .xxLarge
+        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+        : AnyLayout(HStackLayout(spacing: 12))
+      layout {
+        SwiftUI.Text(talk.transcriptionReason(confirmed: phone.book.confirmed)).foregroundStyle(Paper.muted)
+          .fixedSize(horizontal: false, vertical: true)
+        if phone.book.canRequestTranscription(talk) {
+          if typeSize < .xxLarge { Spacer(minLength: 0) }
+          transcribeButton
+        }
+      }.font(Paper.body)
+    }
+  }
+
+  private func playbackBar(_ line: SpokenLine, matches: [UUID]) -> some View {
+    let clock = talk.sentenceTime(line)
+    let loading = phone.loadingClip == line.id
+    let paused = phone.enabled && phone.status == .listening
+    let state = loading ? words("正在读取原声", "Loading audio") :
+      paused ? words("正在回听，录音暂停", "Playing · Recording paused") : words("正在回听", "Playing")
+    let position = queue.map { $0.ids.count > 1 ? "  ·  \($0.position)/\($0.ids.count)" : "" } ?? ""
+    func label(_ time: String, _ status: String) -> some View {
+      VStack(alignment: .leading, spacing: 2) {
+        SwiftUI.Text(time + position)
+          .font(.system(.body, design: .rounded, weight: .semibold).monospacedDigit()).foregroundStyle(Paper.ink)
+        SwiftUI.Text(status).font(.footnote).foregroundStyle(Paper.muted)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    let readout = HStack(spacing: 10) {
+      Image(systemName: singleMemo == nil ? "scope" : "waveform")
+        .font(.title3).foregroundStyle(Paper.ink).accessibilityHidden(true)
+      if let date = talk.sentenceDate(line) {
+        let shortState = loading ? words("读取中", "Loading") : paused ? state : words("回听中", "Playing")
+        ViewThatFits(in: .horizontal) {
+          label(clock, state).fixedSize(horizontal: true, vertical: false)
+          label(line.start.sentenceClock, date + words(" ", " · ") + shortState)
+        }
+      } else { label(clock, state) }
+    }
+    .multilineTextAlignment(.leading)
+    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(state + " " + clock + position)
+    return HStack(spacing: 8) {
+      if singleMemo != nil {
+        readout
+      } else {
+        Button {
+          // Never follow the playhead automatically. A reader may be editing,
+          // searching, or looking ahead in a different paragraph.
+          if find, !needle.isEmpty {
+            // A deliberate jump to another match changes the active result.
+            // A jump outside the results is browsing: closing Find should
+            // leave the reader there instead of returning to the old hit.
+            if let index = matches.firstIndex(of: line.id) {
+              matchIndex = index
+              browsedDuringFind = false
+            } else { browsedDuringFind = true }
+          }
+          switch TranscriptPlaybackLocation(line, admitted: talk.admitted, paragraphs: paragraphs,
+                                            originals: originals || !needle.isEmpty, expanded: expanded) {
+          case .reading(let anchor):
+            destination = Destination(anchor: anchor)
+          case .first:
+            destination = Destination(anchor: line.id, alignment: .top)
+          case .original:
+            if needle.isEmpty { originals = true }
+            destination = Destination(anchor: line.id)
+          case .audio:
+            if find { closeFind(at: nil) }
+            if canSwitchView || line.effectiveText?.isEmpty == false {
+              originals = false
+              initialHighlight = false
+            }
+            destination = Destination(anchor: line.id)
+          }
+        } label: { readout }
+        .accessibilityHint(watchMemo ?
+          words("定位到这段录音", "Go to this clip") : words("定位到这一句", "Go to this sentence"))
+      }
+      Button { stop() } label: {
+        Image(systemName: "stop.circle.fill").font(.system(size: 34))
+          .foregroundStyle(Paper.accent).frame(width: 48, height: 48).contentShape(Rectangle())
+          .accessibilityLabel(loading ? words("取消回听", "Cancel playback") : words("停止回听", "Stop playback"))
+      }
+    }
+    .padding(.leading, 20).padding(.trailing, 8).padding(.vertical, 6)
+    .background(Paper.canvas)
+    // Reserve the fade in the inset, so a revealed sentence sits above it.
+    .padding(.top, 16)
+    .overlay(alignment: .top) {
+      LinearGradient(colors: [Paper.canvas.opacity(0), Paper.canvas], startPoint: .top, endPoint: .bottom)
+        .frame(height: 16).allowsHitTesting(false).accessibilityHidden(true)
+    }
   }
 
   @ViewBuilder
@@ -225,7 +511,13 @@ struct TranscriptReading: View {
     if canSwitchView {
       TranscriptChoice(original: Binding(
         get: { originals || !needle.isEmpty },
-        set: { initialHighlight = false; originals = $0 }
+        set: { value in
+          // A manual mode change supersedes an earlier jump. Switching modes
+          // to reveal the playhead must keep the jump that requested it.
+          destination = nil
+          initialHighlight = false
+          originals = value
+        }
       ))
     }
   }
@@ -234,20 +526,13 @@ struct TranscriptReading: View {
     HStack(spacing: 0) {
       if playable.count > 1 || queue != nil {
         Button {
-          if queue != nil { stop() }
-          else if let first = playable.first {
-            if phone.playing == first { queue = TranscriptPlaybackQueue(ids: playable) }
-            else {
-              stop()
-              queue = TranscriptPlaybackQueue(ids: playable)
-              phone.play(first)
-            }
-          }
+          phone.playContinuously(talk)
         } label: {
-          ActionIcon(name: queue == nil ? "play.circle" : "stop.circle.fill",
-                     label: queue == nil ? words("连续回听", "Play continuously") : words("停止连续回听", "Stop continuous playback"))
-            .foregroundStyle(queue == nil ? Paper.ink : Paper.accent)
+          ActionIcon(name: "play.circle.fill", label: words("连续回听", "Play continuously"))
+            .foregroundStyle(Paper.ink)
         }
+        .opacity(queue == nil ? 1 : 0)
+        .disabled(queue != nil).accessibilityHidden(queue != nil)
       }
       Button {
         if find { closeFind(at: current) }
@@ -308,8 +593,8 @@ struct TranscriptReading: View {
   private func closeFind(at hit: UUID?) {
     if !originals && !needle.isEmpty {
       if !browsedDuringFind, let hit,
-         let paragraph = paragraphs.first(where: { $0.lines.contains(where: { $0.id == hit }) }) {
-        destination = Destination(anchor: paragraph.id)
+         let anchor = TranscriptReadingRow.anchor(for: hit, in: paragraphs, expanded: expanded) {
+        destination = Destination(anchor: anchor)
       } else if browsedDuringFind || hit != nil {
         // Browsing, or a filler omitted by the reading view. Keep this layout
         // instead of pulling the reader back or hiding the sentence.
@@ -325,12 +610,31 @@ struct TranscriptReading: View {
     Button {
       guard !matches.isEmpty else { return }
       browsedDuringFind = false
-      matchIndex = (matchIndex + direction + matches.count) % matches.count
-      withAnimation(reduceMotion ? nil : PaperMotion.quick) { proxy.scrollTo(matches[matchIndex], anchor: .center) }
+      let index = (matchIndex + direction + matches.count) % matches.count
+      let hit = matches[index]
+      matchIndex = index
+      // Keep the text still between visible matches. Animating across a long
+      // lazy stack can leave the counter at the first item and the view at the last.
+      if !visibleSentences.contains(hit) { proxy.scrollTo(hit, anchor: .center) }
     } label: {
       ActionIcon(name: direction < 0 ? "chevron.up" : "chevron.down",
                  label: direction < 0 ? words("上一处", "Previous match") : words("下一处", "Next match"))
     }.disabled(matches.count < 2)
+  }
+
+  @ViewBuilder
+  private func readingRow(_ row: TranscriptReadingRow, gap: CGFloat, current: UUID?) -> some View {
+    switch row {
+    case .original(let line):
+      sentence(line, selected: current == line.id).padding(.top, gap)
+    case .audio(let line):
+      pendingLine(line).padding(.top, gap)
+    case .paragraph(let paragraph):
+      paragraphRow(paragraph).padding(.top, gap)
+    case .continuation(let line):
+      sentence(line, selected: false, byline: .clock)
+        .padding(.top, 4).transition(.identity)
+    }
   }
 
   @ViewBuilder
@@ -346,10 +650,10 @@ struct TranscriptReading: View {
       VStack(alignment: .leading, spacing: 0) {
         layout {
           TranscriptByline(label: talk.speakerLabel(paragraph.speaker), clock: first.start.sentenceClock,
-                           isMe: paragraph.speaker == .me, query: needle)
+                           isMe: paragraph.speaker == .me, query: needle, date: talk.sentenceDate(first))
           if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
           Button {
-            if open, queue == nil, paragraph.lines.contains(where: { $0.id == phone.playing }) { stop() }
+            if open, queue == nil, paragraph.lines.contains(where: { $0.id == phone.selectedClip }) { stop() }
             withAnimation(reduceMotion ? nil : PaperMotion.unfold) {
               if open { expanded.remove(paragraph.id) } else { expanded.insert(paragraph.id) }
             }
@@ -363,16 +667,13 @@ struct TranscriptReading: View {
             }.font(.footnote.weight(.medium)).frame(minHeight: 48).contentShape(Rectangle())
           }
           if open, first.canPlay {
-            PlayButton(id: first.id) { queue = nil; phone.play(first.id) }
+            PlayButton(id: first.id, at: talk.sentenceTime(first))
               .transition(reduceMotion ? .identity : .move(edge: .trailing).combined(with: .opacity))
           }
         }
         if open {
-          VStack(alignment: .leading, spacing: 4) {
-            // The first sentence keeps its speaker and clock above it as the turn unfolds.
-            sentence(first, selected: false, byline: .alreadyShown)
-            ForEach(paragraph.lines.dropFirst()) { line in sentence(line, selected: false, byline: .clock) }
-          }.transition(.identity)
+          // The first sentence keeps its speaker and clock above it as the turn unfolds.
+          sentence(first, selected: false, byline: .alreadyShown).transition(.identity)
         } else {
           // Each sentence retains its own playback mark, even in a merged turn.
           SwiftUI.Text(readingText(paragraph)).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
@@ -407,7 +708,7 @@ struct TranscriptReading: View {
   private func sentence(_ line: SpokenLine, selected: Bool, readingText: String? = nil, byline: TranscriptSentence.Byline = .speaker) -> some View {
     TranscriptSentence(talk: talk, line: line, query: needle, selected: selected,
                        cited: destination?.sources.contains(line.id) == true, readingText: readingText, byline: byline,
-                       play: { queue = nil; phone.play(line.id) }, edit: openEditor,
+                       edit: openEditor,
                        selectSegment: segmentAction(line))
   }
 
@@ -423,18 +724,48 @@ struct TranscriptReading: View {
   private func pendingLine(_ line: SpokenLine) -> some View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 12) {
-        byline(line, speaker: talk.originalSpeaker(for: line))
+        if line.isQuietReply || (talk.watchRecording != nil && talk.originalSpeaker(for: line) == .other) {
+          // Unanalysed audio and retained pauses have no identified speaker.
+          audioByline(line)
+        } else {
+          byline(line, speaker: talk.originalSpeaker(for: line))
+        }
         Spacer()
-        if line.canPlay { PlayButton(id: line.id) { queue = nil; phone.play(line.id) } }
+        if line.canPlay { PlayButton(id: line.id, at: talk.sentenceTime(line), inPlayer: watchMemo) }
       }
       if line.matched, let text = line.effectiveText, !text.isEmpty {
         SwiftUI.Text(text).font(Paper.body).foregroundStyle(Paper.muted).lineSpacing(7)
       }
     }
+    .background {
+      if phone.playing == line.id {
+        RoundedRectangle(cornerRadius: 9).fill(Paper.playback).padding(.horizontal, -8)
+      }
+    }
+  }
+
+  @ViewBuilder private func audioByline(_ line: SpokenLine) -> some View {
+    let clock = SwiftUI.Text(talk.sentenceTime(line)).monospacedDigit().foregroundStyle(Paper.ink)
+    if line.isQuietReply && talk.lines.count == 1 {
+      // The heading already includes the length of this one recording.
+      clock.font(Paper.body)
+    } else {
+      let duration = SwiftUI.Text(audioLength(line.duration)).foregroundStyle(Paper.muted)
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 12) { clock; duration }.fixedSize()
+        VStack(alignment: .leading, spacing: 4) { clock; duration }
+      }.font(Paper.body)
+    }
   }
 
   private func byline(_ line: SpokenLine, speaker: TranscriptSpeaker) -> some View {
-    TranscriptByline(label: talk.speakerLabel(speaker), clock: line.start.sentenceClock, isMe: speaker == .me, query: needle)
+    let onlyAudio = talk.watchRecording != nil && line.canPlay && !transcript.isEmpty &&
+      !(line.matched && line.effectiveText?.isEmpty == false)
+    let length = audioLength(line.duration)
+    let clock = line.start.sentenceClock
+    return TranscriptByline(label: talk.speakerLabel(speaker),
+                            clock: onlyAudio ? clock + words(" · 原声 \(length)", " · \(length) of audio") : clock,
+                            isMe: speaker == .me, query: needle, date: talk.sentenceDate(line))
   }
 
   private func openEditor(_ request: TranscriptEditorRequest) {
@@ -444,16 +775,92 @@ struct TranscriptReading: View {
   }
 
   private func stop() {
-    queue = nil
     phone.stopPlayback()
+  }
+}
+
+/// A lazy stack can locate a distant row by ID before it builds the row.
+/// IDs nested inside an offscreen paragraph are invisible to scrollTo.
+enum TranscriptReadingRow: Identifiable {
+  case paragraph(TranscriptParagraph)
+  case continuation(SpokenLine)
+  case original(SpokenLine)
+  case audio(SpokenLine)
+
+  var id: UUID {
+    switch self {
+    case .paragraph(let turn): turn.id
+    case .continuation(let line), .original(let line), .audio(let line): line.id
+    }
+  }
+
+  static func rows(_ paragraphs: [TranscriptParagraph], expanded: Set<UUID>) -> [Self] {
+    var rows = [Self]()
+    for turn in paragraphs {
+      rows.append(.paragraph(turn))
+      if expanded.contains(turn.id) {
+        rows.append(contentsOf: turn.lines.dropFirst().map(Self.continuation))
+      }
+    }
+    return rows
+  }
+
+  // Use capture order, not the displayed wall clock. Collapsed sentences
+  // and fillers have no row, and must not turn into untranscribed clips.
+  static func interleaving(_ text: [Self], audioIn talk: Conversation, originals: Bool) -> [Self] {
+    var rows: [Self] = []
+    var next = text.startIndex
+    for line in talk.lines {
+      if next < text.endIndex && text[next].id == line.id {
+        rows.append(text[next])
+        next += 1
+      } else if !line.hasPublishedText(admitted: talk.admitted),
+                !originals || (line.canPlay && line.effectiveText?.isEmpty != false) {
+        rows.append(.audio(line))
+      }
+    }
+    return rows
+  }
+
+  static func anchor(for id: UUID, in paragraphs: [TranscriptParagraph], expanded: Set<UUID>) -> UUID? {
+    guard let turn = paragraphs.first(where: { $0.lines.contains { $0.id == id } }) else { return nil }
+    return expanded.contains(turn.id) ? id : turn.id
+  }
+}
+
+/// A filler omitted from the readable text still has a transcript row.
+/// A clip without published text has its play button in the reading view.
+enum TranscriptPlaybackLocation: Equatable {
+  case original, audio, first, reading(UUID)
+
+  init(_ line: SpokenLine, admitted: Bool, paragraphs: [TranscriptParagraph],
+       originals: Bool, expanded: Set<UUID>) {
+    guard line.hasPublishedText(admitted: admitted) else { self = .audio; return }
+    guard !originals, let anchor = TranscriptReadingRow.anchor(for: line.id, in: paragraphs, expanded: expanded)
+    else { self = .original; return }
+    self = expanded.contains(anchor) ? .first : .reading(anchor)
   }
 }
 
 struct TranscriptPlaybackQueue {
   let ids: [UUID]
+  let originalMemo: Bool
   private var index = 0
   var current: UUID? { ids.indices.contains(index) ? ids[index] : nil }
   var isFinished: Bool { current == nil }
+  var position: Int { min(index + 1, ids.count) }
+
+  init(ids: [UUID], originalMemo: Bool = false) {
+    self.ids = ids
+    self.originalMemo = originalMemo
+  }
+
+  // Text may arrive during playback. Keep the original listening scope
+  // while the same audio is intact. A cut or a redaction ends the queue.
+  func availableIDs(in talk: Conversation) -> [UUID] {
+    guard originalMemo else { return talk.continuousPlaybackIDs }
+    return talk.watchMemoPlaybackIDs == ids ? ids : []
+  }
 
   mutating func advance(after id: UUID, available: [UUID]) -> UUID? {
     guard current == id else { return nil }
@@ -488,17 +895,35 @@ struct TranscriptByline: View {
   let isMe: Bool
   let query: String
   var current = false
+  var date: String?
 
   var body: some View {
     Group {
       if let clock {
-        let time = SwiftUI.Text(clock).font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
+        let time = timestamp((date.map { $0 + " " } ?? "") + clock)
         ViewThatFits(in: .horizontal) {
           HStack(alignment: .firstTextBaseline, spacing: 8) { name; time }.fixedSize(horizontal: true, vertical: false)
-          VStack(alignment: .leading, spacing: 4) { name; time }
+          if let date {
+            VStack(alignment: .leading, spacing: 4) {
+              HStack(alignment: .firstTextBaseline, spacing: 8) { name; timestamp(date) }
+              timestamp(clock)
+            }.fixedSize(horizontal: true, vertical: false)
+          }
+          VStack(alignment: .leading, spacing: 4) {
+            name
+            if let date { timestamp(date) }
+            ViewThatFits(in: .horizontal) {
+              timestamp(clock).fixedSize()
+              timestamp(clock).fontWidth(.condensed).allowsTightening(true)
+            }
+          }
         }
       } else { name }
     }.font(.subheadline.weight(.semibold))
+  }
+
+  private func timestamp(_ value: String) -> some View {
+    SwiftUI.Text(value).font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
   }
 
   @ViewBuilder private var name: some View {
@@ -520,7 +945,6 @@ private struct TranscriptSentence: View {
   let readingText: String?
   enum Byline { case speaker, alreadyShown, clock }
   let byline: Byline
-  let play: () -> Void
   let edit: (TranscriptEditorRequest) -> Void
   let selectSegment: (() -> Void)?
   @State private var before = false
@@ -530,16 +954,17 @@ private struct TranscriptSentence: View {
     let corrected = line.textCorrection != nil || line.speakerCorrection != nil
     VStack(alignment: .leading, spacing: 0) {
       if byline != .alreadyShown {
+        let clock = talk.sentenceTime(line)
         HStack(spacing: 12) {
-          if byline == .clock {
-            SwiftUI.Text(line.start.sentenceClock).font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
-              .accessibilityLabel("\(talk.speakerLabel(speaker)) \(line.start.sentenceClock)")
+          if byline == .clock || (line.isQuietReply && speaker == .other && line.speakerCorrection == nil) {
+            SwiftUI.Text(clock).font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
+              .accessibilityLabel("\(talk.speakerLabel(speaker, for: line)) \(clock)")
           } else {
             TranscriptByline(label: talk.speakerLabel(speaker), clock: line.start.sentenceClock, isMe: speaker == .me,
-                             query: query, current: selected)
+                             query: query, current: selected, date: talk.sentenceDate(line))
           }
           Spacer(minLength: 0)
-          if line.canPlay { PlayButton(id: line.id, action: play) }
+          if line.canPlay { PlayButton(id: line.id, at: clock) }
         }.frame(minHeight: 32)
       }
       MatchedText(value: readingText ?? line.effectiveText ?? "", query: query, current: selected)
@@ -549,12 +974,14 @@ private struct TranscriptSentence: View {
             .fill(cited ? Paper.searchMark : (phone.playing == line.id ? Paper.playback : Color.clear))
             .padding(.horizontal, -8).padding(.vertical, -2)
         }
-        .accessibilityAddTraits(selected && !query.isEmpty || cited ? .isSelected : [])
+        .accessibilityAddTraits((selected && !query.isEmpty) || cited ? .isSelected : [])
+        .accessibilityValue(SwiftUI.Text(words("正在回听", "Playing")), isEnabled: phone.playing == line.id)
         .contextMenu { lineActions(speaker) }
       if corrected {
         DisclosureGroup(words("已修正 · 查看原句", "Corrected · View original"), isExpanded: $before) {
           VStack(alignment: .leading, spacing: 4) {
-            SwiftUI.Text(talk.originalSpeaker(for: line).label).font(.footnote).foregroundStyle(Paper.muted)
+            SwiftUI.Text(talk.speakerLabel(talk.originalSpeaker(for: line), for: line))
+              .font(.footnote).foregroundStyle(Paper.muted)
             SwiftUI.Text(line.originalText ?? "").font(Paper.body).textSelection(.enabled)
           }.frame(maxWidth: .infinity, alignment: .leading)
         }.foregroundStyle(Paper.accent).font(.footnote)

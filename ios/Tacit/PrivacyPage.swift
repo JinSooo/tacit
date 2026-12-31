@@ -24,6 +24,18 @@ struct PrivacyPage: View {
           paragraph("Tacit 不收集遥测，也不跟踪广告。运行状况在本机保留最近 7 天的事件类型和时间。分享诊断信息前可以预览。",
                     "Tacit collects no telemetry and does not track you for advertising. App health keeps event types and times locally for seven days. You can review diagnostics before sharing them.")
         }
+        topic("Apple Watch") {
+          paragraph("点按后手表才开始录音。短暂中断时，系统允许且 Tacit 在手表前台，才会尝试续录。主动停止后不会自动重开。",
+                    "Tap to start on the watch. After a brief interruption, Tacit can try to resume in the foreground if watchOS allows it. Tapping Stop ends that recording.")
+          paragraph("自动接力只对你选中的这次录音生效。手表开始充电或录音中断时，iPhone 须已解锁、打开 Tacit 并连上手表。接力后，iPhone 录下的声音沿用手机的转写设置，可能上传至你选择的云端服务。",
+                    "Auto handoff is opt-in for one recording. When charging starts or watch audio is interrupted, your iPhone must already be unlocked, connected and showing Tacit. Audio recorded by iPhone follows your transcription settings and may go to your chosen cloud service.")
+          paragraph("默认发给配对的 iPhone。手机确认存好后，手表移除这一份。录音只在手机本地转写，保留期限、加密备份、文字同步和总结沿用手机设置。",
+                    "By default the watch sends recordings to its paired iPhone. Once the phone confirms storage, the watch removes its copy. Transcription runs on the phone. Its settings govern retention, encrypted backup, text sync and summaries.")
+          paragraph("在手表上连接电脑后，新录音加密直发这台电脑，在电脑本地转写。电脑保存文字。原声留在表上，转写成功后按电脑的保留和清理设置移除。断开连接不会改发旧录音。",
+                    "If you connect a computer on the watch, new audio goes encrypted to that computer for local transcription. It saves the text. The watch keeps the original and follows the computer’s retention and cleanup settings after transcription. Disconnecting won’t reroute existing audio.")
+          paragraph("「删除最近录音」只删除 iPhone 已收到的手表录音。传输中的录音仍可能送达，手表上的副本要在表上另删。",
+                    "When you delete recent recordings, only watch audio already on this iPhone is affected. Files in transit may still arrive. Delete watch copies separately.")
+        }
         topic(words("哪些操作会联网", "What uses the network")) {
           paragraph("首次处理语音时会从魔搭社区、GitHub 或 Hugging Face 下载模型。下载站可看到网络请求和 IP 地址。下载模型不上传录音或文字。",
                     "Speech models download from ModelScope, GitHub or Hugging Face on first use. Hosts can see the request and IP address. Downloads do not send audio or text.")

@@ -226,12 +226,14 @@ extension Library {
     var removedTalkKeys: [String] = []
     var affected = Set<UUID>()
     var retained: [Conversation] = []
+    var handoffs = WatchContinuation.Removal()
     for var talk in talks {
       guard talk.lines.contains(where: { ids.contains($0.id) }) else {
         updatedTalks.append(talk)
         continue
       }
       affected.insert(talk.id)
+      if let first = talk.lines.first, ids.contains(first.id) { handoffs.lostHeads.insert(talk.id) }
       // Retain each contiguous group independently. Keep the leftmost surviving
       // group's local identity and drop the affected scene's aliases and voice cache.
       var groups: [[SpokenLine]] = [[]]
@@ -248,15 +250,18 @@ extension Library {
         removedTalkKeys.append(talk.key)
         continue
       }
+      let wasAdmitted = talk.admitted
       talk.lines = groups[0]
       talk.speakerNames = nil
       talk.localAliasRevisions = nil
       talk.activityDescription = nil
-      talk.discardDerivedVoices()
+      talk.recheckAfterCut()
       retained.append(talk)
       for lines in groups.dropFirst() {
-        retained.append(Conversation(id: UUID(), session: talk.session, lines: lines, admitted: talk.admitted,
-                                     isPrivate: talk.isPrivate, excludedFromSummary: talk.excludedFromSummary, pinned: talk.pinned))
+        var remaining = Conversation(id: UUID(), session: talk.session, lines: lines, admitted: wasAdmitted,
+                                     isPrivate: talk.isPrivate, excludedFromSummary: talk.excludedFromSummary, pinned: talk.pinned)
+        remaining.recheckAfterCut()
+        retained.append(remaining)
       }
       updatedTalks += retained.suffix(groups.count)
     }
@@ -268,7 +273,7 @@ extension Library {
       state.ingested.removeValue(forKey: id)
       state.registered.removeValue(forKey: id)
     }
-    try vault.transaction {
+    try withSwitchRemoval(handoffs) { _ in
       try segmentBinding(connection)
       try vault.intelligenceErase(affected)
       try erase(vault, ids)

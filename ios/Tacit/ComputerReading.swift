@@ -20,20 +20,31 @@ private func computerRead<Value: Sendable>(_ read: @escaping @Sendable () throws
 struct ComputerDaySection: View {
   let date: Date
   private let filter: TimelineDevice?
-  private let localTalks: [Conversation]?
+  private let localTalks: [Conversation]
+  private let includeShared: Bool
+  private let includeMessages: Bool
+  private struct Messages: Equatable {
+    let day: Date
+    let revision: Int
+  }
+  @State private var chat: (key: Messages, entries: [WeChatEntry], failed: Bool)?
+  @State private var target: TimelineEntry.ID?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
   private let onDevices: (Set<TimelineDevice>) -> Void
   private let transport: ComputerReadTransport
   var localDevice: String? = nil
   var localRecordIDs: Set<String> = []
   @Environment(Phone.self) private var phone
   @State private var day: ComputerReadingDay?
+  @State private var attemptedDay: Date?
   @State private var change = 0
   @State private var access: UUID?
   @State private var review: SharedRecordReview?
   private let inWeek: Bool
 
   init(date: Date, send: ComputerTimeline.Send? = nil, localDevice: String? = nil, localRecordIDs: Set<String> = [],
-       filter: TimelineDevice? = nil, localTalks: [Conversation]? = nil, inWeek: Bool = false,
+       filter: TimelineDevice? = nil, localTalks: [Conversation] = [], inWeek: Bool = false,
+       includeShared: Bool = true, includeMessages: Bool = false,
        onDevices: @escaping (Set<TimelineDevice>) -> Void = { _ in }) {
     self.date = date
     self.transport = ComputerReadTransport(send: send)
@@ -42,80 +53,41 @@ struct ComputerDaySection: View {
     self.inWeek = inWeek
     self.filter = filter
     self.localTalks = localTalks
+    self.includeShared = includeShared
+    self.includeMessages = includeMessages
     self.onDevices = onDevices
   }
 
   var body: some View {
-    let vault = phone.library?.vault
-    let grant = vault.flatMap { try? SharedRecordGrant.current($0) }
-    // 首次加载时可能没有一行。Group 会把 task 分给子视图，空组就不会开始读当天记录。
-    LazyVStack(alignment: .leading, spacing: inWeek ? 20 : 24) {
-      if !inWeek {
-        SharedRecordStatus(vault: vault, grant: grant) { draft in
-          if let vault, let token = try? ComputerTimeline.access(vault) {
-            review = SharedRecordReview(grant: draft.grant, access: token, action: .edit, target: nil, conflict: draft)
-          }
-        }
+    let vault = includeShared ? phone.library?.vault : nil
+    let request = includeMessages && phone.ready ? Messages(day: date, revision: phone.book.weChatRevision) : nil
+    let messages = chat?.key == request ? chat : nil
+    let visible = day?.date == date.day && access != nil && access == (try? vault.flatMap { try ComputerTimeline.access($0) }) ? day : nil
+    // The local index already knows which sources this day contains. Present
+    // them together so a late chat row cannot move a target under a finger.
+    // Never wait for the network or for a subsequent background refresh.
+    let waitingForChat = request != nil && chat?.key.day != date && phone.library != nil
+    let waitingForComputer = vault != nil && attemptedDay != date && phone.book.computerDays.contains(date.day)
+    VStack(alignment: .leading, spacing: 0) {
+      if !inWeek && (waitingForChat || waitingForComputer) {
+        PaperLoading(words("正在读取当天记录…", "Loading the day…"))
+          .containerRelativeFrame(.vertical, alignment: .topLeading)
+      } else {
+        records(vault: vault, visible: visible, messages: messages?.entries ?? [], chatFailed: messages?.failed == true)
       }
-      if let day, access != nil, access == (try? vault.flatMap { try ComputerTimeline.access($0) }) {
-        let draftCount = day.entries.filter(\.draft).count
-        if !inWeek, Calendar.current.isDateInToday(date), draftCount > 0, let send = transport.send {
-          OrganizeToday(count: draftCount, filtered: filter != nil, send: send).id(phone.connection.lastDevice)
-        }
-        if !inWeek, filter == nil, let overview = day.overview {
-          SwiftUI.Text(overview).font(.system(.body, design: .serif)).lineSpacing(7).foregroundStyle(Paper.ink)
-        }
-        let visible = day.groups.compactMap { group -> ComputerReadingGroup? in
-          let members = group.members.filter { entry in
-            if filter?.matches(entry.segment.devices) == false { return false }
-            let roots = Set(entry.segment.recordIds ?? [])
-            return roots.isEmpty || !roots.isSubset(of: localRecordIDs)
-          }
-          guard let latest = members.first(where: { $0.id == group.latest.id })
-            ?? members.max(by: { $0.segment.lastActivity < $1.segment.lastActivity }) else { return nil }
-          return ComputerReadingGroup(members: members, latest: latest, lastActivity: latest.segment.lastActivity,
-                                      lastPresence: group.lastPresence)
-        }
-        if !inWeek, let localTalks {
-          TimelineImprint(date: date, talks: localTalks, segments: visible.flatMap(\.members).map(\.segment))
-        }
-        ForEach(ComputerReadingLine.arrange(visible)) { line in
-          if line.folded {
-            DisclosureGroup {
-              LazyVStack(alignment: .leading, spacing: 20) {
-                ForEach(line.groups) { entryLink($0.latest, grant: grant, subdued: true) }
-              }.padding(.top, 12)
-            } label: {
-              SwiftUI.Text(words("\(line.groups.count) 段零碎内容", "\(line.groups.count) minor items"))
-                .font(Paper.body).foregroundStyle(Paper.muted).frame(minHeight: 48)
-            }
-            .disclosureGroupStyle(PaperDisclosureStyle(itemCount: line.groups.count))
-          } else if let group = line.groups.first {
-            let continues = group.start < day.date
-            if group.members.count > 1 || continues {
-              DisclosureGroup {
-                LazyVStack(alignment: .leading, spacing: 20) {
-                  ForEach(group.members) { entryLink($0, grant: grant) }
-                }.padding(.top, 12)
-              } label: {
-                if continues {
-                  VStack(alignment: .leading, spacing: 0) {
-                    SwiftUI.Text(words("延续自前一天", "Continued from the previous day")).font(.footnote).foregroundStyle(Paper.muted)
-                    ComputerRow(entry: group.latest, progress: group.lastActivity).modifier(segmentMenu(group.latest, grant: grant))
-                  }
-                } else { ComputerRow(entry: group.latest, progress: group.lastActivity).modifier(segmentMenu(group.latest, grant: grant)) }
-              }
-              .disclosureGroupStyle(PaperDisclosureStyle(itemCount: group.members.count))
-            } else {
-              entryLink(group.latest, grant: grant, progress: group.lastActivity, subdued: line.dim || line.focus)
-            }
-          }
-        }
-      } else if !inWeek, let localTalks {
-        TimelineImprint(date: date, talks: localTalks)
-      }
-      if inWeek, let localTalks {
-        ForEach(localTalks) { TalkLink(talk: $0) }
+    }
+    .task(id: target) {
+      guard target != nil else { return }
+      do { try await Task.sleep(for: .milliseconds(1000)) } catch { return }
+      withAnimation(reduceMotion ? nil : PaperMotion.quick) { target = nil }
+    }
+    .task(id: request) {
+      guard let request, let library = phone.library else { chat = nil; return }
+      do {
+        let entries = try await library.weChatEntries(on: request.day)
+        if !Task.isCancelled { chat = (request, entries, false) }
+      } catch {
+        if !Task.isCancelled { chat = (request, [], true) }
       }
     }
     .sheet(item: $review) { SharedRecordEditor(review: $0) }
@@ -126,7 +98,8 @@ struct ComputerDaySection: View {
       if let source = notice.object as? Vault, source === vault { change &+= 1 }
     }
     .task(id: ComputerRefresh(vault: vault.map(ObjectIdentifier.init), book: phone.book.revision, cache: change, input: String(date.timeIntervalSinceReferenceDate))) {
-      guard let vault else { day = nil; access = nil; return }
+      guard let vault else { day = nil; access = nil; attemptedDay = nil; return }
+      defer { if !Task.isCancelled { attemptedDay = date } }
       do {
         let token = try ComputerTimeline.access(vault)
         let value = try await computerRead { try ComputerTimeline.days(vault: vault, dates: [date]).first }
@@ -138,12 +111,109 @@ struct ComputerDaySection: View {
     }
   }
 
+  private func records(vault: Vault?, visible: ComputerReadingDay?, messages: [WeChatEntry], chatFailed: Bool) -> some View {
+    let groups = visibleGroups(in: visible)
+    let entries = TimelineEntry.ordered(talks: localTalks, messages: messages, groups: groups)
+    let mixed = visible != nil && filter == nil && !localTalks.isEmpty && !groups.isEmpty &&
+      phone.ready && phone.connection.canView && phone.status == .off && !phone.canStopRecording
+    let repeated = mixed ? TimelineEntry.repeatedWatchLabels(in: entries) { phone.intelligenceSummary($0) != nil } : []
+    let grant = vault.flatMap { try? SharedRecordGrant.current($0) }
+    return LazyVStack(alignment: .leading, spacing: 0) {
+      if !inWeek, includeShared {
+        SharedRecordStatus(vault: vault, grant: grant) { draft in
+          if let vault, let token = try? ComputerTimeline.access(vault) {
+            review = SharedRecordReview(grant: draft.grant, access: token, action: .edit, target: nil, conflict: draft)
+          }
+        }.padding(.bottom, 16)
+      }
+      if let day = visible {
+        let draftCount = day.entries.filter(\.draft).count
+        if !inWeek, Calendar.current.isDateInToday(date), draftCount > 0, let send = transport.send {
+          OrganizeToday(count: draftCount, filtered: filter != nil, send: send).id(phone.connection.lastDevice).padding(.bottom, 16)
+        }
+        if !inWeek, filter == nil, let overview = day.overview {
+          SwiftUI.Text(overview).font(.system(.body, design: .serif)).lineSpacing(7).foregroundStyle(Paper.ink).padding(.bottom, 12)
+        }
+      }
+      if chatFailed {
+        SwiftUI.Text(words("无法读取微信记录。", "Couldn’t read WeChat history."))
+          .font(Paper.body).foregroundStyle(Paper.warning).padding(.bottom, 12)
+      }
+      if !inWeek {
+        TimelineImprint(date: date, talks: localTalks, segments: groups.flatMap(\.members).map(\.segment),
+                        entries: entries, target: $target)
+      }
+      ForEach(entries) { entry in
+        VStack(alignment: .leading, spacing: 0) {
+          switch entry {
+          case .recording(let talk): TalkLink(talk: talk, repeatedExcerpt: repeated.contains(entry.id))
+          case .message(let message): WeChatRows(entries: [message], query: "", showsDay: false)
+          case .shared(let line): sharedLine(line, grant: grant, titleOnly: repeated.contains(entry.id))
+          }
+        }
+        .background {
+          RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Paper.playback)
+            .padding(.horizontal, -8).opacity(target == entry.id ? 1 : 0)
+        }
+        .id(entry.id)
+      }
+    }
+  }
+
+  private func visibleGroups(in day: ComputerReadingDay?) -> [ComputerReadingGroup] {
+    guard let day else { return [] }
+    return day.groups.compactMap { group -> ComputerReadingGroup? in
+      let members = group.members.filter { entry in
+        if filter?.matches(entry.segment.devices) == false { return false }
+        return !entry.isLocalCopy(in: localRecordIDs)
+      }
+      guard let latest = members.first(where: { $0.id == group.latest.id })
+        ?? members.max(by: { $0.segment.lastActivity < $1.segment.lastActivity }) else { return nil }
+      return ComputerReadingGroup(members: members, latest: latest, lastActivity: latest.segment.lastActivity,
+                                  lastPresence: group.lastPresence)
+    }
+  }
+
+  @ViewBuilder private func sharedLine(_ line: ComputerReadingLine, grant: SharedRecordGrant?, titleOnly: Bool) -> some View {
+    if line.folded {
+      DisclosureGroup {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(line.groups) { entryLink($0.latest, grant: grant, subdued: true) }
+        }
+      } label: {
+        TimelineReadingRow(start: TimelineEntry.shared(line).time) {
+          EmptyView()
+        } headline: {
+          SwiftUI.Text(words("\(line.groups.count) 段零碎内容", "\(line.groups.count) minor items"))
+            .font(Paper.body).foregroundStyle(Paper.muted)
+        } detail: { EmptyView() }
+      }
+      .disclosureGroupStyle(PaperDisclosureStyle(itemCount: line.groups.count, inlineTab: true))
+    } else if let group = line.groups.first {
+      let continues = group.start < date.day
+      if group.members.count > 1 || continues {
+        DisclosureGroup {
+          LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(group.members) { entryLink($0, grant: grant, groupTitle: group.latest.title) }
+          }
+        } label: {
+          ComputerRow(entry: group.latest, progress: group.lastActivity, continues: continues)
+            .modifier(segmentMenu(group.latest, grant: grant))
+        }
+        .disclosureGroupStyle(PaperDisclosureStyle(itemCount: group.members.count, inlineTab: true))
+      } else {
+        entryLink(group.latest, grant: grant, progress: group.lastActivity, subdued: line.dim || line.focus,
+                  titleOnly: titleOnly)
+      }
+    }
+  }
+
   private func entryLink(_ entry: ComputerEntry, grant: SharedRecordGrant?, progress: Date? = nil,
-                         subdued: Bool = false) -> some View {
+                         subdued: Bool = false, groupTitle: String? = nil, titleOnly: Bool = false) -> some View {
     NavigationLink {
       ComputerOriginalPage(ids: Set(entry.segment.recordIds ?? []).subtracting(localRecordIDs),
                            entry: entry, transport: transport, localDevice: localDevice, openedWith: access)
-    } label: { ComputerRow(entry: entry, progress: progress, subdued: subdued) }
+    } label: { ComputerRow(entry: entry, progress: progress, subdued: subdued, groupTitle: groupTitle, titleOnly: titleOnly) }
       .buttonStyle(.plain)
       .modifier(segmentMenu(entry, grant: grant))
   }
@@ -159,28 +229,64 @@ private struct ComputerRow: View {
   let entry: ComputerEntry
   var progress: Date? = nil
   var subdued = false
+  var continues = false
+  var groupTitle: String? = nil
+  var titleOnly = false
+  @Environment(\.timelineFoldTab) private var tab
 
   var body: some View {
     let segment = entry.segment
-    let devices = Set((segment.devices ?? []).map(TimelineDevice.init(device:)))
-    VStack(alignment: .leading, spacing: 8) {
-      TimelineByline(start: progress ?? segment.tStart.date, end: progress != nil || segment.activeSeconds == 0 ? nil : segment.tEnd?.date,
-                     draft: entry.draft) {
-        if !devices.isEmpty {
-          SwiftUI.Text(TimelineDevice.allCases.filter(devices.contains).map(\.label).joined(separator: " · "))
+    let present = Set((segment.devices ?? []).map(TimelineDevice.init(device:)))
+    let devices = TimelineDevice.allCases.filter(present.contains)
+    let count = tab?.itemCount ?? 0
+    let showText = !entry.hasQuotedTitle && !segment.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    let titledByGroup = showText && groupTitle == entry.title
+    let title = entry.title == "一场对话" ? words("一场对话", "Conversation") : entry.title
+    TimelineReadingRow(start: progress ?? segment.tStart.date,
+                       end: progress != nil || segment.activeSeconds == 0 ? nil : segment.tEnd?.date,
+                       draft: entry.draft, member: progress == nil) {
+      HStack(spacing: 6) {
+        if count <= 1 || devices.count <= 1 {
+          ForEach(devices) { device in
+            switch device {
+            case .mac: Label(device.label, systemImage: "desktopcomputer")
+            case .windows: Label(device.label, systemImage: "pc")
+            case .phone: Label(device.label, systemImage: "smartphone")
+            case .watch:
+              Label(titleOnly ? words("Apple Watch，电脑同步的文字", "Apple Watch, text synced from your computer") : device.label,
+                    systemImage: "applewatch")
+            case .other: Label(device.label, systemImage: "externaldrive")
+            }
+          }
+        }
+        if count > 1 {
+          let parts = words("\(count) 段", "\(count) parts")
+          // Keep a multi-device heading compact. Each part still has its own icons.
+          SwiftUI.Text(parts).foregroundStyle(Paper.accent)
+            .accessibilityLabel(([parts] + (devices.count > 1 ? devices.map(\.label) : [])).joined(separator: words("、", ", ")))
         }
       }
-      let title = entry.title == "一场对话" ? words("一场对话", "Conversation") : entry.title
-      SwiftUI.Text(title)
-        .font(entry.hasQuotedTitle ? Paper.quote : .headline)
-        .foregroundStyle(subdued ? Paper.text : Paper.ink).lineSpacing(4)
-      if !entry.hasQuotedTitle && !entry.segment.text.isEmpty {
-        SwiftUI.Text(entry.segment.text).font(Paper.body)
-          .foregroundStyle(subdued ? Paper.muted : Paper.text).lineSpacing(6)
-          .lineLimit(progress == nil || typeSize.isAccessibilitySize ? nil : 2)
+    } headline: {
+      VStack(alignment: .leading, spacing: 4) {
+        if continues {
+          SwiftUI.Text(words("延续自前一天", "Continued from the previous day")).font(.footnote).foregroundStyle(Paper.muted)
+        }
+        if titledByGroup {
+          SwiftUI.Text(segment.text).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(4)
+            .accessibilityLabel([title, segment.text].joined(separator: words("，", ", ")))
+        } else {
+          SwiftUI.Text(title)
+            .font(entry.hasQuotedTitle ? .body : .headline)
+            .foregroundStyle(subdued ? Paper.text : Paper.ink).lineSpacing(4)
+        }
       }
-    }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
-      .accessibilityElement(children: .combine)
+    } detail: {
+      if showText && !titleOnly && !titledByGroup && tab?.expanded != true {
+        SwiftUI.Text(segment.text).font(Paper.body)
+          .foregroundStyle(subdued ? Paper.muted : Paper.text).lineSpacing(4)
+          .lineLimit(progress == nil || typeSize.isAccessibilitySize ? nil : 3)
+      }
+    }.accessibilityElement(children: .combine)
   }
 }
 
@@ -271,6 +377,69 @@ struct ComputerSearchSection: View {
   }
 }
 
+private extension ComputerEntry {
+  func isLocalCopy(in ids: Set<String>) -> Bool {
+    guard let roots = segment.recordIds, !roots.isEmpty else { return false }
+    return roots.allSatisfy(ids.contains)
+  }
+}
+
+/// The week uses the same local reading rows as the expanded day. Keep
+/// the original recordings for navigation and the server's own overview.
+struct TimelineRecordingWeekDay: Identifiable {
+  var id: Date { date }
+  let date: Date
+  let text: String
+  let local: [Conversation]
+  let localRecordIDs: Set<String>
+  let count: Int
+
+  init?(date: Date, day: ComputerReadingDay?, book: Daybook) {
+    self.date = date
+    local = book.talks.filter { $0.isPrivate != true && $0.start.day == date && ($0.excerpt ?? $0.preview) != nil }
+    // This page doesn't add local chat rows. Excluding all local IDs
+    // would hide synced messages that have no other link in the week.
+    let ids = book.localRecordIDs.isEmpty ? [] : Set(local.flatMap { $0.transcript.map(\.recordID) })
+      .intersection(book.localRecordIDs)
+    localRecordIDs = ids
+    let recordings = TimelineRecordingPair.rows(local)
+    var titles = day?.entries.filter {
+      !$0.draft && $0.segment.quiet != true && !$0.segment.focus && !$0.isLocalCopy(in: ids)
+    }.map(\.title) ?? []
+    for case .recording(let item) in recordings {
+      switch item {
+      case .original(let talk):
+        if let phrase = talk.excerpt ?? talk.preview { titles.append(phrase) }
+      case .pair(let pair):
+        titles.append(pair.sharedTitle ?? pair.excerpt)
+      }
+    }
+    text = Self.heading(overview: day?.overview, titles: titles)
+    guard !text.isEmpty else { return nil }
+    let groups = day?.groups.filter { $0.members.contains { !$0.isLocalCopy(in: ids) } }
+    count = (groups?.count ?? 0) + recordings.count
+  }
+
+  /// Keep the server overview intact. Only insert separators between
+  /// fallback titles, never replace punctuation inside a quotation.
+  private static func heading(overview: String?, titles: [String]) -> String {
+    let summary = ComputerCalendar.weekLine(overview, titles: [])
+    guard summary.isEmpty else { return summary }
+    var text = "", seen = Set<String>()
+    for title in titles {
+      let phrase = title.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard !phrase.isEmpty, seen.insert(phrase).inserted else { continue }
+      if let last = text.last(where: { !"”’」』）)]\"'".contains($0) }) {
+        if ".!?…".contains(last) { text += " " }
+        else if !"。！？".contains(last) { text += " · " }
+      }
+      text += phrase
+      if seen.count == 3 { break }
+    }
+    return text
+  }
+}
+
 struct ComputerWeekPage: View {
   let date: Date
   private let send: ComputerTimeline.Send?
@@ -290,13 +459,8 @@ struct ComputerWeekPage: View {
     let vault = phone.library?.vault
     let dates = ComputerCalendar.week(date, through: Date())
     let visible = access != nil && access == (try? vault.flatMap { try ComputerTimeline.access($0) }) ? days ?? [] : []
-    let lines = dates.compactMap { date -> (Date, String, [Conversation], Int)? in
-      let day = visible.first { $0.date == date }
-      let local = phone.book.talks.filter { $0.isPrivate != true && $0.start.day == date && ($0.excerpt ?? $0.preview) != nil }
-      let titles = (day?.entries.filter { !$0.draft && $0.segment.quiet != true && !$0.segment.focus }.map(\.title) ?? [])
-        + local.compactMap { $0.excerpt ?? $0.preview }
-      let line = ComputerCalendar.weekLine(day?.overview, titles: titles)
-      return line.isEmpty ? nil : (date, line, local, (day?.groups.count ?? 0) + local.count)
+    let lines = dates.compactMap { date in
+      TimelineRecordingWeekDay(date: date, day: visible.first { $0.date == date }, book: phone.book)
     }
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 24) {
@@ -306,21 +470,22 @@ struct ComputerWeekPage: View {
           SwiftUI.Text(words("这一周没有记录。", "No records this week.")).foregroundStyle(Paper.muted)
             .font(Paper.pageType(.title3, size: 20)).frame(maxWidth: .infinity).padding(.top, 60)
         }
-        ForEach(lines, id: \.0) { date, text, local, count in
+        ForEach(lines) { line in
           let heading = VStack(alignment: .leading, spacing: 8) {
-            SwiftUI.Text(date.calendarLabel).font(Paper.pageType(.headline, size: 17)).monospacedDigit()
+            SwiftUI.Text(line.date.calendarLabel).font(Paper.pageType(.headline, size: 17)).monospacedDigit()
               .foregroundStyle(Paper.ink)
-            SwiftUI.Text(text).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
+            SwiftUI.Text(line.text).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(7)
           }.frame(minHeight: 48)
-          if count == 0 {
+          if line.count == 0 {
             heading
           } else {
             DisclosureGroup {
               // 嵌套的懒列表会跳过尚无本机录音的日期，导致加载任务无法启动。
-              ComputerDaySection(date: date, send: send, localDevice: localDevice, localTalks: local, inWeek: true)
+              ComputerDaySection(date: line.date, send: send, localDevice: localDevice,
+                                 localRecordIDs: line.localRecordIDs, localTalks: line.local, inWeek: true)
                 .padding(.top, 12)
             } label: { heading }
-            .disclosureGroupStyle(PaperDisclosureStyle(itemCount: count))
+            .disclosureGroupStyle(TimelineRecordingFold())
           }
         }
       }.padding(20)

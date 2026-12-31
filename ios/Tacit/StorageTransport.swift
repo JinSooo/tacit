@@ -173,7 +173,7 @@ struct StorageRemoteObject: Equatable, Sendable {
 protocol StorageRemote: Sendable {
   func get(_ name: String, limit: Int) async throws -> StorageRemoteObject?
   func head(_ name: String) async throws -> StorageRemoteObject?
-  func put(_ name: String, _ data: Data, match: String?, create: Bool) async throws
+  func put(_ name: String, _ data: Data, match: String?, create: Bool, beforeWrite: @Sendable () throws -> Void) async throws
   func remove(_ name: String, prior: StorageRemoteObject) async throws
   func removable(_ object: StorageRemoteObject) -> Bool
 }
@@ -214,15 +214,15 @@ final class StorageHTTP: StorageRemote, Sendable {
     try await send("HEAD", name)
   }
 
-  func put(_ name: String, _ data: Data, match: String?, create: Bool) async throws {
-    do { _ = try await send("PUT", name, body: data, match: match, create: create) }
+  func put(_ name: String, _ data: Data, match: String?, create: Bool, beforeWrite: @Sendable () throws -> Void) async throws {
+    do { _ = try await send("PUT", name, body: data, match: match, create: create, beforeWrite: beforeWrite) }
     catch StorageError.unsupported {
       // B2 can explicitly reject conditional PUT. The catalog has one writer.
       // Retry only after rechecking the prior object, never after an HTTP conflict.
       guard b2, create || (name.hasSuffix("-index") && match != nil) else { throw StorageError.unsupported }
       let old = try await head(name)
       guard create ? old == nil : old?.tag == match else { throw StorageError.changed }
-      _ = try await send("PUT", name, body: data)
+      _ = try await send("PUT", name, body: data, beforeWrite: beforeWrite)
     }
   }
 
@@ -238,8 +238,10 @@ final class StorageHTTP: StorageRemote, Sendable {
   }
 
   private func send(_ method: String, _ name: String, limit: Int = 0, body: Data? = nil, match: String? = nil,
-                    create: Bool = false, version: String? = nil) async throws -> StorageRemoteObject? {
+                    create: Bool = false, version: String? = nil,
+                    beforeWrite: @Sendable () throws -> Void = {}) async throws -> StorageRemoteObject? {
     let request = try account.request(method, object: name, body: body, match: match, create: create, version: version)
+    try beforeWrite()
     let (stream, reply) = try await session.bytes(for: request)
     guard let response = reply as? HTTPURLResponse else { throw StorageError.unavailable }
     let status = response.statusCode

@@ -128,6 +128,11 @@ final class IntelligenceTests: XCTestCase {
           XCTAssertEqual(try IntelligenceTemplates.json(["value": body[name] ?? NSNull()]),
                          try IntelligenceTemplates.json(["value": value]), "\(preset ?? "custom") \(model) \(name)")
         }
+        if let format = body["response_format"] as? [String: Any], format["type"] as? String == "json_object" {
+          let messages = try XCTUnwrap(body["messages"] as? [[String: String]])
+          XCTAssertTrue(messages.contains { $0["content"]?.lowercased().contains("json") == true },
+                        "\(model) needs a JSON instruction even for the connection test")
+        }
         XCTAssertFalse(String(decoding: try XCTUnwrap(request.httpBody), as: UTF8.self).contains("synthetic-key"))
         return try self.response("OK")
       }

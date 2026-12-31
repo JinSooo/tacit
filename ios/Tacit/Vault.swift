@@ -12,6 +12,7 @@ enum LocalError: Error {
 final class Vault: @unchecked Sendable {
   private let db: OpaquePointer
   private let key: SymmetricKey
+  private let fileOwner: (any AnyObject & Sendable)?
   private let lock = NSRecursiveLock()
   private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -50,8 +51,9 @@ final class Vault: @unchecked Sendable {
     return key
   }
 
-  init(file: URL, key: SymmetricKey) throws {
+  init(file: URL, key: SymmetricKey, retaining fileOwner: (any AnyObject & Sendable)? = nil) throws {
     self.key = key
+    self.fileOwner = fileOwner
     var connection: OpaquePointer?
     guard sqlite3_open_v2(file.path, &connection, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK,
           let connection else {
@@ -69,10 +71,44 @@ final class Vault: @unchecked Sendable {
     }
   }
 
-  deinit { sqlite3_close(db) }
+  deinit {
+    // A restore scratch directory may remove the database, WAL and shared
+    // memory on release. SQLite must finish with all three files first.
+    withExtendedLifetime(fileOwner) { _ = sqlite3_close(db) }
+  }
 
   private func execute(_ sql: String) throws {
     guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw LocalError.storage }
+  }
+
+  // The microphone's main-actor controls may need a journal marker while
+  // an unrelated import owns the connection. Do not queue the UI behind it.
+  func performIfAvailable(_ body: () throws -> Void) rethrows -> Bool {
+    guard lock.try() else { return false }
+    defer { lock.unlock() }
+    try body()
+    return true
+  }
+
+  // A wake-up only, not a lease. Callers must re-check both the current
+  // recording intent and the lock before installing an audio input.
+  @discardableResult
+  func waitForCurrentAccess(until deadline: ContinuousClock.Instant? = nil) async -> Bool {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async { [self] in
+        if let deadline {
+          let remaining = (deadline - .now) / .seconds(1)
+          guard remaining > 0, lock.lock(before: Date().addingTimeInterval(remaining)) else {
+            continuation.resume(returning: false)
+            return
+          }
+        } else {
+          lock.lock()
+        }
+        lock.unlock()
+        continuation.resume(returning: true)
+      }
+    }
   }
 
   func transaction(_ body: () throws -> Void) throws {
@@ -98,8 +134,9 @@ final class Vault: @unchecked Sendable {
     return try body(stmt)
   }
 
-  func keys(_ prefix: String, limit: Int = -1, offset: Int = 0) throws -> [String] {
-    try statement("SELECT id FROM vault WHERE id GLOB ? ORDER BY rowid LIMIT \(limit) OFFSET \(offset)", prefix + "*") { stmt in
+  func keys(_ prefix: String, limit: Int = -1, offset: Int = 0, newestFirst: Bool = false) throws -> [String] {
+    let order = newestFirst ? "DESC" : "ASC"
+    return try statement("SELECT id FROM vault WHERE id GLOB ? ORDER BY rowid \(order) LIMIT \(limit) OFFSET \(offset)", prefix + "*") { stmt in
       var ids: [String] = []
       while true {
         switch sqlite3_step(stmt) {
@@ -140,7 +177,8 @@ final class Vault: @unchecked Sendable {
     return value
   }
 
-  // Only playback/analysis may skip a missing or individually damaged recording.
+  // Only playback/analysis or rebuilding from a sealed source may skip a
+  // missing or individually damaged recording or its progress marker.
   // Keep database and key failures fatal. Erasure still requires an exact read.
   func recording<T: Decodable>(_ type: T.Type, _ id: String) throws -> T? {
     do { return try load(type, id) }

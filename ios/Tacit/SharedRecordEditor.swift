@@ -152,7 +152,7 @@ struct SharedRecordEditor: View {
 
   private func deletion(_ preview: SharedRecordPreview) -> some View {
     let count = preview.originals.count
-    let audio = preview.originals.filter { ["mac.audio", "windows.audio", "android.audio", "ios.audio"].contains($0.source) }.count
+    let audio = preview.originals.filter { ["mac.audio", "windows.audio", "android.audio", "ios.audio", "watch.audio"].contains($0.source) }.count
     return Group {
       SwiftUI.Text(words(
         "同步后，电脑和已连接的设备会永久删除下列 \(count) 条原始记录及其修正。",

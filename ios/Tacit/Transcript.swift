@@ -54,14 +54,17 @@ extension Conversation {
     speaker.participant.flatMap { speakerNames?[$0] }
   }
 
-  func speakerLabel(_ speaker: TranscriptSpeaker) -> String {
-    speakerName(speaker) ?? speaker.label
+  func speakerLabel(_ speaker: TranscriptSpeaker, for line: SpokenLine? = nil) -> String {
+    if line?.isQuietReply == true && speaker == .other {
+      return words("说话人未确认", "Unidentified speaker")
+    }
+    return speakerName(speaker) ?? speaker.label
   }
 
   func canEditTranscript(_ line: SpokenLine) -> Bool {
     // This library's conversations are recorded on this iPhone. A future remote
     // reader must also require ownership here before exposing edit actions.
-    (admitted || line.manual) && line.originalText?.isEmpty == false
+    line.hasPublishedText(admitted: admitted) && line.originalText?.isEmpty == false
   }
 
   func speakerChoices(for line: SpokenLine) -> [TranscriptSpeaker] {
@@ -83,23 +86,36 @@ extension Conversation {
     enum Attribution: Hashable {
       case original(TranscriptSpeaker)
       case corrected(TranscriptSpeaker)
+      case unidentified
     }
     var matches: [Attribution: Bool] = [:]
     let options: String.CompareOptions = [.literal, .caseInsensitive]
     return transcript.filter { line in
       if line.effectiveText?.range(of: query, options: options) != nil { return true }
-      let key = line.speakerCorrection.map(Attribution.corrected) ?? .original(originalSpeaker(for: line))
+      let speaker = effectiveSpeaker(for: line)
+      let key: Attribution = line.isQuietReply && speaker == .other ? .unidentified :
+        line.speakerCorrection.map(Attribution.corrected) ?? .original(speaker)
       if let hit = matches[key] { return hit }
-      let hit = speakerLabel(effectiveSpeaker(for: line)).range(of: query, options: options) != nil
+      let hit = speakerLabel(speaker, for: line).range(of: query, options: options) != nil
       matches[key] = hit
       return hit
     }
   }
 
   var transcriptParagraphs: [TranscriptParagraph] {
-    let source = transcript
+    // A retained answer can separate two turns even before it has words.
+    // Never join across it or discard either neighbour as a filler.
+    let source = lines.filter { $0.hasPublishedText(admitted: admitted) || ($0.isQuietReply && $0.canPlay) }
+    // Each paragraph has one timestamp. A new local date needs its own
+    // byline even when the same speaker continues across midnight.
+    let calendar = Calendar.current
+    let spansDays = source.count > 1 && !calendar.isDate(start, inSameDayAs: end)
+    func sameDay(_ a: SpokenLine, _ b: SpokenLine) -> Bool {
+      !spansDays || calendar.isDate(a.start, inSameDayAs: b.start)
+    }
     var paragraphs: [TranscriptParagraph] = []
     for (index, line) in source.enumerated() {
+      guard line.hasPublishedText(admitted: admitted) else { continue }
       let text = readingText(for: line)
       guard !text.isEmpty else { continue }
       let speaker = effectiveSpeaker(for: line)
@@ -107,11 +123,13 @@ extension Conversation {
       // filler inside a turn. A standalone response can carry meaning.
       if line.textCorrection == nil, line.speakerCorrection == nil,
          index > 0, index + 1 < source.count, speaker != .other,
+         sameDay(source[index - 1], line), sameDay(line, source[index + 1]),
          effectiveSpeaker(for: source[index - 1]).isSameParticipant(as: speaker),
          effectiveSpeaker(for: source[index + 1]).isSameParticipant(as: speaker),
          TranscriptParagraph.isFiller(text) { continue }
       if let last = paragraphs.last, speaker != .other, last.speaker.isSameParticipant(as: speaker),
-         last.text.count + text.count <= 280 {
+         index > 0, source[index - 1].hasPublishedText(admitted: admitted),
+         sameDay(last.lines[0], line), last.text.count + text.count <= 280 {
         paragraphs[paragraphs.count - 1].append(line, text: text)
       } else {
         paragraphs.append(TranscriptParagraph(speaker: speaker, lines: [line], text: text))
@@ -234,7 +252,9 @@ struct TranscriptPreview {
   let turns: [(speaker: String, text: String)]
 
   init?(_ talk: Conversation, summary: String? = nil) {
-    self.init(summary: summary, paragraphs: talk.transcriptParagraphs.map { (talk.speakerLabel($0.speaker), $0.text) })
+    self.init(summary: summary, paragraphs: talk.transcriptParagraphs.map {
+      (talk.speakerLabel($0.speaker, for: $0.lines.first), $0.text)
+    })
   }
 
   init?(summary: String?, paragraphs: [(speaker: String, text: String)]) {

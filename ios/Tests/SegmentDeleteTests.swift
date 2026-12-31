@@ -23,16 +23,16 @@ final class SegmentDeleteTests: XCTestCase {
     try FileManager.default.removeItem(at: dir)
   }
 
-  private func recording(omitCaptureAt index: Int? = nil) throws -> Conversation {
+  private func recording(omitCaptureAt index: Int? = nil, session: UUID = UUID(), middle: String = "蓝色纸盒。") throws -> Conversation {
     let base = Date(timeIntervalSince1970: 1_700_000_000.123456)
     let epoch = SegmentCapture.microseconds(base)
-    var talk = Conversation(id: UUID(), session: UUID(), admitted: true, speakerNames: ["a": "示例角色"])
+    var talk = Conversation(id: UUID(), session: session, admitted: true, speakerNames: ["a": "示例角色"])
     var ledger = PhoneLedger()
     for n in 0..<3 {
       let audio = PCM(Array(repeating: Float(n + 1) / 8, count: 16_001))
       let start = base.addingTimeInterval(Double(n * 2))
       var line = SpokenLine(id: UUID(), start: start, duration: 0.75, cluster: "a")
-      line.text = ["花园开门。", "蓝色纸盒。", "记一下浇水。"][n]
+      line.text = ["花园开门。", middle, "记一下浇水。"][n]
       try vault.put(audio, line.audioKey)
       if index != n {
         try vault.put(SegmentCapture.capture(scene: talk.id, epoch: epoch, start: epoch + Int64(n * 2_000_000),
@@ -147,6 +147,25 @@ final class SegmentDeleteTests: XCTestCase {
     } catch {}
   }
 
+  func testOldPhoneHistorySurvivesExpiryWhileSegmentDecisionIsPending() async throws {
+    let talk = try recording(middle: "。")
+    let library = try Library(vault: vault)
+    let before = try await library.storageCloudPlan()
+    let scene = try await register(library, talk: talk)
+    let prepared = try await library.segmentPrepare(prepareFrame(scene).0, owner: owner)
+    let reopened = try Library(vault: vault)
+    try await reopened.maintain(at: Date(), opening: true)
+    let hidden = try await reopened.snapshot()
+    XCTAssertTrue(hidden.talks.isEmpty)
+    XCTAssertEqual(try vault.keys("audio/").count, 3)
+    try await reopened.segmentAbort(prepared.op, outcome: "cancelled", owner: owner, connection: owner)
+    try await reopened.maintain(at: Date())
+    let after = try await Library(vault: vault).storageCloudPlan()
+    XCTAssertTrue(try vault.keys("audio/").isEmpty)
+    XCTAssertEqual(after.text.records.first?.lines.map(\.id), talk.lines.map(\.id))
+    XCTAssertEqual(after.text.stamp.generation, before.text.stamp.generation)
+  }
+
   func testPrepareDoesNotDeleteAndChangedSamplesCannotProve() async throws {
     let talk = try recording()
     let library = try Library(vault: vault)
@@ -185,9 +204,66 @@ final class SegmentDeleteTests: XCTestCase {
     XCTAssertNil(try SegmentLedger.load(vault, owner).pending)
   }
 
+  func testCommittedFirstLineCutRevokesOnlyItsPhoneHandoff() async throws {
+    let talk = try recording()
+    let first = talk.lines[0]
+    let phone = WatchContinuation(event: UUID(), session: talk.session, start: first.start)
+    let other = WatchContinuation(event: UUID(), session: UUID(), start: first.start)
+    for item in [phone, other] {
+      let id = UUID()
+      let line = SpokenLine(id: UUID(), start: first.start.addingTimeInterval(-4), duration: 1, cluster: "fixture")
+      var watch = Conversation(id: id, session: WatchRecording(interrupted: true).session(for: id), lines: [line])
+      watch.bindWatchInterruption(item.event, at: line.end)
+      try vault.put(watch, watch.key)
+    }
+    let library = try Library(vault: vault)
+    try await library.recordSwitch(phone)
+    try await library.recordSwitch(other)
+    let before = try await library.snapshot()
+    XCTAssertEqual(Set(before.watchGaps.map(\.id)), [phone.event, other.event])
+    let scene = try await register(library, talk: talk)
+    let (task, entry) = prepareFrame(scene, at: 0)
+    _ = try await library.segmentPrepare(task, owner: owner)
+    do {
+      try await library.segmentApply(entry, seq: 1, owner: owner, connection: owner) { _, _ in throw LocalError.storage }
+      XCTFail("Expected the cut to roll back")
+    } catch LocalError.storage {}
+    XCTAssertEqual(try WatchContinuation.saved(in: vault), [phone, other])
+    XCTAssertNotNil(try vault.load(PCM.self, first.audioKey))
+    await library.beginSwitch(event: phone.event, session: phone.session)
+    try await library.segmentApply(entry, seq: 1, owner: owner, connection: owner) { _, _ in }
+    XCTAssertNil(try vault.load(PCM.self, first.audioKey))
+    XCTAssertNil(try vault.load(SegmentCapture.self, SegmentCapture.key(first.id)))
+    XCTAssertEqual(try vault.require(Conversation.self, talk.key).lines.map(\.id), talk.lines.dropFirst().map(\.id))
+    XCTAssertEqual(try WatchContinuation.saved(in: vault), [other])
+    try await library.confirmSwitch(phone)
+    XCTAssertEqual(try WatchContinuation.saved(in: vault), [other])
+    let reopened = try await Library(vault: vault).snapshot()
+    XCTAssertEqual(reopened.watchGaps.map(\.id), [other.event])
+  }
+
+  func testCuttingTheHeadOfALaterConversationKeepsTheSessionOnset() async throws {
+    let item = WatchContinuation(event: UUID(), session: UUID(), start: Date(timeIntervalSince1970: 1_699_999_000))
+    let first = SpokenLine(id: UUID(), start: item.start, duration: 1, cluster: "fixture")
+    let earlier = Conversation(id: UUID(), session: item.session, lines: [first])
+    try vault.put(earlier, earlier.key)
+    let later = try recording(session: item.session)
+    let library = try Library(vault: vault)
+    await library.beginSwitch(event: item.event, session: item.session)
+    let scene = try await register(library, talk: later)
+    let (task, entry) = prepareFrame(scene, at: 0)
+    _ = try await library.segmentPrepare(task, owner: owner)
+    try await library.segmentApply(entry, seq: 1, owner: owner, connection: owner) { _, _ in }
+    XCTAssertNil(try vault.load(PCM.self, later.lines[0].audioKey))
+    try await library.confirmSwitch(item)
+    XCTAssertEqual(try WatchContinuation.saved(in: vault), [item])
+  }
+
   func testOnlyMatchingCommittedReceiptErasesAndRestartCanAcknowledge() async throws {
     let talk = try recording()
     let library = try Library(vault: vault)
+    let phone = WatchContinuation(event: UUID(), session: talk.session, start: talk.start)
+    try await library.recordSwitch(phone)
     let scene = try await register(library, talk: talk)
     let (task, entry) = prepareFrame(scene)
     let prepared = try await library.segmentPrepare(task, owner: owner)
@@ -217,6 +293,7 @@ final class SegmentDeleteTests: XCTestCase {
     XCTAssertNil(try vault.load(SegmentCapture.self, SegmentCapture.key(removed.id)))
     XCTAssertEqual(try vault.require(Set<UUID>.self, "synthetic-erasure-hook"), [removed.id])
     XCTAssertEqual(try SegmentLedger.load(vault, owner).recorder, 0)
+    XCTAssertEqual(try WatchContinuation.saved(in: vault), [phone])
 
     let restarted = try Library(vault: vault)
     XCTAssertTrue(try SegmentLedger.lockedLines(vault).isEmpty)
@@ -229,7 +306,7 @@ final class SegmentDeleteTests: XCTestCase {
     XCTAssertTrue(snapshot.search("蓝色").isEmpty)
     XCTAssertTrue(snapshot.talks.allSatisfy { $0.speakerNames == nil })
     for line in [talk.lines[0], talk.lines[2]] {
-      let kept = try await restarted.audio(line.id)
+      let kept = try await restarted.audio(line.id, at: talk.end)
       XCTAssertEqual(kept.count, 16_001)
     }
     let next = try await restarted.segmentScene(talk.id, owner: owner)

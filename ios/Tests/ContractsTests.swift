@@ -62,9 +62,19 @@ final class ContractsTests: XCTestCase {
   }
 
   func testMusicDecisions() throws {
-    struct Row: Decodable { let probabilities: [Int: Float]; let music: Bool }
+    struct Row: Decodable {
+      let probabilities: [Int: Float]
+      let music: Bool
+      let samples: Int?
+      let canTag: Bool?
+    }
     let rows = try JSONDecoder().decode([Row].self, from: fixture("audio-music-policy"))
-    for row in rows { XCTAssertEqual(MusicTaggingPolicy.isMusic(row.probabilities), row.music) }
+    for row in rows {
+      if let samples = row.samples {
+        XCTAssertEqual(MusicTaggingPolicy.acceptedSamples.contains(samples), row.canTag)
+      }
+      XCTAssertEqual(MusicTaggingPolicy.isMusic(row.probabilities), row.music)
+    }
   }
 
   func testSecretsRemovedFromTranscripts() throws {

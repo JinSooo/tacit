@@ -1,4 +1,23 @@
 import Foundation
+import Synchronization
+
+extension Conversation {
+  // Erasure and retention can discard voice vectors while retaining earlier
+  // lines. Reusing one of those labels would retroactively match old speech
+  // to an unrelated new centroid and count it toward the owner's 20 seconds.
+  mutating func assignSpeaker(_ vector: [Float], seconds: Double) -> String {
+    let previous = speakers.count
+    let name = WorkerLogic.assign(vector: vector, track: .mic, seconds: seconds, speakers: &speakers)
+    guard speakers.count > previous, lines.contains(where: { $0.cluster == name || $0.speakerGroup == name })
+    else { return name }
+    let reserved = Set(lines.map(\.cluster)).union(lines.compactMap(\.speakerGroup)).union(speakers.map(\.local))
+    var next = speakers.count + 1
+    while reserved.contains("S\(next)") { next += 1 }
+    let replacement = "S\(next)"
+    speakers[previous].local = replacement
+    return replacement
+  }
+}
 
 private extension Take {
   var isReadable: Bool {
@@ -6,19 +25,49 @@ private extension Take {
   }
 }
 
+// A late watch file or a newly segmented take can replace an earlier
+// recording without changing the number of clips in the confirmation.
+struct RetentionImpact {
+  fileprivate var clips = Set<UUID>()
+  fileprivate var unpublished = Set<UUID>()
+  fileprivate var takes = Set<String>()
+  var count: Int { clips.count + takes.count }
+  var withoutText: Int { unpublished.count + takes.count }
+
+  fileprivate func includes(_ other: RetentionImpact) -> Bool {
+    other.clips.isSubset(of: clips) && other.unpublished.isSubset(of: unpublished) && other.takes.isSubset(of: takes)
+  }
+}
+
 // One serialized owner of derived state. The recorder only appends independent
 // encrypted takes and never waits for inference, search or a model to load.
 actor Library {
   let vault: Vault
+  let watchInbox: WatchInbox?
+  var pendingSwitch: WatchContinuation.Pending?
+  var receivingWatch = false
+  // A raw memo can still be playing while the model becomes available.
+  // Register a tap before the first actor hop, including a tap during VAD.
+  // This only postpones segmentation. Expiry and erasure never wait on it.
+  private nonisolated let listeningTo = Mutex<UUID?>(nil)
+  nonisolated var playingMemo: UUID? { listeningTo.withLock { $0 } }
+  nonisolated func holdMemo(_ id: UUID?) -> Bool {
+    listeningTo.withLock { current in
+      defer { current = id }
+      return current != nil && current != id
+    }
+  }
   private var makeEngine: (() throws -> SpeechEngine)?
   private let installer: SpeechInstaller
   private var engine: SpeechEngine?
   private var revision = 0
+  private var weChatRevision = 0
   var talks: [Conversation] {
     didSet { revision &+= 1 }
   }
   private(set) var owner: [Float]?
   private(set) var days: Int
+  private(set) var backupPolicy = StorageAudioPolicy()
   private var threshold: Double
   private(set) var unreadableTakes = false
   // Keep only timestamps from the retention sweep. The timeline can advance
@@ -34,13 +83,20 @@ actor Library {
   }
   var nextSpeechRetry: Date? { cloudSpeechRetry.values.min() }
 
-  init(vault: Vault, speechRetryInterval: TimeInterval = 60, installer: SpeechInstaller = .shared,
+  init(vault: Vault, watchInbox: WatchInbox? = nil, speechRetryInterval: TimeInterval = 60, installer: SpeechInstaller = .shared,
        makeEngine: (() throws -> SpeechEngine)? = nil) throws {
     self.vault = vault
+    self.watchInbox = watchInbox
+    try? watchInbox?.finishErasure(vault)
     self.installer = installer
     self.makeEngine = makeEngine
     self.speechRetryInterval = speechRetryInterval
-    talks = try vault.keys("talk/").map { try vault.require(Conversation.self, $0) }
+    let stored = try vault.keys("talk/").map {
+      var talk = try vault.require(Conversation.self, $0)
+      talk.preserveLegacyPhoneText()
+      return talk
+    }
+    talks = WatchImport.reopen(vault, talks: stored, inbox: watchInbox)
     owner = try vault.load([Float].self, "owner")
     threshold = try vault.load(Double.self, "threshold") ?? 0.49
     days = try vault.load(Int.self, "days") ?? 7
@@ -48,17 +104,46 @@ actor Library {
 
   func touch() { revision &+= 1 }
 
+  func messagesChanged() {
+    weChatRevision &+= 1
+    touch()
+  }
+
   func discardQueuedReminders(before cutoff: Date) {
     queuedStarts = queuedStarts.drop(while: { $0 < cutoff })
+  }
+
+  // A centroid cannot be separated back into individual utterances. A stale
+  // member disqualifies the whole cluster, not just its seconds of speech.
+  func expiredEvidence(in talk: Conversation, at now: Date) -> Bool {
+    talk.hasStaleAdmission || talk.lines.contains { $0.needsAudioSweep(at: now, days: days) }
+  }
+
+  // Only a sweep can remove stale previews AND their derived centroids. A
+  // segment awaiting a deletion receipt is locked against that sweep. Do
+  // not spin the worker on a successful no-op or mix it into a new voice.
+  func retireExpiredEvidence(in talk: Conversation, at now: Date = .now) throws -> Bool {
+    guard expiredEvidence(in: talk, at: now) else { return false }
+    try SegmentLedger.requireUnlocked(Set(talk.lines.map(\.id)), vault: vault)
+    try maintain(at: now, opening: true)
+    return true
+  }
+
+  private func refreshVoices(at now: Date) throws {
+    if talks.contains(where: { !$0.speakers.isEmpty && expiredEvidence(in: $0, at: now) }) {
+      try maintain(at: now, opening: true)
+    }
   }
 
   // Use the pairing seed once. A phone confirmation always takes precedence.
   func consumeSeed() throws {
     guard let seed = try vault.load(PhoneVoiceSeed.self, PhoneHandshake.voiceKey) else { return }
     guard owner == nil else { try vault.remove(PhoneHandshake.voiceKey); return }
+    let now = Date()
+    try refreshVoices(at: now)
     var revised = talks
     try vault.transaction {
-      for i in revised.indices where !revised[i].speakers.isEmpty {
+      for i in revised.indices where !revised[i].speakers.isEmpty && !expiredEvidence(in: revised[i], at: now) {
         revised[i].identify(using: seed.vector, threshold: seed.threshold)
         try vault.put(revised[i], revised[i].key)
       }
@@ -96,22 +181,29 @@ actor Library {
     let view = try PhoneBinding.load(vault)?.role == "view"
     let shared = view ? (try? ComputerTimeline.availableDates(vault: vault)) ?? [] : []
     let local = view ? try Set(talks.flatMap { $0.transcript.map(\.recordID) }).union(weChatRecordIDs()) : []
-    return Daybook(computerDays: shared, localRecordIDs: local, weChatDays: try weChatDates(), revision: revision, talks: visible.map { $0.renderable() }.sorted { $0.start > $1.start },
-                   gaps: gaps, candidate: candidate(in: visible), confirmed: owner != nil, days: days,
+    return Daybook(computerDays: shared, localRecordIDs: local, weChatDays: try weChatDates(),
+                   weChatRevision: weChatRevision, revision: revision, talks: visible.map { $0.renderable() }.sorted { $0.start > $1.start },
+                   gaps: gaps, watchGaps: try WatchRecording.gaps(in: visible, vault: vault),
+                   candidate: candidate(in: visible), confirmed: owner != nil, days: days,
                    queuedStarts: queuedStarts, delayedSpeech: Set(cloudSpeechRetry.keys))
   }
 
-  func audio(_ id: UUID) throws -> PCM {
+  func audio(_ id: UUID, at time: Date? = nil, forPlayback: Bool = false) throws -> PCM {
     try SegmentLedger.requireUnlocked([id], vault: vault)
-    guard talks.contains(where: { talk in talk.lines.contains { $0.id == id && $0.canPlay } })
-    else { throw LocalError.missing }
-    return try vault.require(PCM.self, "audio/\(id)")
+    // A long-running playback queue can outlive the last retention sweep.
+    // Read the clock here, after any wait for the library actor.
+    let now = time ?? Date()
+    guard let line = talks.lazy.flatMap(\.lines).first(where: { $0.id == id }),
+          line.canPlay, now <= line.audioDeadline(days: days),
+          let clip = try vault.recording(PCM.self, line.audioKey), clip.hasFrames else { throw LocalError.missing }
+    return forPlayback && line.isQuietReply ? clip.forQuietPlayback() : clip
   }
 
   private func candidate(in talks: [Conversation]) -> VoiceCandidate? {
     guard owner == nil else { return nil }
+    let now = Date()
     var groups: [(center: [Float], talks: Set<UUID>, seconds: Double, sample: VoiceCandidate)] = []
-    for talk in talks.reversed() {
+    for talk in talks.reversed() where !talk.speakers.isEmpty && !expiredEvidence(in: talk, at: now) {
       for voice in talk.speakers where !talk.rejected.contains(voice.local) {
         guard let line = talk.lines.filter({ $0.cluster == voice.local && $0.canPlay })
           .max(by: { $0.duration < $1.duration }) else { continue }
@@ -130,19 +222,22 @@ actor Library {
 
   func answer(_ candidate: VoiceCandidate, mine: Bool) throws {
     try SegmentLedger.requireUnlocked([candidate.id], vault: vault)
+    let now = Date()
+    try refreshVoices(at: now)
     guard owner == nil, let i = talks.firstIndex(where: { $0.id == candidate.talk }),
+          !expiredEvidence(in: talks[i], at: now),
           let voice = talks[i].speakers.first(where: { $0.local == candidate.cluster }),
           talks[i].lines.contains(where: { $0.id == candidate.id && $0.cluster == voice.local && $0.canPlay })
     else { throw LocalError.changed }
     var revised = talks
     var changed = [Int]()
     if mine {
-      for j in revised.indices where !revised[j].speakers.isEmpty {
+      for j in revised.indices where !revised[j].speakers.isEmpty && !expiredEvidence(in: revised[j], at: now) {
         revised[j].identify(using: voice.centroid)
         changed.append(j)
       }
     } else {
-      for j in revised.indices {
+      for j in revised.indices where !revised[j].speakers.isEmpty && !expiredEvidence(in: revised[j], at: now) {
         for other in talks[j].speakers where WorkerLogic.cosine(voice.centroid, other.centroid) >= 0.6 {
           revised[j].rejected.insert(other.local)
         }
@@ -162,8 +257,14 @@ actor Library {
     var changed = [Int]()
     for i in revised.indices {
       if revised[i].admitted {
-        // New speech after a revocation must qualify on its own.
-        guard !revised[i].speakers.isEmpty else { continue }
+        // Already admitted phone lines can finish their on-device retry.
+        // A watch can still produce new phrases from unanalysed blocks.
+        let pending = revised[i].pendingWatchAudio
+        guard !revised[i].speakers.isEmpty || pending else { continue }
+        if pending {
+          revised[i].endAutomaticTranscription()
+          for j in revised[i].lines.indices { revised[i].lines[j].matched = false }
+        }
         revised[i].discardDerivedVoices()
         changed.append(i)
         continue
@@ -171,7 +272,9 @@ actor Library {
       guard revised[i].lines.contains(where: { $0.me || $0.matched || (!$0.manual && $0.text != nil) }) else { continue }
       changed.append(i)
       for j in revised[i].lines.indices {
-        revised[i].lines[j].me = false
+        // Forgetting a voice invalidates private previews. It is not a
+        // speaker correction for text the user already chose to publish.
+        if !revised[i].lines[j].hasPublishedText(admitted: false) { revised[i].lines[j].me = false }
         revised[i].lines[j].matched = false
         revised[i].lines[j].clearPreview()
       }
@@ -187,25 +290,72 @@ actor Library {
     talks = revised
   }
 
+  func changeRecordingHold(_ selection: RecordingHold, at time: Date? = nil) throws {
+    let now = time ?? Date()
+    guard let i = talks.firstIndex(where: { $0.id == selection.conversation }),
+          selection == talks[i].recordingHold(at: now, days: days),
+          selection.canChange(at: now) else { throw LocalError.changed }
+    var talk = talks[i]
+    try SegmentLedger.requireUnlocked(Set(talk.lines.map(\.id)), vault: vault)
+    for j in talk.lines.indices where selection.clips.contains(talk.lines[j].id) {
+      // Never report a successful extension for a missing or damaged clip.
+      if !selection.applied {
+        guard let pcm = try vault.recording(PCM.self, talk.lines[j].audioKey), pcm.hasFrames else { throw LocalError.missing }
+      }
+      talk.lines[j].audioHold = selection.applied ? nil : AudioHold(until: selection.until)
+    }
+    // Decrypting every block of a long memo may outlast the old deadline.
+    guard selection.canChange(at: time ?? Date()) else { throw LocalError.changed }
+    try vault.put(talk, talk.key)
+    talks[i] = talk
+  }
+
   // Consent covers only the audio visible when the user confirmed.
   func requestText(talk id: UUID, selected: Set<UUID>) throws {
+    let now = Date()
+    // Sweep ordinary and extended clips before validating the selection.
+    // A stale confirmation must refresh the list without granting consent
+    // for just the surviving clips.
+    if let talk = talks.first(where: { $0.id == id }) {
+      _ = try retireExpiredEvidence(in: talk, at: now)
+    }
     guard let i = talks.firstIndex(where: { $0.id == id }) else { throw LocalError.changed }
     var talk = talks[i]
     try SegmentLedger.requireUnlocked(selected, vault: vault)
-    var found = false
-    for j in talk.lines.indices where selected.contains(talk.lines[j].id) && talk.lines[j].hasAudio {
-      found = true
+    guard !selected.isEmpty else { throw LocalError.missing }
+    // Segmentation and expiry can both invalidate consent while the sheet
+    // is visible. Never promote an expired preview before the next sweep.
+    let eligible = talk.lines.filter {
+      selected.contains($0.id) && $0.hasAudio && !$0.hasPublishedText(admitted: talk.admitted) &&
+        now <= $0.audioDeadline(days: days)
+    }
+    guard Set(eligible.map(\.id)) == selected else { throw LocalError.changed }
+    for j in talk.lines.indices where selected.contains(talk.lines[j].id) {
       talk.lines[j].manual = true
       talk.lines[j].failed = false
-      if talk.lines[j].text?.isEmpty == true { talk.lines[j].text = nil }
+      if !talk.lines[j].hasUsableText { talk.lines[j].text = nil }
     }
-    guard found else { throw LocalError.missing }
     try vault.put(talk, talk.key)
     talks[i] = talk
     // An explicit on-device request supersedes only the selected retries.
     for line in talk.lines where selected.contains(line.id) && line.hasAudio {
       cloudSpeechRetry.removeValue(forKey: line.id)
     }
+  }
+
+  // A stopped, offline recording may not have a conversation yet. Use the
+  // latest committed take, never the mic clock, a queued count or cached text.
+  // Do not expose the raw block as a clip before the normal privacy checks.
+  func queuedRecordingEnd(at now: Date = Date()) throws -> Date? {
+    guard makeEngine == nil,
+          let key = try vault.keys("take/", limit: 1, newestFirst: true).first,
+          let take = try readableTake(key),
+          !PhonePolicy.expired(age: now.timeIntervalSince(take.start), days: days) else { return nil }
+    return take.end
+  }
+
+  func missingSpeechBytes() async throws -> Int {
+    try await installer.missingBytes()
   }
 
   func prepareSpeech() async throws {
@@ -224,8 +374,19 @@ actor Library {
 
   func releaseModels() { engine = nil }
 
-  func cloudSpeechLocalText(_ audio: PCM) throws -> String {
-    try speech().text(audio.samples)
+  func cloudSpeechLocalText(_ audio: PCM, for line: SpokenLine,
+                            edges: (before: TimeInterval?, followsSpeech: Bool) = (nil, false)) throws -> String {
+    let samples = audio.samples
+    // Judge only the selected clip. No samples from a neighbouring voice
+    // are used for recognition, and neither case discards the original.
+    if line.isQuietReply {
+      return try SpokenLine.recognizedText(speech().replyText(samples, before: edges.before, followsSpeech: edges.followsSpeech))
+    }
+    if line.cluster == WatchRecording.preserved || (line.heldLocally && line.cluster == WatchRecording.pending) {
+      guard !SpeechWindow.backgroundOnly(samples) else { return "" }
+      return try SpokenLine.recognizedText(speech().unconfirmedText(samples))
+    }
+    return try SpokenLine.recognizedText(speech().text(samples))
   }
 
   func cancelAutomaticCloudSpeech() {
@@ -242,7 +403,7 @@ actor Library {
       preferRecognition = false
       if try await recognize(cloudClient: cloudClient) { return true }
     }
-    if try analyzeNext(activeRun: activeRun) {
+    if try analyzeNext(activeRun: activeRun) || analyzeWatch(speech: speech, threshold: threshold) {
       preferRecognition = true
       return true
     }
@@ -271,9 +432,13 @@ actor Library {
           if !batch.isEmpty { closed = true; brokenEnd = true; break scan }
           continue
         }
-        if batch.isEmpty, let talk,
-           !PhonePolicy.joins(max(0, take.start.timeIntervalSince(talk.end)), sameSession: take.session == talk.session) {
-          return false
+        if let talk {
+          // A separate recorder can enqueue work before the tail we sealed.
+          // Leave its blocks untouched, even when it was imported more recently.
+          guard take.session == talk.session else { continue }
+          if batch.isEmpty, !PhonePolicy.joins(max(0, take.start.timeIntervalSince(talk.phoneJoinEnd)), sameSession: true) {
+            return false
+          }
         }
         if let last = batch.last?.1, take.run != last.run || take.session != last.session ||
             abs(take.start.timeIntervalSince(last.end)) > 0.5 / Double(PCM.rate) {
@@ -301,8 +466,16 @@ actor Library {
 
   private func analyze(_ batch: [(String, Take)], first: Take, final: Bool, brokenEnd: Bool) throws {
     let samples = batch.flatMap { $0.1.audio.samples }
-    let result = try speech().detect(samples, final: final)
-    guard (1...samples.count).contains(result.consumed) else { throw LocalError.speech }
+    let result = try speech().detectPhone(samples, final: final)
+    let clips = try result.phoneClips(sampleCount: samples.count)
+    let now = Date()
+    if PhonePolicy.expired(age: now.timeIntervalSince(first.start), days: days) {
+      try maintain(at: now)
+      return
+    }
+    var latest = talks.lastIndex { $0.session == first.session }
+    if let latest, talks[latest].canAppendPhoneAudio,
+       try retireExpiredEvidence(in: talks[latest], at: now) { return }
     var revised = talks
     var changed = Set<Int>()
     var recordings: [(String, PCM)] = []
@@ -315,25 +488,31 @@ actor Library {
       return take.run == first.run &&
         abs(SegmentCapture.microseconds(take.start) - sampleOrigin - SegmentCapture.sampleTime(elapsedFrames)) <= 1
     }
-    for phrase in result.phrases {
-      guard !phrase.interval.isEmpty, phrase.interval.lowerBound >= 0,
-            (0...phrase.interval.lowerBound).contains(phrase.leadingSamples),
-            phrase.interval.upperBound <= result.consumed else { throw LocalError.damaged }
-      let start = first.start.addingTimeInterval(Double(phrase.interval.lowerBound) / Double(PCM.rate))
-      if let last = revised.last, !last.speakers.isEmpty,
-         PhonePolicy.joins(start.timeIntervalSince(last.end), sameSession: last.session == first.session) {
-        // Preserve the existing conversation across short microphone interruptions.
+    // A later arrival from another session doesn't end a local conversation.
+    // Within a session, preserve capture order even if the clock moved back.
+    for clip in clips {
+      let interval = clip.voice?.interval ?? clip.range
+      let start = first.start.addingTimeInterval(Double(interval.lowerBound) / Double(PCM.rate))
+      let i: Int
+      if let index = latest, changed.contains(index) || revised[index].canAppendPhoneAudio,
+         PhonePolicy.joins(start.timeIntervalSince(revised[index].end), sameSession: true),
+         PhonePolicy.joins(start.timeIntervalSince(revised[index].phoneJoinEnd), sameSession: true) {
+        i = index
       } else {
+        i = revised.count
         revised.append(Conversation(id: UUID(), session: first.session))
+        latest = i
       }
-      let i = revised.count - 1
-      let audio = PCM(Array(samples[phrase.recording]))
-      let speechSeconds = Double(phrase.interval.count) / Double(PCM.rate)
-      let cluster = WorkerLogic.assign(vector: phrase.vector, track: .mic, seconds: speechSeconds,
-                                       speakers: &revised[i].speakers)
-      let line = SpokenLine(id: UUID(), start: start, duration: speechSeconds, cluster: cluster)
+      let audio = PCM(Array(samples[clip.range]))
+      let seconds = Double(interval.count) / Double(PCM.rate)
+      let cluster = clip.voice.map { revised[i].assignSpeaker($0.vector, seconds: seconds) } ?? SpokenLine.quietReply
+      let id = clip.voice == nil ? SpokenLine.quietReplyID() : UUID()
+      var line = SpokenLine(id: id, start: start, duration: seconds, cluster: cluster)
+      // Leave no pending automatic job, even for an older reader of a
+      // backup. A local request resets an empty text for its selected rows.
+      if line.isQuietReply { line.text = "" }
       if hasSampleClock {
-        let at = sampleOrigin + SegmentCapture.sampleTime(phrase.recording.lowerBound)
+        let at = sampleOrigin + SegmentCapture.sampleTime(clip.range.lowerBound)
         if let head = revised[i].lines.first {
           let key = SegmentCapture.key(head.id)
           let original = segmentCaptures.first { $0.0 == key }?.1
@@ -383,6 +562,7 @@ actor Library {
         }
       }
     }
+    pendingSwitch?.observe(first)
     if !changed.isEmpty { talks = revised }
     queuedStarts = pending
   }
@@ -393,12 +573,13 @@ actor Library {
     cloudSpeechRetry = cloudSpeechRetry.filter { $0.value > now }
     let locked = try SegmentLedger.lockedLines(vault)
     func pending(_ line: SpokenLine, _ talk: Conversation) -> Bool {
-      line.hasAudio && !line.failed && line.text == nil && (talk.admitted || line.manual || line.matched) &&
+      line.hasAudio && !line.failed && line.text == nil && line.permitsRecognition(admitted: talk.admitted) &&
         cloudSpeechRetry[line.id] == nil && !locked.contains(line.id) &&
-        !PhonePolicy.expired(age: now.timeIntervalSince(line.start), days: days)
+        now <= line.audioDeadline(days: days)
     }
     guard let i = talks.lastIndex(where: { talk in talk.lines.contains { pending($0, talk) } }),
           let j = talks[i].lines.firstIndex(where: { pending($0, talks[i]) }) else { return false }
+    if try retireExpiredEvidence(in: talks[i], at: now) { return true }
     let source = CloudSpeechSource(talk: talks[i], line: talks[i].lines[j])
     guard let audio = try vault.recording(PCM.self, source.line.audioKey), audio.hasFrames else {
       var talk = talks[i]
@@ -436,7 +617,7 @@ actor Library {
     var talk = talks[position.talk]
     let line = position.line
     do {
-      let text = try result ?? cloudSpeechLocalText(audio)
+      let text = try result ?? cloudSpeechLocalText(audio, for: source.line, edges: talk.quietEdges(at: line))
       talk.lines[line].text = RecordRedaction.string(text).text
       talk.lines[line].failed = text.isEmpty
     } catch SpeechSetupError.needed {
@@ -451,33 +632,36 @@ actor Library {
       }
       talk.lines[line].failed = true
     }
-    guard !PhonePolicy.expired(age: Date().timeIntervalSince(source.line.start), days: days) else {
-      try maintain(at: Date())
-      return true
-    }
+    if try retireExpiredEvidence(in: talks[position.talk]) { return true }
     try vault.put(talk, talk.key)
     talks[position.talk] = talk
     return true
   }
 
-  func retentionImpact(_ proposed: Int, at now: Date) throws -> Int {
-    guard proposed > 0 && (days == 0 || proposed < days) else { return 0 }
-    var count = talks.reduce(0) { total, talk in
-      total + talk.lines.filter { $0.hasAudio && PhonePolicy.expired(age: now.timeIntervalSince($0.start), days: proposed) }.count
+  func retentionImpact(_ proposed: Int, at now: Date) throws -> RetentionImpact {
+    var impact = RetentionImpact()
+    guard proposed > 0 && (days == 0 || proposed < days) else { return impact }
+    for talk in talks {
+      for line in talk.lines where line.hasAudio && now > line.audioDeadline(days: proposed) {
+        impact.clips.insert(line.id)
+        if !line.hasPublishedText(admitted: talk.admitted) { impact.unpublished.insert(line.id) }
+      }
     }
     for key in try vault.keys("take/") {
       let take = try vault.require(Take.self, key)
-      if PhonePolicy.expired(age: now.timeIntervalSince(take.start), days: proposed) { count += 1 }
+      if PhonePolicy.expired(age: now.timeIntervalSince(take.start), days: proposed) { impact.takes.insert(key) }
     }
-    return count
+    return impact
   }
 
-  func maintain(at now: Date, retention: Int? = nil, approved: Int = 0, opening: Bool = false) throws {
+  func maintain(at now: Date, retention: Int? = nil, approved: RetentionImpact = RetentionImpact(), opening: Bool = false) throws {
     let locked = try SegmentLedger.lockedLines(vault)
     let newDays = retention ?? days
     guard (0...36500).contains(newDays) else { throw LocalError.changed }
-    if retention != nil, try retentionImpact(newDays, at: now) > approved { throw LocalError.changed }
+    let shortening = newDays > 0 && (days == 0 || newDays < days)
+    if shortening, try !approved.includes(retentionImpact(newDays, at: now)) { throw LocalError.changed }
     var ids = Set<String>()
+    var handoffs = WatchContinuation.Removal()
     var pending = Set<UUID>()
     var starts: [Date] = []
     // Enforce expiry on visible clips before showing them. Scan the raw backlog
@@ -491,8 +675,13 @@ actor Library {
           damaged = true
           continue
         }
-        if PhonePolicy.expired(age: now.timeIntervalSince(take.start), days: newDays) { ids.insert(key) }
-        else {
+        pendingSwitch?.observe(take)
+        if PhonePolicy.expired(age: now.timeIntervalSince(take.start), days: newDays) {
+          // The recorder writes to the queue independently of this actor.
+          if shortening && !approved.takes.contains(key) { throw LocalError.changed }
+          ids.insert(key)
+          try handoffs.include(take, in: vault, pending: pendingSwitch)
+        } else {
           pending.insert(take.session)
           if newDays > 0 { starts.append(take.start) }
         }
@@ -500,22 +689,37 @@ actor Library {
     }
     var revised: [Conversation] = []
     var updates: [Conversation] = []
+    var unpublished = Set<UUID>()
     for var talk in talks {
       if talk.lines.contains(where: { locked.contains($0.id) }) { revised.append(talk); continue }
-      var changed = false
-      for j in talk.lines.indices where talk.lines[j].hasAudio &&
-        PhonePolicy.expired(age: now.timeIntervalSince(talk.lines[j].start), days: newDays) {
-        ids.insert(talk.lines[j].audioKey)
-        talk.lines[j].hasAudio = false
+      var changed = talk.hasStaleAdmission
+      for j in talk.lines.indices where talk.lines[j].hasAudio {
+        // Changing the global deadline may occur between sweeps. In that
+        // case an existing extension already crossed into local-only use.
+        let crossed = retention != nil && talk.lines[j].audioHold != nil &&
+          talk.lines[j].needsAudioSweep(at: now, days: days)
+        guard crossed || talk.lines[j].needsAudioSweep(at: now, days: newDays) else { continue }
+        if now <= talk.lines[j].audioDeadline(days: newDays) {
+          talk.lines[j].retireVoice(admitted: talk.admitted)
+        } else {
+          ids.insert(talk.lines[j].audioKey)
+          talk.lines[j].hasAudio = false
+        }
         changed = true
       }
       if changed {
-        let published = talk.admitted
-        talk.lines.removeAll { !$0.hasAudio && ((!published && !$0.manual) || $0.text?.isEmpty != false) }
-        talk.discardDerivedVoices()
+        let event = talk.watchInterruption
+        let first = talk.lines.first?.id
+        talk.removeExpiredClips(unpublished: &unpublished)
+        handoffs.includeLoss(of: event, first: first, in: talk)
+        talk.recheckAfterCut()
       }
-      if talk.lines.isEmpty { ids.insert(talk.key); continue }
-      if scanQueue && !damaged && owner != nil && !talk.speakers.isEmpty && !pending.contains(talk.session) && now.timeIntervalSince(talk.end) > 600 {
+      if talk.lines.isEmpty {
+        ids.insert(talk.key)
+        continue
+      }
+      if scanQueue && !damaged && owner != nil && !talk.speakers.isEmpty && !talk.pendingWatchAudio &&
+          !pending.contains(talk.session) && now.timeIntervalSince(talk.phoneJoinEnd) > 600 {
         talk.discardDerivedVoices()
         changed = true
       }
@@ -523,7 +727,14 @@ actor Library {
       if changed { updates.append(talk) }
     }
     if !ids.isEmpty || !updates.isEmpty || newDays != days {
-      try vault.transaction {
+      if newDays != days {
+        // Stop outstanding writes before a shorter deadline can make a clip
+        // local-only. Changing the setting back must not revive the old plan.
+        backupPolicy.invalidate()
+        backupPolicy = StorageAudioPolicy()
+      }
+      try withSwitchRemoval(handoffs) { _ in
+        try StorageLedger.forgetUnpublished(unpublished, in: vault)
         for id in ids { try vault.remove(id) }
         for talk in updates { try vault.put(talk, talk.key) }
         try vault.put(newDays, "days")
@@ -539,14 +750,60 @@ actor Library {
     if damaged { throw LocalError.unreadableTake }
   }
 
+  // The timeline sorts by date and removes speaker vectors for display.
+  // Only the latest conversation from this session can accept another phrase.
+  func growingSession(of id: UUID) throws -> UUID? {
+    guard let target = talks.first(where: { $0.id == id }) else { throw LocalError.changed }
+    guard target.canAppendPhoneAudio,
+          talks.last(where: { $0.session == target.session })?.id == id else { return nil }
+    // A live run can follow ten quiet minutes without producing its first
+    // phrase yet. Check for an earlier queued block that could bridge the
+    // interval before treating the selected conversation as already closed.
+    if let marker = try vault.load(Date.self, RecordingJournal.marker),
+       !PhonePolicy.joins(max(0, marker.timeIntervalSince(target.phoneJoinEnd)), sameSession: true) {
+      for key in try vault.keys("take/") {
+        guard let take = try readableTake(key) else { throw LocalError.unreadableTake }
+        guard take.session == target.session else { continue }
+        let gap = max(0, take.start.timeIntervalSince(target.phoneJoinEnd))
+        return PhonePolicy.joins(gap, sameSession: true) ? target.session : nil
+      }
+      return nil
+    }
+    return target.session
+  }
+
   // Recent removal happens only after the recorder has sealed its last input.
   // Remove whole overlapping utterances so no deleted phrase remains playable.
-  func erase(_ selection: Erasure) throws {
-    // Only the last conversation can still grow. Classify its sealed tail with
-    // the normal grouping rules before erasing, without transcribing it. A later
-    // conversation (even in the same session) has its own ID and must survive.
-    if case .conversation(let id) = selection {
-      while let last = talks.last, last.id == id, !last.speakers.isEmpty {
+  @discardableResult
+  func erase(_ selection: Erasure, through now: Date = .now) async throws -> ErasureResult {
+    let plan = try await prepareWatchCut(selection, through: now)
+    return try commitErasure(selection, plan: plan)
+  }
+
+  @discardableResult
+  func commitErasure(_ selection: Erasure, plan: WatchCut, sealedTakes: SealedCapture? = nil) throws -> ErasureResult {
+    let result: ErasureResult
+    do { result = try applyErasure(selection, plan: plan, sealedTakes: sealedTakes) }
+    catch {
+      try abandonWatchCut(plan)
+      throw error
+    }
+    // Published parts no longer have a reservation. A delivery that won
+    // during preparation left separate sealed rows. Report a failed cleanup
+    // without hiding the committed deletion from backup and sync.
+    do { try abandonWatchCut(plan) }
+    catch { return .cleanupPending }
+    return result
+  }
+
+  private func applyErasure(_ selection: Erasure, plan: WatchCut, sealedTakes: SealedCapture?) throws -> ErasureResult {
+    let now = plan.through
+    let freshness = max(plan.checkedAt, Date())
+    try Task.checkCancellation()
+    // Drain only the selected session's sealed tail, without transcribing it.
+    // Stop as soon as the normal grouping rules create another conversation.
+    if case .conversation(let id) = selection, let session = try growingSession(of: id) {
+      while let last = talks.last(where: { $0.session == session }), last.id == id, last.canAppendPhoneAudio {
         guard try analyzeNext(activeRun: nil, joining: last) else { break }
       }
     }
@@ -555,31 +812,57 @@ actor Library {
     var ids = Set<String>()
     var erased = Set<UUID>()
     var affectedTalks = Set<UUID>()
+    var handoffs = WatchContinuation.Removal()
+    var slices = [WatchAudioSlice]()
     for var talk in talks {
-      let affected = talk.lines.filter { selection.matches(talk: talk.id, end: $0.end) }
+      let affected = talk.lines.filter { selection.matches(talk: talk.id, line: $0, before: now) }
       if !affected.isEmpty {
         ids.formUnion(affected.map(\.audioKey))
         erased.formUnion(affected.map(\.id))
         affectedTalks.insert(talk.id)
-        let talkID = talk.id
+        handoffs.includeDeletion(in: talk, removing: erased)
         talk.activityDescription = nil
-        talk.lines.removeAll { selection.matches(talk: talkID, end: $0.end) }
-        talk.discardDerivedVoices()
+        // A trimmed boundary cannot attest to an original recording gap.
+        talk.resumedFromWatch = nil
+        talk.watchInterruption = nil
+        talk.lines.removeAll { erased.contains($0.id) }
+        if case .since(let cutoff) = selection, talk.watchRecording != nil {
+          for line in affected {
+            let parts = try WatchAudioSlice.retaining(line, outside: cutoff..<now, at: freshness, days: days)
+            slices.append(contentsOf: parts)
+            talk.lines.append(contentsOf: parts.map(\.kept))
+          }
+          talk.lines.sort { $0.start < $1.start }
+        }
         if talk.lines.isEmpty { ids.insert(talk.key); continue }
+        talk.recheckAfterCut()
         updates.append(talk)
       }
       revised.append(talk)
     }
     var retained: [Date] = []
+    var interval: Range<Date>?
     if case .since(let cutoff) = selection {
+      if cutoff < now { interval = cutoff..<now }
+      try watchInbox?.finishErasure(vault)
       for key in try vault.keys("take/") {
         let take = try vault.require(Take.self, key)
-        if take.end > cutoff { ids.insert(key) }
-        else if days > 0, take.isReadable { retained.append(take.start) }
+        pendingSwitch?.observe(take)
+        let inScope = sealedTakes?.includes(take, key: key, through: now) ?? (take.start < now)
+        if cutoff < now, take.end > cutoff, inScope {
+          ids.insert(key)
+          try handoffs.include(take, in: vault, pending: pendingSwitch)
+        } else if days > 0, take.isReadable { retained.append(take.start) }
       }
     }
-    try vault.transaction {
+    try withSwitchRemoval(handoffs, during: interval) { handoffs in
+      if case .since(let cutoff) = selection, let watchInbox {
+        let inbox = try eraseWatchInbox(watchInbox, since: cutoff, plan: plan)
+        revised.insert(contentsOf: inbox.kept, at: 0)
+        handoffs.events.formUnion(inbox.interruptions)
+      }
       try SegmentLedger.requireUnlocked(erased, vault: vault)
+      for slice in slices { try slice.save(vault) }
       for id in erased { try vault.remove(SegmentCapture.key(id)) }
       try PhoneLedger.erased(erased, vault: vault)
       try vault.intelligenceErase(affectedTalks)
@@ -589,7 +872,45 @@ actor Library {
     }
     talks = revised
     if case .since = selection { queuedStarts = retained.sorted()[...] }
-    try vault.checkpoint()
+    // Published deletions already have tombstones. A failed directory unlink
+    // or checkpoint must not suppress revocation of backups and device sync.
+    var result = ErasureResult.complete
+    if case .since = selection {
+      do { try watchInbox?.finishErasure(vault) }
+      catch { result = .cleanupPending }
+    }
+    do { try vault.checkpoint() }
+    catch { result = .cleanupPending }
+    return result
+  }
+}
+
+enum ErasureResult { case complete, cleanupPending }
+
+/// The stopped run can flush a few final resampler frames with a sample
+/// clock ahead of wall time. Include those frames, but never take audio
+/// from a replacement writer even when its clock overlaps the cut.
+struct SealedCapture: Sendable {
+  private let keys: Set<String>
+  private let lastRun: UUID?
+
+  // Copy the keys while the old input is sealed and its replacement is
+  // suspended. Do not tie the UI to another transaction or a speech job.
+  static func snapshot(in vault: Vault, lastRun: UUID?) async throws -> Self {
+    try await withCheckedThrowingContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(with: Result { try Self(in: vault, lastRun: lastRun) })
+      }
+    }
+  }
+
+  init(in vault: Vault, lastRun: UUID?) throws {
+    keys = Set(try vault.keys("take/"))
+    self.lastRun = lastRun
+  }
+
+  func includes(_ take: Take, key: String, through end: Date) -> Bool {
+    keys.contains(key) && (take.start < end || take.run == lastRun)
   }
 }
 
@@ -597,10 +918,11 @@ enum Erasure {
   case conversation(UUID)
   case since(Date)
 
-  func matches(talk: UUID, end: Date) -> Bool {
+  func matches(talk: UUID, line: SpokenLine, before upperBound: Date) -> Bool {
     switch self {
     case .conversation(let id): return id == talk
-    case .since(let cutoff): return end > cutoff
+    case .since(let cutoff):
+      return cutoff < upperBound && line.start < upperBound && line.end > cutoff
     }
   }
 }

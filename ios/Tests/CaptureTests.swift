@@ -14,8 +14,13 @@ final class CaptureTests: XCTestCase {
     vault = try Vault(file: root.appending(path: "capture.sqlite"), key: SymmetricKey(size: .bits256))
   }
 
-  override func tearDownWithError() throws {
+  override func tearDown() async throws {
+    let released = { [weak vault] in vault == nil }
     vault = nil
+    guard try await waitForAudioTestVault(released) else {
+      XCTFail("An audio callback still owns this test vault")
+      return
+    }
     try FileManager.default.removeItem(at: root)
   }
 
@@ -32,12 +37,80 @@ final class CaptureTests: XCTestCase {
     writer.accept(buffer, at: AVAudioTime(sampleTime: Int64(index * 12_000), atRate: 48_000))
   }
 
+  @MainActor private func deliver(_ note: Notification, to mic: Microphone) throws {
+    if PhoneAudioEvent.notifications.contains(note.name) { NotificationCenter.default.post(note) }
+    else {
+      // iOS 27 creates the new context objects internally. Exercise the iOS
+      // 18 payload decoder even when that observer isn't installed on this OS.
+      XCTAssertEqual(note.name, AVAudioSession.interruptionNotification)
+      mic.receive(try XCTUnwrap(PhoneAudioEvent(note)))
+    }
+  }
+
+  func testFirstSecondIsDurableBeforeStopAndBeforeReportingRecording() throws {
+    let saved = expectation(description: "First second committed")
+    let vault = try XCTUnwrap(vault)
+    let writer = try CaptureWriter(session: UUID(), rate: 48_000, vault: vault) { _, state, committed in
+      XCTAssertNotNil(committed)
+      XCTAssertEqual(state, .recording)
+      XCTAssertEqual(try? vault.keys("take/").count, 1)
+      saved.fulfill()
+    }
+    let sound = try packet(level: 0.05)
+    for i in 0..<4 { send(sound, to: writer, at: i) }
+    wait(for: [saved], timeout: 1)
+    try writer.finish()
+    let takes = try vault.keys("take/").map { try vault.require(Take.self, $0) }
+    XCTAssertEqual(takes.map(\.audio.count).reduce(0, +), PCM.rate)
+  }
+
+  @MainActor func testMediaResetNeedsExplicitResumeEvenAfterForegroundAndReopen() throws {
+    let suite = "CaptureTests-\(UUID())"
+    let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(true, forKey: "recordingEnabled")
+    let mic = try Microphone(vault: vault, preferences: prefs)
+    try RecordingJournal(vault: vault).begin(Date().addingTimeInterval(-5))
+    NotificationCenter.default.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+    mic.foreground()
+    XCTAssertTrue(mic.status.needsRetry)
+    XCTAssertTrue(mic.wanted)
+    XCTAssertNil(mic.activeRun)
+    let reopened = try Microphone(vault: vault, preferences: prefs)
+    reopened.foreground()
+    XCTAssertTrue(reopened.status.needsRetry)
+    XCTAssertNil(reopened.activeRun)
+    reopened.disable()
+    XCTAssertFalse(reopened.wanted)
+    XCTAssertNotNil(try vault.require([CaptureGap].self, RecordingJournal.gaps).last?.end)
+  }
+
+  @MainActor func testStopDuringPermissionSheetRejectsLateGrant() async throws {
+    let suite = "CaptureTests-\(UUID())"
+    let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    var answer: CheckedContinuation<Bool, Never>?
+    let prompt = expectation(description: "Prompt visible")
+    let mic = try Microphone(vault: vault, preferences: prefs) {
+      await withCheckedContinuation { answer = $0; prompt.fulfill() }
+    }
+    mic.enable()
+    await fulfillment(of: [prompt], timeout: 1)
+    mic.disable()
+    answer?.resume(returning: true)
+    answer = nil
+    await Task.yield()
+    XCTAssertFalse(mic.wanted)
+    XCTAssertNil(mic.activeRun)
+    XCTAssertFalse(prefs.bool(forKey: "recordingEnabled"))
+  }
+
   func testResampleAndSealIncompleteBlockAtStop() throws {
     let session = UUID()
     let saved = expectation(description: "checkpoint written")
     let writer = try CaptureWriter(session: session, rate: 48_000, vault: vault) { _, status, committed in
       XCTAssertEqual(status, .recording)
-      if committed { saved.fulfill() }
+      if committed != nil { saved.fulfill() }
     }
     let sound = try packet(level: 0.002)
     let zero = try packet(level: 0)
@@ -75,13 +148,75 @@ final class CaptureTests: XCTestCase {
     }
   }
 
+  func testInvalidFormatRetainsOnlyPrefixAndReportsOneFailure() throws {
+    let rejected = expectation(description: "One rejected buffer, no later audio")
+    rejected.assertForOverFulfill = true
+    let writer = try CaptureWriter(session: UUID(), rate: 48_000, vault: vault) { _, status, checkpoint in
+      XCTAssertNil(checkpoint)
+      XCTAssertEqual(status, .failed)
+      rejected.fulfill()
+    }
+    let sound = try packet(level: 0.05)
+    send(sound, to: writer, at: 0)
+    let wrongRate = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+    let invalid = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: wrongRate, frameCapacity: 100))
+    invalid.frameLength = 100
+    for i in 1...160 { send(invalid, to: writer, at: i) }
+    send(sound, to: writer, at: 1)
+    XCTAssertEqual(try writer.finish(), .lost)
+    wait(for: [rejected], timeout: 2)
+    XCTAssertEqual(try vault.keys("take/").map { try vault.require(Take.self, $0).audio.count }, [PCM.rate / 4])
+  }
+
+  func testShortCallbacksSurviveATransientVaultStall() throws {
+    let writer = try CaptureWriter(session: UUID(), rate: 48_000, vault: vault) { _, state, _ in
+      XCTAssertEqual(state, .recording)
+    }
+    let sound = try packet(level: 0.05)
+    sound.frameLength = 960
+    // A 20 ms callback for each part of a three-second write stall.
+    try vault.transaction {
+      for i in 0..<150 {
+        writer.accept(sound, at: AVAudioTime(sampleTime: Int64(i * 960), atRate: 48_000))
+      }
+      XCTAssertTrue(writer.acceptsInput)
+    }
+    XCTAssertNil(try writer.finish())
+    let takes = try vault.keys("take/").map { try vault.require(Take.self, $0) }.sorted { $0.start < $1.start }
+    XCTAssertEqual(takes.reduce(0) { $0 + $1.audio.count }, 3 * PCM.rate)
+    for (left, right) in zip(takes, takes.dropFirst()) { XCTAssertEqual(left.end, right.start) }
+  }
+
+  func testBackpressureIsBoundedAndCommitsItsAcceptedPrefixOnce() throws {
+    let rejected = expectation(description: "One bounded queue failure")
+    rejected.assertForOverFulfill = true
+    let writer = try CaptureWriter(session: UUID(), rate: 48_000, vault: vault) { _, status, checkpoint in
+      if checkpoint == nil {
+        XCTAssertEqual(status, .storage)
+        rejected.fulfill()
+      }
+    }
+    let sound = try packet(level: 0.05)
+    // Hold the encrypted vault past the first commit without relying on a timer.
+    try vault.transaction {
+      for i in 0..<500 { send(sound, to: writer, at: i) }
+    }
+    XCTAssertEqual(try writer.finish(), .storage)
+    XCTAssertEqual(try writer.finish(), .storage)
+    wait(for: [rejected], timeout: 2)
+    let takes = try vault.keys("take/").map { try vault.require(Take.self, $0) }.sorted { $0.start < $1.start }
+    XCTAssertFalse(takes.isEmpty)
+    XCTAssertLessThan(takes.reduce(0) { $0 + $1.audio.count }, PCM.rate * 14)
+    for (a, b) in zip(takes, takes.dropFirst()) { XCTAssertEqual(a.end.timeIntervalSince(b.start), 0, accuracy: 0.0001) }
+  }
+
   func testDeadInputNeverAdvancesDurableMarker() throws {
     let time = Date(timeIntervalSince1970: 1_800_000_000)
     let journal = RecordingJournal(vault: vault)
     try journal.begin(time)
     let silent = expectation(description: "dead input detected")
     let writer = try CaptureWriter(session: UUID(), rate: 48_000, vault: vault) { _, status, committed in
-      XCTAssertFalse(committed)
+      XCTAssertNil(committed)
       XCTAssertEqual(status, .silent)
       silent.fulfill()
     }
@@ -99,7 +234,7 @@ final class CaptureTests: XCTestCase {
   func testDiscontinuityKeepsOnlyTheVerifiedPrefix() throws {
     let gap = expectation(description: "missing samples detected")
     let writer = try CaptureWriter(session: UUID(), rate: 48_000, vault: vault) { _, status, committed in
-      XCTAssertFalse(committed)
+      XCTAssertNil(committed)
       XCTAssertEqual(status, .failed)
       gap.fulfill()
     }
@@ -214,16 +349,16 @@ final class CaptureTests: XCTestCase {
     try journal.append(Take(session: UUID(), run: UUID(), start: start, audio: audio))
     let center = NotificationCenter.default
     for _ in 0..<2 {
-      center.post(name: AVAudioSession.interruptionNotification, object: nil,
-                  userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+      try deliver(Notification(name: AVAudioSession.interruptionNotification,
+                               userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue]), to: mic)
     }
     XCTAssertEqual(mic.status, .interrupted)
     XCTAssertTrue(mic.wanted)
     XCTAssertTrue(phone.canStopRecording)
     phone.setRecording(false)
     XCTAssertFalse(phone.canStopRecording)
-    center.post(name: AVAudioSession.interruptionNotification, object: nil,
-                userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue])
+    try deliver(Notification(name: AVAudioSession.interruptionNotification,
+                             userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue]), to: mic)
     for reason in [AVAudioSession.RouteChangeReason.newDeviceAvailable, .oldDeviceUnavailable, .noSuitableRouteForCategory] {
       center.post(name: AVAudioSession.routeChangeNotification, object: nil,
                   userInfo: [AVAudioSessionRouteChangeReasonKey: reason.rawValue])
@@ -303,7 +438,7 @@ final class CaptureTests: XCTestCase {
        AVAudioSession.InterruptionType.began.rawValue)
     ] {
       phone.play(UUID())
-      NotificationCenter.default.post(name: event, object: nil, userInfo: [key: code])
+      try deliver(Notification(name: event, userInfo: [key: code]), to: mic)
       try await Task.sleep(for: .milliseconds(100))
       XCTAssertNil(phone.error)
       XCTAssertNil(phone.playing)

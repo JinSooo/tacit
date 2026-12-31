@@ -1,5 +1,50 @@
 import SwiftUI
 
+// A grouped row can contain several originals, even at the same instant.
+// Keep the identity behind the confirmation, not the row's current position.
+struct ConversationRemoval {
+  let id: UUID
+  let message: String
+
+  init(_ talk: Conversation, connected: Bool) {
+    id = talk.id
+    let watch = talk.watchRecording != nil
+    let source = watch ? "Apple Watch" : "iPhone"
+    let start = talk.start.sentenceClock(includingDate: true)
+    let identity: String
+    if Calendar.current.isDate(talk.start, inSameDayAs: talk.end) {
+      identity = source + " · " + start
+    } else {
+      let end = talk.end.sentenceClock(includingDate: true)
+      identity = source + "\n" + words("从 \(start)\n至 \(end)", "From \(start)\nto \(end)")
+    }
+    let local = talk.lines.contains(where: \.hasAudio)
+      ? words("本机的原声和文字将永久删除。", "Audio and text on this iPhone will be permanently deleted.")
+      : words("本机的文字将永久删除。", "Text on this iPhone will be permanently deleted.")
+    let sync = connected ? words("同步后，电脑上对应的文字也会删除。",
+                                 "Sync will also delete the matching text on your computer.") : nil
+    let other = watch ? words("若手表仍有副本，请在表上另行删除。",
+                              "If a copy remains on the watch, delete it there separately.") : nil
+    message = [identity, local, sync, other].compactMap { $0 }.joined(separator: "\n")
+  }
+}
+
+extension View {
+  func confirmConversationRemoval(_ selection: Binding<ConversationRemoval?>,
+                                  delete: @escaping (UUID) -> Void) -> some View {
+    // Compact popovers can omit the cancel action and leave only Delete.
+    alert(words("删除这场对话？", "Delete this conversation?"),
+          isPresented: Binding(get: { selection.wrappedValue != nil },
+                               set: { if !$0 { selection.wrappedValue = nil } }),
+          presenting: selection.wrappedValue) { item in
+      Button(words("取消", "Cancel"), role: .cancel) {}
+      Button(words("删除", "Delete"), role: .destructive) { delete(item.id) }
+    } message: { item in
+      SwiftUI.Text(item.message)
+    }
+  }
+}
+
 extension Library {
   func updateActivity(_ observed: Conversation, description: String?, pinned: Bool) throws {
     guard let i = talks.firstIndex(where: { $0.id == observed.id }) else { throw LocalError.changed }
@@ -23,7 +68,7 @@ struct ActivityControls: ViewModifier {
   let talk: Conversation
   @State private var editing = false
   @State private var draft = ""
-  @State private var deletion = false
+  @State private var deletion: ConversationRemoval?
 
   func body(content: Content) -> some View {
     content
@@ -38,7 +83,9 @@ struct ActivityControls: ViewModifier {
                   systemImage: talk.pinned == true ? "star.slash" : "star")
           }
         }
-        Button(role: .destructive) { deletion = true } label: {
+        Button(role: .destructive) {
+          deletion = ConversationRemoval(talk, connected: phone.connection.name != nil)
+        } label: {
           Label(words("删除这场对话…", "Delete conversation…"), systemImage: "trash")
         }
       }
@@ -51,15 +98,8 @@ struct ActivityControls: ViewModifier {
         }
         Button(words("取消", "Cancel"), role: .cancel) {}
       }
-      .confirmationDialog(words("删除整场对话的原声和文字？", "Delete all audio and text in this conversation?"),
-                          isPresented: $deletion, titleVisibility: .visible) {
-        Button(words("删除", "Delete"), role: .destructive) {
-          Task { _ = await phone.delete(.conversation(talk.id)) }
-        }
-        Button(words("取消", "Cancel"), role: .cancel) {}
-      } message: {
-        SwiftUI.Text(phone.connection.name == nil ? words("删除后无法恢复。", "This can’t be undone.") :
-          words("同步时会一并删除电脑上的对应记录，无法恢复。", "Synced copies on the computer will also be deleted. This can’t be undone."))
+      .confirmConversationRemoval($deletion) { id in
+        Task { _ = await phone.delete(.conversation(id)) }
       }
   }
 

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 struct StorageLedger: Codable {
   static let key = "storage/ledger"
@@ -24,11 +25,36 @@ struct StorageLedger: Codable {
     try ledger.erase(Set(lineIDs))
     try vault.put(ledger, key)
   }
+
+  // An audio-only purge is not a text deletion. Retire these observations
+  // atomically with the clips, without changing the generation or tombstones.
+  static func forgetUnpublished(_ ids: Set<UUID>, in vault: Vault) throws {
+    guard !ids.isEmpty, var ledger = try vault.load(Self.self, key),
+          !ledger.observed.isDisjoint(with: ids) else { return }
+    ledger.observed.subtract(ids)
+    try vault.put(ledger, key)
+  }
+}
+
+// A transport retry and a coordinated folder write may run off the library
+// actor. Both can check the same in-memory policy at the point of the write.
+final class StorageAudioPolicy: Sendable {
+  private let invalidated = Atomic(false)
+  func invalidate() { invalidated.store(true, ordering: .releasing) }
+  var isCurrent: Bool { !invalidated.load(ordering: .acquiring) }
 }
 
 struct StorageCloudPlan {
   let text: StoragePayload
   let audio: [UUID]
+  // The local extension never lengthens the window for exporting a byte.
+  let policy: StorageAudioPolicy
+  let audioDeadline: Date?
+
+  func checkAudioWindow() throws {
+    guard !audio.isEmpty else { return }
+    guard policy.isCurrent, Date() <= (audioDeadline ?? .distantFuture) else { throw StorageError.changed }
+  }
 }
 
 struct StorageLocalPreview: Equatable {
@@ -83,7 +109,7 @@ extension Library {
       let line = lines[i], text = texts[i]
       let prior = !rawSpansLines && !acrossLines && !sanitized[i].isEmpty && sanitized[i] != text ? sanitized[i] : nil
       let pcm: Data?
-      if allowed, line.canPlay, !PhonePolicy.expired(age: now.timeIntervalSince(line.start), days: days) {
+      if allowed, line.canPlay, !line.heldLocally, !PhonePolicy.expired(age: now.timeIntervalSince(line.start), days: days) {
         pcm = try audio(line)
       } else { pcm = nil }
       budget -= text.utf8.count + (pcm?.count ?? 0) + (prior?.utf8.count ?? 0)
@@ -136,11 +162,14 @@ extension Library {
   // only when its block is ready to upload, outside the capture transaction.
   func storageCloudPlan(at now: Date = Date()) throws -> StorageCloudPlan {
     var ids: [UUID] = []
+    var earliest: Date?
     let text = try storageSnapshot(includePrivate: true, includeAudio: true, at: now) { line in
       ids.append(line.id)
+      earliest = min(earliest ?? line.start, line.start)
       return nil
     }
-    return StorageCloudPlan(text: text.payload, audio: ids)
+    let deadline = days > 0 ? earliest?.addingTimeInterval(Double(days) * 86_400) : nil
+    return StorageCloudPlan(text: text.payload, audio: ids, policy: backupPolicy, audioDeadline: deadline)
   }
 
   func storageCloudClip(_ id: UUID) throws -> Data {
@@ -148,6 +177,7 @@ extension Library {
   }
 
   func storageVerifyCloud(_ plan: StorageCloudPlan) throws {
+    try plan.checkAudioWindow()
     try storageVerify(plan.text)
     let current = try storageCloudPlan()
     guard Set(plan.audio).isSubset(of: Set(current.audio)) else { throw StorageError.changed }
@@ -163,7 +193,18 @@ extension Library {
     for talk in try unlockedTalks() where includePrivate || talk.isPrivate != true {
       try Task.checkCancellation()
       // A conversation with live input or a recognition backlog only contributes saved text.
-      let unfinished = talk.lines.contains { $0.hasAudio && ($0.failed || !talk.admitted && !$0.manual || $0.text?.isEmpty != false) }
+      let watch = talk.watchRecording != nil
+      let unfinished = talk.lines.contains { line in
+        guard line.hasAudio else { return false }
+        if line.failed || line.needsWatchAnalysis { return true }
+        // A completed on-device preview is not a pending job. It still
+        // stays out of the published transcript used by storageRecord.
+        if line.hasUsableText { return false }
+        // An unrequested clip is not a job in the queue. storageRecord
+        // reads only published lines, even in a partially confirmed memo.
+        if line.cluster == WatchRecording.preserved && !watch { return true }
+        return line.permitsRecognition(admitted: talk.admitted)
+      }
       let safeAudio = includeAudio && !unfinished && talk.id != active && !pending.contains(talk.id)
       if let record = try storageRecord(talk, includeAudio: safeAudio, at: now, budget: &budget, audio: audio) {
         records.append(record)
@@ -207,7 +248,8 @@ extension Library {
         guard let current = lines[line.id], current.start == line.start, current.duration == line.duration,
               texts[line.id]?.speakerName == line.speakerName, texts[line.id]?.original == line.original,
               texts[line.id]?.text == line.text, texts[line.id]?.mine == line.mine, texts[line.id]?.number == line.number,
-              line.pcm == nil || (current.canPlay && !PhonePolicy.expired(age: Date().timeIntervalSince(current.start), days: days))
+              line.pcm == nil || (current.canPlay && !current.heldLocally &&
+                                   !PhonePolicy.expired(age: Date().timeIntervalSince(current.start), days: days))
         else { throw StorageError.changed }
       }
     }
@@ -314,6 +356,7 @@ extension Library {
         if hasAudio { recordings.append(line) }
       }
       guard talk.lines.count > originalCount else { continue }
+      talk.preserveLegacyPhoneText()
       importedLines += talk.lines.count - originalCount
       if let existing {
         talk.lines.sort { $0.start < $1.start }
@@ -349,7 +392,7 @@ extension Library {
     }
     for (index, talk) in updates { talks[index] = talk }
     if !additions.isEmpty { talks.insert(contentsOf: additions, at: 0) }
-    if importedMessages > 0 { touch() }
+    if importedMessages > 0 { messagesChanged() }
     return StorageImportResult(imported: importedLines + importedMessages, skipped: skipped, audio: recordings.count)
   }
 
@@ -383,7 +426,11 @@ extension Library {
   private func storageActiveConversation(capturing: Bool, at now: Date) throws -> UUID? {
     let marker = try vault.load(Date.self, RecordingJournal.marker)
     guard capturing || marker != nil else { return nil }
-    return talks.last.flatMap { !$0.lines.isEmpty && now.timeIntervalSince($0.end) <= 600 ? $0.id : nil }
+    // A received watch memo is already sealed and can never grow from
+    // microphone input, even when it is the only conversation on this phone.
+    return talks.last(where: { $0.watchRecording == nil }).flatMap {
+      !$0.lines.isEmpty && now.timeIntervalSince($0.end) <= 600 ? $0.id : nil
+    }
   }
 
   private func storageCleanupIDs(capturing: Bool, at now: Date) throws -> [UUID] {
@@ -391,9 +438,17 @@ extension Library {
     let activeID = try storageActiveConversation(capturing: capturing, at: now)
     var ids = [UUID]()
     for talk in try unlockedTalks() where talk.id != activeID && !pending.contains(talk.id) {
-      guard talk.lines.allSatisfy({ !$0.hasAudio || ((talk.admitted || $0.manual) && !$0.failed && $0.text?.isEmpty == false) })
-      else { continue }
-      ids.append(contentsOf: talk.lines.lazy.filter(\.hasAudio).map(\.id))
+      // A reply awaiting the user's decision has no transcript and stays
+      // on the phone. A requested or failed job still protects the whole
+      // conversation, including when it changed after the preview.
+      let clips = talk.lines.lazy.filter(\.hasAudio)
+      let protected = clips.contains { line in
+        if line.failed { return true }
+        if line.hasPublishedText(admitted: talk.admitted) { return false }
+        return !line.isQuietReply || line.manual
+      }
+      guard !protected else { continue }
+      ids.append(contentsOf: clips.filter { $0.hasPublishedText(admitted: talk.admitted) }.map(\.id))
     }
     return ids
   }
@@ -430,6 +485,7 @@ extension Library {
           affected = true
         }
         if affected {
+          revised[i].recheckAfterCut()
           try vault.put(revised[i], revised[i].key)
           changed = true
         }

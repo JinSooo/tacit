@@ -208,8 +208,8 @@ struct CloudSpeechClient: Sendable {
           let text = target.provider == .dashscope ? object.choices?.first?.message.content : object.text else {
       throw CloudSpeechFailure.response
     }
-    let value = text.replacingOccurrences(of: Self.providerTags, with: "", options: .regularExpression)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
+    let value = SpokenLine.recognizedText(
+      text.replacingOccurrences(of: Self.providerTags, with: "", options: .regularExpression))
     // The backup must hold the whole line, and the 200k-character wire body
     // also contains a timestamp and speaker label. Never save a partial reply.
     guard value.utf8.count <= SpokenLine.textByteLimit, value.unicodeScalars.count <= 200_000 - 64,

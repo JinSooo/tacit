@@ -70,6 +70,39 @@ final class PhoneHubTests: XCTestCase {
     ["kind": .string("delete"), "id": .string(id), "source": .string("manual.correction"), "source_ref": .null]
   }
 
+  func testLateCorrectionStillTargetsOldPhoneLineAfterAudioOnlyPurgeButNotDeletion() async throws {
+    let binding = try localBinding()
+    var old = makeTalk("。")
+    old.activityDescription = "窗台纸盒的数量"
+    let line = old.lines[0]
+    try vault.put(PCM([0.125]), line.audioKey)
+    _ = try await publish(old, to: binding)
+    XCTAssertNil(try vault.load(StorageLedger.self, StorageLedger.key))
+    let cleanup = try PhoneCleanup(["purge_before": .string(LocalTime.iso(Date())), "delete_conversations": .array([])])
+    try await library.apply(cleanup, binding: binding)
+    XCTAssertNil(try vault.load(PCM.self, line.audioKey))
+    library = try Library(vault: vault)
+    try await library.maintain(at: .now, opening: true)
+    let revision = ULID.make()
+    let edit = correction(revision, parent: line.recordID, at: line.end, body: "一共三只纸盒。")
+    try await library.apply(changes([edit]), binding: binding)
+    let edited = try await library.snapshot()
+    XCTAssertEqual(edited.search("三只纸盒").first?.line.id, line.id)
+    XCTAssertEqual(edited.talks.first?.activityDescription, old.activityDescription)
+    library = try Library(vault: vault)
+    try await library.apply(changes([deletion(revision)], from: 1), binding: binding)
+    let original = try await library.snapshot()
+    XCTAssertEqual(original.talks.first?.transcript.first?.text, "。")
+    XCTAssertNil(original.talks.first?.transcript.first?.textCorrection)
+    let remove: DeviceBody = ["kind": .string("delete"), "id": .string(line.recordID)]
+    try await library.apply(changes([remove], from: 2), binding: binding)
+    library = try Library(vault: vault)
+    try await library.apply(changes([edit], from: 3), binding: binding)
+    let removed = try await library.snapshot()
+    XCTAssertTrue(removed.talks.isEmpty)
+    XCTAssertTrue(try vault.require(StorageLedger.self, StorageLedger.key).removed.contains(line.id))
+  }
+
   func testCorrectionChainSurvivesPagingAndWithdrawsOnlyDeletedVersions() async throws {
     let binding = try localBinding(), talk = makeTalk()
     let line = talk.lines[0], first = ULID.make(), second = ULID.make()
@@ -349,6 +382,45 @@ final class PhoneHubTests: XCTestCase {
     try await library.excludeFromSummary(talk.id)
     let replay = try await library.uploadBatch(for: binding)
     XCTAssertEqual(replay.first?.wire["body"], revised.first?.wire["body"])
+  }
+
+  func testOfflineCaptureKeepsOriginalWallClockAcrossRetriesCorrectionsAndWithdrawal() async throws {
+    let binding = try localBinding()
+    let instant = Date(timeIntervalSince1970: 1_800_000_000.5)
+    let offset = TimeZone.current.secondsFromGMT(for: instant) == 28800 ? -28800 : 28800
+    let zone = try XCTUnwrap(TimeZone(secondsFromGMT: offset))
+    let audio = PCM(Array(repeating: Float(0.25), count: 16_001))
+    let micros = SegmentCapture.microseconds(instant)
+    var talk = Conversation(id: UUID(), session: UUID(), admitted: true)
+    var line = SpokenLine(id: UUID(), start: instant, duration: audio.seconds, cluster: "voice")
+    line.text = "灯塔亮了。"
+    talk.lines = [line]
+    let capture = SegmentCapture(scene: talk.id, epoch: micros, start: micros, frames: audio.count,
+                                 zoneOffset: offset, audioDigest: SegmentCapture.digest(audio))
+    try vault.put(capture, SegmentCapture.key(line.id))
+    try vault.put(talk, talk.key)
+    library = try Library(vault: vault)
+    let first = try await library.uploadBatch(for: binding)
+    let root = try XCTUnwrap(first.first)
+    let clock = "[" + String(capture.startISO.dropFirst(11).prefix(8)) + "]"
+    XCTAssertEqual(root.wire["t_start"], .string(capture.startISO))
+    XCTAssertEqual(root.wire["t_end"], .string(capture.endISO))
+    XCTAssertEqual(root.delivery.original?.zone, zone.identifier)
+    XCTAssertTrue(root.wire["body"]?.stringValue?.hasPrefix(clock) == true)
+    library = try Library(vault: vault)
+    let retry = try await library.uploadBatch(for: binding)
+    XCTAssertEqual(retry.first?.wire, root.wire)
+    let ok: DeviceBody = ["accepted": .int(1), "duplicates": .int(0), "rejected": .array([])]
+    try await library.receive(ok, batch: retry, binding: binding)
+    try await library.editTranscript(talk: talk.id, version: .init(line: line), change: .text("灯塔还没亮。"))
+    let revised = try await library.uploadBatch(for: binding)
+    XCTAssertTrue(revised.first?.wire["body"]?.stringValue?.hasPrefix(clock) == true)
+    try await library.receive(ok, batch: revised, binding: binding)
+    try await library.excludeFromSummary(talk.id)
+    let replay = try await library.uploadBatch(for: binding, limit: 1)
+    var expected = root.wire
+    expected["distill_excluded"] = .bool(true)
+    XCTAssertEqual(replay.first?.wire, expected)
   }
 
   func testOptOutWhileCorrectionIsInFlightAndRetryRefusedRoot() async throws {

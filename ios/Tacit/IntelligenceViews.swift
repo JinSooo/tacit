@@ -275,6 +275,7 @@ private struct IntelligenceSelection: Identifiable {
 }
 
 struct ConversationIntelligence: View {
+  @Environment(\.dynamicTypeSize) private var typeSize
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var expanded = false
   let talk: Conversation
@@ -333,7 +334,9 @@ struct ConversationIntelligence: View {
         }
         if !finding, talk.intelligencePublic {
           NavigationLink { PhoneAskPage(conversation: talk.id) } label: {
-            Label(words("问这场对话", "Ask about this conversation"), systemImage: "text.bubble")
+            let title = words("问这场对话", "Ask about this conversation")
+            Label(typeSize >= .xxLarge ? words("提问", "Ask") : title, systemImage: "text.bubble")
+              .accessibilityLabel(title)
               .font(.footnote.weight(.medium)).frame(minHeight: 48, alignment: .leading)
               .contentShape(Rectangle())
           }
@@ -375,6 +378,10 @@ struct ConversationIntelligence: View {
   }
 }
 
+struct TrailingTranscriptMenu: LayoutValueKey {
+  static let defaultValue = false
+}
+
 /// Keep the running transcription task in one stable view while action labels
 /// wrap onto another line in wider languages or larger text sizes.
 private struct TranscriptActionsLayout: Layout {
@@ -398,6 +405,9 @@ private struct TranscriptActionsLayout: Layout {
       let ideal = item.sizeThatFits(.unspecified)
       let size = ideal.width > limit ? item.sizeThatFits(ProposedViewSize(width: limit, height: nil)) : ideal
       if x > 0, x + size.width > limit { x = 0; y = bottom }
+      if item[TrailingTranscriptMenu.self], let width, width.isFinite, size.width > 0 {
+        x = max(x, width - size.width)
+      }
       let frame = CGRect(origin: CGPoint(x: x, y: y), size: size)
       frames.append(frame)
       if size.height > 0 {
@@ -508,7 +518,7 @@ struct PhoneAskPage: View {
       ForEach(Array(result.sentences.enumerated()), id: \.offset) { _, sentence in
         VStack(alignment: .leading, spacing: 4) {
           if let note = sentence.qualification {
-            SwiftUI.Text(note).font(.footnote).foregroundStyle(Paper.muted)
+            SwiftUI.Text(note).font(.footnote.weight(.semibold)).foregroundStyle(Paper.text)
           }
           let first = sentence.cites.first.flatMap { result.evidence[$0] }
           let quotesOne = sentence.cites.count == 1 && (sentence.verbatim || first?.text == sentence.text)
@@ -648,7 +658,7 @@ private struct IntelligenceOriginalPage: View {
                 let marked = ids.contains(line.id)
                 VStack(alignment: .leading, spacing: 8) {
                   TranscriptByline(label: talk.intelligenceSpeaker(line, .current), clock: line.start.sentenceClock,
-                                   isMe: talk.effectiveSpeaker(for: line) == .me, query: "")
+                                   isMe: talk.effectiveSpeaker(for: line) == .me, query: "", date: talk.sentenceDate(line))
                   SwiftUI.Text(line.text ?? "").textSelection(.enabled).lineSpacing(7)
                     .foregroundStyle(marked ? Paper.ink : Paper.text)
                 }

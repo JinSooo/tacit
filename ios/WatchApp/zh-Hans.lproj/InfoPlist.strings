@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "点按开始，垂腕后继续录音，短暂中断后可能续录。录音会交给配对的 iPhone 或你选定的电脑本地转写。请先征得在场人同意。";
+"NSLocalNetworkUsageDescription" = "连接你选定的电脑，将新录音加密发送给它，在电脑上转写。";

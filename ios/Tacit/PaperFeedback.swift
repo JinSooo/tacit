@@ -195,9 +195,15 @@ private struct PreparationStroke: ViewModifier {
   }
 }
 
+extension EnvironmentValues {
+  /// Only the disclosure label inherits this. Never repeat the tab inside its children.
+  @Entry var timelineFoldTab: PaperDisclosureStyle.FoldTab?
+}
+
 /// The hinge is confined to a small paper tab. Long reading columns stay flat.
 struct PaperDisclosureStyle: DisclosureGroupStyle {
   let itemCount: Int
+  var inlineTab = false
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
   func makeBody(configuration: Configuration) -> some View {
@@ -205,21 +211,29 @@ struct PaperDisclosureStyle: DisclosureGroupStyle {
       Button {
         withAnimation(reduceMotion ? nil : PaperMotion.unfold) { configuration.isExpanded.toggle() }
       } label: {
+        let tab = FoldTab(expanded: configuration.isExpanded, itemCount: itemCount, reduceMotion: reduceMotion)
         HStack(spacing: 12) {
-          configuration.label.frame(maxWidth: .infinity, alignment: .leading)
-          FoldTab(expanded: configuration.isExpanded, itemCount: itemCount, reduceMotion: reduceMotion)
+          configuration.label.environment(\.timelineFoldTab, inlineTab ? tab : nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          if !inlineTab { tab }
         }
         .frame(minHeight: 48).contentShape(Rectangle())
       }
       .buttonStyle(.plain)
       .accessibilityValue(configuration.isExpanded ? words("已展开", "Expanded") : words("已收起", "Collapsed"))
-      if configuration.isExpanded {
-        configuration.content.transition(reduceMotion ? .identity : .opacity)
+      // Clip to the space already opened by the disclosure. Otherwise the
+      // entering lines fade over the next row as the stack moves it down.
+      VStack(spacing: 0) {
+        if configuration.isExpanded {
+          configuration.content.transition(reduceMotion ? .identity : .opacity)
+        }
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .clipped()
     }
   }
 
-  private struct FoldTab: View {
+  struct FoldTab: View {
     let expanded: Bool
     let itemCount: Int
     let reduceMotion: Bool

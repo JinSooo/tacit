@@ -2,6 +2,163 @@ import XCTest
 @testable import Tacit
 
 final class TimelineActivityTests: XCTestCase {
+  func testPendingQuietAnswerSeparatesTurnsAndDoesNotImplyASpeakerAfterConsent() throws {
+    let start = Date().day.addingTimeInterval(3600)
+    let opening = SpokenLine(id: UUID(), start: start, duration: 2, cluster: "keeper", me: true, originalText: "看见灯塔了吗？")
+    let reply = SpokenLine(id: UUID(), start: start.addingTimeInterval(3), duration: 1, cluster: SpokenLine.quietReply, originalText: "")
+    let closing = SpokenLine(id: UUID(), start: start.addingTimeInterval(5), duration: 2, cluster: "keeper", me: true, originalText: "沿着海堤走。")
+    var talk = Conversation(id: UUID(), session: UUID(), lines: [opening, reply, closing], admitted: true)
+    XCTAssertEqual(talk.transcriptParagraphs.map(\.id), [opening.id, closing.id])
+    XCTAssertEqual(talk.transcript.map(\.id), [opening.id, closing.id])
+    let paragraphs = TranscriptReadingRow.rows(talk.transcriptParagraphs, expanded: [])
+    let original = talk.transcript.map(TranscriptReadingRow.original)
+    for (rows, originals) in [(paragraphs, false), (original, true)] {
+      let rendered = TranscriptReadingRow.interleaving(rows, audioIn: talk, originals: originals)
+      XCTAssertEqual(rendered.map(\.id), talk.lines.map(\.id))
+    }
+    XCTAssertEqual(talk.untranscribedClips, [reply.id])
+    talk.lines[1].manual = true
+    talk.lines[1].text = "看见了。"
+    XCTAssertTrue(talk.untranscribedClips.isEmpty)
+    XCTAssertTrue(talk.matchingLines(in: talk.transcript, query: TranscriptSpeaker.other.label).isEmpty)
+    XCTAssertNotEqual(talk.intelligenceSpeaker(talk.lines[1], .zh), "对方")
+    let preview = try XCTUnwrap(TranscriptPreview(talk))
+    XCTAssertNotEqual(preview.turns[1].speaker, TranscriptSpeaker.other.label)
+    XCTAssertTrue(talk.canEditTranscript(talk.lines[1]))
+    talk.lines[1].speakerCorrection = .me
+    XCTAssertEqual(talk.intelligenceSpeaker(talk.lines[1], .zh), "我")
+    XCTAssertEqual(talk.matchingLines(in: talk.transcript, query: TranscriptSpeaker.me.label).map(\.id), talk.lines.map(\.id))
+    XCTAssertFalse(talk.lines[1].matched)
+  }
+
+  func testOvernightSentencesRemainDistinctWhenTheHeaderIsOffscreen() throws {
+    let calendar = Calendar.current
+    let first = try XCTUnwrap(calendar.date(from: DateComponents(year: 2025, month: 12, day: 31, hour: 9)))
+    let next = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: first))
+    let lines = [first, next].map {
+      SpokenLine(id: UUID(), start: $0, duration: 1, cluster: "pier", me: true, originalText: "The pier is closed.")
+    }
+    let talk = Conversation(id: UUID(), session: UUID(), lines: lines, admitted: true)
+    XCTAssertEqual(first.sentenceClock, next.sentenceClock)
+    XCTAssertNotEqual(talk.sentenceTime(lines[0]), talk.sentenceTime(lines[1]))
+    XCTAssertEqual(talk.transcriptParagraphs.map(\.id), lines.map(\.id))
+    for line in lines {
+      let label = talk.sentenceTime(line)
+      XCTAssertTrue(label.contains(line.start.calendarLabel(month: .abbreviated)))
+      XCTAssertTrue(label.contains(line.start.sentenceClock))
+    }
+    let short = Conversation(id: UUID(), session: UUID(), lines: [lines[0]], admitted: true)
+    XCTAssertEqual(short.sentenceTime(lines[0]), first.sentenceClock)
+  }
+
+  func testReadingKeepsTheFirstReplyAfterMidnightUnderItsOwnDate() {
+    let midnight = Date().day
+    func line(_ offset: Double, _ text: String) -> SpokenLine {
+      SpokenLine(id: UUID(), start: midnight.addingTimeInterval(offset), duration: 0.5,
+                 cluster: "pier", me: true, originalText: text)
+    }
+    let lines = [line(-8, "看一下港口。"), line(-5, "嗯。"), line(-3, "有风吗？"),
+                 line(1, "嗯。"), line(4, "风停了。")]
+    let talk = Conversation(id: UUID(), session: UUID(), lines: lines, admitted: true)
+    XCTAssertEqual(talk.transcriptParagraphs.map { $0.lines.map(\.id) },
+                   [[lines[0].id, lines[2].id], [lines[3].id, lines[4].id]])
+    XCTAssertEqual(talk.transcript.map(\.id), lines.map(\.id))
+    XCTAssertEqual(talk.continuousPlaybackIDs, lines.map(\.id))
+  }
+
+  func testLocatingPlaybackAlwaysChoosesARowThatExistsInTheRequestedView() throws {
+    let start = Date().day.addingTimeInterval(3600)
+    let lines = ["靠岸后等一下。", "嗯。", "记下浮标的位置。", ""].enumerated().map { index, text in
+      SpokenLine(id: UUID(), start: start.addingTimeInterval(Double(index * 5)), duration: 3,
+                 cluster: "pier", me: true, originalText: text)
+    }
+    let talk = Conversation(id: UUID(), session: UUID(), lines: lines, admitted: true)
+    let turns = talk.transcriptParagraphs
+    let turn = try XCTUnwrap(turns.first)
+    XCTAssertEqual(turn.lines.map(\.id), [lines[0].id, lines[2].id])
+    func locate(_ index: Int, originals: Bool = false, expanded: Set<UUID> = []) -> TranscriptPlaybackLocation {
+      TranscriptPlaybackLocation(lines[index], admitted: talk.admitted, paragraphs: turns,
+                                 originals: originals, expanded: expanded)
+    }
+    XCTAssertEqual(locate(0), .reading(turn.id))
+    XCTAssertEqual(locate(0, expanded: [turn.id]), .first)
+    XCTAssertEqual(locate(0, originals: true, expanded: [turn.id]), .original)
+    XCTAssertEqual(locate(2), .reading(turn.id))
+    XCTAssertEqual(locate(2, expanded: [turn.id]), .reading(lines[2].id))
+    XCTAssertEqual(locate(2, originals: true), .original)
+    XCTAssertEqual(locate(1), .original)
+    XCTAssertNil(TranscriptReadingRow.anchor(for: lines[1].id, in: turns, expanded: [turn.id]))
+    XCTAssertEqual(locate(1, originals: true), .original)
+    XCTAssertEqual(locate(3, originals: true), .audio)
+    XCTAssertEqual(locate(3), .audio)
+    XCTAssertEqual(TranscriptPlaybackLocation(lines[1], admitted: false, paragraphs: [],
+                                              originals: true, expanded: []), .audio)
+  }
+
+  func testFarAwayPlaybackRemainsADirectRowWhenOnlySomeTurnsAreExpanded() throws {
+    let start = Date().day.addingTimeInterval(3600)
+    let lines = (0..<192).map { index in
+      SpokenLine(id: UUID(), start: start.addingTimeInterval(Double(index * 7)), duration: 3,
+                 cluster: "pier", me: true, originalText: "记录第 \(index + 1) 号浮标的位置。")
+    }
+    let turns = Conversation(id: UUID(), session: UUID(), lines: lines, admitted: true).transcriptParagraphs
+    let first = try XCTUnwrap(turns.first)
+    let last = try XCTUnwrap(turns.last)
+    XCTAssertGreaterThan(turns.count, 5)
+    let expanded: Set<UUID> = [first.id, last.id]
+    let rows = TranscriptReadingRow.rows(turns, expanded: expanded).map(\.id)
+    XCTAssertEqual(Array(rows.prefix(first.lines.count)), first.lines.map(\.id))
+    XCTAssertEqual(Array(rows.suffix(last.lines.count)), last.lines.map(\.id))
+    XCTAssertEqual(Set(rows).count, rows.count)
+    for turn in turns {
+      for line in turn.lines {
+        let location = TranscriptPlaybackLocation(line, admitted: true, paragraphs: turns,
+                                                  originals: false, expanded: expanded)
+        let target = expanded.contains(turn.id) ? line.id : turn.id
+        XCTAssertEqual(TranscriptReadingRow.anchor(for: line.id, in: turns, expanded: expanded), target)
+        XCTAssertTrue(rows.contains(target))
+        XCTAssertEqual(location, expanded.contains(line.id) ? .first : .reading(target))
+      }
+    }
+    XCTAssertEqual(TranscriptReadingRow.rows(turns, expanded: []).map(\.id), turns.map(\.id))
+  }
+
+  func testOvernightRangeKeepsBothDatesAndEqualClockMinutes() throws {
+    let start = try XCTUnwrap(Calendar.current.date(bySettingHour: 12, minute: 6, second: 0, of: .now))
+    let tomorrow = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: start))
+    let label = start.calendarLabel(month: .abbreviated, through: tomorrow)
+    XCTAssertNotEqual(label, start.calendarLabel(month: .abbreviated))
+    XCTAssertNotEqual(label, tomorrow.calendarLabel(month: .abbreviated))
+    XCTAssertEqual(tomorrow.endClock(from: start, datesShown: true), tomorrow.clock)
+    XCTAssertEqual(tomorrow.endClock(from: start, datesShown: false),
+                   tomorrow.calendarLabel(month: .abbreviated) + " " + tomorrow.clock)
+    XCTAssertNil(start.addingTimeInterval(9).endClock(from: start, datesShown: true))
+    XCTAssertNil(start.endClock(from: tomorrow, datesShown: false))
+    XCTAssertEqual(start.calendarLabel(month: .wide, through: start.addingTimeInterval(60)), start.calendarLabel)
+  }
+
+  func testMonthGridCoversShortWeeksYearRolloverAndDaylightSaving() throws {
+    var cal = calendar
+    cal.timeZone = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))
+    func day(_ year: Int, _ month: Int, _ date: Int) throws -> Date {
+      try XCTUnwrap(cal.date(from: DateComponents(year: year, month: month, day: date)))
+    }
+    let today = try day(2026, 1, 2)
+    cal.firstWeekday = 1
+    let march = TimelineMonth(containing: try day(2025, 3, 9), through: today, calendar: cal)
+    XCTAssertEqual(march.dates.count, 42)
+    XCTAssertEqual(march.dates.compactMap { $0 }, try (1...31).map { try day(2025, 3, $0) })
+    XCTAssertEqual(march.dates[6], try day(2025, 3, 1))
+    XCTAssertEqual(march.next, try day(2025, 4, 1))
+    cal.firstWeekday = 2
+    let february = TimelineMonth(containing: try day(2021, 2, 2), through: today, calendar: cal)
+    XCTAssertEqual(february.dates.count, 28)
+    XCTAssertEqual(february.weekdays.first, try day(2021, 2, 1))
+    let january = TimelineMonth(containing: today, through: today, calendar: cal)
+    XCTAssertEqual(january.previous, try day(2025, 12, 1))
+    XCTAssertNil(january.next)
+  }
+
   private var calendar: Calendar {
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = TimeZone(secondsFromGMT: 0)!
@@ -12,6 +169,92 @@ final class TimelineActivityTests: XCTestCase {
   private func shared(_ values: [String: Any]) throws -> ComputerSegment {
     let item = ["id": "entry", "title": "Day"].merging(values) { _, value in value }
     return try JSONDecoder().decode(ComputerSegment.self, from: JSONSerialization.data(withJSONObject: item))
+  }
+
+  func testDayMergesSourcesByVisibleClockWithoutFoldingAcrossARecording() throws {
+    let id = UUID()
+    let talk = Conversation(id: id, session: UUID(),
+                            lines: [SpokenLine(id: UUID(), start: date("10:32"), duration: 3, cluster: "s")])
+    func message(_ id: UUID) -> WeChatEntry {
+      WeChatEntry(id: id, wireID: "row", start: date("10:38"), sourceRef: "group", chat: "写生小组",
+                  sender: "蓝", fromMe: false, group: true, body: "湖边见。", redactions: 0)
+    }
+    func group(_ time: String) throws -> ComputerReadingGroup {
+      let item = try shared(["id": time, "t_start": iso(time), "quiet": true])
+      let entry = ComputerEntry(canonicalDate: "2026-12-13", segment: item, draft: false)
+      return ComputerReadingGroup(members: [entry], latest: entry, lastActivity: date(time), lastPresence: date(time))
+    }
+    let first = message(id), second = message(UUID())
+    let rows = try TimelineEntry.ordered(talks: [talk], messages: [first, second],
+                                         groups: [group("10:12"), group("10:36"), group("10:35")])
+    XCTAssertEqual(rows.map(\.time), ["10:38", "10:38", "10:36", "10:32", "10:12"].map(date))
+    XCTAssertEqual(Array(rows.map(\.id).prefix(2)), [.message(first.id), .message(second.id)])
+    XCTAssertEqual(Set(rows.map(\.id)).count, rows.count)
+    guard case .shared(let quiet) = rows[2] else { return XCTFail("Expected two consecutive minor items") }
+    XCTAssertTrue(quiet.folded)
+  }
+
+  func testRecordingGapsIncludeBothDaysWithoutMarkingAMidnightRestart() throws {
+    let day = date("00:00")
+    let following = day.addingTimeInterval(86_400)
+    let last = following.addingTimeInterval(86_400)
+    var gap = CaptureGap(id: UUID(), start: date("23:59"), reason: .interrupted)
+    XCTAssertTrue(gap.covers(day, now: following, calendar: calendar))
+    XCTAssertTrue(gap.covers(following, now: following, calendar: calendar))
+    XCTAssertFalse(gap.covers(last, now: following, calendar: calendar))
+    gap.end = following
+    XCTAssertTrue(gap.covers(day, now: last, calendar: calendar))
+    XCTAssertFalse(gap.covers(following, now: last, calendar: calendar))
+    XCTAssertEqual(gap.lastDay(now: last, calendar: calendar), day)
+    gap.end = following.addingTimeInterval(0.25)
+    XCTAssertTrue(gap.covers(following, now: last, calendar: calendar))
+    XCTAssertEqual(gap.lastDay(now: last, calendar: calendar), following)
+    XCTAssertFalse(gap.covers(last, now: last, calendar: calendar))
+  }
+
+  func testTimelineScaleLandsOnVisibleItemsAndKeepsEverySameMinuteMessageReachable() throws {
+    let start = date("08:00")
+    func entry(_ time: String) -> TimelineEntry {
+      .recording(Conversation(id: UUID(), session: UUID(),
+                              lines: [SpokenLine(id: UUID(), start: date(time), duration: 5, cluster: "sample")]))
+    }
+    let rows = ["18:00", "14:00", "14:00", "08:00"].map(entry)
+    let scale = try XCTUnwrap(TimelineScale(date: start, intervals: [], entries: rows, calendar: calendar))
+    XCTAssertEqual(scale.nearest(to: -1)?.id, rows.last?.id)
+    XCTAssertEqual(scale.nearest(to: 1.3)?.id, rows.first?.id)
+    XCTAssertEqual(scale.nearest(to: 0.59)?.id, rows[1].id)
+    XCTAssertEqual(scale.nearest(to: 0.61)?.id, rows[1].id)
+    for fraction in stride(from: -0.1, through: 1.1, by: 0.001) {
+      let time = start.addingTimeInterval(fraction * 36_000)
+      let expected = rows.min { abs($0.time.timeIntervalSince(time)) < abs($1.time.timeIntervalSince(time)) }
+      XCTAssertEqual(scale.nearest(to: fraction)?.id, expected?.id)
+    }
+    let ticks = scale.ticks(width: 320, calendar: calendar)
+    XCTAssertFalse(ticks.isEmpty)
+    XCTAssertTrue(ticks.allSatisfy { $0.date > scale.start && $0.date < scale.end })
+    XCTAssertTrue(ticks.allSatisfy { calendar.component(.minute, from: $0.date).isMultiple(of: 10) })
+    XCTAssertTrue(ticks.contains { $0.major && $0.date == date("13:00") })
+    XCTAssertTrue(scale.ticks(width: 0).isEmpty)
+    XCTAssertEqual(scale.adjusted(from: nil, later: true)?.id, rows.last?.id)
+    XCTAssertEqual(scale.adjusted(from: rows[2].id, later: true)?.id, rows[1].id)
+    XCTAssertEqual(scale.adjusted(from: rows[1].id, later: false)?.id, rows[2].id)
+    XCTAssertNil(scale.adjusted(from: rows[0].id, later: true))
+    XCTAssertNil(TimelineScale(date: start, intervals: [], entries: Array(rows[1...2]), calendar: calendar))
+    for point in scale.points {
+      let expected = scale.points.first { $0.time == point.time }
+      XCTAssertEqual(scale.nearest(to: scale.position(point.time))?.id, expected?.id)
+    }
+  }
+
+  func testBriefRecordingGapsStayDistinctWithinOneMinute() {
+    let start = date("09:07")
+    let brief = CaptureGap(id: UUID(), start: start, end: start.addingTimeInterval(0.3), reason: .route)
+    XCTAssertTrue(brief.displayTime.contains(start.sentenceClock))
+    XCTAssertFalse(brief.displayTime.contains(" – "))
+    let stop = start.addingTimeInterval(12)
+    let longer = CaptureGap(id: UUID(), start: start, end: stop, reason: .lost)
+    XCTAssertTrue(longer.displayTime.contains(start.sentenceClock))
+    XCTAssertTrue(longer.displayTime.contains(stop.sentenceClock))
   }
 
   func testShortMarksDoNotCoverQuietMinutesBetweenThem() {

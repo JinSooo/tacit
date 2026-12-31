@@ -5,47 +5,76 @@ struct PlayButton: View {
   @Environment(Phone.self) private var phone
   let id: UUID
   @ScaledMetric(relativeTo: .body) private var playSize: CGFloat = 30
-  private let action: (() -> Void)?
+  let time: String?
+  let inPlayer: Bool
 
-  init(id: UUID) {
+  init(id: UUID, at time: String? = nil, inPlayer: Bool = false) {
     self.id = id
-    action = nil
-  }
-
-  init(id: UUID, action: @escaping () -> Void) {
-    self.id = id
-    self.action = action
+    self.time = time
+    self.inPlayer = inPlayer
   }
 
   var body: some View {
+    let loading = phone.loadingClip == id
     let playing = phone.playing == id
+    let selected = playing || loading
+    let prominent = playing && !inPlayer
     let size = min(42, max(28, playSize))
+    let label = loading ? words("取消回听", "Cancel playback") :
+      playing ? words("停止回听", "Stop playback") : words("回听", "Play recording")
     Button {
-      if let action { action() } else { phone.play(id) }
+      phone.play(id)
     } label: {
-      Image(systemName: playing ? "stop.fill" : "play.fill")
+      Image(systemName: selected ? "stop.fill" : "play.fill")
         .font(.system(size: size * 0.4, weight: .medium))
         .contentTransition(.identity)
-        .offset(x: playing ? 0 : 1)
-        .foregroundStyle(playing ? Paper.onAccent : Paper.text)
+        .offset(x: selected ? 0 : 1)
+        .foregroundStyle(prominent ? Paper.onAccent : loading ? Paper.accent : Paper.text)
         .frame(width: size, height: size)
-        .background(playing ? Paper.accent : Paper.ink.opacity(0.06), in: Circle())
-        .animation(reduceMotion ? nil : PaperMotion.quick, value: playing)
+        .background {
+          Circle().fill(prominent ? Paper.accent : Paper.ink.opacity(0.06))
+            .animation(reduceMotion ? nil : PaperMotion.quick, value: playing)
+        }
         .frame(width: 48, height: 48).contentShape(Rectangle())
-        .accessibilityLabel(playing ? words("停止回听", "Stop playback") : words("回听", "Play recording"))
     }
+    .accessibilityLabel([label, time].compactMap { $0 }.joined(separator: " "))
+    .accessibilityHint(!selected && phone.status == .recording ?
+      words("回听时会暂停录音", "Recording pauses during playback") : "")
   }
 }
 
 extension Conversation {
+  // Direct search hits, playback and citations can all open below the header.
+  func sentenceDate(_ line: SpokenLine) -> String? {
+    Calendar.current.isDate(start, inSameDayAs: end) ? nil : line.start.calendarLabel(month: .abbreviated)
+  }
+
+  func sentenceTime(_ line: SpokenLine) -> String {
+    (sentenceDate(line).map { $0 + " " } ?? "") + line.start.sentenceClock
+  }
+
   var timeSpan: String {
     let first = start.clock, last = end.clock
     return first == last ? first : first + " – " + last
   }
 
-  var reason: String {
+  func transcriptionReason(confirmed: Bool) -> String {
+    if pendingWatchAudio { return words("已保存，等待本机处理", "Saved. Waiting for on-device processing.") }
+    if watchRecording != nil && lines.contains(where: { $0.failed && $0.cluster == WatchRecording.pending }) {
+      return words("部分录音未能处理", "Some audio couldn’t be processed")
+    }
     if lines.contains(where: { $0.failed }) { return words("转写没有返回文字", "No transcript available") }
     if awaitingText { return words("等待转写", "Waiting for transcription") }
+    if watchRecording != nil {
+      if !lines.contains(where: \.canPlay) {
+        return words("原声已不在这台 iPhone 上", "Audio is no longer on this iPhone")
+      }
+      return words("可回听或在本机转写", "Play or transcribe on this iPhone")
+    }
+    if lines.contains(where: { $0.isQuietReply && $0.canPlay && !$0.manual && !$0.hasPublishedText(admitted: admitted) }) {
+      return words("声音较轻，可先回听", "Quiet audio. Listen first.")
+    }
+    if !confirmed { return words("还未确认你的声音", "Your voice hasn’t been confirmed") }
     if lines.contains(where: \.matched) { return words("你的发言不足 20 秒", "You spoke for less than 20 seconds") }
     return words("没有认出你的声音", "Your voice wasn’t identified")
   }
@@ -57,25 +86,16 @@ struct TalkLink: View {
   let talk: Conversation
   var hit: SearchHit?
   var query = ""
+  var repeatedExcerpt = false
 
   var body: some View {
     NavigationLink {
       ConversationPage(id: talk.id, target: hit?.line.id, query: query)
     } label: {
-      VStack(alignment: .leading, spacing: 8) {
-        TimelineByline(start: talk.start, end: talk.end, showsDate: hit != nil) {
-          HStack(spacing: 10) {
-            if talk.pinned == true {
-              Image(systemName: "star.fill").foregroundStyle(Paper.accent).accessibilityLabel(words("重点", "Highlight"))
-            }
-            if talk.isPrivate == true {
-              Image(systemName: "lock.fill").accessibilityLabel(words("私密", "Private"))
-            }
-            Image(systemName: "waveform").accessibilityLabel(words("录音", "Recording"))
-          }
-        }
-        if let hit {
-          let speaker = talk.speakerLabel(talk.effectiveSpeaker(for: hit.line))
+      if let hit {
+        VStack(alignment: .leading, spacing: 8) {
+          TimelineByline(start: talk.start, end: talk.end, showsDate: true) { source }
+          let speaker = talk.speakerLabel(talk.effectiveSpeaker(for: hit.line), for: hit.line)
           if speaker.range(of: query, options: [.literal, .caseInsensitive]) != nil {
             MatchedText(value: speaker, query: query).lineLimit(1)
           }
@@ -83,21 +103,52 @@ struct TalkLink: View {
           if hit.count > 1 {
             SwiftUI.Text(words("\(hit.count) 处匹配", "\(hit.count) matches")).font(.footnote).foregroundStyle(Paper.muted)
           }
-        } else if let description = talk.activityDescription {
-          SwiftUI.Text(description).font(.headline).lineSpacing(4).foregroundStyle(Paper.ink).lineLimit(3)
-        } else if let summary = phone.intelligenceSummary(talk) {
-          SwiftUI.Text(summary.title).font(.headline).foregroundStyle(Paper.ink).lineLimit(2)
-          SwiftUI.Text(summary.summary).font(Paper.body).foregroundStyle(Paper.text).lineLimit(3)
-        } else if let excerpt = talk.excerpt {
-          SwiftUI.Text(excerpt).font(Paper.quote).lineSpacing(5).foregroundStyle(Paper.ink)
-            .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
-        } else {
-          SwiftUI.Text(talk.preview ?? talk.reason).font(Paper.body).foregroundStyle(Paper.muted).lineLimit(2)
         }
-      }.frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
         .contentShape(Rectangle())
+      } else {
+        let summary = talk.activityDescription == nil ? phone.intelligenceSummary(talk) : nil
+        TimelineReadingRow(start: talk.start, end: talk.end) {
+          source
+        } headline: {
+          if let description = talk.activityDescription {
+            SwiftUI.Text(description).font(.headline).lineSpacing(4).foregroundStyle(Paper.ink).lineLimit(3)
+          } else if let summary {
+            SwiftUI.Text(summary.title).font(.headline).foregroundStyle(Paper.ink).lineLimit(2)
+          } else if let excerpt = talk.excerpt {
+            SwiftUI.Text(excerpt).font(.body).lineSpacing(4).foregroundStyle(Paper.ink)
+              .lineLimit(repeatedExcerpt || typeSize.isAccessibilitySize ? nil : 3)
+          } else {
+            SwiftUI.Text(talk.preview ?? talk.transcriptionReason(confirmed: phone.book.confirmed))
+              .font(Paper.body).foregroundStyle(Paper.muted).lineLimit(2)
+          }
+        } detail: {
+          if let summary {
+            SwiftUI.Text(summary.summary).font(Paper.body).foregroundStyle(Paper.text).lineSpacing(4).lineLimit(3)
+          }
+        }
+      }
     }.buttonStyle(.plain)
     .modifier(ActivityControls(talk: talk))
+  }
+
+  private var source: some View {
+    HStack(spacing: 10) {
+      if talk.pinned == true {
+        Image(systemName: "star.fill").foregroundStyle(Paper.accent).accessibilityLabel(words("重点", "Highlight"))
+      }
+      if talk.isPrivate == true {
+        Image(systemName: "lock.fill").accessibilityLabel(words("私密", "Private"))
+      }
+      if talk.watchRecording != nil {
+        Label("Apple Watch", systemImage: "applewatch")
+      } else if hit != nil {
+        Label("iPhone", systemImage: "iphone")
+      } else {
+        Image(systemName: "waveform")
+          .accessibilityLabel(repeatedExcerpt ? words("本机录音", "Local recording") : words("录音", "Recording"))
+      }
+    }
   }
 }
 
@@ -169,7 +220,7 @@ struct SearchPage: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 20) {
           if !needle.isEmpty {
-            WeChatSearchSection(query: needle) { empty in noMessages = empty ? needle : nil }
+            WeChatSearchSection(query: needle, empty: { empty in noMessages = empty ? needle : nil })
             if phone.connection.canView {
               ComputerSearchSection(query: needle, send: phone.connection.viewerRequest(phone), localDevice: phone.connection.lastDevice,
                                     localRecordIDs: phone.book.localRecordIDs) { empty in noComputerResults = empty ? needle : nil }
@@ -218,31 +269,25 @@ struct ConversationPage: View {
   let id: UUID
   let target: UUID?
   let query: String
-  @State private var removal = false
+  @State private var removal: ConversationRemoval?
   @State private var manual: Conversation?
 
   var body: some View {
     Group {
       if let talk = phone.book.talks.first(where: { $0.id == id }) {
         TranscriptReading(talk: talk, target: target, query: query,
-                          requestTranscription: { manual = talk }, requestRemoval: { removal = true })
+                          requestTranscription: { manual = talk }, requestRemoval: {
+                            removal = ConversationRemoval(talk, connected: phone.connection.name != nil)
+                          })
       } else {
         SwiftUI.Text(words("这场对话已删除或暂时不可用。", "This conversation was removed or is temporarily unavailable.")).padding(20)
           .page(words("对话", "Conversation"))
       }
     }
-    .onDisappear { phone.stopPlayback() }
-    .confirmationDialog(words("删除这场对话的原声和文字？", "Delete this conversation’s audio and text?"),
-                        isPresented: $removal, titleVisibility: .visible) {
-      Button(words("删除", "Delete"), role: .destructive) {
-        Task { if await phone.delete(.conversation(id)) { dismiss() } }
-      }
-      Button(words("取消", "Cancel"), role: .cancel) {}
-    } message: {
-      SwiftUI.Text(phone.connection.name == nil ? words("删除后无法恢复。", "This can’t be undone.") :
-        words("电脑上的对应记录也会随同步删除。删除后无法恢复。", "Synced copies will also be deleted. This can’t be undone."))
+    .confirmConversationRemoval($removal) { selected in
+      Task { if await phone.delete(.conversation(selected)) { dismiss() } }
     }
-    .confirmationDialog(words("转写这场现有的录音？", "Transcribe the saved audio in this conversation?"),
+    .confirmationDialog(words("补转这场还没有文字的录音？", "Transcribe the remaining audio in this conversation?"),
                         isPresented: Binding(get: { manual != nil }, set: { if !$0 { manual = nil } }),
                         titleVisibility: .visible, presenting: manual) { selected in
       Button(words("在本机转写", "Transcribe on this iPhone")) { phone.transcribe(selected) }

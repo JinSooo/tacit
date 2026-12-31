@@ -65,6 +65,14 @@ extension IntelligenceAskContract {
 
   // Check the value against sources cited by this sentence, never the question or other hits.
   private func unsupportedValue(_ claim: String, quotes: [String], question: String) -> Bool {
+    func places(_ text: String) -> [String] {
+      text.intelligenceMatches(pattern("direction")).map { String(text[$0]) }
+    }
+    let directions = places(claim)
+    if !directions.isEmpty {
+      let cited = Set(quotes.flatMap(places))
+      if cited.count != 1 || !cited.isSuperset(of: directions) { return true }
+    }
     func parts(_ raw: String) -> [String] {
       let text = raw.precomposedStringWithCompatibilityMapping.lowercased()
         .replacingOccurrences(of: #"[「」『』“”"‘’']"#, with: "", options: .regularExpression)
@@ -108,12 +116,18 @@ extension IntelligenceAskContract {
     let messages = (data["prompts"] as? [String: [String: Any]])?[language.rawValue]
     func message(_ key: String) -> String? { messages?[key] as? String }
     let request = replacing("calendar", in: question, with: " ").lowercased()
-    let terms = queries.flatMap { $0.keywords.lowercased().split(separator: " ").map(String.init) }
-      .filter { $0.count > 1 && !has("generic", $0) && !has("change", $0) && !has("proposal", $0) }
-    let matches = try? NSRegularExpression(pattern: #"(?=([\u3400-\u9fff]{2}|\b[a-z]{2,}\b))"#)
-    let questionTerms = matches?.matches(in: request, range: NSRange(request.startIndex..., in: request)).compactMap {
-      Range($0.range(at: 1), in: request).map { String(request[$0]) }
-    } ?? []
+    let termGroups = queries.map { query in
+      query.keywords.lowercased().split(separator: " ").map(String.init)
+        .filter { $0.count > 1 && !has("generic", $0) && !has("change", $0) && !has("proposal", $0) }
+    }
+    let terms = termGroups.flatMap { $0 }
+    let matches = try? NSRegularExpression(pattern: pattern("contentWord"))
+    func words(in text: String) -> [String] {
+      matches?.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+        Range($0.range(at: 1), in: text).map { String(text[$0]) }
+      } ?? []
+    }
+    let questionTerms = words(in: request)
     let numbers = evidence.indices.map { $0 + 1 }
     func item(_ n: Int) -> IntelligenceEvidence { evidence[n - 1] }
     let content = evidence.map { replacing("speechMarker", in: $0.text).intelligenceTrimmed.lowercased() }
@@ -138,11 +152,41 @@ extension IntelligenceAskContract {
       }
     }
 
+    // A shared heading alone cannot support a specific answer. Keep possible paraphrases verbatim.
+    let names = Set(queries.map { $0.keywords.lowercased() }.filter {
+      has("namedTopic", $0) && terms.contains($0) && request.contains($0)
+    })
+    func namedHeading(_ text: String) -> String? {
+      guard let prefix = text.range(of: pattern("heading"), options: .regularExpression) else { return nil }
+      let name = String(text[prefix].dropLast()).intelligenceTrimmed
+      return has("namedTopic", name) && !has("generic", name) ? name : nil
+    }
+    let requested = namedHeading(request) ?? (names.count == 1 ? names.first : nil)
+    func headerOnly(_ n: Int, claim: String) -> Bool {
+      let source = content[n - 1]
+      guard let prefix = source.range(of: pattern("heading"), options: .regularExpression),
+            let title = requested ?? namedHeading(source), terms.contains(title), request.contains(title),
+            terms.contains(where: { !title.contains($0) && request.contains($0) }) else { return false }
+      let body = source[prefix.upperBound...].replacingOccurrences(of: title, with: " ")
+      if states(source, claim: claim) || states(body, claim: claim) { return false }
+      if termGroups.contains(where: { group in
+        let detail = group.filter { !title.contains($0) }
+        return !detail.isEmpty && detail.allSatisfy { body.contains($0) }
+      }) { return false }
+      let seen = Set(words(in: body))
+      let details = words(in: replacing("decision", in: claim, with: " "))
+      return !(questionTerms + details).contains { word in
+        (word.count >= 4 || word.first?.isASCII == false) && !title.contains(word)
+          && !has("generic", word) && seen.contains(word)
+      }
+    }
+
     let onlyDrafts = lines.allSatisfy { $0.cites.allSatisfy { preliminary(item($0).text) } }
     var sentences: [Sentence] = [], quoted = Set<Int>()
     for line in lines where sentences.count < maxSentences {
       let cites = line.cites, refs = cites.map(item), quotes = cites.map { content[$0 - 1] }
       let claim = line.text.lowercased(), wording = question.lowercased() + " " + claim
+      let uncertain = cites.filter { headerOnly($0, claim: claim) }
       func related(_ n: Int) -> Bool {
         quotes.contains { sameMatter($0, content[n - 1], terms: terms, wording: wording) }
       }
@@ -159,7 +203,8 @@ extension IntelligenceAskContract {
         guard sentences.count < maxSentences, quoted.insert(n).inserted else { return }
         let needsCaveat = onlyDrafts && quoted.count == 1 && (newer.map { preliminary(item($0).text) } ?? true)
         sentences.append(.init(text: item(n).text, cites: [n], verbatim: true,
-                               qualification: needsCaveat ? message("preliminary") : nil))
+                               qualification: uncertain.contains(n) ? message("relevance") :
+                                 needsCaveat ? message("preliminary") : nil))
       }
 
       let first = refs[0], text = replacing("calendar", in: line.text, with: " ")
@@ -200,11 +245,13 @@ extension IntelligenceAskContract {
 
       func supported(_ term: String) -> Bool { claim.contains(term) && quotes.contains { $0.contains(term) } }
       let rewrittenOnly = !request.intelligenceTrimmed.isEmpty && terms.contains(where: supported) && !questionTerms.contains(where: supported)
+      let details = Set(words(in: claim).filter { ($0.count >= 4 || $0.first?.isASCII == false) && !request.contains($0) })
+      let unrelated = details.count >= 3 && quotes.contains { !$0.isEmpty } && !details.contains(where: supported)
       let shortTopic = has("topic", request) && claim.contains(request) && !quotes.contains { $0.contains(request) }
-      let risky = shortTopic || rewrittenOnly || has("sensitive", question) || ([claim] + quotes).contains {
+      let risky = shortTopic || rewrittenOnly || unrelated || has("sensitive", question) || ([claim] + quotes).contains {
         has("sensitive", $0) || has("negative", $0) || has("change", $0) || has("proposal", $0)
       } || (!direct && unsupportedValue(claim, quotes: quotes, question: request))
-      if newer == nil && !onlyDrafts && !cites.contains(where: { $0 <= quoteOnlyThrough }) && (direct || !risky) {
+      if newer == nil && !onlyDrafts && uncertain.isEmpty && !cites.contains(where: { $0 <= quoteOnlyThrough }) && (direct || !risky) {
         sentences.append(line)
       } else {
         if let newer { quote(newer) }

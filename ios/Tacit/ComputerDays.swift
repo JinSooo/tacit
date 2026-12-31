@@ -245,11 +245,12 @@ enum ComputerCalendar {
 }
 
 enum TimelineDevice: String, CaseIterable, Identifiable {
-  case phone, mac, windows, other
+  case phone, watch, mac, windows, other
   var id: String { rawValue }
   var label: String {
     switch self {
     case .phone: words("手机", "Phone")
+    case .watch: "Apple Watch"
     case .mac: "Mac"
     case .windows: "Windows"
     case .other: words("其他设备", "Other devices")
@@ -259,6 +260,7 @@ enum TimelineDevice: String, CaseIterable, Identifiable {
   init(device: String) {
     switch device.split(separator: "-").first {
     case "android", "ios": self = .phone
+    case "watch": self = .watch
     case "mac": self = .mac
     case "win", "windows": self = .windows
     default: self = .other

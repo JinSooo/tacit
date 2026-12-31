@@ -53,7 +53,8 @@ extension Conversation {
     switch speaker {
     case .me: return language.text("我", "Me")
     case .numbered(_, let n): return language.text("对方 \(n)", "Speaker \(n)")
-    case .other: return language.text("对方", "Others")
+    case .other:
+      return line.isQuietReply ? language.text("说话人未确认", "Unidentified speaker") : language.text("对方", "Others")
     }
   }
 }

@@ -103,8 +103,11 @@ struct SegmentDeleteSheet: View {
   }
 
   private func row(_ line: SpokenLine) -> some View {
-    VStack(alignment: .leading, spacing: 4) {
-      SwiftUI.Text(line.start.sentenceClock).font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
+    let options = selection.options.rows
+    let spansDays = options.first?.start.day != options.last?.end.day
+    return VStack(alignment: .leading, spacing: 4) {
+      SwiftUI.Text(line.start.sentenceClock(includingDate: spansDays))
+        .font(.footnote.monospacedDigit()).foregroundStyle(Paper.muted)
       SwiftUI.Text(line.effectiveText ?? "").foregroundStyle(Paper.ink)
     }
   }

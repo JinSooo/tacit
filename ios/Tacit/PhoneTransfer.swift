@@ -272,7 +272,12 @@ extension SpokenLine {
     // snapshot when the user fixes it, including a return to the raw text.
     guard var prior = receipt,
           !(prior.rejected && prior.revision == prior.root && prior.fingerprint != syncFingerprint) else {
-      var item = upload(talk: talk, device: binding.device, existing: nil, now: Date())
+      // The hub resolves the body's clock against the offset in t_start.
+      // Use the same offset on first delivery, even after travelling offline.
+      // Already queued roots must replay their original zone unchanged.
+      let capture = try vault.load(SegmentCapture.self, SegmentCapture.key(id))
+      let zone = capture.flatMap { $0.valid ? TimeZone(secondsFromGMT: $0.zoneOffset) : nil } ?? .current
+      var item = upload(talk: talk, device: binding.device, existing: nil, now: Date(), zone: zone)
       if textCorrection != nil || receipt != nil {
         item?.versions = PhoneVersions(firstText: textCorrection.map { RecordRedaction.string($0).text })
       }

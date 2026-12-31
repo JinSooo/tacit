@@ -121,19 +121,21 @@ struct StorageCloudRepository {
     return (index, encrypted)
   }
 
-  private func publish(_ index: StorageCloudIndex, prior: StorageRemoteObject?) async throws -> StorageRemoteObject {
+  private func publish(_ index: StorageCloudIndex, prior: StorageRemoteObject?,
+                       beforeWrite: @Sendable () throws -> Void = {}) async throws -> StorageRemoteObject {
     let bytes = try StorageArchive.json(index)
     guard bytes.count <= Self.indexLimit else { throw StorageError.tooLarge }
     let encrypted = try seal(indexName, bytes)
     guard try await remote.get(indexName, limit: Self.indexLimit + 28) == prior else { throw StorageError.changed }
-    try await remote.put(indexName, encrypted, match: prior?.tag, create: prior == nil)
+    try await remote.put(indexName, encrypted, match: prior?.tag, create: prior == nil, beforeWrite: beforeWrite)
     guard let stored = try await remote.get(indexName, limit: Self.indexLimit + 28), stored.data == encrypted else {
       throw StorageError.changed
     }
     return stored
   }
 
-  private func saveObject(_ kind: String, _ bytes: Data) async throws -> (id: String, uploaded: Int64) {
+  private func saveObject(_ kind: String, _ bytes: Data,
+                          beforeWrite: @Sendable () throws -> Void) async throws -> (id: String, uploaded: Int64) {
     try Task.checkCancellation()
     let id = objectID(kind, bytes)
     let name = prefix + kind + "-" + id
@@ -142,7 +144,7 @@ struct StorageCloudRepository {
       return (id, 0)
     }
     let encrypted = try seal(name, bytes)
-    try await remote.put(name, encrypted, match: nil, create: true)
+    try await remote.put(name, encrypted, match: nil, create: true, beforeWrite: beforeWrite)
     guard try await remote.get(name, limit: encrypted.count)?.data == encrypted else { throw StorageError.changed }
     return (id, Int64(encrypted.count))
   }
@@ -190,6 +192,8 @@ struct StorageCloudRepository {
     let payload = plan.text
     try payload.check(allowAudio: false)
     guard !payload.isEmpty else { throw StorageError.empty }
+    let checkWindow: @Sendable () throws -> Void = { try plan.checkAudioWindow() }
+    try checkWindow()
     let stamp = payload.stamp
     try await revoke(source: stamp.source, generation: stamp.generation)
     let prior = try await readIndex()
@@ -204,7 +208,8 @@ struct StorageCloudRepository {
       guard bytes.count <= Self.recordLimit else { throw StorageError.tooLarge }
       var row: [String] = []
       for offset in stride(from: 0, to: bytes.count, by: Self.blockSize) {
-        let result = try await saveObject("block", bytes.subdata(in: offset..<min(offset + Self.blockSize, bytes.count)))
+        let block = bytes.subdata(in: offset..<min(offset + Self.blockSize, bytes.count))
+        let result = try await saveObject("block", block, beforeWrite: checkWindow)
         row.append(result.id)
         uploaded += result.uploaded
       }
@@ -242,7 +247,7 @@ struct StorageCloudRepository {
     let manifest = try StorageArchive.json(StorageManifest(stamp: stamp, records: refs, hasMessages: payload.messages != nil,
                                                           audioRows: refs.count - textRows))
     guard manifest.count <= Self.indexLimit else { throw StorageError.tooLarge }
-    let result = try await saveObject("point", manifest)
+    let result = try await saveObject("point", manifest, beforeWrite: checkWindow)
     let summary = payload.summary
     let point = StorageCloudPoint(id: result.id, created: stamp.created, lines: summary.lines, audio: plan.audio.count)
     var index = current
@@ -251,7 +256,7 @@ struct StorageCloudRepository {
     let used = Set(refs.joined().map { prefix + "block-" + $0 } + [prefix + "point-" + point.id])
     index.pending.removeAll { used.contains($0.name) }
     try await library.storageVerifyCloud(plan)
-    let stored = try await publish(index, prior: prior?.1)
+    let stored = try await publish(index, prior: prior?.1, beforeWrite: checkWindow)
     try await library.storageVerifyCloud(plan)
     return (point, uploaded + result.uploaded + stored.size)
   }

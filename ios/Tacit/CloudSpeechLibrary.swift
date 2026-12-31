@@ -54,6 +54,7 @@ struct CloudSpeechSource: Sendable {
   let admitted: Bool
   let isPrivate: Bool
   let excluded: Bool
+  let fromWatch: Bool
 
   init(talk: Conversation, line: SpokenLine) {
     self.talk = talk.id
@@ -62,19 +63,21 @@ struct CloudSpeechSource: Sendable {
     admitted = talk.admitted
     isPrivate = talk.isPrivate == true
     excluded = talk.excludedFromSummary == true
+    fromWatch = talk.watchRecording != nil
   }
 
   func matches(_ talk: Conversation, _ current: SpokenLine) -> Bool {
-    self.talk == talk.id && session == talk.session && admitted == talk.admitted &&
+    self.talk == talk.id && session == talk.session && admitted == talk.admitted && fromWatch == (talk.watchRecording != nil) &&
       isPrivate == (talk.isPrivate == true) && excluded == (talk.excludedFromSummary == true) &&
       line.start == current.start && line.duration == current.duration && line.cluster == current.cluster &&
       line.hasAudio == current.hasAudio && line.manual == current.manual && line.failed == current.failed &&
+      line.heldLocally == current.heldLocally &&
       line.matched == current.matched && line.playbackBlocked == current.playbackBlocked &&
       line.speechReading == current.speechReading && TranscriptLineVersion(line: line).matches(current)
   }
 
   var permitsUpload: Bool {
-    admitted && !isPrivate && !excluded && line.canPlay
+    admitted && !fromWatch && !line.isQuietReply && !line.heldLocally && !isPrivate && !excluded && line.canPlay
   }
 }
 
@@ -83,6 +86,8 @@ struct CloudSpeechRework: Sendable {
   let lines: [CloudSpeechSource]
   let cloudVersion: UUID?
   let provider: CloudSpeechProvider?
+
+  var cloudLines: [CloudSpeechSource] { lines.filter(\.permitsUpload) }
 }
 
 extension Conversation {
@@ -145,7 +150,10 @@ extension Library {
           let i = talks.firstIndex(where: { $0.id == source.talk }),
           let j = talks[i].lines.firstIndex(where: { $0.id == source.line.id }),
           source.matches(talks[i], talks[i].lines[j]), source.line.hasAudio,
-          !PhonePolicy.expired(age: now.timeIntervalSince(source.line.start), days: days) else { return nil }
+          !source.admitted || !expiredEvidence(in: talks[i], at: now),
+          now <= source.line.audioDeadline(days: days),
+          source.line.heldLocally || !PhonePolicy.expired(age: now.timeIntervalSince(source.line.start), days: days)
+    else { return nil }
     return (i, j)
   }
 
@@ -168,7 +176,7 @@ extension Library {
     }
     guard !sources.isEmpty else { throw LocalError.changed }
     let config = try? CloudSpeechSettings.load(vault)
-    let provider = owner != nil && sources.allSatisfy(\.permitsUpload) ? config?.target?.provider : nil
+    let provider = owner != nil && sources.contains(where: \.permitsUpload) ? config?.target?.provider : nil
     return CloudSpeechRework(id: talk.id, lines: sources, cloudVersion: config?.version, provider: provider)
   }
 
@@ -185,10 +193,12 @@ extension Library {
       target = nil
     }
 
+    let selected = cloud ? plan.cloudLines : plan.lines
+    guard !selected.isEmpty else { throw LocalError.changed }
     var draft: [(CloudSpeechSource, SHA256.Digest, String)] = []
-    for source in plan.lines {
+    for source in selected {
       try Task.checkCancellation()
-      guard source.talk == plan.id, cloudSpeechLine(source) != nil,
+      guard source.talk == plan.id, let position = cloudSpeechLine(source),
             let audio = try vault.load(PCM.self, source.line.audioKey) else { throw LocalError.changed }
       let text: String
       if let target, let voice {
@@ -197,7 +207,8 @@ extension Library {
         }
         try confirmCloudSpeechSource(source, version: plan.cloudVersion, voice: voice, audio: audio)
       } else {
-        text = try cloudSpeechLocalText(audio)
+        let edges = talks[position.talk].quietEdges(at: position.line)
+        text = try cloudSpeechLocalText(audio, for: source.line, edges: edges)
       }
       let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
       guard !value.isEmpty else { throw CloudSpeechFailure.noSpeech }

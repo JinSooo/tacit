@@ -64,7 +64,7 @@ struct TranscriptEditor: View {
                 Button { save(.speaker(nil)) } label: {
                   VStack(alignment: .leading, spacing: 4) {
                     SwiftUI.Text(words("恢复原来的说话人", "Restore original speaker"))
-                    SwiftUI.Text(talk.speakerLabel(original)).font(.footnote).foregroundStyle(Paper.muted)
+                    SwiftUI.Text(talk.speakerLabel(original, for: line)).font(.footnote).foregroundStyle(Paper.muted)
                   }
                 }
               }

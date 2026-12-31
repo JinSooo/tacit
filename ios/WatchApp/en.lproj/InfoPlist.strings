@@ -1,0 +1,2 @@
+"NSMicrophoneUsageDescription" = "Tap to record. Recording can continue with your wrist down and resume after brief interruptions. Audio goes to your paired iPhone or chosen computer for local transcription. Ask everyone first.";
+"NSLocalNetworkUsageDescription" = "Connect to the computer you choose and send new recordings to it for local transcription.";

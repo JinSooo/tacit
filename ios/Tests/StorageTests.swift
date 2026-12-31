@@ -14,6 +14,7 @@ private extension Library {
 
 final class StorageTests: XCTestCase {
   private var folder: URL!
+  private var restoreTargetReleased: (() -> Bool)?
   private let now = Date()
   private let samples = PCM(Array(repeating: 0.125, count: PCM.rate))
 
@@ -22,8 +23,211 @@ final class StorageTests: XCTestCase {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
   }
 
-  override func tearDownWithError() throws {
+  override func tearDown() async throws {
+    if let released = restoreTargetReleased, try await !waitForAudioTestVault(released) {
+      XCTFail("The restore worker still owns its test vault")
+      return
+    }
     try FileManager.default.removeItem(at: folder)
+  }
+
+  func testRestoreScratchOutlivesSQLiteAndItsJournal() throws {
+    var scratch: StorageScratch? = try StorageScratch()
+    let directory = try XCTUnwrap(scratch?.url)
+    var staged = try scratch?.audioVault()
+    scratch = nil
+    try staged?.put(Data([0, 1]), "fictional")
+    XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appending(path: "clips.sqlite").path))
+    XCTAssertEqual(try staged?.require(Data.self, "fictional"), Data([0, 1]))
+    staged = nil
+    XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+  }
+
+  func testStartingPhoneInputDoesNotExcludeACompletedWatchMemoFromBackup() async throws {
+    let recent = talk(hours: 0.02)
+    let memo = Conversation(id: recent.id, session: WatchRecording(interrupted: false).session(for: recent.id),
+                            lines: recent.lines, admitted: true)
+    let (source, vault) = try fixture("active-phone", talks: [memo])
+    try RecordingJournal(vault: vault).begin(now)
+    let plan = try await source.storageCloudPlan()
+    XCTAssertEqual(plan.audio, recent.lines.map(\.id))
+  }
+
+  func testUnrequestedQuietReplyDoesNotHideFinishedAudioFromBackupOrEnterIt() async throws {
+    var spoken = talk()
+    let line = try XCTUnwrap(spoken.lines.first)
+    let reply = SpokenLine(id: SpokenLine.quietReplyID(), start: line.end, duration: 1,
+                           cluster: SpokenLine.quietReply, originalText: "")
+    spoken.lines.append(reply)
+    let (source, db) = try fixture("unrequested", talks: [spoken])
+    let archive = try await source.storageSnapshot(includePrivate: true, includeAudio: true)
+    let plan = try await source.storageCloudPlan()
+    XCTAssertEqual(plan.audio, [line.id])
+    XCTAssertEqual(archive.summary.audio, 1)
+    XCTAssertEqual(archive.records.first?.lines.map(\.id), [line.id])
+    XCTAssertNotNil(try db.load(PCM.self, reply.audioKey))
+    try await source.requestText(talk: spoken.id, selected: [reply.id])
+    let pending = try await source.storageCloudPlan()
+    XCTAssertTrue(pending.audio.isEmpty)
+  }
+
+  func testCleanupKeepsUnrequestedQuietAudioAndRechecksNewTranscriptionRequests() async throws {
+    for requested in [false, true] {
+      var spoken = talk()
+      let finished = spoken.lines[0]
+      let reply = SpokenLine(id: SpokenLine.quietReplyID(), start: finished.end, duration: 1,
+                             cluster: SpokenLine.quietReply, originalText: "")
+      spoken.lines.append(reply)
+      let (source, db) = try fixture("cleanup-quiet-\(requested)", talks: [spoken])
+      let preview = try await source.storageCleanupPreview(capturing: false, at: now)
+      XCTAssertEqual(preview.ids, [finished.id])
+      XCTAssertGreaterThan(preview.bytes, 0)
+      if requested { try await source.requestText(talk: spoken.id, selected: [reply.id]) }
+      let result = try await source.storageCleanup(preview, capturing: false, at: now)
+      XCTAssertEqual(result.bytes, requested ? 0 : preview.bytes)
+      let snapshot = try await Library(vault: db).snapshot()
+      let reloaded = try XCTUnwrap(snapshot.talks.first)
+      XCTAssertEqual(reloaded.transcript.map(\.text), [finished.text])
+      XCTAssertEqual(reloaded.lines.first?.hasAudio, requested)
+      XCTAssertEqual(try db.load(PCM.self, finished.audioKey) != nil, requested)
+      XCTAssertEqual(reloaded.lines.last?.id, reply.id)
+      XCTAssertEqual(reloaded.lines.last?.hasAudio, true)
+      XCTAssertEqual(try db.load(PCM.self, reply.audioKey)?.bytes, samples.bytes)
+    }
+  }
+
+  func testManualPhoneSpeechRestoresWhileUnrequestedQuietAudioRemainsLocal() async throws {
+    var original = talk(published: false)
+    original.lines[0].manual = true
+    let published = original.lines[0]
+    let reply = SpokenLine(id: SpokenLine.quietReplyID(), start: original.end, duration: 1,
+                           cluster: SpokenLine.quietReply, originalText: "")
+    original.lines.append(reply)
+    let (source, _) = try fixture("manual-quiet", talks: [original])
+    let payload = try await source.storageSnapshot(includePrivate: true, includeAudio: true)
+    let plan = try await source.storageCloudPlan()
+    XCTAssertEqual(plan.audio, [published.id])
+    XCTAssertEqual(payload.records.flatMap(\.lines).map(\.id), [published.id])
+    let (target, db) = try fixture("manual-quiet-restore", talks: [])
+    let key = StorageRecoveryKey()
+    let result = try await target.storageRestore(StorageArchive.open(StorageArchive.seal(payload, key: key), key: key))
+    XCTAssertEqual(result.audio, 1)
+    XCTAssertEqual(try db.load(PCM.self, published.audioKey)?.bytes, samples.bytes)
+    XCTAssertNil(try db.load(PCM.self, reply.audioKey))
+  }
+
+  func testRestoredQuietSpeakerSearchDoesNotReuseSomeoneElsesLabel() async throws {
+    for mineFirst in [true, false] {
+      let key = StorageRecoveryKey()
+      let when = now.addingTimeInterval(-1800)
+      let lines = [mineFirst, !mineFirst].enumerated().map { index, own -> SpokenLine in
+        var line = SpokenLine(id: SpokenLine.quietReplyID(), start: when.addingTimeInterval(Double(index)), duration: 1,
+                              cluster: SpokenLine.quietReply, manual: true, originalText: "早上好。")
+        if own { line.speakerCorrection = .me }
+        return line
+      }
+      let original = Conversation(id: UUID(), session: UUID(), lines: lines, admitted: true)
+      let (source, _) = try fixture("original-\(mineFirst)", talks: [original])
+      let (target, _) = try fixture("restored-\(mineFirst)", talks: [])
+      let payload = try await source.storageSnapshot(includePrivate: true, includeAudio: true)
+      _ = try await target.storageRestore(StorageArchive.open(StorageArchive.seal(payload, key: key), key: key))
+      let book = try await target.snapshot()
+      let copy = try XCTUnwrap(book.talks.first)
+      XCTAssertEqual(copy.matchingLines(in: copy.transcript, query: TranscriptSpeaker.me.label).map(\.id),
+                     [lines[mineFirst ? 0 : 1].id])
+      let unknown = words("说话人未确认", "Unidentified speaker")
+      XCTAssertEqual(copy.matchingLines(in: copy.transcript, query: unknown).map(\.id), [lines[mineFirst ? 1 : 0].id])
+    }
+  }
+
+  func testRestoringOldWatchPunctuationDoesNotPublishOrEraseUnselectedSamples() async throws {
+    let id = UUID(), key = StorageRecoveryKey()
+    let line = StorageLine(id: UUID(), start: now.addingTimeInterval(-60), duration: 1, text: "…。", mine: false,
+                           number: nil, pcm: samples.bytes)
+    let record = StorageRecord(id: id, session: WatchRecording(interrupted: false).session(for: id),
+                               isPrivate: false, excluded: false, pinned: false, lines: [line])
+    let stamp = StorageStamp(source: UUID(), generation: 0, created: now, removed: [])
+    let sealed = try StorageArchive.seal(StoragePayload(stamp: stamp, records: [record]), key: key)
+    let (library, vault) = try fixture("restore-old-punctuation", talks: [])
+    let restored = try await library.storageRestore(StorageArchive.open(sealed, key: key))
+    XCTAssertEqual(restored.audio, 1)
+    let status = try await library.snapshot()
+    let visible = try XCTUnwrap(status.talks.first)
+    XCTAssertTrue(visible.hasUnpublishedAudio)
+    XCTAssertTrue(status.canRequestTranscription(visible))
+    XCTAssertEqual(visible.continuousPlaybackIDs, [line.id])
+    let audio = try await library.audio(line.id)
+    XCTAssertEqual(audio.bytes, samples.bytes)
+    let preview = try await library.storageCleanupPreview(capturing: false)
+    XCTAssertTrue(preview.ids.isEmpty)
+    let before = try await library.storageCloudPlan()
+    XCTAssertTrue(before.text.records.isEmpty)
+    XCTAssertTrue(before.audio.isEmpty)
+    try await library.erase(.since(line.start.addingTimeInterval(0.75)), through: now)
+    let reopened = try Library(vault: vault)
+    let book = try await reopened.snapshot()
+    let kept = try XCTUnwrap(book.talks.first?.lines.first)
+    XCTAssertEqual(kept.duration, 0.75)
+    XCTAssertFalse(kept.permitsRecognition(admitted: true))
+    XCTAssertTrue(book.talks.flatMap(\.transcript).isEmpty)
+    XCTAssertEqual(try vault.require(PCM.self, kept.audioKey).bytes, samples.bytes.prefix(24_000))
+    XCTAssertNil(try vault.load(PCM.self, "audio/\(line.id)"))
+
+    // Restore independently to exercise the retry before a cut. No
+    // prior approval or queued cloud job should be needed for playback.
+    let (other, db) = try fixture("restore-old-retry", talks: [])
+    _ = try await other.storageRestore(StorageArchive.open(sealed, key: key))
+    let speech = SyntheticSpeech("好。")
+    let service = try Library(vault: db) { speech }
+    try await service.requestText(talk: id, selected: [line.id])
+    let queued = try await service.snapshot()
+    XCTAssertEqual(queued.talks.first?.awaitingText, true)
+    for _ in 0..<5 {
+      if try await !service.step(activeRun: nil) { break }
+    }
+    let result = try await service.snapshot()
+    XCTAssertEqual(speech.heard, [PCM.rate])
+    XCTAssertEqual(result.talks.flatMap(\.transcript).map(\.text), [speech.value])
+    XCTAssertEqual(result.talks.first?.hasUnpublishedAudio, false)
+  }
+
+  func testWatchPauseKeepsFinishedSpeechInBackupWithoutPublishingUnconfirmedAudio() async throws {
+    var spoken = talk()
+    let pause = SpokenLine(id: UUID(), start: spoken.end, duration: 2, cluster: WatchRecording.preserved)
+    let reply = SpokenLine(id: UUID(), start: pause.end, duration: 1, cluster: "voice", originalText: "At the west gate.")
+    spoken = Conversation(id: spoken.id, session: WatchRecording(interrupted: false).session(for: spoken.id),
+                          lines: spoken.lines + [pause, reply], admitted: true)
+    let (source, vault) = try fixture("pause", talks: [spoken])
+    try vault.put(PCM(Array(repeating: 0.025, count: 2 * PCM.rate)), pause.audioKey)
+    let expected = [spoken.lines[0].id, reply.id]
+    let archive = try await source.storageSnapshot(includePrivate: true, includeAudio: true)
+    let plan = try await source.storageCloudPlan()
+    XCTAssertEqual(plan.audio, expected)
+    XCTAssertEqual(archive.summary.audio, 2)
+    XCTAssertEqual(archive.records.first?.lines.map(\.id), expected)
+    let key = StorageRecoveryKey()
+    let (restored, db) = try fixture("after-pause", talks: [])
+    let loaded = try await restored.storageRestore(StorageArchive.open(StorageArchive.seal(archive, key: key), key: key))
+    XCTAssertEqual(loaded.audio, 2)
+    for id in expected { XCTAssertEqual(try db.require(PCM.self, "audio/\(id)").bytes, samples.bytes) }
+    XCTAssertNil(try db.load(PCM.self, pause.audioKey))
+    XCTAssertNotNil(try vault.load(PCM.self, pause.audioKey))
+
+    for state in ["pending", "failed", "manual", "waiting", "phone", "redacted", "unconfirmed"] {
+      var blocked = spoken
+      switch state {
+      case "pending": blocked.lines[1] = SpokenLine(id: UUID(), start: pause.start, duration: 1, cluster: WatchRecording.pending)
+      case "failed": blocked.lines[1].failed = true
+      case "manual": blocked.lines[1].manual = true
+      case "waiting": blocked.lines[0].text = nil
+      case "phone": blocked = Conversation(id: UUID(), session: UUID(), lines: spoken.lines, admitted: true)
+      case "redacted": blocked.lines[0].text = "[已脱敏:凭据]"
+      default: blocked.admitted = false
+      }
+      let (library, _) = try fixture("paused-" + state, talks: [blocked])
+      let check = try await library.storageCloudPlan()
+      XCTAssertTrue(check.audio.isEmpty, state)
+    }
   }
 
   private func fixture(_ name: String, talks: [Conversation]) throws -> (Library, Vault) {
@@ -45,12 +249,130 @@ final class StorageTests: XCTestCase {
     return talk
   }
 
+  func testRecordingHoldIsLocalToUnpublishedClipsCanBeUndoneAndCannotBeReplayed() async throws {
+    var scene = talk(nil, hours: 155, published: false, failed: true)
+    var saved = talk("The ferry leaves at nine.", hours: 154).lines[0]
+    saved.manual = true
+    var blocked = talk(nil, hours: 154, published: false).lines[0]
+    blocked.playbackBlocked = true
+    scene.lines += [saved, blocked]
+    let other = talk(nil, hours: 155, published: false, failed: true)
+    let (service, db) = try fixture("single-recording", talks: [scene, other])
+    let offer = try XCTUnwrap(scene.recordingHold(at: now, days: 7))
+    XCTAssertEqual(offer.clips, [scene.lines[0].id])
+    XCTAssertEqual(offer.until, scene.start.addingTimeInterval(14 * 86_400))
+    XCTAssertFalse(offer.applied)
+    XCTAssertNil(scene.recordingHold(at: now, days: 0))
+    XCTAssertNil(scene.recordingHold(at: now, days: 1))
+    XCTAssertNil(scene.recordingHold(at: now, days: 30))
+    try await service.changeRecordingHold(offer, at: now)
+    do { try await service.changeRecordingHold(offer, at: now); XCTFail("Double extension") } catch LocalError.changed {}
+    let stored = try db.require(Conversation.self, scene.key)
+    XCTAssertEqual(stored.lines.map(\.audioHold?.until), [offer.until, nil, nil])
+    XCTAssertTrue(try db.require(Conversation.self, other.key).lines.allSatisfy { $0.audioHold == nil })
+    let undo = try XCTUnwrap(stored.recordingHold(at: now, days: 7))
+    XCTAssertTrue(undo.applied)
+    let held = try await service.snapshot()
+    XCTAssertEqual(held.recordingReminders(at: now).due.map(\.conversation), [other.id])
+    let impact = try await service.retentionImpact(1, at: now)
+    XCTAssertEqual(impact.count, 3)
+    XCTAssertEqual(impact.withoutText, 2)
+    try await service.changeRecordingHold(undo, at: now)
+    XCTAssertNil(try db.require(Conversation.self, scene.key).lines[0].audioHold)
+    try await service.maintain(at: offer.originalEnd.addingTimeInterval(3700))
+    let after = try await service.snapshot()
+    XCTAssertEqual(after.talks.flatMap(\.lines).map(\.id), [saved.id])
+    XCTAssertTrue(try db.keys("audio/").isEmpty)
+    do { try await service.changeRecordingHold(offer, at: now); XCTFail("Resurrected audio") } catch LocalError.changed {}
+  }
+
+  func testLongerRetentionNeverReopensAnExpiredVoiceOrUndoWindow() async throws {
+    for sweepFirst in [false, true] {
+      var memo = talk("Fictional private preview", hours: 192, published: false)
+      memo.lines[0].matched = true
+      let (service, db) = try fixture("longer-after-hold-\(sweepFirst)", talks: [memo])
+      let before = memo.start.addingTimeInterval(6.5 * 86_400)
+      let offer = try XCTUnwrap(memo.recordingHold(at: before, days: 7))
+      try await service.changeRecordingHold(offer, at: before)
+      if sweepFirst { try await service.maintain(at: now) }
+      try await service.maintain(at: now, retention: 10)
+      let stored = try db.require(Conversation.self, memo.key)
+      XCTAssertTrue(stored.lines[0].heldLocally)
+      XCTAssertNil(stored.lines[0].text)
+      XCTAssertFalse(stored.lines[0].permitsRecognition(admitted: true))
+      let undo = try XCTUnwrap(stored.recordingHold(at: now, days: 10))
+      XCTAssertEqual(undo.originalEnd, offer.originalEnd)
+      do { try await service.changeRecordingHold(undo, at: now); XCTFail("Reinstated expired consent") }
+      catch LocalError.changed {}
+      try await service.maintain(at: now, retention: 0)
+      let forever = try await service.snapshot()
+      XCTAssertNil(forever.recordingExpiry(at: now))
+      XCTAssertTrue(try db.require(Conversation.self, memo.key).lines[0].heldLocally)
+      let audio = try await service.audio(memo.lines[0].id, at: offer.until.addingTimeInterval(60))
+      XCTAssertEqual(audio.bytes, samples.bytes)
+    }
+  }
+
+  func testHeldAudioSurvivesReopenWithoutAuthorizingOrPublishingOldSpeech() async throws {
+    let key = SymmetricKey(size: .bits256)
+    let location = folder.appending(path: "local-only.sqlite")
+    let database = try Vault(file: location, key: key)
+    let start = now.addingTimeInterval(-8 * 86_400)
+    let line = SpokenLine(id: UUID(), start: start, duration: 1, cluster: "v1", me: true, matched: true,
+                          originalText: "Unpublished fictional preview")
+    let scene = Conversation(id: UUID(), session: UUID(), lines: [line])
+    try database.put(scene, scene.key)
+    try database.put(samples, line.audioKey)
+    let before = start.addingTimeInterval(6.5 * 86_400)
+    let offer = try XCTUnwrap(scene.recordingHold(at: before, days: 7))
+    try await Library(vault: database).changeRecordingHold(offer, at: before)
+    let speech = SyntheticSpeech("The blue ferry is docking.")
+    let reopened = try Library(vault: Vault(file: location, key: key)) { speech }
+    try await reopened.maintain(at: now, opening: true)
+    let book = try await reopened.snapshot()
+    let retained = try XCTUnwrap(book.talks.first)
+    let held = try XCTUnwrap(retained.lines.first)
+    XCTAssertTrue(held.heldLocally)
+    XCTAssertFalse(held.matched)
+    XCTAssertFalse(held.permitsRecognition(admitted: true))
+    XCTAssertNil(held.text)
+    XCTAssertNil(retained.preview)
+    XCTAssertNil(book.candidate)
+    let playback = try await reopened.audio(line.id, at: now)
+    XCTAssertEqual(playback.bytes, samples.bytes)
+    let automatic = try await reopened.step(activeRun: nil)
+    XCTAssertFalse(automatic)
+    XCTAssertTrue(speech.heard.isEmpty)
+    let undo = try XCTUnwrap(retained.recordingHold(at: now, days: 7))
+    do { try await reopened.changeRecordingHold(undo, at: now); XCTFail("Undo would discard audio") } catch LocalError.changed {}
+    try await reopened.requestText(talk: scene.id, selected: [line.id])
+    let manual = try await reopened.step(activeRun: nil)
+    XCTAssertTrue(manual)
+    XCTAssertEqual(speech.heard, [PCM.rate])
+    let copied = try await reopened.storageCloudPlan()
+    XCTAssertTrue(copied.audio.isEmpty)
+    let published = try await reopened.snapshot()
+    XCTAssertEqual(published.talks.first?.transcript.first?.text, speech.value)
+    XCTAssertNil(published.recordingExpiry(at: now))
+    let atEnd = try await reopened.audio(line.id, at: offer.until)
+    XCTAssertEqual(atEnd.bytes, samples.bytes)
+    let after = offer.until.addingTimeInterval(0.1)
+    do { _ = try await reopened.audio(line.id, at: after); XCTFail("Stale playback") } catch LocalError.missing {}
+    try await reopened.maintain(at: after)
+    let ended = try await reopened.snapshot()
+    XCTAssertTrue(try database.keys("audio/").isEmpty)
+    XCTAssertEqual(ended.talks.first?.transcript.first?.text, speech.value)
+    XCTAssertNil(ended.talks.first?.lines.first?.audioHold)
+  }
+
   @MainActor func testCannotStartAnAudioRestoreDuringRecordingPermissionAndCanRetryAfterStop() async throws {
     let suite = "LocalRestore-\(UUID())"
     let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     let (source, _) = try fixture("restore-guard-source", talks: [talk()])
     let (target, vault) = try fixture("restore-guard-target", talks: [])
+    // Stop schedules a final worker pass. Teardown must wait for that pass.
+    restoreTargetReleased = { [weak vault] in vault == nil }
     let prepared = try await StoragePreparedRestore(source.storageSnapshot(includePrivate: true, includeAudio: true))
     let mic = try Microphone(vault: vault, preferences: preferences) {
       try? await Task.sleep(for: .seconds(10))
@@ -90,8 +412,77 @@ final class StorageTests: XCTestCase {
     phone.setRecording(false)
   }
 
+  @MainActor func testAudioRestoreCannotOvertakeAnUnsavedTailAfterStop() async throws {
+    let (source, _) = try fixture("restore-tail-source", talks: [talk()])
+    let prepared = try await StoragePreparedRestore(source.storageSnapshot(includePrivate: true, includeAudio: true))
+    let f = try PhoneAudioFixture(self)
+    f.mic.foreground()
+    try f.audio.feed(0..<2)
+    try f.simulateFullDisk(true)
+    f.phone.setRecording(false)
+    XCTAssertEqual(f.phone.status, .saving)
+    XCTAssertTrue(f.phone.recordingBlocksAudioRestore)
+    await f.mic.waitForSave()
+    XCTAssertFalse(f.phone.canStopRecording)
+    XCTAssertEqual(f.phone.status, .storage)
+    do {
+      _ = try await f.phone.restoreLocal(prepared)
+      XCTFail("A failed final write still owns the local recording queue")
+    } catch StorageError.recording {}
+    XCTAssertTrue(try f.vault.keys("audio/").isEmpty)
+    try f.simulateFullDisk(false)
+    f.phone.resume()
+    XCTAssertTrue(f.phone.recordingBlocksAudioRestore)
+    await f.mic.waitForSave()
+    let applied = try await f.phone.restoreLocal(prepared)
+    XCTAssertEqual(applied.audio, 1)
+    XCTAssertEqual(try f.takes().map(\.audio.count), [PCM.rate / 2])
+    XCTAssertFalse(f.audio.running)
+  }
+
+  @MainActor func testCancelledPlaybackCannotUnlockRestoreWhileStoppedAudioIsStillSaving() async throws {
+    let (source, _) = try fixture("restore-in-flight", talks: [talk()])
+    let prepared = try await StoragePreparedRestore(source.storageSnapshot(includePrivate: true, includeAudio: true))
+    let f = try PhoneAudioFixture(self)
+    await f.phone.loadLocalRecords()
+    XCTAssertTrue(f.phone.ready)
+    f.mic.foreground()
+    try await f.until { f.audio.running }
+    try f.audio.feed(0..<2)
+    try f.simulateFullDisk(true)
+    f.phone.setRecording(false)
+    await f.mic.waitForSave()
+    XCTAssertEqual(f.phone.status, .storage)
+    try f.simulateFullDisk(false)
+    let release = await f.holdVault(for: self)
+    f.mic.replacePlayback()
+    let request = Task { try await f.mic.play(PCM(Array(repeating: 0.07, count: 320)), id: UUID()) }
+    try await f.until { f.phone.status == .saving }
+    f.phone.stopPlayback()
+    XCTAssertTrue(f.phone.recordingBlocksAudioRestore)
+    XCTAssertEqual(f.phone.status, .saving)
+    XCTAssertFalse(f.phone.canAcceptWatch)
+    // Do not let an unexpectedly unguarded restore hang the test fixture.
+    if f.phone.recordingBlocksAudioRestore {
+      do {
+        _ = try await f.phone.restoreLocal(prepared)
+        XCTFail("Restore must not run between cancellation and the final journal commit")
+      } catch StorageError.recording {}
+    }
+    release.signal()
+    try await request.value
+    await f.mic.waitForSave()
+    XCTAssertFalse(f.phone.recordingBlocksAudioRestore)
+    XCTAssertEqual(f.phone.status, .off)
+    XCTAssertTrue(f.phone.canAcceptWatch)
+    XCTAssertTrue(f.audio.outputs.isEmpty)
+    XCTAssertEqual(try f.takes().map(\.audio.count), [PCM.rate / 2])
+    let applied = try await f.phone.restoreLocal(prepared)
+    XCTAssertEqual(applied.audio, 1)
+  }
+
   func testLocalFolderKeepsItsIndexPrivateAndRejectsChangesBeforePublication() async throws {
-    for change in ["erase", "privacy", "replace", "lost"] {
+    for change in ["erase", "privacy", "retention", "replace", "lost"] {
       let meeting = talk()
       let (source, _) = try fixture("pending-\(change)", talks: [meeting])
       let pending = try await StorageFolder.prepare(in: folder, key: StorageRecoveryKey(), library: source)
@@ -104,6 +495,9 @@ final class StorageTests: XCTestCase {
         try await source.erase(.conversation(meeting.id))
       case "privacy":
         try await source.markPrivateAfterCopy()
+      case "retention":
+        try await source.maintain(at: now, retention: 8)
+        try await source.maintain(at: now, retention: 7)
       case "replace":
         var bytes = try Data(contentsOf: block)
         bytes[bytes.count - 1] ^= 1
@@ -748,6 +1142,64 @@ final class StorageTests: XCTestCase {
     XCTAssertTrue(remaining.isEmpty)
   }
 
+  func testPreparedBackupCannotUploadALocallyHeldClipAfterItsOrdinaryDeadline() async throws {
+    // The user kept this memo, then transcribed it while it was still eligible
+    // for the normal backup. Its original deadline passes before upload.
+    var scene = talk(hours: 169, published: false)
+    scene.lines[0].manual = true
+    scene.lines[0].audioHold = AudioHold(until: scene.start.addingTimeInterval(14 * 86_400))
+    let (library, db) = try fixture("stale-export", talks: [scene])
+    let plan = try await library.storageCloudPlan(at: now.addingTimeInterval(-7200))
+    XCTAssertEqual(plan.audio, [scene.lines[0].id])
+    try await library.maintain(at: now)
+    let remote = StorageTestRemote()
+    let store = StorageCloudRepository(remote: remote, secret: StorageRecoveryKey())
+    do { _ = try await store.save(plan, from: library); XCTFail("Published stale backup") }
+    catch StorageError.changed {}
+    let written = await remote.blockWrites
+    XCTAssertEqual(written, 0, "An unpublished block still sends bytes to the remote")
+    XCTAssertEqual(try db.require(PCM.self, scene.lines[0].audioKey).bytes, samples.bytes)
+    let current = try await library.storageCloudPlan()
+    XCTAssertEqual(current.text.summary.lines, 1)
+    XCTAssertTrue(current.audio.isEmpty)
+    let saved = try await store.save(current, from: library)
+    XCTAssertEqual(saved.point.audio, 0)
+  }
+
+  func testShorterRetentionWhileCheckingTheRemoteStopsTheAudioWrite() async throws {
+    try await checkBackupDuringRetentionChange(restoreDays: false)
+  }
+
+  func testRestoringDaysDuringBackupCannotUploadAudioThatBecameLocalOnly() async throws {
+    try await checkBackupDuringRetentionChange(restoreDays: true)
+  }
+
+  private func checkBackupDuringRetentionChange(restoreDays: Bool) async throws {
+    var scene = talk(hours: 155, published: false)
+    scene.lines[0].manual = true
+    scene.lines[0].audioHold = AudioHold(until: scene.start.addingTimeInterval(14 * 86_400))
+    let (library, db) = try fixture("retention-during-backup", talks: [scene])
+    let plan = try await library.storageCloudPlan()
+    XCTAssertEqual(plan.audio, [scene.lines[0].id])
+    let remote = StorageTestRemote()
+    await remote.beforeSecondBlock {
+      try await library.maintain(at: Date(), retention: 1)
+      if restoreDays { try await library.maintain(at: Date(), retention: 7) }
+    }
+    let store = StorageCloudRepository(remote: remote, secret: StorageRecoveryKey())
+    do { _ = try await store.save(plan, from: library); XCTFail("Wrote local-only audio") }
+    catch StorageError.changed {}
+    let writes = await remote.blockWrites
+    XCTAssertEqual(writes, 1, "Only the already written text may remain")
+    XCTAssertTrue(try db.require(Conversation.self, scene.key).lines[0].heldLocally)
+    XCTAssertEqual(try db.require(PCM.self, scene.lines[0].audioKey).bytes, samples.bytes)
+    let current = try await library.storageCloudPlan()
+    XCTAssertTrue(current.audio.isEmpty)
+    let saved = try await store.save(current, from: library)
+    XCTAssertEqual(saved.point.lines, 1)
+    XCTAssertEqual(saved.point.audio, 0)
+  }
+
   func testCloudReusesBlocksAndCleansUpOnlyAfterRetainedBackupIsVerified() async throws {
     let (library, _) = try fixture("remote-clean", talks: [talk()])
     let remote = StorageTestRemote()
@@ -830,6 +1282,188 @@ final class StorageTests: XCTestCase {
     } catch StorageError.changed {}
   }
 
+  func testUpgradeKeepsPublishedPhoneHistoryAndCloudPointsAfterExpiryOrPurge() async throws {
+    for (name, other, fail, purge) in [
+      ("only", false, false, false), ("mixed", true, false, false),
+      ("interrupted", true, true, false), ("computer", false, true, true),
+      ("edited", false, false, false)
+    ] {
+      var old = talk("。", published: false)
+      old.lines[0].manual = true
+      old.activityDescription = "蓝色展架的装箱清单"
+      old.pinned = true
+      let line = old.lines[0]
+      // Build 10 saved any successful nonempty result. Seed its two cloud
+      // points independently of how the upgrading reader classifies the row.
+      // Identical original and edit serialize to just the original text.
+      var seed = old
+      seed.lines[0].textCorrection = line.text
+      let (writer, db) = try fixture(name, talks: [seed] + (other ? [talk(hours: 0.5)] : []))
+      let remote = StorageTestRemote()
+      let store = StorageCloudRepository(remote: remote, secret: StorageRecoveryKey())
+      for offset in [-2.0, -1.0] {
+        let plan = try await writer.storageCloudPlan(at: now.addingTimeInterval(offset))
+        let saved = try XCTUnwrap(plan.text.records.first { $0.id == old.id }?.lines.first)
+        XCTAssertEqual(saved.text, "。")
+        XCTAssertNil(saved.original)
+        _ = try await store.save(plan, from: writer)
+      }
+      let points = try await store.points()
+      XCTAssertEqual(points.count, 2)
+      let ledger = try db.require(StorageLedger.self, StorageLedger.key)
+      XCTAssertTrue(ledger.observed.contains(line.id))
+      if name == "edited" { old.lines[0].textCorrection = "展架装进第三只箱子。" }
+      try db.put(old, old.key)
+      let reader = try Library(vault: db)
+      let initial = try await reader.snapshot()
+      XCTAssertEqual(initial.talks.first { $0.id == old.id }?.transcript.map(\.id), [line.id], name)
+      let time = purge ? now : now.addingTimeInterval(7 * 86_400 - 3600)
+      try await reader.maintain(at: time, opening: true)
+      if purge {
+        let binding = PhoneBinding(device: "android-test", hub: "fixture", name: "Fixture", hubKey: "",
+                                   identity: Data(), origins: [], role: "view")
+        try db.put(binding, PhoneBinding.key)
+        let cleanup = try PhoneCleanup(["delete_conversations": .array([.string(line.syncReference)])])
+        try await reader.apply(cleanup, binding: binding)
+        try await reader.apply(cleanup, binding: binding)
+      }
+      let reopened = try Library(vault: db)
+      try await reopened.maintain(at: time)
+      XCTAssertNil(try db.load(PCM.self, line.audioKey))
+      let saved = try db.require(Conversation.self, old.key)
+      XCTAssertEqual(saved.transcript.map(\.id), [line.id])
+      XCTAssertEqual(saved.transcript.first?.textCorrection, old.lines[0].textCorrection)
+      XCTAssertEqual(saved.pinned, true)
+      // The scheduled backup revokes a changed generation even before
+      // checking if there is enough text to publish a replacement.
+      let current = try await reopened.storageGeneration()
+      XCTAssertEqual(current.generation, ledger.generation, name)
+      try await store.revoke(source: current.source, generation: current.generation)
+      let next = try await reopened.storageCloudPlan(at: time)
+      XCTAssertFalse(next.audio.contains(line.id))
+      XCTAssertEqual(next.text.records.first { $0.id == old.id }?.activityDescription, old.activityDescription, name)
+      if fail { await remote.failPointWrites() }
+      do {
+        _ = try await store.save(next, from: reopened)
+        XCTAssertFalse(fail)
+      } catch StorageError.unavailable { XCTAssertTrue(fail) }
+      let visible = try await store.points()
+      XCTAssertEqual(visible.count, fail ? 2 : 3, name)
+      XCTAssertEqual(Array(visible.suffix(2)), points, name)
+      for point in points {
+        let (target, restoredDB) = try fixture(UUID().uuidString, talks: [])
+        let payload = try await store.load(point) { source, generation in
+          try await target.storageCheckRecovery(source: source, generation: generation)
+        }
+        _ = try await target.storageRestore(payload)
+        let book = try await target.snapshot()
+        let restored = try XCTUnwrap(book.talks.first { $0.id == old.id })
+        XCTAssertEqual(restored.transcript.map(\.recordID), [line.recordID])
+        XCTAssertEqual(restored.activityDescription, old.activityDescription)
+        XCTAssertEqual(restored.pinned, true)
+        XCTAssertNil(restored.lines.first?.textCorrection)
+        let again = try await Library(vault: restoredDB).storageCloudPlan()
+        XCTAssertEqual(again.text.records.first { $0.id == old.id }?.lines.map(\.id), [line.id])
+      }
+      if let edited = saved.transcript.first, edited.textCorrection != nil {
+        try await reopened.editTranscript(talk: old.id, version: TranscriptLineVersion(line: edited), change: .text(nil))
+        let undone = try await Library(vault: db).snapshot()
+        XCTAssertEqual(undone.talks.first { $0.id == old.id }?.transcript.first?.text, "。")
+      }
+      // Explicit text deletion still revokes this source's old points.
+      try await reopened.erase(.conversation(old.id))
+      let erased = try await reopened.storageGeneration()
+      XCTAssertEqual(erased.generation, ledger.generation + 1)
+      try await store.revoke(source: erased.source, generation: erased.generation)
+      let revoked = try await store.points()
+      XCTAssertTrue(revoked.isEmpty)
+    }
+  }
+
+  func testExpiringRestoredUnpublishedWatchAudioDoesNotRevokeUnrelatedHistory() async throws {
+    let other = talk(hours: 0.5)
+    let (source, db) = try fixture("watch-expiry", talks: [other])
+    let store = StorageCloudRepository(remote: StorageTestRemote(), secret: StorageRecoveryKey())
+    let before = try await source.storageCloudPlan(at: now)
+    let point = try await store.save(before, from: source).point
+    let id = UUID()
+    let line = StorageLine(id: UUID(), start: now.addingTimeInterval(-7200), duration: 1, text: "…。",
+                           mine: false, number: nil, pcm: samples.bytes)
+    let record = StorageRecord(id: id, session: WatchRecording(interrupted: false).session(for: id),
+                               isPrivate: false, excluded: false, pinned: false, lines: [line])
+    let stamp = StorageStamp(source: UUID(), generation: 0, created: now, removed: [])
+    _ = try await source.storageRestore(StoragePayload(stamp: stamp, records: [record]))
+    let old = try db.require(StorageLedger.self, StorageLedger.key)
+    XCTAssertTrue(old.observed.contains(line.id))
+    let reopened = try Library(vault: db)
+    let expiry = now.addingTimeInterval(7 * 86_400 - 3600)
+    // A failed cleanup must leave both the restored clip and its ledger
+    // entry in place for the next attempt.
+    var handle: OpaquePointer?
+    XCTAssertEqual(sqlite3_open(folder.appending(path: "watch-expiry.sqlite").path, &handle), SQLITE_OK)
+    defer { sqlite3_close(handle) }
+    let trigger = """
+      CREATE TRIGGER fail_cleanup BEFORE DELETE ON vault WHEN OLD.id LIKE 'audio/%'
+      BEGIN SELECT RAISE(ABORT, 'synthetic cleanup failure'); END;
+      """
+    XCTAssertEqual(sqlite3_exec(handle, trigger, nil, nil, nil), SQLITE_OK)
+    do { try await reopened.maintain(at: expiry, opening: true); XCTFail("Expected rollback") }
+    catch LocalError.storage {}
+    XCTAssertEqual(try db.require(StorageLedger.self, StorageLedger.key).observed, old.observed)
+    XCTAssertEqual(try db.require(PCM.self, "audio/\(line.id)").bytes, samples.bytes)
+    let retained = try await reopened.snapshot()
+    XCTAssertEqual(retained.talks.first { $0.id == id }?.lines.first?.hasAudio, true)
+    XCTAssertEqual(sqlite3_exec(handle, "DROP TRIGGER fail_cleanup", nil, nil, nil), SQLITE_OK)
+    try await reopened.maintain(at: expiry, opening: true)
+    XCTAssertNil(try db.load(PCM.self, "audio/\(line.id)"))
+    let current = try await reopened.storageGeneration()
+    try await store.revoke(source: current.source, generation: current.generation)
+    let points = try await store.points()
+    XCTAssertEqual(points, [point])
+    let after = try db.require(StorageLedger.self, StorageLedger.key)
+    XCTAssertFalse(after.observed.contains(line.id))
+    XCTAssertFalse(after.removed.contains(line.id))
+  }
+
+  func testOldPhonePublicationCannotPromoteOtherUnrecognizedAudio() async throws {
+    var preview = talk("。", published: false)
+    preview.lines[0].matched = true
+    let imported = SpokenLine(id: UUID(), start: now, duration: 1, cluster: "", hasAudio: false,
+                              originalText: "。", importedID: ULID.make(now))
+    let foreign = Conversation(id: UUID(), session: UUID(), lines: [imported], admitted: true)
+    let id = UUID()
+    var watch = Conversation(id: id, session: WatchRecording(interrupted: false).session(for: id))
+    watch.lines = [SpokenLine(id: UUID(), start: now, duration: 1, cluster: WatchRecording.preserved,
+                             previouslyPublished: true, originalText: "。")]
+    var pending = talk(nil, published: false)
+    pending.lines[0].manual = true
+    let (_, db) = try fixture("unpublished", talks: [preview, foreign, watch, pending])
+    let service = try Library(vault: db) { SyntheticSpeech("。") }
+    for _ in 0..<6 {
+      if try await !service.step(activeRun: nil) { break }
+    }
+    let book = try await Library(vault: db).snapshot()
+    XCTAssertTrue(book.talks.flatMap(\.transcript).isEmpty)
+    XCTAssertEqual(book.talks.first { $0.id == pending.id }?.lines.first?.failed, true)
+  }
+
+  func testLocalSpaceCleanupRetiresVoiceEvidenceInTheSameWriteAsTheAudio() async throws {
+    var source = talk()
+    let audio = PCM(bytes: Data(repeating: 12, count: 20 * PCM.rate * 2))
+    let line = SpokenLine(id: UUID(), start: source.start, duration: audio.seconds, cluster: "owner",
+                          me: true, matched: true, originalText: "这句话已经保存。")
+    source.lines = [line]
+    let (library, db) = try fixture("local-cleanup", talks: [source])
+    try db.put(audio, line.audioKey)
+    let preview = try await library.storageCleanupPreview(capturing: false, at: now)
+    XCTAssertEqual(preview.ids, [line.id])
+    _ = try await library.storageCleanup(preview, capturing: false, at: now)
+    let saved = try db.require(Conversation.self, source.key)
+    XCTAssertFalse(saved.admitted)
+    XCTAssertEqual(saved.transcript.map(\.id), [line.id])
+    XCTAssertNil(try db.load(PCM.self, line.audioKey))
+  }
+
   func testCloudRevokesPriorGenerationBeforeAFailedReplacement() async throws {
     let erased = talk()
     let retained = talk("A fictional slide is retained.")
@@ -856,6 +1490,7 @@ final class StorageTests: XCTestCase {
 
 private actor StorageTestRemote: StorageRemote {
   private var objects: [String: StorageRemoteObject] = [:]
+  private var onSecondBlock: (@Sendable () async throws -> Void)?
   private var counter = 0
   private var failPoints = false
   private(set) var blockWrites = 0
@@ -863,7 +1498,13 @@ private actor StorageTestRemote: StorageRemote {
   var names: [String] { objects.keys.sorted() }
   func failPointWrites() { failPoints = true }
 
-  func get(_ name: String, limit: Int) throws -> StorageRemoteObject? {
+  func beforeSecondBlock(_ operation: @escaping @Sendable () async throws -> Void) { onSecondBlock = operation }
+
+  func get(_ name: String, limit: Int) async throws -> StorageRemoteObject? {
+    if blockWrites == 1, name.contains("-block-"), objects[name] == nil, let operation = onSecondBlock {
+      onSecondBlock = nil
+      try await operation()
+    }
     guard let object = objects[name] else { return nil }
     guard object.data.count <= limit else { throw StorageError.tooLarge }
     return object
@@ -873,7 +1514,8 @@ private actor StorageTestRemote: StorageRemote {
     objects[name].map { StorageRemoteObject(data: Data(), tag: $0.tag, size: $0.size, version: $0.version) }
   }
 
-  func put(_ name: String, _ data: Data, match: String?, create: Bool) throws {
+  func put(_ name: String, _ data: Data, match: String?, create: Bool, beforeWrite: @Sendable () throws -> Void) throws {
+    try beforeWrite()
     if failPoints && name.contains("-point-") { throw StorageError.unavailable }
     if create && objects[name] != nil || (match != nil && objects[name]?.tag != match) { throw StorageError.changed }
     if name.contains("-block-") { blockWrites += 1 }

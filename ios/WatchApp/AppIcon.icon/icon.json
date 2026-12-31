@@ -1,0 +1,18 @@
+{
+  "fill-specializations" : [
+    { "value" : { "solid" : "srgb:0.96863,0.96863,0.98039,1.00000" } },
+    { "appearance" : "dark", "value" : { "solid" : "srgb:0.10196,0.10588,0.12157,1.00000" } }
+  ],
+  "groups" : [
+    {
+      "layers" : [
+        { "fill-specializations" : [ { "appearance" : "tinted", "value" : { "solid" : "srgb:0.10196,0.10196,0.10196,1.00000" } } ], "glass" : false, "image-name" : "etch.svg", "name" : "etch" },
+        { "fill-specializations" : [ { "appearance" : "tinted", "value" : { "solid" : "srgb:1.00000,1.00000,1.00000,1.00000" } } ], "glass" : true, "image-name" : "enso.svg", "name" : "enso" }
+      ],
+      "shadow" : { "kind" : "neutral", "opacity" : 0.28 },
+      "specular" : true,
+      "translucency" : { "enabled" : false, "value" : 0 }
+    }
+  ],
+  "supported-platforms" : { "circles" : [ "watchOS" ] }
+}

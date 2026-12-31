@@ -21,11 +21,11 @@ final class ComputerTimelineTests: XCTestCase {
   }
 
   private func vault() throws -> (Vault, URL) {
-    let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    addTeardownBlock { try FileManager.default.removeItem(at: directory) }
-    let url = directory.appending(path: "history.sqlite")
-    return (try Vault(file: url, key: SymmetricKey(size: .bits256)), url)
+    // Notification expectations and hosted views can outlive XCTest teardown.
+    // Keep the directory until SQLite has closed the last journal descriptor.
+    let directory = try StorageScratch()
+    let url = directory.url.appending(path: "history.sqlite")
+    return (try Vault(file: url, key: SymmetricKey(size: .bits256), retaining: directory), url)
   }
 
   private static func wire(_ object: JSON) throws -> Data {
@@ -98,9 +98,9 @@ final class ComputerTimelineTests: XCTestCase {
         ComputerDaySection(date: now, localTalks: []) { devices in
           if devices == [.mac] { loaded.fulfill() }
         }
-        ComputerSearchSection(query: "地图") { empty in
+        ComputerSearchSection(query: "地图", empty: { empty in
           if !empty { searched.fulfill() }
-        }
+        })
       }
     }.environment(phone))
     window.isHidden = false
