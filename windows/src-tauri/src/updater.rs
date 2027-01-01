@@ -353,19 +353,16 @@ mod e2e {
     pub async fn auto_install(_: &AppHandle, _: &UpdateState, _: &Path) {}
 }
 
-#[tauri::command]
 pub async fn update_notice(state: State<'_, Arc<UpdateState>>, include_skipped: Option<bool>) -> Result<Option<UpdateNotice>, String> {
     Ok(state.available(APP_VERSION, include_skipped.unwrap_or(false)))
 }
 
-#[tauri::command]
 pub async fn skip_update(state: State<'_, Arc<UpdateState>>) -> Result<(), String> {
     state.skip(APP_VERSION);
     Ok(())
 }
 
 /// Checks now, whatever the last check or a skipped version says.
-#[tauri::command]
 pub async fn check_update(app: AppHandle, state: State<'_, Arc<UpdateState>>) -> Result<UpdateCheck, String> {
     if !updater_configured(&app) {
         return Ok(UpdateCheck {
@@ -387,7 +384,6 @@ pub async fn check_update(app: AppHandle, state: State<'_, Arc<UpdateState>>) ->
 /// Downloads the installer, verifies its signature, runs it and reopens the app. On Windows the
 /// updater exits this process once the installer has started; the installer closes the background
 /// service, replaces the files and starts the new version.
-#[tauri::command]
 pub async fn install_update(app: AppHandle, state: State<'_, Arc<UpdateState>>) -> Result<(), String> {
     if !updater_configured(&app) {
         return Err("update_unavailable".into());

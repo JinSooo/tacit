@@ -40,6 +40,10 @@ pub mod uploader;
 mod updater;
 pub mod wechat;
 mod window;
+#[cfg(windows)]
+mod ui_commands;
+#[cfg(windows)]
+mod native_ui;
 mod panel;
 mod language_sync;
 mod tray;
@@ -219,8 +223,8 @@ fn emit_status_changed(app: &AppHandle) {
         let snap = state.snapshot().await;
         panel::align_cache(&snap);
         for label in [WINDOW_LABEL, panel::LABEL] {
-            if let Some(window) = handle.get_webview_window(label) {
-                let _ = window.emit("status-changed", &snap);
+            if let Some(window) = handle.get_window(label) {
+                let _ = window.emit_to(tauri::EventTarget::window(label), "status-changed", &snap);
             }
         }
         tray::refresh(&handle, &state, &snap, tray_revision).await;
@@ -324,12 +328,10 @@ pub(crate) async fn stop_services(app: &AppHandle) -> bool {
     true
 }
 
-#[tauri::command]
 async fn get_status(state: tauri::State<'_, Arc<AppState>>) -> Result<StatusSnapshot, String> {
     Ok(state.snapshot().await)
 }
 
-#[tauri::command]
 async fn set_source_enabled(
     app: AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
@@ -386,7 +388,6 @@ async fn set_source_enabled_inner(
     Ok(state.snapshot().await)
 }
 
-#[tauri::command]
 async fn set_recording_pause(
     app: AppHandle,
     action: PauseAction,
@@ -399,7 +400,6 @@ async fn set_recording_pause(
     }
 }
 
-#[tauri::command]
 async fn sync_plugins_now(app: AppHandle) -> Result<(), String> {
     sync_plugins_action(&app);
     Ok(())
@@ -442,141 +442,6 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .on_window_event(|window, event| {
-            use tauri::{DragDropEvent, WindowEvent};
-            if window.label() == WINDOW_LABEL {
-                if let WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) = event {
-                    let files = paths.iter().map(|path| path.as_os_str().to_owned());
-                    wechat_import::offer(window.app_handle(), wechat_import::paths(files, std::path::Path::new("")));
-                }
-            }
-        })
-        .invoke_handler(tauri::generate_handler![
-            visual::visual_settings, visual::visual_update, visual::visual_preview,
-            wechat_import::wechat_import_next,
-            wechat_import::wechat_import_action,
-            app_icons::app_icon,
-            autostart::autostart_is_enabled,
-            autostart::autostart_set,
-            hub_api::hub_request,
-            panel::reads_shown,
-            panel::panel_fit,
-            panel::panel_cached_reads,
-            panel::panel_store_reads,
-            panel::panel_invalidate_reads,
-            panel::panel_dismiss,
-            panel::panel_open_target,
-            window::take_window_target,
-            window::set_reader_title,
-            window::close_reader_window,
-            agent_command::take_agent_link,
-            hub_api::hub_cancel_ask,
-            hub_api::catch_up_today,
-            hub_api::open_logs_folder,
-            hub_api::open_data_folder,
-            hub_api::remote_state,
-            hub_api::remote_parse_invite,
-            hub_api::remote_check_connection,
-            hub_api::remote_cancel_pending,
-            hub_api::remote_switch_preview,
-            hub_api::remote_commit_switch,
-            hub_api::remote_reconnect_retained,
-            hub_api::remote_dismiss_unfinished_pairing,
-            hub_api::remote_reauthenticate,
-            hub_api::remote_pause_import,
-            hub_api::remote_resume_import,
-            hub_api::remote_recover_switch,
-            hub_api::remote_cancel_return,
-            hub_api::remote_return_preview,
-            hub_api::remote_import_issue,
-            hub_api::remote_switch_back,
-            hub_api::remote_delete_backup,
-            device::refresh_device_discovery,
-            device::device_firewall,
-            device::allow_device_port,
-            device::offline_hub_port,
-            device::set_offline_hub_port,
-            device::waiting_records,
-            get_status,
-            set_source_enabled,
-            set_recording_pause,
-            settings_cmds::screen_exclusions,
-            settings_cmds::set_screen_exclusion,
-            settings_cmds::pick_exclusion_app,
-            session_tools::session_tools,
-            session_tools::set_session_tool_enabled,
-            session_tools::import_recent_session,
-            sync_plugins_now,
-            settings_cmds::prepare_backend_again,
-            settings_cmds::settings_local,
-            settings_cmds::settings_language,
-            settings_cmds::settings_run_source,
-            settings_cmds::settings_sync_all,
-            settings_cmds::settings_import_history,
-            settings_cmds::settings_diagnostic,
-            settings_cmds::diagnostic_button,
-            page_reloads::note_page_reload,
-            settings_cmds::diagnostic_report_context,
-            settings_cmds::diagnostic_open_issue,
-            shell::agent_open_installer,
-            shell::reveal_task_path,
-            shell::calendar_week_start,
-            share::share_text,
-            settings_cmds::settings_local_space,
-            settings_cmds::settings_export_keys,
-            clipboard::copy_secret,
-            user_export::settings_pick_folder,
-            user_export::settings_export_records,
-            user_export::settings_import_records,
-            history_verification::settings_pick_history_backup,
-            history_verification::settings_pick_backup_destination,
-            history_verification::settings_create_backup,
-            history_verification::settings_finish_initial_history_choice,
-            history_verification::settings_incremental_backup_status,
-            history_verification::settings_estimate_backup,
-            history_verification::settings_backup_space,
-            history_verification::settings_prune_backup,
-            history_verification::settings_save_incremental_backup,
-            history_verification::settings_disconnect_cloud_backup,
-            history_verification::settings_list_backup_points,
-            history_verification::settings_verify_backup_recovery,
-            history_verification::settings_restore_local_backup,
-            extension_sources::extension_pick_path,
-            extension_sources::extension_manage,
-            extension_sources::extension_run,
-            history_verification::settings_verify_history_backup,
-            settings_cmds::settings_open_status,
-            screen_text::screen_text_open_language_settings,
-            settings_cmds::settings_test_model,
-            openrouter::authorize_openrouter,
-            openrouter::cancel_openrouter,
-            openrouter::test_openrouter,
-            openrouter::save_openrouter,
-            updater::update_notice,
-            updater::skip_update,
-            updater::check_update,
-            updater::install_update,
-            audio::recovery::audio_recovery_day,
-            audio::recovery::audio_recovery_play,
-            audio::playback::conversation_audio_available,
-            audio::playback::conversation_audio_range,
-            audio::recovery::audio_recovery_retry,
-            audio::refinement::audio_refinement_options,
-            audio::refinement::audio_refinement_start,
-            audio::refinement::audio_refinement_state,
-            audio::transcription::audio_transcription_status,
-            audio::transcription::audio_transcription_save,
-            audio::transcription::audio_transcription_key,
-            audio::transcription::audio_transcription_test,
-            audio::transcription::audio_transcription_quality,
-            audio::transcription::audio_transcription_cancel,
-            audio::audio_microphones,
-            panel::panel_audio_level,
-            audio::audio_set_microphone,
-            audio::audio_open_microphone_settings,
-            transcribe::audio_voice_sample,
-            transcribe::audio_voice_resolved,
-        ])
         .setup(move |app| {
             // A running Tacit has already received the request through the single-instance plugin.
             if control_launch || startup_args.get(1).is_some_and(|arg| arg == QUIT_ARGUMENT) {
@@ -862,7 +727,7 @@ pub fn run() {
                 .try_state::<Arc<AppState>>()
                 .is_some_and(|s| s.quitting.load(Ordering::SeqCst));
             if !quitting {
-                // Closing the main window destroys its WebView while keeping Tacit in the tray.
+                // Closing the reader releases its NSH engine while keeping Tacit in the tray.
                 api.prevent_exit();
             }
         }

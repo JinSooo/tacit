@@ -15,14 +15,16 @@ paths:
 
 ## 验证与发布
 
-- 日常按根目录 `AGENTS.md` 选测。全量验证时，根目录的 `bun run verify` 会跳过 `windows/`，需另跑 `bun run --cwd windows test`、`bun run --cwd windows build` 和 `bun scripts/windows-parity.ts --check`。前端构建包含类型检查。
-- Windows 原生部分在 Windows 上验证。先构建前端，再从仓库根目录运行 `cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib`。分别报告前端检查、Windows 原生测试和真机验收结果。
+- 在开发机用 `bun run --cwd windows dev` 打开带虚构记录的 NSH 阅读窗口，入口与交互测试共用。正式构建从 `windows/App.tsx` 进入，使用 Rust 提供的数据和窗口事件。
+- 日常按根目录 `AGENTS.md` 选测。全量验证时，根目录的 `bun run verify` 会跳过 `windows/`，需另跑 `bun run --cwd windows test`、`bun run --cwd windows build` 和 `bun scripts/windows-parity.ts --check`。前端构建包含类型检查。构建脚本优先使用版本匹配的 NSH CLI，首次需要下载时校验 SDK 的 SHA-256。
+- Windows 原生部分在 Windows 上验证。先构建前端，再从仓库根目录运行 `cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib`。在有交互桌面的 Windows 会话里，用 `bun run --cwd windows test --target windows --headless` 验证原生控件。用 `cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib native_ui::smoke::native_windows_with_synthetic_data -- --ignored --exact` 验证实际内嵌界面、窗口与事件。两者都用虚构数据。分别报告前端检查、Windows 原生测试和真机验收结果。
+- 改到 Windows 回听时，在有音频输出的交互桌面运行 `cargo test --manifest-path windows/src-tauri/Cargo.toml --locked --lib native_ui::output::tests::silent_stream -- --ignored --test-threads=1`。测试用程序生成的静音片段检查进度、暂停、继续、撤回和播完。
 - Windows 独立发版，打包、签名和更新源核对见 [Windows 发版步骤](../zh/installation.md#windows-发版步骤)。
 
 ## 桌面体验与运行环境
 
 - Windows 查看窗口以当前 Mac 客户端为设计基准。侧栏、设置、时间线及原文、搜索和项目页的内容层次与操作一致；改动后用同一组虚构记录在 Mac 和 Windows 真机对照。托盘行为、系统权限等已确认的平台差异沿用各端规则。（2026-11-30 用户确认）
-- 技术栈：Tauri 2（Rust 写外壳、系统接口和录音推理）+ React 界面 + 随包 Bun 跑同一套后台和插件，代码在 `windows/`。选它而不是 C# 的依据是在测试机上实测：只剩托盘时整棵进程树 4 MB，WPF 是 53 MB；窗口开着两者相近（88 / 75 MB）。所以窗口关掉就销毁 WebView，不做隐藏。Windows 上 Bun 须 ≥ 1.4.5（1.3.14 打开加密库会崩溃）。
+- 2026-12-31 用户确认先把 Windows 全部界面迁到 NSH，范围包括主窗口、托盘面板和弹窗。保留 Windows 自己的 Rust 与 Tauri 2 外壳、系统接口、录音推理、随包 Bun 后台和插件。窗口关闭时释放对应的 NSH 视图，保留托盘和后台。其他端继续沿用各自的界面技术。Windows 上 Bun 须 ≥ 1.4.5（1.3.14 打开加密库会崩溃）。
 - 后台在 Windows 上按本机模式运行（模式值沿用 `mac`，指“本机模式”，不改已发客户端读到的字段），由 Tacit.exe 托管起停，登录启动用当前用户的启动项，不装 Windows 服务。Windows 数据目录为 `%LOCALAPPDATA%\tacit-data`（2026-12-01 用户确认，与默认程序目录 `%LOCALAPPDATA%\Tacit` 分开）；首次启动在新数据目录尚不存在时自动迁移旧目录 `%LOCALAPPDATA%\record-anything`；根密钥用 DPAPI（当前用户）加密后放在数据目录，其余密钥照服务端存进 `secrets.enc`。
 - 设备号为 `win-<8 位 base32>`。屏幕、浏览器、录音和微信来源分别用 `windows.screen`、`windows.browser`、`windows.audio` 和 `windows.wechat`。同机采集走本机接口（`/v1/ingest`、`run-plugin --hub`），连接其他电脑时走设备协议。
 
@@ -39,7 +41,7 @@ paths:
 ## 查看窗口与托盘
 
 - 查看窗口的两处取舍（2026-11-29 Claude 决定，Mac 暂未跟进）：准备清单里“AI 模型能否连通”在已保存配置通过连接测试、或成功整理过一轮时都算完成，改模型、地址或换 key 后失效；准备清单和待确认同时显示，不互相挡。项目页展开某件事的经过后，“最近的进展”里去掉经过里已显示的段（按段的日期和编号判断，不凭标题）。
-- 托盘图标（2026-11-29 Claude 决定，起因是真机验收时问左键行为）：按 Windows 习惯，左键打开主窗口，右键弹菜单（打开 Tacit、暂停、退出等）；不做 Mac 那种左键小面板，Windows 托盘没有这个惯例。
+- 托盘保留现有操作。左键点图标开关小面板，右键打开菜单。见[打开托盘小面板](../zh/windows.md#打开托盘小面板)。（2026-12-20 起随 Windows 客户端提供，取代 2026-11-29 的旧安排）
 - 检查更新连不上时（2026-11-29 Claude 决定）：设置“通用”的版本行在配好更新源时一直显示“检查更新”，失败写“暂时连不上”，规则同 Mac。应用内更新后的自动重开不保留启动时的环境变量，只影响用临时数据目录做的测试，正式安装不受影响。
 
 ## 连接其他电脑

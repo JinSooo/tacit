@@ -1,8 +1,6 @@
-import { createContext, useCallback, useEffect, useRef, type RefObject } from "react";
 import { searchHitRange, type SearchHitRange } from "../../../packages/record/search-snippet";
 import { graphemes } from "./highlight";
 
-export const RecordOpenedFromSearch = createContext<(() => void) | undefined>(undefined);
 
 export interface PassageFocus {
   text: string;
@@ -35,32 +33,4 @@ export function passageRange(focus: PassageFocus, body: string): SearchHitRange 
   const hit = searchHitRange(line[0], focus.text);
   return hit ? { start: line.index + hit.start, end: line.index + hit.end }
     : { start: line.index, end: line.index + line[0].trimEnd().length };
-}
-
-/** Brings the passage a record was opened for into view. Given to whatever draws the hit. */
-export const LocatePassage = createContext<(element: HTMLElement | null) => void>(() => {});
-
-/** A pending jump belongs to this opening only. Keep the mark after the reader takes over. */
-export function usePassageScroll(container: RefObject<HTMLElement | null>, focus?: object) {
-  const handled = useRef<object>(undefined);
-  useEffect(() => {
-    const layer = container.current?.closest(".reader-layer") ?? container.current;
-    if (!focus || !layer) return;
-    const stop = () => { handled.current = focus; };
-    const keys = (event: Event) => {
-      if (["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes((event as KeyboardEvent).key)) stop();
-    };
-    const actions = ["wheel", "touchmove", "pointerdown", "scroll"];
-    actions.forEach(action => layer.addEventListener(action, stop, { capture: true, passive: true }));
-    layer.addEventListener("keydown", keys, true);
-    return () => {
-      actions.forEach(action => layer.removeEventListener(action, stop, true));
-      layer.removeEventListener("keydown", keys, true);
-    };
-  }, [container, focus]);
-  return useCallback((element: HTMLElement | null) => {
-    if (!element || !focus || handled.current === focus || element.closest("[inert]")) return;
-    handled.current = focus;
-    element.scrollIntoView({ block: "center", inline: "nearest" });
-  }, [focus]);
 }

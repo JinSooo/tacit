@@ -13,7 +13,7 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
-use tauri::{AppHandle, State, WebviewWindow};
+use tauri::{AppHandle, State, Window};
 use tokio::{io::AsyncWriteExt, process::Command};
 
 #[derive(Deserialize)]
@@ -217,10 +217,9 @@ fn check(response: Value) -> Result<Value, String> {
     Ok(response)
 }
 
-#[tauri::command]
 pub(crate) async fn extension_pick_path(
     state: State<'_, Arc<AppState>>,
-    #[allow(unused_variables)] window: WebviewWindow,
+    #[allow(unused_variables)] window: Window,
     directory: bool,
 ) -> Result<Option<String>, String> {
     #[cfg(windows)]
@@ -255,7 +254,6 @@ pub(crate) async fn extension_pick_path(
     ))
 }
 
-#[tauri::command]
 pub(crate) async fn extension_manage(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -381,7 +379,6 @@ async fn manage_source(
     response
 }
 
-#[tauri::command]
 pub(crate) async fn extension_run(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,

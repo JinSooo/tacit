@@ -85,7 +85,7 @@ Tacit 不收集遥测。检查更新不带设备信息，托管方能看到请�
 | 目录 | 内容 |
 | --- | --- |
 | [`collector/`](collector/) | Mac 应用，Swift 与 SwiftUI |
-| [`windows/`](windows/) | Windows 应用，Tauri、Rust 与 React |
+| [`windows/`](windows/) | Windows 应用，NSH 原生界面，Rust 与 Tauri 2 |
 | [`android/`](android/README.zh-CN.md) | Android 应用，Kotlin 与 Jetpack Compose |
 | [`hub/`](hub/README.zh-CN.md) | Bun 后台服务，负责加密存储、整理和 MCP |
 | [`relay/`](relay/README.zh-CN.md) | 中转信箱，支持 Cloudflare Workers 或 Docker |

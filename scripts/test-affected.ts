@@ -39,7 +39,9 @@ const isAgentRule = (file: string) =>
 // ---------- Bun ----------
 // Frozen areas stay out of verify, so they stay out of here too.
 const frozen = /^(web|experiments)\//;
-const windowsUI = /^windows\/(?:src\/|package\.json$|bun\.lock$|bunfig\.toml$|tsconfig.*\.json$)/;
+const windowsConfig = (file: string) => file === "scripts/windows-test-setup.ts" ||
+  /^windows\/(?:App\.tsx|nsh\.json|scripts\/(?:nsh|test)\.ts|package\.json|bun\.lock|bunfig\.toml|tsconfig.*\.json)$/.test(file);
+const windowsUI = (file: string) => windowsConfig(file) || /^windows\/(?:src|tests)\//.test(file);
 const typeScript = /\.[cm]?[jt]sx?$/;
 const bunScope = (file: string) => typeScript.test(file) && !frozen.test(file) && !file.includes("node_modules/");
 const tsFiles = tracked.filter(bunScope);
@@ -76,7 +78,7 @@ function references(file: string, text: string, changedPaths: ReadonlySet<string
 }
 
 function bunTestsFor(files: string[]): string[] | "all" {
-  if (files.some(file => bunGlobal.has(file) || (windowsUI.test(file) && !file.startsWith("windows/src/")))) return "all";
+  if (files.some(file => bunGlobal.has(file))) return "all";
   const changedPaths = new Set(files);
   const dependents = new Map<string, Set<string>>();
   const seen = new Set<string>();
@@ -311,7 +313,7 @@ const steps: Step[] = [];
 if (rulesTouched) steps.push({ label: "agent rules", cmd: ["bun", "scripts/check-agent-rules.ts"] });
 if (typesTouched) steps.push({ label: "types", cmd: ["bun", "x", "tsc", "--noEmit"] });
 const bun = bunTestsFor(changed);
-if (changed.some(file => windowsUI.test(file)) || bun === "all" || bun.some(file => file.startsWith("windows/"))) {
+if (changed.some(windowsUI) || bun === "all" || bun.some(file => file.startsWith("windows/"))) {
   steps.push({ label: "Windows UI types", cmd: ["bun", "run", "--cwd", "windows", "typecheck"] });
 }
 const nativeWindows = changed.some(file => file.startsWith("windows/src-tauri/"));
@@ -320,21 +322,29 @@ if (nativeWindows && process.platform === "win32") {
   steps.push({ label: "Windows Rust", cmd: ["cargo", "test", "--locked", "--lib"], cwd: "windows/src-tauri" });
 }
 const windowsNotice = nativeWindows && process.platform !== "win32";
+const allWindows = bun === "all" || changed.some(windowsConfig);
 if (bun === "all") {
   steps.push({ label: "bun (all)", cmd: ["bun", "run", "test:all"] });
-  steps.push({ label: "Windows UI (all)", cwd: "windows", cmd: ["bun", "test", "--parallel=6", "src"] });
 } else if (bun.length) {
-  const desktop = bun.filter(file => file.startsWith("windows/"));
+  const desktop = bun.filter(file => file.startsWith("windows/src/"));
+  const nsh = bun.filter(file => file.startsWith("windows/tests/"));
   const core = bun.filter(file => !file.startsWith("windows/"));
   if (core.length) {
     // Use the same slowest-first schedule as test:all when files share workers.
     const parallel = core.length > 6 ? ["--parallel=6", "--timings=scripts/test-timings.json"] : [];
     steps.push({ label: `bun (${core.length} files)`, cmd: ["bun", "test", ...parallel, "--timeout=20000", ...core.map(file => `./${file}`)] });
   }
-  if (desktop.length) {
+  if (!allWindows && desktop.length) {
     steps.push({ label: `Windows UI (${desktop.length} files)`, cwd: "windows",
       cmd: ["bun", "test", "--parallel=6", ...desktop.map(file => "./" + file.slice("windows/".length))] });
   }
+  if (!allWindows && nsh.length) {
+    steps.push({ label: `Windows NSH (${nsh.length} files)`, cwd: "windows",
+      cmd: ["bun", "scripts/nsh.ts", "test", ...nsh.map(file => "./" + file.slice("windows/".length))] });
+  }
+}
+if (allWindows) {
+  steps.push({ label: "Windows UI (all)", cwd: "windows", cmd: ["bun", "run", "test"] });
 }
 if (changed.some(file => /^(?:collector\/(?:Sources\/Collector|Tests)|windows|schema\/fixtures|hub\/src\/devices|scripts\/windows-parity)[/.]/.test(file))) {
   steps.push({ label: "Windows parity", cmd: ["bun", "scripts/windows-parity.ts", "--check"] });

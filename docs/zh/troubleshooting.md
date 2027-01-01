@@ -1,4 +1,4 @@
-<!-- source: docs/troubleshooting.md @ 561f6317907f8f5c52ab0f4560528666afb8e502 -->
+<!-- source: docs/troubleshooting.md @ 6aec9038614ab3d63329a9b0f68b1be47a2eedfe -->
 
 [English](../troubleshooting.md) | 简体中文
 
@@ -28,7 +28,7 @@ Mac 和 Windows 的时间线加载、整理或转写出错时，点出错行旁�
 
 在 Mac 上，把 Tacit 从安装盘拖进“应用程序”，从那里打开。若首次打开时系统提示无法验证开发者，打开 **系统设置 › 隐私与安全性**，在“安全性”下点“仍要打开”，按系统提示确认。反馈时附上系统提示和 Tacit 版本。 [Apple 的打开方式说明](https://support.apple.com/en-us/102445)
 
-在 Windows 上，运行 `Tacit-<版本号>-setup.exe`。若 Windows SmartScreen 提示无法识别的应用，确认安装包来自项目发布页后，点 **更多信息**，再点 **仍要运行**。Windows 端还需要 Microsoft Edge WebView2 运行时（Windows 11 和更新后的 Windows 10 通常已自带）。更多说明见 [Windows 使用说明](windows.md)。
+在 Windows 上，运行 `Tacit-<版本号>-setup.exe`。若 Windows SmartScreen 提示无法识别的应用，确认安装包来自项目发布页后，点 **更多信息**，再点 **仍要运行**。Windows 端的 Tacit 1.1.0 及更早版本还需要 Microsoft Edge WebView2 运行时（Windows 11 和更新后的 Windows 10 通常已自带）。更多说明见 [Windows 使用说明](windows.md)。
 
 ## 后台服务起不来
 

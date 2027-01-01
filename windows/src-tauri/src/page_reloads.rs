@@ -1,11 +1,11 @@
-//! Kept for the lifetime of the collector, including when the main webview is closed.
+//! Kept for the lifetime of the collector, including when the reader is closed.
 //! Nothing here goes into the operation log or a report sent to another machine.
 use crate::record::format_local_iso;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use tauri::{State, WebviewWindow};
+use tauri::{State, Window};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub(crate) enum Reason {
@@ -69,8 +69,7 @@ impl PageReloads {
     }
 }
 
-#[tauri::command]
-pub(crate) fn note_page_reload(window: WebviewWindow, stats: State<'_, PageReloads>, reason: Reason) {
+pub(crate) fn note_page_reload(window: Window, stats: State<'_, PageReloads>, reason: Reason) {
     if window.label() == crate::window::WINDOW_LABEL {
         stats.note(reason, Utc::now().timestamp_millis());
     }

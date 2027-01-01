@@ -1,95 +1,128 @@
-import { useRef, useState, type ReactNode } from "react";
-import { useCompositionGuard } from "../ui/useCompositionGuard";
+import { computed, signal } from "nsh";
 import { normalizeProjectName } from "../../../packages/record/project-name";
 import { api } from "../api";
 import type { Project } from "../backendTypes";
-import { ConfirmDialog } from "../ConfirmDialog";
-import type { Lang } from "../i18n";
-import { MenuItem, MenuSeparator } from "../ui/Menu";
-import { requestErrorMessage, words } from "../words";
+import { canManage, changed, dismiss, generation, lang, present, primary, select } from "../session";
+import { Button, Choose, Failure, Field, Footer, Hint, Label, Modal, type Items } from "../ui/Controls";
+import { action } from "../useResource";
+import { words } from "../words";
 import { projectWords } from "./words";
+type Edit = "rename" | "merge" | "remove";
 
-type Action = "rename" | "merge" | "remove";
-
-/** Renaming, moving and removing a project, from its menu in the sidebar or on its page. */
-export function useProjectActions({ lang, projects, enabled, changed, gone }: {
-  lang: Lang; projects: Project[]; enabled: boolean; changed: () => void;
-  /** It left the list: removed, or moved into another project. */ gone: (id: string, into?: string) => void;
-}) {
-  const [request, setRequest] = useState<{ action: Action; project: Project }>();
-  const t = projectWords(lang);
-  const menu = enabled ? (project: Project) => <>
-    <MenuItem onSelect={() => setRequest({ action: "rename", project })}>{t.rename}</MenuItem>
-    <MenuItem disabled={projects.length < 2} onSelect={() => setRequest({ action: "merge", project })}>{t.merge}</MenuItem>
-    <MenuSeparator />
-    <MenuItem danger onSelect={() => setRequest({ action: "remove", project })}>{t.remove}</MenuItem>
-  </> : undefined;
-  return {
-    menu,
-    dialog: request && <ProjectDialog key={request.action + request.project.id} {...request} projects={projects} lang={lang} close={() => setRequest(undefined)} changed={changed} gone={gone} /> as ReactNode,
-  };
+export function projectMenu(project: Project, projects: Project[]): Items {
+  if (!canManage()) return [];
+  const copy = projectWords(lang());
+  const open = (edit: Edit) => present(() => <ProjectDialog edit={edit} project={project} projects={projects} />);
+  return [
+    { label: copy.rename, onSelect: () => open("rename") },
+    { label: copy.merge, disabled: projects.length < 2, onSelect: () => open("merge") },
+    { type: "separator" },
+    { label: copy.remove, destructive: true, onSelect: () => open("remove") },
+  ];
 }
 
-function ProjectDialog({ action, project, projects, lang, close, changed, gone }: {
-  action: Action; project: Project; projects: Project[]; lang: Lang; close: () => void; changed: () => void; gone: (id: string, into?: string) => void;
-}) {
-  const t = projectWords(lang), common = words(lang);
-  const [name, setName] = useState(project.name);
-  const [target, setTarget] = useState("");
-  const [confirmedTarget, setConfirmedTarget] = useState("");
-  const submitting = useRef(false);
-  const composition = useCompositionGuard();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string>();
-  const validatedName = normalizeProjectName(name);
-  const destination = projects.find(other => other.id !== project.id && other.id === target);
-  const confirming = Boolean(destination && confirmedTarget === destination.id);
-  const ready = action === "remove" || (action === "rename" ? Boolean(validatedName) : !!destination);
-  async function submit() {
-    if (submitting.current || !ready) return;
-    if (action === "merge" && !confirming) {
-      setConfirmedTarget(target);
+export function ProjectDialog(p: { edit: Edit; project: Project; projects: Project[] }) {
+  const copy = projectWords(lang()),
+    common = words(lang()),
+    job = action(),
+    scope = generation();
+  const id = p.project.id,
+    name = signal(p.project.name),
+    target = signal(""),
+    confirmed = signal("");
+  const valid = computed(() => normalizeProjectName(name()));
+  const choices = p.projects.filter((q) => q.id !== id).map((q) => ({ value: q.id, title: q.name }));
+  const destination = computed(() => choices.find((q) => q.value === target()));
+  const merging = p.edit === "merge",
+    removing = p.edit === "remove";
+  const confirming = () => !!destination() && target() === confirmed();
+  const composing = signal(false);
+  const disabled = () =>
+    composing() ||
+    job.busy() ||
+    !canManage() ||
+    generation() !== scope ||
+    (!removing && !(merging ? destination() : valid()));
+  function submit() {
+    if (disabled()) return;
+    if (merging && !confirming()) {
+      confirmed.set(target());
       return;
     }
-    submitting.current = true;
-    setBusy(true);
-    setFailed(undefined);
-    try {
-      if (action === "rename") await api.renameProject(project.id, validatedName!);
-      else if (action === "merge") await api.mergeProject(project.id, target);
-      else await api.removeProject(project.id);
-      if (action !== "rename") gone(project.id, action === "merge" ? target : undefined);
-      changed();
-      close();
-    } catch (error) {
-      setFailed(requestErrorMessage(error, lang));
-      submitting.current = false;
-      setBusy(false);
-    }
+    void job.run(
+      async () => {
+        if (merging) await api.mergeProject(id, target());
+        else if (removing) await api.removeProject(id);
+        else await api.renameProject(id, valid()!);
+      },
+      () => {
+        dismiss();
+        const page = primary();
+        if ((merging || removing) && page.page === "project" && page.id === id)
+          select(merging ? { page: "project", id: target() } : { page: "timeline" });
+        changed();
+      },
+    );
   }
-  return <ConfirmDialog title={action === "rename" ? t.renameTitle : action === "merge" ? t.mergeTitle : t.removeTitle(project.name)} close={() => { if (!submitting.current) close(); }}>
-    <form onSubmit={event => { event.preventDefault(); if (composition.canSubmit()) void submit(); }}>
-      {action === "rename" && <>
-        <input autoFocus className="dialog-field" aria-label={t.name} value={name} disabled={busy}
-          {...composition.inputEvents} onChange={event => setName(event.target.value)} />
-        {!validatedName && <p className="muted">{t.nameRule}</p>}
-      </>}
-      {action === "merge" && (confirming && destination
-        ? <p>{t.mergeExplanation(project.name, destination.name)}</p>
-        : <select key="destination" autoFocus className="dialog-field" aria-label={t.destination} value={target}
-          onChange={event => { setTarget(event.target.value); setConfirmedTarget(""); setFailed(undefined); }}>
-          <option value="" disabled>{t.destination}</option>
-          {projects.filter(other => other.id !== project.id).map(other => <option key={other.id} value={other.id}>{other.name}</option>)}
-        </select>)}
-      {action === "remove" && <p>{common.removeExplanation}</p>}
-      {failed && <p role="alert" className="attention">{failed}</p>}
-      <div className="dialog-actions">
-        {confirming && <button type="button" className="button project-dialog-back" disabled={busy}
-          onClick={() => { setConfirmedTarget(""); setFailed(undefined); }}>{common.back}</button>}
-        <button type="button" className="button" autoFocus={action === "remove"} disabled={busy} onClick={close}>{common.cancel}</button>
-        <button type="submit" className={action === "remove" ? "button attention" : "button primary"} disabled={busy || !ready || composition.composing}>
-          {action === "rename" ? common.save : action === "merge" ? confirming ? t.mergeConfirm : t.continue : t.removeConfirm}</button>
-      </div>
-    </form>
-  </ConfirmDialog>;
+  return (
+    <Modal
+      busy={job.busy()}
+      id="edit-project"
+      danger={removing}
+      title={removing ? copy.removeTitle(p.project.name) : merging ? copy.mergeTitle : copy.renameTitle}
+      footer={
+        <Footer disabled={job.busy()}>
+          {confirming() ? (
+            <Button
+              label={common.back}
+              disabled={job.busy()}
+              onPress={() => {
+                confirmed.set("");
+                job.clear();
+              }}
+            />
+          ) : null}
+          <Button
+            id="edit-project-confirm"
+            disabled={disabled()}
+            kind={removing ? "danger" : "primary"}
+            onPress={submit}
+            label={
+              removing ? copy.removeConfirm : merging ? (confirming() ? copy.mergeConfirm : copy.continue) : common.save
+            }
+          />
+        </Footer>
+      }
+    >
+      {removing ? (
+        <Label>{common.removeExplanation}</Label>
+      ) : merging ? (
+        confirming() ? (
+          <Label>{copy.mergeExplanation(p.project.name, destination()!.title)}</Label>
+        ) : (
+          <Choose
+            id="destination"
+            label={copy.destination}
+            items={choices}
+            value={target()}
+            change={target.set}
+            searchable
+          />
+        )
+      ) : (
+        <Field
+          id="project-name"
+          composition={composing.set}
+          label={copy.name}
+          autofocus
+          value={name()}
+          disabled={job.busy()}
+          change={name.set}
+          submit={submit}
+        />
+      )}
+      {!merging && !removing && !valid() ? <Hint>{copy.nameRule}</Hint> : null}
+      <Failure error={job.error()} />
+    </Modal>
+  );
 }

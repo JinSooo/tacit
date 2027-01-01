@@ -1,39 +1,62 @@
-import { useMemo, type ReactNode } from "react";
+import { Canvas, computed, View, type JSX } from "nsh";
 import { encode } from "uqr";
 
-/** Crisp SVG QR code rendered directly from uqr's module matrix (no raw HTML injection). */
-export function QrCode({ value, size = 200, label, fallback, children }: {
-  value: string; size?: number; label: string; fallback: ReactNode; children: ReactNode;
+// Local drawing only. Never place an invitation URI in an image URL, a
+// component ID, accessible text or a persistent image cache.
+export function QrCode(p: {
+  value: string;
+  size?: number;
+  label: string;
+  fallback: JSX.Element;
+  children: JSX.Element;
 }) {
-  const image = useMemo(() => {
-    let qr;
-    try { qr = encode(value, { ecc: "L", border: 2 }); }
-    catch { return undefined; }
-    const parts: string[] = [];
-    for (let y = 0; y < qr.size; y++) {
-      const row = qr.data[y];
-      for (let x = 0; x < qr.size; x++) {
-        if (row[x]) parts.push(`M${x},${y}h1v1h-1z`);
-      }
+  const matrix = computed(() => {
+    try {
+      return encode(p.value, { ecc: "L", border: 4 });
+    } catch {
+      return undefined;
     }
-    return { modules: qr.size, path: parts.join("") };
-  }, [value]);
-
-  if (!image) return fallback;
-  const { modules, path } = image;
-  return <>
-    <div className="qr-wrap"><svg
-      className="qr-code"
-      width={size}
-      height={size}
-      viewBox={`0 0 ${modules} ${modules}`}
-      role="img"
-      aria-label={label}
-      shapeRendering="crispEdges"
-    >
-      <rect width={modules} height={modules} fill="#ffffff" />
-      <path d={path} fill="#111111" />
-    </svg></div>
-    {children}
-  </>;
+  });
+  return (
+    <>
+      {matrix() ? (
+        <>
+          <View style={{ alignItems: "center" }}>
+            <Canvas
+              testID="pairing-qr"
+              accessibilityLabel={p.label}
+              role="image"
+              style={{ width: p.size ?? 216, height: p.size ?? 216 }}
+              draw={(ctx, bounds) => {
+                ctx.fillStyle = "#ffffff";
+                ctx.fillRect(0, 0, bounds.width, bounds.height);
+                const qr = matrix();
+                if (!qr) return;
+                const n = qr.size,
+                  scale = Math.min(bounds.width, bounds.height) / n;
+                ctx.fillStyle = "#000000";
+                for (let y = 0; y < n; y++) {
+                  const row = qr.data[y],
+                    top = Math.round(y * scale),
+                    bottom = Math.round((y + 1) * scale);
+                  for (let x = 0; x < n; ) {
+                    if (!row[x]) {
+                      x++;
+                      continue;
+                    }
+                    const start = Math.round(x * scale);
+                    while (x < n && row[x]) x++;
+                    ctx.fillRect(start, top, Math.round(x * scale) - start, bottom - top);
+                  }
+                }
+              }}
+            />
+          </View>
+          {p.children}
+        </>
+      ) : (
+        p.fallback
+      )}
+    </>
+  );
 }

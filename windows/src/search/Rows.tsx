@@ -1,26 +1,104 @@
-import { Fragment, useCallback, useLayoutEffect, useRef, type Ref } from "react";
-import { CaretDownIcon, CaretRightIcon, LockSimpleIcon } from "@phosphor-icons/react";
-import { searchSnippet } from "./highlight";
-import { DayHeading } from "../ActivityList";
-import { durationText, recordDuration, type OpenRecord } from "../ActivityRecords";
-import { api } from "../api";
+import { computed, Text, View } from "nsh";
+import { durationText, recordDuration, RecordBadges } from "../ActivityRecords";
+import { palette as c } from "../appearance";
+import { DateHeading } from "../ui/DateHeading";
 import { isDesktopWindow, recordTitle, sessionOrigin } from "../day/model";
-import type { Project, TimelineFocus } from "../backendTypes";
 import { formatTime, type Lang } from "../i18n";
-import { activityKey, readLocalTimeline } from "../localTimeline";
-import { useDisclosure } from "../ReaderState";
-import { recordSourceApp, SourceIcon, sourceLabel } from "../SourceIcons";
-import { SegmentMenuItems, useSegmentActions } from "../timeline/SegmentActions";
-import { SegmentRecords } from "../timeline/SegmentRecords";
-import { SegmentRow } from "../timeline/SegmentRow";
-import { listedText } from "../timeline/rows";
-import { useResource } from "../useResource";
-import { words } from "../words";
-import type { SearchGroup } from "./results";
+import { lang, openSearchResult, search, t } from "../session";
+import { SourceIcon } from "../SourceIcons";
+import { recordSourceApp, searchSourceName, sourceLabel } from "../sources";
+import { rowEdge, textInset, timeGutter, timeWidth } from "../ui/layout";
+import { scaled } from "../ui/readingSize";
+import { SegmentRow, TimeColumn } from "../timeline/SegmentRow";
+import { Button, Hint, Icon, Label, Prose, Row, Tip } from "../ui/Controls";
+import { MatchText } from "./MatchText";
 import type { SearchRecord } from "./snippet";
+import { read } from "../useResource";
+import type { Hit } from "./hits";
 
-export function Highlight({ snippet }: { snippet: NonNullable<SearchRecord["snippet"]> }) {
-  return snippet.map(({ text, isMatch }, index) => isMatch ? <mark key={index}>{text}</mark> : <Fragment key={index}>{text}</Fragment>);
+export function SearchRow(p: {
+  hit: Hit;
+  multipleProjects: (date: string) => Promise<boolean>;
+  selected: boolean;
+  open: () => void;
+  expanded: boolean;
+  toggle: () => void;
+}) {
+  function render(hit: Hit) {
+    switch (hit.kind) {
+      case "date":
+        return (
+          <Row style={{ paddingTop: 12, paddingHorizontal: rowEdge, paddingBottom: 4 }}>
+            <DateHeading date={hit.date} open={() => openSearchResult({ day: hit.date })} />
+          </Row>
+        );
+      case "item": {
+        const labels = read(() => p.multipleProjects(hit.date), { enabled: () => !!hit.candidateProject });
+        return (
+          <SegmentRow
+            item={hit.item}
+            date={hit.item.canonicalDate}
+            localDate={hit.date}
+            project={hit.project ?? (labels.value() ? hit.candidateProject : undefined)}
+            open={p.expanded}
+            query={search().query}
+            toggle={p.toggle}
+            focused={p.selected}
+            showTimeline={p.open}
+          />
+        );
+      }
+      case "record":
+        return <RecordHit record={hit.record} excerpt={hit.excerpt} open={p.open} />;
+      case "disclosure":
+        return (
+          <Row style={{ paddingLeft: rowEdge + textInset() - 8 }}>
+            <Button
+              id={"matches-" + hit.item}
+              kind="link"
+              icon={hit.expanded ? "caret-down" : "caret-right"}
+              label={
+                hit.expanded
+                  ? t("收起", "Show fewer")
+                  : t("另有 " + hit.count + " 条匹配", hit.count + (hit.count === 1 ? " more match" : " more matches"))
+              }
+              onPress={p.open}
+            />
+          </Row>
+        );
+      case "mark":
+        return (
+          <View
+            accessibilityLabel={hit.mark.title || searchSourceName(hit.mark.source, lang())}
+            role="button"
+            focusable
+            testID={"mark-" + hit.mark.id}
+            onPress={p.open}
+            style={{ padding: 10, gap: 6, borderRadius: 7 }}
+            hoverStyle={{ backgroundColor: c().hover }}
+          >
+            <Row>
+              <Icon name="bookmark-simple" size={16} color={c().accent} />
+              <Label bold flex={1}>
+                <MatchText text={hit.mark.title || searchSourceName(hit.mark.source, lang())} query={search().query} />
+              </Label>
+              <Hint>{formatTime(hit.mark.t_start, lang())}</Hint>
+            </Row>
+            <Prose>
+              <MatchText text={hit.mark.text} query={search().query} />
+            </Prose>
+          </View>
+        );
+    }
+  }
+  return (
+    <View
+      accessibilityState={{ selected: p.selected }}
+      style={{ backgroundColor: p.selected ? c().focus : "transparent", borderRadius: 8 }}
+    >
+      {render(p.hit)}
+    </View>
+  );
 }
 
 function searchHeading(record: SearchRecord, lang: Lang) {
@@ -28,7 +106,7 @@ function searchHeading(record: SearchRecord, lang: Lang) {
   if (origin) return origin;
   const title = recordTitle(record, lang);
   if (record.snippet && isDesktopWindow(record.source)) {
-    const line = record.snippet.map(part => part.text).join("");
+    const line = record.snippet.map((part) => part.text).join("");
     if (line === recordTitle(record, lang, true) || line === title || line === record.title) {
       return sourceLabel(recordSourceApp(record), lang);
     }
@@ -36,151 +114,92 @@ function searchHeading(record: SearchRecord, lang: Lang) {
   return title;
 }
 
-export function RecordRow({ record, lang, select, busy, id, excerpt, original, query }: {
-  record: SearchRecord; lang: Lang; select: () => void; busy?: boolean; id: string; excerpt?: boolean; original?: boolean; query?: string;
-}) {
-  const t = words(lang);
-  const start = formatTime(record.t_start, lang);
-  if (excerpt && record.snippet) return <button type="button" className="search-record search-excerpt" id={id} data-search-choice
-    onClick={select} aria-description={t.openTimeline} aria-busy={busy} data-search-announcement={record.snippet.map(part => part.text).join("")}>
-    <time className="search-record-time" dateTime={record.t_start}>{start}</time>
-    <span className="search-record-hit"><Highlight snippet={record.snippet} /></span>
-  </button>;
-
-  const app = recordSourceApp(record);
-  const title = searchHeading(record, lang);
-  const end = formatTime(record.t_end, lang);
-  const duration = recordDuration(record);
-  const address = !record.snippet && record.context?.url;
-  const url = address && URL.canParse(address) ? new URL(address) : undefined;
-  const place = url && ["http:", "https:"].includes(url.protocol) ? url.hostname : record.context?.repo ?? record.context?.cwd;
-  return <button type="button" className="search-record" id={id} data-search-choice data-search-announcement={recordTitle(record, lang, true)} onClick={select}
-    aria-description={original ? (lang === "zh" ? "查看原文" : "View original") : t.openTimeline} aria-busy={busy}>
-    <span className="search-record-time mono-numbers">
-      <span>{start}</span>{end && end !== start && <span>{end}</span>}
-    </span>
-    <span className="search-record-icon"><SourceIcon size={20} app={app} lang={lang} /></span>
-    <span className="search-record-content">
-      {record.snippet && <span className="search-record-snippet search-record-hit"><Highlight snippet={record.snippet} /></span>}
-      <span className="search-record-heading">
-        <strong>{query ? highlight(title, query) : title}</strong>
-        {record.capture?.method === "ocr" && <span>{t.searchScreenText}</span>}
-        {(record.sensitivity === "redacted" || (record.redactions ?? 0) > 0) && <span>{t.searchSecretsHidden}</span>}
-        {record.sensitivity === "private" && <LockSimpleIcon size={12} role="img" aria-label={t.searchPrivateRecord} />}
-        {duration >= 60_000 && <span className="search-record-duration">{durationText(duration, lang)}</span>}
-      </span>
-      {!record.snippet && place && <span className="search-record-snippet">{place}</span>}
-    </span>
-  </button>;
+function location(record: SearchRecord) {
+  const address = record.context?.url;
+  if (address)
+    try {
+      const parsed = new URL(address);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.hostname;
+    } catch {}
+  return record.context?.repo ?? record.context?.cwd;
 }
 
-function highlight(text: string, q: string) {
-  const marks = searchSnippet(text, q, { full: true });
-  return marks ? <Highlight snippet={marks} /> : text;
-}
-
-const previewCount = 3;
-
-function Excerpts({ id, scope, records, lang, reveal, opening }: {
-  id: string; scope: string; records: SearchRecord[]; lang: Lang; reveal: (record: SearchRecord) => void; opening?: string;
-}) {
-  const [all, setAll] = useDisclosure<boolean>("search-excerpts:" + scope + ":" + id, false);
-  const disclosure = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    // Collapsing a tall group can move the selected button behind the sticky header.
-    const button = disclosure.current;
-    if (!all && button?.hasAttribute("data-keyboard-picked")) button.scrollIntoView({ block: "nearest" });
-  }, [all]);
-  const count = records.length - previewCount;
-  const label = lang === "zh"
-    ? all ? "收起" : `另有 ${count} 条匹配`
-    : all ? "Show fewer" : `${count} more ${count === 1 ? "match" : "matches"}`;
-  const Caret = all ? CaretDownIcon : CaretRightIcon;
-  const excerptId = (record: SearchRecord) => "search-excerpt-" + id + "-" + record.id;
-  const excerpt = (record: SearchRecord) => <li key={record.id}>
-    <RecordRow record={record} lang={lang} id={excerptId(record)}
-      excerpt select={() => reveal(record)} busy={opening === record.id} />
-  </li>;
-  return <>
-    {(all ? records : records.slice(0, previewCount)).map(excerpt)}
-    {count > 0 && <li><button ref={disclosure} type="button" id={"search-disclosure-" + id} className="search-disclosure"
-      data-search-resume={all ? undefined : excerptId(records[previewCount - 1])}
-      data-search-choice data-search-announcement={label} aria-expanded={all} onClick={() => setAll(!all)}>
-      <Caret aria-hidden size={13} />{label}
-    </button></li>}
-  </>;
-}
-
-export function ResultDay({ date, group, query, scope, lang, projects, expanded, setExpanded, reveal, opening, open, openTask, openRecord, refresh }: {
-  scope: string;
-  date: string; group: SearchGroup; query: string; lang: Lang; projects: Project[]; expanded?: string; setExpanded: (id?: string) => void;
-  reveal: (record: SearchRecord) => void; opening?: string; open: (focus: TimelineFocus) => void;
-  openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord; refresh: () => void;
-}) {
-  const t = words(lang);
-  const actions = useSegmentActions();
-  const { items, records } = group;
-  const foundProjects = new Set(items.flatMap(item => item.project_id ? [item.project_id] : []));
-  const loadProjects = useCallback(async (signal: AbortSignal) => {
-    const day = await readLocalTimeline(date, { readDay: api.day, readTimeZone: api.hubTimeZone, signal });
-    return new Set(day?.rows.flatMap(({ item }) => item.project_id ? [item.project_id] : [])).size > 1;
-  }, [date]);
-  const labels = useResource(date, loadProjects, 0, foundProjects.size === 1);
-  const showProject = foundProjects.size > 1 || (!labels.error && labels.data);
-  const shown = items.filter(item => !actions.hidden(item, item.canonicalDate));
-  // Only a real excerpt takes a record out of the list. A single quote can
-  // belong to two overlapping activities, but it should have one stop in Search.
-  const owner = new Map<string, typeof shown[number]>();
-  for (const item of shown) {
-    for (const id of item.record_ids ?? []) if (!owner.has(id)) owner.set(id, item);
-  }
-  const excerpts = new Map<typeof shown[number], SearchRecord[]>();
-  const standalone: SearchRecord[] = [];
-  for (const record of records) {
-    const item = record.snippet && owner.get(record.id);
-    if (!item) standalone.push(record);
-    else {
-      const hits = excerpts.get(item);
-      if (hits) hits.push(record);
-      else excerpts.set(item, [record]);
-    }
-  }
-  return <section className="search-day">
-    <DayHeading day={date} lang={lang} />
-    <div className="search-day-results">
-      {shown.length > 0 && <ol className="activities">
-        {shown.map(item => {
-          const key = activityKey(item, item.canonicalDate), id = "search-segment-" + key;
-          const selected = expanded === key;
-          const project = showProject ? projects.find(candidate => candidate.id === item.project_id)?.name : undefined;
-          const target = actions.offer(item, item.canonicalDate);
-          const story = item.thread_id ? () => openTask(item.thread_id!, refresh) : undefined;
-          const listed = listedText(item, false, lang);
-          const hits = excerpts.get(item);
-          const rowRef: Ref<HTMLButtonElement> = button => {
-            if (button) {
-              button.id = id;
-              button.dataset.searchChoice = "";
-              button.dataset.searchAnnouncement = item.title;
-            }
-          };
-          return <Fragment key={key}><SegmentRow item={item} day={date} lang={lang} project={project} open={selected} rowRef={rowRef}
-            title={highlight(listed.title, query)} description={listed.description && highlight(listed.description, query)}
-            menu={(target || story) && <SegmentMenuItems target={target} story={story} lang={lang} />}
-            toggle={() => setExpanded(selected ? undefined : key)}
+function RecordHit(p: { record: SearchRecord; open: () => void; excerpt: boolean }) {
+  const app = computed(() => recordSourceApp(p.record));
+  const place = computed(() => !p.record.snippet && location(p.record));
+  const duration = computed(() => recordDuration(p.record));
+  const time = computed(() => {
+    const start = formatTime(p.record.t_start, lang()),
+      end = formatTime(p.record.t_end, lang());
+    return !p.excerpt && end && end !== start ? [start, end] : [start];
+  });
+  return (
+    <View
+      role="button"
+      focusable
+      testID={"hit-" + p.record.id}
+      onPress={p.open}
+      tooltip={p.excerpt ? <Tip label={sourceLabel(app(), lang())} /> : undefined}
+      hoverStyle={{ backgroundColor: c().wash }}
+      focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2 }}
+      style={{
+        paddingVertical: p.excerpt ? 4 : 12,
+        paddingHorizontal: rowEdge,
+        borderRadius: 8,
+        flexDirection: "row",
+        alignItems: "flex-start",
+      }}
+    >
+      {p.excerpt ? (
+        <View style={{ width: timeWidth(), paddingTop: scaled(3) }}>
+          <Text
+            style={{ fontSize: scaled(13), lineHeight: scaled(20), fontVariant: ["tabular-nums"], color: c().muted }}
+          >
+            {time()[0]}
+          </Text>
+        </View>
+      ) : (
+        <TimeColumn times={time()} />
+      )}
+      <View style={{ width: timeGutter(), paddingTop: scaled(3), alignItems: "center" }}>
+        {!p.excerpt ? <SourceIcon app={app()} lang={lang()} size={scaled(16)} /> : null}
+      </View>
+      <View style={{ flex: 1, gap: 4 }}>
+        {p.excerpt ? null : (
+          <Row>
+            <Label
+              flex={1}
+              size={scaled(p.record.snippet ? 13 : 15)}
+              tone={p.record.snippet ? "muted" : "ink"}
+              lines={1}
+              bold
             >
-            {selected && <SegmentRecords item={item} day={date} date={item.canonicalDate} lang={lang} changed={refresh}
-              renderText={text => highlight(text, query)}
-              openRecord={openRecord} story={story} extra={<button type="button" className="link" onClick={() => open({
-                day: date, canonicalDay: item.canonicalDate, segment: item.id, segmentStart: item.t_start,
-              })}>{t.openTimeline}</button>} />}
-          </SegmentRow>
-          {hits && <Excerpts id={key} scope={scope} records={hits} lang={lang} reveal={reveal} opening={opening} />}
-          </Fragment>;
-        })}
-      </ol>}
-      {standalone.map(record => <RecordRow key={record.id} record={record} lang={lang} query={query}
-        id={"search-record-" + record.id} select={() => reveal(record)} busy={opening === record.id} />)}
-    </div>
-  </section>;
+              <MatchText text={searchHeading(p.record, lang())} query={search().query} />
+            </Label>
+            <RecordBadges records={[p.record]} />
+            {duration() >= 60_000 ? <Hint>{durationText(duration(), lang())}</Hint> : null}
+          </Row>
+        )}
+        {p.record.snippet?.length ? (
+          <Row style={{ alignItems: "flex-start" }}>
+            <Text style={{ flex: 1, fontSize: scaled(15), lineHeight: scaled(26), color: c().body, numberOfLines: 5 }}>
+              {p.record.snippet.map((part) => (
+                <Text
+                  style={{
+                    backgroundColor: part.isMatch ? c().mark : "transparent",
+                    color: part.isMatch ? c().ink : c().body,
+                  }}
+                >
+                  {part.text}
+                </Text>
+              ))}
+            </Text>
+            {p.excerpt ? <RecordBadges records={[p.record]} /> : null}
+          </Row>
+        ) : place() ? (
+          <Hint>{place()}</Hint>
+        ) : null}
+      </View>
+    </View>
+  );
 }

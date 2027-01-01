@@ -1,107 +1,114 @@
-import { useCallback, useId, useRef, useState } from "react";
-import { CaretDownIcon } from "@phosphor-icons/react";
+import { computed, signal } from "nsh";
 import { api } from "../api";
 import type { Project } from "../backendTypes";
-import { formatReadingDate, localDay, shiftDay, toDayKey } from "../dates";
-import type { Lang } from "../i18n";
-import { useSourceCatalog } from "../ReaderState";
-import { searchSourceName } from "../SourceIcons";
-import { useResource } from "../useResource";
-import { dayBounds, type SearchFilter } from "./results";
+import { shiftDay, toDayKey } from "../dates";
+import { lang, ready, search, status } from "../session";
+import { searchSourceName } from "../sources";
+import { DateButton } from "../timeline/Calendar";
+import { Button, Choose, Hint, Label, Row } from "../ui/Controls";
+import { read } from "../useResource";
+import { dayBounds } from "./results";
 import { searchWords } from "./words";
 
-export function Filters({ filter, setFilter, markedOnly, setMarkedOnly, hasMarks, projects, findings, lang, ready }: {
-  filter: SearchFilter; setFilter: (filter: SearchFilter) => void; markedOnly: boolean; setMarkedOnly: (value: boolean) => void;
-  hasMarks: boolean; projects: Project[]; findings: string[]; lang: Lang; ready: boolean;
-}) {
-  const t = searchWords(lang);
-  const [choosing, setChoosing] = useState(false);
-  const [custom, setCustom] = useState(false);
-  const dateChip = useRef<HTMLButtonElement>(null);
-  const datesID = useId();
-  function closeDates() {
-    setChoosing(false);
-    setCustom(false);
-    dateChip.current?.focus();
-  }
-  const today = toDayKey(), yesterday = shiftDay(today, -1);
-  const first = filter.days?.first ?? shiftDay(today, -90), last = filter.days?.last ?? today;
-  const fetchSources = useCallback(() => api.recordSources(dayBounds(first, last)), [first, last]);
-  const { data, error } = useResource(`${first}:${last}`, fetchSources, 0, ready);
-  const catalog = useSourceCatalog();
-  const found = new Set([...(error ? [] : data ?? []), ...findings, ...(filter.source ? [filter.source] : [])]);
-  const sourceName = (source: string) => searchSourceName(source, lang, found, catalog);
-  const sources = [...found].sort((a, b) => sourceName(a).localeCompare(sourceName(b), lang));
+export function Filters(p: { projects: Project[]; hasMarks: boolean; findings: string[] }) {
+  const today = toDayKey(),
+    yesterday = shiftDay(today, -1),
+    l = searchWords(lang());
+  const set = (patch: Partial<ReturnType<typeof search>>) => search.update((current) => ({ ...current, ...patch }));
+  const first = () => search().from || shiftDay(today, -90),
+    last = () => search().to || today;
+  const sources = read(() => api.recordSources(dayBounds(first(), last())), {
+    key: () => first() + last(),
+    enabled: ready,
+  });
+  const choices = computed(() => {
+    const found = new Set([...(sources.value() ?? []), ...p.findings, search().source].filter(Boolean));
+    return [
+      { value: "*", title: l.allSources },
+      ...[...found]
+        .map((value) => ({ value, title: searchSourceName(value, lang(), found, status()?.extensionSources?.items) }))
+        .sort((a, b) => a.title.localeCompare(b.title)),
+    ];
+  });
+  const projects = computed(() => [
+    { value: "*", title: l.allProjects },
+    ...p.projects.map((item) => ({ value: item.id, title: item.name })),
+  ]);
   const presets = [
-    { label: t.today, first: today, last: today },
-    { label: t.yesterday, first: yesterday, last: yesterday },
-    { label: t.last7, first: shiftDay(today, -6), last: today },
-    { label: t.last30, first: shiftDay(today, -29), last: today },
+    { value: "*", title: l.anyDate, from: "", to: "" },
+    { value: "today", title: l.today, from: today, to: today },
+    { value: "yesterday", title: l.yesterday, from: yesterday, to: yesterday },
+    { value: "week", title: l.last7, from: shiftDay(today, -6), to: today },
+    { value: "month", title: l.last30, from: shiftDay(today, -29), to: today },
   ];
-  const selected = presets.find(preset => preset.first === filter.days?.first && preset.last === filter.days.last);
-  const dayLabel = (value: string) => formatReadingDate(localDay(value), lang);
-  const dateTitle = selected?.label ?? (filter.days ? dayLabel(first) + (first === last ? "" : " – " + dayLabel(last)) : t.date);
-
-  return <div className="record-search-filters">
-    <button type="button" className="search-chip" ref={dateChip} data-active={!!filter.days} aria-expanded={choosing}
-      aria-controls={choosing ? datesID : undefined} onClick={() => {
-      if (choosing) closeDates();
-      else setChoosing(true);
-    }}>{dateTitle} <CaretDownIcon size={11} aria-hidden /></button>
-    <label className="search-chip search-select" data-active={!!filter.source}>
-      <span aria-hidden>{filter.source ? sourceName(filter.source) : t.source}</span><CaretDownIcon size={11} aria-hidden />
-      <select aria-label={t.source} value={filter.source ?? ""} onChange={event => {
-        const { source: _source, ...rest } = filter;
-        setFilter(event.target.value ? { ...rest, source: event.target.value } : rest);
-      }}>
-        <option value="">{t.allSources}</option>
-        {sources.map(source => <option key={source} value={source}>{sourceName(source)}</option>)}
-      </select>
-    </label>
-    {!!projects.length && <label className="search-chip search-select" data-active={!!filter.project}>
-      <span aria-hidden>{projects.find(project => project.id === filter.project)?.name ?? t.project}</span><CaretDownIcon size={11} aria-hidden />
-      <select aria-label={t.project} value={filter.project ?? ""} onChange={event => {
-        const { project: _project, ...rest } = filter;
-        setFilter(event.target.value ? { ...rest, project: event.target.value } : rest);
-      }}>
-        <option value="">{t.allProjects}</option>
-        {projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}
-      </select>
-    </label>}
-    {(hasMarks || markedOnly) && <label className="search-chip search-select" data-active={markedOnly}>
-      {t.marks}<input aria-label={t.marks} type="checkbox" checked={markedOnly} onChange={event => setMarkedOnly(event.target.checked)} />
-    </label>}
-    {(!!Object.keys(filter).length || markedOnly) && <button type="button" className="quiet search-reset" onClick={() => {
-      closeDates(); setFilter({}); setMarkedOnly(false);
-    }}>{t.clearFilters}</button>}
-    {Boolean(error) && <span role="status" className="search-filter-message muted">{t.sourceUnavailable}</span>}
-    {choosing && <div className="record-search-fields" id={datesID} role="group" aria-label={t.date} onKeyDown={event => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      closeDates();
-    }}>
-      <select autoFocus aria-label={t.date} value={custom ? "custom" : selected?.label ?? (filter.days ? "custom" : "")} onChange={event => {
-        if (event.target.value === "custom") { setCustom(true); return; }
-        const preset = presets.find(item => item.label === event.target.value);
-        const { days: _days, ...rest } = filter;
-        setFilter(preset ? { ...rest, days: { first: preset.first, last: preset.last } } : rest);
-        closeDates();
-      }}>
-        <option value="">{t.anyDate}</option>
-        {presets.map(preset => <option key={preset.label}>{preset.label}</option>)}
-        <option value="custom">{t.chooseDates}</option>
-      </select>
-      {(custom || filter.days && !selected) && <>
-      <label>{t.from} <input type="date" max={today} value={filter.days?.first ?? today} onChange={event => {
-        const value = event.target.value;
-        if (!value || value > today) return;
-        setFilter({ ...filter, days: { first: value, last: !filter.days || first === last || value > last ? value : last } });
-      }} /></label>
-      <label>{t.to} <input type="date" min={filter.days?.first ?? today} max={today} value={filter.days?.last ?? today} onChange={event => {
-        const value = event.target.value, lower = filter.days?.first ?? today;
-        if (value >= lower && value <= today) setFilter({ ...filter, days: { first: lower, last: value } });
-      }} /></label>
-      </>}
-    </div>}
-  </div>;
+  const custom = signal(false);
+  const selected = () =>
+    custom()
+      ? "custom"
+      : (presets.find((item) => item.from === search().from && item.to === search().to)?.value ?? "custom");
+  function pick(key: string) {
+    custom.set(key === "custom");
+    const item = presets.find((choice) => choice.value === key);
+    set(item ? { from: item.from, to: item.to } : { from: first(), to: last() });
+  }
+  return (
+    <Row gap={8} wrap>
+      <Choose
+        filter
+        label={l.date}
+        id="date-filter"
+        items={[...presets, { value: "custom", title: l.chooseDates }]}
+        value={selected()}
+        change={pick}
+      />
+      {selected() === "custom" ? (
+        <Row gap={6}>
+          <DateButton label={l.from} value={first()} max={last()} change={(from) => set({ from })} />
+          <Label>–</Label>
+          <DateButton label={l.to} value={last()} min={first()} change={(to) => set({ to })} />
+        </Row>
+      ) : null}
+      <Choose
+        filter
+        label={l.source}
+        id="source-filter"
+        items={choices()}
+        value={search().source || "*"}
+        searchable={choices().length > 10}
+        change={(value) => set({ source: value === "*" ? "" : value })}
+      />
+      {sources.error() ? <Hint>{l.sourceUnavailable}</Hint> : null}
+      {projects().length > 1 ? (
+        <Choose
+          filter
+          label={l.project}
+          items={projects()}
+          id="project-filter"
+          value={search().project || "*"}
+          searchable={projects().length > 10}
+          change={(value) => set({ project: value === "*" ? "" : value })}
+        />
+      ) : null}
+      {p.hasMarks || search().marked ? (
+        <Button
+          id="marked-only"
+          kind="quiet"
+          selected={search().marked}
+          label={l.marks}
+          icon="bookmark-simple"
+          onPress={() => set({ marked: !search().marked })}
+        />
+      ) : null}
+      {search().source || search().project || search().from || search().marked ? (
+        <Button
+          kind="link"
+          label={l.clearFilters}
+          onPress={() => {
+            custom.set(false);
+            set({ from: "", to: "", project: "", source: "", marked: false });
+          }}
+        />
+      ) : null}
+    </Row>
+  );
 }

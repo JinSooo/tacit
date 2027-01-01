@@ -253,6 +253,24 @@ test("删除共享样例仍选中读取它的 Swift 和 Bun 测试", () => {
   expect(plan).toContain(":app:testDebugUnitTest");
 });
 
+test("Windows NSH tests follow the entry opened by the test and run on the NSH engine", () => {
+  const existing = {
+    "windows/src/Row.tsx": "export const title = 'seed';",
+    "windows/src/title.test.ts": 'import "./Row";',
+    "windows/tests/Example.tsx": 'import "../src/Row";',
+    "windows/tests/Example.test.tsx": 'open("./Example.tsx");',
+  };
+  const plan = planFor({ "windows/src/Row.tsx": "export const title = 'leaf';" }, existing);
+  expect(plan).toContain("(cd windows) bun scripts/nsh.ts test ./tests/Example.test.tsx");
+  expect(plan).toContain("(cd windows) bun test --parallel=6 ./src/title.test.ts");
+  expect(plan).not.toContain("bun test --parallel=6 ./tests/");
+  for (const file of ["windows/nsh.json", "windows/App.tsx", "windows/scripts/nsh.ts", "scripts/windows-test-setup.ts"]) {
+    const config = planFor({ [file]: "{}" }, existing);
+    expect(config).toContain("(cd windows) bun run test");
+    expect(config).not.toContain("bun run test:all");
+  }
+});
+
 test("Windows UI edits and imported shared changes select the Windows test from its own project", () => {
   const existing = {
     "windows/src/Row.tsx": 'import "../../packages/shared/item";',

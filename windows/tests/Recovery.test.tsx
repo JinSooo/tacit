@@ -1,0 +1,66 @@
+import { test, open, expect } from "nsh/test";
+const size = { platform: "windows" as const, width: 1120, height: 800 };
+test("recovery asks about failed audio and transcribes only selected clips", async () => {
+  const a = await open("./Recovery.tsx", size);
+  await a.waitFor("id:recovery");
+  expect(a.texts().join(" ")).toContain("1 段录音没能转写");
+  await a.press("id:recovery");
+  await a.waitFor("id:clips-sample");
+  await a.press("id:clips-sample");
+  await a.press("id:clip-0");
+  await a.press("id:retry-sample");
+  await a.waitFor("id:transcribe");
+  await a.press("id:transcribe");
+  await a.waitFor("id:retry-sample", { state: "gone" });
+  await a.press("完成");
+  await a.waitFor("old-1");
+});
+test("a replacement using the same name and version invalidates the pending recording choice", async () => {
+  const a = await open("./Recovery.tsx", size);
+  await a.waitFor("id:recovery");
+  await a.press("id:recovery");
+  await a.waitFor("id:retry-sample");
+  await a.press("id:retry-sample");
+  await a.waitFor("id:transcribe");
+  await a.keyboard.press("mod+shift+u");
+  await a.waitFor("id:transcribe", { state: "gone" });
+  await a.waitFor("id:retry-sample");
+});
+test("confirming a pending project retires the corresponding question", async () => {
+  const a = await open("./Recovery.tsx", size);
+  await a.waitFor("id:confirm-pending-seeds");
+  await a.press("id:confirm-pending-seeds");
+  await a.waitFor("没有待确认的问题");
+});
+test("pending rename waits for the IME to commit before accepting an edit", async () => {
+  const a = await open("./Recovery.tsx", size);
+  await a.waitFor("id:confirm-pending-seeds");
+  await a.press("改名…");
+  await a.waitFor("id:project-name");
+  await a.clear("id:project-name");
+  await a.type("id:project-name", "花园");
+  await a.compose("id:project-name", "jihua");
+  await expect(a.press("id:rename-pending")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  await a.compose("id:project-name", "");
+  await a.type("id:project-name", "计划");
+  await a.press("id:rename-pending");
+  await a.waitFor("正在处理…");
+  await expect(a.press("id:rename-pending")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  await a.keyboard.press("alt+j");
+  await a.waitFor("saved 花园计划");
+  await a.waitFor("正在处理…", { state: "gone" });
+  await a.waitFor("没有待确认的问题");
+});
+test("recovery plays each clip in order and cancels the output on replacement", async () => {
+  const a = await open("./Recovery.tsx", size);
+  await a.press("id:recovery");
+  await a.waitFor("id:listen-sample");
+  await a.press("id:listen-sample");
+  await a.waitFor("playing old-0");
+  await a.keyboard.press("alt+j");
+  await a.waitFor("playing old-1");
+  await a.keyboard.press("mod+shift+u");
+  await a.waitFor("stop 2");
+  await a.keyboard.press("alt+j");
+  expect(a.texts()).toContain("stop 2");
+});

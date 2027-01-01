@@ -23,7 +23,6 @@ pub(crate) struct ConfirmedAudioFiles {
 }
 
 /// Offered only after the backend failed to start. A working one is never stopped by this.
-#[tauri::command]
 pub(crate) async fn prepare_backend_again(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     if matches!(state.hub.state().await, HubState::Failed { .. }) {
         state.hub.prepare_again();
@@ -31,7 +30,6 @@ pub(crate) async fn prepare_backend_again(state: State<'_, Arc<AppState>>) -> Re
     Ok(())
 }
 
-#[tauri::command]
 pub(crate) async fn settings_local_space(
     state: State<'_, Arc<AppState>>,
     kind: LocalSpaceKind,
@@ -76,7 +74,6 @@ pub(crate) fn language_preference(paths: &AppPaths) -> String {
         .into()
 }
 
-#[tauri::command]
 pub(crate) fn settings_local(app: AppHandle, state: State<'_, Arc<AppState>>) -> Value {
     json!({
         "language": language_preference(&state.paths),
@@ -90,7 +87,6 @@ pub(crate) fn settings_local(app: AppHandle, state: State<'_, Arc<AppState>>) ->
     })
 }
 
-#[tauri::command]
 pub(crate) fn settings_language(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -109,7 +105,6 @@ pub(crate) fn settings_language(
     Ok(())
 }
 
-#[tauri::command]
 pub(crate) async fn settings_run_source(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -156,7 +151,6 @@ pub(crate) struct SyncAllResult {
     receipt: crate::plugins::HistoryImportResult,
 }
 
-#[tauri::command]
 pub(crate) async fn settings_sync_all(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -189,7 +183,6 @@ async fn request_upload(state: &AppState) -> Result<(), String> {
         .map_err(|_| "upload_unavailable".to_string())
 }
 
-#[tauri::command]
 pub(crate) async fn settings_import_history(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -246,18 +239,15 @@ fn diagnostic_system() -> Value {
     json!({ "platform": "Windows", "build": windows_build() })
 }
 
-#[tauri::command(async)]
 pub(crate) fn diagnostic_button(state: State<'_, Arc<AppState>>, button: String) {
     state.uploader.journal.note_button(&button);
 }
 
-#[tauri::command]
 pub(crate) fn diagnostic_report_context(state: State<'_, Arc<AppState>>, from_ms: i64, to_ms: i64) -> Value {
     let (buttons, incomplete) = crate::operation_trace::recent_buttons(&state.paths.data_dir, from_ms, to_ms);
     json!({ "version": APP_VERSION, "system": diagnostic_system(), "buttons": buttons, "incomplete": incomplete })
 }
 
-#[tauri::command]
 pub(crate) fn diagnostic_open_issue(url: String) -> Result<(), String> {
     const ISSUE: &str = "https://github.com/JinSooo/tacit/issues/new?";
     if url.len() > 1800 || !url.starts_with(ISSUE) || !url.is_ascii() || url.bytes().any(|byte| byte <= b' ') {
@@ -385,7 +375,6 @@ pub(crate) fn delivery_problem_text(problem: &str, quarantined: u64, lang: crate
     }.to_string())
 }
 
-#[tauri::command]
 pub(crate) async fn settings_diagnostic(
     state: State<'_, Arc<AppState>>,
     reloads: State<'_, crate::page_reloads::PageReloads>,
@@ -429,7 +418,6 @@ pub(crate) async fn settings_diagnostic(
     }))
 }
 
-#[tauri::command]
 pub(crate) async fn settings_export_keys(
     state: State<'_, Arc<AppState>>,
 ) -> Result<String, String> {
@@ -454,7 +442,6 @@ pub(crate) async fn settings_export_keys(
     String::from_utf8(output.stdout).map_err(|_| "backup_failed".into())
 }
 
-#[tauri::command]
 pub(crate) fn settings_open_status(
     state: State<'_, Arc<AppState>>,
     section: Option<String>,
@@ -471,7 +458,6 @@ pub(crate) fn settings_open_status(
     crate::shell::open(url.as_str()).then_some(()).ok_or_else(|| "cannot_open_status".into())
 }
 
-#[tauri::command]
 pub(crate) async fn settings_test_model(
     state: State<'_, Arc<AppState>>,
     body: Value,
@@ -535,7 +521,6 @@ pub(crate) struct ScreenExclusions {
     recent_apps: Vec<String>,
 }
 
-#[tauri::command]
 pub(crate) fn screen_exclusions(state: tauri::State<'_, Arc<AppState>>) -> ScreenExclusions {
     ScreenExclusions {
         active: crate::config::load_exclusions(&state.paths.data_dir).map(|rules| rules.active),
@@ -543,7 +528,6 @@ pub(crate) fn screen_exclusions(state: tauri::State<'_, Arc<AppState>>) -> Scree
     }
 }
 
-#[tauri::command]
 pub(crate) async fn set_screen_exclusion(
     state: tauri::State<'_, Arc<AppState>>,
     kind: crate::exclusions::Kind,
@@ -558,9 +542,8 @@ pub(crate) async fn set_screen_exclusion(
     Ok(ScreenExclusions { active: Some(rules.active), recent_apps: state.capture_shared.recent_apps() })
 }
 
-#[tauri::command]
 pub(crate) async fn pick_exclusion_app(
-    #[allow(unused_variables)] window: tauri::WebviewWindow,
+    #[allow(unused_variables)] window: tauri::Window,
 ) -> Result<Option<String>, &'static str> {
     #[cfg(windows)]
     {

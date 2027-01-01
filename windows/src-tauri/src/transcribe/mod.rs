@@ -10,7 +10,7 @@
 //!
 //! Why a sub-command and not a second executable like the Mac's `ra-audio-worker`: the installer, the updater and
 //! the code-signing step stay at one file; the sherpa-onnx DLLs are already next to Tacit.exe; and a process that
-//! branches on its first argument before any Tauri or WebView2 code runs costs nothing the separate file would save.
+//! branches on its first argument before any Tauri or NSH code runs costs nothing the separate file would save.
 
 pub(crate) mod cloud;
 pub mod launcher;
@@ -233,7 +233,6 @@ pub async fn fetch_sample(port: u16, token: &str, id: &str) -> Result<VoiceSampl
     Ok(VoiceSample { mime, data: base64::engine::general_purpose::STANDARD.encode(bytes) })
 }
 
-#[tauri::command]
 pub(crate) async fn audio_voice_sample(state: tauri::State<'_, Arc<crate::AppState>>, id: String) -> Result<VoiceSample, String> {
     if !valid_sample_id(&id) {
         return Err("invalid_sample".into());
@@ -277,7 +276,6 @@ pub(crate) async fn audio_voice_sample(state: tauri::State<'_, Arc<crate::AppSta
 
 /// The user answered a voice question: ask the service again now, so recordings that waited for "me" are
 /// transcribed within seconds instead of at the next 5-minute round.
-#[tauri::command]
 pub(crate) fn audio_voice_resolved(state: tauri::State<'_, Arc<crate::AppState>>) {
     state.audio.wake_sync();
 }

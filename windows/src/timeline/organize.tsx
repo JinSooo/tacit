@@ -1,112 +1,166 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { batch, computed, effect, signal, untracked } from "nsh";
 import { api } from "../api";
 import type { DistillRequest } from "../backendTypes";
 import { formatTime, type Lang } from "../i18n";
 import { modelErrorText } from "../modelStatus";
-import { requestErrorMessage } from "../words";
+import { canManage, day, generation, lang, offline, ready, revision, t, todayKey } from "../session";
+import { coveringRequest, isOrganizingNow } from "./organizeProgress";
+import { Button, Failure, Hint, Row } from "../ui/Controls";
+import { action, read } from "../useResource";
 import { timelineWords } from "./words";
 
-export interface Cooldown { kind?: string | null; until: string }
+export interface Cooldown {
+  kind?: string | null;
+  until: string;
+}
 type Notice = { text: string; failed?: boolean; before?: number };
 
 /** Why organizing waits, and when it goes on by itself (docs/rules/timeline.md). */
 export function waitingText({ kind, until }: Cooldown, lang: Lang) {
-  const l = (zh: string, en: string) => lang === "zh" ? zh : en;
-  if (kind === "budget") return l("今天的用量到了上限，明天接着整理。", "Today’s usage limit is reached. Summarizing continues tomorrow.");
+  const l = (zh: string, en: string) => (lang === "zh" ? zh : en);
+  if (kind === "budget")
+    return l("今天的用量到了上限，明天接着整理。", "Today’s usage limit is reached. Summarizing continues tomorrow.");
   const reasons: Record<string, string> = {
-    server_error: l("模型服务这会儿太忙", "The model service is busy right now"), timeout: l("模型服务这会儿太忙", "The model service is busy right now"),
+    server_error: l("模型服务这会儿太忙", "The model service is busy right now"),
+    timeout: l("模型服务这会儿太忙", "The model service is busy right now"),
     network: l("暂时连不上模型服务", "The model service can’t be reached right now"),
-    rate_limited: l("模型服务暂时限流", "The model service is limiting requests"), quota: l("模型服务的额度用完了", "The model service quota ran out"),
+    rate_limited: l("模型服务暂时限流", "The model service is limiting requests"),
+    quota: l("模型服务的额度用完了", "The model service quota ran out"),
   };
-  const reason = reasons[kind ?? ""], time = formatTime(until, lang);
-  return reason && time ? l(`${reason}，${time} 自动接着整理。`, `${reason}. Tacit will continue at ${time}.`) : modelErrorText(kind ?? "", lang);
+  const reason = reasons[kind ?? ""],
+    time = formatTime(until, lang);
+  return reason && time
+    ? l(`${reason}，${time} 自动接着整理。`, `${reason}. Tacit will continue at ${time}.`)
+    : modelErrorText(kind ?? "", lang);
 }
 export function unfinishedText(count: number | null | undefined, lang: Lang) {
   if (!count) return undefined;
-  return lang === "zh" ? `${count} 段没整理成，下一轮自动再试。`
-    : count === 1 ? "1 draft wasn’t organized. Tacit will try again soon." : `${count} drafts weren’t organized. Tacit will try again soon.`;
+  return lang === "zh"
+    ? `${count} 段没整理成，下一轮自动再试。`
+    : count === 1
+      ? "1 draft wasn’t organized. Tacit will try again soon."
+      : `${count} drafts weren’t organized. Tacit will try again soon.`;
 }
-const isRunning = (request?: DistillRequest | null) => request?.status === "queued" || request?.status === "running";
-
-export function isOrganizingNow(request?: DistillRequest | null) {
-  return request?.kind === "organize_now" && isRunning(request);
-}
-
-export function coversDraft(request: DistillRequest | undefined, start: string, newest: boolean) {
-  if (!request || !isRunning(request)) return false;
-  if (request.kind !== "organize_now") return newest;
-  const asked = Date.parse(request.created_at ?? ""), began = Date.parse(start);
-  return Number.isFinite(asked) && Number.isFinite(began) ? began <= asked : newest;
-}
-
 export function organizeTitle(lang: Lang, running: boolean, filtered: boolean) {
   const t = timelineWords(lang);
   return running ? t.organizing : filtered ? t.organizeAll : t.organizeNow;
 }
 
-/** "Organize now": asks for all of today's drafts, then follows the request until it is done. */
-export function useOrganize({ lang, enabled, changed, activeRequest, drafts }: {
-  lang: Lang; enabled: boolean; changed: () => void; activeRequest?: DistillRequest; drafts?: number[];
+/** One reader follows both requests already queued on another device and new
+ * clicks. Timers pause in the background and resume immediately on focus. */
+export function organization(p: {
+  filtered: () => boolean;
+  drafts: () => string[] | undefined;
+  days: () => string[];
+  refresh: () => void;
 }) {
-  const [request, setRequest] = useState<DistillRequest>();
-  const [asking, setAsking] = useState(false);
-  const [notice, setNotice] = useState<Notice>();
-  const reread = useRef(changed);
-  reread.current = changed;
-  // The list is polled less often than the request we are following. A stale list must
-  // neither hide a new click nor resurrect a request we have already seen finish.
-  const manual = isOrganizingNow(request) ? request
-    : isOrganizingNow(activeRequest) && activeRequest?.id !== request?.id ? activeRequest : undefined;
-  useEffect(() => {
-    if (drafts && notice?.before !== undefined && !drafts.some(start => start < notice.before!)) setNotice(undefined);
-  }, [drafts, notice]);
-
-  const id = manual?.id;
-  useEffect(() => {
-    if (!enabled || !id) return;
-    let active = true, reading = false;
-    async function follow() {
-      if (reading || !active) return;
-      reading = true;
-      const [requests, status] = await Promise.all([api.requests(), api.serviceStatus().catch(() => undefined)]).catch(() => []);
-      reading = false;
-      if (!active || !requests) return;
-      const latest = requests.find(request => request.id === id), cooldown = status?.distill.cooldown;
-      if (cooldown && Date.parse(cooldown.until) > Date.now()) setNotice({ text: waitingText(cooldown, lang) });
-      else if (latest?.status === "failed") setNotice({ text: modelErrorText(latest.error ?? "", lang), failed: true });
-      else if (latest?.status === "done") {
-        const text = unfinishedText(latest.unfinished_drafts, lang);
-        const before = Date.parse(latest.created_at ?? manual?.created_at ?? "");
-        setNotice(text ? { text, before: Number.isFinite(before) ? before : undefined } : undefined);
-      } else if (latest?.status === "running") setNotice(undefined);
-      setRequest(latest ?? { ...manual!, status: "done" });
-      if (!isRunning(latest)) { active = false; reread.current(); }
+  const task = action(),
+    message = signal<Notice>(),
+    ticket = signal<DistillRequest>();
+  const today = () => day() === todayKey();
+  const enabled = () => today() && canManage() && !offline();
+  const scope = computed(() => [generation(), day(), todayKey()].join("/"));
+  let completed: string | undefined;
+  effect(() => {
+    scope();
+    completed = undefined;
+    ticket.set(undefined);
+    message.set(undefined);
+    task.clear();
+  });
+  const list = read(
+    async () => {
+      const id = ticket()?.id;
+      const [rows, health] = await Promise.all([
+        api.requests(),
+        id ? api.serviceStatus().catch(() => undefined) : undefined,
+      ]);
+      return { rows, id, health };
+    },
+    {
+      key: () => scope() + "/" + (ticket()?.id ?? ""),
+      enabled: () => ready() && !offline() && (today() || !!p.drafts()?.length),
+      interval: () => (ticket() ? 5000 : 10000),
+      revision,
+    },
+  );
+  const rows = () => list.value()?.rows ?? [];
+  const resumed = computed(() => coveringRequest(rows(), p.days(), "organize_now"));
+  const manual = () => ticket() ?? (resumed()?.id !== completed ? resumed() : undefined);
+  const progress = computed(() => manual() ?? coveringRequest(rows(), p.days(), "regen_days"));
+  const busy = () => task.busy() || !!manual();
+  const title = () => organizeTitle(lang(), busy(), p.filtered());
+  function finish(latest?: DistillRequest, created?: string) {
+    completed = latest?.id ?? ticket()?.id;
+    ticket.set(undefined);
+    if (latest?.status === "failed") message.set({ text: modelErrorText(latest.error ?? "", lang()), failed: true });
+    else {
+      const text = unfinishedText(latest?.unfinished_drafts, lang());
+      const before = Date.parse(latest?.created_at ?? created ?? "");
+      message.set(text ? { text, before: Number.isFinite(before) ? before : undefined } : undefined);
     }
-    void follow();
-    const timer = window.setInterval(() => void follow(), 5_000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [enabled, id, lang]);
-
-  const start = useCallback(async () => {
-    setAsking(true);
-    setNotice(undefined);
-    try {
-      const { request, already_organizing, cooldown } = await api.organizeNow();
-      if (request && isOrganizingNow(request)) setRequest(request);
-      if (cooldown) setNotice({ text: waitingText(cooldown, lang) });
-      else if (already_organizing) setNotice({ text: lang === "zh" ? "已在整理" : "Already organizing" });
-      reread.current();
-    } catch (error) {
-      const fallback = lang === "zh" ? "整理没能完成，请检查模型设置。" : "Summarizing failed. Check your model settings.";
-      setNotice({ text: requestErrorMessage(error, lang, fallback), failed: true });
-    } finally {
-      setAsking(false);
+    p.refresh();
+  }
+  effect(() => {
+    const current = ticket(),
+      server = list.value();
+    if (!enabled() || !server || server.id !== current?.id) return;
+    if (!current) {
+      const active = resumed();
+      if (active && active.id !== completed) ticket.set(active);
+      return;
     }
-  }, [lang]);
-  return { running: asking || enabled && !!manual, manual: enabled ? manual : activeRequest, notice, start: () => void start() };
+    const latest = server.rows.find((row) => row.id === current.id);
+    if (!isOrganizingNow(latest)) {
+      untracked(() => batch(() => finish(latest, current.created_at)));
+      return;
+    }
+    const cooldown = server.health?.distill.cooldown;
+    if (cooldown && Date.parse(cooldown.until) > Date.now()) message.set({ text: waitingText(cooldown, lang()) });
+    else if (server.health || latest?.status === "running") message.set(undefined);
+  });
+  effect(() => {
+    const before = message()?.before,
+      drafts = p.drafts();
+    if (before !== undefined && drafts && !drafts.some((start) => Date.parse(start) <= before)) message.set(undefined);
+  });
+  function run() {
+    if (!enabled() || busy()) return;
+    const at = scope();
+    message.set(undefined);
+    void task.run(api.organizeNow, ({ request, cooldown, already_organizing }) => {
+      if (at !== scope() || !enabled()) return;
+      batch(() => {
+        if (request && isOrganizingNow(request)) ticket.set(request);
+        else if (request) finish(request);
+        else list.reload();
+        if (cooldown && Date.parse(cooldown.until) > Date.now()) message.set({ text: waitingText(cooldown, lang()) });
+        else if (!request && already_organizing) message.set({ text: t("已在整理", "Already organizing") });
+      });
+    });
+  }
+  return { enabled, busy, title, progress, message, run, error: task.error, manual };
 }
 
-export function OrganizeButton({ state, filtered, lang }: { state: ReturnType<typeof useOrganize>; filtered: boolean; lang: Lang }) {
-  // A filter only changes what is shown. Organizing always covers all of today's drafts, so the button says so.
-  return <button type="button" className="button" disabled={state.running} onClick={state.start}>{organizeTitle(lang, state.running, filtered)}</button>;
+type State = ReturnType<typeof organization>;
+export function OrganizeButton(p: { state: State }) {
+  return <Button id="organize" kind="plain" label={p.state.title()} disabled={p.state.busy()} onPress={p.state.run} />;
+}
+export function OrganizeNotice(p: { state: State }) {
+  return (
+    <Row wrap style={{ paddingHorizontal: 28 }}>
+      {p.state.message() ? (
+        <Hint id="organize-message" danger={p.state.message()?.failed}>
+          {p.state.message()?.text}
+        </Hint>
+      ) : null}
+      {p.state.error() ? (
+        <Failure
+          error={p.state.error()}
+          retry={p.state.run}
+          fallback={t("整理没能完成，请检查模型设置。", "Summarizing failed. Check your model settings.")}
+        />
+      ) : null}
+    </Row>
+  );
 }

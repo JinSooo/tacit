@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import drafts from "../../../schema/fixtures/day-drafts.json";
 import folding from "../../../schema/fixtures/timeline-quiet-focus.json";
 import times from "../../../schema/fixtures/segment-times.json";
-import { deviceDirectory } from "../deviceNames";
+import { deviceDirectory } from "../deviceLabels";
 import { formatTime, regionalLocale } from "../i18n";
 import labels from "../../../schema/fixtures/device-display-names.json";
 import { clockOn, foldQuiet, listedText, matchesActivityDevice, readingTimes, segmentTimes } from "./rows";

@@ -1,265 +1,374 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { AppWindowIcon, CaretDownIcon, GearSixIcon, TrayIcon } from "@phosphor-icons/react";
-import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
-import { api, native } from "../api";
-import { setInstallationAppearance } from "../appearance";
-import { confirmCutWithdrawal } from "../segment-delete/withdrawal";
-import type { StatusSnapshot } from "../backendTypes";
-import { CaptureMark, CaptureMenu, useCaptureActionFocus } from "../CaptureFooter";
+import { cleanup, computed, effect, keymap, Scroll, signal, Text, View } from "nsh";
+import { api } from "../api";
+import { palette as c } from "../appearance";
+import { invoke, listen } from "../bridge";
+import { CaptureFooter } from "../CaptureFooter";
 import { pairingExpired } from "../captureStatus";
-import { formatDayHeader, localDay, toDayKey } from "../dates";
-import { detectLang, formatTime, type Lang } from "../i18n";
+import { dayTitle, formatDayHeader, localDay, toDayKey } from "../dates";
+import { formatTime } from "../i18n";
 import { readLocalTimeline } from "../localTimeline";
-import { overviewText } from "../timeline/week";
-import { ReadsToday } from "../ReadsToday";
+import { confirmCutWithdrawal } from "../segment-delete/withdrawal";
+import { failed, lang, offline, ready, remote, status, t } from "../session";
 import { unionRanges } from "../timeRanges";
-import { ActivityCuts } from "../ui/ActivityCuts";
-import type { RecordingPauseAction } from "../settingsTypes";
+import { overviewText } from "../timeline/week";
+import { Button, Hint, Label, Row, Space, Tool } from "../ui/Controls";
 import { words } from "../words";
-import { activeDuration, activitySpans, capturePresentation, hour, latestActivity, recentActivity } from "./model";
-import type { WindowTarget } from "./target";
-import { ListeningMark } from "./ListeningMark";
-import { RollingNumber } from "./RollingNumber";
-import { canDeleteRecentRecords } from "./access";
+import { activeDuration, activitySpans, hour, latestActivity, recentActivity } from "./model";
 import { mergePanelReads, routeKey, started, type Snapshot } from "./reads";
+import type { WindowTarget } from "./target";
 import { panelWords } from "./words";
-import "./panel.css";
 
-function usePanelStatus() {
-  const [status, setStatus] = useState<StatusSnapshot>(), [checked, setChecked] = useState(false);
-  useEffect(() => {
-    let active = true, revision = 0;
-    const apply = (next: StatusSnapshot) => {
-      if (!active) return;
-      revision++;
-      setStatus(next);
-      setChecked(true);
-    };
-    const read = () => {
-      const requested = revision;
-      void api.status().then(next => { if (requested === revision) apply(next); }).catch(() => {
-        if (active) setChecked(true);
-      });
-    };
-    const stop = api.onStatus(apply);
-    read();
-    const timer = window.setInterval(read, 2_000);
-    return () => { active = false; clearInterval(timer); void stop.then(end => end()).catch(() => {}); };
-  }, []);
-  return { status, setStatus, checked };
-}
+const readable = computed(() => {
+  const snapshot = status(),
+    backend = snapshot?.remote;
+  return (
+    ready() &&
+    !snapshot?.initialHistoryChoice &&
+    !backend?.frozen &&
+    !backend?.binding_error &&
+    !backend?.switching &&
+    !(backend?.mode === "remote" && backend.role === "collect")
+  );
+});
 
-function usePanelReads(status?: StatusSnapshot) {
-  const route = routeKey(status), lang = detectLang(status?.lang);
-  const ready = status?.hub.state === "running", remote = status?.remote?.mode === "remote";
-  const offline = remote && (!status.remote?.channel || status.remote.channel.kind === "offline");
-  const [loaded, setLoaded] = useState<{ route: string; data: Snapshot }>();
-  const [revision, setRevision] = useState(0);
-  useEffect(() => {
-    if (!native) return;
-    const stop = listen<{ ticket?: string } | null>("panel-cache-invalidated", ({ payload }) => {
-      void confirmCutWithdrawal(payload?.ticket, () => {
-        setLoaded(undefined);
-        setRevision(value => value + 1);
-      }).catch(error => console.error("Could not confirm panel withdrawal", error));
-    });
-    return () => { void stop.then(end => end()).catch(() => {}); };
-  }, []);
-  useEffect(() => {
-    if (!ready) return;
-    const ctrl = new AbortController();
-    let kept = started();
-    let timer: number | undefined;
+function panelReads() {
+  const data = signal(started());
+  const version = signal(0);
+  const route = computed(() => routeKey(status()));
+  cleanup(
+    listen<{ ticket?: string } | null>("panel-cache-invalidated", (event) => {
+      void confirmCutWithdrawal(event?.ticket, () => {
+        data.set(started());
+        version.update((n) => n + 1);
+      }).catch(() => {});
+    }),
+  );
+  effect(() => {
+    const key = route(),
+      language = lang(),
+      connected = remote(),
+      disconnected = offline(),
+      epoch = version();
+    data.set(started());
+    if (!readable()) return;
+    const controller = new AbortController();
+    const stale = () => controller.signal.aborted || route() !== key || version() !== epoch;
+    let kept = started(),
+      timer: ReturnType<typeof setTimeout> | undefined;
     async function poll() {
-      const now = Date.now(), day = toDayKey(new Date(now));
-      // Read the epoch before fetching anything: a deletion can invalidate these replies.
-      const cache = native ? await invoke<{ epoch: number; data: Snapshot | null } | null>("panel_cached_reads", { route })
-        .catch(() => undefined) : undefined;
-      if (ctrl.signal.aborted) return;
+      const now = Date.now(),
+        day = toDayKey(new Date(now));
+      const cache = await invoke<{ epoch: number; data: Snapshot | null } | null>("panel_cached_reads", {
+        route: key,
+      }).catch(() => null);
+      if (stale()) return;
       if (cache?.data && (!kept.day || cache.data.now > kept.now)) {
-        const data = cache.data;
-        kept = { ...data, day, now, ...(data.day !== day && { timeline: undefined, currentError: undefined, reads: 0 }) };
-        setLoaded({ route, data: kept });
+        kept = {
+          ...cache.data,
+          now,
+          day,
+          ...(cache.data.day !== day && { timeline: undefined, currentError: undefined, reads: 0 }),
+        };
+        data.set(kept);
       }
-      const [current, hourRows, recent, service, pending] = await Promise.allSettled([
-        readLocalTimeline(day, { readDay: api.day, readTimeZone: api.hubTimeZone, now, remote, offline, signal: ctrl.signal }),
-        api.panelRecords(new Date(now - 6 * hour).toISOString()).then(result => result.records),
-        api.panelRecords().then(result => result.records),
-        api.serviceStatus().then(result => result.agent_reads_today),
-        api.pending().then(result => result.length),
+      const [current, hourRows, recent, reads, pending] = await Promise.allSettled([
+        readLocalTimeline(day, {
+          readDay: api.day,
+          readTimeZone: api.hubTimeZone,
+          now,
+          remote: connected,
+          offline: disconnected,
+          signal: controller.signal,
+        }),
+        api.panelRecords(new Date(now - 6 * hour).toISOString()).then((r) => r.records),
+        api.panelRecords().then((r) => r.records),
+        api.serviceStatus().then((r) => r.agent_reads_today),
+        api.pending().then((r) => r.length),
       ]);
-      if (ctrl.signal.aborted) return;
-      const next = mergePanelReads(kept, day, now, { current, hour: hourRows, recent, reads: service, pending }, lang);
-      const accepted = cache && await invoke<boolean>("panel_store_reads", { route, epoch: cache.epoch, data: next }).catch(() => false);
-      if (ctrl.signal.aborted) return;
-      if (!cache || accepted) {
+      if (stale()) return;
+      const next = mergePanelReads(kept, day, now, { current, hour: hourRows, recent, reads, pending }, language);
+      const accepted =
+        !cache ||
+        (await invoke<boolean>("panel_store_reads", { route: key, epoch: cache.epoch, data: next }).catch(() => false));
+      if (stale()) return;
+      if (accepted) {
         kept = next;
-        setLoaded({ route, data: next });
+        data.set(next);
       }
-      timer = window.setTimeout(poll, 30_000);
+      timer = setTimeout(poll, 30_000);
     }
     void poll();
-    return () => { ctrl.abort(); clearTimeout(timer); };
-  }, [route, ready, remote, offline, revision, lang]);
-  return ready && loaded?.route === route ? loaded.data : undefined;
-}
-
-export function PanelContent({ lang, status, data, pause, open, canDelete, pauseError, openMicrophoneSettings }: {
-  lang: Lang; status?: StatusSnapshot; data: Snapshot; pause: (action: RecordingPauseAction) => void;
-  open: (target: WindowTarget) => void; canDelete: boolean; pauseError?: boolean; openMicrophoneSettings?: () => void;
-}) {
-  const common = words(lang), t = panelWords(lang);
-  const expired = pairingExpired(status?.remote);
-  const capture = capturePresentation(status, lang);
-  const action = useCaptureActionFocus();
-  const current = data.day ? latestActivity(data.day, data.timeline, lang) : undefined;
-  // Windows has no desktop widget; the panel carries its date and today's overview (once written at night).
-  const overview = data.timeline && overviewText(data.timeline.overview, data.timeline.overviewLines, lang);
-  const failed = !!data.timeline?.failed;
-  const spans = unionRanges(activitySpans(data.hour ?? [], data.now), [data.now - hour, data.now]);
-  const rows = recentActivity(data.recent ?? [], current, lang);
-  const empty = data.timeline !== undefined && !current && !failed && !data.currentError;
-  const hasPause = capture?.kind === "recording" || capture?.kind === "listening";
-  const seconds = Math.floor(activeDuration(spans, data.now) / 1_000);
-  const amount = seconds === 3_600 ? 1 : seconds >= 60 ? Math.floor(seconds / 60) : seconds;
-  const unit = seconds === 3_600 ? t.hours : seconds >= 60 ? t.minutes : t.seconds;
-  const micBlocked = status?.settings.audio && !status.paused
-    && (status.audio.micIssue === "blocked" || status.audio.micReport?.reason === "blocked");
-  return <>
-    {capture && <header className="panel-status" data-state={capture.kind}>
-      <div className="panel-state">
-        <CaptureMark recording={hasPause} paused={capture.kind === "paused"} attention={capture.attention}>
-          {capture.kind === "listening" && <ListeningMark />}
-        </CaptureMark>
-        <div className="panel-status-text">
-          <strong aria-live="polite" aria-atomic="true">{capture.title}</strong>
-          {capture.settled && data.reads > 0 ? <ReadsToday count={data.reads} scope={routeKey(status)} lang={lang} className="panel-reads" open={() => open({ page: "agentReads" })} />
-            : capture.detail && <small className={capture.attention ? "attention" : undefined}>{capture.detail}</small>}
-        </div>
-      </div>
-      {capture.kind === "paused" && <button ref={action} type="button" className="button" onClick={() => pause("resume")}>{common.resume}</button>}
-      {micBlocked && <button type="button" className="button" onClick={openMicrophoneSettings}>{t.grantPermission}</button>}
-      {hasPause && <CaptureMenu ref={action} snapshot={status} pause={pause} lang={lang} label={t.pause} className="button panel-pause"
-        icon={<>{t.pause}<CaretDownIcon size={10} aria-hidden /></>}
-        deleteRecent={canDelete ? () => open({ page: "recentDeletion", generation: status?.remote?.generation ?? 0 }) : undefined} />}
-    </header>}
-    {status?.pauseSaveWarning && <p className="panel-problem attention">
-      <span role="alert">{status.pauseSaveWarning}</span>{" "}
-      <button type="button" className="link" onClick={() => pause("retry_save")}>{common.retryPauseSave}</button>
-    </p>}
-    {pauseError && <p className="panel-problem attention" role="alert">{t.pauseError}</p>}
-    {expired ? <section className="panel-activity">
-      <button type="button" className="panel-current" onClick={() => open({ page: "backend" })}>
-        <span className="attention">{common.pairingExpired}</span>
-        <small data-prominent>{common.openBackend}</small>
-      </button>
-    </section> : <>
-    <section className="panel-activity">
-      {data.day && <div className="panel-today">
-        <h2>{formatDayHeader(localDay(data.day), lang)}</h2>
-        {overview && <p>{overview}</p>}
-      </div>}
-      <button type="button" className="panel-current" aria-label={current || empty || failed || data.currentError ? undefined : t.now}
-        onClick={() => open({ page: "timeline" })}>
-        {data.currentError && <small title={data.currentError} data-prominent={!current}>{current ? t.currentStale : t.currentError}</small>}
-        {failed && <small data-prominent={!current}>{t.failed}</small>}
-        {current ? <>
-          <span className="panel-current-title">{current.title}</span>
-          {current.description && <span className="panel-current-description">{current.description}</span>}
-          <small className="panel-time">{current.times.length > 1 ? t.period(current.times[0], current.times[1]) : current.times[0]}</small>
-        </> : empty ? <small data-prominent>{t.noCurrent}</small>
-          : data.timeline === undefined && !data.currentError && <i className="panel-skeleton" aria-hidden />}
-      </button>
-      {!!spans.length && <div className="panel-hour">
-        <div><strong>{t.hour}</strong><span className="panel-duration">
-          {lang === "zh" && "活跃 "}<RollingNumber value={seconds >= 60 ? Math.floor(seconds / 60) * 60 : seconds}>{amount}</RollingNumber> {unit}{lang === "en" && " active"}
-        </span></div>
-        <div className="panel-intervals" aria-hidden>
-          {spans.map(([start, end]) => <i key={start} style={{
-            left: `${100 * (start - data.now + hour) / hour}%`, width: `${100 * (end - start) / hour}%`,
-          }}>
-            <ActivityCuts width={320 * (end - start) / hour} offset={320 * (start - data.now + hour) / hour} />
-          </i>)}
-        </div>
-      </div>}
-    </section>
-    {data.recentError && <p className="panel-problem" title={data.recentError}>
-      {data.recentAt && rows.length ? t.recentStale(formatTime(new Date(data.recentAt).toISOString(), lang)) : t.recentError}
-    </p>}
-    {data.recent?.length === 0 && !empty && !data.recentError && <p className="panel-empty">{t.empty}</p>}
-    {!!rows.length && <ul className="panel-recent">
-      {rows.map((row, index) => <li key={row.id}>
-        <button type="button" onClick={() => open({ page: "record", id: row.id, date: row.date })}>
-          <time>{row.time}</time><i aria-hidden style={{ "--recent-dot-opacity": index ? 0.86 - (index - 1) * 0.16 : 1 } as CSSProperties} />
-          <span><strong>{row.title}</strong>{row.detail && <small>{row.detail}</small>}</span>
-        </button>
-      </li>)}
-    </ul>}
-    </>}
-    <footer className="panel-footer">
-      {!expired && data.pending > 0 && <button type="button" className="panel-confirm" onClick={() => open({ page: "pending" })}>
-        <TrayIcon size={14} aria-hidden /> {t.confirm} <span className="panel-badge"><RollingNumber value={data.pending}>{data.pending}</RollingNumber></span>
-      </button>}
-      <button type="button" className="icon-button" aria-label={common.settings} title={common.settings}
-        onClick={() => open({ page: "settings" })}><GearSixIcon size={16} aria-hidden /></button>
-      <button type="button" className="icon-button" aria-label={t.open} title={t.open}
-        onClick={() => open({ page: "timeline" })}><AppWindowIcon size={16} aria-hidden /></button>
-    </footer>
-  </>;
-}
-
-export default function PanelApp() {
-  const root = useRef<HTMLElement>(null);
-  const { status, setStatus, checked } = usePanelStatus();
-  const data = usePanelReads(status);
-  const lang = detectLang(status?.lang);
-  const [pauseError, setPauseError] = useState(false);
-  const ready = checked && (status?.hub.state !== "running" || !!data);
-  const open = (target: WindowTarget) => {
-    if (native) void invoke("panel_open_target", { target }).catch(console.error);
-  };
-  const pause = (action: RecordingPauseAction) => {
-    setPauseError(false);
-    void api.setRecordingPause(action).then(setStatus).catch(error => {
-      if (error !== "recording_pause_save_failed") setPauseError(true);
-    });
-  };
-
-  useLayoutEffect(() => {
-    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
-    document.documentElement.classList.toggle("panel-webview", native);
-    if (status?.newAppearanceDefault !== undefined) setInstallationAppearance(!status.newAppearanceDefault);
-  }, [lang, status?.newAppearanceDefault]);
-
-  useEffect(() => {
-    const element = root.current;
-    if (!native || !element || !ready) return;
-    let last = 0;
-    const report = () => {
-      const height = Math.ceil(element.getBoundingClientRect().height);
-      if (height <= 0 || height === last) return;
-      last = height;
-      void invoke("panel_fit", { height }).catch(console.error);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
     };
-    const observer = new ResizeObserver(report);
-    observer.observe(element);
-    report();
-    return () => observer.disconnect();
-  }, [ready]);
+  });
+  return data;
+}
 
-  const canDelete = canDeleteRecentRecords(status);
-  const openMicrophoneSettings = () => { void api.openMicrophoneSettings().catch(console.error); };
-  const unavailable = checked && status?.hub.state !== "running";
-  const reason = status?.hub.state === "failed" ? status.hub.message : words(lang).connectionInterrupted;
-  return <main ref={root} tabIndex={-1} className="tray-panel" onKeyDown={event => {
-    if (event.nativeEvent.isComposing || event.defaultPrevented) return;
-    if (event.key === "Escape" && native) { event.preventDefault(); void invoke("panel_dismiss").catch(console.error); }
-    if (event.key.toLowerCase() === "o" && event.ctrlKey) { event.preventDefault(); open({ page: "timeline" }); }
-  }} onFocus={event => {
-    if (event.target === root.current) root.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
-  }}>
-    <PanelContent {...{ lang, status, pause, open, canDelete, pauseError, openMicrophoneSettings }}
-      data={data ?? { ...started(), ...(unavailable && { currentError: reason, recentError: reason }) }} />
-  </main>;
+export function PanelApp() {
+  const data = panelReads(),
+    l = computed(() => panelWords(lang()));
+  const open = (target: WindowTarget) => {
+    void invoke("panel_open_target", { target }).catch(() => {});
+  };
+  const timeline = () => open({ page: "timeline" });
+  const today = computed(() => data().day ?? toDayKey(new Date(data().now)));
+  const current = computed(() => latestActivity(today(), data().timeline, lang()));
+  const currentTime = computed(() => {
+    const [from, to] = current()?.times ?? [];
+    return to ? l().period(from, to) : from;
+  });
+  const recent = computed(() =>
+    recentActivity(data().recent ?? [], current(), lang()).map((row) => {
+      if (row.date === today()) return row;
+      const date = dayTitle(localDay(row.date), lang(), today());
+      return { ...row, detail: row.detail ? date + " · " + row.detail : date };
+    }),
+  );
+  // The OS can use either a 12 or 24 hour clock in the same UI language.
+  const timeWidth = computed(() => (recent().some((row) => row.time.length > 5) ? 76 : 38));
+  const overview = computed(() =>
+    overviewText(data().timeline?.overview, data().timeline?.overviewLines ?? [], lang()),
+  );
+  const spans = computed(() =>
+    unionRanges(activitySpans(data().hour ?? [], data().now), [data().now - hour, data().now]),
+  );
+  const duration = computed(() => {
+    const seconds = Math.floor(activeDuration(spans(), data().now) / 1000);
+    const time =
+      seconds >= 3600
+        ? "1 " + l().hours
+        : seconds >= 60
+          ? Math.floor(seconds / 60) + " " + l().minutes
+          : seconds + " " + l().seconds;
+    return t("活跃 " + time, time + " active");
+  });
+  const unavailable = computed(() => {
+    const hub = status()?.hub;
+    return hub?.state === "failed" ? hub.message : words(lang()).connectionInterrupted;
+  });
+  const empty = () => data().timeline !== undefined && !current() && !data().timeline?.failed && !data().currentError;
+  cleanup(keymap.bind({ escape: () => void invoke("panel_dismiss"), "mod+o": timeline }));
+  let lastHeight = 0;
+  function fit(height: number) {
+    height = Math.ceil(height);
+    if (height > 0 && lastHeight !== height) {
+      lastHeight = height;
+      void invoke("panel_fit", { height }).catch(() => {
+        lastHeight = 0;
+      });
+    }
+  }
+  return (
+    <Scroll style={{ flex: 1 }}>
+      <View
+        testID="tray-panel"
+        onLayout={(e) => fit(e.bounds.size.height)}
+        style={{ paddingHorizontal: 20, paddingTop: 16, paddingBottom: 8, gap: 16, backgroundColor: c().bg }}
+      >
+        <CaptureFooter panel open={open} reads={data().reads} />
+        {pairingExpired(status()?.remote) ? (
+          <Button id="panel-repair" label={words(lang()).pairingExpired} onPress={() => open({ page: "backend" })} />
+        ) : status()?.initialHistoryChoice ? null : failed() || !readable() ? (
+          <View style={{ gap: 6 }}>
+            <Hint danger>{l().currentError}</Hint>
+            <Hint danger>{l().recentError}</Hint>
+            <Hint>{unavailable()}</Hint>
+          </View>
+        ) : (
+          <View style={{ gap: 16 }}>
+            <View
+              role="button"
+              focusable
+              testID="panel-current"
+              onPress={timeline}
+              style={{ gap: 12, padding: 8, margin: -8, borderRadius: 8 }}
+              focusVisibleStyle={{ outlineWidth: 2, outlineColor: c().accent }}
+              hoverStyle={{ backgroundColor: c().hover }}
+            >
+              <View style={{ gap: 8 }}>
+                <Label size={21} bold>
+                  {formatDayHeader(new Date(data().now), lang())}
+                </Label>
+                {overview() ? (
+                  <Text
+                    style={{
+                      fontSize: 15,
+                      lineHeight: 24,
+                      color: c().body,
+                      numberOfLines: 3,
+                    }}
+                  >
+                    {overview()}
+                  </Text>
+                ) : null}
+              </View>
+              {data().currentError ? (
+                <View>
+                  <Hint danger>{current() ? l().currentStale : l().currentError}</Hint>
+                  <Hint>{data().currentError}</Hint>
+                </View>
+              ) : null}
+              {data().timeline?.failed ? <Hint danger>{l().failed}</Hint> : null}
+              {current() ? (
+                <View style={{ gap: 4 }}>
+                  <Label bold size={17} lines={2}>
+                    {current()?.title}
+                  </Label>
+                  {current()?.description ? (
+                    <Label tone="body" size={14} lines={3}>
+                      {current()?.description}
+                    </Label>
+                  ) : null}
+                  <Label tone="muted">{currentTime()}</Label>
+                </View>
+              ) : empty() ? (
+                <Hint>{l().noCurrent}</Hint>
+              ) : data().timeline === undefined && !data().currentError ? (
+                <Hint id="panel-loading">{t("正在读取…", "Loading…")}</Hint>
+              ) : null}
+            </View>
+            {spans().length ? (
+              <View style={{ gap: 5 }}>
+                <Row>
+                  <Hint>{l().hour}</Hint>
+                  <Space />
+                  <Hint>{duration()}</Hint>
+                </Row>
+                <View style={{ height: 5, borderRadius: 3, backgroundColor: c().line }}>
+                  {spans().map(([start, end]) => (
+                    <View
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        height: 5,
+                        borderRadius: 3,
+                        left: `${(100 * (start - data().now + hour)) / hour}%`,
+                        width: `${(100 * (end - start)) / hour}%`,
+                        backgroundColor: c().accent,
+                      }}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
+            {data().recentError ? (
+              <Hint danger>
+                {data().recentAt && recent().length
+                  ? l().recentStale(formatTime(new Date(data().recentAt!).toISOString(), lang()))
+                  : l().recentError}
+              </Hint>
+            ) : null}
+            {data().recent?.length === 0 && !empty() && !data().recentError ? <Hint>{l().empty}</Hint> : null}
+            {recent().length ? (
+              <View style={{ marginHorizontal: -8, marginVertical: -5 }}>
+                <Each of={recent()} key={(record) => record.id}>
+                  {(record, i) => (
+                    <View
+                      role="button"
+                      focusable
+                      onPress={() => open({ page: "record", id: record().id, date: record().date })}
+                      testID={"recent-" + i()}
+                      style={{
+                        flexDirection: "row",
+                        paddingHorizontal: 8,
+                        paddingVertical: 5,
+                        gap: 8,
+                        alignItems: "flex-start",
+                        borderRadius: 8,
+                      }}
+                      focusVisibleStyle={{ outlineWidth: 2, outlineColor: c().accent }}
+                      hoverStyle={{ backgroundColor: c().hover }}
+                    >
+                      {recent().length > 1 ? (
+                        <View
+                          style={{
+                            position: "absolute",
+                            left: timeWidth() + 20,
+                            width: 1,
+                            top: i() === 0 ? 19 : 0,
+                            bottom: i() === recent().length - 1 ? undefined : 0,
+                            height: i() === recent().length - 1 ? 15 : undefined,
+                            backgroundColor: c().line,
+                          }}
+                        />
+                      ) : null}
+                      <Text
+                        style={{
+                          width: timeWidth(),
+                          fontSize: 13,
+                          lineHeight: 20,
+                          color: i() === 0 ? c().accent : c().muted,
+                          fontVariant: ["tabular-nums"],
+                          numberOfLines: 1,
+                        }}
+                      >
+                        {record().time}
+                      </Text>
+                      <View style={{ width: 8, height: 20, alignItems: "center", justifyContent: "center" }}>
+                        {i() === 0 ? (
+                          <View
+                            style={{ width: 7, height: 7, borderRadius: 4, borderWidth: 1.5, borderColor: c().accent }}
+                          />
+                        ) : (
+                          <View
+                            style={{
+                              width: 4,
+                              height: 4,
+                              borderRadius: 2,
+                              backgroundColor: c().accent,
+                              opacity: 0.85 - i() * 0.13,
+                            }}
+                          />
+                        )}
+                      </View>
+                      <View style={{ flex: 1, gap: 1 }}>
+                        <Label size={14} lines={1}>
+                          {record().title}
+                        </Label>
+                        {record().detail ? (
+                          <Label tone="muted" size={12} lines={1}>
+                            {record().detail}
+                          </Label>
+                        ) : null}
+                      </View>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            ) : null}
+          </View>
+        )}
+        <Row gap={4} style={{ marginHorizontal: -8, marginTop: -4 }}>
+          {data().pending && readable() && !failed() ? (
+            <Button
+              id="panel-pending"
+              icon="tray"
+              size={14}
+              label={l().confirm + " " + data().pending}
+              onPress={() => open({ page: "pending" })}
+              kind="quiet"
+            />
+          ) : null}
+          <Space />
+          <Tool
+            icon="gear-six"
+            size={16}
+            id="panel-settings"
+            label={words(lang()).settings}
+            onPress={() => open({ page: "settings" })}
+          />
+          <Tool
+            icon="app-window"
+            size={16}
+            label={l().open}
+            id="panel-open"
+            onPress={timeline}
+            tip={t("打开 Tacit", "Open Tacit") + " (Ctrl+O)"}
+          />
+        </Row>
+      </View>
+    </Scroll>
+  );
 }

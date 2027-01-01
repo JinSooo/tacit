@@ -1,334 +1,493 @@
-import { VisualPreview } from "../settings/Visual";
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowsInSimpleIcon, ArrowsOutSimpleIcon, CaretLeftIcon, ClockCounterClockwiseIcon, ListMagnifyingGlassIcon, NotePencilIcon, XIcon } from "@phosphor-icons/react";
-import { durationText, recordDuration, recordingDuration, RecordText } from "../ActivityRecords";
-import { CopyButton } from "../ui/CopyButton";
+import { batch, cleanup, computed, Scroll, signal, View, type ScrollRef } from "nsh";
 import { AGENT_SESSION_SOURCES } from "../../../packages/record/agent-tools";
 import { isWeChatSource } from "../../../packages/record/desktop-sources";
-import { MenuItem, MenuSeparator } from "../ui/Menu";
-import { FrontPage } from "../ui/Toolbar";
-import { ConversationShare, shareText } from "./ConversationShare";
-import { rawCopy } from "./transcript";
-import { ChatRecord, messagesAround } from "./ChatRecord";
-import { SessionBody } from "./SessionBody";
-import { api, native, RequestError } from "../api";
-import { ConfirmDialog } from "../ConfirmDialog";
-import { ConversationView, isConversation } from "./ConversationDetail";
+import { api, RequestError } from "../api";
+import {
+  durationText,
+  isConversation,
+  readingText,
+  recordingDuration,
+  recordDuration,
+  RecordBadges,
+} from "../ActivityRecords";
+import type { HistoryRecord } from "../backendTypes";
 import { formatReadingDate } from "../dates";
-import { Loading } from "../ui/States";
-import { formatTime, type Lang } from "../i18n";
 import { chartSource, chatName, isDesktopWindow, recordTitle, sessionHeading } from "../day/model";
+import { formatTime } from "../i18n";
+import { passageRange } from "../search/focus";
+import { evidence, loadRecord, restricted, type SourceRecord, type RecordRoute } from "./recordData";
+import {
+  back,
+  canEdit,
+  canQuote,
+  changed,
+  content,
+  dismiss,
+  generation,
+  lang,
+  present,
+  push,
+  revision,
+  route,
+  t,
+} from "../session";
+import { SourceIcon } from "../SourceIcons";
+import { recordSourceApp } from "../sources";
+import {
+  Button,
+  confirm,
+  Copy,
+  Failure,
+  Footer,
+  Hint,
+  Label,
+  Loading,
+  Modal,
+  More,
+  Row,
+  Stack,
+  Tool,
+  type Items,
+} from "../ui/Controls";
+import { columnWidth, pageInset, pageTop } from "../ui/layout";
+import { scaled } from "../ui/readingSize";
+import { action, read, sameSnapshot, visible } from "../useResource";
+import { ChatRecord, messagesAround } from "./ChatRecord";
+import { ConversationView } from "./ConversationDetail";
+import { ConversationShare } from "./ConversationShare";
+import { sharePreview } from "./shareText";
 import { RecordContext } from "./RecordContext";
 import { RecordCorrectionEditor } from "./RecordCorrectionEditor";
-import { RecordLiveAccess, RecordLiveActions } from "./RecordLiveActions";
-import type { ConversationDetail, HistoryRecord, RecordSearchFocus } from "../backendTypes";
-import type { DecisionAnchor } from "../projects/decisionEvidence";
-import { LocatePassage, passageRange, RecordOpenedFromSearch, usePassageScroll, type PassageFocus } from "../search/focus";
-import { recordSourceApp, SourceIcon } from "../SourceIcons";
-import { useQuoteMarkVisibility, type QuoteMarkLink } from "../search/quoteMarks";
-import { CutAccess } from "../segment-delete/SegmentCutSheet";
-import { useReaderVersion, useSourceCatalog } from "../ReaderState";
-import { useResource } from "../useResource";
-import { requestErrorMessage } from "../words";
-import { recordWords as words } from "./words";
+import { liveItems } from "./RecordLiveActions";
+import { MarkedText, SessionBody, type Locate } from "./SessionBody";
+import { rawCopy } from "./transcript";
+import { VisualPreview } from "./VisualPreview";
+import { recordWords } from "./words";
 
-export function RecordInspector({ id, lang, close, deleted, reading, toggleReading, back, search, pendingProject, evidenceReady, marked, openRecord, openTask, openTaskDetail }: {
-  id: string; lang: Lang; close?: () => void; deleted: (id: string) => void;
-  reading?: boolean; toggleReading?: () => void;
-  back?: { title: string; select: () => void };
-  search?: RecordSearchFocus;
-  /** A marked quote is checked on a page of its own. Other messages of its chat open on another. */
-  openRecord?: (id: string) => void;
-  openTask?: (id: string) => void;
-  openTaskDetail?: (id: string, anchor: DecisionAnchor) => void;
-  pendingProject?: string;
-  evidenceReady?: boolean;
-  marked?: QuoteMarkLink;
+type Contents = SourceRecord & { chat: HistoryRecord[] };
+
+async function loadContents(page: RecordRoute, signal: AbortSignal, beside = false): Promise<Contents | null> {
+  const source = await loadRecord(page, signal);
+  if (!source) return null;
+  const { record } = source;
+  const chat =
+    beside || evidence(page) || record.sync_copy ? [] : await messagesAround(record, [], signal).catch(() => []);
+  signal.throwIfAborted();
+  return { ...source, chat };
+}
+
+export function RecordInspector(p: { page: RecordRoute; beside?: boolean; removed?: () => void }) {
+  const w = recordWords(lang()),
+    conflict = signal(false);
+  const allowed = () =>
+    (!p.page.mark && !evidence(p.page)) ||
+    (canQuote() && visible() && (!p.page.mark || p.page.mark.generation === generation()) && route() === content());
+  const data = read((signal) => loadContents(p.page, signal, p.beside), {
+    enabled: allowed,
+    key: () => JSON.stringify([generation(), p.page]),
+    revision,
+    interval: p.page.mark || evidence(p.page) ? 30000 : undefined,
+    equal: sameSnapshot,
+  });
+  const current = computed(() => (allowed() && !data.error() ? data.value() : undefined));
+  return (
+    <View
+      style={{
+        flex: 1,
+        alignItems: "center",
+        paddingHorizontal: p.beside ? 0 : pageInset(),
+        paddingTop: p.beside ? 0 : pageTop(),
+      }}
+    >
+      <View
+        style={{ flex: 1, gap: 8, width: "100%", maxWidth: p.beside ? undefined : columnWidth }}
+        testID="record-inspector"
+      >
+        {conflict() ? <Hint danger>{w.recordChanged}</Hint> : null}
+        <Failure
+          error={data.error()}
+          fallback={
+            p.page.mark
+              ? t("重点原话已撤下，或暂时无法核对。", "The marked quote was withdrawn or could not be verified.")
+              : undefined
+          }
+          retry={data.reload}
+        />
+        {!allowed() || current() === null ? (
+          <Hint>{w.recordUnavailable}</Hint>
+        ) : current() ? (
+          <RecordContents
+            contents={current()!}
+            page={p.page}
+            beside={p.beside}
+            removed={p.removed ?? back}
+            stale={() => {
+              conflict.set(true);
+              data.reload();
+            }}
+          />
+        ) : !data.error() ? (
+          <Loading text={w.readingRecords} />
+        ) : null}
+      </View>
+    </View>
+  );
+}
+
+function RecordContents(p: {
+  contents: Contents;
+  page: RecordRoute;
+  beside?: boolean;
+  removed: () => void;
+  stale: () => void;
 }) {
-  const t = words(lang);
-  const front = useContext(FrontPage);
-  const focus = useMemo<PassageFocus | undefined>(() => search?.passage
-    ?? (search?.query ? { text: search.query, version: search.version, kind: "query" } : undefined), [search?.passage, search?.query, search?.version]);
-  const searchChanged = useContext(RecordOpenedFromSearch);
-  const [revision, setRevision] = useState(0);
-  const [selectedChat, setSelectedChat] = useState<string>();
-  const shown = selectedChat ?? id;
-  const access = useContext(RecordLiveAccess);
-  const generation = access?.generation ?? 0;
-  const cut = useContext(CutAccess)?.open;
-  const visibility = useQuoteMarkVisibility(Boolean(marked));
-  const docked = Boolean(close);
-  const listed = useRef<HistoryRecord[]>([]);
-  const load = useCallback(async (signal: AbortSignal) => {
-    if (pendingProject) return { record: await api.projectEvidenceRecord(pendingProject, id) };
-    const result = await api.record(shown);
-    signal.throwIfAborted();
-    const around = async (record: HistoryRecord | null) => {
-      // Beside a list, the list already shows the whole chat.
-      const chat = record && !record.sync_copy && !docked ? await messagesAround(record, selectedChat ? listed.current : [], signal).catch(() => []) : [];
-      signal.throwIfAborted();
-      return listed.current = chat;
-    };
-    if (marked) {
-      // Resolve the mark after loading the record. A record cache is insufficient to reopen a mark.
-      const mark = await api.quoteMark(marked.id, marked.generation);
-      const version = [result, ...(result?.corrections ?? [])].find(row => row?.id === mark.version_id);
-      if (mark.record_id !== id || result?.id !== id || result?.sensitivity === "private"
-          || result.corrections?.at(-1)?.sensitivity === "private" || version?.sensitivity === "private"
-          || version?.body.slice(mark.start, mark.end) !== mark.text) throw new Error("Quote mark withdrawn");
-      return { record: result, mark, chat: await around(result) };
-    }
-    if (focus?.kind === "citation" && shown === id) {
-      const current = result?.corrections?.at(-1) ?? result;
-      const cited = [result, ...(result?.corrections ?? [])].find(row => row?.id === focus.version);
-      if (result?.id !== id || !cited || [result, current, cited].some(row => row?.sensitivity === "private")) return { record: null };
-    }
-    // A correction can itself be reached from a record list. Edit its original, as in search.
-    const record = result?.source === "manual.correction" && result.corrects ? await api.record(result.corrects) : result;
-    return { record, chat: await around(record) };
-  }, [id, shown, selectedChat, pendingProject, marked, focus, docked]);
-  const available = (!pendingProject || !!evidenceReady) && (!marked || Boolean(access?.quote
-    && marked.generation === access.generation && visibility.visible && evidenceReady));
-  const key = JSON.stringify([id, marked?.id, marked && visibility.revision, marked && access?.revision]);
-  const { data, error } = useResource(key, load, pendingProject || marked ? 30_000 : 0, available, revision);
-  const record = !available ? null : (pendingProject || marked || data?.record?.sync_copy) && error ? undefined : data?.record;
-  const readOnly = record?.sync_copy === true;
-  const canEdit = !readOnly && access?.edit !== false;
-  const mark = available && !error ? data?.mark : undefined;
-  const markRange = useMemo(() => mark && ({ start: mark.start, end: mark.end }), [mark?.start, mark?.end]);
-  const inspector = useRef<HTMLDivElement & HTMLElement>(null);
-  const locate = usePassageScroll(inspector, markRange ?? focus);
-  const recordID = record?.id ?? id;
-  const loadConversation = useCallback(() => api.conversation(recordID), [recordID]);
-  const audio = !readOnly && !pendingProject && Boolean(record && isConversation(record));
-  const conversation = useResource(recordID, loadConversation, 15_000, audio && front, revision);
-  const waitingForConversation = audio && conversation.data === undefined && !conversation.error;
-  const [sharing, setSharing] = useState(false);
-  const [unlink, setUnlink] = useState<{ chat: string; target: string }>();
-  const [linkFailed, setLinkFailed] = useState<string>();
-  const threadLoad = useCallback(() => api.timelineLocation(recordID), [recordID]);
-  const thread = useResource(JSON.stringify([recordID, generation, access?.revision]), threadLoad, 30_000,
-    Boolean((openTask || openTaskDetail) && front && access?.quote !== false && record && !error && !marked && !readOnly
-      && record.sensitivity !== "private" && record.corrections?.at(-1)?.sensitivity !== "private"));
-  const threadID = !thread.error && thread.data?.thread_id;
-  const chatLinkLoad = useCallback(() => api.forwardedChatLink(recordID), [recordID]);
-  const chatLink = useResource(`${recordID}:${revision}`, chatLinkLoad, 0, Boolean(access?.edit && record && !pendingProject
-    && isWeChatSource(record.source) && record.context?.extra?.import === "forward"));
-  const [pendingDelete, setPendingDelete] = useState<{ target: string; version: string; generation: number; correction: boolean }>();
-  const confirmation = !readOnly && pendingDelete?.generation === generation ? pendingDelete : undefined;
-  if (pendingDelete && !confirmation) setPendingDelete(undefined);
-  const [correcting, setCorrecting] = useState(false);
-  const [originalVisible, setOriginalVisible] = useState<boolean>();
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string>();
-  const [deleteConflict, setDeleteConflict] = useState(false);
-
-  useLayoutEffect(() => {
-    if (!canEdit) {
-      setCorrecting(false);
-      setUnlink(undefined);
-      setLinkFailed(undefined);
-    }
-  }, [canEdit]);
-
-  async function remove() {
-    if (busy || !confirmation) return;
-    const { target, version, generation } = confirmation;
-    setBusy(true);
-    setFailed(undefined);
-    try {
-      if (native) await api.deleteRecord(target, version, generation);
-      else await api.deleteRecord(target, version);
-      setPendingDelete(undefined);
-      searchChanged?.();
-      deleted(target);
-    } catch (error) {
-      if (error instanceof RequestError && error.status === 409) {
-        setPendingDelete(undefined);
-        setDeleteConflict(true);
-        setRevision(value => value + 1);
-      } else setFailed(requestErrorMessage(error, lang));
-    } finally { setBusy(false); }
-  }
-
-  const correction = record?.corrections?.at(-1);
-  const current = correction ?? record;
-  const readingRecord = record && current ? { ...record, body: current.body ?? "" } : undefined;
-  const versionID = mark?.version_id ?? focus?.version;
-  const version = versionID && record ? (versionID === record.id ? record : record.corrections?.find(row => row.id === versionID)) : undefined;
-  const range = markRange ?? (version && focus && !waitingForConversation ? passageRange(focus, version.body ?? "") : undefined);
-  const matched = range ? version?.id : undefined;
-  const currentHit = matched === current?.id ? range : undefined;
-  const originalHit = matched === record?.id ? range : undefined;
-  const showOriginal = originalVisible ?? Boolean(originalHit);
-  const icon = recordSourceApp(record);
-  const readerVersion = useReaderVersion();
-  const extensions = useSourceCatalog();
-  const [refinement, setRefinement] = useState<{ before: ConversationDetail; after: ConversationDetail; version: string }>();
-  const detail = readOnly || conversation.error ? undefined
-    : refinement && refinement.before === conversation.data && refinement.version === readerVersion ? refinement.after : conversation.data;
-
-  async function refreshRefinement(first: string) {
-    // A failed reread should leave this conversation visible so the refinement alert can ask the reader to reopen it.
-    const before = conversation.data;
-    if (!before) return false;
+  const { record, mark, chat } = p.contents,
+    w = recordWords(lang()),
+    scope = generation();
+  const current = record.corrections?.at(-1) ?? record,
+    corrected = record !== current;
+  const reader = { ...record, body: current.body ?? "" },
+    page = p.page,
+    project = evidence(page);
+  const audio = !project && !record.sync_copy && isConversation(record);
+  const editable = () => !project && !record.sync_copy && canEdit() && generation() === scope;
+  const allowed = () => canQuote() && !record.sync_copy && !restricted(record) && generation() === scope;
+  const thread = read(() => api.timelineLocation(record.id), {
+    enabled: () => !mark && allowed() && route() === content(),
+    interval: 30000,
+    revision,
+  });
+  const threadID = () => (thread.error() ? undefined : thread.value()?.thread_id);
+  const link = read(() => api.forwardedChatLink(record.id), {
+    enabled: () => editable() && isWeChatSource(record.source) && record.context?.extra?.import === "forward",
+    revision,
+  });
+  // Focus and periodic reads return fresh objects. Remounting an unchanged
+  // conversation would lose its current mode, scroll position and selection.
+  const conversation = read(() => api.conversation(record.id), {
+    enabled: () => audio,
+    interval: 15000,
+    revision,
+    equal: sameSnapshot,
+  });
+  const detail = computed(() => (conversation.error() ? undefined : conversation.value()));
+  async function refine(first: string) {
+    const before = detail();
+    if (!before || !editable()) return false;
     const after = await api.conversation(first);
-    if (!after) return false;
-    setRefinement({ before, after, version: readerVersion });
+    if (!after || before !== detail() || !editable()) return false;
+    if (!sameSnapshot(before, after)) conversation.value.set(after);
     return true;
   }
-  const [otherOrigins, setOtherOrigins] = useState<{ key: string; origins: Record<string, string> }>();
-  const originKey = JSON.stringify([recordID, ...(detail?.record_ids ?? [])]);
-  useEffect(() => {
-    if (!native) return;
-    const [opening, ...roots] = JSON.parse(originKey) as string[];
-    const others = roots.filter(root => root !== opening);
-    if (!others.length) return;
-    let active = true;
-    void Promise.all(others.map(root => api.record(root).then(
-      record => record?.source_ref ? [[root, record.source_ref]] : [], () => [],
-    ))).then(entries => {
-      if (active) setOtherOrigins({ key: originKey, origins: Object.fromEntries(entries.flat()) });
+  const others = read(
+    async (signal) => {
+      const roots = detail()?.record_ids.filter((id) => id !== record.id) ?? [];
+      const entries = await Promise.all(
+        roots.map(async (id) => {
+          signal.throwIfAborted();
+          const origin = await api.record(id).catch(() => null);
+          return origin?.source_ref ? [[id, origin.source_ref]] : [];
+        }),
+      );
+      return Object.fromEntries(entries.flat()) as Record<string, string>;
+    },
+    { key: () => detail()?.record_ids.join(",") ?? "", enabled: () => !!detail() },
+  );
+  const origins = computed(() => ({
+    ...others.value(),
+    ...(record.source_ref ? { [record.id]: record.source_ref } : {}),
+  }));
+  const versionID = mark?.version_id ?? page.passage?.version;
+  const version = [record, ...(record.corrections ?? [])].find((r) => r.id === versionID);
+  const range = mark
+    ? { start: mark.start, end: mark.end }
+    : version && page.passage
+      ? passageRange(page.passage, version.body ?? "")
+      : undefined;
+  const hit = version === current ? range : undefined;
+  const original = signal(version === record && !!range);
+  const quote = {
+    record,
+    preferred: version?.id ?? (page.id === record.id ? current.id : page.id),
+    initialRange: range,
+    project,
+  };
+  const text = () => (detail()?.records.length ? rawCopy(detail()!) : (current.body ?? record.title ?? ""));
+  const source = chartSource(record.source, lang());
+  const title = computed(() => {
+    const label =
+      (detail()
+        ? detail()?.title
+        : chat.length
+          ? chatName(record)
+          : recordTitle(record, lang(), !isDesktopWindow(record.source))) || source;
+    return (!current.context?.extra?.body_expired_at && sessionHeading(record, lang(), label, current.body)) || label;
+  });
+  const meta = computed(() => {
+    const start = detail()?.start ?? record.t_start,
+      end = detail()?.end ?? (record.kind === "event" ? undefined : record.t_end);
+    const first = new Date(start),
+      last = end && new Date(end);
+    const until =
+      last &&
+      (first.toDateString() === last.toDateString()
+        ? formatTime(end, lang())
+        : formatReadingDate(last, lang()) + " " + formatTime(end, lang()));
+    const time =
+      formatReadingDate(first, lang()) +
+      " " +
+      formatTime(start, lang()) +
+      (until && until !== formatTime(start, lang()) ? "–" + until : "");
+    const ms = recordDuration({ ...record, t_start: start, t_end: end });
+    const length = ms >= 1000 ? (audio ? recordingDuration : durationText)(ms, lang()) : "";
+    return [source !== title() ? source : "", time, length].filter(Boolean).join("  ·  ");
+  });
+  function remove() {
+    if (!editable()) return;
+    const correction = page.id !== record.id;
+    function DeleteRecord() {
+      const job = action();
+      function submit() {
+        if (!editable()) return;
+        void job.run(
+          async () => {
+            try {
+              await api.deleteRecord(page.id, current.id, scope);
+              return true;
+            } catch (error) {
+              if (error instanceof RequestError && error.status === 409) return false;
+              throw error;
+            }
+          },
+          (ok) => {
+            dismiss();
+            if (!ok) return p.stale();
+            batch(() => {
+              changed(true);
+              p.removed();
+            });
+          },
+        );
+      }
+      return (
+        <Modal
+          id="delete-record"
+          title={correction ? w.deleteCorrection : w.deleteThisRecord}
+          danger
+          busy={job.busy()}
+          footer={
+            <Footer disabled={job.busy()}>
+              <Button
+                id="confirm-delete-record"
+                kind="danger"
+                label={w.delete}
+                disabled={job.busy() || !editable()}
+                onPress={submit}
+              />
+            </Footer>
+          }
+        >
+          <Label>{correction ? w.deleteCorrectionExplanation : w.recordDeletionExplanation}</Label>
+          <Failure error={job.error()} />
+        </Modal>
+      );
+    }
+    present(() => <DeleteRecord />, editable);
+  }
+  function items(): Items {
+    const chat = !link.error() && link.value()?.link;
+    return [
+      editable() && {
+        label: w.correctMenu,
+        onSelect: () => {
+          if (editable()) present(() => <RecordCorrectionEditor original={record} current={current} />, editable);
+        },
+      },
+      ...liveItems(quote),
+      editable() &&
+        chat && {
+          label: w.wrongChat,
+          onSelect: () =>
+            confirm({
+              title: w.wrongChatTitle,
+              message: w.unlinkNote(chat.chat, chat.target),
+              label: w.separate,
+              submit: () =>
+                editable() ? api.unlinkForwardedChat(record.id, chat.target) : Promise.reject(new RequestError(403)),
+              done: () => changed(),
+            }),
+        },
+      editable() && { type: "separator" },
+      editable() && {
+        label: page.id !== record.id ? w.deleteCorrection : w.deleteMenu,
+        destructive: true,
+        onSelect: remove,
+      },
+    ];
+  }
+  let scroll: ScrollRef | undefined,
+    moved = false,
+    located = false,
+    active = true;
+  cleanup(() => {
+    active = false;
+  });
+  const locate: Locate = async (node, offset) => {
+    if (!scroll || moved || located) return;
+    const [target, container] = await Promise.all([node.measure(), scroll.measure()]);
+    if (!active || !target || !container || moved || located) return;
+    located = true;
+    scroll.scrollTo({
+      y: Math.max(0, target.pagePosition.y + offset - container.pagePosition.y - container.bounds.size.height * 0.35),
+      animated: false,
     });
-    return () => { active = false; };
-  }, [originKey, access?.generation, access?.revision]);
-  const origins = useMemo(() => ({
-    ...(otherOrigins?.key === originKey ? otherOrigins.origins : {}),
-    ...(record?.source_ref ? { [recordID]: record.source_ref } : {}),
-  }), [otherOrigins, originKey, record?.source_ref, recordID]);
-  const start = detail?.start ?? record?.t_start;
-  const end = detail?.end ?? (record?.kind === "event" ? undefined : record?.t_end);
-  const startAt = start && new Date(start);
-  const endAt = end && new Date(end);
-  const startTime = startAt && `${formatReadingDate(startAt, lang)} ${formatTime(start, lang)}`;
-  const endTime = startAt && endAt && (startAt.toDateString() === endAt.toDateString()
-    ? formatTime(end, lang) : `${formatReadingDate(endAt, lang)} ${formatTime(end, lang)}`);
-  const time = startTime && (endTime && endTime !== formatTime(start, lang) ? `${startTime}–${endTime}` : startTime);
-  const duration = record && start ? recordDuration({ ...record, t_start: start, t_end: end }) : 0;
-  const formatLength = record && isConversation(record) ? recordingDuration : durationText;
-  const length = duration >= 1_000 ? formatLength(duration, lang) : "";
-  const copyText = detail?.records?.length ? rawCopy(detail) : current?.body ?? record?.title ?? "";
-  const chat = record && !error ? data?.chat ?? [] : [];
-  const source = record ? chartSource(record.source, lang, extensions) : "";
-  const rawTitle = (detail ? detail.title : record && (chat.length ? chatName(record) : recordTitle(record, lang, !isDesktopWindow(record.source)))) || source;
-  const origin = record && current && !current.context?.extra?.body_expired_at ? sessionHeading(record, lang, rawTitle, current.body) : undefined;
-  const title = origin || rawTitle;
-  const deletingCorrection = Boolean(record && !selectedChat && id !== record.id);
-  const Container = close ? "aside" : "div";
-  const heading = record && <div className="inspector-title">
-    <h2 dir="auto">{title}</h2>
-    <div className="inspector-meta muted mono-numbers"><SourceIcon app={icon} lang={lang} size={20} />
-      {[source === title ? "" : source, time, length]
-        .filter(Boolean).map((part, index) => <span key={index}>{part}</span>)}
-    </div>
-  </div>;
-  // Only the full reader gets inline tools. A pinned inspector has its own close and expand controls.
-  const beside = Boolean(record && current && !readOnly && !close);
-  return <LocatePassage.Provider value={locate}><Container ref={inspector} className="history-inspector">
-    {back && <button className="link inspector-back" onClick={back.select}><CaretLeftIcon size={12} aria-hidden />{back.title}</button>}
-    {(record || close) && <header className="record-header" data-beside={beside}>
-      {!beside && <div className="inspector-heading">
-        {heading}
-        {close && <div className="inspector-controls">
-          {record && toggleReading && <button className="icon-button" title={reading ? t.returnToDetails : t.readRecord}
-            aria-label={reading ? t.returnToDetails : t.readRecord} onClick={toggleReading}>
-            {reading ? <ArrowsInSimpleIcon size={16} aria-hidden /> : <ArrowsOutSimpleIcon size={16} aria-hidden />}
-          </button>}
-          <button className="icon-button" title={t.closeDetails} aria-label={t.closeDetails} onClick={close}><XIcon size={16} /></button>
-        </div>}
-      </div>}
-      {readOnly && <p className="muted">{lang === "zh" ? "Tacit Sync 转写 · 只读" : "Tacit Sync transcript · Read-only"}</p>}
-      {record && current && !readOnly && <RecordLiveActions key={revision} record={record} preferred={version?.id ?? (shown === record.id ? current.id : shown)}
-        project={pendingProject} lang={lang} initialRange={markRange} actions={<>
-          {beside && heading}
-          <CopyButton text={copyText} lang={lang} title={detail ? t.copyTranscript : undefined} />
-          {access?.quote && detail && record.sensitivity !== "private" && shareText(detail, lang) && <button className="quiet" onClick={() => setSharing(true)}>{t.share}</button>}
-        </>} leading={canEdit && !pendingProject && <MenuItem onSelect={() => setCorrecting(true)}>{t.correctMenu}</MenuItem>}
-        trailing={!pendingProject && <>
-          {access?.edit && chatLink.data?.link && !chatLink.error && <MenuItem onSelect={() => { setLinkFailed(undefined); setUnlink(chatLink.data!.link!); }}>{t.wrongChat}</MenuItem>}
-          <MenuSeparator />
-          <MenuItem danger onSelect={() => {
-            setFailed(undefined);
-            setDeleteConflict(false);
-            setPendingDelete({ target: selectedChat ? record.id : id, version: current.id, generation, correction: deletingCorrection });
-          }}>{deletingCorrection ? t.deleteCorrection : t.deleteMenu}</MenuItem>
-        </>} />}
-      {threadID && <div className="record-task-links">
-        {openTask && <button className="link" onClick={() => openTask(threadID)}><ClockCounterClockwiseIcon aria-hidden />{t.taskHistory}</button>}
-        {openTaskDetail && <button className="link" onClick={() => openTaskDetail(threadID, {
-          record: recordID, project: pendingProject ?? search?.project,
-        })}><ListMagnifyingGlassIcon aria-hidden />{t.evidence}</button>}
-      </div>}
-    </header>}
-    {!error && record?.source === "windows.screen" && record.context?.extra?.visual_frame === 1 && <VisualPreview key={record.id} id={record.id} lang={lang} />}
-    {deleteConflict && <p className="attention" role="alert">{t.recordChanged}</p>}
-    {!error && record === undefined && <Loading lang={lang} label={t.readingRecords} />}
-    {error ? <div><p className="attention" role="alert">{marked
-      ? (lang === "zh" ? "重点原话已撤下，或暂时无法核对。" : "The marked quote was withdrawn or could not be verified.")
-      : requestErrorMessage(error, lang)}</p>
-      <button className="link" onClick={() => setRevision(value => value + 1)}>{t.reloadRecord}</button></div> : null}
-    {record === null && <p className="muted">{t.recordUnavailable}</p>}
-    {record && current && readingRecord && <>
-      {correction && !detail?.records.some(raw => raw.id === record.id && raw.revision_id === correction.id
-        && (raw.line_corrections?.length || raw.speaker_corrections?.length)) && <div className="record-inspector-correction muted">
-        <NotePencilIcon size={14} aria-hidden />
-        <span>{t.correctedAt(correction.t_start)}</span>
-        <button className="link" aria-expanded={showOriginal} onClick={() => setOriginalVisible(!showOriginal)}>
-          {showOriginal ? t.hideOriginal : t.showOriginal}
-        </button>
-      </div>}
-      {detail ? <ConversationView detail={detail} record={record} lang={lang} origins={origins}
-        cut={cut && ((rows, selection) => cut(rows, selection, roots => {
-          if (roots.includes(recordID)) deleted(recordID);
-        }))}
-        participantLine={focus?.line === undefined ? undefined : { version: focus.version, line: focus.line }}
-        hit={!mark && focus?.line === undefined && version && range && detail.records.some(row => row.id === record.id && (row.revision_id ?? row.id) === version.id && row.body === version.body)
-          ? { version: version.id, range } : undefined}
-        changed={() => setRevision(value => value + 1)} refreshRefinement={refreshRefinement} /> : waitingForConversation ? <Loading lang={lang} label={t.readingRecords} />
-        : !readingRecord.body.trim() ? <p className="record-page-note">
-          {readingRecord.context?.extra?.body_expired_at ? t.screenTextExpired : t.thisRecordHasNoText}
-        </p> : chat.length ? <ChatRecord record={readingRecord} messages={chat} lang={lang} hit={currentHit}
-          open={next => { if (marked) openRecord?.(next); else { setSelectedChat(next); setOriginalVisible(undefined); } }} />
-          : AGENT_SESSION_SOURCES.has(record.source) && !correction
-            ? <SessionBody record={readingRecord} lang={lang} hit={currentHit} />
-          : <RecordText record={readingRecord} lang={lang} showCopy={false} searchRange={currentHit} />}
-      {detail && currentHit && (mark || !detail.records.some(row => row.id === record.id && (row.revision_id ?? row.id) === current.id && row.body === current.body))
-        && <RecordText record={readingRecord} lang={lang} showCopy={false} searchRange={currentHit} />}
-      {sharing && access?.quote && detail && <ConversationShare id={record.id} detail={detail} lang={lang} origins={origins} close={() => setSharing(false)} />}
-      {correction && showOriginal && <section className="record-inspector-original">
-        <h3>{t.raw}</h3>
-        <RecordText record={record} lang={lang} showCopy={false} searchRange={originalHit} />
-      </section>}
-      {version && range && version.id !== record.id && version.id !== current.id && <section className="record-inspector-original">
-        <h3>{t.correctedAt(version.t_start)}</h3>
-        <RecordText record={version} lang={lang} showCopy={false} searchRange={range} />
-      </section>}
-      <RecordContext record={record} lang={lang} />
-      {canEdit && correcting && <RecordCorrectionEditor original={record} current={current} lang={lang} close={() => setCorrecting(false)}
-        saved={() => { setCorrecting(false); setOriginalVisible(false); setRevision(value => value + 1); searchChanged?.(); }} />}
-    </>}
-    {unlink && access?.edit && <ConfirmDialog title={t.wrongChatTitle} close={() => { if (!busy) setUnlink(undefined); }}>
-      <p>{t.unlinkNote(unlink.chat, unlink.target)}</p>
-      {linkFailed && <p className="attention" role="alert">{linkFailed}</p>}
-      <div className="dialog-actions">
-        <button className="button" autoFocus disabled={busy} onClick={() => setUnlink(undefined)}>{t.cancel}</button>
-        <button className="button primary" disabled={busy} onClick={() => {
-          setBusy(true);
-          setLinkFailed(undefined);
-          void api.unlinkForwardedChat(recordID, unlink.target).then(() => {
-            setUnlink(undefined);
-            setRevision(value => value + 1);
-          }, error => setLinkFailed(requestErrorMessage(error, lang))).finally(() => setBusy(false));
-        }}>{t.separate}</button>
-      </div>
-    </ConfirmDialog>}
-    {confirmation && <ConfirmDialog title={confirmation.correction ? t.deleteCorrection : t.deleteThisRecord} close={() => { if (!busy) setPendingDelete(undefined); }}>
-      <p>{confirmation.correction ? t.deleteCorrectionExplanation : t.recordDeletionExplanation}</p>
-      {failed && <p className="attention" role="alert">{failed}</p>}
-      <div className="dialog-actions">
-        <button className="button" autoFocus disabled={busy} onClick={() => setPendingDelete(undefined)}>{t.cancel}</button>
-        <button className="button attention" disabled={busy} onClick={() => void remove()}>{t.delete}</button>
-      </div>
-    </ConfirmDialog>}
-  </Container></LocatePassage.Provider>;
+  };
+  const matching = () =>
+    version &&
+    detail()?.records.some(
+      (row) => row.id === record.id && (row.revision_id ?? row.id) === version.id && row.body === version.body,
+    );
+  function History() {
+    return (
+      <Stack>
+        {corrected &&
+        !detail()?.records.some(
+          (row) =>
+            row.id === record.id &&
+            row.revision_id === current.id &&
+            (row.line_corrections?.length || row.speaker_corrections?.length),
+        ) ? (
+          <Row wrap>
+            <Hint>{w.correctedAt(current.t_start)}</Hint>
+            <Button
+              id="toggle-history"
+              kind="link"
+              label={original() ? w.hideOriginal : w.showOriginal}
+              onPress={() => original.update((v) => !v)}
+            />
+          </Row>
+        ) : null}
+        {corrected && original() ? (
+          <Stack>
+            <Label bold>{w.raw}</Label>
+            <MarkedText body={record.body} hit={version === record ? range : undefined} locate={locate} />
+          </Stack>
+        ) : null}
+        {version && range && version !== record && version !== current ? (
+          <Stack>
+            <Label bold>{w.correctedAt(version.t_start)}</Label>
+            <MarkedText body={version.body} hit={range} locate={locate} />
+          </Stack>
+        ) : null}
+        <RecordContext record={record} />
+      </Stack>
+    );
+  }
+  return (
+    <View style={{ flex: 1, gap: p.beside ? 7 : 12 }}>
+      <View style={{ gap: 5 }}>
+        <Row gap={6} style={{ alignItems: "flex-start", marginRight: -6 }}>
+          <Label flex={1} size={scaled(p.beside ? 17 : 22)} bold lines={2} id="record-title">
+            {title()}
+          </Label>
+          {!record.sync_copy ? (
+            <Row gap={2}>
+              <Copy iconOnly={p.beside} value={text()} label={detail() ? w.copyTranscript : w.copy} />
+              {allowed() && detail() && sharePreview(detail()!) ? (
+                <Tool
+                  label={w.share}
+                  id="share"
+                  icon="share-network"
+                  onPress={() => {
+                    const snapshot = detail();
+                    if (snapshot && allowed())
+                      present(
+                        () => <ConversationShare id={record.id} detail={snapshot} origins={origins()} />,
+                        allowed,
+                      );
+                  }}
+                />
+              ) : null}
+              {items().some(Boolean) ? <More items={items} id="record-more" /> : null}
+            </Row>
+          ) : null}
+        </Row>
+        <Row wrap>
+          <SourceIcon app={recordSourceApp(record)} lang={lang()} size={18} />
+          <View style={{ flexShrink: 1 }}>
+            <Label size={13} tone="muted">
+              {meta()}
+            </Label>
+          </View>
+          <RecordBadges records={[record]} />
+        </Row>
+      </View>
+      {record.sync_copy ? <Hint>{t("Tacit Sync 转写 · 只读", "Tacit Sync transcript · Read-only")}</Hint> : null}
+      {threadID() ? (
+        <Row wrap style={{ marginLeft: -6 }}>
+          <Button
+            kind="link"
+            icon="clock-counter-clockwise"
+            label={w.taskHistory}
+            onPress={() => push({ page: "task", id: threadID()! })}
+          />
+          <Button
+            kind="link"
+            icon="list-magnifying-glass"
+            label={w.evidence}
+            onPress={() =>
+              push({ page: "task", id: threadID()!, facts: true, anchor: { record: record.id, project: page.project } })
+            }
+          />
+        </Row>
+      ) : null}
+      {detail() ? (
+        <ConversationView
+          detail={detail()!}
+          record={record}
+          origins={origins()}
+          editable={editable()}
+          refine={refine}
+          participantLine={
+            page.passage?.line === undefined ? undefined : { version: page.passage.version, line: page.passage.line }
+          }
+          hit={!mark && version && range && matching() ? { version: version.id, range } : undefined}
+          header={() => (
+            <Stack>
+              {hit && (mark || !matching()) ? <MarkedText body={current.body} hit={hit} /> : null}
+              <History />
+            </Stack>
+          )}
+        />
+      ) : audio && !conversation.error() && conversation.value() === undefined ? (
+        <Loading text={w.readingRecords} />
+      ) : (
+        <Scroll
+          testID="record-body"
+          ref={(ref) => (scroll = ref)}
+          onScroll={(e) => {
+            if (e.offset.y > 1) moved = true;
+          }}
+          style={{ flex: 1 }}
+          contentStyle={{ gap: 16, paddingBottom: 44 }}
+        >
+          {record.source === "windows.screen" && record.context?.extra?.visual_frame === 1 ? (
+            <VisualPreview id={record.id} />
+          ) : null}
+          <View selectable>
+            {!reader.body.trim() ? (
+              <Hint>{current.context?.extra?.body_expired_at ? w.screenTextExpired : w.thisRecordHasNoText}</Hint>
+            ) : chat.length ? (
+              <ChatRecord record={reader} messages={chat} hit={hit} locate={locate} />
+            ) : AGENT_SESSION_SOURCES.has(record.source) && !corrected ? (
+              <SessionBody record={reader} hit={hit} locate={locate} />
+            ) : (
+              <MarkedText body={hit ? reader.body : readingText(reader, lang())} hit={hit} locate={locate} />
+            )}
+          </View>
+          <History />
+        </Scroll>
+      )}
+    </View>
+  );
 }

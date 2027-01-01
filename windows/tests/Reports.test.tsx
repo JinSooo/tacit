@@ -1,0 +1,48 @@
+import { test, open, expect } from "nsh/test";
+const size = { platform: "windows", width: 1270, height: 950 } as const;
+test("GitHub report stays a local, filtered preview until the user opens the link", async () => {
+  const a = await open("./Reports.tsx", size);
+  await a.waitFor("id:timeline");
+  await a.keyboard.press("alt+i");
+  await a.waitFor("id:copy-issue");
+  expect(a.texts().join("")).toContain("1.2.3");
+  expect(a.texts().join("")).not.toContain("synthetic secret");
+  expect(a.texts().join("")).not.toContain("unrecognised");
+  expect(a.texts()).toContain("opened 0");
+  await a.press("在 GitHub 打开");
+  await a.waitFor("opened 1");
+  expect(a.texts().join(",")).toContain("report.open,report.github");
+});
+test("advanced settings provide local diagnostics without displaying error paths or record text", async () => {
+  const a = await open("./Reports.tsx", size);
+  await a.waitFor("id:timeline");
+  await a.keyboard.press("alt+a");
+  await a.press("id:preview-diagnostics");
+  await a.waitFor("id:diagnostic-summary");
+  expect(a.texts().join("")).toContain("db_open_failed");
+  expect(a.texts().join("")).not.toContain("C:/mock");
+  expect(a.texts().join("")).not.toContain("synthetic secret");
+  expect(a.texts()).toContain("posted 0");
+  expect(a.texts()).toContain("opened 0");
+});
+test("invalid custom date ranges are rejected before generating a case and missing evidence stays unknown", async () => {
+  const a = await open("./Reports.tsx", size);
+  await a.waitFor("id:timeline");
+  await a.keyboard.press("alt+a");
+  await a.press("id:report-problem");
+  await a.press("id:report-range");
+  await a.press("自选时间段");
+  await a.clear("id:report-from");
+  await a.type("id:report-from", "2023-02-29T23:12");
+  expect(a.value("id:report-from")).toBe("2023-02-29T23:12");
+  await a.press("id:generate-report");
+  await a.waitFor("请选择过去的起止时间，范围最长 7 天。");
+  expect(a.texts()).toContain("posted 0");
+  await a.press("id:report-range");
+  await a.press("最近 15 分钟");
+  await a.press("id:generate-report");
+  await a.waitFor("这段时间内，后台服务没有收到符合条件的操作，无法确认原因。");
+  expect(a.texts()).toContain("posted 1");
+  expect(a.texts()).toContain("复制诊断包");
+  expect(a.texts()).toContain("opened 0");
+});

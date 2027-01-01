@@ -1,81 +1,43 @@
 import { expect, test } from "bun:test";
-import { Window } from "happy-dom";
+import { accents, colorsFor, initialAppearance } from "./ui/colors";
+import fixture from "../../schema/fixtures/initial-appearance.json";
 
-const { readStyles } = await import("./testing");
-const stylesheet = (await readStyles())
-  // Model the Windows palette and pointer states missing from Happy DOM.
-  .replaceAll(/\bHighlightText\b/gi, "#263b50")
-  .replaceAll(/\bHighlight\b/gi, "#8ee3f0")
-  .replaceAll(/\bCanvasText\b/gi, "#ffffff")
-  .replaceAll(/\bLinkText\b/gi, "#ffff00")
-  .replaceAll(":hover", "[data-hover]")
-  .replaceAll(":active", "[data-active]");
-const highlight = ["#8ee3f0", "#263b50"];
+function brightness(hex: string) {
+  const channels = hex
+    .slice(1)
+    .match(/../g)!
+    .map((value) => parseInt(value, 16) / 255)
+    .map((n) => (n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+function contrast(a: string, b: string) {
+  const x = brightness(a),
+    y = brightness(b);
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+}
+for (const dark of [false, true])
+  for (const accent of [null, ...accents]) {
+    test(
+      "native controls stay readable in " +
+        (dark ? "dark" : "light") +
+        " mode with " +
+        (accent ?? "default") +
+        " accent",
+      () => {
+        const c = colorsFor(dark, accent);
+        for (const background of [c.bg, c.sidebar, c.paper, c.selected, c.hover]) {
+          expect(contrast(c.ink, background)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(c.body, background)).toBeGreaterThanOrEqual(4.5);
+          expect(contrast(c.accent, background)).toBeGreaterThanOrEqual(3);
+          expect(contrast(c.attention, background)).toBeGreaterThanOrEqual(3);
+        }
+        expect(contrast(c.onAccent, c.accent)).toBeGreaterThanOrEqual(4.5);
+      },
+    );
+  }
 
-test.each(["light", "dark"] as const)("toolbar controls keep readable interaction colors in %s themes", async theme => {
-  for (const forcedColors of ["active", "none"] as const) {
-    const window = new Window({ settings: { device: { forcedColors } } });
-    try {
-      const { document } = window;
-      document.documentElement.setAttribute("data-theme", theme);
-      const style = document.createElement("style");
-      style.textContent = stylesheet;
-      document.head.append(style);
-      document.body.innerHTML = `
-        <header class="window-toolbar">
-          <button class="icon-button sidebar-toggle" aria-expanded="true"><svg fill="currentColor"></svg></button>
-          <button class="icon-button" data-active>Back</button>
-          <button class="icon-button" data-active disabled>Disabled</button>
-          <button class="today-button" data-active>Today</button>
-        </header>
-        <button class="date-button" data-active><span class="weekday">Mon</span><svg class="date-caret"></svg></button>
-        <div class="segmented"><button aria-pressed="false" data-active data-hover>Detailed</button><button aria-pressed="true">Brief</button></div>
-        <div class="menu"><button class="menu-item" data-active data-hover>Rename</button></div>
-        <div class="search-page"><button class="search-clear" data-active data-hover>Clear</button></div>
-        <button class="nav-row" data-active><svg fill="currentColor"></svg>Search</button>
-        <button class="nav-row" aria-current="page">Timeline</button>
-        <button class="text-button neutral" data-active>Show details</button>
-        <button class="switch" aria-checked="true"></button>
-      `;
-      const colorOf = (selector: string) => {
-        const style = window.getComputedStyle(document.querySelector(selector)!);
-        return [style.backgroundColor.toLowerCase(), style.color.toLowerCase()];
-      };
-      const toggle = document.querySelector(".sidebar-toggle")!;
-      const idle = colorOf(".sidebar-toggle");
-      expect(idle[1]).not.toBe(highlight[1]);
-      for (const state of ["data-hover", "data-active"]) {
-        toggle.setAttribute(state, "");
-        const colors = colorOf(".sidebar-toggle");
-        if (forcedColors === "active") {
-          expect(colors).toEqual(highlight);
-          expect(colorOf(".sidebar-toggle svg")[1]).toBe(highlight[1]);
-        } else {
-          expect(colors[1]).not.toBe(highlight[1]);
-          expect(colors[0]).not.toBe(highlight[0]);
-        }
-        toggle.removeAttribute(state);
-      }
-      if (forcedColors === "active") {
-        for (const selector of [
-          ".today-button", ".date-button", ".segmented button[data-active]", ".menu-item",
-          ".search-clear", ".segmented button[aria-pressed=true]", ".nav-row[aria-current]",
-        ]) {
-          expect(colorOf(selector), selector).toEqual(highlight);
-        }
-        for (const selector of [".weekday", ".date-caret"]) {
-          expect(colorOf(selector)[1], selector).toBe(highlight[1]);
-        }
-        expect(colorOf(".icon-button[data-active]:not(:disabled)")).toEqual(highlight);
-        expect(colorOf(".nav-row[data-active]")).toEqual(highlight);
-        expect(colorOf(".nav-row[data-active] > svg")[1]).toBe(highlight[1]);
-        expect(colorOf(".text-button[data-active]")).toEqual(highlight);
-        expect(colorOf(".nav-row[aria-current]")).toEqual(highlight);
-        expect(colorOf(".switch")[0]).toBe("#ffff00");
-      }
-      expect(colorOf("button:disabled")[1]).not.toBe(highlight[1]);
-    } finally {
-      await window.happyDOM.close();
-    }
+test("new and upgraded installations keep the shared appearance defaults and explicit choices", () => {
+  for (const { saved, existing, expected } of fixture) {
+    expect(initialAppearance(saved, existing)).toBe(expected as ReturnType<typeof initialAppearance>);
   }
 });

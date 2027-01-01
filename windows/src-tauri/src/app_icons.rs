@@ -1,5 +1,4 @@
 // The renderer can request an exe name, never a filesystem path.
-#[tauri::command]
 pub(crate) async fn app_icon(exe: String) -> Option<String> {
     #[cfg(windows)]
     {
@@ -45,6 +44,8 @@ mod candidates {
 
     pub(super) fn known_apps(exe: &str, roots: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
         let relative = match exe {
+            "weixin.exe" => r"Tencent\Weixin\Weixin.exe",
+            "wechat.exe" => r"Tencent\WeChat\WeChat.exe",
             "chrome.exe" => r"Google\Chrome\Application\chrome.exe",
             "msedge.exe" => r"Microsoft\Edge\Application\msedge.exe",
             "firefox.exe" => r"Mozilla Firefox\firefox.exe",
@@ -62,6 +63,22 @@ mod candidates {
             .into_iter()
             .flat_map(|root| [root.join(relative), root.join("Programs").join(relative)])
             .collect()
+    }
+
+    #[test]
+    fn find_installed_wechat_without_a_running_process_or_registration() {
+        let root = tempfile::tempdir().unwrap();
+        for (exe, relative) in [
+            ("weixin.exe", r"Tencent\Weixin\Weixin.exe"),
+            ("wechat.exe", r"Tencent\WeChat\WeChat.exe"),
+        ] {
+            let file = root.path().join(relative);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, b"synthetic icon source").unwrap();
+            let paths = known_apps(exe, [root.path().to_owned()]);
+            let found = first_icon(paths, |p| (p == file).then(|| exe.to_owned()));
+            assert_eq!(found.as_deref(), Some(exe));
+        }
     }
 
     #[test]

@@ -325,19 +325,16 @@ impl AudioService {
 
 // ---------------------------------------------------------------------- commands
 
-#[tauri::command]
 pub(crate) async fn audio_microphones(state: tauri::State<'_, Arc<crate::AppState>>) -> Result<MicrophoneList, String> {
     let audio = Arc::clone(&state.audio);
     tokio::task::spawn_blocking(move || audio.microphones()).await.map_err(|_| "microphones_unavailable".to_string())
 }
 
-#[tauri::command]
 pub(crate) fn audio_set_microphone(state: tauri::State<'_, Arc<crate::AppState>>, setting: String) -> Result<(), String> {
     state.audio.set_microphone(&setting)
 }
 
 /// Opens Windows "Privacy & security › Microphone".
-#[tauri::command]
 pub(crate) fn audio_open_microphone_settings() -> Result<(), String> {
     crate::shell::open("ms-settings:privacy-microphone").then_some(()).ok_or_else(|| "cannot_open_settings".into())
 }
@@ -367,16 +364,14 @@ mod tests {
     }
 
     #[test]
-    fn tauri_csp_allows_blob_media_for_voice_samples() {
-        let conf: serde_json::Value = serde_json::from_str(include_str!("../../tauri.conf.json")).unwrap();
-        let csp = conf["app"]["security"]["csp"].as_str().expect("app.security.csp must be set");
-        let media = csp
-            .split(';')
-            .map(str::trim)
-            .find(|d| d.starts_with("media-src "))
-            .expect("CSP must include a media-src directive");
-        let tokens: Vec<&str> = media.split_whitespace().collect();
-        assert!(tokens.contains(&"'self'"), "media-src must allow 'self': {media}");
-        assert!(tokens.contains(&"blob:"), "media-src must allow blob: for voice sample playback: {media}");
+    fn native_voice_samples_use_only_the_host_for_audio_access() {
+        let app: serde_json::Value = serde_json::from_str(include_str!("../../../nsh.json")).unwrap();
+        let capabilities = &app["capabilities"];
+        // The host streams decrypted samples from memory. NSH's audio
+        // sources can stage blobs in a temporary file.
+        assert_eq!(capabilities["host"], serde_json::json!(["invoke"]));
+        assert!(capabilities.get("audio").is_none());
+        assert!(capabilities.get("network").is_none());
+        assert!(capabilities.get("fs").is_none());
     }
 }

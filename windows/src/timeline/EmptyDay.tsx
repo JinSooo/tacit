@@ -1,37 +1,85 @@
-import { useCallback } from "react";
 import { api } from "../api";
-import { formatReadingDate, localDay, localDayBounds, shiftMonth, toDayKey } from "../dates";
-import type { Lang } from "../i18n";
 import { readLocalActiveDays } from "../localTimeline";
-import { useResource } from "../useResource";
+import { formatReadingDate, localDay, localDayBounds, shiftMonth, toDayKey } from "../dates";
+import { canManage, day, detailed, lang, offline, remote, push, ready, revision, t } from "../session";
+import { Button, Failure, Loading, Prose, Row, Stack } from "../ui/Controls";
+import { read } from "../useResource";
+import { selectDate } from "./Calendar";
 import { timelineWords } from "./words";
 
-async function firstDayAfter(day: string, signal: AbortSignal) {
+async function firstDayAfter(date: string, signal: AbortSignal) {
   const last = toDayKey().slice(0, 7);
-  for (let month = day.slice(0, 7), read = 0; month <= last && read <= 12; month = shiftMonth(month, 1), read++) {
+  for (let month = date.slice(0, 7), n = 0; month <= last && n <= 12; month = shiftMonth(month, 1), n++) {
+    signal.throwIfAborted();
     const dates = await readLocalActiveDays(month, {
-      readDay: api.day, readTimeZone: api.hubTimeZone, activeDays: api.activeDays, latestRecordDay: api.latestRecordDay, signal,
+      readDay: api.day,
+      readTimeZone: api.hubTimeZone,
+      activeDays: api.activeDays,
+      latestRecordDay: api.latestRecordDay,
+      remote: remote(),
+      offline: offline(),
+      signal,
     });
-    const found = dates.filter(date => date > day).sort()[0];
-    if (found) return found;
+    const first = dates.filter((v) => v > date).sort()[0];
+    if (first) return first;
   }
 }
 
-/** An empty day says where the records are: the closest earlier day, or the earliest one when this is before all of them. */
-export function EmptyDaySteps({ day, lang, ready, go, addNote }: {
-  day: string; lang: Lang; ready: boolean; go: (day: string) => void; addNote?: () => void;
-}) {
-  const t = timelineWords(lang);
-  const find = useCallback(async (signal: AbortSignal) => {
-    const earlier = await api.latestRecordDay(undefined, new Date(localDayBounds(day)[0] - 1).toISOString());
-    if (earlier) return { day: earlier, earlier: true };
-    const first = await firstDayAfter(day, signal);
-    return first ? { day: first, earlier: false } : undefined;
-  }, [day]);
-  const nearest = useResource("nearest:" + day, find, 0, ready).data;
-  return <p className="empty-day-steps">
-    {nearest && <button type="button" className="link" onClick={() => go(nearest.day)}>
-      {(nearest.earlier ? t.nearestEarlier : t.earliest)(formatReadingDate(localDay(nearest.day), lang))}</button>}
-    {addNote && <button type="button" className="quiet" onClick={addNote}>{t.addNoteForDay}</button>}
-  </p>;
+export function EmptyDay(p: { organizing?: boolean }) {
+  const l = timelineWords(lang());
+  const presence = read(
+    async (signal) => {
+      const [from, to] = localDayBounds(day());
+      const has = !!(await api.latestRecordDay(new Date(from).toISOString(), new Date(to - 1).toISOString()));
+      signal.throwIfAborted();
+      const earlier = has ? null : await api.latestRecordDay(undefined, new Date(from - 1).toISOString());
+      return { has, earlier };
+    },
+    { key: day, revision, interval: 20000, enabled: () => ready() && !offline() },
+  );
+  const later = read((signal) => firstDayAfter(day(), signal), {
+    key: day,
+    revision,
+    enabled: () =>
+      ready() &&
+      !offline() &&
+      day() < toDayKey() &&
+      !!presence.value() &&
+      !presence.value()?.has &&
+      !presence.value()?.earlier,
+  });
+  return (
+    <Stack gap={10}>
+      <Failure error={presence.error()} retry={presence.reload} fallback={l.recordsFailed} />
+      {presence.busy() && !presence.value() ? (
+        <Loading />
+      ) : !presence.error() ? (
+        <Prose tone="muted">{p.organizing ? l.summarizing : presence.value()?.has ? l.recordsOnly : l.empty}</Prose>
+      ) : null}
+      <Row wrap gap={6} style={{ marginLeft: -6 }}>
+        {presence.value()?.has ? (
+          <Button kind="link" label={t("查看原始记录", "Show originals")} onPress={() => detailed.set(true)} />
+        ) : null}
+        {presence.value()?.earlier ? (
+          <Button
+            kind="link"
+            id="previous-active-day"
+            label={l.nearestEarlier(formatReadingDate(localDay(presence.value()!.earlier!), lang()))}
+            onPress={() => selectDate(presence.value()!.earlier!)}
+          />
+        ) : null}
+        {later.value() ? (
+          <Button
+            kind="link"
+            id="next-active-day"
+            label={l.earliest(formatReadingDate(localDay(later.value()!), lang()))}
+            onPress={() => selectDate(later.value()!)}
+          />
+        ) : null}
+        {canManage() ? (
+          <Button kind="quiet" label={l.addNoteForDay} onPress={() => push({ page: "note", day: day() })} />
+        ) : null}
+      </Row>
+    </Stack>
+  );
 }

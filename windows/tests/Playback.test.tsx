@@ -1,0 +1,48 @@
+import { test, expect, open } from "nsh/test";
+const view = { width: 910, height: 710, platform: "windows" } as const;
+test("positions map to the paragraph and the next range waits for the first one to end", async () => {
+  const a = await open("./Playback.tsx", view);
+  await a.press("play");
+  await a.waitFor("1/1000/2300");
+  await a.keyboard.press("alt+1");
+  await a.waitFor("2 at 1500");
+  await a.keyboard.press("alt+a");
+  await a.waitFor("2/2300/2800");
+  await a.keyboard.press("alt+2");
+  await a.waitFor("2 at 2800");
+  await a.keyboard.press("alt+b");
+  await a.waitFor("idle");
+  await a.waitFor("2 reads, 0 failures");
+});
+test("withdrawal and hide stop native audio, a late reply never starts another range", async () => {
+  const a = await open("./Playback.tsx", view);
+  await a.press("play");
+  await a.waitFor("1/1000/2300");
+  await a.keyboard.press("alt+x");
+  await a.waitFor("stop 1");
+  await a.keyboard.press("alt+a");
+  await a.keyboard.press("alt+1");
+  await a.waitFor("idle");
+  expect(a.texts()).toContain("1 reads, 0 failures");
+  await a.press("play");
+  await a.waitFor("2/1000/2300");
+  await a.keyboard.press("alt+h");
+  await a.waitFor("stop 2");
+  await a.keyboard.press("alt+b");
+  expect(a.texts()).toContain("idle");
+  expect(a.texts()).toContain("2 reads, 0 failures");
+});
+test("late positions cannot change the highlighted sentence after switching paragraphs", async () => {
+  const a = await open("./Playback.tsx", view);
+  await a.press("play");
+  await a.waitFor("1/1000/2300");
+  await a.press("switch");
+  await a.waitFor("2/1000/2300");
+  await a.keyboard.press("alt+1");
+  await a.keyboard.press("alt+a");
+  expect(a.texts()).toContain("7 at 0");
+  await a.keyboard.press("alt+2");
+  await a.waitFor("7 at 1500");
+  await a.keyboard.press("alt+b");
+  await a.waitFor("idle");
+});

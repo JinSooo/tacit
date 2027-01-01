@@ -1,6 +1,6 @@
 import { sessionReadback } from "../record/sessionReadback";
 import { searchHitRange } from "../../../packages/record/search-snippet";
-import { graphemes, searchSnippet } from "./highlight";
+import { foldPreview, graphemes, searchPattern, searchSnippet } from "./highlight";
 import type { RecordSummary } from "../backendTypes";
 import { appendTurn, audioSource, sessionSource, type SpokenTurn } from "./askText";
 
@@ -24,7 +24,9 @@ function lineAt(text: string, at: number) {
   return text.slice(start, end);
 }
 
-function spokenTurns(raw: string, source: string, record: SearchHit) {
+// A complete phrase wins over a word in an earlier turn. Finish all the
+// adjacent lines by that speaker before offering a turn to the caller.
+function* spokenTurns(raw: string, source: string, record: SearchHit) {
   const turns: SpokenTurn[] = [];
   if (sessionSource(source)) {
     const session = sessionReadback({ ...record, body: raw });
@@ -32,15 +34,23 @@ function spokenTurns(raw: string, source: string, record: SearchHit) {
     for (const { role, text } of session.turns) appendTurn(turns, role, flatten(text));
   } else if (audioSource(source)) {
     let marked = false;
-    for (const line of raw.split(/\r?\n/u)) {
+    // Walk one line at a time so an early hit never splits the rest of
+    // the recording. flatten also removes the CR of a CRLF line ending.
+    let start = 0;
+    while (start < raw.length) {
+      const newline = raw.indexOf("\n", start);
+      const end = newline < 0 ? raw.length : newline;
+      const line = raw.slice(start, end);
+      start = end + 1;
       const marker = line.match(recordingMarker);
       marked ||= !!marker;
       if (marker) appendTurn(turns, marker[1] ?? marker[2], flatten(line.slice(marker[0].length)));
       else appendTurn(turns, turns.at(-1)?.speaker ?? null, flatten(line));
+      if (turns.length > 1) yield turns.shift()!.text;
     }
-    if (!marked) return [];
+    if (!marked) return;
   }
-  return turns.map(turn => turn.text);
+  for (const turn of turns) yield turn.text;
 }
 
 export function withoutSpeakerMarkers(raw: string, source: string, clippedStart = false, clippedEnd = false, startsAtBody = !clippedStart) {
@@ -92,19 +102,20 @@ export function recordSnippet(record: SearchHit, query: string) {
     const { lead, turns } = sessionReadback({ ...record, body: raw });
     return browsingSnippet(turns.find(turn => turn.role === "我" && turn.text)?.text || lead || turns.find(turn => turn.text)?.text || raw);
   }
-  const turns = query && record.body !== undefined ? spokenTurns(raw, source, record) : [];
-  if (turns.length) {
-    const fold = (value: string) => value.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-    const phrase = fold(flatten(query));
-    const first = turns.find(turn => fold(turn).includes(phrase));
-    if (first) return searchSnippet(first, query, { spoken: true });
-    for (const turn of turns) {
-      const match = searchSnippet(turn, query, { spoken: true });
-      if (match) return match;
+  if (query && record.body !== undefined && (audioSource(source) || sessionSource(source))) {
+    const pattern = searchPattern(query);
+    const phrase = pattern?.needle.toLowerCase() ?? "";
+    let preview: string | undefined, firstWord: string | undefined;
+    for (const turn of spokenTurns(raw, source, record)) {
+      if (!pattern) return;
+      const folded = foldPreview(turn);
+      if (folded.toLowerCase().includes(phrase)) return searchSnippet(turn, query, { spoken: true });
+      if (!firstWord && pattern.find(folded)) firstWord = turn;
+      if (!preview || (preview.length < 10 && turn.length >= 10)) preview = turn;
     }
-    // Keywords can hit different people, or match a speaker's name.
-    if (searchSnippet(raw, query)) return browsingSnippet(turns.find(turn => turn.length >= 10) ?? turns[0]);
-    return;
+    if (firstWord) return searchSnippet(firstWord, query, { spoken: true });
+    // A name-only hit still shows one complete speaker's preview.
+    if (preview) return pattern?.find(foldPreview(flatten(raw))) ? browsingSnippet(preview) : undefined;
   }
   const body = withoutSpeakerMarkers(raw, source, !record.body && remote?.before.startsWith("…"), !record.body && remote?.after.endsWith("…"));
   if (!query) return browsingSnippet(body);

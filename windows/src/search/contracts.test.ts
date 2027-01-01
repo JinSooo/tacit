@@ -7,7 +7,7 @@ import citations from "../../../schema/fixtures/citation-focus.json";
 import replies from "../../../schema/fixtures/reply-text.json";
 import { askQuoteLead, askQuoteTurns } from "./askText";
 import { citationRange } from "./focus";
-import { replyRuns } from "../ui/ReplyText";
+import { replyRuns } from "../ui/replyRuns";
 import { browsingSnippet, recordSnippet, withoutSpeakerMarkers } from "./snippet";
 
 test("a quiet phone reply keeps the neutral label on screen and in quotes", () => {
@@ -94,4 +94,23 @@ test("spoken hits keep 24 leading graphemes, then show only the nearest 18", () 
   expect(snippet(24)).toBe(glyph.repeat(24) + "展品");
   expect(snippet(25)).toBe("…" + glyph.repeat(18) + "展品");
   expect(snippet(5_000)).toBe(snippet(25));
+});
+
+test("a later complete phrase outranks an earlier word and keeps the rest of its speaker's turn", () => {
+  const record = {
+    id: "garden", source: "windows.audio", title: "", t_start: "2026-02-03T09:00:00Z",
+    body: [
+      "[09:00:00] 我：先收起种子。",
+      "[09:00:01] 对方 1：请准备种子",
+      "",
+      "[09:00:02] 对方 1：标签",
+      "和备用的笔。",
+      "[09:00:03] 我：还需要纸袋吗？",
+    ].join("\r\n"),
+  };
+  const preview = (query: string) => recordSnippet(record, query)?.map(part => part.text).join("");
+  expect(preview("种子 标签")).toBe("请准备种子 标签 和备用的笔。");
+  expect(preview("种子 纸袋")).toBe("先收起种子。");
+  expect(preview("对方 1")).toBe("请准备种子 标签 和备用的笔。");
+  expect(preview("水壶")).toBeUndefined();
 });

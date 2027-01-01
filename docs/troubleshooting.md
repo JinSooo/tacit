@@ -26,7 +26,7 @@ On Android, the system may ask whether your browser or file manager can install 
 
 On Mac, drag Tacit from the disk image to Applications and open it from there. If macOS says it can't verify the developer, open **System Settings › Privacy & Security**, click **Open Anyway** under Security, and follow the prompts. Include the macOS message and Tacit version in your report. [Apple's instructions for opening the app](https://support.apple.com/en-us/102445)
 
-On Windows, run `Tacit-<version>-setup.exe`. If Windows SmartScreen warns about an unrecognized app, confirm that you downloaded it from the project release page, click **More info**, and choose **Run anyway**. Tacit also requires the Microsoft Edge WebView2 Runtime (already installed on Windows 11 and most updated Windows 10 systems). See the [Windows guide](windows.md) for setup details.
+On Windows, run `Tacit-<version>-setup.exe`. If Windows SmartScreen warns about an unrecognized app, confirm that you downloaded it from the project release page, click **More info**, and choose **Run anyway**. Tacit 1.1.0 and earlier also require the Microsoft Edge WebView2 Runtime (already installed on Windows 11 and most updated Windows 10 systems). See the [Windows guide](windows.md) for setup details.
 
 ## The Background service won't start
 

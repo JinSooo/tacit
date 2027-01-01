@@ -24,3 +24,54 @@ for (const example of examples) {
     expect(hit ? body.slice(0, hit.start).split("\n").length : null).toBe(example.line);
   });
 }
+
+test("long search previews cut at complete graphemes on both sides of a folded hit", () => {
+  for (const glyph of ["茶", "👩🏽‍🌾", "a\u0301", "🇫🇮", "가"]) {
+    const before = glyph.repeat(321);
+    const after = glyph.repeat(112);
+    for (const extra of ["", glyph]) {
+      const body = before + "Cafe\u0301" + after + extra;
+      expect(highlightedText(body, "cafe")).toEqual([
+        { text: "…" + glyph.repeat(18), isMatch: false },
+        { text: "Cafe\u0301", isMatch: true },
+        { text: after + (extra ? "…" : ""), isMatch: false },
+      ]);
+    }
+  }
+});
+
+test("plain text and mixed graphemes preserve overlapping terms and repeated hits", () => {
+  for (const gap of ["，", "🌱"]) {
+    expect(highlightedText("甲".repeat(19) + "桃桃桃" + gap + "桃桃", "桃桃")).toEqual([
+      { text: "…" + "甲".repeat(18), isMatch: false },
+      { text: "桃桃桃", isMatch: true },
+      { text: gap, isMatch: false },
+      { text: "桃桃", isMatch: true },
+    ]);
+  }
+});
+
+test("expanded hits map to original graphemes even when several terms share one glyph", () => {
+  const family = "👨‍👩‍👧‍👦";
+  const prefix = "清单\r\n\t" + "编号 07，留种。\n".repeat(600);
+  const text = prefix + family + "  Cafe\u0301  " + family;
+  expect(highlightedText(text, "👨 👩 cafe", { full: true })).toEqual([
+    { text: prefix, isMatch: false },
+    { text: family, isMatch: true },
+    { text: "  ", isMatch: false },
+    { text: "Cafe\u0301", isMatch: true },
+    { text: "  ", isMatch: false },
+    { text: family, isMatch: true },
+  ]);
+});
+
+test("an expanded multi-line hit keeps the surrounding code and spacing intact", () => {
+  const prefix = "🌱\n\t" + "  # 留种\n".repeat(1800);
+  expect(highlightedText(prefix + "  取样  取样\n", "取样", { full: true })).toEqual([
+    { text: prefix + "  ", isMatch: false },
+    { text: "取样", isMatch: true },
+    { text: "  ", isMatch: false },
+    { text: "取样", isMatch: true },
+    { text: "\n", isMatch: false },
+  ]);
+});

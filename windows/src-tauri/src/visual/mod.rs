@@ -197,7 +197,6 @@ fn status(dir: &Path) -> Result<Status, String> {
         failed: FAILED.load(Ordering::Relaxed),
     })
 }
-#[tauri::command]
 pub(crate) fn visual_settings(state: State<'_, Arc<AppState>>) -> Result<Status, String> {
     status(&state.paths.data_dir)
 }
@@ -277,7 +276,6 @@ fn update(dir: &Path, revision: u64, change: Change) -> Result<Status, String> {
     }
     status(dir)
 }
-#[tauri::command]
 pub(crate) async fn visual_update(
     state: State<'_, Arc<AppState>>,
     revision: u64,
@@ -288,7 +286,6 @@ pub(crate) async fn visual_update(
         .await
         .map_err(|_| ERROR)?
 }
-#[tauri::command]
 pub(crate) async fn visual_preview(
     state: State<'_, Arc<AppState>>,
     id: String,

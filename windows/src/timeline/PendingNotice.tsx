@@ -1,128 +1,251 @@
-import { useState } from "react";
-import { useCompositionGuard } from "../ui/useCompositionGuard";
-import { CaretRightIcon, ChatCircleIcon, FolderIcon, GlobeSimpleIcon, ListBulletsIcon, TrayIcon } from "@phosphor-icons/react";
+import { computed, signal } from "nsh";
 import { api } from "../api";
 import type { Pending, Project } from "../backendTypes";
-import { ConfirmDialog } from "../ConfirmDialog";
 import type { Lang } from "../i18n";
-import { MenuButton, MenuItem } from "../ui/Menu";
-import { Loading } from "../ui/States";
-import { requestErrorMessage, words } from "../words";
+import { canManage, changed, dismiss, lang, present, ready, revision, t } from "../session";
+import {
+  Button,
+  confirm,
+  Failure,
+  Field,
+  Footer,
+  Group,
+  Hint,
+  Icon,
+  Label,
+  Loading,
+  Modal,
+  Page,
+  popup,
+  Row,
+  Stack,
+  type Glyph,
+} from "../ui/Controls";
+import { action, read } from "../useResource";
+import { words } from "../words";
 import { VoiceQuestion } from "./VoiceQuestion";
 
 interface ProjectPayload {
-  project_id?: string; id?: string; name?: string; reason?: string; a?: string; b?: string; a_name?: string; b_name?: string;
-  keys?: { repos?: string[]; hosts?: string[]; chats?: string[] }; threads?: { title: string }[];
+  project_id?: string;
+  id?: string;
+  name?: string;
+  reason?: string;
+  a?: string;
+  b?: string;
+  a_name?: string;
+  b_name?: string;
+  keys?: { repos?: string[]; hosts?: string[]; chats?: string[] };
+  threads?: { title: string }[];
 }
 
 function pendingWords(lang: Lang) {
-  const l = (zh: string, en: string) => lang === "zh" ? zh : en;
+  const l = (zh: string, en: string) => (lang === "zh" ? zh : en);
   return {
     count: (n: number) => l(`${n} 个问题待确认`, n === 1 ? "1 item to confirm" : `${n} items to confirm`),
     isProject: (name: string) => l(`“${name}”是个项目吗？`, `Is “${name}” a project?`),
-    sameProject: (a: string, b: string) => l(`“${a}”和“${b}”是同一个项目吗？`, `Are “${a}” and “${b}” the same project?`),
-    confirm: l("是个项目", "Confirm project"), rename: l("改名…", "Rename…"), mergeInto: l("并入已有项目", "Merge into existing project"),
-    notProject: l("不是项目", "Not a project"), merge: l("合并", "Merge"), keep: l("保持分开", "Keep separate"),
-    unnamed: l("未命名项目", "Unnamed project"), whatName: l("项目叫什么？", "What’s the project called?"), name: l("项目名", "Project name"),
-    remove: (name: string) => l(`移除“${name}”？`, `Remove “${name}”?`), removeConfirm: l("移除", "Remove"), confirmName: l("确定", "Confirm"),
+    sameProject: (a: string, b: string) =>
+      l(`“${a}”和“${b}”是同一个项目吗？`, `Are “${a}” and “${b}” the same project?`),
+    confirm: l("是个项目", "Confirm project"),
+    rename: l("改名…", "Rename…"),
+    mergeInto: l("并入已有项目", "Merge into existing project"),
+    notProject: l("不是项目", "Not a project"),
+    merge: l("合并", "Merge"),
+    keep: l("保持分开", "Keep separate"),
+    unnamed: l("未命名项目", "Unnamed project"),
+    whatName: l("项目叫什么？", "What’s the project called?"),
+    name: l("项目名", "Project name"),
+    remove: (name: string) => l(`移除“${name}”？`, `Remove “${name}”?`),
+    removeConfirm: l("移除", "Remove"),
+    confirmName: l("确定", "Confirm"),
   };
 }
 
-/** Questions only the user can answer, folded into one line until it is opened. */
-export function PendingNotice({ items, projects, lang, changed }: { items: Pending[]; projects: Project[]; lang: Lang; changed: () => void }) {
-  const t = pendingWords(lang);
-  const [open, setOpen] = useState(false);
-  const [resolved, setResolved] = useState<ReadonlySet<string>>(new Set());
-  const left = items.filter(item => !resolved.has(item.id));
-  if (!left.length) return null;
-  return <div className="pending">
-    <button type="button" className="notice notice-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
-      <TrayIcon size={14} aria-hidden /><span>{t.count(left.length)}</span><CaretRightIcon className="notice-caret" size={12} aria-hidden />
-    </button>
-    {open && left.map(item => {
-      const done = () => {
-        setResolved(previous => new Set([...previous, item.id]));
-        changed();
-      };
-      return item.kind === "voice" ? <VoiceQuestion key={item.id} item={item} lang={lang} done={done} />
-        : <ProjectQuestion key={item.id} item={item} projects={projects} lang={lang} done={done} />;
-    })}
-  </div>;
+export function PendingPage(p: { projects: Project[] }) {
+  const list = read(api.pending, { enabled: ready, interval: 30000, revision });
+  return (
+    <Page id="pending-page" title={t("待确认", "To confirm")}>
+      <Failure error={list.error()} retry={list.reload} />
+      {list.value() ? (
+        list.value()!.length ? (
+          <PendingNotice items={list.value()!} projects={p.projects} expanded />
+        ) : (
+          <Hint>{t("没有待确认的问题", "Nothing to confirm")}</Hint>
+        )
+      ) : !list.error() ? (
+        <Loading />
+      ) : null}
+    </Page>
+  );
 }
 
-function ProjectQuestion({ item, projects, lang, done }: { item: Pending; projects: Project[]; lang: Lang; done: () => void }) {
-  const t = pendingWords(lang), common = words(lang);
-  const payload = item.payload as ProjectPayload, id = payload.project_id ?? payload.id;
-  const nameOf = (id?: string, name?: string) => name ?? projects.find(project => project.id === id)?.name ?? t.unnamed;
-  const name = nameOf(id, payload.name);
-  const [asking, ask] = useState<"name" | "remove">();
-  const composition = useCompositionGuard();
-  const [newName, setNewName] = useState(name);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string>();
-  async function resolve(action: string, values?: { name?: string; target?: string }) {
-    if (busy) return;
-    setBusy(true);
-    setFailed(undefined);
-    try {
-      await api.resolve(item.id, action, values);
-      done();
-    } catch (error) {
-      setFailed(requestErrorMessage(error, lang));
-      setBusy(false);
-    }
+export function PendingNotice(p: { items: Pending[]; projects: Project[]; expanded?: boolean }) {
+  const w = pendingWords(lang()),
+    open = signal(!!p.expanded),
+    resolved = signal(new Set<string>());
+  const left = computed(() => p.items.filter((item) => !resolved().has(item.id)));
+  function done(id: string) {
+    resolved.update((last) => new Set(last).add(id));
+    changed();
   }
-  const close = () => { if (!busy) ask(undefined); };
-  const others = projects.filter(project => project.id !== id);
-  const basis = [
-    ...(payload.keys?.repos ?? []).slice(0, 4).map(text => ({ icon: FolderIcon, text })),
-    ...(payload.keys?.hosts ?? []).slice(0, 4).map(text => ({ icon: GlobeSimpleIcon, text })),
-    ...(payload.keys?.chats ?? []).slice(0, 3).map(text => ({ icon: ChatCircleIcon, text })),
-    ...(payload.threads ?? []).slice(0, 4).map(({ title }) => ({ icon: ListBulletsIcon, text: title })),
+  return (
+    <>
+      {left().length && canManage() ? (
+        <Stack id="pending">
+          {!p.expanded ? (
+            <Row>
+              <Button
+                id="pending-toggle"
+                icon={open() ? "caret-down" : "caret-right"}
+                kind="quiet"
+                label={w.count(left().length)}
+                onPress={() => open.update((v) => !v)}
+              />
+            </Row>
+          ) : null}
+          {open() ? (
+            <Each of={left()} key={(item) => item.id}>
+              {(item) =>
+                item().kind === "voice" ? (
+                  <VoiceQuestion item={item()} done={() => done(item().id)} />
+                ) : (
+                  <ProjectQuestion item={item()} projects={p.projects} done={() => done(item().id)} />
+                )
+              }
+            </Each>
+          ) : null}
+        </Stack>
+      ) : null}
+    </>
+  );
+}
+
+function ProjectQuestion(p: { item: Pending; projects: Project[]; done: () => void }) {
+  const w = pendingWords(lang()),
+    job = action(),
+    payload = p.item.payload as ProjectPayload,
+    id = payload.project_id ?? payload.id;
+  const nameOf = (id?: string, name?: string) =>
+    name ?? p.projects.find((project) => project.id === id)?.name ?? w.unnamed;
+  const name = nameOf(id, payload.name);
+  const others = () => p.projects.filter((project) => project.id !== id);
+  const basis: { icon: Glyph; text: string }[] = [
+    ...(payload.keys?.repos ?? []).slice(0, 4).map((text) => ({ icon: "folder" as const, text })),
+    ...(payload.keys?.hosts ?? []).slice(0, 4).map((text) => ({ icon: "globe-simple" as const, text })),
+    ...(payload.keys?.chats ?? []).slice(0, 3).map((text) => ({ icon: "chat-circle" as const, text })),
+    ...(payload.threads ?? []).slice(0, 4).map((row) => ({ icon: "list-bullets" as const, text: row.title })),
   ];
-  const problem = failed && <p className="attention" role="alert">{failed}</p>;
-  return <section className="question-card">
-    {item.kind === "merge" ? <>
-      <h3>{t.sameProject(nameOf(payload.a, payload.a_name), nameOf(payload.b, payload.b_name))}</h3>
-      {payload.reason && <p className="muted">{payload.reason}</p>}
-      {problem}
-      <div className="question-actions">
-        <button type="button" className="button primary" disabled={busy} onClick={() => void resolve("merge")}>{t.merge}</button>
-        <button type="button" className="button" disabled={busy} onClick={() => void resolve("keep")}>{t.keep}</button>
-      </div>
-    </> : <>
-      <h3>{t.isProject(name)}</h3>
-      {basis.length > 0 && <ul className="question-basis">{basis.map(({ icon: Icon, text }, index) => <li key={index} title={text}><Icon size={14} aria-hidden /><span>{text}</span></li>)}</ul>}
-      {!asking && problem}
-      <div className="question-actions">
-        <button type="button" className="button primary" disabled={busy} onClick={() => void resolve("confirm")}>{t.confirm}</button>
-        <button type="button" className="button" disabled={busy} onClick={() => { setNewName(name); ask("name"); }}>{t.rename}</button>
-        {others.length > 0 && <MenuButton label={t.mergeInto} icon={<>{t.mergeInto}<CaretRightIcon className="menu-caret" size={12} aria-hidden /></>} align="start" className="button" disabled={busy}>
-          {others.map(project => <MenuItem key={project.id} onSelect={() => void resolve("merge_into", { target: project.id })}>{project.name}</MenuItem>)}
-        </MenuButton>}
-        <button type="button" className="button" disabled={busy} onClick={() => ask("remove")}>{t.notProject}</button>
-      </div>
-    </>}
-    {busy && !asking && <Loading lang={lang} label={lang === "zh" ? "正在读取" : "Loading…"} />}
-    {asking === "name" && <ConfirmDialog title={t.whatName} close={close}>
-      <form onSubmit={event => { event.preventDefault(); if (composition.canSubmit() && newName.trim()) void resolve("rename", { name: newName.trim() }); }}>
-        <input {...composition.inputEvents} autoFocus disabled={busy} aria-label={t.name} value={newName} onChange={event => setNewName(event.target.value)} />
-        {problem}
-        <div className="dialog-actions">
-          <button type="button" className="button" disabled={busy} onClick={close}>{common.cancel}</button>
-          <button type="submit" className="button primary" disabled={busy || !newName.trim() || composition.composing}>{t.confirmName}</button>
-        </div>
-        {busy && <Loading lang={lang} label={lang === "zh" ? "正在读取" : "Loading…"} />}
-      </form>
-    </ConfirmDialog>}
-    {asking === "remove" && <ConfirmDialog title={t.remove(name)} close={close}>
-      <p>{common.removeExplanation}</p>
-      {problem}
-      <div className="dialog-actions">
-        <button type="button" className="button" autoFocus disabled={busy} onClick={close}>{common.cancel}</button>
-        <button type="button" className="button attention" disabled={busy} onClick={() => void resolve("ignore")}>{t.removeConfirm}</button>
-      </div>
-      {busy && <Loading lang={lang} label={lang === "zh" ? "正在读取" : "Loading…"} />}
-    </ConfirmDialog>}
-  </section>;
+  function resolve(choice: string, target?: string) {
+    if (canManage()) void job.run(() => api.resolve(p.item.id, choice, target ? { target } : undefined), p.done);
+  }
+  function Rename() {
+    const edit = signal(name),
+      save = action(),
+      composing = signal(false);
+    const allowed = () => canManage() && !composing() && !save.busy() && !!edit().trim();
+    function submit() {
+      if (allowed())
+        void save.run(
+          () => api.resolve(p.item.id, "rename", { name: edit().trim() }),
+          () => {
+            dismiss();
+            p.done();
+          },
+        );
+    }
+    return (
+      <Modal
+        title={w.whatName}
+        busy={save.busy()}
+        footer={
+          <Footer disabled={save.busy()}>
+            <Button kind="primary" id="rename-pending" label={w.confirmName} disabled={!allowed()} onPress={submit} />
+          </Footer>
+        }
+      >
+        <Field
+          id="project-name"
+          disabled={save.busy()}
+          composition={composing.set}
+          autofocus
+          value={edit()}
+          change={edit.set}
+          label={w.name}
+          submit={submit}
+        />
+        <Failure error={save.error()} />
+      </Modal>
+    );
+  }
+  const merge = p.item.kind === "merge";
+  return (
+    <Group
+      id={"question-" + p.item.id}
+      title={
+        merge ? w.sameProject(nameOf(payload.a, payload.a_name), nameOf(payload.b, payload.b_name)) : w.isProject(name)
+      }
+    >
+      {merge ? (
+        payload.reason ? (
+          <Hint>{payload.reason}</Hint>
+        ) : null
+      ) : (
+        <Each of={basis}>
+          {(item) => (
+            <Row>
+              <Icon name={item().icon} size={14} />
+              <Label flex={1}>{item().text}</Label>
+            </Row>
+          )}
+        </Each>
+      )}
+      {job.busy() ? <Loading writing /> : null}
+      <Failure error={job.error()} />
+      <Row wrap>
+        <Button
+          id={"confirm-" + p.item.id}
+          kind="primary"
+          label={merge ? w.merge : w.confirm}
+          disabled={job.busy()}
+          onPress={() => resolve(merge ? "merge" : "confirm")}
+        />
+        {merge ? (
+          <Button label={w.keep} disabled={job.busy()} onPress={() => resolve("keep")} />
+        ) : (
+          <>
+            <Button label={w.rename} disabled={job.busy()} onPress={() => present(() => <Rename />)} />
+            {others().length ? (
+              <Button
+                icon="caret-down"
+                label={w.mergeInto}
+                disabled={job.busy()}
+                onPress={(event) =>
+                  popup(
+                    others().map((project) => ({
+                      label: project.name,
+                      onSelect: () => resolve("merge_into", project.id),
+                    })),
+                    event,
+                  )
+                }
+              />
+            ) : null}
+            <Button
+              label={w.notProject}
+              disabled={job.busy()}
+              onPress={() =>
+                confirm({
+                  title: w.remove(name),
+                  message: words(lang()).removeExplanation,
+                  label: w.removeConfirm,
+                  danger: true,
+                  submit: () => api.resolve(p.item.id, "ignore"),
+                  done: p.done,
+                })
+              }
+            />
+          </>
+        )}
+      </Row>
+    </Group>
+  );
 }

@@ -1,5 +1,4 @@
-#[tauri::command]
-pub(crate) fn panel_audio_level(window: tauri::WebviewWindow, state: tauri::State<'_, std::sync::Arc<crate::AppState>>) -> f64 {
+pub(crate) fn panel_audio_level(window: tauri::Window, state: tauri::State<'_, std::sync::Arc<crate::AppState>>) -> f64 {
     if window.label() == LABEL && window.is_visible().unwrap_or(false) {
         return state.audio.shared.live_level();
     }
@@ -38,7 +37,7 @@ impl Anchor {
             scale,
         } = self;
         let gap = (6.0 * scale).round() as i32;
-        // WebView2 reports CSS pixels. The native frame is already in physical pixels.
+        // NSH reports logical pixels. The native frame is already in physical pixels.
         let width = ((WIDTH * scale).round() as i32 + frame.0).clamp(1, work.right - work.left);
         let height = ((height * scale).ceil() as i32).saturating_add(frame.1).clamp(1, work.bottom - work.top);
         let x = (icon.left + icon.right) / 2;
@@ -151,7 +150,7 @@ impl Phase {
 use crate::window::{open_window_target, WindowTarget};
 use serde_json::{json, Value};
 use std::sync::{atomic::Ordering, Arc, Mutex};
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, Window};
 
 #[derive(Default)]
 struct ReadCache {
@@ -204,7 +203,7 @@ pub(crate) fn clear_cached_reads() {
 
 pub(crate) fn invalidate(app: &AppHandle) {
     clear_cached_reads();
-    if let Some(panel) = app.get_webview_window(LABEL) {
+    if let Some(panel) = app.get_window(LABEL) {
         let _ = panel.emit("panel-cache-invalidated", ());
     }
 }
@@ -217,8 +216,7 @@ fn session_inactive(state: &crate::AppState) -> bool {
     state.capture_shared.session_inactive.load(Ordering::SeqCst)
 }
 
-#[tauri::command]
-pub(crate) async fn panel_cached_reads(window: WebviewWindow, state: tauri::State<'_, Arc<crate::AppState>>, route: String) -> Result<Value, String> {
+pub(crate) async fn panel_cached_reads(window: Window, state: tauri::State<'_, Arc<crate::AppState>>, route: String) -> Result<Value, String> {
     let remote = state.remote.snapshot().await;
     let mut cache = READS.lock().unwrap();
     if window.label() != LABEL || session_inactive(&state)
@@ -230,22 +228,19 @@ pub(crate) async fn panel_cached_reads(window: WebviewWindow, state: tauri::Stat
     Ok(json!({ "epoch": cache.epoch, "data": cache.data }))
 }
 
-#[tauri::command]
-pub(crate) fn panel_store_reads(window: WebviewWindow, state: tauri::State<'_, Arc<crate::AppState>>, route: String, epoch: u64, data: Value) -> bool {
+pub(crate) fn panel_store_reads(window: Window, state: tauri::State<'_, Arc<crate::AppState>>, route: String, epoch: u64, data: Value) -> bool {
     window.label() == LABEL && !session_inactive(&state)
         && READS.lock().unwrap().store(&route, epoch, data)
 }
 
-#[tauri::command]
-pub(crate) fn panel_invalidate_reads(app: AppHandle, window: WebviewWindow) {
+pub(crate) fn panel_invalidate_reads(app: AppHandle, window: Window) {
     if window.label() == crate::window::WINDOW_LABEL {
         invalidate(&app);
     }
 }
 
 /// Both windows are built anew each time they open, so what they showed last is kept here.
-#[tauri::command]
-pub(crate) fn reads_shown(window: WebviewWindow, day: String, scope: String, count: u32) -> Option<u32> {
+pub(crate) fn reads_shown(window: Window, day: String, scope: String, count: u32) -> Option<u32> {
     static SHOWN: std::sync::Mutex<std::collections::BTreeMap<String, ((String, String), u32)>> =
         std::sync::Mutex::new(std::collections::BTreeMap::new());
     let key = (day, scope);
@@ -253,8 +248,7 @@ pub(crate) fn reads_shown(window: WebviewWindow, day: String, scope: String, cou
     last.filter(|(previous, _)| *previous == key).map(|(_, count)| count)
 }
 
-#[tauri::command]
-pub(crate) fn panel_fit(window: WebviewWindow, height: f64) -> Result<(), String> {
+pub(crate) fn panel_fit(window: Window, height: f64) -> Result<(), String> {
     if window.label() != LABEL || !height.is_finite() || height <= 0.0 {
         return Err("Invalid panel size".into());
     }
@@ -263,8 +257,7 @@ pub(crate) fn panel_fit(window: WebviewWindow, height: f64) -> Result<(), String
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) fn panel_dismiss(window: WebviewWindow) {
+pub(crate) fn panel_dismiss(window: Window) {
     #[cfg(windows)]
     if window.label() == LABEL {
         platform::close_from_keyboard(&window);
@@ -272,8 +265,7 @@ pub(crate) fn panel_dismiss(window: WebviewWindow) {
     let _ = window;
 }
 
-#[tauri::command]
-pub(crate) fn panel_open_target(app: AppHandle, window: WebviewWindow, target: WindowTarget) {
+pub(crate) fn panel_open_target(app: AppHandle, window: Window, target: WindowTarget) {
     if window.label() == LABEL {
         #[cfg(windows)]
         platform::dismiss(&app);
@@ -288,7 +280,7 @@ pub(crate) use platform::{dismiss, register, toggle};
 mod platform {
     use super::{Action, Anchor, Phase, Rect, LABEL};
     use std::{mem::size_of, sync::Mutex, time::Duration};
-    use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+    use tauri::{AppHandle, Manager, Window, WindowBuilder, WindowEvent};
     use windows_sys::Win32::{
         Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::{
@@ -325,7 +317,7 @@ mod platform {
         early_height: Option<f64>,
     }
 
-    // Tray and Tauri events arrive on the UI thread. Building a WebView runs separately.
+    // Tray and Tauri events arrive on the UI thread. Build the panel outside the synchronous tray event.
     static PANEL: Mutex<Panel> = Mutex::new(Panel {
         phase: Phase::Closed,
         generation: 0,
@@ -420,11 +412,7 @@ mod platform {
                 }
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    let builder = WebviewWindowBuilder::new(
-                        &app,
-                        LABEL,
-                        WebviewUrl::App("index.html?panel".into()),
-                    )
+                    let builder = WindowBuilder::new(&app, LABEL)
                     .title("Tacit")
                     .decorations(false)
                     .skip_taskbar(true)
@@ -434,8 +422,7 @@ mod platform {
                     .focused(false)
                     .transparent(true);
                     let builder = if transparency_enabled() {
-                        builder.initialization_script("document.addEventListener('DOMContentLoaded', () => { document.documentElement.dataset.panelBackdrop = 'mica'; });")
-                        .effects(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Mica).build())
+                        builder.effects(tauri::window::EffectsBuilder::new().effect(tauri::window::Effect::Mica).build())
                     } else {
                         builder
                     };
@@ -461,6 +448,7 @@ mod platform {
                                     destroy(&h);
                                     return;
                                 }
+                                if !crate::native_ui::attach(&window) { return; }
                                 if let Ok(hwnd) = window.hwnd() {
                                     let preference = DWMWCP_ROUND;
                                     unsafe {
@@ -510,7 +498,7 @@ mod platform {
         ))
     }
 
-    fn place(window: &WebviewWindow, anchor: Anchor, height: f64) -> Result<(), String> {
+    fn place(window: &Window, anchor: Anchor, height: f64) -> Result<(), String> {
         let hwnd = window.hwnd().map_err(|err| err.to_string())?.0.cast();
         let frame = frame_size(hwnd)?;
         position(hwnd, anchor.place(height, frame))?;
@@ -540,13 +528,13 @@ mod platform {
         Ok(())
     }
 
-    pub(super) fn resize(window: WebviewWindow, height: f64) -> Result<(), String> {
+    pub(super) fn resize(window: Window, height: f64) -> Result<(), String> {
         let app = window.app_handle().clone();
         app.run_on_main_thread(move || fit(&window, height))
             .map_err(|err| err.to_string())
     }
 
-    fn fit(window: &WebviewWindow, height: f64) {
+    fn fit(window: &Window, height: f64) {
         let (anchor, show) = {
             let mut state = PANEL.lock().unwrap();
             if state.phase == Phase::Creating {
@@ -560,8 +548,6 @@ mod platform {
             } else if show {
                 let _ = window.show();
                 let _ = window.set_focus();
-                let _ = window
-                    .eval("document.querySelector('.tray-panel')?.focus({preventScroll:true})");
             }
         }
     }
@@ -602,7 +588,7 @@ mod platform {
             let _ = app.clone().run_on_main_thread(move || {
                 if still_open()
                     && app
-                        .get_webview_window(LABEL)
+                        .get_window(LABEL)
                         .is_some_and(|window| !window.is_focused().unwrap_or(false))
                 {
                     dismiss(&app);
@@ -612,7 +598,7 @@ mod platform {
     }
 
     fn destroy(app: &AppHandle) {
-        if let Some(window) = app.get_webview_window(LABEL) {
+        if let Some(window) = app.get_window(LABEL) {
             if let Err(error) = window.destroy() {
                 PANEL.lock().unwrap().phase = Phase::Showing;
                 eprintln!("Could not destroy the Tacit tray panel: {error}");
@@ -627,7 +613,7 @@ mod platform {
         }
     }
 
-    pub(super) fn close_from_keyboard(window: &WebviewWindow) {
+    pub(super) fn close_from_keyboard(window: &Window) {
         let (foreground, hwnd, id) = {
             let state = PANEL.lock().unwrap();
             (state.foreground, state.icon_window as HWND, state.icon_id)
@@ -832,7 +818,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_panel_leaves_room_for_the_webview_when_the_overview_appears() {
+    fn tray_panel_leaves_room_for_the_view_when_the_overview_appears() {
         let anchor = Anchor {
             icon: rect(4141, 2510, 4221, 2590),
             monitor: rect(0, 0, 5120, 2880),
@@ -863,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_click_during_creation_cancels_the_hidden_webview() {
+    fn a_second_click_during_creation_cancels_the_hidden_view() {
         let mut phase = Phase::default();
         assert_eq!(phase.click(), Action::Create);
         assert_eq!(phase.click(), Action::None);

@@ -1,4 +1,4 @@
-//! Window bridge between the React UI and either the local Hub (loopback HTTP + admin token)
+//! Window bridge between the NSH UI and either the local Hub (loopback HTTP + admin token)
 //! or a paired remote Hub (encrypted Device Protocol v1 + encrypted ProjectionCache).
 
 use crate::audio::{PendingSamples, SavedTranscript};
@@ -20,7 +20,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as SyncMutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::{ipc::{Channel, JavaScriptChannelId}, State, Webview};
+use tauri::{Emitter, State, Window};
 use tokio::process::Command;
 use tokio::sync::{oneshot, Mutex};
 
@@ -330,7 +330,7 @@ pub(super) async fn local_agents_cli(state: &AppState, args: &[&str]) -> Result<
     })
 }
 
-// Tauri invokes run independently of the JavaScript Promise. Give Ask a
+// Native operations run independently of the JavaScript Promise. Give Ask a
 // cancellation handle only after registration, so even an immediate abort can signal it.
 static NEXT_ASK: AtomicU64 = AtomicU64::new(1);
 static ACTIVE_ASKS: SyncMutex<BTreeMap<String, oneshot::Sender<()>>> = SyncMutex::new(BTreeMap::new());
@@ -344,13 +344,13 @@ impl Drop for AskHandle {
 }
 
 async fn cancellable_ask<T>(
-    channel: Channel<String>,
+    registered: impl FnOnce(String) -> Result<(), String>,
     request: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     let id = AskHandle(NEXT_ASK.fetch_add(1, Ordering::Relaxed).to_string());
     let (send, receive) = oneshot::channel();
     ACTIVE_ASKS.lock().unwrap().insert(id.0.clone(), send);
-    channel.send(id.0.clone()).map_err(|_| "cancelled")?;
+    registered(id.0.clone())?;
     tokio::select! {
         biased;
         _ = receive => Err("cancelled".into()),
@@ -358,22 +358,20 @@ async fn cancellable_ask<T>(
     }
 }
 
-#[tauri::command]
 pub(crate) fn hub_cancel_ask(id: String) {
     if let Some(sender) = ACTIVE_ASKS.lock().unwrap().remove(&id) {
         let _ = sender.send(());
     }
 }
 
-#[tauri::command]
 pub(crate) async fn hub_request(
     state: State<'_, Arc<AppState>>,
-    webview: Webview,
+    window: Window,
     method: String,
     path: String,
     query: Option<BTreeMap<String, String>>,
     body: Option<Value>,
-    cancel_channel: Option<JavaScriptChannelId>,
+    cancel_channel: Option<u64>,
 ) -> Result<HubResponse, String> {
     let method = match method.as_str() {
         "GET" => Method::GET,
@@ -391,7 +389,10 @@ pub(crate) async fn hub_request(
     };
     let future = request(&state, method, &path, query, body);
     if let Some(channel) = cancel_channel.filter(|_| ask) {
-        return cancellable_ask(channel.channel_on(webview), future).await;
+        return cancellable_ask(move |id| {
+            window.emit_to(tauri::EventTarget::window(window.label()), "ask-registered",
+                serde_json::json!({ "channel": channel, "id": id })).map_err(|_| "cancelled".to_owned())
+        }, future).await;
     }
     let reply = future.await;
     if let (Some(section), Some(reason)) = (section, read_failure(&reply)) {
@@ -413,7 +414,6 @@ fn read_failure(reply: &Result<HubResponse, String>) -> Option<&'static str> {
     }
 }
 
-#[tauri::command]
 pub(crate) async fn catch_up_today(
     state: State<'_, Arc<AppState>>,
     canonical_day: String,
@@ -499,14 +499,12 @@ fn current_day(page: &Value, date: &str, now: DateTime<Utc>) -> bool {
     }
 }
 
-#[tauri::command]
 pub(crate) fn open_logs_folder(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let logs = state.paths.data_dir.join("logs");
     std::fs::create_dir_all(&logs).map_err(|_| "cannot_open_folder")?;
     open_folder(&logs)
 }
 
-#[tauri::command]
 pub(crate) fn open_data_folder(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     open_folder(&state.paths.data_dir)
 }
@@ -517,14 +515,12 @@ pub(crate) fn open_folder(dir: &std::path::Path) -> Result<(), String> {
 
 // --- Remote backend wizard & lifecycle Tauri commands ---
 
-#[tauri::command]
 pub(crate) async fn remote_state(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RemoteBackendSnapshot, String> {
     Ok(state.remote.snapshot().await)
 }
 
-#[tauri::command]
 pub(crate) fn remote_parse_invite(
     state: State<'_, Arc<AppState>>,
     uri: String,
@@ -532,7 +528,6 @@ pub(crate) fn remote_parse_invite(
     state.remote.parse_invite(&uri)
 }
 
-#[tauri::command]
 pub(crate) async fn remote_check_connection(
     state: State<'_, Arc<AppState>>,
     uri: String,
@@ -545,19 +540,16 @@ pub(crate) async fn remote_check_connection(
         .await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_cancel_pending(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.remote.cancel_pending().await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_switch_preview(
     state: State<'_, Arc<AppState>>,
 ) -> Result<SwitchPreview, String> {
     state.remote.switch_preview(state.hub.ready_port()).await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_commit_switch(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RemoteBackendSnapshot, String> {
@@ -569,7 +561,6 @@ pub(crate) async fn remote_commit_switch(
     state.remote.commit_switch(&state.hub).await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_reconnect_retained(
     state: State<'_, Arc<AppState>>,
     hub_id: String,
@@ -578,14 +569,12 @@ pub(crate) async fn remote_reconnect_retained(
     state.remote.reconnect_retained(&hub_id, manual_addr.as_deref()).await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_dismiss_unfinished_pairing(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RemoteBackendSnapshot, String> {
     state.remote.dismiss_unfinished_pairing().await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_reauthenticate(
     state: State<'_, Arc<AppState>>,
     manual_addr: Option<String>,
@@ -593,35 +582,30 @@ pub(crate) async fn remote_reauthenticate(
     state.remote.reauthenticate(manual_addr).await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_pause_import(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RemoteBackendSnapshot, String> {
     state.remote.set_import_paused(true).await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_resume_import(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RemoteBackendSnapshot, String> {
     state.remote.set_import_paused(false).await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_recover_switch(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RemoteBackendSnapshot, String> {
     state.remote.recover_switch(&state.hub).await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_cancel_return(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RemoteBackendSnapshot, String> {
     state.remote.cancel_return().await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_import_issue(
     state: State<'_, Arc<AppState>>,
     id: String,
@@ -630,7 +614,6 @@ pub(crate) async fn remote_import_issue(
     state.remote.change_import_issue(&id, retry).await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_return_preview(
     state: State<'_, Arc<AppState>>,
 ) -> Result<Value, String> {
@@ -640,7 +623,6 @@ pub(crate) async fn remote_return_preview(
     Ok(json!({ "empty": empty, "pending": pending }))
 }
 
-#[tauri::command]
 pub(crate) async fn remote_switch_back(
     state: State<'_, Arc<AppState>>,
     allow_empty: bool,
@@ -649,7 +631,6 @@ pub(crate) async fn remote_switch_back(
     state.remote.return_to_local(&state.hub, allow_empty).await
 }
 
-#[tauri::command]
 pub(crate) async fn remote_delete_backup(
     state: State<'_, Arc<AppState>>,
 ) -> Result<RemoteBackendSnapshot, String> {
@@ -693,20 +674,14 @@ mod tests {
     #[tokio::test]
     async fn cancelling_ask_closes_the_pending_http_request() {
         use super::{cancellable_ask, hub_cancel_ask};
-        use tauri::ipc::{Channel, InvokeResponseBody};
         use tokio::io::AsyncReadExt;
         use tokio::sync::oneshot;
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let endpoint = format!("http://{}/v1/ask", listener.local_addr().unwrap());
         let (id_tx, id_rx) = oneshot::channel();
-        let id_tx = std::sync::Mutex::new(Some(id_tx));
-        let channel = Channel::new(move |body| {
-            let InvokeResponseBody::Json(body) = body else { panic!("expected an Ask ID") };
-            id_tx.lock().unwrap().take().unwrap().send(serde_json::from_str::<String>(&body).unwrap()).unwrap();
-            Ok(())
-        });
-        let ask = tokio::spawn(cancellable_ask(channel, async move {
+        let registered = move |id| id_tx.send(id).map_err(|_| "cancelled".to_owned());
+        let ask = tokio::spawn(cancellable_ask(registered, async move {
             reqwest::Client::builder().no_proxy().build().unwrap().post(endpoint).send().await.map_err(|e| e.to_string())
         }));
         let (mut socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();

@@ -70,7 +70,6 @@ fn status(paths: &crate::config::AppPaths) -> TranscriptionStatus {
     }
 }
 
-#[tauri::command]
 pub(crate) async fn audio_transcription_status(state: tauri::State<'_, Arc<crate::AppState>>) -> Result<TranscriptionStatus, String> {
     let paths = state.paths.clone();
     tokio::task::spawn_blocking(move || status(&paths)).await.map_err(|_| FAILED.into())
@@ -88,7 +87,6 @@ pub(crate) struct SettingsUpdate {
     model: String,
 }
 
-#[tauri::command]
 pub(crate) async fn audio_transcription_save(
     state: tauri::State<'_, Arc<crate::AppState>>,
     update: SettingsUpdate,
@@ -116,7 +114,6 @@ pub(crate) async fn audio_transcription_save(
     .map_err(|_| FAILED)?
 }
 
-#[tauri::command]
 pub(crate) async fn audio_transcription_key(
     state: tauri::State<'_, Arc<crate::AppState>>,
     preset: String,
@@ -132,7 +129,6 @@ pub(crate) async fn audio_transcription_key(
     .map_err(|_| FAILED)?
 }
 
-#[tauri::command]
 pub(crate) async fn audio_transcription_test(state: tauri::State<'_, Arc<crate::AppState>>) -> Result<(), String> {
     let dir = state.paths.data_dir.clone();
     let (endpoint, key) = tokio::task::spawn_blocking(move || {
@@ -151,14 +147,12 @@ pub(crate) async fn audio_transcription_test(state: tauri::State<'_, Arc<crate::
         .map_err(|err| err.code().into())
 }
 
-#[tauri::command]
 pub(crate) fn audio_transcription_cancel() {
     if let Some(job) = DOWNLOAD.lock().unwrap().as_ref() {
         job.send_replace(true);
     }
 }
 
-#[tauri::command]
 pub(crate) async fn audio_transcription_quality(
     state: tauri::State<'_, Arc<crate::AppState>>,
     quality: Quality,

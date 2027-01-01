@@ -25,7 +25,9 @@ function distinct(names: Map<string, string>, reserved = new Set<string>()) {
     let number = 1;
     for (const id of ids.sort()) {
       let label: string;
-      do { label = `${number++} · ${name}`; } while (used.has(label));
+      do {
+        label = `${number++} · ${name}`;
+      } while (used.has(label));
       used.add(label);
       names.set(id, label);
     }
@@ -33,13 +35,28 @@ function distinct(names: Map<string, string>, reserved = new Set<string>()) {
   return names;
 }
 
-export function deviceLabels(registered: Pick<DeviceInfo, "id" | "name" | "platform">[], lang: Lang, history: string[] = []) {
-  const names = distinct(new Map(registered.filter(d => d.platform !== "agent").map(d =>
-    [d.id, normalizeDeviceName(d.name)?.normalize() ?? fallback(d.id, lang)])));
-  const missing = history.filter(id => !names.has(id));
+export function deviceLabels(
+  registered: Pick<DeviceInfo, "id" | "name" | "platform">[],
+  lang: Lang,
+  history: string[] = [],
+) {
+  const names = distinct(
+    new Map(
+      registered
+        .filter((d) => d.platform !== "agent")
+        .map((d) => [d.id, normalizeDeviceName(d.name)?.normalize() ?? fallback(d.id, lang)]),
+    ),
+  );
+  const missing = history.filter((id) => !names.has(id));
   if (missing.length) {
-    const extra = distinct(new Map(missing.map(id => [id, fallback(id, lang)])), new Set(names.values()));
+    const extra = distinct(new Map(missing.map((id) => [id, fallback(id, lang)])), new Set(names.values()));
     for (const [id, label] of extra) names.set(id, label);
   }
   return (device: string) => names.get(device) ?? fallback(device, lang);
+}
+
+/** A legacy "mac" record has no paired ID. Never infer its owner from today's directory. */
+export function deviceDirectory(ids: string[], registered: Pick<DeviceInfo, "id" | "name" | "platform">[], lang: Lang) {
+  const devices = [...new Set(ids)].sort();
+  return { devices, name: deviceLabels(registered, lang, devices) };
 }

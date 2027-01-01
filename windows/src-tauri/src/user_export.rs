@@ -5,7 +5,7 @@ use crate::hub_supervisor::configure_no_window;
 use crate::AppState;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::{process::Stdio, sync::Arc};
-use tauri::{State, WebviewWindow};
+use tauri::{State, Window};
 use tokio::process::Command;
 
 #[derive(Deserialize)]
@@ -21,12 +21,10 @@ pub(crate) struct ImportReceipt {
 }
 
 /// Choosing the folder is the confirmation, so the dialog itself explains what happens and carries the only option.
-#[tauri::command]
-pub(crate) async fn settings_pick_folder(window: WebviewWindow, text: PickText) -> Result<Option<Picked>, &'static str> {
+pub(crate) async fn settings_pick_folder(window: Window, text: PickText) -> Result<Option<Picked>, &'static str> {
     pick(window, true, text).await
 }
 
-#[tauri::command]
 pub(crate) async fn settings_export_records(
     state: State<'_, Arc<AppState>>,
     folder: String,
@@ -44,7 +42,6 @@ pub(crate) async fn settings_export_records(
 }
 
 /// Records that exist already or were deleted are skipped by the command itself.
-#[tauri::command]
 pub(crate) async fn settings_import_records(
     state: State<'_, Arc<AppState>>,
     folder: String,

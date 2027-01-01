@@ -1,72 +1,138 @@
-import { useRef, useState } from "react";
-import { CaretDownIcon, CircleDashedIcon, DotsThreeIcon } from "@phosphor-icons/react";
+import { signal, View } from "nsh";
+import { api } from "../api";
+
 import type { TaskSummary } from "../backendTypes";
 import { dayTitle } from "../dates";
-import type { Lang } from "../i18n";
-import { MenuButton, MenuItem, useContextMenu } from "../ui/Menu";
-import { LoadFailed } from "../ui/States";
-import { requestErrorMessage, words } from "../words";
-import type { ReactNode } from "react";
+import { canManage, lang, push, t } from "../session";
+import { action } from "../useResource";
+import { palette as c } from "../appearance";
+import { rowEdge } from "../ui/layout";
+import { scaled } from "../ui/readingSize";
+import { Button, Failure, Hint, Icon, More, popup, Prose, Row, Tool, type Items } from "../ui/Controls";
 import { projectWords } from "./words";
 
-export type ProjectTaskStatus = "active" | "done" | "abandoned";
-
-export function ProjectTask({ task, status, open, toggle, update, lang, canManage, children }: {
-  task: TaskSummary; status?: ProjectTaskStatus; open: boolean; toggle: () => void;
-  update: (status: ProjectTaskStatus) => Promise<void>; lang: Lang; canManage: boolean; children: ReactNode;
+export function ProjectTask(p: {
+  task: TaskSummary;
+  active: boolean;
+  toggle: () => void;
+  status: (value: "active" | "done" | "abandoned") => void;
 }) {
-  const t = projectWords(lang), common = words(lang);
-  const pending = useRef(false);
-  const [busy, setBusy] = useState(false), [failed, setFailed] = useState<string>();
-  const toggleButton = useRef<HTMLButtonElement>(null), undoButton = useRef<HTMLButtonElement>(null);
-  const context = useContextMenu(common.more);
-  const closed = status === "done" || status === "abandoned";
-  async function submit(next: ProjectTaskStatus) {
-    if (pending.current) return;
-    pending.current = true;
-    setBusy(true);
-    setFailed(undefined);
-    try { await update(next); } catch (error) { setFailed(requestErrorMessage(error, lang)); } finally {
-      pending.current = false;
-      setBusy(false);
-      // In-place status changes replace the focused control.
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body) (undoButton.current ?? toggleButton.current)?.focus({ preventScroll: true });
-      });
-    }
+  const l = projectWords(lang()),
+    job = action(),
+    closed = () => p.task.status === "done" || p.task.status === "abandoned";
+  function update(next: "active" | "done" | "abandoned") {
+    if (!canManage()) return;
+    void job.run(
+      () => api.setTaskStatus(p.task.id, next),
+      () => p.status(next),
+    );
   }
-
-  const actions = <>
-    <MenuItem disabled={busy} onSelect={() => void submit("done")}>{t.done}</MenuItem>
-    <MenuItem disabled={busy} onSelect={() => void submit("abandoned")}>{t.abandon}</MenuItem>
-  </>;
-
-  return <div className="project-task">
-    {closed ? <div className="project-task-closed">
-      <strong>{task.title}</strong>
-      <span className="muted" role="status">{status === "done" ? t.done : t.abandoned}</span>
-      <button ref={undoButton} type="button" className="link" disabled={busy || !canManage} onClick={() => void submit("active")}>{t.undo}</button>
-    </div> : <div className="project-task-row">
-      <button ref={toggleButton} type="button" className="project-task-button" aria-expanded={open} aria-description={open ? t.collapseHistory : t.expandHistory} onClick={toggle}
-        onContextMenu={canManage ? event => context.open(event, actions) : undefined}>
-        <span className="project-task-summary">
-          <strong>{task.title}</strong>
-          {(task.needs_regen || task.last_ms != null) && <span className="project-task-date muted">{task.needs_regen
-            ? t.pendingSummary : t.lastActivity(dayTitle(new Date(task.last_ms!), lang))}</span>}
-          {task.brief?.trim() && <span>{task.brief.trim()}</span>}
-          {!!task.open?.length && <span className="project-open-questions">
-            {task.open.slice(0, 2).map((question, index) => <span className="project-open-question" key={index}>
-              <CircleDashedIcon size={12} aria-hidden />{question}
-            </span>)}
-          </span>}
-        </span>
-        <CaretDownIcon className="record-caret" size={14} aria-hidden />
-      </button>
-      {canManage && <MenuButton className="icon-button project-task-menu" label={`${common.more} · ${task.title}`} disabled={busy}
-        icon={<DotsThreeIcon size={18} weight="bold" aria-hidden />}>{actions}</MenuButton>}
-      {context.menu}
-    </div>}
-    {failed && <LoadFailed lang={lang}>{failed}</LoadFailed>}
-    {!closed && open && children}
-  </div>;
+  const menu = (): Items =>
+    !canManage()
+      ? []
+      : [
+          { label: l.done, onSelect: () => update("done") },
+          { label: l.abandon, onSelect: () => update("abandoned") },
+        ];
+  const hovered = signal(false);
+  return (
+    <View testID={"task-" + p.task.id}>
+      {closed() ? (
+        <Row wrap style={{ paddingVertical: 12 }}>
+          <View style={{ flex: 1 }}>
+            <Prose size={17} bold tone="muted">
+              {p.task.title}
+            </Prose>
+          </View>
+          <Hint>{p.task.status === "done" ? l.done : l.abandoned}</Hint>
+          {canManage() ? (
+            <Button
+              kind="link"
+              id={"undo-" + p.task.id}
+              label={l.undo}
+              onPress={() => update("active")}
+              disabled={job.busy()}
+            />
+          ) : null}
+        </Row>
+      ) : (
+        <View
+          style={{ flexDirection: "row", alignItems: "flex-start", marginHorizontal: -rowEdge, borderRadius: 8 }}
+          hoverStyle={{ backgroundColor: c().wash }}
+          onMouseEnter={() => hovered.set(true)}
+          onMouseLeave={() => hovered.set(false)}
+          onContextMenu={(e) => popup(menu(), e)}
+        >
+          <View
+            role="button"
+            focusable
+            testID={"story-" + p.task.id}
+            accessibilityLabel={p.task.title + " · " + (p.active ? l.collapseHistory : l.expandHistory)}
+            accessibilityState={{ expanded: p.active }}
+            onPress={p.toggle}
+            style={{ paddingVertical: 12, paddingHorizontal: rowEdge, flex: 1, gap: 4, borderRadius: 8 }}
+            focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2 }}
+          >
+            <Row gap={6}>
+              <View style={{ flexShrink: 1 }}>
+                <Prose size={17} bold>
+                  {p.task.title}
+                </Prose>
+              </View>
+              <View style={{ opacity: p.active || hovered() ? 1 : 0 }}>
+                <Icon
+                  name={p.active ? "caret-down" : "caret-right"}
+                  size={12}
+                  color={p.active ? c().accent : c().muted}
+                />
+              </View>
+            </Row>
+            {p.task.needs_regen ? (
+              <Hint>{l.pendingSummary}</Hint>
+            ) : p.task.last_ms ? (
+              <Hint>{l.lastActivity(dayTitle(new Date(p.task.last_ms), lang()))}</Hint>
+            ) : null}
+            {!p.task.needs_regen && p.task.brief ? <Prose>{p.task.brief}</Prose> : null}
+            {!p.task.needs_regen && p.task.open?.length ? (
+              <View style={{ gap: 6, paddingTop: 8 }}>
+                <Each of={p.task.open!.slice(0, 2)}>
+                  {(value) => (
+                    <Row gap={8} style={{ alignItems: "flex-start" }}>
+                      <View style={{ paddingTop: scaled(5) }}>
+                        <Icon name="circle-dashed" size={scaled(12)} color={c().muted} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Prose size={13} tone="muted">
+                          {value()}
+                        </Prose>
+                      </View>
+                    </Row>
+                  )}
+                </Each>
+              </View>
+            ) : null}
+          </View>
+          <View
+            style={{
+              flexDirection: "row",
+              opacity: hovered() || p.active ? 1 : 0,
+              marginTop: 10,
+              paddingRight: rowEdge,
+            }}
+            focusWithinStyle={{ opacity: 1 }}
+          >
+            <Tool
+              compact
+              icon="arrows-out-simple"
+              id={"detail-" + p.task.id}
+              label={t("查看详情", "Details")}
+              onPress={() => push({ page: "task", id: p.task.id, facts: true })}
+            />
+            {canManage() ? <More compact id={"task-menu-" + p.task.id} items={menu} disabled={job.busy()} /> : null}
+          </View>
+        </View>
+      )}
+      <Failure error={job.error()} />
+    </View>
+  );
 }

@@ -3,7 +3,7 @@ use crate::hub_supervisor::configure_no_window;
 use crate::AppState;
 use serde::{Deserialize, Serialize};
 use std::{fs, path::{Path, PathBuf}, process::Stdio, sync::{Arc, atomic::Ordering}};
-use tauri::{State, WebviewWindow};
+use tauri::{State, Window};
 use tokio::{io::AsyncWriteExt, process::Command, time::{timeout, Duration}};
 
 #[derive(Deserialize, Serialize)]
@@ -55,7 +55,7 @@ pub(crate) struct Picked {
 }
 
 pub(crate) async fn pick(
-    #[allow(unused_variables)] window: WebviewWindow,
+    #[allow(unused_variables)] window: Window,
     #[allow(unused_variables)] directory: bool,
     #[allow(unused_variables)] text: PickText,
 ) -> Result<Option<Picked>, &'static str> {
@@ -70,13 +70,11 @@ pub(crate) async fn pick(
     Err("unavailable")
 }
 
-#[tauri::command]
-pub(crate) async fn settings_pick_history_backup(window: WebviewWindow) -> Result<Option<String>, &'static str> {
+pub(crate) async fn settings_pick_history_backup(window: Window) -> Result<Option<String>, &'static str> {
     Ok(pick(window, false, PickText::default()).await?.map(|picked| picked.path))
 }
 
-#[tauri::command]
-pub(crate) async fn settings_pick_backup_destination(window: WebviewWindow) -> Result<Option<String>, &'static str> {
+pub(crate) async fn settings_pick_backup_destination(window: Window) -> Result<Option<String>, &'static str> {
     Ok(pick(window, true, PickText::default()).await?.map(|picked| picked.path))
 }
 
@@ -153,7 +151,6 @@ pub(crate) fn retry_initial_history_preparation(lang: crate::locale::Lang) -> bo
     }
 }
 
-#[tauri::command]
 pub(crate) async fn settings_finish_initial_history_choice(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -174,7 +171,6 @@ pub(crate) async fn settings_finish_initial_history_choice(
     Ok(state.snapshot().await)
 }
 
-#[tauri::command]
 pub(crate) async fn settings_incremental_backup_status(
     state: State<'_, Arc<AppState>>,
 ) -> Result<serde_json::Value, &'static str> {
@@ -184,7 +180,6 @@ pub(crate) async fn settings_incremental_backup_status(
 
 const BACKUP_KEEP_RANGE: std::ops::RangeInclusive<u32> = 1..=100_000;
 
-#[tauri::command]
 pub(crate) async fn settings_estimate_backup(
     state: State<'_, Arc<AppState>>,
 ) -> Result<serde_json::Value, &'static str> {
@@ -192,7 +187,6 @@ pub(crate) async fn settings_estimate_backup(
     backup_command(&state.paths, "estimate", &[], None).await
 }
 
-#[tauri::command]
 pub(crate) async fn settings_backup_space(
     state: State<'_, Arc<AppState>>,
     keep: u32,
@@ -210,7 +204,6 @@ fn valid_cleanup_plan(keep: u32, plan: &str) -> bool {
         && plan.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-#[tauri::command]
 pub(crate) async fn settings_prune_backup(
     state: State<'_, Arc<AppState>>,
     keep: u32,
@@ -254,7 +247,6 @@ impl CloudBackup {
     }
 }
 
-#[tauri::command]
 pub(crate) async fn settings_disconnect_cloud_backup(
     state: State<'_, Arc<AppState>>,
 ) -> Result<serde_json::Value, &'static str> {
@@ -271,7 +263,6 @@ fn backup_save_args(parent: Option<&str>, cloud: bool) -> Vec<&str> {
     }
 }
 
-#[tauri::command]
 pub(crate) async fn settings_save_incremental_backup(
     state: State<'_, Arc<AppState>>,
     parent: Option<String>,
@@ -283,7 +274,6 @@ pub(crate) async fn settings_save_incremental_backup(
     backup_command(&state.paths, "save", &args, input).await
 }
 
-#[tauri::command]
 pub(crate) async fn settings_list_backup_points(
     state: State<'_, Arc<AppState>>,
     folder: Option<String>,
@@ -342,7 +332,6 @@ impl RestoreRequest {
     }
 }
 
-#[tauri::command]
 pub(crate) async fn settings_verify_backup_recovery(
     state: State<'_, Arc<AppState>>,
     mut request: RestoreRequest,
@@ -352,7 +341,6 @@ pub(crate) async fn settings_verify_backup_recovery(
     backup_command(&state.paths, "verify-recovery", &args, Some(input)).await
 }
 
-#[tauri::command]
 pub(crate) async fn settings_restore_local_backup(
     state: State<'_, Arc<AppState>>,
     mut request: RestoreRequest,
@@ -440,7 +428,6 @@ pub(crate) struct BackupCreateResult {
     created_at: String,
 }
 
-#[tauri::command]
 pub(crate) async fn settings_create_backup(
     state: State<'_, Arc<AppState>>,
     parent: String,
@@ -558,7 +545,6 @@ fn show_picker(owner: usize, directory: bool, text: &PickText) -> Result<Option<
     }
 }
 
-#[tauri::command]
 pub(crate) async fn settings_verify_history_backup(
     state: State<'_, Arc<AppState>>,
     request: VerificationRequest,

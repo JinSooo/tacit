@@ -1,6 +1,6 @@
 import type { PointSource, Turn } from "../../packages/record/conversation-transcript";
 // Wire projections from hub/src/distill/store.ts and hub/src/distill/day-review.ts.
-// Importing those .ts sources pulls the Bun/Node service into the standalone WebView type check.
+// Importing those .ts sources pulls the Bun/Node service into the standalone NSH type check.
 export interface ProjectEvidence {
   id: string;
   source: string;

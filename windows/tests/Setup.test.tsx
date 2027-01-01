@@ -1,0 +1,42 @@
+import { test, open, expect } from "nsh/test";
+const size = { width: 1180, height: 980, platform: "windows" } as const;
+test("first use opens the model editor and the AI tools from the checklist", async () => {
+  const a = await open("./Setup.tsx", size);
+  await a.waitFor("id:setup");
+  await a.press("id:nav-settings");
+  await a.press("id:nav-privacy");
+  await a.waitFor("id:settings-privacy");
+  await a.press("id:leave-settings");
+  await a.press("模型设置…");
+  await a.waitFor("id:settings-models");
+  await a.waitFor("id:choose-service");
+  await a.press("id:leave-settings");
+  await a.waitFor("id:setup");
+  await a.press("连接…");
+  await a.waitFor("id:settings-ai");
+});
+test("pending voice offers the sample context and retires the question after a choice", async () => {
+  const a = await open("./Voice.tsx", size);
+  await a.waitFor("id:pending-toggle");
+  await a.press("id:pending-toggle");
+  await a.waitFor("id:sample-sample-1");
+  await a.waitFor("id:sample-sample-2");
+  expect(a.texts().join(" ")).toContain("明天下午三点评审发布方案");
+  await a.press("id:voice-other-pending-voice");
+  await a.waitFor("speaker choice saved");
+  await a.waitFor("id:pending-toggle", { state: "gone" });
+});
+test("a sample can pause and resume, a different sample reports playback errors separately", async () => {
+  const a = await open("./Voice.tsx", size);
+  await a.waitFor("id:pending-toggle");
+  await a.press("id:pending-toggle");
+  await a.press("id:sample-sample-1");
+  await a.waitFor("play sample-1");
+  await a.press("id:sample-sample-1");
+  await a.waitFor("pause 1");
+  await a.press("id:sample-sample-1");
+  await a.waitFor("resume 1");
+  await a.press("id:sample-sample-2");
+  await a.waitFor("播放失败");
+  expect(a.texts().join("")).not.toContain("取不到片段");
+});

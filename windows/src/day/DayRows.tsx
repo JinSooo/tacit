@@ -1,152 +1,203 @@
-import type { CSSProperties, Ref } from "react";
-import { CaretRightIcon, FolderIcon } from "@phosphor-icons/react";
-import { durationText, PrivateBadge, RecordBadges } from "../ActivityRecords";
-import type { Lang } from "../i18n";
-import { SourceIcon, sourceLabel } from "../SourceIcons";
+import { computed, Text, View } from "nsh";
+import { durationText, RecordBadges } from "../ActivityRecords";
+import { palette as c } from "../appearance";
+import { lang, t } from "../session";
+import { SourceIcon } from "../SourceIcons";
+import { recordSourceApp, sourceLabel } from "../sources";
+import { timelineWords } from "../timeline/words";
+import { Hint, Icon, Label, Row, Stack, Tip } from "../ui/Controls";
+import { scaled } from "../ui/readingSize";
+import { timeWidth as singleWidth, rowEdge } from "../ui/layout";
 import { words } from "../words";
-import { ChatExcerpt } from "./ChatExcerpt";
-import {
-  clock, foldedApps, isChat, recordRange, recordTitle, timeRange, windowsIn,
-  type Block, type ListItem, type RecordRun, type Selection,
-} from "./model";
+import { clock, foldedApps, recordRange, recordTitle, timeRange, windowsIn, type Block } from "./model";
 import { dayWords } from "./words";
+import type { DayRow } from "./listRows";
+import { RecordExcerpt } from "./RecordExcerpt";
 
-interface RowState {
-  lang: Lang;
-  omitted: Set<string>;
-  expanded: Set<string>;
-  selection?: Selection;
-  locate?: string;
-  revision: number;
-  select: (selection: Selection) => void;
-  toggle: (id: string) => void;
-  keepVisible: (id: string) => void;
-  locateRow: (ids: Iterable<string>) => Ref<HTMLButtonElement> | undefined;
-  runs: Map<string, RecordRun[]>;
-  note: (block: Block) => string | undefined;
+const timeWidth = () => scaled(lang() === "zh" ? 88 : 144);
+function Time(p: { from: number; to: number; small?: boolean }) {
+  return (
+    <View style={{ width: p.small ? singleWidth() : timeWidth(), alignItems: "flex-end" }}>
+      <Text style={{ fontVariant: ["tabular-nums"], fontSize: scaled(13), lineHeight: scaled(20), color: c().muted }}>
+        {p.small ? clock(p.from, lang()) : timeRange(p.from, p.to, lang())}
+      </Text>
+    </View>
+  );
+}
+function Activity(p: { block: Block; expanded: boolean; omitted: Set<string>; short: boolean }) {
+  const first = () => p.block.apps[0];
+  const subtitle = computed(() =>
+    p.block.thread || p.block.apps.length > 1
+      ? p.block.apps
+          .slice(0, 4)
+          .map((a) => sourceLabel(a, lang()))
+          .join(t("、", ", "))
+      : p.block.conversationTitle || windowsIn(p.block, lang()),
+  );
+  const count = () => p.block.records.length;
+  const labels = dayWords(lang()),
+    common = words(lang());
+  const meta = () => (p.block.seconds >= 60 ? durationText(p.block.seconds * 1000, lang()) : "");
+  return (
+    <>
+      <Time from={p.block.start} to={p.block.end} small={p.short} />
+      <View style={{ width: scaled(16), paddingTop: scaled(2) }}>
+        {first() ? <SourceIcon app={first()} lang={lang()} size={scaled(16)} /> : null}
+      </View>
+      <Stack flex={1} gap={3}>
+        <Row gap={7}>
+          <Label size={scaled(14)} flex={1} bold lines={2}>
+            {p.block.title}
+          </Label>
+          {p.block.thread?.project_name && !p.short ? (
+            <View style={{ maxWidth: "35%" }}>
+              <Label size={scaled(13)} tone="muted" lines={1}>
+                {p.block.thread?.project_name}
+              </Label>
+            </View>
+          ) : null}
+        </Row>
+        {subtitle() ? (
+          <Label size={scaled(13)} tone="muted" lines={1}>
+            {subtitle()}
+          </Label>
+        ) : null}
+        {p.block.privateCount > 0 || p.block.records.some((r) => p.omitted.has(r.id)) ? (
+          <Row wrap>
+            {p.block.privateCount > 0 ? <Hint>{labels.private}</Hint> : null}
+            {p.block.records.some((r) => p.omitted.has(r.id)) ? (
+              <View tooltip={<Tip label={labels.omittedHelp} />}>
+                <Hint>{common.omitted}</Hint>
+              </View>
+            ) : null}
+          </Row>
+        ) : null}
+      </Stack>
+      {!p.short && meta() ? <Hint>{meta()}</Hint> : null}
+      <View style={{ minWidth: p.short ? 14 : lang() === "zh" ? 46 : 76, alignItems: "flex-end", paddingTop: 1 }}>
+        {count() > 1 ? (
+          <Row gap={5}>
+            {!p.short ? <Hint>{common.recordCount(count())}</Hint> : null}
+            <Icon name={p.expanded ? "caret-down" : "caret-right"} size={14} color={c().muted} />
+          </Row>
+        ) : null}
+      </View>
+    </>
+  );
 }
 
-/** Every row keeps the width of the largest count, so that all durations stand in one column. */
-function Count({ records, largest, lang, open }: { records: number; largest: number; lang: Lang; open: boolean }) {
-  const text = (n: number) => <>{words(lang).recordCount(n)} <CaretRightIcon size={10} className="history-caret" aria-hidden /></>;
-  const hint = open ? words(lang).collapseOriginalRecords : dayWords(lang).expandRecords(records);
-  return <span className="history-count">
-    {records > 1 && <span title={hint}>{text(records)}</span>}
-    <span className="history-count-space" aria-hidden>{text(Math.max(records, largest))}</span>
-  </span>;
-}
-
-export function DayRows({ items, state }: { items: ListItem[]; state: RowState }) {
-  const largest = Math.max(0, ...items.flatMap(item => item.blocks.map(block => block.records.length)));
-  const hours: { key: string; label: string; items: ListItem[] }[] = [];
-  for (const item of items) {
-    const hour = new Date(item.blocks[0].start);
-    hour.setMinutes(0, 0, 0);
-    const key = hour.toISOString();
-    if (hours.at(-1)?.key === key) hours.at(-1)!.items.push(item);
-    else hours.push({ key, label: clock(hour.getTime(), state.lang), items: [item] });
+function line(r: DayRow, short: boolean, omitted: Set<string>) {
+  switch (r.kind) {
+    case "activity":
+      return <Activity block={r.block} expanded={r.expanded} omitted={omitted} short={short} />;
+    case "minor": {
+      const group = foldedApps(r.blocks, lang());
+      return (
+        <>
+          <Time from={r.blocks.at(-1)!.start} to={r.blocks[0].end} small={short} />
+          <Row gap={2}>
+            {group.icons.map((app) => (
+              <SourceIcon app={app} lang={lang()} size={16} />
+            ))}
+          </Row>
+          <Label lines={1} flex={1} tone="muted">
+            {group.label}
+          </Label>
+          <Hint>{dayWords(lang()).groups(r.blocks.length)}</Hint>
+          <Icon name={r.expanded ? "caret-down" : "caret-right"} size={14} color={c().muted} />
+        </>
+      );
+    }
+    case "message":
+      return <RecordExcerpt row={r} />;
+    case "more":
+      return (
+        <Label tone="accent">
+          {r.expanded ? dayWords(lang()).collapse : timelineWords(lang()).allMessages(r.size)}
+        </Label>
+      );
+    case "original": {
+      const [from, to] = recordRange(r.record);
+      return (
+        <>
+          <Time from={from} to={to} small={short} />
+          <SourceIcon app={recordSourceApp(r.record)} lang={lang()} size={16} />
+          <Label lines={2} flex={1}>
+            {r.title || recordTitle(r.record, lang(), true)}
+          </Label>
+          {r.duplicates > 1 ? (
+            <View tooltip={<Tip label={dayWords(lang()).grouped(r.duplicates)} />}>
+              <Hint>{words(lang()).recordCount(r.duplicates)}</Hint>
+            </View>
+          ) : null}
+          <RecordBadges records={[r.record]} />
+        </>
+      );
+    }
   }
-  return <div className="history-list">
-    {hours.map(hour => <section className="history-hour day-hour" key={hour.key}
-      style={{ "--history-height": `${32 + hour.items.length * 66}px` } as CSSProperties}>
-      <h2 className="mono-numbers"><span>{hour.label}</span></h2>
-      {hour.items.map(item => item.folded ? <MinorRow key={item.id} item={item} largest={largest} state={state} />
-        : <ActivityRow key={item.id} block={item.blocks[0]} largest={largest} state={state} />)}
-    </section>)}
-  </div>;
 }
 
-function MinorRow({ item: { id, blocks }, largest, state }: { item: ListItem; largest: number; state: RowState }) {
-  const { lang, expanded, toggle, omitted } = state;
-  const open = expanded.has(id);
-  const app = foldedApps(blocks, lang);
-  const copy = dayWords(lang);
-  const hasOmission = blocks.some(block => block.records.some(record => omitted.has(record.id)));
-  return <div className="history-block">
-    <button type="button" className="record-row history-minor-row" data-day-row aria-expanded={open} title={copy.minorHelp} onClick={() => toggle(id)}>
-      <span className="history-time mono-numbers">{timeRange(blocks.at(-1)!.start, blocks[0].end, lang)}</span>
-      <span className="history-marker"><span className="day-minor-icons">{app.icons.map((icon, index) => <SourceIcon key={index} size={14} app={icon} lang={lang} />)}</span></span>
-      <span className="record-caption muted"><span className="history-subtitle">{app.label}</span>{hasOmission && <span title={copy.omittedHelp}>{words(lang).omitted}</span>}</span>
-      <span className="history-row-meta mono-numbers">{copy.groups(blocks.length)} <CaretRightIcon size={10} className="history-caret" aria-hidden /></span>
-    </button>
-    {open && blocks.map(block => <ActivityRow key={block.id} block={block} largest={largest} state={state} />)}
-  </div>;
-}
-
-function ActivityRow({ block, largest, state }: { block: Block; largest: number; state: RowState }) {
-  const { lang, expanded, selection, locate, omitted, select, toggle, locateRow, runs, revision, note } = state;
-  const t = words(lang), copy = dayWords(lang);
-  const only = block.records.length === 1 ? block.records[0].id : undefined;
-  const open = !only && expanded.has(block.id);
-  const selected = selection?.kind === "record" ? selection.id : undefined;
-  const isSelected = only ? selected === only : selection?.kind === "segment" && selection.id === block.id;
-  const subtitle = block.conversationTitle || note(block) || windowsIn(block, lang);
-  const app = block.apps[0];
-  const openRecord = (id: string) => select({ kind: "record", id });
-  return <div className="history-block">
-    <button type="button" className="record-row history-segment-row" data-day-row data-day-segment={block.id} data-day-record={only}
-      ref={only ? locateRow([only]) : undefined} aria-expanded={only ? undefined : open}
-      aria-current={isSelected ? "true" : undefined} onClick={() => {
-        if (only) openRecord(only);
-        else {
-          toggle(block.id);
-          select({ kind: "segment", id: block.id });
-        }
-      }}>
-      <span className="history-time mono-numbers">{timeRange(block.start, block.end, lang)}</span>
-      <span className="history-marker"><SourceIcon size={22} app={app} lang={lang} /></span>
-      <span className="record-caption">
-        <span className="history-row-title">
-          <strong data-thread={!!block.thread}>{block.title}</strong>
-          {block.thread?.project_name && <span className="history-project muted" title={block.thread.project_name}>
-            <FolderIcon size={12} aria-hidden /><span>{block.thread.project_name}</span>
-          </span>}
-          {block.records.some(record => omitted.has(record.id)) && <span className="muted" title={copy.omittedHelp}>{t.omitted}</span>}
-          {block.privateCount > 0 && <PrivateBadge lang={lang} group />}
-        </span>
-        {!block.thread && subtitle && <span className="muted history-subtitle" title={subtitle}>{subtitle}</span>}
-        {(block.thread || block.apps.length > 1) && <span className="history-apps muted">
-          {block.apps.length === 1 ? <span>{sourceLabel(app, lang)}</span> : <>
-            {block.apps.slice(0, 4).map((app, index) => <span key={index}>
-              <SourceIcon size={12} app={app} lang={lang} />{sourceLabel(app, lang)}
-              {app.seconds >= 60 && <span className="mono-numbers">{durationText(app.seconds * 1000, lang)}</span>}
-            </span>)}
-            {block.apps.length > 4 && <span>{copy.appTotal(block.apps.length)}</span>}
-          </>}
-        </span>}
-      </span>
-      {(block.seconds >= 60 || !only) && <span className="history-row-meta mono-numbers">
-        {block.seconds >= 60 && <span>{durationText(block.seconds * 1000, lang)}</span>}
-        {largest > 1 && <Count records={block.records.length} largest={largest} lang={lang} open={open} />}
-      </span>}
-    </button>
-    {open && (isChat(block) ? <ChatExcerpt records={block.records} selected={selected} locate={locate} lang={lang} revision={revision}
-      row={id => locateRow([id])} open={openRecord} keepVisible={state.keepVisible} />
-      : <ul className="history-members">{runs.get(block.id)?.map(run => {
-        const record = run.records[0], ids = run.records.map(record => record.id);
-        const start = run.conversation?.start_ms ?? recordRange(run.records.at(-1)!)[0];
-        const end = run.conversation?.end_ms ?? run.records.reduce((latest, row) => Math.max(latest, recordRange(row)[1]), start);
-        const conversation = run.conversation?.title?.trim();
-        const title = conversation ? recordTitle(record, lang) + (lang === "zh" ? "：" : ": ") + conversation : recordTitle(record, lang);
-        const duration = run.conversation && run.conversation.start_ms != null && run.conversation.end_ms != null
-          ? end - start : run.records.reduce((total, record) => {
-            const [start, end] = recordRange(record);
-            return total + end - start;
-          }, 0);
-        return <li key={record.id}>
-          <button type="button" className="record-row history-member-row" data-day-row data-day-record={record.id} ref={locateRow(ids)}
-            aria-current={selected && ids.includes(selected) ? "true" : undefined} onClick={() => openRecord(record.id)}>
-            <span className="history-time mono-numbers">{run.conversation || record.kind === "span" ? timeRange(start, end, lang) : clock(recordRange(record)[0], lang)}</span>
-            <span className="history-marker"><span className="nested-record-dot" aria-hidden /></span>
-            <span className="record-caption"><strong>{title}</strong> <RecordBadges records={run.records} lang={lang} />
-              {ids.some(id => omitted.has(id)) && <span className="muted" title={copy.omittedHelp}>{t.omitted}</span>}
-            </span>
-            {(ids.length > 1 && !run.conversation || duration >= 60_000) && <span className="history-row-meta mono-numbers">
-              {ids.length > 1 && !run.conversation && <span title={copy.grouped(ids.length)}>{t.recordCount(ids.length)}</span>}
-              {duration >= 60_000 && <span>{durationText(duration, lang)}</span>}
-            </span>}
-          </button>
-        </li>;
-      })}</ul>)}
-  </div>;
+export function DayLine(p: {
+  row: DayRow;
+  selected: boolean;
+  highlight: boolean;
+  short: boolean;
+  omitted: Set<string>;
+  press: () => void;
+  focus: () => void;
+}) {
+  const row = () => p.row;
+  const small = () => !["activity", "minor"].includes(row().kind);
+  const id = computed(() => {
+    const r = row();
+    return r.kind === "minor"
+      ? "fold-" + r.key
+      : r.kind === "activity"
+        ? "block-" + r.block.id
+        : r.kind === "more"
+          ? "more-" + r.group
+          : "original-" + r.record.id;
+  });
+  return (
+    <View>
+      {row().hour !== undefined ? (
+        <View
+          style={{
+            marginLeft: rowEdge,
+            width: p.short ? singleWidth() : timeWidth(),
+            alignItems: "flex-end",
+            paddingTop: 12,
+            paddingBottom: 4,
+          }}
+        >
+          <Label size={scaled(13)} bold>
+            {clock(row().hour!, lang())}
+          </Label>
+        </View>
+      ) : null}
+      <View
+        testID={id()}
+        role="button"
+        focusable
+        accessibilityState={{ selected: p.selected }}
+        onFocus={p.focus}
+        onPress={p.press}
+        style={{
+          minHeight: small() ? 34 : 38,
+          flexDirection: "row",
+          alignItems: row().kind === "activity" ? "flex-start" : "center",
+          gap: p.short ? 8 : scaled(12),
+          marginLeft: small() ? (p.short ? 14 : 42) : 0,
+          paddingHorizontal: rowEdge,
+          paddingVertical: small() ? 6 : 8,
+          borderRadius: 8,
+          backgroundColor: p.selected || p.highlight ? c().focus : "transparent",
+        }}
+        hoverStyle={{ backgroundColor: p.selected || p.highlight ? c().focus : c().wash }}
+        focusVisibleStyle={{ outlineWidth: 1, outlineColor: c().accent }}
+      >
+        {line(row(), p.short, p.omitted)}
+      </View>
+    </View>
+  );
 }

@@ -44,8 +44,8 @@ export function formatDayHeader(date: Date, lang: Lang): string {
 }
 
 /** Today and yesterday by name, other days by date. */
-export function dayTitle(date: Date, lang: Lang): string {
-  const today = toDayKey(), key = toDayKey(date);
+export function dayTitle(date: Date, lang: Lang, today=toDayKey()): string {
+  const key = toDayKey(date);
   if (key === today) return lang === "zh" ? "今天" : "Today";
   if (key === shiftDay(today, -1)) return lang === "zh" ? "昨天" : "Yesterday";
   return formatReadingDate(date, lang);
@@ -80,7 +80,7 @@ export function dayKeyFormatter(timeZone: string | undefined): ((instant: number
       return ["year", "month", "day"].map(part => parts.find(value => value.type === part)?.value).join("-");
     };
   } catch {
-    // Older Hub versions and WebView time zone databases can report an unknown zone.
+    // Older Hub versions and older client time zone databases can report an unknown zone.
     return undefined;
   }
 }

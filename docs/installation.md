@@ -117,7 +117,7 @@ From 0.7.10 or earlier, the first upgrade to 0.8.0 or later requires the DMG. Qu
 ### Windows release steps
 
 1. Set the same version in `windows/src-tauri/tauri.conf.json`, `windows/package.json`, and the `[package]` section of `windows/src-tauri/Cargo.toml`. Update the `tacit` entry in `windows/src-tauri/Cargo.lock` to match. Commit and tag `windows-v<version>`.
-2. On a Windows x64 build machine, install Visual Studio 2022 Build Tools with **Desktop development with C++**, a Windows SDK, CMake and the C++ Clang tools for Windows (ClangCL). Install Rust with the MSVC toolchain, Git, WebView2 and Bun 1.4.5 or later. Run the following in PowerShell from a clean checkout of the tag. Replace the placeholder with the release version.
+2. On a Windows x64 build machine, install Visual Studio 2022 Build Tools with **Desktop development with C++**, a Windows SDK, CMake and the C++ Clang tools for Windows (ClangCL). Install Rust with the MSVC toolchain, Git and Bun 1.4.5 or later. The Windows UI build uses the NSH CLI version pinned in `windows/scripts/nsh.ts`. If that version is missing, the build uses `curl` and `tar` to download, verify and unpack the SDK from GitHub Releases. Run the following in PowerShell from a clean checkout of the tag. Replace the placeholder with the release version.
 
    ```powershell
    bun scripts/release-windows.ts <version> --sign-on-mac

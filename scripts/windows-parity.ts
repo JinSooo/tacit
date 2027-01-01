@@ -111,7 +111,7 @@ function enabledSource(source: string, language: "js" | "swift" | "rs" | "kt", p
 function fixtureUses(root: string, platform: Platform, fixtures: string[]) {
   const patterns = {
     Mac: ["collector/Tests/**/*.swift"],
-    Windows: ["windows/src/**/*.test.{ts,tsx,js,mjs}", "windows/src-tauri/{src,tests}/**/*.rs"],
+    Windows: ["windows/{src,tests}/**/*.test.{ts,tsx,js,mjs}", "windows/src-tauri/{src,tests}/**/*.rs"],
     Hub: ["hub/test/**/*.test.ts", "{packages,plugins}/**/*.test.{ts,tsx,js,mjs}"],
     Android: ["android/**/src/{test,androidTest,unitTest}/**/*.{kt,java}"],
   };

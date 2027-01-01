@@ -1,0 +1,32 @@
+import { test, open, expect } from "nsh/test";
+const size = { platform: "windows" as const, width: 1080, height: 950 };
+test("model log deduplicates overlapping pages and never shows deleted or expired snapshots", async () => {
+  const a = await open("./Logs.tsx", size);
+  await a.waitFor("id:log-x");
+  await a.press("id:log-x");
+  await a.waitFor("删除历史记录时，调用正文已一并清空。");
+  expect(a.texts().join("")).not.toContain("模型请求样例");
+  await a.press("id:log-y");
+  await a.waitFor("已超过 7 天，正文已清除。");
+  expect(a.texts().join("")).not.toContain("模型请求样例");
+  await a.press("id:more-logs");
+  await a.waitFor("id:log-z");
+  expect(a.texts().filter((line) => line.includes("样例模型 y")).length).toBe(1);
+  await a.press("id:log-z");
+  await a.waitFor("已隐藏 2 处可能的密钥。");
+  expect(a.texts().join("")).toContain("模型请求样例");
+});
+test("audit groups only consecutive identical reads, preserving individual evidence and switching tabs", async () => {
+  const a = await open("./Logs.tsx", size);
+  await a.waitFor("id:reads-tab");
+  await a.press("id:reads-tab");
+  await a.waitFor("id:audit-filter");
+  await a.waitFor("id:log-group:a");
+  expect(a.texts().join("")).toContain("重复 2 次");
+  await a.press("id:log-group:a");
+  await a.waitFor("id:log-b");
+  await a.press("id:log-b");
+  await a.waitFor("这次没有读到内容");
+  await a.press("id:background-tab");
+  await a.waitFor("id:background-log");
+});

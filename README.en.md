@@ -1,4 +1,4 @@
-<!-- source: README.md @ 518233a6010b00ab319ded883a49975dfec9439b -->
+<!-- source: README.md @ e931707882233957f4f62834719cc7122e1f1bc5 -->
 
 <p align="center">
   <picture>
@@ -87,7 +87,7 @@ Tacit collects no telemetry. Update checks send no device information, though th
 | Directory | Contents |
 | --- | --- |
 | [`collector/`](collector/) | Mac app in Swift and SwiftUI |
-| [`windows/`](windows/) | Windows app in Tauri, Rust and React |
+| [`windows/`](windows/) | Windows app with a native NSH interface, Rust and Tauri 2 |
 | [`android/`](android/README.md) | Android app in Kotlin and Jetpack Compose |
 | [`hub/`](hub/README.md) | Bun service for encrypted storage, summaries and MCP |
 | [`relay/`](relay/README.md) | Relay mailbox for Cloudflare Workers or Docker |

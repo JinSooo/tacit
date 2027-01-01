@@ -139,7 +139,7 @@ export function createMockSettings(scenario: string, now: string) {
             else models.model_keys!.push({ provider: config.provider, base_url: address, set: true, slot: `model-example-${tier}` });
           }
         }
-        return structuredClone(models);
+        return clone(models);
       }
       if (path === "/v1/settings/models/catalog") {
         const preset = OPENAI_PRESETS.find(item => item.id === body.preset);
@@ -163,18 +163,18 @@ export function createMockSettings(scenario: string, now: string) {
         return { retention_days: audioRetention };
       }
       if (path === "/v1/audio/purge") return { purge_before: now };
-      if (path === "/v1/settings/agents") return structuredClone({ tools, other_mcp: otherMcp });
+      if (path === "/v1/settings/agents") return clone({ tools, other_mcp: otherMcp });
       if (path.startsWith("/v1/settings/agents/") && method === "PUT") {
         const tool = tools.find(item => item.id === path.split("/").at(-1));
         if (tool) tool.connected = Boolean(body.connected);
-        return structuredClone({ tools });
+        return clone({ tools });
       }
       if (path === "/v1/distill/requests") {
         if (method === "GET") return { requests };
         const request = { id: `summary-${requests.length + 1}`, ...body, status: "queued" } as DistillRequest;
         requests.unshift(request);
-        window.setTimeout(() => { request.status = "done"; }, 1_000);
-        return request;
+        setTimeout(() => { request.status = "done"; }, 1_000);
+        return request.kind === "organize_now" ? { request, already_organizing: false, cooldown: null } : request;
       }
       if (path === "/v1/runtime/models") return { calls: [{
         id: "fictional-call", at: now, task: "day", model: model.model,
@@ -214,3 +214,5 @@ export function createMockSettings(scenario: string, now: string) {
     },
   };
 }
+
+export const clone = <T>(value: T): T => value === undefined ? value : JSON.parse(JSON.stringify(value));

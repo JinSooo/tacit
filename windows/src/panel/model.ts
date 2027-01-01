@@ -8,7 +8,7 @@ import { formatTime, type Lang } from "../i18n";
 import type { readLocalTimeline } from "../localTimeline";
 import { audioSource } from "../search/askText";
 import { withoutSpeakerMarkers } from "../search/snippet";
-import { recordSourceApp, sourceLabel } from "../SourceIcons";
+import { recordSourceApp, sourceLabel } from "../sources";
 import { unionRanges } from "../timeRanges";
 import { listedText, segmentTimes } from "../timeline/rows";
 import { panelWords } from "./words";

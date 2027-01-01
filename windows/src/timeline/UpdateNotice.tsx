@@ -1,25 +1,37 @@
-import { useState } from "react";
-import { ArrowClockwiseIcon } from "@phosphor-icons/react";
+import { signal } from "nsh";
 import { api } from "../api";
-import type { Lang } from "../i18n";
+import { t } from "../session";
+import { Button, Failure, Icon, Label, Row, Stack } from "../ui/Controls";
+import { action } from "../useResource";
 
-/** A newer version, in one line. Installing hands over to the updater, which downloads, verifies, installs and reopens Tacit. */
-export function UpdateNotice({ version, lang }: { version: string; lang: Lang }) {
-  const l = (zh: string, en: string) => lang === "zh" ? zh : en;
-  const [state, setState] = useState<"idle" | "updating" | "failed" | "skipped">("idle");
-  if (state === "skipped") return null;
-  const busy = state === "updating";
-  return <div className="notice">
-    <ArrowClockwiseIcon size={14} aria-hidden />
-    <span>{l(`Tacit ${version} 可以更新了`, `Update available for Tacit ${version}`)}</span>
-    {state === "failed" && <span className="attention" role="alert">{l("没能更新，稍后再试", "Couldn’t update. Try again later.")}</span>}
-    <span className="notice-actions">
-      {!busy && <button type="button" className="quiet" onClick={() => void api.skipUpdate().finally(() => setState("skipped"))}>{l("跳过这个版本", "Skip this version")}</button>}
-      <button type="button" className="link" disabled={busy} onClick={() => {
-        setState("updating");
-        // On success the app exits and the installer reopens it, so there is nothing to do afterwards.
-        void api.installUpdate().catch(() => setState("failed"));
-      }}>{busy ? l("正在更新…", "Updating…") : l("更新", "Update")}</button>
-    </span>
-  </div>;
+export function UpdateNotice(p: { version: string }) {
+  const skipped = signal(""),
+    job = action();
+  return (
+    <>
+      {skipped() !== p.version ? (
+        <Stack>
+          <Row wrap>
+            <Icon name="arrow-clockwise" />
+            <Label flex={1}>{t("Tacit " + p.version + " 可以更新了", "Update available for Tacit " + p.version)}</Label>
+            <Button
+              id="skip-update"
+              kind="quiet"
+              disabled={job.busy()}
+              label={t("跳过这个版本", "Skip this version")}
+              onPress={() => void job.run(api.skipUpdate, () => skipped.set(p.version))}
+            />
+            <Button
+              id="install-update"
+              kind="link"
+              disabled={job.busy()}
+              label={job.busy() ? t("正在更新…", "Updating…") : t("更新", "Update")}
+              onPress={() => void job.run(api.installUpdate)}
+            />
+          </Row>
+          <Failure error={job.error()} fallback={t("没能更新，稍后再试", "Couldn’t update. Try again later.")} />
+        </Stack>
+      ) : null}
+    </>
+  );
 }

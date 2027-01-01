@@ -26,7 +26,7 @@ export function importWords(lang: Lang) {
 }
 
 export function importTimeRange(first: number, last: number, lang: Lang) {
-  const region = typeof navigator === "undefined" ? undefined : new Intl.Locale(navigator.language).region;
+  const region = Intl.DateTimeFormat().resolvedOptions().locale.split("-").find(item => /^[A-Z]{2}$/.test(item));
   const locale = lang === "en" && region ? `en-${region}` : lang;
   const clock = new Intl.DateTimeFormat(locale, { hour: lang === "zh" ? "2-digit" : "numeric", minute: "2-digit",
     ...(lang === "zh" ? { hourCycle: "h23" } : {}) });

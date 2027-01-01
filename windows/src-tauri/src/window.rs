@@ -1,5 +1,5 @@
 use crate::config::WindowFrame;
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WindowBuilder};
 
 pub(crate) const WINDOW_LABEL: &str = "main";
 #[cfg(windows)]
@@ -10,20 +10,22 @@ pub(crate) static SESSION_LOCKED: std::sync::atomic::AtomicBool = std::sync::ato
 struct ReaderVisibility {
     visible: bool,
     session_locked: bool,
+    gained_focus: bool,
 }
 
 impl ReaderVisibility {
-    fn new(session_locked: bool, window_visible: bool, minimized: bool) -> Self {
-        Self { visible: !session_locked && window_visible && !minimized, session_locked }
+    fn new(session_locked: bool, window_visible: bool, minimized: bool, gained_focus: bool) -> Self {
+        let visible = !session_locked && window_visible && !minimized;
+        Self { visible, session_locked, gained_focus: visible && gained_focus }
     }
 }
 
-fn emit_visibility(window: &tauri::WebviewWindow) {
+fn emit_visibility(window: &tauri::Window, gained_focus: bool) {
     #[cfg(windows)]
     let locked = SESSION_LOCKED.load(std::sync::atomic::Ordering::SeqCst);
     #[cfg(not(windows))]
     let locked = false;
-    let visibility = ReaderVisibility::new(locked, window.is_visible().unwrap_or(false), window.is_minimized().unwrap_or(true));
+    let visibility = ReaderVisibility::new(locked, window.is_visible().unwrap_or(false), window.is_minimized().unwrap_or(true), gained_focus);
     let _ = window.emit("reader-visibility", visibility);
 }
 
@@ -33,20 +35,22 @@ mod visibility_tests {
 
     #[test]
     fn lock_is_distinct_from_minimizing_the_reader() {
-        let minimized = ReaderVisibility::new(false, true, true);
-        let locked = ReaderVisibility::new(true, true, false);
-        let restored = ReaderVisibility::new(false, true, false);
-        assert_eq!(serde_json::to_value(minimized).unwrap(), serde_json::json!({ "visible": false, "sessionLocked": false }));
-        assert_eq!(serde_json::to_value(locked).unwrap(), serde_json::json!({ "visible": false, "sessionLocked": true }));
-        assert!(restored.visible);
+        let minimized = ReaderVisibility::new(false, true, true, false);
+        let locked = ReaderVisibility::new(true, true, false, true);
+        let restored = ReaderVisibility::new(false, true, false, true);
+        assert_eq!(serde_json::to_value(minimized).unwrap(), serde_json::json!({ "visible": false, "sessionLocked": false, "gainedFocus": false }));
+        assert_eq!(serde_json::to_value(locked).unwrap(), serde_json::json!({ "visible": false, "sessionLocked": true, "gainedFocus": false }));
+        assert!(restored.visible && restored.gained_focus);
+        let resizing = ReaderVisibility::new(false, true, false, false);
+        assert!(resizing.visible && !resizing.gained_focus);
     }
 }
 
 #[cfg(windows)]
 pub(crate) fn reader_session_locked(app: &AppHandle, locked: bool) {
     SESSION_LOCKED.store(locked, std::sync::atomic::Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
-        emit_visibility(&window);
+    if let Some(window) = app.get_window(WINDOW_LABEL) {
+        emit_visibility(&window, false);
     }
 }
 
@@ -69,11 +73,10 @@ pub(crate) enum WindowTarget {
     Source { id: String },
 }
 
-// The first target can arrive before React subscribes. A live event tells an existing reader to take it.
+// The first target can arrive before the native view subscribes. A live event tells an existing reader to take it.
 static TARGET: std::sync::Mutex<Option<WindowTarget>> = std::sync::Mutex::new(None);
 
-#[tauri::command]
-pub(crate) fn take_window_target(window: tauri::WebviewWindow) -> Option<WindowTarget> {
+pub(crate) fn take_window_target(window: tauri::Window) -> Option<WindowTarget> {
     if window.label() == WINDOW_LABEL {
         TARGET.lock().unwrap().take()
     } else {
@@ -81,23 +84,21 @@ pub(crate) fn take_window_target(window: tauri::WebviewWindow) -> Option<WindowT
     }
 }
 
-#[tauri::command]
-pub(crate) fn close_reader_window(window: tauri::WebviewWindow) -> Result<(), String> {
+pub(crate) fn close_reader_window(window: tauri::Window) -> Result<(), String> {
     if window.label() == WINDOW_LABEL {
         window.close().map_err(|error| error.to_string())?;
     }
     Ok(())
 }
 
-#[tauri::command]
-pub(crate) fn set_reader_title(window: tauri::WebviewWindow, title: String) -> Result<(), String> {
+pub(crate) fn set_reader_title(window: tauri::Window, title: String) -> Result<(), String> {
     if window.label() == WINDOW_LABEL {
         window.set_title(&title).map_err(|error| error.to_string())?;
     }
     Ok(())
 }
 
-fn normal_frame(window: &tauri::WebviewWindow) -> Option<WindowFrame> {
+fn normal_frame(window: &tauri::Window) -> Option<WindowFrame> {
     if window.is_maximized().ok()? || window.is_minimized().ok()? || window.is_fullscreen().ok()? {
         return None;
     }
@@ -106,7 +107,7 @@ fn normal_frame(window: &tauri::WebviewWindow) -> Option<WindowFrame> {
     Some(WindowFrame { x: position.x, y: position.y, width: size.width, height: size.height })
 }
 
-fn place_frame(window: &tauri::WebviewWindow, saved: Option<WindowFrame>) -> Option<()> {
+fn place_frame(window: &tauri::Window, saved: Option<WindowFrame>) -> Option<()> {
     let monitor = saved.and_then(|frame| window.monitor_from_point(
         f64::from(frame.x) + f64::from(frame.width) / 2.0,
         f64::from(frame.y) + f64::from(frame.height) / 2.0,
@@ -158,16 +159,16 @@ pub(crate) fn open_window_target(app: &AppHandle, target: Option<WindowTarget>) 
         *TARGET.lock().unwrap() = target;
     }
     let app = app.clone();
-    // WebView2 creation can deadlock on the synchronous tray or app event thread.
+    // Serialize creation outside the synchronous tray event callback.
     tauri::async_runtime::spawn(async move {
         static OPENING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
         let _opening = OPENING.lock().await;
-        if let Some(window) = app.get_webview_window(WINDOW_LABEL) {
+        if let Some(window) = app.get_window(WINDOW_LABEL) {
             let _ = window.unminimize();
             let _ = window.show();
             let _ = window.set_focus();
             let _ = window.emit("window-target", ());
-            emit_visibility(&window);
+            emit_visibility(&window, false);
             if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
                 state.remote.set_foreground(true).await;
             }
@@ -175,46 +176,28 @@ pub(crate) fn open_window_target(app: &AppHandle, target: Option<WindowTarget>) 
         }
 
         let builder =
-            WebviewWindowBuilder::new(&app, WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-                .on_new_window(|url, _| {
-                    // WebView2 consumes target="_blank"; Windows owns the default browser choice.
-                    crate::shell::open_web_link(&url);
-                    tauri::webview::NewWindowResponse::Deny
-                })
+            WindowBuilder::new(&app, WINDOW_LABEL)
                 .title("Tacit")
                 .inner_size(DEFAULT_WIDTH, DEFAULT_HEIGHT)
                 .min_inner_size(MIN_WIDTH, MIN_HEIGHT)
                 .resizable(true)
                 .center();
+        // The NSH reader and the native caption already paint the entire
+        // client area. A transparent Mica host would add an unused surface.
         #[cfg(windows)]
-        let builder = builder.visible(false).transparent(true).effects(
-            tauri::window::EffectsBuilder::new()
-                .effect(tauri::window::Effect::Mica)
-                .build(),
-        );
+        let builder = builder.visible(false);
         match builder.build() {
             Ok(window) => {
                 let data_dir = app.try_state::<std::sync::Arc<crate::AppState>>().map(|state| state.paths.data_dir.clone());
                 let _ = place_frame(&window, data_dir.as_deref().and_then(WindowFrame::load));
                 #[cfg(windows)]
                 {
-                    let handle = window.clone();
-                    if window
-                        .with_webview(move |webview| {
-                            let mut parent = Default::default();
-                            if let Ok(hwnd) = handle.hwnd() {
-                                if unsafe { webview.controller().ParentWindow(&mut parent) }.is_ok()
-                                {
-                                    caption::extend(hwnd.0.cast(), parent.0.cast());
-                                }
-                            }
-                            let _ = handle.show();
-                            let _ = handle.set_focus();
-                        })
-                        .is_err()
-                    {
-                        let _ = window.show();
-                    }
+                    let reader = window.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if !crate::native_ui::attach(&reader) { return; }
+                        let _ = reader.show();
+                        let _ = reader.set_focus();
+                    });
                 }
                 if let Some(state) = app.try_state::<std::sync::Arc<crate::AppState>>() {
                     state.remote.set_foreground(true).await;
@@ -224,7 +207,7 @@ pub(crate) fn open_window_target(app: &AppHandle, target: Option<WindowTarget>) 
                 let last_frame = std::sync::Mutex::new(normal_frame(&window));
                 window.on_window_event(move |event| {
                     if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
-                        emit_visibility(&reader);
+                        emit_visibility(&reader, matches!(event, tauri::WindowEvent::Focused(true)));
                     }
                     if matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)) {
                         if let Some(frame) = normal_frame(&reader) {
@@ -257,7 +240,7 @@ pub(crate) fn open_window_target(app: &AppHandle, target: Option<WindowTarget>) 
 
 #[cfg(windows)]
 #[path = "window_caption.rs"]
-mod caption;
+pub(crate) mod caption;
 
 use crate::{
     config::CollectorSettings, plugins::PluginRunStatus, screen_text::logic::OcrLanguage,
@@ -266,7 +249,7 @@ use crate::{
 use serde::Serialize;
 
 // These projections preserve the collector and plugin wire formats while giving
-// the WebView the same camelCase fields at every level of get_status.
+// the view the same camelCase fields at every level of get_status.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceSettings {

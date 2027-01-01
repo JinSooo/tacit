@@ -1,61 +1,46 @@
-import { isTauri } from "@tauri-apps/api/core";
-import { getCurrentWindow } from "@tauri-apps/api/window";
+import { colorScheme, computed, setColorScheme, signal, Storage } from "nsh";
+import { invoke } from "./bridge";
 
-export const appearances = ["system", "light", "dark"] as const;
-export const accents = ["jade", "blue", "plum"] as const;
+import { colorsFor, initialAppearance, type Appearance } from "./ui/colors";
+export { accents, appearances, initialAppearance, type Accent, type Appearance } from "./ui/colors";
 
-const appearanceKey = "tacit.appearance";
-const accentKey = "tacit.accent";
-const darkQuery = "(prefers-color-scheme: dark)";
-
-export type Appearance = typeof appearances[number];
-export type Accent = typeof accents[number];
-
-let existingInstallation = true;
-
-export function initialAppearance(saved: string | null, existing: boolean): Appearance {
-  if (saved !== null) return appearances.find(option => option === saved) ?? "system";
-  return existing ? "system" : "light";
+const settings = signal<Record<string, string>>({});
+const existing = signal(true);
+export const preference = (key: string) => settings()[key] ?? null;
+export function remember(key: string, value: string | null) {
+  if (preference(key) === value) return;
+  update(key, value);
+  void (value === null ? Storage.removeItem(key) : Storage.setItem(key, value)).catch(() => {});
+}
+function update(key: string, value?: string | null) {
+  settings.update((previous) => {
+    if ((previous[key] ?? null) === (value ?? null)) return previous;
+    const next = { ...previous };
+    if (value == null) delete next[key];
+    else next[key] = value;
+    return next;
+  });
+}
+export async function loadPreferences() {
+  const keys = await Storage.keys();
+  const values = await Promise.all(keys.map(async (key) => [key, await Storage.getItem(key)] as const));
+  settings.set(Object.fromEntries(values.filter((entry) => entry[1] != null)) as Record<string, string>);
+}
+export function watchPreferences() {
+  return Storage.on("change", (change) => {
+    if (change.key) update(change.key, change.value);
+    else settings.set({});
+  });
 }
 
-export function setInstallationAppearance(existing: boolean) {
-  if (existingInstallation === existing) return;
-  existingInstallation = existing;
-  applyAppearance();
-  updateWindowTheme(readAppearance().appearance);
-}
-
-export function readAppearance(): { appearance: Appearance; accent?: Accent } {
-  const savedAppearance = localStorage.getItem(appearanceKey);
-  const savedAccent = localStorage.getItem(accentKey);
-  const appearance = initialAppearance(savedAppearance, existingInstallation);
-  // No saved preference follows the palette. An explicitly chosen jade stays jade.
-  const accent = accents.find(option => option === savedAccent);
-  return { appearance, accent };
-}
-
+export const appearance = computed(() => initialAppearance(preference("tacit.appearance"), existing()));
+export const setInstallationAppearance = existing.set;
 export function applyAppearance() {
-  const { appearance, accent } = readAppearance();
-  const root = document.documentElement;
-  root.dataset.theme = appearance === "system" ? (matchMedia(darkQuery).matches ? "dark" : "light") : appearance;
-  if (accent) root.dataset.accent = accent;
-  else delete root.dataset.accent;
+  const theme = appearance();
+  setColorScheme(theme);
+  void invoke("set_theme", { theme }).catch(() => {});
 }
-
-function updateWindowTheme(appearance: Appearance) {
-  if (isTauri()) void getCurrentWindow().setTheme(appearance === "system" ? null : appearance).catch(() => {});
+export function saveAppearance(value: Appearance) {
+  remember("tacit.appearance", value);
 }
-
-export function saveAppearance(appearance: Appearance, accent?: Accent) {
-  const saved = readAppearance();
-  if (appearance !== saved.appearance) updateWindowTheme(appearance);
-  localStorage.setItem(appearanceKey, appearance);
-  if (accent && accent !== saved.accent) localStorage.setItem(accentKey, accent);
-  applyAppearance();
-}
-
-export function initializeAppearance() {
-  applyAppearance();
-  updateWindowTheme(readAppearance().appearance);
-  matchMedia(darkQuery).addEventListener("change", applyAppearance);
-}
+export const palette = computed(() => colorsFor(colorScheme() === "dark", preference("tacit.accent")));

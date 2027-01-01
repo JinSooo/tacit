@@ -1,212 +1,176 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DotsThreeIcon } from "@phosphor-icons/react";
-import { DayActivities, DayHeading } from "../ActivityList";
+import { computed, effect, signal, untracked, View } from "nsh";
 import { api } from "../api";
 import type { Project, TaskSummary } from "../backendTypes";
-import { formatReadingDate } from "../dates";
-import { EmptyNote, EmptyPage, Loading, LoadFailed } from "../ui/States";
-import { ToolbarItems } from "../ui/Toolbar";
-import { MenuButton } from "../ui/Menu";
-import type { ReactNode } from "react";
-import { ProjectTask, type ProjectTaskStatus } from "./ProjectTask";
+import { formatDateTime } from "../dates";
+import { activityKey, groupTimelineDays } from "../localTimeline";
+import { canManage, canQuote, collapsed, lang, projectPosition, ready, push, revision, t } from "../session";
+import { searchSourceName } from "../sources";
+import { Button, Failure, Group, Hint, Label, Loading, More, Page, Prose, Setting, Stack } from "../ui/Controls";
+import { read } from "../useResource";
+import { projectMenu } from "./ProjectActions";
+import { ProjectTask } from "./ProjectTask";
+import { history, StoryDays } from "./StoryUpdates";
+import { withoutShown } from "./projectPaging";
+import { projectProgress } from "./progress";
+import { usePageTools } from "../ui/pageTools";
+import { scaled } from "../ui/readingSize";
+import { compactHeight } from "../ui/layout";
 import { projectWords } from "./words";
-import { formatTime, type Lang } from "../i18n";
-import { groupTimelineDays } from "../localTimeline";
-import type { OpenRecord } from "../ActivityRecords";
-import { mergePages, withoutShown, type ExtraPages } from "./projectPaging";
-import { useReaderVersion, useReadingPlace } from "../ReaderState";
-import { sourceLabel } from "../SourceIcons";
-import { StoryUpdates } from "./StoryUpdates";
-import { useResource } from "../useResource";
-import { requestErrorMessage, words } from "../words";
 
-/** What the project page shows when its project is not in the list: still loading, backend away, or removed. */
-export function ProjectMissing({ lang, ready, loaded, leave }: { lang: Lang; ready: boolean; loaded: boolean; leave: () => void }) {
-  const t = words(lang);
-  useEffect(() => {
-    if (ready && loaded) leave();
-    // Only a loaded list that really lacks the project means it is gone.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, loaded]);
-  if (!ready) return <p className="timeline-message attention" role="status">{t.unavailableRefresh}</p>;
-  return loaded ? null : <Loading lang={lang} />;
-}
-
-export function ProjectPage({ project, lang, collapsed, ready = true, openTask, openRecord, openTaskDetail, openEvidence, evidenceReady, menu, canManage = true }: {
-  project: Project; lang: Lang; collapsed: boolean; ready?: boolean;
-  openTask: (id: string, changed: () => void) => void; openRecord: OpenRecord;
-  openTaskDetail: (id: string, changed: () => void) => void;
-  openEvidence: (project: string, id: string) => void;
-  evidenceReady: boolean; menu?: ReactNode; canManage?: boolean;
-}) {
-  const t = projectWords(lang), common = words(lang);
-  const [expanded, setExpanded] = useReadingPlace<string | undefined>("project:expanded", undefined);
-  const [rowsChanged, setRowsChanged] = useState<Record<string, { task: TaskSummary; index: number; status: ProjectTaskStatus }>>({});
-  const [statusRevision, setStatusRevision] = useState(0);
-  const [revision, setRevision] = useState(0);
-  // Read synchronously by requests that finish later, so an answer from before a change is dropped.
-  const generation = useRef(0);
-  const visit = useReaderVersion();
-  const activeReads = useRef<AbortController>(undefined);
-  const olderPages = useRef(0);
-  const loadedVisit = useRef(visit);
-  const [more, setMore] = useState<ExtraPages & { visit: string }>();
-  const [shownInStory, setShownInStory] = useState<ReadonlySet<string>>(new Set());
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string>();
-  const loadContext = useCallback(() => api.projectContext(project.id), [project.id]);
-  const loadProgress = useCallback(async (signal: AbortSignal) => {
-    const first = await api.timeline({ project_id: project.id });
-    // Reopen the same depth, using fresh cursors. During normal polling only read the first page.
-    if (loadedVisit.current !== visit) {
-      const days = [];
-      let cursor = first.next_cursor;
-      for (let i = 0; cursor && i < olderPages.current; i++) {
-        signal.throwIfAborted();
-        const next = await api.timeline({ project_id: project.id }, cursor);
-        days.push(...next.days);
-        cursor = next.next_cursor;
-      }
-      signal.throwIfAborted();
-      setMore({ revision, visit, days, next_cursor: cursor });
-      loadedVisit.current = visit;
-    }
-    return first;
-  }, [project.id, revision, visit]);
-  // The revision is part of the key: after a change nothing read before it may stay on screen, even if re-reading fails.
-  const key = project.id + ":" + revision;
-  const context = useResource(key, loadContext, 30_000, ready, statusRevision);
-  const { data, error } = useResource(key, loadProgress, 180_000, ready);
-  const page = mergePages(data, more?.visit === visit ? more : undefined, revision);
-  const days = useMemo(() => groupTimelineDays(withoutShown(page?.days ?? [], shownInStory)), [page?.days, shownInStory]);
-  useEffect(() => {
-    const controller = new AbortController();
-    activeReads.current = controller;
-    setBusy(false);
-    return () => controller.abort();
-  }, [visit]);
-
-  function changed() {
-    generation.current += 1;
-    olderPages.current = 0;
-    setMore(undefined);
-    setRowsChanged({});
-    setFailed(undefined);
-    setRevision(generation.current);
-  }
-
-  async function loadMore() {
-    if (!page?.next_cursor || busy) return;
-    const started = generation.current;
-    const signal = activeReads.current?.signal;
-    if (!signal || signal.aborted) return;
-    setFailed(undefined);
-    setBusy(true);
-    try {
-      const next = await api.timeline({ project_id: project.id }, page.next_cursor);
-      if (signal.aborted || generation.current !== started) return;
-      olderPages.current += 1;
-      setMore({ revision: started, visit, days: [...(more?.revision === started && more.visit === visit ? more.days : []), ...next.days], next_cursor: next.next_cursor });
-    } catch (error) {
-      if (!signal.aborted && generation.current === started) setFailed(requestErrorMessage(error, lang));
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
-  }
-
-  useEffect(() => {
-    if (context.error || !context.data) return;
-    const present = new Set(context.data.map(task => task.id));
-    setRowsChanged(rows => {
-      const restored = Object.keys(rows).filter(id => rows[id]?.status === "active" && present.has(id));
-      if (!restored.length) return rows;
-      const next = { ...rows };
-      for (const id of restored) delete next[id];
-      return next;
+export function ProjectPage(p: { id: string; projects: Project[] }) {
+  const l = projectWords(lang()),
+    data = computed(() => p.projects.find((project) => project.id === p.id));
+  const place = projectPosition(p.id),
+    active = place.active;
+  const tasks = read(() => api.projectContext(p.id), {
+    key: () => p.id + "/" + revision(),
+    enabled: ready,
+    interval: 30000,
+  });
+  const evidence = read(() => api.projectEvidence(p.id), {
+    key: () => p.id,
+    enabled: canQuote,
+    revision,
+    interval: 30000,
+  });
+  const adjusted = signal(new Map<string, { row: TaskSummary; index: number }>());
+  effect(() => {
+    const rows = tasks.value();
+    if (!rows || tasks.error()) return;
+    untracked(() => {
+      const ids = new Set(rows.map((row) => row.id));
+      if (active() && !ids.has(active()!)) active.set(undefined);
+      const changes = new Map(adjusted());
+      for (const [key, { row }] of changes) if (row.status === "active" && ids.has(key)) changes.delete(key);
+      if (changes.size !== adjusted().size) adjusted.set(changes);
     });
-  }, [context.data, context.error]);
-
-  const rows = context.error ? [] : [...(context.data ?? [])];
-  for (const { task, index, status } of Object.values(rowsChanged).sort((a, b) => a.index - b.index)) {
-    const current = rows.findIndex(row => row.id === task.id);
-    if (status === "active" && current >= 0) continue;
-    if (current >= 0) rows.splice(current, 1);
-    rows.splice(index, 0, task);
-  }
-
-  async function updateStatus(task: TaskSummary, index: number, status: ProjectTaskStatus) {
-    const previous = rowsChanged[task.id];
-    setRowsChanged(rows => ({ ...rows, [task.id]: { task, index, status } }));
-    try {
-      await api.setTaskStatus(task.id, status);
-      setStatusRevision(n => n + 1);
-    } catch (error) {
-      setRowsChanged(rows => {
-        const next = { ...rows };
-        if (previous) next[task.id] = previous;
-        else delete next[task.id];
-        return next;
-      });
-      throw error;
+  });
+  const list = computed(() => {
+    const all = [...(tasks.value() ?? [])];
+    for (const { row, index } of [...adjusted().values()].sort((a, b) => a.index - b.index)) {
+      const current = all.findIndex((value) => value.id === row.id);
+      if (current >= 0) all.splice(current, 1);
+      all.splice(index, 0, row);
     }
-  }
-
-  if (!ready) return <Loading lang={lang} label={t.loadingProgress} />;
-
-  const empty = context.data && !context.error && !rows.length && !error && page?.days.length === 0;
-  return <section className="reading-column project-view" lang={lang} aria-label={project.name}>
-    {menu && <ToolbarItems><MenuButton label={common.more} icon={<DotsThreeIcon size={20} weight="bold" aria-hidden />}>{menu}</MenuButton></ToolbarItems>}
-    {collapsed && <header className="project-heading"><h1>{project.name}</h1></header>}
-    {project.brief?.trim() && <p className="overview">{project.brief.trim()}</p>}
-    {evidenceReady && <ProjectEvidenceLinks key={key} project={project.id} lang={lang} open={openEvidence} />}
-    {empty ? <EmptyPage>{t.empty}</EmptyPage> : <>
-      <section className="project-section">
-        <h2>{t.inProgress}</h2>
-        {context.error ? <LoadFailed lang={lang} retry={() => setStatusRevision(n => n + 1)}>{requestErrorMessage(context.error, lang)}</LoadFailed>
-          : !context.data ? <Loading lang={lang} label={t.loadingTasks} />
-          : !rows.length ? <EmptyNote>{t.noTasks}</EmptyNote> : null}
-        {rows.map((task, index) => <ProjectTask key={task.id} task={task} status={rowsChanged[task.id]?.status} lang={lang} canManage={canManage}
-          open={expanded === task.id} toggle={() => {
-            setExpanded(expanded === task.id ? undefined : task.id);
-            setShownInStory(new Set());
-          }} update={status => updateStatus(task, index, status)}>
-          <div className="project-task-story">
-            <StoryUpdates id={task.id} lang={lang} version={revision} changed={changed} openRecord={openRecord} shown={setShownInStory} />
-            <button type="button" className="link" onClick={() => openTaskDetail(task.id, changed)}>{t.whatAiRemembers}</button>
-          </div>
-        </ProjectTask>)}
-        {context.data?.some(task => !rowsChanged[task.id] || rowsChanged[task.id]?.status === "active") &&
-          <p className="project-context-note muted">{t.aiContext}</p>}
-      </section>
-      <section className="project-section">
-        <h2>{t.recentProgress}</h2>
-        {error ? <LoadFailed lang={lang} retry={changed}>{requestErrorMessage(error, lang)}</LoadFailed>
-          : !page || !context.data && !context.error ? <Loading lang={lang} label={t.loadingProgress} /> : <>
-            {page.days.length === 0 && <EmptyNote>{t.noProgress}</EmptyNote>}
-            {days.map(({ date, items }) => <section key={date} className="grouped-activities">
-              <DayHeading day={date} lang={lang} />
-              <DayActivities scope="project" day={date} items={items} lang={lang} changed={changed} openTask={openTask} openRecord={openRecord} />
-            </section>)}
-            {failed && <LoadFailed lang={lang}>{failed}</LoadFailed>}
-            {page.next_cursor && <button type="button" className="link project-earlier" disabled={busy} onClick={() => void loadMore()}>{t.loadEarlier}</button>}
-          </>}
-      </section>
-    </>}
-  </section>;
-}
-
-function ProjectEvidenceLinks({ project, lang, open }: {
-  project: string; lang: Lang; open: (project: string, id: string) => void;
-}) {
-  const load = useCallback(() => api.projectEvidence(project), [project]);
-  const { data, error } = useResource(project, load, 30_000);
-  if (error || !data?.length) return null;
-  return <section className="project-section">
-    <h2>{projectWords(lang).pendingEvidence}</h2>
-    {data.map(record => <div className="project-evidence-link" key={record.id}>
-      <button type="button" className="link" onClick={() => open(project, record.id)}>
-        {formatReadingDate(new Date(record.t_start), lang)} {formatTime(record.t_start, lang)}{lang === "zh" ? "，" : ", "}{sourceLabel(record, lang)}
-      </button>
-    </div>)}
-  </section>;
+    return all;
+  });
+  const progress = projectProgress(p.id, place);
+  const story = read((signal) => history(active()!, signal), {
+    key: () => active() ?? "",
+    enabled: () => ready() && !!active(),
+    revision,
+    interval: 180000,
+  });
+  const days = computed(() => {
+    const shown = new Set(story.value()?.flatMap((d) => d.items.map((i) => activityKey(i, i.canonicalDate))) ?? []);
+    return groupTimelineDays(withoutShown(progress.page()?.days ?? [], shown));
+  });
+  usePageTools({
+    trailing: () =>
+      canManage() && data() ? <More id="project-menu" items={() => projectMenu(data()!, p.projects)} /> : null,
+  });
+  return (
+    <Page id={"project-" + p.id} gap={compactHeight() ? 24 : 32}>
+      {collapsed() || data()?.brief ? (
+        <View style={{ gap: 12, maxWidth: 612 }}>
+          {collapsed() ? (
+            <Prose size={22} bold>
+              {data()?.name ?? t("项目", "Project")}
+            </Prose>
+          ) : null}
+          {data()?.brief ? (
+            <Prose size={18} serif>
+              {data()?.brief}
+            </Prose>
+          ) : null}
+        </View>
+      ) : null}
+      <Failure error={evidence.error()} retry={evidence.reload} />
+      {canQuote() && evidence.value()?.length ? (
+        <Group title={l.pendingEvidence}>
+          <Each of={evidence.value() ?? []} key={(r) => r.id}>
+            {(r) => (
+              <Setting
+                title={searchSourceName(r().source, lang())}
+                detail={formatDateTime(r().t_start, lang())}
+                onPress={() => push({ page: "record", id: r().id, project: p.id, origin: "project-evidence" })}
+              />
+            )}
+          </Each>
+        </Group>
+      ) : null}
+      {tasks.value() && !list().length && progress.page() && !days().length && !tasks.error() && !progress.error() ? (
+        <Hint>{l.empty}</Hint>
+      ) : (
+        <>
+          <Stack gap={8}>
+            <Label bold size={scaled(13)} tone="muted">
+              {l.inProgress}
+            </Label>
+            <Failure error={tasks.error()} retry={tasks.reload} />
+            {!tasks.value() && !tasks.error() ? <Loading text={l.loadingTasks} /> : null}
+            {tasks.value() && !list().length ? <Hint>{l.noTasks}</Hint> : null}
+            <Each of={list()} key={(task) => task.id}>
+              {(task, i) => (
+                <Stack gap={6}>
+                  <ProjectTask
+                    task={task()}
+                    active={active() === task().id}
+                    toggle={() => {
+                      place.story.set(undefined);
+                      active.set(active() === task().id ? undefined : task().id);
+                    }}
+                    status={(status) => {
+                      const row = { ...task(), status },
+                        index = i();
+                      adjusted.update((previous) => new Map(previous).set(row.id, { row, index }));
+                      if (active() === task().id) active.set(undefined);
+                      tasks.reload();
+                    }}
+                  />
+                  {active() === task().id ? (
+                    <View style={{ gap: 10, paddingLeft: 16, paddingBottom: 16 }}>
+                      <Failure error={story.error()} retry={story.reload} />
+                      {!story.value() && !story.error() ? <Loading text={l.loadingStory} /> : null}
+                      {story.value()?.length ? (
+                        <StoryDays nested disclosure={place.story} days={story.value()!} />
+                      ) : story.value() ? (
+                        <Hint>{l.noStory}</Hint>
+                      ) : null}
+                    </View>
+                  ) : null}
+                </Stack>
+              )}
+            </Each>
+            {list().some((row) => row.status === "active") ? (
+              <Label size={scaled(13)} tone="muted">
+                {l.aiContext}
+              </Label>
+            ) : null}
+          </Stack>
+          <Stack gap={8}>
+            <Label bold size={scaled(13)} tone="muted">
+              {l.recentProgress}
+            </Label>
+            <Failure error={progress.error()} retry={progress.reload} />
+            {!progress.page() && !progress.error() ? <Loading text={l.loadingProgress} /> : null}
+            {progress.page() && !days().length ? <Hint>{l.noProgress}</Hint> : null}
+            <StoryDays days={days()} disclosure={place.progress} />
+            <Failure error={progress.moreError()} retry={progress.load} />
+            {progress.page()?.next_cursor && !progress.moreError() ? (
+              <View style={{ alignSelf: "flex-start", marginLeft: -6 }}>
+                <Button
+                  kind="link"
+                  id="load-progress"
+                  label={l.loadEarlier}
+                  disabled={progress.busy()}
+                  onPress={progress.load}
+                />
+              </View>
+            ) : null}
+          </Stack>
+        </>
+      )}
+    </Page>
+  );
 }

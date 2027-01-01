@@ -1,79 +1,111 @@
-import { useRef, useState } from "react";
-import { useCompositionGuard } from "../ui/useCompositionGuard";
+import { computed, signal } from "nsh";
 import { ulid } from "../../../packages/record/identity";
 import { api, RequestError, type RecordCorrection } from "../api";
 import type { HistoryRecord } from "../backendTypes";
-import { ConfirmDialog } from "../ConfirmDialog";
-import type { Lang } from "../i18n";
-import { requestErrorMessage } from "../words";
-import { recordWords as words } from "./words";
+import { canEdit, changed, dismiss, lang } from "../session";
+import { Button, Failure, Field, Footer, Hint, Modal, Prose } from "../ui/Controls";
+import { action } from "../useResource";
+import { recordWords } from "./words";
 
-export function RecordCorrectionEditor({ original, current, lang, close, saved }: {
-  original: HistoryRecord; current: HistoryRecord; lang: Lang; close: () => void; saved: () => void;
-}) {
-  const t = words(lang);
-  const [target, setTarget] = useState(current);
-  const [review, setReview] = useState(false);
-  const [text, setText] = useState(current.body ?? "");
-  const currentText = target.body ?? "";
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const composition = useCompositionGuard();
-  const inFlight = useRef(false);
-  const pending = useRef<RecordCorrection | undefined>(undefined);
-  const tooLong = text.length > 200_000 && Array.from(text).length > 200_000;
-
-  function cancel() {
-    if (!inFlight.current) close();
-  }
-
-  async function save() {
-    if (inFlight.current || text === currentText || tooLong) return;
-    inFlight.current = true;
-    setBusy(true);
-    setError("");
-    try {
-      // Reuse the ID if the write was sent but its acknowledgement was lost.
-      if (pending.current?.body !== text) {
+export function RecordCorrectionEditor(p: { original: HistoryRecord; current: HistoryRecord }) {
+  const job = action(),
+    l = recordWords(lang()),
+    target = signal(p.current),
+    value = signal(p.current.body ?? "");
+  const review = signal(false),
+    refresh = signal(false);
+  const tooLong = computed(() => value().length > 200000 && Array.from(value()).length > 200000);
+  const composing = signal(false);
+  const disabled = () =>
+    composing() || job.busy() || !canEdit() || (!refresh() && (tooLong() || value() === target().body));
+  let pending: RecordCorrection | undefined;
+  async function write() {
+    if (!refresh()) {
+      if (!pending || pending.body !== value() || pending.expected_version_id !== target().id) {
         const now = new Date();
-        pending.current = {
-          id: ulid(now.getTime()), t_start: now.toISOString(), title: target.title, body: text,
-          corrects: original.id, expected_version_id: target.id, sensitivity: original.sensitivity === "private" ? "private" : target.sensitivity ?? "normal",
+        pending = {
+          id: ulid(now.getTime()),
+          t_start: now.toISOString(),
+          title: target().title,
+          body: value(),
+          corrects: p.original.id,
+          expected_version_id: target().id,
+          sensitivity: p.original.sensitivity === "private" ? "private" : (target().sensitivity ?? "normal"),
         };
       }
-      await api.correctRecord(pending.current);
-      saved();
-    } catch (error) {
-      if (error instanceof RequestError && error.status === 409) {
-        const fresh = await api.record(original.id).catch(() => null);
-        const latest = fresh?.corrections?.at(-1) ?? fresh;
-        if (latest?.id === pending.current?.id) { saved(); return; }
-        if (latest) {
-          setTarget(latest);
-          setReview(true);
-          pending.current = undefined;
-        }
-        setError(t.recordChanged);
-      } else setError(error instanceof RequestError && error.status === 403 ? t.recordCorrectionForbidden : requestErrorMessage(error, lang, t.recordCorrectionFailed));
-    } finally {
-      inFlight.current = false;
-      setBusy(false);
+      try {
+        await api.correctRecord(pending);
+        return true;
+      } catch (error) {
+        if (!(error instanceof RequestError) || error.status !== 409) throw error;
+        refresh.set(true);
+      }
     }
+    const fresh = await api.record(p.original.id),
+      latest = fresh?.corrections?.at(-1) ?? fresh;
+    if (!latest) throw new RequestError(404);
+    if (latest.id === pending?.id) return true;
+    target.set(latest);
+    review.set(true);
+    pending = undefined;
+    refresh.set(false);
+    return false;
   }
-
-  return <ConfirmDialog title={t.correctThisRecord} close={cancel}>
-    <form className="record-correction-editor" onSubmit={event => { event.preventDefault(); if (composition.canSubmit()) void save(); }}>
-      <p className="muted">{t.recordCorrectionExplanation}</p>
-      {review && <div className="record-current-version"><strong>{t.currentVersion}</strong><p>{currentText}</p></div>}
-      <textarea {...composition.inputEvents} aria-label={t.correctedText} autoFocus rows={10} readOnly={busy} value={text}
-        onChange={event => setText(event.target.value)} />
-      {(tooLong || error) && <p className="attention" role="alert">{tooLong ? t.recordCorrectionTooLong : error}</p>}
-      <div className="dialog-actions">
-        <button type="button" className="button" disabled={busy} onClick={cancel}>{t.cancel}</button>
-        <button type="submit" className="button primary" disabled={busy || tooLong || text === currentText || composition.composing}>
-          {busy ? t.correctingRecord : t.correctRecord}
-        </button>
-      </div>
-    </form>
-  </ConfirmDialog>;
+  function save() {
+    if (!disabled())
+      void job.run(write, (ok) => {
+        if (ok) {
+          dismiss();
+          changed();
+        }
+      });
+  }
+  const forbidden = () => {
+    const error = job.error();
+    return error instanceof RequestError && error.status === 403;
+  };
+  return (
+    <Modal
+      title={l.correctThisRecord}
+      id="correction"
+      width={630}
+      busy={job.busy()}
+      footer={
+        <Footer disabled={job.busy()}>
+          <Button
+            kind="primary"
+            id="save-correction"
+            label={refresh() ? l.retry : l.save}
+            disabled={disabled()}
+            onPress={save}
+          />
+        </Footer>
+      }
+    >
+      <Hint>{l.recordCorrectionExplanation}</Hint>
+      {review() ? (
+        <>
+          <Hint danger>{l.recordChanged}</Hint>
+          <Prose>{target().body}</Prose>
+        </>
+      ) : null}
+      <Field
+        label={l.correctedText}
+        composition={composing.set}
+        id="correction-text"
+        multiline
+        height={240}
+        autofocus
+        value={value()}
+        change={value.set}
+        disabled={job.busy()}
+      />
+      {tooLong() ? <Hint danger>{l.recordCorrectionTooLong}</Hint> : null}
+      {forbidden() ? (
+        <Hint danger>{l.recordCorrectionForbidden}</Hint>
+      ) : (
+        <Failure error={job.error()} fallback={l.recordCorrectionFailed} />
+      )}
+    </Modal>
+  );
 }

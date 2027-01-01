@@ -1,0 +1,7 @@
+{
+  "partial": { "removed_points": 2, "removed_bytes": 350000000, "incomplete": true },
+  "unconfirmed": { "removed_points": 0, "removed_bytes": 0, "incomplete": true },
+  "partial_leftovers": { "removed_points": 0, "removed_bytes": 42000000, "incomplete": true },
+  "leftovers": { "removed_points": 0, "removed_bytes": 58000000, "incomplete": false },
+  "complete": { "removed_points": 1, "removed_bytes": 125000000, "incomplete": false }
+}

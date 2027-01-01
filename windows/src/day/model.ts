@@ -3,7 +3,7 @@ import { isWeChatSource } from "../../../packages/record/desktop-sources";
 import type { ExtensionSource, HistoryGroups, HistorySegment, RecordSearchFocus, RecordSummary, SourceApp } from "../backendTypes";
 import { speakerDisplayName } from "../audioWords";
 import { formatTime, type Lang } from "../i18n";
-import { recordDisplayTitle, recordSourceApp, searchSourceName, sourceLabel } from "../SourceIcons";
+import { recordDisplayTitle, recordSourceApp, searchSourceName, sourceLabel } from "../sources";
 import { audioSource } from "../search/askText";
 import { unionRanges, type TimeRange } from "../timeRanges";
 

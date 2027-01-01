@@ -469,8 +469,7 @@ pub(crate) fn open_arg(app: &AppHandle, args: &[String]) -> bool {
     true
 }
 
-#[tauri::command]
-pub(crate) fn take_agent_link(window: tauri::WebviewWindow) -> Option<Link> {
+pub(crate) fn take_agent_link(window: tauri::Window) -> Option<Link> {
     (window.label() == WINDOW_LABEL)
         .then(|| LINK.lock().unwrap().take())
         .flatten()

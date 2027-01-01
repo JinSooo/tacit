@@ -67,7 +67,6 @@ pub(crate) struct SessionImportReceipt {
     pub scan: Option<SessionScan>,
 }
 
-#[tauri::command]
 pub(crate) async fn import_recent_session(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,
@@ -155,7 +154,6 @@ fn windows_installed_tools() -> Vec<&'static str> {
     }).collect()
 }
 
-#[tauri::command]
 pub(crate) async fn session_tools(
     state: tauri::State<'_, Arc<AppState>>,
 ) -> Result<SessionTools, String> {
@@ -169,7 +167,6 @@ pub(crate) async fn session_tools(
     ))
 }
 
-#[tauri::command]
 pub(crate) async fn set_session_tool_enabled(
     app: tauri::AppHandle,
     state: tauri::State<'_, Arc<AppState>>,

@@ -1,88 +1,199 @@
-import { useState, type ReactNode } from "react";
-import { CaretRightIcon, ClockCounterClockwiseIcon, FolderDashedIcon, FolderIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
-import { useContextMenu } from "./ui/Menu";
+import { computed, Scroll, signal, View } from "nsh";
+import { palette as c, preference, remember } from "./appearance";
 import type { Project } from "./backendTypes";
-import type { Lang } from "./i18n";
-import { SettingsNavigation } from "./settings/navigation";
-import type { Panel, Subpage } from "./settings/pages";
+import { CaptureFooter } from "./CaptureFooter";
+import { projectMenu } from "./projects/ProjectActions";
+import { closeSettings, lang, primary, select, settings, settingsRoute, t } from "./session";
+import { panels, panelTitle, type Panel } from "./settings/pages";
+import { Icon, Label, popup, Row, Stack, Tip, type Glyph, type Items } from "./ui/Controls";
 import { words } from "./words";
-
-export type Route =
-  | { page: "timeline" | "search" }
-  | { page: "settings"; panel?: Panel; open?: Subpage }
-  | { page: "project"; id: string }
-  | { page: "task"; id: string };
-
-export function usePreference(key: string, fallback: boolean) {
-  const [value, setValue] = useState(() => {
-    const stored = localStorage.getItem(key);
-    return stored === null ? fallback : stored === "true";
-  });
-  function set(next: boolean) {
-    localStorage.setItem(key, String(next));
-    setValue(next);
-  }
-  return [value, set] as const;
-}
-
+import { sidebarWidth } from "./ui/layout";
+const symbols: Record<Panel, Glyph> = {
+  general: "sliders-horizontal",
+  sources: "database",
+  ai: "sparkle",
+  devices: "globe",
+  privacy: "shield-check",
+  advanced: "wrench",
+};
 /** Projects without activity for a week go under "Earlier" and come back with new activity. */
 export function projectsByRecency(projects: Project[], now = Date.now()) {
   const since = now - 7 * 24 * 60 * 60 * 1000;
   return {
-    recent: projects.filter(project => (project.last_ms ?? now) >= since),
-    older: projects.filter(project => (project.last_ms ?? now) < since),
+    recent: projects.filter((project) => (project.last_ms ?? now) >= since),
+    older: projects.filter((project) => (project.last_ms ?? now) < since),
   };
 }
 
-export function Sidebar({ route, go, projects, lang, settings, projectMenu, footer }: {
-  route: Route; go: (route: Route) => void; projects: Project[]; lang: Lang; footer?: ReactNode;
-  settings?: { panel: Panel; select: (panel: Panel) => void; back: () => void; returnLabel: string };
-  /** The menu items for a project, shown on right-click. */
-  projectMenu?: (project: Project) => ReactNode;
+function Nav(p: {
+  label: string;
+  id: string;
+  icon: Glyph;
+  selected?: boolean;
+  muted?: boolean;
+  press: () => void;
+  tip?: string;
+  items?: () => Items;
 }) {
-  const t = words(lang);
-  const [open, setOpen] = usePreference("tacit.projects", true);
-  const [earlierExpanded, setEarlierOpen] = useState(false);
-  const context = useContextMenu(t.more);
-  const { recent, older } = projectsByRecency(projects);
-  const earlierOpen = earlierExpanded || older.some(project => route.page === "project" && project.id === route.id);
-  const projectRow = (project: Project) => {
-    const provisional = project.confirmed === false || project.confirmed === 0;
-    const Folder = provisional ? FolderDashedIcon : FolderIcon;
-    return <button key={project.id} type="button" className="nav-row project-nav"
-      aria-current={route.page === "project" && route.id === project.id ? "page" : undefined}
-      aria-description={provisional ? t.unconfirmedProjectStatus : undefined}
-      title={provisional ? t.unconfirmedProject(project.name) : project.name}
-      onClick={() => go({ page: "project", id: project.id })}
-      onContextMenu={event => { if (projectMenu) context.open(event, projectMenu(project)); }}>
-      <Folder size={16} aria-hidden /><span>{project.name}</span>
-    </button>;
-  };
-
-  return <aside className="sidebar">
-    {settings ? <SettingsNavigation lang={lang} {...settings} /> : <nav className="navigation" aria-label={t.navigation}>
-      <button type="button" className="nav-row" aria-current={route.page === "timeline" ? "page" : undefined} onClick={() => go({ page: "timeline" })}>
-        <ClockCounterClockwiseIcon size={16} aria-hidden />{t.timeline}
-      </button>
-      <button type="button" className="nav-row" aria-current={route.page === "search" ? "page" : undefined} onClick={() => go({ page: "search" })}>
-        <MagnifyingGlassIcon size={16} aria-hidden />{t.search}
-      </button>
-      {projects.length > 0 && <div className="project-group">
-        <button type="button" className="nav-row sidebar-group" aria-expanded={open} onClick={() => setOpen(!open)}>
-          <span>{t.projects}</span><CaretRightIcon size={12} className={open ? "down" : ""} aria-hidden />
-          {projects.length > 1 && <i className="paper-stack" aria-hidden />}
-        </button>
-        {open && <>
-          {recent.map(projectRow)}
-          {older.length > 0 && <button type="button" className="nav-row sidebar-earlier" aria-expanded={earlierOpen} onClick={() => setEarlierOpen(!earlierExpanded)}>
-            <CaretRightIcon size={16} className={earlierOpen ? "down" : ""} aria-hidden /><span>{t.earlier}</span>
-            {older.length > 1 && <i className="paper-stack" aria-hidden />}
-          </button>}
-          {earlierOpen && older.map(projectRow)}
-        </>}
-      </div>}
-    </nav>}
-    {footer}
-    {context.menu}
-  </aside>;
+  return (
+    <View
+      testID={p.id}
+      role="button"
+      focusable
+      accessibilityLabel={p.label}
+      accessibilityState={{ selected: p.selected }}
+      tooltip={p.tip ? <Tip label={p.tip} /> : undefined}
+      onPress={p.press}
+      onContextMenu={(event) => {
+        if (p.items) popup(p.items(), event);
+      }}
+      style={{
+        paddingHorizontal: 12,
+        height: 36,
+        borderRadius: 8,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 12,
+        backgroundColor: p.selected ? c().selected : "transparent",
+      }}
+      hoverStyle={{ backgroundColor: p.selected ? c().selected : c().wash }}
+      pressedStyle={{ backgroundColor: c().pressed }}
+      focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2 }}
+    >
+      <Icon name={p.icon} size={16} color={p.selected ? c().accent : c().muted} />
+      <Label flex={1} size={14} tone={p.muted ? "muted" : "ink"} lines={1} bold={p.selected}>
+        {p.label}
+      </Label>
+    </View>
+  );
+}
+export function Sidebar(p: { projects: Project[]; reads?: number; report: () => void }) {
+  const common = words(lang()),
+    earlier = signal(false);
+  const overGroup = signal(false);
+  const groups = computed(() => projectsByRecency(p.projects));
+  const open = computed(() => preference("tacit.projects") !== "false");
+  const selected = computed(() => {
+    const page = primary();
+    return page.page === "project" ? page.id : undefined;
+  });
+  const expanded = () => earlier() || groups().older.some((project) => project.id === selected());
+  function Section(q: { list: Project[] }) {
+    return (
+      <View style={{ gap: 2 }}>
+        <Each of={q.list} key={(project) => project.id}>
+          {(project) => (
+            <Nav
+              id={"nav-" + project().id}
+              label={project().name}
+              icon={project().confirmed === false || project().confirmed === 0 ? "folder-dashed" : "folder"}
+              selected={project().id === selected()}
+              tip={
+                project().confirmed === false || project().confirmed === 0
+                  ? common.unconfirmedProject(project().name)
+                  : project().name
+              }
+              items={() => projectMenu(project(), p.projects)}
+              press={() => select({ page: "project", id: project().id })}
+            />
+          )}
+        </Each>
+      </View>
+    );
+  }
+  return (
+    <View
+      testID="sidebar"
+      style={{
+        width: sidebarWidth(),
+        backgroundColor: c().sidebar,
+        paddingHorizontal: 12,
+        paddingTop: 12,
+        paddingBottom: 16,
+        gap: 8,
+      }}
+    >
+      <Scroll style={{ flex: 1 }} contentStyle={{ gap: 2, paddingBottom: 4 }}>
+        {settingsRoute() ? (
+          <Stack gap={2}>
+            <View style={{ paddingBottom: 8 }}>
+              <Nav
+                id="leave-settings"
+                icon="caret-left"
+                label={t("返回 Tacit", "Back to Tacit")}
+                press={closeSettings}
+              />
+            </View>
+            <Each of={panels}>
+              {(id) => (
+                <Nav
+                  id={"nav-" + id()}
+                  label={panelTitle(id(), lang())}
+                  icon={symbols[id()]}
+                  selected={settingsRoute()?.panel === id()}
+                  press={() => settings(id())}
+                />
+              )}
+            </Each>
+          </Stack>
+        ) : (
+          <Stack gap={2}>
+            <Nav
+              id="nav-timeline"
+              label={common.timeline}
+              icon="clock-counter-clockwise"
+              selected={primary().page === "timeline"}
+              press={() => select({ page: "timeline" })}
+            />
+            <Nav
+              id="nav-search"
+              label={common.search}
+              icon="magnifying-glass"
+              selected={primary().page === "search"}
+              press={() => select({ page: "search" })}
+            />
+            {p.projects.length ? (
+              <View style={{ paddingTop: 22, gap: 2 }}>
+                <View
+                  testID="nav-projects"
+                  role="button"
+                  focusable
+                  accessibilityLabel={common.projects}
+                  accessibilityState={{ expanded: open() }}
+                  onMouseEnter={() => overGroup.set(true)}
+                  onMouseLeave={() => overGroup.set(false)}
+                  onPress={() => remember("tacit.projects", String(!open()))}
+                  style={{ paddingHorizontal: 12, height: 28, justifyContent: "center", borderRadius: 8 }}
+                  focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2 }}
+                >
+                  <Row gap={8}>
+                    <Label size={12} bold tone={overGroup() ? "ink" : "muted"}>
+                      {common.projects}
+                    </Label>
+                    <View style={{ opacity: !open() || overGroup() ? 1 : 0 }}>
+                      <Icon name={open() ? "caret-down" : "caret-right"} size={12} color={c().muted} />
+                    </View>
+                  </Row>
+                </View>
+                {open() ? <Section list={groups().recent} /> : null}
+                {open() && groups().older.length ? (
+                  <Stack gap={2}>
+                    <Nav
+                      id="nav-earlier"
+                      muted
+                      label={common.earlier}
+                      icon={expanded() ? "caret-down" : "caret-right"}
+                      press={() => earlier.set(!expanded())}
+                    />
+                    {expanded() ? <Section list={groups().older} /> : null}
+                  </Stack>
+                ) : null}
+              </View>
+            ) : null}
+          </Stack>
+        )}
+      </Scroll>
+      <CaptureFooter reads={p.reads} report={p.report} />
+    </View>
+  );
 }

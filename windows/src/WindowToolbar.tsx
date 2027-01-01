@@ -1,95 +1,153 @@
-import { useState, type MouseEvent, type ReactNode } from "react";
-import { CaretLeftIcon, FolderIcon, GearSixIcon, MagnifyingGlassIcon, SidebarSimpleIcon } from "@phosphor-icons/react";
-import { EnsoMark } from "./ui/EnsoMark";
-import { changeReadingSize, readingSizeLimits } from "./ui/readingSize";
-import { MenuButton, MenuHeading, MenuItem, useContextMenu } from "./ui/Menu";
-import type { ToolbarSlots } from "./ui/Toolbar";
+import { computed, View } from "nsh";
+import { palette as c } from "./appearance";
 import type { Project } from "./backendTypes";
-import { CaptureMenu, captureNotice, type CaptureActions } from "./CaptureFooter";
-import type { Lang } from "./i18n";
-import { SettingsPicker } from "./settings/navigation";
-import type { Panel } from "./settings/pages";
-import { projectsByRecency, type Route } from "./Sidebar";
+import { invoke } from "./bridge";
+import { captureMenu, captureNotice, changePause } from "./CaptureFooter";
+import {
+  back,
+  canBack,
+  collapsed,
+  lang,
+  select,
+  settings,
+  settingsRoute,
+  status,
+  t,
+  target,
+  toggleSidebar,
+} from "./session";
+import type { PageTools } from "./ui/pageTools";
+import { titleHeight, captionWidth, sidebarWidth } from "./ui/layout";
+import { panels, panelTitle } from "./settings/pages";
+import { projectsByRecency } from "./Sidebar";
+import { Button, Label, More, popup, Row, ServiceIcon, Tool, type Items } from "./ui/Controls";
+import { atMinimum, atMaximum, changeReadingSize } from "./ui/readingSize";
 import { words } from "./words";
 
-/**
- * The window's title bar: the sidebar button, the controls of the page in front (`ToolbarItems`) and, while the sidebar
- * is hidden, what it would offer.
- */
-export function WindowToolbar({ lang, collapsed, toggle, back, go, findRecords, projects, capture, settings, slots, preloadSettings }: {
-  findRecords: () => void;
-  preloadSettings?: () => void;
-  lang: Lang; collapsed: boolean; toggle: () => void; back?: ReactNode; go: (route: Route) => void; projects: Project[];
-  capture: CaptureActions; settings?: { panel: Panel; title?: string; returnLabel: string; select: (panel: Panel) => void; back: () => void };
-  slots: (slots: ToolbarSlots) => void;
+export function WindowToolbar(p: {
+  projects: Project[];
+  report: () => void;
+  find: () => void;
+  interrupted: boolean;
+  title?: string;
+  tools?: PageTools;
 }) {
-  const t = words(lang);
-  const sidebarLabel = collapsed ? t.showSidebar : t.hideSidebar;
-  const [found, setFound] = useState<ToolbarSlots>({ leading: null, trailing: null, settings: null });
-  const slot = (place: keyof ToolbarSlots) => (element: HTMLDivElement | null) => {
-    if (!element || found[place] === element) return;
-    found[place] = element;
-    setFound({ ...found });
-    slots({ ...found });
-  };
-  const notice = captureNotice(capture, lang);
-  const { recent, older } = projectsByRecency(projects);
-  const projectItem = (project: Project) => <MenuItem key={project.id} onSelect={() => go({ page: "project", id: project.id })}>{project.name}</MenuItem>;
-
-  const zoom = useContextMenu(lang === "zh" ? "阅读字号" : "Reading size");
-  const openZoom = (event: MouseEvent<HTMLElement>) => {
-    if (settings || event.defaultPrevented) return;
-    if (event.currentTarget.tagName === "BUTTON" || (event.target as Element).hasAttribute("data-tauri-drag-region")) {
-      zoom.open(event, <ReadingSizeItems lang={lang} />);
-    }
-  };
-
-  return <header className="window-toolbar" data-tauri-drag-region onContextMenu={openZoom}>
-    {!collapsed && <div className="toolbar-brand" aria-hidden><EnsoMark size={20} />Tacit</div>}
-    <div className="toolbar-main" data-tauri-drag-region>
-      <div className="toolbar-side" data-tauri-drag-region>
-        <button type="button" className="icon-button sidebar-toggle" aria-label={sidebarLabel} aria-expanded={!collapsed} aria-keyshortcuts="Control+Shift+S"
-          title={sidebarLabel + " (Ctrl+Shift+S)"} onClick={toggle} onContextMenu={openZoom}>
-          <SidebarSimpleIcon size={18} aria-hidden />
-        </button>
-        {!settings && zoom.menu}
-      </div>
-      {back}
-      {settings && (collapsed && !back ? <>
-        <button type="button" className="icon-button settings-back" aria-label={settings.returnLabel} title={settings.returnLabel} onClick={settings.back}>
-          <CaretLeftIcon size={18} aria-hidden />
-        </button>
-      </> : settings.title && <h1 className="toolbar-title">{settings.title}</h1>)}
-      {collapsed && (!settings || capture.snapshot?.pauseSaveWarning) && notice && <CaptureMenu {...capture} lang={lang} label={notice.text} className="capture-notice" icon={<>
-        <i className="capture-dot" data-tone={notice.attention ? "attention" : undefined} aria-hidden />{notice.text}</>} />}
-      <div className="toolbar-slot" ref={slot("leading")} hidden={!!settings} data-tauri-drag-region />
-      <span className="toolbar-space" data-tauri-drag-region aria-hidden />
-      <div className="toolbar-slot" ref={slot("trailing")} hidden={!!settings} data-tauri-drag-region />
-      <div className="toolbar-slot" ref={slot("settings")} hidden={!settings} data-tauri-drag-region />
-      {collapsed && settings && <SettingsPicker lang={lang} panel={settings.panel} select={settings.select} />}
-      {collapsed && !settings && <div className="toolbar-slot">
-        <button type="button" className="icon-button" aria-label={t.search} aria-keyshortcuts="Control+F" title={t.search + " (Ctrl+F)"} onClick={findRecords}>
-          <MagnifyingGlassIcon size={18} aria-hidden />
-        </button>
-        {projects.length > 0 && <MenuButton label={t.projects} icon={<FolderIcon size={18} aria-hidden />}>
-          {recent.map(projectItem)}
-          {older.length > 0 && <><MenuHeading>{t.earlier}</MenuHeading>{older.map(projectItem)}</>}
-        </MenuButton>}
-        <button type="button" className="icon-button settings-entry" aria-label={t.settings} title={t.settings}
-          onPointerEnter={preloadSettings} onFocus={preloadSettings} onClick={() => go({ page: "settings" })}>
-          <GearSixIcon size={18} aria-hidden />
-        </button>
-      </div>}
-    </div>
-  </header>;
-}
-
-function ReadingSizeItems({ lang }: { lang: Lang }) {
-  const { smallest, largest } = readingSizeLimits();
-  const zh = lang === "zh";
-  return <>
-    <MenuItem hint="Ctrl++" disabled={largest} onSelect={() => changeReadingSize(1)}>{zh ? "放大" : "Zoom in"}</MenuItem>
-    <MenuItem hint="Ctrl+−" disabled={smallest} onSelect={() => changeReadingSize(-1)}>{zh ? "缩小" : "Zoom out"}</MenuItem>
-    <MenuItem hint="Ctrl+0" disabled={smallest} onSelect={() => changeReadingSize(0)}>{zh ? "实际大小" : "Actual size"}</MenuItem>
-  </>;
+  const common = words(lang()),
+    pause = changePause();
+  const warning = computed(() => captureNotice(p.interrupted));
+  function menu(): Items {
+    if (settingsRoute()) return panels.map((id) => ({ label: panelTitle(id, lang()), onSelect: () => settings(id) }));
+    return [
+      { label: common.timeline, onSelect: () => select({ page: "timeline" }) },
+      { type: "separator" },
+      ...captureMenu(pause.run, target),
+      { type: "separator" },
+      { label: t("反馈问题", "Report an issue"), onSelect: p.report },
+    ];
+  }
+  function projectMenu(): Items {
+    const { recent, older } = projectsByRecency(p.projects);
+    const item = (project: Project) => ({
+      label: project.name,
+      onSelect: () => select({ page: "project", id: project.id }),
+    });
+    return [...recent.map(item), older.length > 0 && { label: common.earlier, submenu: older.map(item) }];
+  }
+  const zoom = (): Items => [
+    { label: t("放大文字", "Larger text"), disabled: atMaximum(), onSelect: () => changeReadingSize(1) },
+    { label: t("缩小文字", "Smaller text"), disabled: atMinimum(), onSelect: () => changeReadingSize(-1) },
+    { label: t("默认大小", "Default size"), disabled: atMinimum(), onSelect: () => changeReadingSize(0) },
+  ];
+  // Keep room for the three caption buttons provided by the parent HWND.
+  return (
+    <View
+      testID="toolbar"
+      style={{ height: titleHeight, flexDirection: "row", alignItems: "center", paddingRight: captionWidth + 12 }}
+    >
+      {!collapsed() ? (
+        <View
+          style={{
+            height: titleHeight,
+            width: sidebarWidth(),
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingLeft: 22,
+            backgroundColor: c().sidebar,
+          }}
+          onPanStart={() => void invoke("drag_reader").catch(() => {})}
+        >
+          <ServiceIcon id="tacit" size={20} />
+          <Label size={18} bold>
+            Tacit
+          </Label>
+        </View>
+      ) : null}
+      <Row gap={6} style={{ paddingLeft: 8 }}>
+        <Tool
+          id="sidebar-toggle"
+          icon="sidebar-simple"
+          label={collapsed() ? common.showSidebar : common.hideSidebar}
+          tip={(collapsed() ? common.showSidebar : common.hideSidebar) + " (Ctrl+Shift+S)"}
+          onPress={toggleSidebar}
+          onMenu={() => {
+            if (!settingsRoute()) popup(zoom());
+          }}
+        />
+        {collapsed() ? (
+          <More
+            id="toolbar-menu"
+            icon="list"
+            items={menu}
+            label={settingsRoute() ? common.settings : common.timeline}
+          />
+        ) : null}
+        {canBack() && (!p.title || settingsRoute()?.sub || collapsed()) ? (
+          <Tool icon="caret-left" id="back" label={common.back} onPress={back} />
+        ) : null}
+        {p.title ? (
+          <Label bold size={14} lines={1}>
+            {p.title}
+          </Label>
+        ) : null}
+        {p.tools?.leading?.()}
+      </Row>
+      {collapsed() && (!settingsRoute() || status()?.pauseSaveWarning) && warning() ? (
+        <Button
+          id="toolbar-status"
+          icon={warning()?.attention ? "warning" : "pause-circle"}
+          label={warning()!.text}
+          kind="quiet"
+          disabled={pause.busy()}
+          onPress={(event) => popup(captureMenu(pause.run, target), event)}
+        />
+      ) : null}
+      <View
+        style={{ flex: 1, minWidth: 24, height: titleHeight }}
+        onPanStart={() => void invoke("drag_reader").catch(() => {})}
+        onContextMenu={(event) => {
+          if (!settingsRoute()) popup(zoom(), event);
+        }}
+        onPress={(event) => {
+          if (event.clickCount === 2) void invoke("maximize_reader").catch(() => {});
+        }}
+      />
+      {p.tools?.trailing?.()}
+      {collapsed() && !settingsRoute() ? (
+        <Row gap={3}>
+          <Tool
+            id="toolbar-search"
+            icon="magnifying-glass"
+            label={common.search}
+            tip={common.search + " (Ctrl+F)"}
+            onPress={p.find}
+          />
+          {p.projects.length ? (
+            <More id="toolbar-projects" icon="folder" label={common.projects} items={projectMenu} />
+          ) : null}
+          <Tool id="toolbar-settings" icon="gear-six" label={common.settings} onPress={() => settings()} />
+        </Row>
+      ) : null}
+    </View>
+  );
 }

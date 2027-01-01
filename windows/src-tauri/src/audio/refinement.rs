@@ -92,7 +92,6 @@ async fn destination(state: &AppState) -> Result<(Option<Arc<crate::device::sess
     }
 }
 
-#[tauri::command]
 pub(crate) async fn audio_refinement_options(state: tauri::State<'_, Arc<AppState>>, roots: Vec<String>) -> Result<RefinementOptions, String> {
     if !transcribe::valid_refinement_roots(&roots) {
         return Err(FAILED.into());
@@ -196,7 +195,6 @@ pub(crate) async fn audio_refinement_options(state: tauri::State<'_, Arc<AppStat
     Ok(options)
 }
 
-#[tauri::command]
 pub(crate) async fn audio_refinement_start(
     state: tauri::State<'_, Arc<AppState>>,
     scope: String,
@@ -254,7 +252,6 @@ async fn refine(app: &AppState, route: crate::device::switch::AudioCleanupRoute,
     result
 }
 
-#[tauri::command]
 pub(crate) fn audio_refinement_state(state: tauri::State<'_, Arc<AppState>>, operation_id: String) -> Option<RefinementState> {
     state.audio.refinement_job.state(&operation_id)
 }

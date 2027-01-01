@@ -206,7 +206,6 @@ struct Authorization {
     authorized: Option<(String, Backend, String)>,
 }
 
-#[tauri::command]
 pub(crate) async fn authorize_openrouter(
     state: State<'_, Arc<AppState>>,
     draft: String,
@@ -259,7 +258,6 @@ pub(crate) async fn authorize_openrouter(
     Ok(())
 }
 
-#[tauri::command]
 pub(crate) async fn cancel_openrouter(draft: String) {
     let mut pending = DRAFT.lock().await;
     if pending
@@ -300,7 +298,6 @@ fn is_openrouter(config: &Value) -> bool {
         })
 }
 
-#[tauri::command]
 pub(crate) async fn test_openrouter(
     state: State<'_, Arc<AppState>>,
     draft: String,
@@ -348,7 +345,6 @@ async fn send_model_test(state: &AppState, binding: Backend, body: &Value, lang:
     }).await
 }
 
-#[tauri::command]
 pub(crate) async fn save_openrouter(
     state: State<'_, Arc<AppState>>,
     draft: String,

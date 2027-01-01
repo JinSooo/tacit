@@ -3,7 +3,6 @@ use super::logic::{parse_time, valid_id, AudioMetadata, AudioSegment, AudioStatu
 use super::recovery::allowed_by_policy;
 use super::store::AudioStore;
 use crate::transcribe::worker::{parse_sync, HttpHub, Hub, Sync};
-use base64::Engine;
 use chrono::{DateTime, NaiveTime, TimeZone};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -243,7 +242,6 @@ async fn read<T: Send + 'static>(
 }
 
 /// Which parts of a transcript can be played back here. Asked repeatedly, so only the files are looked up.
-#[tauri::command]
 pub(crate) async fn conversation_audio_available(
     state: tauri::State<'_, Arc<crate::AppState>>,
     id: String,
@@ -262,13 +260,12 @@ pub(crate) async fn conversation_audio_available(
     Ok(playable.unwrap_or_else(|| vec![false; parts]))
 }
 
-#[tauri::command]
 pub(crate) async fn conversation_audio_range(
     state: tauri::State<'_, Arc<crate::AppState>>,
     id: String,
     revision: String,
     range: Range,
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     let error = "playback_unavailable";
     if !valid_id(&id) || !valid_id(&revision) {
         return Err(error.into());
@@ -279,8 +276,7 @@ pub(crate) async fn conversation_audio_range(
     if live_record(state, &id).await? != root {
         return Err(error.into());
     }
-    let wav = wav.flatten().ok_or(error)?;
-    Ok(base64::engine::general_purpose::STANDARD.encode(wav))
+    wav.flatten().ok_or_else(|| error.into())
 }
 
 #[cfg(test)]

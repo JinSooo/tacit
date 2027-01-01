@@ -1,97 +1,100 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { signal, View } from "nsh";
 import { api } from "../api";
-import type { DecisionHistoryEvidence, DecisionHistorySide as DecisionSide } from "../backendTypes";
-import { dayTitle } from "../dates";
-import { Loading } from "../ui/States";
-import { useReaderVersion } from "../ReaderState";
-import { formatTime, type Lang } from "../i18n";
-import { useResource } from "../useResource";
+import type { DecisionHistoryEvidence, DecisionHistorySide } from "../backendTypes";
+import { formatDateTime } from "../dates";
+import { canQuote, lang, revision } from "../session";
+import { Button, Hint, Label, Loading, Prose, Row, Stack } from "../ui/Controls";
+import { action, read } from "../useResource";
 import { projectWords } from "./words";
 
-interface DecisionLocation { thread: string; fact: string; lang: Lang }
-
-export function DecisionHistoryDisclosure({ thread, fact, lang, historyIds, revealPrevious = false }: DecisionLocation & {
-  historyIds: string[]; revealPrevious?: boolean;
-}) {
-  const [choice, setExpanded] = useState<boolean>();
-  const expanded = choice ?? revealPrevious;
-  const [withdrawn, setWithdrawn] = useState<string[]>();
-  if (withdrawn === historyIds) return null;
-  return <div className="decision-history">
-    <button type="button" className="link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
-      {projectWords(lang).decisionHistory}
-    </button>
-    {expanded && <DecisionHistoryContent thread={thread} fact={fact} lang={lang} withdraw={() => {
-      setWithdrawn(historyIds);
-      setExpanded(false);
-    }} />}
-  </div>;
-}
-
-function DecisionHistoryContent({ thread, fact, lang, withdraw }: DecisionLocation & { withdraw: () => void }) {
-  const load = useCallback(() => api.decisionHistory(thread, fact), [thread, fact]);
-  const { data, error } = useResource(fact, load, 30_000);
-  const t = projectWords(lang);
-  useEffect(() => { if (error || data === null) withdraw(); }, [error, data, withdraw]);
-  if (error) return null;
-  if (!data) return <Loading lang={lang} />;
-  return <div className="decision-history-content">
-    <DecisionHistorySide side={data.previous} label={t.previousDecision} thread={thread} fact={fact} lang={lang} withdraw={withdraw} />
-    <DecisionHistorySide side={data.current} label={t.currentDecision} thread={thread} fact={fact} lang={lang} withdraw={withdraw} />
-    {data.reason && <div><div className="muted">{t.decisionChangeReason}</div><p>{data.reason}</p></div>}
-  </div>;
-}
-
-function DecisionHistorySide({ side, label, thread, fact, lang, withdraw }: DecisionLocation & {
-  side: DecisionSide; label: string; withdraw: () => void;
-}) {
-  const at = new Date(side.at);
-  return <div className="decision-history-side">
-    <div className="muted">{label}{Number.isFinite(at.getTime()) &&
-      <> · <time dateTime={side.at}>{dayTitle(at, lang)} {formatTime(side.at, lang)}</time></>}</div>
-    {side.text && <p>{side.text}</p>}
-    {side.evidence.map(evidence => <DecisionOriginal
-      key={JSON.stringify(evidence)}
-      evidence={evidence} thread={thread} fact={fact} lang={lang} withdraw={withdraw} />)}
-  </div>;
-}
-
-function DecisionOriginal({ evidence, thread, fact, lang, withdraw }: DecisionLocation & {
-  evidence: DecisionHistoryEvidence; withdraw: () => void;
-}) {
-  const t = projectWords(lang);
-  const mounted = useRef<AbortController>(undefined);
-  const version = useReaderVersion();
-  const [more, setMore] = useState<{ text: string; offset: number | null; version: string }>();
-  const [busy, setBusy] = useState(false);
-  const current = more?.version === version ? more : undefined;
-  const offset = current ? current.offset : evidence.kind === "record" ? evidence.next_offset : null;
-  useEffect(() => {
-    const controller = new AbortController();
-    mounted.current = controller;
-    setBusy(false);
-    return () => controller.abort();
-  }, [version]);
-
-  async function loadMore() {
-    const signal = mounted.current?.signal;
-    if (!signal || signal.aborted || busy || evidence.kind !== "record" || offset == null) return;
-    setBusy(true);
-    try {
-      const page = await api.decisionHistoryOriginal(thread, fact, evidence.id, offset);
-      if (signal.aborted) return;
-      if (page) setMore({ text: (current?.text ?? "") + page.text, offset: page.next_offset, version });
-      else withdraw();
-    } catch {
-      if (!signal.aborted) withdraw();
-    } finally {
-      if (!signal.aborted) setBusy(false);
-    }
+type Location = { thread: string; fact: string };
+export function DecisionHistoryDisclosure(p: Location & { reveal?: boolean }) {
+  const choice = signal<boolean>(),
+    unavailable = signal(false);
+  const expanded = () => choice() ?? p.reveal ?? false;
+  const data = read(() => api.decisionHistory(p.thread, p.fact), {
+    enabled: () => canQuote() && expanded() && !unavailable(),
+    key: () => p.thread + "/" + p.fact,
+    revision,
+    interval: 30000,
+  });
+  const l = projectWords(lang());
+  function side(item: DecisionHistorySide, title: string) {
+    return (
+      <Stack gap={7}>
+        <Row>
+          <Label bold>{title}</Label>
+          <Hint>{formatDateTime(item.at, lang())}</Hint>
+        </Row>
+        {item.text ? <Prose>{item.text}</Prose> : null}
+        {item.evidence.map((e) => (
+          <Original thread={p.thread} fact={p.fact} evidence={e} withdraw={() => unavailable.set(true)} />
+        ))}
+      </Stack>
+    );
   }
-
-  return <div className="decision-history-original">
-    <div className="muted">{t.decisionEvidence[evidence.kind]}</div>
-    <blockquote>{evidence.text}{current?.text}</blockquote>
-    {offset != null && <button type="button" className="link" disabled={busy} onClick={() => void loadMore()}>{t.readMore}</button>}
-  </div>;
+  return (
+    <>
+      {!unavailable() && !data.error() && data.value() !== null && canQuote() ? (
+        <Stack>
+          <Row>
+            <Button
+              kind="link"
+              icon={expanded() ? "caret-down" : "caret-right"}
+              label={l.decisionHistory}
+              id={"history-" + p.fact}
+              onPress={() => choice.set(!expanded())}
+            />
+          </Row>
+          {expanded() ? (
+            data.value() ? (
+              <View style={{ paddingLeft: 16, gap: 14 }} selectable>
+                {side(data.value()!.previous, l.previousDecision)}
+                {data.value()!.reason ? (
+                  <Stack>
+                    <Hint>{l.decisionChangeReason}</Hint>
+                    <Prose>{data.value()!.reason}</Prose>
+                  </Stack>
+                ) : null}
+                {side(data.value()!.current, l.currentDecision)}
+              </View>
+            ) : (
+              <Loading />
+            )
+          ) : null}
+        </Stack>
+      ) : null}
+    </>
+  );
+}
+function Original(p: Location & { evidence: DecisionHistoryEvidence; withdraw: () => void }) {
+  const item = p.evidence,
+    more = signal(""),
+    next = signal(item.kind === "record" ? item.next_offset : null);
+  const job = action(),
+    l = projectWords(lang());
+  function readMore() {
+    const cursor = next();
+    if (item.kind !== "record" || cursor == null || !canQuote()) return;
+    void job.run(
+      () => api.decisionHistoryOriginal(p.thread, p.fact, item.id, cursor).catch(() => null),
+      (result) => {
+        if (!result || result.id !== item.id || (result.next_offset != null && result.next_offset <= cursor))
+          return p.withdraw();
+        more.update((previous) => previous + result.text);
+        next.set(result.next_offset);
+      },
+    );
+  }
+  return (
+    <Stack gap={4}>
+      <Hint>{l.decisionEvidence[item.kind]}</Hint>
+      <Prose>{item.text + more()}</Prose>
+      {next() != null ? (
+        <Row>
+          <Button label={l.readMore} disabled={job.busy()} kind="link" onPress={readMore} />
+        </Row>
+      ) : null}
+    </Stack>
+  );
 }

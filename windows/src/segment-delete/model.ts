@@ -50,22 +50,6 @@ export function selectionPoints(rows: TranscriptRow[]): CutSelection | undefined
   if (spoken.length) return { first: point(spoken[0]!), last: point(spoken.at(-1)!) };
 }
 
-/** A DOM selection intersects the displayed text only. An empty LF line has no selectable characters. */
-export function transcriptSelection(transcript: HTMLElement, rows: TranscriptRow[], selection: Selection | null) {
-  if (!selection?.rangeCount || selection.isCollapsed) return;
-  const selected = selection.getRangeAt(0);
-  if (!transcript.contains(selected.startContainer) || !transcript.contains(selected.endContainer)) return;
-  const spans = [...transcript.querySelectorAll(".transcript-text")];
-  const touched = rows.filter((row, index) => {
-    const node = spans[index]?.firstChild;
-    if (!row.raw || !node?.textContent || !selected.intersectsNode(node)) return false;
-    const start = selected.startContainer === node ? selected.startOffset : 0;
-    const end = selected.endContainer === node ? selected.endOffset : node.textContent.length;
-    return start < end;
-  });
-  return selectionPoints(touched);
-}
-
 export function resolveCutScope(location: { date: string; segment_id: string | null }, diary: DayView | null, root: string): CutScope {
   const items = [...diary?.drafts ?? [], ...diary?.detail?.items ?? []];
   const candidates = location.segment_id ? items.filter(item => item.id === location.segment_id).slice(0, 1)

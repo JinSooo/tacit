@@ -4,18 +4,16 @@ import type { SearchHit } from "./search/snippet";
 import type { AskInput, AskReply } from "./search/askTypes";
 import type { MarkFilter, MarkPage, QuoteMark, QuoteSelection } from "./search/quoteMarks";
 import type { ExtensionRequest, ExtensionResponse } from "./extensionTypes";
-import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { invoke, listen, registerAsk } from "./bridge";
 import type { AgentState, AuditRead, CheckedTarget, ConversationDetail, MicrophoneChoices, ParsedInvitation, RemoteBackendSnapshot, SecurityEvent, Speaker, DayView, DistillRequest, Fact, HistoryGroups, HistoryRecord, RecordPage, RecordSummary, Pending, Project, Source, StatusSnapshot, SwitchPreview, TaskDetail, TaskEvidence, TaskStatus, TaskSummary, TimelinePage } from "./backendTypes";
 import type { AgentInstaller, AgentSettings, DeviceInvitation, DeviceRole, DeviceSettings, GeneralSettings, KeyProvider, LanguagePreference, LocalSettings, ModelConfig, ModelSettings, ModelTest, ModelTask, ModelTiers, RecordingPauseAction, RelaySettings, RelayTestResult, ServiceStatus, Tier, TimelineSettings } from "./settingsTypes";
 import type { DiagnosticButton, ReportContext } from "./report/share";
 import type { Lang } from "./i18n";
 import { localDay, localDayBounds, shiftDay, toDayKey } from "./dates";
 import type { NoteRecord } from "./timeline/note";
-import type { SegmentTarget } from "./timeline/SegmentActions";
+import type { SegmentTarget } from "./timeline/segmentTarget";
 import type { Quality } from "./transcriptionQuality";
 import { updateCheck, type RawUpdateCheck } from "./updateCheck";
-import type { RecordV1 } from "../../packages/record/index";
 import type { DecisionHistory, DecisionHistoryOriginalPage, ProjectEvidence, RecordAgentReadPage, RecordQuote } from "./backendTypes";
 
 import type { CutCommit, CutPreviewReply, CutRequest, CutStatusReply } from "./segment-delete/model";
@@ -76,10 +74,7 @@ export type BackupPruned = { removed_points: number; removed_bytes: number; inco
 export type ImportReceipt = { accepted: number; failed: string[]; finished_at: string };
 export type BackupCreateResult = { path: string; records: number; created_at: string };
 // The bridge fills in the local or paired Windows device identity.
-export type RecordCorrection = Pick<RecordV1, "id" | "t_start" | "title" | "body" | "sensitivity"> & { corrects: string; context?: RecordV1["context"]; expected_version_id?: string };
-export const native = isTauri();
-const mock = () => import("./mock");
-const readsShown = new Map<string, number>();
+export type RecordCorrection = Required<Pick<HistoryRecord, "id" | "t_start" | "title" | "body" | "sensitivity">> & { corrects: string; context?: NonNullable<HistoryRecord["context"]>; expected_version_id?: string };
 const entry = (base: string, id: string) => base + "/" + encodeURIComponent(id);
 
 export class RequestError extends Error {
@@ -93,12 +88,11 @@ export { requestErrorMessage } from "./words";
 // A watch can be managed only on the computer that paired it. Pin these writes to that local generation.
 function watchManagementQuery(id: string, generation?: number): Query | undefined {
   if (!id.startsWith("watch-")) return undefined;
-  if (!native || generation === undefined) throw new RequestError(403);
+  if (generation === undefined) throw new RequestError(403);
   return { backend_generation: String(generation) };
 }
 
 async function command<T>(name: string, args?: Record<string, unknown>): Promise<T> {
-  if (!native) return (await mock()).mockCommand(name, args) as T;
   const path = String(args?.path ?? "");
   const extension = name === "extension_manage" ? args?.request as ExtensionRequest | undefined : undefined;
   const removesHistory = (name === "settings_restore_local_backup" && !(args?.request as { output?: string })?.output)
@@ -112,25 +106,15 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
   finally { await invalidate(); }
 }
 
+export const importArchives = (uris: string[]) => command<void>("wechat_import_drop", { uris });
 export const nextWeChatImport = () => command<ImportView | null>("wechat_import_next");
 export const actOnWeChatImport = (ticket: number, action: ImportAction) =>
   command<ImportView | null>("wechat_import_action", { ticket, action });
 export const watchWeChatImport = (refresh: () => void) =>
-  native ? listen("wechat-import-ready", refresh) : Promise.resolve(() => {});
+  listen("wechat-import-ready", refresh);
 
 function noteButton(button: DiagnosticButton) {
   return command<void>("diagnostic_button", { button }).catch(() => {});
-}
-
-/** An abandoned question should not keep a model working. The bridge names the running request, so it can be ended at any time. */
-function cancelChannel(signal: AbortSignal) {
-  const channel = new Channel<string>();
-  channel.onmessage = id => {
-    const cancel = () => void invoke("hub_cancel_ask", { id }).catch(() => {});
-    if (signal.aborted) cancel();
-    else signal.addEventListener("abort", cancel, { once: true });
-  };
-  return channel;
 }
 
 export async function hubRequest<T>(
@@ -139,11 +123,12 @@ export async function hubRequest<T>(
   } = {},
 ): Promise<T> {
   let response: HubResponse;
+  const pending = path === "/v1/ask" && signal ? registerAsk(signal) : undefined;
   try {
-    response = await command<HubResponse>("hub_request", { method, path, query, body, ...(native && signal && { cancelChannel: cancelChannel(signal) }) });
+    response = await command<HubResponse>("hub_request", { method, path, query, body, cancelChannel: pending?.channel });
   } catch (error) {
     throw new RequestError(0, typeof error === "string" ? error : error instanceof Error ? error.message : undefined);
-  }
+  } finally { pending?.done(); }
   if (response.status === 404 && missing === null) return null as T;
   if (response.status < 200 || response.status >= 300) {
     const code = (response.body as { error?: unknown } | null)?.error;
@@ -198,9 +183,7 @@ export const api = {
     } });
     return records.flatMap(record => record.context?.app ? [record.context.app.toLowerCase()] : []);
   },
-  onStatus: (apply: (snapshot: StatusSnapshot) => void) => native
-    ? listen<StatusSnapshot>("status-changed", event => apply(event.payload))
-    : Promise.resolve(() => {}),
+  onStatus: (apply: (snapshot: StatusSnapshot) => void) => listen("status-changed", apply),
   setRecordingPause: (action: RecordingPauseAction) => {
     if (action !== "retry_save") void noteButton(action === "resume" ? "capture.resume" : "capture.pause");
     return command<StatusSnapshot>("set_recording_pause", { action });
@@ -230,12 +213,14 @@ export const api = {
   audioRetention: async () => (await hubRequest<{ retention_days: number }>("/v1/audio/settings")).retention_days,
   setAudioRetention: (days: number) => hubRequest<{ retention_days: number }>("/v1/audio/settings", { method: "PUT", body: { retention_days: days } }),
   voiceSample: (id: string) => command<{ mime: string; data: string }>("audio_voice_sample", { id }),
+  playVoice: (id: string, playback: number) => command<boolean>("voice_sample_play", { id, playback }),
+  controlPlayback: (playback: number, action: "pause" | "resume" | "stop") => command<void>("control_playback", { playback, action }),
   voiceResolved: () => command<void>("audio_voice_resolved"),
   recoveryDay: (day: string) => command<RecoveryDay>("audio_recovery_day", {
     from: localDay(day).toISOString(), to: localDay(shiftDay(day, 1)).toISOString(),
   }),
-  playRecovery: (scope: string, selection: RecoverySelection) =>
-    command<{ mime: string; data: string }>("audio_recovery_play", { scope, selection }),
+  playRecovery: (scope: string, selection: RecoverySelection, playback: number) =>
+    command<boolean>("audio_recovery_play", { scope, selection, playback }),
   retryRecovery: (scope: string, selection: RecoverySelection) => command<void>("audio_recovery_retry", { scope, selection }),
   speakers: async () => (await hubRequest<{ speakers: Speaker[] }>("/v1/speakers")).speakers,
   conversation: (recordId: string) => hubRequest<ConversationDetail | null>(entry("/v1/conversations", recordId), { missing: null }),
@@ -253,8 +238,8 @@ export const api = {
   }),
   conversationAudioAvailable: (id: string, revision: string, ranges: { from: number; to: number }[]) =>
     command<boolean[] | undefined>("conversation_audio_available", { id, revision, ranges }),
-  conversationAudio: (id: string, revision: string, range: { from: number; to: number }) =>
-    command<string>("conversation_audio_range", { id, revision, range }),
+  conversationAudio: (id: string, revision: string, range: { from: number; to: number }, playback: number) =>
+    command<boolean>("conversation_audio_range", { id, revision, range, playback }),
   /** What of these recordings can be transcribed again here, and how. The scope keeps a run from landing in another library. */
   refinementOptions: (roots: string[]) => command<{
     scope: string; availableRoots: string[]; qualities: { quality: Quality; installed: boolean; bytes: number }[];
@@ -276,21 +261,17 @@ export const api = {
   noteDiagnosticButton: noteButton,
   /** The count of AI reads that this window showed last for the same day and backend, kept in memory only. */
   readsShown: async (day: string, scope: string, count: number) => {
-    if (native) return invoke<number | null>("reads_shown", { day, scope, count });
-    const key = day + scope, last = readsShown.get(key) ?? null;
-    readsShown.set(key, count);
-    return last;
+    return invoke<number | null>("reads_shown", { day, scope, count });
   },
   reportContext: (fromMs: number, toMs: number) => command<ReportContext>("diagnostic_report_context", { fromMs, toMs }),
   openDiagnosticIssue: async (url: string) => {
-    if (native) return command<void>("diagnostic_open_issue", { url });
-    window.open(url, "_blank", "noopener,noreferrer");
+    return command<void>("diagnostic_open_issue", { url });
   },
   diagnostics: () => command<Record<string, unknown>>("settings_diagnostic"),
   localSpace: (kind: LocalSpaceKind, reclaim = false, selection?: AudioSelection) =>
     command<LocalSpace>("settings_local_space", { kind, reclaim, selection }),
   exportKeys: () => command<string>("settings_export_keys"),
-  copySecret: (text: string) => native ? command<void>("copy_secret", { text }) : navigator.clipboard.writeText(text),
+  copySecret: (text: string) => command<void>("copy_secret", { text }),
   /** The system's folder dialog with a line of explanation, its own name for the button and at most one choice. */
   pickFolder: (text: { confirm: string; note: string; option?: string }) =>
     command<{ path: string; option: boolean } | null>("settings_pick_folder", { text }),
@@ -429,7 +410,7 @@ export const api = {
     // Only native search requests include this hint. A recheck tries the
     // service first, then reads local copies once if the service is offline.
     const recheck = preferLive && !cursor?.startsWith("offline.");
-    const preview: Query = native && (!recheck || !cursor) ? { sync_search: recheck ? "0" : "1" } : {};
+    const preview: Query = (!recheck || !cursor) ? { sync_search: recheck ? "0" : "1" } : {};
     return hubRequest<RecordPage<SearchHit>>("/v1/records", {
       query: { ...(q ? { q } : {}), ...filters, limit: "50", body: "1", ...preview, ...(cursor ? { cursor } : {}) },
     });

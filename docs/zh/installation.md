@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ 6594b7ce1bf8dd1e12f384695eeae236da1a14d6 -->
+<!-- source: docs/installation.md @ e32e711456df323de88c0945eae94af239155d76 -->
 
 [English](../installation.md) | 简体中文
 
@@ -114,7 +114,7 @@ To upgrade from 1.2.2, run `Tacit-1.2.3-setup.exe` from this release.
 ### Windows 发版步骤
 
 1. 把 `windows/src-tauri/tauri.conf.json`、`windows/package.json` 和 `windows/src-tauri/Cargo.toml` 的 `[package]` 段改为同一个版本，同步更新 `windows/src-tauri/Cargo.lock` 里的 `tacit` 版本。提交并打 `windows-v<版本>` tag。
-2. 在 Windows x64 打包机上安装 Visual Studio 2022 生成工具，选中**使用 C++ 的桌面开发**，安装 Windows SDK、CMake 和适用于 Windows 的 C++ Clang 工具（ClangCL）。再准备 Rust MSVC 工具链、Git、WebView2 和 Bun 1.4.5 或更高版本。在干净的发版工作区里用 PowerShell 运行下方命令。把尖括号和里面的内容换成实际版本号。
+2. 在 Windows x64 打包机上安装 Visual Studio 2022 生成工具，选中**使用 C++ 的桌面开发**，安装 Windows SDK、CMake 和适用于 Windows 的 C++ Clang 工具（ClangCL）。再准备 Rust MSVC 工具链、Git 和 Bun 1.4.5 或更高版本。Windows 界面构建使用 `windows/scripts/nsh.ts` 指定版本的 NSH CLI。若本机没有这个版本，构建脚本会用 `curl` 从 GitHub Releases 下载 SDK，校验后用 `tar` 解压。在干净的发版工作区里用 PowerShell 运行下方命令。把尖括号和里面的内容换成实际版本号。
 
    ```powershell
    bun scripts/release-windows.ts <版本> --sign-on-mac

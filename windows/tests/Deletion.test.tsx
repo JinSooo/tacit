@@ -1,0 +1,47 @@
+import { test, open, expect } from "nsh/test";
+const size = { platform: "windows", width: 1040, height: 800 } as const;
+test("an obsolete preview cannot replace a newer range, a conflict needs a fresh explicit confirmation", async () => {
+  const a = await open("./Deletion.tsx", size);
+  await a.press("id:privacy-delete-recent");
+  await a.waitFor("id:recent-deletion");
+  await expect(a.press("id:forget-confirm")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  await a.press("1 小时");
+  await a.wait(340);
+  expect(a.texts().join("")).toContain("各设备已传来的 2 条记录");
+  expect(a.texts().join("")).not.toContain("40 条记录");
+  await a.press("id:forget-confirm");
+  await a.waitFor("记录已变化，请重新预览后确认。");
+  await expect(a.press("id:forget-confirm")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  await a.press("id:retry-preview");
+  expect(a.texts().join("")).toContain("各设备已传来的 3 条记录");
+  await a.press("id:forget-confirm");
+  await a.waitFor("id:recent-deletion", { state: "gone" });
+  expect(a.texts()).toContain("posted 2");
+  expect(a.texts()).toContain("invalidations 4");
+  expect(a.texts()).toContain("recent_delete.open,recent_delete.confirm,retry,recent_delete.confirm");
+});
+test("an empty range or a cancelled preview never submits a mutation", async () => {
+  const a = await open("./Deletion.tsx", size);
+  await a.press("id:privacy-delete-recent");
+  await a.press("3 小时");
+  await a.waitFor("还没收到任何设备在这段时间的记录。");
+  await expect(a.press("id:forget-confirm")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  await a.keyboard.press("Escape");
+  await a.waitFor("id:recent-deletion", { state: "gone" });
+  expect(a.texts()).toContain("posted 0");
+  expect(a.texts()).toContain("invalidations 0");
+  expect(a.texts()).toContain("recent_delete.open");
+});
+test("an administrator demoted during preview loses the delete button on both surfaces", async () => {
+  const a = await open("./Deletion.tsx", size);
+  await a.press("id:privacy-delete-recent");
+  await a.press("1 小时");
+  expect(a.texts().join("")).toContain("各设备已传来的 2 条记录");
+  await a.keyboard.press("alt+d");
+  await a.waitFor("连接或管理权限已经变化，请关闭后重新打开。");
+  await expect(a.press("id:forget-confirm")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+  await a.press("取消");
+  await a.waitFor("id:recent-deletion", { state: "gone" });
+  expect(a.layout("id:privacy-delete-recent")).toBeNull();
+  expect(a.texts()).toContain("posted 0");
+});

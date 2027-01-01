@@ -1,14 +1,11 @@
-import { useLayoutEffect, useRef } from "react";
-import { flushSync } from "react-dom";
-import { emit } from "@tauri-apps/api/event";
+import { invoke } from "../bridge";
 
 export async function confirmCutWithdrawal(ticket: string | undefined, withdraw: () => void) {
-  if (!ticket) {
-    withdraw();
-    return;
-  }
-  flushSync(withdraw);
-  await emit("segment-cut-withdrawn", ticket);
+  withdraw();
+  if (!ticket) return;
+  // Let NSH commit the removal before acknowledging the native deletion gate.
+  await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  await invoke("withdrawn", { ticket });
 }
 
 /** `playback_only`: a deletion is being prepared. The sound has to stop, but nothing is replaced yet. */
@@ -26,14 +23,6 @@ export function holdCutOwner(roots: Owner["roots"], origins: Owner["origins"], c
   const owner = { roots, origins, close, playback };
   owners.add(owner);
   return () => { owners.delete(owner); };
-}
-
-export function useCutOwner(roots: Owner["roots"], origins: Owner["origins"], close: Owner["close"], playback = false) {
-  const current = useRef(close);
-  current.current = close;
-  useLayoutEffect(() => {
-    if (roots.length || origins.length) return holdCutOwner(roots, origins, () => current.current(), playback);
-  }, [roots, origins, playback]);
 }
 
 export function withdrawCutOwners({ all, roots, origins, playback_only }: CutWithdrawal) {

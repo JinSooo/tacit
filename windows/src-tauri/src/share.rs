@@ -4,9 +4,8 @@ fn share_allowed(title: &str, text: &str) -> bool {
     !title.trim().is_empty() && !text.is_empty() && text.len() <= MAX_TEXT_BYTES
 }
 
-#[tauri::command]
 pub(crate) async fn share_text(
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
     title: String,
     text: String,
 ) -> Result<(), String> {
@@ -49,7 +48,7 @@ mod windows_share {
     }
 
     pub(super) async fn show(
-        window: tauri::WebviewWindow,
+        window: tauri::Window,
         title: String,
         text: String,
     ) -> Result<(), ()> {

@@ -1,135 +1,265 @@
-import { createContext, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
-import { CaretDownIcon } from "@phosphor-icons/react";
+import { computed, signal, Text, View } from "nsh";
+import { palette as c } from "../appearance";
 import type { TimelineItem } from "../backendTypes";
-import type { Lang } from "../i18n";
-import { SourceIcons } from "../SourceIcons";
-import { InkSpecks } from "../ui/EnsoMark";
-import { useContextMenu } from "../ui/Menu";
-import { FrontPage } from "../ui/Toolbar";
-import { words } from "../words";
 import { localDayBounds } from "../dates";
-import { lastActivity, type ReadingGroup } from "./reading";
+import { canEdit, day, generation, lang, push, select, t } from "../session";
+import { MatchText } from "../search/MatchText";
+import { SourceIcons } from "../SourceIcons";
+import { Button, Hint, Icon, Label, More, popup, Prose, Row, Stack, type Items } from "../ui/Controls";
+import { words } from "../words";
+import { SegmentActionRow, segmentItems } from "./SegmentActions";
+import { SegmentRecords } from "./SegmentRecords";
+import { lastActivity, type ReadingGroup, type ReadingRow } from "./reading";
+import { axisX, nodeY, rowEdge, textInset, timeGutter, timeWidth } from "../ui/layout";
+import { scaled } from "../ui/readingSize";
 import { clockOn, listedText, readingTimes, segmentTimes } from "./rows";
-import { timelineWords } from "./words";
+import { segmentTarget } from "./segmentTarget";
 
-/** Start above end, the digits aligned at the left so that a time is found by scanning down the edge. */
-export function TimeColumn({ times, children }: { times: string[]; children?: ReactNode }) {
-  return <span className="activity-time">{times.map((time, index) => <span key={index}>{time}</span>)}{children}</span>;
+function Node(p: { draft?: boolean; open?: boolean }) {
+  const diameter = () => scaled(p.draft ? 7 : 5);
+  return (
+    <View
+      style={{
+        position: "absolute",
+        left: axisX() - (diameter() - 1) / 2,
+        top: nodeY() - diameter() / 2,
+        width: diameter(),
+        height: diameter(),
+        borderRadius: diameter() / 2,
+        backgroundColor: p.draft ? "transparent" : p.open ? c().accent : c().faint,
+        opacity: p.draft || p.open ? 1 : 0.7,
+        borderWidth: p.draft ? 1.5 : 0,
+        borderColor: c().accent,
+      }}
+    />
+  );
+}
+export function TimeColumn(p: { times: string[]; open?: boolean }) {
+  return (
+    <View style={{ width: timeWidth(), alignItems: "flex-start", gap: scaled(4), paddingTop: scaled(2) }}>
+      <Each of={p.times}>
+        {(time, i) => (
+          <Text
+            style={{
+              fontSize: scaled(13),
+              lineHeight: scaled(20),
+              fontWeight: 400,
+              fontVariant: ["tabular-nums"],
+              color: i() ? c().muted : p.open ? c().accent : c().ink,
+            }}
+          >
+            {time()}
+          </Text>
+        )}
+      </Each>
+    </View>
+  );
 }
 
-type RecordingLabel = { source: string; duration?: string };
-export const InlineRecordingLabel = createContext<((label?: RecordingLabel) => void) | undefined>(undefined);
-
-export function SegmentRow({ item, day, lang, draft = false, dim = false, organizing = false, open, project, toggle, menu, hint, children, rowRef, title, description, member = false, compact = false }: {
-  item: TimelineItem; day: string; lang: Lang; draft?: boolean; dim?: boolean; organizing?: boolean; open: boolean; project?: string;
-  toggle: () => void; children?: ReactNode; rowRef?: Ref<HTMLButtonElement>; hint?: ReactNode;
-  /** Items of the right-click menu. Left out where the segment cannot be changed. */
-  menu?: ReactNode;
-  /** The same text with the searched words marked. */
-  title?: ReactNode; description?: ReactNode; compact?: boolean; member?: boolean;
+export function SegmentRow(p: {
+  item: TimelineItem;
+  date: string;
+  localDate?: string;
+  query?: string;
+  draft?: boolean;
+  organizing?: boolean;
+  hint?: string;
+  dim?: boolean;
+  project?: string;
+  member?: boolean;
+  open: boolean;
+  toggle: () => void;
+  showTimeline?: () => void;
+  id?: string;
+  focus?: () => void;
+  focused?: boolean;
+  openRecord?: (id: string) => void;
+  menu?: () => Items;
 }) {
-  const listed = listedText(item, draft, lang);
-  const context = useContextMenu(listed.title);
-  const [recording, setRecording] = useState<RecordingLabel>();
-  const [polish, setPolish] = useState<typeof listed>();
-  const finish = useCallback(() => setPolish(undefined), []);
-  const front = useContext(FrontPage);
-  const row = useRef<HTMLLIElement>(null);
-  const previous = useRef({ listed, draft, day });
-  useLayoutEffect(() => {
-    const old = previous.current;
-    previous.current = { listed, draft, day };
-    if (!front || draft || old.day !== day) setPolish(undefined);
-    else if (old.draft && old.day === day && row.current && inViewport(row.current)) setPolish(old.listed);
-  }, [day, draft, front, listed.title, listed.description]);
-  useFinishInkWhenHidden(row, Boolean(polish), finish);
-
-  const times = compact ? readingTimes(Date.parse(item.t_start), lastActivity(item), lang, !member && !open) : segmentTimes(item, day, lang);
-  return <li data-member={member || undefined} ref={row} className="activity" data-polish={polish ? "" : undefined} data-draft={draft} data-expanded={open} data-dim={dim} data-focus={item.kind === "focus"}>
-    <button ref={rowRef} type="button" className="activity-button" aria-expanded={open} data-preview={compact && !member && !open || undefined} onClick={toggle}
-      aria-description={open ? words(lang).collapseOriginalRecords : words(lang).expandOriginalRecords}
-      onContextMenu={event => { if (menu) context.open(event, menu); }}>
-      <TimeColumn times={times} />
-      <span className="activity-text">
-        <span className="activity-head">
-          <span className="activity-title ink-text">
-            {polish && <span aria-hidden className="ink-previous">{polish.title}</span>}
-            <span className="ink-current">{title ?? listed.title}</span>
-          </span>
-          <span className="activity-meta">
-            {organizing && <i className="summarizing-indicator" role="status" aria-label={timelineWords(lang).summarizing} title={timelineWords(lang).summarizing} />}
-            {project && <span className="activity-project" title={project}>{project}</span>}
-            {open && recording ? <span className="activity-recording">
-              {recording.duration && recording.source}
-              <span className="recording-detail">
-                {recording.duration ? ` · ${recording.duration}` : recording.source}
-                <SourceIcons item={item} lang={lang} decorative />
-              </span>
-            </span> : <SourceIcons item={item} lang={lang} />}
-          </span>
-        </span>
-        {(listed.description || polish?.description) && <span className="activity-description ink-text">
-          {polish?.description && <span className="ink-previous" aria-hidden>{polish.description}</span>}
-          <span className="ink-current">{description ?? listed.description}</span>
-        </span>}
-      </span>
-      <CaretDownIcon className="activity-caret" size={12} aria-hidden />
-    </button>
-    <i className="activity-dot" aria-hidden onAnimationEnd={event => {
-      if (event.animationName === "ink-dot" || event.animationName === "ink-dot-reduced") setPolish(undefined);
-    }}>{polish && <InkSpecks />}</i>
-    {!open && hint}
-    <InlineRecordingLabel.Provider value={setRecording}>{children}</InlineRecordingLabel.Provider>
-    {context.menu}
-  </li>;
+  const hovered = signal(false),
+    focused = signal(false);
+  const controlsShown = () => p.open || p.focused || focused() || hovered();
+  const copy = computed(() => listedText(p.item, !!p.draft, lang()));
+  const times = computed(() =>
+    p.localDate
+      ? segmentTimes(p.item, p.localDate, lang())
+      : readingTimes(Date.parse(p.item.t_start), lastActivity(p.item), lang(), !p.member && !p.open),
+  );
+  const draftStatus = () =>
+    p.organizing ? t("正在整理", "Summarizing…") : p.item.late ? t("补入的草稿", "Late draft") : t("草稿", "Draft");
+  const actions = () => segmentItems(segmentTarget(p.item, p.date, generation()));
+  const menu = (): Items => [
+    (p.item.thread_id && {
+      label: words(lang()).taskHistory,
+      onSelect: () => push({ page: "task", id: p.item.thread_id! }),
+    }) ||
+      null,
+    (p.item.project_id && {
+      label: t("打开项目", "Open project"),
+      onSelect: () => select({ page: "project", id: p.item.project_id! }),
+    }) ||
+      null,
+    ...(p.menu?.() ?? []),
+    ...actions(),
+  ];
+  return (
+    <View style={{ paddingBottom: p.open ? 16 : 0 }}>
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          borderRadius: 8,
+          backgroundColor: p.focused ? c().focus : "transparent",
+        }}
+        hoverStyle={{ backgroundColor: p.focused ? c().focus : c().wash }}
+        onMouseEnter={() => hovered.set(true)}
+        onMouseLeave={() => hovered.set(false)}
+        onContextMenu={(e) => popup(menu(), e)}
+      >
+        <View
+          role="button"
+          focusable
+          accessibilityLabel={p.draft ? copy().title + " · " + draftStatus() : copy().title}
+          testID={p.id ?? "segment-" + p.item.id}
+          accessibilityState={{ expanded: p.open }}
+          onPress={p.toggle}
+          onFocus={() => {
+            focused.set(true);
+            p.focus?.();
+          }}
+          onBlur={() => focused.set(false)}
+          style={{ flexDirection: "row", flex: 1, gap: timeGutter(), paddingVertical: 12, paddingHorizontal: rowEdge }}
+          focusVisibleStyle={{ outlineColor: c().accent, outlineWidth: 2, borderRadius: 8 }}
+        >
+          {!p.localDate ? <Node draft={p.draft} open={p.open} /> : null}
+          <View
+            style={{
+              position: "absolute",
+              left: rowEdge + timeWidth() - scaled(7),
+              top: nodeY() - scaled(6),
+              opacity: controlsShown() ? 1 : 0,
+            }}
+          >
+            <Icon name={p.open ? "caret-down" : "caret-right"} size={scaled(12)} color={c().muted} />
+          </View>
+          <TimeColumn times={times()} open={p.open} />
+          <Stack flex={1} gap={scaled(4)}>
+            <Row gap={8} style={{ alignItems: "flex-start" }}>
+              <View style={{ flex: 1 }}>
+                <Prose size={17} bold={!p.dim && !p.draft && !p.member} tone={p.dim ? "muted" : "ink"}>
+                  <MatchText text={copy().title} query={p.query} />
+                </Prose>
+              </View>
+              {p.project ? (
+                <View style={{ maxWidth: "28%", paddingTop: scaled(2) }}>
+                  <Label size={scaled(13)} tone="muted" lines={1}>
+                    {p.project}
+                  </Label>
+                </View>
+              ) : null}
+              {p.draft && (p.organizing || p.item.late || p.open) ? <Hint>{draftStatus()}</Hint> : null}
+              <View style={{ paddingTop: scaled(4) }}>
+                <SourceIcons item={p.item} lang={lang()} size={scaled(16)} />
+              </View>
+            </Row>
+            {copy().description && copy().description !== copy().title ? (
+              <Prose size={15} tone={p.dim ? "muted" : "body"} lines={p.open ? undefined : 3}>
+                <MatchText text={copy().description!} query={p.query} />
+              </Prose>
+            ) : null}
+          </Stack>
+        </View>
+        {canEdit() || p.item.thread_id || p.item.project_id || p.menu ? (
+          <View
+            style={{ opacity: controlsShown() ? 1 : 0, alignSelf: "flex-start", marginTop: nodeY() - 14 }}
+            focusWithinStyle={{ opacity: 1 }}
+          >
+            <More compact id={"segment-menu-" + p.item.id} items={menu} />
+          </View>
+        ) : null}
+      </View>
+      {p.hint && !p.open ? (
+        <View style={{ paddingLeft: rowEdge + textInset(), paddingBottom: 12 }}>
+          <Label tone="muted" size={scaled(13)}>
+            {p.hint}
+          </Label>
+        </View>
+      ) : null}
+      {p.open ? (
+        <View
+          testID={"expanded-" + p.item.id}
+          style={{ marginLeft: rowEdge + textInset(), gap: 12, paddingRight: rowEdge }}
+        >
+          {p.item.record_ids?.length ? (
+            <SegmentRecords query={p.query} ids={p.item.record_ids} draft={!!p.draft} open={p.openRecord} />
+          ) : (
+            <Hint>{t("找不到原始记录", "Originals unavailable")}</Hint>
+          )}
+          <SegmentActionRow thread={p.item.thread_id ?? undefined} target={segmentTarget(p.item, p.date, generation())}>
+            {p.showTimeline ? (
+              <Button
+                id={"show-timeline-" + p.item.id}
+                label={t("在时间线查看", "Show on timeline")}
+                kind="link"
+                onPress={p.showTimeline}
+              />
+            ) : null}
+          </SegmentActionRow>
+        </View>
+      ) : null}
+    </View>
+  );
 }
-
-/** The disclosure is only a preview. Record actions stay on the original segments. */
-export function FoldRow({ group, day, count, lang, open, toggle }: {
-  group?: ReadingGroup; day: string; count: number; lang: Lang; open: boolean; toggle: () => void;
+export function FoldRow(p: {
+  group?: ReadingGroup;
+  focus?: () => void;
+  focused?: boolean;
+  rows: ReadingRow[];
+  open: boolean;
+  toggle: () => void;
 }) {
-  const t = timelineWords(lang);
-  const continued = !!group && group.start < localDayBounds(day)[0];
-  const preview = group && listedText(group.latest.item, group.latest.draft, lang);
-  const times = !group ? [] : continued ? [clockOn(day, group.lastActivity, lang)] : readingTimes(group.start, group.lastActivity, lang, true);
-  return <li className={group ? "activity activity-group" : "activity activity-fold"} data-expanded={open} data-continued={continued}>
-    <button type="button" className="activity-button" aria-expanded={open}
-      aria-description={group ? undefined : t.quietHint(count, open)} onClick={toggle}>
-      <TimeColumn times={times} />
-      {count > 1 && <i className="paper-stack" aria-hidden />}
-      <span className="activity-text">{preview ? <>
-        <span className="activity-head">
-          <span className="activity-title">{preview.title}</span>
-          <span className="activity-meta">{continued ? t.continued : t.parts(count)}</span>
-        </span>
-        {!continued && !open && preview.description && <span className="activity-description">{preview.description}</span>}
-      </> : t.quiet(count)}</span>
-      <CaretDownIcon className="activity-caret" size={12} aria-hidden />
-    </button>
-  </li>;
+  const continued = () => p.group && p.group.start < localDayBounds(day())[0];
+  const label = () =>
+    p.group
+      ? listedText(p.group.latest.item, p.group.latest.draft, lang()).title
+      : t(`其他 ${p.rows.length} 段活动`, `${p.rows.length} other activities`);
+  return (
+    <View
+      role="button"
+      focusable
+      onFocus={p.focus}
+      accessibilityState={{ expanded: p.open }}
+      onPress={p.toggle}
+      testID={"fold-" + p.rows[0].item.id}
+      style={{
+        flexDirection: "row",
+        paddingVertical: 12,
+        paddingHorizontal: rowEdge,
+        alignItems: "flex-start",
+        gap: timeGutter(),
+        borderRadius: 8,
+        backgroundColor: p.focused ? c().focus : "transparent",
+      }}
+      hoverStyle={{ backgroundColor: p.focused ? c().focus : c().wash }}
+    >
+      <Node open={p.open} />
+      <TimeColumn
+        times={
+          !p.group
+            ? []
+            : continued()
+              ? [clockOn(day(), p.group.lastActivity, lang())]
+              : readingTimes(p.group.start, p.group.lastActivity, lang(), true)
+        }
+      />
+      <Stack flex={1} gap={3}>
+        <Prose tone={p.group ? "ink" : "muted"} bold={!!p.group}>
+          {label()}
+        </Prose>
+        {continued() ? <Hint>{t("接昨天", "Continued from yesterday")}</Hint> : null}
+      </Stack>
+      {p.group ? <Hint>{words(lang()).activityCount(p.rows.length)}</Hint> : null}
+      <Icon name={p.open ? "caret-down" : "caret-right"} size={14} color={c().muted} />
+    </View>
+  );
 }
-
-export function inViewport(element: HTMLElement) {
-  const bounds = element.getBoundingClientRect();
-  const viewport = element.closest(".reader-layer")?.getBoundingClientRect();
-  return document.visibilityState !== "hidden" && bounds.bottom >= (viewport?.top ?? 0) && bounds.top <= (viewport?.bottom ?? window.innerHeight);
-}
-
-export function useFinishInkWhenHidden(ref: RefObject<HTMLElement | null>, active: boolean, finish: () => void) {
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (!active || !element) return;
-    const observer = typeof IntersectionObserver === "undefined" ? undefined : new IntersectionObserver(entries => {
-      if (entries.some(entry => !entry.isIntersecting)) finish();
-    });
-    const visibility = () => { if (document.hidden) finish(); };
-    observer?.observe(element);
-    document.addEventListener("visibilitychange", visibility);
-    return () => {
-      observer?.disconnect();
-      document.removeEventListener("visibilitychange", visibility);
-    };
-  }, [ref, active, finish]);
-}
-
-export const privateMark = (lang: Lang) => <span className="private-mark" title={words(lang).privateRecordHelp}>{timelineWords(lang).private}</span>;

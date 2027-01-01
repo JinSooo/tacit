@@ -20,13 +20,11 @@ use crate::AppState;
 use std::sync::Arc;
 use tauri::State;
 
-#[tauri::command]
 pub(crate) fn refresh_device_discovery() {
     #[cfg(windows)]
     discovery::refresh();
 }
 
-#[tauri::command]
 pub(crate) async fn device_firewall(
     state: State<'_, Arc<AppState>>,
 ) -> Result<firewall::FirewallStatus, String> {
@@ -39,7 +37,6 @@ pub(crate) async fn device_firewall(
     }
 }
 
-#[tauri::command]
 pub(crate) async fn allow_device_port(
     state: State<'_, Arc<AppState>>,
 ) -> Result<firewall::FirewallStatus, String> {
@@ -52,7 +49,6 @@ pub(crate) async fn allow_device_port(
     }
 }
 
-#[tauri::command]
 pub(crate) fn offline_hub_port(state: State<'_, Arc<AppState>>) -> serde_json::Value {
     serde_json::json!({
         "port": crate::config::resolve_port(&state.paths.data_dir, std::env::var("RA_PORT").ok().as_deref()),
@@ -60,7 +56,6 @@ pub(crate) fn offline_hub_port(state: State<'_, Arc<AppState>>) -> serde_json::V
     })
 }
 
-#[tauri::command]
 pub(crate) async fn set_offline_hub_port(
     state: State<'_, Arc<AppState>>,
     port: u16,
@@ -68,7 +63,6 @@ pub(crate) async fn set_offline_hub_port(
     state.hub.set_offline_port(port).await
 }
 
-#[tauri::command]
 pub(crate) async fn waiting_records(state: State<'_, Arc<AppState>>) -> Result<usize, String> {
     Ok(state.uploader.status().await.waiting)
 }

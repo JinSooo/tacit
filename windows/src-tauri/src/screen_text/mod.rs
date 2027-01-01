@@ -83,7 +83,6 @@ pub fn ocr_language() -> OcrLanguage {
 
 /// Opens Windows "Time & language > Language & region", where a language pack with text recognition
 /// (for Chinese) is added.
-#[tauri::command]
 pub(crate) fn screen_text_open_language_settings() -> Result<(), String> {
     crate::shell::open("ms-settings:regionlanguage").then_some(()).ok_or_else(|| "cannot_open_settings".into())
 }

@@ -1,4 +1,3 @@
-import { sameSource } from "../../../packages/record/conversation-reading";
 import { speakerParts, splitLine, type SpeakerChoice } from "../../../packages/record/conversation-line";
 import { displayParticipantLine, numberedParticipant } from "../../../packages/record/conversation-participant";
 import { timedTranscriptRows, type PointSource, type ReadingSource, type Turn } from "../../../packages/record/conversation-transcript";
@@ -9,6 +8,7 @@ import type { Lang } from "../i18n";
 /** One line of a stored transcript. */
 export interface TranscriptRow {
   source: PointSource;
+  key: string;
   record: ConversationRaw;
   raw: string;
   clock?: number;
@@ -21,12 +21,17 @@ export interface TranscriptRow {
 
 export function originalRows(records: ConversationRaw[]) {
   return records.flatMap(record => {
-    const timed = new Map(timedTranscriptRows(record.body, record.t_start, "android.audio").map(turn => [turn.line_index, turn]));
+    const timed = timedTranscriptRows(record.body, record.t_start, "android.audio");
+    // Timed turns are already in source order. Continuation and blank lines
+    // don't have their own timestamp and must keep their original indices.
+    let next = 0;
     let start = 0;
     return record.body.split("\n").map((raw, line_index): TranscriptRow => {
-      const timing = timed.get(line_index), participant = numberedParticipant(raw);
+      const timing = timed[next]?.line_index === line_index ? timed[next++] : undefined;
+      const participant = numberedParticipant(raw);
+      const source = { record_id: record.id, revision_id: record.revision_id ?? record.id, line_index };
       const row = {
-        source: { record_id: record.id, revision_id: record.revision_id ?? record.id, line_index },
+        source, key: sourceKey(source),
         record, raw, text: splitLine(raw).text, participant,
         alias: record.participant_aliases?.find(item => item.participant === participant)?.name ?? undefined,
         clock: timing?.clock && Number.isFinite(timing.at_ms) ? timing.at_ms : undefined,
@@ -38,12 +43,16 @@ export function originalRows(records: ConversationRaw[]) {
   });
 }
 
-export function rawCopy(detail: ConversationDetail) {
-  return detail.records.map(record => record.body.split("\n").map(line => {
-    const participant = numberedParticipant(line);
-    const name = record.participant_aliases?.find(alias => alias.participant === participant)?.name;
-    return name ? displayParticipantLine(line, name) : line;
-  }).join("\n")).join("\n");
+export function rawCopy(detail: Pick<ConversationDetail, "records">) {
+  return detail.records.map(record => {
+    const aliases = record.participant_aliases;
+    if (!aliases?.length) return record.body;
+    return record.body.split("\n").map(line => {
+      const participant = numberedParticipant(line);
+      const name = aliases.find(alias => alias.participant === participant)?.name;
+      return name ? displayParticipantLine(line, name) : line;
+    }).join("\n");
+  }).join("\n");
 }
 
 export function originalDisplay(row: TranscriptRow, lang: Lang) {
@@ -69,8 +78,6 @@ export function speakerTitles(choices: SpeakerChoice[], lang: Lang) {
 
 export const sourceKey = (source: PointSource) => JSON.stringify([source.record_id, source.revision_id, source.line_index]);
 
-export const sourceRow = (rows: TranscriptRow[], source: PointSource) => rows.find(row => row.raw.trim() && sameSource(row.source, source));
-
 /** Corrected names count only while they still fit their place exactly. */
 export function spellings(turn: Turn) {
   let end = 0;
@@ -82,11 +89,12 @@ export function spellings(turn: Turn) {
 }
 
 function spokenText(turn: Turn) {
+  if (!turn.spellings?.length) return turn.text;
   return spellings(turn).reduceRight((text, mark) => text.slice(0, mark.start) + mark.original + text.slice(mark.end), turn.text);
 }
 
 export type AudioRange = { id: string; revision: string; from: number; to: number };
-/** The longest stretch `conversation_audio_range` returns at once. */
+/** The longest stretch the in-memory player can request at once. */
 const longest = 900_000;
 
 /** A paragraph of the readable version, and what is known about where it came from. */
@@ -96,12 +104,23 @@ export interface Paragraph {
   /** When each of its sentences starts, if that is certain for all of them. */ cues: { at: number; source: ReadingSource }[];
 }
 
-export function paragraphs({ turns, records }: Pick<ConversationDetail, "turns" | "records">, rows: TranscriptRow[]): Paragraph[] {
-  const read = turns.map(turn => {
+export function rowIndex(rows: TranscriptRow[]) {
+  const index = new Map<string, number>();
+  rows.forEach((row, i) => index.set(row.key, i));
+  return index;
+}
+
+/** Build the source, selection and playback indexes once for this revision. */
+export function indexConversation({ turns, records }: Pick<ConversationDetail, "turns" | "records">, rows: TranscriptRow[]) {
+  const bySource = rowIndex(rows), byTurn = new Map<string, number>();
+  const read = turns.map((turn, i) => {
     const text = spokenText(turn), at = Date.parse(turn.at);
     const lines = (turn.sources ?? []).flatMap(source => {
-      const row = sourceRow(rows, source);
-      return row ? [{ source, row, exact: text.slice(source.start, source.end) === row.text.trim() }] : [];
+      const key = sourceKey(source), index = bySource.get(key);
+      if (index === undefined || !rows[index]!.raw.trim()) return [];
+      if (!byTurn.has(key)) byTurn.set(key, i);
+      const row = rows[index]!;
+      return [{ source, row, exact: text.slice(source.start, source.end) === row.text.trim() }];
     });
     const complete = lines.length > 0 && lines.length === turn.sources?.length;
     return { at, lines, complete, anchored: complete && lines[0]!.row.clock === at && lines[0]!.source.start === 0 && lines[0]!.exact };
@@ -109,7 +128,7 @@ export function paragraphs({ turns, records }: Pick<ConversationDetail, "turns" 
   const spans = records.map(record => ({ record, from: Date.parse(record.t_start), to: Date.parse(record.t_end ?? "") })).sort((a, b) => a.from - b.from);
   const end = Math.max(...spans.map(span => span.to));
 
-  return read.map(({ at, lines, complete, anchored }, index): Paragraph => {
+  const paragraphs = read.map(({ at, lines, complete, anchored }, index): Paragraph => {
     const next = read[index + 1], to = next ? next.at : end;
     const known = anchored && (!index || read[index - 1]!.at < at) && (!next || next.anchored) && lines.every(line => line.row.clock !== undefined);
     const audio: AudioRange[] = [];
@@ -129,4 +148,10 @@ export function paragraphs({ turns, records }: Pick<ConversationDetail, "turns" 
       && (i ? line.row.clock > lines[i - 1]!.row.clock! && line.source.start >= lines[i - 1]!.source.end : line.row.clock === at));
     return { rows: lines.map(line => line.row), audio, cues: ordered ? lines.map(line => ({ at: line.row.clock!, source: line.source })) : [] };
   });
+  // Selection may include a blank line, but an empty line isn't a citation.
+  const hasText = (key: string) => {
+    const i = bySource.get(key);
+    return i !== undefined && !!rows[i]!.raw.trim();
+  };
+  return { paragraphs, bySource, byTurn, hasText, times: read.map(turn => turn.at) };
 }

@@ -21,10 +21,10 @@ const TOOLBAR_HEIGHT: i32 = 44;
 const BUTTON_WIDTH: i32 = 46;
 const BUTTONS: [u32; 3] = [HTMINBUTTON, HTMAXBUTTON, HTCLOSE];
 
-pub(super) fn extend(hwnd: HWND, webview: HWND) {
+pub(crate) fn extend(hwnd: HWND, surface: HWND) {
     unsafe {
-        if IsChild(hwnd, webview) != 0
-            && SetWindowSubclass(hwnd, Some(window_proc), 1, webview as usize) != 0
+        if IsChild(hwnd, surface) != 0
+            && SetWindowSubclass(hwnd, Some(window_proc), 1, surface as usize) != 0
         {
             BufferedPaintInit();
             SetWindowPos(
@@ -36,7 +36,7 @@ pub(super) fn extend(hwnd: HWND, webview: HWND) {
                 0,
                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            reserve_caption_buttons(hwnd, webview);
+            reserve_caption_buttons(hwnd, surface);
         }
     }
 }
@@ -53,11 +53,11 @@ unsafe fn caption_bounds(hwnd: HWND) -> RECT {
     bounds
 }
 
-// WebView2 is a child HWND. The caption buttons live in the top-level window so the
+// The NSH surface is a child HWND. The caption buttons live in the top-level window so the
 // top-level window receives their non-client mouse messages, including the maximize hover.
-unsafe fn reserve_caption_buttons(hwnd: HWND, webview: HWND) {
+unsafe fn reserve_caption_buttons(hwnd: HWND, surface: HWND) {
     let mut bounds: RECT = zeroed();
-    if IsChild(hwnd, webview) == 0
+    if IsChild(hwnd, surface) == 0
         || GetClientRect(hwnd, &mut bounds) == 0
         || bounds.right <= 0
         || bounds.bottom <= 0
@@ -70,7 +70,7 @@ unsafe fn reserve_caption_buttons(hwnd: HWND, webview: HWND) {
     if region.is_null()
         || caption.is_null()
         || CombineRgn(region, region, caption, RGN_DIFF) == 0
-        || SetWindowRgn(webview, region, 1) == 0
+        || SetWindowRgn(surface, region, 1) == 0
     {
         DeleteObject(region);
     }
@@ -141,10 +141,12 @@ unsafe fn draw_buttons(hwnd: HWND, dc: HDC, bounds: RECT) {
         (0xfafafa, 0xe5e1e1, 0x151212)
     };
     let width = scale(hwnd, BUTTON_WIDTH);
-    let half = scale(hwnd, 5);
+    // DC_PEN is always one physical pixel, even when the rest of the
+    // toolbar is drawn at 150% or 200%. Keep the glyph around 10 DIPs.
+    let weight = scale(hwnd, 1);
+    let half = (scale(hwnd, 10) - weight + 1) / 2;
     let center_y = bounds.bottom / 2;
     let brush = GetStockObject(DC_BRUSH);
-    let original_pen = SelectObject(dc, GetStockObject(DC_PEN));
     for (index, button) in BUTTONS.into_iter().enumerate() {
         let left = bounds.left + index as i32 * width;
         let rect = RECT {
@@ -160,7 +162,13 @@ unsafe fn draw_buttons(hwnd: HWND, dc: HDC, bounds: RECT) {
         };
         SetDCBrushColor(dc, fill);
         FillRect(dc, &rect, brush);
-        SetDCPenColor(dc, line);
+        let pen = CreatePen(PS_SOLID, weight, line);
+        let original_pen = if pen.is_null() {
+            SetDCPenColor(dc, line);
+            SelectObject(dc, GetStockObject(DC_PEN))
+        } else {
+            SelectObject(dc, pen)
+        };
         let left = left + width / 2 - half;
         let right = left + 2 * half;
         let top = center_y - half;
@@ -190,8 +198,11 @@ unsafe fn draw_buttons(hwnd: HWND, dc: HDC, bounds: RECT) {
                 SelectObject(dc, original_brush);
             }
         }
+        SelectObject(dc, original_pen);
+        if !pen.is_null() {
+            DeleteObject(pen);
+        }
     }
-    SelectObject(dc, original_pen);
 }
 
 fn mouse_point(lparam: LPARAM) -> POINT {
@@ -266,7 +277,7 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
     id: usize,
-    webview: usize,
+    surface: usize,
 ) -> LRESULT {
     match message {
         WM_NCCALCSIZE if wparam != 0 => {
@@ -331,7 +342,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_SIZE | WM_DPICHANGED => {
             let result = DefSubclassProc(hwnd, message, wparam, lparam);
-            reserve_caption_buttons(hwnd, webview as HWND);
+            reserve_caption_buttons(hwnd, surface as HWND);
             InvalidateRect(hwnd, &caption_bounds(hwnd), 0);
             result
         }

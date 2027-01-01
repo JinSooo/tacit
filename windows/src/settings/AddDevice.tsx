@@ -1,20 +1,18 @@
-import { deviceLabels } from "../deviceLabels";
-import { useEffect, useState } from "react";
-import { DesktopIcon, DeviceMobileIcon, WatchIcon } from "@phosphor-icons/react";
+import { cleanup, computed, effect, signal } from "nsh";
 import { api } from "../api";
-import { ConfirmDialog } from "../ConfirmDialog";
+import { deviceActionMessage } from "../deviceErrors";
+import { deviceLabels } from "../deviceLabels";
 import type { Lang } from "../i18n";
 import { QrCode } from "../QrCode";
-import { noteDiagnosticButton } from "../report/actions";
+import { noteDiagnosticButton } from "../report/diagnostic";
+import { lang as language, t as l } from "../session";
 import type { DeviceInvitation, RelaySettings } from "../settingsTypes";
-import { CopyButton } from "../ui/CopyButton";
-import { EnsoMark, InkSpecks } from "../ui/EnsoMark";
+import { Button, Copy, Group, Hint, Label, Modal, Row, ServiceIcon, Setting, Space } from "../ui/Controls";
+import { visible } from "../useResource";
 import { settingsWords } from "../words";
-import { LinkRow, Message } from "./controls";
 import { FirewallLine, keepsDevicesOut, type FirewallState } from "./Firewall";
-import { deviceActionMessage } from "../deviceErrors";
-import { useWatchPairing } from "./watchPairing";
-import { WatchPairingContent, watchTitle } from "./WatchPairingContent";
+import { watchPairing } from "./watchPairing";
+import { WatchPairingContent } from "./WatchPairingContent";
 
 const invitations = {
   phone: { role: "view", platforms: ["android"], lasts: 600_000 },
@@ -26,158 +24,300 @@ type Invitation = DeviceInvitation & { kind: keyof typeof invitations; previous:
 const announce = () => void api.refreshDeviceDiscovery?.().catch(() => {});
 
 function countdown(remaining: number, lang: Lang) {
-  const { l } = settingsWords(lang), minutes = Math.floor(remaining / 60), seconds = remaining % 60;
+  const { l } = settingsWords(lang),
+    minutes = Math.floor(remaining / 60),
+    seconds = remaining % 60;
   if (!minutes) return l(`剩余 ${seconds} 秒`, `${seconds} sec remaining`);
-  return seconds ? l(`剩余 ${minutes} 分 ${seconds} 秒`, `${minutes} min ${seconds} sec remaining`) : l(`剩余 ${minutes} 分钟`, `${minutes} min remaining`);
+  return seconds
+    ? l(`剩余 ${minutes} 分 ${seconds} 秒`, `${minutes} min ${seconds} sec remaining`)
+    : l(`剩余 ${minutes} 分钟`, `${minutes} min remaining`);
 }
 
-export function AddDevice({ lang, local, relay, watchGeneration, changed, close }: {
-  lang: Lang; local: boolean; relay?: RelaySettings; watchGeneration?: number; changed: () => void; close: () => void;
+export function AddDevice(p: {
+  local: boolean;
+  relay?: RelaySettings;
+  watchGeneration?: number;
+  changed: () => void;
+  close: () => void;
 }) {
-  const t = settingsWords(lang), { l } = t;
-  const [confirming, setConfirming] = useState(false);
-  const [blocked, setBlocked] = useState<{ kind: Kind; state: FirewallState }>();
-  const [invitation, setInvitation] = useState<Invitation>();
-  const [connected, setConnected] = useState<string>();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string>();
-  const watch = useWatchPairing(local ? watchGeneration : undefined, changed, close);
-
+  const lang = language(),
+    t = settingsWords(lang);
+  const confirming = signal(false),
+    blocked = signal<{ kind: Kind; state: FirewallState }>(),
+    invitation = signal<Invitation>();
+  const connected = signal<string>(),
+    busy = signal(false),
+    error = signal<string>();
+  const watch = watchPairing(p.local ? p.watchGeneration : undefined, p.changed, p.close);
+  let live = true;
+  cleanup(() => {
+    live = false;
+  });
   async function invite(kind: Kind) {
-    setBusy(true);
-    setError(undefined);
+    if (!live || busy()) return;
+    busy.set(true);
+    error.set(undefined);
     try {
-      // The invitation opens the port for other devices, and Windows would then ask in its own words, once. Ask first.
-      const state = local ? await api.deviceFirewall().catch(() => "unknown" as const) : "allowed";
-      if (keepsDevicesOut(state)) return setBlocked({ kind, state });
-      setBlocked(undefined);
+      const state = p.local ? await api.deviceFirewall().catch(() => "unknown" as const) : "allowed";
+      if (!live) return;
+      if (keepsDevicesOut(state)) {
+        blocked.set({ kind, state });
+        return;
+      }
+      blocked.set(undefined);
       if (kind === "watch") return void watch.start();
-      // Read again, so a device that is here already is not taken for the new one.
       const { devices } = await api.deviceSettings();
+      if (!live) return;
       const created = await api.createDevicePairing(invitations[kind].role);
+      if (!live) return;
       if (!Number.isFinite(Date.parse(created.expires_at))) {
-        setError(l("邀请有效期格式错误", "The invitation has an invalid expiration time"));
+        error.set(l("邀请有效期格式错误", "The invitation has an invalid expiration time"));
         return;
       }
       announce();
-      setInvitation({ ...created, kind, previous: new Set(devices.map(device => device.id)) });
+      invitation.set({ ...created, kind, previous: new Set(devices.map((device) => device.id)) });
     } catch (cause) {
-      setError(deviceActionMessage(cause, l("无法生成邀请，请重试。", "Couldn't create the invite. Try again."), lang));
-    } finally { setBusy(false); }
+      if (live)
+        error.set(
+          deviceActionMessage(cause, l("无法生成邀请，请重试。", "Couldn't create the invite. Try again."), lang),
+        );
+    } finally {
+      if (live) busy.set(false);
+    }
   }
 
-  // The Hub forgets an invitation that was used. The new device is the one with its role and system that was not here before.
-  useEffect(() => {
-    if (!invitation || connected) return;
-    const { role, platforms, lasts } = invitations[invitation.kind];
-    const issued = Math.floor(Date.parse(invitation.expires_at) / 1000) * 1000 - lasts;
-    let active = true;
-    const timer = window.setInterval(async () => {
+  effect(() => {
+    const current = invitation();
+    if (!current || connected() || !visible()) return;
+    const { role, platforms, lasts } = invitations[current.kind];
+    const issued = Math.floor(Date.parse(current.expires_at) / 1000) * 1000 - lasts;
+    let active = true,
+      reading = false;
+    const timer = setInterval(async () => {
+      if (reading || busy()) return;
+      reading = true;
       const latest = await api.deviceSettings().catch(() => undefined);
-      if (!active || !latest || latest.pairing) return;
-      const added = latest.devices.find(device => !invitation.previous.has(device.id) && device.role === role
-        && platforms.some(platform => platform === device.platform) && Date.parse(device.paired_at) >= issued);
+      reading = false;
+      if (!active || busy() || !latest || latest.pairing) return;
+      const added = latest.devices.find(
+        (device) =>
+          !current.previous.has(device.id) &&
+          device.role === role &&
+          platforms.some((platform) => platform === device.platform) &&
+          Date.parse(device.paired_at) >= issued,
+      );
       if (!added) return;
-      setConnected(deviceLabels(latest.devices, lang)(added.id));
+      connected.set(deviceLabels(latest.devices, lang)(added.id));
       announce();
-      changed();
+      p.changed();
     }, 2000);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [invitation, connected, changed, lang]);
-
-  useEffect(() => {
-    if (!connected) return;
-    const timer = window.setTimeout(close, 1500);
-    return () => window.clearTimeout(timer);
-  }, [connected, close]);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  });
+  effect(() => {
+    if (!connected()) return;
+    const timer = setTimeout(p.close, 1500);
+    return () => clearTimeout(timer);
+  });
 
   async function cancel() {
-    if (busy) return;
-    if (invitation && !connected) {
-      setBusy(true);
+    if (!live || busy()) return;
+    const current = invitation();
+    if (current && !connected()) {
+      busy.set(true);
       try {
         await api.cancelDevicePairing();
         announce();
       } catch (cause) {
-        // An invitation that ran out may be gone already.
-        if (Date.parse(invitation.expires_at) > Date.now()) {
-          return setError(deviceActionMessage(cause, l("无法取消邀请，请重试。", "Couldn't cancel the invite. Try again."), lang));
+        if (Date.parse(current.expires_at) > Date.now()) {
+          error.set(
+            deviceActionMessage(cause, l("无法取消邀请，请重试。", "Couldn't cancel the invite. Try again."), lang),
+          );
+          return;
         }
-      } finally { setBusy(false); }
+      } finally {
+        busy.set(false);
+      }
     }
-    close();
+    if (live) p.close();
   }
-
-  const asksForAdmin = confirming && !invitation && !blocked;
-  if (local && watchGeneration !== undefined && watch.status) {
-    return <ConfirmDialog title={watchTitle(lang, watch.status)} hideTitle={watch.status.step.state === "paired"}
-      close={watch.status.busy ? undefined : watch.cancel}>
-      <WatchPairingContent lang={lang} status={watch.status} remaining={watch.remaining} countdown={countdown}
-        approve={watch.approve} restart={watch.start} cancel={watch.cancel} close={close} />
-    </ConfirmDialog>;
-  }
-  return <ConfirmDialog title={asksForAdmin ? l("授予管理权限？", "Grant management access?") : l("添加设备", "Add device")} close={() => void cancel()}>
-    <div className="add-device">
-      {connected ? <p className="pair-result" role="status">
-        <span aria-hidden><EnsoMark size={36} duration={.72} delay={.26} join /><InkSpecks /></span>
-        {l(`已连接 ${connected}`, `Connected to ${connected}`)}
-      </p>
-        : invitation ? <ActiveInvitation {...{ lang, invitation, relay, busy }} again={() => void invite(invitation.kind)} />
-        : blocked ? <FirewallLine lang={lang} state={blocked.state} allow={async () => {
-          await api.allowDevicePort();
-          await invite(blocked.kind);
-        }} />
-        : confirming ? <p>{l("另一台电脑将获得管理权限，可以删除记录和修改设置。邀请有效期 5 分钟，配对后可改为查看。",
-          "The other computer can delete records and change settings with management access. The invite expires in 5 minutes. After pairing, you can switch the computer to view access.")}</p>
-        : <div className="card">
-          <LinkRow icon={<DeviceMobileIcon size={20} className="muted" />} title={l("手机", "Phone")} disabled={busy}
-            detail={l("在 Android 上看时间线，同步手机转写的文字", "View the timeline on Android and sync transcripts from your phone")}
-            open={() => { noteDiagnosticButton("device.pair"); void invite("phone"); }} />
-          {local && watchGeneration !== undefined && <LinkRow icon={<WatchIcon size={20} className="muted" />} title="Apple Watch" disabled={busy}
-            detail={l("在这台电脑上转写手表的新录音", "Transcribe new watch recordings on this computer")}
-            open={() => void invite("watch")} />}
-          <LinkRow icon={<DesktopIcon size={20} className="muted" />} title={l("电脑（Mac 或 Windows）", "Computer (Mac or Windows)")} disabled={busy}
-            detail={l("共用同一份记录", "Shares the same records")} open={() => { setError(undefined); setConfirming(true); }} />
-        </div>}
-      {error && <Message attention>{error}</Message>}
-    </div>
-    {!connected && <div className="dialog-actions">
-      {asksForAdmin && <button type="button" className="button dialog-aside" disabled={busy} onClick={() => { setError(undefined); setConfirming(false); }}>{l("返回", "Back")}</button>}
-      <button type="button" className="button" disabled={busy} onClick={() => void cancel()}>{t.cancel}</button>
-      {asksForAdmin && <button type="button" className="button primary" disabled={busy}
-        onClick={() => { noteDiagnosticButton("device.pair"); void invite("computer"); }}>{l("生成邀请", "Generate invite")}</button>}
-    </div>}
-  </ConfirmDialog>;
+  const asksForAdmin = computed(() => confirming() && !invitation() && !blocked());
+  const make = (kind: Kind) => {
+    noteDiagnosticButton("device.pair");
+    void invite(kind);
+  };
+  return (
+    <>
+      {watch.status() ? (
+        <WatchPairingContent watch={watch} close={p.close} />
+      ) : (
+        <Modal
+          id="invite-dialog"
+          title={asksForAdmin() ? l("授予管理权限？", "Grant management access?") : l("添加设备", "Add device")}
+          busy={busy()}
+          close={() => void cancel()}
+          footer={
+            connected() ? undefined : (
+              <Row>
+                {asksForAdmin() ? (
+                  <Button
+                    label={l("返回", "Back")}
+                    disabled={busy()}
+                    onPress={() => {
+                      error.set(undefined);
+                      confirming.set(false);
+                    }}
+                  />
+                ) : null}
+                <Space />
+                <Button id="invite-cancel" disabled={busy()} label={t.cancel} onPress={() => void cancel()} />
+                {asksForAdmin() ? (
+                  <Button
+                    kind="primary"
+                    id="make-admin"
+                    label={l("生成邀请", "Generate invite")}
+                    disabled={busy()}
+                    onPress={() => make("computer")}
+                  />
+                ) : null}
+              </Row>
+            )
+          }
+        >
+          {connected() ? (
+            <Row>
+              <ServiceIcon id="tacit" size={36} />
+              <Label bold tone="accent">
+                {l("已连接 " + connected(), "Connected to " + connected())}
+              </Label>
+            </Row>
+          ) : blocked() ? (
+            <FirewallLine
+              state={blocked()!.state}
+              allow={async () => {
+                const kind = blocked()!.kind;
+                await api.allowDevicePort();
+                await invite(kind);
+              }}
+            />
+          ) : invitation() ? (
+            <ActiveInvitation
+              invitation={invitation()!}
+              relay={p.relay}
+              busy={busy()}
+              again={() => void invite(invitation()!.kind)}
+            />
+          ) : confirming() ? (
+            <Label>
+              {l(
+                "另一台电脑将获得管理权限，可以删除记录和修改设置。邀请有效期 5 分钟，配对后可改为查看。",
+                "The other computer can delete records and change settings with management access. The invite expires in 5 minutes. After pairing, you can switch the computer to view access.",
+              )}
+            </Label>
+          ) : (
+            <Group rows>
+              <Setting
+                id="invite-phone"
+                icon="device-mobile"
+                title={l("手机", "Phone")}
+                disabled={busy()}
+                detail={l(
+                  "在 Android 上看时间线，同步手机转写的文字",
+                  "View the timeline on Android and sync transcripts from your phone",
+                )}
+                onPress={() => make("phone")}
+              />
+              {p.local && p.watchGeneration !== undefined ? (
+                <Setting
+                  id="invite-watch"
+                  icon="watch"
+                  title="Apple Watch"
+                  disabled={busy()}
+                  detail={l("在这台电脑上转写手表的新录音", "Transcribe new watch recordings on this computer")}
+                  onPress={() => void invite("watch")}
+                />
+              ) : null}
+              <Setting
+                id="invite-computer"
+                icon="desktop"
+                title={l("电脑（Mac 或 Windows）", "Computer (Mac or Windows)")}
+                disabled={busy()}
+                detail={l("共用同一份记录", "Shares the same records")}
+                onPress={() => {
+                  error.set(undefined);
+                  confirming.set(true);
+                }}
+              />
+            </Group>
+          )}
+          {error() ? <Hint danger>{error()}</Hint> : null}
+        </Modal>
+      )}
+    </>
+  );
 }
 
-function ActiveInvitation({ lang, invitation, relay, busy, again }: {
-  lang: Lang; invitation: Invitation; relay?: RelaySettings; busy: boolean; again: () => void;
-}) {
-  const { l } = settingsWords(lang);
-  const left = () => Math.max(0, Math.ceil((Date.parse(invitation.expires_at) - Date.now()) / 1000));
-  const [remaining, setRemaining] = useState(left);
-  useEffect(() => {
-    setRemaining(left());
-    const timer = window.setInterval(() => setRemaining(left()), 1000);
-    return () => window.clearInterval(timer);
-  }, [invitation.expires_at]);
-  if (!remaining) return <>
-    <p>{l("邀请已过期", "Invite expired")}</p>
-    <button type="button" className="button add-device-again" disabled={busy} onClick={again}>{l("重新生成", "Generate again")}</button>
-  </>;
-  return <>
-    {invitation.kind === "phone" ? <>
-      <QrCode value={invitation.uri} label={l("手机配对二维码", "Phone pairing QR code")}
-        fallback={<Message>{l("二维码无法显示，请复制邀请链接。", "The QR code couldn't be displayed. Copy the invite link to continue.")}</Message>}>
-        <p>{l("在手机的 Tacit 里打开「设置 › 连接电脑」，扫这个二维码。", "In Tacit on your phone, open Settings › Connect to a computer and scan this code.")}</p>
-      </QrCode>
-    </> : <p>{l("复制邀请链接，在另一台电脑的 Tacit 里打开「设置 › 设备 › 使用邀请链接」，粘贴进去。",
-      "Copy the invite link. On the other computer, paste it in Tacit under Settings › Devices › Use invite link.")}</p>}
-    {relay && <p className="row-sub">{relay.mode === "custom" ? l("不在同一个网络也能连上。", "You can pair even when the devices are on different networks.")
-      : l("两台设备要连同一个 Wi-Fi，或在同一个 Tailscale 网络里。", "Both devices need to be on the same Wi-Fi or Tailscale network.")}</p>}
-    <div className="invite-link">
-      <CopyButton lang={lang} text={invitation.uri} label={l("复制邀请链接", "Copy invite link")} className="button" secret />
-      <span className="row-sub mono-numbers">{countdown(remaining, lang)}</span>
-    </div>
-  </>;
+function ActiveInvitation(p: { invitation: Invitation; relay?: RelaySettings; busy: boolean; again: () => void }) {
+  const time = signal(Date.now());
+  const timer = setInterval(() => time.set(Date.now()), 1000);
+  cleanup(() => clearInterval(timer));
+  const remaining = computed(() => Math.max(0, Math.ceil((Date.parse(p.invitation.expires_at) - time()) / 1000)));
+  return (
+    <>
+      {!remaining() ? (
+        <>
+          <Label>{l("邀请已过期", "Invite expired")}</Label>
+          <Button id="invite-again" label={l("重新生成", "Generate again")} disabled={p.busy} onPress={p.again} />
+        </>
+      ) : (
+        <>
+          {p.invitation.kind === "phone" ? (
+            <QrCode
+              value={p.invitation.uri}
+              label={l("手机配对二维码", "Phone pairing QR code")}
+              fallback={
+                <Hint>
+                  {l(
+                    "二维码无法显示，请复制邀请链接。",
+                    "The QR code couldn't be displayed. Copy the invite link to continue.",
+                  )}
+                </Hint>
+              }
+            >
+              <Label>
+                {l(
+                  "在手机的 Tacit 里打开「设置 › 连接电脑」，扫这个二维码。",
+                  "In Tacit on your phone, open Settings › Connect to a computer and scan this code.",
+                )}
+              </Label>
+            </QrCode>
+          ) : (
+            <Label>
+              {l(
+                "复制邀请链接，在另一台电脑的 Tacit 里打开「设置 › 设备 › 使用邀请链接」，粘贴进去。",
+                "Copy the invite link. On the other computer, paste it in Tacit under Settings › Devices › Use invite link.",
+              )}
+            </Label>
+          )}
+          {p.relay ? (
+            <Hint>
+              {p.relay.mode === "custom"
+                ? l("不在同一个网络也能连上。", "You can pair even when the devices are on different networks.")
+                : l(
+                    "两台设备要连同一个 Wi-Fi，或在同一个 Tailscale 网络里。",
+                    "Both devices need to be on the same Wi-Fi or Tailscale network.",
+                  )}
+            </Hint>
+          ) : null}
+          <Row>
+            <Copy id="copy-invitation" secret value={p.invitation.uri} label={l("复制邀请链接", "Copy invite link")} />
+            <Space />
+            <Hint>{countdown(remaining(), language())}</Hint>
+          </Row>
+        </>
+      )}
+    </>
+  );
 }

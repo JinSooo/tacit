@@ -96,7 +96,6 @@ fn escape(text: &str) -> String {
 }
 
 /// The page names the editor. It never supplies the command that the editor will run.
-#[tauri::command]
 pub(crate) fn agent_open_installer(
     state: tauri::State<'_, Arc<crate::AppState>>,
     installer: AgentInstaller,
@@ -106,7 +105,6 @@ pub(crate) fn agent_open_installer(
 }
 
 // Windows numbers Monday as 0; JavaScript numbers Sunday as 0.
-#[tauri::command]
 pub(crate) fn calendar_week_start() -> Option<u8> {
     #[cfg(windows)]
     {
@@ -119,7 +117,6 @@ pub(crate) fn calendar_week_start() -> Option<u8> {
     None
 }
 
-#[tauri::command]
 pub(crate) async fn reveal_task_path(path: String) -> bool {
     #[cfg(windows)]
     return tauri::async_runtime::spawn_blocking(move || reveal(&path)).await.unwrap_or(false);

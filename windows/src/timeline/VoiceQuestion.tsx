@@ -1,142 +1,174 @@
-import { requestErrorMessage } from "../words";
-import { useEffect, useRef, useState } from "react";
-import { PauseIcon, PlayIcon } from "@phosphor-icons/react";
+import { playAudio } from "../playAudio";
+import { cleanup, effect, signal, View } from "nsh";
 import { api } from "../api";
 import { audioWords, speakerDisplayName } from "../audioWords";
+import { palette as c } from "../appearance";
 import type { Pending, VoicePayload } from "../backendTypes";
-import type { Lang } from "../i18n";
-import { Loading } from "../ui/States";
+import { holdCutOwner } from "../segment-delete/withdrawal";
+import { canManage, lang, overlays } from "../session";
+import { Button, Failure, Group, Hint, Loading, Row, Stack, Tool } from "../ui/Controls";
+import { action, read, visible } from "../useResource";
+
+import { waveformPeaks } from "./waveform";
 
 type Sample = NonNullable<VoicePayload["samples"]>[number];
 
-/** Peak levels (0–1) of a 16-bit PCM WAV, `buckets` bars. Anything else draws a flat line. */
-export function waveformPeaks(wav: Uint8Array, buckets = 64): number[] {
-  const flat = Array.from({ length: buckets }, () => 0.15);
-  if (wav.length < 48 || String.fromCharCode(...wav.subarray(0, 4)) !== "RIFF") return flat;
-  const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
-  let position = 12;
-  while (position + 8 <= wav.length) {
-    const id = String.fromCharCode(...wav.subarray(position, position + 4));
-    const size = view.getUint32(position + 4, true);
-    if (id === "data") {
-      const count = Math.floor(Math.min(size, wav.length - position - 8) / 2);
-      if (!count) return flat;
-      const per = Math.max(1, Math.floor(count / buckets));
-      const peaks = Array.from({ length: buckets }, (_, bucket) => {
-        let peak = 0;
-        for (let i = bucket * per; i < Math.min(count, (bucket + 1) * per); i++) peak = Math.max(peak, Math.abs(view.getInt16(position + 8 + i * 2, true)));
-        return peak / 32768;
-      });
-      const loudest = Math.max(...peaks, 0.01);
-      return peaks.map(peak => Math.max(0.08, peak / loudest));
-    }
-    position += 8 + size + (size & 1);
+let pauseOthers: (() => void) | undefined;
+function SamplePlayer(p: { sample: Sample }) {
+  const w = audioWords(lang()).voice,
+    playing = signal(false),
+    progress = signal(0),
+    failed = signal(false);
+  const note = w.note(p.sample.at, p.sample.said);
+  const clip = read(
+    async () => {
+      const response = await api.voiceSample(p.sample.id);
+      const bytes = Uint8Array.from(atob(response.data), (char) => char.charCodeAt(0));
+      return waveformPeaks(bytes);
+    },
+    { key: () => p.sample.id, enabled: visible },
+  );
+  let player: ReturnType<typeof playAudio> | undefined,
+    waiting = false,
+    live = true;
+  function pause() {
+    waiting = false;
+    player?.pause();
+    playing.set(false);
+    if (pauseOthers === pause) pauseOthers = undefined;
   }
-  return flat;
+  function stop() {
+    waiting = false;
+    player?.stop();
+    player = undefined;
+    if (pauseOthers === pause) pauseOthers = undefined;
+    playing.set(false);
+    progress.set(0);
+  }
+  cleanup(() => {
+    live = false;
+    stop();
+  });
+  cleanup(holdCutOwner([], [], stop, true));
+  function play() {
+    if (!live || !visible() || overlays().length) return;
+    pauseOthers?.();
+    pauseOthers = pause;
+    if (!clip.value()) {
+      waiting = true;
+      if (clip.error()) clip.reload();
+      return;
+    }
+    waiting = false;
+    failed.set(false);
+    playing.set(true);
+    if (player) {
+      player.resume();
+      return;
+    }
+    const current = (player = playAudio(
+      (token) => api.playVoice(p.sample.id, token),
+      ({ ms, duration }) => {
+        if (duration > 0) progress.set(ms / duration);
+      },
+    ));
+    void current.finished.then(
+      () => {
+        if (current === player) stop();
+      },
+      () => {
+        if (current === player) {
+          failed.set(true);
+          stop();
+        }
+      },
+    );
+  }
+  effect(() => {
+    if (!visible() || overlays().length) stop();
+    else if (clip.value() && waiting) play();
+  });
+  return (
+    <Stack gap={4}>
+      <Row>
+        <Tool
+          id={"sample-" + p.sample.id}
+          icon={playing() ? "pause" : "play"}
+          label={playing() ? w.pause : w.play}
+          onPress={() => (playing() ? pause() : play())}
+        />
+        <View style={{ flex: 1, maxWidth: 340, height: 27, alignItems: "center", flexDirection: "row", gap: 2 }}>
+          <Each of={clip.value() ?? Array(64).fill(0.12)}>
+            {(height, i) => (
+              <View
+                style={{
+                  height: Math.round(height() * 26),
+                  flex: 1,
+                  borderRadius: 1,
+                  backgroundColor: i() / 64 < progress() ? c().accent : c().muted,
+                }}
+              />
+            )}
+          </Each>
+        </View>
+      </Row>
+      {note ? <Hint>{note}</Hint> : null}
+      <Failure error={clip.error()} fallback={w.sampleFailed} retry={clip.reload} />
+      {failed() ? <Hint danger>{w.samplePlayFailed}</Hint> : null}
+    </Stack>
+  );
 }
 
-function SamplePlayer({ sample, lang }: { sample: Sample; lang: Lang }) {
-  const a = audioWords(lang).voice;
-  const [url, setUrl] = useState<string>();
-  const [peaks, setPeaks] = useState<number[]>();
-  const [fetchError, setFetchError] = useState<{ cause: unknown }>();
-  const [playFailed, setPlayFailed] = useState(false);;
-  const [playing, setPlaying] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const audio = useRef<HTMLAudioElement>(null);
-  const playWhenReady = useRef(false);
-  const [attempt, setAttempt] = useState(0);
-
-  useEffect(() => {
-    let cancelled = false;
-    let created: string | undefined;
-    api.voiceSample(sample.id).then(clip => {
-      if (cancelled) return;
-      const bytes = Uint8Array.from(atob(clip.data), char => char.charCodeAt(0));
-      created = URL.createObjectURL(new Blob([bytes], { type: clip.mime }));
-      setFetchError(undefined);
-      setUrl(created);
-      setPeaks(waveformPeaks(bytes));
-    }).catch(cause => { if (!cancelled) setFetchError({ cause }); });
-    return () => { cancelled = true; if (created) URL.revokeObjectURL(created); };
-  }, [sample.id, attempt]);
-
-  function play(element: HTMLAudioElement) {
-    void element.play().then(() => setPlayFailed(false), () => setPlayFailed(true));
+export function VoiceQuestion(p: { item: Pending; done: () => void }) {
+  const a = audioWords(lang()),
+    w = a.voice,
+    job = action();
+  const {
+    label,
+    conversations = 0,
+    seconds = 0,
+    samples = [],
+    samples_pending: coming,
+  } = p.item.payload as unknown as VoicePayload;
+  function resolve(choice: "me" | "ignore") {
+    if (!canManage()) return;
+    void job.run(
+      () => api.resolve(p.item.id, choice),
+      () => {
+        void api.voiceResolved().catch(() => {});
+        p.done();
+      },
+    );
   }
-
-  useEffect(() => {
-    if (url && audio.current && playWhenReady.current) {
-      playWhenReady.current = false;
-      play(audio.current);
-    }
-  }, [url]);
-
-  const bars = peaks ?? Array.from({ length: 64 }, () => 0.15);
-  const note = a.note(sample.at, sample.said);
-  return <div className="voice-sample">
-    <div className="sample-player">
-      <button type="button" className="play-button" aria-label={playing ? a.pause : a.play} title={playing ? a.pause : a.play}
-        onClick={() => {
-          const element = audio.current;
-          if (element) {
-            if (playing) element.pause();
-            else play(element);
-          } else {
-            playWhenReady.current = true;
-            if (fetchError) {
-              setFetchError(undefined);
-              setAttempt(n => n + 1);
-            }
-          }
-        }}>
-        {playing ? <PauseIcon size={12} weight="fill" aria-hidden /> : <PlayIcon size={12} weight="fill" aria-hidden />}
-      </button>
-      <div className="waveform" aria-hidden>
-        {bars.map((level, index) => <span key={index} className={index / bars.length < progress ? "bar played" : "bar"} style={{ height: `${Math.round(level * 100)}%` }} />)}
-      </div>
-      {url && <audio ref={audio} src={url} preload="auto"
-        onError={() => { setPlayFailed(true); setPlaying(false); }}
-        onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} onEnded={() => { setPlaying(false); setProgress(0); }}
-        onTimeUpdate={event => setProgress(event.currentTarget.duration ? event.currentTarget.currentTime / event.currentTarget.duration : 0)} />}
-      {(fetchError || playFailed) && <span className="attention" role="alert">
-        {fetchError ? requestErrorMessage(fetchError.cause, lang, a.sampleFailed) : a.samplePlayFailed}
-      </span>}
-    </div>
-    {note && <p className="question-about">{note}</p>}
-  </div>;
-}
-
-/** "Is this your voice?", asked once. Only the user's own voice is told apart; everybody else is the other side (docs/rules/audio.md). */
-export function VoiceQuestion({ item, lang, done }: { item: Pending; lang: Lang; done: () => void }) {
-  const a = audioWords(lang), t = a.voice;
-  const { label, conversations = 0, seconds = 0, samples = [], samples_pending: coming } = item.payload as unknown as VoicePayload;
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<string>();
-  async function resolve(action: "me" | "ignore") {
-    if (busy) return;
-    setBusy(true);
-    setFailed(undefined);
-    try {
-      await api.resolve(item.id, action);
-      // Recordings that waited for the answer are transcribed now, not at the next five-minute round.
-      void api.voiceResolved().catch(() => {});
-      done();
-    } catch (error) {
-      setFailed(requestErrorMessage(error, lang, a.failed));
-      setBusy(false);
-    }
-  }
-  return <section className="question-card">
-    <h3>{t.question}</h3>
-    <p className="question-about">{[label && speakerDisplayName(label, lang), conversations > 0 && t.spoke(conversations, seconds)].filter(Boolean).join(a.l("，", ", "))}</p>
-    {samples.map(sample => <SamplePlayer key={sample.id} sample={sample} lang={lang} />)}
-    {coming ? <p className="question-about">{t.samplePending}</p> : samples.length === 0 && <p className="question-about">{t.sampleExpired}</p>}
-    {failed && <p className="attention" role="alert">{failed}</p>}
-    <div className="question-actions">
-      <button type="button" className="button primary" disabled={busy} onClick={() => void resolve("me")}>{t.me}</button>
-      <button type="button" className="button" disabled={busy} title={t.ignoreHelp} onClick={() => void resolve("ignore")}>{t.notMe}</button>
-    </div>
-    {busy && <Loading lang={lang} label={a.l("正在读取", "Loading…")} />}
-  </section>;
+  return (
+    <Group title={w.question} id={"question-" + p.item.id}>
+      <Hint>
+        {[label && speakerDisplayName(label, lang()), conversations > 0 && w.spoke(conversations, seconds)]
+          .filter(Boolean)
+          .join(a.l("，", ", "))}
+      </Hint>
+      <Each of={samples} key={(sample) => sample.id}>
+        {(sample) => <SamplePlayer sample={sample()} />}
+      </Each>
+      {coming || !samples.length ? <Hint>{coming ? w.samplePending : w.sampleExpired}</Hint> : null}
+      {job.busy() ? <Loading writing /> : null}
+      <Failure error={job.error()} fallback={a.failed} />
+      <Row wrap>
+        <Button
+          id={"voice-me-" + p.item.id}
+          kind="primary"
+          disabled={job.busy()}
+          label={w.me}
+          onPress={() => resolve("me")}
+        />
+        <Button
+          id={"voice-other-" + p.item.id}
+          disabled={job.busy()}
+          label={w.notMe}
+          tip={w.ignoreHelp}
+          onPress={() => resolve("ignore")}
+        />
+      </Row>
+    </Group>
+  );
 }

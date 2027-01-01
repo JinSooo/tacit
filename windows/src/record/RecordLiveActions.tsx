@@ -1,39 +1,26 @@
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { MenuButton, MenuItem } from "../ui/Menu";
-import { DotsThreeIcon } from "@phosphor-icons/react";
-import { AGENT_TOOLS } from "../../../packages/record/agent-tools";
+import { copyText } from "../ui/clipboard";
+import { cleanup, computed, keymap, signal, type InputRef } from "nsh";
+import { Input } from "nsh/base";
 import { api, RequestError } from "../api";
+import { palette as c } from "../appearance";
 import type { HistoryRecord, RecordAgentReadPage, RecordQuote } from "../backendTypes";
 import { formatDateTime } from "../dates";
 import type { Lang } from "../i18n";
-import { useReaderVersion } from "../ReaderState";
 import { QuoteMarkAction } from "../search/QuoteMarkAction";
 import type { QuoteSelection } from "../search/quoteMarks";
-import type { SearchHitRange } from "../../../packages/record/search-snippet";
-import { useResource } from "../useResource";
+import { admin, canQuote, generation, lang, present, revision, t } from "../session";
+import { Button, Choose, Failure, Hint, Label, Loading, Modal, Row, Space, Stack, type Items } from "../ui/Controls";
+import { action, read, visible } from "../useResource";
 import { recordWords as words } from "./words";
-
-export const RecordLiveAccess = createContext<{ generation: number; revision: number; quote: boolean; audit: boolean; mark?: boolean;
-  /** Sentences and names in a conversation can be changed. */ edit?: boolean;
-  /** This PC, as records name it. */ device?: string } | undefined>(undefined);
-
-export function RecordLiveActions({ record, preferred, project, lang, initialRange, leading, trailing, actions }:  {
-  record: HistoryRecord; preferred: string; project?: string; lang: Lang; initialRange?: SearchHitRange; leading?: ReactNode; trailing?: ReactNode; actions?: ReactNode;
-}) {
-  const access = useContext(RecordLiveAccess);
-  const readerVersion = useReaderVersion();
-  if (!(access?.quote || access?.audit) || record.sensitivity === "private" || record.corrections?.at(-1)?.sensitivity === "private") return <div className="record-inspector-actions">
-    {actions}{(leading || trailing) && <MenuButton label={words(lang).more} icon={<DotsThreeIcon size={18} />}>{leading}{trailing}</MenuButton>}
-  </div>;
-  return <LiveActions key={JSON.stringify([readerVersion, access.generation, access.revision, access.quote, access.audit, access.mark, record.id, preferred, project, initialRange])}
-    record={record} preferred={preferred} project={project} lang={lang} access={access} initialRange={initialRange} leading={leading} trailing={trailing} actions={actions} />;
-}
+import type { SearchHitRange } from "../../../packages/record/search-snippet";
 
 function clipboardText(quote: RecordQuote, lang: Lang) {
   const t = words(lang);
   const details = [
-    `${t.quoteSource}: ${quote.source}`, `${t.quoteTime}: ${quote.t_start}`,
-    `Record ID: ${quote.record_id}`, `Version ID: ${quote.version_id}`,
+    `${t.quoteSource}: ${quote.source}`,
+    `${t.quoteTime}: ${quote.t_start}`,
+    `Record ID: ${quote.record_id}`,
+    `Version ID: ${quote.version_id}`,
   ];
   if (quote.version_id !== quote.record_id) {
     details.push(`${t.quoteVersionSource}: ${quote.version_source}`, `${t.quoteVersionTime}: ${quote.version_time}`);
@@ -41,8 +28,8 @@ function clipboardText(quote: RecordQuote, lang: Lang) {
   return quote.text + "\n\n" + details.join("\n");
 }
 
-// A textarea presents CRLF as one LF. Map its offsets back to the stored body.
-function rawOffset(text: string, offset: number) {
+// The displayed text normalizes CRLF as one LF. Map its offsets back to the stored body.
+export function rawOffset(text: string, offset: number) {
   let raw = offset;
   for (const match of text.matchAll(/\r\n/g)) {
     if (match.index >= raw) break;
@@ -51,279 +38,255 @@ function rawOffset(text: string, offset: number) {
   return raw;
 }
 
-function PublicQuoteVersion({ record, version, generation, project, lang, active, onExpired, children }: {
-  record: HistoryRecord; version: HistoryRecord; generation: number; project?: string; lang: Lang;
-  active: (signal: AbortSignal) => boolean; onExpired: () => void; children: ReactNode;
-}) {
-  // Versions are immutable. One nonblank Unicode character verifies this version through the live quote API.
-  const verify = useCallback(async (signal: AbortSignal) => {
-    const first = /\S/u.exec(version.body);
-    if (!first || !active(signal)) return false;
-    const result = await api.recordQuote(record.id, version.id, first.index, first.index + first[0].length, generation, project);
-    if ("body_expired" in result && result.body_expired === true) return "expired";
-    return active(signal) && result.record_id === record.id && result.version_id === version.id && result.text === first[0];
-  }, [record.id, version.id, version.body, generation, project, active]);
-  const { data, error } = useResource(version.id, verify, 30_000);
-  const t = words(lang);
-  useEffect(() => { if (data === "expired") onExpired(); }, [data, onExpired]);
-  if (data === "expired") return null;
-  if (error || data === false) return <span className="attention" role="alert">{t.quoteUnavailable}</span>;
-  if (data === undefined) return <span className="muted" role="status">{t.readingRecords}</span>;
-  return children;
+type Quote = { record: HistoryRecord; preferred: string; project?: string; initialRange?: SearchHitRange };
+function quoteVersions(record: HistoryRecord) {
+  if (record.sensitivity === "private" || record.corrections?.at(-1)?.sensitivity === "private" || record.sync_copy)
+    return [];
+  return [record, ...(record.corrections ?? [])].filter(
+    (row) => row.sensitivity !== "private" && row.body && !row.context?.extra?.body_expired_at,
+  );
 }
-
-function LiveActions({ record, preferred, project, lang, access, initialRange, leading, trailing, actions }: {
-  record: HistoryRecord; preferred: string; project?: string; lang: Lang; initialRange?: SearchHitRange;
-  access: NonNullable<React.ContextType<typeof RecordLiveAccess>>; leading?: ReactNode; trailing?: ReactNode; actions?: ReactNode;
-}) {
-  const t = words(lang);
-  const versions = [record, ...(record.corrections ?? [])].filter(row => row.sensitivity !== "private" && row.body && !row.context?.extra?.body_expired_at);
-  const [quoteOpen, setQuoteOpen] = useState(false);
-  const [pickedVersion, setPickedVersion] = useState(preferred);
-  const version = versions.find(row => row.id === pickedVersion) ?? versions.at(-1);
-  const field = useRef<HTMLTextAreaElement>(null);
-  const [selection, setSelection] = useState<QuoteSelection>();
-  const panel = useRef<HTMLDivElement>(null);
-  const quoteRequest = useRef<AbortController>(null);
-  const readsRequest = useRef<AbortController>(null);
-  const readsCursor = useRef<string>(undefined);
-  const [copyState, setCopyState] = useState<"busy" | "copied" | "error" | "unavailable">();
-  const [expiredVersions, setExpiredVersions] = useState<Set<string>>(new Set());
-  const expired = !!version && expiredVersions.has(version.id);
-  const [readsOpen, setReadsOpen] = useState(false);
-  const [readsBusy, setReadsBusy] = useState(false);
-  const [readsError, setReadsError] = useState(false);
-  const [page, setPage] = useState<RecordAgentReadPage>();
-
-  const closeReads = useCallback(() => {
-    readsRequest.current?.abort();
-    readsRequest.current = null;
-    readsCursor.current = undefined;
-    setReadsOpen(false);
-    setReadsBusy(false);
-    setReadsError(false);
-    setPage(undefined);
-  }, []);
-
-  useLayoutEffect(() => {
-    function cancelRequests() {
-      quoteRequest.current?.abort();
-      readsRequest.current?.abort();
-      quoteRequest.current = null;
-      readsRequest.current = null;
-    }
-    function hideDetails() {
-      cancelRequests();
-      setQuoteOpen(false);
-      setSelection(undefined);
-      setCopyState(undefined);
-      closeReads();
-    }
-    function visibilityChanged() {
-      if (document.visibilityState === "hidden") hideDetails();
-    }
-    // A WebView2 window can lose or regain focus while the document remains visible.
-    window.addEventListener("blur", hideDetails);
-    window.addEventListener("focus", hideDetails);
-    document.addEventListener("visibilitychange", visibilityChanged);
-    return () => {
-      window.removeEventListener("blur", hideDetails);
-      window.removeEventListener("focus", hideDetails);
-      document.removeEventListener("visibilitychange", visibilityChanged);
-      cancelRequests();
-    };
-  }, [closeReads]);
-
-  function resetQuote() {
-    setSelection(undefined);
-    quoteRequest.current?.abort();
-    quoteRequest.current = null;
-    setCopyState(undefined);
+export function liveItems(p: Quote): Items {
+  const record = p.record;
+  if (
+    !canQuote() ||
+    record.sync_copy ||
+    record.sensitivity === "private" ||
+    record.corrections?.at(-1)?.sensitivity === "private"
+  )
+    return [];
+  return [
+    !!quoteVersions(record).length && {
+      label: words(lang()).selectQuote,
+      onSelect: () => present(() => <QuotePanel {...p} />, canQuote),
+    },
+    admin() && {
+      label: t("AI 读过没有", "Has AI read this?"),
+      onSelect: () =>
+        present(
+          () => <ReadHistory id={record.id} />,
+          () => canQuote() && admin(),
+        ),
+    },
+  ];
+}
+function QuotePanel(p: Quote) {
+  const l = words(lang()),
+    scope = generation();
+  const versions = quoteVersions(p.record);
+  const id = signal(versions.find((r) => r.id === p.preferred)?.id ?? versions.at(-1)?.id);
+  const version = computed(() => versions.find((r) => r.id === id()));
+  const allowed = () => !!version() && scope === generation() && visible() && canQuote();
+  const verified = read(
+    async () => {
+      const row = version()!,
+        first = /\S/u.exec(row.body);
+      if (!first) return false;
+      const result = await api.recordQuote(
+        p.record.id,
+        row.id,
+        first.index,
+        first.index + first[0].length,
+        scope,
+        p.project,
+      );
+      if ("body_expired" in result && result.body_expired === true) return "expired";
+      return result.record_id === p.record.id && result.version_id === row.id && result.text === first[0];
+    },
+    { key: () => id() ?? "", revision, enabled: allowed, interval: 30000 },
+  );
+  const selected = signal<QuoteSelection>(),
+    expired = signal(false),
+    failed = signal(false),
+    copied = signal(false),
+    job = action();
+  const available = () => allowed() && !expired() && !failed() && verified.value() === true && !verified.error();
+  function choose(next: string) {
+    selected.set(undefined);
+    expired.set(false);
+    failed.set(false);
+    copied.set(false);
+    job.clear();
+    id.set(next);
   }
-
-  const stillOpen = useCallback((signal: AbortSignal) =>
-    !signal.aborted && document.visibilityState !== "hidden" && !!panel.current?.isConnected && !panel.current.closest("[inert]"), []);
-
-  const selected = useCallback((input: HTMLTextAreaElement) => {
-    if (!version) return;
-    const start = rawOffset(version.body, input.selectionStart), end = rawOffset(version.body, input.selectionEnd);
-    const value = end > start && end - start <= 4096
-      ? { record_id: record.id, version_id: version.id, start, end } : undefined;
-    setSelection(previous => previous?.version_id === value?.version_id && previous?.start === value?.start
-      && previous?.end === value?.end ? previous : value);
-  }, [record.id, version]);
-
-  const attachField = useCallback((input: HTMLTextAreaElement | null) => {
-    field.current = input;
-    if (!input || !version || version.id !== preferred || !initialRange) return;
-    // Map stored UTF-16 offsets back to the textarea's LF line endings.
-    const displayed = (offset: number) => version.body.slice(0, offset).replace(/\r\n?/g, "\n").length;
-    input.setSelectionRange(displayed(initialRange.start), displayed(initialRange.end));
-    selected(input);
-  }, [initialRange, preferred, selected, version]);
-
-  async function copy() {
-    const input = field.current;
-    if (!version || !input || quoteRequest.current) return;
-    const body = version.body;
-    const start = rawOffset(body, input.selectionStart), end = rawOffset(body, input.selectionEnd);
-    const selection = body.slice(start, end);
-    if (!selection || end - start > 4096) return;
-    const controller = new AbortController();
-    quoteRequest.current = controller;
-    setCopyState("busy");
-    try {
-      const result = await api.recordQuote(record.id, version.id, start, end, access.generation, project);
-      if (!stillOpen(controller.signal) || input !== field.current) return;
-      if ("body_expired" in result && result.body_expired === true) {
-        expire(version.id);
-        return;
-      }
-      if (result.record_id !== record.id || result.version_id !== version.id || result.text !== selection) throw new Error();
-      await navigator.clipboard.writeText(clipboardText(result, lang));
-      if (stillOpen(controller.signal)) setCopyState("copied");
-    } catch (error) {
-      if (stillOpen(controller.signal)) {
-        if (error instanceof RequestError && [401, 403, 404].includes(error.status)) {
-          setCopyState("unavailable");
-          closeReads();
-        } else setCopyState("error");
-      }
-    } finally {
-      if (quoteRequest.current === controller) {
-        quoteRequest.current = null;
-        setCopyState(state => state === "busy" ? undefined : state);
-      }
-    }
+  function pick(start: number, end: number) {
+    const row = version();
+    if (!available() || !row) return;
+    const a = rawOffset(row.body, Math.min(start, end)),
+      b = rawOffset(row.body, Math.max(start, end));
+    selected.set(
+      a >= 0 && b > a && b - a <= 4096 && b <= row.body.length
+        ? { record_id: p.record.id, version_id: row.id, start: a, end: b }
+        : undefined,
+    );
+    copied.set(false);
   }
-
-  const loadReads = useCallback(async (cursor?: string) => {
-    if (readsRequest.current) return;
-    const controller = new AbortController();
-    readsRequest.current = controller;
-    setReadsBusy(true);
-    setReadsError(false);
-    try {
-      const result = await api.recordAgentReads(record.id, access.generation, cursor);
-      if (!Array.isArray(result?.reads)) throw new Error("Missing record read history");
-      if (stillOpen(controller.signal)) {
-        readsCursor.current = cursor;
-        setPage(result);
-      }
-    } catch (error) {
-      if (stillOpen(controller.signal)) {
-        setPage(undefined);
-        setReadsError(true);
-        if (error instanceof RequestError && [401, 404].includes(error.status)) {
-          quoteRequest.current?.abort();
-          quoteRequest.current = null;
-          setCopyState("unavailable");
+  let active = true;
+  cleanup(() => {
+    active = false;
+  });
+  function initial(input: InputRef) {
+    const range = p.initialRange,
+      row = version();
+    if (!range || !row || row.id !== p.preferred) return;
+    const offset = (n: number) => row.body.slice(0, n).replace(/\r\n?/g, "\n").length;
+    requestAnimationFrame(() => {
+      if (!active || row !== version() || !available()) return;
+      input.setSelection(offset(range.start), offset(range.end));
+      pick(offset(range.start), offset(range.end));
+    });
+  }
+  function copy() {
+    const value = selected(),
+      row = version();
+    if (!available() || !row || !value || value.version_id !== row.id) return;
+    void job.run(async () => {
+      try {
+        const result = await api.recordQuote(p.record.id, row.id, value.start, value.end, scope, p.project);
+        if (!active || !available() || selected() !== value) return;
+        if ("body_expired" in result && result.body_expired === true) {
+          expired.set(true);
+          return;
         }
+        if (
+          result.record_id !== p.record.id ||
+          result.version_id !== row.id ||
+          result.text !== row.body.slice(value.start, value.end)
+        )
+          throw new RequestError(404);
+        await copyText(clipboardText(result, lang()));
+        if (active) copied.set(true);
+      } catch (error) {
+        if (active && error instanceof RequestError && [401, 403, 404].includes(error.status)) failed.set(true);
+        throw error;
       }
-    } finally {
-      if (readsRequest.current === controller) {
-        readsRequest.current = null;
-        setReadsBusy(false);
+    });
+  }
+  cleanup(keymap.bind({ "mod+c": copy }, { when: "always" }));
+  const canMark = () =>
+    admin() &&
+    !!selected() &&
+    /[^\p{White_Space}\uFEFF]|\u0085/u.test(version()?.body.slice(selected()!.start, selected()!.end) ?? "");
+  return (
+    <Modal
+      title={l.selectQuote}
+      width={680}
+      id="quote"
+      footer={
+        <Row wrap>
+          {available() && canMark() ? (
+            <QuoteMarkAction selection={selected()!} expired={() => expired.set(true)} />
+          ) : null}
+          <Space />
+          {copied() ? <Hint>{l.copied}</Hint> : null}
+          <Button
+            id="copy-quote"
+            label={l.copyQuote}
+            disabled={!available() || !selected() || job.busy()}
+            onPress={copy}
+          />
+        </Row>
       }
-    }
-  }, [record.id, access.generation, stillOpen]);
-
-  useEffect(() => {
-    if (!readsOpen) return;
-    const timer = window.setInterval(() => {
-      if (document.visibilityState !== "hidden" && panel.current && !panel.current.closest("[inert]")) {
-        void loadReads(readsCursor.current);
-      }
-    }, 30_000);
-    return () => window.clearInterval(timer);
-  }, [readsOpen, loadReads]);
-
-  function expire(id: string) {
-    resetQuote();
-    setExpiredVersions(previous => new Set(previous).add(id));
-  }
-
-  function collapseQuote() {
-    resetQuote();
-    setQuoteOpen(false);
-    setPickedVersion(preferred);
-  }
-
-  const tools: Record<string, string> = {
-    cli: t.l("命令行", "Command line"), mcp: t.l("其他 AI 工具", "Other AI tool"), ask: t.l("问一问", "Ask"),
-  };
-  const canMark = access.mark && version && selection?.version_id === version.id &&
-    /[^\p{White_Space}\uFEFF]|\u0085/u.test(version.body.slice(selection.start, selection.end));
-  const readTitle = t.l("AI 读过没有", "Has AI read this?");
-  function closePanel(close: () => void) {
-    close();
-    panel.current?.querySelector<HTMLButtonElement>(".record-inspector-actions > [aria-haspopup=menu]")?.focus();
-  }
-
-  return <div className="record-live-actions" ref={panel}>
-    <div className="record-inspector-actions">
-      {actions}
-      {(leading || trailing || access.audit || access.quote && version && !expired) && <MenuButton label={t.more} icon={<DotsThreeIcon size={18} />}>
-        {leading}
-        {access.quote && version && !expired && <MenuItem onSelect={() => setQuoteOpen(true)}>{t.selectQuote}…</MenuItem>}
-        {access.audit && <MenuItem onSelect={() => {
-          if (readsOpen) return;
-          setReadsOpen(true);
-          void loadReads();
-        }}>{readTitle}</MenuItem>}
-        {trailing}
-      </MenuButton>}
-    </div>
-    {quoteOpen && version && <ActionPanel className="record-quote-panel" title={t.selectQuote} collapse={t.l("收起", "Collapse")}
-      close={() => closePanel(collapseQuote)}>
-      {versions.length > 1 && <label>{t.quoteVersion} <select value={version.id} onChange={event => {
-        resetQuote();
-        setPickedVersion(event.currentTarget.value);
-      }}>
-        {versions.map(row => <option key={row.id} value={row.id}>
-          {row.id === record.id && row.source !== "manual.correction" ? t.raw : t.correctedAt(row.t_start)}
-        </option>)}
-      </select></label>}
-      {expired ? <span className="muted" role="status">{t.screenTextExpired}</span> : copyState === "unavailable" ? <span className="attention" role="alert">{t.quoteUnavailable}</span> :
-      <PublicQuoteVersion key={version.id} record={record} version={version} generation={access.generation} project={project} lang={lang} active={stillOpen} onExpired={() => expire(version.id)}>
-        <textarea ref={attachField} onSelect={event => selected(event.currentTarget)} readOnly aria-label={t.exactText} value={version.body.replace(/\r\n?/g, "\n")}
-          onCopy={event => { event.preventDefault(); void copy(); }} />
-        <div className="record-inspector-actions">
-          {canMark && selection &&
-            <QuoteMarkAction key={JSON.stringify(selection)} selection={selection} generation={access.generation} lang={lang} onExpired={() => expire(version.id)} />}
-          <button className="quiet" disabled={!selection || copyState === "busy"} onClick={() => void copy()}>{t.copyQuote}</button>
-        </div>
-        {copyState === "copied" && <span className="muted" role="status">{t.copied}</span>}
-        {copyState === "busy" && <span className="muted" role="status">{t.readingRecords}</span>}
-        {copyState === "error" && <span className="attention" role="alert">{t.quoteUnavailable}</span>}
-      </PublicQuoteVersion>}
-    </ActionPanel>}
-    {readsOpen && <ActionPanel className="record-read-history" title={readTitle} collapse={t.l("收起", "Collapse")} close={() => closePanel(closeReads)}>
-      {readsError && <p className="attention" role="alert">{t.readHistoryUnavailable}</p>}
-      {page && (!page.reads.length ? <p className="muted">{t.noRecordReads}</p> :
-        <ul>{page.reads.map((read, index) => <li key={index}>
-          {Object.hasOwn(tools, read.tool) ? tools[read.tool] : AGENT_TOOLS.find(tool => tool.id === read.tool)?.label ?? read.tool}
-          {" · "}<time dateTime={read.at} title={read.at}>{formatDateTime(read.at, lang) || read.at}</time>
-          {" · "}{read.kind === "search" ? t.readSearchResult : t.readOriginalRequest}
-        </li>)}</ul>)}
-      {page?.next_cursor && <button className="quiet" disabled={readsBusy} onClick={() => void loadReads(page.next_cursor!)}>{t.earlierReads}</button>}
-      {readsBusy && <span className="spinner" role="status" aria-label={t.readingRecords} />}
-    </ActionPanel>}
-  </div>;
+    >
+      {versions.length > 1 ? (
+        <Choose
+          label={l.quoteVersion}
+          id="quote-version"
+          value={id() ?? ""}
+          change={choose}
+          items={versions.map((r) => ({
+            value: r.id,
+            title: r.id === p.record.id && r.source !== "manual.correction" ? l.raw : l.correctedAt(r.t_start),
+          }))}
+        />
+      ) : null}
+      {available() ? (
+        <Input
+          ref={initial}
+          testID="quote-text"
+          accessibilityLabel={l.exactText}
+          readonly
+          multiline
+          value={version()!.body.replace(/\r\n?/g, "\n")}
+          onSelectionChange={(e) => pick(e.start, e.end)}
+          style={{
+            fontSize: 15,
+            lineHeight: 24,
+            padding: 12,
+            color: c().ink,
+            backgroundColor: c().paper,
+            height: 300,
+            borderRadius: 8,
+            textAlignVertical: "top",
+          }}
+        />
+      ) : expired() || verified.value() === "expired" ? (
+        <Hint>{l.screenTextExpired}</Hint>
+      ) : verified.busy() ? (
+        <Loading />
+      ) : (
+        <Hint danger>{l.quoteUnavailable}</Hint>
+      )}
+      <Failure error={job.error()} fallback={l.quoteUnavailable} />
+    </Modal>
+  );
 }
 
-function ActionPanel({ className, title, collapse, close, children }: {
-  className: string; title: string; collapse: string; close: () => void; children: ReactNode;
-}) {
-  return <section className={className} aria-label={title} onKeyDown={event => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
-    event.stopPropagation();
-    close();
-  }}>
-    <header className="record-action-panel-heading">
-      <h3>{title}</h3>
-      <button type="button" className="link" onClick={close}>{collapse}</button>
-    </header>
-    {children}
-  </section>;
+export function ReadHistory(p: { id: string }) {
+  const l = words(lang()),
+    scope = generation(),
+    pages = signal(1);
+  const enabled = () => canQuote() && admin() && visible() && generation() === scope;
+  const reads = read(
+    async (signal) => {
+      const records: RecordAgentReadPage["reads"] = [];
+      let cursor: string | undefined;
+      for (let index = 0; index < pages(); index++) {
+        const result = await api.recordAgentReads(p.id, scope, cursor);
+        signal.throwIfAborted();
+        if (!Array.isArray(result?.reads)) throw new RequestError(0);
+        records.push(...result.reads);
+        if (!result.next_cursor || cursor === result.next_cursor) {
+          cursor = undefined;
+          break;
+        }
+        cursor = result.next_cursor;
+      }
+      return { records, cursor };
+    },
+    { key: () => p.id, enabled, revision: () => revision() + pages(), interval: 30000 },
+  );
+  const label = (tool: string) =>
+    tool === "cli"
+      ? t("命令行", "Command line")
+      : tool === "ask"
+        ? t("问一问", "Ask")
+        : t("其他 AI 工具", "Other AI tool");
+  return (
+    <Modal id="read-history" title={t("AI 读过没有", "Has AI read this?")}>
+      <Failure error={reads.error()} retry={reads.reload} fallback={l.readHistoryUnavailable} />
+      {!reads.error() && enabled() ? (
+        reads.value() ? (
+          <Stack>
+            {!reads.value()?.records.length ? <Hint>{l.noRecordReads}</Hint> : null}
+            <Each of={reads.value()?.records ?? []}>
+              {(item) => (
+                <Row wrap>
+                  <Label>{label(item().tool)}</Label>
+                  <Hint>{item().kind === "search" ? l.readSearchResult : l.readOriginalRequest}</Hint>
+                  <Space />
+                  <Hint>{formatDateTime(item().at, lang())}</Hint>
+                </Row>
+              )}
+            </Each>
+            {reads.value()?.cursor ? (
+              <Button label={l.earlierReads} disabled={reads.busy()} onPress={() => pages.update((v) => v + 1)} />
+            ) : null}
+          </Stack>
+        ) : (
+          <Loading />
+        )
+      ) : null}
+    </Modal>
+  );
 }

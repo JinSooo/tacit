@@ -1,0 +1,84 @@
+import { test, open, expect } from "nsh/test";
+const size = { platform: "windows", width: 1340, height: 1200 } as const;
+async function visit() {
+  const a = await open("./Navigation.tsx", size);
+  await a.press("id:nav-seed-library");
+  await a.waitFor("id:load-progress");
+  return a;
+}
+test("reopens a search on the expanded second page with fresh cursors and no Ask", async () => {
+  const a = await open("./Navigation.tsx", size);
+  await a.press("id:nav-search");
+  await a.type("id:search-query", "种子");
+  await a.submit("id:search-query");
+  await a.waitFor("id:search-more");
+  await a.press("id:search-more");
+  await a.waitFor("id:segment-earlier-activity-seed");
+  await a.press("id:segment-earlier-activity-seed");
+  await a.press("id:show-timeline-earlier-activity-seed");
+  await a.waitFor("id:expanded-earlier-activity-seed");
+  await a.press("id:back");
+  await a.waitFor("id:search-query");
+  await a.waitFor("id:expanded-earlier-activity-seed");
+  expect(a.texts()).toContain("search 4");
+  expect(a.texts()).toContain("asks 0");
+  await a.press("id:clear-search");
+  await a.type("id:search-query", "志愿者");
+  await a.submit("id:search-query");
+  await a.waitFor("id:segment-today-activity-seed");
+  expect(a.texts()).toContain("search 5");
+  expect(a.layout("id:expanded-earlier-activity-seed")).toBeNull();
+});
+test("project polling reads only the first page and navigation restores both depth and disclosure", async () => {
+  const a = await visit();
+  await a.press("id:load-progress");
+  await a.waitFor("id:segment-earlier-activity-seed");
+  expect(a.texts()).toContain("head 1");
+  expect(a.texts()).toContain("earlier 1");
+  await a.keyboard.press("alt+r");
+  await a.waitFor("head 2");
+  expect(a.texts()).toContain("earlier 1");
+  await a.press("id:segment-earlier-activity-seed");
+  await a.press("id:detail-seed-exchange");
+  await a.waitFor("id:task-seed-exchange");
+  await a.press("id:back");
+  await a.waitFor("id:expanded-earlier-activity-seed");
+  expect(a.texts()).toContain("head 3");
+  expect(a.texts()).toContain("earlier 2");
+});
+test("older page errors keep the current page available for an explicit retry", async () => {
+  const a = await visit();
+  await a.keyboard.press("alt+f");
+  await a.press("id:load-progress");
+  await a.waitFor("重试");
+  expect(a.layout("id:segment-today-activity-seed")).not.toBeNull();
+  await a.press("重试");
+  await a.waitFor("id:segment-earlier-activity-seed");
+  expect(a.texts()).toContain("head 1");
+  expect(a.texts()).toContain("earlier 2");
+});
+test("the task history survives a trip to its facts and a completed task stays available for Undo", async () => {
+  const a = await visit();
+  await a.press("id:story-seed-exchange");
+  await a.waitFor("id:segment-earlier-activity-seed");
+  await a.press("id:detail-seed-exchange");
+  await a.waitFor("id:task-seed-exchange");
+  await a.press("id:back");
+  await a.waitFor("id:segment-earlier-activity-seed");
+  await a.press("id:task-menu-seed-exchange");
+  await a.chooseMenuItem("已完成");
+  await a.waitFor("id:undo-seed-exchange");
+  await a.press("id:undo-seed-exchange");
+  await a.waitFor("id:story-seed-exchange");
+  expect(a.layout("id:undo-seed-exchange")).toBeNull();
+});
+test("one incomplete list does not evict the project, two confirmed missing reads return to the timeline", async () => {
+  const a = await visit();
+  await a.keyboard.press("alt+v");
+  await a.waitFor("lists 3");
+  expect(a.layout("id:project-seed-library")).not.toBeNull();
+  await a.keyboard.press("alt+x");
+  await a.waitFor("lists 5");
+  await a.waitFor("id:timeline");
+  expect(a.layout("id:nav-seed-library")).toBeNull();
+});

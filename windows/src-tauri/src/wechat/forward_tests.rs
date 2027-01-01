@@ -799,3 +799,22 @@ async fn sends_forwarded_records_to_the_paired_hub_and_keeps_deleted_messages_go
     drop(hub.stdin.take());
     assert!(timeout(limit, hub.wait()).await.unwrap().unwrap().success());
 }
+
+#[cfg(windows)]
+#[test]
+fn native_drop_decodes_local_archives_and_ignores_links() {
+    let files = super::dropped_archives(vec![
+        "https://example.test/history.zip".into(),
+        "file://example.test/share/history.zip".into(),
+        "file:///C:/Example/Chat%20History.zip".into(),
+        "file:///C:/Example/transcript.txt".into(),
+        "file:///C:/Example/%E6%B5%8B%E8%AF%95.ZIP".into(),
+    ]);
+    assert_eq!(
+        files,
+        [
+            std::path::PathBuf::from(r"C:\Example\Chat History.zip"),
+            std::path::PathBuf::from(r"C:\Example\测试.ZIP"),
+        ]
+    );
+}

@@ -62,12 +62,10 @@ pub fn set(_enabled: bool) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn normalize() {}
 
-#[tauri::command]
 pub fn autostart_is_enabled() -> Result<bool, String> {
     is_enabled()
 }
 
-#[tauri::command]
 pub fn autostart_set(enabled: bool) -> Result<(), String> {
     set(enabled)
 }

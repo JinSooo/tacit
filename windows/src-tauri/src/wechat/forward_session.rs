@@ -19,7 +19,7 @@ use std::{
     sync::{mpsc, Arc, Mutex},
     time::Duration,
 };
-use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, Window};
 
 const EVENT: &str = "wechat-import-ready";
 
@@ -365,6 +365,17 @@ pub(crate) fn paths(args: impl IntoIterator<Item = OsString>, cwd: &Path) -> Vec
         .collect()
 }
 
+/// NSH reports desktop file drops as file URLs. Only accept local archives.
+/// Explorer launches and file associations still use raw command-line paths.
+pub(crate) fn dropped_archives(uris: Vec<String>) -> Vec<PathBuf> {
+    uris.into_iter()
+        .filter_map(|value| tauri::Url::parse(&value).ok())
+        .filter(|uri| uri.scheme() == "file" && !uri.has_host())
+        .filter_map(|uri| uri.to_file_path().ok())
+        .filter(|path| path.is_absolute() && is_zip(path))
+        .collect()
+}
+
 pub(crate) fn offer(app: &AppHandle, paths: Vec<PathBuf>) {
     if !paths.is_empty() {
         if let Some(service) = app.try_state::<Arc<Service>>() {
@@ -373,14 +384,12 @@ pub(crate) fn offer(app: &AppHandle, paths: Vec<PathBuf>) {
     }
 }
 
-#[tauri::command]
-pub(crate) async fn wechat_import_next(window: WebviewWindow) -> Result<Option<Display>, String> {
+pub(crate) async fn wechat_import_next(window: Window) -> Result<Option<Display>, String> {
     update(window, None).await
 }
 
-#[tauri::command]
 pub(crate) async fn wechat_import_action(
-    window: WebviewWindow,
+    window: Window,
     ticket: u64,
     action: Action,
 ) -> Result<Option<Display>, String> {
@@ -388,7 +397,7 @@ pub(crate) async fn wechat_import_action(
 }
 
 async fn update(
-    window: WebviewWindow,
+    window: Window,
     action: Option<(u64, Action)>,
 ) -> Result<Option<Display>, String> {
     if window.label() != crate::window::WINDOW_LABEL {

@@ -9,7 +9,7 @@ export function formatBytes(bytes: number, lang: Lang) {
 }
 
 export function detectLang(hint?: string): Lang {
-  const value = (hint || navigator.language || "en").toLowerCase();
+  const value = (hint || Intl.DateTimeFormat().resolvedOptions().locale || "en").toLowerCase();
   return value.startsWith("zh") ? "zh" : "en";
 }
 
@@ -97,7 +97,7 @@ export function stringsFor(lang: Lang): Strings {
 }
 
 export function regionalLocale(lang: Lang) {
-  const region = new Intl.Locale(navigator.language || "en").region;
+  const region = Intl.DateTimeFormat().resolvedOptions().locale.split("-").find(item => /^[A-Z]{2}$|^\d{3}$/.test(item));
   return region ? `${lang}-${region}` : lang;
 }
 
@@ -109,7 +109,7 @@ export function formatTime(iso: string | null | undefined, lang: Lang, precision
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  const key = lang + ":" + navigator.language + ":" + precision;
+  const key = lang + ":" + regionalLocale(lang) + ":" + precision;
   let clock = clocks.get(key);
   if (!clock) {
     clock = new Intl.DateTimeFormat(regionalLocale(lang), {

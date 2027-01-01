@@ -1,43 +1,82 @@
-import { useState } from "react";
+import { computed, signal } from "nsh";
 import { api } from "../api";
 import { audioWords } from "../audioWords";
-import { Loading } from "../ui/States";
-import { useResource } from "../useResource";
-import { settingsWords } from "../words";
-import { Actions, Message, Row, Section, Select } from "./controls";
-import { useSettings } from "./pages";
+import { canEdit, lang, ready, t } from "../session";
+import { Button, Choose, Failure, Field, Group, Hint, Loading, Row, Setting, Space } from "../ui/Controls";
+import { action, read } from "../useResource";
 
-/** How long original audio is kept. Transcripts stay either way. Nothing changes before "Save". */
 export function AudioRetention() {
-  const { lang, ready } = useSettings();
-  const t = audioWords(lang), { l, failed } = settingsWords(lang);
-  const [revision, reload] = useState(0);
-  const { data: saved, error } = useResource("audio-retention", api.audioRetention, 0, ready, revision);
-  const [edit, setEdit] = useState<{ forever: boolean; days: number }>();
-  if (saved === undefined) return <Section>{error
-    ? <Row title={<span className="attention" role="alert">{failed}</span>}><button type="button" className="button" onClick={() => reload(n => n + 1)}>{l("重试", "Retry")}</button></Row>
-    : <Loading lang={lang} />}</Section>;
-  const forever = edit?.forever ?? saved === 0;
-  const days = edit?.days ?? (saved === 0 ? 7 : saved);
-  const value = forever ? 0 : Number.isInteger(days) && days >= 1 && days <= 365 ? days : undefined;
-  return <Actions lang={lang}>{(run, busy) => <Section footer={t.retentionNote}>
-    <Row title={t.originalRetention}>
-      <Select label={t.originalRetention} value={forever ? "never" : "days"} disabled={busy} change={next => setEdit({ forever: next === "never", days })}
-        options={[{ value: "days", label: t.clearAfterDays }, { value: "never", label: t.never }]} />
-    </Row>
-    {!forever && <Row title={t.days}>
-      <input type="number" min={1} max={365} step={1} inputMode="numeric" aria-label={t.days} value={Number.isNaN(days) ? "" : days} disabled={busy}
-        onChange={event => setEdit({ forever, days: event.target.valueAsNumber })} />
-      <span className="settings-value">{l("天", days === 1 ? "day" : "days")}</span>
-    </Row>}
-    {value !== saved && <Row title="">
-      <button type="button" className="button" disabled={busy} onClick={() => setEdit(undefined)}>{t.revert}</button>
-      <button type="button" className="button primary" disabled={busy || value === undefined} onClick={() => void run(async () => {
-        await api.setAudioRetention(value!);
-        setEdit(undefined);
-        reload(n => n + 1);
-      })}>{busy ? t.saving : t.save}</button>
-    </Row>}
-    {value === undefined && <Message attention>{l("可以填 1 到 365 天。", "Enter 1 to 365 days.")}</Message>}
-  </Section>}</Actions>;
+  const w = audioWords(lang()),
+    saved = read(api.audioRetention, { enabled: ready }),
+    job = action();
+  const edit = signal<{ forever: boolean; days: string }>();
+  const forever = computed(() => edit()?.forever ?? saved.value() === 0);
+  const days = () => edit()?.days ?? String(saved.value() || 7);
+  const value = computed(() =>
+    forever() ? 0 : /^\d+$/.test(days()) && Number(days()) >= 1 && Number(days()) <= 365 ? Number(days()) : undefined,
+  );
+  function save() {
+    const next = value();
+    if (next !== undefined && canEdit())
+      void job.run(
+        () => api.setAudioRetention(next),
+        () => {
+          saved.value.set(next);
+          edit.set(undefined);
+          saved.reload();
+        },
+      );
+  }
+  return (
+    <>
+      <Failure error={saved.error()} retry={saved.reload} />
+      {saved.value() !== undefined ? (
+        <Group rows hint={w.retentionNote}>
+          <Setting title={w.originalRetention}>
+            <Choose
+              id="retention-policy"
+              label={w.originalRetention}
+              value={forever() ? "never" : "days"}
+              disabled={!canEdit() || job.busy()}
+              change={(v) => edit.set({ forever: v === "never", days: days() })}
+              items={[
+                { value: "days", title: w.clearAfterDays },
+                { value: "never", title: w.never },
+              ]}
+            />
+          </Setting>
+          <If when={!forever()}>
+            <Setting title={w.days}>
+              <Field
+                id="retention-days"
+                label={w.days}
+                width={94}
+                value={days()}
+                change={(v) => edit.set({ forever: false, days: v })}
+                disabled={!canEdit() || job.busy()}
+              />
+              <Hint>{t("天", Number(days()) === 1 ? "day" : "days")}</Hint>
+            </Setting>
+          </If>
+          {value() === undefined ? <Hint danger>{t("可以填 1 到 365 天。", "Enter 1 to 365 days.")}</Hint> : null}
+          {value() !== saved.value() ? (
+            <Row style={{ paddingVertical: 8 }}>
+              <Space />
+              <Button label={w.revert} disabled={job.busy()} onPress={() => edit.set(undefined)} />
+              <Button
+                id="save-retention"
+                kind="primary"
+                disabled={job.busy() || value() === undefined || !canEdit()}
+                label={job.busy() ? w.saving : w.save}
+                onPress={save}
+              />
+            </Row>
+          ) : null}
+          <Failure error={job.error()} />
+        </Group>
+      ) : !saved.error() && ready() ? (
+        <Loading />
+      ) : null}
+    </>
+  );
 }

@@ -175,6 +175,21 @@ test("Rust test functions can exercise fixtures outside an inline test module", 
   });
 });
 
+test("NSH component tests count shared fixtures while untested app and helper files do not", async () => {
+  await withRepo({
+    [macTests]: '@Test func extra() { load("schema/fixtures/extra.json") }',
+    "windows/tests/Reader.test.tsx": `import { test } from "nsh/test";
+      test("reader", async () => load("schema/fixtures/extra.json"));
+      test.skip("disabled", async () => load("schema/fixtures/ignored.json"));`,
+    "windows/tests/Reader.tsx": 'load("schema/fixtures/ignored.json");',
+    "windows/App.tsx": 'load("schema/fixtures/ignored.json");',
+  }, async root => {
+    const facts = await inspectParity(root);
+    expect([...facts.usage.Windows].sort()).toEqual(["extra.json", "seed.json"]);
+    expect(facts.observed).toEqual([]);
+  });
+});
+
 test("the repository accounts for every detected Windows parity gap and operation", async () => {
   const facts = await inspectParity(join(import.meta.dir, ".."));
   expect(reconcile(facts.observed, registry)).toEqual({ missing: [], stale: [], invalid: [] });

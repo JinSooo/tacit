@@ -5,7 +5,6 @@ use super::store::{AudioStore, RecoveryListingCache, StoreError};
 use crate::transcribe::{
     launcher, whisper,
     worker::{parse_sync, HttpHub, Hub, Sync},
-    VoiceSample,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -363,7 +362,6 @@ pub(crate) fn resolve(store: &AudioStore, selection: &Selection) -> Result<Resol
     })
 }
 
-#[tauri::command]
 pub(crate) async fn audio_recovery_day(
     state: tauri::State<'_, Arc<crate::AppState>>,
     from: String,
@@ -449,12 +447,11 @@ async fn recovery_policy(state: &crate::AppState, device: &str) -> Result<Sync, 
     parse_sync(&response.body).map_err(|_| UNAVAILABLE.into())
 }
 
-#[tauri::command]
 pub(crate) async fn audio_recovery_play(
     state: tauri::State<'_, Arc<crate::AppState>>,
     scope: String,
     selection: Selection,
-) -> Result<VoiceSample, String> {
+) -> Result<Vec<u8>, String> {
     if selection.clips.len() != 1 {
         return Err(EXPIRED.into());
     }
@@ -478,18 +475,12 @@ pub(crate) async fn audio_recovery_play(
             .try_acquire_cleanup(Some(&directory))
             .ok_or(BUSY)?;
         let audio = resolve_playback(&store, &selection, &policy)?;
-        use base64::Engine;
-        Ok(VoiceSample {
-            mime: "audio/wav".into(),
-            data: base64::engine::general_purpose::STANDARD
-                .encode(crate::transcribe::logic::wav(&audio)),
-        })
+        Ok(crate::transcribe::logic::wav(&audio))
     })
     .await
     .map_err(|_| UNAVAILABLE)?
 }
 
-#[tauri::command]
 pub(crate) async fn audio_recovery_retry(
     state: tauri::State<'_, Arc<crate::AppState>>,
     scope: String,

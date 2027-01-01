@@ -1,3 +1,4 @@
+import { RequestError } from "../api";
 import type { readLocalTimeline } from "../localTimeline";
 import type { HistoryRecord, StatusSnapshot } from "../backendTypes";
 import type { Lang } from "../i18n";
@@ -34,6 +35,11 @@ export function mergePanelReads(kept: Snapshot, day: string, now: number, result
   const { current, hour, recent, reads, pending } = result;
   const error = (result: PromiseSettledResult<unknown>) => result.status === "rejected"
     ? deviceActionMessage(result.reason, panelWords(lang).requestFailed, lang) : undefined;
+  // A temporary failure may keep the last display. A revoked read must
+  // discard every part of the cached display, including the pending count.
+  const denied=[current,hour,recent].find(value=>value.status==="rejected" && value.reason instanceof RequestError &&
+    (value.reason.status===401 || value.reason.status===403 || value.reason.reason==="permission_denied"));
+  if(denied)return {...started(),day,now,currentError:error(denied),recentError:error(denied)};
   return {
     day, now, timeline: current.status === "fulfilled" ? current.value : kept.day === day ? kept.timeline : undefined,
     currentError: error(current), hour: hour.status === "fulfilled" ? hour.value : undefined,

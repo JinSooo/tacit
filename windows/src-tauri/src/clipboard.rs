@@ -1,7 +1,6 @@
 //! Keys and invitations are copied so that Windows keeps them out of the clipboard history and off other devices.
 
-#[tauri::command]
-pub(crate) fn copy_secret(window: tauri::WebviewWindow, text: String) -> Result<(), String> {
+pub(crate) fn copy_secret(window: tauri::Window, text: String) -> Result<(), String> {
     #[cfg(windows)]
     return window
         .hwnd()

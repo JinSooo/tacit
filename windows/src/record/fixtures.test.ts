@@ -9,11 +9,11 @@ import repeats from "../../../schema/fixtures/conversation-reading-repeats.json"
 import shares from "../../../schema/fixtures/conversation-share.json";
 import speakers from "../../../schema/fixtures/conversation-speaker-correction.json";
 import summaries from "../../../schema/fixtures/conversation-summary-preview.json";
-import { chapterStarts, readingOmissions, readingText, sameSource, summaryPreview } from "../../../packages/record/conversation-reading";
+import { chapterStarts, readingOmissions, readingText, summaryPreview } from "../../../packages/record/conversation-reading";
 import { replaceLine, replaceSpeaker, speakerChoices } from "../../../packages/record/conversation-line";
 import { normalizeParticipantName, numberedParticipant } from "../../../packages/record/conversation-participant";
-import { shareText } from "./ConversationShare";
-import { originalDisplay, originalRows, paragraphs, sourceRow, speakerTitles } from "./transcript";
+import { sharePreview, shareText } from "./shareText";
+import { originalDisplay, originalRows, indexConversation, rawCopy, sourceKey, speakerTitles } from "./transcript";
 
 test("chapter offsets stay relative to the first utterance, including across midnight", () => {
   for (const { starts, indices } of chapters) expect(chapterStarts(starts)).toEqual(indices);
@@ -27,7 +27,7 @@ test("summary preview cuts at a full sentence before falling back to whole chara
 test("sentence submissions preserve surrounding lines and use exact version and text coordinates", () => {
   for (const row of lineEdits) {
     const result = replaceLine({ id: row.revision_id, body: row.body }, row, row.new_text);
-    expect(result.status).toBe(row.status);
+    expect<number>(result.status).toBe(row.status);
     if (result.status === 200) expect(result.body).toBe(row.result!);
   }
 });
@@ -35,7 +35,7 @@ test("sentence submissions preserve surrounding lines and use exact version and 
 test("changing or restoring the speaker preserves wording and clocks and only offers speakers from this recording", () => {
   for (const row of speakers.edits) {
     const result = replaceSpeaker({ id: row.revision_id, body: row.body }, row, row.new_speaker);
-    expect(result.status).toBe(row.status);
+    expect<number>(result.status).toBe(row.status);
     if (result.status === 200) expect(result.body).toBe(row.result!);
   }
   for (const row of speakers.candidates) {
@@ -61,13 +61,32 @@ test("participant names are validated and only replace the matching numbered mar
 test("summary sources resolve against the exact raw row, even for same-clock or filtered lines", () => {
   for (const detail of readable) {
     const rows = originalRows(detail.records);
+    const { bySource, byTurn, hasText } = indexConversation(detail, rows);
     for (const [index, sources] of detail.point_sources.entries()) {
-      expect(sources.map(source => rows.findIndex(row => sameSource(row.source, source)))).toEqual(detail.raw_rows[index]!);
-      expect(sources.every(source => sourceRow(rows, source))).toBe(true);
-      expect(sources.some(source => sourceRow(rows, { ...source, revision_id: "stale" }))).toBe(false);
+      expect(sources.map(source => bySource.get(sourceKey(source)))).toEqual(detail.raw_rows[index]!);
+      expect(sources.every(source => hasText(sourceKey(source)))).toBe(true);
+      expect(sources.some(source => hasText(sourceKey({ ...source, revision_id: "stale" })))).toBe(false);
     }
-    for (const turn of detail.turns) expect(turn.sources.every(source => sourceRow(rows, source))).toBe(true);
+    for (const [i, turn] of detail.turns.entries())
+      expect(turn.sources.every(source => byTurn.get(sourceKey(source)) === i)).toBe(true);
   }
+});
+
+test("midnight clocks skip unclocked lines without losing CRLF, selection coordinates or aliases", () => {
+  const body = "[23:59:55] 我：第一行\r\n\r\n续行🌿\n对方 1：接着看\n[00:00:03] 我：下一页";
+  const plain = { id: "paper", t_start: "2026-12-20T23:59:50+08:00", t_end: null, body };
+  const records = [{ ...plain, participant_aliases: [{ participant: "1", name: "松果", alias_revision: "a" }] }];
+  const rows = originalRows(records);
+  const { bySource, hasText } = indexConversation({ records, turns: [] }, rows);
+  expect(rows.map(row => row.clock)).toEqual([
+    Date.parse("2026-12-20T23:59:55+08:00"), undefined, undefined, undefined, Date.parse("2026-12-21T00:00:03+08:00"),
+  ]);
+  expect(bySource.get(rows[1]!.key)).toBe(1);
+  expect(hasText(rows[1]!.key)).toBe(false);
+  expect(hasText(rows[2]!.key)).toBe(true);
+  expect(rows.map(row => body.slice(row.start, row.end)).join("\n")).toBe(body);
+  expect(rawCopy({ records: [plain] })).toBe(body);
+  expect(rawCopy({ records })).toBe(body.replace("对方 1", "松果"));
 });
 
 for (const [label, fixtures] of [["pauses", pauses], ["repeats", repeats]] as const) {
@@ -94,6 +113,9 @@ test("known spelling annotations mark their UTF-16 span without changing the ori
 test("share previews expose exactly the summary or the first nonblank paragraph", () => {
   for (const { summary, turns, preview } of shares) {
     const detail = { state: "ready" as const, summary, turns: turns.map(turn => ({ ...turn, at: "" })) };
+    expect(sharePreview(detail)?.brief ?? null).toBe(preview);
+    expect(sharePreview({ ...detail, state: "excluded" })).toBeUndefined();
+    expect(sharePreview({ ...detail, state: "private" })).toBeUndefined();
     expect(shareText(detail, "zh")?.brief ?? null).toBe(preview);
     expect(shareText({ ...detail, state: "private" }, "zh")).toBeUndefined();
   }
@@ -104,7 +126,7 @@ test("a paragraph is heard up to the next one, and only where both places are ce
   const record = (id: string, start: string, end: string, body: string) => ({ id, t_start: `2026-12-10T${start}Z`, t_end: `2026-12-10T${end}Z`, body });
   const turn = (time: string, text: string, ...sources: [string, number, number, number][]) => ({ at: `2026-12-10T${time}Z`, speaker: "我", text,
     sources: sources.map(([record_id, line_index, start, end]) => ({ record_id, revision_id: record_id, line_index, start, end })) });
-  const read = (turns: ReturnType<typeof turn>[], records: ReturnType<typeof record>[]) => paragraphs({ turns, records }, originalRows(records));
+  const read = (turns: ReturnType<typeof turn>[], records: ReturnType<typeof record>[]) => indexConversation({ turns, records }, originalRows(records)).paragraphs;
 
   const first = record("a", "09:00:00.400", "09:00:30", "[09:00:00] 我：先看纸样。\n[09:00:05] 我：再定颜色。\n[09:00:12] 对方：好。");
   const second = record("b", "09:01:00", "09:01:20", "[09:01:00] 我：颜色定了。");

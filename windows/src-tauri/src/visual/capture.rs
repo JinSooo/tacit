@@ -35,7 +35,7 @@ pub(super) fn preview(dir: &Path, id: &str) -> Option<String> {
         .then(|| format!("data:image/png;base64,{}", STANDARD.encode(png)))
 }
 
-// Read the same authenticated TSE1 store as the local hub. Never export its key to WebView.
+// Read the same authenticated TSE1 store as the local hub. Never export its key to the UI.
 fn credential(dir: &Path, slot: &str) -> Option<String> {
     let master = dpapi_unprotect(&fs::read(dir.join("master-key.dpapi")).ok()?, &[]).ok()?;
     let file = dir.join("secrets.enc");

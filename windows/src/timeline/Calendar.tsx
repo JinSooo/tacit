@@ -1,179 +1,302 @@
-import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { CaretDownIcon, CaretLeftIcon, CaretRightIcon } from "@phosphor-icons/react";
+import { cleanup, computed, signal, View, Text, windowSize, type PressEvent, type KeyEvent, type ViewRef } from "nsh";
+import { Dialog } from "nsh/base";
+import { scaled } from "../ui/readingSize";
 import { api } from "../api";
-import { localDay, shiftDay, shiftMonth, toDayKey } from "../dates";
-import type { Lang } from "../i18n";
+import { palette as c } from "../appearance";
+import { dayTitle, formatDayHeader, localDay, shiftDay, shiftMonth, toDayKey } from "../dates";
 import { readLocalActiveDays } from "../localTimeline";
-import { useCalendarDays, useReaderVersion, type CalendarRead } from "../ReaderState";
-import { cutResourceEpoch, subscribeCutResources } from "../segment-delete/withdrawal";
-import { FrontPage } from "../ui/Toolbar";
-import { useResource } from "../useResource";
+import {
+  changeDay,
+  day,
+  dismiss,
+  lang,
+  local,
+  offline,
+  present,
+  ready,
+  remote,
+  revision,
+  t,
+  todayKey,
+} from "../session";
+import { Button, Failure, Hint, Label, Row, Tool } from "../ui/Controls";
+import { DateHeading } from "../ui/DateHeading";
+import { read } from "../useResource";
 import { words } from "../words";
 
-export const CalendarWeekStart = createContext(0);
-
-export interface DayChoice { day: string; today: string; pick: (day: string) => void; lang: Lang; ready: boolean; offline?: boolean; remote?: boolean; min?: string; max?: string; label?: string }
-
-/** The date is the way into the calendar, both the large one above the page and the small one in the toolbar. */
-export function DateButton({ className, children, weekday, caret = 12, disabled, labelledBy, ...choice }: DayChoice & {
-  className: string; children: ReactNode; weekday?: ReactNode; caret?: number; disabled?: boolean; labelledBy?: string;
-}) {
-  const cached = useCalendarDays();
-  const [localCache] = useState(() => new Map<string, CalendarRead>());
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const front = useContext(FrontPage);
-  useEffect(() => { if (!front) setOpen(false); }, [front]);
-  const { day, lang } = choice;
-  const fullDate = new Intl.DateTimeFormat(lang === "zh" ? "zh-CN" : "en", { dateStyle: "full" }).format(localDay(day));
-  const title = choice.label ?? words(lang).calendar;
-  const arrow = <CaretDownIcon size={caret} className="date-caret" aria-hidden />;
-  function close(focus: boolean) {
-    setOpen(false);
-    if (focus) trigger.current?.focus({ preventScroll: true });
-  }
-  return <>
-    <button ref={trigger} type="button" className={className} data-selected-day={day} disabled={disabled} title={title} aria-label={title + ", " + fullDate} aria-expanded={open}
-      aria-labelledby={labelledBy} aria-haspopup="dialog" onClick={() => setOpen(!open)}>
-      {children}{weekday ? <span className="weekday-control">{weekday}{arrow}</span> : arrow}
-    </button>
-    {open && <CalendarPopover {...choice} cached={cached ?? localCache} trigger={trigger} close={close} />}
-  </>;
+export function selectDate(key: string) {
+  if (key <= toDayKey()) changeDay(key);
 }
 
-function CalendarPopover({ trigger, close, pick, cached, ...choice }: DayChoice & { cached: Map<string, CalendarRead>; trigger: React.RefObject<HTMLButtonElement | null>; close: (focus: boolean) => void }) {
-  const panel = useRef<HTMLDivElement>(null);
-  const dismiss = useRef(close);
-  dismiss.current = close;
-  const [place, setPlace] = useState<{ left: number; top: number }>();
-  useLayoutEffect(() => {
-    const button = trigger.current?.getBoundingClientRect(), element = panel.current;
-    if (!button || !element) return;
-    const edge = 8, below = button.bottom + 6;
-    setPlace({
-      left: Math.max(edge, Math.min(button.left, window.innerWidth - element.offsetWidth - edge)),
-      top: Math.max(edge, Math.min(below, window.innerHeight - element.offsetHeight - edge)),
-    });
-    const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
-      setPlace(current => current && { ...current, top: Math.max(edge, Math.min(below, window.innerHeight - element.offsetHeight - edge)) });
-    });
-    resize?.observe(element);
-    return () => resize?.disconnect();
-  }, [trigger]);
-  useEffect(() => {
-    const outside = (event: Event) => {
-      const target = event.target;
-      if (target instanceof Node && (panel.current?.contains(target) || event.type === "pointerdown" && trigger.current?.contains(target))) return;
-      dismiss.current(false);
-    };
-    const gone = () => dismiss.current(false);
-    document.addEventListener("pointerdown", outside, true);
-    document.addEventListener("scroll", outside, true);
-    window.addEventListener("resize", gone);
-    return () => {
-      document.removeEventListener("pointerdown", outside, true);
-      document.removeEventListener("scroll", outside, true);
-      window.removeEventListener("resize", gone);
-    };
-  }, [trigger]);
-  // Placed before the first paint. It is never hidden meanwhile: a hidden element cannot take the focus.
-  return createPortal(<div ref={panel} className="day-calendar" role="dialog" aria-label={choice.label ?? words(choice.lang).calendar} style={place}
-    onKeyDown={event => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      event.stopPropagation();
-      close(true);
-    }}>
-    <Calendar {...choice} cached={cached} pick={key => { pick(key); close(true); }} />
-  </div>, trigger.current?.closest("dialog") ?? document.body);
+type Choice = { current?: string; min?: string; max?: string; pick?: (date: string) => void };
+const cell = 38,
+  padding = 14,
+  width = cell * 7 + padding * 2 + 2;
+function openCalendar(event: PressEvent, choice: Choice = {}, height = 28) {
+  const left = event.pagePosition.x - event.position.x,
+    top = event.pagePosition.y - event.position.y;
+  // Keep the existing modal stack so an open picker owns Escape and tab
+  // navigation, including when opened from an editor inside another dialog.
+  present(() => <DayPicker {...choice} left={left} top={top} height={height} />);
 }
-
-function Calendar({ day, today, lang, ready, offline, remote, pick, min, max = today, cached }: DayChoice & { cached: Map<string, CalendarRead> }) {
-  const limit = (key: string) => key > max ? max : min && key < min ? min : key;
-  const [month, setMonth] = useState(() => limit(day).slice(0, 7));
-  const grid = useRef<HTMLDivElement>(null);
-  // The day the arrow keys are on. It stays inside the month on screen.
-  const [cursor, setCursor] = useState(() => limit(day));
-  const moved = useRef(true);
-  const t = words(lang), weekStart = useContext(CalendarWeekStart);
-  const first = localDay(month + "-01");
-  const locale = lang === "zh" ? "zh-CN" : "en";
-  const monthText = lang === "zh" ? `${first.getFullYear()} 年 ${first.getMonth() + 1} 月`
-    : new Intl.DateTimeFormat(locale, { month: "long", year: "numeric" }).format(first);
-  const weekdays = lang === "zh" ? ["日", "一", "二", "三", "四", "五", "六"] : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-  const fullDate = new Intl.DateTimeFormat("en", { month: "long", day: "numeric", year: "numeric" });
-  const version = useReaderVersion(), epoch = useSyncExternalStore(subscribeCutResources, cutResourceEpoch);
-  const key = `${version}:${epoch}:${month}`;
-  const currentMonth = month === today.slice(0, 7);
-  const load = useCallback(async (signal: AbortSignal) => {
-    const found = cached.get(key);
-    if (found?.authoritative && (offline || !currentMonth && Date.now() - found.at < 300_000)) return found;
-    const dates = await readLocalActiveDays(month, {
-      readDay: api.day, readTimeZone: api.hubTimeZone, activeDays: api.activeDays, latestRecordDay: api.latestRecordDay,
-      signal, remote, offline,
-    });
-    return { dates, at: Date.now(), authoritative: !offline };
-  }, [month, remote, offline, cached, key, currentMonth]);
-  const { data } = useResource(key, load, 20_000, ready);
-  useEffect(() => {
-    const found = cached.get(key);
-    if (!data && !found) return;
-    cached.delete(key);
-    cached.set(key, data ?? found!);
-    if (cached.size > 24) cached.delete(cached.keys().next().value!);
-  }, [data, cached, key]);
-  const activity = new Set(ready ? (data ?? cached.get(key))?.dates : undefined);
-  const lastDay = Number(shiftDay(shiftMonth(month, 1) + "-01", -1).slice(-2));
-
-  useEffect(() => {
-    if (!moved.current) return;
-    moved.current = false;
-    grid.current?.querySelector<HTMLElement>(`[data-day="${cursor}"]`)?.focus({ preventScroll: true });
-  }, [cursor, month]);
-
-  function show(next: string) {
-    setMonth(next);
-    if (!cursor.startsWith(next)) setCursor(limit(next === today.slice(0, 7) ? today : next + "-01"));
-  }
-  function move(event: KeyboardEvent) {
-    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key];
-    const next = step ? shiftDay(cursor, step) : event.key === "Home" ? month + "-01"
-      : event.key === "End" ? month + "-" + String(lastDay).padStart(2, "0") : undefined;
+function DayPicker(p: Choice & { left: number; top: number; height: number }) {
+  const today = toDayKey(),
+    selected = p.current || day(),
+    labels = words(lang());
+  const start = local()?.firstWeekday ?? 0;
+  const latest = p.max ?? today,
+    earliest = p.min ?? "0001-01-01";
+  const clamp = (date: string) => (date > latest ? latest : date < earliest ? earliest : date);
+  const cursor = signal(clamp(selected));
+  const month = computed(() => cursor().slice(0, 7));
+  const heading = computed(() =>
+    new Intl.DateTimeFormat(lang() === "zh" ? "zh-CN" : "en-US", { year: "numeric", month: "long" }).format(
+      localDay(month() + "-01"),
+    ),
+  );
+  const datesInMonth = computed(() => {
+    const from = localDay(month() + "-01");
+    const first = (from.getDay() - start + 7) % 7;
+    from.setMonth(from.getMonth() + 1, 0);
+    return Array.from({ length: first + from.getDate() }, (_, i) =>
+      i < first ? "" : month() + "-" + String(i - first + 1).padStart(2, "0"),
+    );
+  });
+  const view = new Map<string, ViewRef>();
+  const focus = () => view.get(cursor())?.focus();
+  function move(e: KeyEvent) {
+    const step = ({ ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 } as Record<string, number>)[e.key];
+    const next = step
+      ? shiftDay(cursor(), step)
+      : e.key === "Home"
+        ? month() + "-01"
+        : e.key === "End"
+          ? datesInMonth().at(-1)
+          : undefined;
     if (!next) return;
-    event.preventDefault();
-    const target = limit(next);
-    moved.current = true;
-    setCursor(target);
-    setMonth(target.slice(0, 7));
+    cursor.set(clamp(next));
+    requestAnimationFrame(focus);
   }
+  function show(delta: number) {
+    const next = shiftMonth(month(), delta);
+    cursor.set(clamp(next === today.slice(0, 7) ? today : next + "-01"));
+  }
+  const dates = read(
+    (signal) =>
+      readLocalActiveDays(month(), {
+        signal,
+        activeDays: api.activeDays,
+        readDay: api.day,
+        readTimeZone: api.hubTimeZone,
+        latestRecordDay: api.latestRecordDay,
+        remote: remote(),
+        offline: offline(),
+      }),
+    { key: month, enabled: () => ready() && !p.pick, revision },
+  );
+  const pick = (key: string) => {
+    (p.pick ?? selectDate)(key);
+    dismiss();
+  };
+  const place = computed(() => {
+    const screen = windowSize(),
+      height = 90 + Math.ceil(datesInMonth().length / 7) * 36 + (dates.error() ? 52 : 0);
+    const below = p.top + p.height + 6;
+    const y = below + height <= screen.height - 10 ? below : p.top - height - 6;
+    return {
+      left: Math.max(10, Math.min(p.left, screen.width - width - 10)),
+      top: Math.max(10, Math.min(y, screen.height - height - 10)),
+    };
+  });
+  return (
+    <Dialog
+      open
+      testID="calendar"
+      accessibilityLabel={t("选择日期", "Choose date")}
+      animation="none"
+      backdropStyle={{ backgroundColor: "transparent" }}
+      closeOnBackdropPress
+      closeOnEscape
+      onCancel={dismiss}
+      onOpen={focus}
+      style={{
+        position: "absolute",
+        ...place(),
+        width,
+        padding,
+        backgroundColor: c().paper,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: c().line,
+        boxShadow: "0 8px 28px #00000020, 0 1px 3px #00000012",
+        gap: 5,
+      }}
+    >
+      <Row gap={1}>
+        <Label bold size={15} flex={1}>
+          {heading()}
+        </Label>
+        <Button
+          id="calendar-today"
+          kind="link"
+          label={t("今天", "Today")}
+          disabled={today > latest || today < earliest}
+          onPress={() => pick(today)}
+        />
+        <Tool
+          compact
+          size={13}
+          label={labels.previousMonth}
+          id="month-previous"
+          icon="caret-left"
+          disabled={month() <= earliest.slice(0, 7)}
+          onPress={() => show(-1)}
+        />
+        <Tool
+          compact
+          size={13}
+          label={labels.nextMonth}
+          id="month-next"
+          icon="caret-right"
+          disabled={month() >= latest.slice(0, 7)}
+          onPress={() => show(1)}
+        />
+      </Row>
+      <Row gap={0}>
+        {Array.from({ length: 7 }, (_, i) => (
+          <View style={{ width: cell, alignItems: "center" }}>
+            <Hint>
+              {
+                (lang() === "zh" ? "日一二三四五六".split("") : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"])[
+                  (i + start) % 7
+                ]
+              }
+            </Hint>
+          </View>
+        ))}
+      </Row>
+      <View style={{ flexDirection: "row", flexWrap: "wrap" }} onKeyDown={move}>
+        <Each of={datesInMonth()} key={(item, i) => item || "gap-" + i}>
+          {(entry) => {
+            const key = entry();
+            if (!key) return <View style={{ width: cell, height: 36 }} />;
+            const enabled = key >= earliest && key <= latest,
+              chosen = key === selected;
+            const active = () => dates.value()?.includes(key);
+            cleanup(() => {
+              view.delete(key);
+            });
+            return (
+              <View style={{ height: 36, width: cell, alignItems: "center", gap: 3, justifyContent: "center" }}>
+                <View
+                  role="button"
+                  testID={"date-" + key}
+                  ref={(ref) => view.set(key, ref)}
+                  focusable={enabled && cursor() === key}
+                  accessibilityLabel={[
+                    key,
+                    key === today ? t("今天", "Today") : null,
+                    active() ? t("有记录", "Has activity") : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                  accessibilityState={{ selected: chosen, disabled: !enabled }}
+                  onPress={() => {
+                    if (enabled) pick(key);
+                  }}
+                  style={{
+                    height: 26,
+                    width: 26,
+                    borderRadius: 13,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: chosen ? c().accent : "transparent",
+                    opacity: enabled ? 1 : 0.34,
+                    borderWidth: key === today && !chosen ? 1 : 0,
+                    borderColor: c().accent,
+                  }}
+                  hoverStyle={enabled && !chosen ? { backgroundColor: c().wash } : undefined}
+                  focusVisibleStyle={{ outlineWidth: 1, outlineOffset: 1, outlineColor: c().accent }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontVariant: ["tabular-nums"],
+                      color: chosen ? c().onAccent : key === today ? c().accent : c().ink,
+                    }}
+                  >
+                    {Number(key.slice(-2))}
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    height: 4,
+                    width: 4,
+                    borderRadius: 2,
+                    backgroundColor: active() ? c().accent : "transparent",
+                  }}
+                />
+              </View>
+            );
+          }}
+        </Each>
+      </View>
+      <Failure error={dates.error()} retry={dates.reload} />
+    </Dialog>
+  );
+}
 
-  return <>
-    <header className="calendar-head">
-      <h2 aria-live="polite">{monthText}</h2>
-      <button type="button" className="icon-button" aria-label={t.previousMonth} title={t.previousMonth} disabled={!!min && month <= min.slice(0, 7)} onClick={() => show(shiftMonth(month, -1))}><CaretLeftIcon size={12} aria-hidden /></button>
-      <button type="button" className="icon-button" aria-label={t.nextMonth} title={t.nextMonth} disabled={month >= max.slice(0, 7)}
-        onClick={() => show(shiftMonth(month, 1))}><CaretRightIcon size={12} aria-hidden /></button>
-    </header>
-    <div className="calendar-grid" ref={grid} onKeyDown={move}>
-      {Array.from({ length: 7 }, (_, i) => <span key={i} className="calendar-weekday" aria-hidden>{weekdays[(i + weekStart) % 7]}</span>)}
-      {Array.from({ length: (first.getDay() - weekStart + 7) % 7 }, (_, i) => <span key={"gap-" + i} aria-hidden />)}
-      {Array.from({ length: lastDay }, (_, i) => {
-        const key = toDayKey(new Date(first.getFullYear(), first.getMonth(), i + 1));
-        const hasActivity = activity.has(key);
-        const date = lang === "zh" ? `${first.getFullYear()} 年 ${first.getMonth() + 1} 月 ${i + 1} 日` : fullDate.format(localDay(key));
-        const label = [date, key === today ? t.today : undefined, hasActivity ? (lang === "zh" ? "有记录" : "has activity") : undefined]
-          .filter(Boolean).join(lang === "zh" ? "，" : ", ");
-        return <button key={key} type="button" data-day={key} tabIndex={key === cursor ? 0 : -1}
-          aria-label={label}
-          aria-pressed={key === day} aria-current={key === today ? "date" : undefined} disabled={key !== limit(key)}
-          onClick={() => pick(key)}>
-          <span>{i + 1}</span><i data-active={hasActivity} aria-hidden />
-        </button>;
-      })}
-    </div>
-    {today === limit(today) && (day !== today || month !== today.slice(0, 7)) && <button type="button" className="link calendar-today" onClick={() => pick(today)}>
-      {lang === "zh" ? "回到今天" : "Today"}
-    </button>}
-  </>;
+export function DateButton(p: {
+  label: string;
+  value: string;
+  min?: string;
+  max?: string;
+  disabled?: boolean;
+  id?: string;
+  change: (v: string) => void;
+}) {
+  return (
+    <Button
+      id={p.id}
+      label={p.value || p.label}
+      tip={p.label}
+      icon="calendar-blank"
+      disabled={p.disabled}
+      onPress={(e) => openCalendar(e, { current: p.value, min: p.min, max: p.max, pick: p.change })}
+    />
+  );
+}
+
+export function DayHeading() {
+  return <DateHeading main date={day()} open={(e) => openCalendar(e, {}, scaled(40) + 8)} />;
+}
+
+export function DayTools() {
+  return (
+    <Row gap={0}>
+      <Tool
+        label={words(lang()).previousDay}
+        id="previous-day"
+        icon="caret-left"
+        onPress={() => selectDate(shiftDay(day(), -1))}
+      />
+      <Button
+        id="day"
+        label={dayTitle(localDay(day()), lang(), todayKey())}
+        tip={formatDayHeader(localDay(day()), lang())}
+        kind="quiet"
+        onPress={(e) => openCalendar(e)}
+      />
+      <Tool
+        label={words(lang()).nextDay}
+        id="next-day"
+        icon="caret-right"
+        disabled={day() >= todayKey()}
+        onPress={() => selectDate(shiftDay(day(), 1))}
+      />
+      {day() !== todayKey() ? (
+        <Button label={t("今天", "Today")} kind="link" onPress={() => selectDate(toDayKey())} />
+      ) : null}
+    </Row>
+  );
 }

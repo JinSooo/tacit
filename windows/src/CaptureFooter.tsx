@@ -1,99 +1,256 @@
-import { useCallback, useRef, type ReactNode, type Ref } from "react";
-import { GearSixIcon, PauseCircleIcon, PlayIcon } from "@phosphor-icons/react";
-import { MenuButton, MenuHeading, MenuItem, MenuSeparator } from "./ui/Menu";
-import type { StatusSnapshot } from "./backendTypes";
-import { captureConnectionInterrupted, captureStatus } from "./captureStatus";
-import type { Lang } from "./i18n";
+import { cleanup, computed, effect, reduceMotion, signal, View } from "nsh";
+import { api } from "./api";
+import { palette as c } from "./appearance";
+import { invoke } from "./bridge";
+import { captureStatus, captureConnectionInterrupted } from "./captureStatus";
+import { capturePresentation } from "./panel/model";
+import type { WindowTarget } from "./panel/target";
+import {
+  applyStatus,
+  canForget,
+  closeSettings,
+  failed,
+  generation,
+  lang,
+  settings,
+  settingsRoute,
+  status,
+  t,
+  target,
+} from "./session";
 import type { RecordingPauseAction } from "./settingsTypes";
-import { ReadsToday } from "./ReadsToday";
+import { Button, Hint, Icon, Label, More, Row, Tool, popup, type Items } from "./ui/Controls";
+import { action } from "./useResource";
 import { settingsWords, words } from "./words";
 
-export interface CaptureActions {
-  snapshot?: StatusSnapshot;
-  connectionInterrupted?: boolean;
-  pause: (action: RecordingPauseAction) => void;
-  /** Only where this computer may delete records. */
-  deleteRecent?: () => void;
+export function changePause() {
+  const task = action();
+  const run = (act: RecordingPauseAction) => void task.run(() => api.setRecordingPause(act), applyStatus);
+  return { run, busy: task.busy, error: task.error };
 }
-
-/** The same fixed footprint for idle, recording and pause. Never infer a sound level from a status. */
-export function CaptureMark({ recording, paused, attention, children }: {
-  recording: boolean; paused?: boolean; attention?: boolean; children?: ReactNode;
+export function captureNotice(interrupted: boolean) {
+  const snapshot = status(),
+    common = words(lang());
+  if (snapshot?.initialHistoryChoice) return;
+  if (snapshot?.pauseSaveWarning) return { text: common.pauseSaveFailed, attention: true };
+  const state = snapshot && captureStatus(snapshot, lang());
+  if (state && (!state.recording || state.attention || snapshot?.delivery.issue))
+    return { text: state.title, attention: state.attention };
+  if (captureConnectionInterrupted(snapshot, failed() || interrupted))
+    return { text: common.connectionInterrupted, attention: true };
+}
+export function microphoneBlocked() {
+  const snapshot = status();
+  return !!(
+    snapshot?.settings.audio &&
+    !snapshot.paused &&
+    (snapshot.audio.micIssue === "blocked" || snapshot.audio.micReport?.reason === "blocked")
+  );
+}
+export function captureMenu(
+  pause: (action: RecordingPauseAction) => void,
+  open: (target: WindowTarget) => void,
+): Items {
+  const snapshot = status(),
+    common = words(lang()),
+    s = settingsWords(lang());
+  const openedGeneration = generation();
+  const paused = snapshot?.paused,
+    running = capturePresentation(snapshot, lang())?.kind;
+  return [
+    snapshot?.pauseSaveWarning ? { label: common.retryPauseSave, onSelect: () => pause("retry_save") } : null,
+    paused && { label: common.resume, onSelect: () => pause("resume") },
+    ...(!paused && (running === "recording" || running === "listening")
+      ? [
+          { label: s.pauseHour, onSelect: () => pause("hour") },
+          { label: s.pauseTomorrow, onSelect: () => pause("tomorrow") },
+        ]
+      : []),
+    microphoneBlocked() && {
+      label: t("授权麦克风…", "Grant microphone access…"),
+      onSelect: () => void api.openMicrophoneSettings().catch(() => {}),
+    },
+    canForget() &&
+      (paused || !!snapshot?.pauseSaveWarning || running === "recording" || running === "listening") && {
+        type: "separator",
+      },
+    canForget() && {
+      label: common.deleteRecent,
+      destructive: true,
+      onSelect: () => open({ page: "recentDeletion", generation: openedGeneration }),
+    },
+  ];
+}
+function Listening() {
+  const levels = signal([0, 0, 0, 0, 0]);
+  let alive = true,
+    pending = false;
+  cleanup(() => {
+    alive = false;
+  });
+  effect(() => {
+    if (reduceMotion()) return;
+    const timer = setInterval(async () => {
+      if (pending) return;
+      pending = true;
+      const level = await invoke<number>("panel_audio_level").catch(() => 0);
+      if (alive) levels.update((list) => [...list.slice(1), Math.min(1, Math.max(0, level))]);
+      pending = false;
+    }, 100);
+    return () => clearInterval(timer);
+  });
+  return (
+    <Row gap={2}>
+      {[5, 11, 15, 10, 5].map((height, i) => (
+        <View style={{ width: 2, height: height + 6 * levels()[i], backgroundColor: c().attention, borderRadius: 1 }} />
+      ))}
+    </Row>
+  );
+}
+export function CaptureFooter(p: {
+  panel?: boolean;
+  reads?: number;
+  report?: () => void;
+  open?: (value: WindowTarget) => void;
 }) {
-  return <i aria-hidden className={recording ? "recording-dot active" : "recording-dot"}
-    data-paused={paused || undefined} data-attention={attention || undefined}>{children}</i>;
-}
-
-/** What the toolbar says while the sidebar is hidden. Nothing as long as recording works. */
-export function captureNotice({ snapshot, connectionInterrupted }: CaptureActions, lang: Lang) {
-  if (snapshot?.initialHistoryChoice) return undefined;
-  if (snapshot?.pauseSaveWarning) return { text: words(lang).pauseSaveFailed, attention: true };
-  const state = snapshot && captureStatus(snapshot, lang);
-  return state && (!state.recording || state.attention || snapshot.delivery.issue)
-    ? { text: state.title, attention: state.attention }
-    : captureConnectionInterrupted(snapshot, connectionInterrupted) ? { text: words(lang).connectionInterrupted, attention: true } : undefined;
-}
-
-// Pause is a menu, Resume is a plain button. Pass focus only if React replaces
-// the currently focused action in this commit, never after the user moved on.
-export function useCaptureActionFocus() {
-  const transfer = useRef(false);
-  return useCallback((button: HTMLButtonElement | null) => {
-    if (!button) return;
-    if (transfer.current && document.activeElement === document.body) button.focus({ preventScroll: true });
-    return () => {
-      transfer.current = document.activeElement === button;
-      queueMicrotask(() => { transfer.current = false; });
-    };
-  }, []);
-}
-
-export function CaptureMenu({ ref, snapshot, pause, deleteRecent, lang, label, icon, className }: CaptureActions & {
-  ref?: Ref<HTMLButtonElement>; lang: Lang; label: string; icon: ReactNode; className?: string;
-}) {
-  const t = words(lang), s = settingsWords(lang);
-  const canPause = snapshot && captureStatus(snapshot, lang).sources > 0;
-  const warning = snapshot?.pauseSaveWarning;
-  if (!snapshot?.paused && !canPause && !deleteRecent && !warning) return <span className={className}>{icon}</span>;
-  return <MenuButton ref={ref} label={label} icon={icon} align="start" className={className}>
-    {warning && <>
-      <MenuHeading>{warning}</MenuHeading>
-      <MenuItem onSelect={() => pause("retry_save")}>{t.retryPauseSave}</MenuItem>
-    </>}
-    {snapshot?.paused ? <MenuItem onSelect={() => pause("resume")}>{t.resume}</MenuItem> : canPause && <>
-      <MenuItem onSelect={() => pause("hour")}>{s.pauseHour}</MenuItem>
-      <MenuItem onSelect={() => pause("tomorrow")}>{s.pauseTomorrow}</MenuItem>
-    </>}
-    {deleteRecent && <>{(snapshot?.paused || canPause || warning) && <MenuSeparator />}<MenuItem danger onSelect={deleteRecent}>{t.deleteRecent}</MenuItem></>}
-  </MenuButton>;
-}
-
-/** Bottom of the sidebar: what is being recorded, how often AI tools looked today, pause and settings. */
-export function CaptureFooter({ lang, returnLabel, openSettings, preloadSettings, readsToday, readsScope = "", openReads, ...capture }: CaptureActions & {
-  lang: Lang; returnLabel?: string; openSettings: () => void; preloadSettings?: () => void; readsToday?: number; readsScope?: string; openReads: () => void;
-}) {
-  const t = words(lang);
-  const { snapshot, pause } = capture;
-  const action = useCaptureActionFocus();
-  // A new installation waits for Start or Restore. There is nothing to resume yet.
-  if (snapshot?.initialHistoryChoice) return null;
-  const state = snapshot && captureStatus(snapshot, lang);
-  const detail = state && (state.detail ?? (!state.sources && !snapshot.paused ? t.allSourcesOff : undefined));
-  return <div className="sidebar-footer">
-    {state && <div className="capture-status">
-      <CaptureMark recording={state.recording} paused={snapshot.paused} attention={state.attention} />
-      <span role="status" aria-atomic="true">{state.title}</span>
-      {snapshot?.paused
-        ? <button ref={action} type="button" className="icon-button resume" title={t.resume} aria-label={t.resume} onClick={() => pause("resume")}><PlayIcon size={16} aria-hidden /></button>
-        : state.recording && <CaptureMenu {...capture} ref={action} lang={lang} label={t.pause} icon={<PauseCircleIcon size={18} aria-hidden />} className="icon-button" />}
-      <button type="button" className="icon-button settings-entry" title={returnLabel ?? t.settings} aria-label={returnLabel ?? t.settings}
-        aria-pressed={!!returnLabel} onPointerEnter={preloadSettings} onFocus={preloadSettings} onClick={openSettings}><GearSixIcon size={16} aria-hidden /></button>
-      {detail ? <small className={state.attention ? "attention" : undefined}>{detail}</small>
-        : state.settled && !!readsToday && <ReadsToday count={readsToday} scope={readsScope} lang={lang} className="reads-today" open={openReads} />}
-      {snapshot?.pauseSaveWarning && <small className="attention">
-        <span role="alert">{snapshot.pauseSaveWarning}</span>{" "}
-        <button type="button" className="link" onClick={() => pause("retry_save")}>{t.retryPauseSave}</button>
-      </small>}
-    </div>}
-  </div>;
+  const capture = computed(() => capturePresentation(status(), lang()));
+  const pause = changePause(),
+    open = (v: WindowTarget) => (p.open ?? target)(v);
+  const mic = computed(microphoneBlocked);
+  const interrupted = () => !p.panel && captureConnectionInterrupted(status(), failed());
+  const state = () => capture()?.kind;
+  const over = signal(false);
+  const detail = () =>
+    capture()?.detail ? (
+      <Hint danger={capture()?.attention}>{capture()?.detail}</Hint>
+    ) : capture()?.settled && p.reads ? (
+      <View
+        role="button"
+        focusable
+        testID="reads-today"
+        onPress={() => open({ page: "agentReads" })}
+        style={{ justifyContent: "center", minHeight: 24, borderRadius: 4 }}
+        hoverStyle={{ backgroundColor: c().hover }}
+      >
+        <Label size={12} tone="muted">
+          {words(lang()).agentReadsToday(p.reads ?? 0)}
+        </Label>
+      </View>
+    ) : null;
+  const color = () =>
+    state() === "listening" || capture()?.attention ? c().attention : state() === "recording" ? c().accent : c().muted;
+  return (
+    <View
+      style={{ gap: 4, paddingLeft: p.panel ? 0 : 8 }}
+      onMouseEnter={() => over.set(true)}
+      onMouseLeave={() => over.set(false)}
+    >
+      <Row gap={0} style={{ minHeight: p.panel ? 42 : 28 }}>
+        <View
+          style={{
+            width: 20,
+            alignItems: "center",
+            ...(p.panel ? { alignSelf: "flex-start", height: 22, justifyContent: "center" } : {}),
+          }}
+        >
+          {p.panel && state() === "listening" ? (
+            <Listening />
+          ) : state() === "paused" ? (
+            <Icon name="pause-circle" size={16} color={color()} />
+          ) : (
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color() }} />
+          )}
+        </View>
+        <View style={{ flex: 1, paddingLeft: p.panel ? 12 : 8, paddingRight: p.panel ? 6 : 0 }}>
+          <Label size={p.panel ? 14 : 13} bold>
+            {capture()?.title ?? t("正在连接…", "Connecting…")}
+          </Label>
+          {p.panel ? <View style={{ minHeight: 20 }}>{detail()}</View> : null}
+        </View>
+        {mic() ? (
+          <Tool
+            compact
+            id="grant-microphone"
+            icon="microphone-slash"
+            label={t("授权…", "Grant permission…")}
+            onPress={() => void api.openMicrophoneSettings().catch(() => {})}
+          />
+        ) : null}
+        {state() === "paused" ? (
+          <Tool
+            label={words(lang()).resume}
+            compact
+            id="resume"
+            icon="play-circle"
+            onPress={() => pause.run("resume")}
+            disabled={pause.busy()}
+          />
+        ) : null}
+        {!status()?.initialHistoryChoice && (state() === "recording" || state() === "listening" || canForget()) ? (
+          p.panel && state() !== "paused" ? (
+            <Button
+              id="pause"
+              label={t("暂停", "Pause")}
+              dropdown
+              disabled={pause.busy()}
+              onPress={(e) => popup(captureMenu(pause.run, open), e)}
+            />
+          ) : (
+            <More
+              compact
+              id="pause"
+              label={t("记录选项", "Recording options")}
+              disabled={pause.busy()}
+              icon={state() === "paused" ? "dots-three" : "pause-circle"}
+              items={() => captureMenu(pause.run, open)}
+            />
+          )
+        ) : null}
+        {!p.panel ? (
+          <Tool
+            compact
+            id={settingsRoute() ? (settingsRoute()?.sub ? "close-settings" : "back") : "nav-settings"}
+            icon="gear-six"
+            size={16}
+            selected={!!settingsRoute()}
+            label={settingsRoute() ? t("返回 Tacit", "Back to Tacit") : words(lang()).settings}
+            onPress={() => (settingsRoute() ? closeSettings() : settings())}
+          />
+        ) : null}
+      </Row>
+      {!p.panel ? (
+        <Row gap={4} style={{ paddingLeft: 28, minHeight: 24 }}>
+          <View style={{ flex: 1 }}>{detail()}</View>
+          {p.report ? (
+            <View style={{ opacity: over() ? 1 : 0, marginVertical: -2 }} focusWithinStyle={{ opacity: 1 }}>
+              <Tool
+                compact
+                id="issue-report"
+                icon="chat-circle-dots"
+                size={15}
+                label={t("反馈问题", "Report an issue")}
+                onPress={() => p.report?.()}
+              />
+            </View>
+          ) : null}
+        </Row>
+      ) : null}
+      {!p.panel && state() === "idle" && !status()?.initialHistoryChoice && !capture()?.detail ? (
+        <Hint>{words(lang()).allSourcesOff}</Hint>
+      ) : null}
+      {interrupted() ? <Hint danger>{words(lang()).connectionInterrupted}</Hint> : null}
+      {pause.error() ? <Hint danger>{t("未能更改记录状态", "Couldn’t change recording status")}</Hint> : null}
+      {status()?.pauseSaveWarning ? (
+        <Row wrap>
+          <Hint danger>{status()?.pauseSaveWarning}</Hint>
+          <Button
+            id="retry-pause"
+            label={words(lang()).retryPauseSave}
+            kind="link"
+            onPress={() => pause.run("retry_save")}
+          />
+        </Row>
+      ) : null}
+    </View>
+  );
 }

@@ -132,7 +132,7 @@ fn withdraw(app: &AppHandle, roots: &[String], origin: Option<&str>) {
 }
 
 async fn withdraw_window(app: &AppHandle, label: &str, event: &str, mut body: Value) -> bool {
-    let closed = || app.get_webview_window(label).is_none();
+    let closed = || app.get_window(label).is_none();
     if closed() { return true; }
 
     let ticket = format!("{:032x}", rand::random::<u128>());
@@ -145,7 +145,7 @@ async fn withdraw_window(app: &AppHandle, label: &str, event: &str, mut body: Va
             if let Some(ack) = ack.lock().unwrap().take() { let _ = ack.send(()); }
         }
     });
-    let done = if app.emit_to(EventTarget::webview_window(label), event, body).is_ok() {
+    let done = if app.emit_to(EventTarget::window(label), event, body).is_ok() {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 tokio::select! {
@@ -161,7 +161,7 @@ async fn withdraw_window(app: &AppHandle, label: &str, event: &str, mut body: Va
     done
 }
 
-async fn withdraw_viewer_windows(app: &AppHandle) -> bool {
+pub(crate) async fn withdraw_viewer_windows(app: &AppHandle) -> bool {
     crate::panel::clear_cached_reads();
     let (reader, panel) = tokio::join!(
         withdraw_window(app, crate::window::WINDOW_LABEL, "segment-cut-withdraw",
@@ -401,6 +401,10 @@ async fn link(state: &AppState, client: &reqwest::Client) -> Option<Link> {
     Some(Link { hub, device, channel: Channel::Local { client: client.clone(), base, token } })
 }
 
+pub(crate) fn viewer_visible(app: &AppHandle) -> bool {
+    app.windows().values().any(|window| window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false))
+}
+
 pub(crate) async fn run(app: AppHandle, state: Arc<AppState>, mut shutdown: watch::Receiver<bool>) {
     let Ok(client) = reqwest::Client::builder().no_proxy().timeout(TIMEOUT).build() else { return };
     let mut cursors = fs::read(state.paths.data_dir.join(SYNC_FILE)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
@@ -412,7 +416,7 @@ pub(crate) async fn run(app: AppHandle, state: Arc<AppState>, mut shutdown: watc
                 tick(&app, &state, &link, &mut cursors, &mut reported).await;
             }
         }
-        let visible = app.webview_windows().values().any(|window| window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false));
+        let visible = viewer_visible(&app);
         let seconds = match (remote, visible) { (true, true) | (false, false) => 15, (true, false) => 60, (false, true) => 1 };
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(seconds)) => {},
