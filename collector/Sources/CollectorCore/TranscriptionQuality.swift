@@ -3,13 +3,18 @@ import Foundation
 package enum TranscriptionQuality: String, CaseIterable, Sendable {
   case fast, precise, high
 
-  package struct Model: Decodable {
-    package struct File: Decodable {
-      struct Compact: Decodable { let bytes: Int64 }
+  package struct Model: Decodable, Sendable {
+    package struct File: Decodable, Sendable {
+      struct Compact: Decodable, Sendable { let bytes: Int64; let sha256: String }
       package let file: String
       package let bytes: Int64
+      let sha256: String
       let compact: Compact?
-      package func accepts(_ size: Int64) -> Bool { size == bytes || size == compact?.bytes }
+      package func accepts(_ size: Int64) -> Bool { digest(for: size) != nil }
+      func digest(for size: Int64) -> String? {
+        if size == bytes { return sha256 }
+        return size == compact?.bytes ? compact?.sha256 : nil
+      }
     }
     package let quality, directory, name: String
     package let files: [File]

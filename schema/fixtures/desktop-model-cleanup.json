@@ -1,0 +1,11 @@
+[
+  { "candidate": "fast",    "selected": "precise", "busy": false, "eligible": false },
+  { "candidate": "precise", "selected": "fast",    "busy": false, "eligible": true },
+  { "candidate": "high",    "selected": "fast",    "busy": false, "eligible": true },
+  { "candidate": "precise", "selected": "precise", "busy": false, "eligible": false },
+  { "candidate": "high",    "selected": "high",    "busy": false, "eligible": false },
+  { "candidate": "precise", "selected": "high",    "busy": false, "eligible": true },
+  { "candidate": "high",    "selected": "precise", "busy": false, "eligible": true },
+  { "candidate": "precise", "selected": "fast",    "busy": true,  "eligible": false },
+  { "candidate": "high",    "selected": "fast",    "busy": true,  "eligible": false }
+]

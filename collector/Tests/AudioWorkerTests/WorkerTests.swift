@@ -1173,7 +1173,11 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
   let first = try #require(store.operationRecorder(directory: root, scope: scope, attemptWaitMilliseconds: 10_000))
   let hub = FakeHub()
   hub.onIngest = { _ in throw WorkerError.pendingDelivery }
-  let worker = Worker(store: store, hub: hub, device: "mac-fixture", remoteDelivery: true, recorder: first) { FakeModels() }
+  // The app supplies both paths. Model use and the diagnostic outbox must not share a lock.
+  let models = root.appendingPathComponent("models")
+  try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+  let worker = Worker(store: store, hub: hub, device: "mac-fixture", remoteDelivery: true,
+                      recorder: first, modelsDirectory: models) { FakeModels() }
   #expect(try await worker.run() == 0)
   await worker.flushDiagnostics()
   #expect(try store.conversations().first?.status == .closed)
@@ -1182,7 +1186,8 @@ func explicitRecoveryTranscribesOnlySelectedRetainedAudio(exhausted: Bool) async
 
   let reopened = try #require(store.operationRecorder(directory: root, scope: scope, attemptWaitMilliseconds: 10_000))
   hub.onIngest = nil
-  let restarted = Worker(store: store, hub: hub, device: "mac-fixture", remoteDelivery: true, recorder: reopened) { FakeModels() }
+  let restarted = Worker(store: store, hub: hub, device: "mac-fixture", remoteDelivery: true,
+                         recorder: reopened, modelsDirectory: models) { FakeModels() }
   #expect(try await restarted.run() == 0)
   await restarted.flushDiagnostics()
   #expect(try store.conversations().first?.status == .done)

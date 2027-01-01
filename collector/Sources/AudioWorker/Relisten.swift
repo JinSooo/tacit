@@ -276,6 +276,8 @@ extension Worker {
     }
     let lease = try store.lockWorker()
     defer { lease.releaseWorkerLock() }
+    let modelUse = try holdTranscriptionModels()
+    defer { modelUse?.release() }
     let initial = try await syncAudio(terms: !remoteDelivery)
     guard initial.conversation_relisten == 1 else { throw WorkerError.response }
     let recordings = try store.conversations(readOnly: true)

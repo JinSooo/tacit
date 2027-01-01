@@ -13,6 +13,12 @@ static DOWNLOAD: Mutex<Option<watch::Sender<bool>>> = Mutex::new(None);
 
 struct Download;
 
+/// Keep a quality switch from starting between the final model check and removal.
+pub(super) fn while_idle<T>(run: impl FnOnce() -> T) -> Option<T> {
+    let slot = DOWNLOAD.try_lock().ok()?;
+    slot.is_none().then(run)
+}
+
 impl Download {
     fn begin() -> Result<(Self, watch::Receiver<bool>), &'static str> {
         let mut slot = DOWNLOAD.lock().unwrap();
@@ -156,6 +162,7 @@ pub(crate) fn audio_transcription_cancel() {
 pub(crate) async fn audio_transcription_quality(
     state: tauri::State<'_, Arc<crate::AppState>>,
     quality: Quality,
+    allow_download: bool,
 ) -> Result<TranscriptionStatus, String> {
     let (_job, mut cancel) = Download::begin()?;
     let paths = &state.paths;
@@ -164,7 +171,9 @@ pub(crate) async fn audio_transcription_quality(
         return Err(FAILED.into());
     }
     if quality != Quality::Fast {
-        super::models::prepare_transcription(paths, quality, &mut cancel, &mut state.shutdown_tx.subscribe()).await?;
+        super::models::prepare_transcription(
+            paths, quality, allow_download, &mut cancel, &mut state.shutdown_tx.subscribe(),
+        ).await?;
     }
     let _settings = state.settings_write_lock.lock().await;
     let _cancel_guard = DOWNLOAD.lock().unwrap();

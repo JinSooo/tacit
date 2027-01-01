@@ -11,6 +11,7 @@ mod remote_ops;
 mod recording_pause;
 mod session_tools;
 mod settings_cmds;
+mod local_storage;
 mod visual;
 mod share;
 mod shell;

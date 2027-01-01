@@ -24,6 +24,15 @@
     <string name="audio_retention">原始音频保留</string>
     <string name="audio_retention_short">保留期</string>
     <string name="free_up_space">清理空间</string>
+    <string name="local_storage_usage">本机数据占用</string>
+    <string name="local_storage_scope">仅统计 Tacit 数据目录中的文件，不含应用本身。</string>
+    <string name="local_storage_unavailable">暂时无法统计本机数据占用。</string>
+    <string name="local_storage_models">模型</string>
+    <string name="local_storage_history">历史库</string>
+    <string name="local_storage_recordings">录音</string>
+    <string name="local_storage_imports">导入的文件</string>
+    <string name="local_storage_other">其他</string>
+    <string name="space_cleanup_available">可清理的内容</string>
     <string name="nothing_to_free">暂时没有可清理的内容</string>
     <string name="timeline_cache">时间线缓存</string>
     <string name="timeline_cache_cleanup_hint">下次和电脑同步时会重新下载。</string>
@@ -38,7 +47,7 @@
     <string name="device_windows">Windows 电脑</string>
     <string name="clear_cache">清除</string>
     <string name="transcribed_recordings">本机原始音频</string>
-    <string name="audio_cleanup_hint">删除这台设备上的原始音频，保留转写文字。</string>
+    <string name="audio_cleanup_hint">永久删除已转写的录音原声，保留转写文字。</string>
     <string name="confirm_audio_cleanup">删除已保存转写的原始音频？</string>
     <string name="confirm_audio_cleanup_message">最多可释放 %1$s，转写文字会保留，删除的原始音频无法恢复。</string>
     <string name="space_freed">已释放 %1$s。</string>

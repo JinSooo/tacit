@@ -1,0 +1,45 @@
+{
+  "common": [
+    ["history.db", "history"],
+    ["history.db-wal", "history"],
+    ["history.db-shm", "history"],
+    ["history.db-journal", "history"],
+    ["history.db.old", "other"],
+    ["history.db-copy", "other"],
+    ["audio/2026-01-02/session/clip.enc", "audio"],
+    ["audio/2026-01-02/session/audio.pack", "audio"],
+    ["audio-old/saved.enc", "other"],
+    ["offline/audio/clip.enc", "other"],
+    ["backups/history.db", "other"],
+    ["logs/log-1", "other"]
+  ],
+  "desktop": [
+    ["models/qwen3-asr-0.6b/model.safetensors", "models"],
+    ["models/silero_vad.onnx", "models"],
+    ["models.json", "other"],
+    ["visual-frames/id.frame", "frames"],
+    ["visual-frames.old/id.frame", "other"],
+    ["imported-media/file.tmedia", "imports"],
+    ["imported-media.old/file.tmedia", "other"],
+    ["offline/imported-media/file.tmedia", "other"],
+    ["viewer-cache.db", "other"],
+    ["remote-another/viewer-cache.enc", "other"],
+    ["remote-abcdefghijklmnopqrstuvwxyz/audio-generation-7/audio/session/clip.enc", "remoteAudio"],
+    ["remote-abcdefghijklmnopqrstuvwxyz/audio-generation-8/day/clip.enc", "remoteAudio"],
+    ["remote-abcdefghijklmnopqrstuvwxyz/audio-generation-0/file", "other"],
+    ["remote-abcdefghijklmnopqrstuvwxyz/audio-generation-7-old/file", "other"],
+    ["remote-abcdefghijklmnopqrstuvwxyz/viewer-cache.enc", "other"],
+    ["remote-invalid/audio-generation-1/audio/file", "other"]
+  ],
+  "android": [
+    ["speech-models/model.onnx", "models"],
+    ["qnn-models/model.bin", "models"],
+    ["qwen3-asr-0.6b/model.safetensors", "models"],
+    ["transcription-download/part", "models"],
+    ["media-imports/file.blob", "imports"],
+    ["media-imports/file.entry", "imports"],
+    ["media-imports.old/file.blob", "other"],
+    ["offline/media-imports/file.blob", "other"],
+    ["qnn-models.old/one", "other"]
+  ]
+}

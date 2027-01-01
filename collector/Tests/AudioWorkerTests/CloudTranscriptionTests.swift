@@ -184,7 +184,11 @@ func cloudTranscriptionWorkerFallsBack(name: String) async throws {
     #expect(!CommandLine.arguments.joined().contains(token))
     #expect(!ProcessInfo.processInfo.environment.values.joined().contains(token))
   }
-  for file in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+  // Saving settings also creates the model lock directory. Check every file
+  // underneath the test root, including files in that directory.
+  for path in try FileManager.default.subpathsOfDirectory(atPath: root.path) {
+    let file = root.appendingPathComponent(path)
+    if try file.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true { continue }
     let contents = try String(contentsOf: file, encoding: .utf8)
     #expect(!contents.contains(key))
     #expect(!contents.contains(hex))

@@ -83,3 +83,29 @@ test("changing a reading copy requires confirmation for the selected model and l
   expect(a.texts()).toContain(sourceLines[0]!);
   expect(a.layout("id:refine")).toBeNull();
 });
+
+test("confirming transcription alone cannot download a model that fails verification", async () => {
+  const a = await open("./Conversation.tsx", { platform: "windows", width: 960, height: 715 });
+  await a.waitFor("id:refine");
+  await a.press("id:refine");
+  await a.waitUntil(() => !!a.menu());
+  const choice = a.menu()!.find((m) => m.label?.startsWith("精细"))!;
+  expect(choice.label).not.toContain("↓");
+  await a.chooseMenuItem(choice.label!);
+  await a.waitFor("id:start-refine");
+  expect(a.texts()).not.toContain("下载并转写");
+  await a.press("id:start-refine");
+  await a.waitFor("precise download false");
+  await a.waitFor("下载并转写", { timeout: 4500 });
+  expect(a.texts().join(" ")).toContain("1.88 GB");
+  await a.press("取消");
+  expect(a.texts()).toContain("precise download false");
+  await a.press("id:refine");
+  await a.waitUntil(() => !!a.menu());
+  const missing = a.menu()!.find((m) => m.label?.startsWith("精细"))!;
+  expect(missing.label).toContain("↓");
+  await a.chooseMenuItem(missing.label!);
+  await a.press("下载并转写");
+  await a.waitFor("precise download true");
+  await a.waitUntil(() => a.texts().some((t) => t.includes("部分内容已更新")), { timeout: 4500 });
+});

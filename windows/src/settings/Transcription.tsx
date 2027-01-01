@@ -1,4 +1,4 @@
-import { computed, signal, View } from "nsh";
+import { computed, signal, type Signal, View } from "nsh";
 import presets from "../../../packages/model-settings/transcription-presets.json";
 import { openLink } from "../bridge";
 import type { Lang } from "../i18n";
@@ -19,9 +19,16 @@ import {
   Setting,
   Space,
 } from "../ui/Controls";
-import { action, read } from "../useResource";
+import { action, foreground } from "../useResource";
 import { settingsWords } from "../words";
-import { transcriptionApi, type Mode, type TranscriptionSettings, type TranscriptionStatus } from "./TranscriptionApi";
+import { errorCode } from "./remoteWords";
+import {
+  readTranscription,
+  transcriptionApi,
+  type Mode,
+  type TranscriptionSettings,
+  type TranscriptionStatus,
+} from "./TranscriptionApi";
 
 export const transcriptionTitle = (lang: Lang) => settingsWords(lang).l("转写", "Transcription");
 
@@ -47,7 +54,7 @@ export function cloudNotice(lang: Lang, settings: TranscriptionSettings) {
 
 function errorMessage(lang: Lang, error: unknown) {
   const { l } = settingsWords(lang);
-  switch (error) {
+  switch (errorCode(error)) {
     case "key":
       return l("请检查 API key 和账户余额。", "Check your API key and account balance.");
     case "busy":
@@ -68,14 +75,40 @@ function errorMessage(lang: Lang, error: unknown) {
   }
 }
 
+// The native job belongs to this computer. Only share it while running, never
+// the cloud settings draft, API key field or a closed form's dialog callbacks.
+type Preparation = {
+  quality: Quality;
+  cancelling: Signal<boolean>;
+  result: Promise<TranscriptionStatus | "download" | "cancelled" | "failed">;
+};
+let current: Preparation | undefined;
+
+async function prepare(quality: Quality, allowDownload: boolean) {
+  try {
+    return await transcriptionApi.quality(quality, allowDownload);
+  } catch (error) {
+    const code = errorCode(error);
+    if (code === "transcription_cancelled") return "cancelled" as const;
+    if (!allowDownload && code === "transcription_download_required") return "download" as const;
+    return "failed" as const;
+  } finally {
+    current = undefined;
+  }
+}
+
 export function Transcription() {
-  const data = read(transcriptionApi.status);
+  // Capture the job before the read. Published changes retire any older read.
+  // Keep the form mounted on refresh so its unsaved fields stay intact.
+  const task = current;
+  const data = readTranscription();
+  const loaded = computed(() => !!data.value());
   return (
     <>
-      {data.error() ? (
+      {loaded() ? (
+        <TranscriptionForm data={data} task={task} />
+      ) : data.error() ? (
         <Failure error={data.error()} fallback={errorMessage(language(), null)} retry={data.reload} />
-      ) : data.value() ? (
-        <TranscriptionForm initial={data.value()!} />
       ) : (
         <Loading />
       )}
@@ -83,14 +116,14 @@ export function Transcription() {
   );
 }
 
-function TranscriptionForm(p: { initial: TranscriptionStatus }) {
+function TranscriptionForm(p: { data: ReturnType<typeof readTranscription>; task?: Preparation }) {
+  const inFront = foreground();
   const lang = language(),
     { l, save, cancel } = settingsWords(lang);
-  const status = signal(p.initial),
+  const status = () => p.data.value()!,
     saved = () => status().settings,
     draft = signal(saved());
-  const preparing = signal<Quality>(),
-    cancelling = signal(false),
+  const preparing = signal<Preparation>(),
     testing = signal(false),
     replacingKey = signal(false),
     key = signal("");
@@ -102,9 +135,12 @@ function TranscriptionForm(p: { initial: TranscriptionStatus }) {
     draft().baseURL !== saved().baseURL ||
     draft().model !== saved().model;
   const validKey = () => /^[!-~]{1,1024}$/.test(key().trim());
-  const selected = () => status().qualities.find((quality) => quality === saved().quality) ?? "fast";
+  const selected = () => {
+    const quality = status().qualities.find((q) => q === saved().quality) ?? "fast";
+    return status().installed.includes(quality) ? quality : undefined;
+  };
   function apply(next: TranscriptionStatus) {
-    status.set(next);
+    p.data.value.set(next);
     draft.set(next.settings);
     replacingKey.set(false);
   }
@@ -114,49 +150,61 @@ function TranscriptionForm(p: { initial: TranscriptionStatus }) {
     key.set("");
     void job.run(() => transcriptionApi.save(next), apply);
   }
-  function useQuality(quality: Quality) {
-    if (job.busy()) return;
-    preparing.set(quality);
+  function follow(task: Preparation, requestedHere: boolean) {
+    preparing.set(task);
     feedback.set(undefined);
     void job.run(
-      async () => {
-        try {
-          return await transcriptionApi.quality(quality);
-        } catch (error) {
-          if (error !== "transcription_cancelled")
-            feedback.set({
-              warning: true,
-              text: l(
-                "模型未就绪，已保留原设置。请检查网络和磁盘空间。",
-                "The model could not be prepared. Check network and disk space. Your settings are unchanged.",
-              ),
-            });
-        } finally {
-          preparing.set(undefined);
-          cancelling.set(false);
-        }
-      },
+      () => task.result.finally(() => preparing.set(undefined)),
       (next) => {
-        if (next) apply(next);
+        if (next === "cancelled") {
+          // The files can already be installed when the trial load is cancelled.
+          // Reload through the reader to retire any older status check too.
+          p.data.reload();
+        } else if (next === "download") {
+          p.data.value.set({ ...status(), installed: status().installed.filter((q) => q !== task.quality) });
+          if (requestedHere && inFront() && !task.cancelling())
+            confirmDownload(task.quality, l(
+              "本机模型缺失或校验未通过，需要重新下载。",
+              "The local model is missing or failed verification. Download it again to use it.",
+            ));
+        } else if (next === "failed") {
+          feedback.set({
+            warning: true,
+            text: l(
+              "模型未就绪，已保留原设置。请检查网络和磁盘空间。",
+              "The model could not be prepared. Check network and disk space. Your settings are unchanged.",
+            ),
+          });
+        } else p.data.value.set(next);
       },
     );
   }
+  if (p.task) follow(p.task, false);
+  function useQuality(quality: Quality, allowDownload: boolean) {
+    if (current || job.busy()) return;
+    current = { quality, cancelling: signal(false), result: prepare(quality, allowDownload) };
+    follow(current, true);
+  }
   async function cancelPreparation() {
-    if (!preparing() || cancelling()) return;
-    cancelling.set(true);
+    const task = preparing();
+    if (!task || task !== current || task.cancelling()) return;
+    task.cancelling.set(true);
     try {
       await transcriptionApi.cancel();
     } catch (error) {
-      cancelling.set(false);
+      if (task !== current) return;
+      task.cancelling.set(false);
       feedback.set({ text: errorMessage(lang, error), warning: true });
     }
   }
+  const qualityBusy = (quality: Quality) =>
+    job.busy() || (p.data.busy() && !status().installed.includes(quality));
   function choose(quality: Quality) {
-    if (quality === selected() || job.busy()) return;
-    if (status().installed.includes(quality)) {
-      useQuality(quality);
-      return;
-    }
+    if (quality === selected() || qualityBusy(quality)) return;
+    if (status().installed.includes(quality)) useQuality(quality, false);
+    else confirmDownload(quality);
+  }
+  function confirmDownload(quality: Quality, reason?: string) {
     const details = transcriptionQuality(quality, lang);
     present(() => (
       <Modal
@@ -169,13 +217,13 @@ function TranscriptionForm(p: { initial: TranscriptionStatus }) {
               label={l("下载并使用", "Download and use")}
               onPress={() => {
                 dismiss();
-                useQuality(quality);
+                useQuality(quality, true);
               }}
             />
           </Footer>
         }
       >
-        <Hint>{details.purpose}</Hint>
+        <Hint>{reason ?? details.purpose}</Hint>
       </Modal>
     ));
   }
@@ -183,7 +231,10 @@ function TranscriptionForm(p: { initial: TranscriptionStatus }) {
     if (job.busy() || (value !== null && !validKey())) return;
     key.set("");
     feedback.set(undefined);
-    void job.run(() => transcriptionApi.key(saved().preset, value), apply);
+    void job.run(() => transcriptionApi.key(saved().preset, value), (next) => {
+      p.data.value.set(next);
+      replacingKey.set(false);
+    });
   }
   function removeKey() {
     present(() => (
@@ -273,11 +324,11 @@ function TranscriptionForm(p: { initial: TranscriptionStatus }) {
                       action
                       title={title}
                       detail={purpose}
-                      disabled={job.busy()}
+                      disabled={qualityBusy(value)}
                       onPress={() => choose(value)}
                       leading={<View style={{ width: 18 }}>{value === selected() ? <Icon name="check" /> : null}</View>}
                     >
-                      {preparing() === value ? (
+                      {preparing()?.quality === value ? (
                         <Hint>{l("正在准备…", "Preparing…")}</Hint>
                       ) : (
                         <>
@@ -292,11 +343,11 @@ function TranscriptionForm(p: { initial: TranscriptionStatus }) {
                       )}
                     </Setting>
                   </View>
-                  {preparing() === value ? (
+                  {preparing()?.quality === value ? (
                     <Button
                       label={cancel}
                       id="cancel-quality"
-                      disabled={cancelling()}
+                      disabled={preparing()?.cancelling()}
                       onPress={() => void cancelPreparation()}
                     />
                   ) : null}

@@ -1,7 +1,7 @@
 import { api, type IncrementalBackupState } from "../api";
 import { formatDateTime } from "../dates";
 import { changed, dismiss, lang, present, remote, t as l } from "../session";
-import { Button, Failure, Group, Hint, Row, Setting } from "../ui/Controls";
+import { Button, Failure, Footer, Group, Hint, Label, Modal, Row, Setting } from "../ui/Controls";
 import { action, read } from "../useResource";
 import { backupErrorText } from "./backupError";
 import { BackupEstimate, BackupSpace } from "./BackupSpace";
@@ -38,34 +38,65 @@ export function BackupPage() {
   );
 }
 
+function scope(state?: IncrementalBackupState | null) {
+  if (state?.media_scope === "audio") return {
+    description: l(
+      "当前加密备份文字和录音，不含截图。私密记录也会备份，连接其他电脑时的录音除外。",
+      "Backups encrypt local text and recordings, including private records. Screenshots and recordings made while connected to another computer are excluded.",
+    ),
+    addition: l("加入截图", "Add screenshots"), audio: true,
+  };
+  if (state?.media_scope === "frames") return {
+    description: l(
+      "当前加密备份文字和截图，不含录音。私密记录也会备份。",
+      "Backups encrypt local text and screenshots, including private records. Recordings are excluded.",
+    ),
+    addition: l("加入录音", "Add recordings"), audio: false,
+  };
+  if (state && !state.include_media) return {
+    description: l(
+      "当前仅备份文字，不含录音和截图。私密记录也会加密备份。",
+      "Current backups encrypt text only, including private records. No recordings or screenshots.",
+    ),
+    addition: l("加入录音和截图", "Add recordings and screenshots"), audio: false,
+  };
+  return {
+    description: l(
+      "加密备份本机记录库中的文字、录音和截图，包括私密记录。连接其他电脑时的录音不在其中。",
+      "Backups encrypt text, recordings and screenshots in the local library, including private records. Recordings made while connected to another computer are excluded.",
+    ),
+    audio: true,
+  };
+}
+
 function description(state?: IncrementalBackupState | null) {
   const last = state?.last,
+    contents = scope(state),
     media = last?.media,
-    records = last?.records.toLocaleString(lang() === "zh" ? "zh-CN" : "en-US");
+    records = last?.records.toLocaleString(lang() === "zh" ? "zh-CN" : "en-US"),
+    count = `${records} ${last?.records === 1 ? "record" : "records"}`;
   return [
-    l(
-      "选好位置或点「立即备份」就会开始。首次成功后每天自动备份。",
-      "Choose a location or click “Back up now” to start. After the first backup, Tacit backs up daily.",
+    !state && l(
+      "选好位置后立即开始，首次成功后每天自动备份。",
+      "Choose a location to start. After the first backup, Tacit backs up daily.",
     ),
-    l(
-      "文字、录音和截图都会加密备份，也包括私密记录。",
-      "Each backup encrypts text, recordings and screenshots, including private records.",
-    ),
+    contents.description,
     state?.path,
     last &&
       l(
-        `上次备份于 ${formatDateTime(last.created_at, lang())}，共 ${records} 条记录。`,
-        `The last backup saved ${records} ${last.records === 1 ? "record" : "records"} on ${formatDateTime(last.created_at, lang())}.`,
+        `上次备份于 ${formatDateTime(last.created_at, lang())}`,
+        `Last backup on ${formatDateTime(last.created_at, lang())}`,
       ),
-    media &&
-      l(
-        `含 ${media.recordings} 段录音、${media.frames} 张截图。`,
-        `Includes ${media.recordings} recordings and ${media.frames} screenshots.`,
-      ),
-    media?.pending &&
+    last && (media
+      ? l(
+          `共 ${records} 条记录，含 ${media.recordings} 段录音、${media.frames} 张截图。`,
+          `${count}, ${media.recordings} ${media.recordings === 1 ? "recording" : "recordings"} and ${media.frames} ${media.frames === 1 ? "screenshot" : "screenshots"}`,
+        )
+      : l(`共 ${records} 条记录。`, count)),
+    contents.audio && media?.pending &&
       l(
         `还有 ${media.pending} 段录音未备份完整，下次会自动重试。`,
-        `${media.pending} incomplete recordings will be retried.`,
+        media.pending === 1 ? "One incomplete recording will be retried." : `${media.pending} incomplete recordings will be retried.`,
       ),
   ]
     .filter(Boolean)
@@ -77,19 +108,40 @@ function AutomaticBackup() {
     memory = settingsMemory();
   const state = backup.value,
     job = action();
-  function save(choose: boolean) {
+  function save(choose: boolean, confirmed?: string) {
     const fresh = !state();
     void job.run(async () => {
       try {
-        const parent = choose ? await api.pickBackupDestination() : undefined;
+        const parent = choose ? (await api.pickFolder({
+          confirm: l("选择并备份", "Choose and back up"), note: scope(null).description,
+        }))?.path : undefined;
         if (choose && !parent) return;
-        const next = await api.saveIncrementalBackup(parent ?? undefined);
+        const next = await api.saveIncrementalBackup(parent, undefined, confirmed);
         state.set(next);
         if (fresh) memory.backupKeyHint.set(true);
       } finally {
         backup.reload();
       }
     });
+  }
+  function expand() {
+    const target = state(), addition = scope(target).addition;
+    if (!target?.selection_id || !addition || backup.error()) return;
+    const confirmed = target.selection_id;
+    present(() => (
+      <Modal title={addition + l("？", "?")} close={dismiss} footer={
+        <Footer cancel={dismiss}>
+          <Button id="backup-confirm-expand" label={l("加入并备份", "Add and back up")} kind="primary"
+            onPress={() => { dismiss(); save(false, confirmed); }} />
+        </Footer>
+      }>
+        <Label>{target.path}</Label>
+        <Label>{l(
+          "本次和以后的备份都将包含本机记录库中的文字、录音和截图，包括私密记录。连接其他电脑时的录音不在其中。",
+          "This and future backups will include local text, recordings and screenshots, including private records. Recordings made while connected to another computer are excluded.",
+        )}</Label>
+      </Modal>
+    ));
   }
   function connect() {
     present(() => (
@@ -121,7 +173,8 @@ function AutomaticBackup() {
   }
   return (
     <Group>
-      <Setting title={l("自动备份", "Automatic backup")} detail={description(state())} />
+      <Setting title={l("自动备份", "Automatic backup")}
+        detail={state() === undefined || backup.error() ? undefined : description(state())} />
       <Row style={{ paddingBottom: 12 }} wrap>
         <Button
           id="backup-folder"
@@ -148,6 +201,11 @@ function AutomaticBackup() {
           />
         ) : null}
       </Row>
+      {state()?.selection_id && scope(state()).addition && !backup.error() ? (
+        <Setting title={l("备份范围", "Backup contents")}>
+          <Button id="backup-expand" label={scope(state()).addition + "…"} disabled={job.busy()} onPress={expand} />
+        </Setting>
+      ) : null}
       {job.busy() ? (
         <Hint>{l("正在备份…", "Backing up…")}</Hint>
       ) : job.error() || state()?.error ? (

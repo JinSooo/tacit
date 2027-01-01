@@ -1,6 +1,7 @@
 import "unicode-segmenter/intl-polyfill";
 import { mount, signal, View } from "nsh";
 import media from "../../schema/fixtures/backup-media.json";
+import scopes from "../../schema/fixtures/backup-scopes.json";
 import recovery from "../../schema/fixtures/backup-recovery.json";
 import cleanup from "../../schema/fixtures/backup-cleanup.json";
 import { connect } from "../src/bridge";
@@ -17,6 +18,7 @@ const receipt = signal(""),
     { id: "p1", created_at: "2026-02-20T11:00:00Z", sealed: false },
   ];
 const token = "0af7".repeat(16);
+let profile: object = { ...media, path: "D:/Fiction", cloud: false, requires_cut_key: true };
 let deletions = 0;
 const verify = (args: { request?: unknown }) => {
   const r = args.request as { point: string; format: string; cloud?: unknown; secret: string };
@@ -27,7 +29,13 @@ const verify = (args: { request?: unknown }) => {
 };
 connect(
   testHost("timeline", {
-    settings_incremental_backup_status: () => ({ ...media, path: "D:/Fiction", cloud: false, requires_cut_key: true }),
+    settings_incremental_backup_status: () => profile,
+    settings_save_incremental_backup: (args) => {
+      if (args.expand != null && args.expand !== token) throw new Error("backup_selection_changed");
+      if (args.expand === token) profile = media;
+      receipt.set(args.expand === token ? "expanded" : "kept scope");
+      return profile;
+    },
     settings_estimate_backup: () => ({ estimated_bytes: 950000000 }),
     settings_backup_space: async (args) => {
       const keep = Number(args.keep);
@@ -80,6 +88,17 @@ function App() {
         {["auto", "full", "welcome"].map((v) => (
           <Button label={v} onPress={() => page.set(v)} />
         ))}
+        {scopes.map((item) => (
+          <Button label={item.argument} onPress={() => {
+            // Last counts can precede a scope change.
+            profile = { ...item.status, cloud: true, last: media.last, selection_id: token };
+            page.set("auto");
+          }} />
+        ))}
+        <Button label="changed" onPress={() => {
+          profile = { path: media.path, cloud: true, selection_id: "7f".repeat(32) };
+          page.set("auto");
+        }} />
       </Row>
       {ready() ? (
         page() === "auto" ? (

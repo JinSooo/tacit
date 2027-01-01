@@ -1,5 +1,6 @@
 import "unicode-segmenter/intl-polyfill";
-import { mount, View } from "nsh";
+import { mount, signal, View } from "nsh";
+import { Label } from "../src/ui/Controls";
 import { testHost } from "./fixture";
 import { connect } from "../src/bridge";
 import type { ConversationDetail, HistoryRecord } from "../src/backendTypes";
@@ -7,6 +8,7 @@ import { ConversationView } from "../src/record/ConversationDetail";
 import { initialize, overlays } from "../src/session";
 import { SegmentCutLayer } from "../src/segment-delete/SegmentCutSheet";
 
+const request = signal("");
 const host = testHost("timeline", {
   conversation_audio_available: () => [],
   audio_refinement_options: ({ roots }) => ({
@@ -17,12 +19,17 @@ const host = testHost("timeline", {
       { quality: "high", installed: false },
     ],
   }),
-  audio_refinement_start: ({ scope, roots, quality }) => {
-    if (scope !== "fictional-library" || JSON.stringify(roots) !== '["sample"]' || quality !== "high")
+  audio_refinement_start: ({ scope, roots, quality, allowDownload }) => {
+    if (scope !== "fictional-library" || JSON.stringify(roots) !== '["sample"]')
       throw new Error("unexpected request");
+    request.set(quality + " download " + allowDownload);
+    if (quality === "precise" && allowDownload === false) return "missing";
+    if (allowDownload !== true) throw new Error("missing download consent");
     return "operation";
   },
-  audio_refinement_state: ({ operationId }) => ({ phase: operationId === "operation" ? "partial" : "failed" }),
+  audio_refinement_state: ({ operationId }) => operationId === "missing"
+    ? { phase: "failed", error: "transcription_download_required" }
+    : { phase: operationId === "operation" ? "partial" : "failed" },
 });
 connect(host.transport);
 const at = (index: number) => new Date(2026, 5, 9, 14, 0, index).toISOString();
@@ -68,6 +75,7 @@ function App() {
         />
       ) : null}
       <SegmentCutLayer />
+      {request() ? <Label>{request()}</Label> : null}
       <Each of={overlays()}>{(entry) => entry().render()}</Each>
     </View>
   );

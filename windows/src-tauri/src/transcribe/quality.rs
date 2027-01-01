@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 pub(crate) const PROBE: &str = "--probe-quality";
-const SETTINGS_FILE: &str = "transcription-settings.json";
+pub(crate) const SETTINGS_FILE: &str = "transcription-settings.json";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -65,17 +65,26 @@ impl Quality {
 pub(crate) struct ModelFile {
     pub file: String,
     pub bytes: u64,
+    sha256: String,
     compact: Option<CompactWeights>,
 }
 
 #[derive(Deserialize)]
 struct CompactWeights {
     bytes: u64,
+    sha256: String,
 }
 
 impl ModelFile {
     fn accepts(&self, bytes: u64) -> bool {
-        bytes == self.bytes || self.compact.as_ref().is_some_and(|compact| bytes == compact.bytes)
+        self.expected_digest(bytes).is_some()
+    }
+
+    pub(crate) fn expected_digest(&self, bytes: u64) -> Option<&str> {
+        if bytes == self.bytes {
+            return Some(&self.sha256);
+        }
+        self.compact.as_ref().filter(|c| bytes == c.bytes).map(|c| c.sha256.as_str())
     }
 }
 
@@ -123,10 +132,15 @@ impl Default for Settings {
 
 impl Settings {
     pub(crate) fn load(dir: &Path) -> Self {
-        std::fs::read(dir.join(SETTINGS_FILE))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        Self::read(dir).unwrap_or_default()
+    }
+
+    pub(crate) fn read(dir: &Path) -> std::io::Result<Self> {
+        match std::fs::read(dir.join(SETTINGS_FILE)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
     }
 
     pub(crate) fn save(&self, dir: &Path) -> std::io::Result<()> {

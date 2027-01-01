@@ -314,15 +314,23 @@ final class AudioModelDownload {
     return true
   }
 
-  static func prepareTranscription(_ quality: TranscriptionQuality, config: Config) async throws {
-    guard quality != .fast else { return }
+  enum PreparationError: Error { case downloadRequired }
+
+  /// Hold the returned lease through the settings write or the one-off worker's exit.
+  static func prepareTranscription(_ quality: TranscriptionQuality, config: Config, allowDownload: Bool,
+                                   executable: URL? = Bundle.main.executableURL) async throws -> TranscriptionModelUse? {
+    guard quality != .fast else { return nil }
     guard let repo = config.repo, FileManager.default.isExecutableFile(atPath: config.bun),
-          FileManager.default.isReadableFile(atPath: qwenLibraryURL(for: Bundle.main.executableURL).path)
+          FileManager.default.isReadableFile(atPath: qwenLibraryURL(for: executable).path)
     else { throw RecoveryModelDownloadError.installation }
+    let use = try TranscriptionModelUse(in: config.dataDir)
     try await Task.detached(priority: .utility) {
-      let result = try run(config: config, repo: repo, command: quality.rawValue + "-models")
+      let result = try run(config: config, repo: repo, command: quality.rawValue + "-models",
+                           arguments: allowDownload ? [] : ["--installed-only"])
+      if !allowDownload, result.status == 20 { throw PreparationError.downloadRequired }
       guard result.status == 0 else { throw RecoveryModelDownloadError(stderr: result.stderr) }
     }.value
+    return use
   }
 
   /// Invoked only for a confirmed recording recovery, including when a cached model needs verification.
@@ -345,10 +353,10 @@ final class AudioModelDownload {
     }
   }
 
-  private static func run(config: Config, repo: String, command: String) throws -> (status: Int32, stderr: String) {
+  private static func run(config: Config, repo: String, command: String, arguments: [String] = []) throws -> (status: Int32, stderr: String) {
     let p = Process(), err = Pipe()
     p.executableURL = URL(fileURLWithPath: config.bun)
-    p.arguments = [repo + "/hub/src/cli.ts", command]
+    p.arguments = [repo + "/hub/src/cli.ts", command] + arguments
     var env = ProcessInfo.processInfo.environment; env["RA_DATA_DIR"] = config.dataDir.path; p.environment = env
     p.standardOutput = FileHandle.nullDevice; p.standardError = err; p.standardInput = FileHandle.nullDevice
     try p.run()

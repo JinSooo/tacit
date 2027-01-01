@@ -55,7 +55,7 @@ function selection(scope: MediaScope): Selection {
 }
 type BackupState = Selection & { path: string; store: string; cloud?: string; pointId?: string; cutSeq?: number; last?: SavedPoint; error?: string };
 
-type AdditionalFailure = "backup_destination_unavailable" | "backup_destination_other_library" | "backup_database_in_use" | "backup_not_configured" | "backup_failed";
+type AdditionalFailure = "backup_destination_unavailable" | "backup_destination_other_library" | "backup_database_in_use" | "backup_not_configured" | "backup_selection_changed" | "backup_failed";
 
 const fail = (code: AdditionalFailure) => Object.assign(new Error(code), { code });
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -350,6 +350,7 @@ export function saveIncrementalBackup(dataDir: string, parent?: string, schedule
     const key = parent === undefined ? undefined : readSecretFile(dataDir);
     const state = parent === undefined ? readState(dataDir) : configureBackup(dataDir, parent, key!);
     if (!state) return null;
+    if (parent === undefined && includeMedia === "include") checkDesktopSelection(state);
     if (state.cloud) throw fail("backup_destination_unavailable");
     if (includeMedia !== undefined) Object.assign(state, selection(includeMedia));
     // A retry after an interrupted snapshot must see the destination and media selection together.
@@ -625,10 +626,25 @@ function jsonBytes(data: Buffer | null): unknown {
   catch { throw backupError("backup_bundle_invalid"); }
 }
 
+// A display label can describe several buckets or folders on the same host.
+// Bind desktop confirmation to the sealed destination, without exposing it.
+function selectionId(state: BackupState) {
+  return digest(Buffer.from(asJson([state.path, state.store, state.cloud, selected(state)])));
+}
+
+// Called under the backup lock, before any write or upload. Normal CLI calls
+// do not set the desktop-only environment variable and keep their existing API.
+function checkDesktopSelection(state: BackupState) {
+  const expected = process.env.RA_BACKUP_SELECTION;
+  if (expected !== undefined && expected !== selectionId(state)) throw fail("backup_selection_changed");
+}
+
 function publicStatus(state: BackupState | null) {
   if (!state) return null;
   const { path, last, error, cloud, store, cutSeq, include_media } = state;
-  return { path, last, error, ...(state.media_scope ? { media_scope: state.media_scope } : {}), ...(include_media ? { include_media: true } : {}), ...(cloud ? { cloud: true } : { store }), ...(cutSeq ? { requires_cut_key: true } : {}) };
+  const confirmation = process.env.RA_BACKUP_SELECTION && selected(state) !== "include"
+    ? { selection_id: selectionId(state) } : {};
+  return { path, last, error, ...confirmation, ...(state.media_scope ? { media_scope: state.media_scope } : {}), ...(include_media ? { include_media: true } : {}), ...(cloud ? { cloud: true } : { store }), ...(cutSeq ? { requires_cut_key: true } : {}) };
 }
 
 function cloudFailure(error: unknown) {
@@ -903,6 +919,7 @@ export async function saveCloud(dataDir: string, target?: CloudTarget, scheduled
   try {
     const previous = readState(dataDir);
     if (!target && !previous?.cloud) throw fail("backup_not_configured");
+    if (!target && previous && includeMedia === "include") checkDesktopSelection(previous);
     try {
       const key = readSecretFile(dataDir);
       const profile = target ? null : unseal(previous!.cloud!, key, "cloud-target", previous!.store) as CloudProfile;

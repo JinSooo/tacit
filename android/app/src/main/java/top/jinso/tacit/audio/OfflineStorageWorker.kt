@@ -7,6 +7,9 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.TacitApp
@@ -26,6 +29,7 @@ class OfflineStorageWorker(context: Context, params: WorkerParameters) : Corouti
                 val saved = PackedSpeechModels.compact(app, dir) {
                     active() && !audio.packing.legacy && !audio.modelPreparation.value.busy
                 }
+                if (saved > 0) revision.update { it + 1 }
                 Log.i(TAG, "Models savedBytes=$saved")
             }
         } catch (e: CancellationException) { throw e }
@@ -37,6 +41,7 @@ class OfflineStorageWorker(context: Context, params: WorkerParameters) : Corouti
             val before = app.sync.timelineCacheUsage().bytes
             val finished = app.sync.compactTimelineCache(::active)
             val after = app.sync.timelineCacheUsage().bytes
+            if (after != before) revision.update { it + 1 }
             Log.i(TAG, "Cache finished=$finished before=$before after=$after")
             if (!finished) return@withContext Result.retry()
         } catch (e: CancellationException) { throw e }
@@ -47,5 +52,9 @@ class OfflineStorageWorker(context: Context, params: WorkerParameters) : Corouti
         if (failures > 0 && runAttemptCount < 2) Result.retry() else Result.success()
     }
 
-    private companion object { const val TAG = "TacitStorage" }
+    internal companion object {
+        private const val TAG = "TacitStorage"
+        private val revision = MutableStateFlow(0L)
+        val changes = revision.asStateFlow()
+    }
 }

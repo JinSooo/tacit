@@ -1138,7 +1138,7 @@ final class AudioCoordinator: @unchecked Sendable {
 
   enum RefinementError: Error { case partial }
 
-  func refineRecording(_ roots: [String], quality: TranscriptionQuality, on route: HubBinding.Route) async throws {
+  func refineRecording(_ roots: [String], quality: TranscriptionQuality, allowDownload: Bool, on route: HubBinding.Route) async throws {
     guard quality != .fast, !roots.isEmpty, roots.allSatisfy(AudioPolicy.validID),
           (try? config.hubRoute()) == route else { throw RecordingRecoveryError.unavailable }
     try snapshotLock.withLock {
@@ -1148,7 +1148,8 @@ final class AudioCoordinator: @unchecked Sendable {
     }
     defer { snapshotLock.withLock { recoveringRecording = false } }
 
-    try await AudioModelDownload.prepareTranscription(quality, config: config)
+    let use = try await AudioModelDownload.prepareTranscription(quality, config: config, allowDownload: allowDownload)
+    defer { use?.release() }
     let policy = try await recoveryPolicy(on: route)
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
       queue.async { [self] in

@@ -14,6 +14,7 @@ struct SpaceCleanupSettings: View {
   @State private var showAudioConfirmation = false
   @State private var cacheFeedback: Feedback?
   @State private var audioFeedback: Feedback?
+  @State private var usageRevision = 0
 
   private struct Feedback {
     let text: String
@@ -21,6 +22,7 @@ struct SpaceCleanupSettings: View {
   }
 
   var body: some View {
+    LocalStorageSection(directory: delegate.config.dataDir, revision: usageRevision)
     Section {
       SettingsRow {
         HStack {
@@ -33,6 +35,7 @@ struct SpaceCleanupSettings: View {
         Text(L10n.Settings.viewerCacheNote).font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
       }
       if let cacheFeedback { SettingsMessage(text: cacheFeedback.text, warning: cacheFeedback.warning) }
+      IdleModelCleanupRows(delegate: delegate) { usageRevision += 1 }
       SettingsRow(L10n.Settings.savedOriginalAudio) {
         HStack {
           byteCount(audio?.bytes)
@@ -70,7 +73,7 @@ struct SpaceCleanupSettings: View {
     Text(bytes.map(Self.formatted) ?? "–").monospacedDigit().foregroundStyle(Palette.muted)
   }
 
-  private static func formatted(_ bytes: Int64) -> String {
+  fileprivate static func formatted(_ bytes: Int64) -> String {
     bytes.formatted(.byteCount(style: .file, spellsOutZero: false).locale(AppLanguage.current.locale()))
   }
 
@@ -122,7 +125,7 @@ struct SpaceCleanupSettings: View {
     guard !cacheBusy else { return }
     cacheBusy = true
     cacheFeedback = nil
-    defer { cacheBusy = false }
+    defer { cacheBusy = false; usageRevision += 1 }
     do {
       let removed = try await delegate.clearLocalViewerCache()
       cacheFeedback = .init(text: L10n.Settings.spaceFreed(Self.formatted(removed)), warning: false)
@@ -133,7 +136,7 @@ struct SpaceCleanupSettings: View {
   private func clearAudio(_ preview: AudioCoordinator.SavedAudio) async {
     audioBusy = true
     audioFeedback = nil
-    defer { audioBusy = false }
+    defer { audioBusy = false; usageRevision += 1 }
     do {
       let removed = try await delegate.audio.clearSavedAudio(preview, api: delegate.api)
       checkedHistory = false
@@ -147,6 +150,81 @@ struct SpaceCleanupSettings: View {
       checkedHistory = false
       await loadAudio()
       audioFeedback = .init(text: L10n.Settings.spaceCleanupFailed)
+    }
+  }
+}
+
+/// The inventory is informational. Each cleanup action checks its own eligibility.
+struct LocalStorageSection: View {
+  let directory: URL
+  let revision: Int
+  @State var expanded = false
+  @State private var retry = 0
+  @State private var usage: Result<LocalStorageUsage, Error>?
+
+  var body: some View {
+    Section {
+      SettingsRow(L10n.text(zh: "本机数据占用", en: "Data on this Mac")) {
+        HStack {
+          switch usage {
+          case .success(let snapshot):
+            Text(SpaceCleanupSettings.formatted(snapshot.total)).monospacedDigit()
+            if snapshot.total > 0 {
+              Button(expanded ? L10n.text(zh: "收起明细", en: "Hide details") : L10n.text(zh: "查看明细", en: "Show details")) {
+                expanded.toggle()
+              }
+            }
+          case .failure:
+            Text(L10n.text(zh: "暂时无法统计", en: "Size unavailable")).foregroundStyle(Palette.muted)
+            Button(L10n.Settings.retry) { retry += 1 }
+          case nil:
+            Text(L10n.text(zh: "正在计算…", en: "Calculating…")).foregroundStyle(Palette.muted)
+          }
+        }
+      }
+      if expanded, case .success(let snapshot) = usage {
+        ForEach(LocalStorageUsage.Category.allCases, id: \.self) { category in
+          if snapshot[category] > 0 {
+            SettingsRow {
+              Text(SpaceCleanupSettings.formatted(snapshot[category])).monospacedDigit().foregroundStyle(Palette.muted)
+            } label: {
+              Text(category.title)
+              if category == .remoteAudio {
+                Text(L10n.text(zh: "不包含在这台 Mac 的自动备份中", en: "Excluded from automatic backups on this Mac"))
+                  .font(.system(size: TextSize.caption)).foregroundStyle(Palette.muted)
+              }
+            }
+          }
+        }
+      }
+    }
+    .task(id: [revision, retry]) {
+      usage = nil
+      while !Task.isCancelled {
+        do {
+          let snapshot = try await LocalStorageUsage.read(in: directory)
+          try Task.checkCancellation()
+          usage = .success(snapshot)
+        } catch {
+          guard !Task.isCancelled else { return }
+          usage = .failure(error)
+        }
+        await WindowVisibility.pause(.seconds(60))
+      }
+    }
+  }
+}
+
+private extension LocalStorageUsage.Category {
+  var title: String {
+    switch self {
+    case .models: L10n.text(zh: "本机模型", en: "Local models")
+    case .history: L10n.text(zh: "历史记录与索引", en: "History and indexes")
+    case .audio: L10n.text(zh: "录音", en: "Recordings")
+    case .remoteAudio: L10n.text(zh: "连接其他电脑时的录音", en: "Recordings made while connected to another computer")
+    case .frames: L10n.text(zh: "窗口截图", en: "Window screenshots")
+    case .imports: L10n.text(zh: "导入的文件", en: "Imported files")
+    case .other: L10n.text(zh: "其他数据", en: "Other data")
     }
   }
 }

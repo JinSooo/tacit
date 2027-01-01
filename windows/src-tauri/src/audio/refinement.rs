@@ -49,6 +49,11 @@ pub(crate) struct RefinementState {
 pub(super) struct RefinementJob(Mutex<Option<(String, RefinementState)>>);
 
 impl RefinementJob {
+    pub(super) fn pending(&self) -> bool {
+        self.0.lock().unwrap().as_ref()
+            .is_some_and(|(_, status)| matches!(status.phase, Phase::Preparing | Phase::Transcribing))
+    }
+
     fn start(&self) -> Result<String, &'static str> {
         let mut job = self.0.lock().unwrap();
         if job
@@ -200,6 +205,7 @@ pub(crate) async fn audio_refinement_start(
     scope: String,
     roots: Vec<String>,
     quality: Quality,
+    allow_download: bool,
 ) -> Result<String, String> {
     if quality == Quality::Fast || !transcribe::valid_refinement_roots(&roots) || !quality::library_path().is_some_and(|path| path.is_file()) {
         return Err(FAILED.into());
@@ -214,7 +220,7 @@ pub(crate) async fn audio_refinement_start(
     drop(_available);
     let app = Arc::clone(state.inner());
     tauri::async_runtime::spawn(async move {
-        match refine(&app, route, roots, quality).await {
+        match refine(&app, route, roots, quality, allow_download).await {
             Ok(false) => app.audio.refinement_job.set(Phase::Finished, None),
             Ok(true) => app.audio.refinement_job.set(Phase::Partial, None),
             Err(code) => app.audio.refinement_job.set(Phase::Failed, Some(code)),
@@ -223,13 +229,19 @@ pub(crate) async fn audio_refinement_start(
     Ok(id)
 }
 
-async fn refine(app: &AppState, route: crate::device::switch::AudioCleanupRoute, roots: Vec<String>, quality: Quality) -> Result<bool, &'static str> {
+async fn refine(
+    app: &AppState,
+    route: crate::device::switch::AudioCleanupRoute,
+    roots: Vec<String>,
+    quality: Quality,
+    allow_download: bool,
+) -> Result<bool, &'static str> {
     let _request = app.audio.recovery_request.try_lock().map_err(|_| BUSY)?;
     let mut shutdown = app.shutdown_tx.subscribe();
     let (_running, mut cancel) = tokio::sync::watch::channel(false);
-    super::models::prepare_transcription(&app.paths, quality, &mut cancel, &mut shutdown)
+    super::models::prepare_transcription(&app.paths, quality, allow_download, &mut cancel, &mut shutdown)
         .await
-        .map_err(|_| FAILED)?;
+        .map_err(|code| if code == super::models::DOWNLOAD_REQUIRED { code } else { FAILED })?;
     let transcribe = &app.audio.transcribe;
     let _worker = transcribe.try_acquire_worker().ok_or(BUSY)?;
     let (route_lock, current) = app.remote.audio_cleanup_route().await.map_err(|_| FAILED)?;

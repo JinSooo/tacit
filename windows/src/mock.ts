@@ -751,6 +751,8 @@ export function fixture(params = new URLSearchParams("lang=zh")) {
       }
       case "settings_sync_all": return { snapshot: structuredClone(snapshot), receipt: { accepted: 4, failed: [], finished_at: new Date().toISOString() } };
       case "settings_import_history": return { accepted: 12, failed: ["browser"], finished_at: new Date().toISOString() };
+      case "settings_local_usage": return { total: 460000000, groups: { models: 300000000, history: 90000000, audio: 70000000 } };
+      case "settings_idle_models": return [];
       case "settings_local_space": return { bytes: 0, freedBytes: 0, incomplete: false };
       case "skip_update":
       case "install_update": return undefined;

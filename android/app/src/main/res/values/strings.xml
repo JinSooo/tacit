@@ -24,6 +24,15 @@
     <string name="audio_retention">Original audio retention</string>
     <string name="audio_retention_short">Retention</string>
     <string name="free_up_space">Free up space</string>
+    <string name="local_storage_usage">Space used by local data</string>
+    <string name="local_storage_scope">Includes files in Tacit’s data folder and excludes the app itself.</string>
+    <string name="local_storage_unavailable">Couldn’t measure storage on this phone.</string>
+    <string name="local_storage_models">Models</string>
+    <string name="local_storage_history">History database</string>
+    <string name="local_storage_recordings">Recordings</string>
+    <string name="local_storage_imports">Imported files</string>
+    <string name="local_storage_other">Other</string>
+    <string name="space_cleanup_available">What you can clear</string>
     <string name="nothing_to_free">Nothing to clear right now</string>
     <string name="timeline_cache">Timeline cache</string>
     <string name="timeline_cache_cleanup_hint">Downloads again the next time this phone syncs.</string>
@@ -38,7 +47,7 @@
     <string name="device_windows">Windows PC</string>
     <string name="clear_cache">Clear</string>
     <string name="transcribed_recordings">Audio on this phone</string>
-    <string name="audio_cleanup_hint">Deletes original audio from this device and keeps the transcripts.</string>
+    <string name="audio_cleanup_hint">Permanently deletes transcribed audio and keeps the transcripts.</string>
     <string name="confirm_audio_cleanup">Delete original audio with saved transcripts?</string>
     <string name="confirm_audio_cleanup_message">This permanently deletes up to %1$s of original audio and keeps the transcripts.</string>
     <string name="space_freed">Freed %1$s.</string>

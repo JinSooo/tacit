@@ -1,10 +1,16 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { AUDIO_MODELS, MIRROR, OCR_MIRROR, OCR_MODELS, RECOVERY_MODELS, TAGGING_ARCHIVE, TAGGING_MODELS, audioModelsErrorCategory, ensureAudioModels, ensureLocalTranscription, ensureMusicTaggingModels, ensureOcrModels, ensureRecoveryModels, rankDownloadSources, systemTar, type Model } from "../src/audio-models.ts";
+import localTranscription from "../../packages/model-settings/local-transcription.json";
+import {
+  AUDIO_MODELS, MIRROR, OCR_MIRROR, OCR_MODELS, RECOVERY_MODELS, TAGGING_ARCHIVE, TAGGING_MODELS,
+  audioModelsErrorCategory, compactInstalledTranscription, ensureAudioModels, ensureLocalTranscription,
+  ensureMusicTaggingModels, ensureOcrModels, ensureRecoveryModels, rankDownloadSources, reapTranscriptionWork,
+  systemTar, type Model,
+} from "../src/audio-models.ts";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -479,6 +485,162 @@ test("optional CED fallback verifies the archive and each extracted member", asy
     }, fetcher });
     for (const model of models) expect(readFileSync(join(target, model.file), "utf8")).toBe(model.file);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("using a previously installed model never starts a download after removal or damage", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ra-installed-only-"));
+  try {
+    let requests = 0;
+    const model = { file: "model.safetensors", sha256: [sha("intact")], urls: ["https://fixture.invalid/model"] };
+    const options = {
+      models: [model], installedOnly: true,
+      fetcher: async () => { requests++; return new Response("intact"); },
+    };
+    const cached = join(dir, "qwen3-asr-0.6b", model.file);
+    await expect(ensureLocalTranscription(dir, "precise", options)).rejects.toThrow("download_required");
+    expect(requests).toBe(0);
+    expect(existsSync(cached)).toBe(false);
+    await ensureLocalTranscription(dir, "precise", { ...options, installedOnly: false });
+    expect(requests).toBeGreaterThan(0);
+    const allowed = requests;
+    await ensureLocalTranscription(dir, "precise", options);
+    writeFileSync(cached, "broken");
+    await expect(ensureLocalTranscription(dir, "precise", options)).rejects.toThrow("download_required");
+    expect(requests).toBe(allowed);
+    expect(readFileSync(cached, "utf8")).toBe("broken");
+    for (const command of ["precise-models", "high-models"]) {
+      const result = spawnSync(process.execPath, ["--no-env-file", join(import.meta.dir, "../src/cli.ts"), command, "--installed-only"], {
+        env: { ...process.env, RA_DATA_DIR: dir }, encoding: "utf8", timeout: 10_000,
+      });
+      expect(result.status).toBe(20);
+      expect(result.stderr).toContain("audio_models_error:download_required");
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an interruptible desktop transfer uses only its parent's empty staging directory", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ra-asr-stage-"));
+  try {
+    const stageId = "7ff22effdeab17430000000000000000";
+    const root = join(dir, "qwen3-asr-0.6b"), staging = join(root, ".download-" + stageId);
+    const file = "model.safetensors", seen: string[][] = [];
+    const options = {
+      stageId, models: [{ file, sha256: [sha("intact")], urls: ["https://fixture.invalid/model"] }],
+      fetcher: async () => { seen.push(readdirSync(root)); return new Response("intact"); },
+    };
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(join(staging, "other"), "keep");
+    await expect(ensureLocalTranscription(dir, "precise", options)).rejects.toThrow();
+    expect(readFileSync(join(staging, "other"), "utf8")).toBe("keep");
+    rmSync(join(staging, "other"));
+    await expect(ensureLocalTranscription(dir, "precise", { ...options, stageId: "../other" })).rejects.toThrow();
+    expect(seen).toHaveLength(0);
+    await ensureLocalTranscription(dir, "precise", options);
+    expect(seen).toEqual([[".download-" + stageId]]);
+    expect(readFileSync(join(root, file), "utf8")).toBe("intact");
+    expect(readdirSync(staging)).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+for (const { quality, directory, files } of localTranscription) {
+  for (const maintenance of [false, true]) test(`ASR ${quality} reaps an interrupted quick retry on ${maintenance ? "maintenance" : "offline use"}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ra-asr-retry-"));
+    try {
+      const root = join(dir, directory), file = files[0]!.file;
+      const models = [{ file, sha256: [sha("intact")], urls: ["https://fixture.invalid/model"] }];
+      const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      const interrupted = [".download-Aa0bC1", ".download-" + "fa".repeat(16)];
+      for (const name of interrupted) {
+        mkdirSync(join(root, name), { recursive: true });
+        writeFileSync(join(root, name, file), "incomplete");
+      }
+      await ensureLocalTranscription(dir, quality, { models, fetcher: async () => new Response("intact") });
+      for (const name of interrupted) {
+        expect(readFileSync(join(root, name, file), "utf8")).toBe("incomplete");
+        utimesSync(join(root, name, file), old, old);
+        utimesSync(join(root, name), old, old);
+      }
+      const recent = join(root, ".download-aBc123");
+      mkdirSync(recent);
+      writeFileSync(join(recent, file), "live");
+      utimesSync(recent, old, old); // An old directory can still have an active file.
+      if (maintenance) await compactInstalledTranscription(dir);
+      else await ensureLocalTranscription(dir, quality, {
+        models, installedOnly: true, fetcher: async () => { throw Error("unexpected download"); },
+      });
+      expect(readFileSync(join(root, file), "utf8")).toBe("intact");
+      expect(readFileSync(join(recent, file), "utf8")).toBe("live");
+      expect(readdirSync(root).sort()).toEqual([".download-aBc123", file]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+test("a live ASR transfer still owns a quiet stage after sleep", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ra-asr-sleep-"));
+  try {
+    const root = join(dir, "qwen3-asr-0.6b"), file = "model.safetensors";
+    const stageId = "af".repeat(16), work = join(root, ".download-" + stageId);
+    mkdirSync(work, { recursive: true });
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    let held = false;
+    const result = await ensureLocalTranscription(dir, "precise", {
+      stageId, models: [{ file, sha256: [sha("intact")], urls: ["https://fixture.invalid/model"] }],
+      fetcher: async () => {
+        // The writer has chosen its stage and is waiting for the first byte.
+        utimesSync(work, old, old);
+        reapTranscriptionWork(dir);
+        held = existsSync(work);
+        return new Response("intact");
+      },
+      wait: async () => {},
+    }).catch(audioModelsErrorCategory);
+    expect(held).toBe(true);
+    expect(result).toBeUndefined();
+    expect(readFileSync(join(root, file), "utf8")).toBe("intact");
+    utimesSync(work, old, old);
+    reapTranscriptionWork(dir);
+    expect(existsSync(work)).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("ASR maintenance skips redirected and linked files even if the timestamps look abandoned", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ra-asr-links-"));
+  try {
+    const entry = localTranscription[0]!, file = entry.files[0]!.file;
+    const root = join(dir, entry.directory), offsite = join(dir, "other"), shared = join(root, ".download-abc543");
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    mkdirSync(offsite);
+    mkdirSync(shared, { recursive: true });
+    writeFileSync(join(offsite, file), "keep");
+    linkSync(join(offsite, file), join(shared, file));
+    symlinkSync(offsite, join(root, ".download-xyz123"), "junction");
+    for (const path of [join(offsite, file), offsite, shared]) utimesSync(path, old, old);
+    reapTranscriptionWork(dir);
+    for (const path of [shared, offsite, join(root, ".download-xyz123")]) {
+      expect(readFileSync(join(path, file), "utf8")).toBe("keep");
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("ASR retry only ages out known interrupted assets and leaves unrelated directories alone", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ra-asr-old-"));
+  try {
+    const root = join(dir, "qwen3-asr-0.6b"), file = "model.safetensors";
+    const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    for (const [folder, name] of [[".download-aB2eF3", file], [".download-my-notes", file],
+      [".download-abcdef", "notes"], [".tied-456ABC", "weights"], [".tied-123abc", "note"]] as const) {
+      const path = join(root, folder);
+      mkdirSync(path, { recursive: true });
+      writeFileSync(join(path, name), "partial");
+      utimesSync(join(path, name), old, old);
+      utimesSync(path, old, old);
+    }
+    await ensureLocalTranscription(dir, "precise", {
+      models: [{ file, sha256: [sha("intact")], urls: ["https://fixture.invalid/model"] }],
+      fetcher: async () => new Response("intact"),
+    });
+    expect(readdirSync(root).sort()).toEqual([".download-abcdef", ".download-my-notes", ".tied-123abc", file]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("optional ASR levels stay separate and a bad download never replaces a verified model", async () => {

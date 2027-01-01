@@ -177,6 +177,47 @@ func generalSettingsExposeOneLanguageMenuAndTheBackupState() async throws {
   #expect(!elements.contains { removed.contains($0.value ?? "") || removed.contains($0.label ?? "") })
 }
 
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect model cleanup controls"))
+func idleModelCleanupShowsASeparateButtonOnlyForTheUnselectedModel() async throws {
+  let suite = "test.tacit.idle-models.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  let physical = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+  defer { free(physical) }
+  let directory = URL(fileURLWithPath: String(cString: physical)).appendingPathComponent(suite)
+  defer {
+    preferences.removePersistentDomain(forName: suite)
+    try? FileManager.default.removeItem(at: directory)
+  }
+  var settings = CloudTranscriptionSettings(mode: .cloud)
+  settings.quality = "high"
+  try settings.save(in: directory)
+  for quality in [TranscriptionQuality.precise, .high] {
+    let model = try #require(quality.model)
+    let folder = directory.appendingPathComponent("models/" + model.directory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for file in model.files {
+      let url = folder.appendingPathComponent(file.file)
+      try Data(repeating: 1, count: 4096).write(to: url)
+      let handle = try FileHandle(forWritingTo: url)
+      try handle.truncate(atOffset: UInt64(file.bytes))
+      try handle.close()
+    }
+  }
+  let delegate = AppDelegate(config: Config(dataDir: directory, bun: ""), settings: preferences)
+  #expect(IdleModelCleanup(in: directory).previews().map(\.quality) == [.precise])
+  let rows = try await inspectSettings(width: 560, height: 230, waitFor: { elements in
+    elements.contains { $0.role == kAXButtonRole && $0.label?.contains("Qwen3-ASR") == true }
+  }) {
+    SettingsForm {
+      Section { IdleModelCleanupRows(delegate: delegate) { Issue.record("Unexpected model removal") } }
+    }
+  }
+  let buttons = rows.filter { $0.role == kAXButtonRole }.compactMap(\.label)
+  #expect(buttons.count == 1)
+  #expect(buttons.first?.contains("Qwen3-ASR 0.6B") == true)
+  #expect(!rows.contains { ($0.value ?? "").contains("Qwen3-ASR 1.7B") })
+}
+
 @Test(arguments: [AppLanguage.zh, .en])
 func cloudRecordingDisclosesTheDestinationWithoutExposingCustomAddresses(_ language: AppLanguage) throws {
   try AppLanguage.$scopedLanguage.withValue(language) {
@@ -354,6 +395,85 @@ func perTaskModelSettingsOnlyExposeOneEditorAndKeepTheProviderCatalogClosed() as
   #expect(!elements.contains { $0.label == "MiniMax" || $0.value == "MiniMax" })
 }
 
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect backup actions"))
+func priorBackupCountsDoNotExpandTheCurrentSelection() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  let suite = "test.tacit.backup-layout.\(UUID().uuidString)"
+  let preferences = try #require(UserDefaults(suiteName: suite))
+  defer {
+    preferences.removePersistentDomain(forName: suite)
+    try? FileManager.default.removeItem(at: root)
+  }
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  let cli = root.appendingPathComponent("test-backup")
+  let selection = String(repeating: "ab", count: 32)
+  let script = """
+  #!/bin/sh
+  test "$RA_BACKUP_SELECTION" = inspect || exit 1
+  test "$4" = status || exit 1
+  echo '{"path":"S3 · storage.example","cloud":true,"selection_id":"\(selection)","last":{"created_at":"2026-10-20T10:00:00.000Z","records":1,"media":{"recordings":1,"frames":1,"pending":1}}}'
+  """
+  try script.write(to: cli, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+  let config = Config(dataDir: root, repo: root.path, bun: cli.path)
+  let store = ViewerStore(api: ViewerFixtureProtocol.api(), device: "fixture", controls: nil, preferences: preferences)
+  let add = try #require(IncrementalBackup.Scope.text.addition) + "…"
+  let rows = try await inspectSettings(width: 530, height: 460, snapshot: "backup-text-only.png", waitFor: {
+    $0.contains { $0.role == kAXButtonRole && $0.label == add }
+  }) {
+    SettingsForm { IncrementalBackupSettingsRows(config: config) }
+      .environment(store).background(Palette.paper).environment(\.colorScheme, .light)
+  }
+  let body = rows.flatMap { [$0.label, $0.value].compactMap { $0 } }.joined(separator: "\n")
+  #expect(body.contains(IncrementalBackup.Scope.text.description))
+  #expect(!body.contains(IncrementalBackup.Scope.all.description))
+  #expect(!body.contains(L10n.text(zh: "下次会自动重试", en: "will be retried")))
+  #expect(rows.contains { $0.role == kAXButtonRole && $0.label == add })
+}
+
+@MainActor @Test(.enabled(if: AXIsProcessTrusted(), "Requires Accessibility access to inspect storage actions"))
+func storageUsageExposesDetailsSeparatelyFromCleanup() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  defer { try? FileManager.default.removeItem(at: root) }
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  try Data(repeating: 3, count: 12_000).write(to: root.appendingPathComponent("history.db"))
+  let vault = root.appendingPathComponent("imported-media")
+  try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+  try Data(repeating: 4, count: 40_000).write(to: vault.appendingPathComponent("sample.tmedia"))
+  let paired = root.appendingPathComponent("remote-abcdefghijklmnopqrstuvwxyz/audio-generation-7/audio")
+  try FileManager.default.createDirectory(at: paired, withIntermediateDirectories: true)
+  try Data(repeating: 5, count: 8192).write(to: paired.appendingPathComponent("sample.enc"))
+  let remoteAudio = L10n.text(zh: "连接其他电脑时的录音", en: "Recordings made while connected to another computer")
+  let scope = L10n.text(zh: "不包含在这台 Mac 的自动备份中", en: "Excluded from automatic backups on this Mac")
+  let show = L10n.text(zh: "查看明细", en: "Show details")
+  let hide = L10n.text(zh: "收起明细", en: "Hide details")
+  let history = L10n.text(zh: "历史记录与索引", en: "History and indexes")
+  let imports = L10n.text(zh: "导入的文件", en: "Imported files")
+  let initial = try await inspectSettings(width: 460, height: 150, waitFor: {
+    $0.contains { $0.role == kAXButtonRole && $0.label == show }
+  }) {
+    SettingsForm { LocalStorageSection(directory: root, revision: 0) }
+  }
+  #expect(initial.contains { $0.role == kAXButtonRole && $0.label == show })
+  #expect(!initial.contains { $0.label == history || $0.value == history })
+  #expect(!initial.contains { $0.label == imports || $0.value == imports })
+  #expect(!initial.contains { $0.label == remoteAudio || $0.value == remoteAudio })
+  let rows = try await inspectSettings(width: 460, height: 310, snapshot: "storage-usage.png", waitFor: {
+    $0.contains { $0.label == imports || $0.value == imports }
+  }) {
+    SettingsForm { LocalStorageSection(directory: root, revision: 0, expanded: true) }
+      .background(Palette.paper).environment(\.colorScheme, .light)
+  }
+  #expect(rows.contains { $0.role == kAXButtonRole && $0.label == hide })
+  #expect(rows.contains { $0.label == history || $0.value == history })
+  #expect(rows.contains { $0.label == imports || $0.value == imports })
+  #expect(rows.contains { $0.label == remoteAudio || $0.value == remoteAudio })
+  #expect(rows.contains { $0.label == scope || $0.value == scope })
+  let models = L10n.text(zh: "本机模型", en: "Local models")
+  #expect(!rows.contains { $0.label == models || $0.value == models })
+  #expect(!rows.contains { $0.role == kAXButtonRole && $0.label == L10n.Settings.deleteEllipsis })
+}
+
 private typealias SettingsElement = (role: String?, label: String?, value: String?, y: CGFloat)
 
 // Read the same accessibility attributes from this test's own hosting
@@ -362,7 +482,15 @@ private typealias SettingsElement = (role: String?, label: String?, value: Strin
   guard depth < 12 else { return [] }
   let node = object as AnyObject
   let role = node.accessibilityRole?()?.rawValue
-  let label = node.accessibilityLabel?() ?? node.accessibilityTitle?()
+  // The in-process SwiftUI fallback can return attributed menu titles,
+  // despite the Objective-C accessibility selectors declaring NSString.
+  func text(_ name: String) -> String? {
+    let selector = NSSelectorFromString(name)
+    guard let element = object as? NSObject, element.responds(to: selector),
+          let result = element.perform(selector)?.takeUnretainedValue() else { return nil }
+    return (result as? NSAttributedString)?.string ?? (result as? String)
+  }
+  let label = text("accessibilityLabel") ?? text("accessibilityTitle")
   let value: Any? = node.accessibilityValue?()
   // AppKit measures screen coordinates up from the bottom. The assertions
   // use AX's top-to-bottom order and relative distances.

@@ -293,15 +293,32 @@ pub(crate) async fn dispatch(
             crate::share::share_text(window, arg(&mut args, "title")?, arg(&mut args, "text")?)
                 .await?,
         ),
-        "settings_local_space" => reply(
-            crate::settings_cmds::settings_local_space(
-                app.state(),
+        "settings_local_usage" => reply(crate::local_storage::local_usage(app.state()).await?),
+        "settings_idle_models" => reply(crate::audio::model_cleanup::preview(app.state()).await?),
+        "settings_remove_idle_model" => {
+            let state = app.state::<std::sync::Arc<crate::AppState>>();
+            let result =
+                crate::audio::model_cleanup::remove(state.clone(), arg(&mut args, "selection")?)
+                    .await;
+            // An error can follow a partial removal. Invalidate before replying in either case.
+            crate::local_storage::usage_changed(&state.paths.data_dir);
+            reply(result?)
+        }
+        "settings_local_space" => {
+            let state = app.state::<std::sync::Arc<crate::AppState>>();
+            let reclaim = arg(&mut args, "reclaim")?;
+            let result = crate::settings_cmds::settings_local_space(
+                state.clone(),
                 arg(&mut args, "kind")?,
-                arg(&mut args, "reclaim")?,
+                reclaim,
                 arg(&mut args, "selection")?,
             )
-            .await?,
-        ),
+            .await;
+            if reclaim {
+                crate::local_storage::usage_changed(&state.paths.data_dir);
+            }
+            reply(result?)
+        }
         "settings_export_keys" => {
             reply(crate::settings_cmds::settings_export_keys(app.state()).await?)
         }
@@ -370,6 +387,7 @@ pub(crate) async fn dispatch(
                 app.state(),
                 arg(&mut args, "parent")?,
                 arg(&mut args, "cloud")?,
+                arg(&mut args, "expand")?,
             )
             .await?,
         ),
@@ -558,6 +576,7 @@ pub(crate) async fn dispatch(
                 arg(&mut args, "scope")?,
                 arg(&mut args, "roots")?,
                 arg(&mut args, "quality")?,
+                arg(&mut args, "allowDownload")?,
             )
             .await?,
         ),
@@ -590,6 +609,7 @@ pub(crate) async fn dispatch(
             crate::audio::transcription::audio_transcription_quality(
                 app.state(),
                 arg(&mut args, "quality")?,
+                arg(&mut args, "allowDownload")?,
             )
             .await?,
         ),

@@ -319,9 +319,17 @@ final class Worker {
     }
   }
 
+  // The local quality can change between utterances. Even a worker that outlives
+  // its host or uses a remote audio store shares the Mac's model directory.
+  func holdTranscriptionModels() throws -> TranscriptionModelUse? {
+    try modelsDirectory.map { try TranscriptionModelUse(in: $0.deletingLastPathComponent()) }
+  }
+
   func run() async throws -> Int {
     let lease = try store.lockWorker()
     defer { lease.releaseWorkerLock() }
+    let modelUse = try holdTranscriptionModels()
+    defer { modelUse?.release() }
     if !store.allowsRelisten {
       do { try store.clearRelistenIndices() } catch { fputs("relisten_index_clear_failed\n", stderr) }
     }

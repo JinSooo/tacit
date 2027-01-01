@@ -2,6 +2,9 @@ package top.jinso.tacit.audio
 
 import android.app.ActivityManager
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 import top.jinso.tacit.R
 import top.jinso.tacit.core.Secrets
@@ -66,10 +69,17 @@ internal object LocalTranscription {
         }
     }
 
-    @Synchronized fun restoreInstalled(context: Context) {
+    // Maintenance runs outside download progress. Even a failed conversion can remove a partial.
+    private val maintenanceRevision = MutableStateFlow(0L)
+    val maintenanceChanges = maintenanceRevision.asStateFlow()
+    private inline fun maintain(work: () -> Unit) {
+        try { work() } finally { maintenanceRevision.update { it + 1 } }
+    }
+
+    @Synchronized fun restoreInstalled(context: Context) = maintain {
         val dir = directory(context)
         clearPartial(dir)
-        if (!packed(context)) return
+        if (!packed(context)) return@maintain
         PreciseSession.whileIdle {
             check(ready(dir))
             for (resource in resources) {
@@ -115,7 +125,7 @@ internal object LocalTranscription {
         }
     }
 
-    @Synchronized fun compactInstalled(context: Context, legacy: () -> Boolean) {
+    @Synchronized fun compactInstalled(context: Context, legacy: () -> Boolean) = maintain {
         clearAbandonedDownloads(downloads(context))
         clearPartial(directory(context))
         if (!legacy() && ready(context) && context.getSystemService(android.os.BatteryManager::class.java)?.isCharging == true) {

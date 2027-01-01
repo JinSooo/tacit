@@ -24,6 +24,11 @@ type Query = Record<string, string>;
 export interface HubResponse { status: number; body: unknown }
 export interface RecentDeletionPreview { minutes: number; from: string; to: string; count: number; selection: string }
 export type LocalSpaceKind = "viewerCache" | "originalAudio";
+export interface IdleModel { quality: Exclude<Quality, "fast">; bytes: number; incomplete: boolean; token: string }
+export interface LocalUsage {
+  total: number;
+  groups: Partial<Record<"models" | "history" | "audio" | "remoteAudio" | "frames" | "imports" | "other", number>>;
+}
 export interface AudioSelection { scope: string; files: string[] }
 export interface RecoveryClip {
   segment: { file: string; track: "mic" | "sys"; t_start: string; t_end: string; dbfs: number };
@@ -52,6 +57,10 @@ export type BackupMedia = { recordings: number; frames: number; pending: number 
 type BackupSelection = { folder?: string; cloud?: CloudBackup; point: string | null; format: HistoryBackupKeyFormat; secret: string };
 export type IncrementalBackupState = {
   cloud?: boolean;
+  store?: string;
+  selection_id?: string;
+  include_media?: boolean;
+  media_scope?: "audio" | "frames";
   requires_cut_key?: boolean;
   path: string; last?: { created_at: string; records: number; media?: BackupMedia }; error?: string;
 };
@@ -244,7 +253,8 @@ export const api = {
   refinementOptions: (roots: string[]) => command<{
     scope: string; availableRoots: string[]; qualities: { quality: Quality; installed: boolean; bytes: number }[];
   }>("audio_refinement_options", { roots }),
-  startRefinement: (run: { scope: string; roots: string[]; quality: Quality }) => command<string>("audio_refinement_start", run),
+  startRefinement: (run: { scope: string; roots: string[]; quality: Quality; allowDownload: boolean }) =>
+    command<string>("audio_refinement_start", run),
   refinementState: (operationId: string) => command<{ phase: string; error?: string | null } | null>("audio_refinement_state", { operationId }),
   participantAlias: (id: string, body: {
     v: number; record_id: string; revision_id: string; line_index: number; alias_revision: string; expected_alias_revision: string | null; name: string;
@@ -268,6 +278,9 @@ export const api = {
     return command<void>("diagnostic_open_issue", { url });
   },
   diagnostics: () => command<Record<string, unknown>>("settings_diagnostic"),
+  localUsage: () => command<LocalUsage>("settings_local_usage"),
+  idleModels: () => command<IdleModel[]>("settings_idle_models"),
+  removeIdleModel: (selection: IdleModel) => command<void>("settings_remove_idle_model", { selection }),
   localSpace: (kind: LocalSpaceKind, reclaim = false, selection?: AudioSelection) =>
     command<LocalSpace>("settings_local_space", { kind, reclaim, selection }),
   exportKeys: () => command<string>("settings_export_keys"),
@@ -286,8 +299,8 @@ export const api = {
   backupSpace: (keep: number) => command<BackupSpace>("settings_backup_space", { keep }),
   pruneBackup: (keep: number, plan: string) => command<BackupPruned>("settings_prune_backup", { keep, plan }),
   disconnectCloudBackup: () => command<boolean>("settings_disconnect_cloud_backup"),
-  saveIncrementalBackup: (parent?: string, cloud?: CloudBackup) =>
-    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null, cloud: cloud ?? null }),
+  saveIncrementalBackup: (parent?: string, cloud?: CloudBackup, expand?: string) =>
+    command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null, cloud: cloud ?? null, expand: expand ?? null }),
   listBackupPoints: (folder?: string, cloud?: CloudBackup) => command<BackupPoint[]>("settings_list_backup_points", { folder: folder ?? null, cloud: cloud ?? null }),
   verifyBackupRecovery: (request: BackupSelection) => command<BackupRecovery>("settings_verify_backup_recovery", { request }),
   extractBackupMedia: (request: BackupSelection & { output: string }) =>

@@ -192,6 +192,11 @@ impl Schedule {
                 };
                 let lang = locale::resolve(dir, Lang::detect());
                 let save = job.options.save == Some(true);
+                let compact = if save {
+                    payload::smaller_local_png(&rgb, shot.width as usize, shot.height as usize, bytes.len())
+                } else {
+                    None
+                };
                 let publish = |description: Option<&str>| -> Option<bool> {
                     let _lock = LOCK.lock().ok()?;
                     if !allowed() {
@@ -231,7 +236,8 @@ impl Schedule {
                         },
                     );
                     if save {
-                        let encrypted = dpapi_protect(&bytes, &entropy(&record.id)).ok()?;
+                        let local = compact.as_deref().unwrap_or(&bytes);
+                        let encrypted = dpapi_protect(local, &entropy(&record.id)).ok()?;
                         if !allowed() {
                             return Some(false);
                         }
@@ -675,9 +681,18 @@ mod tests {
             let local_bytes = payload::encode(&vec![160; 180 * 128 * 3], 180, 128)
                 .unwrap()
                 .unwrap();
-            let data_url =
-                |bytes: &[u8]| format!("data:image/png;base64,{}", STANDARD.encode(bytes));
-            assert_eq!(preview(dir, &local.id), Some(data_url(&local_bytes)));
+            let check_saved = |id: &str, shade: u8, original: &[u8]| {
+                let url = preview(dir, id).unwrap();
+                let stored = STANDARD.decode(url.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+                assert!(stored.len() < original.len());
+                let mut reader = png::Decoder::new(std::io::Cursor::new(stored)).read_info().unwrap();
+                let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+                let info = reader.next_frame(&mut pixels).unwrap();
+                assert_eq!((info.width, info.height, info.color_type), (180, 128, png::ColorType::Grayscale));
+                assert_eq!(pixels, vec![shade; 180 * 128]);
+            };
+            check_saved(&local.id, 160, &local_bytes);
+            assert_eq!(first_bytes, payload::encode(&vec![80; 180 * 128 * 3], 180, 128).unwrap().unwrap());
             assert_ne!(first_bytes, local_bytes);
             assert_eq!(local.capture.method, "ocr");
             let slots = schedule.slots.clone();
@@ -701,7 +716,7 @@ mod tests {
             if invalidate == "none" {
                 let described = take_record(&mut rx);
                 assert!(described.title.ends_with("Chart peak on Wednesday"));
-                assert_eq!(preview(dir, &described.id), Some(data_url(&first_bytes)));
+                check_saved(&described.id, 80, &first_bytes);
             } else {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 while slots.lock().unwrap().is_online() {

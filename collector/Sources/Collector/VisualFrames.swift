@@ -550,12 +550,15 @@ final class VisualCapture: @unchecked Sendable {
           let record = Record(device: app.config.device, source: "mac.screen", kind: "event", start: o.time,
             context: RecordContext(app: o.bundleID, window: o.window, extra: ["visual_frame": .integer(1)]),
             title: o.appName + " · " + label, body: "", capture: Capture(method: detail == nil ? "ocr" : "api"))
+          // Only optimize the local copy, outside the write gate. Model requests
+          // and the capture size limit still use the original AppKit JPEG.
+          let localJPEG = options.save ? VisualFrameJPEG.forStorage(jpeg) : nil
           try app.switchWriteGate.begin()
           var queued = false
           defer { if !queued { app.switchWriteGate.end() } }
           guard allowed() else { return false }
           let vault = FrameVault(root: root)
-          if options.save { try vault.write(jpeg, id: record.id) }
+          if let localJPEG { try vault.write(localJPEG, id: record.id) }
           queued = DispatchQueue.main.sync {
             guard recording(), policyAllows() else { return false }
             app.hub.enqueue([record]) { persisted in

@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { windowsSystemPath } from "../src/windows-env.ts";
 import { createCipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import audioPack from "../../schema/fixtures/audio-pack.json";
@@ -1288,6 +1288,34 @@ for (const cloud of [false, true]) test.skipIf(cloud && offline)((cloud ? "cloud
   } finally { remote?.close(); x.cleanup(); dst.close(); rmSync(parent, { recursive: true, force: true }); }
 }, 45_000);
 
+for (const provider of ["folder", "s3", "webdav"]) test.skipIf(offline && provider !== "folder")(
+  provider + " binds desktop expansion to the reviewed backup selection", async () => {
+    const src = desktop(), parent = mkdtempSync(join(tmpdir(), "tacit-expand-"));
+    const remote = provider === "folder" ? null : storage(provider === "s3");
+    const bind = (value: string) => Object.assign(src.env, { RA_BACKUP_SELECTION: value });
+    try {
+      await src.call("save", remote?.target, remote ? [] : ["--output", parent]);
+      expect((await src.call("status")).selection_id).toBeUndefined();
+      bind("inspect");
+      const first = await src.call("status");
+      expect(first.selection_id).toMatch(/^[a-f0-9]{64}$/);
+      // Same display path, different configuration while the confirmation is open.
+      await src.call("save", undefined, ["--media", "frames"]);
+      const changed = await src.call("status");
+      expect(changed.path).toBe(first.path);
+      expect(changed.selection_id).not.toBe(first.selection_id);
+      const before = src.config(), requests = remote?.state.requests ?? 0;
+      bind(first.selection_id);
+      await src.call("save", undefined, ["--media", "include"], "backup_selection_changed");
+      expect(src.config()).toBe(before);
+      if (remote) expect(remote.state.requests).toBe(requests);
+      bind(changed.selection_id);
+      const saved = await src.call("save", undefined, ["--media", "include"]);
+      expect(saved.include_media).toBe(true);
+      expect(saved.selection_id).toBeUndefined();
+    } finally { src.close(); remote?.close(); rmSync(parent, { recursive: true, force: true }); }
+  }, 30_000);
+
 test("desktop choices persist and match the actual backed-up files", async () => {
   const src = desktop(), temp = mkdtempSync(join(tmpdir(), "tacit-scope-"));
   try {
@@ -1353,6 +1381,24 @@ for (const provider of ["folder", "s3", "webdav"]) test.skipIf(offline && provid
       await extract(latest);
     } finally { remote?.close(); src.close(); dst.close(); rmSync(temp, { recursive: true, force: true }); }
   }, 45_000);
+
+test("the local library backup excludes both desktop layouts for recordings from remote bindings", async () => {
+  const src = desktop(), target = mkdtempSync(join(tmpdir(), "tacit-audio-scope-"));
+  try {
+    const f = syntheticMedia(src);
+    expect((await saveMedia(src, f.key, target, "audio")).media).toEqual({ frames: 0, recordings: 1, pending: 1 });
+    const binding = join(src.dir, "remote-abcdefghijklmnopqrstuvwxyz");
+    const mac = join(binding, "audio-generation-7", "audio"), windows = join(binding, "audio-generation-8");
+    mkdirSync(join(binding, "audio-generation-7"), { recursive: true });
+    renameSync(join(src.dir, "audio"), mac);
+    for (const path of [mac, windows]) {
+      if (path === windows) renameSync(mac, windows);
+      const before = librarySnapshot(path);
+      expect((await saveMedia(src, f.key, target, "audio")).media).toEqual({ frames: 0, recordings: 0, pending: 0 });
+      expect(librarySnapshot(path)).toEqual(before);
+    }
+  } finally { src.close(); rmSync(target, { recursive: true, force: true }); }
+}, 20_000);
 
 test("audio left before its first metadata write is reported as incomplete and never exported", async () => {
   const src = desktop(), dst = desktop(), temp = mkdtempSync(join(tmpdir(), "tacit-incomplete-audio-"));

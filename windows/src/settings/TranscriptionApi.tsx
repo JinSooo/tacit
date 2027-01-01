@@ -30,7 +30,8 @@ export const transcriptionApi = {
   status: () => command<TranscriptionStatus>("audio_transcription_status"),
   save: (update: TranscriptionSettings) =>
     command<TranscriptionStatus>("audio_transcription_save", { update }).then(publish),
-  quality: (quality: Quality) => command<TranscriptionStatus>("audio_transcription_quality", { quality }).then(publish),
+  quality: (quality: Quality, allowDownload: boolean) =>
+    command<TranscriptionStatus>("audio_transcription_quality", { quality, allowDownload }).then(publish),
   cancel: () => command<void>("audio_transcription_cancel"),
   key: (preset: string, key: string | null) =>
     command<TranscriptionStatus>("audio_transcription_key", { preset, key }).then(publish),

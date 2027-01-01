@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { openExistingHistory, openHistoryReadOnly, operationOutboxKey, type HubDB } from "./db.ts";
 import { copyLockedHistory, fullSync, hasOpenJournal, isSafeWindowsChild, replaceFile, syncDirectory } from "./file-operations.ts";
 import { acquireBackupWork, acquireHistoryAccess, makeBackupWork, restoreDirectory } from "./history-access.ts";
+import { createTraceIndexes, dropTraceIndexes } from "./operation-events.ts";
 import { prunePollPage } from "./poll-retention.ts";
 import { rebuildRecordFts } from "./record-fts.ts";
 import { checkSummarySearch } from "./summary-search.ts";
@@ -90,6 +91,9 @@ export function compactHistory(directory: string, key: string, now = Date.now())
               after = page.next;
             } while (after);
             rebuildRecordFts({ db });
+            // Omit the old trace indexes from VACUUM. Build their replacements
+            // just once on the encrypted output, never on the live library.
+            db.exec(dropTraceIndexes);
           }).immediate();
           db.pragma("auto_vacuum=INCREMENTAL");
           db.prepare("VACUUM INTO ?").run(output);
@@ -98,6 +102,8 @@ export function compactHistory(directory: string, key: string, now = Date.now())
         // check always leaves the original database in place.
         const check = openExistingHistory(output, key, false);
         try {
+          check.pragma("temp_store=MEMORY");
+          check.transaction(() => check.exec(createTraceIndexes)).immediate();
           if (check.pragma("integrity_check(1)", { simple: true }) !== "ok" ||
               check.pragma("auto_vacuum", { simple: true }) !== 2 ||
               check.pragma("user_version", { simple: true }) !== 19 ||

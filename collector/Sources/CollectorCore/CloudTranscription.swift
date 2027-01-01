@@ -76,8 +76,26 @@ package struct CloudTranscriptionSettings: Codable, Equatable, Sendable {
     return settings
   }
 
+  // Cleanup must keep the last local choice even in cloud mode. Only a genuinely
+  // absent preference means Fast. An unreadable or unknown choice protects both.
+  static func storedQuality(in directory: Int32) throws -> TranscriptionQuality? {
+    let fd = openat(directory, filename, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+    if fd < 0 { return errno == ENOENT ? .fast : nil }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1,
+          info.st_size <= 65_536,
+          let data = try FileHandle(fileDescriptor: fd, closeOnDealloc: false).read(upToCount: 65_537),
+          data.count == info.st_size else { return nil }
+    let settings = try JSONDecoder().decode(Self.self, from: data)
+    guard let quality = settings.quality else { return .fast }
+    return TranscriptionQuality(rawValue: quality)
+  }
+
   package func save(in directory: URL) throws {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    let use = try TranscriptionModelUse(in: directory)
+    defer { use.release() }
     try PrivateFile.write(JSONEncoder().encode(self), to: directory.appendingPathComponent(Self.filename))
   }
 }

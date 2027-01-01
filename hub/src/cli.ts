@@ -172,11 +172,19 @@ async function serve(args: string[] = []): Promise<void> {
     });
     const stopScreenTextRetention = database.startScreenTextRetention();
     const stopPollRetention = startPollRetention(database);
-    const modelMaintenance = setTimeout(() => {
-      void import("./audio-models.ts").then(m => m.compactInstalledTranscription(join(config.dataDir, "models")))
-        .catch(() => console.error(JSON.stringify({ location: "models.compact", category: "storage" })));
-    }, 90_000).unref();
-    stopLogs = () => { clearTimeout(modelMaintenance); stopPollRetention(); stopScreenTextRetention(); stopScheduledBackup(); stopRetention(); };
+    const maintainModels = (compact: boolean) => {
+      const models = join(config.dataDir, "models");
+      void import("./audio-models.ts").then(m => compact ? m.compactInstalledTranscription(models) : m.reapTranscriptionWork(models))
+        .catch(() => console.error(JSON.stringify({ location: compact ? "models.compact" : "models.cleanup", category: "storage" })));
+    };
+    const modelMaintenance = setTimeout(() => maintainModels(true), 90_000).unref();
+    // A quick retry may finish before the abandoned download's one-hour grace period.
+    const modelCleanup = setInterval(() => maintainModels(false), 60 * 60_000).unref();
+    stopLogs = () => {
+      clearTimeout(modelMaintenance);
+      clearInterval(modelCleanup);
+      stopPollRetention(); stopScreenTextRetention(); stopScheduledBackup(); stopRetention();
+    };
     try { removeFile(startupFile(config.dataDir), { force: true }); }
     catch { console.error(JSON.stringify({ code: "startup_marker_remove_failed" })); }
     if (config.mode === "server") {
@@ -486,11 +494,14 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
   if (command === "precise-models" || command === "high-models" || command === "audio-models" || command === "recovery-models" || command === "music-tagging-models") {
-    if (argv.length !== 1) throw new Error(cliText(`用法：bun hub/src/cli.ts ${command}`, `Usage: bun hub/src/cli.ts ${command}`));
+    const installedOnly = (command === "precise-models" || command === "high-models") && argv.length === 2 && argv[1] === "--installed-only";
+    if (argv.length !== 1 && !installedOnly) throw new Error(cliText(`用法：bun hub/src/cli.ts ${command}`, `Usage: bun hub/src/cli.ts ${command}`));
     const [{ ensureAudioModels, ensureRecoveryModels, ensureMusicTaggingModels, ensureLocalTranscription }, { dataDirOf }] = await Promise.all([import("./audio-models.ts"), import("./hub-json.ts")]);
     const models = join(dataDirOf(), "models");
     const options = { log: (message: string) => console.log(message) };
-    if (command === "precise-models" || command === "high-models") await ensureLocalTranscription(models, command.split("-")[0]!, options);
+    if (command === "precise-models" || command === "high-models") await ensureLocalTranscription(models, command.split("-")[0]!, {
+      ...options, installedOnly, stageId: installedOnly ? undefined : process.env.RA_TRANSCRIPTION_STAGE,
+    });
     else if (command === "recovery-models") await ensureRecoveryModels(join(models, "whisper"), options);
     else if (command === "music-tagging-models") await ensureMusicTaggingModels(join(models, "audio-tagging"), options);
     else await ensureAudioModels(models, options);
@@ -692,7 +703,9 @@ if (import.meta.main) main().catch(async error => {
   if (["audio-models", "precise-models", "high-models", "recovery-models", "music-tagging-models", "ocr-models"].includes(process.argv[2] ?? "")) {
     const { audioModelsErrorCategory } = await import("./audio-models.ts");
     const prefix = process.argv[2] === "ocr-models" ? "ocr_models_error" : "audio_models_error";
-    console.error(`${prefix}:${audioModelsErrorCategory(error)}`);
+    const category = audioModelsErrorCategory(error);
+    console.error(`${prefix}:${category}`);
+    if (category === "download_required") { process.exitCode = 20; return; }
   } else {
     console.error(cliText("Hub 执行失败，请检查命令、数据目录、密钥及插件状态。", "The Tacit command failed. Check the command, data directory, keys, and plugin status."));
     console.error(cliErrorDetail(error));

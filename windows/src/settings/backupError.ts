@@ -3,7 +3,7 @@ import { settingsWords } from "../words";
 
 export function backupErrorText(code: unknown, lang: Lang): string {
   const { l } = settingsWords(lang);
-  switch (code) {
+  switch (code instanceof Error ? code.message : code) {
     case "backup_media_missing":
       return l(
         "这个恢复点没有录音或截图，请选择其他恢复点。",
@@ -27,6 +27,8 @@ export function backupErrorText(code: unknown, lang: Lang): string {
       return l("云存储连接中断，请重试。", "Storage connection interrupted. Try again.");
     case "backup_not_configured":
       return l("请先设置备份位置。", "Set a backup destination first.");
+    case "backup_selection_changed":
+      return l("备份位置或范围已有变化，请重新核对。", "Review the backup destination and contents again. They may have changed.");
     case "backup_plan_changed":
       return l("备份或位置已有变化，请重新检查空间。", "The backups or destination changed. Check backup space again.");
     case "backup_cleanup_unsafe":

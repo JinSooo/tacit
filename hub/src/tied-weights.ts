@@ -31,7 +31,7 @@ function compactHeader(header: Buffer, removed: number) {
 
 /** Best effort. Either the verified original or the verified compact file remains installed.
  * An open mmap keeps its original inode until that worker closes. */
-export async function compactTiedWeights(file: string, source: WeightDigest, target: WeightDigest) {
+export async function compactTiedWeights(file: string, source: WeightDigest, target: WeightDigest, stage?: string) {
   const dir = dirname(file);
   let work: string | undefined;
   try {
@@ -40,7 +40,7 @@ export async function compactTiedWeights(file: string, source: WeightDigest, tar
     const { bavail, bsize } = statfsSync(dir);
     if (bavail * bsize < target.bytes + 128 * 1024 ** 2) return false;
     const removed = source.bytes - target.bytes;
-    work = mkdtempSync(join(dir, ".tied-"));
+    work = stage ?? mkdtempSync(join(dir, ".tied-"));
     const path = join(work, "weights");
     const input = await open(file, "r");
     const hash = createHash("sha256");
@@ -80,7 +80,7 @@ export async function compactTiedWeights(file: string, source: WeightDigest, tar
     return true;
   } catch { return false; }
   finally {
-    if (work) {
+    if (work && !stage) {
       try { removeFile(work, { recursive: true, force: true }); }
       catch { /* Retry stale staging on the next maintenance pass. */ }
     }

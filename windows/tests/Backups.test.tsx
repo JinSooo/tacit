@@ -1,7 +1,48 @@
 import { test, open, expect } from "nsh/test";
 import media from "../../schema/fixtures/backup-media.json";
+import scopes from "../../schema/fixtures/backup-scopes.json";
 import recovery from "../../schema/fixtures/backup-recovery.json";
 const size = { platform: "windows", width: 1060, height: 860 } as const;
+for (const item of scopes) test("existing backup keeps " + item.argument + " until explicit consent", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:backup-now");
+  await a.press("full");
+  await a.press(item.argument);
+  await a.waitFor("id:backup-now");
+  const label = a.texts().join("");
+  const expected = item.recordings
+    ? item.screenshots ? "文字、录音和截图" : "文字和录音，不含截图"
+    : item.screenshots ? "文字和截图，不含录音" : "仅备份文字，不含录音和截图";
+  expect(label).toContain(expected);
+  expect(label.includes("下次会自动重试")).toBe(item.recordings);
+  await a.press("id:backup-now");
+  await a.waitFor("kept scope");
+  expect(a.texts().join("")).toContain(expected);
+  if (!item.recordings || !item.screenshots) {
+    await a.press("id:backup-expand");
+    await a.waitFor("id:backup-confirm-expand");
+    expect(a.texts().join("")).toContain("本次和以后的备份");
+    await a.press("取消");
+    expect(a.texts()).toContain("kept scope");
+    await a.press("id:backup-expand");
+    await a.press("id:backup-confirm-expand");
+    await a.waitFor("expanded");
+    expect(a.texts().join("")).toContain("文字、录音和截图");
+  }
+  expect(a.layout("id:backup-expand")).toBeNull();
+});
+test("an expired confirmation never expands a different backup on the same host", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:backup-now");
+  await a.press("full");
+  await a.press("changed");
+  await a.waitFor("id:backup-expand");
+  await a.press("id:backup-expand");
+  await a.press("id:backup-confirm-expand");
+  await a.waitFor("备份位置或范围已有变化，请重新核对。");
+  expect(a.texts().join("")).toContain("仅备份文字");
+  expect(a.texts().includes("expanded")).toBe(false);
+});
 test("backup cleanup invalidates stale previews and confirms the current plan exactly once", async () => {
   const a = await open("./Backups.tsx", size);
   await a.waitFor("id:manage-space");

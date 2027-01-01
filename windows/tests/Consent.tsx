@@ -2,6 +2,7 @@ import "unicode-segmenter/intl-polyfill";
 import { mount, signal, View } from "nsh";
 import { connect } from "../src/bridge";
 import { initialize, overlays } from "../src/session";
+import { foreground } from "../src/useResource";
 import { testHost } from "./fixture";
 import { VisionAccess, VisualUpgrade, VisualSettings } from "../src/settings/Visual";
 import { VisualPreview } from "../src/record/VisualPreview";
@@ -25,17 +26,21 @@ const state = {
 const stamp = signal("untouched"),
   frame = signal("active");
 let settings = { mode: "local", workspaceID: "", model: "", preset: "dashscope", quality: "fast", baseURL: "" };
-let hasKey = false,
+let removed = false,
+  installedPrecise = false,
+  hasKey = false,
   active: { kind: unknown; value: unknown }[] = [];
 const transcription = () => ({
   settings,
   qualities: ["fast", "precise", "high"],
-  installed: ["fast", "high"],
+  installed: ["fast", ...(removed ? [] : ["high"]), ...(installedPrecise ? ["precise"] : [])],
   hasKey,
   keyUnavailable: false,
   canTest: !!settings.workspaceID && hasKey,
 });
-let stop: () => void;
+let stop: () => void, finishDownload: () => void;
+let holdStatus = false, finishStatus: () => void;
+let holdCheck = false, finishCheck: (code: string) => void;
 connect(
   testHost("timeline", {
     visual_settings: () => ({ ...state }),
@@ -58,7 +63,15 @@ connect(
       stamp.set("rules " + active.length);
     },
     pick_exclusion_app: () => "Fixture.exe",
-    audio_transcription_status: transcription,
+    audio_transcription_status: () => {
+      const snapshot = transcription();
+      if (!holdStatus) return snapshot;
+      holdStatus = false;
+      return new Promise((resolve) => {
+        stamp.set("reading status");
+        finishStatus = () => resolve(snapshot);
+      });
+    },
     audio_transcription_save: (args) => {
       settings = args.update as typeof settings;
       stamp.set(settings.mode + " " + settings.workspaceID);
@@ -73,15 +86,36 @@ connect(
       stamp.set("test called");
     },
     audio_transcription_quality: (args) => {
-      if (args.quality === "precise")
+      if (args.quality === "high" && args.allowDownload === false && holdCheck)
         return new Promise((_, reject) => {
-          stop = () => {
-            stamp.set("cancelled " + settings.quality);
-            reject("transcription_cancelled");
+          holdCheck = false;
+          stamp.set("verifying");
+          finishCheck = (code) => {
+            stamp.set("check finished " + settings.quality);
+            reject(new Error(code));
           };
         });
+      if (args.quality === "precise" && args.allowDownload === true)
+        return new Promise((resolve, reject) => {
+          stamp.set("downloading");
+          finishDownload = () => {
+            installedPrecise = true;
+            settings = { ...settings, quality: "precise" };
+            stamp.set("prepared precise");
+            resolve(transcription());
+          };
+          stop = () => {
+            stamp.set("cancelled " + settings.quality);
+            reject(new Error("transcription_cancelled"));
+          };
+        });
+      if (args.quality === "high" && removed && args.allowDownload === false) {
+        stamp.set("checked locally " + settings.quality);
+        throw new Error("transcription_download_required");
+      }
+      if (args.quality === "high") removed = false;
       settings = { ...settings, quality: String(args.quality) };
-      stamp.set("chosen " + settings.quality);
+      stamp.set("chosen " + settings.quality + " download " + args.allowDownload);
       return transcription();
     },
     audio_transcription_cancel: () => stop(),
@@ -93,6 +127,7 @@ connect(
 );
 function App() {
   const ready = initialize(false),
+    inFront = signal(true),
     page = signal("start");
   return (
     <View style={{ flex: 1, padding: 24, gap: 10 }}>
@@ -115,7 +150,9 @@ function App() {
         ) : page() === "audio" ? (
           <AudioDetail paused={false} />
         ) : page() === "asr" ? (
-          <Transcription />
+          <foreground.Provider value={inFront}>
+            <Transcription />
+          </foreground.Provider>
         ) : page() === "rules" ? (
           <ExclusionSettings />
         ) : page() === "frame" ? (
@@ -126,6 +163,20 @@ function App() {
         ) : null
       ) : null}
       <Label>{stamp()}</Label>
+      <Row>
+        <Button label="finish removal" onPress={() => { removed = true; }} />
+        <Button label="files installed" onPress={() => { installedPrecise = true; }} />
+        <Button label="finish download" onPress={() => finishDownload()} />
+        <Button label="hold status" onPress={() => { holdStatus = true; }} />
+        <Button label="finish status" onPress={() => finishStatus()} />
+      </Row>
+      <Row>
+        <Button label="cover" onPress={() => inFront.set(false)} />
+        <Button label="resume" onPress={() => inFront.set(true)} />
+        <Button label="hold check" onPress={() => { holdCheck = true; }} />
+        <Button label="missing" onPress={() => finishCheck("transcription_download_required")} />
+        <Button label="unavailable" onPress={() => finishCheck("transcription_model_unavailable")} />
+      </Row>
       <Each of={overlays()}>{(entry) => entry().render()}</Each>
     </View>
   );

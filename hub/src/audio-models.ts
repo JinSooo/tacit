@@ -1,8 +1,9 @@
 // 录音用的本机语音模型：第一次开启录音时下载到数据目录，逐个校验 sha256 后原子替换。
 import localTranscription from "../../packages/model-settings/local-transcription.json";
 import { createHash } from "node:crypto";
-import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, statSync } from "node:fs";
-import { replaceFile, removeFile } from "./file-operations.ts";
+import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, statSync } from "node:fs";
+import { isSafeWindowsChild, replaceFile, removeFile, unlinkFile } from "./file-operations.ts";
+import { acquireHistoryAccess } from "./history-access.ts";
 import { open } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -91,7 +92,7 @@ export async function sha256(file: string): Promise<string> {
   return hash.digest("hex");
 }
 
-type AudioModelsErrorCategory = "network" | "checksum" | "disk" | "extract" | "unknown";
+type AudioModelsErrorCategory = "network" | "checksum" | "disk" | "extract" | "download_required" | "unknown";
 class AudioModelsError extends Error {
   constructor(readonly category: AudioModelsErrorCategory, message: string = category) { super(message); }
 }
@@ -237,18 +238,21 @@ async function matchesModel(path: string, model: Model): Promise<boolean> {
   return (model.bytes === undefined || bytes === model.bytes) && model.sha256.includes(await sha256(path));
 }
 
-async function ensureModels(dir: string, options: Options, defaultModels: Model[], checksumMessage: string): Promise<void> {
+async function ensureModels(dir: string, options: Options, defaultModels: Model[], checksumMessage: string,
+  { installedOnly, stage }: { installedOnly?: boolean; stage?: string } = {}): Promise<void> {
   const o: Required<Options> = { fetcher: proxiedFetch, log: () => {}, models: defaultModels,
     wait: ms => Bun.sleep(ms), idleTimeoutMs: 30_000, ...options };
   const { log, models } = o;
-  mkdirSync(dir, { recursive: true });
+  if (!installedOnly) mkdirSync(dir, { recursive: true });
   const missing: Model[] = [];
   for (const model of models) {
     const file = join(dir, model.file);
     if (!await matchesModel(file, model)) missing.push(model);
   }
   if (!missing.length) return;
-  const staging = mkdtempSync(join(dir, ".download-"));
+  // A stale "installed" label is not consent. Even ranking the sources uses the network.
+  if (installedOnly) throw new AudioModelsError("download_required");
+  const staging = stage ?? mkdtempSync(join(dir, ".download-"));
   try {
     const archives = new Map<string, string>();
     for (const model of missing) {
@@ -293,7 +297,7 @@ async function ensureModels(dir: string, options: Options, defaultModels: Model[
       mkdirSync(dirname(target), { recursive: true });
       replaceFile(staged, target);
     }
-  } finally { removeFile(staging, { recursive: true, force: true }); }
+  } finally { if (!stage) removeFile(staging, { recursive: true, force: true }); }
 }
 
 /** 缺什么下载什么；已有且校验通过的文件不再下载。 */
@@ -317,29 +321,101 @@ function clearOldDownloads(dir: string, prefix = ".download-") {
   }
 }
 
-/** Also runs on upgrade. Never downloads a model, changes a preset or blocks capture. */
-export async function compactInstalledTranscription(dir: string, quality?: string) {
+// Unlike recovery archives, optional ASR staging is flat. A similarly named
+// directory (or a single unknown entry) never permits recursive removal.
+function clearOldTranscriptionWork(dir: string, entry: typeof localTranscription[number], active?: string) {
   if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
-  for (const entry of localTranscription) {
-    if (quality && entry.quality !== quality) continue;
-    const root = join(dir, entry.directory);
-    if (!entry.files.some(f => f.compact) || !lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) continue;
-    clearOldDownloads(root, ".tied-");
-    for (const f of entry.files) {
-      if (f.compact) await compactTiedWeights(join(root, f.file), f, f.compact);
-    }
+  if (process.platform === "win32" && !isSafeWindowsChild(dirname(dir), dir)) return;
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  const allowed = new Set(entry.files.map(f => f.file));
+  const canCompact = entry.files.some(f => f.compact);
+  if (canCompact) allowed.add("weights");
+  for (const name of readdirSync(dir)) {
+    const tied = canCompact && /^\.tied-[a-zA-Z0-9]{6}$/.test(name);
+    if (!tied && !/^\.download-(?:[a-zA-Z0-9]{6}|[a-f0-9]{32})$/.test(name)) continue;
+    const path = join(dir, name);
+    if (path === active) continue;
+    try {
+      const folder = lstatSync(path);
+      if (!folder.isDirectory() || folder.mtimeMs >= cutoff) continue;
+      if (process.platform === "win32" && !isSafeWindowsChild(dir, path)) continue;
+      const names = readdirSync(path);
+      if (!names.every(file => {
+        if (tied ? file !== "weights" : !allowed.has(file)) return false;
+        const item = lstatSync(join(path, file));
+        return item.isFile() && item.nlink === 1 && item.mtimeMs < cutoff;
+      })) continue;
+      for (const file of names) unlinkFile(join(path, file));
+      rmdirSync(path);
+    } catch { /* A live writer or a locked file takes precedence. */ }
   }
 }
 
-export async function ensureLocalTranscription(dir: string, quality: string, options: Options = {}): Promise<void> {
+// The same process-lifetime lock as backup work, on a separate, empty file.
+// Writers share it. A sleeping writer can have old mtimes and must still win.
+const transcriptionWorkLock = ".transcription-work";
+
+/** Sweep every quality, including those without compact weights, without delaying an active install. */
+export function reapTranscriptionWork(dir: string, active?: string) {
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  if (!localTranscription.some(entry => existsSync(join(dir, entry.directory)))) return;
+  let release: () => void;
+  try { release = acquireHistoryAccess(dir, true, transcriptionWorkLock, false); }
+  catch { return; }
+  try {
+    for (const entry of localTranscription) {
+      try { clearOldTranscriptionWork(join(dir, entry.directory), entry, active); }
+      catch { /* A locked or disappearing preset must not block offline transcription. */ }
+    }
+  } finally { release(); }
+}
+
+async function compactPreset(root: string, entry: typeof localTranscription[number], stage?: string) {
+  if (!lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return;
+  for (const f of entry.files) {
+    if (f.compact) await compactTiedWeights(join(root, f.file), f, f.compact, stage);
+  }
+}
+
+/** Also runs on upgrade. Never downloads a model, changes a preset or blocks capture. */
+export async function compactInstalledTranscription(dir: string) {
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  reapTranscriptionWork(dir);
+  for (const entry of localTranscription) {
+    const root = join(dir, entry.directory);
+    if (!entry.files.some(f => f.compact) || !existsSync(root)) continue;
+    const release = acquireHistoryAccess(dir, false, transcriptionWorkLock, false);
+    try { await compactPreset(root, entry); }
+    finally { release(); }
+  }
+}
+
+export async function ensureLocalTranscription(dir: string, quality: string,
+  options: Options & { installedOnly?: boolean; stageId?: string } = {}): Promise<void> {
   const entry = localTranscription.find(m => m.quality === quality);
   if (!entry) throw new Error("Unknown transcription quality");
   const models = entry.files.map(f => ({
     file: f.file, bytes: f.bytes, sha256: [f.sha256], compact: f.compact, urls: entry.sources.map(base => base + "/" + f.file),
   }));
-  clearOldDownloads(join(dir, entry.directory));
-  await ensureModels(join(dir, entry.directory), options, models, "语音识别模型校验失败");
-  await compactInstalledTranscription(dir, quality).catch(() => { /* Full-size weights are already usable. */ });
+  const { installedOnly, stageId } = options;
+  const root = join(dir, entry.directory);
+  let stage: string | undefined;
+  if (!installedOnly && stageId !== undefined) {
+    // The desktop caller may kill this process. It supplies only a nonce and
+    // owns the newly created directory, including any partial compaction.
+    if (!/^[0-9a-f]{32}$/.test(stageId)) throw new AudioModelsError("disk");
+    stage = join(root, ".download-" + stageId);
+    if (![dir, root, stage].every(path => lstatSync(path, { throwIfNoEntry: false })?.isDirectory())
+      || readdirSync(stage).length) throw new AudioModelsError("disk");
+  }
+  reapTranscriptionWork(dir, stage);
+  const release = installedOnly ? undefined : acquireHistoryAccess(dir, false, transcriptionWorkLock);
+  try {
+    await ensureModels(root, options, models, "语音识别模型校验失败", { installedOnly, stage });
+    if (!installedOnly && lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+      await compactPreset(root, entry, stage).catch(() => { /* Full-size weights are already usable. */ });
+    }
+  } finally { release?.(); }
 }
 
 export async function ensureRecoveryModels(dir: string, options: Options = {}): Promise<void> {

@@ -254,12 +254,13 @@ pub(crate) async fn settings_disconnect_cloud_backup(
     backup_command(&state.paths, "disconnect-cloud", &[], None).await
 }
 
-fn backup_save_args(parent: Option<&str>, cloud: bool) -> Vec<&str> {
-    // Only manual saves reach the settings bridge. The scheduler reads the stored scope.
+fn backup_save_args(parent: Option<&str>, cloud: bool, expand: bool) -> Vec<&str> {
+    // Retrying an existing backup uses the same selection as the scheduler.
     match (parent, cloud) {
         (_, true) => vec!["--media", "include", "--cloud-stdin"],
         (Some(path), false) => vec!["--media", "include", "--output", path],
-        (None, false) => vec!["--media", "include"],
+        (None, false) if expand => vec!["--media", "include"],
+        (None, false) => vec![],
     }
 }
 
@@ -267,11 +268,17 @@ pub(crate) async fn settings_save_incremental_backup(
     state: State<'_, Arc<AppState>>,
     parent: Option<String>,
     cloud: Option<CloudBackup>,
+    expand: Option<String>,
 ) -> Result<serde_json::Value, &'static str> {
     let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
-    let args = backup_save_args(parent.as_deref(), cloud.is_some());
+    if let Some(id) = &expand {
+        if parent.is_some() || cloud.is_some() || id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("backup_selection_changed");
+        }
+    }
+    let args = backup_save_args(parent.as_deref(), cloud.is_some(), expand.is_some());
     let input = cloud.map(|target| target.input(None)).transpose()?;
-    backup_command(&state.paths, "save", &args, input).await
+    backup_command_for_selection(&state.paths, "save", &args, input, expand.as_deref()).await
 }
 
 pub(crate) async fn settings_list_backup_points(
@@ -382,8 +389,21 @@ async fn backup_command(
     args: &[&str],
     secret: Option<Vec<u8>>,
 ) -> Result<serde_json::Value, &'static str> {
+    backup_command_for_selection(paths, action, args, secret, None).await
+}
+
+async fn backup_command_for_selection(
+    paths: &AppPaths,
+    action: &str,
+    args: &[&str],
+    secret: Option<Vec<u8>>,
+    selection: Option<&str>,
+) -> Result<serde_json::Value, &'static str> {
     let mut input = secret.unwrap_or_default();
     let mut command = Command::new(&paths.bun_exe);
+    if matches!(action, "status" | "save") {
+        command.env("RA_BACKUP_SELECTION", selection.unwrap_or("inspect"));
+    }
     configure_no_window(&mut command);
     command.arg("--no-install").arg(paths.hub_cli())
         .args(["backup", action, "--data-dir"])
@@ -412,7 +432,7 @@ async fn backup_command(
             "backup_not_configured", "backup_source_unsafe", "backup_cut_unverified",
             "backup_media_missing", "backup_media_unavailable",
             "backup_cloud_config", "backup_cloud_access", "backup_cloud_quota", "backup_cloud_network",
-            "backup_plan_changed", "backup_cleanup_unsafe",
+            "backup_plan_changed", "backup_selection_changed", "backup_cleanup_unsafe",
         ] {
             if stderr.contains(code) { return Err(code); }
         }
@@ -627,11 +647,12 @@ mod tests {
     }
 
     #[test]
-    fn manual_backups_include_all_media_with_or_without_a_new_destination() {
-        assert_eq!(backup_save_args(None, false), ["--media", "include"]);
-        assert_eq!(backup_save_args(None, true), ["--media", "include", "--cloud-stdin"]);
+    fn only_new_destinations_and_confirmed_expansions_include_all_media() {
+        assert!(backup_save_args(None, false, false).is_empty());
+        assert_eq!(backup_save_args(None, false, true), ["--media", "include"]);
+        assert_eq!(backup_save_args(None, true, false), ["--media", "include", "--cloud-stdin"]);
         let parent = r"C:\Example\Backup";
-        assert_eq!(backup_save_args(Some(parent), false), ["--media", "include", "--output", parent]);
+        assert_eq!(backup_save_args(Some(parent), false, false), ["--media", "include", "--output", parent]);
     }
 
     #[test]

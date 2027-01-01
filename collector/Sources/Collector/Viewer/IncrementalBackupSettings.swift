@@ -24,13 +24,63 @@ enum IncrementalBackup {
     let records: Int
   }
 
+  enum Scope {
+    case text, audio, frames, all
+
+    var includesAudio: Bool { self == .audio || self == .all }
+
+    var description: String {
+      switch self {
+      case .text:
+        L10n.text(zh: "当前仅备份文字，不含录音和截图。私密记录也会加密备份。",
+                  en: "Current backups encrypt text only, including private records. No recordings or screenshots.")
+      case .audio:
+        L10n.text(zh: "当前加密备份文字和录音，不含截图。私密记录也会备份，连接其他电脑时的录音除外。",
+                  en: "Backups encrypt local text and recordings, including private records. Screenshots and recordings made while connected to another computer are excluded.")
+      case .frames:
+        L10n.text(zh: "当前加密备份文字和截图，不含录音。私密记录也会备份。",
+                  en: "Backups encrypt local text and screenshots, including private records. Recordings are excluded.")
+      case .all:
+        L10n.text(zh: "加密备份本机记录库中的文字、录音和截图，包括私密记录。连接其他电脑时的录音不在其中。",
+                  en: "Backups encrypt text, recordings and screenshots in the local library, including private records. Recordings made while connected to another computer are excluded.")
+      }
+    }
+
+    var addition: String? {
+      switch self {
+      case .text: L10n.text(zh: "加入录音和截图", en: "Add recordings and screenshots")
+      case .audio: L10n.text(zh: "加入截图", en: "Add screenshots")
+      case .frames: L10n.text(zh: "加入录音", en: "Add recordings")
+      case .all: nil
+      }
+    }
+  }
+
   struct Status: Decodable {
     let path: String
     let cloud: Bool?
     let store: String?
+    let selectionId: String?
+    let includeMedia: Bool?
+    let mediaScope: String?
     let requiresCutKey: Bool?
     let last: Saved?
     let error: String?
+
+    // The last point can predate a change of scope. Missing flags mean text only.
+    var scope: Scope {
+      switch mediaScope {
+      case "audio": .audio
+      case "frames": .frames
+      default: includeMedia == true ? .all : .text
+      }
+    }
+
+    func sameSelection(as other: Status?) -> Bool {
+      guard let other else { return false }
+      return path == other.path && store == other.store && cloud == other.cloud && scope == other.scope
+        && selectionId == other.selectionId
+    }
   }
 
   struct Restored: Decodable {
@@ -51,6 +101,8 @@ enum IncrementalBackup {
         return L10n.text(zh: "云存储空间或上传额度不足。", en: "Storage or upload quota exceeded.")
       case "backup_cloud_network":
         return L10n.text(zh: "云存储连接中断，请重试。", en: "Storage connection interrupted. Try again.")
+      case "backup_selection_changed":
+        return L10n.text(zh: "备份位置或范围已有变化，请重新核对。", en: "Review the backup destination and contents again. They may have changed.")
       case "backup_plan_changed":
         return L10n.text(zh: "备份已变化，请重新检查空间。", en: "The backups changed. Check space again.")
       case "backup_cleanup_unsafe":
@@ -82,8 +134,8 @@ enum IncrementalBackup {
   }
 
   static var contents: String {
-    L10n.text(zh: "选好位置或点「立即备份」就会开始。首次成功后每天自动备份。\n文字、录音和截图都会加密备份，也包括私密记录。",
-              en: "Choose a location or click “Back up now” to start. After the first backup, Tacit backs up daily.\nEach backup encrypts text, recordings and screenshots, including private records.")
+    L10n.text(zh: "选好位置后立即开始，首次成功后每天自动备份。",
+              en: "Choose a location to start. After the first backup, Tacit backs up daily.") + "\n" + Scope.all.description
   }
 
   @MainActor static func pickFolder(
@@ -104,7 +156,7 @@ enum IncrementalBackup {
   }
 
   static func command<T: Decodable & Sendable>(config: Config, action: String, arguments: [String] = [],
-                                               secret: String? = nil) async throws -> T {
+                                               secret: String? = nil, selection: String? = nil) async throws -> T {
     guard let repo = config.repo, FileManager.default.isExecutableFile(atPath: config.bun) else {
       throw Failure(code: "backup_failed")
     }
@@ -113,6 +165,9 @@ enum IncrementalBackup {
       process.executableURL = URL(fileURLWithPath: config.bun)
       process.arguments = ["--no-install", repo + "/hub/src/cli.ts", "backup", action, "--data-dir", config.dataDir.path] + arguments
       process.environment = ProcessInfo.processInfo.environment.merging(["RA_DATA_DIR": config.dataDir.path]) { _, current in current }
+      if action == "status" || action == "save" {
+        process.environment?["RA_BACKUP_SELECTION"] = selection ?? "inspect"
+      }
       process.currentDirectoryURL = URL(fileURLWithPath: repo)
       process.standardOutput = stdout
       process.standardError = errors
@@ -175,17 +230,22 @@ extension IncrementalBackup {
     try await backUp(config: config, source: .folder(folder))
   }
 
-  static func saveArguments(for source: Source?) -> [String] {
+  static func saveArguments(for source: Source?, expand: Bool = false) -> [String] {
     let destination: [String] = switch source {
     case .folder(let url): ["--output", url.path]
     case .cloud: ["--cloud-stdin"]
     case nil: []
     }
-    return destination + ["--media", "include"]
+    return source != nil || expand ? destination + ["--media", "include"] : []
   }
 
-  static func backUp(config: Config, source: Source? = nil) async throws -> Status {
-    try await command(config: config, action: "save", arguments: saveArguments(for: source), secret: source?.input())
+  static func backUp(config: Config, source: Source? = nil, expanding confirmed: Status? = nil) async throws -> Status {
+    if let confirmed, source != nil || confirmed.scope == .all || confirmed.selectionId == nil {
+      throw Failure(code: "backup_selection_changed")
+    }
+    return try await command(config: config, action: "save",
+                             arguments: saveArguments(for: source, expand: confirmed != nil), secret: source?.input(),
+                             selection: confirmed?.selectionId)
   }
 }
 
@@ -228,9 +288,12 @@ struct IncrementalBackupSettingsRows: View {
   @Environment(ViewerStore.self) private var store
   let config: Config
   @State private var state: IncrementalBackup.Status?
+  private enum StatusRead { case loading, ready, unavailable }
+  @State private var statusRead = StatusRead.loading
   @State private var busy = false
   @State private var error: String?
   @State private var cloudForm = false
+  @State private var expanding = false
   @State private var inspection = BackupSpaceInspection()
   @State private var cleanupFeedback: (text: String, warning: Bool)?
   @State private var statusRevision = UUID()
@@ -263,21 +326,27 @@ struct IncrementalBackupSettingsRows: View {
     } label: {
       Text(L10n.text(zh: "自动备份", en: "Automatic backup"))
       Group {
-        Text(IncrementalBackup.contents).fixedSize(horizontal: false, vertical: true)
+        if statusRead == .ready {
+          Text(state?.scope.description ?? IncrementalBackup.contents).fixedSize(horizontal: false, vertical: true)
+        }
         if let state {
           Text(state.path).lineLimit(1).truncationMode(.middle)
           if let last = state.last {
             let date = Fmt.dateTime(last.createdAt)
             let count = L10n.Settings.recordCount(last.records)
-            Text(L10n.text(zh: "上次备份于 \(date)，共 \(count)记录。",
-                           en: "The last backup saved \(count) on \(date)."))
+            Text(L10n.text(zh: "上次备份于 \(date)", en: "Last backup on \(date)"))
             if let media = last.media {
-              Text(L10n.text(zh: "含 \(media.recordings) 段录音、\(media.frames) 张截图。",
-                             en: "Includes \(media.recordings) recordings and \(media.frames) screenshots."))
-              if media.pending > 0 {
+              let recordings = media.recordings == 1 ? "1 recording" : "\(media.recordings) recordings"
+              let frames = media.frames == 1 ? "1 screenshot" : "\(media.frames) screenshots"
+              Text(L10n.text(zh: "共 \(count)记录，含 \(media.recordings) 段录音、\(media.frames) 张截图。",
+                             en: "\(count), \(recordings) and \(frames)"))
+              if media.pending > 0 && state.scope.includesAudio {
                 Text(L10n.text(zh: "还有 \(media.pending) 段录音未备份完整，下次会自动重试。",
-                               en: "\(media.pending) incomplete recordings will be retried."))
+                               en: media.pending == 1 ? "One incomplete recording will be retried." :
+                                 "\(media.pending) incomplete recordings will be retried."))
               }
+            } else {
+              Text(L10n.text(zh: "共 \(count)记录。", en: count))
             }
           }
         }
@@ -295,8 +364,35 @@ struct IncrementalBackupSettingsRows: View {
         do { try await Task.sleep(for: .seconds(30)) } catch { break }
       }
     }
+    if let state, state.selectionId != nil, let addition = state.scope.addition {
+      SettingsRow(L10n.text(zh: "备份范围", en: "Backup contents")) {
+        Button(addition + "…") { expanding = true }.disabled(backupControlsDisabled)
+      }
+      .sheet(isPresented: $expanding) {
+        VStack(alignment: .leading, spacing: 16) {
+          Text(addition + L10n.text(zh: "？", en: "?"))
+            .font(.system(size: TextSize.title, weight: .semibold))
+          Text(state.path).textSelection(.enabled)
+          Text(L10n.text(zh: "本次和以后的备份都将包含本机记录库中的文字、录音和截图，包括私密记录。连接其他电脑时的录音不在其中。",
+                         en: "This and future backups will include local text, recordings and screenshots, including private records. Recordings made while connected to another computer are excluded."))
+            .fixedSize(horizontal: false, vertical: true)
+          HStack {
+            Spacer()
+            Button(L10n.cancel) { expanding = false }.buttonStyle(.neutral).keyboardShortcut(.cancelAction)
+            Button(L10n.text(zh: "加入并备份", en: "Add and back up")) {
+              expanding = false
+              Task { await save(expanding: state) }
+            }.buttonStyle(.accent).disabled(backupControlsDisabled)
+          }
+        }.padding(24).frame(width: 420)
+      }
+    }
     if busy {
       ProgressView(L10n.Settings.backingUp).controlSize(.small)
+    } else if statusRead == .unavailable {
+      SettingsRow(L10n.text(zh: "暂时无法核对备份范围", en: "Can’t check backup contents right now")) {
+        Button(L10n.text(zh: "重试", en: "Retry")) { Task { await refresh() } }
+      }
     } else if let note = error ?? state?.error.map({ IncrementalBackup.Failure(code: $0).localizedDescription }) {
       SettingsMessage(text: note)
     }
@@ -315,7 +411,7 @@ struct IncrementalBackupSettingsRows: View {
       if let cleanupFeedback {
         SettingsMessage(text: cleanupFeedback.text, warning: cleanupFeedback.warning)
       }
-    } else {
+    } else if statusRead == .ready {
       BackupEstimateRows(config: config).disabled(busy)
     }
   }
@@ -327,21 +423,30 @@ struct IncrementalBackupSettingsRows: View {
       if !Task.isCancelled, !busy, revision == statusRevision {
         updateStatus(status)
       }
-    } catch { /* The native command reports actionable errors when saving or restoring. */ }
+    } catch {
+      guard !Task.isCancelled, !busy, revision == statusRevision else { return }
+      statusRead = .unavailable
+      state = nil
+      expanding = false
+      inspection.invalidate()
+    }
   }
 
-  private func save(_ source: IncrementalBackup.Source? = nil) async {
+  private func save(_ source: IncrementalBackup.Source? = nil, expanding confirmed: IncrementalBackup.Status? = nil) async {
     guard !backupControlsDisabled else { return }
-    do { try await performSave(source) }
-    catch { self.error = error.localizedDescription }
+    do { try await performSave(source, expanding: confirmed) }
+    catch {
+      self.error = error.localizedDescription
+      await refresh()
+    }
   }
 
-  private func performSave(_ source: IncrementalBackup.Source?) async throws {
+  private func performSave(_ source: IncrementalBackup.Source?, expanding confirmed: IncrementalBackup.Status? = nil) async throws {
     guard !backupControlsDisabled else { throw IncrementalBackup.Failure(code: "backup_database_in_use") }
     beginBackupChange()
     defer { busy = false }
     let wasOff = state == nil
-    let saved = try await IncrementalBackup.backUp(config: config, source: source)
+    let saved = try await IncrementalBackup.backUp(config: config, source: source, expanding: confirmed)
     updateStatus(saved)
     if wasOff || source != nil { store.backupKeyHint = true }
   }
@@ -365,8 +470,10 @@ struct IncrementalBackupSettingsRows: View {
   }
 
   private func updateStatus(_ status: IncrementalBackup.Status?) {
-    if state?.path != status?.path || state?.cloud != status?.cloud || state?.store != status?.store ||
-        state?.last?.createdAt != status?.last?.createdAt {
+    statusRead = .ready
+    let sameSelection = state?.sameSelection(as: status) ?? (status == nil)
+    if !sameSelection { expanding = false }
+    if !sameSelection || state?.last?.createdAt != status?.last?.createdAt {
       inspection.invalidate()
       cleanupFeedback = nil
     }

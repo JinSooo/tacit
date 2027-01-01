@@ -135,17 +135,86 @@ pub(super) async fn prepare_recovery_model(
     })
 }
 
+pub(super) const DOWNLOAD_REQUIRED: &str = "transcription_download_required";
+const UNAVAILABLE: &str = "transcription_model_unavailable";
+
+fn transcription_command(
+    paths: &crate::config::AppPaths,
+    quality: crate::transcribe::quality::Quality,
+    allow_download: bool,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(&paths.bun_exe);
+    command
+        .arg(paths.hub_cli())
+        .arg(format!("{}-models", quality.name()))
+        .env("RA_DATA_DIR", &paths.data_dir);
+    // "Installed" in the UI is only a size check. Verify the digest without
+    // fetching replacements unless this specific action confirmed a download.
+    if !allow_download {
+        command.arg("--installed-only");
+    }
+    command
+}
+
+fn transcription_exit(code: Option<i32>, installed_only: bool) -> Result<(), &'static str> {
+    match code {
+        Some(0) => Ok(()),
+        Some(20) if installed_only => Err(DOWNLOAD_REQUIRED),
+        _ => Err(UNAVAILABLE),
+    }
+}
+
+async fn run_transcription(
+    mut command: tokio::process::Command,
+    installed_only: bool,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<(), &'static str> {
+    command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+    #[cfg(windows)]
+    command.creation_flags(0x0800_4000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+    if *cancel.borrow() || *shutdown.borrow() { return Err("transcription_cancelled"); }
+    let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
+    tokio::select! {
+        biased;
+        _ = cancel.wait_for(|value| *value) => {},
+        _ = shutdown.wait_for(|value| *value) => {},
+        result = child.wait() => return transcription_exit(result.ok().and_then(|status| status.code()), installed_only),
+    }
+    let _ = child.kill().await;
+    Err("transcription_cancelled")
+}
+
+// Keep the exact transfer directory alive through kill + wait. On cancellation
+// the Bun child cannot run its own cleanup; the parent still owns this stage.
+async fn run_transfer(
+    mut command: tokio::process::Command,
+    root: &std::path::Path,
+    quality: crate::transcribe::quality::Quality,
+    allow_download: bool,
+    cancel: &mut tokio::sync::watch::Receiver<bool>,
+    shutdown: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<(), &'static str> {
+    if !allow_download {
+        command.env_remove("RA_TRANSCRIPTION_STAGE");
+        return run_transcription(command, true, cancel, shutdown).await;
+    }
+    let stage = super::model_stage::DownloadStage::create(root, quality.model().ok_or(UNAVAILABLE)?)
+        .map_err(|_| UNAVAILABLE)?;
+    command.env("RA_TRANSCRIPTION_STAGE", &stage.id);
+    run_transcription(command, false, cancel, shutdown).await
+}
+
 pub(super) async fn prepare_transcription(
     paths: &crate::config::AppPaths,
     quality: crate::transcribe::quality::Quality,
+    allow_download: bool,
     cancel: &mut tokio::sync::watch::Receiver<bool>,
     shutdown: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<(), &'static str> {
     use crate::transcribe::{quality as local, SUBCOMMAND};
-    const UNAVAILABLE: &str = "transcription_model_unavailable";
     if !local::library_path().is_some_and(|path| path.is_file()) { return Err(UNAVAILABLE); }
-    let cli = paths.hub_cli();
-    if !paths.bun_exe.is_file() || !cli.is_file() { return Err(UNAVAILABLE); }
+    if !paths.runtime_components_available() { return Err(UNAVAILABLE); }
     static PREPARATION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _lease = tokio::select! {
         biased;
@@ -154,33 +223,12 @@ pub(super) async fn prepare_transcription(
         lease = PREPARATION.lock() => lease,
     };
 
-    async fn run(
-        mut command: tokio::process::Command,
-        cancel: &mut tokio::sync::watch::Receiver<bool>,
-        shutdown: &mut tokio::sync::watch::Receiver<bool>,
-    ) -> Result<(), &'static str> {
-        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
-        #[cfg(windows)]
-        command.creation_flags(0x0800_4000); // CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
-        if *cancel.borrow() || *shutdown.borrow() { return Err("transcription_cancelled"); }
-        let mut child = command.spawn().map_err(|_| UNAVAILABLE)?;
-        tokio::select! {
-            biased;
-            _ = cancel.wait_for(|value| *value) => {},
-            _ = shutdown.wait_for(|value| *value) => {},
-            result = child.wait() => return result.ok().filter(|status| status.success()).map(|_| ()).ok_or(UNAVAILABLE),
-        }
-        let _ = child.kill().await;
-        Err("transcription_cancelled")
-    }
-
-    let mut download = tokio::process::Command::new(&paths.bun_exe);
-    download.arg(cli).arg(format!("{}-models", quality.name())).env("RA_DATA_DIR", &paths.data_dir);
-    run(download, cancel, shutdown).await?;
+    let command = transcription_command(paths, quality, allow_download);
+    run_transfer(command, &paths.data_dir, quality, allow_download, cancel, shutdown).await?;
 
     let mut probe = tokio::process::Command::new(std::env::current_exe().map_err(|_| UNAVAILABLE)?);
     probe.arg(SUBCOMMAND).arg(local::PROBE).arg(paths.data_dir.join("models")).arg(quality.name());
-    run(probe, cancel, shutdown).await
+    run_transcription(probe, false, cancel, shutdown).await
 }
 
 impl Models for BunModels {
@@ -245,6 +293,103 @@ impl Models for BunModels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transcribe::quality::Quality;
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn killing_an_active_model_process_removes_only_its_partial_transfer() {
+        use tokio::time::{sleep, timeout, Duration};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let model = Quality::High.model().unwrap();
+        let preset = root.join("models").join(&model.directory);
+        std::fs::create_dir_all(&preset).unwrap();
+        let installed = preset.join(&model.files[0].file);
+        std::fs::write(&installed, b"verified earlier").unwrap();
+        let ready = root.join("ready");
+        let mut command = tokio::process::Command::new("powershell.exe");
+        command.env("PRESET", &preset).env("PART", &model.files[1].file).env("READY_FILE", &ready)
+            .args(["-NoProfile", "-NonInteractive", "-Command", r#"
+                $ErrorActionPreference = 'Stop'
+                $work = Join-Path $env:PRESET ('.download-' + $env:RA_TRANSCRIPTION_STAGE)
+                [IO.File]::WriteAllText((Join-Path $work $env:PART), 'partial')
+                [IO.File]::WriteAllText($env:READY_FILE, 'ready')
+                Start-Sleep -Seconds 30
+            "#]);
+        let (stop, mut cancel) = tokio::sync::watch::channel(false);
+        let (_close, mut shutdown) = tokio::sync::watch::channel(false);
+        let interrupt = async {
+            while !ready.exists() { sleep(Duration::from_millis(20)).await; }
+            stop.send(true).unwrap();
+        };
+        let result = timeout(Duration::from_secs(12), async {
+            tokio::join!(run_transfer(command, root, Quality::High, true, &mut cancel, &mut shutdown), interrupt).0
+        }).await.unwrap();
+        assert_eq!(result, Err("transcription_cancelled"));
+        assert_eq!(std::fs::read(&installed).unwrap(), b"verified earlier");
+        assert_eq!(std::fs::read_dir(preset).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn only_an_explicit_download_can_launch_the_regular_model_command() {
+        let paths = crate::config::AppPaths {
+            data_dir: "fictional library".into(),
+            runtime_dir: "test runtime".into(),
+            bun_exe: "bun".into(),
+        };
+        for quality in [Quality::Precise, Quality::High] {
+            let args = |allow| transcription_command(&paths, quality, allow).as_std()
+                .get_args().map(std::ffi::OsStr::to_owned).collect::<Vec<_>>();
+            let mut expected = vec![paths.hub_cli().into_os_string(), format!("{}-models", quality.name()).into()];
+            assert_eq!(args(true), expected);
+            expected.push("--installed-only".into());
+            assert_eq!(args(false), expected);
+        }
+    }
+
+    #[test]
+    fn only_a_failed_installed_only_check_requests_consent() {
+        for installed_only in [true, false] {
+            assert_eq!(transcription_exit(Some(0), installed_only), Ok(()));
+            assert_eq!(transcription_exit(Some(1), installed_only), Err("transcription_model_unavailable"));
+            assert_eq!(transcription_exit(None, installed_only), Err("transcription_model_unavailable"));
+        }
+        assert_eq!(transcription_exit(Some(20), false), Err("transcription_model_unavailable"));
+        assert_eq!(transcription_exit(Some(20), true), Err("transcription_download_required"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_model_removed_after_preview_never_runs_the_download_branch_without_consent() {
+        let temp = tempfile::tempdir().unwrap();
+        let paths = crate::config::AppPaths {
+            data_dir: temp.path().join("fictional library"),
+            runtime_dir: temp.path().join("test runtime"),
+            bun_exe: "/bin/sh".into(),
+        };
+        let cli = paths.hub_cli();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, r#"
+            set -eu
+            [ "$1" = high-models ]
+            if [ "${2-}" = --installed-only ]; then
+                [ -f "$RA_DATA_DIR/model" ] || exit 20
+            else
+                echo fixture > "$RA_DATA_DIR/model"
+            fi
+        "#).unwrap();
+        let file = paths.data_dir.join("model");
+        std::fs::write(&file, b"present").unwrap();
+        let mut pending = transcription_command(&paths, Quality::High, false);
+        std::fs::remove_file(&file).unwrap();
+        let status = pending.status().await.unwrap();
+        assert_eq!(transcription_exit(status.code(), true), Err(DOWNLOAD_REQUIRED));
+        assert!(!file.exists());
+        assert!(transcription_command(&paths, Quality::High, true).status().await.unwrap().success());
+        assert_eq!(std::fs::read(&file).unwrap(), b"fixture\n");
+        assert!(transcription_command(&paths, Quality::High, false).status().await.unwrap().success());
+    }
 
     #[test]
     fn failure_category_is_taken_from_the_last_marker_line() {

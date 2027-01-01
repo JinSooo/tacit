@@ -84,7 +84,7 @@ struct TranscriptionSettingsView: View {
             let ready = quality == .fast || quality.isInstalled(config)
             Button {
               if !ready { pendingQuality = quality }
-              else if !selected { select(quality) }
+              else if !selected { select(quality, allowDownload: false) }
             } label: {
               HStack(spacing: 12) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
@@ -119,7 +119,7 @@ struct TranscriptionSettingsView: View {
         .confirmationDialog(pendingQuality?.downloadTitle ?? "", isPresented: Binding(
           get: { pendingQuality != nil }, set: { if !$0 { pendingQuality = nil } }
         ), titleVisibility: .visible, presenting: pendingQuality) { quality in
-          Button(L10n.text(zh: "下载并使用", en: "Download and use")) { select(quality) }
+          Button(L10n.text(zh: "下载并使用", en: "Download and use")) { select(quality, allowDownload: true) }
           Button(L10n.Settings.cancel, role: .cancel) {}
         }
       } else {
@@ -212,7 +212,7 @@ struct TranscriptionSettingsView: View {
     }
   }
 
-  private func select(_ quality: TranscriptionQuality) {
+  private func select(_ quality: TranscriptionQuality, allowDownload: Bool) {
     guard !busy else { return }
     preparing = quality
     working = true
@@ -220,11 +220,14 @@ struct TranscriptionSettingsView: View {
     Task {
       defer { preparing = nil; working = false }
       do {
-        try await AudioModelDownload.prepareTranscription(quality, config: config)
+        let use = try await AudioModelDownload.prepareTranscription(quality, config: config, allowDownload: allowDownload)
+        defer { use?.release() }
         guard CloudTranscriptionSettings.load(in: directory) == saved else { throw CancellationError() }
         var next = saved
         next.quality = quality.rawValue
         apply(next)
+      } catch AudioModelDownload.PreparationError.downloadRequired {
+        pendingQuality = quality
       } catch {
         feedback = (L10n.text(zh: "模型未就绪，已保留原设置。请检查网络和磁盘空间。", en: "The model could not be prepared. Check network and disk space. Your settings are unchanged."), true)
       }

@@ -88,24 +88,36 @@ export function makeEvent(span: Span, phase: Phase, outcome: Outcome, attrs: Rec
 // string makes json_each fail closed during cleanup, as on the original row.
 export const reportTraceListSQL = "CASE WHEN json_valid(report_json) THEN json_quote(json_extract(report_json,'$.trace_ids')) ELSE '' END";
 
+// Append new times at the right edge. SQLite walks both keys backwards for
+// newest-first pagination (status is fixed on the partial index).
+// sequence is the INTEGER PRIMARY KEY, already the last key in every event
+// index. Links use trace_id for lookup and the linked event for ordering.
+const traceIndexes = {
+  operation_runs_time: "operation_runs(started_ms,trace_id)",
+  operation_runs_status_time: "operation_runs(status,started_ms,trace_id) WHERE status!='succeeded'",
+  operation_events_trace: "operation_events(trace_id)",
+  operation_links_trace: "operation_links(trace_id)",
+};
+// Keep the original names so opening a library in either version never
+// duplicates or rebuilds a large index. Only offline compaction replaces it.
+export const createTraceIndexes = Object.entries(traceIndexes)
+  .map(([name, target]) => `CREATE INDEX IF NOT EXISTS ${name} ON ${target};`).join("\n");
+export const dropTraceIndexes = Object.keys(traceIndexes).map(name => `DROP INDEX IF EXISTS ${name};`).join("\n");
+
 export const operationSchema = `
 CREATE TABLE IF NOT EXISTS operation_runs (
   trace_id TEXT PRIMARY KEY, span_id TEXT NOT NULL, operation TEXT NOT NULL, component TEXT NOT NULL, device TEXT,
   started_ms INTEGER NOT NULL, ended_ms INTEGER, status TEXT NOT NULL, attrs_json TEXT NOT NULL,
   process_instance TEXT NOT NULL, owner_host TEXT NOT NULL, owner_pid INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS operation_runs_time ON operation_runs(started_ms DESC,trace_id DESC);
 CREATE INDEX IF NOT EXISTS operation_runs_recent_time ON operation_runs(started_ms,trace_id)
   WHERE operation IN ${recentOperationSQL};
 CREATE INDEX IF NOT EXISTS operation_runs_active ON operation_runs(owner_host,owner_pid) WHERE status='running';
-CREATE INDEX IF NOT EXISTS operation_runs_status_time ON operation_runs(status,started_ms DESC,trace_id DESC)
-  WHERE status!='succeeded';
 CREATE TABLE IF NOT EXISTS operation_events (
   sequence INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_span_id TEXT,
   operation TEXT NOT NULL, component TEXT NOT NULL, device TEXT, event_ms INTEGER NOT NULL, received_ms INTEGER NOT NULL,
   process_instance TEXT NOT NULL, producer_seq INTEGER NOT NULL, build TEXT NOT NULL, phase TEXT NOT NULL, outcome TEXT NOT NULL, attrs_json TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS operation_events_trace ON operation_events(trace_id,sequence);
 CREATE UNIQUE INDEX IF NOT EXISTS operation_span_result ON operation_events(trace_id,span_id) WHERE phase='result';
 CREATE INDEX IF NOT EXISTS operation_events_time ON operation_events(event_ms);
 CREATE INDEX IF NOT EXISTS operation_events_failed_time ON operation_events(event_ms,trace_id) WHERE outcome='failed';
@@ -114,7 +126,7 @@ CREATE TABLE IF NOT EXISTS operation_links (
   entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, trace_id TEXT NOT NULL, span_id TEXT NOT NULL, event_id TEXT NOT NULL,
   PRIMARY KEY(entity_type,entity_id)
 );
-CREATE INDEX IF NOT EXISTS operation_links_trace ON operation_links(trace_id,span_id);
+${createTraceIndexes}
 CREATE TABLE IF NOT EXISTS operation_gaps (id TEXT PRIMARY KEY, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL, dropped INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS operation_device_gaps (
   owner_host TEXT NOT NULL, id TEXT NOT NULL, from_ms INTEGER NOT NULL, to_ms INTEGER NOT NULL, dropped INTEGER NOT NULL,

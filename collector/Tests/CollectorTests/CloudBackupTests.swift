@@ -30,7 +30,69 @@ import Testing
   let local = IncrementalBackup.Source.folder(folder)
   #expect(IncrementalBackup.saveArguments(for: local) == ["--output", folder.path, "--media", "include"])
   #expect(local.arguments == ["--bundle", folder.path])
-  #expect(IncrementalBackup.saveArguments(for: nil) == ["--media", "include"])
+  #expect(IncrementalBackup.saveArguments(for: nil).isEmpty)
+  #expect(IncrementalBackup.saveArguments(for: nil, expand: true) == ["--media", "include"])
+}
+
+@Test func desktopExpansionUsesTheSelectionShownWhenTheDialogOpened() async throws {
+  let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+  try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+  defer { try? FileManager.default.removeItem(at: root) }
+  let script = root.appendingPathComponent("mock-bun")
+  let selection = String(repeating: "5a", count: 32)
+  let handler = """
+  #!/bin/sh
+  [ "$4" = save ] || exit 1
+  if [ "$#" = 6 ] && [ "$RA_BACKUP_SELECTION" = inspect ]; then
+    echo '{"path":"S3 · storage.example","cloud":true,"selection_id":"\(selection)"}'
+  elif [ "$#" = 8 ] && [ "$7" = --media ] && [ "$8" = include ] && [ "$RA_BACKUP_SELECTION" = "\(selection)" ]; then
+    echo '{"path":"S3 · storage.example","cloud":true,"include_media":true}'
+  else
+    echo backup_selection_changed >&2
+    exit 1
+  fi
+  """
+  try handler.write(to: script, atomically: true, encoding: .utf8)
+  try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+  let config = Config(dataDir: root, repo: root.path, bun: script.path)
+  let kept = try await IncrementalBackup.backUp(config: config)
+  #expect(kept.scope == .text)
+  let expanded = try await IncrementalBackup.backUp(config: config, expanding: kept)
+  #expect(expanded.scope == .all)
+  let decoder = JSONDecoder()
+  decoder.keyDecodingStrategy = .convertFromSnakeCase
+  let stale = try decoder.decode(IncrementalBackup.Status.self, from:
+    Data(#"{"path":"S3 · storage.example","cloud":true,"selection_id":"changed"}"#.utf8))
+  #expect(!kept.sameSelection(as: stale))
+  do {
+    _ = try await IncrementalBackup.backUp(config: config, expanding: stale)
+    Issue.record("An expired approval must not select a new cloud destination.")
+  } catch let error as IncrementalBackup.Failure {
+    #expect(error.code == "backup_selection_changed")
+  }
+}
+
+@Test func desktopBackupScopesAreIndependentOfLastCounts() throws {
+  struct Example: Decodable {
+    let recordings, screenshots: Bool
+    let status: IncrementalBackup.Status
+  }
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/backup-scopes.json").standardizedFileURL
+  let decoder = JSONDecoder()
+  decoder.keyDecodingStrategy = .convertFromSnakeCase
+  let cases = try decoder.decode([Example].self, from: Data(contentsOf: file))
+  for item in cases {
+    let scope = item.status.scope
+    #expect(scope.includesAudio == item.recordings)
+    #expect((scope == .frames || scope == .all) == item.screenshots)
+    #expect((scope.addition == nil) == (item.recordings && item.screenshots))
+    #expect(item.status.sameSelection(as: item.status))
+    #expect(!item.status.sameSelection(as: nil))
+    for other in cases where other.status.scope != scope {
+      #expect(!item.status.sameSelection(as: other.status))
+    }
+  }
 }
 
 @Test func backupMediaStatusPreservesCountsAndOldTextOnlyProfiles() throws {
@@ -40,11 +102,13 @@ import Testing
   decoder.keyDecodingStrategy = .convertFromSnakeCase
   decoder.dateDecodingStrategy = .custom { _ in Date(timeIntervalSince1970: 0) }
   let saved = try decoder.decode(IncrementalBackup.Status.self, from: Data(contentsOf: file))
+  #expect(saved.scope == .all)
   #expect(saved.last?.media?.recordings == 1)
   #expect(saved.last?.media?.frames == 1)
   #expect(saved.last?.media?.pending == 1)
   let old = try decoder.decode(IncrementalBackup.Status.self, from: Data(#"{"path":"test"}"#.utf8))
   #expect(old.last == nil)
+  #expect(old.scope == .text)
 }
 
 private struct BackupProvidersFixture: Decodable {

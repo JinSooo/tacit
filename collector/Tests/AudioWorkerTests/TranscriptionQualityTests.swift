@@ -74,6 +74,47 @@ import Testing
   #expect(hub.relistenBatches.count == count)
 }
 
+@Test func idleModelCleanupWaitsForBothWorkerPassesOnTheSharedMacModelPath() async throws {
+  let (root, store, _) = try fixture([Array(repeating: 0.25, count: 160_000)], meetings: ["example.studio"])
+  defer { try? FileManager.default.removeItem(at: root) }
+  // As with a remote route, the model directory and audio store have different parents.
+  let physical = try #require(realpath(root.path, nil))
+  defer { free(physical) }
+  let local = URL(fileURLWithPath: String(cString: physical)).appendingPathComponent("local-mac")
+  let models = local.appendingPathComponent("models")
+  let preset = try #require(TranscriptionQuality.precise.model)
+  let folder = models.appendingPathComponent(preset.directory)
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  for file in preset.files {
+    let url = folder.appendingPathComponent(file.file)
+    try Data(repeating: 1, count: 4096).write(to: url)
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.truncate(atOffset: UInt64(file.bytes))
+    try handle.close()
+  }
+  let cleanup = IdleModelCleanup(in: local)
+  let preview = try #require(cleanup.previews().first)
+  let hub = FakeHub(), engine = FakeModels()
+  hub.supportsRelisten = true
+  engine.language = { _ in "zh" }
+  engine.afterTranscribe = {
+    #expect(cleanup.previews().isEmpty)
+    #expect(cleanup.remove(preview) == .changed)
+  }
+  let worker = Worker(store: store, hub: hub, device: "mac", modelsDirectory: models) { engine }
+  #expect(try await worker.run() == 0)
+  #expect(engine.transcriptions > 0)
+  #expect(cleanup.previews() == [preview])
+  let id = try #require(hub.records.first?["id"] as? String)
+  let refined = try await worker.refine(roots: [id]) {
+    #expect(cleanup.previews().isEmpty)
+    #expect(cleanup.remove(preview) == .changed)
+    return TestPrecise(FakeRecoveryTranscriber())
+  }
+  #expect(refined == 1)
+  #expect(cleanup.previews() == [preview])
+}
+
 private let qualityLab = ProcessInfo.processInfo.environment["TACIT_ASR_LAB"]
 
 /// Optional local integration. Neither weights nor recorded speech are bundled with the app or tests.
