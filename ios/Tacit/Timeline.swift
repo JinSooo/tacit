@@ -1,38 +1,6 @@
 import AVFoundation
 import SwiftUI
 
-enum Paper {
-  private static func tone(_ light: UInt32, _ dark: UInt32) -> Color {
-    Color(uiColor: UIColor { style in
-      let rgb = style.userInterfaceStyle == .dark ? dark : light
-      return UIColor(red: CGFloat(rgb >> 16) / 255, green: CGFloat(rgb >> 8 & 255) / 255,
-                     blue: CGFloat(rgb & 255) / 255, alpha: 1)
-    })
-  }
-  static let canvas = tone(0xfafafa, 0x111114)
-  static let raised = tone(0xffffff, 0x1D1D21)
-  static let ink = tone(0x121215, 0xf5f5f6)
-  static let text = tone(0x38383E, 0xd4d4da)
-  static let muted = tone(0x616169, 0xacacb5)
-  static let accent = tone(0xb8350b, 0xff8c5d)
-  static let onAccent = tone(0xffffff, 0x111114)
-  static let searchMark = tone(0xffdaa8, 0x66371e)
-  static let playback = tone(0xffece3, 0x41271f)
-  static let warning = tone(0xb11b48, 0xff889f)
-  static let title = Font.title2.weight(.semibold)
-  static let quote = Font.system(.title3, design: .serif)
-  static let body = Font.callout
-
-  // iOS's serif falls back to sans for Chinese. The bundled subset is for
-  // calendar labels and the fixed empty lines only, never for a transcript.
-  static func pageType(_ style: Font.TextStyle, size: CGFloat) -> Font {
-    if Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true {
-      return .custom("TacitPage-Regular", size: size, relativeTo: style)
-    }
-    return .system(style, design: .serif, weight: style == .title ? .semibold : nil)
-  }
-}
-
 private struct PaperFormStyle: FormStyle {
   func makeBody(configuration: Configuration) -> some View {
     Form {
@@ -256,12 +224,13 @@ struct Timeline: View {
     let recordings = TimelineRecordingDay(book.talks, on: date)
     let allGaps = (book.gaps + book.watchGaps).sorted { $0.start < $1.start }
     let gapDays = allGaps.flatMap { [$0.start.day, $0.lastDay(now: today)] }
-    let recorded = recordings.days.union(book.computerDays).union(book.weChatDays)
+    let media = book.media.filter { $0.start.day == date }
+    let recorded = recordings.days.union(book.computerDays).union(book.weChatDays).union(book.media.map { $0.start.day })
     let days = recorded.union(gapDays)
     let previous = days.lazy.filter { $0 < date }.max()
     let next = days.lazy.filter { $0 > date }.min()
     let localGaps = allGaps.filter { $0.covers(date, now: today) }
-    let hasPhone = recordings.days.contains(date) || book.weChatDays.contains(date) || !localGaps.isEmpty
+    let hasPhone = recordings.days.contains(date) || book.weChatDays.contains(date) || !media.isEmpty || !localGaps.isEmpty
     let devices = phone.connection.canView ? sharedDevices.union(hasPhone ? [.phone] : []) : []
     let filter = selectedDevice.flatMap { devices.count > 1 && devices.contains($0) ? $0 : nil }
     let local = filter == nil || filter == .phone
@@ -297,7 +266,7 @@ struct Timeline: View {
               if !gaps.isEmpty { RecordingGaps(gaps: gaps) }
               if hasPhone || phone.connection.canView {
                 ComputerDaySection(date: date, send: phone.connection.viewerRequest(phone), localDevice: phone.connection.lastDevice,
-                                   localRecordIDs: book.localRecordIDs, filter: filter, localTalks: visible,
+                                   localRecordIDs: book.localRecordIDs, filter: filter, localTalks: visible, media: local ? media : [],
                                    includeShared: phone.connection.canView, includeMessages: local && book.weChatDays.contains(date)) {
                   sharedDevices = $0
                 }
@@ -313,13 +282,16 @@ struct Timeline: View {
                 }
                 .disclosureGroupStyle(PaperDisclosureStyle(itemCount: pending.count))
               }
-              if visible.isEmpty && pending.isEmpty && gaps.isEmpty && phone.ready && !phone.book.weChatDays.contains(date) && !phone.book.computerDays.contains(date) {
+              if visible.isEmpty && pending.isEmpty && gaps.isEmpty && media.isEmpty && phone.ready && !phone.book.weChatDays.contains(date) && !phone.book.computerDays.contains(date) {
                 if date == today && days.isEmpty {
                   VStack(alignment: .leading, spacing: 0) {
                     if phone.connection.name == nil {
                       NavigationLink { ConnectionPage() } label: {
                         firstStep(words("连接电脑", "Connect a computer"), icon: "desktopcomputer")
                       }
+                    }
+                    NavigationLink { MediaImportPage() } label: {
+                      firstStep(words("导入照片、音频或视频", "Import photos, audio or video"), icon: "photo.on.rectangle")
                     }
                     NavigationLink { WeChatImportPage() } label: {
                       firstStep(words("导入微信记录", "Import from WeChat"), icon: "square.and.arrow.down")
@@ -564,6 +536,9 @@ struct TimelineHeader: View {
 
   private var tools: some View {
     HStack(spacing: 0) {
+      NavigationLink { MediaImportPage() } label: {
+        ActionIcon(name: "plus", label: words("导入照片、音频或视频", "Import photos, audio or video"))
+      }
       NavigationLink { AskRecordsPage() } label: { ActionIcon(name: "text.bubble", label: words("问一问", "Ask")) }
       NavigationLink { SearchPage() } label: { ActionIcon(name: "magnifyingglass", label: words("搜索", "Search")) }
       NavigationLink { SettingsPage() } label: { ActionIcon(name: "gearshape", label: words("设置", "Settings")) }

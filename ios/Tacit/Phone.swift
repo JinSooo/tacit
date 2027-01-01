@@ -1,10 +1,6 @@
 import SwiftUI
 import UIKit
 
-func words(_ zh: String, _ en: String) -> String {
-  Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true ? zh : en
-}
-
 @MainActor @Observable
 final class Phone {
   enum SpeechSetup { case idle, preparing, waiting, ready }
@@ -33,6 +29,11 @@ final class Phone {
   @ObservationIgnored private var mic: Microphone?
   @ObservationIgnored private var busy = false
   @ObservationIgnored private var needsWork = false
+  @ObservationIgnored private var mediaWork: Task<Void, Never>?
+  @ObservationIgnored var sharedMediaSnapshot: @MainActor () async throws -> (MediaInbox, [String])? = MediaInbox.sharedSnapshot
+  @ObservationIgnored private var receivingMedia = false
+  @ObservationIgnored private var needsMediaIntake = false
+  @ObservationIgnored private var needsMediaWork = false
   @ObservationIgnored private var lastSweep = Date.distantPast
   @ObservationIgnored private var opening = false
   @ObservationIgnored private var audioRequest = UUID()
@@ -49,6 +50,7 @@ final class Phone {
       mic?.foreground()
       lastSweep = .distantPast
       resumePendingWork()
+      if book.media.contains(where: { $0.state == .processing }) { scheduleMedia() }
       return
     }
     opening = true
@@ -66,6 +68,7 @@ final class Phone {
       connect(library, microphone: mic)
       mic.foreground()
       await loadLocalRecords()
+      if book.media.contains(where: { $0.state == .processing }) { scheduleMedia() }
       scheduleIntelligence()
       schedule()
     } catch LocalError.storage {
@@ -104,6 +107,7 @@ final class Phone {
     mic.playedToEnd = { [weak self] id in self?.advancePlayback(after: id) ?? false }
     status = mic.status
     enabled = mic.wanted
+    resumeMediaIntake()
   }
 
   func refresh() async {
@@ -169,7 +173,10 @@ final class Phone {
     // buffer. A failed final write still owns that queue after a manual stop.
     guard !recordingBlocksAudioRestore else { throw StorageError.recording }
     restoringAudio = true
-    defer { restoringAudio = false }
+    defer {
+      restoringAudio = false
+      resumeMediaIntake()
+    }
     return try await prepared.restore(into: library)
   }
 
@@ -183,12 +190,92 @@ final class Phone {
 
   func resume() { mic?.resume() }
 
+  // Coalesce requests that arrive after an inventory was taken. Only a new
+  // request or a storage operation interrupting a pass can ask for another
+  // one. A failed delivery stays on disk without polling or spinning.
+  private func resumeMediaIntake() {
+    guard needsMediaIntake, !receivingMedia, !restoringAudio, !removalInProgress else { return }
+    Task(priority: .utility) {
+      if needsMediaIntake { await receiveSharedMedia() }
+    }
+  }
+
+  func receiveSharedMedia() async {
+    guard let library, !receivingMedia, !restoringAudio, !removalInProgress else {
+      needsMediaIntake = true
+      return
+    }
+    needsMediaIntake = false
+    receivingMedia = true
+    defer {
+      receivingMedia = false
+      resumeMediaIntake()
+    }
+    do {
+      guard let (inbox, ids) = try await sharedMediaSnapshot() else { return }
+      var needsRetry = false, removed = false
+      for id in ids {
+        if restoringAudio || removalInProgress { needsMediaIntake = true; break }
+        if Task.isCancelled { break }
+        do {
+          switch try await inbox.intake(id, into: library) {
+          case .added:
+            await refresh()
+            scheduleMedia()
+          case .removed: removed = true
+          case .duplicate, .linked: break
+          }
+        } catch is CancellationError { break }
+        catch { needsRetry = true }
+      }
+      if needsRetry { throw MediaFailure.storage }
+      if removed {
+        error = words("分享的资料中有已删除的文件，未恢复。", "Previously deleted files in the share were not restored.")
+      }
+    } catch {
+      self.error = words("部分分享文件仍在加密收件目录中。请确认有足够空间，解锁后重新打开 Tacit。",
+                         "Some shared files are still queued. Check free space, unlock the phone and reopen Tacit.")
+    }
+  }
+
+  // Separate from the recorder's worker: importing never schedules a model
+  // download, and one failed original must not strand the rest of its batch.
+  func scheduleMedia() {
+    guard let library, Date() >= deferUntil,
+          ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { return }
+    needsMediaWork = true
+    guard mediaWork == nil else { return }
+    mediaWork = Task(priority: .utility) {
+      defer {
+        mediaWork = nil
+        if needsMediaWork { scheduleMedia() }
+      }
+      do {
+        needsMediaWork = false
+        while !Task.isCancelled, try await library.processNextMedia() {
+          await refresh()
+          await Task.yield()
+        }
+      } catch is CancellationError { /* The sealed item is still queued. */ }
+      catch { report(error) }
+      if mic?.activeRun == nil && !busy { await library.releaseModels() }
+    }
+  }
+
+  func thermalStateChanged() {
+    schedule()
+    if ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue {
+      mediaWork?.cancel()
+    } else if book.media.contains(where: { $0.state == .processing }) { scheduleMedia() }
+  }
+
   func pressure() {
     deferUntil = Date().addingTimeInterval(60)
+    mediaWork?.cancel()
     Task {
       await library?.releaseModels()
       try? await Task.sleep(for: .seconds(60))
-      if Date() >= deferUntil { schedule() }
+      if Date() >= deferUntil { thermalStateChanged() }
     }
   }
 
@@ -283,7 +370,7 @@ final class Phone {
           if processingError != blocked { record(blocked ? .processingFailed : .recovered) }
           processingError = blocked
           await refresh()
-          if mic?.activeRun == nil { await library.releaseModels() }
+          if mic?.activeRun == nil && mediaWork == nil { await library.releaseModels() }
         } while needsWork && !removalInProgress
       } catch SpeechSetupError.needed {
         if speechSetup == .idle || (speechSetup == .waiting && retryInstallationWhenNeeded) {
@@ -398,6 +485,14 @@ final class Phone {
     mic?.endPlayback()
   }
 
+  func prepareMediaPlayback(stop: @escaping () -> Void) async throws -> Bool {
+    guard let mic, !removalInProgress, !restoringAudio else { throw LocalError.unavailable }
+    clearPlayback()
+    mic.replacePlayback()
+    do { return try await mic.prepareMediaPlayback(stop: stop) }
+    catch { mic.endPlayback(); throw error }
+  }
+
   func confirm(_ candidate: VoiceCandidate, mine: Bool) {
     stopPlayback()
     change { try await $0.answer(candidate, mine: mine) }
@@ -451,6 +546,7 @@ final class Phone {
     defer {
       removalInProgress = false
       if seal { mic?.resumeAfterRemoval() }
+      resumeMediaIntake()
       schedule()
     }
     do {
@@ -545,6 +641,7 @@ struct TacitApp: App {
   @AppStorage("appearance") private var appearance = PhoneAppearance.system
   @State private var phone = Phone()
   @State private var imported: ForwardedChat?
+  @State private var incomingMedia: [URL] = []
   struct ForwardedChat: Identifiable { let id = UUID(); let url: URL }
   @Environment(\.scenePhase) private var phase
 
@@ -554,8 +651,12 @@ struct TacitApp: App {
         Timeline()
       }
       .onOpenURL { url in
-        guard url.isFileURL, url.pathExtension.lowercased() == "zip" else { return }
-        imported = ForwardedChat(url: url)
+        guard url.isFileURL else { return }
+        if url.pathExtension.lowercased() == "zip" { imported = ForwardedChat(url: url) }
+        else { incomingMedia.append(url) }
+      }
+      .sheet(isPresented: Binding(get: { !incomingMedia.isEmpty }, set: { if !$0 { incomingMedia = [] } })) {
+        NavigationStack { MediaImportPage(received: incomingMedia) }
       }
       .sheet(item: $imported) { item in
         NavigationStack {
@@ -575,6 +676,7 @@ struct TacitApp: App {
         guard phase == .active else { return }
         await phone.open()
         if let library = phone.library {
+          Task(priority: .utility) { await phone.receiveSharedMedia() }
           Task(priority: .utility) { await StorageCloud.shared.scheduledBackup(library) }
         }
         while !Task.isCancelled {
@@ -586,7 +688,7 @@ struct TacitApp: App {
         phone.pressure()
       }
       .onReceive(NotificationCenter.default.publisher(for: ProcessInfo.thermalStateDidChangeNotification)) { _ in
-        phone.schedule()
+        phone.thermalStateChanged()
       }
       .alert(words("未能完成", "Couldn’t finish"), isPresented: Binding(
         get: { phone.error != nil }, set: { if !$0 { phone.error = nil } }

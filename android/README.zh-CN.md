@@ -1,4 +1,4 @@
-<!-- source: android/README.md @ c812bd18670f23b5f34dd7b10ee10fed7d63b9f9 -->
+<!-- source: android/README.md @ 9a50055868a6db59ac2e8e39544155909ebb59ad -->
 
 [English](README.md) | 简体中文
 
@@ -16,7 +16,9 @@ Tacit 可以在 Android 手机上独立录音、转写和搜索。打开某一�
 
 [下载 Android 版](https://tacit.jinso.top/zh/download/#download-android)，需要 arm64 手机和 Android 9 或更新版本。安装过的用户可以在 **设置 › 软件更新** 点 **检查更新**。手动升级时用官方 APK 覆盖安装，保持同一签名和包名 `top.jinso.tacit`，不要先卸载。[升级与兼容性](../docs/zh/changelog.md#如何升级)
 
-内置第三方组件及模型（libFLAC、`sherpa-onnx`、ONNX Runtime、FunASR、Qualcomm QNN、Phosphor、LobeHub Icons）的许可证见 `app/src/main/assets/licenses/`。
+从相册、录音机或文件管理器分享图片、音频和视频到 Tacit。导入的原件和识别结果仅保存在这台手机上。文字识别内置简体、繁体中文和英文，语音转写使用本机模型。[导入和回看](../docs/zh/importing-media.md)
+
+内置第三方组件及模型（libFLAC、`sherpa-onnx`、ONNX Runtime、FunASR、Qualcomm QNN、Tesseract4Android、tessdata_fast、Phosphor、LobeHub Icons）的许可证见 `app/src/main/assets/licenses/`。
 
 ## 连接电脑
 

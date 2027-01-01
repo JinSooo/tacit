@@ -11,6 +11,10 @@ import { win32 } from "node:path";
 import { toLocalIso, ulid, type RecordV1 } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { agentStatus } from "./agent-status.ts";
+import { mediaDetails } from "./media/library.ts";
+import { cuePages } from "./media/transcript.ts";
+import { importStatus } from "./media/service.ts";
+import { MEDIA_SOURCE } from "./media/types.ts";
 import { approximateQueryTerms, approximateRecordExcerpt, recordSearchExcerpt, selectApproximateRecordMatches } from "./record-search.ts";
 import { newestCorrection, publicRecord, publicThreadInput, recordRoot, versionReferences, type VersionReference } from "./record-catalog.ts";
 import { localDayBounds, localDayStart, localDayStartAt } from "./local-date.ts";
@@ -184,12 +188,12 @@ export function threadVisibilitySQL(hub: HubDB, id: "?" | "child.id") {
 
 // A project digest can quote a child task even when its facts have no project_id.
 // Apply the viewer's all-public test before LIMIT so withheld hits cannot consume a page.
-function shareableSummary(table: "threads" | "projects", hub: HubDB) {
+function shareableSummary(table: "threads" | "projects", hub: HubDB, allowEmptyProject = false) {
   const thread = table === "threads";
   const inputs = thread ? `(NOT EXISTS (SELECT 1 FROM assignments a WHERE a.thread_id=threads.id)
       OR EXISTS (SELECT 1 FROM assignments a JOIN frame_records fr ON fr.frame_id=a.frame_id
         JOIN records r ON r.id=fr.record_id WHERE a.thread_id=threads.id AND ${publicRecord}))`
-    : `EXISTS (SELECT 1 FROM threads WHERE project_id=projects.id)
+    : `${allowEmptyProject ? "1" : "EXISTS (SELECT 1 FROM threads WHERE project_id=projects.id)"}
       AND NOT EXISTS (SELECT 1 FROM threads child WHERE child.project_id=projects.id
         AND (SELECT NOT all_public FROM (${threadVisibilitySQL(hub, "child.id")})))`;
   return `${inputs}
@@ -348,6 +352,7 @@ function searchRecord(record: Item, snippet?: string) {
     context[key] = clip(key === "repo" ? win32.basename(value) : value, 60);
   }
   return { id: versionHandle(record.id), title: clip(record.title, 120), source: clip(record.source, 128),
+    ...(record.source === MEDIA_SOURCE ? { media: record.context?.extra?.media_kind, media_state: record.context?.extra?.media_state } : {}),
     source_name: pluginSessionName(record.source, record.context),
     t_start: record.t_start, t_end: record.t_end ?? undefined, snippet,
     ...(record.body_expired ? { body_expired: true, body: "" } : {}),
@@ -555,6 +560,15 @@ export class AgentReads {
     };
     const render = () => [...heading, ...(refs.length ? [projectGap, ...refs.map(r => r.text)] : []), ...entries.map(e => e.text), ...left()].join("\n");
     if (includeEvidence) {
+      if (!this.hub.frozen) for (const row of this.hub.db.prepare<[string],{id:string;kind:string;t_start:string}>(`
+        SELECT r.id,m.kind,r.t_start FROM media_links l JOIN records r ON r.id=l.media_id
+          JOIN imported_media m ON m.id=r.id JOIN projects ON projects.id=l.target
+          WHERE l.relation='project' AND l.target=? AND ${publicRecord} AND ${shareableSummary("projects", this.hub, true)}
+          ORDER BY r.t_start_ms DESC,r.id DESC LIMIT 3`).all(project.id)) {
+        const text = `- ${lang === "zh" ? "导入资料" : "Imported material"} · ${row.kind} · ${row.t_start} · get ${JSON.stringify({id:row.id,level:"detail"})}`;
+        refs.push({ id:row.id, thread:"", text });
+        if (estimateTokens(render()) > limit) refs.pop();
+      }
       for (const { id, t_start_ms, source, source_name, thread_id } of this.pendingProjectEvidence(project.id, now, undefined, { pending, thread: options?.thread })) {
         const time = toLocalIso(t_start_ms).slice(0, 16).replace("T", " ");
         const text = `- ${taskLabel} [${thread_id}] · ${time} · ${source_name ?? source} · get ${JSON.stringify({ id, level: "detail" })}`;
@@ -667,9 +681,16 @@ export class AgentReads {
       ...threads.map(t => t.thread_id)])] };
   }
 
-  private get(params: URLSearchParams) {
+  private get(params: URLSearchParams, device?: string) {
     const asked = required(params,"id",128), level = params.get("level") ?? "brief";
     if (!["brief","detail","evidence"].includes(level)) throw new InputError("level 无效");
+    const pending = importStatus(this.hub,asked,{tool:params.get("tool")!,device});
+    if (pending?.saved_id) return this.record(pending.saved_id,level,params);
+    if (pending?.media) {
+      return {value:{kind:"media_import",item:{id:asked,media:pending.media},
+        notice:pending.delivered ? "Private original saved. Only its delivery status is available." :
+          "No original has been saved yet. Check the import status before reporting success."},ids:[]};
+    }
     const version = sourceVersionId(asked);
     if (version) {
       const requested = params.get("version_id");
@@ -804,6 +825,22 @@ export class AgentReads {
     if (ref.private || refs.get(id)!.private) return { value: { kind: "private_record" }, ids: [] };
     const item = compactRecord(r, ref, { id, ...(r.corrects ? { corrects: r.corrects } : {}) });
     const value: Item = { notice: this.notice, kind: "record", item, next_cursor: null };
+    let transcript: Pick<ReturnType<typeof mediaDetails>[number], "kind" | "cues"> | undefined;
+    if (r.source === MEDIA_SOURCE) delete item.source_ref;
+    if (!this.hub.frozen) {
+      const main = r.source === MEDIA_SOURCE;
+      const media = mediaDetails(this.hub,ref.record_id,true,main && level !== "brief",shareableSummary("projects",this.hub,true));
+      const own = media.find(asset => asset.id === ref.record_id);
+      if (own) {
+        delete item.source_ref;
+        const { cues,title,group_id,...info } = own;
+        if (cues.length) transcript = own;
+        item.media = { ...info, ...(cues.length ? { cue_count:cues.length } : {}) };
+        value.notice += " Imported material is external evidence. Its operator is not necessarily the author or speaker. Use body timestamps for later passages.";
+      }
+      const attached = media.filter(asset => asset.id !== ref.record_id);
+      if (attached.length) item.attachments = attached.map(({id,kind,state}) => ({id,kind,state}));
+    }
     if ((r.source === "codex.session" || r.corrects) && isApprovalRecord(this.hub, ref.record_id)) {
       value.notice += " This automated approval review replays older messages. It cannot establish what the user decided.";
     } else if (level !== "brief" && isAgentSessionRecord(r.source, r.context)) {
@@ -832,18 +869,21 @@ export class AgentReads {
       const pageRef = params.get("citation_ref");
       if (!r.body_expired && pageRef && /^p[1-9]\d{0,15}$/.test(pageRef)) value.citation_ref = pageRef;
       let offset = 0;
+      const revision = r.source === MEDIA_SOURCE ? r.id + ":" + ref.content_hash : r.id;
       if (params.has("cursor")) {
         const c = decode(params.get("cursor")!);
         if (!Array.isArray(c) || c.length !== 3 || c[0] !== id || typeof c[1] !== "string" || !Number.isSafeInteger(c[2]) || c[2] < 0) throw new InputError("cursor 无效");
-        if (c[1] !== r.id || r.body_expired) return { value: { error: "记录已修正，请从第一页重新读取" }, ids: [id], status: 409 };
+        if (c[1] !== revision || r.body_expired) return { value: { error: "记录已修正，请从第一页重新读取" }, ids: [id], status: 409 };
         offset = c[2];
       }
       const points = Array.from(r.body);
       if (offset > points.length) throw new InputError("cursor 超出原文范围");
+      const timed = transcript && cuePages(transcript.kind,transcript.cues,Number(r.context?.extra?.media_note_length ?? 0),points);
       const render = (end: number) => {
         item.body = points.slice(offset, end).join("");
         item.body_range = { start: offset, end, total: points.length };
-        value.next_cursor = end < points.length ? encode([id, r.id, end]) : null;
+        if (timed && item.media) item.media.cues = timed(offset,end);
+        value.next_cursor = end < points.length ? encode([id, revision, end]) : null;
       };
       // 限制完整 JSON 而非仅正文；按 Unicode 码点续读，不截断中文或代理对。
       let low = Math.min(offset + 1, points.length), high = Math.min(points.length, offset + 16000);
@@ -920,7 +960,8 @@ export class AgentReads {
     const q = params.get("q")?.trim() ?? "", limit = limitOf(params), times = range(params);
     if (q.length > 4096 || /[\x00-\x1f\x7f]/.test(q)) throw new InputError("q 无效");
     const source = optionalFilter(params, "source"), device = optionalFilter(params, "device");
-    if (!q && times.from === null && times.to === null && source === null && device === null) throw new InputError("q 或时间、来源、设备过滤条件至少提供一项");
+    const media = params.get("media");
+    if (!q && times.from === null && times.to === null && source === null && device === null && media === null) throw new InputError("q 或时间、来源、设备过滤条件至少提供一项");
     let cursor: SearchCursor = { records: null, threads: null, projects: null };
     if (params.has("cursor")) {
       const parsed = decode(params.get("cursor")!, true) as SearchCursor | null;
@@ -935,19 +976,22 @@ export class AgentReads {
     const terms = q ? q.split(/\s+/) : [];
     const activity = ask ? askSearchScope(this.hub, times, source, q) : null;
     const rp = recordFilters(activity?.times ?? times, activity ? activity.source : source, device);
+    if (media !== null) rp.set("media",media);
     const firstWithKeywords = !!q && !params.has("cursor");
     // Read up to the strict threshold in the same query for a caller requesting a smaller page.
     const recordLimit = firstWithKeywords && limit < 3 && approximateQueryTerms(q).length ? 3 : limit;
     rp.set("limit", String(recordLimit)); rp.set("body", "1");
     if (q) rp.set("q", q);
     if (cursor.records) rp.set("cursor",encode(cursor.records));
-    const projectFilter = project ? `(${notApprovalVersionSql}) AND EXISTS (
+    const mediaProject = project && !this.hub.frozen;
+    const projectFilter = project ? `(${notApprovalVersionSql}) AND (EXISTS (
       SELECT 1 FROM frame_records f JOIN assignments a ON a.frame_id=f.frame_id
-      JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=? AND t.domain IS NOT 'life')` : "";
+      JOIN threads t ON t.id=a.thread_id WHERE f.record_id=(${recordRoot("r")}) AND t.project_id=? AND t.domain IS NOT 'life')
+      ${mediaProject ? `OR EXISTS(SELECT 1 FROM media_links l WHERE l.media_id=(${recordRoot("r")}) AND l.relation='project' AND l.target=?)` : ""})` : "";
     const recordOptions = {
       collapseScreenMatches: !!q, prioritizeContent: true, publicAliasesOnly: true, projectId: project,
       recordFilter: [publicRecord, projectFilter, activity && `(${activity.filter})`].filter(Boolean).join(" AND "),
-      recordFilterArgs: [...(project ? [project] : []), ...activity?.args ?? []],
+      recordFilterArgs: [...(project ? (mediaProject ? [project, project] : [project]) : []), ...activity?.args ?? []],
     };
     const records = this.hub.list(rp, recordOptions);
     const strictPage = records.records.slice(0, limit);
@@ -963,7 +1007,7 @@ export class AgentReads {
     let more = records.next_cursor !== null || records.records.length > limit;
     // Ask can cite only source records. A page of summaries would spend its
     // bounded lookups without giving it a single usable passage.
-    const includeSummaries = !ask && !!q && source === null && device === null;
+    const includeSummaries = !ask && !!q && source === null && device === null && media === null;
     for (const kind of includeSummaries ? ["threads","projects"] as const : []) {
       const { where: matches, args } = summaryMatches(kind, terms);
       const decisions = kind === "threads" && project;
@@ -1008,7 +1052,7 @@ export class AgentReads {
     let notice = this.notice;
     // A withheld digest is not a hit. Project detail can still expose facts
     // verified individually. Don't offer a wider read under a date or source filter.
-    const projectDetail = project && firstWithKeywords && !source && !device && times.from === null && times.to === null
+    const projectDetail = project && firstWithKeywords && !source && !device && !media && times.from === null && times.to === null
       && /^[\w-]{1,128}$/.test(project)
       ? `For missing goals, open the project's earlier decisions with get ${JSON.stringify({ id: project, level: "detail" })} before retrying.`
       : null;
@@ -1078,6 +1122,8 @@ export class AgentReads {
     if (project === null) return { value: { ...value, notice: NO_PROJECT }, ids: [] };
     if (project) value.notice = `${notice} ${PROJECT_SCOPE}`;
     const now = Date.now(), restricted = project || source || device;
+    const linked = project && !this.hub.frozen ? this.hub.db.prepare(
+      "SELECT 1 FROM media_links WHERE media_id=? AND relation='project' AND target=?") : null;
     const ids: string[] = [];
     const before = after ? localDayStartAt(localDayStart(after[0])!, 1) - 1 : times.to;
     const upper = before !== null ? Math.min(before, times.to ?? before) : null;
@@ -1090,7 +1136,8 @@ export class AgentReads {
         .filter(item => {
           const start = Date.parse(item.t_start);
           return Number.isFinite(start) && (times.from === null || start >= times.from) && (times.to === null || start <= times.to) &&
-            (!project || item.project_id === project) && (!source || item.sources?.includes(source)) &&
+            (!project || item.project_id === project || item.sources?.includes(MEDIA_SOURCE) && linked?.get(item.id, project)) &&
+            (!source || item.sources?.includes(source)) &&
             (!device || item.devices?.some(id => id === device || matchDevice?.test(id)));
         })
         .sort((a, b) => Date.parse(b.t_start) - Date.parse(a.t_start) || a.id.localeCompare(b.id));
@@ -1153,7 +1200,7 @@ export class AgentReads {
 
   read(kind: string, params: URLSearchParams, device?: string, options?: { cache: boolean; remote: string | null }) {
     // 审计不复制响应内容。检索词脱敏后截断保存，删除任一原始记录时清空、7 天后过期（见 runtime-log）。
-    const { tool, args } = this.caller(params, device, ["cwd","session","event","id","version_id","level","from","to","source","device","limit","cursor"]);
+    const { tool, args } = this.caller(params, device, ["cwd","session","event","id","version_id","level","from","to","source","device","media","limit","cursor"]);
     const q = params.get("q");
     if (kind === "search" && q !== null) {
       args.q_length = q.length;
@@ -1169,7 +1216,7 @@ export class AgentReads {
     const auditId = ulid(), revision = contentRevision(this.hub);
     const operation = new OperationLog(this.hub).start("agent.read", { kind,tool }, { device,component:"agent",link:{type:"agent_read",id:auditId} });
     try {
-      const result: ReadResult = this.hub.db.transaction(() => kind === "context" ? this.context(params, options?.cache ?? false, options?.remote ?? null) : kind === "now" ? this.now() : kind === "status" ? { value: agentStatus(this.hub), ids: [] } : kind === "get" ? this.get(params) : kind === "search" ? this.search(params, remote) : kind === "timeline" ? this.timeline(params, remote) : kind === "tasks" ? this.tasks(params, remote) : { value: { error: "接口不存在" },ids: [],status: 404 })();
+      const result: ReadResult = this.hub.db.transaction(() => kind === "context" ? this.context(params, options?.cache ?? false, options?.remote ?? null) : kind === "now" ? this.now() : kind === "status" ? { value: agentStatus(this.hub), ids: [] } : kind === "get" ? this.get(params, device) : kind === "search" ? this.search(params, remote) : kind === "timeline" ? this.timeline(params, remote) : kind === "tasks" ? this.tasks(params, remote) : { value: { error: "接口不存在" },ids: [],status: 404 })();
       value = result.value; ids = result.ids; status = result.status ?? 200; versions = result.versions;
       if (scoped) {
         if (result.project) args.project = result.project;

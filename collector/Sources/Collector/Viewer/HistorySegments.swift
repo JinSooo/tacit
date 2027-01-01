@@ -18,10 +18,13 @@ import CollectorCore
   /// 聊天写会话名，补写写内容：来源已经有图标，再写一遍“微信”说明不了什么。
   private static func topic(_ record: HistoryRecord) -> String? {
     if let chat = ChatMessage.chat(record) { return chat }
-    return record.source == "manual.note" || record.source == "manual.agent" ? RecordText.title(record) : nil
+    return record.source == "manual.note" || record.source == "manual.agent" || record.isImportedMedia ? RecordText.title(record) : nil
   }
 
   static func title(_ block: SegmentBlock) -> String {
+    if let first = block.records.last, first.isImportedMedia {
+      return MediaWords.groupTitle(RecordText.title(first), count: block.records.count)
+    }
     if let t = block.segment.thread, !t.title.isEmpty { return t.title }
     var seen = Set<String>()
     let topics = block.records.compactMap(topic).filter { seen.insert($0).inserted }
@@ -223,7 +226,9 @@ struct SegmentInspector: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 28) {
         header
-        if !items.isEmpty {
+        if block.records.first?.isImportedMedia == true {
+          MediaGroupList(ids: block.records.reversed().map(\.id))
+        } else if !items.isEmpty {
           VStack(alignment: .leading, spacing: 24) { ForEach(items.filter { !store.isDeletingSegment($0, on: day) }, id: \.timelineRowKey) { summary($0) } }
         } else if segment.thread == nil, let windows = SegmentText.windows(block, limit: 6) {
           text(windows)

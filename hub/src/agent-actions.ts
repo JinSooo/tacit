@@ -21,9 +21,9 @@ const refusals: Record<string, string> = { not_found: "not_found", private: "per
  * bounded here: every edit can be undone, and all AI tools together get 20 edits in 10 minutes.
  */
 const EDIT_LIMIT = 20, EDIT_WINDOW_MS = 10 * 60_000;
-function waitForEdit(reads: AgentReads, now: number): number | null {
+export function waitForEdit(reads: Pick<AgentReads,"hub">, now: number): number | null {
   const recent = reads.hub.db.prepare<[string, number], { at: string }>(`SELECT at FROM agent_reads
-    WHERE at>? AND kind IN ('task_status','project_rename') AND json_extract(args,'$.result')='changed'
+    WHERE at>? AND kind IN ('task_status','project_rename','import') AND json_extract(args,'$.result')='changed'
     ORDER BY at DESC LIMIT ?`).all(new Date(now - EDIT_WINDOW_MS).toISOString(), EDIT_LIMIT);
   if (recent.length < EDIT_LIMIT) return null;
   return Math.max(1, Math.ceil((Date.parse(recent.at(-1)!.at) + EDIT_WINDOW_MS - now) / 1000));

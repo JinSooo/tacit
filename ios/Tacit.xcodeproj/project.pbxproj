@@ -4,9 +4,57 @@
   classes = {};
   objectVersion = 77;
   objects = {
-    AC1D00000000000000000001 = {isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 2730; }; buildConfigurationList = AC1D00000000000000000032; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; knownRegions = (en, "zh-Hans", Base); mainGroup = AC1D00000000000000000002; productRefGroup = AC1D00000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (AC1D0000000000000000000A, AC1D0000000000000000000B, A71100000000000000000001, A71100000000000000000011); };
-    AC1D00000000000000000002 = {isa = PBXGroup; children = (AC1D00000000000000000004, A71100000000000000000002, A71100000000000000000003, A71100000000000000000004, A71100000000000000000005, A71100000000000000000012, A7110000000000000000001B, AC1D00000000000000000005, AC1D00000000000000000006, AC1D00000000000000000007, AC1D00000000000000000008, AC1D00000000000000000003); sourceTree = "<group>"; };
-    AC1D00000000000000000003 = {isa = PBXGroup; name = "Products"; children = (AC1D0000000000000000000C, AC1D0000000000000000000D, A71100000000000000000006, A71100000000000000000013); sourceTree = "<group>"; };
+    E71300000000000000000024 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tacit/Paper.swift; sourceTree = SOURCE_ROOT; };
+    E71300000000000000000036 = {isa = PBXBuildFile; fileRef = E71300000000000000000024; };
+    E71300000000000000000020 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tacit/MediaImport.swift; sourceTree = SOURCE_ROOT; };
+    E71300000000000000000021 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tacit/MediaInbox.swift; sourceTree = SOURCE_ROOT; };
+    E71300000000000000000022 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tacit/Vault.swift; sourceTree = SOURCE_ROOT; };
+    E71300000000000000000023 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tacit/LocalRedaction.swift; sourceTree = SOURCE_ROOT; };
+    E71300000000000000000030 = {isa = PBXBuildFile; fileRef = AC1D000000000000000000C8; };
+    E71300000000000000000031 = {isa = PBXBuildFile; fileRef = AC1D000000000000000000C9; };
+    E71300000000000000000032 = {isa = PBXBuildFile; fileRef = E71300000000000000000020; };
+    E71300000000000000000033 = {isa = PBXBuildFile; fileRef = E71300000000000000000021; };
+    E71300000000000000000034 = {isa = PBXBuildFile; fileRef = E71300000000000000000022; };
+    E71300000000000000000035 = {isa = PBXBuildFile; fileRef = E71300000000000000000023; };
+    E71300000000000000000000 = {isa = PBXNativeTarget; buildConfigurationList = E71300000000000000000001; buildPhases = (E71300000000000000000002, E71300000000000000000003, E71300000000000000000004); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (E71300000000000000000005); name = TacitShare; productName = TacitShare; productReference = E71300000000000000000006; productType = "com.apple.product-type.app-extension"; };
+    E71300000000000000000001 = {isa = XCConfigurationList; buildConfigurations = (E71300000000000000000007, E71300000000000000000008); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+    E71300000000000000000002 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (E71300000000000000000036, E71300000000000000000030, E71300000000000000000031, E71300000000000000000032, E71300000000000000000033, E71300000000000000000034, E71300000000000000000035); runOnlyForDeploymentPostprocessing = 0; };
+    E71300000000000000000003 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+    E71300000000000000000004 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+    E71300000000000000000005 = {isa = PBXFileSystemSynchronizedRootGroup; path = MediaShare; sourceTree = "<group>"; };
+    E71300000000000000000006 = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = TacitShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+    E71300000000000000000007 = {isa = XCBuildConfiguration; buildSettings = {
+        PRODUCT_BUNDLE_IDENTIFIER = "$(TACIT_IOS_BUNDLE_ID).share";
+        INFOPLIST_FILE = ShareInfo.plist;
+        CODE_SIGN_ENTITLEMENTS = MediaShare.entitlements;
+        APPLICATION_EXTENSION_API_ONLY = YES;
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) TACIT_SHARE_EXTENSION";
+        PRODUCT_NAME = TacitShare;
+        SKIP_INSTALL = YES;
+        LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+        MARKETING_VERSION = 0.3.0;
+        CURRENT_PROJECT_VERSION = 11;
+      }; name = Debug; };
+    E71300000000000000000008 = {isa = XCBuildConfiguration; buildSettings = {
+        PRODUCT_BUNDLE_IDENTIFIER = "$(TACIT_IOS_BUNDLE_ID).share";
+        INFOPLIST_FILE = ShareInfo.plist;
+        CODE_SIGN_ENTITLEMENTS = MediaShare.entitlements;
+        APPLICATION_EXTENSION_API_ONLY = YES;
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) TACIT_SHARE_EXTENSION";
+        PRODUCT_NAME = TacitShare;
+        SKIP_INSTALL = YES;
+        LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+        MARKETING_VERSION = 0.3.0;
+        CURRENT_PROJECT_VERSION = 11;
+      }; name = Release; };
+    E71300000000000000000009 = {isa = PBXContainerItemProxy; containerPortal = AC1D00000000000000000001; proxyType = 1; remoteGlobalIDString = E71300000000000000000000; remoteInfo = TacitShare; };
+    E7130000000000000000000A = {isa = PBXTargetDependency; target = E71300000000000000000000; targetProxy = E71300000000000000000009; };
+    E7130000000000000000000B = {isa = PBXBuildFile; fileRef = E71300000000000000000006; settings = {ATTRIBUTES = (RemoveHeadersOnCopy); }; };
+    E7130000000000000000000C = {isa = PBXCopyFilesBuildPhase; buildActionMask = 2147483647; dstPath = ""; dstSubfolderSpec = 13; files = (E7130000000000000000000B); name = "Embed App Extensions"; runOnlyForDeploymentPostprocessing = 0; };
+    E7130000000000000000000D = {isa = PBXGroup; name = "Share Extension Sources"; children = (E71300000000000000000024, E71300000000000000000020, E71300000000000000000021, E71300000000000000000022, E71300000000000000000023); sourceTree = "<group>"; };
+    AC1D00000000000000000001 = {isa = PBXProject; attributes = { BuildIndependentTargetsInParallel = YES; LastUpgradeCheck = 2730; }; buildConfigurationList = AC1D00000000000000000032; compatibilityVersion = "Xcode 16.0"; developmentRegion = en; knownRegions = (en, "zh-Hans", Base); mainGroup = AC1D00000000000000000002; productRefGroup = AC1D00000000000000000003; projectDirPath = ""; projectRoot = ""; targets = (E71300000000000000000000, AC1D0000000000000000000A, AC1D0000000000000000000B, A71100000000000000000001, A71100000000000000000011); };
+    AC1D00000000000000000002 = {isa = PBXGroup; children = (E71300000000000000000005, E7130000000000000000000D, AC1D00000000000000000004, A71100000000000000000002, A71100000000000000000003, A71100000000000000000004, A71100000000000000000005, A71100000000000000000012, A7110000000000000000001B, AC1D00000000000000000005, AC1D00000000000000000006, AC1D00000000000000000007, AC1D00000000000000000008, AC1D00000000000000000003); sourceTree = "<group>"; };
+    AC1D00000000000000000003 = {isa = PBXGroup; name = "Products"; children = (E71300000000000000000006, AC1D0000000000000000000C, AC1D0000000000000000000D, A71100000000000000000006, A71100000000000000000013); sourceTree = "<group>"; };
     AC1D00000000000000000004 = {isa = PBXFileSystemSynchronizedRootGroup; path = Tacit; sourceTree = "<group>"; };
     AC1D00000000000000000005 = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
     AC1D000000000000000000C8 /* Record.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../collector/Sources/CollectorCore/Record.swift"; sourceTree = "<group>"; };
@@ -85,7 +133,7 @@
     AC1D000000000000000029A7 /* conversation-summary-preview.json */ = {isa = PBXBuildFile; fileRef = AC1D000000000000000029A6; };
     AC1D00000000000000000008 = {isa = PBXGroup; name = "Fixtures"; children = (AC1D000000000000000000E6, AC1D000000000000000000E7, AC1D000000000000000000E8, AC1D000000000000000000E9, AC1D000000000000000000EA, AC1D000000000000000000EB, AC1D000000000000000002B1, AC1D0000000000000000F4FA, AC1D00000000000000006B84, AC1D000000000000000143A8, AC1D0000000000000000924E, AC1D00000000000000004D8A, AC1D000000000000000157AC, AC1D00000000000000007C78, AC1D0000000000000000AC0A, AC1D00000000000000002906, AC1D000000000000000029A6); sourceTree = "<group>"; };
     AC1D0000000000000000000C = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Tacit.app; sourceTree = BUILT_PRODUCTS_DIR; };
-    AC1D0000000000000000000A /* Tacit */ = {isa = PBXNativeTarget; buildConfigurationList = AC1D00000000000000000033; buildPhases = (AC1D00000000000000000014, AC1D00000000000000000015, AC1D00000000000000000016, A7110000000000000000000B); buildRules = (); dependencies = (A7110000000000000000000D); fileSystemSynchronizedGroups = (AC1D00000000000000000004, A71100000000000000000004); name = Tacit; productName = Tacit; productReference = AC1D0000000000000000000C; productType = "com.apple.product-type.application"; };
+    AC1D0000000000000000000A /* Tacit */ = {isa = PBXNativeTarget; buildConfigurationList = AC1D00000000000000000033; buildPhases = (AC1D00000000000000000014, AC1D00000000000000000015, AC1D00000000000000000016, A7110000000000000000000B, E7130000000000000000000C); buildRules = (); dependencies = (E7130000000000000000000A, A7110000000000000000000D); fileSystemSynchronizedGroups = (AC1D00000000000000000004, A71100000000000000000004); name = Tacit; productName = Tacit; productReference = AC1D0000000000000000000C; productType = "com.apple.product-type.application"; };
     AC1D00000000000000000014 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (AC1D0000000000000000012C, AC1D0000000000000000012D, AC1D0000000000000000012E, AC1D0000000000000000012F, AC1D00000000000000000130, AC1D00000000000000000131, AC1D00000000000000000132, AC1D00000000000000000133, AC1D00000000000000000134, AC1D00000000000000000136, AC1D00000000000000000135, AC1D00000000000000004BF9, AC1D00000000000000014C89, AC1D000000000000000171D9, AC1D00000000000000007E31, AC1D0000000000000001D4E9); runOnlyForDeploymentPostprocessing = 0; };
     AC1D00000000000000000015 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (AC1D00000000000000000140, AC1D00000000000000000141); runOnlyForDeploymentPostprocessing = 0; };
     AC1D00000000000000000016 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
@@ -129,6 +177,7 @@
     AC1D0000000000000000003E = {isa = XCBuildConfiguration; buildSettings = {
         PRODUCT_BUNDLE_IDENTIFIER = "$(TACIT_IOS_BUNDLE_ID)";
         INFOPLIST_FILE = Info.plist;
+        CODE_SIGN_ENTITLEMENTS = MediaShare.entitlements;
         SWIFT_OBJC_BRIDGING_HEADER = Tacit/SpeechGuard.h;
         CLANG_CXX_LANGUAGE_STANDARD = "c++17";
         PRODUCT_NAME = Tacit;
@@ -141,6 +190,7 @@
     AC1D0000000000000000003F = {isa = XCBuildConfiguration; buildSettings = {
         PRODUCT_BUNDLE_IDENTIFIER = "$(TACIT_IOS_BUNDLE_ID)";
         INFOPLIST_FILE = Info.plist;
+        CODE_SIGN_ENTITLEMENTS = MediaShare.entitlements;
         SWIFT_OBJC_BRIDGING_HEADER = Tacit/SpeechGuard.h;
         CLANG_CXX_LANGUAGE_STANDARD = "c++17";
         PRODUCT_NAME = Tacit;

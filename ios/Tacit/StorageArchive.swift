@@ -54,9 +54,7 @@ struct StorageLine: Codable, Equatable {
   }
 
   static func redact(_ text: String) -> String {
-    let filtered = RecordRedaction.string(text).text
-    return filtered.replacingOccurrences(of: #"TACIT_(?:IOS_BACKUP_V1|PHONE_V1_SECRET)=[A-Za-z0-9_-]{43}"#,
-                                         with: "[已脱敏:备份密钥]", options: .regularExpression)
+    RecordRedaction.phone(text)
   }
 }
 

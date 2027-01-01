@@ -301,7 +301,7 @@ pub(super) enum WordTiming {
 
 /// Only the two local CPU models. This type cannot read preferences, run
 /// cloud transcription or start the normal worker's auxiliary processes.
-pub(super) struct LocalModels {
+pub(crate) struct LocalModels {
     models: std::path::PathBuf,
     api: Option<Api>,
     recognizer: *const c_void,
@@ -322,7 +322,7 @@ impl SherpaInference {
 }
 
 impl LocalModels {
-    pub(super) fn new(models: &Path) -> Self {
+    pub(crate) fn new(models: &Path) -> Self {
         Self {
             models: models.to_path_buf(),
             api: None, recognizer: std::ptr::null(), extractor: std::ptr::null(),
@@ -525,7 +525,7 @@ impl LocalModels {
         }
     }
 
-    pub(super) fn fast(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
+    pub(crate) fn fast(&mut self, samples: &[f32]) -> Result<Recognition, InferenceError> {
         self.with_fast_result(samples, |value| unsafe {
             let text = if value.text.is_null() { String::new() } else { CStr::from_ptr(value.text).to_string_lossy().into_owned() };
             let scores = if value.count > 0 && !value.ys_log_probs.is_null() {

@@ -8,6 +8,7 @@ paths:
   - "hub/src/mac-notify.ts"
   - "hub/src/agent-cli/app-command.ts"
   - "hub/src/agent-cli/commands.ts"
+  - "hub/src/agent-cli/media-*.ts"
   - "hub/src/agent-cli/launcher.ts"
   - "hub/test/agent-actions.test.ts"
   - "hub/test/agent-commands.test.ts"
@@ -21,6 +22,8 @@ paths:
 ---
 
 # 给 AI 工具用的 `tacit` 命令
+
+- 用户明确指定文件时可用 `tacit import` 或 MCP `history_import`，文字仍走 `add` 和 `history_append`。由调用端从本机获准访问的文件读取，不把路径交给远端解析，不把原件交给模型。逐项检查回执，正在保存时不能声称已保存。沿用受限身份、写入授权和审计。具体契约见 `docs/contracts.md` 4.6。（2026-12-31 用户确认）
 
 用户对 AI 说一句，AI 就能替他在 Tacit 里做完。查记录仍走 MCP，命令主要管操作。（2026-12-17 用户确认方案，Claude 定细则）
 

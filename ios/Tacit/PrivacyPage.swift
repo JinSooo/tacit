@@ -21,6 +21,8 @@ struct PrivacyPage: View {
                     "Recording starts off. Obtain consent from everyone present. After you allow the microphone and start recording, Tacit can keep recording with the screen locked. Stop on the timeline or revoke access in Settings.")
           paragraph("录音、文字和用于辨认说话人的声音特征加密保存在本机。可以在设置中撤销声音确认。扫码配对才需要相机，导入微信记录只读取你选择的文件。",
                     "Audio, text and voice features for identifying speakers are encrypted on this iPhone. You can forget your voice in Settings. The camera is used to scan pairing codes. WeChat import reads only files you select.")
+          paragraph("主动导入的照片、音频、视频、识别文字和关联只在这台 iPhone 上加密保存，不同步、不备份，也不按录音期限清理。普通和私密资料分别去重。删除导入记录不会改动原文件。",
+                    "Imported photos, audio, video, recognized text and links stay encrypted on this iPhone. They aren’t synced, backed up or subject to recording expiry. Private and non-private files are deduplicated separately. Deleting an import leaves your source file untouched.")
           paragraph("Tacit 不收集遥测，也不跟踪广告。运行状况在本机保留最近 7 天的事件类型和时间。分享诊断信息前可以预览。",
                     "Tacit collects no telemetry and does not track you for advertising. App health keeps event types and times locally for seven days. You can review diagnostics before sharing them.")
         }
@@ -37,10 +39,10 @@ struct PrivacyPage: View {
                     "When you delete recent recordings, only watch audio already on this iPhone is affected. Files in transit may still arrive. Delete watch copies separately.")
         }
         topic(words("哪些操作会联网", "What uses the network")) {
-          paragraph("首次处理语音时会从魔搭社区、GitHub 或 Hugging Face 下载模型。下载站可看到网络请求和 IP 地址。下载模型不上传录音或文字。",
-                    "Speech models download from ModelScope, GitHub or Hugging Face on first use. Hosts can see the request and IP address. Downloads do not send audio or text.")
-          paragraph("配对或改连电脑后，可同步的新旧文字、导入记录和修改会发到该电脑。同步不发送录音。中转信箱传递加密内容。断开连接会停止同步，电脑上已有的记录会保留。",
-                    "Pairing or changing computers sends eligible past and future text, imports and edits to the computer. Sync leaves audio on the phone. Relay content is encrypted. Disconnecting stops sync and leaves existing copies on the computer.")
+          paragraph("首次处理录音时会从魔搭社区、GitHub 或 Hugging Face 下载模型。导入照片、音频和视频不会触发模型下载。下载站可看到网络请求和 IP 地址。下载模型不上传录音或文字。",
+                    "Tacit downloads speech models from ModelScope, GitHub or Hugging Face for the first recording. Media imports never trigger model downloads. Hosts can see the request and IP address. Downloads do not send audio or text.")
+          paragraph("配对或改连电脑后，可同步的新旧文字、微信记录和修改会发到该电脑。同步不发送录音。中转信箱传递加密内容。断开连接会停止同步，电脑上已有的记录会保留。",
+                    "Pairing or changing computers sends eligible past and future text, WeChat history and edits to the computer. Sync leaves audio on the phone. Relay content is encrypted. Disconnecting stops sync and leaves existing copies on the computer.")
           paragraph("云端转写会发送符合条件的录音。自动总结会发送符合条件的文字。问问可能发送问题、追问上下文和相关原文到所选服务或电脑。请先查看接收方的隐私政策。可在设置中关闭相关服务，已发送内容的保留和删除由接收方处理。",
                     "Cloud transcription sends eligible audio. Automatic summaries send eligible text. Ask may send questions, follow-ups and relevant excerpts to your chosen service or computer. Review its privacy terms before use. Disable services in Settings. Recipients control retention and deletion of previous requests.")
         }

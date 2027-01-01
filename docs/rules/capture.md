@@ -1,5 +1,9 @@
 ---
 paths:
+  - "hub/src/media/**"
+  - "collector/Sources/**/Media*.swift"
+  - "android/app/src/main/java/top/jinso/tacit/media/**"
+  - "ios/Tacit/Media*.swift"
   - "collector/Sources/Collector/AXReader.swift"
   - "collector/Sources/Collector/OCRReader.swift"
   - "collector/Sources/Collector/DataSource.swift"
@@ -53,6 +57,8 @@ paths:
 ---
 
 # 屏幕、微信、AI 会话与插件采集
+
+- 图片、录音和视频可由用户主动导入。应用、MCP 和 CLI 共用主动导入来源，按明确关联挂到已有记录、谈话或项目里。操作者、内容来源和说话人分开，不把外部资料当作本人表达。沿用时间线、搜索和原文回看，单个文件失败不挡其他文件。主动选文件不恢复自动文件采集。（2026-12-31 用户确认）
 
 - Mac 增加千问办公、豆包工作、TRAE、Cursor 和 VS Code Copilot Chat（2026-12-15 用户确认接入）。只读取本机可核实说话人和逐条时间的正文，不解密第三方聊天库，不把标题当成对话，不改第三方工具设置。编辑器仅凭前台时长不判断漏记，覆盖范围和实测证据见 `docs/ai-session-coverage.md`（2026-12-15 Codex 定细节）。
 - Mac 的 AI 会话保留总开关，每个内置工具可单独开关，默认都开，不重置原有选择（2026-12-15 用户确认）。关闭某个工具时停止读取和重试，已存记录保留。重新开启后可续发关闭前的待发记录，跳过关闭期间的消息，手动重读也遵守该选择（2026-12-15 Codex 定细节，见 `plugins/agent-sessions/workbuddy.test.ts`、`hub/test/session-checkpoint.test.ts`）。

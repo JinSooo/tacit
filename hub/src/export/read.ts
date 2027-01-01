@@ -14,6 +14,8 @@ import { pluginRecordPolicy } from "../plugin-policy.ts";
 import { redactRecord, redactString } from "../redact.ts";
 import { importedScreenDigest, screenDigestMatches, screenTextExpired } from "../screen-text-retention.ts";
 import { SCREEN_SOURCES } from "../record-sources.ts";
+import { MEDIA_SOURCE } from "../media/types.ts";
+import { importTextDescriptor } from "../media/text-export.ts";
 import { dayPath, exportError, manifestFile, readmeFile, recordsFile, type ExportManifest } from "./format.ts";
 
 const recordId = "[0-9A-HJKMNP-TV-Z]{26}";
@@ -223,10 +225,13 @@ async function importVerified(hub: HubDB, file: string, manifest: ExportManifest
         return sameVersion(hub, record) ? "existing" : "skipped";
       }
     }
+    const media = record.source === MEDIA_SOURCE ? importTextDescriptor(record) : undefined;
+    if (record.source === MEDIA_SOURCE && !media) return "rejected";
     // Ordinary ingest forbids minting the reserved withdrawal key. Validate without it.
     const result = hub.ingest([special ? { ...record, source_ref: null } : record], undefined, undefined,
-      { importedScreenDigest: entry.digest, cutImport: "file" });
+      { importedScreenDigest: entry.digest, cutImport: "file", trustedMedia: !!media });
     if (result.accepted) {
+      media?.(hub);
       received.run(t_received, record.source_ref ?? null, record.id);
       return "imported";
     }

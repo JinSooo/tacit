@@ -15,6 +15,7 @@ export type DocSlug =
   | "windows"
   | "timeline-and-projects"
   | "sources-and-recording"
+  | "importing-media"
   | "ai-tools-and-models"
   | "android-and-sync"
   | "privacy-and-data"
@@ -302,6 +303,15 @@ export const DOCS: readonly DocMeta[] = [
     summary: {
       en: "Check which AI sessions and chats Tacit can capture, when audio is transcribed and what screen capture saves.",
       zh: "了解支持的 AI 会话和聊天来源、什么时候会转写录音，以及屏幕记录保存哪些内容。",
+    },
+  },
+  {
+    slug: "importing-media",
+    group: "guides",
+    navTitle: { en: "Import media", zh: "导入图片、音频和视频" },
+    summary: {
+      en: "Save files with the app, CLI or MCP and return to a moment in the original.",
+      zh: "用应用、命令或 MCP 保存指定文件，从识别文字回到原件里的对应位置。",
     },
   },
   {

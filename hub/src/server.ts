@@ -1,4 +1,6 @@
 import { installedWatchWorker } from "./devices/watch-worker.ts";
+import { agentImport, startMedia, stopMedia } from "./media/service.ts";
+import type { MediaWorker } from "./media/worker.ts";
 import { localTranscriptionTerms } from "./distill/known-terms.ts";
 import { QuoteMarks, quoteMarkQuery } from "./quote-marks.ts";
 import { object, WireError } from "./devices/envelope.ts";
@@ -95,7 +97,7 @@ function authorized(request: Request, token: string): boolean {
 }
 
 /** settings 不传时用默认数据目录和系统钥匙串，不会重启进程。 */
-export function createHandler(options: { db: HubDB; token: string; agentToken?: string; port?: number; webDir?: string; settings?: SettingsDeps; devices?: DeviceService; mode?: HubMode; env?: NodeJS.ProcessEnv; deviceOnly?: boolean }) {
+export function createHandler(options: { db: HubDB; token: string; agentToken?: string; port?: number; webDir?: string; settings?: SettingsDeps; devices?: DeviceService; mode?: HubMode; env?: NodeJS.ProcessEnv; deviceOnly?: boolean; mediaWorker?: MediaWorker }) {
   if (!options.token) throw new Error("本地 token 不能为空");
   const { db, token } = options;
   const operations = new OperationLog(db);
@@ -106,6 +108,7 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
   const settings = createSettings({ ...(options.settings ?? { dataDir: settingsDataDir }), mode, env });
   // The admin token proves the caller runs on this computer. Only its own recorder id owns local audio.
   const ownDevice = mode === "mac" ? localRecorderDevice(settingsDataDir) : null;
+  const media = ownDevice && !options.deviceOnly ? startMedia(db,ownDevice,settingsDataDir,options.mediaWorker) : undefined;
   const recorder = ownDevice && { device: ownDevice, platform: ownDevice === "mac" ? "mac" : "windows" };
   const busy = new BusyResponses();
   const port = options.port ?? DEFAULT_PORT;
@@ -124,7 +127,16 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
     if (method === "GET" && url.pathname !== "/v1" && !url.pathname.startsWith("/v1/")) return serveWeb(url.pathname, options.webDir ?? defaultWebDir);
     const admin = authorized(request, token);
     const agent = !!options.agentToken && authorized(request, options.agentToken);
+    const upload = media && (method === "PUT" || method === "DELETE") && /^\/v1\/media\/upload\/([a-f0-9]{64})$/.exec(url.pathname);
+    if (media && upload) return media.upload(upload[1]!,url.searchParams.get("offset"),request);
+    const preview = media && /^\/v1\/media\/preview\/([a-f0-9]{64})$/.exec(url.pathname);
+    if (media && preview) return media.play(preview[1]!,request);
     if (!admin && !agent) return Response.json({ error: "需要有效的 Bearer token" }, { status: 401 });
+    if (media && admin && url.pathname.startsWith("/v1/media/")) return media.local(request,url);
+    if (media && method === "POST" && url.pathname === "/v1/agent/import") {
+      const result = agentImport(db,url.searchParams.get("tool") ?? "",await request.json().catch(() => null));
+      return Response.json(result.body,{status:result.status,headers:{"Cache-Control":"no-store"}});
+    }
     const agentKind = /^\/v1\/agent\/([a-z_]+)$/.exec(url.pathname)?.[1] ?? "";
     if (!admin && !(method === "GET" && isAgentRead(agentKind) || method === "POST" && (agentKind === "append" || isAgentAction(agentKind)))) {
       return Response.json({ error: "此令牌仅允许给 AI 工具的操作" }, { status: 403 });
@@ -325,7 +337,7 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
       if (method === "GET" && url.pathname === "/v1/days/active") return Response.json(activeDaysInMonth(db, url.searchParams.get("month") ?? "", {}, url.searchParams.get("time_zone") ?? undefined));
       const day = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})$/.exec(url.pathname);
       // The month calendar reads many days at once and only needs saved results, so it opts out of past-day drafts.
-      if (method === "GET" && day) return respond(store.dayView(day[1]!, { historicalDrafts: url.searchParams.get("drafts") !== "0" }));
+      if (method === "GET" && day) return respond(store.dayView(day[1]!, { historicalDrafts: url.searchParams.get("drafts") !== "0", privateLocalMedia: !actor }));
       const exclusion = /^\/v1\/days\/(\d{4}-\d{2}-\d{2})\/segments\/([\w:%.-]{1,200})\/exclude$/.exec(url.pathname);
       if (method === "POST" && exclusion) {
         let id: string;
@@ -492,7 +504,7 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
 
 export interface StartServerOptions {
   db: HubDB; token: string; agentToken?: string; port?: number; settings?: SettingsDeps; deviceDeps?: DeviceDeps;
-  mode?: HubMode; lanPort?: number; localStatusPort?: number; env?: NodeJS.ProcessEnv;
+  mode?: HubMode; lanPort?: number; localStatusPort?: number; env?: NodeJS.ProcessEnv; mediaWorker?: MediaWorker;
 }
 export interface RunningServer {
   port: number | null; lanPort: number; hostname: string; url: URL | null; mode: HubMode;
@@ -587,6 +599,6 @@ function startListeners(options: StartServerOptions): RunningServer {
     hostname: localServer.hostname ?? "127.0.0.1",
     url: localServer.url,
     mode,
-    async stop(force?: boolean) { await Promise.all([localServer?.stop(force), devices.stop(force)]); },
+    async stop(force?: boolean) { stopMedia(options.db); await Promise.all([localServer?.stop(force), devices.stop(force)]); },
   };
 }

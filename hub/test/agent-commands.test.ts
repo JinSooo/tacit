@@ -281,10 +281,11 @@ test("wrong usage exits 2 before anything is sent, and help never needs Tacit to
   for (const [args, message] of [
     [["bogus"], "Unknown command bogus"], [["task", "done"], "Usage: tacit task done|reopen|abandon <task-id>"], [["task", "delete", "t"], "Usage: tacit task done|reopen|abandon"],
     [["rename", "p", "名".repeat(61)], "A project name is 1 to 60 characters"], [["timeline", "2026-02-30"], "2026-02-30 is not a date"], [["open", "2026-02-30"], "2026-02-30 is not a date"], [["pause", "2h"], "Usage: tacit pause [--until-tomorrow]"],
-    [["search", "x", "--all", "--cwd", "/tmp"], "Use either --all or --cwd"], [["search"], "Supply a search term, date, source or device"], [["search", "x", "--everything"], "Unknown option '--everything'"],
+    [["search", "x", "--all", "--cwd", "/tmp"], "Use either --all or --cwd"], [["search"], "Supply a search term, date, source, device or media type"], [["search", "x", "--everything"], "Unknown option '--everything'"],
     [["search", "x", "--limit", "0"], "--limit takes a number from 1 to 100"], [["tasks", "核对"], "Usage: tacit tasks [--all] [--cwd DIR]"],
     [["task", "done", "seg:2026-11-08:01KCP8Z8Z8Z8Z8Z8Z8Z8Z8Z8Z8"], "is not a task ID. Activity and record IDs only work with get and open"],
     [["rename", "v:01KCP8Z8Z8Z8Z8Z8Z8Z8Z8Z8Z8", "新名字"], "is not a project ID"],
+    [["import"], "Usage: tacit import FILE..."], [["search", "--media", "book"], "Invalid tool parameters"],
     [["add", "--title", "空的"], "The body is empty"], [["project", "rename", "p", "新名字"], "To rename a project, use tacit rename"], [["get"], "Usage: tacit get <id>"],
   ] as const) {
     const result = await tacit([...args]);
@@ -292,10 +293,12 @@ test("wrong usage exits 2 before anything is sent, and help never needs Tacit to
     expect(result.stderr).toContain(message);
     expect(result.stderr).toEndWith(". Run tacit --help for the full list.\n");
   }
-  for (const args of [[], ["--help"], ["help"], ["task", "--help"], ["add", "-h"]]) {
+  for (const args of [[], ["--help"], ["help"], ["task", "--help"], ["add", "-h"], ["import", "--help"]]) {
     const result = await tacit(args);
     expect(result).toMatchObject({ code: 0, stderr: "" });
     expect(result.stdout).toContain("tacit task done|reopen|abandon <task-id>");
+    expect(result.stdout).toContain("tacit import FILE...");
+    expect(result.stdout).toContain("--media image|audio|video");
   }
 }, 30_000);
 
@@ -330,7 +333,7 @@ test("a stopped service, an older service and a sandbox each say what to do", as
 test.skipIf(bindDenied)("a tool the user left disconnected does not get in through the shell", async () => {
   await withHub(async env => {
     const claude = { ...env, AI_AGENT: "claude-code_2-1-348_agent" };
-    for (const args of [["search", "河畔"], ["status"], ["task", "done", "t"]]) {
+    for (const args of [["search", "河畔"], ["status"], ["task", "done", "t"], ["import", "demo.jpg"]]) {
       const refused = await tacit(args, claude);
       expect(refused).toMatchObject({ code: 1, stdout: "" });
       expect(refused.stderr).toBe("Claude Code is not connected to Tacit. Ask the user to connect it in Tacit under Settings → AI, then retry.\n");
@@ -423,11 +426,35 @@ test.skipIf(!mac)("the short name follows the connections and never replaces a f
   expect(entry()).toBeUndefined(); // Nothing is connected.
 });
 
-// Several AI tools drop the server instructions, and their models never found the command. All of them show the tools (2026-12-17).
-test.skipIf(!mac)("MCP points at the command where every tool shows it to the model, and only where there is a shell", async () => {
+function commandRuntime() {
   const { runtime, command } = bundle(join(temp(), "My Apps"));
   for (const path of ["hub/src", "packages", "package.json"]) cpSync(resolve(import.meta.dir, "../..", path), join(runtime, path), { recursive: true });
   symlinkSync(resolve(import.meta.dir, "../../node_modules"), join(runtime, "node_modules"));
+  return { command, runtime };
+}
+
+test.skipIf(!mac || bindDenied)("installed tacit import reads the selected relative file from the launcher directory without loading project settings", async () => {
+  const { command } = commandRuntime(), project = temp();
+  writeFileSync(join(project, ".env"), "RA_PORT=1\n");
+  writeFileSync(join(project, "demo.mp4"), "synthetic");
+  const paths: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    paths.push(new URL(request.url).pathname);
+    if (request.method === "POST") return Response.json({ upload: "a".repeat(64), chunk_size: 1_048_576 });
+    if (await request.text() !== "synthetic") return new Response(null, { status: 400 });
+    return Response.json({ id: "demo", state: "processing", kind: "video", duplicate: false });
+  } });
+  try {
+    const result = await spawn([command, "import", "demo.mp4"], environment({ RA_PORT: String(server.port) }), { cwd: project });
+    expect(result).toMatchObject({ code: 0, stderr: "" });
+    expect(JSON.parse(result.stdout).items).toEqual([{ id: "demo", state: "processing", kind: "video", duplicate: false }]);
+    expect(paths).toEqual(["/v1/agent/import", "/v1/media/upload/" + "a".repeat(64)]);
+  } finally { await server.stop(true); }
+}, 30_000);
+
+// Several AI tools drop the server instructions, and their models never found the command. All of them show the tools (2026-12-17).
+test.skipIf(!mac)("MCP points at the command where every tool shows it to the model, and only where there is a shell", async () => {
+  const { command, runtime } = commandRuntime();
   const start = async (tool: string, file = join(runtime, "hub/src/cli.ts")) => {
     const input = ["initialize", "tools/list"].map((method, id) => JSON.stringify({ jsonrpc: "2.0", id, method }) + "\n").join("");
     const { stdout } = await spawn([process.execPath, file, "mcp", "--tool", tool], environment(), { input });

@@ -103,12 +103,17 @@ struct Detection {
 
 protocol SpeechEngine: AnyObject {
   func detect(_ samples: [Float], final: Bool) throws -> Detection
+  func detectMedia(_ samples: [Float], final: Bool) throws -> Detection
   func detectPhone(_ samples: [Float], final: Bool) throws -> Detection
   func text(_ samples: [Float]) throws -> String
   func unconfirmedText(_ samples: [Float]) throws -> String
 }
 
 extension SpeechEngine {
+  func detectMedia(_ samples: [Float], final: Bool) throws -> Detection {
+    try detect(samples, final: final)
+  }
+
   func detectPhone(_ samples: [Float], final: Bool) throws -> Detection {
     try detect(samples, final: final)
   }
@@ -228,11 +233,15 @@ final class OfflineSpeech: SpeechEngine {
     try analyze(samples, final: final, phone: false)
   }
 
+  func detectMedia(_ samples: [Float], final: Bool) throws -> Detection {
+    try analyze(samples, final: final, phone: false, identify: false)
+  }
+
   func detectPhone(_ samples: [Float], final: Bool) throws -> Detection {
     try analyze(samples, final: final, phone: true)
   }
 
-  private func analyze(_ samples: [Float], final: Bool, phone: Bool) throws -> Detection {
+  private func analyze(_ samples: [Float], final: Bool, phone: Bool, identify: Bool = true) throws -> Detection {
     guard !samples.isEmpty, samples.count <= PCM.rate * 60 else { throw LocalError.damaged }
     let found = try intervals(samples, using: vad)
     // An unconfirmed onset can still be waiting for enough speech and a complete frame.
@@ -252,6 +261,10 @@ final class OfflineSpeech: SpeechEngine {
       let audio = Array(samples[from..<end])
       if let music, let tags = try? music.probabilities(MusicTaggingPolicy.window(audio)),
          MusicTaggingPolicy.isMusic(tags) { continue }
+      if !identify {
+        result.phrases.append(Phrase(interval: from..<end, vector: [], leadingSamples: from - recordingStart))
+        continue
+      }
       // Keep a single cluster assignment per phrase, never persist per-line voiceprints.
       let chunks = max(1, (audio.count + PCM.rate * 3 - 1) / (PCM.rate * 3))
       var sum = [Float](repeating: 0, count: 512)

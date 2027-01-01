@@ -72,7 +72,8 @@ struct TimelineSegmentRow: View {
 
   private var copy: Copy {
     let listed = item.listed(isDraft: isDraft)
-    return Copy(day: day, isDraft: isDraft, title: listed.title, description: listed.description)
+    let title = item.isMediaGroup ? MediaWords.groupTitle(listed.title, count: item.recordIds?.count ?? 1) : listed.title
+    return Copy(day: day, isDraft: isDraft, title: title, description: listed.description)
   }
 
   private var listedTimes: ReviewTime.Times {
@@ -81,7 +82,7 @@ struct TimelineSegmentRow: View {
   }
 
   private var expandedRecords: TimelineSegmentRecords? {
-    guard expanded else { return nil }
+    guard expanded, !item.isMediaGroup else { return nil }
     let recordLocation = location.child("records/\(location.subpage ?? "")/\(item.key(on: TimelineDay.key(day)))/\(item.timelineRowKey)")
     let state = store.session(in: location.stack).state(recordLocation) { TimelineSegmentRecordsReading() }
     let key = TimelineSegmentRecords.LoadKey(ids: item.recordIds, draft: isDraft, revision: store.revision)
@@ -133,7 +134,7 @@ struct TimelineSegmentRow: View {
       }
       .buttonStyle(TimelineRowStyle())
       // 专注块是规则生成的，没有可改写的描述，也不是用户的记录，右键不放改写和删除。
-      .contextMenu { if !item.isFocus { SegmentContextMenuItems(item: item, day: day, offersThreadStory: offersThreadStory) } }
+      .contextMenu { if !item.isFocus && !item.isMediaGroup { SegmentContextMenuItems(item: item, day: day, offersThreadStory: offersThreadStory) } }
       .hoverState($hovering)
       .accessibilityAddTraits(selected ? .isSelected : [])
       .accessibilityValue(TimelineRowStyle.status(draft: isDraft, organizing: isOrganizing, expanded: expanded))
@@ -144,7 +145,11 @@ struct TimelineSegmentRow: View {
           .padding(.trailing, TimelineReadingLayout.edge)
           .padding(.bottom, 12)
       }
-      if let detail {
+      if expanded, item.isMediaGroup, let ids = item.recordIds {
+        MediaGroupList(ids: ids)
+          .padding(.leading, TimelineReadingLayout.contentInset(readingScale))
+          .padding(.trailing, TimelineReadingLayout.edge).padding(.bottom, 16)
+      } else if let detail {
         detail.environment(\.excerptQuery, highlight).padding(.bottom, 16).transition(.identity)
       }
     }

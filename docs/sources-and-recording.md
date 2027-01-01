@@ -2,6 +2,8 @@ English | [简体中文](zh/sources-and-recording.md)
 
 # Sources & recording
 
+To keep a file you already have, [import photos, audio or video](importing-media.md). You can choose individual files without turning on a capture source.
+
 Check the supported AI tools and transcription conditions below. If a source is missing, [check its status and permissions](troubleshooting.md#records-or-a-source-are-missing).
 
 Tacit collects from multiple built-in sources on Mac, Windows, and Android. Each source can be enabled or disabled independently under **Settings › Sources** (Screen activity, Screen text, and Browser are grouped under **Screen and web**)—when a source is off, Tacit does not read it or request its permissions.

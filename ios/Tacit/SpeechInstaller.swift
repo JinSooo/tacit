@@ -99,6 +99,19 @@ actor SpeechInstaller {
     }
   }
 
+  // Opening material the user picked must never initiate a download, even
+  // when a file exists at the expected size but fails verification.
+  func installed() throws -> Installation {
+    let files = try resources ?? SpeechResource.catalog()
+    var music = true
+    for resource in files {
+      if (try? resource.verified(directory.appending(path: resource.file))) == true { continue }
+      guard resource.optional else { throw SpeechSetupError.needed }
+      music = false
+    }
+    return Installation(directory: directory, music: music)
+  }
+
   func prepare() async throws -> Installation {
     if let pending { return try await pending.value }
     let task = Task(priority: .utility) { try await self.install() }

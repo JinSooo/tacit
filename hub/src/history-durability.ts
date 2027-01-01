@@ -4,6 +4,13 @@ import { syncDirectory } from "./file-operations.ts";
 
 type SQL = HubDB["db"];
 const pending = new WeakSet<SQL>();
+const afterCommit = new WeakMap<SQL, () => void>();
+
+/** File removal must wait for an enclosing device/batch transaction to commit.
+ * The callback reads a durable queue, so a rolled-back deletion cannot remove a file. */
+export function afterReceipt(sql: SQL, drain: () => void) {
+  afterCommit.set(sql, drain);
+}
 
 // A DELETE journal can reappear after power loss even when SQLite has fully
 // synced the database pages. Flush its removal before giving up another copy.
@@ -14,9 +21,16 @@ export function receiptWritten(sql: SQL): void {
 }
 
 export function flushPendingReceipts(sql: SQL): void {
-  if (sql.inTransaction || !pending.has(sql)) return;
-  syncDirectory(dirname(sql.name));
-  pending.delete(sql);
+  if (sql.inTransaction) return;
+  if (pending.has(sql)) {
+    syncDirectory(dirname(sql.name));
+    pending.delete(sql);
+  }
+  const drain = afterCommit.get(sql);
+  if (drain) {
+    drain();
+    afterCommit.delete(sql);
+  }
 }
 
 /** Use at every enclosing commit, including device dispatch and batch imports.

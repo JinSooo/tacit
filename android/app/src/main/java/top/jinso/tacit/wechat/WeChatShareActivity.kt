@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +32,10 @@ import top.jinso.tacit.TacitApp
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.data.WeChatImportCounts
 import top.jinso.tacit.i18n.AppLocale
+import top.jinso.tacit.media.inspectMedia
+import top.jinso.tacit.media.mediaStreams
+import top.jinso.tacit.media.routesToMedia
+import top.jinso.tacit.ui.showMediaShare
 import top.jinso.tacit.ui.TacitTheme
 import java.io.IOException
 import java.time.ZoneId
@@ -40,6 +45,18 @@ class WeChatShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // One chooser target even for mixed */* shares. Only inspect ambiguous binary attachments.
+        val streams = intent.mediaStreams()
+        if (intent.type == "application/octet-stream") {
+            lifecycleScope.launch {
+                val rows = withContext(Dispatchers.IO) { streams.map { inspectMedia(it, intent.type) } }
+                if (routesToMedia(intent.type, rows)) showMediaShare(streams) else showChatShare()
+            }
+        } else if (routesToMedia(intent.type, emptyList())) showMediaShare(streams)
+        else showChatShare()
+    }
+
+    private fun showChatShare() {
         val app = application as TacitApp
         val import = ViewModelProvider(this)[WeChatShareModel::class.java]
         import.load(intent.weChatUri(this))

@@ -1,11 +1,32 @@
 import Foundation
 
+struct MediaGroup {
+  let first: MediaItem
+  let items: [MediaItem]
+
+  var title: String {
+    if items.count == 1 || !first.batch.title.isEmpty { return first.title }
+    return words("导入 \(items.count) 项", "\(items.count) imported items")
+  }
+
+  static func grouped(_ items: [MediaItem]) -> [Self] {
+    var batches = Dictionary(grouping: items, by: { $0.batch.id })
+    // Preserve the first occurrence, including separate batches at equal times.
+    return items.compactMap { item in
+      guard let batch = batches.removeValue(forKey: item.batch.id) else { return nil }
+      let ordered = batch.sorted { $0.position < $1.position }
+      return Self(first: ordered[0], items: ordered)
+    }
+  }
+}
+
 /// The time in the margin is also the sort key. A shared group uses the
 /// latest visible activity, a local clip or a message its own start time.
 /// Keep same-minute messages in import order. Never compare unrelated IDs.
 enum TimelineEntry: Identifiable {
   case recording(Recording)
   case message(WeChatEntry)
+  case media(MediaGroup)
   case shared(ComputerReadingLine)
 
   enum Recording {
@@ -16,7 +37,7 @@ enum TimelineEntry: Identifiable {
   static func recording(_ talk: Conversation) -> Self { .recording(.original(talk)) }
 
   enum ID: Hashable {
-    case recording(UUID), message(UUID), shared(String)
+    case recording(UUID), message(UUID), media(UUID), shared(String)
     case pair(phone: UUID, watch: UUID)
     case series(UUID)
   }
@@ -28,6 +49,7 @@ enum TimelineEntry: Identifiable {
       // Late or out-of-order parts do not replace an expanded series.
       pair.parts.count > 1 ? .series(pair.primary.id) : .pair(phone: pair.phone.id, watch: pair.watch.id)
     case .message(let item): .message(item.id)
+    case .media(let group): .media(group.first.batch.id)
     case .shared(let line): .shared(line.id)
     }
   }
@@ -37,17 +59,19 @@ enum TimelineEntry: Identifiable {
     case .recording(.original(let item)): item.start
     case .recording(.pair(let pair)): pair.start
     case .message(let item): item.start
+    case .media(let group): group.first.start
     case .shared(let line): line.groups[0].lastActivity
     }
   }
 
   static func ordered(talks: [Conversation], messages: [WeChatEntry],
-                      groups: [ComputerReadingGroup]) -> [Self] {
+                      groups: [ComputerReadingGroup], media: [MediaItem] = []) -> [Self] {
     // Only fold adjacent quiet groups. A phone call between them must
     // not wind up on the wrong side of an expanded disclosure.
     let recordings = TimelineRecordingPair.rows(talks)
-    let local = messages.isEmpty ? recordings :
-      (recordings + messages.map(Self.message)).sorted { $0.time > $1.time }
+    let imports = MediaGroup.grouped(media)
+    let local = messages.isEmpty && imports.isEmpty ? recordings :
+      (recordings + messages.map(Self.message) + imports.map(Self.media)).sorted { $0.time > $1.time }
     guard !groups.isEmpty else { return local }
     var result = [Self]()
     var shared = groups.sorted { $0.lastActivity > $1.lastActivity }[...]

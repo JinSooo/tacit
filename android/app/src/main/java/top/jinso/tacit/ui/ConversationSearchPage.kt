@@ -50,6 +50,8 @@ import top.jinso.tacit.ask.showAskButton
 import top.jinso.tacit.ask.validAskQuestion
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.core.HistoryRecord
+import top.jinso.tacit.media.MediaItem
+import top.jinso.tacit.media.MEDIA_SOURCE
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.SyncDestination
 import top.jinso.tacit.summary.SummaryFailure
@@ -170,6 +172,7 @@ internal fun ConversationSearchPage(
     onTimelineHit: (String, LocalDate, List<AudioConversationRow>?) -> Unit = { _, _, _ -> },
     onOriginalHit: (SearchOriginalSelection) -> Unit = {},
     sync: SyncCoordinator = app.sync,
+    media: List<MediaItem>? = emptyList(), onMediaHit: (MediaTarget) -> Unit = {},
 ) {
     val strings = uiStrings()
     val format = uiFormat()
@@ -260,6 +263,13 @@ internal fun ConversationSearchPage(
     var emptyAt by remember(phrase, invalidation, reader, withdrawal) { mutableStateOf<TimelineSearchInput?>(null) }
     var searchFailed by remember(phrase, reader, retry) { mutableStateOf(false) }
     val asking = ask.job != null || ask.reply != null || ask.error != null
+    val mediaError by app.media.failed.collectAsState()
+    var imports by remember(phrase, media) { mutableStateOf<List<MediaHit>?>(null) }
+    LaunchedEffect(active, asking, phrase, media) {
+        if (!active || asking || phrase.isEmpty() || media.isNullOrEmpty()) return@LaunchedEffect
+        if (visible == null) delay(240)
+        imports = withContext(Dispatchers.Default) { findMedia(media, phrase) { ensureActive() } }
+    }
     LaunchedEffect(active, asking, phrase, zone, roots, invalidation, reader, withdrawal, retry, hasShared, ready) {
         if (!active || asking || phrase.isEmpty() || !hasShared || !ready) return@LaunchedEffect
         if (visible == null) delay(240)
@@ -407,7 +417,11 @@ internal fun ConversationSearchPage(
             canSubmit = ask.job == null && validAskQuestion(phrase), onAsk = ::submitAsk,
             onBack = { keyboard?.hide(); onBack() }, onSearch = { keyboard?.hide() },
             placeholder = strings.text(
-                if (!hasShared) R.string.search_phone_conversations else R.string.search_phone_and_timeline,
+                when {
+                    !media.isNullOrEmpty() -> if (hasShared) R.string.media_search_all else R.string.media_search_phone
+                    !hasShared -> R.string.search_phone_conversations
+                    else -> R.string.search_phone_and_timeline
+                },
             ),
         )
         if (asking) {
@@ -429,19 +443,22 @@ internal fun ConversationSearchPage(
         }
         val days = visible?.days.orEmpty()
         val timelineHits = shared.takeIf { timelineDays != null }.orEmpty()
-        val failed = phrase.isNotEmpty() && (visible?.failed == true || searchFailed ||
+        val failed = phrase.isNotEmpty() && (visible?.failed == true || searchFailed || mediaError ||
             connection?.isFailure == true || saved?.isFailure == true ||
             (hasShared && (roots == null || timelineDays == null) && sourcesFailed))
         if (failed) {
             ReadRetryRow(strings.text(R.string.operation_failed), {
                 app.recentOperations.record(DiagnosticButton.RETRY)
                 if (sourcesFailed) onRetrySources()
+                if (mediaError) scope.launch(Dispatchers.IO) { app.media.load() }
                 retry++
             },
                 Modifier.padding(horizontal = 20.dp, vertical = 24.dp))
         }
         val pending by sync.pendingHistory.collectAsState()
-        if (days.isEmpty() && timelineHits.isEmpty()) {
+        val mediaHits = imports.orEmpty()
+        if (days.isEmpty() && timelineHits.isEmpty() && mediaHits.isEmpty()) {
+            if (media == null || (media.isNotEmpty() && imports == null)) return@Column
             if (failed || visible?.revision != revision || connection == null || (hasShared && (!ready || shared == null))) return@Column
             EmptySearchResults(reader, pending, emptyAt == latest,
                 if (canAsk) askScopeText(viewer) else null, validAskQuestion(phrase), ::submitAsk)
@@ -456,7 +473,8 @@ internal fun ConversationSearchPage(
             }
             val phoneByDay = days.associate { it.date to it.hits }
             val timelineByDay = timelineHits.groupBy(TimelineSearchHit::date)
-            val dates = (phoneByDay.keys + timelineByDay.keys).sortedDescending()
+            val mediaByDay = mediaHits.groupBy { java.time.Instant.ofEpochMilli(it.item.batch.savedAt).atZone(zone).toLocalDate() }
+            val dates = (phoneByDay.keys + timelineByDay.keys + mediaByDay.keys).sortedDescending()
             dates.forEach { date ->
                 item(key = "day-$date") {
                     val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -467,15 +485,32 @@ internal fun ConversationSearchPage(
                     )
                 }
                 val rows = phoneByDay[date].orEmpty().map { it.conversation.start to it } +
-                    timelineByDay[date].orEmpty().map { it.start.toEpochMilli() to it }
+                    timelineByDay[date].orEmpty().map { it.start.toEpochMilli() to it } +
+                    mediaByDay[date].orEmpty().map { it.item.batch.savedAt to it }
                 items(rows.sortedByDescending { it.first }.map { it.second }, key = { hit ->
                     when (hit) {
                         is ConversationSearchHit -> "conversation-${hit.conversation.key}"
                         is TimelineSearchHit -> hit.resultKey
+                        is MediaHit -> "media-${hit.item.batch.groupId}"
                         else -> hit.hashCode()
                     }
                 }) { hit ->
                     when (hit) {
+                        is MediaHit -> {
+                            val item = hit.item
+                            val time = format.clock(item.batch.savedAt)
+                            val label = item.heading.takeUnless { it == hit.snippet.text }
+                            val accessibility = listOfNotNull(time, strings.text(item.kind.label),
+                                strings.text(R.string.private_record).takeIf { item.batch.private },
+                                hit.snippet.text, label).joinToString(", ")
+                            SearchResult(time, listOf(MEDIA_SOURCE), hit.snippet, label?.let(::AnnotatedString),
+                                accessibility, {
+                                    if (active && state.query.trim() == phrase) {
+                                        keyboard?.hide()
+                                        onMediaHit(hit.target)
+                                    }
+                                }, private = item.batch.private)
+                        }
                         is ConversationSearchHit -> SearchConversationRow(hit) {
                             // The conversation page reads the current text itself, so a tap never waits for a refresh.
                             if (active && state.query.trim() == phrase) {

@@ -18,6 +18,7 @@ struct ProjectEvidence: Decodable, Identifiable, Sendable {
 /// 写操作及管理接口由 HubAPI 复用 AdaptiveViewerDataSource 的设备会话。
 protocol ViewerDataSource: Sendable {
   func diary(_ day: Date) async throws -> DayDiary?
+  func readingDiary(_ day: Date) async throws -> DayDiary?
   func projects() async throws -> [Project]
   func project(_ id: String, level: String) async throws -> EntityDetail
   func projectContext(_ id: String) async throws -> [HubThread]
@@ -42,6 +43,7 @@ protocol ViewerDataSource: Sendable {
 }
 
 extension ViewerDataSource {
+  func readingDiary(_ day: Date) async throws -> DayDiary? { try await diary(day) }
   func localSyncSearch(_ query: HubAPI.RecordQuery) async throws -> RecordPage? { nil }
   func recordSources(from: String, to: String) async throws -> [String] { [] }
   func decisionHistory(_ request: DecisionHistoryRequest) async throws -> DecisionHistoryResponse {
@@ -263,6 +265,30 @@ final class CachedViewerDataSource: ViewerDataSource, @unchecked Sendable {
       return key < cutoff ? try await httpFallback.api.canonicalDiary(key) : nil
     }
     return local.project(loaded, now: clock())
+  }
+
+  /// Only the foreground timeline can ask the local admin service for private media.
+  /// Keep those rows out of the shared projection, menu and widget snapshots.
+  func readingDiary(_ day: Date) async throws -> DayDiary? {
+    let cached = try await diary(day)
+    guard let api = httpFallback?.api, let binding = api.currentBinding,
+          let media = api.localMedia(on: binding), await privateReadAllowed() else { return cached }
+    let ids = Set((cached?.drafts ?? []).filter { $0.item.isMediaGroup }.flatMap(\.recordIds))
+    do {
+      if try await media.matchesProjection(ids, on: day, calendar: calendar) { return cached }
+      let local = LocalTimelineDay(day, calendar: calendar)
+      let days = try await readCanonicalDays(covering: local) { key in
+        guard media.isCurrent else { throw CancellationError() }
+        return try await api.canonicalDiary(key, on: binding)
+      }
+      guard media.isCurrent else { throw CancellationError() }
+      return local.project(days, now: clock())
+    } catch is CancellationError { throw CancellationError() }
+    catch {
+      try Task.checkCancellation()
+      guard media.isCurrent else { throw CancellationError() }
+      return cached
+    }
   }
 
   func projects() async throws -> [Project] {
@@ -1214,6 +1240,10 @@ final class AdaptiveViewerDataSource: ViewerDataSource, @unchecked Sendable {
 
   func diary(_ day: Date) async throws -> DayDiary? {
     try await route({ try await $0.diary(day) }, fallback: { try await $0.diary(day) })
+  }
+
+  func readingDiary(_ day: Date) async throws -> DayDiary? {
+    try await route({ try await $0.readingDiary(day) }, fallback: { try await $0.diary(day) })
   }
 
   func projects() async throws -> [Project] {

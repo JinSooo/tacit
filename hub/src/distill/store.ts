@@ -1,4 +1,5 @@
 import { correctionFamily, publicRecord } from "../record-catalog.ts";
+import { importedActivity } from "../media/timeline.ts";
 import { publicEvidenceRecord } from "./decision-evidence.ts";
 import { frameKey, sliceFrames, type Frame } from "./frames.ts";
 import { linkReadingGroups } from "./reading-groups.ts";
@@ -126,8 +127,8 @@ export class DistillStore {
       const lastIngest = this.getState<number>("last_ingest_seq") ?? 0;
       // The ingest sequence survives deletion of the highest rowid. Recheck recent unfinished activities by event time.
       const rows = (before !== undefined
-        ? this.sql.prepare(`SELECT id FROM records r WHERE t_start_ms>? AND t_start_ms<? AND ${eligibleDistillRoot} AND ${notApprovalReviewSql} AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(cursor,before)
-        : this.sql.prepare(`SELECT id FROM records r WHERE (r.id IN (SELECT record_id FROM record_ingest_seq WHERE seq>?) OR r.id IN (SELECT record_id FROM pending_frame_records) OR t_start_ms>?) AND r.source<>'manual.correction' AND (t_start_ms>=? OR source GLOB 'manual.*') AND ${eligibleDistillRoot} AND ${notApprovalReviewSql} AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastIngest,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
+        ? this.sql.prepare(`SELECT id FROM records r WHERE r.source<>'manual.media' AND t_start_ms>? AND t_start_ms<? AND ${eligibleDistillRoot} AND ${notApprovalReviewSql} AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(cursor,before)
+        : this.sql.prepare(`SELECT id FROM records r WHERE (r.id IN (SELECT record_id FROM record_ingest_seq WHERE seq>?) OR r.id IN (SELECT record_id FROM pending_frame_records) OR t_start_ms>?) AND r.source NOT IN ('manual.correction','manual.media') AND (t_start_ms>=? OR source GLOB 'manual.*') AND ${eligibleDistillRoot} AND ${notApprovalReviewSql} AND NOT EXISTS(SELECT 1 FROM frame_records fr WHERE fr.record_id=r.id) ORDER BY t_start_ms,id`).all(lastIngest,Math.max(enabled-1,now-48*3600000),enabled)) as { id: string }[];
       const result = this.frameRecords(rows, cursor, now);
       if (before === undefined) {
         // A machine can sleep longer than the recent-time window while a frame is still open.
@@ -368,8 +369,8 @@ export class DistillStore {
     return this.draftsAfterCutoff(start, now, detail?.cutoff, reading, true);
   }
 
-  dayView(date: string, { agent = false, now = Date.now(), historicalDrafts = false, focus }: {
-    agent?: boolean; now?: number; historicalDrafts?: boolean; focus?: boolean;
+  dayView(date: string, { agent = false, now = Date.now(), historicalDrafts = false, focus, privateLocalMedia = false }: {
+    agent?: boolean; now?: number; historicalDrafts?: boolean; focus?: boolean; privateLocalMedia?: boolean;
   } = {}, saved = this.day(date)): Row | null {
     const today = localDateString(now);
     const isToday = !agent && date === today;
@@ -379,7 +380,8 @@ export class DistillStore {
       ? dayDrafts(this.hub, historicalStart, localDayStartAt(historicalStart, 1), { covered: new Set() }, date, MAX_REVIEW_SEGMENTS)
         .map(item => ({ ...item, late: true as const }))
       : agent || isToday ? [] : this.lateNotes(date, saved?.detail, now);
-    const row = saved ?? (isToday || late.length || withFocus && historicalStart !== null ? { date, detail: null } : null);
+    const imports = agent ? [] : importedActivity(this.hub,date,privateLocalMedia);
+    const row = saved ?? (isToday || late.length || imports.length || withFocus && historicalStart !== null ? { date, detail: null } : null);
     if (!row) return null;
     // Never stamp a saved diary with today's system zone. Older snapshots may have no trustworthy bounds.
     const draftStart = isToday ? localDayStart(date) : historicalStart;
@@ -412,7 +414,7 @@ export class DistillStore {
     const end = start === null ? null : Math.min(now + 1, bounds ? Date.parse(bounds.day_end) : localDayStartAt(start, 1));
     const blocks = withFocus && start !== null && end !== null && end > start
       ? focusBlocks(this.hub, date, start, end, [...reading ?? [], ...drafts ?? []]) : [];
-    if (!saved && !isToday && !late.length && !blocks.length) return null;
+    if (!saved && !isToday && !late.length && !blocks.length && !imports.length) return null;
     const visible = agent ? adjusted?.map(item => {
       if (!isTimelineItem(item)) return item;
       const { apps: _apps, record_ids: _ids, project_id: _project, active_intervals: _intervals, ...existing } = item;
@@ -449,6 +451,7 @@ export class DistillStore {
       drafts = [...drafts ?? [], ...focusDrafts].sort((a, b) => Date.parse(a.t_start) - Date.parse(b.t_start));
     }
     if (!agent) linkReadingGroups(this.hub, date, [...reading ?? [], ...drafts ?? []]);
+    if (imports.length) drafts = [...drafts ?? [], ...imports].sort((a,b) => Date.parse(a.t_start) - Date.parse(b.t_start));
     const showBrief = !agent && (Array.isArray(items) || changedWindow || isToday && !!saved);
     return { ...row, ...bounds, ...(showBrief ? { brief: heading ?? null } : {}), detail: row.detail ? { summary: heading, timeline: chapters, items: visible, cutoff,
       ...(overviewClosed ? { overview_closed: true } : {}),

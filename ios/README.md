@@ -100,6 +100,18 @@ When you clear audio across devices, the iPhone also checks watch files that arr
 
 After a partial deletion, the phone checks whether it still recognizes 20 seconds of your speech before automatically transcribing more audio. Saved text outside the deletion stays available. You can delete a whole watch conversation on the phone. Deleting individual lines requires original capture information the watch does not produce.
 
+## Import photos, audio or video
+
+In Photos, Voice Memos or Files, select items and choose **Share → Tacit → Save**. The extension encrypts the files in a separate inbox on this iPhone. Open Tacit to move them into your library and start recognition. If space is low, free some space and reopen Tacit. A completed delivery stays in the inbox until the library acknowledges it. Keep the source files.
+
+Tap **+** on the timeline to select photos and videos from Photos, or a mix of photos, audio and videos from Files. You can also press and hold a file in Files and choose **Open With → Tacit**. Review the selection and tap **Save**. You can add a title and description, change the date and time or mark the group private. The same options are available in the share extension. Each item saves separately, so a failed item leaves the others intact.
+
+Expand a group on the timeline, or search by filename, title, description or recognized text. Tap a time beside speech or on-screen text to play from there. Tacit samples video frames and may miss brief text. Speech recognition uses only models already installed on this iPhone. You can save and play files while the models are missing, then tap **Retry recognition** in the item once the models are ready. Playback depends on the formats this iPhone can decode.
+
+Tap **Link media** in a local conversation or an imported item. Select one or more existing imports, or add files from Photos or Files. Links follow the privacy setting of the current record. The same item can appear in multiple conversations and records with its original title and description. Use the menu beside a linked item to **Unlink and keep file**. Deleting a conversation also leaves the imported files intact.
+
+Tacit encrypts copies, text and links on this iPhone. It leaves them out of sync, backups, text archives and recording expiry, and does not attribute the speech to you. Keep your source files. Private and non-private imports are deduplicated separately. Selecting identical content with the same privacy setting opens the existing record. Confirm **More → Delete import** to remove that copy, its text and all its links. This library skips the same file if you select it again with the same privacy setting. A copy with the other setting is unaffected.
+
 ## Find a WeChat message
 
 In WeChat, select messages, merge and forward them, then share the ZIP with Tacit. You can also choose **Settings → WeChat history → Import**. Check the dates and speakers, identify yourself or select **None of these**, then tap **Save to Tacit**. Only the selected text is imported. Tacit skips image-only and video-only messages and does not read WeChat in the background.
@@ -173,9 +185,11 @@ ios/prepare.sh
 open ios/Tacit.xcodeproj
 ```
 
-Select the Tacit scheme and an iPhone simulator. To run on your own devices, choose the same signing team for Tacit and Tacit Watch. In the project’s Build Settings, set `TACIT_IOS_BUNDLE_ID` to your existing iPhone bundle ID for Debug and Release. Use your own unique ID on first install. Leave each target’s `PRODUCT_BUNDLE_IDENTIFIER` intact. Xcode appends `.watchkitapp` to form the watch ID. A global override would give both apps the same ID.
+Select the Tacit scheme and an iPhone simulator. To run on your own devices, choose the same signing team for Tacit, Tacit Watch and TacitShare. In the project’s Build Settings, set `TACIT_IOS_BUNDLE_ID` to your existing iPhone bundle ID for Debug and Release. Use your own unique ID on first install. Leave each target’s `PRODUCT_BUNDLE_IDENTIFIER` intact. Xcode appends `.watchkitapp` for the watch and `.share` for the share extension.
 
-Check the embedded provisioning profile for the expiration date. Before upgrading or renewing, stop both recorders, confirm delivery of pending watch files, back up and keep the old signed archive. Use the original team and iPhone ID. Increase both build numbers to the same value. After verification, install over the existing app. Uninstalling first can permanently erase local records.
+In Signing & Capabilities, check that both Tacit and TacitShare use the same [App Group](https://developer.apple.com/documentation/xcode/configuring-app-groups). For `org.example.legacy` this is `group.org.example.legacy.media`. Both profiles must allow that group. The extension has a separate inbox key and no access to the main library.
+
+Check the embedded provisioning profiles for their expiration dates. Before upgrading or renewing, stop both recorders, confirm delivery of pending watch files, back up and keep the old signed archive. Use the original team and iPhone ID. Increase all three build numbers to the same value. After verification, install over the existing app. Uninstalling first can permanently erase local records.
 
 For an unsigned device build, run the following command.
 

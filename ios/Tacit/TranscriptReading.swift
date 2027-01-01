@@ -173,6 +173,7 @@ struct TranscriptReading: View {
               if talk.lines.contains(where: { $0.audioHold != nil || ($0.hasAudio && !$0.hasPublishedText(admitted: talk.admitted)) }) {
                 TranscriptAudioDeadline(talk: talk)
               }
+              if !find { LinkedMedia(target: MediaTarget(talk)) }
               if !transcript.isEmpty {
                 ConversationIntelligence(talk: talk, summary: summary, finding: find) { ids in
                   guard let first = ids.first else { return }

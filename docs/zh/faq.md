@@ -1,4 +1,4 @@
-<!-- source: docs/faq.md @ eeabfad6d7b8a71da58a0705f31a740680640976 -->
+<!-- source: docs/faq.md @ 757bb8013f531e2ecafc8a514c95023106fcea5d -->
 
 [English](../faq.md) | 简体中文
 
@@ -110,7 +110,7 @@ Tacit 把 **读会话进时间线** 和 **让 AI 通过 MCP 查历史** 分开�
 
 ### AI 工具会不会把我的记录改乱或删掉？
 
-通过 MCP，AI 工具能查询非私密记录，也能追加记录（`history_append`）。它不能通过这个接口改写或删除原文。能运行本机 `tacit` 命令的工具还可以[标记完成、改项目名或暂停记录](ai-tools-and-models.md#让-ai-替你操作-tacit)。请核对客户端请求的权限和命令。部分操作可以撤回，暂停期间漏记的内容无法补回。
+通过 MCP，AI 工具能查询非私密记录。你明确要求保存时，它也能通过 `history_append` 追加文字，或用 `history_import` [导入本机图片、音频和视频](importing-media.md)。它不能通过这个接口改写或删除原文。能运行本机 `tacit` 命令的工具还可以[标记完成、改项目名或暂停记录](ai-tools-and-models.md#让-ai-替你操作-tacit)。请核对客户端请求的权限和命令。部分操作可以撤回，暂停期间漏记的内容无法补回。
 
 ## 平台、同步与隐私
 

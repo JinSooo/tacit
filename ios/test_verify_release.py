@@ -32,6 +32,18 @@ class ProjectTests(unittest.TestCase):
                     ])
                     settings = {row["target"]: row["buildSettings"] for row in json.loads(output)}
                     self.assertEqual(settings["Tacit"]["PRODUCT_BUNDLE_IDENTIFIER"], phone_id)
+                    share = settings["TacitShare"]
+                    self.assertEqual(share["PRODUCT_BUNDLE_IDENTIFIER"], phone_id + ".share")
+                    self.assertEqual(share["APPLICATION_EXTENSION_API_ONLY"], "YES")
+                    for target in (settings["Tacit"], share):
+                        entitlements = plistlib.loads((source / target["CODE_SIGN_ENTITLEMENTS"]).read_bytes())
+                        self.assertEqual(entitlements["com.apple.security.application-groups"],
+                                         ["group.$(TACIT_IOS_BUNDLE_ID).media"])
+                        info = plistlib.loads((source / target["INFOPLIST_FILE"]).read_bytes())
+                        self.assertEqual(info["TacitMediaGroup"].replace("$(TACIT_IOS_BUNDLE_ID)", phone_id),
+                                         "group." + phone_id + ".media")
+                        for field in ("MARKETING_VERSION", "CURRENT_PROJECT_VERSION"):
+                            self.assertEqual(target[field], settings["Tacit"][field])
                     watch = settings["Tacit Watch"]
                     self.assertEqual(watch["PRODUCT_BUNDLE_IDENTIFIER"], phone_id + ".watchkitapp")
                     self.assertEqual(watch["INFOPLIST_EXPAND_BUILD_SETTINGS"], "YES")
@@ -50,6 +62,8 @@ class CompanionTests(unittest.TestCase):
         self.phone = self.archive / "Products/Applications/Tacit.app"
         self.previous = self.previous_archive / "Products/Applications/Tacit.app"
         self.watch = self.phone / "Watch/Tacit Watch.app"
+        self.share = self.phone / "PlugIns/TacitShare.appex"
+        self.share.mkdir(parents=True)
         self.watch.mkdir(parents=True)
         self.previous.mkdir(parents=True)
         self.phone_info = dict(CFBundleVersion="12", CFBundleShortVersionString="1.0",
@@ -70,6 +84,7 @@ class CompanionTests(unittest.TestCase):
         for name in ("SpeechModels.json", "PrivacyInfo.xcprivacy"):
             (self.phone / name).write_bytes((source / "Tacit" / name).read_bytes())
         self.manifest = plistlib.loads((source / "WatchApp/PrivacyInfo.xcprivacy").read_bytes())
+        (self.share / "PrivacyInfo.xcprivacy").write_bytes((source / "MediaShare/PrivacyInfo.xcprivacy").read_bytes())
         self.previous_watch = self.previous / "Watch/Old.app"
         self.now = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None, microsecond=0)
         self.configure("test.phone")
@@ -81,8 +96,18 @@ class CompanionTests(unittest.TestCase):
         self.phone_ent = {"com.apple.developer.team-identifier": "DEMO", "application-identifier": "DEMO." + phone_id,
                           "get-task-allow": development}
         self.watch_ent = dict(self.phone_ent, **{"application-identifier": "DEMO." + watch_id})
+        group = "group." + phone_id + ".media"
+        self.phone_info["TacitMediaGroup"] = group
+        self.phone_ent[preflight.APP_GROUPS] = [group]
+        self.share_info = dict(CFBundleIdentifier=phone_id + ".share", DTPlatformName="iphoneos",
+                               CFBundleVersion=self.phone_info["CFBundleVersion"], TacitMediaGroup=group,
+                               CFBundleShortVersionString=self.phone_info["CFBundleShortVersionString"],
+                               NSExtension={"NSExtensionPointIdentifier": "com.apple.share-services"})
+        self.share_ent = dict(self.phone_ent, **{"application-identifier": "DEMO." + phone_id + ".share"})
         self.previous_info = dict(self.phone_info, CFBundleVersion="11")
         self.previous_phone_ent = self.phone_ent.copy()
+        self.previous_phone_ent.pop(preflight.APP_GROUPS)
+        self.previous_info.pop("TacitMediaGroup")
         self.previous_ent = self.watch_ent.copy()
 
     def write_watch(self):
@@ -144,9 +169,13 @@ class CompanionTests(unittest.TestCase):
     def profile(self, app):
         phone = app == self.phone
         info, ent = (self.phone_info, self.phone_ent) if phone else (self.info, self.watch_ent)
+        if app == self.share:
+            info, ent = self.share_info, self.share_ent
         flags = {"application-identifier": "DEMO." + info["CFBundleIdentifier"],
                  "com.apple.developer.team-identifier": "DEMO",
                  "get-task-allow": ent["get-task-allow"]}
+        if "TacitMediaGroup" in info:
+            flags[preflight.APP_GROUPS] = [info["TacitMediaGroup"]]
         profile = {"Entitlements": flags, "ApplicationIdentifierPrefix": ["DEMO"],
                    "TeamIdentifier": ["DEMO"],
                    "ExpirationDate": self.now + datetime.timedelta(days=30 if phone else self.watch_days)}
@@ -163,13 +192,14 @@ class CompanionTests(unittest.TestCase):
         if tool == "codesign":
             if "--verify" in args:
                 return b""
-            return plistlib.dumps({self.phone: self.phone_ent, self.watch: self.watch_ent,
+            return plistlib.dumps({self.phone: self.phone_ent, self.watch: self.watch_ent, self.share: self.share_ent,
                                    self.previous: self.previous_phone_ent, self.previous_watch: self.previous_ent}[path])
         self.assertEqual(tool, "security")
         return plistlib.dumps(self.profile(path.parent))
 
     def verify(self, channel, *args):
         self.write_watch()
+        (self.share / "Info.plist").write_bytes(plistlib.dumps(self.share_info))
         (self.phone / "Info.plist").write_bytes(plistlib.dumps(self.phone_info))
         (self.previous / "Info.plist").write_bytes(plistlib.dumps(self.previous_info))
         if self.previous_watch.exists():
@@ -185,6 +215,19 @@ class CompanionTests(unittest.TestCase):
         return self.verify("development", "--expected-bundle-id", "test.phone", "--previous", str(self.previous_archive))
 
     watch_days = 7
+
+    def test_share_extension_needs_matching_group_and_identity(self):
+        self.assertIn("Local preflight passed", self.pair())
+        with patch.dict(self.share_info, TacitMediaGroup="group.test.different"), self.assertRaisesRegex(ValueError, "inbox"):
+            self.pair()
+        for signed in (self.phone_ent, self.share_ent):
+            with patch.dict(signed, {preflight.APP_GROUPS: []}), self.assertRaisesRegex(ValueError, "inbox"):
+                self.pair()
+        for key in ("application-identifier", "com.apple.developer.team-identifier"):
+            with patch.dict(self.share_ent, {key: "OTHER"}), self.assertRaises(ValueError):
+                self.pair()
+        with patch.dict(self.share_info, CFBundleVersion="10"), self.assertRaisesRegex(ValueError, "version"):
+            self.pair()
 
     def test_development_requires_an_explicit_matching_iphone_id(self):
         self.assertIn("Local preflight passed", self.verify("development", "--expected-bundle-id", "test.phone"))

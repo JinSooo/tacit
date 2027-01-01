@@ -151,6 +151,17 @@ final class ConversationTranscriptTests: XCTestCase {
     ])
   }
 
+  func testMediaLinkPicksTheRepeatedLineOnlyInTheMatchedRevision() throws {
+    let (fixture, _) = try MediaFixture.load()
+    let link = try XCTUnwrap(fixture.linkedPassages["conversation"])
+    let focus = try XCTUnwrap(link.speechFocus)
+    let body = "[10:00:01] 我：琥珀展台\n\n[10:00:03] 对方：琥珀展台"
+    let original = try transcript(records: [record(link.recordId, revision: link.versionId, body: body)], sources: nil)
+    XCTAssertEqual(original.searchLocations(recordID: link.recordId, focus: focus), [.raw(2)])
+    let revised = try transcript(records: [record(link.recordId, revision: "new", body: body)], sources: nil)
+    XCTAssertTrue(revised.searchLocations(recordID: link.recordId, focus: focus).isEmpty)
+  }
+
   func testCountsBlankLFSeparatedLines() throws {
     let transcript = try transcript(
       records: [record("a", body: "[10:00:00] 我：Bring the model.\r\n\n[10:00:02] 我：Check the corner.\n")],

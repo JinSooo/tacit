@@ -351,7 +351,7 @@ test.skipIf(process.platform === "win32")("Codex 文本补齐保留现有工具�
   writeFileSync(file, original); chmodSync(file, 0o640);
   runAgents(["install", "--tool", "codex", "--yes"], ctx.env);
   const installed = readFileSync(file, "utf8"), data = Bun.TOML.parse(installed) as any;
-  expect(data.mcp_servers["tacit"].tools).toEqual({ now: { approval_mode: "prompt" }, project: { approval_mode: "approve" }, get: { approval_mode: "approve" }, search: { approval_mode: "approve" }, timeline: { approval_mode: "approve" }, history_append: { approval_mode: "prompt" } });
+  expect(data.mcp_servers["tacit"].tools).toEqual({ now: { approval_mode: "prompt" }, project: { approval_mode: "approve" }, get: { approval_mode: "approve" }, search: { approval_mode: "approve" }, timeline: { approval_mode: "approve" }, history_append: { approval_mode: "prompt" }, history_import: { approval_mode: "prompt" } });
   expect(installed).toContain('[mcp_servers."tacit".tools."now"] # 保留用户规则\napproval_mode = "prompt"');
   expect(installed).toContain('[mcp_servers.other]\ncommand = "other"\n');
   expect(installed.indexOf("tools.get")).toBeLessThan(installed.indexOf('tools."now"'));
@@ -387,8 +387,9 @@ test.skipIf(process.platform === "win32" || !Bun.which("codex"))("真实 Codex �
   ctx.env.run = undefined;
   runAgents(["install", "--tool", "codex", "--yes"], ctx.env);
   let data = Bun.TOML.parse(readFileSync(file, "utf8")) as any;
-  expect(Object.keys(data.mcp_servers["tacit"].tools).sort()).toEqual(["get", "history_append", "now", "project", "search", "timeline"]);
+  expect(Object.keys(data.mcp_servers["tacit"].tools).sort()).toEqual(["get", "history_append", "history_import", "now", "project", "search", "timeline"]);
   expect(data.mcp_servers["tacit"].tools.history_append.approval_mode).toBe("prompt");
+  expect(data.mcp_servers["tacit"].tools.history_import.approval_mode).toBe("prompt");
   writeFileSync(file, readFileSync(file, "utf8").replace('[mcp_servers.tacit.tools.now]\napproval_mode = "approve"', '[mcp_servers.tacit.tools.now]\napproval_mode = "prompt"'));
   runAgents(["install", "--tool", "codex", "--yes"], ctx.env);
   data = Bun.TOML.parse(readFileSync(file, "utf8")) as any;

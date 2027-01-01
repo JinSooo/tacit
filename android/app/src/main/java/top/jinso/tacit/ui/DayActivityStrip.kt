@@ -53,6 +53,7 @@ internal fun dayActivity(entries: List<PhoneTimelineEntry>, day: LocalDate, zone
         }
     }
     for (entry in entries) when (entry) {
+        is PhoneTimelineEntry.Imported -> Unit // Saving a file is an instant, not evidence of time spent watching it.
         is PhoneTimelineEntry.Local -> local(entry.row)
         is PhoneTimelineEntry.Shared -> {
             val item = entry.segment.item

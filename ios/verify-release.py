@@ -10,6 +10,7 @@ import sys
 
 
 OFFICIAL_BUNDLE_ID = "top.jinso.tacit.ios"
+APP_GROUPS = "com.apple.security.application-groups"
 
 
 def require(ok, message):
@@ -23,10 +24,13 @@ def run(*args):
     return result.stdout
 
 
-def signed_bundle(path):
+def signed_bundle(path, *, extension=False):
     if path.suffix == ".xcarchive":
         path = path / "Products/Applications/Tacit.app"
-    require(path.is_dir() and path.suffix == ".app", "Expected a signed Tacit.app or .xcarchive.")
+    if extension:
+        require(path.is_dir() and not path.is_symlink() and path.suffix == ".appex", "Missing Tacit share extension.")
+    else:
+        require(path.is_dir() and path.suffix == ".app", "Expected a signed Tacit.app or .xcarchive.")
     run("codesign", "--verify", "--deep", "--strict", str(path))
     info = plistlib.loads((path / "Info.plist").read_bytes())
     ent = plistlib.loads(run("codesign", "-d", "--entitlements", "-", "--xml", str(path)))
@@ -123,6 +127,10 @@ def check_profile(info, ent, profile, channel):
     team_key = "com.apple.developer.team-identifier"
     team = ent[team_key]
     require(team in profile["TeamIdentifier"] and flags.get(team_key, team) == team, "Team differs from profile.")
+    if "TacitMediaGroup" in info:
+        group = info["TacitMediaGroup"]
+        require(ent.get(APP_GROUPS) == [group] and group in flags.get(APP_GROUPS, []),
+                "Share inbox group differs from signature or provisioning profile.")
     if channel == "app-store":
         require(flags.get("get-task-allow", False) is False and ent.get("get-task-allow", False) is False and
                 "ProvisionedDevices" not in profile and not profile.get("ProvisionsAllDevices") and
@@ -157,12 +165,24 @@ def check_pair(app, info, ent, channel, previous):
     require(ent["com.apple.developer.team-identifier"] == watch_ent["com.apple.developer.team-identifier"],
             "iPhone and Apple Watch are signed by different teams.")
     watch_expires = check_distribution(watch, watch_info, watch_ent, channel)
+    extension, shared, share_ent = signed_bundle(app / "PlugIns/TacitShare.appex", extension=True)
+    expected = "group." + info["CFBundleIdentifier"] + ".media"
+    require(info.get("TacitMediaGroup") == shared.get("TacitMediaGroup") == expected,
+            "iPhone and share extension must use the same inbox group.")
+    require(shared.get("CFBundleIdentifier") == info["CFBundleIdentifier"] + ".share" and
+            shared.get("DTPlatformName") == "iphoneos" and
+            shared.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.share-services" and
+            ent["com.apple.developer.team-identifier"] == share_ent.get("com.apple.developer.team-identifier") and
+            all(info[k] == shared.get(k) for k in ("CFBundleShortVersionString", "CFBundleVersion")),
+            "Share extension identity, team or version differs from iPhone.")
+    check_privacy(extension, {"FileTimestamp": {"C617.1", "3B52.1"}})
+    share_expires = check_distribution(extension, shared, share_ent, channel)
     if previous:
         old_app = check_upgrade(previous, info, ent)
         old_watch = companion(old_app, required=False)
         if old_watch:
             check_upgrade(old_watch, watch_info, watch_ent)
-    return min(expires, watch_expires)
+    return min(expires, watch_expires, share_expires)
 
 
 def main():
@@ -183,7 +203,7 @@ def main():
     download = check_resources(app, info, expected_bundle_id=expected)
     expires = check_pair(app, info, ent, args.channel, args.previous)
     print(f'Tacit {info["CFBundleShortVersionString"]} ({info["CFBundleVersion"]}), {args.channel}, '
-          f'first iPhone/Watch profile expires {expires} UTC, model download {download} bytes.')
+          f'first iPhone/Watch/share profile expires {expires} UTC, model download {download} bytes.')
     print("Local preflight passed. No upload or server-side App Store validation was performed.")
 
 

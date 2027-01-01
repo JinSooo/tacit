@@ -108,7 +108,7 @@ Earlier versions used session-start hooks to inject a summary block into new pro
 
 ### Can AI tools modify or delete my records?
 
-MCP clients can query non-private records and append a record with `history_append`. They can’t rewrite or delete the source through MCP. A tool that can run the local `tacit` command can also [mark tasks done, rename projects or pause recording](ai-tools-and-models.md#acting-for-you-in-tacit). Check the command and permissions in your client. You can undo some changes, but you can’t recover what happened during a pause.
+MCP clients can query non-private records. At your request they can add text with `history_append` or [import local images, audio and video](importing-media.md) with `history_import`. They can’t rewrite or delete the source through MCP. A tool that can run the local `tacit` command can also [mark tasks done, rename projects or pause recording](ai-tools-and-models.md#acting-for-you-in-tacit). Check the command and permissions in your client. You can undo some changes, but you can’t recover what happened during a pause.
 
 ## Platforms, sync & privacy
 

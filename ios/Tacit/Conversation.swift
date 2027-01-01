@@ -183,7 +183,13 @@ struct Conversation: Identifiable, Codable {
   var speakers: [LocalSpeaker] = []
   var rejected = Set<String>()
   var admitted = false
-  var isPrivate: Bool?
+  var isPrivate: Bool? {
+    didSet {
+      if (oldValue == true) != (isPrivate == true) { linkedMedia = nil }
+    }
+  }
+  // Local references only. Archives and sync use their own allowlisted fields.
+  var linkedMedia: Set<UUID>?
   var excludedFromSummary: Bool?
   var pinned: Bool?
   var speakerNames: [String: String]?
@@ -513,6 +519,7 @@ struct RecordingReminders {
 struct Daybook {
   var computerDays: [Date] = []
   var localRecordIDs = Set<String>()
+  var media: [MediaItem] = []
   var weChatDays: [Date] = []
   var weChatRevision = 0
   var revision = 0

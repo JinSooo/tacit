@@ -1344,7 +1344,7 @@ export class DeviceService {
       return historyImport(this.hub, device, hubID, this.clock(), op, body);
     }
     if (op.startsWith("agent.")) {
-      if (fromRelay) return this.denied(device, op);
+      if (fromRelay || op === "agent.import" && !local_only) return this.denied(device, op);
       return agentOperation(new AgentReads(this.hub), device, op.slice(6), body);
     }
     const route = viewerOperation(op, body);

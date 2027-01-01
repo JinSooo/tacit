@@ -138,6 +138,8 @@ import java.util.concurrent.CompletableFuture
     val format = uiFormat()
     val strings = uiStrings()
     val activity=LocalActivity.current ?: return
+    val pickMedia = rememberMediaPicker(app) { reading.media = MediaTarget(it.id) }
+    val mediaError by app.media.failed.collectAsState()
     val callWarning = if (day == clock.today) callTrialWarning() else null
     val audio=remember{AudioController(app)};val scope=rememberCoroutineScope()
     var state by remember{mutableStateOf(audio.state())}
@@ -263,7 +265,8 @@ import java.util.concurrent.CompletableFuture
             }
         }
     }
-    val availableDays = (local.keys + untranscribedByDay.keys + timeline.keys + continuedDays).filterTo(mutableSetOf()) { it <= today }
+    val availableDays = (local.keys + localDays.imports.keys + untranscribedByDay.keys + timeline.keys + continuedDays)
+        .filterTo(mutableSetOf()) { it <= today }
     val earlier = availableDays.filter { it < day }.maxOrNull()
     val later = availableDays.filter { it > day }.minOrNull()
     val reduceMotion = LocalReduceMotion.current
@@ -278,7 +281,7 @@ import java.util.concurrent.CompletableFuture
             addAll(phoneTimelineDevices(local[day].orEmpty(), timeline[day], phone))
             allGroups.flatMap { it.members }.forEach { entry ->
                 when (entry) {
-                    is PhoneTimelineEntry.Local -> add(phone)
+                    is PhoneTimelineEntry.Local, is PhoneTimelineEntry.Imported -> add(phone)
                     is PhoneTimelineEntry.Shared -> entry.segment.item.devices.mapTo(this, ::deviceKind)
                 }
             }
@@ -293,7 +296,7 @@ import java.util.concurrent.CompletableFuture
         Box(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp)) {
             TimelineDateBar(day, today, devices, activeDevice, onDevice = { selectedDevice = it },
                 onDate = { showDatePicker = true }, onSearch = onOpenSearch, onSettings = { onOpenSettings(null) },
-                earlier = earlier, later = later, onDay = onDay)
+                earlier = earlier, later = later, onImport = pickMedia, onDay = onDay)
         }
         // Text scrolling up under the date bar fades into the paper instead of being cut mid-line.
         val fadeAlpha by animateFloatAsState(if (listScrolled) 1f else 0f, Motion.quick(), label = "bar-fade")
@@ -493,6 +496,11 @@ import java.util.concurrent.CompletableFuture
             }
         }
         if ((!loaded && !recordingsLoadFailed) || busy) item(key = "progress") { ProgressLine(Modifier.padding(end = 12.dp, top = 8.dp)) }
+        if (mediaError) item(key = "media-error") {
+            ReadRetryRow(strings.text(R.string.media_unavailable), {
+                scope.launch(Dispatchers.IO) { app.media.load() }
+            }, Modifier.padding(top = 8.dp, end = 12.dp))
+        }
         if (recordingsLoadFailed && !(showCleanup && cleanup != null)) item(key = "failed") {
             ReadRetryRow(
                 strings.text(R.string.recordings_unavailable), {
@@ -521,7 +529,8 @@ import java.util.concurrent.CompletableFuture
         val lines = timelineLines(groups, reading.openFolds, day, zone)
         // 编辑提示放在第一段普通内容下面，不放在折叠行或专注块下。
         val hintKey = lines.firstOrNull { line ->
-            line is TimelineLine.Row && !line.focus && (line.entry as? PhoneTimelineEntry.Local)?.row?.records?.isEmpty() != true
+            line is TimelineLine.Row && !line.focus && line.entry !is PhoneTimelineEntry.Imported &&
+                (line.entry as? PhoneTimelineEntry.Local)?.row?.records?.isEmpty() != true
         }?.key
         lines.forEach { line ->
             item(key = line.key) {
@@ -550,6 +559,9 @@ import java.util.concurrent.CompletableFuture
                 when {
                     line is TimelineLine.Fold -> TimelineFoldedRow(line, Modifier, toggle)
                     line is TimelineLine.Activity -> TimelineActivityRow(line, recorded, visible, toggle)
+                    entry is PhoneTimelineEntry.Imported -> MediaTimelineRow(entry.files, visible) {
+                        reading.media = MediaTarget(entry.files.first().id)
+                    }
                     entry is PhoneTimelineEntry.Local -> RecordedConversation(
                         // 和其他来源的段混排时才标手机录音图标；只有本机录音时不用强调。
                         entry.row, summary, { records ->
@@ -768,10 +780,13 @@ internal fun TimelineDayContent(
 internal fun TimelineDateBar(
     day: LocalDate, today: LocalDate, devices: List<String>, selected: String?,
     onDevice: (String?) -> Unit, onDate: () -> Unit, onSearch: () -> Unit, onSettings: () -> Unit,
-    earlier: LocalDate?, later: LocalDate?, onDay: (LocalDate) -> Unit,
+    earlier: LocalDate?, later: LocalDate?, onImport: (() -> Unit)? = null, onDay: (LocalDate) -> Unit,
 ) {
     val strings = uiStrings()
     val tools: @Composable () -> Unit = {
+        if (onImport != null) IconButton(onClick = onImport) {
+            Icon(PhIcons.Import, strings.text(R.string.media_import), tint = tacitColors.muted)
+        }
         if (devices.size > 1) DeviceFilter(devices, selected, onDevice)
         IconButton(onClick = onSearch) {
             Icon(PhIcons.Search, strings.text(R.string.search), tint = tacitColors.muted)
@@ -832,7 +847,7 @@ internal fun TimelineDateBar(
         // two 4 dp edges occupy 22 px, one more than a single 8 dp reservation.
         val controlsPx = with(LocalDensity.current) {
             val target = 48.dp.roundToPx()
-            2 * target + maxOf(target, todayWidth + 2 * todayPadding.roundToPx())
+            (if (onImport != null) 3 else 2) * target + maxOf(target, todayWidth + 2 * todayPadding.roundToPx())
         }
         val width = with(LocalDensity.current) { constraints.maxWidth - 16.dp.roundToPx() - 4.dp.roundToPx() }
         val besideTools = width - controlsPx

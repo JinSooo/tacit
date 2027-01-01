@@ -15,6 +15,7 @@ import top.jinso.tacit.data.RecentOperationRecorder
 import top.jinso.tacit.data.Vault
 import top.jinso.tacit.data.liveDestination
 import top.jinso.tacit.i18n.AppLocale
+import top.jinso.tacit.media.MediaImports
 import top.jinso.tacit.sync.RelayJournal
 import top.jinso.tacit.sync.SyncCoordinator
 import top.jinso.tacit.sync.SyncWorker
@@ -58,6 +59,7 @@ class TacitApp : Application() {
         )
     }
     internal val sync by lazy { SyncCoordinator(this) }
+    internal val media by lazy { MediaImports(this) }
     internal val updates by lazy { top.jinso.tacit.data.UpdateCheck(this, BuildConfig.VERSION_NAME) }
     val vault: Vault get() = library.vault
 

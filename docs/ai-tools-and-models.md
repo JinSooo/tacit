@@ -35,7 +35,7 @@ Ask the assistant to find a record you know exists. Check the read history under
 
 ### Other MCP-compatible AI tools
 
-MCP clients can look up non-private records and append entries. Results enter the client’s conversation and may reach its model provider. Tools that can run local commands can also [act for you in Tacit](#acting-for-you-in-tacit).
+MCP clients can look up non-private records. At your request they can also add text and [import local images, audio or video](importing-media.md). Results enter the client’s conversation and may reach its model provider. Tools that can run local commands can also [act for you in Tacit](#acting-for-you-in-tacit).
 
 **Other AI tools** can open the official install prompt in [TRAE China](https://docs.trae.cn/ide_mcp-server-install-links) or [VS Code](https://code.visualstudio.com/api/extension-guides/ai/mcp) for the bundled local runtime. Review the paths and confirm in the client. Opening a link does not confirm installation. For manual setup, choose **MCP JSON** or **Command and arguments**.
 
@@ -51,6 +51,7 @@ Any AI tool that supports standard MCP—such as **Cursor**, **Kimi CLI**, **Ope
 | `timeline` | Lists recent activity from newest to oldest, with optional time range and device filters. |
 | `get` | Reads a specific task, project, day, or raw record by ID at `brief`, `detail`, or `evidence` level, with cursor pagination for long records. |
 | `history_append` | Adds a record, for example when you ask to save a decision. Identical content from the same source is deduplicated. Changes are saved as corrections alongside the original. Recognized secrets are masked before saving. |
+| `history_import` | Saves explicitly requested local images, audio or video. Check each file with `get`. Filter `search` by `media` and open a detail page for time positions. [File access and examples](importing-media.md) |
 
 If a search returns no matches, try a shorter phrase or a known date within the same scope. If Tacit reports that the library is empty, open Tacit and start recording. If the service is unreachable, open Tacit or check the direct connection to the remote service before retrying. Once connected, try asking your AI tool:
 

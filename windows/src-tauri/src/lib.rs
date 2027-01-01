@@ -22,6 +22,8 @@ pub mod config;
 pub mod device;
 pub mod hub_supervisor;
 pub mod locale;
+#[cfg(any(windows, test))]
+pub mod media_import;
 mod operation_trace;
 mod page_reloads;
 pub mod outbox;

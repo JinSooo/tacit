@@ -269,6 +269,7 @@ final class Microphone {
   private var observers: [NSObjectProtocol] = []
   private var monitor: Timer?
   private var playbackID: UUID?
+  private var stopMedia: (() -> Void)?
   private var requestedOutputs: [String]?
   private var outputToken: UUID?
   private var betweenClips = false
@@ -447,7 +448,9 @@ final class Microphone {
   func tick(at now: ContinuousClock.Instant = .now) {
     guard !removing, permissionTask == nil, saving == nil else { return }
     if playing {
-      if !betweenClips && (!audio.running || audio.routeChanged) { endPlayback() }
+      if stopMedia != nil {
+        if audio.routeChanged || requestedOutputs != audio.accessoryOutputs { endPlayback() }
+      } else if !betweenClips && (!audio.running || audio.routeChanged) { endPlayback() }
       return
     }
     if let unsealed {
@@ -642,6 +645,8 @@ final class Microphone {
   func replacePlayback() {
     requestedOutputs = audio.accessoryOutputs
     guard playing else { return }
+    stopMedia?()
+    stopMedia = nil
     betweenClips = true
     outputToken = nil
     playbackID = nil
@@ -649,9 +654,8 @@ final class Microphone {
     emit(.listening)
   }
 
-  func play(_ pcm: PCM, id: UUID) async throws {
+  private func beginPlayback(_ id: UUID?) async throws -> UUID? {
     guard !removing, permissionTask == nil, !interrupted, saving == nil else { throw LocalError.unavailable }
-    guard pcm.hasFrames else { throw LocalError.missing }
     // Headphones can disappear while the library is busy, or while changing
     // categories. A route notification may arrive after the first sample.
     guard requestedOutputs == audio.accessoryOutputs else { throw PlaybackError.outputChanged }
@@ -664,7 +668,7 @@ final class Microphone {
       if let unsealed { retrySaving(unsealed) }
       else { stop(reason: .interrupted, status: .starting) }
       await waitForSave()
-      guard outputToken == token else { return }
+      guard outputToken == token else { return nil }
       outputToken = nil
       betweenClips = false
       guard unsealed == nil else { throw LocalError.storage }
@@ -675,10 +679,30 @@ final class Microphone {
     }
     outputToken = token
     playbackID = id
-    betweenClips = false
+    betweenClips = id == nil
     do {
       try audio.prepareOutput()
       guard requestedOutputs == audio.accessoryOutputs else { throw PlaybackError.outputChanged }
+      return token
+    } catch {
+      endPlayback()
+      throw error
+    }
+  }
+
+  // AVPlayer owns the decoder. The recorder still owns session activation,
+  // the capture pause, route loss, interruption and resumption.
+  func prepareMediaPlayback(stop: @escaping () -> Void) async throws -> Bool {
+    guard let token = try await beginPlayback(nil), outputToken == token else { return false }
+    stopMedia = stop
+    emit(.listening)
+    return true
+  }
+
+  func play(_ pcm: PCM, id: UUID) async throws {
+    guard pcm.hasFrames else { throw LocalError.missing }
+    guard let token = try await beginPlayback(id) else { return }
+    do {
       try audio.play(pcm) { [weak self] in
         guard let self, self.outputToken == token else { return }
         self.outputToken = nil
@@ -701,6 +725,8 @@ final class Microphone {
     requestedOutputs = nil
     cancelPendingPlayback?()
     guard playing else { return }
+    stopMedia?()
+    stopMedia = nil
     playbackID = nil
     outputToken = nil
     betweenClips = false

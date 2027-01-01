@@ -4,6 +4,7 @@ import { chatAliases } from "./chat-aliases.ts";
 import { recordDeviceFamily, recordDeviceFilter, SCREEN_SOURCES, SKELETON_SOURCES, sourceList } from "./record-sources.ts";
 import { foldSearchText, originalSearchRange, type SearchHitRange } from "../../packages/record/search-snippet.ts";
 import { participantSearchHits } from "./conversation-participant-alias.ts";
+import { mediaTagHits } from "./media/tags.ts";
 
 const hanRun = /[\u3400-\u9fff\uf900-\ufaff]+/g;
 
@@ -250,6 +251,9 @@ function probePostings(hub: HubDB, variants: string[][], match: string) {
 
 /** Only use a complete set. Project membership follows the root, even for nested corrections. */
 function projectPostings(hub: HubDB, project: string): number[] | null {
+  // The fast path must see the same membership as the scoped SQL filter, including
+  // manually linked originals without a generated frame or task.
+  if (!hub.frozen && hub.db.prepare("SELECT 1 FROM media_links WHERE relation='project' AND target=? LIMIT 1").get(project)) return null;
   const ids = hub.db.prepare<{ project: string; cap: number }, number | null>(`
     WITH RECURSIVE roots(id) AS (
       SELECT f.record_id FROM threads t CROSS JOIN assignments a ON a.thread_id=t.id
@@ -321,6 +325,12 @@ function singleHanPostings(hub: HubDB, han: string): number[] | undefined {
   }
 }
 
+function mediaFilter(params: URLSearchParams) {
+  const media = params.get("media");
+  if (media !== null && !["image","audio","video"].includes(media)) throw new InputError("media 无效");
+  return media;
+}
+
 export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: RecordListOptions) {
   const { collapseScreenMatches = false, prioritizeContent = false, recordFilter = "" } = options;
   const limit = Number(params.get("limit") ?? 50);
@@ -340,6 +350,11 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   }
   const filters: Predicate[] = [];
   if (source !== null) filters.push((row, args) => { args.push(source); return `${row}.source=?`; });
+  const media = mediaFilter(params);
+  if (media) filters.push((row,args) => {
+    args.push(media);
+    return `${row}.source='manual.media' AND json_extract(${row}.context,'$.extra.media_kind')=?`;
+  });
   const matchPredicates: Predicate[] = [];
   if (recordFilter) matchPredicates.push((row, args) => {
     args.push(...options.recordFilterArgs ?? []);
@@ -351,11 +366,16 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   const aliases = words.length ? chatAliases(hub, options.publicAliasesOnly ? "public" : "raw") : null;
   const variants = words.map(term => indexedVariants(term, aliases!));
   const match = variants.map(indexedPhrase).join(" AND ");
-  const aliasHits = participantSearchHits(hub, terms, !options.publicAliasesOnly, (rowid, term) => {
+  function textMatches(rowid:number, term:string) {
     const args: unknown[] = [];
     const where = recordTermMatch(term, "r", args, isSingleHan(term) ? undefined : indexedVariants(term, aliases!));
     return !!hub.db.prepare(`SELECT 1 FROM records r WHERE r.rowid=? AND ${where}`).get(rowid, ...args);
-  });
+  }
+  const aliasHits = participantSearchHits(hub, terms, !options.publicAliasesOnly, textMatches);
+  const namedRows = [...aliasHits.keys()];
+  if (source === null || source === "manual.media") {
+    for (const row of mediaTagHits(hub,terms,textMatches)) namedRows.push(row);
+  }
   for (const term of terms.filter(isSingleHan)) matchPredicates.push((row, args) => recordTermMatch(term, row, args));
 
   const keys: RecordPageKey[] = [];
@@ -366,7 +386,7 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
   // The initial posting probe is global and bounded. Small complete lists
   // can drive the query directly, even when the time order differs from rowid.
   const postings = probePostings(hub, variants, match);
-  if (match && postings.length === 0 && !aliasHits.size) return { keys, hasMore: false, aliasHits };
+  if (match && postings.length === 0 && !namedRows.length) return { keys, hasMore: false, aliasHits };
   const small = !!match && postings.length <= ftsProbeSize;
   // Give recent hits the normal fast path. After one underfilled window, a
   // narrow project can drive every remaining tier and device in this snapshot.
@@ -471,11 +491,11 @@ export function selectRecordPage(hub: HubDB, params: URLSearchParams, options: R
 
     const aliasArgs: unknown[] = [];
     const aliasWhere = recordFilter ? matchPredicates[0]!("r", aliasArgs) : "";
-    // Alias candidates use the same time, source, device and access filters as FTS.
-    const named = aliasHits.size && layer === 0 ? hub.db.prepare<unknown[], RecordPageKey>(
+    // Alias and tag candidates use the same time, source, device and access filters as FTS.
+    const named = namedRows.length && layer === 0 ? hub.db.prepare<unknown[], RecordPageKey>(
       `SELECT ${columns} FROM json_each(?) f CROSS JOIN records r ON r.rowid=f.value
         ${seek} ${condition([aliasWhere])} ${ordered} LIMIT ?`,
-    ).all(JSON.stringify([...aliasHits.keys()]), ...seekArgs, ...aliasArgs, remaining) : [];
+    ).all(JSON.stringify(namedRows), ...seekArgs, ...aliasArgs, remaining) : [];
     const mergeNamed = (matches: RecordPageKey[]) => named.length ? [...new Map(
       [...matches, ...named].map(key => [key.rowid, key])).values()]
       .sort((a, b) => b.t_start_ms - a.t_start_ms || (a.id < b.id ? 1 : -1)).slice(0, remaining) : matches;
@@ -769,6 +789,8 @@ export function selectApproximateRecordMatches(hub: HubDB, params: URLSearchPara
   const scopeArgs: unknown[] = [];
   const scope: string[] = [];
   if (source !== null) { scope.push("r.source=?"); scopeArgs.push(source); }
+  const media = mediaFilter(params);
+  if (media) { scope.push("r.source='manual.media' AND json_extract(r.context,'$.extra.media_kind')=?"); scopeArgs.push(media); }
   if (device !== null) { scope.push(recordDeviceFilter(device)); scopeArgs.push(device); }
   if (dates.from !== undefined) { scope.push("r.t_start_ms>=?"); scopeArgs.push(dates.from); }
   if (dates.to !== undefined) { scope.push("r.t_start_ms<=?"); scopeArgs.push(dates.to); }

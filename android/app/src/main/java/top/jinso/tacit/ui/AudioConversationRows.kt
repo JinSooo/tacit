@@ -1,5 +1,7 @@
 package top.jinso.tacit.ui
 
+import top.jinso.tacit.media.MediaItem
+
 import top.jinso.tacit.audio.AudioConversation
 import top.jinso.tacit.audio.UntranscribedInfo
 import top.jinso.tacit.audio.CallAudioWarning
@@ -124,7 +126,11 @@ internal fun List<OwnWords>.excerpt(): String =
     telltaleFromTurns(asSequence().map { TranscriptLine(SPEAKER_ME, it.text) })
 
 /** The standalone row belongs to its first day. A later day can link back via its own records. */
-internal class LocalConversationDays(rows: List<AudioConversationRow>, private val zone: ZoneId) {
+internal class LocalConversationDays(
+    rows: List<AudioConversationRow>, private val zone: ZoneId, media: List<MediaItem> = emptyList(),
+) {
+    val imports = media.groupBy { it.batch.groupId }.values.map { PhoneTimelineEntry.Imported(it.sortedBy(MediaItem::order)) }
+        .groupBy { it.start.atZone(zone).toLocalDate() }
     private fun dateOf(time: Long) = Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
 
     val byStart = rows.mapNotNull { row -> row.takeIf { it.records.isNotEmpty() } ?: row.ownWordsRow() }
@@ -160,12 +166,14 @@ internal class LocalConversationDays(rows: List<AudioConversationRow>, private v
     ): List<PhoneTimelineEntry> {
         val showPhone = visibleDevice == null || visibleDevice == phone
         val shown = day?.on(visibleDevice)
-        return phoneTimelineEntries(
+        val entries = phoneTimelineEntries(
             if (showPhone) rowsOn(date, shown) else emptyList(),
             shown,
             localRootIds,
             if (showPhone) continuations[date].orEmpty() else emptyMap(),
         )
+        if (!showPhone || date !in imports) return entries
+        return (entries + imports.getValue(date)).sortedByDescending(PhoneTimelineEntry::start)
     }
 }
 
@@ -187,16 +195,19 @@ internal fun AudioConversationRow.phoneSummary(
 
 internal sealed interface PhoneTimelineEntry {
     data class Local(val row: AudioConversationRow) : PhoneTimelineEntry
+    data class Imported(val files: List<MediaItem>) : PhoneTimelineEntry
     data class Shared(
         val segment: LocalTimelineItem, val localRows: List<AudioConversationRow>, val remoteRoots: Set<String>,
     ) : PhoneTimelineEntry
 
     val key: String get() = when (this) {
         is Local -> "conversation-${row.key}"
+        is Imported -> "media-${files.first().batch.groupId}"
         is Shared -> "projected-${segment.key}"
     }
     val start: Instant get() = when (this) {
         is Local -> Instant.ofEpochMilli(row.start)
+        is Imported -> Instant.ofEpochMilli(files.first().batch.savedAt)
         is Shared -> segment.item.start
     }
 }

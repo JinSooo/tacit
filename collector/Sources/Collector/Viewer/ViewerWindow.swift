@@ -129,6 +129,7 @@ private final class ReaderWindow: NSWindow {
   }
 
   func windowWillClose(_ notification: Notification) {
+    store.mediaImport = nil
     onClose?()
     DispatchQueue.main.async { [weak self] in
       NSApp.setActivationPolicy(.accessory)
@@ -171,6 +172,7 @@ private final class ReaderWindow: NSWindow {
     ])
     submenu(L10n.text(zh: "文件", en: "File"), [
       item(L10n.addANoteMenu, #selector(addNote), "n", target: self),
+      item(MediaWords.menu, #selector(importMedia), target: self),
       .separator(),
       item(L10n.text(zh: "关闭", en: "Close"), #selector(NSWindow.performClose(_:)), "w"),
     ])
@@ -244,6 +246,7 @@ private final class ReaderWindow: NSWindow {
     if let next, next != current { store.preferences.set(next.rawValue, forKey: ReadingTextSize.preferenceKey) }
   }
   @objc func addNote() { store.addingNote = true }
+  @objc func importMedia() { store.beginMediaImport() }
   @objc func find() {
     store.section = .search
     store.wantsSearchFocus = true
@@ -289,6 +292,7 @@ private final class ReaderWindow: NSWindow {
     case #selector(redoInFocus(_:)): return focusedUndoManager?.canRedo ?? false
     // 弹窗开着时不能在它下面换页、换天。
     case #selector(addNote): return !store.settingsPresented && window?.attachedSheet == nil
+    case #selector(importMedia): return window?.attachedSheet == nil && store.canBeginMediaImport
     case #selector(find), #selector(go(_:)): return window?.attachedSheet == nil
     case #selector(textSize(_:)):
       let current = ReadingTextSize(preference: store.preferences.string(forKey: ReadingTextSize.preferenceKey))

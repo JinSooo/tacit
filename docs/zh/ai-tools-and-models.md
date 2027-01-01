@@ -1,4 +1,4 @@
-<!-- source: docs/ai-tools-and-models.md @ d97d5f82da1ec8817aa153124cd0ebeeba5cb68c -->
+<!-- source: docs/ai-tools-and-models.md @ 89940c553b9811ae0bf247b23b7d2aa880a4e0db -->
 
 [English](../ai-tools-and-models.md) | 简体中文
 
@@ -37,7 +37,7 @@
 
 ### 其他支持 MCP 的 AI 工具
 
-通过 MCP，工具可以查询非私密记录、追加记录。结果会进入它的对话，可能发给它使用的模型服务商。能运行本机命令的工具还可以[替你操作 Tacit](#让-ai-替你操作-tacit)。
+通过 MCP，工具可以查询非私密记录。你明确要求保存时，它还可以追加文字或[导入本机图片、音频和视频](importing-media.md)。结果会进入它的对话，可能发给它使用的模型服务商。能运行本机命令的工具还可以[替你操作 Tacit](#让-ai-替你操作-tacit)。
 
 在 **其他 AI 工具** 里，可以用随应用安装的本机程序打开 [TRAE 中国版](https://docs.trae.cn/ide_mcp-server-install-links) 或 [VS Code](https://code.visualstudio.com/api/extension-guides/ai/mcp) 的安装提示。打开链接后，还要在客户端核对路径并确认添加。手动配置可以选 **MCP JSON** 或 **命令和参数**。
 
@@ -53,6 +53,7 @@
 | `timeline` | 按时间倒序浏览最近活动，支持按时间范围和设备筛选。 |
 | `get` | 按 ID 读取指定事项、项目、某一天或单条原始记录，支持简略（`brief`）、详细（`detail`）、依据（`evidence`）三层，并支持长记录分页续读。 |
 | `history_append` | 追加一条记录。例如「把这次讨论的结论存进历史」。同一来源的相同内容会去重，内容变更时另加修正，保留原文。写入前会拦截可识别的密钥。 |
+| `history_import` | 按你的明确要求保存本机图片、音频或视频。用 `get` 逐项查状态，用 `search` 的 `media` 过滤类型，在详情里核对时间位置。[文件权限与用法](importing-media.md) |
 
 搜索没有命中时，可以在原范围内换个短词，或按已知日期查找。如果 Tacit 提示库里没有记录，请打开 Tacit 开始记录。如果提示连不上后台，请打开 Tacit，或检查能否直连远端后台，再重试。连上后可以这样问 AI：
 

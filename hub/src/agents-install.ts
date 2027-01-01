@@ -15,7 +15,7 @@ import { commandLink, linkCommand, unlinkCommand } from "./command-link.ts";
 import { publishPrivateFile, removeFile, replaceFile, unlinkFile } from "./file-operations.ts";
 import { redactString } from "./redact.ts";
 import { shellWord, tacitCommand } from "./agent-cli/launcher.ts";
-import { tools as mcpTools } from "./agent-cli/mcp.ts";
+import { tools as mcpTools } from "./agent-cli/mcp-tools.ts";
 import { tacitSkill, TACIT_SKILL_MARKER } from "./agent-cli/prompts.ts";
 import { configEol, patchJsonConfig, patchWindowsYaml, tomlSections, windowsAgentExecutable,
   windowsAntigravityInstalled, withoutBom } from "./windows-agents.ts";
@@ -519,7 +519,7 @@ export function codexApprovals(file: string, install: boolean, preserved: string
       const parsed = Bun.TOML.parse(text) as Json;
       const tools = parsed.mcp_servers?.[server]?.tools ?? parsed.mcp_servers?.[LEGACY_SERVER]?.tools ?? {};
       return Object.hasOwn(tools, tool.name);
-    // 只读工具默认免确认；写入工具（history_append）每次都要用户在 Codex 里确认。旧服务名下的用户规则改到新名下沿用。
+    // 只读工具默认免确认；写入工具每次都要用户在 Codex 里确认。旧服务名下的用户规则改到新名下沿用。
     })?.replace(new RegExp(`^(\\s*\\[\\s*mcp_servers\\s*\\.\\s*)(?:"${LEGACY_SERVER}"|${LEGACY_SERVER})(?=\\s*\\.)`, "m"), `$1${server}`)
       ?? `[mcp_servers.${server}.tools.${tool.name}]\napproval_mode = "${tool.annotations.readOnlyHint ? "approve" : "prompt"}"\n`).join("\n");
     if (additions) {

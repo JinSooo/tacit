@@ -295,7 +295,7 @@ extension ViewerStore {
     segmentCutFlow = nil
     guard case .receipt = flow.host?.phase else { return }
     switch path.last {
-    case .reviewRecord(let id), .markedQuote(let id, _):
+    case .reviewRecord(let id, _), .markedQuote(let id, _):
       if flow.replacedRoots.contains(id) { path.removeLast() }
     default: break
     }

@@ -25,7 +25,9 @@ struct ConversationRemoval {
                                  "Sync will also delete the matching text on your computer.") : nil
     let other = watch ? words("若手表仍有副本，请在表上另行删除。",
                               "If a copy remains on the watch, delete it there separately.") : nil
-    message = [identity, local, sync, other].compactMap { $0 }.joined(separator: "\n")
+    let linked = talk.linkedMedia?.isEmpty == false ?
+      words("已关联的资料仍保留在时间线。", "Linked media will remain on the timeline.") : nil
+    message = [identity, local, linked, sync, other].compactMap { $0 }.joined(separator: "\n")
   }
 }
 

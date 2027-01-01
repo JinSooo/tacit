@@ -15,17 +15,18 @@ enum SourceInfo {
     "mac.file": "文件", "mac.calendar": "日历", "mac.shell": "终端", "mac.git": "Git",
     "mac.browser": "浏览器", "windows.browser": "浏览器", "android.audio": "手机录音", "watch.audio": "手表录音",
     "android.notification": "手机聊天", "android.usage": "手机应用", "manual.note": "补写",
-    "manual.correction": "修正", "manual.agent": "AI 补写",
+    "manual.correction": "修正", "manual.agent": "AI 补写", "manual.media": "导入的媒体",
   ]
   private static let englishNames = [
     "mac.audio": "Conversation", "windows.audio": "Conversation", "mac.screen": "Screen", "windows.screen": "Screen", "mac.app": "App", "mac.clipboard": "Clipboard",
     "mac.file": "File", "mac.calendar": "Calendar", "mac.shell": "Terminal", "mac.git": "Git",
     "mac.browser": "Browser", "windows.browser": "Browser", "android.audio": "Phone recording", "watch.audio": "Apple Watch recording", "android.notification": "Phone chats",
     "android.usage": "Phone apps", "manual.note": "Note", "manual.correction": "Correction", "manual.agent": "AI note",
+    "manual.media": "Imported media",
   ]
   static let order = ["mac.screen", "windows.screen", "mac.browser", "windows.browser"] + AgentTools.sessionSources + [
                       "mac.shell", "mac.git"] + AudioSource.sources + ["mac.calendar"] + WeChatSource.sources + [
-                      "android.notification", "android.usage", "mac.clipboard", "mac.file", "manual.note", "manual.agent"]
+                      "android.notification", "android.usage", "mac.clipboard", "mac.file", "manual.note", "manual.agent", "manual.media"]
   static func name(_ source: String, catalog: [DataSourceStatus] = []) -> String {
     if let tool = AgentTools.session(source: source) { return tool.label }
     if WeChatSource.contains(source) { return L10n.text(zh: "微信", en: "WeChat") }
@@ -62,6 +63,7 @@ enum SourceInfo {
     case "mac.git": return "git-branch"
     case "mac.clipboard": return "clipboard-text"
     case "mac.file": return "file-arrow-down"
+    case "manual.media": return "file"
     case "mac.calendar": return "calendar-blank"
     case "mac.audio", "windows.audio", "watch.audio": return "microphone"
     case "android.audio": return "device-mobile-speaker"

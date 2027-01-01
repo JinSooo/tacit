@@ -8,8 +8,8 @@ import type { AgentAction } from "../agent-operations.ts";
 import { dataDirOf, resolvePort } from "../hub-json.ts";
 import { localDateString, localDayStart } from "../local-date.ts";
 import { AppUnreachable, WindowsAppNotRunning, appStatus, askApp, hasQuit, startWindowsApp, type AppAction } from "./app-command.ts";
-import { AgentError, readHub } from "./client.ts";
-import { callerTool, sessionID, type AgentClientOptions } from "./identity.ts";
+import { AgentError, readHub, reason } from "./client.ts";
+import { callerTool, disconnected, sessionID, type AgentClientOptions } from "./identity.ts";
 export { callerTool, sessionID } from "./identity.ts";
 import { gitOrigin } from "./context-cache.ts";
 import { gitBashLauncher, powershellWord, shellWord, tacitCommand } from "./launcher.ts";
@@ -25,7 +25,8 @@ const help = `tacit ${version}: look things up in Tacit, the user's activity his
 Look up (same privacy rules as the Tacit MCP tools)
   tacit project                        This directory's project: its ID, current tasks and open questions
   tacit tasks                          Every unfinished task in this project. --limit, --cursor
-  tacit search <words>                 Records, tasks and projects. Every word must match
+  tacit search [words]                 Records, tasks and projects. Every word must match
+                                       --media image|audio|video filters imported media, even without words
   tacit timeline [YYYY-MM-DD]          Daily overviews and activity segments, including meetings and chats
   tacit get <id>                       One item. --level brief|detail|evidence, --version ID, --cursor C
   tacit status                         Is it recording? What is paused, missing or still waiting?
@@ -40,6 +41,12 @@ Change (only when the user asks)
   tacit summarize                      Summarize today now. Uses the user's model quota
   tacit add --title TEXT               Save one record. The body comes from standard input or --body TEXT.
                                        --ref ID, --url URL, --at TIME, --project NAME, --tag TAG, --private
+  tacit import FILE...                 Save selected local images, audio or video in a local library.
+                                       --title TEXT, --body TEXT, --at TIME, --project NAME, --tag TAG (repeatable),
+                                       --to ID, --private, --ref ID. Relative paths use your starting directory.
+                                       Results follow input order. "saving" is pending. Check with get <id>.
+                                       If queued, retry_after_s estimates the next automatic attempt.
+                                       Private imports return a status-only receipt valid for 24 hours.
   tacit pause [--until-tomorrow]       Stop recording for an hour, then start again by itself. Whatever happens
                                        in between is never recorded
   tacit resume                         End a pause made with tacit pause. A pause the user made is theirs to end
@@ -61,6 +68,7 @@ class UsageError extends Error {}
 class HelpRequest extends Error {}
 
 const text = { type: "string" } as const, flag = { type: "boolean" } as const;
+const recordOptions = { title: text, body: text, ref: text, at: text, project: text, tag: { type: "string", multiple: true }, private: flag } as const;
 const filters = { from: text, to: text, source: text, device: text, limit: text, cursor: text, cwd: text, all: flag };
 
 function parse<T extends NonNullable<ParseArgsConfig["options"]>>(args: string[], options: T) {
@@ -89,14 +97,6 @@ function commandName(env: NodeJS.ProcessEnv) {
   const file = tacitCommand(), found = file && Bun.which("tacit", { PATH: env.PATH });
   try { if (!file || found && realpathSync(found) === realpathSync(file)) return "tacit"; } catch { /* A dangling link falls through to the full path. */ }
   return windows ? windowsEnvValue(env, "MSYSTEM") ? gitBashLauncher(file!) : `& ${powershellWord(file!)}` : shellWord(file!);
-}
-
-/** Settings decides which AI tools may use Tacit. One the user left disconnected does not get in through the shell. */
-async function disconnected(tool: string, env: NodeJS.ProcessEnv) {
-  const { AGENT_TOOLS: managed, agentStatus } = await import("../agents-install.ts");
-  if (!managed.some(id => id === tool)) return null;
-  const state = agentStatus({ home: windows ? windowsEnvValue(env, "USERPROFILE") : env.HOME, variables: env }).find(({ id }) => id === tool);
-  return state?.connected ? null : state?.label ?? tool;
 }
 
 const interrupted = new Set(["denied", "unsupported", "blocked", "unavailable", "stalled", "overloaded", "processing", "silent"]);
@@ -187,7 +187,7 @@ class Commands {
     // The launcher starts the bundled runtime from inside the app and passes the caller's directory along.
     this.cwd = this.env.TACIT_CWD || process.cwd();
     this.tool = callerTool(this.env);
-    this.session = { id: sessionID(this.env), cwd: this.cwd };
+    this.session = { id: sessionID(this.env), cwd: this.cwd, selectFiles: async () => ({ channel: "cli", cwd: this.cwd }) };
   }
 
   private async allowed() {
@@ -195,13 +195,18 @@ class Commands {
     if (label) throw new AgentError(`${label} is not connected to Tacit. Ask the user to connect it in Tacit under Settings → AI, then retry.`);
   }
 
-  private async lookup(name: string, args: Record<string, unknown>) {
+  private async toolCall(name: string, args: Record<string, unknown>) {
     await this.allowed();
     const given = Object.fromEntries(Object.entries(args).filter(([, value]) => value !== undefined));
     const reply = await callTool({ name, arguments: given }, this.tool, this.session, "cli", `p${randomInt(100_000, 1_000_000)}`, this.options);
     if ("error" in reply) throw new UsageError(reply.error.message);
-    const output = reply.result.content[0]!.text;
-    if (reply.result.isError) throw new AgentError(output);
+    return reply.result;
+  }
+
+  private async lookup(name: string, args: Record<string, unknown>) {
+    const result = await this.toolCall(name, args);
+    const output = result.content[0]!.text;
+    if (result.isError) throw new AgentError(output);
     return output;
   }
 
@@ -236,7 +241,7 @@ class Commands {
     return JSON.stringify(value.result === "changed" && command ? { ...value, undo: `${commandName(this.env)} ${command}` } : value);
   }
 
-  async run(name: string, args: string[]): Promise<string> {
+  async run(name: string, args: string[]): Promise<string | { output: string; failed: boolean }> {
     switch (name) {
       case "project": {
         const { values, positionals } = parse(args, { cwd: text });
@@ -253,7 +258,7 @@ class Commands {
           ...(cwd && { cwd, scope: "project" }), ...(remote && { remote }) }));
       }
       case "search": {
-        const { values, positionals } = parse(args, filters);
+        const { values, positionals } = parse(args, { ...filters, media: text });
         return this.lookup("search", { query: positionals.join(" ") || undefined, ...this.filters(values) });
       }
       case "timeline": {
@@ -293,7 +298,7 @@ class Commands {
         return JSON.stringify(await this.change("summarize", {}));
       }
       case "add": {
-        const { values, positionals } = parse(args, { title: text, body: text, ref: text, url: text, at: text, project: text, tag: { type: "string", multiple: true }, private: flag });
+        const { values, positionals } = parse(args, { ...recordOptions, url: text });
         words(positionals, 0, 0, "add --title TEXT [--body TEXT]");
         if (!values.title) throw new UsageError("Usage: tacit add --title TEXT [--body TEXT]");
         if (values.body === undefined && process.stdin.isTTY) throw new UsageError("Pass the text with --body or on standard input");
@@ -301,6 +306,14 @@ class Commands {
         if (!body.trim()) throw new UsageError("The body is empty. Pass the text with --body or on standard input");
         return this.lookup("history_append", { title: values.title, body, source_ref: values.ref, occurred_at: values.at, url: values.url,
           project: values.project, tags: values.tag, sensitivity: values.private ? "private" : undefined });
+      }
+      case "import": {
+        const { values, positionals } = parse(args, { ...recordOptions, to: text });
+        const files = words(positionals, 1, Infinity, "import FILE...");
+        const result = await this.toolCall("history_import", { files, title: values.title, body: values.body,
+          occurred_at: values.at, project: values.project, tags: values.tag, attach_to: values.to,
+          sensitivity: values.private ? "private" : undefined, source_ref: values.ref });
+        return { output: result.content[0]!.text, failed: !!result.isError };
       }
       case "pause": {
         const { values, positionals } = parse(args, { "until-tomorrow": flag });
@@ -430,14 +443,17 @@ export async function runCommand(argv: string[], options: AgentClientOptions = {
   const commands = new Commands(options);
   try {
     const output = await commands.run(name, args);
-    return printed(output + "\n");
+    if (typeof output === "string") return printed(output + "\n");
+    printed(output.output + "\n");
+    return output.failed ? 1 : 0;
   } catch (error) {
     if (error instanceof HelpRequest) return printed(help);
     if (error instanceof UsageError) {
-      process.stderr.write(`${error.message.replace(/[.\s]*$/, "")}. Run tacit --help for the full list.\n`);
+      const message = name === "import" ? "Usage: tacit import FILE... [options]" : error.message;
+      process.stderr.write(`${message.replace(/[.\s]*$/, "")}. Run tacit --help for the full list.\n`);
       return 2;
     }
-    process.stderr.write(await commands.explain(error) + "\n");
+    process.stderr.write((name === "import" ? reason(error) : await commands.explain(error)) + "\n");
     return 1;
   }
 }

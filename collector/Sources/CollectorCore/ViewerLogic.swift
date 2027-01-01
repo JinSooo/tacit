@@ -66,7 +66,7 @@ public enum RecordTitles {
     if source == "mac.audio" || source == "windows.audio" { return L10n.text(zh: "对话", en: "Conversation", lang: lang) }
     if source == "android.audio" { return L10n.text(zh: "手机录音", en: "Phone recording", lang: lang) }
     if source == "watch.audio" { return L10n.text(zh: "手表录音", en: "Apple Watch recording", lang: lang) }
-    if source == "android.notification" || source == "android.usage" { return t }
+    if source == "android.notification" || source == "android.usage" || source == ImportedMedia.source { return t }
     var parts = t.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
     // 会话没有项目或没有用户的话时，采集端固定存这两个词。
     if lang == .en, AgentTools.session(source: source) != nil {
@@ -254,7 +254,7 @@ public enum RecordRuns {
         if let i = placed[c.id] { runs[i].append(r) } else { placed[c.id] = runs.count; runs.append([r]); owners.append(c) }
         continue
       }
-      if owners.last == .some(nil), var last = runs.last, let newer = last.last, newer.source == r.source, newer.title == r.title,
+      if !r.isImportedMedia, owners.last == .some(nil), var last = runs.last, let newer = last.last, newer.source == r.source, newer.title == r.title,
          newer.start.timeIntervalSince(r.end ?? r.start) <= gap {
         last.append(r); runs[runs.count - 1] = last
       } else {
@@ -535,15 +535,20 @@ public enum SegmentBlocks {
     let byID = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
     let keep = { (id: String) in visible?.contains(id) ?? true }
     var covered = Set<String>()
-    var blocks: [SegmentBlock] = []
+    // A batch can straddle two activity segments or arrive before either segment.
+    // Project the remaining members of each segment normally, even without a filter.
+    let media = records.filter { $0.isImportedMedia && keep($0.id) }
+    var blocks = importedBlocks(media)
     for s in segments {
       covered.formUnion(s.recordIds)
-      let rows = s.recordIds.compactMap { byID[$0] }.filter { keep($0.id) }
+      let members = s.recordIds.compactMap { byID[$0] }
+      let rows = members.filter { !$0.isImportedMedia && keep($0.id) }
       guard !rows.isEmpty else { continue }
-      let subset = visible != nil && rows.count < s.recordIds.count ? projected(s, rows: rows) : s
+      let subset = (visible != nil && rows.count < s.recordIds.count) || members.contains(where: \.isImportedMedia)
+        ? projected(s, rows: rows) : s
       blocks.append(SegmentBlock(segment: subset, records: rows.sorted { ($0.start, $0.id) > ($1.start, $1.id) }))
     }
-    for r in records where !covered.contains(r.id) && keep(r.id) {
+    for r in records where !r.isImportedMedia && !covered.contains(r.id) && keep(r.id) {
       let s = HistorySegment(id: "r:\(r.id)", kind: "app", startMs: r.start.timeIntervalSince1970 * 1000,
                              endMs: (r.end ?? r.start).timeIntervalSince1970 * 1000, thread: nil,
                              apps: [.init(app: r.contextText("app"), source: r.source, records: 1, seconds: r.seconds)],
@@ -551,6 +556,27 @@ public enum SegmentBlocks {
       blocks.append(SegmentBlock(segment: s, records: [r]))
     }
     return blocks.sorted { ($0.segment.startMs, $0.id) > ($1.segment.startMs, $1.id) }
+  }
+
+  private static func importedBlocks(_ records: [HistoryRecord]) -> [SegmentBlock] {
+    struct Batch: Hashable {
+      let group: String
+      let device: String
+      let project: String?
+      let hidden: Bool
+    }
+    let groups = Dictionary(grouping: records) {
+      Batch(group: $0.mediaGroup ?? $0.id, device: $0.device, project: $0.mediaProject, hidden: $0.sensitivity == "private")
+    }
+    return groups.compactMap { key, members in
+      let rows = members.sorted { ($0.start, $0.id) > ($1.start, $1.id) }
+      guard let first = rows.last else { return nil }
+      let at = first.start.timeIntervalSince1970 * 1000
+      let segment = HistorySegment(id: "media:\(first.id)", kind: "app", startMs: at, endMs: at, thread: nil,
+        apps: [.init(app: nil, source: first.source, records: rows.count, seconds: 0)],
+        activeSeconds: 0, recordIds: rows.reversed().map(\.id), privateCount: key.hidden ? rows.count : 0)
+      return SegmentBlock(segment: segment, records: rows)
+    }
   }
 }
 
@@ -575,7 +601,7 @@ public enum SegmentListItem: Identifiable, Hashable, Sendable {
 public enum SegmentFold {
   /// 零碎段：还没归入线程、最多 2 条记录、活跃不到 2 分钟（比如顺手切到音乐、通知窗口）。
   public static func isMinor(_ b: SegmentBlock) -> Bool {
-    b.segment.thread == nil && b.records.count <= 2 && b.segment.activeSeconds < 120
+    b.records.first?.isImportedMedia != true && b.segment.thread == nil && b.records.count <= 2 && b.segment.activeSeconds < 120
   }
 
   /// 连续至少 minRun 段零碎活动折成一行，不足的照常单独显示；顺序不变。

@@ -3168,6 +3168,21 @@ test("设备 Agent 查询沿用旧接口语义，写入和审计记录调用设�
   } finally { await hub.dispose(); }
 });
 
+test("本机 Agent 可申请媒体上传，配对设备包括管理员均被拒绝", async () => {
+  const hub = await runningHub();
+  try {
+    const { agent } = await localClients(hub);
+    const request = () => ({
+      tool: "codex", channel: "mcp", group_id: crypto.randomUUID(), file_name: "展台.png", size: 68,
+    });
+    expect(await agent.send("agent.import", request())).toMatchObject({ status: 200, body: { upload: expect.any(String) } });
+    for (const [role, platform] of [["admin", "windows"], ["view", "windows"], ["collect", "android"]] as const) {
+      const paired = await hub.pair(role, platform);
+      expect((await paired.send("agent.import", request())).status).toBe(403);
+    }
+  } finally { await hub.dispose(); }
+});
+
 test("Agent 跨系统查询按客户端路径或唯一仓库标识限定项目，离线审计也能补送", async () => {
   const hub = await runningHub();
   try {

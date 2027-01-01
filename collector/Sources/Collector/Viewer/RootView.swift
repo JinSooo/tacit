@@ -79,6 +79,7 @@ struct RootView: View {
     .sheet(isPresented: Binding(get: { store.addingNote }, set: { store.addingNote = $0 })) {
       NoteSheet(onSaved: store.didAddNote)
     }
+    .modifier(MediaImportPresentation(store: store))
     .sheet(item: Binding(get: { store.recentDeletionRequest }, set: { store.recentDeletionRequest = $0 })) { request in
       RecentDeletionSheet(binding: request.binding)
     }
@@ -246,9 +247,9 @@ struct RootView: View {
     case .thread(let id, let anchor): ThreadPage(id: id, store: store, location: location, anchor: anchor)
     case .project(let id): ProjectPage(id: id, location: location)
     case .threadStory(let id): ThreadStoryPage(id: id, location: location)
-    case .reviewRecord(let id):
+    case .reviewRecord(let id, let focus):
       let state = store.session(in: stack).state(location) { RecordReading() }
-      RecordInspector(id: id, reading: state) { _ in
+      RecordInspector(id: id, reading: state, search: focus) { _ in
         store.closeDestination(at: location)
       }
       .navigationTitle("")

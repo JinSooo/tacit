@@ -1,0 +1,15 @@
+Tacit uses the following components for offline recognition of imported media.
+
+Tesseract4Android 4.9.0 and the Tesseract OCR engine
+https://github.com/adaptech-cz/Tesseract4Android/tree/4.9.0
+https://github.com/tesseract-ocr/tesseract
+
+tessdata_fast (chi_sim, chi_tra, eng)
+https://github.com/tesseract-ocr/tessdata_fast/tree/88169441a5a6de8aa40939d709b3db1ab4270774
+
+These components use the Apache License, Version 2.0. The license text is
+included in ../qnn/sherpa-onnx-Apache-2.0.txt.
+
+The native package also includes Leptonica, libpng and libjpeg. Their notices
+are in leptonica.txt, libpng.txt and libjpeg.txt in this directory.
+This software is based in part on the work of the Independent JPEG Group.

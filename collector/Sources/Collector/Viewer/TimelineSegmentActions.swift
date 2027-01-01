@@ -10,7 +10,7 @@ struct SegmentActionTarget: Equatable {
   let binding: HubBinding.Route
 
   init?(_ item: DayDiary.Item, on day: String, binding: HubBinding.Route) {
-    guard item.start != nil, let ids = item.recordIds, !ids.isEmpty,
+    guard !item.isMediaGroup, item.start != nil, let ids = item.recordIds, !ids.isEmpty,
           Set(ids).count == ids.count else { return nil }
     self.date = item.canonicalDate ?? day
     self.item = item

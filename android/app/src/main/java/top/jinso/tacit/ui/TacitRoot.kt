@@ -86,6 +86,11 @@ internal fun TacitRoot(
     val connection by rememberConnection(app, vault, resumed, connectionRetry)
     val mac = connection?.getOrNull()
     val detail = reading.detail
+    val mediaTarget = reading.media
+    val media by app.media.items.collectAsState()
+    LaunchedEffect(vault, resumed) {
+        if (vault != null) withContext(Dispatchers.IO) { app.media.load() }
+    }
     val conversation = reading.conversation
     val search = reading.search
     val searchTarget = reading.searchTarget
@@ -102,12 +107,12 @@ internal fun TacitRoot(
     val day = clock.selectedDay(dayEpoch?.let(LocalDate::ofEpochDay))
     var selectedItem by remember { mutableStateOf<SharedTimelineSelection?>(null) }
     val (loadFailed, retryRecordings) = rememberRecordedConversations(
-        app, vault, reading, resumed, active = !settingsOpen && detail == null && conversation.isEmpty() &&
+        app, vault, reading, resumed, active = !settingsOpen && mediaTarget == null && detail == null && conversation.isEmpty() &&
             (search == null || reading.recorded == null),
     )
     val recorded = reading.recorded
     val rows = recorded?.rows ?: selectedItem?.searchRows
-    val localDays = remember(rows, clock.zone) { LocalConversationDays(rows.orEmpty(), clock.zone) }
+    val localDays = remember(rows, clock.zone, media) { LocalConversationDays(rows.orEmpty(), clock.zone, media.orEmpty()) }
     val timelineItem = remember(selectedItem, destination, timelineDays, localDays, recorded?.localRootIds) {
         selectedItem?.takeIf { it.destination == destination }?.let { selected ->
             val roots = recorded?.localRootIds ?: selected.searchRows?.flatMapTo(hashSetOf()) { row ->
@@ -122,7 +127,7 @@ internal fun TacitRoot(
     LaunchedEffect(timelineItem) { if (timelineItem == null) selectedItem = null }
     // Catch-ups follow what you are reading: today's timeline itself, not a page opened over it or another day.
     val todayShown = vault != null && !locked && !settingsOpen && detail == null && conversation.isEmpty() &&
-        timelineItem == null && search == null && day == clock.today
+        timelineItem == null && mediaTarget == null && search == null && day == clock.today
     val drafts = timelineDays[clock.today]?.entries.orEmpty().filter { it.item.draft }
     // This cache only contains authenticated viewer projections and is cleared on permission withdrawal.
     LaunchedEffect(mac != null, destination) {
@@ -159,6 +164,7 @@ internal fun TacitRoot(
     val reviewCalls = (activity as? top.jinso.tacit.MainActivity)?.callTrialOpen == true && vault != null && !locked
     LaunchedEffect(openConnection, reviewCalls) {
         if (openConnection || reviewCalls) {
+            reading.media = null
             reading.detail = null
             reading.conversation = emptyList()
             reading.searchTarget = null
@@ -171,6 +177,7 @@ internal fun TacitRoot(
     }
     fun back() {
         when {
+            mediaTarget != null -> reading.media = null
             detail != null -> reading.detail = null
             conversation.isNotEmpty() -> {
                 reading.conversation = emptyList()
@@ -218,7 +225,7 @@ internal fun TacitRoot(
     }
     val hidden = vault?.segmentFences?.collectAsState()?.value.orEmpty() +
         vault?.segmentWithdrawals?.collectAsState()?.value.orEmpty() + listOfNotNull(reading.deletedDetail)
-    val open = detail != null || conversation.isNotEmpty() || timelineItem != null || askOriginal != null || search != null
+    val open = mediaTarget != null || detail != null || conversation.isNotEmpty() || timelineItem != null || askOriginal != null || search != null
     BackHandler(open) { back() }
     if (openAttempt == 0 && vault == null && !locked && waitingForFirstContent()) return@TacitTheme
     val sharedActions = if (!locked && vault != null)
@@ -235,6 +242,7 @@ internal fun TacitRoot(
             val current = when {
                 locked -> Page(PageKind.LOCKED)
                 store == null -> Page(PageKind.LOADING)
+                mediaTarget != null -> Page(PageKind.MEDIA, mediaTarget.id)
                 detail != null -> Page(PageKind.RECORD, detail.id)
                 conversation.isNotEmpty() -> Page(PageKind.CONVERSATION, searchTarget?.recordId)
                 askOriginal != null -> Page(PageKind.ASK_ORIGINAL, askOriginal?.key, askOriginal?.destination)
@@ -248,6 +256,7 @@ internal fun TacitRoot(
             CompositionLocalProvider(LocalSharedActions provides sharedActions) { PageStack(current) { page ->
                 // A page animating out is only a picture of where you were: it no longer takes back presses or taps.
                 val active = transition.targetState == EnterExitState.Visible
+                val shownMedia = rememberLatest(reading.mediaSession?.takeIf { page.kind == PageKind.MEDIA && it.target.id == page.id })
                 // A page animating out keeps the data it was showing after the state has moved on.
                 val shownDetail = rememberLatest(detail?.takeIf { page.kind == PageKind.RECORD && it.id == page.id })
                 val shownConversation = rememberLatest(conversation.takeIf { page.kind == PageKind.CONVERSATION && it.isNotEmpty() })
@@ -273,6 +282,22 @@ internal fun TacitRoot(
                             }
                         }
                         page.kind == PageKind.LOADING || store == null -> ProgressLine(delayed = openAttempt > 0)
+                        page.kind == PageKind.MEDIA -> if (shownMedia != null) {
+                            MediaDetail(app, shownMedia, media, ::back, ::notify,
+                                select = { reading.media = it },
+                                delete = { id ->
+                                    reading.viewModelScope.launch {
+                                        val removed = withContext(Dispatchers.IO) { runCatching { app.media.delete(id) } }
+                                        val withdrawn = app.media.items.value.orEmpty().none { it.id == id }
+                                        if (withdrawn && reading.media?.id == id) reading.media = null
+                                        notify(strings.text(when {
+                                            removed.isSuccess -> R.string.deleted
+                                            withdrawn -> R.string.media_delete_pending
+                                            else -> R.string.delete_retry
+                                        }))
+                                    }
+                                })
+                        }
                         shownDetail?.id in hidden || shownConversation.orEmpty().any { it.id in hidden } -> {
                             Column {
                                 PageBar("", ::back) {}
@@ -281,6 +306,7 @@ internal fun TacitRoot(
                         }
                         page.kind == PageKind.RECORD -> if (shownDetail != null) RecordDetail(
                             shownDetail, store, app, onBack = ::back, notify = ::notify,
+                            onOpenMedia = { reading.media = it },
                             onSelect = { reading.detail = it },
                             onDelete = { review ->
                                 // A rotation may detach the page while the deletion is committing.
@@ -323,12 +349,14 @@ internal fun TacitRoot(
                                 }
                             }
                             ConversationDetail(shownConversation, app, store, ::back, ::notify, shownTarget,
-                                reading.transcriptEdits, mixed, onCut = if (destination == null) null else { selection ->
+                                reading.transcriptEdits, mixed, onOpenMedia = { reading.media = it },
+                                onCut = if (destination == null) null else { selection ->
                                     if (reading.segmentSession == null) reading.segmentSession = SegmentDeleteSession(selection, destination)
                                 }) { reading.detail = it }
                 }
                         page.kind == PageKind.SEARCH -> if (shownSearch != null) {
                             ConversationSearchPage(shownSearch, store, app, clock, timeline.invalidation, ::back,
+                                media = media, onMediaHit = { reading.media = it },
                                 onHit = { records, target ->
                                     reading.searchTarget = target
                                     reading.conversation = records
@@ -475,7 +503,8 @@ internal fun waitingForFirstContent(): Boolean {
 
 /** Depth orders the pages: going to a deeper one pushes in, going to a shallower one comes back. */
 internal enum class PageKind(val depth: Int) {
-    LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), SEARCH(1), TIMELINE(1), SEARCH_TIMELINE(2), ASK_ORIGINAL(2), CONVERSATION(2), RECORD(3);
+    LOCKED(0), LOADING(0), HOME(0), SETTINGS(1), SEARCH(1), TIMELINE(1), SEARCH_TIMELINE(2), ASK_ORIGINAL(2),
+    MEDIA(2), CONVERSATION(2), RECORD(3);
 
     val timeline get() = this == TIMELINE || this == SEARCH_TIMELINE
 }

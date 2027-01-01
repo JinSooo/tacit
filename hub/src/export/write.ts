@@ -72,6 +72,7 @@ function sourceLabel(source: string, lang: string) {
   if (isWeChatSource(source)) return zh ? "微信" : "WeChat";
   switch (source) {
     case "manual.note": return zh ? "补写" : "Note";
+    case "manual.media": return zh ? "导入资料" : "Imported media";
     case "manual.correction": return zh ? "修正" : "Correction";
     case "manual.agent": return zh ? "AI 存入" : "Saved by AI";
     case "android.notification": return zh ? "手机通知" : "Phone notification";

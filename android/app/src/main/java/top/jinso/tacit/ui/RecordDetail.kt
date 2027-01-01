@@ -105,6 +105,7 @@ internal fun shareRecordText(context: Context, body: String): Boolean {
 internal fun RecordDetail(
     record: HistoryRecord, vault: Vault, app: TacitApp, onBack: () -> Unit, notify: (String) -> Unit,
     onSelect: (HistoryRecord) -> Unit, onDelete: (ReviewedRecordDeletion) -> Unit,
+    onOpenMedia: ((MediaTarget) -> Unit)? = null,
 ) = key(record.id) {
     val format = uiFormat()
     val strings = uiStrings()
@@ -194,6 +195,10 @@ internal fun RecordDetail(
             if (!isAudio && body != record.body) {
                 DetailLink(strings.text(if (raw) R.string.hide_original else R.string.view_original), expanded = raw) { raw = !raw }
                 Reveal(raw) { ReadingBody(record.body) }
+            }
+            if (onOpenMedia != null && versions?.first != null) {
+                RelatedMediaLinks(app, listOf(record.corrects ?: record.id),
+                    record.sensitivity == "private" || latest?.sensitivity == "private", onOpenMedia)
             }
             original?.let { DetailLink(strings.text(R.string.view_original_record)) { onSelect(it) } }
             if (corrected.size > 1) {

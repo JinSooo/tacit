@@ -398,15 +398,16 @@ AI 会话按含真实用户输入的批次实际起止计在场时间，每条�
 ### 7.1 方式
 
 - **项目进展由 AI 主动查**（2026-11-27 起替代会话开始时的 SessionStart 自动带入）：MCP 说明提示 AI 在仓库里开始干活时调用 `project`，带工作目录问后台，在 **800 估算 token** 的预算内拿到匹配项目的事项简略版和待整理的原文入口。给建议或追问背景前，先核对可能影响选择的本人原话。同一 MCP 连接中的搜索和时间线默认沿用最近的项目目录，只有用户明确要求跨项目时才单次扩大范围。详见[主动查询方案](tacit-proactive-context.md)。撤下自动带入的原因：每次往对话里塞的摘要可能已过时，而且这段话会被 Tacit 自己读回会话记录。代价是 AI 不一定每次都查，看运行记录里的“查看项目进展”。
-- **MCP（stdio，以读取为主）**：两边配置里只写一条命令（`bun …/hub/src/cli.ts mcp`），进程自己读数据目录里的受限凭据再调用中枢，令牌不出现在任何配置文件里。读取逻辑和审计都在 hub 里，MCP 进程只做转发。
+- **MCP（stdio，以读取为主）**：两边配置里只写一条命令（`bun …/hub/src/cli.ts mcp`），进程自己读数据目录里的受限凭据再调用中枢，令牌不出现在任何配置文件里。读取逻辑和审计都在 hub 里。导入媒体时，MCP 进程从本机获准的目录读取文件，分块传给本机后台。
   - `project(cwd?)`：工作目录所在项目的进展（进行中的事项、一句话和最新未决）；`cwd` 缺省时用 MCP 进程的目录
   - `now()`：当前状态
   - `get(id, level?, cursor?)` 读事项、项目、日期、活动段或原文。可选 `brief`、`detail`、`evidence`，原文可逐页核对
-  - `search` 与 `timeline` 接受 `from`、`to`、`device`、`source`、`limit`、`cursor`、`cwd` 和 `scope`。搜索另接受 `query`。在指定过项目的连接中，只有显式传 `scope="all"` 并省略 `cwd` 才会单次查全库。见[读取约定](contracts.md#46-agent-读取接口与审计user_version-3)
+  - `search` 与 `timeline` 接受 `from`、`to`、`device`、`source`、`limit`、`cursor`、`cwd` 和 `scope`。搜索另接受 `query` 和媒体类型 `media`。在指定过项目的连接中，只有显式传 `scope="all"` 并省略 `cwd` 才会单次查全库。见[读取约定](contracts.md#46-agent-读取接口与审计user_version-3)
   - 返回结果分页，控制单次大小。
-  - `history_append(title, body, source_ref?, …)`：MCP 里唯一的写入工具，见下。
+  - `history_append(title, body, source_ref?, …)` 用于追加文字。
+  - `history_import(files, …)` 和 `tacit import` 用于[导入本机图片、音频和视频](zh/importing-media.md)，同一批按文件分别返回状态。设计选择见[主动导入的取舍](media-import-decisions.md)。
 - **`tacit` 命令**（2026-12-17）：Mac 应用自带，给 AI 工具在终端里用。查询和 MCP 同一套函数，另外能替用户做能撤回的操作：标完成、改项目名、整理今天、暂停记录，以及在窗口里打开某一页。会丢东西的只打开到那一步，由用户点。规则见 [agent-command](rules/agent-command.md)，接口见[契约 4.6](contracts.md#46-agent-读取接口与审计user_version-3)。
-- **Agent 往 History 里只能追加**：它的会话本身就是数据源，会被自动采进来，原话的纠错在客户端界面进行。用户明确要求"把这些存进来"（Notion 页面、自己整理的内容）时，用 `history_append` 往 History 追加：只追加、不改不删；同一外部条目重复写入去重，内容变了挂修正记录；写入前拦密钥；审计标注是哪个 Agent 写的。Codex 里这个工具每次都要用户确认。
+- **Agent 往 History 里只能追加**：它的会话本身就是数据源，会被自动采进来，原话的纠错在客户端界面进行。用户明确要求"把这些存进来"（Notion 页面、自己整理的内容）时，用 `history_append` 往 History 追加：只追加、不改不删；同一外部条目重复写入去重，内容变了挂修正记录；写入前拦密钥；审计标注是哪个 Agent 写的。Codex 中的文字追加与文件导入都需用户确认。
 - **审计**：Agent 每次读了什么都会写入审计表，可在设置的“维护 › 运行记录”中查看。
 
 ### 7.2 范围

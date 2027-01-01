@@ -14,6 +14,8 @@ extension AskEvidence {
 
 extension RecordSearchFocus {
   func matchRange(in body: String) -> NSRange? {
+    // An imported clip uses its own timestamp. Its first text match may be another utterance.
+    if mediaAtMs != nil { return nil }
     if let citation {
       guard let range = citation.range, Range(range, in: body) != nil else { return nil }
       return range

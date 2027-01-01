@@ -1,4 +1,7 @@
-import { receiptTransaction, receiptWritten } from "./history-durability.ts";
+import { afterReceipt, receiptTransaction, receiptWritten } from "./history-durability.ts";
+import { MediaVault } from "./media/vault.ts";
+import { MEDIA_SOURCE } from "./media/types.ts";
+import { mediaSchema, removeRetiredMedia } from "./media/schema.ts";
 import { acquireHistoryAccess, recoverHistoryRestore } from "./history-access.ts";
 import { InputError } from "./input-error.ts";
 // 依赖包的 exports 漏了 types 条目；仅类型走文件路径，运行时仍按包名加载。
@@ -205,17 +208,18 @@ export class HubDB {
   private screenEndStmt?: DatabaseTypes.Statement<[string, number], { ms: number }>;
   private hasCutSchema = true;
   private readonly visualFrameDirectory?: string;
+  readonly mediaVault?: MediaVault;
   private readonly screenTextClock: () => number;
   constructor(file: string, key: string, { frozen = false, screenTextClock = Date.now, ...options }: {
     fileMustExist?: boolean; frozen?: boolean; screenTextClock?: () => number;
   } = {}) {
     this.screenTextClock = screenTextClock;
     if (!key) throw new Error("数据库密钥不能为空");
-    if (!frozen && basename(file).toLowerCase() === "history.db") {
-      const dir = dirname(file);
-      this.visualFrameDirectory = join(dir, "visual-frames");
-      recoverHistoryRestore(dir);
-      this.releaseHistoryAccess = acquireHistoryAccess(dir);
+    const libraryDir = !frozen && basename(file).toLowerCase() === "history.db" ? dirname(file) : undefined;
+    if (libraryDir) {
+      this.visualFrameDirectory = join(libraryDir, "visual-frames");
+      recoverHistoryRestore(libraryDir);
+      this.releaseHistoryAccess = acquireHistoryAccess(libraryDir);
     }
     try { this.db = new Database(file, options); }
     catch (error) { this.releaseHistoryAccess?.(); throw error; }
@@ -349,6 +353,7 @@ export class HubDB {
         initializeGeneralLanguage(this, version > 0);
         this.db.exec(operationSchema);
         ensureRecordCatalog(this.db);
+        this.db.exec(mediaSchema);
         ensureQuoteMarks(this.db);
         ensureChatAliasState(this.db);
         if (!this.db.prepare("SELECT 1 FROM wechat_chat_link_runs WHERE name='forwarded-chat-links'").get()) {
@@ -359,6 +364,10 @@ export class HubDB {
         ensureAgentAuditSchema(this);
         this.withdrawLegacyNestedCorrections();
       }).immediate();
+      if (libraryDir) {
+        const { namespace } = this.db.prepare<[], { namespace: Buffer }>("SELECT namespace FROM media_library WHERE id=1").get()!;
+        this.mediaVault = new MediaVault(libraryDir, key, namespace);
+      }
       if (migrating) receiptWritten(this.db);
       this.recordHashStmt = this.db.prepare("UPDATE record_ingest_seq SET text_hash=? WHERE record_id=?");
       migrating = false;
@@ -446,7 +455,7 @@ export class HubDB {
 
   ingest(records: unknown[], device?: string, platform = "android", options: {
     crossDeviceCorrections?: boolean; verifyAudioDuplicate?: boolean; publicLineCorrections?: boolean; fromRelay?: boolean;
-    importedScreenDigest?: Buffer; cutImport?: "file" | "history";
+    importedScreenDigest?: Buffer; cutImport?: "file" | "history"; trustedMedia?: boolean;
   } = {}): IngestResult {
     return receiptTransaction(this.db, () => {
       const result: IngestResult = { accepted: 0, duplicates: 0, rejected: [] };
@@ -543,6 +552,9 @@ export class HubDB {
         const validation = validateRecord(raw);
         if (!validation.ok) { reject(400, validation.errors); return; }
         const r = raw as RecordV1;
+        if (r.source === MEDIA_SOURCE && (!options.trustedMedia || device !== undefined)) {
+          reject(403, ["请通过导入入口保存媒体"]); return;
+        }
         const metadata = lineEdit ? lineEditMetadata(r) : null;
         const invalidLine = () => reject(400, [`/context/extra/${metadata?.kind === "speaker" ? speakerCorrectionKey : correctionKey} 无效`]);
         if (lineEdit && (!metadata || r.source !== "manual.correction" || !r.corrects || r.source_ref != null)) {
@@ -986,6 +998,10 @@ export class HubDB {
         const dir = this.visualFrameDirectory;
         if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("invalid_frame_directory");
         removeFile(join(dir, row.id + ".frame"), { force: true });
+      }
+      const vault = this.mediaVault;
+      if (vault && rows.some(row => row.source === MEDIA_SOURCE)) {
+        afterReceipt(this.db, () => removeRetiredMedia(this.db, vault));
       }
       receiptWritten(this.db);
       return rows.length;

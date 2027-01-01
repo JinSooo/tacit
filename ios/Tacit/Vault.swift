@@ -29,11 +29,12 @@ final class Vault: @unchecked Sendable {
     return try Vault(file: file, key: deviceKey(create: !exists))
   }
 
-  private static func deviceKey(create: Bool) throws -> SymmetricKey {
-    let query: [CFString: Any] = [
-      kSecClass: kSecClassGenericPassword, kSecAttrService: Bundle.main.bundleIdentifier ?? "Tacit",
-      kSecAttrAccount: "local-audio-v1"
+  static func deviceKey(create: Bool, inboxGroup: String? = nil) throws -> SymmetricKey {
+    var query: [CFString: Any] = [
+      kSecClass: kSecClassGenericPassword, kSecAttrService: inboxGroup ?? Bundle.main.bundleIdentifier ?? "Tacit",
+      kSecAttrAccount: inboxGroup == nil ? "local-audio-v1" : "incoming-media-v1"
     ]
+    if let inboxGroup { query[kSecAttrAccessGroup] = inboxGroup }
     var result: CFTypeRef?
     var read = query
     read[kSecReturnData] = true
@@ -46,8 +47,10 @@ final class Vault: @unchecked Sendable {
     let key = SymmetricKey(size: .bits256)
     var add = query
     add[kSecValueData] = key.withUnsafeBytes { Data($0) }
-    add[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-    guard SecItemAdd(add as CFDictionary, nil) == errSecSuccess else { throw LocalError.key }
+    add[kSecAttrAccessible] = inboxGroup == nil ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly : kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    let added = SecItemAdd(add as CFDictionary, nil)
+    if let inboxGroup, added == errSecDuplicateItem { return try deviceKey(create: false, inboxGroup: inboxGroup) }
+    guard added == errSecSuccess else { throw LocalError.key }
     return key
   }
 
@@ -150,7 +153,9 @@ final class Vault: @unchecked Sendable {
 
   func put<T: Encodable>(_ value: T, _ id: String) throws {
     let encoder = PropertyListEncoder()
+    #if !TACIT_SHARE_EXTENSION
     if id.hasPrefix("audio/") { encoder.userInfo[PCMDeflate.localRecording] = true }
+    #endif
     let bytes = try encoder.encode([value])
     guard let sealed = try AES.GCM.seal(bytes, using: key, authenticating: Data(id.utf8)).combined else {
       throw LocalError.storage
@@ -209,6 +214,12 @@ final class Vault: @unchecked Sendable {
       guard sqlite3_step(stmt) == SQLITE_ROW else { throw LocalError.storage }
       return sqlite3_column_int64(stmt, 0)
     }
+  }
+
+  // A plain digest in a SQLite key would disclose matches for known files.
+  func mediaTag(_ value: Data) -> String {
+    let message = Data("manual.media/".utf8) + value
+    return Data(HMAC<SHA256>.authenticationCode(for: message, using: key)).base64EncodedString()
   }
 
   func compactStorage() throws {

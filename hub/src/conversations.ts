@@ -813,7 +813,7 @@ export function summaryState(g: ConversationGroup, turns: { text: string }[], su
   return "waiting";
 }
 
-function groupForRecord(db: HubDB, recordId: string) {
+export function groupForRecord(db: HubDB, recordId: string) {
   const r = db.db.prepare<[string], { t_start_ms: number; device: string }>(
     `SELECT t_start_ms,device FROM records WHERE id=? AND source IN (${sourceList(AUDIO_SOURCES)})`).get(recordId);
   return r && conversationsIn(db, r.t_start_ms, r.t_start_ms, r.device).find(g => g.record_ids.includes(recordId));

@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 import CollectorCore
 
-private enum RecordTextAnchor { case searchHit }
+private enum RecordTextAnchor { case searchHit, mediaPlayer }
 
 /// 一条记录的全部内容、上下文、修正和删除。单独成页，也用在详细档的右侧栏。
 struct RecordInspector: View {
@@ -39,7 +39,9 @@ struct RecordInspector: View {
   private struct PendingRecordChange {
     let detail: RecordDetail
     let binding: HubBinding.Route
+    var mediaClient: LocalMediaClient?
   }
+  @State private var selectedMedia: MediaSelection?
   @State private var pendingCorrection: PendingRecordChange?
   @State private var pendingDeletion: PendingRecordChange?
   @State private var correcting = false
@@ -235,7 +237,20 @@ struct RecordInspector: View {
         }
         VStack(alignment: .leading, spacing: 12) {
           if !usesInlineHeader(d) { header(d) }
-          actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
+          VStack(alignment: .leading, spacing: 0) {
+            actions(d, quoting: version?.id ?? (shown == r.id ? cur.id : shown))
+            if !r.syncPreview, marked == nil, pendingProject == nil, ImportedMedia.validID(r.id),
+               let binding = reading.loadedBinding, binding == store.mediaBinding,
+               let client = store.api.localMedia(on: binding) {
+              MediaRecordSection(record: r, conversation: conversation?.recordIds ?? [], client: client,
+                                 selection: $selectedMedia, focus: search) {
+                store.didAddNote()
+                reload += 1
+              }
+              .id(r.id)
+              .id(RecordTextAnchor.mediaPlayer)
+            }
+          }
           if !r.syncPreview, marked == nil, r.sensitivity != "private", cur.sensitivity != "private" {
             RecordTaskLinks(record: r.id, project: pendingProject ?? search?.project).id(r.id)
           }
@@ -265,7 +280,11 @@ struct RecordInspector: View {
         if conversation == nil || matched == cur.id && !inTranscript {
           let hit = matched == cur.id ? range : nil
           if reading.chat.isEmpty {
-            RecordBodyText(compact: compactReading, text: cur.body ?? "", source: r.source, bodyExpired: cur.bodyExpired, searchRange: hit, record: cur)
+            if r.isImportedMedia && !r.syncPreview {
+              mediaText(cur, original: r, hit: hit, scroll: scroll)
+            } else {
+              RecordBodyText(compact: compactReading, text: cur.body ?? "", source: r.source, bodyExpired: cur.bodyExpired, searchRange: hit, record: cur)
+            }
           } else {
             ChatExcerpt(name: nil, messages: reading.chat, selected: r.id, focus: .init(text: cur.body ?? "", hit: hit),
                         timeWidth: TimelineReadingLayout.timeWidth(readingScale), gutter: 12, open: show)
@@ -302,6 +321,36 @@ struct RecordInspector: View {
       scroll.scrollTo(RecordTextAnchor.searchHit, anchor: .top)
     }
     .background(Palette.paper)
+  }
+
+  @ViewBuilder private func mediaText(_ current: HistoryRecord, original: HistoryRecord, hit: NSRange?, scroll: ScrollViewProxy) -> some View {
+    let text = current.body ?? ""
+    let local = store.mediaBinding
+    let selected = selectedMedia?.item.id == original.id && local != nil && reading.loadedBinding == local ? selectedMedia : nil
+    let jump: (ImportedMedia.Cue) -> Void = { cue in
+      selected?.playback?.jump(to: cue)
+      if selected?.item.kind == .video { scroll.scrollTo(RecordTextAnchor.mediaPlayer, anchor: .top) }
+    }
+    if selected?.playback != nil, let transcript = selected?.transcript, current.id == original.id, hit == nil {
+      if !transcript.note.isEmpty {
+        RecordBodyText(compact: compactReading, text: transcript.note, source: original.source, bodyExpired: false)
+      }
+      MediaCueList(cues: transcript.cues, jump: jump)
+    } else {
+      if selected?.playback != nil, let cues = selected?.item.cues, !cues.isEmpty {
+        if let hit, current.id == original.id, let cue = selected?.transcript?.cue(atUTF16: hit.location) {
+          Button(MediaWords.playFrom(cue.clock)) { jump(cue) }
+            .buttonStyle(.accentLink)
+        } else {
+          DisclosureGroup(L10n.text(zh: "按时间回看", en: "Jump to a moment")) {
+            MediaCueList(cues: cues, jump: jump)
+          }
+        }
+      }
+      if !text.isEmpty || current.bodyExpired {
+        RecordBodyText(compact: compactReading, text: text, source: original.source, bodyExpired: current.bodyExpired, searchRange: hit, record: current)
+      }
+    }
   }
 
   /// 原文的行宽：15pt 的汉字一行约 40 个。
@@ -447,6 +496,16 @@ struct RecordInspector: View {
     }
     var capture = r.capture?.method ?? ""
     capture = ["ax": L10n.windowText, "ocr": L10n.screenText, "db": L10n.databaseRead, "api": L10n.systemAPI, "file": L10n.fileRead, "hook": L10n.terminalHook, "asr": L10n.speechToText, "manual": L10n.note][capture] ?? capture
+    if r.isImportedMedia {
+      capture = MediaWords.action
+      if let name = r.mediaName { rows.append(("media_name", L10n.text(zh: "文件名", en: "File name"), name)) }
+      if let channel = r.mediaChannel, channel == "mcp" || channel == "cli" {
+        capture += " · " + channel.uppercased()
+        if let tool = r.mediaOperator, tool != "user" {
+          rows.append(("media_operator", L10n.text(zh: "导入工具", en: "Imported by"), tool))
+        }
+      }
+    }
     // confidence 是采集端给的识别置信度（OCR、转写），0–1。
     if let c = r.capture?.confidence { capture += L10n.comma + L10n.captureConfidence(Int((c * 100).rounded())) }
     if !capture.isEmpty { rows.append(("capture", L10n.captureMethod, capture)) }
@@ -484,11 +543,15 @@ struct RecordInspector: View {
     .animation(Motion.standard, value: actionError)
     .task(id: lookup) { await loadChatLink(lookup) }
     .segmentCutHold(.share, roots: sharingConversation ? Set(conversation?.recordIds ?? []) : []) { sharingConversation = false }
-    .confirmationDialog(L10n.deleteThisRecord, isPresented: $confirmDelete, presenting: pendingDeletion) { pending in
-      Button(L10n.delete, role: .destructive) { Task { await delete(pending.detail, on: pending.binding) } }
+    .confirmationDialog(d.record.isImportedMedia ? MediaWords.deleteTitle : L10n.deleteThisRecord,
+                        isPresented: $confirmDelete, titleVisibility: d.record.isImportedMedia ? .visible : .automatic,
+                        presenting: pendingDeletion) { pending in
+      Button(L10n.delete, role: .destructive) {
+        Task { await delete(pending.detail, on: pending.binding, mediaClient: pending.mediaClient) }
+      }
       Button(L10n.cancel, role: .cancel) {}
-    } message: { _ in
-      Text(L10n.recordDeletionExplanation)
+    } message: { pending in
+      Text(pending.detail.record.isImportedMedia ? MediaWords.deletion(pending.detail.record.title) : L10n.recordDeletionExplanation)
     }
     .alert(L10n.text(zh: "不是这个聊天？", en: "Wrong chat?"), isPresented: $confirmUnlink, presenting: pendingUnlink) { selection in
       Button(L10n.text(zh: "分开", en: "Separate")) { Task { await unlink(selection) } }
@@ -574,15 +637,24 @@ struct RecordInspector: View {
         pendingCorrection = PendingRecordChange(detail: detail, binding: binding)
         correcting = true
       }
+      if marked == nil, binding == store.mediaBinding, store.canBeginMediaImport, ImportedMedia.validID(detail.record.id) {
+        Button(conversation == nil ? MediaWords.attachHere : L10n.text(zh: "导入到这场谈话…", en: "Import to this conversation…")) {
+          guard binding == store.mediaBinding else { return }
+          store.beginMediaImport(attachingTo: detail.record)
+        }
+      }
     }
   }
 
   /// 删除放在“…”最后、隔一条线，照旧要确认。
   @ViewBuilder private var deleteItem: some View {
-    if pendingProject == nil, let detail, let binding = reading.loadedBinding {
+    if pendingProject == nil, let detail, let binding = reading.loadedBinding,
+       !detail.record.isImportedMedia || binding == store.mediaBinding {
       Divider()
-      Button(L10n.deleteMenu, role: .destructive) {
-        pendingDeletion = PendingRecordChange(detail: detail, binding: binding)
+      Button(detail.record.isImportedMedia ? MediaWords.remove : L10n.deleteMenu, role: .destructive) {
+        let media = detail.record.isImportedMedia ? store.api.localMedia(on: binding) : nil
+        guard !detail.record.isImportedMedia || media != nil else { return }
+        pendingDeletion = PendingRecordChange(detail: detail, binding: binding, mediaClient: media)
         confirmDelete = true
       }.disabled(busy)
     }
@@ -614,10 +686,19 @@ struct RecordInspector: View {
     }
   }
 
-  func delete(_ d: RecordDetail, on binding: HubBinding.Route) async {
+  func delete(_ d: RecordDetail, on binding: HubBinding.Route, mediaClient: LocalMediaClient? = nil) async {
     busy = true; actionError = nil; defer { busy = false }
     do {
-      try await store.api.deleteRecord(d.record.id, version: d.current.displayedVersion, on: binding)
+      if d.record.isImportedMedia {
+        guard let mediaClient, binding == store.mediaBinding, mediaClient.isCurrent else { return }
+        selectedMedia?.playback?.player.pause()
+        try await mediaClient.delete(d.record.id)
+        guard binding == store.mediaBinding, mediaClient.isCurrent else { return }
+        selectedMedia?.playback?.stop()
+        selectedMedia = nil
+      } else {
+        try await store.api.deleteRecord(d.record.id, version: d.current.displayedVersion, on: binding)
+      }
       onDelete([d.record.id] + d.corrections.map(\.id))
       store.revision += 1
     } catch let failure as HubError where failure.status == 409 {
@@ -995,7 +1076,7 @@ struct NoteTimeFields: View {
 }
 
 /// 系统日期输入框的月历跟随系统语言。复用时间线的月历，让月份和星期跟随应用语言。
-private struct NoteDayButton: View {
+struct NoteDayButton: View {
   @Environment(\.calendar) private var calendar
   let label: String
   @Binding var date: Date

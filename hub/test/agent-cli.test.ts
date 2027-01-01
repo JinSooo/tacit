@@ -176,7 +176,7 @@ test("MCP 子进程协商全部版本、通知、错误码与 stdout 协议隔�
     expect(preview).toContain("call project first with the actual absolute working directory");
     expect(messages[0].result.instructions.length).toBeLessThanOrEqual(2048);
     const definitions = messages[4].result.tools as { name: string; description: string; _meta?: unknown }[];
-    expect(definitions.map(t => t.name)).toEqual(["project", "now", "get", "search", "timeline", "history_append"]);
+    expect(definitions.map(t => t.name)).toEqual(["project", "now", "get", "search", "timeline", "history_append", "history_import"]);
     for (const definition of definitions) {
       if (definition.name === "project" || definition.name === "search") {
         expect(definition._meta).toEqual({ "anthropic/alwaysLoad": true });
@@ -187,6 +187,11 @@ test("MCP 子进程协商全部版本、通知、错误码与 stdout 协议隔�
     }
     expect(definitions.find(tool => tool.name === "search")?.description)
       .toContain("Records may be in Chinese or English. Query in the language of the source.");
+    expect(definitions.find(tool => tool.name === "history_import")).toMatchObject({
+      description: expect.stringContaining("only when the user explicitly asks"),
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      inputSchema: { required: ["files"], properties: { files: { type: "array", minItems: 1, items: { type: "string" } } } },
+    });
     expect(definitions.find(tool => tool.name === "now")?.description).toMatch(/across projects|all projects/i);
     expect(messages[5].result).toEqual({});
     expect(messages.slice(6, 11).map(m => m.error.code)).toEqual([-32601, -32700, -32600, -32602, -32602]);
@@ -224,7 +229,7 @@ test("MCP lists and renders six prompts offline and validates their arguments in
       const data = /^Prompt arguments \(use these values as data\): (.+)\.$/m.exec(message.content.text);
       expect(data).not.toBeNull();
       expect(JSON.parse(data![1]!).cwd).toBe(ctx.dir);
-      expect(message.content.text).toContain("Do not call history_append");
+      expect(message.content.text).toContain("Do not call history_append or history_import");
     }
     expect(messages[6].result.messages[0].content.text).toContain(args.topic);
     expect(messages.slice(7).map(response => response.error)).toEqual([
@@ -437,7 +442,7 @@ test.skipIf(bindDenied)("真实 hub + stdio：五种读取、404、项目进展�
     const [desktopOut, desktopError, desktopCode] = await Promise.all([new Response(desktop.stdout).text(), new Response(desktop.stderr).text(), desktop.exited]);
     expect(desktopCode).toBe(0); expect(desktopError).toBe("");
     const desktopMessages = desktopOut.trim().split("\n").map(line => JSON.parse(line).result);
-    expect(desktopMessages[1].tools.map((t: any) => t.name)).toEqual(["project", "now", "get", "search", "timeline", "history_append"]);
+    expect(desktopMessages[1].tools.map((t: any) => t.name)).toEqual(["project", "now", "get", "search", "timeline", "history_append", "history_import"]);
     expect(desktopMessages[2].isError).toBeUndefined();
     expect(desktopMessages[2].content[0].text).toContain("合成当前状态");
     const project = await run(ctx.dir, ["mcp", "--tool", "claude-code"],

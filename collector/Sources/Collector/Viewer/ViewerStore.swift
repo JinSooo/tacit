@@ -234,7 +234,7 @@ enum Route: Hashable {
   case thread(String, anchor: DecisionAnchor? = nil)
   case project(String)
   case threadStory(String)
-  case reviewRecord(String)
+  case reviewRecord(String, focus: RecordSearchFocus? = nil)
   case markedQuote(record: String, link: QuoteMarkLink)
   case projectEvidenceRecord(project: String, record: String)
   case runtime
@@ -252,6 +252,7 @@ struct RecordSearchFocus: Hashable {
   var project: String? = nil
   var participantLine: Int? = nil
   var citation: CitationFocus? = nil
+  var mediaAtMs: Int? = nil
 }
 
 struct HistoryRecordFocus: Equatable {
@@ -271,6 +272,9 @@ struct HistoryRecordFocus: Equatable {
   var focusDeviceList = false
   var awaitingHistoryChoice = false
   var addingNote = false
+  var mediaImport: MediaImportBatch? {
+    didSet { if mediaImport !== oldValue { oldValue?.cancel() } }
+  }
   /// Observable mirror of the main window's AppKit visibility for UI moments.
   var momentWindowVisible = false
   private(set) var readingPage: Page = .review
@@ -326,7 +330,7 @@ struct HistoryRecordFocus: Equatable {
   private var activeStack: ViewerStack { settingsPresented ? .settings : .reading }
   var atSettingsRoot: Bool { settingsPath.isEmpty }
   var showsTimelineForMoments: Bool {
-    section == .review && readingPath.isEmpty && !awaitingHistoryChoice && !addingNote && recentDeletionRequest == nil
+    section == .review && readingPath.isEmpty && !awaitingHistoryChoice && !addingNote && mediaImport == nil && recentDeletionRequest == nil
   }
 
   var path: [Route] {
@@ -627,6 +631,7 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func resetForBindingChange() {
+    mediaImport = nil
     sessionImport = nil
     segmentCutFlow?.close()
     segmentCutFlow = nil
@@ -672,6 +677,7 @@ struct HistoryRecordFocus: Equatable {
   }
 
   func clearViewerCacheState() {
+    mediaImport = nil
     sessionImport = nil
     sharedRequest += 1
     bindingRevision += 1

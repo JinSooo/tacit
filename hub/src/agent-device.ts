@@ -1,4 +1,5 @@
 import { changedBatch } from "./history-durability.ts";
+import { agentImport } from "./media/service.ts";
 import { clientPathPlatform } from "./repo-identity.ts";
 import { agentAction } from "./agent-actions.ts";
 import { isAgentAction } from "./agent-operations.ts";
@@ -36,6 +37,10 @@ function syncAudit(reads: AgentReads, actor: string, body: Record<string, unknow
 export function agentOperation(reads: AgentReads, actor: string, kind: string, body: Record<string, unknown>) {
   if (kind === "audit_sync") return changedBatch(reads.hub.db, () => syncAudit(reads, actor, body));
   const { cache, remote, ...input } = body;
+  if (kind === "import") {
+    const { tool, cwd, session, ...record } = input;
+    return agentImport(reads.hub,typeof tool === "string" ? tool : "",record,actor);
+  }
   const params = new URLSearchParams();
   if (kind === "append") {
     const { tool, cwd, session, ...record } = input;

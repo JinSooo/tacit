@@ -35,6 +35,14 @@ export function sessionID(env: NodeJS.ProcessEnv, tool?: string, platform = proc
   return id && /^[\w-]{1,128}$/.test(id) ? id : randomUUID();
 }
 
+/** Settings decides which AI tools may use Tacit. One the user left disconnected does not get in through the shell. */
+export async function disconnected(tool: string, env: NodeJS.ProcessEnv) {
+  const { AGENT_TOOLS: managed, agentStatus } = await import("../agents-install.ts");
+  if (!managed.some(id => id === tool)) return null;
+  const state = agentStatus({ home: process.platform === "win32" ? windowsEnvValue(env, "USERPROFILE") : env.HOME, variables: env }).find(({ id }) => id === tool);
+  return state?.connected ? null : state?.label ?? tool;
+}
+
 export const deviceAccount = "agent-device-key";
 export const contextAccount = "agent-context-cache-key";
 type AccountBase = typeof deviceAccount | typeof contextAccount;

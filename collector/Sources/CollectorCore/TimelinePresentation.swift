@@ -18,14 +18,19 @@ extension DayDiary {
 public struct TimelineDaySelection {
   public let reviewedItems: [DayDiary.Item]?
   public let drafts: [DayDiary.Item]
+  // Permanent point events, never candidates for automatic catch-up or an "organizing" badge.
+  package let imports: [DayDiary.Item]
 
-  public var hasContent: Bool { reviewedItems != nil || !drafts.isEmpty }
-  public var hasActivity: Bool { reviewedItems?.isEmpty == false || !drafts.isEmpty }
+  public var hasContent: Bool { reviewedItems != nil || !drafts.isEmpty || !imports.isEmpty }
+  public var hasActivity: Bool { reviewedItems?.isEmpty == false || !drafts.isEmpty || !imports.isEmpty }
 
   public init(diary: DayDiary?, isToday: Bool, now: Date? = nil) {
     reviewedItems = diary?.detail?.reviewedItems
     let date = diary?.date ?? ""
     var visibleOccurrences = Set((reviewedItems ?? []).map { $0.occurrenceKey(on: date) })
+    imports = (diary?.drafts ?? []).map(\.item).filter {
+      $0.isMediaGroup && visibleOccurrences.insert($0.occurrenceKey(on: date)).inserted
+    }
     // Polishing keeps the segment ID, so an overlapping draft must yield to the review.
     drafts = (diary?.timelineDrafts(isToday: isToday) ?? [])
       .filter { draft in

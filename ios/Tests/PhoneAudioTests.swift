@@ -99,22 +99,23 @@ func waitForAudioTestVault(_ released: () -> Bool) async throws -> Bool {
   init(_ test: XCTestCase, wanted: Bool = true, talks: [Conversation] = [],
        watchInbox: WatchInbox? = nil,
        makeEngine: (() throws -> SpeechEngine)? = nil) throws {
-    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    let scratch = try StorageScratch()
+    let root = scratch.url
     folder = root
     let suite = "PhoneAudio-" + UUID().uuidString
     preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
     preferences.set(wanted, forKey: "recordingEnabled")
-    vault = try Vault(file: root.appending(path: "audio.sqlite"), key: SymmetricKey(size: .bits256))
-    test.addTeardownBlock { [weak vault, weak phone, weak audio] in
-      // Let queued diagnostic writes close their SQLite descriptors first.
-      let closed = try await waitForAudioTestVault { vault == nil }
+    vault = try Vault(file: root.appending(path: "audio.sqlite"), key: SymmetricKey(size: .bits256), retaining: scratch)
+    test.addTeardownBlock { [weak scratch, weak phone, weak audio] in
+      // A weak Vault can be nil before SQLite has closed the shared-memory
+      // descriptor. Its directory owner survives until sqlite3_close returns.
+      let closed = try await waitForAudioTestVault { scratch == nil }
       UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
       guard closed else {
         XCTFail("The test vault is still open (phone \(phone != nil), device \(audio != nil)).")
         return
       }
-      try FileManager.default.removeItem(at: root)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
     }
     for talk in talks {
       try vault.put(talk, talk.key)

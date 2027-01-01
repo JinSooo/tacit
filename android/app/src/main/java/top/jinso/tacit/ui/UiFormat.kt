@@ -130,6 +130,7 @@ internal class UiFormat(
     }
 
     internal fun sourceName(source: String): String = strings.text(agentSessionTools[source]?.label ?: when (source) {
+        top.jinso.tacit.media.MEDIA_SOURCE -> R.string.media_files
         "mac.audio", "windows.audio" -> R.string.source_conversation
         "mac.screen", "windows.screen" -> R.string.source_screen
         "mac.app" -> R.string.source_app

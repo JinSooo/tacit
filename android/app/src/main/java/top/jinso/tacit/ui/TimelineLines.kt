@@ -18,6 +18,7 @@ internal data class ReadingGroup(
 }
 
 private val PhoneTimelineEntry.lastPresence: Instant get() = when (this) {
+    is PhoneTimelineEntry.Imported -> start
     is PhoneTimelineEntry.Local -> Instant.ofEpochMilli(row.end).coerceAtLeast(start)
     is PhoneTimelineEntry.Shared -> segment.item.lastPresence
 }
@@ -88,7 +89,7 @@ internal fun readingGroups(entries: List<PhoneTimelineEntry>, date: LocalDate, z
     val overnight = mutableListOf<ReadingRun>()
     var section = -1
     for (entry in entries.sortedBy { it.start }) {
-        if (entry is PhoneTimelineEntry.Local) {
+        if (entry !is PhoneTimelineEntry.Shared) {
             groups.add(ReadingRun(groups.size, entry))
             continue
         }

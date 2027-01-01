@@ -21,6 +21,7 @@ struct ComputerDaySection: View {
   let date: Date
   private let filter: TimelineDevice?
   private let localTalks: [Conversation]
+  private let media: [MediaItem]
   private let includeShared: Bool
   private let includeMessages: Bool
   private struct Messages: Equatable {
@@ -43,7 +44,7 @@ struct ComputerDaySection: View {
   private let inWeek: Bool
 
   init(date: Date, send: ComputerTimeline.Send? = nil, localDevice: String? = nil, localRecordIDs: Set<String> = [],
-       filter: TimelineDevice? = nil, localTalks: [Conversation] = [], inWeek: Bool = false,
+       filter: TimelineDevice? = nil, localTalks: [Conversation] = [], media: [MediaItem] = [], inWeek: Bool = false,
        includeShared: Bool = true, includeMessages: Bool = false,
        onDevices: @escaping (Set<TimelineDevice>) -> Void = { _ in }) {
     self.date = date
@@ -53,6 +54,7 @@ struct ComputerDaySection: View {
     self.inWeek = inWeek
     self.filter = filter
     self.localTalks = localTalks
+    self.media = media
     self.includeShared = includeShared
     self.includeMessages = includeMessages
     self.onDevices = onDevices
@@ -113,7 +115,7 @@ struct ComputerDaySection: View {
 
   private func records(vault: Vault?, visible: ComputerReadingDay?, messages: [WeChatEntry], chatFailed: Bool) -> some View {
     let groups = visibleGroups(in: visible)
-    let entries = TimelineEntry.ordered(talks: localTalks, messages: messages, groups: groups)
+    let entries = TimelineEntry.ordered(talks: localTalks, messages: messages, groups: groups, media: media)
     let mixed = visible != nil && filter == nil && !localTalks.isEmpty && !groups.isEmpty &&
       phone.ready && phone.connection.canView && phone.status == .off && !phone.canStopRecording
     let repeated = mixed ? TimelineEntry.repeatedWatchLabels(in: entries) { phone.intelligenceSummary($0) != nil } : []
@@ -148,6 +150,7 @@ struct ComputerDaySection: View {
           switch entry {
           case .recording(let talk): TalkLink(talk: talk, repeatedExcerpt: repeated.contains(entry.id))
           case .message(let message): WeChatRows(entries: [message], query: "", showsDay: false)
+          case .media(let group): MediaTimelineRow(group: group)
           case .shared(let line): sharedLine(line, grant: grant, titleOnly: repeated.contains(entry.id))
           }
         }
@@ -391,12 +394,14 @@ struct TimelineRecordingWeekDay: Identifiable {
   let date: Date
   let text: String
   let local: [Conversation]
+  let media: [MediaItem]
   let localRecordIDs: Set<String>
   let count: Int
 
   init?(date: Date, day: ComputerReadingDay?, book: Daybook) {
     self.date = date
     local = book.talks.filter { $0.isPrivate != true && $0.start.day == date && ($0.excerpt ?? $0.preview) != nil }
+    media = book.media.filter { !$0.batch.isPrivate && $0.start.day == date }
     // This page doesn't add local chat rows. Excluding all local IDs
     // would hide synced messages that have no other link in the week.
     let ids = book.localRecordIDs.isEmpty ? [] : Set(local.flatMap { $0.transcript.map(\.recordID) })
@@ -414,10 +419,11 @@ struct TimelineRecordingWeekDay: Identifiable {
         titles.append(pair.sharedTitle ?? pair.excerpt)
       }
     }
-    text = Self.heading(overview: day?.overview, titles: titles)
+    let imports = MediaGroup.grouped(media)
+    text = Self.heading(overview: day?.overview, titles: titles + imports.map(\.title))
     guard !text.isEmpty else { return nil }
     let groups = day?.groups.filter { $0.members.contains { !$0.isLocalCopy(in: ids) } }
-    count = (groups?.count ?? 0) + recordings.count
+    count = (groups?.count ?? 0) + recordings.count + imports.count
   }
 
   /// Keep the server overview intact. Only insert separators between
@@ -482,7 +488,7 @@ struct ComputerWeekPage: View {
             DisclosureGroup {
               // 嵌套的懒列表会跳过尚无本机录音的日期，导致加载任务无法启动。
               ComputerDaySection(date: line.date, send: send, localDevice: localDevice,
-                                 localRecordIDs: line.localRecordIDs, localTalks: line.local, inWeek: true)
+                                 localRecordIDs: line.localRecordIDs, localTalks: line.local, media: line.media, inWeek: true)
                 .padding(.top, 12)
             } label: { heading }
             .disclosureGroupStyle(TimelineRecordingFold())

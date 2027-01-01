@@ -90,7 +90,7 @@ public struct LocalTimelineDay: Sendable {
   }
 
   public static func liveDraftExpiry(in diary: DayDiary, at now: Date) -> Date? {
-    guard diary.drafts?.isEmpty == false else { return nil }
+    guard diary.drafts?.contains(where: { !$0.item.isMediaGroup }) == true else { return nil }
     return boundaries(of: diary).draftExpiry(at: now)
   }
 
@@ -133,16 +133,18 @@ public struct LocalTimelineDay: Sendable {
     for (diary, evidence) in sources {
       let expiry = evidence.draftExpiry(at: now)
       let fresh = (diary.drafts ?? []).compactMap { draft -> DayDiary.Draft? in
-        guard expiry != nil || draft.late == true, let start = draft.item.start,
+        // Imported files use the draft wire shape, but stay on their chosen day indefinitely.
+        let imported = draft.item.isMediaGroup
+        guard expiry != nil || draft.late == true || imported, let start = draft.item.start,
               start >= previous, start < following else { return nil }
         let occurrence = draft.item.occurrenceKey(on: diary.date)
         guard !seenItems.contains(occurrence), seenDrafts.insert(occurrence).inserted else { return nil }
-        let placed = draft.inCanonicalDay(diary.date, expiresAt: expiry)
+        let placed = draft.inCanonicalDay(diary.date, expiresAt: imported ? nil : expiry)
         if belongs(start, canonicalDate: diary.date) { return placed }
         adjacentDrafts.append(placed)
         return nil
       }
-      if !fresh.isEmpty && expiry != nil && live == nil { live = diary }
+      if expiry != nil && live == nil && fresh.contains(where: { !$0.item.isMediaGroup }) { live = diary }
       drafts += fresh
     }
     items.sort { ($0.start ?? interval.start, $0.occurrenceKey(on: key)) < ($1.start ?? interval.start, $1.occurrenceKey(on: key)) }

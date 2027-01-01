@@ -17,7 +17,10 @@ const focusInput = `r.source IN (${sourceList(SKELETON_SOURCES)}) AND r.t_end IS
 
 export function hasHistoricalDraftInput(sql: SQL, date: string) {
   const start = localDayStart(date);
-  return start !== null && !!sql.prepare(draftInputExists).get(...reviewWindowArgs(start, localDayStartAt(start, 1)));
+  if (start === null) return false;
+  const end = localDayStartAt(start, 1);
+  return !!sql.prepare(draftInputExists).get(...reviewWindowArgs(start,end)) ||
+    !!sql.prepare(`SELECT 1 FROM records r WHERE r.source='manual.media' AND r.t_start_ms>=? AND r.t_start_ms<? AND ${publicRecord} LIMIT 1`).get(start,end);
 }
 
 /**

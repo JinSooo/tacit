@@ -6,6 +6,8 @@ Tacit is designed to keep your personal history under your own control while bei
 
 ## What stays on your device vs. what can leave
 
+**[Imported files](importing-media.md)** stay encrypted on the device where you saved them until you delete them. Tacit does not send the originals to an online model, another device or a backup. Automatic recording and screenshot cleanup leaves them alone. Text in ordinary desktop records, including recognition results, can be searched by connected AI tools and included in history exports and backups. Keep your source files for recovery. After a desktop database restore, you can reselect a file under its original privacy setting to reconnect it, even on a new computer. The backup preserves deletion markers. Secret masking applies to extracted text. The saved original still contains what was in the file.
+
 > [!IMPORTANT]
 > You can record and search locally. New desktop installations may use a Claude Code or Codex sign-in for summaries. Pairing, cloud transcription, online image descriptions and backups each send different data. Tacit collects no telemetry and doesn’t host a cloud copy of your personal history.
 

@@ -495,6 +495,14 @@ final class HubAPI: @unchecked Sendable {
 
   var currentBinding: HubBinding.Route? { try? hubRoute() }
 
+  func localMedia(on binding: HubBinding.Route) -> LocalMediaClient? {
+    guard binding.remote == nil, currentBinding == binding, let token = tokenProvider() else { return nil }
+    let origin = base
+    return LocalMediaClient(session: session, origin: origin, token: token, gate: writeGate) { [self] in
+      currentBinding == binding && base == origin && tokenProvider() == token
+    }
+  }
+
   struct RecentDeletionPreview: Decodable {
     let minutes: Int, from: String, to: String, count: Int, selection: String
   }

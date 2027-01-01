@@ -5,6 +5,10 @@ mod plugin_io;
 
 fn main() {
     // Branch before even a test profile, worker lock, preferences or Tauri.
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(tacit_lib::media_import::SUBCOMMAND)) {
+        std::process::exit(tacit_lib::media_import::run());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(tacit_lib::transcribe::watch::SUBCOMMAND)) {
         std::process::exit(tacit_lib::transcribe::watch::run());
     }

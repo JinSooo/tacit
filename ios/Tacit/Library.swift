@@ -65,6 +65,9 @@ actor Library {
   var talks: [Conversation] {
     didSet { revision &+= 1 }
   }
+  var media: [MediaItem] {
+    didSet { touch() }
+  }
   private(set) var owner: [Float]?
   private(set) var days: Int
   private(set) var backupPolicy = StorageAudioPolicy()
@@ -97,6 +100,7 @@ actor Library {
       return talk
     }
     talks = WatchImport.reopen(vault, talks: stored, inbox: watchInbox)
+    media = try MediaOriginal.reopen(vault)
     owner = try vault.load([Float].self, "owner")
     threshold = try vault.load(Double.self, "threshold") ?? 0.49
     days = try vault.load(Int.self, "days") ?? 7
@@ -181,7 +185,7 @@ actor Library {
     let view = try PhoneBinding.load(vault)?.role == "view"
     let shared = view ? (try? ComputerTimeline.availableDates(vault: vault)) ?? [] : []
     let local = view ? try Set(talks.flatMap { $0.transcript.map(\.recordID) }).union(weChatRecordIDs()) : []
-    return Daybook(computerDays: shared, localRecordIDs: local, weChatDays: try weChatDates(),
+    return Daybook(computerDays: shared, localRecordIDs: local, media: media, weChatDays: try weChatDates(),
                    weChatRevision: weChatRevision, revision: revision, talks: visible.map { $0.renderable() }.sorted { $0.start > $1.start },
                    gaps: gaps, watchGaps: try WatchRecording.gaps(in: visible, vault: vault),
                    candidate: candidate(in: visible), confirmed: owner != nil, days: days,
@@ -373,6 +377,33 @@ actor Library {
   }
 
   func releaseModels() { engine = nil }
+
+  // Reuse the serialized native engine without entering the microphone's
+  // download, identification, cloud transcription or publishing paths.
+  func mediaSpeech(_ samples: [Float], final: Bool, startingAt frame: Int) async throws -> (Int, [MediaCue]) {
+    if engine == nil && makeEngine == nil {
+      let local: SpeechInstaller.Installation
+      do { local = try await installer.installed() }
+      catch SpeechSetupError.needed { throw MediaFailure.missingModel }
+      try Task.checkCancellation()
+      if engine == nil { engine = try OfflineSpeech(folder: local.directory, enableMusic: local.music) }
+    }
+    let recognizer = try speech()
+    let result = try recognizer.detectMedia(samples, final: final)
+    var cues = [MediaCue]()
+    for clip in try result.phoneClips(sampleCount: samples.count) {
+      try Task.checkCancellation()
+      let text = try SpokenLine.recognizedText(recognizer.text(Array(samples[clip.range])))
+      if !text.isEmpty {
+        // The recognizer also gets onset padding, but the cue points to speech.
+        let onset = clip.voice?.interval.lowerBound ?? clip.range.lowerBound
+        let start = max(0, (frame + onset) * 1000 / PCM.rate)
+        let end = (frame + clip.range.upperBound) * 1000 / PCM.rate
+        if end > start { cues.append(MediaCue(kind: .speech, atMS: start, endMS: end, text: text)) }
+      }
+    }
+    return (result.consumed, cues)
+  }
 
   func cloudSpeechLocalText(_ audio: PCM, for line: SpokenLine,
                             edges: (before: TimeInterval?, followsSpeech: Bool) = (nil, false)) throws -> String {

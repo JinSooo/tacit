@@ -194,8 +194,10 @@ struct ReviewDayContent: View {
   private func readingGroups(for selection: TimelineDaySelection) -> [TimelineReadingGroup<CompactRow>] {
     let date = TimelineDay.key(day)
     let live = review?.adjacentDrafts?.filter { ($0.expiresAt ?? .distantFuture) > now } ?? []
-    let drafts = (selection.drafts + live.map(\.item)).map { CompactRow(key: $0.occurrenceKey(on: date), item: $0, isDraft: true) }
-    let polished = ((selection.reviewedItems ?? []) + (review?.adjacentItems ?? [])).map {
+    let drafts = (selection.drafts + live.map(\.item).filter { !$0.isMediaGroup }).map {
+      CompactRow(key: $0.occurrenceKey(on: date), item: $0, isDraft: true)
+    }
+    let polished = ((selection.reviewedItems ?? []) + selection.imports + (review?.adjacentItems ?? [])).map {
       CompactRow(key: $0.occurrenceKey(on: date), item: $0, isDraft: false)
     }
     let visible = (drafts + polished).filter { !store.isDeletingSegment($0.item, on: day) }
@@ -363,7 +365,7 @@ struct ReviewDayContent: View {
             } ?? false
             // 合并只影响简约列表，展开后每段仍按原来的编号读取和修正。
             let hintKey = entries.compactMap { entry -> String? in
-              if case .segment(let row, _, _) = entry, !row.item.isFocus { return row.key } else { return nil }
+              if case .segment(let row, _, _) = entry, !row.item.isFocus, !row.item.isMediaGroup { return row.key } else { return nil }
             }.first
             ForEach(entries) { entry in
               switch entry {
@@ -599,6 +601,7 @@ struct ReviewDayContent: View {
     let hasRecordings = !reading.recovery.recordings.isEmpty && showsLocalRecovery(device: device)
     Section {
       Button(L10n.addTimelineNote) { store.addingNote = true }.keyboardShortcut("n")
+      if store.canBeginMediaImport { Button(MediaWords.menu) { store.beginMediaImport() } }
       if showOrganize { organizeButton(inToolbar: false, filtered: filtered) }
     }
     if density == .compact || hasRecordings {
@@ -709,13 +712,13 @@ struct ReviewDayContent: View {
   private var footer: some View {
     let selection = self.selection
     // 左边没有截止时间时，“这一天的全部记录”靠左跟在页首下面，不孤零零挂在右端。
-    let emptyDay = selection.reviewedItems?.isEmpty == true && cutoff != nil && selection.drafts.isEmpty
+    let emptyDay = selection.reviewedItems?.isEmpty == true && cutoff != nil && !selection.hasActivity
     // 过去的一天已经整理到 24:00、没有草稿也没出错时，“内容截至 24:00”没有信息量，不写（2026-12-11）。
     let wholeDay = cutoff.map { $0 >= ViewerTime.dayBounds(day).end } == true && selection.drafts.isEmpty && !failed
     let hasNote = emptyDay ? failed : (selection.reviewedItems != nil && cutoff != nil && !wholeDay)
     return VStack(alignment: .leading, spacing: 4) {
       HStack(alignment: .firstTextBaseline, spacing: 16) {
-        if let items = selection.reviewedItems, cutoff != nil, items.isEmpty, selection.drafts.isEmpty {
+        if emptyDay {
           // 空白的一天只在整理失败时显示这一行。
           if failed { TimelineFailureLine(text: L10n.lastSummaryFailed, request: { dayIssue(.summary) }) }
         } else if selection.reviewedItems != nil, let at = cutoff, !wholeDay {
@@ -866,7 +869,7 @@ struct ReviewDayContent: View {
     var diaryError: String?
     var blockingError: String?
     do {
-      nextDiary = try await store.dataSource.diary(target)
+      nextDiary = try await store.dataSource.readingDiary(target)
       try Task.checkCancellation()
     } catch is CancellationError {
       _ = await readiness
@@ -1023,7 +1026,7 @@ struct TimelineDistillStatus: Decodable {
   static func hasSourceMaterial(_ records: [HistoryRecord]?) -> Bool {
     records?.contains { record in
       let lane = Lane.of(record.source)
-      return record.sensitivity != "private" && lane != .screen && lane != .browser
+      return !record.isImportedMedia && record.sensitivity != "private" && lane != .screen && lane != .browser
     } == true
   }
 }

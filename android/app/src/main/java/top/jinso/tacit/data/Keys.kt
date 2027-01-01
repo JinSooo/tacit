@@ -42,10 +42,17 @@ class Keys(private val context: Context) {
 
     private companion object { const val DEVICE_ALIAS = "tacit.device.v1" }
 
-    fun databaseKey(databaseExists: Boolean): ByteArray {
-        val wrapped = File(context.noBackupFilesDir, "vault.key")
+    fun databaseKey(databaseExists: Boolean): ByteArray =
+        fileKey("vault.key", "tacit.database.v1", databaseExists)
+
+    internal fun mediaKey(existing: Boolean): SecretKey {
+        val raw = fileKey("imports.key", "tacit.imports.v1", existing)
+        return try { javax.crypto.spec.SecretKeySpec(raw, "AES") } finally { raw.fill(0) }
+    }
+
+    private fun fileKey(name: String, alias: String, databaseExists: Boolean): ByteArray {
+        val wrapped = File(context.noBackupFilesDir, name)
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val alias = "tacit.database.v1"
         if (wrapped.exists() || File(wrapped.path + ".bak").exists()) {
             check(store.containsAlias(alias)) { "记录库密钥不可用，原文件已保留" }
             val data = AtomicFile(wrapped).readFully()

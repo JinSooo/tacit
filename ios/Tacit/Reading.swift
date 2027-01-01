@@ -197,6 +197,7 @@ struct SearchPage: View {
   @Environment(Phone.self) private var phone
   @State private var query = ""
   @State private var hits: [SearchHit] = []
+  @State private var mediaHits: [MediaHit] = []
   @State private var searching = false
   @State private var noMessages: String?
   @State private var noComputerResults: String?
@@ -220,6 +221,11 @@ struct SearchPage: View {
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 20) {
           if !needle.isEmpty {
+            ForEach(mediaHits) { hit in
+              if let item = phone.book.media.first(where: { $0.id == hit.id }) {
+                MediaSearchRow(item: item, hit: hit, query: needle)
+              }
+            }
             WeChatSearchSection(query: needle, empty: { empty in noMessages = empty ? needle : nil })
             if phone.connection.canView {
               ComputerSearchSection(query: needle, send: phone.connection.viewerRequest(phone), localDevice: phone.connection.lastDevice,
@@ -228,7 +234,7 @@ struct SearchPage: View {
           }
           if !needle.isEmpty && searching {
             PaperLoading(words("正在查找…", "Looking up…"))
-          } else if !needle.isEmpty && hits.isEmpty &&
+          } else if !needle.isEmpty && hits.isEmpty && mediaHits.isEmpty &&
               (phone.book.weChatDays.isEmpty || noMessages == needle) &&
               (!phone.connection.canView || noComputerResults == needle) {
             SwiftUI.Text(words("这部手机上没有找到。", "No matches on this iPhone.")).foregroundStyle(Paper.muted)
@@ -246,13 +252,14 @@ struct SearchPage: View {
     .onAppear { if query.isEmpty { focused = true } }
     .task(id: SearchKey(query: needle, revision: phone.book.revision)) {
       hits = []
+      mediaHits = []
       guard !needle.isEmpty else { searching = false; return }
       searching = true
       do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
       let book = phone.book
-      let found = await Task.detached(priority: .userInitiated) { book.search(needle) }.value
+      let found = await Task.detached(priority: .userInitiated) { (book.search(needle), book.mediaMatches(needle)) }.value
       guard !Task.isCancelled else { return }
-      hits = found
+      (hits, mediaHits) = found
       searching = false
     }
   }

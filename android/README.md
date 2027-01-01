@@ -14,7 +14,9 @@ SQLCipher encrypts local records. Android Keystore protects the database and aud
 
 [Download for Android](https://tacit.jinso.top/en/download/#download-android). You need an arm64 phone running Android 9 or later. For updates, choose **Check for updates** in **Settings › Software update**. To update manually, install the official APK over the existing app with the same signing certificate and package name, `top.jinso.tacit`. Don’t uninstall first. [Updates and compatibility](../docs/changelog.md#how-to-update)
 
-Licenses for bundled components and models, including libFLAC, `sherpa-onnx`, ONNX Runtime, FunASR, Qualcomm QNN, Phosphor, and LobeHub Icons, are in `app/src/main/assets/licenses/`.
+Share pictures, audio and video to Tacit from a gallery, recorder or file manager. Originals and recognized text stay on this phone. The app includes Simplified Chinese, Traditional Chinese and English OCR. Speech uses the local model. [Import and playback](../docs/importing-media.md)
+
+Licenses for bundled components and models, including libFLAC, `sherpa-onnx`, ONNX Runtime, FunASR, Qualcomm QNN, Tesseract4Android, tessdata_fast, Phosphor, and LobeHub Icons, are in `app/src/main/assets/licenses/`. This software is based in part on the work of the Independent JPEG Group.
 
 ## Connect to a computer
 

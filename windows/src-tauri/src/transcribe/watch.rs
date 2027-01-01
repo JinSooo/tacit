@@ -507,7 +507,7 @@ fn process(
 // Reserve a separate output pipe before loading any library, then redirect
 // both mechanisms for the rest of this single-use process.
 #[cfg(windows)]
-fn private_output() -> Result<File> {
+pub(crate) fn private_output() -> Result<File> {
     use std::os::windows::io::{AsHandle, RawHandle};
     extern "C" {
         fn _open(path: *const std::ffi::c_char, flags: i32, ...) -> i32;
@@ -562,7 +562,7 @@ fn private_output() -> Result<File> {
     Ok(output.into())
 }
 
-fn models_dir() -> Result<PathBuf> {
+pub(crate) fn models_dir() -> Result<PathBuf> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
     let [flag, value] = args.as_slice() else {
         return Err(());

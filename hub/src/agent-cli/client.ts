@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isCommandOperation } from "../agent-operations.ts";
 import { readHubBinding } from "../hub-binding.ts";
-import { dataDirOf, resolvePort } from "../hub-json.ts";
+import { dataDirOf, hubModeOf, resolvePort } from "../hub-json.ts";
 
 import { DeviceTransportError, type DeviceClient } from "../devices/client.ts";
 import { object } from "../devices/envelope.ts";
@@ -32,6 +32,8 @@ function httpFailure(status: number) {
 const cursorErrors = new Set(["cursor 无效", "cursor 超出原文范围", "cursor 过长", "cursor 只用于原始记录续读", "cursor 需要 detail 或 evidence"]);
 
 function responseError(kind: string, status: number, body?: unknown, hasCursor = false, unavailable = status >= 500) {
+  if (kind === "import" && (status === 429 || status === 400 && object(body)?.error === "import_busy"))
+    return new AgentError("The local media queue is full. Retry this file once pending imports finish.");
   // A hub from before the tacit command knows none of these operations: its device protocol answers with this
   // fixed string, and its token route refuses the path.
   if (isCommandOperation(kind) && (status === 403 || status === 400 && object(body)?.error === "设备操作无效")) return new AgentError(outdated);
@@ -50,16 +52,42 @@ function responseError(kind: string, status: number, body?: unknown, hasCursor =
   return new AgentError(httpFailure(status), unavailable);
 }
 
-function readBinding(dir: string) {
-  try { return readHubBinding(dir); }
+function readBinding(dir: string, localOnly = false) {
+  try { return readHubBinding(dir, localOnly); }
   catch { throw new AgentError("Unable to read the Tacit background service configuration"); }
 }
 
-async function connection(tool: string | null, signal: AbortSignal, options: AgentClientOptions) {
+const localOnly = "Media import requires a local Tacit library. Finish switching to local mode in Tacit before importing.";
+
+/** Pin a batch to one local library, including while a remote connection is being prepared. */
+export function localImportTarget(env = process.env) {
+  const dir = dataDirOf(env);
+  function snapshot() {
+    try {
+      const { generation } = readHubBinding(dir, true);
+      const { port } = resolvePort(env, dir);
+      if (port && hubModeOf(env) === "mac") return { generation, port };
+    } catch { /* A missing or damaged remote connection must never fall back to a local token. */ }
+    throw new AgentError(localOnly);
+  }
+  const { generation, port } = snapshot();
+  return {
+    generation,
+    origin: `http://127.0.0.1:${port}`,
+    check() {
+      const current = snapshot();
+      if (current.generation !== generation || current.port !== port) throw new AgentError(localOnly);
+    },
+  };
+}
+type LocalImport = ReturnType<typeof localImportTarget>;
+
+async function connection(tool: string | null, signal: AbortSignal, options: AgentClientOptions, local?: LocalImport) {
   const env = options.env ?? process.env, dir = dataDirOf(env);
-  const binding = readBinding(dir);
+  const binding = readBinding(dir, !!local);
   const { remote } = binding;
   const checkBinding = () => {
+    if (local) return local.check();
     if (remote && lstatSync(join(dir, remote.dir, "repair-transaction.json"), { throwIfNoEntry: false })) {
       throw new AgentError("Tacit is restoring the remote connection. Try again shortly.");
     }
@@ -77,6 +105,7 @@ async function connection(tool: string | null, signal: AbortSignal, options: Age
     throw new AgentError(remote ? "Unable to read the remote AI tool connection. Check the connection in Tacit." : "Unable to read the AI tool connection");
   });
   if (!link) return { linked: null, checkBinding };
+  if (local && !/^http:\/\/127\.0\.0\.1(?::\d+)?$/.test(link.address)) throw new AgentError(localOnly);
   const secrets = options.secrets ?? agentSecrets(dir, env);
   return {
     checkBinding, remote,
@@ -107,7 +136,7 @@ async function request(client: DeviceClient, kind: string, body: object, signal:
   throw responseError(kind, reply.status, reply.body, Object.hasOwn(body, "cursor"));
 }
 
-export async function readHub(kind: string, params: URLSearchParams, signal: AbortSignal, body?: unknown, options: AgentClientOptions & { launchedTool?: string } = {}) {
+export async function readHub(kind: string, params: URLSearchParams, signal: AbortSignal, body?: unknown, options: AgentClientOptions & { launchedTool?: string; localImport?: LocalImport } = {}) {
   // Only the originating machine can tell a redundant POSIX slash from a UNC share.
   const cwd = params.get("cwd");
   if (process.platform !== "win32" && cwd?.startsWith("//")) {
@@ -115,21 +144,33 @@ export async function readHub(kind: string, params: URLSearchParams, signal: Abo
     params.set("cwd", cwd.replace(/^\/+/, "/"));
   }
   // MCP 的自报名只用于请求标识，不能切换 Claude Desktop 的本地连接方式。
-  const { linked, checkBinding, remote } = await connection(options.launchedTool ?? params.get("tool"), signal, options);
+  const local = kind === "import" ? options.localImport ?? localImportTarget(options.env) : undefined;
+  const { linked, checkBinding, remote } = await connection(options.launchedTool ?? params.get("tool"), signal, options, local);
   if (!linked) {
     checkBinding();
-    return legacy(kind, params, signal, body, options.env);
+    return legacy(kind, params, signal, body, options.env, local);
   }
   const client = await linked.client(signal);
   checkBinding();
+  if (local) {
+    if (client.origin !== local.origin) throw new AgentError(localOnly);
+    // This client belongs to this call. Bun can send even 127.0.0.1 through HTTP_PROXY by default.
+    client.post = (envelope, signal) => {
+      local.check();
+      return fetch(local.origin + "/v1/device", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(envelope),
+        signal, redirect: "error", proxy: false,
+      });
+    };
+  }
   const result = await request(client, kind, { ...object(body), ...Object.fromEntries(params) }, signal, !!remote);
   // A slow audit upload must not hold the interactive tool call open.
   await linked.cache.syncAudit(client, AbortSignal.any([signal, AbortSignal.timeout(300)])).catch(() => {});
   return result;
 }
 
-/** 传 body 时用 POST 写入（目前只有 append），否则 GET 读取。 */
-async function legacy(kind: string, params: URLSearchParams, signal: AbortSignal, body?: unknown, env = process.env): Promise<unknown> {
+/** 传 body 时用 POST 写入，否则 GET 读取。 */
+async function legacy(kind: string, params: URLSearchParams, signal: AbortSignal, body?: unknown, env = process.env, local?: LocalImport): Promise<unknown> {
   const dir = dataDirOf(env);
   let port: number;
   try { port = resolvePort(env, dir).port; } catch { throw new AgentError("Invalid Tacit port configuration"); }
@@ -138,10 +179,13 @@ async function legacy(kind: string, params: URLSearchParams, signal: AbortSignal
   try { token = (await readFile(join(dir, "agent-token"), { encoding: "utf8", signal })).trim(); }
   catch { throw new AgentError(signal.aborted ? timedOut : tokenUnavailable); }
   if (!token) throw new AgentError(tokenUnavailable);
+  local?.check();
+  const origin = local?.origin ?? `http://127.0.0.1:${port}`;
   let response: Response;
   try {
-    response = await fetch(`http://127.0.0.1:${port}/v1/agent/${kind}?${params}`, {
+    response = await fetch(`${origin}/v1/agent/${kind}?${params}`, {
       method: body === undefined ? "GET" : "POST",
+      ...(local && { proxy: false as const }),
       headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal, redirect: "error",
     });
@@ -150,7 +194,7 @@ async function legacy(kind: string, params: URLSearchParams, signal: AbortSignal
   }
   if (!response.ok) {
     const hasCursor = params.has("cursor");
-    if (response.status === 400 && hasCursor) {
+    if (response.status === 400 && (hasCursor || kind === "import")) {
       throw responseError(kind, response.status, await response.json().catch(() => undefined), hasCursor);
     }
     await response.body?.cancel();

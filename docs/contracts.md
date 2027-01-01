@@ -29,6 +29,7 @@
 | `antigravity.session`、`opencode.session`、`codebuddy.session`、`workbuddy.session`、`copilot_cli.session`、`droid.session`、`qwen_code.session`、`gemini_cli.session` | plugins/agent-sessions |
 | `manual.note`、`manual.correction` | 网页手动补写 / 修正 |
 | `manual.agent` | 用户让 Agent 代存的内容（MCP `history_append`，见 4.6）；`context.app` 是写入的 Agent，内容变化时的修正仍用 `manual.correction` |
+| `manual.media` | 主动导入的外部资料，见 4.6。只有本机导入服务及受校验的文字恢复能建立记录，普通 ingest 拒收。每份原件独立成记录，同组在时间线上合看。 |
 
 AI 会话来源以 `packages/record/agent-tools.ts` 为准。每个工具使用自己的来源名，并按上面的 `source_ref` 规则去重。Cursor 暂无会话来源。变更目录后运行 `bun packages/record/generate-agent-tools.ts` 更新 Swift 和 Android 的目录与资源。
 
@@ -467,10 +468,11 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
 | GET | `/v1/agent/context?cwd&event&tool` | `{ text, project_id, tokens_est, name?, unfinished? }`。MCP `project` 调用时不带 `event`；旧版会话开始钩子带 startup / resume / clear / compact，其他值拒绝。cwd 按路径边界匹配 `keys.repos`，再用 git 归到主仓库（见 4.7）。显示匹配项目进行中或 3 天内活跃的暂停工作事项。已有明确工作归属且简略版还未覆盖时，优先给最多 3 条公开主体记录的 ID、活动时刻和来源，提示回答现状前用 `get` 的 `detail` 读取。返回文字最多估算 800 token，预算不足时先舍弃最旧的事项摘要。不带 `event` 时，项目名后附项目 ID，末行写明还有几件未完成的事项没列（2026-12-17 起）。未匹配项目或无合格内容时 `text` 为空；匹配到项目时另给未列出的件数 `unfinished`，项目名允许给 AI 看时再给 `name` |
 | GET | `/v1/agent/now?tool` | `{ notice, now }` |
 | GET | `/v1/agent/get?tool&id&level&version_id&cursor` | `{ notice, kind, item, next_cursor?, truncated? }`。可读取事项、项目、日期、活动段和公开原文。原文支持固定版本并按 Unicode 码点续读。私密记录只返回 `{ "kind": "private_record" }` |
-| GET | `/v1/agent/search?tool&q&from&to&source&device&limit&cursor&scope&cwd&remote` | `{ notice, threads, projects, records, next_cursor }`，三类合计受 `limit` 限制，线程、项目排在记录前面（各自按时间倒序，2026-11-12 起），`records` 不带正文，不列私密记录 |
+| GET | `/v1/agent/search?tool&q&from&to&source&media&device&limit&cursor&scope&cwd&remote` | `{ notice, threads, projects, records, next_cursor }`，三类合计受 `limit` 限制，线程、项目排在记录前面（各自按时间倒序，2026-11-12 起），`records` 不带正文，不列私密记录 |
 | GET | `/v1/agent/timeline?tool&from&to&device&source&limit&cursor&scope&cwd&remote` | `{ notice, days: [{ date, summary?, segments }], next_cursor }` |
 | GET | `/v1/agent/tasks?tool&limit&cursor&scope&cwd&remote` | `{ notice, tasks: [{ id, title, status, summary?, summary_updated_at?, summary_pending, has_new_records, last_activity?, project?: { id, name } }], total, next_cursor }`（2026-12-17，`tacit tasks` 用）。列进行中和已暂停的事项，按最近活动倒序，`total` 是全部件数。限定项目时不含生活事项。不列含私密依据的事项，项目名不能给 AI 看时省去 `project` |
 | POST | `/v1/agent/append?tool` | 正文 `{ title, body, source_ref?, occurred_at?, url?, project?, tags?, sensitivity? }`，返回 `{ result, id, … }`，见下 |
+| POST | `/v1/agent/import?tool` | 仅本机。一次申请一个文件的写入凭据，见下。MCP 和 CLI 逐项调用，不向中枢传文件路径。 |
 | GET | `/v1/agent/status?tool` | `{ checked_at, last_record_received_at, recordings, summaries }`，只有时间、数量和固定的状态词，不含设备名、路径、模型设置和私密记录的任何信息 |
 | POST | `/v1/agent/<task_status \| project_rename \| summarize \| pause \| resume>?tool&session&cwd` | 替用户改动，见下面的“操作” |
 | GET | `/v1/audit?limit&cursor&tool` | `{ reads: [{ id, at, tool, kind, args, result_ids, result_versions?, bytes, ok }], next_cursor }` |
@@ -503,7 +505,7 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
   - 不存在 → 走 ingest（校验、拦密钥）写入，`result: "created"`；
   - 存在且脱敏后的标题、正文与最新版本（最后一条 `manual.correction`，没有就是原记录）相同 → `result: "unchanged"`；
   - 内容不同 → 写一条 `source=manual.correction`、`corrects` 指向原记录的修正，`result: "corrected"`、`correction_id`。
-  没有改写原话和删除的接口。审计 `kind=append`，`args` 只存 `title_length`、`body_length`、`has_ref`、`result`、`redactions`，`result_ids` 是原记录和新修正的 id。Codex 安装时给这个工具写 `approval_mode = "prompt"`，其余只读工具写 `approve`。
+  没有改写原话和删除的接口。审计 `kind=append`，`args` 只存 `title_length`、`body_length`、`has_ref`、`result`、`redactions`，`result_ids` 是原记录和新修正的 id。Codex 安装时给 `history_append` 和 `history_import` 写 `approval_mode = "prompt"`，只读工具写 `approve`。
 - **操作**（2026-12-17，`tacit` 命令用，旧中枢回 403，设备操作回 400「设备操作无效」）。正文只收列出的字段，多余字段返回 400。改动和审计在同一个事务里提交，拒绝也回 200，`result` 写原因，审计记 `ok=0`：
   - `task_status { id, status }`，`status` 为 `done`、`active`、`abandoned`。返回 `{ result: "changed" | "unchanged", task, before, after }`。
   - `project_rename { id, name }`，返回 `{ result, project, before, after }`。审计的 `args` 存 `before_name`、`after_name`，清理规则同检索词 `q`。
@@ -511,6 +513,17 @@ Mac 和 Windows 简约档只画所选本地自然日内的在场部分。时长�
   - `pause { until: "hour" | "tomorrow" }`、`resume {}`，返回 `{ result: "requested" }`。中枢只放行并记下，暂停由命令所在那台 Mac 的应用执行，见 6.10.5。
   - 前两项的拒绝：`private`（依据含私密记录，不带标题）、`not_found`、`limited`（所有 AI 工具 10 分钟内合计已改 20 次，附 `retry_after_s`）。
 - 审计表 `agent_reads`：除 400 以外的每次调用都写一条。本机读取先将审计加密暂存到磁盘，写锁释放后补写；进程重启后按审计 ID 恢复。设备读取随设备事务提交。`args` 另记 `session`（MCP 每个进程一个随机标识，同一会话里的 `project` 和其他查询共用；2026-11-27 前的会话开始钩子记的是 AI 工具给的 `session_id`）、`cwd`、按 cwd 解析出的 `project` id，以及检索词 `q`（脱敏、截断到 200 字，另留 `q_length`）。`q` 在删除任一原始记录时同事务清空（含尚未入库的审计），7 天后过期，其余字段保留。401 和 421 不写审计，未鉴权的来源不能往库里写东西。
+
+#### 主动导入
+
+- `history_import` 和 `tacit import` 的用户参数见[导入图片、音频和视频](zh/importing-media.md)。MCP 的 `files` 是获准工作区内的绝对路径，按调用重新取 `roots/list`。声明了根目录能力的客户端出错或撤销时拒绝访问，未声明的只用启动项目目录，不接受盘根或用户主目录兜底。CLI 按命令启动目录解析相对路径。文件名、标题、说明、标签与识别文字在入库前脱敏。原件按原字节加密。识别结果不用于判断文件作者或说话人。
+- 应用走本机管理员 `POST /v1/media/import`。旧版 Agent 令牌走上表的 `import`，已登记身份走 `agent.import`。仅允许本机直连，设备权限在最后一块写入和每次排队重试时再检查。每次正文含 `file_name`（仅文件名）、`size`、`group_id`（UUID），Agent 另传 `channel`（`cli` 或 `mcp`）。选填 `title`、`body`、`occurred_at`（带时区）、`project`、`tags`、`source_ref`、`attach_to`（记录编号或 `v:` 编号）、`sensitivity`。格式、8 GiB 上限、状态和视频取样见[共用样例](../schema/fixtures/media-import.json)。
+- 返回 `{ id, kind, state: "saving", upload, chunk_size }`。调用端用一次导入专用的随机凭据按顺序 `PUT /v1/media/upload/<upload>?offset=N`，正文是 `application/octet-stream`，每块 1 MiB，末块按剩余大小。非末块返回下一块 `offset`。传输开始后空闲 10 分钟、主动 DELETE 或服务停止时撤销凭据并清理未提交副本。Agent 排队等候不计入传输空闲时间，受 24 小时回执有效期限制。首次提交校验容器头，末块落盘并提交数据库后返回 `{ id, kind, state, duplicate }`。Agent 存私密文件时只返回 `{ id, kind, state, delivered: true }`，其中 `id` 为临时回执，不透露是否重复。凭据和临时文件路径不可进入模型参数、审计或记录。
+- Agent 在第一块传输时才占用名额。名额已满时第一块返回 HTTP 429 和 `{ error: "import_busy", retry_after_s }`，客户端等待后重新核对来源再传。文件已传完且触及所有工具共用的 10 分钟 20 次改动上限时，返回 HTTP 202 和 `{ id, kind, state: "saving", reason: "rate_limited", retry_after_s }`。后台按完成传输的顺序重试，提交时重查权限、关联目标、删除标记、重复项和限额。等待原因和预计重试秒数可用 `get` 查询。`saved_bytes` 达到总大小仍须核对状态。服务重启会把尚未入库的回执标为 `rejected`。
+- CLI 和 MCP 对 16 MiB 及以上的文件先交回 `saving` 编号。按文件顺序返回 `items`，保存失败为 `rejected`。用 `get` 续查，`processing`、`ready`、`failed` 分别表示原件已保存且识别中、已识别、识别不完整或失败。重复时回到已存记录。未完成、被拒、重复和私密写入的临时编号可由发起者查询 24 小时。私密回执只能查状态，不交付私密记录编号。写入审计 `kind=import`，只记操作者、结果与记录编号。
+- 记录为时间点，`context.extra` 分开保留导入渠道、操作者、外部资料属性及媒体信息。原件置于独立的加密分块目录。普通与私密分域去重。相同字节保留首次说明，允许新增关联。外部标识经带密钥摘要后关联不同版本，不覆盖旧版。桌面资料库用于内容和版本匹配的随机值随加密数据库备份保留，与设备上的原件加密密钥分开。换机重新选取相同文件可补回原记录，删除标记继续生效。删除与撤销文字、关联和回执在同一事务，提交后清理密文，启动时补清。导入的原件不随录音清理、备份、导出或配对迁移。
+- `search` 可单用或组合 `media=image|audio|video`，关键词可匹配标签。标签单独保存，不能当作引文。公开记录 `get` 的 `item.media` 含原件可用性、识别状态、类型、设备、来源、标签和关联，`detail`、`evidence` 附本页 `cues`，毫秒从原件起点算。正文仍按 Unicode 码点续读，识别文字更新后旧游标返回 409。共同词句 `matches` 只来自同一视频中相距 15 秒以内的最近实测画面与语音，或明确关联且可读的发言。同距取早，内部重复采样时间不展开到正文或工具返回的 `cues`。重试时分别更新识字与转写，解码失败的一路保留上次已有结果。项目内查询仅依据明确的项目关联。普通资料不进自动整理，私密资料对 AI 不可见。
+- 本机管理员 `GET /v1/media/<id>` 查资料与关联，`GET|HEAD .../original` 支持 Range，`POST .../retry` 重试识别，`DELETE /v1/media/<id>` 删除资料。Windows 播放器通过 `POST .../play` 获取单文件只读地址，空闲 5 分钟或 `DELETE .../play` 后失效。Agent 无权获取原件、播放地址、重试或删除。
 
 ### 4.7 线程归属、生命周期与迁移（`user_version` 4）
 
@@ -1307,7 +1320,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 - `ingest` 按已登记的平台检查来源：
   - `android` 允许 `android.*`、`manual.note`、`manual.correction`（仅指向本设备记录）。
   - `mac` 允许 `mac.*`、第 1 节登记的所有 AI 会话来源、`plugin.ext_*`、`manual.note`、`manual.correction`。采集和查看角色的修正只可指向自己的记录，管理设备也可以修正其他记录。
-  - `agent` 的写入走 `agent.append`，调用 `ingest` 返回加密 403。创建的 `manual.agent` 及其后续修正都用调用方 `device_id`。旧 HTTP 接口仍写历史身份 `"mac"`。
+  - `agent` 用 `agent.append` 写文字，在本机用 `agent.import` 导入媒体，调用 `ingest` 返回加密 403。创建的 `manual.agent` 及其后续修正都用调用方 `device_id`。旧 HTTP 接口仍写历史身份 `"mac"`。
 - 历史 `device = "mac"` 的记录照常展示、搜索与整理。今后走设备协议采集的 Mac 记录使用 `mac-<8 位 base32>`。Mac 管理设备可删除和修正历史 `device = "mac"` 的记录。历史记录和活动段的读取筛选 `device=mac` 包含旧 `mac` 和新 `mac-<id>`；指定完整设备 ID 时仍精确匹配。归属、鉴权和同步继续校验完整设备 ID；唯一例外是本机登记的 Mac（`platform=mac`、`local_only=1`）在音频模块与历史 `device = "mac"` 视为同一音频身份，以保证已确认声纹、命名说话人、相邻 10 分钟内的对话分场、试听样本请求、补转写/重认及保留期清理连续不断，不改写已有记录。
 
 上述旧别名用于展示和已有音频连续性。单场总结按 6.5 在入队、落库时分别证实每个根的同机录制归属；历史导入保留原 ID，导入到这台机器本身不授予创作权。
@@ -1410,7 +1423,7 @@ Mac 的整场可读段应用重听替换和收起。替换文字沿用同一句�
 
 #### 6.10.5 AI 工具接入（MCP）
 
-- `agent.now`、`agent.get`、`agent.search`、`agent.timeline`、`agent.context`、`agent.append` 沿用 4.6 的字段和返回。原查询参数平铺在设备操作的 `body` 中，`limit` 可传整数或数字字符串。追加的正文参数同样平铺，加上 `tool`。沿用 6.11.1 矩阵，只允许 `agent`、`admin` 直连调用（2026-11-24 起不再给 `view`）。两种角色走 `agent.*` 都读不到私密原文，管理设备在 App 里查看私密原文仍按 6.9 的规则执行。中枢审计的 `args.agent_device` 来自已验证的设备身份。
+- `agent.now`、`agent.get`、`agent.search`、`agent.timeline`、`agent.context`、`agent.append`、`agent.import` 沿用 4.6 的字段和返回。原查询参数平铺在设备操作的 `body` 中，`limit` 可传整数或数字字符串。追加和导入参数同样平铺，加上 `tool`。沿用 6.11.1 矩阵，只允许 `agent`、`admin` 直连调用（2026-11-24 起不再给 `view`）。导入还要求 `local_only=1`。两种角色走 `agent.*` 都读不到私密原文，管理设备在 App 里查看私密原文仍按 6.9 的规则执行。中枢审计的 `args.agent_device` 来自已验证的设备身份。
 - `agent.status`、`agent.tasks` 和 4.6 的五个操作同样平铺参数，只允许 `agent`、`admin`。旧中枢不认识它们，`tasks` 和操作一样按“中枢版本旧”提示。
 - 暂停和恢复由命令经系统通知交给本机应用。通知名 `user.uid.<uid>.top.jinso.tacit.command.<dev>.<ino>`，后两段是数据目录的设备号和 inode。64 位状态值的低 8 位是动作（1 立即上报状态，2 暂停 1 小时，3 暂停到明天，4 恢复，5 打开“删除最近的记录”），其余是本次随机编号。应用做完后重写 `collector-status.json`，`lastCommand: { id, result }` 的 `result` 为 `done`、`refused`（暂停是用户自己按的）、`not_ready`（还没完成首次设置）或 `unavailable`（打不开删除面板：这台 Mac 无权删当前后台的记录，或后台没有运行）。动作 5 的 `lastCommand` 另带 `minutes`，是面板上能选的几档分钟数，命令原样转告。暂停期间文件另有 `pausedUntil` 和 `pausedByCommand`。
 - 命令只把应用对动作 1 的当场答复当作现在的状态。没有答复时看上次状态里的 `pid`：进程已退出才报 `not_running`，否则报 `unknown`，上次的状态放进 `last_known` 并附时间，`pause`、`resume`、`open forget` 一律不执行。系统通知服务本身连不上（只在沙箱里出现）时，`reason` 写明要在沙箱外重跑。

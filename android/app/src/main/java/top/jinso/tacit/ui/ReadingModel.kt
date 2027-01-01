@@ -22,6 +22,13 @@ class ReadingModel(private val saved: SavedStateHandle = SavedStateHandle()) : V
     private fun HistoryRecord.anchor() = "$sensitivity:$id"
 
     var detail by mutableStateOf<HistoryRecord?>(null)
+    internal var mediaSession by mutableStateOf<MediaSession?>(null)
+        private set
+    internal var media: MediaTarget?
+        get() = mediaSession?.target
+        set(target) {
+            if (target != media) mediaSession = target?.let(::MediaSession)
+        }
     internal var deletedDetail by mutableStateOf<String?>(null)
         private set
     private var openConversation by mutableStateOf<List<HistoryRecord>>(emptyList())

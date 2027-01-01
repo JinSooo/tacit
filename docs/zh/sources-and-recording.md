@@ -1,8 +1,10 @@
-<!-- source: docs/sources-and-recording.md @ ce547991507952613737939af6b5297cc329c2ab -->
+<!-- source: docs/sources-and-recording.md @ 3e03c3aed74b1750ab883393b0552c4148bc207b -->
 
 [English](../sources-and-recording.md) | 简体中文
 
 # 数据源与录音
+
+已有的照片、录音或视频可以直接[选文件导入](importing-media.md)，无须打开自动采集。
 
 先确认[哪些 AI 会话可以记录](#ai-会话)，或查看[什么情况下会转写](#什么情况下会转写)。某个来源没有记录时，先看[排查步骤](troubleshooting.md#没有记录或某个来源缺失)。
 

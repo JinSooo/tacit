@@ -7,6 +7,9 @@ import CollectorCore
   static func main() async {
     do {
       let args = Array(CommandLine.arguments.dropFirst())
+      if args.first == "media-import" {
+        exit(await MediaImport.run(args))
+      }
       // A finished watch memo has its own authorization and no data directory.
       if args.first == "watch-audio" {
         exit(WatchAudio.run(args))

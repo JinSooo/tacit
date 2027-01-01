@@ -181,6 +181,7 @@ internal fun ConversationDetail(
     target: ConversationSearchTarget?,
     edits: TranscriptEdits,
     mixed: Boolean = false, onCut: ((SegmentSelection) -> Unit)? = null,
+    onOpenMedia: ((MediaTarget) -> Unit)? = null,
     onSelect: (HistoryRecord) -> Unit,
 ) {
     val format = uiFormat()
@@ -316,7 +317,13 @@ internal fun ConversationDetail(
                     })
                 }
                 else -> ConversationReading(current, reading, player, target, vault, audio, onSelect, notify, edits,
-                    current.vaultVersion == changes, app.prefs.editHints, scope, mixed, onCut, onRefresh = { refresh++ }) { excluding = it }
+                    current.vaultVersion == changes, app.prefs.editHints, scope, mixed, onCut, onRefresh = { refresh++ },
+                    onExclude = { excluding = it },
+                    relatedMedia = {
+                        if (onOpenMedia != null && current.vaultVersion == changes && !edits.active) {
+                            RelatedMediaLinks(app, current.transcripts.map { it.record.id }, hasPrivate, onOpenMedia, currentReading)
+                        }
+                    })
             }
         }
     }
@@ -340,6 +347,7 @@ internal fun ConversationReading(
     onCut: ((SegmentSelection) -> Unit)?,
     onRefresh: () -> Unit,
     onExclude: (Set<String>) -> Unit,
+    relatedMedia: @Composable () -> Unit = {},
 ) {
     val format = uiFormat()
     val strings = uiStrings()
@@ -614,6 +622,7 @@ internal fun ConversationReading(
                     val end = transcripts.maxOf { it.record.end ?: it.record.start }
                     DetailInfo(Sources.AUDIO, start, end, private, title)
                 }
+                relatedMedia()
                 Spacer(Modifier.height(20.dp))
                 if (summary != null) {
                     ConversationOverview(summary.summary, summary.points.size) {

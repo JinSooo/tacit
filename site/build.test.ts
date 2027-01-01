@@ -87,7 +87,7 @@ describe("site/build.ts 多页官网与文档站构建", () => {
     expect(readFileSync(join(distDir, "latest.json"), "utf8")).toBe(
       readFileSync(join(siteDir, "src/latest.json"), "utf8"),
     );
-    expect(result.docCount).toBe(13);
+    expect(result.docCount).toBe(14);
     // 根跳转页、404 页，加上中英文的首页、下载页、文档首页和每篇文档。
     expect(result.pages.length).toBe(2 + 2 * (1 + 1 + 1 + DOCS.length));
   });

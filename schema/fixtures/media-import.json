@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "source": "manual.media",
+  "max_bytes": 8589934592,
+  "linked_passages": {
+    "conversation": {
+      "phrase": "琥珀展台", "frame_at_ms": 0, "record_id": "01K6400000000000000000000B",
+      "version_id": "01K6400000000000000000000C", "line_index": 2, "spoken_at": "2026-11-08T02:00:03.000Z"
+    },
+    "imported": {
+      "phrase": "左侧入口", "frame_at_ms": 0, "record_id": "01K6400000000000000000000A", "speech_at_ms": 3400
+    }
+  },
+  "shared_words": [
+    { "picture": "琥珀展台入口", "speech": "请把琥珀展台向左移。", "at_ms": 15000, "match": "琥珀展台" },
+    { "picture": "琥珀展台入口", "speech": "请把琥珀展台向左移。", "at_ms": 15001, "match": null },
+    { "picture": "琥珀展台入口", "speech": "请把琥珀展台向左移。", "at_ms": 52400, "repeat_ms": 53000, "match": "琥珀展台" },
+    { "picture": "琥珀展台入口", "speech": "请把琥珀展台向左移。", "at_ms": 11400, "repeat_ms": 12000, "match": "琥珀展台" },
+    { "picture": "Amber   Hall 218", "speech": "Check AMBER HALL.", "at_ms": 3100, "match": "amber hall" },
+    { "picture": "Orders\nＰＮ３１２Ａ", "speech": "Find pn312a", "at_ms": 800, "match": "pn312a" },
+    { "picture": "门口", "speech": "在门口见。", "at_ms": 1200, "match": null },
+    { "picture": "Server", "speech": "The server", "at_ms": 2500, "match": null },
+    { "picture": "琥珀展台入口", "speech": "参观琥珀展台。", "at_ms": 5400000, "linked": true, "match": "琥珀展台" }
+  ],
+  "frame_observations": [
+    {
+      "frames": [[0,"琥珀展台"],[2000,"琥珀展台"],[4000,"琥珀展台"],[6000,"琥珀展台"],[8000,"琥珀展台"],[10000,"琥珀展台"],[12000,"琥珀展台"],[14000,"琥珀展台"],[16000,"琥珀展台"],[18000,"琥珀展台"],[20000,"琥珀展台"],[22000,"琥珀展台"],[24000,"琥珀展台"]],
+      "speech": "请看琥珀展台。", "at_ms": 22600, "frame_at_ms": 22000
+    },
+    {
+      "frames": [[0,"琥珀展台"],[2000,"蓝色天幕"],[52000,"琥珀展台"]],
+      "speech": "请看琥珀展台。", "at_ms": 53000, "frame_at_ms": 52000
+    },
+    {
+      "frames": [[0,"琥珀展台"],[2000,"蓝色天幕"],[52000,"琥珀展台"]],
+      "speech": "请看琥珀展台。", "at_ms": 26000, "frame_at_ms": null
+    },
+    {
+      "frames": [[0,"琥珀展台"],[24000,"琥珀展台"]],
+      "speech": "请看琥珀展台。", "at_ms": 12000, "frame_at_ms": 0
+    }
+  ],
+  "partial_retry": {
+    "ocr": {"at_ms":2000,"text":"北门布景图"},
+    "speech": {"at_ms":3000,"text":"请把雨棚向左移。"}
+  },
+  "video_sampling": [
+    { "duration_ms": 4000, "interval_ms": 1000 },
+    { "duration_ms": 25000, "interval_ms": 2000 },
+    { "duration_ms": 960000, "interval_ms": 2000 },
+    { "duration_ms": 7200000, "interval_ms": 12000 },
+    { "duration_ms": 14400013, "interval_ms": 24001 }
+  ],
+  "extensions": {
+    "image": ["jpg", "jpeg", "png", "webp", "heic", "heif"],
+    "audio": ["wav", "m4a", "mp3", "aac", "flac", "ogg", "opus"],
+    "video": ["mp4", "mov", "m4v", "webm"]
+  },
+  "states": [
+    { "state": "saving", "saved": false, "retry": false },
+    { "state": "processing", "saved": true, "retry": false },
+    { "state": "ready", "saved": true, "retry": false },
+    { "state": "failed", "saved": true, "retry": true },
+    { "state": "rejected", "saved": false, "retry": false }
+  ],
+  "metadata": {
+    "file_name": "demo.mp4",
+    "size": 148932,
+    "group_id": "9f634ad1-2a31-4cc1-9fa4-16630d29342a",
+    "title": "展厅入口",
+    "body": "第二版演示",
+    "sensitivity": "normal"
+  },
+  "info": {
+    "items": [
+      {
+        "id": "01K6400000000000000000000A",
+        "kind": "video",
+        "mime": "video/mp4",
+        "size": 148932,
+        "title": "展厅入口",
+        "state": "ready",
+        "duration_ms": 25000,
+        "cues": [
+          { "kind": "speech", "at_ms": 3400, "end_ms": 6200, "text": "左侧入口暂时保留" },
+          { "kind": "ocr", "at_ms": 18000, "text": "展厅北门" }
+        ]
+      }
+    ]
+  }
+}
