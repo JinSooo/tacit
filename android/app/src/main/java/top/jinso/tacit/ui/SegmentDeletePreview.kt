@@ -254,7 +254,8 @@ internal class SegmentDeleteHost(
                     SegmentDeleteHost.Phase.CANCELLING -> strings.text(R.string.segment_delete_cancelling)
                     else -> strings.quantity(R.plurals.segment_delete_confirm, plan.removed.size, plan.removed.size)
                 }
-                Text(label, textAlign = TextAlign.Center, color = if (idle && canConfirm) colors.attention else colors.muted)
+                Text(label, Modifier.width(IntrinsicSize.Max), textAlign = TextAlign.Center,
+                    color = if (idle && canConfirm) colors.attention else colors.muted)
             }
         }
     }
