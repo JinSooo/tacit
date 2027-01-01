@@ -50,7 +50,7 @@ Tacit 免费开源，无需注册。记录、搜索和回看原文都不依赖�
 | 下载 | 第一次使用 |
 | --- | --- |
 | [Mac](https://tacit.jinso.top/zh/download/#download-mac) · Apple 芯片，macOS 14+ | 把 Tacit 拖进「应用程序」。首次打开可能提示无法验证开发者，见 [Mac 安装与授权](docs/zh/trial-guide.md)。 |
-| [Windows](https://tacit.jinso.top/zh/download/#download-windows) · x64，Windows 10 或 11 | 运行安装包，从开始菜单打开。安装包没有 Windows 代码签名，见 [Windows 安装说明](docs/zh/windows.md)。 |
+| [Windows](https://tacit.jinso.top/zh/download/#download-windows) · x64，Windows 10（1809 起）或 Windows 11 | 运行安装包，从开始菜单打开。安装包没有 Windows 代码签名，见 [Windows 安装说明](docs/zh/windows.md)。 |
 | [Android](https://tacit.jinso.top/zh/download/#download-android) · arm64，Android 9+ | 安装 APK，开启录音，下载语音模型并确认自己的声音。[手机可以单独使用](docs/zh/android-and-sync.md#手机单独使用)，也可以[连接电脑](docs/zh/android-and-sync.md#配对手机)。 |
 
 **在电脑上试一次。** 全新使用时，先了解下方的[录音和隐私设置](#记录放在哪里)，再点 **开始记录**，按需授权。在时间线按 **⌘N**（Windows 按 **Ctrl+N**），写下「周五试试实时字幕」并保存。打开搜索，输入 **字幕**，点开结果就能读到刚写下的那句话。

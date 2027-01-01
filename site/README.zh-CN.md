@@ -1,4 +1,4 @@
-<!-- source: site/README.md @ 440c55e4c8f099ac7659cfe402b7ebfa691afe61 -->
+<!-- source: site/README.md @ 95ac81a1b8f08e4cd9ce89bcb3c09a79d31116ec -->
 
 [English](README.md) | 简体中文
 
@@ -64,7 +64,7 @@ bun test site/              # 运行官网构建、路由与文档链接测试
 
 - 中英文都用短句，说清它做什么、怎么做，不用宣传用语或感叹号。英文用句首大写。写操作时，让人读到这一步就知道会看到什么。
 - 界面用词按 `docs/ui.md` 第 1 节：事项、整理、项目进展、AI 工具、时间线、段、依据。不出现中枢、提炼、线程、注入、档位、OCR。
-- Tacit 支持 Apple 芯片 Mac（macOS 14 及以上）、Windows 10 或 11（x64，需 WebView2）和 arm64 Android 手机（Android 9 及以上）。目前不支持 iOS 或 Intel Mac。
+- Tacit 支持 Apple 芯片 Mac（macOS 14 及以上）、x64 版 Windows 10（1809 起）或 Windows 11和 arm64 Android 手机（Android 9 及以上）。目前不支持 iOS 或 Intel Mac。
 - 发布安装包后运行对应平台的更新脚本，再运行 `bun site/build.ts`。中英文首页和下载页都从 `site/src/latest.json` 读取三端已发布版本。Docker 镜像跟随 Mac 发布标签。修改本地构建版本不会改变下载入口。
 
 ## 验收

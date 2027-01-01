@@ -1,4 +1,4 @@
-<!-- source: docs/server-deployment.md @ eaa280147bdc1c1e161d454d66e4867fa2236126 -->
+<!-- source: docs/server-deployment.md @ bc00a14c8a72621fd70b29dd0f74cde8e3271e9d -->
 
 [English](../server-deployment.md) | 简体中文
 
@@ -41,10 +41,10 @@ chmod 0700 /srv/tacit-data
 
 每个 Mac 版本发布时，同一份后台代码的镜像也会推到 GitHub Container Registry（`linux/amd64`、`linux/arm64`），版本号和 Mac 版一致：
 
-下面以 1.1.0 为例。如果 Mac 用的是其他已发布版本，只需把第一行的版本号改成与 Mac 相同的版本号。
+下面以 1.2.0 为例。如果 Mac 用的是其他已发布版本，只需把第一行的版本号改成与 Mac 相同的版本号。
 
 ```bash
-image=ghcr.io/jinsooo/tacit-hub:1.1.0
+image=ghcr.io/jinsooo/tacit-hub:1.2.0
 docker pull "$image"
 docker tag "$image" tacit-hub:local
 ```

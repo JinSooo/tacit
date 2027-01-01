@@ -1,4 +1,4 @@
-<!-- source: docs/windows.md @ eb722561091f5ba877f245a52b9b816a5d26a003 -->
+<!-- source: docs/windows.md @ 00aaa4b9f4f34856f55e6054343527ffce52b7a7 -->
 
 [English](../windows.md) | 简体中文
 
@@ -6,7 +6,7 @@
 
 ## 安装和打开
 
-当前源码使用 [NSH](https://github.com/longbridge/nsh/blob/v0.12.0/website/docs/windows.md#requirements)，需要 x64 版 Windows 10（1809 或更高版本）或 Windows 11。已发布的 Tacit 1.1.0 及更早版本使用 Microsoft Edge WebView2 运行时。
+Tacit 1.2.0 起使用 [NSH](https://github.com/longbridge/nsh/blob/v0.12.0/website/docs/windows.md#requirements)，需要 x64 版 Windows 10（1809 或更高版本）或 Windows 11。Tacit 1.1.0 及更早版本使用 Microsoft Edge WebView2 运行时。
 
 NSH 版沿用 Tacit 原有的数据目录，界面偏好与 WebView2 分开保存。首次切换时，外观、字号和侧栏使用默认设置。操作提示和备份提醒可能再次出现。
 

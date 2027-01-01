@@ -64,7 +64,7 @@ For manual deployment with `wrangler pages deploy`, copy `site/dist/` into a tem
 
 - Use short sentences in both languages. Say what Tacit does and how it works. Use sentence case in English. Keep the action close to its result.
 - Follow the English UI terms in [section 1 of the UI specification](../docs/ui.md), including Task, Summarize, Project progress, AI tools, Timeline, Activity, and Based on. Keep internal implementation terms out of interface copy.
-- State the supported platforms accurately. Tacit supports Apple silicon Macs running macOS 14 or later, Windows 10 or 11 (x64) with WebView2, and arm64 Android phones running Android 9 or later. iOS and Intel Macs are currently unsupported.
+- State the supported platforms accurately. Tacit supports Apple silicon Macs running macOS 14 or later, Windows 10 version 1809 or later or Windows 11 (x64), and arm64 Android phones running Android 9 or later. iOS and Intel Macs are currently unsupported.
 - Run `bun site/build.ts` after the platform’s update script. Both languages use `site/src/latest.json` for all three downloads. The Docker image follows the Mac release tag. Editing local build versions has no effect on public downloads.
 
 ## Verification

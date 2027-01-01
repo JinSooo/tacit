@@ -1,4 +1,4 @@
-<!-- source: README.md @ e931707882233957f4f62834719cc7122e1f1bc5 -->
+<!-- source: README.md @ 53aa226d306040cea888f0f068658088b6f52bc0 -->
 
 <p align="center">
   <picture>
@@ -52,7 +52,7 @@ Tacit is free and open source. No account is required. You can record, search an
 | Download | First steps |
 | --- | --- |
 | [Mac](https://tacit.jinso.top/en/download/#download-mac) · Apple silicon, macOS 14+ | Drag Tacit into Applications. If macOS can’t verify the developer, see the [Mac installation guide](docs/trial-guide.md). |
-| [Windows](https://tacit.jinso.top/en/download/#download-windows) · x64, Windows 10 or 11 | Run the installer and open Tacit from Start. The installer is unsigned. See the [Windows guide](docs/windows.md) for details. |
+| [Windows](https://tacit.jinso.top/en/download/#download-windows) · x64, Windows 10 (1809+) or Windows 11 | Run the installer and open Tacit from Start. The installer is unsigned. See the [Windows guide](docs/windows.md) for details. |
 | [Android](https://tacit.jinso.top/en/download/#download-android) · arm64, Android 9+ | Install the APK, enable recording, download the speech models and confirm your voice. [Use your phone on its own](docs/android-and-sync.md#use-android-on-its-own) or [pair it with a computer](docs/android-and-sync.md#pair-your-phone). |
 
 **Try a search on your computer.** For a fresh start, [review recording and privacy](#where-your-records-go), choose **Start recording** and grant the permissions you want. On the timeline, press **⌘N** on Mac or **Ctrl+N** on Windows. Save a note that says “Try live captions on Friday.” Search for **captions** and open the result to read your note.

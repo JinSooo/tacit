@@ -4,7 +4,7 @@ English | [简体中文](zh/windows.md)
 
 ## Install and open Tacit
 
-Builds from the current source use [NSH](https://github.com/longbridge/nsh/blob/v0.12.0/website/docs/windows.md#requirements) and require Windows 10 version 1809 or later, or Windows 11 (x64). Published installers through Tacit 1.1.0 use the Microsoft Edge WebView2 Runtime.
+Tacit 1.2.0 and later use [NSH](https://github.com/longbridge/nsh/blob/v0.12.0/website/docs/windows.md#requirements) and require Windows 10 version 1809 or later, or Windows 11 (x64). Tacit 1.1.0 and earlier use the Microsoft Edge WebView2 Runtime.
 
 The NSH build uses the existing Tacit data directory. It stores interface preferences separately from WebView2. The first time you switch, appearance, text size and sidebar preferences start at their defaults. You may see tips and backup reminders again.
 

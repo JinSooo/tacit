@@ -1,4 +1,4 @@
-<!-- source: docs/faq.md @ e0e0eaeacf8b4fb0d67f32b10c59283123becdd5 -->
+<!-- source: docs/faq.md @ 40268d3a2602f31404f7fffb76e780409bf4af40 -->
 
 [English](../faq.md) | 简体中文
 
@@ -117,7 +117,7 @@ Tacit 把 **读会话进时间线** 和 **让 AI 通过 MCP 查历史** 分开�
 ### 支持哪些平台和设备？
 
 - **Mac**：Apple 芯片 Mac，macOS 14 或更新。
-- **Windows**：从当前源码构建时，需要 x64 版 Windows 10（1809 或更高版本）或 Windows 11。已发布的 Tacit 1.1.0 及更早版本使用 Microsoft Edge WebView2 运行时。这台电脑可以为其他设备提供后台，也可以连接已有后台。配对步骤见[Windows 版 Tacit](windows.md)。
+- **Windows**：Tacit 1.2.0 起需要 x64 版 Windows 10（1809 或更高版本）或 Windows 11。Tacit 1.1.0 及更早版本使用 Microsoft Edge WebView2 运行时。这台电脑可以为其他设备提供后台，也可以连接已有后台。配对步骤见[Windows 版 Tacit](windows.md)。
 - **Android**：arm64 手机，Android 9 或更新。
 - **独立后台服务**：Docker 镜像（`ghcr.io/jinsooo/tacit-hub`），支持 `linux/amd64` 与 `linux/arm64`，可在 Linux 服务器或装有 Docker Desktop 的 Windows 电脑上运行（供 Mac、Windows 和 Android 连接）。
 - **其他设备。** 不支持 Intel Mac。iPhone 版仍在开发，尚未提供正式下载。

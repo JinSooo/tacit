@@ -274,8 +274,8 @@ export const DOCS: readonly DocMeta[] = [
     group: "start",
     navTitle: { en: "Get started on Windows", zh: "Windows 快速上手" },
     summary: {
-      en: "Install on Windows 10 or 11 (x64), choose sources, record WeChat, connect AI tools, and update.",
-      zh: "在 Windows 10 或 11（x64）上安装、选择来源、记录微信、接入 AI 工具和更新。",
+      en: "Install on Windows 10 (1809+) or Windows 11 (x64), choose sources, record WeChat, connect AI tools, and update.",
+      zh: "在 x64 版 Windows 10（1809 起）或 Windows 11上安装、选择来源、记录微信、接入 AI 工具和更新。",
     },
   },
   {
@@ -1157,7 +1157,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
         "",
         "> Tacit 把聊天、录音转写和 AI 对话放在同一条时间线上。无需配置整理模型，就能搜索和核对原话。接入的 Agent 可以通过 MCP 按需查询，读不到私密记录的内容。",
         "",
-        `支持平台：Apple 芯片 Mac（macOS 14 及以上）、Windows 10 / 11（x64）、arm64 Android（Android 9 及以上），以及 Docker 独立部署后台服务（linux/amd64、linux/arm64）。Intel Mac 暂不支持，iOS 仍在调研中。`,
+        `支持平台：Apple 芯片 Mac（macOS 14 及以上）、x64 版 Windows 10（1809 起）或 Windows 11、arm64 Android（Android 9 及以上），以及 Docker 独立部署后台服务（linux/amd64、linux/arm64）。Intel Mac 暂不支持，iPhone 版仍在开发，尚未提供正式下载。`,
         `当前版本：Mac v${versions.mac.version}、Windows v${versions.windows.version}、Android v${versions.android.version}、Docker 后台服务 v${versions.hub.version}。免费开源，采用 AGPL-3.0 许可证，不收集遥测。`,
         "MCP 工具：`project`、`now`、`search`、`timeline`、`get`、`history_append`。",
         `完整单文件中文文档：${SITE_ORIGIN}/zh/llms-full.txt · 英文版索引：${SITE_ORIGIN}/llms.txt`,
@@ -1167,7 +1167,7 @@ export function renderLlmsTxt(locale: Locale, versions: ReleaseVersions): string
         "",
         "> Tacit brings chats, transcripts and AI conversations together on one timeline. You can search and check the original words without a summary model. Connected agents can look up records over MCP but cannot read private content.",
         "",
-        "Platforms: Apple silicon Mac (macOS 14+), Windows 10 or 11 (x64), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). Intel Macs are unsupported; iOS is under exploration.",
+        "Platforms: Apple silicon Mac (macOS 14+), Windows 10 (1809+) or Windows 11 (x64), Android arm64 (Android 9+), and a self-hosted Docker background service (linux/amd64, linux/arm64). Intel Macs are unsupported; The iPhone app is in development and has no public release yet.",
         `Current releases: Mac v${versions.mac.version}, Windows v${versions.windows.version}, Android v${versions.android.version}, Docker service v${versions.hub.version}. Free and open source under the AGPL-3.0 license, with no telemetry.`,
         "MCP tools: `project`, `now`, `search`, `timeline`, `get`, `history_append`.",
         `Full single-file documentation: ${SITE_ORIGIN}/llms-full.txt · Chinese index: ${SITE_ORIGIN}/zh/llms.txt`,

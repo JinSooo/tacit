@@ -115,7 +115,7 @@ MCP clients can query non-private records. At your request they can add text wit
 ### Which platforms are supported?
 
 - **Mac**: Apple silicon Macs running macOS 14 or later.
-- **Windows**: Current source builds require Windows 10 version 1809 or later, or Windows 11 (x64). Published installers through Tacit 1.1.0 use the Microsoft Edge WebView2 Runtime. You can host the shared timeline on this PC or connect it to an existing Background service. See [Tacit for Windows](windows.md).
+- **Windows**: Tacit 1.2.0 and later require Windows 10 version 1809 or later, or Windows 11 (x64). Tacit 1.1.0 and earlier use the Microsoft Edge WebView2 Runtime. You can host the shared timeline on this PC or connect it to an existing Background service. See [Tacit for Windows](windows.md).
 - **Android**: arm64 phones running Android 9 or later.
 - **Standalone background service**: Docker image (`ghcr.io/jinsooo/tacit-hub`) for `linux/amd64` and `linux/arm64` on Linux servers or Windows PCs with Docker Desktop (for Mac, Windows, and Android).
 - **Other devices.** Intel Macs aren’t supported. The iPhone app is in development and has no public release yet.

@@ -14,6 +14,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 1.2.0 (2027-01-01)
+
+- Drag photos, audio or video into the Mac window, or choose **Import** in your local library. Search for words on a whiteboard or a phrase you heard, then click a timestamp to play the matching part of a recording or video.
+- Tacit keeps an encrypted copy of each imported file on this device. Clearing recordings leaves that copy in place. Backups and sync don’t include the original media, so keep your source files.
+- In **Settings › General › Free up space on this Mac**, expand the storage total to see how much space recordings, imported files and models use. You can remove an unused transcription model, keep your recordings and text, and download the model again later.
+- **Back up now** and daily backups keep your existing selection. If you’ve only backed up text, check **Settings › General › Automatic backup** before clearing local files. You can add recordings or screenshots there.
+- Tacit uses lossless compression when it saves space on new window screenshots. Existing screenshots and retention periods stay the same. Tacit can clear temporary files left by interrupted model downloads or compression after an hour of inactivity.
+
 ### 1.1.0 (2026-12-30)
 
 - In **Settings › Sources**, search by app or activity. Select an AI tool to see when Tacit last saved a message, search its conversations or import the past seven days from that tool alone. Import starts only when you choose it.
@@ -386,6 +394,13 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 1.2.0 (2027-01-01)
+
+- Share images, audio and video to Tacit from your gallery, voice recorder or file manager, or pick files in Tacit. Search for text on screen or a phrase you heard, then tap a timestamp to play the matching part.
+- Tacit keeps an encrypted copy of each imported file on this device. Clearing recordings leaves that copy in place. Backups and sync don’t include the original media, so keep your source files.
+- In **Settings › Free up space**, expand the storage total to see how much space recordings, imported files and models use. Removing an unused transcription model keeps your recordings, text and any model that’s selected or in use.
+- On narrow screens with large text, the confirmation button now shows the full sentence count when you delete part of a conversation.
+
 ### 1.1.0 (2026-12-30)
 
 - A bolder start time lines up with each timeline entry. With larger text, the time moves above the entry. The strip at the top shows when you had activity during the day.
@@ -660,6 +675,15 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 1.2.0 (2027-01-01)
+
+- The reader, settings and tray panel now run without WebView2. You need Windows 10 version 1809 or later, or Windows 11 (x64). Your records and pairings carry over. Appearance, text size and sidebar preferences start at their defaults.
+- With the local background service running, use `tacit import` or the `history_import` MCP tool to import images, audio and video. Search for text in an image or words in a recording. The Windows app doesn’t yet offer a picker or drag and drop for these files.
+- Tacit keeps an encrypted copy of each imported file on this device. Clearing recordings leaves that copy in place. Backups and sync don’t include the original media, so keep your source files.
+- In **Settings › General › Free up space on this computer**, expand the storage total to see how much space recordings, imported files and models use. You can remove an unused transcription model, keep your recordings and text, and download the model again later.
+- **Back up now** and daily backups keep your existing selection. If you’ve only backed up text, check **Settings › General › Automatic backup** before clearing local files. You can add recordings or screenshots there.
+- Tacit uses lossless compression when it saves space on new window screenshots. Existing screenshots and retention periods stay the same. Tacit can clear temporary files left by interrupted model downloads or compression after an hour of inactivity.
 
 ### 1.1.0 (2026-12-30)
 
