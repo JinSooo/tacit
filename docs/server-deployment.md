@@ -1,149 +1,141 @@
 English | [简体中文](zh/server-deployment.md)
 
-# Run the Tacit Background service on a server
+# Self-host the Tacit server
 
-You can run the Tacit Background service on an always-on Linux server or a computer with Docker. Mac, Windows, and Android devices connect over an encrypted protocol. To run the Docker service on a Windows PC, see [section 7](#7-windows-with-docker-desktop). To connect the Windows desktop app to this server, follow the [Windows pairing guide](windows.md).
+An always-on server stores and organizes shared records while your main computer is off. To relay encrypted messages across networks without moving your library, [self-host Tacit Sync](../relay/README.md).
 
-Server mode uses `RA_HUB_MODE=server` and is the default on systems other than macOS.
+**Moving a shared library?** Follow the [handoff steps](#move-the-shared-hub-between-computers) first. The destination must be empty. Quick setup creates a new library.
 
-- The encrypted device port stays open. It defaults to `0.0.0.0:47824` and can be changed with `RA_LAN_PORT`. It serves only `/v1/device/hello`, `/v1/device`, and `/v1/device/events`.
-- The unencrypted localhost management port and Web view are off by default. Bearer token management endpoints are never exposed on `0.0.0.0`.
-- Summary models use API providers only (`anthropic` or `openai-compatible`). Without `models.json`, summaries stay paused and status shows why.
-- The service encrypts database and device keys, model API keys, and Relay mailbox tokens using an external, read-only master key. It stores the encrypted values in `secrets.enc` in the data directory.
+## Start the server and connect a computer
 
-## 1. Create and back up the master key
+Use [Docker Compose](https://docs.docker.com/compose/install/) on a Linux server or [Windows PC](#7-windows-with-docker-desktop) with `linux/amd64` or `linux/arm64` containers. Check that `docker compose up --help` lists `--wait` and `--wait-timeout`.
 
-Create the master key yourself. It is a random 32-byte value written as 64 hexadecimal characters. Tacit requires you to supply it.
+1. Enter the server’s private IPv4 address in [Quick setup](https://tacit.jinso.top/en/docs/server-deployment/#deploy). Check the time zone and shell, copy the command and run it **on the server**. Re-running the deployment command [recreates the containers](https://docs.docker.com/reference/cli/docker/compose/up/) and briefly interrupts service. It keeps the key and history volumes. For a NAS or panel with Compose support, download the Compose file, import it, start the project and run the invite command shown on the page.
+2. Wait for an admin invite beginning with `tacit://pair?d=`. In Tacit on Mac or Windows, open **Settings › Devices › Use invite link**, paste it, check the server and confirm the switch. The link works once and expires in **5 minutes**. Keep it out of screenshots and messages. If it expires, [issue another invite](#4-pair-the-first-admin-device).
+3. Add a test note, search for it and open it. Pair phones and other computers under **Settings › Devices**. If Sync is off or the invite lists only container addresses, [issue one on the server](#4-pair-the-first-admin-device) with the device’s role and a reachable address. For automatic summaries, configure an API model in **Settings › AI**. Recording, search and reading work without a model.
 
-Generate the file outside the data directory and set its permissions to `0400`. Inside the container the service runs as `bun`, with UID and GID `1000`.
+**What moves when you switch?** The computer imports its non-private original records, notes and related corrections into the server. The local database stays as a backup. Private history, other devices’ old records, original audio and previous summaries stay behind. See [connecting to a server](android-and-sync.md#connecting-a-computer-to-a-standalone-server).
 
-```bash
-mkdir -p /etc/tacit /srv/tacit-data
-openssl rand -hex 32 > /etc/tacit/master.key
-chown 1000:1000 /etc/tacit/master.key /srv/tacit-data
-chmod 0400 /etc/tacit/master.key
-chmod 0700 /srv/tacit-data
+Official Tacit Sync starts after the first successful pairing. To use your own sync service from the start, issue a replacement invite with `--relay` as in [section 4](#4-pair-the-first-admin-device) before pasting the link. You can change or turn off sync in device settings later.
+
+## Start from the repository
+
+With the source code available, use [hub/compose.yaml](../hub/compose.yaml) directly. In the repository root, replace the example address with an IP **assigned to the server** and use the time zone you want for your timeline.
+
+```sh
+ip=192.168.1.20
+TACIT_BIND="$ip" TACIT_TZ=Asia/Shanghai docker compose -p tacit-server -f hub/compose.yaml up -d --force-recreate --wait --wait-timeout 120 &&
+docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address "http://$ip:47824"
 ```
 
-Back up the master key separately from the data directory. For example, keep the key in a password manager or on offline media and back up the data directory as usual. Losing the key makes the encrypted `secrets.enc` and `history.db` unrecoverable.
+Without `TACIT_BIND`, the port binds to `127.0.0.1` for a reverse proxy on the same host. Set `TACIT_PORT` to change the host port and update the invite address too. The repository example pins a release. Use `TACIT_VERSION` for a different published version. Set `TACIT_LANGUAGE` to `en` or `zh`. The website writes the page language, version, address, port and time zone directly into the generated file.
 
-The service refuses to start if the key is under `/srv/tacit-data` (`RA_DATA_DIR`), missing, too broadly readable, or incompatible with an existing `secrets.enc`.
+## Back up, restart and update
 
-## 2. Get the image and start the container
+Compose runs `prepare` before starting `tacit-hub`. It creates the master key and initializes the encrypted key store only when both volumes are empty. If either volume is missing from an existing pair, setup stops. The `tacit-hub` container mounts the master key read-only and runs the device and summary services.
 
-Each Mac release publishes the same Background service code to GitHub Container Registry for `linux/amd64` and `linux/arm64`. The image tag matches the Mac version.
+- **Back up the master key first.** Quick setup uses `tacit-server_key` and `tacit-server_history`. The prefix may differ if your panel changes the project name. Copy `/run/secrets/tacit/master.key` separately to an encrypted offline drive. Pick a new destination file readable only by you. Losing the key makes your records unrecoverable.
+- **Back up the records.** Stop the service, back up the entire history volume including `secrets.enc` and `history.db`, then start it. Store this backup separately from the key. Keep both original volumes. Avoid `docker compose down -v` and volume cleanup.
+- **Restart or upgrade.** Check status with `docker ps -a --filter name=tacit-hub`. Use `docker stop tacit-hub` and `docker start tacit-hub` to stop and start. Before upgrading, take a backup. Update the image version in the same project with the same address and volumes. If the hub has accepted no changes since the backup and has not been handed off, you can stop it and roll back using the previous image and its matching pre-upgrade volumes. Never open an upgraded database with older software.
 
-These commands pin the image to version 1.2.0. To match a different Mac release, change only the version number in the first line.
+**Keep older copies offline.** A matching key alone cannot tell you what was deleted after a snapshot. Replacing the live volumes can bring back deleted conversations and lose later changes. Use a [Tacit backup bundle](privacy-and-data.md#full-backup-bundles-and-command-line-restore) and check deletions against the original hub or the latest deletion record in the backup location. A raw Docker volume is not a backup bundle. If in doubt, keep the copy isolated and make a fresh backup on the original hub.
+
+For example, on Linux copy the key to a mounted encrypted drive. Use your own destination path.
+
+```sh
+docker cp tacit-hub:/run/secrets/tacit/master.key /mnt/offline/tacit-master.key
+```
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Image pull failed | Check Docker networking and DNS. If the registry is unreachable, [transfer the image](#transfer-the-image-offline) or [build from source](#2-get-the-image-and-start-the-container). |
+| Port in use or address unavailable | Use an IP assigned to the host. Check port 47824 or enter `IP:another-port`. Identify any existing `tacit-hub` installation first. After freeing the port, re-run the deployment command. In a panel, recreate the containers and keep the volumes. |
+| `prepare` failed or startup timed out | Check `docker logs tacit-server-prepare-1` and `docker logs tacit-hub`. For missing, unreadable or mismatched keys, restore the original key. Never generate a replacement. |
+| Computer can’t connect | Check connectivity, firewall and invite address. From the computer visit `http://server-IP:port/v1/device/hello`. A 401 is expected before the first invite. Afterward look for JSON with a `hub_id`. The root path returns 404 by design. |
+| `config_error` | The server supports API models only. Configure a model and key in **Settings › AI** to resume summaries. |
+
+### Transfer the image offline
+
+On a trusted computer with the same CPU architecture as the server and access to the registry, substitute the image version shown in Quick setup. Choose a new output file.
+
+```sh
+docker pull ghcr.io/jinsooo/tacit-hub:1.2.0
+docker image save -o tacit-hub.tar ghcr.io/jinsooo/tacit-hub:1.2.0
+```
+
+Copy `tacit-hub.tar` to the server, run `docker image load -i tacit-hub.tar`, then use the same setup command. This transfers only the application image. Keep your data and master key in their original volumes.
+
+## Manual Linux setup
+
+Use these steps if you manage the host directories, key and network yourself. Skip them if you used Quick setup.
+
+### 1. Create and back up the master key
+
+For a **new installation only**, run this block as root to create both directories and a random 32-byte key. The container runs as `bun` with UID and GID 1000.
+
+```bash
+(
+  set -euC
+  umask 077
+  mkdir /etc/tacit /srv/tacit-data
+  chown root:1000 /etc/tacit
+  chmod 0710 /etc/tacit
+  openssl rand -hex 32 > /etc/tacit/master.key
+  chown 1000:1000 /etc/tacit/master.key /srv/tacit-data
+  chmod 0400 /etc/tacit/master.key
+)
+```
+
+Keep the master key outside the data directory. The service never creates or replaces it. Back up `/etc/tacit/master.key` separately from `/srv/tacit-data`. Use the original key when restoring.
+
+### 2. Get the image and start the container
+
+Server images ship with Mac releases. This example pins 1.2.0. Check release notes before using another version.
 
 ```bash
 image=ghcr.io/jinsooo/tacit-hub:1.2.0
-docker pull "$image"
-docker tag "$image" tacit-hub:local
+docker pull "$image" && docker tag "$image" tacit-hub:local
 ```
 
-You can also build the image from the repository root.
+Alternatively, run `docker build -f hub/Dockerfile -t tacit-hub:local .` in the repository root. Substitute your private IP and time zone below.
 
 ```bash
-docker build -f hub/Dockerfile -t tacit-hub:local .
-```
-
-Use the same version on the server and Mac when possible. Compatibility depends on the device protocol. If versions differ, check the release notes.
-
-### With `docker run`
-
-```bash
-docker run -d \
-  --name tacit-hub \
-  --hostname tacit-hub \
-  --restart unless-stopped \
-  -e TZ=Asia/Shanghai \
-  -p 47824:47824 \
-  -v /srv/tacit-data:/data \
-  -v /etc/tacit/master.key:/run/secrets/tacit_master_key:ro \
+docker run -d --name tacit-hub --hostname tacit-hub --restart unless-stopped \
+  -e TZ=Asia/Shanghai -p 192.168.1.20:47824:47824 \
+  --mount type=bind,src=/srv/tacit-data,dst=/data \
+  --mount type=bind,src=/etc/tacit/master.key,dst=/run/secrets/tacit_master_key,readonly \
   tacit-hub:local
 ```
 
-`--hostname` gives the Background service a name to display on your devices. Docker supplies a container ID by default.
+### 3. Set the time zone
 
-The container entry point is `bun hub/src/cli.ts run`. It supervises `serve` for network requests and `distill` for summaries, forwards `SIGTERM` and `SIGINT`, and restarts failed processes with a backoff.
+The timeline, daily limits and summaries use the selected time zone. Set `TZ` in the environment or use the `timezone` field of `/data/hub.json`, such as `{"timezone":"Asia/Shanghai"}`. The environment takes precedence. Tacit warns if both are unset and the process runs in UTC.
 
-### With Docker Compose
+### 4. Pair the first Admin device
 
-```yaml
-services:
-  tacit-hub:
-    image: tacit-hub:local
-    hostname: tacit-hub
-    build:
-      context: .
-      dockerfile: hub/Dockerfile
-    restart: unless-stopped
-    environment:
-      TZ: Asia/Shanghai
-      RA_LAN_PORT: "47824"
-    ports:
-      # Bind to a private network or Tailscale IP.
-      - "100.64.0.10:47824:47824"
-    volumes:
-      - /srv/tacit-data:/data
-    secrets:
-      - source: tacit_master_key
-        target: /run/secrets/tacit_master_key
-        uid: "1000"
-        gid: "1000"
-        mode: 0400
+Use a reachable origin including scheme and port for `--address`. Without it the invite may contain only internal container addresses. A new invite replaces the previous unused one. Paired devices keep their access.
 
-secrets:
-  tacit_master_key:
-    file: /etc/tacit/master.key
+```sh
+docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824
 ```
 
-## 3. Set the time zone
+For [self-hosted Tacit Sync](../relay/README.md), append `--relay https://sync.example.com` using your own HTTPS address. This configures sync for the whole device group. Viewer and collector invites use `--role view` and `--role collect` and expire in 10 minutes.
 
-Tacit uses local calendar days for the Timeline, daily model usage, and daily summaries. Set the time zone explicitly on the server. In order of precedence, use either of these settings.
+Run these maintenance commands on the server, replacing the placeholders in angle brackets.
 
-1. Set `TZ`, for example with `-e TZ=Asia/Shanghai`. This is the recommended option.
-2. Set `timezone` in `/data/hub.json` to a valid IANA time zone.
-
-   ```json
-   {
-     "timezone": "Asia/Shanghai"
-   }
-   ```
-
-If neither is set and the container's process time zone is UTC, Tacit writes a warning to stderr on startup and exposes it as `timezone.warning` in the status response.
-
-## 4. Pair the first Admin device
-
-In the running container, run `pair --role admin`. Use `--address` to supply an address and port the Mac can reach, such as a private IP, a Tailscale IP, or an HTTPS reverse proxy URL.
-
-```bash
-docker exec -it tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824
+```sh
+docker exec tacit-hub bun hub/src/cli.ts devices list
+docker exec tacit-hub bun hub/src/cli.ts devices set-role <device_id> <collect|view|admin> [--force]
+docker exec tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force]
 ```
 
-Without `--address`, the Invite link contains the address seen inside the container, such as `172.17.0.3`. Devices outside the container cannot reach that address.
+### 5. Network access
 
-The command prints a single-use Invite link that starts with `tacit://pair?d=...`. An `admin` invitation expires after 5 minutes. `collect` and `view` invitations expire after 10 minutes. On the Mac, open **Settings › Devices › Use invite link**, paste the link and follow the setup prompts. That Mac becomes an Admin device.
+Prefer LAN, Tailscale or WireGuard. Restrict the firewall to trusted devices. For an HTTPS reverse proxy on the same host, replace the port mapping in section 2 with `-p 127.0.0.1:47824:47824` before starting the container. Forward to `127.0.0.1:47824`, enable WebSockets and use the proxy’s HTTPS address in the invite. Keep the raw device port off the public internet.
 
-Official Tacit Sync starts after the first successful pairing. To use self-hosted Tacit Sync from the first invitation, pass the compatible server address with `--relay`.
-
-```bash
-docker exec -it tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824 --relay https://relay.example.com
-```
-
-These local maintenance commands operate directly on the server database.
-
-```bash
-docker exec -it tacit-hub bun hub/src/cli.ts devices list
-docker exec -it tacit-hub bun hub/src/cli.ts devices set-role <device_id> <collect|view|admin> [--force]
-docker exec -it tacit-hub bun hub/src/cli.ts devices remove <device_id> [--force]
-```
-
-For temporary troubleshooting over an SSH tunnel, append `--local-status-port <port>` to the startup command to open a local diagnostics endpoint at `127.0.0.1:<port>` inside the container.
-
-## 5. Network access
-
-Use a private network such as Tailscale or WireGuard, or sync through a [Relay mailbox](../relay/README.md). Keep port 47824 off the public internet when possible. The device protocol uses end-to-end HPKE encryption and mutual X25519 authentication. A proxy cannot read plaintext or forge requests, but a public connection still exposes the server's IP and request timing. If you need public access, put an HTTPS reverse proxy such as Caddy, Nginx, or Cloudflare Tunnel in front of the device port.
+In `RA_HUB_MODE=server`, only the encrypted device protocol is available at `/v1/device/hello`, `/v1/device` and `/v1/device/events`. Web and management endpoints are off by default. Reserve `--local-status-port` for temporary diagnostics on the container’s loopback interface. Never publish it.
 
 ## 6. Move an existing Mac database to the server
 
@@ -152,6 +144,8 @@ Use a private network such as Tailscale or WireGuard, or sync through a [Relay m
 For a shared Mac, Windows or server hub, use the same version of Tacit with `hub-move` on both computers. Stop both apps, background services, automatic restarts and summarization jobs. Finish or cancel any pending partial deletion. Keep the old installation and its keys. The receiving computer needs an **empty** data directory and its own working secret storage. A Mac keychain containing a different database key will block this move. Never clear it to make room.
 
 Run one command at a time from the repository root on the indicated computer. Replace `OLD` and `NEW` with the respective data directories. Use fresh paths for `BUNDLE` and `KEY` in separate private locations outside both data directories. The bundle contains the encrypted library **including private records**. Anyone with both files can access it. Transfer the key separately and restrict access to the current user. For a server, also provide its own permanent `RA_MASTER_KEY_FILE`.
+
+On a new Linux receiver, follow section 1 only. Keep the service stopped. Run `stage` and `activate` as the same user as the container (UID and GID 1000), with `RA_MASTER_KEY_FILE=/etc/tacit/master.key` and `NEW` set to `/srv/tacit-data`. Verify this user can read the key and bundle and write to the destination before releasing the original hub.
 
 ```sh
 bun hub/src/cli.ts hub-move prepare  --data-dir OLD --bundle BUNDLE --key-file KEY
@@ -169,7 +163,7 @@ Use `bun hub/src/cli.ts hub-move status --data-dir OLD` or substitute `NEW`. Whi
 
 ### Restore a database separately
 
-Use this older procedure only to restore a standalone database without transferring the shared hub identity.
+Use this procedure only for the **current standalone database** on the old Mac. It transfers neither the shared hub identity nor the keys used to verify deleted conversation segments. If you ever deleted a segment or are unsure, [hand off the hub](#move-the-shared-hub-between-computers) from the original computer. [Keep older backups offline](#back-up-restart-and-update). Stop if any command fails.
 
 To keep all existing records and summaries, perform these steps in order.
 
@@ -182,32 +176,36 @@ To keep all existing records and summaries, perform these steps in order.
 2. Quit Tacit on the old Mac or stop the Background service. Check that no `hub` or `distill` process is using `history.db` before copying it.
 3. Copy `~/Library/Application Support/tacit/history.db` from the old Mac to `/srv/tacit-data/history.db` on the server. Set permissions to `0600` and ownership to `1000:1000`. If you use API models on the Mac, you can also copy `models.json` as long as all providers are `anthropic` or `openai-compatible`.
 
-   To use a full backup bundle for this step, create it in **Settings › Data & Maintenance › Database backup and verification › Database backup** on the old Mac and copy it to the server. Give the container user (UID 1000) read access to the bundle and write access to the empty data directory. At the Bash prompt below, enter the database key exported in step 1.
+   Alternatively, create a fresh bundle in **Settings › Data & Maintenance › Database backup and verification › Database backup** just before stopping the old Mac service. Use it only if nothing changed afterward. Copy the bundle and the latest `tacit-cut-ledger.json`, if present beside it, into a dedicated directory on the server. Mount this **parent directory** read-only. Replace both the directory and bundle names below. UID 1000 needs read access to the backup and write access to the empty destination. At the prompt, enter the key from step 1.
 
    ```bash
-   read -rs -p 'Old Mac database key: ' tacit_db_key
-   printf '\n'
-   printf '%s' "$tacit_db_key" | docker run --rm -i \
-     -v /absolute/path/to/backup-bundle:/backup:ro -v /srv/tacit-data:/data \
-     tacit-hub:local bun hub/src/cli.ts backup restore \
-     --bundle /backup --data-dir /data --format database --key-stdin
-   unset tacit_db_key
+   (
+     set -eo pipefail
+     read -rs -p 'Old Mac database key: ' tacit_db_key
+     printf '\n'
+     printf '%s' "$tacit_db_key" | docker run --rm -i \
+       -v "/absolute/path/to/backup-parent:/backups:ro" -v /srv/tacit-data:/data \
+       tacit-hub:local bun hub/src/cli.ts backup restore \
+       --bundle "/backups/tacit-backup-example" --data-dir /data --format database --key-stdin
+   )
    ```
 
-   Restore verifies the encrypted history before writing. Continue with step 4 to import the same database key into the server. A bundle that already contains `secrets.enc` can also be restored with `--format sealed` and its original master key. Keep that key outside the bundle and the data directory. Original audio stays with the recording device.
+   Restore checks the encrypted database before writing. If you see a warning about unverified deletions, keep the copy offline and use the original hub for handoff. Otherwise continue with step 4. Original audio stays on the recording device.
 
 4. Import the original database key into the server's `secrets.enc`. In Bash, paste the exported key at the hidden prompt. The import reads it from stdin.
 
    ```bash
-   read -rs -p 'Database key: ' tacit_db_key
-   printf '\n'
-   printf '%s' "$tacit_db_key" | \
-     docker run --rm -i \
-       -v /srv/tacit-data:/data \
-       -v /etc/tacit/master.key:/run/secrets/tacit_master_key:ro \
-       tacit-hub:local \
-       bun hub/src/cli.ts keys import-db-key
-   unset tacit_db_key
+   (
+     set -eo pipefail
+     read -rs -p 'Database key: ' tacit_db_key
+     printf '\n'
+     printf '%s' "$tacit_db_key" | \
+       docker run --rm -i \
+         -v /srv/tacit-data:/data \
+         -v /etc/tacit/master.key:/run/secrets/tacit_master_key:ro \
+         tacit-hub:local \
+         bun hub/src/cli.ts keys import-db-key
+   )
    ```
 
    The command opens `/data/history.db` read-only to verify the key before writing `/data/secrets.enc`.
@@ -217,38 +215,12 @@ To keep all existing records and summaries, perform these steps in order.
 
 ## 7. Windows with Docker Desktop
 
-Windows 10 and 11 can run the same Linux image in Docker Desktop with the WSL 2 backend. Run the commands below in PowerShell.
+On Windows 10 or 11 use Linux containers with Docker Desktop’s WSL 2 backend. Select **PowerShell** in Quick setup and run the command. Alternatively, open PowerShell in the download folder. Substitute the actual name of the most recent download, including any number added by the browser. After startup, [generate an invite](#4-pair-the-first-admin-device).
 
-- **Use Docker volumes for the key and data.** Windows directory mounts can appear as root-owned with mode `0777` inside the container. Tacit rejects a broadly readable master key, and Windows directory mounts are slow and unreliable for SQLite.
-- **Keep a user signed in.** Docker Desktop runs after sign-in. In Docker Desktop, enable startup at Windows sign-in. The container starts with it when you use `--restart unless-stopped`. Starting Docker Desktop over SSH can stop the service when SSH disconnects and prevent image pulls because Windows credentials are unavailable.
-- **Check the firewall.** If devices on the local network cannot connect, check that Windows Firewall allows port 47824.
+```powershell
+docker compose -p tacit-server -f '.\tacit-server.yaml' up -d --force-recreate --wait --wait-timeout 120
+```
 
-1. Install Docker Desktop, confirm that `docker info` returns version information, and pull or build `tacit-hub:local` as in [section 2](#2-get-the-image-and-start-the-container).
-2. Generate the master key in a Docker volume and start the container.
-
-   ```powershell
-   docker volume create tacit-key
-   docker volume create tacit-data
-   docker run --rm -u 0 -v tacit-key:/key --entrypoint sh tacit-hub:local -c 'umask 077; head -c 32 /dev/urandom | od -An -tx1 -v | tr -d " \n" > /key/master.key; chown bun:bun /key/master.key; chmod 400 /key/master.key'
-   docker run -d --name tacit-hub --hostname tacit-hub --restart unless-stopped `
-     -e TZ=Asia/Shanghai `
-     -e RA_MASTER_KEY_FILE=/run/secrets/tacit/master.key `
-     -p 47824:47824 `
-     -v tacit-data:/data `
-     -v tacit-key:/run/secrets/tacit:ro `
-     tacit-hub:local
-   ```
-
-3. Back up the master key in a password manager. The key lives in the `tacit-key` volume and can be lost if you delete the volume or reinstall Docker.
-
-   ```powershell
-   docker run --rm -v tacit-key:/key:ro --entrypoint cat tacit-hub:local /key/master.key
-   ```
-
-4. Use the Windows PC's local network or Tailscale IP to generate an Admin Invite link. Paste it in Tacit on your Mac or Windows computer as in [section 4](#4-pair-the-first-admin-device).
-
-   ```powershell
-   docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address http://192.168.1.20:47824
-   ```
-
-5. Once connected, configure your API model and key in **Settings › AI › AI processing** on the Mac. Tacit saves the settings to the server.
+- Keep both Docker volumes. Windows directory mounts can expose overly broad key permissions and cause problems with SQLite. Older manual installs use `tacit-key` and `tacit-data`, which are separate from the new project. Keep the original container and volumes. Never regenerate that key.
+- Start Docker Desktop after Windows sign-in and enable startup at sign-in. Signing out or relying on an SSH session alone can interrupt the service.
+- Restrict Windows Firewall access to trusted networks. If Tacit desktop runs on the same computer, choose another host port for the container. To connect a Windows desktop app, see the [Windows pairing guide](windows.md).

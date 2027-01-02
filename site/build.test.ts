@@ -710,6 +710,103 @@ describe("发布页与文档的用户路径", () => {
   for (const lang of ["zh", "en"] as const) {
     const page = (path: string) => readFileSync(join(distDir, lang, path, "index.html"), "utf8");
 
+    test(`${lang} — 部署命令与面板文件使用同一套地址和版本，未通过校验时不复制旧命令`, async () => {
+      const window = new Window({
+        url: `https://example.test/${lang}/docs/server-deployment/`,
+        settings: { disableCSSFileLoading: true, disableJavaScriptFileLoading: true, enableImageFileLoading: false },
+      });
+      try {
+        const { document } = window;
+        document.write(page("docs/server-deployment").replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ""));
+        document.close();
+        const copies: string[] = [], downloads: string[] = [];
+        let blob: Blob | undefined, denied = false;
+        const clipboard = { async writeText(value: string) {
+          if (denied) throw new Error("denied");
+          copies.push(value);
+        } };
+        window.HTMLAnchorElement.prototype.click = function () { downloads.push(this.download); };
+        const url = { createObjectURL(value: Blob) { blob = value; return "blob:test"; }, revokeObjectURL() {} };
+        const code = readFileSync(join(siteDir, "src/scripts/server-setup.js"), "utf8");
+        new Function("document", "navigator", "URL", "setTimeout", "clearTimeout", code)(
+          document, { clipboard }, url, window.setTimeout.bind(window), window.clearTimeout.bind(window),
+        );
+        const setup = document.getElementById("deploy")!;
+        expect(setup.querySelector("[data-controls]")!.hasAttribute("hidden")).toBe(false);
+        expect(document.querySelector('.doc-toc a[href="#deploy"]')?.textContent).toBe(setup.querySelector("h2")!.textContent);
+        const [address, zone] = setup.querySelectorAll("input");
+        const submit = () => setup.querySelector("form")!.dispatchEvent(new window.Event("submit", { cancelable: true }));
+        const download = () => setup.querySelector("[data-compose-download]")!.dispatchEvent(new window.Event("click"));
+        const preview = setup.querySelector("[data-command]")!;
+        const invite = setup.querySelector("[data-invite]")!;
+        address!.value = "http://100.64.1.9:51230/";
+        zone!.value = "Europe/Paris";
+        submit();
+        download();
+        expect(downloads).toEqual(["tacit-server.yaml"]);
+        const yaml = await blob!.text();
+        expect(copies[0]).not.toContain("\n");
+        expect(Buffer.byteLength(copies[0]!)).toBeLessThan(4000);
+        expect(copies[0]).toContain("--force-recreate --wait");
+        if (process.platform !== "win32") {
+          // The shell must feed Compose the exact downloaded bytes, even with
+          // nested quotes. Keep Docker and all other executables out of PATH.
+          const script = 'docker() { if [ "$1" = compose ]; then /bin/cat; fi; }\n' + copies[0];
+          const result = Bun.spawnSync(["/bin/sh", "-c", script], { env: { PATH: "/nonexistent" } });
+          expect(result.exitCode).toBe(0);
+          expect(result.stdout.toString()).toBe(yaml);
+        }
+        expect(yaml).not.toContain("${");
+        const { hub, prepare } = (Bun.YAML.parse(yaml) as { services: Record<string, {
+          ports: string[]; image: string; environment: Record<string, string>;
+        }> }).services;
+        expect(hub!.image).toBe("ghcr.io/jinsooo/tacit-hub:" + readReleaseVersions(repoRoot).hub.version);
+        expect(prepare!.image).toBe(hub!.image);
+        expect(hub!.ports).toEqual(["100.64.1.9:51230:47824"]);
+        expect(hub!.environment.TACIT_LANGUAGE).toBe(lang);
+        expect(hub!.environment.TZ).toBe("Europe/Paris");
+        expect(prepare!.environment.TZ).toBe(hub!.environment.TZ);
+        expect(copies[0]).toContain("&& docker exec tacit-hub bun hub/src/cli.ts pair --role admin --address http://100.64.1.9:51230");
+        setup.querySelector("select")!.value = "ps";
+        submit();
+        expect(copies[1]).toContain("@'\n" + yaml + "'@ | docker compose");
+        expect(copies[1]).toContain("if (-not $?) { throw 'docker compose up failed' }\n" + invite.querySelector("pre code")!.textContent);
+        for (const invalid of ["", "0.0.0.0", "8.8.8.8", "172.32.0.1", "10.00.0.1", "10.1.1.1:22", "10.0.0.1:65536", "10.0.0.1; echo bad"]) {
+          address!.value = invalid;
+          submit();
+          download();
+          expect(setup.querySelector('[aria-invalid="true"]')?.id).toBe("deploy-address");
+          expect(preview.textContent).not.toContain("docker compose");
+          expect(invite.textContent).not.toContain("docker exec");
+        }
+        address!.value = "192.168.2.4";
+        zone!.value = "UTC\u0024(bad)";
+        submit();
+        expect(document.activeElement?.id).toBe("deploy-zone");
+        expect(copies).toHaveLength(2);
+        expect(downloads).toHaveLength(1);
+        zone!.value = "Asia/Shanghai";
+        download();
+        expect(await blob!.text()).toContain("192.168.2.4:47824:47824");
+        expect(setup.querySelector('[role="status"]')!.textContent).toContain("192.168.2.4:47824");
+        expect(invite.querySelector("pre code")!.textContent).toEndWith("--address http://192.168.2.4:47824");
+        invite.querySelector("button")!.click();
+        expect(copies[2]).toEndWith("--address http://192.168.2.4:47824");
+        denied = true;
+        submit();
+        await Promise.resolve();
+        expect(preview.hasAttribute("open")).toBe(true);
+        expect(document.activeElement?.tagName).toBe("PRE");
+        expect(document.getSelection()?.toString()).toBe(preview.querySelector("code")!.textContent);
+        expect(document.getSelection()?.toString()).toContain("--address http://192.168.2.4:47824");
+        invite.querySelector("button")!.click();
+        await Promise.resolve();
+        expect(document.getSelection()?.toString()).toBe(copies[2]!);
+      } finally {
+        await window.happyDOM.close();
+      }
+    });
+
     test(`${lang} — 浏览器后退回到打开原话或补写的那条结果，保留搜索词`, async () => {
       const url = `https://example.test/${lang}/`;
       const window = new Window({

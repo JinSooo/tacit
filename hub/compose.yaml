@@ -1,0 +1,97 @@
+# For a new installation. Keep the key and history volumes and back them up separately.
+name: tacit-server
+x-tacit: &tacit
+  image: ghcr.io/jinsooo/tacit-hub:${TACIT_VERSION:-1.2.0}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  prepare:
+    <<: *tacit
+    network_mode: none
+    # Both volumes inherit the image's /data permissions (bun, 0700).
+    # Only this short-lived container can write to the key volume.
+    volumes:
+      - key:/data
+      - history:/history
+    environment:
+      RA_DATA_DIR: /history
+      RA_MASTER_KEY_FILE: /data/master.key
+      TZ: ${TACIT_TZ:-Asia/Shanghai}
+    command:
+      - bun
+      - -e
+      - |
+        import { randomBytes, randomUUID } from "node:crypto";
+        import { linkSync, lstatSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+        import { basename, dirname } from "node:path";
+        import { loadConfig } from "./hub/src/config.ts";
+        import { isValidTimeZone } from "./hub/src/hub-json.ts";
+        import { openSecretStore } from "./hub/src/secrets/index.ts";
+        const stop = message => { console.error(message); process.exit(1) };
+        if (!isValidTimeZone(process.env.TZ)) stop("Check the time zone (TZ).");
+        const key = process.env.RA_MASTER_KEY_FILE;
+        const keys = readdirSync(dirname(key));
+        const history = readdirSync(process.env.RA_DATA_DIR);
+        if (!keys.includes(basename(key))) {
+          if (history.length || keys.length)
+            stop("Missing master.key. Restore the original key volume before starting.");
+          // Publish only the complete file. A concurrent install cannot replace it.
+          const tmp = key + "." + randomUUID();
+          writeFileSync(tmp, randomBytes(32).toString("hex"), { flag: "wx", mode: 0o400, flush: true });
+          try { linkSync(tmp, key); } finally { unlinkSync(tmp); }
+          // Initialize both volumes before the first port bind. On a retry an
+          // empty history volume must never silently replace a missing library.
+          loadConfig();
+        }
+        if (!lstatSync(key).isFile()) stop("Expected a regular master.key file.");
+        try {
+          if (!openSecretStore().has("db-key"))
+            stop("Missing database key. Restore secrets.enc with its matching history.");
+        } catch {
+          stop("Check master.key permissions and restore the matching key and history volumes.");
+        }
+
+  hub:
+    <<: *tacit
+    container_name: tacit-hub
+    hostname: tacit-hub
+    restart: unless-stopped
+    # SQLite needs temporary files while building search indexes.
+    tmpfs:
+      - /tmp:noexec,nosuid,nodev
+    depends_on:
+      prepare:
+        condition: service_completed_successfully
+    environment:
+      RA_MASTER_KEY_FILE: /run/secrets/tacit/master.key
+      TZ: ${TACIT_TZ:-Asia/Shanghai}
+      LANG: ${TACIT_LANGUAGE:-en}
+      TACIT_LANGUAGE: ${TACIT_LANGUAGE:-en}
+    ports:
+      - "${TACIT_BIND:-127.0.0.1}:${TACIT_PORT:-47824}:47824"
+    volumes:
+      - history:/data
+      - key:/run/secrets/tacit:ro
+    healthcheck:
+      # Check the container interface. A port conflict can leave only loopback.
+      # The endpoint returns 401 until the first invitation.
+      test:
+        - CMD
+        - bun
+        - -e
+        - |
+          import { networkInterfaces } from "node:os";
+          const ip = Object.values(networkInterfaces()).flat().find(i => !i.internal && i.family === "IPv4")?.address;
+          if (!ip) process.exit(1);
+          const r = await fetch("http://" + ip + ":47824/v1/device/hello", { proxy: false });
+          if (r.status !== 401 && !(r.ok && (await r.json()).v === 1)) process.exit(1);
+      start_period: 30s
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  key:
+  history:

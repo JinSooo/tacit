@@ -102,8 +102,15 @@
         <article class="download-card" id="download-server">
           <h3 class="title"><svg aria-hidden="true"><use href="assets/sources.svg#server"/></svg>Self-hosted server</h3>
           <p class="caption num">Docker · linux/amd64 or linux/arm64 · v{{HUB_VERSION}}</p>
-          <p class="prose">Run the background service on your own server to keep it available when your computer is off.</p>
-          <a class="link" href="../docs/server-deployment/">Server deployment guide</a>
+          <div class="download-actions">
+            <a class="btn btn-quiet" href="../docs/server-deployment/"><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg>Set up a server</a>
+          </div>
+          <p class="prose">Keep shared records on your server so other devices can upload, search and read them while your main computer is off.</p>
+          <p class="prose">Enter a private IP address to copy a deployment command or download a Docker Compose file.</p>
+          <ul class="download-links" role="list">
+            <li><a class="link" href="../docs/server-deployment/#move-the-shared-hub-between-computers">Move an existing library</a></li>
+            <li><a class="link" href="https://github.com/JinSooo/tacit/blob/main/relay/README.md">Self-host Tacit Sync only</a></li>
+          </ul>
         </article>
       </div>
 

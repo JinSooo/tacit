@@ -1,0 +1,46 @@
+.server-setup {
+  margin-block: 32px; padding-block: 24px;
+  border-block: 1px solid var(--line); color: var(--reading);
+  scroll-margin-top: 20px;
+}
+.deploy-heading, .deploy-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px;
+}
+.deploy-heading { justify-content: space-between; margin-bottom: 12px; }
+.server-setup p { text-wrap: pretty; }
+.server-setup .caption { font-size: 14px; }
+.deploy-fields {
+  display: grid; grid-template-columns: 1.15fr 1fr auto; gap: 12px; margin-block: 20px 8px;
+}
+.deploy-fields label {
+  display: grid; align-content: space-between; min-width: 0; gap: 4px;
+  font-weight: 570; font-size: 14px; color: var(--ink);
+}
+.deploy-fields :is(input, select) {
+  font: 400 16px/1.5 var(--sans); border-radius: var(--r-control);
+  color: var(--ink); background: var(--raised); height: 44px; min-width: 0;
+  border: 1px solid var(--faint); padding: 8px 12px;
+}
+.deploy-fields input { width: 100%; }
+.deploy-fields input::placeholder { color: var(--muted); }
+.deploy-fields input[aria-invalid] { border-color: var(--accent); }
+#deploy-error:not(:empty) { color: var(--accent); margin-top: 8px; }
+.deploy-actions { margin-block: 20px 12px; }
+.server-setup .link {
+  color: var(--accent); min-height: 44px; font-size: 15px;
+  font-weight: 530; text-align: left; text-decoration: none;
+}
+.server-setup .link:hover, .server-setup summary:hover { color: var(--accent); text-decoration: underline; }
+.server-setup summary { cursor: pointer; padding-block: 8px; min-height: 40px; font-size: 15px; }
+.server-setup details p { font-size: 14px; margin-block: 4px 8px; }
+.server-setup pre {
+  margin: 4px 0 8px; max-height: 320px; overflow: auto;
+  font-size: 14px; line-height: 1.6; background: var(--band); border-radius: var(--r-control);
+  padding: 16px; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.server-setup pre code { font-size: inherit; }
+.server-setup [data-command] code span + span::before { content: "\a"; }
+@media (max-width: 640px) {
+  .deploy-fields { grid-template-columns: minmax(0, 1fr); }
+  .deploy-actions { gap: 4px 16px; }
+}

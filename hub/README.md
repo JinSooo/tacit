@@ -4,7 +4,9 @@ English | [简体中文](README.zh-CN.md)
 
 The Bun service stores text records in an encrypted database, indexes them for full-text search, and schedules summary jobs. It also accepts [local media imports](../docs/importing-media.md) and encrypts originals separately. It also serves the web status page and MCP for AI tools. The Mac app handles capture and system permissions. See the [API contracts](../docs/contracts.md) (Chinese) for request formats and boundaries.
 
-Run these commands from the repository root.
+For an always-on server, use [Quick setup](../docs/server-deployment.md) or the [Docker Compose file](compose.yaml). It starts the encrypted device service. Pair an admin computer to manage it.
+
+For local development, run these commands from the repository root.
 
 ```sh
 bun hub/src/cli.ts serve

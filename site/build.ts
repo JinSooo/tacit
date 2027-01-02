@@ -364,8 +364,8 @@ export const DOCS: readonly DocMeta[] = [
     group: "advanced",
     navTitle: { en: "Server deployment", zh: "服务端部署" },
     summary: {
-      en: "Run the encrypted background service on an always-on Linux server or Windows PC with Docker.",
-      zh: "用 Docker 在 Linux 服务器或 Windows 电脑上单独部署 24 小时在线的后台服务。",
+      en: "Generate a Docker Compose file or a command to start Tacit, pair a computer and back up your server.",
+      zh: "生成部署命令或 Docker Compose 文件，连接第一台电脑，备份密钥和记录。",
     },
   },
   {
@@ -1594,6 +1594,7 @@ function renderDocsShell(options: {
   <script type="module" src="scripts/platform.js"></script>
   <link rel="stylesheet" href="styles/base.css">
   <link rel="stylesheet" href="styles/docs.css">
+  ${activeSlug === "server-deployment" ? '<link rel="stylesheet" href="styles/server-setup.css">' : ""}
 </head>
 <body class="guides">
   <!-- site-header -->
@@ -1626,6 +1627,7 @@ function renderDocsShell(options: {
   <!-- site-footer -->
 
   <script type="module" src="scripts/main.js"></script>
+  ${activeSlug === "server-deployment" ? '<script type="module" src="scripts/server-setup.js"></script>' : ""}
 </body>
 </html>
 `;
@@ -1685,9 +1687,30 @@ function renderDocsIndexPage(locale: Locale): string {
   });
 }
 
+function renderArticleBody(rendered: RenderedDoc, locale: Locale, serverVersion?: string): string {
+  const prose = (html: string) => `<div class="doc-prose">${html}</div>`;
+  if (!serverVersion) return prose(rendered.html);
+
+  // Keep the interactive controls outside the sanitized Markdown. The guide and
+  // its command-line instructions also work without JavaScript and on GitHub.
+  const firstSection = rendered.html.indexOf("<h2 ");
+  if (firstSection < 0) throw new Error("Missing server guide introduction");
+  // Keep the shell command below the Linux terminal's 4096-byte line limit.
+  // Retain the backup reminder at the top, omit internal template comments.
+  const template = readFileSync(join(repoRoot, "hub/compose.yaml"), "utf8")
+    .replace(/^[ \t]+(?:#|\/\/).*\n/gm, "");
+  const form = readFileSync(join(src, locale, "server-setup.html"), "utf8")
+    .replaceAll("{{HUB_VERSION}}", serverVersion)
+    .replace("{{COMPOSE}}", () => escapeHtml(template));
+  const instructions = rendered.html.slice(firstSection)
+    .replaceAll(`href="${SITE_ORIGIN}/${locale}/docs/server-deployment/#deploy"`, 'href="#deploy"');
+  return prose(rendered.html.slice(0, firstSection)) + form + prose(instructions);
+}
+
 function renderDocArticlePage(
   locale: Locale,
   docIndex: number,
+  versions: ReleaseVersions,
 ): { html: string; searchEntries: SearchIndexEntry[]; llmMarkdown: string } {
   const meta = DOCS[docIndex]!;
   const isZh = locale === "zh";
@@ -1695,6 +1718,11 @@ function renderDocArticlePage(
   const rawMarkdown = readFileSync(join(repoRoot, sourceRel), "utf8");
   const rendered = renderDocMarkdown(rawMarkdown, sourceRel, locale);
   const searchEntries = extractSearchEntries(rendered, meta, locale);
+  if (meta.slug === "server-deployment") {
+    const heading = isZh ? "快速部署" : "Quick setup";
+    rendered.toc.unshift({ level: 2, id: "deploy", text: heading });
+    searchEntries.splice(1, 0, { ...searchEntries[0]!, heading, anchor: "deploy", text: meta.summary[locale] });
+  }
   const llmMarkdown = prepareDocMarkdownForLlm(rawMarkdown, sourceRel, locale);
 
   const prev = docIndex > 0 ? DOCS[docIndex - 1]! : null;
@@ -1720,9 +1748,7 @@ function renderDocArticlePage(
           <header class="doc-article-header">
             <h1 id="doc-page-title">${escapeHtml(rendered.title)}</h1>
           </header>
-          <div class="doc-prose">
-            ${rendered.html}
-          </div>
+          ${renderArticleBody(rendered, locale, meta.slug === "server-deployment" ? versions.hub.version : undefined)}
           <p class="doc-article-meta">
             <a class="doc-meta-link" href="../${meta.slug}.md">${isZh ? "这一页的 Markdown 版" : "This page as Markdown"}</a>
             <a class="doc-meta-link" href="../../llms.txt">llms.txt</a>
@@ -1901,7 +1927,7 @@ export function build(): BuildResult {
     // 4. Docs article pages: /en/docs/<slug>/ & /zh/docs/<slug>/ + clean .md endpoints
     for (let i = 0; i < DOCS.length; i += 1) {
       const meta = DOCS[i]!;
-      const article = renderDocArticlePage(locale, i);
+      const article = renderDocArticlePage(locale, i, versions);
       const articleHtml = inline(siteFrame(article.html, locale, `docs/${meta.slug}/`), "../../../");
       builtPages.set(`${locale}/docs/${meta.slug}/index.html`, articleHtml);
       generatedFiles.set(`${locale}/docs/${meta.slug}.md`, article.llmMarkdown);

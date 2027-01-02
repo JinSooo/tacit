@@ -1,0 +1,44 @@
+<section class="server-setup" id="deploy" aria-labelledby="deploy-title" data-version="{{HUB_VERSION}}">
+  <div class="deploy-heading">
+    <h2 class="title" id="deploy-title">Quick setup</h2>
+    <span class="caption">Docker Compose · Tacit {{HUB_VERSION}}</span>
+  </div>
+  <noscript><p>Without JavaScript, use the <a class="link" href="#start-from-the-repository">repository instructions</a> below.</p></noscript>
+  <div data-controls hidden>
+    <p>Start a new library on a server with Docker Compose. Deploying again briefly restarts the service and keeps your records and key.</p>
+    <form autocomplete="off" novalidate>
+      <div class="deploy-fields">
+        <label>Private server IP
+          <input id="deploy-address" placeholder="192.168.1.20" required spellcheck="false" autocapitalize="none" aria-describedby="deploy-hint deploy-error">
+        </label>
+        <label>Timeline time zone
+          <input id="deploy-zone" placeholder="Asia/Shanghai" required spellcheck="false" autocapitalize="none" aria-describedby="deploy-error">
+        </label>
+        <label>Server shell
+          <select id="deploy-shell">
+            <option value="sh">Linux / macOS</option>
+            <option value="ps">PowerShell</option>
+          </select>
+        </label>
+      </div>
+      <p id="deploy-hint" class="caption">Your LAN or Tailscale IP stays in this browser. The default port is 47824. To change it, enter e.g. 192.168.1.20:47825.</p>
+      <p id="deploy-error" role="alert"></p>
+      <div class="deploy-actions">
+        <button class="btn btn-primary" type="submit"><svg aria-hidden="true"><use href="assets/sources.svg#copy"/></svg><span>Copy setup command</span></button>
+        <button class="link" type="button" data-compose-download>Download Compose file</button>
+      </div>
+    </form>
+    <p class="caption" role="status"></p>
+    <details data-command>
+      <summary>Review setup command</summary>
+      <pre role="group" tabindex="0" aria-label="Setup command"><code></code></pre>
+    </details>
+    <details data-invite>
+      <summary>Using a control panel or need a fresh invite?</summary>
+      <p>Run the full command on the server after startup. In a <code>tacit-hub</code> container console, go to <code>/app</code> and run the part starting with <code>bun</code>. This replaces any unused invite.</p>
+      <pre role="group" tabindex="0" aria-label="Create an admin invite"><code></code></pre>
+      <button type="button" class="link">Copy invite command</button>
+    </details>
+  </div>
+  <template>{{COMPOSE}}</template>
+</section>

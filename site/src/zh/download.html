@@ -102,8 +102,15 @@
         <article class="download-card" id="download-server">
           <h3 class="title"><svg aria-hidden="true"><use href="assets/sources.svg#server"/></svg>自建服务端</h3>
           <p class="caption num">Docker · linux/amd64 或 linux/arm64 · v{{HUB_VERSION}}</p>
-          <p class="prose">想在电脑关机时继续使用后台，可以把它部署到自己的服务器上。</p>
-          <a class="link" href="../docs/server-deployment/">服务端部署指南</a>
+          <div class="download-actions">
+            <a class="btn btn-quiet" href="../docs/server-deployment/"><svg aria-hidden="true"><use href="assets/sources.svg#terminal"/></svg>快速部署</a>
+          </div>
+          <p class="prose">让服务器保存共享记录。日常电脑关机后，其他设备仍能上传记录、搜索和回看。</p>
+          <p class="prose">填入服务器的内网地址，复制部署命令或下载 Docker Compose 文件。</p>
+          <ul class="download-links" role="list">
+            <li><a class="link" href="../docs/server-deployment/#在两台电脑之间交接共享中枢">迁移已有记录库</a></li>
+            <li><a class="link" href="https://github.com/JinSooo/tacit/blob/main/relay/README.zh-CN.md">只自建 Tacit Sync</a></li>
+          </ul>
         </article>
       </div>
 

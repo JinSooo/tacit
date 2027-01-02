@@ -1,0 +1,44 @@
+<section class="server-setup" id="deploy" aria-labelledby="deploy-title" data-version="{{HUB_VERSION}}">
+  <div class="deploy-heading">
+    <h2 class="title" id="deploy-title">快速部署</h2>
+    <span class="caption">Docker Compose · Tacit {{HUB_VERSION}}</span>
+  </div>
+  <noscript><p>未启用 JavaScript，可直接使用下方的<a class="link" href="#从仓库启动">仓库部署命令</a>。</p></noscript>
+  <div data-controls hidden>
+    <p>在装有 Docker Compose 的服务器上新建记录库。再次部署会短暂重启后台，保留原记录和密钥。</p>
+    <form autocomplete="off" novalidate>
+      <div class="deploy-fields">
+        <label>服务器内网 IP
+          <input id="deploy-address" placeholder="192.168.1.20" required spellcheck="false" autocapitalize="none" aria-describedby="deploy-hint deploy-error">
+        </label>
+        <label>时间线时区
+          <input id="deploy-zone" placeholder="Asia/Shanghai" required spellcheck="false" autocapitalize="none" aria-describedby="deploy-error">
+        </label>
+        <label>服务器终端
+          <select id="deploy-shell">
+            <option value="sh">Linux / macOS</option>
+            <option value="ps">PowerShell</option>
+          </select>
+        </label>
+      </div>
+      <p id="deploy-hint" class="caption">局域网或 Tailscale 地址只在本页处理。默认端口 47824，也可填 192.168.1.20:47825。</p>
+      <p id="deploy-error" role="alert"></p>
+      <div class="deploy-actions">
+        <button class="btn btn-primary" type="submit"><svg aria-hidden="true"><use href="assets/sources.svg#copy"/></svg><span>复制部署命令</span></button>
+        <button class="link" type="button" data-compose-download>下载 Compose 文件</button>
+      </div>
+    </form>
+    <p class="caption" role="status"></p>
+    <details data-command>
+      <summary>查看部署命令</summary>
+      <pre role="group" tabindex="0" aria-label="部署命令"><code></code></pre>
+    </details>
+    <details data-invite>
+      <summary>从面板部署或邀请过期，如何获取新邀请？</summary>
+      <p>启动后在服务器终端运行完整命令。如果面板打开的是 <code>tacit-hub</code> 容器终端，在 <code>/app</code> 目录从 <code>bun</code> 开始执行。新邀请会替换上一条未用的邀请。</p>
+      <pre role="group" tabindex="0" aria-label="生成管理邀请"><code></code></pre>
+      <button type="button" class="link">复制邀请命令</button>
+    </details>
+  </div>
+  <template>{{COMPOSE}}</template>
+</section>

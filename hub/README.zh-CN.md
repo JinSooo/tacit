@@ -1,4 +1,4 @@
-<!-- source: hub/README.md @ c5e25ca7a34744a44e61e23741de9bd894be3b02 -->
+<!-- source: hub/README.md @ 7a1b49a8efac01e1ecb1e332cac7030dcd50cb7b -->
 
 [English](README.md) | 简体中文
 
@@ -6,7 +6,9 @@
 
 Bun 后台负责接收文字记录、加密存储、全文搜索、整理调度，以及网页状态页与 AI 工具的 MCP 接口。它也接收[本机导入的图片、音频和视频](../docs/zh/importing-media.md)，原件单独加密。采集和系统权限由 Mac 端持有。完整请求格式与边界以 [接口契约](../docs/contracts.md) 为准。
 
-在仓库根目录运行：
+需要常开服务器时，使用[快速部署](../docs/zh/server-deployment.md)或 [Docker Compose 文件](compose.yaml)。服务端只开放加密设备接口，配对一台管理电脑后就能在电脑上管理。
+
+本机开发时，在仓库根目录运行以下命令。
 
 ```sh
 bun hub/src/cli.ts serve
