@@ -3,6 +3,7 @@ import { agentImport, startMedia, stopMedia } from "./media/service.ts";
 import type { MediaWorker } from "./media/worker.ts";
 import { localTranscriptionTerms } from "./distill/known-terms.ts";
 import { QuoteMarks, quoteMarkQuery } from "./quote-marks.ts";
+import { SavedPassages } from "./saved-passages.ts";
 import { object, WireError } from "./devices/envelope.ts";
 import { currentNow } from "./now-status.ts";
 import { logFailure } from "./diagnostics.ts";
@@ -20,7 +21,7 @@ import { ulid } from "../../packages/record/index.ts";
 import { timingSafeEqual } from "node:crypto";
 import { segmentCutKeys } from "./segment-cut-keys.ts";
 import { mirrorCutLedger } from "./segment-cut-ledger-mirror.ts";
-import { cutLedgerDirectory } from "./incremental-backup.ts";
+import { cutLedgerTarget } from "./incremental-backup.ts";
 import { readSecretFile } from "./backup.ts";
 import { realpath, stat } from "node:fs/promises";
 import { resolve, extname, sep, dirname } from "node:path";
@@ -438,6 +439,25 @@ export function createHandler(options: { db: HubDB; token: string; agentToken?: 
         currentOperation(db.db)?.finishResponse(200,result);
         return Response.json(result);
       }
+      if (url.pathname === "/v1/saved-passages" || url.pathname.startsWith("/v1/saved-passages/")) {
+        // Local owner only. Pairing and permission to read ordinary records
+        // do not grant a device access to explicitly retained screen text.
+        if (actor || !recorder || options.deviceOnly || db.frozen) throw new WireError(403, devicePermissionDenied);
+        const saved = new SavedPassages(db);
+        const reply = (value: unknown) => Response.json(value, { headers: { "Cache-Control": "no-store" } });
+        const id = /^\/v1\/saved-passages\/([0-9A-HJKMNP-TV-Z]{26})$/.exec(url.pathname)?.[1];
+        if (id && method === "GET") return reply(saved.get(id));
+        if (id && method === "DELETE") return reply(saved.remove(id));
+        if (url.pathname === "/v1/saved-passages/status" && method === "GET") return reply(saved.status());
+        if (url.pathname === "/v1/saved-passages" && method === "GET")
+          return reply(saved.list(Object.fromEntries(url.searchParams)));
+        if (method === "POST") {
+          const body = object(await readJSON());
+          if (!body) throw new InputError("摘录或引用参数无效");
+          if (url.pathname === "/v1/saved-passages") return reply(saved.save(body));
+          if (url.pathname === "/v1/saved-passages/note") return reply(saved.writeNote(body, recorder.device));
+        }
+      }
       if (url.pathname === "/v1/quote-marks" && method === "GET") {
         return Response.json(new QuoteMarks(db).list(quoteMarkQuery(url.searchParams)), { headers: { "cache-control": "no-store" } });
       }
@@ -549,12 +569,17 @@ function startListeners(options: StartServerOptions): RunningServer {
   const cutDir = databaseFile === ":memory:" ? null : dataDir;
   const devices = new DeviceService(options.db, lanPort, {
     ...options.deviceDeps,
+    backupReport: mode === "mac" && cutDir ? options.deviceDeps?.backupReport : undefined,
+    driveInbox: mode === "mac" && cutDir ? options.deviceDeps?.driveInbox : undefined,
     watchWorker: mode === "mac" ? options.deviceDeps?.watchWorker ?? (dataDir ? installedWatchWorker(dataDir) : undefined) : undefined,
     segmentDelete: cutDir ? segmentCutKeys(options.db, cutDir, env) : undefined,
     // Mirror the deletion watermark next to the backups after each committed cut.
     // A failure stays pending and the next scheduled backup retries it.
     onCommitted: cutDir ? seq => {
-      try { const key = readSecretFile(cutDir); mirrorCutLedger(options.db.db, cutLedgerDirectory(cutDir, key), key); }
+      try {
+        const key = readSecretFile(cutDir), target = cutLedgerTarget(cutDir, key);
+        mirrorCutLedger(options.db.db, target?.path ?? null, key, target?.drive);
+      }
       catch { /* retried after the next backup */ }
       options.deviceDeps?.onCommitted?.(seq);
     } : options.deviceDeps?.onCommitted,

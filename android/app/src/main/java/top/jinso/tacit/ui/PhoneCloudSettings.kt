@@ -20,12 +20,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import top.jinso.tacit.R
 import top.jinso.tacit.TacitApp
+import top.jinso.tacit.sync.MacStatus
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.BackupCleanup
 import top.jinso.tacit.backup.*
 import top.jinso.tacit.ui.components.*
 
-private enum class CloudPage { HOME, CONNECT, RECOVER, CLEAN }
+private enum class CloudPage { HOME, CONNECT, RECOVER, CLEAN, SAVE_FILE, RESTORE_FILE, RESTORE_ARCHIVE }
 
 internal enum class CloudOperation { BACKUP, ESTIMATE, OTHER }
 
@@ -68,7 +69,7 @@ internal fun CloudIssue.messageId(cleanupPending: Boolean, estimating: Boolean =
 }
 
 @Composable
-internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
+internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit, computer: MacStatus? = null) {
     val strings = uiStrings()
     val format = uiFormat()
     val context = LocalContext.current
@@ -86,6 +87,8 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
     var key by remember { mutableStateOf("") }
     var catalog by remember { mutableStateOf<PhoneRestoreList?>(null) }
     var chosen by remember { mutableStateOf<PhonePoint?>(null) }
+    var audioSelection by remember { mutableStateOf<PhoneAudioSelection?>(null) }
+    var verified by remember(account, key, chosen) { mutableStateOf<PhoneInspection?>(null) }
     var usage by remember(saved) { mutableStateOf<BackupUsage?>(null) }
     var preview by remember(saved) { mutableStateOf<CleanupPreview?>(null) }
     val profile = saved
@@ -98,6 +101,8 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
         estimateProblem = null
         catalog = null
         chosen = null
+        audioSelection = null
+        verified = null
         account = null
         key = ""
     }
@@ -110,6 +115,7 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
             try { action() }
             catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) {
+                if (page == CloudPage.RECOVER) verified = null
                 val failure = CloudProblem(e.cloudIssue(), operation).afterRefresh(profile, saved)
                 if (operation == CloudOperation.ESTIMATE) estimateProblem = failure else problem = failure
             }
@@ -138,14 +144,16 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
         catch (_: Exception) { problem = CloudProblem(CloudIssue.LOCAL) }
     }
     val audioDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        val selection = audioSelection ?: return@rememberLauncherForActivityResult
+        audioSelection = null
+        if (uri == null || uri.scheme != "content" || uri.authority.isNullOrBlank()) return@rememberLauncherForActivityResult
         val point = chosen
         val target = account
         val resolver = context.contentResolver
         run(R.string.cloud_recovering) {
             try {
-                if (target == null || point == null) throw CloudFailure(CloudIssue.CHANGED)
-                service.audioZip(target, key, point) {
+                if (target == null || point == null || selection.point != point) throw CloudFailure(CloudIssue.CHANGED)
+                service.audioZip(target, key, point, selection.day) {
                     resolver.openOutputStream(uri, "wt") ?: throw CloudFailure(CloudIssue.OUTPUT)
                 }
             } catch (e: Exception) {
@@ -188,7 +196,7 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
         },
         dismissButton = { TextAction(strings.text(R.string.cancel), { stopping = false }) },
     )
-    val busy = running != null
+    val busy = running != null || audioSelection != null
     // An estimate can coexist with a failed manual backup or a stored profile
     // error. None of those surfaces should invite a retry while another job runs.
     val backupBusy = busy || estimateProblem?.issue == CloudIssue.BUSY || problem?.issue == CloudIssue.BUSY ||
@@ -205,8 +213,18 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
     val actionMessage = problem?.issue?.takeUnless { page == CloudPage.HOME && it == profile?.issue }
         ?.messageId(cleanup.pending, backupBusy = backupBusy)
     val loading = !loaded || audioProfile && observed == null
-    if (loading && problem == null) ProgressLine()
+    if (loading && problem == null && page == CloudPage.HOME) ProgressLine()
+    if (page == CloudPage.HOME) {
+        if (computer?.name != null && !computer.removed) {
+            ComputerBackupSummary(computer)
+            GroupLabel(strings.text(R.string.cloud_this_phone))
+        }
+        DriveBackupSettings(app, computer, ::copy)
+    }
     when {
+        page == CloudPage.RESTORE_ARCHIVE -> ArchiveRecovery(service, notify) { navigate(CloudPage.HOME) }
+        page == CloudPage.SAVE_FILE || page == CloudPage.RESTORE_FILE ->
+            PhoneBackupFileSettings(service, page == CloudPage.SAVE_FILE, ::copy, notify) { navigate(CloudPage.HOME) }
         loading -> Unit
         page == CloudPage.HOME && profile == null -> {
             SettingsSection {
@@ -237,15 +255,12 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
                 SettingsRow(strings.text(R.string.cloud_from), onClick = if (busy) null else ({ list(profile.account, profile.key) }))
             }
             CloudBackupStatus(profile, usage, cleanup, estimateMessage, backupBusy)
+            if (audioProfile && profile.last > 0) GroupNote(strings.text(
+                if (profile.lineCatalog == null) R.string.backup_line_legacy else R.string.backup_line_scope))
             if (profile.scope == PhoneScope.All || cleanup.review != null) GroupNote(strings.text(R.string.cloud_daily_scope))
             else GroupNote(strings.text(R.string.cloud_contents, strings.text(R.string.cloud_now)))
             PrimaryButton(strings.text(R.string.cloud_now),
                 { backup(PhoneProfile(profile.account, profile.key)) }, enabled = !busy && cleanup.review == null)
-            TextAction(strings.text(R.string.cloud_stop), { stopping = true }, enabled = !busy)
-            Spacer(Modifier.height(8.dp))
-            if (profile.last > 0L) {
-                TextAction(strings.text(R.string.cloud_clean), { navigate(CloudPage.CLEAN) }, !busy, tacitColors.attention)
-            }
         }
         page == CloudPage.CLEAN && profile != null -> {
             var keep by remember { mutableStateOf(DEFAULT_KEEP.toString()) }
@@ -303,6 +318,7 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
             } else if (point == null) GroupNote(strings.text(R.string.cloud_empty))
             else {
                 var choosing by remember { mutableStateOf(false) }
+                var choosingAudio by remember(point) { mutableStateOf<List<PhoneAudioDay>?>(null) }
                 fun pointLabel(item: PhonePoint) = strings.quantity(R.plurals.cloud_point, item.clips,
                     format.dateAndClock(item.time, true), countLabel(item.clips))
                 GroupCard {
@@ -315,6 +331,15 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
                             onClick = if (busy) null else ({ chosen = row; choosing = false }))
                     }
                 }
+                val result = verified
+                if (result != null) VerifiedPhoneContents(result) else {
+                    TextAction(strings.text(R.string.cloud_check_point), {
+                        run(R.string.cloud_checking) {
+                            verified = service.inspectCloud(checkNotNull(account), key, point)
+                        }
+                    }, enabled = !busy)
+                    GroupNote(strings.text(R.string.cloud_check_download))
+                }
                 GroupNote(strings.text(R.string.cloud_restore_note))
                 PrimaryButton(strings.text(R.string.cloud_text), {
                     run(R.string.cloud_recovering) {
@@ -322,9 +347,27 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
                         notify(strings.text(R.string.phone_archive_imported, result.imported, result.skipped))
                     }
                 }, enabled = !busy)
+                fun export(choice: PhoneAudioSelection) {
+                    choosingAudio = null
+                    audioSelection = choice
+                    try { audioDocument.launch(choice.filename) }
+                    catch (_: RuntimeException) {
+                        audioSelection = null
+                        problem = CloudProblem(CloudIssue.OUTPUT)
+                    }
+                }
                 if (point.clips > 0) TextAction(strings.text(R.string.cloud_audio_save), {
-                    audioDocument.launch("Tacit-audio-" + point.time + ".zip")
+                    when {
+                        point.clips == 1 -> export(PhoneAudioSelection(point, null))
+                        result != null -> choosingAudio = result.days
+                        else -> run(R.string.cloud_reading) {
+                            choosingAudio = service.recordingDays(checkNotNull(account), key, point)
+                        }
+                    }
                 }, enabled = !busy)
+                choosingAudio?.let { days ->
+                    PhoneAudioPicker(point, days, file = false, cancel = { choosingAudio = null }, choose = ::export)
+                }
             }
             TextAction(strings.text(R.string.cancel), { navigate(CloudPage.HOME) }, !busy)
         }
@@ -344,6 +387,29 @@ internal fun PhoneCloudSettings(app: TacitApp, notify: (String) -> Unit) {
     if (actionMessage != null && actionMessage != estimateMessage &&
         !(audioProfile && actionMessage == R.string.cloud_audio_cleanup)) {
         BackupIssueNote(actionMessage, cleanup)
+    }
+    if (page == CloudPage.HOME && (!loading || problem != null)) {
+        SettingsSection {
+            GroupCard {
+                SettingsRow(strings.text(R.string.phone_file_save), icon = PhIcons.Export,
+                    status = strings.text(R.string.phone_file_snapshot),
+                    onClick = if (busy) null else ({ navigate(CloudPage.SAVE_FILE) }))
+                GroupDivider(afterIcon = true)
+                SettingsRow(strings.text(R.string.phone_file_restore), icon = PhIcons.Import,
+                    onClick = if (busy) null else ({ navigate(CloudPage.RESTORE_FILE) }))
+                GroupDivider(afterIcon = true)
+                SettingsRow(strings.text(R.string.archive_restore), icon = PhIcons.Archive,
+                    onClick = if (busy) null else ({ navigate(CloudPage.RESTORE_ARCHIVE) }))
+            }
+            GroupNote(strings.text(R.string.phone_file_where))
+        }
+        if (profile != null) {
+            TextAction(strings.text(R.string.cloud_stop), { stopping = true }, enabled = !busy)
+            Spacer(Modifier.height(8.dp))
+            if (profile.last > 0L) {
+                TextAction(strings.text(R.string.cloud_clean), { navigate(CloudPage.CLEAN) }, !busy, tacitColors.attention)
+            }
+        }
     }
 }
 
@@ -389,6 +455,20 @@ internal fun CloudBackupStatus(profile: PhoneProfile, usage: BackupUsage?, clean
         BackupIssueNote(R.string.cloud_audio_cleanup, cleanup)
     }
     CloudUsage(profile.account.preset, usage, profile.uploadedThisMonth())
+}
+
+@Composable
+internal fun VerifiedPhoneContents(result: PhoneInspection, file: Boolean = false) {
+    val s = uiStrings()
+    val text = s.quantity(R.plurals.cloud_checked_text, result.records, countLabel(result.records))
+    val audio = if (result.point.clips == 0) s.text(R.string.cloud_checked_no_audio)
+        else s.quantity(R.plurals.cloud_checked_clips, result.point.clips, countLabel(result.point.clips))
+    GroupNote(s.text(R.string.cloud_checked, text, audio))
+    if (result.point.clips > 0) {
+        val format = uiFormat()
+        val at = format.dateAndClock(result.checkedAt, format.inAnotherYear(result.checkedAt))
+        GroupNote(s.text(if (file) R.string.checked_recording_file else R.string.checked_recording_cloud, at))
+    }
 }
 
 @Composable
@@ -445,6 +525,7 @@ private fun CloudAccountForm(
         BackupPreset.B2 -> "Backblaze B2"
         BackupPreset.INFINICLOUD -> "InfiniCLOUD"
         BackupPreset.JIANGUOYUN -> s.text(R.string.cloud_jianguoyun)
+        BackupPreset.PAN123 -> s.text(R.string.cloud_pan123)
         BackupPreset.S3 -> s.text(R.string.cloud_custom_s3)
         BackupPreset.WEBDAV -> s.text(R.string.cloud_custom_dav)
     }
@@ -475,17 +556,18 @@ private fun CloudAccountForm(
         var secret by remember { mutableStateOf("") }
         val s3 = preset.provider == Provider.S3
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (preset == BackupPreset.JIANGUOYUN) GroupNote(JIANGUOYUN_ROOT)
+            preset.davRoot?.let { GroupNote(it) }
+            if (preset == BackupPreset.PAN123) GroupNote(s.text(R.string.cloud_pan123_access))
             val location = when (preset) {
                 BackupPreset.R2 -> R.string.cloud_account_id
                 BackupPreset.B2 -> null
-                BackupPreset.JIANGUOYUN -> R.string.cloud_folder
+                BackupPreset.JIANGUOYUN, BackupPreset.PAN123 -> R.string.cloud_folder
                 BackupPreset.INFINICLOUD -> R.string.cloud_personal_dav
                 BackupPreset.S3 -> R.string.cloud_endpoint
                 BackupPreset.WEBDAV -> R.string.cloud_dav
             }
             if (location != null) CloudInput(s.text(location), address, busy,
-                folder = preset == BackupPreset.JIANGUOYUN) { reset(); address = it }
+                folder = preset.davRoot != null) { reset(); address = it }
             if (s3) {
                 CloudInput(s.text(R.string.cloud_bucket), bucket, busy) { reset(); bucket = it }
                 if (preset != BackupPreset.R2) CloudInput(s.text(R.string.cloud_region), region, busy) { reset(); region = it }
@@ -496,6 +578,7 @@ private fun CloudAccountForm(
             }, user, busy) { reset(); user = it }
             CloudInput(when (preset) {
                 BackupPreset.B2 -> "applicationKey"
+                BackupPreset.PAN123 -> s.text(R.string.cloud_pan123_password)
                 else -> if (s3) "Secret Access Key" else s.text(R.string.cloud_password)
             }, password, busy, true) { reset(); password = it }
             if (restore) CloudInput(s.text(R.string.cloud_key), secret, busy, true) { reset(); secret = it }
@@ -515,14 +598,14 @@ private fun CloudAccountForm(
             } catch (e: CloudFailure) { failure(e.issue) }
         }
         val ready = !busy && (restore || cleanup.review == null) && user.isNotBlank() && password.isNotBlank() && secret.isNotBlank() &&
-            (address.isNotBlank() || preset == BackupPreset.JIANGUOYUN || preset == BackupPreset.B2) &&
+            (address.isNotBlank() || preset.davRoot != null || preset == BackupPreset.B2) &&
             (!s3 || bucket.isNotBlank() && (region.isNotBlank() || preset == BackupPreset.R2))
         PrimaryButton(s.text(if (restore) R.string.cloud_points else R.string.cloud_enable), { proceed() }, enabled = ready)
     }
 }
 
 @Composable
-private fun CloudInput(
+internal fun CloudInput(
     label: String, value: String, busy: Boolean, sensitive: Boolean = false, folder: Boolean = false, set: (String) -> Unit,
 ) {
     OutlinedTextField(value, { set(it.take(2048)) }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,

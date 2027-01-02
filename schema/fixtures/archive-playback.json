@@ -1,0 +1,17 @@
+{
+  "start": "2026-11-03T10:00:00Z",
+  "end": "2026-11-03T10:00:02Z",
+  "body": "[10:00:00] 我：把小风车移到窗边。",
+  "sample_rate": 16000,
+  "frames": 32000,
+  "line": 0,
+  "from_us": 500000,
+  "to_us": 1500000,
+  "first": 8000,
+  "limit": 24000,
+  "cases": [
+    { "name": "registered", "authorized": true },
+    { "name": "withdrawn", "authorized": false },
+    { "name": "cut", "authorized": false }
+  ]
+}

@@ -347,6 +347,16 @@ pub(crate) async fn dispatch(
         "settings_pick_backup_destination" => {
             reply(crate::history_verification::settings_pick_backup_destination(window).await?)
         }
+        "settings_pick_backup_file" => {
+            reply(crate::history_verification::settings_pick_backup_file(window).await?)
+        }
+        "settings_pack_backup" => reply(
+            crate::history_verification::settings_pack_backup(
+                app.state(),
+                arg(&mut args, "parent")?,
+            )
+            .await?,
+        ),
         "settings_create_backup" => reply(
             crate::history_verification::settings_create_backup(
                 app.state(),
@@ -364,6 +374,24 @@ pub(crate) async fn dispatch(
         "settings_incremental_backup_status" => reply(
             crate::history_verification::settings_incremental_backup_status(app.state()).await?,
         ),
+        "settings_archive_status" | "settings_archive_enable" | "settings_archive_disable"
+        | "settings_archive_check" if window.label() == crate::window::WINDOW_LABEL => reply(
+            crate::history_verification::settings_archive(
+                app.state(),
+                name,
+                arg(&mut args, "generation")?,
+                arg(&mut args, "plan")?,
+            )
+            .await?,
+        ),
+        "settings_linked_recordings" if window.label() == crate::window::WINDOW_LABEL => {
+            let state = app.state::<std::sync::Arc<crate::AppState>>();
+            state
+                .remote
+                .settings_linked_recordings(args, |key| crate::clipboard::copy_secret(window, key))
+                .await
+                .map_err(String::from)
+        }
         "settings_estimate_backup" => {
             reply(crate::history_verification::settings_estimate_backup(app.state()).await?)
         }
@@ -388,17 +416,28 @@ pub(crate) async fn dispatch(
                 arg(&mut args, "parent")?,
                 arg(&mut args, "cloud")?,
                 arg(&mut args, "expand")?,
+                arg::<Option<bool>>(&mut args, "drive")?.unwrap_or(false),
             )
             .await?,
         ),
         "settings_disconnect_cloud_backup" => {
             reply(crate::history_verification::settings_disconnect_cloud_backup(app.state()).await?)
         }
+        "settings_disconnect_drive_backup" => {
+            reply(crate::history_verification::settings_disconnect_drive_backup(app.state()).await?)
+        }
         "settings_list_backup_points" => reply(
             crate::history_verification::settings_list_backup_points(
                 app.state(),
                 arg(&mut args, "folder")?,
                 arg(&mut args, "cloud")?,
+            )
+            .await?,
+        ),
+        "settings_list_backup_recordings" => reply(
+            crate::history_verification::settings_list_backup_recordings(
+                app.state(),
+                arg(&mut args, "request")?,
             )
             .await?,
         ),
@@ -506,6 +545,19 @@ pub(crate) async fn dispatch(
             )
             .await?,
         ),
+        "recording_retention" | "set_recording_retention" if window.label() == crate::window::WINDOW_LABEL => {
+            let change = if name == "set_recording_retention" {
+                Some(crate::audio::retention::Change {
+                    version: arg(&mut args, "version")?,
+                    keep: arg(&mut args, "keep")?,
+                })
+            } else { None };
+            reply(crate::audio::playback::recording_retention(
+                app.state(), arg(&mut args, "id")?, arg(&mut args, "revision")?, change,
+                || !crate::capture::is_session_locked() && window.is_visible().unwrap_or(false)
+                    && !window.is_minimized().unwrap_or(true),
+            ).await?)
+        }
         "voice_review" | "voice_remember" | "voice_forget" | "voice_rename" | "remembered_voices"
             if window.label() == crate::window::WINDOW_LABEL => {
             use crate::audio::playback::voices::{run, Response};
@@ -514,6 +566,36 @@ pub(crate) async fn dispatch(
                 Response::Json(value) => Ok(value),
                 Response::Audio(_) => Err("invalid_voice".into()),
             }
+        }
+        "archive_audio_available" | "archive_audio_play" if window.label() == crate::window::WINDOW_LABEL => {
+            use crate::audio::playback::archive;
+            let state = app.state::<std::sync::Arc<crate::AppState>>();
+            let generation = arg(&mut args, "generation")?;
+            let visible = || !crate::capture::is_session_locked() && window.is_visible().unwrap_or(false)
+                && !window.is_minimized().unwrap_or(true);
+            if !visible() { return Err("playback_unavailable".into()); }
+            if name == "archive_audio_available" {
+                let grants = archive::available(&state, generation, arg(&mut args, "records")?).await?;
+                if !visible() { return Err("playback_unavailable".into()); }
+                return reply(grants);
+            }
+            let session = playback.ok_or("playback_unavailable")?;
+            let load = archive::load(&state, generation, arg(&mut args, "selection")?);
+            tokio::pin!(load);
+            let bytes = loop {
+                if !session.current() || !visible() { return reply(false); }
+                tokio::select! {
+                    result = &mut load => break result?,
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(75)) => {}
+                }
+            };
+            if state.remote.live_read_binding().await != Some((generation, false)) || !visible() || !session.current() {
+                return reply(false);
+            }
+            let id = session.id;
+            reply(session.play(bytes, "audio/wav".into(), move |ms, duration| {
+                let _ = window.emit("playback-progress", serde_json::json!({"playback":id,"ms":ms,"duration":duration}));
+            }).await?)
         }
         "conversation_audio_available" => reply(
             crate::audio::playback::conversation_audio_available(
@@ -524,13 +606,23 @@ pub(crate) async fn dispatch(
             )
             .await?,
         ),
-        "conversation_audio_range" | "audio_recovery_play" | "voice_sample_play" | "voice_example_play" => {
+        "passage_audio_available" => reply(
+            crate::audio::playback::passage_audio(
+                app.state(), arg(&mut args, "id")?, arg(&mut args, "generation")?, false,
+            ).await?.is_some(),
+        ),
+        "conversation_audio_range" | "passage_audio_play" | "audio_recovery_play" | "voice_sample_play" | "voice_example_play" => {
             let session = playback.ok_or("playback_unavailable")?;
             let (bytes, mime) = if name == "voice_example_play" {
                 use crate::audio::playback::voices::{run, Response};
                 let Response::Audio(wav) = run(app.state(), name, args, || window.label() == crate::window::WINDOW_LABEL
                     && !crate::capture::is_session_locked() && window.is_visible().unwrap_or(false)
                     && !window.is_minimized().unwrap_or(true)).await? else { return Err("invalid_voice".into()) };
+                (wav, "audio/wav".to_string())
+            } else if name == "passage_audio_play" {
+                let wav = crate::audio::playback::passage_audio(
+                    app.state(), arg(&mut args, "id")?, arg(&mut args, "generation")?, true,
+                ).await?.ok_or("playback_unavailable")?;
                 (wav, "audio/wav".to_string())
             } else if name == "conversation_audio_range" {
                 let wav = crate::audio::playback::conversation_audio_range(

@@ -33,6 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     keys: .keychain, remoteAccess: remoteAccess
   )
   let switchWriteGate = RemoteSwitchWriteGate()
+  @MainActor lazy var linkedRecordings = LinkedRecordingBackup(config: config, gate: switchWriteGate) { [viewerDataSource] in
+    try await LinkedRecordingTarget.current(in: viewerDataSource)
+  }
   lazy var remotePairing = RemotePairing(dataDirectory: config.dataDir)
   lazy var hub = HubClient(config: config, deviceSession: deviceSession, writeGate: switchWriteGate, diagnostics: true, onHealthEvent: { [weak self] in
     nonisolated(unsafe) let delegate = self
@@ -325,6 +328,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   }
   @MainActor private func resetViewerForBindingChange() {
     guard !terminating else { return }
+    linkedRecordings.cancel()
     widgetPublisher?.clearSnapshot()
     loadedPanel?.clearCachedReads()
     viewer.store.resetForBindingChange()
@@ -540,7 +544,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       WindowVisibility.onChange = { [weak self] _ in self?.updateSyncForeground() }
     }
     let source = viewerDataSource
-    Task { await source.activateIfLinked() }
+    Task { @MainActor [weak self] in
+      await source.activateIfLinked()
+      await self?.linkedRecordings.tick()
+    }
     let pairing = remotePairing
     Task { try? await pairing.cleanupExpiredPreparations() }
     hub.flush()
@@ -597,6 +604,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let cpu = CPUMeter.now(); defer { CPUMeter.add("status", since: cpu) }
         self?.observeCaptureState()
         self?.writeStatus()
+        Task { @MainActor [weak self] in await self?.linkedRecordings.tick() }
       },
       Timer.scheduledTimer(withTimeInterval: config.pluginInterval, repeats: true) { [weak self] _ in
         let cpu = CPUMeter.now(); defer { CPUMeter.add("plugins.launch", since: cpu) }
@@ -764,6 +772,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // 兜底硬退出：即便系统音频、AX 或 exit(0) 里的动态库静态析构卡住，也在限定时间后直接退出，不留转圈图标。
     terminationWatchdog.arm(after: 4.5)
     MainActor.assumeIsolated {
+      linkedRecordings.cancel(terminating: true)
       loadedPanel?.close()
       NSWorkspace.shared.notificationCenter.removeObserver(self, name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
       summaryActivity.stop()
@@ -788,6 +797,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let deadline = Date().addingTimeInterval(1.5)
     hub.flush()
     while hub.pendingCount > 0 && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+    MainActor.assumeIsolated { linkedRecordings.finishTermination() }
   }
 
   // MARK: 屏幕
@@ -1141,13 +1151,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @MainActor func restoreHistory(
     _ source: IncrementalBackup.Source, _ point: IncrementalBackup.Point, _ format: HistoryVerification.Format, _ key: String
-  ) async throws -> Int {
+  ) async throws -> IncrementalBackup.Restored {
     try await remoteSwitch.withClosedLocalHistory {
       var arguments = source.arguments + ["--format", format.rawValue, "--key-stdin"]
       if let id = point.id { arguments += ["--point", id] }
       let response: IncrementalBackup.Restored = try await IncrementalBackup.command(
         config: config, action: "restore-local", arguments: arguments, secret: source.input(key: key))
-      return response.database.records
+      return response
     }
   }
 

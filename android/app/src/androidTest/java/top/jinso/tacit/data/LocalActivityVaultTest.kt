@@ -1,7 +1,9 @@
 package top.jinso.tacit.data
 
+import top.jinso.tacit.sync.observe
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -22,6 +24,29 @@ import top.jinso.tacit.audio.SegmentCleanupFence
 import top.jinso.tacit.audio.SegmentDeleteBlock
 import top.jinso.tacit.audio.SegmentDeletePlan
 import top.jinso.tacit.audio.SegmentRoot
+import top.jinso.tacit.backup.CloudFailure
+import top.jinso.tacit.backup.CloudIssue
+import top.jinso.tacit.backup.CloudAccount
+import top.jinso.tacit.backup.DocumentPart
+import top.jinso.tacit.backup.DrivePlan
+import top.jinso.tacit.backup.DriveState
+import top.jinso.tacit.backup.ArchiveIndex
+import top.jinso.tacit.backup.ArchiveSelection
+import top.jinso.tacit.backup.PhoneBackup
+import top.jinso.tacit.backup.PhoneScope
+import top.jinso.tacit.backup.PhoneStorage
+import top.jinso.tacit.backup.RemoteBytes
+import top.jinso.tacit.backup.hexText
+import top.jinso.tacit.backup.sha256
+import top.jinso.tacit.backup.ArchiveState
+import top.jinso.tacit.backup.PhoneLineCatalog
+import top.jinso.tacit.backup.SealedPhoneLines
+import top.jinso.tacit.backup.PhoneBackupDocument
+import top.jinso.tacit.backup.PhoneClip
+import top.jinso.tacit.backup.PhoneDocumentTarget
+import top.jinso.tacit.backup.PhoneProfile
+import top.jinso.tacit.backup.Provider
+import top.jinso.tacit.backup.newPhoneBackupKey
 import top.jinso.tacit.core.Draft
 import top.jinso.tacit.core.Ids
 import top.jinso.tacit.core.ParticipantAlias
@@ -33,19 +58,356 @@ import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.iso
 import top.jinso.tacit.sources.Sources
 import top.jinso.tacit.sync.applyUploadReceipt
+import top.jinso.tacit.sync.phoneBackupReport
 import top.jinso.tacit.sync.syncExplicitCleanup
 import top.jinso.tacit.sync.uploadBatch
 import top.jinso.tacit.ui.hasAskVersions
 import top.jinso.tacit.ui.RecordingWindow
 import top.jinso.tacit.ui.homeRecordings
 import top.jinso.tacit.ui.localActivityText
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
 import java.util.UUID
+import java.util.zip.ZipInputStream
 
 @RunWith(AndroidJUnit4::class)
 class LocalActivityVaultTest {
+    @Test fun archiveConsentAndLineReceiptsAreIndependentDurableAndBoundToTheLiveGrant() = isolated {
+        val slot = DriveJoin(UUID.randomUUID().toString(), archiveSession = "a".repeat(64))
+        vault.pairSyncConnection(JSONObject().put("hub", destination.hub).put("device", "android-aebagbaf"))
+        val connection = checkNotNull(vault.syncConnection()).put("role", "view")
+        ComputerBackup.observe(connection, JSONObject().put("target", "drive").put("join", slot.json()), 10_000)
+        vault.saveSyncConnection(connection)
+        val drive = DrivePlan(checkNotNull(vault.syncConnection().driveTarget()), newPhoneBackupKey())
+        checkNotNull(vault.replaceDrivePlan(null, drive))
+        fun grant() = checkNotNull(vault.driveArchive())
+        assertFalse(grant().plan.enabled)
+        val first = record("archive-old")
+        val second = record("archive-new")
+        val epoch = vault.archiveEpoch()
+        val one = "1".repeat(64)
+        val two = "2".repeat(64)
+        val firstRequest = checkNotNull(vault.replaceArchive(grant(), grant().plan.request()))
+        val requested = grant()
+        val snapshot = vault.phoneExportSnapshot(cloud = true)
+        vault.backupJournal.remember("archive-test-one", byteArrayOf(1))
+        vault.stageArchiveLines(listOf(SealedPhoneLines(first, one, byteArrayOf(1))))
+        assertNull(vault.archiveLine(first))
+        val daily = drive.copy(state = DriveState.WRITTEN, last = 500)
+        checkNotNull(vault.replaceDrivePlan(drive, daily))
+        assertEquals(firstRequest, vault.archiveChanges.value)
+        vault.completeDriveArchive(requested, firstRequest, epoch, snapshot,
+            PhoneLineCatalog(one, listOf(one)), "archive-test-one", 600, null, 1)
+        assertNull(vault.backupJournal.read("archive-test-one"))
+        assertEquals(ArchiveState.WRITTEN, grant().plan.state)
+        assertNull(vault.backupLines(first))
+        assertEquals(one, vault.archiveLine(first)?.point)
+        vault.stageArchiveLines(listOf(SealedPhoneLines(second, two, byteArrayOf(2))))
+        reopen()
+        assertNull(vault.archiveLine(second))
+        assertEquals(one, vault.archiveLine(first)?.point)
+        val next = checkNotNull(vault.replaceArchive(grant(), grant().plan.request()))
+        vault.backupJournal.remember("archive-test-two", byteArrayOf(2))
+        vault.stageArchiveLines(listOf(SealedPhoneLines(second, two, byteArrayOf(2))))
+        vault.completeDriveArchive(grant(), next, epoch, vault.phoneExportSnapshot(cloud = true),
+            PhoneLineCatalog(two, listOf(two, one)), "archive-test-two", 700, null, 2)
+        assertEquals(one, vault.archiveLine(first)?.point)
+        assertEquals(two, vault.archiveLine(second)?.point)
+        assertEquals(epoch, vault.archiveRecoveryEpoch(drive.key, ArchiveSelection(two, epoch, 2, emptyList())))
+        assertThrows(PhoneArchiveChanged::class.java) {
+            vault.archiveRecoveryEpoch(drive.key, ArchiveSelection(one, epoch, 1, emptyList()))
+        }
+        val previous = grant()
+        val before = vault.archiveChanges.value
+        checkNotNull(vault.ingest(Draft(Sources.CORRECTION, "Fixture", "A private kite.",
+            method = "manual", corrects = first, private = true)))
+        assertNotEquals(epoch, vault.archiveEpoch())
+        assertEquals(ArchiveState.CHANGED, grant().plan.state)
+        assertNull(vault.archiveLine(first))
+        assertNull(vault.replaceArchive(previous, previous.plan.request(), before))
+        assertEquals(daily, vault.drivePlan())
+        // The main computer stopped and re-enabled the archive while this
+        // phone was offline. The daily slot did not change.
+        val oldOffer = grant()
+        val refresh = checkNotNull(vault.syncConnection())
+        val renewal = slot.copy(archiveSession = "b".repeat(64))
+        ComputerBackup.observe(refresh, JSONObject().put("target", "drive").put("join", renewal.json()), 20_000)
+        vault.saveSyncConnection(refresh)
+        assertEquals(daily, vault.drivePlan())
+        assertFalse(grant().plan.enabled)
+        assertEquals(renewal.archiveSession, grant().session)
+        assertEquals(oldOffer.plan.digest, grant().plan.digest)
+        assertNull(vault.replaceArchive(oldOffer, oldOffer.plan.request()))
+        checkNotNull(vault.replaceArchive(grant(), grant().plan.request()))
+        val stopped = grant().plan.copy(state = ArchiveState.STOPPED)
+        checkNotNull(vault.replaceArchive(grant(), stopped))
+        assertEquals(stopped.digest, grant().plan.digest)
+        assertFalse(grant().plan.readable)
+        assertEquals(daily, vault.drivePlan())
+        val retired = grant()
+        checkNotNull(vault.replaceDrivePlan(daily, null))
+        assertNull(vault.driveArchive())
+        assertNull(vault.archiveLine(second))
+        assertNull(vault.replaceArchive(retired, retired.plan.request()))
+        checkNotNull(vault.replaceDrivePlan(null, drive.copy(key = newPhoneBackupKey())))
+        assertFalse(grant().plan.enabled)
+        assertNull(grant().plan.digest)
+    }
+
+    @Test fun newPhoneRefusesKnownRollbacksAndForeignFoldersAfterALocalDeletion() = isolated {
+        val key = newPhoneBackupKey()
+        val initial = ArchiveSelection("1".repeat(64), "foreign.deleted.privacy", 1, emptyList())
+        val latest = ArchiveSelection("2".repeat(64), "foreign.deleted.privacy", 2, emptyList())
+        vault.archiveRecoveryEpoch(key, initial)
+        vault.archiveRecoveryEpoch(key, latest)
+        reopen()
+        assertThrows(PhoneArchiveChanged::class.java) { vault.archiveRecoveryEpoch(key, initial) }
+        assertThrows(PhoneArchiveChanged::class.java) {
+            vault.archiveRecoveryEpoch(key, ArchiveSelection(initial.digest, initial.epoch, 2, emptyList()))
+        }
+        vault.archiveRecoveryEpoch(key, latest)
+        pair()
+        val local = record("local-withdrawal")
+        vault.applyChanges(destination, listOf(RecordChange.Delete(local, null, null)))
+        assertThrows(PhoneArchiveChanged::class.java) { vault.archiveRecoveryEpoch(key, latest) }
+    }
+
+    @Test fun aDriveGrantCannotMoveOrReviveAndNeverReplacesTheIndependentAccount() = isolated {
+        val cloud = PhoneProfile(CloudAccount(Provider.WEBDAV, "https://cloud.example/", "fixture", "independent"),
+            newPhoneBackupKey(), last = 2_000, clips = 2)
+        vault.saveBackupProfile(cloud.json())
+        val cloudChanges = vault.backupChanges.value
+        val first = DriveJoin(UUID.randomUUID().toString())
+        val next = DriveJoin(UUID.randomUUID().toString())
+        var observed = 10_000L
+        fun offer(join: DriveJoin?, role: String = "view") {
+            val data = checkNotNull(vault.syncConnection()).put("role", role)
+            ComputerBackup.observe(data, JSONObject().put("target", "drive").put("join", join?.json()), ++observed)
+            vault.saveSyncConnection(data)
+        }
+        fun pairDrive() = vault.pairSyncConnection(JSONObject().put("hub", destination.hub).put("device", "android-aebagbaf"))
+        pairDrive()
+        offer(first)
+        val plan = DrivePlan(checkNotNull(vault.syncConnection().driveTarget()), newPhoneBackupKey())
+        assertNotNull(vault.replaceDrivePlan(null, plan))
+        assertNull(vault.replaceDrivePlan(null, plan.copy(key = newPhoneBackupKey())))
+        assertEquals(cloudChanges, vault.backupChanges.value)
+        assertFalse(vault.syncConnection().toString().contains(plan.key))
+        assertFalse(File(context.noBackupFilesDir, "history.db").readBytes().toString(Charsets.ISO_8859_1).contains(plan.key))
+        reopen()
+        assertEquals(plan, vault.drivePlan())
+        assertEquals("audio", phoneBackupReport(vault::backupProfile).getString("mode"))
+        val running = plan.requested(300)
+        val generation = vault.replaceDrivePlan(plan, running)
+        offer(first)
+        assertEquals(generation, vault.driveChanges.value)
+        offer(next)
+        assertNotEquals(generation, vault.driveChanges.value)
+        assertNull(vault.replaceDrivePlan(running, running.copy(state = DriveState.WRITTEN, last = 400)))
+        offer(first)
+        reopen()
+        val paused = checkNotNull(vault.drivePlan())
+        assertEquals(running.copy(state = DriveState.RECONFIRM), paused)
+        assertNull(vault.replaceDrivePlan(paused, plan))
+        assertNotNull(vault.replaceDrivePlan(paused, null))
+        assertNull(vault.drivePlan())
+        assertTrue(PhoneProfile.from(checkNotNull(vault.backupProfile())).key == cloud.key)
+        assertTrue(vault.hasBackupProfile())
+
+        for (loss in listOf("permission", "role", "pairing")) {
+            val confirmed = plan.copy(key = newPhoneBackupKey())
+            assertNotNull(vault.replaceDrivePlan(null, confirmed))
+            when (loss) {
+                "permission" -> offer(null)
+                "role" -> offer(first, "collect")
+                else -> { vault.saveSyncConnection(null); pairDrive() }
+            }
+            assertNull(vault.syncConnection().driveTarget())
+            offer(first) // Even a reused device ID and slot cannot re-enable the retired plan.
+            assertEquals(DriveState.RECONFIRM, vault.drivePlan()?.state)
+            assertNull(vault.replaceDrivePlan(plan, null))
+            assertNotNull(vault.replaceDrivePlan(confirmed, null))
+        }
+        offer(next)
+        assertNull(vault.replaceDrivePlan(null, plan)) // Confirmation was for the old directory.
+        val fresh = DrivePlan(checkNotNull(vault.syncConnection().driveTarget()), newPhoneBackupKey())
+        assertNotNull(vault.replaceDrivePlan(null, fresh))
+        vault.saveBackupProfile(null)
+        assertFalse(vault.hasBackupProfile())
+        assertEquals(fresh, vault.drivePlan())
+        assertEquals("off", phoneBackupReport(vault::backupProfile).getString("mode"))
+        val stale = checkNotNull(vault.syncConnection())
+        assertNotNull(vault.replaceDrivePlan(fresh, fresh.copy(state = DriveState.RECONFIRM)))
+        assertNull(vault.syncConnection().driveTarget())
+        vault.saveSyncConnection(stale)
+        assertNull(vault.syncConnection().driveTarget())
+    }
+
+    // An old paired hub could send a private correction. The correction
+    // itself belongs to that other device and is not part of a phone backup.
+    private fun Fixture.privateFromEarlierComputer(): String {
+        pair()
+        val root = record("folded-paper")
+        val remote = JSONObject(requireNotNull(vault.wire(root))).apply {
+            put("id", Ids.next()).put("source", Sources.CORRECTION).put("corrects", root)
+            put("device", "mac-fixture").put("sensitivity", "private")
+            remove("source_ref")
+        }
+        vault.applyChanges(destination, listOf(RecordChange.Correction(remote)))
+        assertEquals("private", vault.latestCorrection(root)?.sensitivity)
+        return root
+    }
+
+    @Test fun restoredPrivacyStaysBoundToTheSameArchiveAcrossReopen() = isolated {
+        val key = newPhoneBackupKey()
+        val cache = context.cacheDir
+        val guarded = privateFromEarlierComputer()
+        val excluded = record("library-shelf")
+        val allowed = record("paper-plane")
+        vault.excludeFromSummaries(listOf(excluded))
+        val device = Preferences(context).device
+        val epoch = vault.archiveEpoch()
+        val snapshot = vault.phoneExportSnapshot(cloud = true)
+        val pcm = kotlin.random.Random(54).nextBytes(32_000)
+        val disk = object : PhoneStorage {
+            val files = mutableMapOf<String, ByteArray>()
+            override fun delete(name: String, tag: String, version: String?) = error("read-only history")
+            override fun read(name: String, limit: Int, head: Boolean): RemoteBytes? = files[name]?.let {
+                RemoteBytes(if (head) ByteArray(0) else it.copyOf(), sha256(it).hexText(), it.size.toLong())
+            }
+            override fun put(name: String, bytes: ByteArray, priorTag: String?, create: Boolean, beforeRetry: (() -> Unit)?) {
+                check(!create || name !in files)
+                if (priorTag != null) check(priorTag == files[name]?.let { sha256(it).hexText() })
+                files[name] = bytes.copyOf()
+            }
+        }
+        PhoneBackup(disk, key, journal = vault.backupJournal, currentEpoch = vault::archiveEpoch,
+            directory = ArchiveIndex(writer = true)).use {
+            it.save(PhoneScope.All, epoch, archive = { output ->
+                writePhoneArchive({ output }, {}, device, true, ZoneOffset.UTC, Instant.EPOCH,
+                    { vault.phoneExportRows(snapshot, it) }, cloudSnapshot = true)
+            }, recordings = { listOf(PhoneClip(20_000) { pcm.copyOf() }) },
+                verify = { vault.verifyPhoneExport(snapshot) }, commit = { _, receipt -> vault.backupJournal.forget(receipt) })
+        }
+        isolated {
+            pair()
+            fun reader(digest: String? = null) = PhoneBackup(disk, key, journal = vault.backupJournal,
+                directory = ArchiveIndex(digest))
+            fun select() = reader().use { it.archiveSelection { selection -> vault.archiveRecoveryEpoch(key, selection) } }
+            val selected = select()
+            val point = selected.points.single()
+            reader(selected.digest).use { backup ->
+                backup.restoreText(cache, point, { vault.archiveRecoveryEpoch(key, selected) }) { input ->
+                    readCloudPhoneArchive({ input }, cache,
+                        publish = { insert -> vault.restoreArchiveRecords(key, selected, insert) },
+                        insert = vault.cloudRecordRestorer())
+                }
+            }
+            reopen()
+            assertEquals(setOf(excluded), vault.summaryExclusions(listOf(guarded, excluded, allowed)))
+            val again = select()
+            assertEquals(selected.digest, again.digest)
+            val zip = ByteArrayOutputStream()
+            reader(again.digest).use { backup ->
+                backup.exportAudio(cache, point, { vault.archiveRecoveryEpoch(key, again) }) { zip }
+            }
+            ZipInputStream(zip.toByteArray().inputStream()).use {
+                assertTrue(it.nextEntry.name.endsWith(".wav"))
+                assertArrayEquals(pcm, it.readBytes().drop(44).toByteArray())
+            }
+            assertEquals("private", vault.get(guarded)?.sensitivity)
+            assertFalse(vault.uploadBatch(destination).any { it.first == guarded })
+            assertThrows(PhoneArchiveChanged::class.java) { vault.archiveRecoveryEpoch(newPhoneBackupKey(), again) }
+            assertThrows(PhoneArchiveChanged::class.java) {
+                vault.archiveRecoveryEpoch(key, ArchiveSelection("b".repeat(64), again.epoch, again.revision + 1, again.points))
+            }
+            vault.excludeFromSummaries(listOf(allowed))
+            assertThrows(PhoneArchiveChanged::class.java) { vault.archiveRecoveryEpoch(key, again) }
+            vault.delete(allowed)
+            reopen()
+            assertThrows(PhoneArchiveChanged::class.java) { vault.archiveRecoveryEpoch(key, again) }
+        }
+    }
+
+    @Test fun encryptedPhoneFileMovesBetweenVaultsAndHonoursBothDeletionHistories() = isolated {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        // Exercise content:// streams on Android, never the user's selected document or vault.
+        val dir = File(app.cacheDir, "updates").apply { mkdirs() }
+        val file = File.createTempFile("test-drive-", ".tacit-phone", dir)
+        try {
+            val uri = FileProvider.getUriForFile(app, app.packageName + ".fileprovider", file)
+            val resolver = app.contentResolver
+            val open = { checkNotNull(resolver.openInputStream(uri)) }
+            val target = PhoneDocumentTarget({ checkNotNull(resolver.openOutputStream(uri, "wt")) }, open) { file.delete() }
+            val id = record("green-kite")
+            val guarded = privateFromEarlierComputer()
+            val other = checkNotNull(vault.ingest(draft("purple-kite").copy(private = true, body = "The kite is purple.")))
+            val key = newPhoneBackupKey()
+            val pcm = kotlin.random.Random(41).nextBytes(32_000)
+            val device = Preferences(context).device
+            val snapshot = vault.phoneExportSnapshot(cloud = true)
+            val source = PhoneBackupDocument(app.cacheDir, vault::backupEpoch, journal = vault.backupJournal)
+            val check = { vault.verifyPhoneExport(snapshot) }
+            source.save(key, target, vault.backupEpoch(), { out ->
+                writePhoneArchive({ out }, {}, device, true, ZoneOffset.UTC, Instant.EPOCH,
+                    { vault.phoneExportRows(snapshot, it) }, verify = check, cloudSnapshot = true)
+            }, { listOf(PhoneClip(2_000) { pcm.copyOf() }) }, check, check)
+            assertTrue(file.length() > 0)
+            val bytes = file.readBytes().toString(Charsets.ISO_8859_1)
+            assertFalse(bytes.contains("The kite is purple."))
+            assertFalse(bytes.contains(pcm.copyOf(32).toString(Charsets.ISO_8859_1)))
+            assertNull(vault.backupProfile())
+            isolated {
+                fun receiver() = PhoneBackupDocument(app.cacheDir, vault::backupEpoch, journal = vault.backupJournal)
+                val inspection = receiver().read(key, open, DocumentPart.VERIFY, null) { backup, selected ->
+                    backup.inspectRecovery(app.cacheDir, selected, vault::backupEpoch)
+                }
+                assertEquals(3, inspection.records)
+                assertNull(vault.get(id))
+                assertNull(vault.get(other))
+                val point = inspection.point
+                assertEquals(1, point.clips)
+                val audio = ByteArrayOutputStream()
+                receiver().read(key, open, DocumentPart.AUDIO, point) { backup, selected ->
+                    backup.exportAudio(app.cacheDir, selected, vault::backupEpoch) { audio }
+                }
+                ZipInputStream(audio.toByteArray().inputStream()).use { zip ->
+                    assertTrue(zip.nextEntry.name.endsWith(".wav"))
+                    val wav = zip.readBytes()
+                    assertEquals("RIFF", String(wav, 0, 4))
+                    assertArrayEquals(pcm, wav.copyOfRange(44, wav.size))
+                    assertNull(zip.nextEntry)
+                }
+                fun restore() = receiver().read(key, open, DocumentPart.TEXT, point) { backup, selected ->
+                    backup.restoreText(app.cacheDir, selected, vault::backupEpoch) { stream ->
+                        readCloudPhoneArchive({ stream }, app.cacheDir, publish = vault::restoreCloudRecords,
+                            insert = vault.cloudRecordRestorer())
+                    }
+                }
+                pair()
+                assertEquals(PhoneImportResult(3, 0), restore())
+                reopen()
+                assertEquals("private", vault.get(guarded)?.sensitivity)
+                val uploads = vault.uploadBatch(destination).map { it.first }
+                assertFalse(guarded in uploads)
+                assertTrue(id in uploads)
+                assertEquals("private", vault.get(other)?.sensitivity)
+                assertEquals("The kite is purple.", vault.get(other)?.body)
+                vault.delete(id)
+                assertEquals(PhoneImportResult(0, 3), restore())
+                assertNull(vault.get(id))
+                assertNull(vault.backupProfile())
+            }
+            vault.delete(other)
+            val failure = assertThrows(CloudFailure::class.java) {
+                source.read(key, open, DocumentPart.PREVIEW, null) { _, _ -> error("stale file") }
+            }
+            assertEquals(CloudIssue.CHANGED, failure.issue)
+        } finally { file.delete() }
+    }
+
     @Test fun participantNamesSurviveReopenAndFollowOnlyProvenRoots() = isolated {
         val scene = "00000000-0000-4000-8000-000000000001"
         val line = "[10:00:00] 对方 1：纸鸢档案今天核对。"

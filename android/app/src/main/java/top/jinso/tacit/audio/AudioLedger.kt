@@ -87,7 +87,7 @@ internal fun transcriptSpeakerLabel(speaker: JSONObject?, mac: Voiceprint? = nul
 }
 
 /** Completion alone can also mean withdrawal. Only positively marked empty results may be reopened. */
-private fun JSONObject.emptyDailyRecognition() = optBoolean("emptyDailyText") &&
+internal fun JSONObject.emptyDailyRecognition() = optBoolean("emptyDailyText") &&
     microphoneClip(this) && optString("meeting").isEmpty() && optBoolean("analyzed") &&
     getJSONArray("utterances").objects().let { rows ->
         rows.isNotEmpty() && rows.all { it.optBoolean("done") && !it.has("record") }
@@ -148,6 +148,7 @@ internal fun pickConversationSample(
         if (clip.optString("conversation") != conversationId) continue
         val clipId = clip.getString("id")
         if ((owners != null && clipId !in owners) || !exists(clipId)) continue
+        if (untranscribedOnly && clip.playbackOnly() && !clip.canPreviewUnpublished()) continue
         val utterances = clip.getJSONArray("utterances").objects()
         if (untranscribedOnly && (utterances.any { it.optString("record").isNotEmpty() } ||
                 utterances.all { it.optBoolean("done") } && !clip.emptyRecognition() &&
@@ -201,7 +202,7 @@ internal class AudioLedger(private val store: AudioStore) {
         val observed = speakers.associate { it.getString("id") to mutableSetOf<String>() }
         val published = store.indexedTranscriptIds() ?: store.transcripts().mapTo(hashSetOf()) { it.getString("recordId") }
         val recovered = hashSetOf<String>()
-        val retained = store.clips()
+        val retained = store.clips().filterNot { it.playbackOnly() }
         // Older cross-block builds included successor IDs even when their own speech had not been analyzed.
         // There is no way to distinguish those IDs from an explicit selection of an analyzed successor.
         val legacyConfirmations = store.conversations().filter {
@@ -276,7 +277,8 @@ internal class AudioLedger(private val store: AudioStore) {
         }
         // Each selected recording has its own timeline; overlapping microphone/import clips cannot split it.
         val timeline = store.clips().filter {
-            !it.isQuietReply() && it.optString("origin", "microphone") == clip.optString("origin", "microphone")
+            !it.playbackOnly() && !it.isQuietReply() &&
+                it.optString("origin", "microphone") == clip.optString("origin", "microphone")
         }
         val previous = timeline.filter { it !== clip && it.getBoolean("analyzed") &&
             it.getLong("start") <= clip.getLong("start") }.maxByOrNull { it.getLong("start") }
@@ -512,7 +514,7 @@ internal class AudioLedger(private val store: AudioStore) {
     }
 
     fun conversationSample(conversationId: String, clips: List<JSONObject>, owners: Set<String>? = null) =
-        pickConversationSample(clips, conversationId, store::exists, untranscribedOnly = true,
+        pickConversationSample(clips, conversationId, store::playable, untranscribedOnly = true,
             confirmed = confirmedClipIds(conversation(conversationId)), owners = owners)
 
     fun conversationAudioAvailable(conversationId: String): Boolean =
@@ -522,29 +524,41 @@ internal class AudioLedger(private val store: AudioStore) {
      * Only retain indexes during one policy revision. A change to "me", deletion or pause
      * interrupts the drain. New captures wait for the next drain to analyze their speech.
      */
-    inner class TranscriptionBatch(private val mac: Voiceprint?, val voice: FloatArray? = meVoice(mac)) {
+    inner class TranscriptionBatch(private val mac: Voiceprint?, val voice: FloatArray? = meVoice(mac),
+        private val processingOpen: (JSONObject) -> Boolean = { !it.playbackOnly() }) {
         private val confirmed by lazy { confirmedByConversation() }
         private val clips by lazy { store.clips() }
         private val byId by lazy { clips.associateBy { it.audioClipId() } }
         private val byConversation by lazy { clips.groupBy { it.optString("conversation") } }
         private val speakers by lazy { store.speakers().associateBy { it.getString("id") } }
         private val mine = mutableMapOf<String, Boolean>()
-        private val presence = mutableMapOf<String, Boolean>()
+        // Reuse the voice check until the earliest kept evidence expires. Scanning every
+        // file again for each line would make a long interview quadratic in clip count.
+        private val presence = mutableMapOf<String, Pair<Boolean, JSONObject?>>()
 
         fun isMine(speaker: String): Boolean = mine.getOrPut(speaker) { isMeSpeaker(speakers[speaker], mac) }
 
         // Short chance matches from someone else's game or video do not count as participation.
-        private fun present(id: String): Boolean = presence.getOrPut(id) {
-            val seconds = byConversation[id].orEmpty().sumOf { clip ->
-                if (clip.isQuietReply()) return@sumOf 0.0
+        private fun present(id: String): Boolean {
+            presence[id]?.let { (heard, first) -> if (first == null || processingOpen(first)) return heard }
+            val members = byConversation[id].orEmpty()
+            var earliest: JSONObject? = null
+            val seconds = members.sumOf { clip ->
+                if (clip.isQuietReply() || !processingOpen(clip)) return@sumOf 0.0
                 val mineHere = utterances(clip).filter { isMine(it.getString("speaker")) }
                 if (mineHere.isEmpty() || !store.exists(clip.audioClipId())) return@sumOf 0.0
+                if (clip.keptGroup() != null && clip.getLong("start") < (earliest?.getLong("start") ?: Long.MAX_VALUE))
+                    earliest = clip
                 mineHere.sumOf { row ->
-                    val tail = if (row.has("nextAudio")) retainedContinuation(clip, row, byId, store::exists) else null
+                    val tail = if (row.has("nextAudio")) retainedContinuation(clip, row, byId) { next ->
+                        byId[next]?.let(processingOpen) == true && store.exists(next)
+                    } else null
                     (row.detectedLength() + (tail?.samples ?: 0)).toDouble() / SAMPLE_RATE
                 }
             }
-            AudioPolicy.mePresent(seconds)
+            val heard = AudioPolicy.mePresent(seconds)
+            presence[id] = heard to earliest
+            return heard
         }
 
         fun labelsFor(clip: JSONObject) = transcriptLabels(clip, mac, speakers)
@@ -562,7 +576,7 @@ internal class AudioLedger(private val store: AudioStore) {
             checkClip(clip, allowed, clip.automaticCall() || isClipConfirmed(clip))
 
         private fun checkClip(clip: JSONObject, allowed: Boolean, explicit: Boolean): Boolean {
-            if (!allowed) return false
+            if (!allowed || !processingOpen(clip)) return false
             if (clip.isQuietReply()) return explicit && isClipConfirmed(clip) && store.exists(clip.audioClipId())
             val id = clip.optString("conversation")
             val heard = !explicit && voice != null && id.isNotEmpty() && present(id)
@@ -700,7 +714,8 @@ internal class AudioLedger(private val store: AudioStore) {
             }
             val clip = if (!includeAudio || hasPlayableRecord == null) null else clipsById[row.getString("clipId")]
             val audio = if (clip == null || hasPlayableRecord == null) emptyMap()
-                else retainedTranscriptAudio(clip, row, retentionDays, now, store::exists, hasPlayableRecord, clipsById::get)
+                else retainedTranscriptAudio(clip, row, retentionDays, now, store::playable, hasPlayableRecord,
+                    clipsById::get, playback = true)
             val participants = buildMap {
                 published.forEachIndexed { line, (index, _) ->
                     val number = utterances[index].getInt("label")
@@ -720,11 +735,19 @@ internal class AudioLedger(private val store: AudioStore) {
         }
     }
 
-    fun retainedUtterance(target: TranscriptAudio, days: Int, hasLocalRecord: (String, String) -> Boolean): RetainedUtterance? {
+    fun retainedUtterance(target: TranscriptAudio, days: Int, hasLocalRecord: (String, String) -> Boolean) =
+        lookupUtterance(target, days, hasLocalRecord, playback = false)
+
+    fun playableUtterance(target: TranscriptAudio, days: Int, hasLocalRecord: (String, String) -> Boolean) =
+        lookupUtterance(target, days, hasLocalRecord, playback = true)
+
+    private fun lookupUtterance(target: TranscriptAudio, days: Int, hasLocalRecord: (String, String) -> Boolean,
+        playback: Boolean): RetainedUtterance? {
         val row = store.transcript(target.recordId) ?: return null
         val clips = store.clips().associateBy { it.audioClipId() }
         val clip = clips[target.clipId] ?: return null
-        return retainedTranscriptAudio(clip, row, days, System.currentTimeMillis(), store::exists, hasLocalRecord, clips::get)
+        return retainedTranscriptAudio(clip, row, days, System.currentTimeMillis(),
+            if (playback) store::playable else store::exists, hasLocalRecord, clips::get, playback)
             .get(target.utterance)?.takeIf { it.audio == target }
     }
 
@@ -750,6 +773,7 @@ internal class AudioLedger(private val store: AudioStore) {
         if (roots.isEmpty()) return emptyList()
         val clipEnds = HashMap<String, Long>()
         for (clip in store.clips()) {
+            if (clip.playbackOnly()) continue
             val id = clip.optString("conversation")
             if (id !in roots) continue
             if (microphoneClip(clip) && clip.canAttemptAudio() &&
@@ -777,6 +801,7 @@ internal class AudioLedger(private val store: AudioStore) {
     private data class MissingPart(
         val id: String, val capture: Long, val start: Long, val end: Long, val playable: Boolean,
         val state: State, val call: Boolean, val ownWords: List<OwnWords>, val quiet: Boolean,
+        val kept: Boolean, val playbackOnly: Boolean,
     )
 
     fun listConversations(mac: Voiceprint? = null, only: String? = null): List<AudioConversation> {
@@ -804,13 +829,14 @@ internal class AudioLedger(private val store: AudioStore) {
             val clipStart = start(clip, rows)
             val clipEnd = if (clip.getBoolean("analyzed")) end(clip, rows) else clip.audioEnd()
             val hasRecord = rows.any { it.optString("record").isNotEmpty() }
+            if (!hasRecord && clip.playbackOnly() && !clip.canPreviewUnpublished()) continue
             val call = clip.automaticCall()
             // One playable clip suffices for the conversation. Unpublished audio and my speech
             // still need their own file checks, including in a partly transcribed conversation.
             val needsFile = !hasRecord || id !in playableIds || !call && rows.any { it.optString("speaker") in mine }
-            val exists = needsFile && store.exists(clipId)
+            val exists = needsFile && store.playable(clipId)
             if (exists && rows.isNotEmpty()) playableIds += id
-            if (exists && !call && !clip.isQuietReply()) for (row in rows) {
+            if (exists && !clip.playbackOnly() && !call && !clip.isQuietReply()) for (row in rows) {
                 if (row.optString("speaker") !in mine) continue
                 val tail = if (row.has("nextAudio")) retainedContinuation(clip, row, byId, store::exists) else null
                 mySamples[id] = (mySamples[id] ?: 0L) + row.detectedLength() + (tail?.samples ?: 0)
@@ -821,6 +847,7 @@ internal class AudioLedger(private val store: AudioStore) {
             val prior = !waiting && rows.isNotEmpty() && clip.priorManualCompletion(confirmed)
             if (exists && !hasRecord && (waiting || empty || prior)) {
                 val state = when {
+                    clip.playbackOnly() -> State.PREVIEW_ONLY
                     clip.isQuietReply() && !confirmed -> State.WAITING
                     empty -> State.NO_WORDS
                     prior -> State.PREVIEW_ONLY
@@ -830,7 +857,7 @@ internal class AudioLedger(private val store: AudioStore) {
                     call || confirmed || clip.audioRetryExhausted() || clip.audioStage() == AudioStage.QUEUE -> State.QUEUED
                     else -> State.WAITING
                 }
-                val said = if (clip.isQuietReply()) emptyList() else rows.mapNotNull { row ->
+                val said = if (clip.isQuietReply() || clip.playbackOnly()) emptyList() else rows.mapNotNull { row ->
                     if (row.optBoolean("done") || row.getString("speaker") !in mine) return@mapNotNull null
                     val text = row.ownText()?.takeIf { it.any(Char::isLetterOrDigit) } ?: return@mapNotNull null
                     if (row.ownTextTail() != null && retainedContinuation(clip, row, byId, store::exists) == null) {
@@ -841,7 +868,7 @@ internal class AudioLedger(private val store: AudioStore) {
                 }
                 missing.getOrPut(id) { ArrayList() } += MissingPart(clipId, clip.getLong("start"), clipStart,
                     clipEnd, rows.isNotEmpty() && (!clip.isQuietReply() || clip.wholeQuietReply()), state, call, said,
-                    clip.isQuietReply())
+                    clip.isQuietReply(), clip.keptGroup() != null, clip.playbackOnly())
             }
             clipRows += AudioConversation(id, clipStart, clipEnd, listOf(clipId), emptyList())
         }
@@ -857,9 +884,11 @@ internal class AudioLedger(private val store: AudioStore) {
             val visible = if (pending.isEmpty() && parts.none { it.recordIds.isNotEmpty() }) candidates else pending
             val untranscribedClips = visible.map { it.id }
             val info = visible.takeIf { it.isNotEmpty() }?.let {
-                UntranscribedInfo(it.minOf { part -> part.capture }, (mySamples[id] ?: 0L) * 1000L / SAMPLE_RATE,
+                val due = it.filterNot { part -> part.kept }
+                UntranscribedInfo(due.ifEmpty { it }.minOf { part -> part.capture }, (mySamples[id] ?: 0L) * 1000L / SAMPLE_RATE,
                     it.maxOf { part -> part.state }, it.flatMap { part -> part.ownWords }.sortedBy(OwnWords::start),
-                    hasQuietReplies = it.any { part -> part.quiet })
+                    hasQuietReplies = it.any { part -> part.quiet }, kept = due.isEmpty(),
+                    playbackOnly = it.all { part -> part.playbackOnly })
             }
             val allUntranscribedConfirmed = if (untranscribedClips.isNotEmpty()) {
                 untranscribedClips.all { it in confirmedClips }

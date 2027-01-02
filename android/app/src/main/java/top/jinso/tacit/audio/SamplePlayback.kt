@@ -44,6 +44,14 @@ internal class SamplePlayback {
         if (active?.owner === owner) stop()
     }
 
+    @Synchronized fun stopBackupLine() {
+        if (active?.transcript != null && active?.speakerId?.startsWith("backup:") == true) stop()
+    }
+
+    @Synchronized fun stopArchiveLine() {
+        if (active?.transcript != null && active?.speakerId?.startsWith("archive:") == true) stop()
+    }
+
     @Synchronized fun stopSample() {
         if (active?.transcript == null) stop()
     }

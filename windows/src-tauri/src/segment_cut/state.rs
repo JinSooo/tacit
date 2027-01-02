@@ -1,4 +1,5 @@
 use super::files::{self, Cut, Error};
+use crate::audio::retention::Proof;
 use crate::audio::{
     logic::{valid_id, AudioMetadata},
     store::{AudioStore, StoreError},
@@ -109,6 +110,8 @@ pub(super) struct State {
     pub receipt: Option<(String, u64, bool)>,
     removed: Vec<String>,
     journal_op: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kept_remainder: Option<Proof>,
 }
 
 fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
@@ -212,6 +215,9 @@ pub(super) fn prepare(
         }
     } else {
         state.manifest = mapping.manifest;
+        if state.generation == 0 {
+            state.kept_remainder = store.keep_after_cut(meta, device);
+        }
         state.pending = Some(Pending { op: op.into(), hub: hub.into(), device: device.into(), root: task.root.clone(),
             epoch, range: [lo_us, hi_us], expected, locators, proof: None, commit: None, remove: None });
         save(store, meta, state)?;
@@ -270,6 +276,7 @@ pub(super) fn abort(store: &AudioStore, meta: &AudioMetadata, state: &mut State,
         cut.abort(store, meta)?;
     }
     state.pending = None;
+    if state.generation == 0 { state.kept_remainder = None; }
     save(store, meta, state)
 }
 
@@ -313,6 +320,14 @@ pub(super) fn install(
         state.receipt = Some((p.op.clone(), commit.seq, false));
     }
     if let Some(reference) = removed { state.removed.push(reference); }
+    // The encrypted cut state publishes the new grant and the surviving
+    // fragments together, including on crash recovery. Never reuse a grant
+    // for erased samples or after the last surviving fragment is removed.
+    if state.fragments.is_empty() {
+        state.kept_remainder = None;
+    } else if let Some(proof) = &mut state.kept_remainder {
+        store.rebind_remainder(meta, proof, &state.hashes)?;
+    }
 
     // Install the index before discarding the replacement journal. The journal
     // itself remains a fence if the process exits between these two writes.
@@ -370,6 +385,22 @@ pub(crate) fn fragment_roots(store: &AudioStore, roots: &[String]) -> Vec<(Audio
 
 pub(crate) fn is_replaced(store: &AudioStore, meta: &AudioMetadata) -> bool {
     load(store, meta).map_or(true, |state| state.generation != 0)
+}
+
+pub(crate) fn remainder_proof(store: &AudioStore, meta: &AudioMetadata) -> std::result::Result<Option<Proof>, StoreError> {
+    let state = load(store, meta).map_err(|_| StoreError::Crypto)?;
+    if state.generation == 0 || state.fragments.is_empty() || state.pending.is_some() { return Ok(None); }
+    Ok(state.kept_remainder)
+}
+
+pub(crate) fn release_remainder(store: &AudioStore, meta: &AudioMetadata, grant: [u8; 16]) -> std::result::Result<(), StoreError> {
+    let mut state = load(store, meta).map_err(|_| StoreError::Crypto)?;
+    if store.cut_fenced(meta) || state.generation == 0 || state.kept_remainder.take().map(|proof| proof.grant) != Some(grant) {
+        return Err(StoreError::Busy);
+    }
+    save(store, meta, &state).map_err(|_| StoreError::Crypto)?;
+    if remainder_proof(store, meta)?.is_some() { return Err(StoreError::Crypto); }
+    Ok(())
 }
 
 pub(crate) fn remove_fragments(

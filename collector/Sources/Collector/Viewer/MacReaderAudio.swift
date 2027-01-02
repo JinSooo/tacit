@@ -56,6 +56,37 @@ import AudioStore
     switch name {
     case "voice_review", "voice_remember", "remembered_voices", "voice_rename", "voice_forget", "voice_example_play":
       return try await familiarVoice(name, args, reader, route)
+    case "recording_retention", "set_recording_retention":
+      let target = try Source(args)
+      guard AudioPolicy.validID(target.id), AudioPolicy.validID(target.revision),
+            let coordinator = store.recordingRecovery as? AudioCoordinator else { throw NSHFailure.invalid }
+      let epoch = fence, revision = store.revision
+      func checkAccess() throws {
+        try Task.checkCancellation()
+        guard epoch == fence, revision == store.revision, WindowVisibility.visible,
+              store.canUseKeptRecording(on: route) else { throw NSHFailure.denied }
+      }
+      try checkAccess()
+      var change: (version: String, keep: Bool)?
+      if name == "set_recording_retention" {
+        guard let version = args["version"] as? String, let keep = args["keep"] as? Bool else { throw NSHFailure.invalid }
+        change = (version, keep)
+        if !keep { stop() }
+      }
+      let record = try await Self.liveOriginal(target, api: store.api, on: route)
+      let policy = try await coordinator.recoveryPolicy(on: route)
+      try checkAccess()
+      let job = Task.detached(priority: .userInitiated) { [change] in
+        try coordinator.recordingRetention(for: record, on: route, policy: policy, change: change)
+      }
+      let state: RecordingRetention?
+      do { state = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() } }
+      catch AudioError.busy { throw NSHFailure.busy }
+      try checkAccess()
+      guard let state else { return nil }
+      var result: Object = ["version": state.version, "kept": state.kept, "days": state.days]
+      if let end = state.remainingEnd { result["remaining_end"] = end }
+      return result
     case "audio_voice_resolved":
       stop()
       store.refreshContentSoon()
@@ -79,6 +110,40 @@ import AudioStore
         return Waveform.peaks(wav: bytes, buckets: 64)
       }
       return try await play(args, reader: reader, roots: []) { try await store.api.sample(id) }
+    case "archive_audio_available", "archive_audio_play":
+      guard route.remote == nil, args["generation"] as? Int == route.generation,
+            let coordinator = store.recordingRecovery as? AudioCoordinator else { throw NSHFailure.denied }
+      let epoch = fence, revision = store.revision, config = coordinator.config
+      let current: @MainActor () -> Bool = { [weak self] in
+        self?.fence == epoch && store.revision == revision && WindowVisibility.visible && store.canUseKeptRecording(on: route)
+      }
+      guard current() else { throw NSHFailure.changed }
+      if name == "archive_audio_available" {
+        let records = try (args["records"] as? [Object] ?? []).map(Source.init)
+        guard !records.isEmpty, records.count <= 512, records.allSatisfy({ AudioPolicy.validID($0.id) && AudioPolicy.validID($0.revision) })
+        else { throw NSHFailure.invalid }
+        let grants = try await ArchivePlayback.available(records.map { ["id": $0.id, "revision": $0.revision] }, config, route)
+        guard current() else { throw NSHFailure.changed }
+        return grants.map(\.object)
+      }
+      guard let object = args["selection"] as? Object else { throw NSHFailure.invalid }
+      let selection = try ArchivePlayback.Selection(object)
+      return try await play(args, reader: reader, roots: [selection.id], authorized: current) {
+        let wav = try await ArchivePlayback.load(selection, config, route)
+        guard current() else { throw NSHFailure.changed }
+        return wav
+      }
+    case "passage_audio_available", "passage_audio_play":
+      guard let id = args["id"] as? String, ImportedMedia.validID(id), route.remote == nil,
+            args["generation"] as? Int == route.generation else { throw NSHFailure.denied }
+      let verified = try await passage(id, store, route)
+      if name == "passage_audio_available" {
+        return try await sound(verified, store, route, playing: false).available.contains(0)
+      }
+      return try await play(args, reader: reader, roots: [verified.record_id]) { [self] in
+        guard let data = try await sound(verified, store, route, playing: true).audio else { throw NSHFailure.unavailable }
+        return data
+      }
     case "mac_audio_available", "audio_refinement_options", "mac_audio_play":
       let records = try (args["records"] as? [Object] ?? []).map(Source.init)
       guard !records.isEmpty, Set(records.map(\.id)).count == records.count else { throw NSHFailure.invalid }
@@ -112,6 +177,25 @@ import AudioStore
     return nil
   }
 
+  private func passage(_ id: String, _ store: ViewerStore, _ route: HubBinding.Route) async throws -> ConversationAudio.Passage {
+    guard route.remote == nil, store.canManageBackend, WindowVisibility.visible else { throw NSHFailure.denied }
+    let data = try await store.api.request("/v1/saved-passages/" + id, expectedBinding: route)
+    let item = try JSONDecoder().decode(ConversationAudio.Passage.self, from: data)
+    guard item.id == id, item.range != nil, ImportedMedia.validID(item.record_id),
+          ImportedMedia.validID(item.version_id), ImportedMedia.validID(item.note_id) else { throw NSHFailure.changed }
+    return item
+  }
+
+  private func sound(_ item: ConversationAudio.Passage, _ store: ViewerStore, _ route: HubBinding.Route, playing: Bool) async throws -> ConversationAudio.Result {
+    let detail = try await store.dataSource.conversation(item.record_id)
+    guard let rows = detail.records, rows.contains(where: { $0.id == item.record_id }) else { throw NSHFailure.changed }
+    let refs = try rows.map { try Source(["id": $0.id, "revision": $0.revisionId ?? $0.id]) }
+    let result = try await read(refs, part: playing ? 0 : nil, store: store, on: route, passage: item, loaded: detail)
+    // Recheck the link as well as the recording. Unlinking a note doesn't change the recording.
+    guard try await passage(item.id, store, route) == item else { throw NSHFailure.changed }
+    return result
+  }
+
   private func availability(_ refs: [Source], _ store: ViewerStore, _ route: HubBinding.Route) async throws -> ConversationAudio.Result {
     if let running = inflight[refs] { return try await running.task.value }
     let item = Availability(task: Task { try await self.read(refs, part: nil, store: store, on: route) })
@@ -120,7 +204,8 @@ import AudioStore
     return try await item.task.value
   }
 
-  private func read(_ refs: [Source], part: Int?, store: ViewerStore, on route: HubBinding.Route) async throws -> ConversationAudio.Result {
+  private func read(_ refs: [Source], part: Int?, store: ViewerStore, on route: HubBinding.Route,
+                    passage: ConversationAudio.Passage? = nil, loaded: ConversationDetail? = nil) async throws -> ConversationAudio.Result {
     let epoch = fence, revision = store.revision
     func check() throws {
       try Task.checkCancellation()
@@ -129,12 +214,13 @@ import AudioStore
     guard let first = refs.first, let source = store.conversationAudio(on: route) else {
       return .init(available: [], audio: nil)
     }
-    let detail = try await store.dataSource.conversation(first.id)
+    let detail: ConversationDetail
+    if let loaded { detail = loaded } else { detail = try await store.dataSource.conversation(first.id) }
     try check()
     guard let rows = detail.records, rows.count == refs.count, Set(detail.recordIds) == Set(refs.map(\.id)),
           zip(rows, refs).allSatisfy({ $0.id == $1.id && ($0.revisionId ?? $0.id) == $1.revision }) else { throw NSHFailure.changed }
     let transcript = await Task.detached(priority: .userInitiated) { ConversationTranscript(detail) }.value
-    if let part, transcript.playbackParts[part] == nil { throw NSHFailure.denied }
+    if let part, passage == nil && transcript.playbackParts[part] == nil { throw NSHFailure.denied }
     var originals: [HistoryRecord] = []
     for ref in refs {
       try check()
@@ -143,9 +229,11 @@ import AudioStore
       originals.append(record.record)
     }
     try check()
-    let days = try await store.api.retentionDays()
+    guard let coordinator = store.recordingRecovery as? AudioCoordinator else { throw NSHFailure.unavailable }
+    let policy = try await coordinator.recoveryPolicy(on: route)
     try check()
-    let result = try await source.read(transcript, records: originals, retentionDays: days, part: part)
+    let result = try await source.read(transcript, records: originals, policy: policy,
+                                       allowKept: store.canUseKeptRecording(on: route), part: part, passage: passage)
     try check()
     return result
   }
@@ -174,7 +262,8 @@ import AudioStore
     return detail.record
   }
 
-  func play(_ args: Object, reader: MacReader, roots: Set<String>, load: @escaping @MainActor () async throws -> Data) async throws -> Bool {
+  func play(_ args: Object, reader: MacReader, roots: Set<String>, authorized: @escaping @MainActor () -> Bool = { true },
+            load: @escaping @MainActor () async throws -> Data) async throws -> Bool {
     guard let id = args["playback"] as? Int, id > newest, WindowVisibility.visible else { return false }
     stop()
     newest = id
@@ -185,12 +274,12 @@ import AudioStore
     var failed = false
     player.play([Clip(id: id)], selection: id, fetch: { [weak self] _ in
       let bytes = try await load()
-      guard self?.current == id, !Task.isCancelled, binding == store.api.currentBinding, WindowVisibility.visible else { throw NSHFailure.changed }
+      guard self?.current == id, authorized(), !Task.isCancelled, binding == store.api.currentBinding, WindowVisibility.visible else { throw NSHFailure.changed }
       return bytes
     }, skipped: { _, _, _ in failed = true })
     while player.selection == id {
       try await Task.sleep(for: .milliseconds(60))
-      guard current == id, WindowVisibility.visible, store.api.currentBinding == binding else { return false }
+      guard current == id, authorized(), WindowVisibility.visible, store.api.currentBinding == binding else { return false }
       if player.isPlaying {
         reader.send("playback-progress", ["playback": id, "ms": Int(player.elapsed * 1000), "duration": Int(player.duration * 1000)])
       }

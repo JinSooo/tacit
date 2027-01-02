@@ -123,6 +123,8 @@ On the phone that recorded a conversation, expand a speaker's turn and tap a sen
 
 Your phone sends eligible transcripts and conversation summaries to the computer. New phones get **View** access by default, so they can keep permitted text on the phone and search it offline.
 
+Pairing syncs eligible content. For a recoverable copy of phone audio, [join the main computer’s drive backup or enable independent phone backups](privacy-and-data.md#what-can-i-recover-if-only-one-device-has-backups-on).
+
 ### Pair your phone
 
 > [!IMPORTANT]

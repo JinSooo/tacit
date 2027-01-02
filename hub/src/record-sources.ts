@@ -97,6 +97,9 @@ CREATE TABLE IF NOT EXISTS local_audio_capture(
   record_id TEXT PRIMARY KEY NOT NULL REFERENCES records(id) ON DELETE CASCADE,
   installation BLOB NOT NULL
 ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS local_audio_past_retention(
+  record_id TEXT PRIMARY KEY NOT NULL REFERENCES local_audio_capture(record_id) ON DELETE CASCADE
+) WITHOUT ROWID;
 `;
 
 // The local token is installation-specific and stays out of portable History backups.

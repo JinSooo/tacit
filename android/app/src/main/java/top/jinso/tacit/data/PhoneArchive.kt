@@ -55,6 +55,13 @@ internal data class PhoneExportRow(
         record.getString("device") == device && !remote && !deleted &&
             (includePrivate || !privateTree && record.getString("sensitivity") != "private")
 }
+// A private correction from another device is deliberately not exported.
+// Preserve its restriction on the original, otherwise a restored phone could
+// publish the uncorrected version as a public record. Never mutate the vault.
+internal fun PhoneExportRow.forEncryptedBackup(): PhoneExportRow =
+    if (!privateTree || record.optString("sensitivity") == "private") this
+    else copy(record = JSONObject(record.toString()).put("sensitivity", "private"), summary = null)
+
 internal data class PhoneImportResult(val imported: Int, val skipped: Int)
 internal class InvalidPhoneArchive : IOException()
 internal class PhoneArchiveChanged : IOException()
@@ -63,6 +70,7 @@ internal fun writePhoneArchive(
     open: () -> OutputStream, discard: () -> Unit, device: String, includePrivate: Boolean,
     zone: ZoneId, now: Instant, rows: (byDay: Boolean) -> Sequence<PhoneExportRow>,
     check: () -> Unit = {}, verify: () -> Unit = {}, cloudSnapshot: Boolean = false,
+    onArchivedAudio: ((JSONObject) -> Unit)? = null,
 ) {
     try {
         check()
@@ -74,7 +82,8 @@ internal fun writePhoneArchive(
             var contentTime = Instant.EPOCH
             val files = ArchiveEntries(zip, hashes, ::entry)
             val visible = { byDay: Boolean ->
-                rows(byDay).onEach { check() }.filter { it.visible(device, includePrivate) }
+                val eligible = rows(byDay).onEach { check() }.filter { it.visible(device, includePrivate) }
+                if (cloudSnapshot) eligible.map { it.forEncryptedBackup() } else eligible
             }
 
             var count = 0
@@ -93,6 +102,9 @@ internal fun writePhoneArchive(
                 redactArchiveRecord(record)
                 val line = if (cloudSnapshot) JSONObject().put("record", record).put("state", row.state.wire) else record
                 files.write(line.toString() + "\n")
+                if (cloudSnapshot && !row.privateTree && record.optString("source") == top.jinso.tacit.sources.Sources.AUDIO) {
+                    onArchivedAudio?.invoke(record)
+                }
                 count++
             }
             files.close()

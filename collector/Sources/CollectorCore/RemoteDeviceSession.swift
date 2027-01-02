@@ -178,6 +178,64 @@ public actor RemoteDeviceSession {
     return .relay(try await config(for: active))
   }
 
+  // A switch back keeps the old route until publication. A route comparison
+  // alone would allow new chunks to leave during that interval.
+  package nonisolated func validateRecordingBackup() throws {
+    try Task.checkCancellation()
+    guard let access, let identity = route.remote, writeGate?.isPaused != true, writeGate?.isReturning != true,
+          try access.credentialRevision(for: route) == revision else { throw HubBinding.Failure.changed }
+    let binding = try HubBinding.read(from: access.dataDirectory)
+    guard binding.phase == .committed, binding.route == route,
+          try RemoteDeviceLink.read(from: access.dataDirectory, identity: identity) == link else {
+      throw HubBinding.Failure.changed
+    }
+  }
+
+  private func recordingBackupTransport() async throws -> (any DeviceTransport)? {
+    try validateRecordingBackup()
+    if clock().timeIntervalSince(checkedAt) >= 30 { await selectDirect() }
+    try validate()
+    try validateRecordingBackup()
+    return selectedDirect?.transport
+  }
+
+  package func hasDirectRecordingBackupRoute() async throws -> Bool {
+    try await recordingBackupTransport() != nil
+  }
+
+  package static let recordingBackupActions: Set<String> = [
+    "status", "proof", "begin", "chunk", "finish", "abort",
+    "archive-read", "archive-begin", "archive-chunk", "archive-finish", "archive-abort",
+  ]
+
+  package nonisolated func recordingBackupClient(
+    validateViewer: @escaping @Sendable () throws -> Void
+  ) async throws -> DeviceClient {
+    try validateRecordingBackup()
+    guard let access else { throw Failure.unavailable }
+    let transport = RecordingBackupTransport(owner: self, validateViewer: validateViewer)
+    return try await access.makeClientInBackground(for: route, link: link, transport: transport)
+  }
+
+  /// No router, journal or fallback. Authorization can change while the
+  /// direct selector checks the addresses, so fence the actual send as well.
+  private struct RecordingBackupTransport: DeviceTransport {
+    let owner: RemoteDeviceSession
+    let validateViewer: @Sendable () throws -> Void
+    let maxEnvelopeBytes = DeviceProtocol.maxEnvelopeBytes
+
+    func send(_ request: SealedDeviceRequest) async throws -> DeviceTransportResponse {
+      guard request.operation == "backup.transfer", let body = request.body,
+            let action = body["action"]?.stringValue, recordingBackupActions.contains(action),
+            body["secret"] == nil, let transport = try await owner.recordingBackupTransport() else {
+        throw Failure.unavailable
+      }
+      try validateViewer()
+      try Task.checkCancellation()
+      return try await transport.send(request, timeout: 30)
+    }
+  }
+
   var isMailboxIdle: Bool { !pumping }
 
   public enum ConnectionState: Equatable, Sendable {
@@ -475,6 +533,7 @@ public actor RemoteDeviceSession {
 
   private func dispatch(_ request: SealedDeviceRequest, timeout: TimeInterval?) async throws -> DeviceTransportResponse {
     guard let op = request.operation, let body = request.body else { throw DeviceClientError.invalidRequest("缺少操作信息") }
+    guard op != "backup.transfer" else { throw Failure.unavailable }
     let testsModel = op == "settings.models.test"
     if testsModel {
       guard !testingModelConnection else {

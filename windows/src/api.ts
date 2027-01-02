@@ -57,6 +57,7 @@ export type BackupMedia = { recordings: number; frames: number; pending: number 
 type BackupSelection = { folder?: string; cloud?: CloudBackup; point: string | null; format: HistoryBackupKeyFormat; secret: string };
 export type IncrementalBackupState = {
   cloud?: boolean;
+  drive?: boolean;
   store?: string;
   selection_id?: string;
   include_media?: boolean;
@@ -64,17 +65,39 @@ export type IncrementalBackupState = {
   requires_cut_key?: boolean;
   path: string; last?: { created_at: string; records: number; media?: BackupMedia }; error?: string;
 };
+export type ArchiveStatus = {
+  enabled: boolean; eligible: boolean; target: "folder" | "drive" | "cloud"; plan: string;
+  recordings: number; frames: number; saved_at?: string; checked_at?: string; checked?: number; total?: number;
+  issue?: "unavailable" | "changed" | "incomplete" | "failed";
+};
 export type BackupPoint = { id: string | null; created_at: string; sealed: boolean };
+export type BackupRecording = { token: string; day: string; time?: string; bytes: number };
+export type LinkedAction = "status" | "prepare" | "enable" | "run" | "stop" | "archive-enable" | "archive-disable";
+export type LinkedRecordings = {
+  enabled: boolean; available: boolean; slot?: string; file?: string; last?: string;
+  recordings?: number; pending?: number; copied?: boolean;
+  archive_available?: boolean; archive_enabled?: boolean; archive_session?: string;
+  archive_count?: number; archive_last?: string; archive_issue?: LinkedRecordings["issue"];
+  library_backup?: NonNullable<DeviceSettings["library_backup"]> & { records?: number };
+  issue?: "waiting" | "changed" | "empty" | "failed" | "busy";
+};
 export type BackupRecovery = {
+  recordings_only?: boolean;
   key_verified: boolean;
-  database: { records: number; first: string | null; last: string | null };
+  database: { records: number; first: string | null; last: string | null; warning?: string };
+  warning?: string;
+  records_by_platform?: Record<"mac" | "windows" | "android" | "watch" | "agent" | "other", number>;
   deletions: "matched" | "none" | "unknown";
   media_check: "verified" | "index_only" | "none" | "failed";
+  recording_review?: {
+    source: "cloud" | "folder" | "file"; checked_at: string; days: number;
+    inspected: number; checked: number; eligible: number;
+  };
   media?: BackupMedia;
 };
 export type BackupSpace = {
   points: number; keep: number; used_bytes: number; estimated_bytes: number | null;
-  removable_points: number; reclaimable_bytes: number; plan: string | null;
+  removable_points: number; extra_archive_point?: boolean; reclaimable_bytes: number; plan: string | null;
   limit_bytes: number | null; monthly_upload_bytes: number | null;
   warning: "storage" | "upload" | "disk" | null;
 };
@@ -82,6 +105,7 @@ export type BackupPruned = { removed_points: number; removed_bytes: number; inco
 /** What one read of the enabled sources added, and which sources failed. */
 export type ImportReceipt = { accepted: number; failed: string[]; finished_at: string };
 export type BackupCreateResult = { path: string; records: number; created_at: string };
+export type PackedBackup = BackupCreateResult & { written_bytes: number; media: BackupMedia };
 // The bridge fills in the local or paired Windows device identity.
 export type RecordCorrection = Required<Pick<HistoryRecord, "id" | "t_start" | "title" | "body" | "sensitivity">> & { corrects: string; context?: NonNullable<HistoryRecord["context"]>; expected_version_id?: string };
 const entry = (base: string, id: string) => base + "/" + encodeURIComponent(id);
@@ -279,6 +303,9 @@ export const api = {
   },
   diagnostics: () => command<Record<string, unknown>>("settings_diagnostic"),
   localUsage: () => command<LocalUsage>("settings_local_usage"),
+  linkedRecordings: (action: LinkedAction, generation: number, slot?: string, archive_session?: string) =>
+    command<LinkedRecordings>("settings_linked_recordings", { action, generation, ...(slot ? { slot } : {}),
+      ...(archive_session ? { archive_session } : {}) }),
   idleModels: () => command<IdleModel[]>("settings_idle_models"),
   removeIdleModel: (selection: IdleModel) => command<void>("settings_remove_idle_model", { selection }),
   localSpace: (kind: LocalSpaceKind, reclaim = false, selection?: AudioSelection, checkHistory?: boolean) =>
@@ -288,28 +315,38 @@ export const api = {
   /** The system's folder dialog with a line of explanation, its own name for the button and at most one choice. */
   pickFolder: (text: { confirm: string; note: string; option?: string }) =>
     command<{ path: string; option: boolean } | null>("settings_pick_folder", { text }),
-  pickBackupFolder: (kind: "folder", text: { confirm: string; note: string }) =>
+  pickBackupFolder: (kind: "folder" | "drive" | "file", text: { confirm: string; note: string }) =>
     onMac() ? command<{ path: string; option: boolean } | null>("mac_backup_folder", { kind })
       : command<{ path: string; option: boolean } | null>("settings_pick_folder", { text }),
   exportRecords: (folder: string, includePrivate: boolean) => command<void>("settings_export_records", { folder, includePrivate }),
   importRecords: (folder: string) =>
     command<{ imported: number; skipped: number; rejected: number }>("settings_import_records", { folder }),
   pickBackupDestination: () => command<string | null>("settings_pick_backup_destination"),
+  pickBackupFile: () => command<string | null>("settings_pick_backup_file"),
   createBackup: (parent: string) => command<BackupCreateResult>("settings_create_backup", { parent }),
+  packBackup: (parent: string) => command<PackedBackup>("settings_pack_backup", { parent }),
   finishInitialHistoryChoice: () => command<StatusSnapshot>("settings_finish_initial_history_choice"),
   incrementalBackupStatus: () => command<IncrementalBackupState | null>("settings_incremental_backup_status"),
+  archiveStatus: (generation: number) => command<ArchiveStatus | null>("settings_archive_status", { generation }),
+  enableArchive: (generation: number, plan: string) => command<ArchiveStatus>("settings_archive_enable", { generation, plan }),
+  disableArchive: (generation: number, plan: string) => command<ArchiveStatus>("settings_archive_disable", { generation, plan }),
+  checkArchive: (generation: number, plan: string) => command<ArchiveStatus>("settings_archive_check", { generation, plan }),
   estimateBackup: () => command<{ estimated_bytes: number }>("settings_estimate_backup"),
   backupSpace: (keep: number) => command<BackupSpace>("settings_backup_space", { keep }),
   pruneBackup: (keep: number, plan: string) => command<BackupPruned>("settings_prune_backup", { keep, plan }),
   disconnectCloudBackup: () => command<boolean>("settings_disconnect_cloud_backup"),
+  disconnectDriveBackup: () => command<boolean>("settings_disconnect_drive_backup"),
+  saveDriveBackup: (parent: string) => command<IncrementalBackupState>("settings_save_incremental_backup", { parent, drive: true }),
   saveIncrementalBackup: (parent?: string, cloud?: CloudBackup, expand?: string) =>
     command<IncrementalBackupState>("settings_save_incremental_backup", { parent: parent ?? null, cloud: cloud ?? null, expand: expand ?? null }),
   listBackupPoints: (folder?: string, cloud?: CloudBackup) => command<BackupPoint[]>("settings_list_backup_points", { folder: folder ?? null, cloud: cloud ?? null }),
   verifyBackupRecovery: (request: BackupSelection) => command<BackupRecovery>("settings_verify_backup_recovery", { request }),
-  extractBackupMedia: (request: BackupSelection & { output: string }) =>
+  listBackupRecordings: (request: BackupSelection) =>
+    command<BackupRecording[]>("settings_list_backup_recordings", { request }),
+  extractBackupMedia: (request: BackupSelection & { output: string; recording?: string }) =>
     command<BackupMedia & { folder: string }>("settings_restore_local_backup", { request }),
   restoreLocalBackup: (request: BackupSelection) =>
-    command<{ database: { records: number } }>("settings_restore_local_backup", { request }),
+    command<{ database: { records: number; warning?: string }; warning?: string }>("settings_restore_local_backup", { request }),
   pickHistoryBackup: () => command<string | null>("settings_pick_history_backup"),
   verifyHistoryBackup: (request: { file: string; format: HistoryBackupKeyFormat; secret: string }) =>
     command<HistoryBackupVerification>("settings_verify_history_backup", { request }),
@@ -553,6 +590,10 @@ export const api = {
   renameDevice: (id: string, name: string, watchGeneration?: number) =>
     hubRequest<{ id: string; name: string }>(entry("/v1/settings/devices", id) + "/name",
       { method: "PUT", query: watchManagementQuery(id, watchGeneration), body: { name } }),
+  configureDeviceBackup: (id: string, enabled: boolean, selection: string, generation: number) =>
+    hubRequest<{ ok: boolean }>(entry("/v1/settings/devices", id) + "/backup", {
+      method: "PUT", query: { backend_generation: String(generation) }, body: { enabled, selection },
+    }),
   updateDeviceRole: (id: string, body: { role: DeviceRole; manage_shared?: boolean }) =>
     hubRequest<unknown>(entry("/v1/settings/devices", id) + "/role", { method: "PUT", body }),
   refreshDeviceDiscovery: () => command<void>("refresh_device_discovery"),

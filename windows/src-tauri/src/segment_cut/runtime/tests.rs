@@ -102,6 +102,7 @@ fn check_removed(store: &AudioStore, meta: &AudioMetadata, original: &[Vec<i32>]
 fn fence_survives_a_restart_and_only_its_own_terminal_decision_unlocks() {
     let dir = tempfile::tempdir().unwrap();
     let (store, meta) = recording(dir.path(), FIXTURE_PC);
+    crate::audio::retention::keep_fixture(&store, &meta, FIXTURE_PC);
     let original = pcm(&store, &meta);
     let mut current = state::load(&store, &meta).unwrap();
     let plan = task(&store, &meta);
@@ -118,6 +119,8 @@ fn fence_survives_a_restart_and_only_its_own_terminal_decision_unlocks() {
     assert!(reopened.cut_fenced(&meta));
     state::abort(&reopened, &meta, &mut saved, "hub-a", FIXTURE_PC, OP).unwrap();
     assert!(!reopened.cut_fenced(&meta));
+    assert!(reopened.read_private(&meta, crate::audio::retention::RECEIPT).unwrap().is_some());
+    assert!(reopened.cleanup(START as f64 / 1e6 + 2.0 * 86_400.0, &Retention::keep(1), None, &[]).unwrap().is_empty());
     assert_eq!(pcm(&reopened, &meta), original);
 }
 
@@ -144,6 +147,7 @@ fn mismatched_plan_or_commit_cannot_replace_any_audio() {
 fn installed_fragments_are_fenced_until_ack_and_can_be_cut_again() {
     let dir = tempfile::tempdir().unwrap();
     let (store, meta) = recording(dir.path(), FIXTURE_PC);
+    crate::audio::retention::keep_fixture(&store, &meta, FIXTURE_PC);
     let original = pcm(&store, &meta);
     let mut saved = state::load(&store, &meta).unwrap();
     let plan = task(&store, &meta);
@@ -152,12 +156,20 @@ fn installed_fragments_are_fenced_until_ack_and_can_be_cut_again() {
     saved.pending.as_mut().unwrap().commit = Some(commit);
     state::save(&store, &meta, &saved).unwrap();
     assert!(state::recover(&store, &meta, &mut saved, &mut || {}).unwrap());
+    assert!(store.read_private(&meta, crate::audio::retention::RECEIPT).unwrap().is_none());
     check_removed(&store, &meta, &original);
     let right_ref = "cut-01J00000000000000000000007";
     assert!(matches!(state::fragment(&store, right_ref), Err(StoreError::Busy)));
     saved.receipt = Some((OP.into(), 1, true));
     state::save(&store, &meta, &saved).unwrap();
     let (_, right) = state::fragment(&store, right_ref).unwrap().unwrap();
+    let sync = crate::transcribe::worker::Sync { retention_days: 1, purge_before: None, delete_conversations: vec![],
+        voiceprint: None, sample_requests: vec![], relisten: false };
+    let held = store.recording_retention(&meta, FIXTURE_PC, &sync, None).unwrap().unwrap();
+    assert!(held.kept);
+    assert_eq!(held.remaining_end, meta.t_end);
+    assert!(store.recording_retention(&meta, "other", &sync, None).is_err());
+    assert!(store.cleanup(START as f64 / 1e6 + 2.0 * 86_400.0, &Retention::keep(1), None, &[]).unwrap().is_empty());
     assert_eq!(right.span, [START + 2_000_000, START + 4_000_000]);
     assert_eq!(right.locators[0].frames, [32_000, 48_000]);
     let second: Task = serde_json::from_value(json!({
@@ -202,6 +214,14 @@ fn installed_fragments_are_fenced_until_ack_and_can_be_cut_again() {
     expected[0][48_000..].fill(0);
     expected[1][..24_000].fill(0);
     assert_eq!(pcm(&store, &meta), expected);
+    // The earlier confirmation cannot release the audio after another cut.
+    let old = crate::audio::retention::Change { version: held.version, keep: false };
+    assert!(store.recording_retention(&meta, FIXTURE_PC, &sync, Some(old)).is_err());
+    let current = store.recording_retention(&meta, FIXTURE_PC, &sync, None).unwrap().unwrap();
+    assert!(current.kept);
+    let release = crate::audio::retention::Change { version: current.version, keep: false };
+    assert!(store.recording_retention(&meta, FIXTURE_PC, &sync, Some(release)).unwrap().is_none());
+    assert!(store.recording_retention(&meta, FIXTURE_PC, &sync, None).unwrap().is_none());
     // Clearing space may take every file of the recording; the sound of its last fragment went with them.
     let rest = "cut-01J00000000000000000000009";
     for segment in &meta.segments { fs::remove_file(store.directory(&meta).unwrap().join(&segment.file)).unwrap(); }

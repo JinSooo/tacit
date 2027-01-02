@@ -1,0 +1,24 @@
+{
+  "join": {
+    "slot": "01234567-89ab-4cde-8fab-0123456789ab",
+    "file": "Phone-01234567.tacit-phone",
+    "last": "2026-12-24T12:00:00.000Z",
+    "bytes": 500
+  },
+  "status": {
+    "available": true,
+    "slot": "01234567-89ab-4cde-8fab-0123456789ab",
+    "file": "Phone-01234567.tacit-phone",
+    "last": "2026-12-24T12:00:00.000Z",
+    "bytes": 500
+  },
+  "begin": {
+    "upload": "98654321-abcd-4ef0-8a90-3456789abcde",
+    "chunk_bytes": 524288
+  },
+  "chunk": {
+    "offset": 0,
+    "data": "AAH-_w",
+    "next": 4
+  }
+}

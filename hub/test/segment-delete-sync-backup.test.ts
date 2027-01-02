@@ -84,5 +84,10 @@ test("SegmentDeleteSync S04 full, incremental, frozen and export cannot publish 
     expect(changes().body).toMatchObject({more:false,changes:[]});
     const updated = new HubDB(frozen,x.secret,{fileMustExist:true,frozen:true});
     try { expect(updated.stored(x.ids.m)).toBeNull(); } finally { updated.close(); }
+    x.sql.transaction(() => x.db.withdrawHistoryPrivacy(x.ids.n,x.db.stored(x.ids.n)!)).immediate();
+    for (const input of [source,{kind:"incremental" as const,path,point}]) {
+      expect(() => restoreSegmentSnapshot(input,blocked,x.secret,auth)).toThrow("backup_revocation_unverified");
+      expect(existsSync(blocked)).toBe(false);
+    }
   } finally { x.cleanup(); rmSync(dir,{recursive:true,force:true}); }
 },30000);

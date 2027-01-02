@@ -104,7 +104,26 @@ export interface RelayTestResult {
 
 export type DeviceRole = "collect" | "view" | "admin" | "agent";
 
+export interface LibraryBackup {
+  target: "off" | "folder" | "drive" | "cloud";
+  last?: string;
+  problem?: boolean;
+}
+
 export interface DeviceInfo {
+  main_computer?: boolean;
+  drive_backup?: {
+    selection: string;
+    join?: { slot: string; file: string; last?: string; bytes?: number; recordings?: number; pending?: number };
+  };
+  backup_records?: number;
+  phone_backup?: {
+    mode: "off" | "text" | "audio" | "unknown";
+    last?: string;
+    observed: string;
+    has_audio?: boolean;
+    problem?: boolean;
+  };
   id: string;
   name: string;
   platform: "mac" | "windows" | "android" | "watch" | "agent" | string;
@@ -118,6 +137,7 @@ export interface DeviceInfo {
 }
 
 export interface DeviceSettings {
+  library_backup?: LibraryBackup;
   hub_id: string | null;
   lan: { open: boolean; port: number | null; addrs: string[] };
   pairing: { expires_at: string; role: DeviceRole } | null;

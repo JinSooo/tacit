@@ -1,3 +1,5 @@
+import AppKit
+import UniformTypeIdentifiers
 import Foundation
 import Testing
 @testable import Collector
@@ -137,7 +139,7 @@ private struct BackupProvidersFixture: Decodable {
   for entry in fixture.presets {
     let preset = try #require(IncrementalBackup.CloudPreset(rawValue: entry.id))
     var draft = IncrementalBackup.CloudDraft(preset: preset)
-    #expect(draft.endpoint.isEmpty == (preset != .jianguoyun))
+    #expect(draft.endpoint.isEmpty == (preset != .jianguoyun && preset != .pan123))
     #expect(draft.target == nil)
     draft.username = "example-key"
     draft.password = "example-secret"
@@ -202,6 +204,20 @@ private struct BackupProvidersFixture: Decodable {
   #expect(draft.target != nil)
   draft.username = "example:user"
   #expect(draft.target == nil)
+  draft.select(.pan123)
+  #expect(draft.username.isEmpty && draft.password.isEmpty)
+  draft.username = "sample"
+  draft.password = "sample-app-password"
+  for address in ["http://webdav.123pan.cn/webdav/", "https://webdav.123pan.cn.other.example/webdav/",
+                  "https://webdav.123pan.cn:8080/webdav", "https://webdav.123pan.cn/other",
+                  "https://webdav.123pan.cn/webdav/a/%2e%2e/b", "https://webdav.123pan.cn/webdav/%2Fother",
+                  "https://webdav.123pan.cn/webdav/%252e%252e", "https://webdav.123pan.cn/webdav/%5cother",
+                  "https://webdav.123pan.cn@other.example/webdav/"] {
+    draft.endpoint = address
+    #expect(draft.target == nil)
+  }
+  draft.endpoint = "https://webdav.123pan.cn/webdav/Library%20B/"
+  #expect(draft.target?.endpoint == draft.endpoint)
   draft.select(.webdav)
   draft.endpoint = "http://localhost:8080/dav/"
   draft.username = "example"
@@ -215,4 +231,34 @@ private struct BackupProvidersFixture: Decodable {
   #expect(draft.target == nil)
   draft.endpoint = "https://storage.example"
   #expect(draft.target != nil)
+}
+
+@Test func driveFolderAndFileUseDifferentActionsAndKeepTheConfiguredDestinationDistinct() throws {
+  let url = URL(fileURLWithPath: "/Sample Drive/Backups")
+  let automatic = IncrementalBackup.DriveChoice.automatic
+  #expect(automatic.action == "save")
+  #expect(automatic.arguments(url) == ["--output", url.path, "--drive", "--media", "include"])
+  #expect(IncrementalBackup.DriveChoice.file.action == "pack")
+  #expect(IncrementalBackup.DriveChoice.file.arguments(url) == ["--output", url.path])
+  let decoder = JSONDecoder()
+  decoder.keyDecodingStrategy = .convertFromSnakeCase
+  let drive = try decoder.decode(IncrementalBackup.Status.self, from:
+    Data(#"{"drive":true,"store":"garden","path":"/drive","include_media":true}"#.utf8))
+  let folder = try decoder.decode(IncrementalBackup.Status.self, from:
+    Data(#"{"store":"garden","path":"/drive","include_media":true}"#.utf8))
+  #expect(drive.drive == true && drive.cloud == nil)
+  #expect(drive.scope == .all)
+  #expect(!drive.sameSelection(as: folder))
+  let result = try decoder.decode(IncrementalBackup.DriveFile.self, from:
+    Data(#"{"path":"/drive/Test.tacit-backup","records":781,"written_bytes":10954,"media":{"recordings":2,"frames":5,"pending":1}}"#.utf8))
+  #expect(result.writtenBytes == 10954 && result.media.pending == 1)
+}
+
+@Test @MainActor func recoveryChooserAcceptsBothFoldersAndDesktopFiles() async {
+  let result = await IncrementalBackup.pickFolder(acceptsBackupFile: true) { panel, reply in
+    #expect(panel.canChooseFiles && panel.canChooseDirectories)
+    #expect(panel.allowedContentTypes.contains { $0.preferredFilenameExtension == "tacit-backup" })
+    reply(.cancel)
+  }
+  #expect(result == nil)
 }

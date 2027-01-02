@@ -68,6 +68,16 @@ class Preferences(context: Context) {
     /** This phone's own automatic expiry of original audio; 0 keeps it forever. */
     var retentionDays: Int get() = prefs.getInt("retention", DEFAULT_AUDIO_RETENTION_DAYS)
         set(value) { check(prefs.edit().putInt("retention", value.coerceIn(0, MAX_AUDIO_RETENTION_DAYS)).commit()) { "无法保存录音保留期" } }
+    /** Read by the explicit interview dialog only. Never by a service restart or backfill. */
+    internal var keepFutureInterviews: Boolean
+        get() = prefs.getBoolean("audio.keepFutureInterviews", false)
+        set(value) {
+            if (!prefs.edit().putBoolean("audio.keepFutureInterviews", value).commit()) {
+                // A failed commit may still have changed SharedPreferences in memory. Fail closed.
+                prefs.edit().putBoolean("audio.keepFutureInterviews", false).commit()
+                error("Unable to save interview preference")
+            }
+        }
     /** Completed upgrade steps from computer-following audio settings (see audio/LocalAudio.kt). */
     internal var localAudioVersion: Int get() = prefs.getInt("audio.localVersion", 0)
         set(value) { check(prefs.edit().putInt("audio.localVersion", value).commit()) { "无法保存录音迁移状态" } }

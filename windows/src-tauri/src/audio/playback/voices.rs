@@ -23,6 +23,7 @@ struct Excerpt {
 /// Use the authenticated registration, not a clock or range supplied by the UI.
 fn excerpt(store: &AudioStore, rec: &Recording, root: &Value, device: &str, anchor: usize) -> Option<Excerpt> {
     if rec.bounds.is_some()
+        || rec.kept_device.is_some()
         || !rec.masks.is_empty()
         || root["sensitivity"] == "private"
         || root["redactions"].as_u64().unwrap_or(0) != 0

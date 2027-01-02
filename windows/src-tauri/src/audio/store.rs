@@ -52,9 +52,9 @@ pub enum StoreError {
 pub type Key32 = [u8; 32];
 
 /// Private per-conversation files besides `meta.json`.
-const TRANSCRIPT: &str = "pending-transcript.enc";
+pub(super) const TRANSCRIPT: &str = "pending-transcript.enc";
 pub(crate) const MEETING_PROGRESS: &str = "meeting-progress.enc";
-pub const PRIVATE_FILES: [&str; 5] = [MEETING_PROGRESS, TRANSCRIPT, "speakers.json", super::recovery::REQUEST_FILE, crate::transcribe::registration::LOCATORS];
+pub const PRIVATE_FILES: [&str; 6] = [MEETING_PROGRESS, TRANSCRIPT, "speakers.json", super::recovery::REQUEST_FILE, crate::transcribe::registration::LOCATORS, super::retention::RECEIPT];
 
 fn check_private_name(name: &str) -> Result<(), StoreError> {
     if [crate::segment_cut::JOURNAL, crate::segment_cut::STATE].contains(&name) {
@@ -166,8 +166,8 @@ pub(crate) struct RecoveryListingCache {
     fingerprints: HashMap<PathBuf, (RecoveryStamp, String)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct RecoveryStamp {
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(super) struct RecoveryStamp {
     device: u64,
     file: u64,
     length: u64,
@@ -176,7 +176,7 @@ struct RecoveryStamp {
 }
 
 #[cfg(windows)]
-fn recovery_stamp(file: &fs::File) -> Option<RecoveryStamp> {
+pub(super) fn recovery_stamp(file: &fs::File) -> Option<RecoveryStamp> {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Storage::FileSystem::{
@@ -210,7 +210,7 @@ fn recovery_stamp(file: &fs::File) -> Option<RecoveryStamp> {
 }
 
 #[cfg(unix)]
-fn recovery_stamp(file: &fs::File) -> Option<RecoveryStamp> {
+pub(super) fn recovery_stamp(file: &fs::File) -> Option<RecoveryStamp> {
     use std::os::unix::fs::MetadataExt;
     let info = file.metadata().ok()?;
     Some(RecoveryStamp {
@@ -660,7 +660,7 @@ impl AudioStore {
         Ok(fingerprint)
     }
 
-    fn read_recovery_segment(&self, file: &mut fs::File) -> Result<(String, Vec<f32>), StoreError> {
+    pub(super) fn read_recovery_segment(&self, file: &mut fs::File) -> Result<(String, Vec<f32>), StoreError> {
         use sha2::{Digest, Sha256};
         #[cfg(test)]
         RECOVERY_READS.set(RECOVERY_READS.get() + 1);
@@ -840,7 +840,20 @@ impl AudioStore {
                         continue;
                     }
                     (Some(_), Ok(meta)) => meta.id,
-                    (None, Ok(meta)) if logic::should_delete(&meta, now, retention.days(&meta), purge_before, retention.keep_pending()) => meta.id,
+                    (None, Ok(meta)) if logic::should_delete(&meta, now, 0, purge_before, false) => meta.id,
+                    (None, Ok(meta)) if logic::should_delete(&meta, now, retention.days(&meta), None, retention.keep_pending()) => {
+                        // A failed read cannot authorize deleting the only copy.
+                        // It cannot extend processing consent either.
+                        if !matches!(self.kept_original(&meta, None), Ok(false)) {
+                            // Report a failed cache removal after processing
+                            // other originals, including explicit deletions.
+                            if let Err(error) = self.expire_processing_data(&meta) {
+                                purge_error.get_or_insert(error);
+                            }
+                            continue;
+                        }
+                        meta.id
+                    }
                     (Some(_), Err(StoreError::Io(e))) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
                     // The requested id identifies the directory even if metadata is missing or corrupt.
                     (Some(id), Err(_)) => id.clone(),

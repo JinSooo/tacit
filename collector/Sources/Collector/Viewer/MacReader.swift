@@ -479,6 +479,21 @@ struct NSHWorkspace: NSViewRepresentable {
       return status()
     case "mac_service_page", "mac_service_action", "waiting_records", "offline_hub_port", "set_offline_hub_port":
       return try await service.run(command, args, reader: self)
+    case "settings_linked_recordings":
+      guard let app = store.controls as? AppDelegate, let binding, surface != nil,
+            store.remoteBackend?.frozen != true, store.remoteBackend?.recovering != true else { throw NSHFailure.denied }
+      let request = try LinkedRecordingRequest(args, on: binding)
+      let epoch = contentEpoch
+      let result = try await app.linkedRecordings.perform(request) { [weak self] secret in
+        try Task.checkCancellation()
+        guard let self, self.surface?.view.window?.isKeyWindow == true, self.contentEpoch == epoch,
+              !WindowVisibility.sessionLocked, self.store.api.currentBinding == binding else { throw NSHFailure.changed }
+        return KeyBackup.copySecret(secret)
+      }
+      // Locking and withdrawing a reader can leave the same backend connected.
+      guard surface != nil, contentEpoch == epoch, !WindowVisibility.sessionLocked,
+            store.api.currentBinding == binding else { throw NSHFailure.changed }
+      return result
     case "mac_copy_keys", "mac_verify_history", "settings_pick_backup_destination", "settings_create_backup",
          "settings_local_usage", "settings_local_space", "settings_idle_models", "settings_remove_idle_model":
       return try await storage.run(command, args: args, reader: self)
@@ -491,7 +506,9 @@ struct NSHWorkspace: NSViewRepresentable {
     case "reveal_task_path": return reveal(args)
     case "share_text": try share(args)
     case "audio_recovery_day", "audio_recovery_play", "audio_recovery_retry", "mac_audio_available", "mac_audio_play",
+         "recording_retention", "set_recording_retention", "passage_audio_available", "passage_audio_play",
          "voice_review", "voice_remember", "remembered_voices", "voice_rename", "voice_forget", "voice_example_play",
+         "archive_audio_available", "archive_audio_play",
          "mac_voice_peaks", "voice_sample_play", "control_playback", "audio_voice_resolved",
          "audio_refinement_options", "audio_refinement_start", "audio_refinement_state":
       return try await audio.run(command, args: args, reader: self)
@@ -536,8 +553,9 @@ struct NSHWorkspace: NSViewRepresentable {
       let version = args["includeSkipped"] as? Bool == true ? store.update.latest : store.update.available
       return version.map { ["version": $0.version] }
     case "settings_incremental_backup_status", "settings_estimate_backup", "settings_backup_space",
-         "settings_prune_backup", "settings_disconnect_cloud_backup",
-         "settings_save_incremental_backup", "mac_backup_folder", "mac_backup_sheet":
+         "settings_archive_status", "settings_archive_enable", "settings_archive_disable", "settings_archive_check",
+         "settings_prune_backup", "settings_disconnect_cloud_backup", "settings_disconnect_drive_backup",
+         "settings_save_incremental_backup", "settings_pack_backup", "mac_backup_folder", "mac_backup_sheet":
       return try await backup.run(command, args, reader: self)
     case "settings_open_status":
       guard let url = store.api.statusPageURL(section: args["section"] as? String == "usage" ? "usage" : nil)

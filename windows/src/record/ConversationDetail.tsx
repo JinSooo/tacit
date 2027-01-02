@@ -5,25 +5,27 @@ import type { PointSource } from "../../../packages/record/conversation-transcri
 import type { SearchHitRange } from "../../../packages/record/search-snippet";
 import type { ConversationDetail, HistoryRecord } from "../backendTypes";
 import { formatTime } from "../i18n";
-import { canEdit, content, lang, overlays, positions, rememberOffset, route } from "../session";
+import { canEdit, canManage, content, generation, lang, locked, overlays, positions, rememberOffset, remote, route } from "../session";
 import { cutting } from "../segment-delete/SegmentCutSheet";
 import { palette as c } from "../appearance";
 import { Button, Hint, Label, More, Prose, Row, Segmented, Space } from "../ui/Controls";
 import { hintSeen, hintWanted } from "../ui/hints";
 import { OriginalTranscript } from "./OriginalTranscript";
-import { playableRanges } from "./playable";
+import { archivedLines, playableRanges } from "./playable";
 import { ReadingTurn } from "./ReadingTurn";
+import { RecordingRetention } from "./RecordingRetention";
 import { RefineMenu } from "./RefineMenu";
 import { indexConversation, originalRows, sourceKey } from "./transcript";
 import { useConversationPlayback } from "./useConversationPlayback";
 import { recordWords } from "./words";
+import { visible } from "../useResource";
 
 export function ConversationView(p: {
   detail: ConversationDetail;
   record: HistoryRecord;
   origins: Record<string, string>;
   header?: () => JSX.Element;
-  hit?: { version: string; range: SearchHitRange };
+  hit?: { version: string; range: SearchHitRange; original?: boolean };
   participantLine?: { version: string; line: number };
   refine?: (first: string) => Promise<boolean>;
   editable: boolean;
@@ -50,12 +52,18 @@ export function ConversationView(p: {
     record.corrections?.at(-1)?.sensitivity !== "private";
   const local = onMac() ? detail.records.map(r => ({ id: r.id, revision: r.revision_id ?? r.id })) : undefined;
   const available = playableRanges(audio, () => front() && !raw() && (!onMac() || record.source === "mac.audio"), local);
+  const opened = generation();
+  const canArchive = () => front() && visible() && !raw() && p.editable && canManage() && !locked() && !remote() &&
+    generation() === opened && !record.sync_copy && detail.state !== "private" && record.sensitivity !== "private" &&
+    record.corrections?.at(-1)?.sensitivity !== "private" && record.source === (onMac() ? "mac.audio" : "windows.audio");
+  const archived = archivedLines(read, available.absent, canArchive);
   const player = useConversationPlayback(
     () => front() && !raw(),
     available.failed,
     recordings,
     Object.values(p.origins),
     local,
+    canArchive,
   );
   const title = detail.state === "ready" ? (detail.summary?.trim() ?? "") : "";
   const preview = () => summaryPreview(title, compact());
@@ -110,6 +118,7 @@ export function ConversationView(p: {
           (row) => row.source.revision_id === hit.version && row.start < hit.range.end && row.end > hit.range.start,
         )
         .map((row) => row.source),
+      hit.original,
     );
   function Header() {
     return (
@@ -184,6 +193,10 @@ export function ConversationView(p: {
           <Label bold>{w.conversationContent}</Label>
         )}
         <Space />
+        {!raw() && p.editable && !record.sync_copy && record.source === (onMac() ? "mac.audio" : "windows.audio") ? (
+          <RecordingRetention paragraphs={read} multiple={recordings.length > 1}
+            playable={available.playable} disabled={!front()} stop={player.stop} />
+        ) : null}
         {!raw() && !textOnly && p.refine && p.editable ? (
           <RefineMenu roots={recordings} local={local} disabled={!front()} stop={player.stop} refresh={p.refine!} />
         ) : null}
@@ -237,6 +250,12 @@ export function ConversationView(p: {
                 playing={player.playing()}
                 highlight={highlight()}
                 playable={available.playable(i())}
+                archive={archived(i())}
+                retry={player.retry()}
+                playArchive={(selection) => {
+                  const index = i();
+                  if (archived(index).some(item => item.selection.grant === selection.grant)) void player.play(index, [], selection);
+                }}
                 editable={editable()}
                 locate={(sources) => locate(sources, true)}
                 toggle={() => {

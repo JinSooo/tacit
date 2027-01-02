@@ -1209,8 +1209,8 @@ public extension L10n {
     public static var fullBackupAndVerification: String { L10n.text(zh: "数据库备份与验证", en: "Database backup and verification") }
     public static var remoteBackendRow: String { L10n.text(zh: "远端后台", en: "Remote service") }
     public static var keyBackupStorageNote: String {
-      L10n.text(zh: "将完整密钥备份存进密码管理器，换电脑时用它打开备份。首次删除谈话片段后，请重新复制。",
-                en: "Save the full key backup in a password manager to restore on a new computer. Copy it again after your first segment deletion.")
+      L10n.text(zh: "将完整密钥备份存进密码管理器。首次删除谈话片段后和换机前，请重新复制。",
+                en: "Save the full key backup in a password manager. Copy it again after your first segment deletion and before moving computers.")
     }
     public static var copyKeyBackupNext: String {
       L10n.text(zh: "请复制密钥备份并存入密码管理器。换电脑时需要用它恢复记录。",

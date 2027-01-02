@@ -83,6 +83,14 @@ class AudioRecorderService : Service() {
         } else super.dump(fd, writer, args)
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val action = intent?.action
+        if (action != null && action.startsWith(END_INTERVIEW)) {
+            // A delayed notification action must never stop another take or start a service.
+            runtime.interviews.end(action.removePrefix(END_INTERVIEW))
+            updateNotification()
+            if (runningToken == null) stopSelf()
+            return if (runningToken != null && runtime.requested) START_STICKY else START_NOT_STICKY
+        }
         if (intent?.action == "stop") {
             val controller = AudioController(this)
             controller.stop()
@@ -151,6 +159,7 @@ class AudioRecorderService : Service() {
         val title = when {
             runtime.storagePaused -> R.string.recording_storage_paused
             !runtime.recording -> runtime.startingMessage()
+            runtime.interviews.state.value != null -> R.string.interview_recording
             else -> recordingNotificationTitle(true, runtime.silenced, runtime.playingOut)
         }
         if (force || title != notificationTitle) {
@@ -170,11 +179,17 @@ class AudioRecorderService : Service() {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
         val builder = Notification.Builder(this, channel)
             .setContentTitle(strings.text(title))
-            .setContentText(strings.text(R.string.recording_notification_body))
+            .setContentText(strings.text(if (title == R.string.interview_recording) R.string.interview_notification
+                else R.string.recording_notification_body))
             .setContentIntent(open)
             .setSmallIcon(R.drawable.ic_stat_tacit)
             .setOngoing(true).setOnlyAlertOnce(true).setCategory(Notification.CATEGORY_SERVICE)
         if (!CallTrial.addControls(this, builder, stop)) {
+            runtime.interviews.state.value?.let { take ->
+                val end = PendingIntent.getService(this, NOTIFICATION_ID, Intent(this, AudioRecorderService::class.java)
+                    .setAction(END_INTERVIEW + take.id), flags)
+                builder.addAction(Notification.Action.Builder(null, strings.text(R.string.interview_end), end).build())
+            }
             builder.addAction(Notification.Action.Builder(null, strings.text(R.string.stop), stop).build())
         }
         if (title == R.string.recording_storage_paused) {
@@ -208,7 +223,24 @@ class AudioRecorderService : Service() {
                         },
                         waitForRetry = { stop.await(it, TimeUnit.MILLISECONDS) },
                         handoff = microphoneHandoff,
-                    ) { onSamples -> captureAttempt(token, onSamples) }
+                    ) { onSamples ->
+                        // Reopen only on an explicit boundary. In particular, no frames buffered
+                        // before Start can enter a take. Every retry starts in ordinary mode.
+                        var take: Interview? = null
+                        var switched = false
+                        try {
+                            while (wanted() && microphoneHandoff?.yieldDaily != true) {
+                                if (!captureAttempt(token, onSamples, take)) break
+                                switched = true
+                                take = runtime.interviews.current(token)
+                            }
+                        } catch (error: MicrophoneOpenFailed) {
+                            if (!switched) throw error
+                            throw MicrophoneReadInterrupted()
+                        } finally {
+                            runtime.interviews.interrupt(token)
+                        }
+                    }
                     break
                 } catch (_: RecordingStorageFull) {
                     mainExecutor.execute { updateNotification() }
@@ -247,13 +279,13 @@ class AudioRecorderService : Service() {
         }
     }
 
-    private fun captureAttempt(token: Long, onSamples: () -> Unit) {
+    private fun captureAttempt(token: Long, onSamples: () -> Unit, take: Interview?): Boolean {
         var input: AudioRecord? = null
         var callback: AudioManager.AudioRecordingCallback? = null
         val observed = RecordingObservations { runtime.app.recentOperations.record(it) }
         val silence = CaptureSilenceGate(observed::silenced)
         var reservation: PendingAudioWrites.Reservation? = null
-        val segments = runtime.dailyBuffer(token) {
+        val segments = runtime.dailyBuffer(token, take) {
             checkNotNull(reservation).also { reservation = null }
         }
         fun reserve() {
@@ -262,6 +294,7 @@ class AudioRecorderService : Service() {
         val output = MediaOutput(getSystemService(AudioManager::class.java))
         val block = ShortArray(1600)
         var started = false
+        var checkedInterviewEnd = false
         var samplesRead = 0
         var lastRevision = silence.revision
         try {
@@ -273,7 +306,7 @@ class AudioRecorderService : Service() {
                     .setChannelMask(AudioFormat.CHANNEL_IN_MONO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                 .setBufferSizeInBytes(maxOf(minimum * 2, SAMPLE_RATE))
             if (Build.VERSION.SDK_INT >= 30) builder.setPrivacySensitive(false)
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+            if (!microphoneGranted()) return false
             input = builder.build()
             check(input.state == AudioRecord.STATE_INITIALIZED)
             // Prefer built-in microphone; avoid switching a Bluetooth headset into call mode.
@@ -293,7 +326,7 @@ class AudioRecorderService : Service() {
                 input.registerAudioRecordingCallback(mainExecutor, callback)
             }
             synchronized(recorderLock) {
-                if (!captureWanted(token) || microphoneHandoff?.yieldDaily == true) return
+                if (!captureWanted(token) || microphoneHandoff?.yieldDaily == true) return false
                 recorder = input
                 input.startRecording()
                 check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING)
@@ -301,13 +334,13 @@ class AudioRecorderService : Service() {
             started = true
             synchronized(runtime.control) {
                 // A stop/pause may race the native start. Only a still-wanted, successful start persists intent.
-                if (!captureWanted(token) || !runtime.allowed() || !microphoneGranted()) return
+                if (!captureWanted(token) || !runtime.allowed() || !microphoneGranted()) return false
                 val intent = runtime.app.prefs.recordingIntent
                 if (!runtime.recording && !intent.wanted) {
                     if (!intent.start()) {
                         runtime.requested = false
                         runtime.report(R.string.recording_start_failed)
-                        return
+                        return false
                     }
                     runtime.app.captureState.sourceChanged()
                 }
@@ -320,7 +353,7 @@ class AudioRecorderService : Service() {
             }
             runtime.finishStoragePause(token)
             mainExecutor.execute {
-                updateNotification()
+                updateNotification(force = true)
                 clearRecordingResume(this)
                 if (Build.VERSION.SDK_INT >= 34 && captureWanted(token)) CallTrial.recorderStarted()
             }
@@ -358,7 +391,8 @@ class AudioRecorderService : Service() {
                 }
                 // Check *after* the read, before sealing a full file. Both callbacks and the regular
                 // poll can interrupt the interval since the last known-good boundary.
-                val check = ++reads >= POLL_EVERY_READS || n == segments.remaining || output.changed
+                val changing = runtime.interviews.current(token) != take
+                val check = ++reads >= POLL_EVERY_READS || n == segments.remaining || output.changed || changing
                 if (check) {
                     reads = 0
                     if (!runtime.allowed() || !microphoneGranted()) {
@@ -368,8 +402,25 @@ class AudioRecorderService : Service() {
                     checkInputs()
                 }
                 val now = System.currentTimeMillis()
+                // Never let a new communication session, silence or playback inherit this take.
+                // AudioManager.mode is used only to veto a take, never to infer consent.
+                val blocked = silence.drop(lastRevision) || CallTrial.receiving || wasPlaying || runtime.playingOut
+                val communication = (take != null || changing) && audioManager.mode != AudioManager.MODE_NORMAL
+                when (runtime.interviews.afterRead(token, take, blocked || communication)) {
+                    InterviewCapture.Boundary.INTERRUPT -> {
+                        segments.interrupt()
+                        return true
+                    }
+                    InterviewCapture.Boundary.REOPEN -> {
+                        // The read straddling End is not known to belong to the interview.
+                        checkedInterviewEnd = take != null && check
+                        if (take == null && n > 0) segments.append(block, n, now)
+                        return true
+                    }
+                    InterviewCapture.Boundary.CONTINUE -> Unit
+                }
                 when {
-                    silence.drop(lastRevision) || CallTrial.receiving || wasPlaying || runtime.playingOut -> {
+                    blocked -> {
                         segments.interrupt()
                         if (runtime.silenced != silence.silenced) {
                             runtime.silenced = silence.silenced
@@ -385,6 +436,7 @@ class AudioRecorderService : Service() {
                 }
                 block.fill(0)
             }
+            return false
         } catch (error: Exception) {
             if (!started && error !is RecordingStorageFull) throw MicrophoneOpenFailed(error)
             throw error
@@ -402,6 +454,8 @@ class AudioRecorderService : Service() {
                 runtime.app.captureState.microphoneChanged()
                 when {
                     !microphoneGranted() || !runtime.allowed() -> segments.discard()
+                    // A failed read, shutdown or handoff never seals unchecked interview frames.
+                    take != null && !checkedInterviewEnd -> segments.interrupt()
                     // Yield immediately to the caller. Do not query the media system during a handoff.
                     microphoneHandoff?.yieldDaily == true || silence.drop(lastRevision) ||
                         CallTrial.receiving || runtime.playingOut ||
@@ -417,6 +471,7 @@ class AudioRecorderService : Service() {
         }
     }
     private companion object {
+        const val END_INTERVIEW = "endInterview/"
         const val NOTIFICATION_ID = 701
         const val POLL_EVERY_READS = 10
     }

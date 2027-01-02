@@ -15,6 +15,7 @@
     "device agent.task_status": "AI-tool task edits use its agent identity. The UI uses thread.status.",
     "device agent.tasks": "AI-tool tasks use the separately paired local agent identity.",
     "device agent.timeline": "AI-tool timeline uses the separately paired local agent identity.",
+    "device backup.transfer": "Only a directly connected, explicitly allowed recorder can send an encrypted file. There is no viewer HTTP route.",
     "device conversations": "Mobile recorder work queue with no viewer HTTP route.",
     "device conversations.put": "Mobile recorder summary upload with no viewer HTTP route.",
     "device history.shared": "Phone-only shared-originals cache protocol.",
@@ -29,6 +30,7 @@
     "remote DELETE /v1/spaces/{}/boxes/{}/messages/{}": "Paired devices acknowledge consumed relay messages through the mailbox transport.",
     "remote GET /v1/device/hello": "Direct pairing probes the target before the encrypted device session can exist.",
     "remote GET /v1/health": "Local supervisor probe. A paired PC checks the authenticated session for remote health.",
+    "remote GET /v1/saved-passages/{}": "Excerpt and note link reads require the recording library's local owner. Paired sessions cannot fetch them or authorize playback.",
     "remote GET /v1/settings/agents": "Linked Windows also reads the AI tools installed on that PC via its local agents CLI.",
     "remote GET /v1/settings/mcp": "MCP keys and sharing status are managed on the computer hosting the library.",
     "remote GET /v1/spaces/{}/boxes/{}/messages": "Paired devices poll the relay inbox when using the mailbox transport.",
@@ -39,6 +41,7 @@
     "remote POST /v1/settings/mcp/keys": "Only the local library owner can issue keys to the native clipboard.",
     "remote POST /v1/settings/mcp/retry": "Only the local library owner can restart the MCP listener.",
     "remote PUT /v1/settings/agents/{}": "Linked Windows also connects or disconnects AI tools on that PC via its local agents CLI.",
+    "remote PUT /v1/settings/devices/{}/backup": "Only the main computer can grant or revoke writes to its local drive folder.",
     "remote PUT /v1/settings/mcp/sharing": "Only the local library owner can start or stop private MCP sharing.",
     "remote PUT /v1/spaces/{}/boxes/{}/messages/{}": "Paired devices upload encrypted messages to the relay."
   },

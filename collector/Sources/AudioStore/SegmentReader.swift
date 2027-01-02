@@ -31,6 +31,35 @@ extension AudioStore {
     }
   }
 
+  package struct QuotedBlock: Sendable {
+    package let file: String
+    package let start, end: Date
+    package let frames: Range<Int>
+    package let fingerprint: String
+  }
+
+  // Verify just this sentence against its encrypted locator and sample clock.
+  // A recording may contain hours of unrelated blocks. Its display timestamps
+  // only have millisecond precision, and its overall end may be a whole second.
+  package func quotedBlock(_ meta: AudioMetadata, root: String, line: Int,
+                           from: Int64, to: Int64) throws -> QuotedBlock {
+    let disk = try disk(for: meta)
+    return try disk.locked {
+      guard meta.saved_transcript_id == root, try disk.readable() == nil else { throw SegmentCutError.blocked }
+      let lines = try locators(on: disk, rootID: root)
+      guard lines.indices.contains(line), lines[line].index == line else { throw SegmentCutError.needsReview }
+      let locator = lines[line], frames = locator.frames
+      let proof = try timing(locator.file, on: disk)
+      guard !frames.isEmpty, frames.lowerBound >= 0, frames.upperBound <= proof.input,
+            try SegmentRange.micros(frames.lowerBound, anchors: proof.anchors, roundUp: true) == from,
+            try SegmentRange.micros(frames.upperBound, anchors: proof.anchors, roundUp: false) == to
+      else { throw SegmentCutError.needsReview }
+      return QuotedBlock(file: locator.file, start: Date(timeIntervalSince1970: Double(proof.startUs) / 1e6),
+                         end: Date(timeIntervalSince1970: Double(proof.endUs) / 1e6), frames: frames,
+                         fingerprint: proof.ciphertext.base64EncodedString())
+    }
+  }
+
   package func audioGeneration(_ meta: AudioMetadata) throws -> Int {
     let disk = try disk(for: meta)
     return try disk.locked { try disk.readable()?.generation ?? 0 }

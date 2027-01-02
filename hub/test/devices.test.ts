@@ -1,8 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import * as files from "../src/file-operations.ts";
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
+import driveTransfer from "../../schema/fixtures/drive-transfer.json";
 import { HubDB, openExistingHistory } from "../src/db.ts";
 import { updateGeneral } from "../src/general-settings.ts";
 import { conversationDetail, conversationsIn, localSummaryInput, saveSummary, selfSummarizingDevices, storedSummary } from "../src/conversations.ts";
@@ -36,10 +38,15 @@ import { operationAccess, type DeviceRole, type PairingRole } from "../src/devic
 import { Projection, type ProjectionPage } from "../src/devices/projection.ts";
 import { DirectPulls } from "../src/devices/direct-pulls.ts";
 import { removeDevice, updateDeviceRole } from "../src/devices/store.ts";
+import { backupReports as readBackupReports, driveInbox } from "../src/incremental-backup.ts";
+import { libraryReports, snapshotCoverage, acceptPhoneReport } from "../src/backup-coverage.ts";
+import backupReports from "../../schema/fixtures/backup-coverage.json";
 import { localDateString, localDayStartAt } from "../src/local-date.ts";
 import { auditSecurity, pruneSecurityAudit } from "../src/security-audit.ts";
 import { decodePairing, DeviceClient, type ResponseEnvelope } from "../src/devices/client.ts";
 import { deviceFixture } from "./generate-device-fixture.ts";
+import { DriveInbox } from "../src/drive-inbox.ts";
+import { checkLinkedRecordings } from "./linked-recording-check.ts";
 import { fixture, reviewEvidence, seedVoiceprint, setup, removeDeviceRoleSchema, removeProjectionSchema, weChatMessage } from "./helpers.ts";
 
 import { readHub } from "../src/agent-cli/client.ts";
@@ -63,6 +70,8 @@ async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { loc
       async remove(provider: string) { return modelKeys.delete(provider); },
     }, probePort: async () => {}, llm: { readKey: (provider: string) => modelKeys.get(provider) ?? "" }, ...extraSettings },
     deviceDeps: {
+      backupReport: readBackupReports(ctx.dir, ctx.config.dbKey),
+      driveInbox: driveInbox(ctx.dir, ctx.config.dbKey),
       now: () => now, addresses: () => ["192.0.2.2"], name: "测试中枢",
       keys: { read: () => key, write: (value: string) => { key = value; writes++; } },
     },
@@ -97,6 +106,483 @@ async function runningHub(beforeModelKeySet?: () => Promise<void>, ports?: { loc
     async dispose() { await server.stop(true); ctx.cleanup(); },
   };
 }
+
+test("direct phone backup reports are limited to the sender, permission revision and current session", async () => {
+  const hub = await runningHub(undefined, undefined, { mode: "mac" });
+  try {
+    const first = await hub.pair("view", "android"), second = await hub.pair("view", "android");
+    const collector = await hub.pair("collect", "android");
+    const main = await hub.pair("admin", "mac");
+    const at = new Date(hub.time() - minute).toISOString();
+    const phone_backup = { version: 1, mode: "audio", last: at, has_audio: true, path: "private-path", unknown: "not-shared" };
+    const status = async () => (await (await hub.settings()).json()) as any;
+    const active = async () => (await status()).devices.find((d: any) => d.id === first.device);
+    expect((await active()).phone_backup).toBeUndefined();
+    expect((await first.send("relay", {})).body.backup_status).toBe(1);
+    expect((await collector.send("relay", {})).body.backup_status).toBeUndefined();
+    const sent = await first.send("sync", { cursor: 0, phone_backup });
+    expect(sent.status).toBe(200);
+    expect(sent.body.library_backup).toEqual({ target: "off" });
+    expect((await second.send("sync", { cursor: 0 })).body.library_backup).toBeUndefined();
+    expect((await collector.send("sync", { cursor: 0, phone_backup })).body.library_backup).toBeUndefined();
+    expect((await main.send("sync", { cursor: 0, phone_backup })).body.library_backup).toBeUndefined();
+    const observation = (await active()).phone_backup;
+    expect(observation).toEqual({ mode: "audio", last: at, has_audio: true, observed: new Date(hub.time()).toISOString() });
+    const visible = await status();
+    expect(visible.devices.find((d: any) => d.id === second.device).phone_backup).toBeUndefined();
+    expect(visible.devices.find((d: any) => d.id === main.device).phone_backup).toBeUndefined();
+    expect(visible.devices.find((d: any) => d.id === collector.device).phone_backup).toBeUndefined();
+    expect(JSON.stringify(visible)).not.toContain("private-path");
+    expect(JSON.stringify(visible)).not.toContain("not-shared");
+    // A damaged optional extension never interrupts record sync or keeps stale success.
+    expect((await first.send("sync", { cursor: 0, phone_backup: { ...phone_backup, mode: {} } })).status).toBe(200);
+    expect((await active()).phone_backup).toBeUndefined();
+    await first.send("sync", { cursor: 0, phone_backup });
+    updateDeviceRole(hub.db.db, first.device, "collect");
+    expect((await active()).phone_backup).toBeUndefined();
+    updateDeviceRole(hub.db.db, first.device, "view");
+    await first.send("sync", { cursor: 0, phone_backup });
+    await hub.restart();
+    expect((await active()).phone_backup).toBeUndefined();
+  } finally { await hub.dispose(); }
+});
+
+test("an encrypted backup receipt follows the saved records, not subsequent sync or another backup destination", async () => {
+  const hub = await runningHub();
+  try {
+    const a = await hub.pair("view", "android"), b = await hub.pair("admin", "windows");
+    const at = new Date(hub.time() - minute).toISOString();
+    const append = () => hub.db.ingest([fixture({ device: a.device!, source: "manual.note" })]);
+    expect(append().accepted).toBe(1);
+    const coverage = snapshotCoverage(hub.file, hub.config.dbKey, "fixture", at);
+    expect(coverage).toBeDefined();
+    expect(coverage).not.toContain(a.device!);
+    const state = { store: "fixture", coverage, drive: true as const, last: { created_at: at } };
+    const reports = libraryReports(() => state, () => hub.config.dbKey);
+    expect(append().accepted).toBe(1);
+    expect(reports()?.counts?.get(a.device!)).toBe(1);
+    expect(reports()?.counts?.get(b.device!)).toBe(0);
+    expect(reports()?.status).toEqual({ target: "drive", last: at });
+    state.store = "unrelated";
+    expect(reports()).toBeUndefined();
+    state.coverage = undefined;
+    expect(reports()?.counts).toBeUndefined();
+  } finally { await hub.dispose(); }
+});
+
+test("a direct viewer sees only its saved count and a damaged receipt cannot interrupt sync", async () => {
+  const hub = await runningHub(undefined, undefined, { mode: "mac" });
+  try {
+    const phone = await hub.pair("view", "android"), other = await hub.pair("view", "android");
+    const computer = await hub.pair("admin", "windows"), viewer = await hub.pair("view", "mac");
+    const at = new Date(hub.time() - minute).toISOString();
+    const store = crypto.randomUUID();
+    const add = (device: string) => hub.db.ingest([fixture({ device, source: "manual.note" })]);
+    expect(add(phone.device!).accepted).toBe(1);
+    const coverage = snapshotCoverage(hub.file, hub.config.dbKey, store, at);
+    const path = join(hub.dir, "incremental-backup.json");
+    const save = (value: unknown) => writeFileSync(path, JSON.stringify(value));
+    const snapshot = { store, coverage, path: join(hub.dir, "private-destination"), drive: true, last: { created_at: at } };
+    save(snapshot);
+    expect(add(phone.device!).accepted).toBe(1);
+    const request = { cursor: 0, phone_backup: { mode: "off", version: 1 } };
+    const state = { target: "drive", last: at };
+    expect((await viewer.send("devices.list", {})).status).toBe(403);
+    const own = await viewer.send("backup.transfer", { action: "status", id: phone.device });
+    expect(own.body).toEqual({ available: false, library_backup: { ...state, records: 0 } });
+    expect((await phone.send("sync", request)).body.library_backup).toEqual({ ...state, records: 1 });
+    expect((await other.send("sync", request)).body.library_backup).toEqual({ ...state, records: 0 });
+    const report = await computer.send("devices.list", {});
+    expect(report.status).toBe(200);
+    expect(report.body.library_backup).toEqual(state);
+    expect(JSON.stringify(report.body)).not.toContain("private-destination");
+    expect(report.body.devices).toContainEqual(expect.objectContaining({ id: phone.device, records: 2, backup_records: 1 }));
+    save({ ...snapshot, store: crypto.randomUUID() });
+    const changed = await phone.send("sync", request);
+    expect(changed.status).toBe(200);
+    expect(changed.body.library_backup).toBeUndefined();
+    save({ ...snapshot, coverage: undefined, error: "backup_destination_unavailable" });
+    expect((await phone.send("sync", request)).body.library_backup).toEqual({ ...state, problem: true });
+    save({ broken: true });
+    expect((await phone.send("sync", request)).body.library_backup).toBeUndefined();
+  } finally { await hub.dispose(); }
+});
+
+function driveFixture(dir: string, key: string, destination: string) {
+  const store = crypto.randomUUID();
+  const path = join(realpathSync(destination), "Tacit Backups");
+  for (const name of ["blocks", "points"]) mkdirSync(join(path, name), { recursive: true });
+  const key_check = createHmac("sha256", key).update("tacit-incremental/store/" + store).digest("hex");
+  writeFileSync(join(path, "store.json"), JSON.stringify({ id: store, format: "tacit-incremental", version: 1, key_check }));
+  const select = () => writeFileSync(join(dir, "incremental-backup.json"), JSON.stringify({
+    path, store, drive: true, driveSession: crypto.randomUUID(), last: { created_at: new Date().toISOString() },
+  }));
+  select();
+  return { path, select };
+}
+
+// Opaque fixture with valid framing only. The host never sees the phone key.
+function framedPhoneFile(kinds = ["text", "pcm", "point", "index"]) {
+  const prefix = "tacit-phone-v1-" + randomBytes(16).toString("hex") + "-";
+  const parts = [Buffer.from("TACIT-PHONE-FILE-1\n")];
+  for (const kind of kinds) {
+    const name = prefix + (kind === "index" ? kind : kind + "-" + randomBytes(32).toString("hex"));
+    const payload = randomBytes(kind === "pcm" ? 530_000 : 100);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(payload.length);
+    parts.push(Buffer.from([name.length]), Buffer.from(name), length, payload);
+  }
+  return Buffer.concat([...parts, Buffer.from([0]), randomBytes(32)]);
+}
+
+test("a drive client can tag an in-flight phone backup between authenticated chunks and before finish", async () => {
+  const hub = await runningHub(undefined, undefined, { mode: "mac" });
+  const destination = mkdtempSync(join(tmpdir(), "drive-tag-"));
+  try {
+    const phone = await hub.pair("view", "android");
+    const { path } = driveFixture(hub.dir, hub.config.dbKey, destination);
+    const settings = async () => {
+      const page = await (await hub.settings()).json() as any;
+      return page.devices.find((row: any) => row.id === phone.device).drive_backup;
+    };
+    expect((await hub.settings("/" + phone.device + "/backup", "PUT", {
+      enabled: true, selection: (await settings()).selection,
+    })).status).toBe(200);
+    const { slot, file } = (await settings()).join;
+    const transfer = (fields: object) => phone.send("backup.transfer", { slot, ...fields });
+    const bytes = framedPhoneFile();
+    const { upload, chunk_bytes } = (await transfer({ action: "begin" })).body;
+    const size = driveTransfer.begin.chunk_bytes;
+    expect(chunk_bytes).toBe(size);
+    const dir = join(path, "Devices"), pending = join(hub.dir, "." + upload + ".part");
+    for (let offset = 0; offset < bytes.length; offset += size) {
+      const data = bytes.subarray(offset, offset + size).toString("base64url");
+      expect((await transfer({ action: "chunk", upload, offset, data })).status).toBe(200);
+      expect(readdirSync(dir)).toEqual([]);
+      chmodSync(pending, 0o400);
+      chmodSync(pending, 0o600);
+    }
+    const finish = { action: "finish", upload, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    expect((await transfer(finish)).status).toBe(200);
+    expect((await transfer(finish)).status).toBe(200);
+    expect(readdirSync(dir)).toEqual([file]);
+    expect(readFileSync(join(dir, file))).toEqual(bytes);
+  } finally { await hub.dispose(); rmSync(destination, { recursive: true, force: true }); }
+}, 30_000);
+
+test.skipIf(process.platform === "win32")("revoking a drive grant during readback cannot discard a subsequent upload", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "drive-revoke-")));
+  const work = join(root, "work"), path = join(root, "drive");
+  mkdirSync(work);
+  mkdirSync(path);
+  const peer = { role: "view", platform: "android", local_only: 0, role_revision: 1 };
+  const device = "phone-test";
+  let persisted: unknown;
+  const inbox = new DriveInbox({
+    work, target: () => ({ path, scope: "test", check() {} }),
+    read: () => structuredClone(persisted),
+    write: (_, value) => { persisted = structuredClone(value); },
+  });
+  const grant = (enabled: boolean) => inbox.configure(device, peer, {
+    enabled, selection: inbox.describe(device, peer)!.selection,
+  });
+  const call = (request: object) => inbox.transfer(device, peer, { ...request }, Date.now());
+  const begin = () => {
+    const slot = inbox.describe(device, peer)!.join!.slot;
+    const { upload } = call({ action: "begin", slot }) as { upload: string };
+    const prefix = Buffer.from("TACIT-PHONE-FILE-1\n");
+    call({ action: "chunk", slot, upload, offset: 0, data: prefix.toString("base64url") });
+    return { slot, upload, file: join(work, "." + upload + ".part"), prefix };
+  };
+  try {
+    grant(true);
+    const { slot, upload, file, prefix } = begin();
+    chmodSync(file, 0o400);
+    chmodSync(file, 0o600);
+    const next = { action: "chunk", slot, upload, offset: prefix.length, data: "AQ" };
+    const recheck = call(next);
+    if (typeof recheck !== "function") throw Error("expected a deferred read");
+    const pending = recheck();
+    expect(() => call(next)).toThrow();
+    grant(false);
+    grant(true);
+    const fresh = begin();
+    await expect(pending).rejects.toMatchObject({ status: 403 });
+    expect(existsSync(file)).toBe(false);
+    expect(readFileSync(fresh.file)).toEqual(prefix);
+    expect(readdirSync(join(path, "Devices"))).toEqual([]);
+    call({ action: "abort", slot: fresh.slot, upload: fresh.upload });
+    expect(readdirSync(work)).toEqual([]);
+  } finally { inbox.stop(); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("drive inbox reclaims only abandoned local uploads after an unclean restart, even with the drive offline", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "drive-interrupted-")));
+  const work = join(root, "main"), destination = join(root, "sync");
+  mkdirSync(work);
+  mkdirSync(destination);
+  const key = randomBytes(32).toString("hex");
+  const { path } = driveFixture(work, key, destination);
+  // Exit without stop(). Start a second receiver while the original process
+  // is still writing, then reopen offline after the writer has gone away.
+  const child = Bun.spawn([process.execPath, "--no-env-file", "-e", `
+    import { driveInbox } from "./incremental-backup.ts";
+    const input = Bun.stdin.stream().getReader();
+    const { work, key } = JSON.parse(new TextDecoder().decode((await input.read()).value));
+    const inbox = driveInbox(work, key);
+    const peer = { role: "view", platform: "android", local_only: 0, role_revision: 1 };
+    for (const device of ["one", "two"]) {
+      inbox.configure(device, peer, { enabled: true, selection: inbox.describe(device, peer).selection });
+      const slot = inbox.describe(device, peer).join.slot;
+      const { upload } = inbox.transfer(device, peer, { action: "begin", slot }, Date.now());
+      const data = Buffer.from("TACIT-PHONE-FILE-1\\n").toString("base64url");
+      inbox.transfer(device, peer, { action: "chunk", slot, upload, offset: 0, data }, Date.now());
+    }
+    process.stdout.write("ready");
+    await input.read();
+    process.exit(0);
+  `], { cwd: join(import.meta.dir, "../src"), stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  try {
+    child.stdin.write(JSON.stringify({ work, key }));
+    await child.stdin.flush();
+    expect(new TextDecoder().decode((await child.stdout.getReader().read()).value)).toBe("ready");
+    const parts = () => readdirSync(work).filter(s => s.endsWith(".part")).sort();
+    const files = parts();
+    expect(files).toHaveLength(2);
+    const second = driveInbox(work, key);
+    const peer = { role: "view", platform: "android", local_only: 0, role_revision: 1 };
+    const slot = second.describe("one", peer)!.join!.slot;
+    try {
+      expect(() => second.transfer("one", peer, { action: "begin", slot }, Date.now())).toThrow();
+    } finally { second.stop(); }
+    expect(parts()).toEqual(files);
+    child.stdin.end();
+    expect(await child.exited).toBe(0);
+    expect(readdirSync(join(path, "Devices"))).toEqual([]);
+    renameSync(destination, destination + "-offline");
+    const old = join(work, files[1]!);
+    renameSync(old, old + ".saved");
+    writeFileSync(old, "new contents");
+    const other = "." + crypto.randomUUID() + ".part";
+    writeFileSync(join(work, other), "no receipt");
+    driveInbox(work, randomBytes(32).toString("hex")).stop();
+    expect(parts()).toHaveLength(3);
+    driveInbox(work, key).stop();
+    expect(parts()).toEqual([files[1]!, other].sort());
+    expect(readFileSync(old, "utf8")).toBe("new contents");
+    expect(readFileSync(old + ".saved", "utf8")).toBe("TACIT-PHONE-FILE-1\n");
+    expect(readFileSync(join(work, other), "utf8")).toBe("no receipt");
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await child.exited;
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+test("interrupted receipts reconcile after restart and never overwrite same-size replacements", async () => {
+  const path = realpathSync(mkdtempSync(join(tmpdir(), "drive-publication-")));
+  const peer = { role: "view", platform: "android", local_only: 0, role_revision: 1 };
+  const device = "android-abcdefgh";
+  let persisted: unknown, stopAfterPublish = true;
+  const config = {
+    target: () => ({ path, scope: "current", check: () => {} }),
+    read: () => structuredClone(persisted),
+    write: (_id: string, value: unknown) => {
+      if (stopAfterPublish && (value as { receipt?: unknown })?.receipt) throw Error("interrupted after rename");
+      persisted = structuredClone(value);
+    },
+  };
+  let inbox = new DriveInbox(config);
+  const call = (request: object) => inbox.transfer(device, peer, { ...request }, Date.now());
+  try {
+    inbox.configure(device, peer, { enabled: true, selection: inbox.describe(device, peer)!.selection });
+    const { slot, file } = inbox.describe(device, peer)!.join!;
+    const begin = () => call({ action: "begin", slot }) as { upload: string; chunk_bytes: number };
+    const packet = (bytes: Buffer, splits: number[] = []) => {
+      const { upload, chunk_bytes } = begin();
+      for (let offset = 0; offset < bytes.length;) {
+        const end = Math.min(bytes.length, offset + (splits.shift() ?? chunk_bytes));
+        call({ action: "chunk", slot, upload, offset, data: bytes.subarray(offset, end).toString("base64url") });
+        offset = end;
+      }
+      return { action: "finish", slot, upload, bytes: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    };
+    const first = framedPhoneFile(), destination = join(path, "Devices", file);
+    // Split the magic, first name and body size across separate chunks.
+    const finish = packet(first, [2, 17, 3, 78, 38, 1]);
+    expect(() => call(finish)).toThrow();
+    expect(readFileSync(destination).equals(first)).toBe(true);
+    stopAfterPublish = false;
+    inbox.stop();
+    inbox = new DriveInbox(config);
+    expect(call(finish)).toMatchObject({ sha256: finish.sha256, file });
+    const second = framedPhoneFile();
+    const done = packet(second);
+    call(done);
+    expect(readFileSync(destination).equals(second)).toBe(true);
+    if (process.platform === "win32") {
+      // A drive client may read without sharing delete access. Exercise the real
+      // replacement on Windows and keep the good copy if the file stays busy.
+      const reader = Bun.spawn([join(process.env.SystemRoot!, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+        "-NoProfile", "-NonInteractive", "-Command",
+        '$f=[IO.File]::Open($env:TACIT_TEMP_BUNDLE,"Open","Read","Read");try{[Console]::WriteLine("ready");[void][Console]::ReadLine()}finally{$f.Dispose()}'],
+        { stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { ...process.env, TACIT_TEMP_BUNDLE: destination } });
+      try {
+        const { value } = await reader.stdout.getReader().read();
+        expect(new TextDecoder().decode(value).trim()).toBe("ready");
+        const locked = packet(framedPhoneFile());
+        expect(() => call(locked)).toThrow();
+        expect(readFileSync(destination).equals(second)).toBe(true);
+      } finally {
+        reader.stdin.end();
+        await reader.exited;
+      }
+      call(packet(second));
+      expect(readFileSync(destination).equals(second)).toBe(true);
+    }
+    const replacement = randomBytes(second.length), next = packet(framedPhoneFile());
+    renameSync(destination, destination + ".saved");
+    writeFileSync(destination, replacement);
+    expect(() => call(next)).toThrow();
+    expect(() => call(done)).toThrow();
+    expect(() => begin()).toThrow();
+    expect(readFileSync(destination).equals(replacement)).toBe(true);
+    expect(readFileSync(destination + ".saved").equals(second)).toBe(true);
+  } finally { inbox.stop(); rmSync(path, { recursive: true, force: true }); }
+});
+
+for (const platform of ["mac", "windows"]) test(platform + " recorder joins directly, then restores audio offline without the primary library", async () => {
+  const hub = await runningHub(undefined, undefined, { mode: "mac" });
+  const destination = mkdtempSync(join(tmpdir(), "drive-peer-"));
+  try {
+    const client = await hub.pair("admin", platform);
+    const { path } = driveFixture(hub.dir, hub.config.dbKey, destination);
+    const settings = async () => {
+      const page = await (await hub.settings()).json() as any;
+      return page.devices.find((row: any) => row.id === client.device).drive_backup;
+    };
+    const { selection } = await settings();
+    expect((await client.send("backup.transfer", { action: "proof" })).status).toBe(403);
+    expect((await hub.settings("/" + client.device + "/backup", "PUT", { selection, enabled: true })).status).toBe(200);
+    await checkLinkedRecordings(destination, path, hub.db, client, (await settings()).join.slot, platform === "windows");
+  } finally { await hub.dispose(); rmSync(destination, { recursive: true, force: true }); }
+}, 30_000);
+
+test("a paired phone needs a local grant and only a complete, checked file replaces its own drive backup", async () => {
+  const hub = await runningHub(undefined, undefined, { mode: "mac" });
+  const destination = mkdtempSync(join(tmpdir(), "drive-join-"));
+  try {
+    const phone = await hub.pair("view", "android"), other = await hub.pair("view", "android");
+    const admin = await hub.pair("admin", "windows");
+    const fixture = driveFixture(hub.dir, hub.config.dbKey, destination);
+    const settings = async (peer = phone) => {
+      const page = await (await hub.settings()).json() as any;
+      return page.devices.find((row: any) => row.id === peer.device).drive_backup;
+    };
+    const approve = (selection: string, enabled: boolean, peer = phone) =>
+      hub.settings("/" + peer.device + "/backup", "PUT", { selection, enabled });
+    const transfer = (data: object) => phone.send("backup.transfer", data);
+    const query = { action: "status" };
+    const before = await settings();
+    expect(before.selection).toMatch(/^[a-f0-9]{64}$/);
+    expect(before.join).toBeUndefined();
+    expect((await transfer(query)).body).toEqual({ available: false });
+    const sync = async () => (await phone.send("sync", { cursor: 0, phone_backup: { version: 1, mode: "off" } })).body.library_backup;
+    expect(await sync()).not.toHaveProperty("join");
+    expect((await approve(before.selection, true)).status).toBe(200);
+    const approved = await settings();
+    const { slot, file } = approved.join;
+    expect(approved.selection).not.toBe(before.selection);
+    expect(file).toBe("Phone-" + slot.slice(0, 8) + ".tacit-phone");
+    expect((await transfer(query)).body).toEqual({ available: true, slot, file });
+    expect(await sync()).toMatchObject({ join: { slot, file } });
+    expect((await other.send("backup.transfer", { action: "begin", slot })).status).toBe(403);
+    expect(JSON.stringify((await admin.send("devices.list", {})).body)).not.toContain(slot);
+    const target = join(fixture.path, "Devices", file);
+    const content = framedPhoneFile();
+    const packet = async (payload: Buffer, peer = phone, targetSlot = slot) => {
+      const started = await peer.send("backup.transfer", { action: "begin", slot: targetSlot });
+      expect(started.status).toBe(200);
+      const { upload, chunk_bytes } = started.body;
+      const size = driveTransfer.begin.chunk_bytes;
+      expect(chunk_bytes).toBe(size);
+      for (let offset = 0; offset < payload.length; offset += size) {
+        const data = payload.subarray(offset, offset + size);
+        const part = await peer.send("backup.transfer", { action: "chunk", upload, slot: targetSlot, offset,
+          data: data.toString("base64url") });
+        expect(part).toMatchObject({ status: 200, body: { next: offset + data.length } });
+      }
+      return { action: "finish", slot: targetSlot, upload, bytes: payload.length, sha256: createHash("sha256").update(payload).digest("hex") };
+    };
+    const finish = await packet(content);
+    expect(existsSync(target)).toBe(false);
+    const receipt = await transfer(finish);
+    expect(receipt).toMatchObject({ status: 200, body: { slot, file, bytes: content.length, sha256: finish.sha256 } });
+    expect((await transfer(finish)).body).toEqual(receipt.body);
+    expect(readFileSync(target).equals(content)).toBe(true);
+    // Wrong hash, wrong file format and a dropped connection all preserve the old file.
+    expect((await transfer({ ...await packet(framedPhoneFile()), sha256: "0".repeat(64) })).status).toBe(409);
+    for (const invalid of [Buffer.alloc(95), framedPhoneFile(["point", "text", "index"]),
+      framedPhoneFile(["text", "point", "text", "index"]), framedPhoneFile(["text", "index"])]) {
+      const { upload } = (await transfer({ action: "begin", slot })).body;
+      expect((await transfer({ action: "chunk", slot, upload, offset: 0, data: invalid.toString("base64url") })).status).toBe(409);
+      expect(readFileSync(target).equals(content)).toBe(true);
+    }
+    expect((await transfer(await packet(content.subarray(0, -1)))).status).toBe(409);
+    const cancelled = await packet(framedPhoneFile());
+    expect((await transfer({ action: "abort", slot, upload: cancelled.upload })).status).toBe(200);
+    expect((await transfer(cancelled)).status).toBe(409);
+    expect(readFileSync(target).equals(content)).toBe(true);
+    await hub.restart();
+    expect((await settings()).join).toEqual({ slot, file, bytes: content.length, last: receipt.body.last });
+    // Both devices have an upload in flight. Revoking one must preserve its
+    // prior file without cancelling the other device or sharing its receipt.
+    expect((await approve((await settings(other)).selection, true, other)).status).toBe(200);
+    const second = (await settings(other)).join;
+    expect(second.file).not.toBe(file);
+    const secondBytes = framedPhoneFile();
+    const [revoked, continued] = await Promise.all([packet(framedPhoneFile()), packet(secondBytes, other, second.slot)]);
+    expect((await approve(approved.selection, false)).status).toBe(200);
+    expect((await transfer(revoked)).status).toBe(403);
+    expect(readFileSync(target).equals(content)).toBe(true);
+    expect((await other.send("backup.transfer", continued)).body).toMatchObject({ file: second.file, slot: second.slot });
+    expect((await transfer(query)).body).toEqual({ available: false });
+    expect(readFileSync(join(fixture.path, "Devices", second.file)).equals(secondBytes)).toBe(true);
+    expect(readdirSync(join(fixture.path, "Devices")).sort()).toEqual([file, second.file].sort());
+    const next = await settings();
+    expect((await approve(next.selection, true)).status).toBe(200);
+    const updated = await settings();
+    expect(updated.join.slot).not.toBe(slot);
+    expect((await transfer({ action: "begin", slot })).status).toBe(403);
+    fixture.select();
+    expect((await approve(updated.selection, true)).status).toBe(409);
+    expect((await transfer(query)).body).toEqual({ available: false });
+    const current = await settings();
+    expect((await approve(current.selection, true)).status).toBe(200);
+    updateDeviceRole(hub.db.db, phone.device, "collect");
+    expect((await transfer(query)).status).toBe(403);
+    updateDeviceRole(hub.db.db, phone.device, "view");
+    expect((await transfer(query)).body).toEqual({ available: false });
+    for (const name of readdirSync(hub.dir).filter(n => n.startsWith("backup-device-"))) {
+      const read = readFileSync(join(hub.dir, name), "utf8");
+      expect(read).not.toContain(phone.device!);
+      expect(read).not.toContain(slot);
+    }
+  } finally { await hub.dispose(); rmSync(destination, { recursive: true, force: true }); }
+}, 30_000);
+
+test("phone recovery states use only the agreed wire fields", () => {
+  const now = Date.parse("2027-01-02T00:00:00.000Z");
+  for (const example of backupReports) {
+    const { version, ...body } = example.wire;
+    const expected: Record<string, unknown> = { ...body, observed: new Date(now).toISOString() };
+    expect(expected).toEqual(acceptPhoneReport(example.wire, now)!);
+  }
+  for (const bad of [null, [], {}, { version: 1, mode: "off", problem: true },
+    { version: 1, mode: "audio", last: "bad", has_audio: true },
+    { version: 1, mode: "audio", last: "2027-01-03T00:00:00.000Z", has_audio: true },
+    { version: 1, mode: "text", has_audio: true }]) expect(acceptPhoneReport(bad, now)).toBeUndefined();
+});
 
 test("a queued pull cannot deliver a page after its viewer loses access", async () => {
   const hub = await runningHub();

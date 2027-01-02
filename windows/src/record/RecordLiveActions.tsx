@@ -1,17 +1,21 @@
 import { copyText } from "../ui/clipboard";
-import { cleanup, computed, keymap, signal, type InputRef } from "nsh";
+import { cleanup, computed, effect, keymap, signal, type InputRef } from "nsh";
 import { Input } from "nsh/base";
 import { api, RequestError } from "../api";
 import { palette as c } from "../appearance";
 import type { HistoryRecord, RecordAgentReadPage, RecordQuote } from "../backendTypes";
-import { formatDateTime } from "../dates";
+import { formatDateTime, toDayKey } from "../dates";
 import type { Lang } from "../i18n";
 import { QuoteMarkAction } from "../search/QuoteMarkAction";
 import type { QuoteSelection } from "../search/quoteMarks";
-import { admin, canQuote, generation, lang, present, revision, t } from "../session";
+import { admin, canQuote, generation, lang, overlays, present, revision, t } from "../session";
 import { Button, Choose, Failure, Hint, Label, Loading, Modal, Row, Space, Stack, type Items } from "../ui/Controls";
 import { action, read, visible } from "../useResource";
 import { recordWords as words } from "./words";
+import { NoteDialog } from "../timeline/NoteDialog";
+import { SaveExcerpt, canSavePassage, localPassages } from "./PassageActions";
+import { screenDeadline, selectedSource } from "./passages";
+import { isConversation } from "../ActivityRecords";
 import type { SearchHitRange } from "../../../packages/record/search-snippet";
 
 function clipboardText(quote: RecordQuote, lang: Lang) {
@@ -73,9 +77,21 @@ export function liveItems(p: Quote): Items {
 function QuotePanel(p: Quote) {
   const l = words(lang()),
     scope = generation();
+  const depth = overlays().length;
+  const inFront = () => overlays().length === depth;
   const versions = quoteVersions(p.record);
   const id = signal(versions.find((r) => r.id === p.preferred)?.id ?? versions.at(-1)?.id);
   const version = computed(() => versions.find((r) => r.id === id()));
+  const deadline = computed(() => version() && screenDeadline(version()!));
+  const height = computed(() => {
+    const lines = (version()?.body ?? "").split(/\r\n?|\n/);
+    let count = 0;
+    for (const line of lines) {
+      count += Math.max(1, Math.ceil(line.length / 38));
+      if (count >= 11) return 300;
+    }
+    return Math.max(126, count * 24 + 36);
+  });
   const allowed = () => !!version() && scope === generation() && visible() && canQuote();
   const verified = read(
     async () => {
@@ -97,10 +113,18 @@ function QuotePanel(p: Quote) {
   );
   const selected = signal<QuoteSelection>(),
     expired = signal(false),
+    saved = signal<QuoteSelection>(),
     failed = signal(false),
     copied = signal(false),
     job = action();
   const available = () => allowed() && !expired() && !failed() && verified.value() === true && !verified.error();
+  effect(() => {
+    const limit = deadline();
+    if (!limit) return;
+    if (limit <= Date.now()) { expired.set(true); return; }
+    const timer = setTimeout(() => expired.set(true), Math.min(limit - Date.now(), 2_147_483_647));
+    return () => clearTimeout(timer);
+  });
   function choose(next: string) {
     selected.set(undefined);
     expired.set(false);
@@ -126,9 +150,10 @@ function QuotePanel(p: Quote) {
     active = false;
   });
   function initial(input: InputRef) {
-    const range = p.initialRange,
-      row = version();
-    if (!range || !row || row.id !== p.preferred) return;
+    const row = version();
+    if (!row) return;
+    const range = selected()?.version_id === row.id ? selected() : row.id === p.preferred ? p.initialRange : undefined;
+    if (!range) return;
     const offset = (n: number) => row.body.slice(0, n).replace(/\r\n?/g, "\n").length;
     requestAnimationFrame(() => {
       if (!active || row !== version() || !available()) return;
@@ -139,7 +164,7 @@ function QuotePanel(p: Quote) {
   function copy() {
     const value = selected(),
       row = version();
-    if (!available() || !row || !value || value.version_id !== row.id) return;
+    if (!inFront() || !available() || !row || !value || value.version_id !== row.id) return;
     void job.run(async () => {
       try {
         const result = await api.recordQuote(p.record.id, row.id, value.start, value.end, scope, p.project);
@@ -162,12 +187,27 @@ function QuotePanel(p: Quote) {
       }
     });
   }
-  cleanup(keymap.bind({ "mod+c": copy }, { when: "always" }));
+  effect(() => { if (inFront()) return keymap.bind({ "mod+c": copy }, { when: "always" }); });
   const canMark = () =>
     admin() &&
     !!selected() &&
     /[^\p{White_Space}\uFEFF]|\u0085/u.test(version()?.body.slice(selected()!.start, selected()!.end) ?? "");
+  const savedHere = () => !!saved() && saved()!.version_id === id() && saved()!.start === selected()?.start &&
+    saved()!.end === selected()?.end;
+  function retain() {
+    const range = selected(), row = version();
+    if (!available() || !range || !row || row.id !== range.version_id || !canSavePassage() || p.project) return;
+    const selection = selectedSource(p.record, row, range);
+    const current = () => scope === generation() && localPassages();
+    if (deadline()) {
+      present(() => <SaveExcerpt selection={selection} scope={scope} saved={() => saved.set(range)} />, current);
+    } else if (isConversation(p.record)) {
+      present(() => <NoteDialog day={toDayKey()} reference={{ selection, scope }} />, current);
+    }
+  }
   return (
+    <>
+    {inFront() ? (
     <Modal
       title={l.selectQuote}
       width={680}
@@ -176,6 +216,14 @@ function QuotePanel(p: Quote) {
         <Row wrap>
           {available() && canMark() ? (
             <QuoteMarkAction selection={selected()!} expired={() => expired.set(true)} />
+          ) : null}
+          {available() && canMark() && !p.project && canSavePassage() ? (
+            deadline() ? (
+              <Button id="save-selection" label={savedHere() ? t("已另存", "Saved") : t("另存这句话…", "Save excerpt…")}
+                disabled={savedHere()} onPress={retain} />
+            ) : isConversation(p.record) ? (
+              <Button id="note-from-selection" label={t("引用并补写…", "Quote in a note…")} onPress={retain} />
+            ) : null
           ) : null}
           <Space />
           {copied() ? <Hint>{l.copied}</Hint> : null}
@@ -215,7 +263,7 @@ function QuotePanel(p: Quote) {
             padding: 12,
             color: c().ink,
             backgroundColor: c().paper,
-            height: 300,
+            height: height(),
             borderRadius: 8,
             textAlignVertical: "top",
           }}
@@ -227,8 +275,15 @@ function QuotePanel(p: Quote) {
       ) : (
         <Hint danger>{l.quoteUnavailable}</Hint>
       )}
+      {available() && deadline() ? (
+        <Hint>{t("屏幕正文和重点将在 " + formatDateTime(deadline(), lang()) + " 到期。",
+          "Screen text and marks expire on " + formatDateTime(deadline(), lang()) + ".")}
+          {!p.project && canSavePassage() ? t("另存的摘录可继续在本机查找。", " Saved excerpts remain searchable on this computer.") : ""}</Hint>
+      ) : null}
       <Failure error={job.error()} fallback={l.quoteUnavailable} />
     </Modal>
+    ) : null}
+    </>
   );
 }
 

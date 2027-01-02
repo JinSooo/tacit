@@ -49,6 +49,40 @@ class BackupPresetTest {
         }
     }
 
+    @Test fun pan123AllowsOnlyExistingRelativeFoldersUnderItsWebDavRoot() {
+        fun account(folder: String) = BackupPreset.PAN123.account(folder, "", "", "fixture", "example")
+        val root = "https://webdav.123pan.cn/webdav/"
+        assertEquals(root, account("").base().toString())
+        val nested = account("纸 船/日记/")
+        val profile = PhoneProfile(nested, newPhoneBackupKey())
+        val saved = profile.json()
+        val restored = PhoneProfile.from(saved)
+        assertEquals(BackupPreset.PAN123, restored.account.preset)
+        assertEquals("/webdav/纸 船/日记/", restored.account.base().path)
+        assertEquals(nested.endpoint, restored.account.base().toASCIIString())
+        assertEquals(profile.key, restored.key)
+        // An older client can read the same profile as standard WebDAV.
+        val legacy = saved.getJSONObject("account")
+        legacy.remove("webdavPreset")
+        assertEquals(BackupPreset.WEBDAV, BackupPreset.valueOf(legacy.getString("preset")))
+        assertEquals(nested.base(), CloudAccount.fromLocal(legacy).base())
+        for (folder in listOf(".", "..", "a/../b", "a/./b", "a//b", "//outside.example", "/else",
+            "a/%2E%2E/b", "a%2fb", "a%252Fb", "x\\y", "https://outside.example", "a?query", "a#fragment", "a\nb")) {
+            assertEquals(folder, CloudIssue.ADDRESS, assertThrows(CloudFailure::class.java) { account(folder) }.issue)
+        }
+        fun load(endpoint: String) = CloudAccount.fromLocal(nested.localJson().put("endpoint", endpoint))
+        assertEquals(443, load("https://webdav.123pan.cn:443/webdav/folder/").base().port)
+        assertEquals("/webdav/纸船/", load(root + "纸船/").base().path)
+        for (endpoint in listOf("http://webdav.123pan.cn/webdav/", "https://webdav.123pan.cn.example/webdav/",
+            "https://user@webdav.123pan.cn/webdav/", "https://webdav.123pan.cn:8443/webdav/",
+            "https://webdav.123pan.cn:0/webdav/", "https://webdav.123pan.cn/webdav-other/",
+            "https://webdav.123pan.cn/", root + "a/../b/", root + "%2e%2e/", root + "a%2Fb/",
+            root + "a%5Cb/", root + "%252e%252e/", root + "%00/", root + "a?query", root + "a#fragment")) {
+            assertEquals(endpoint, CloudIssue.ADDRESS, assertThrows(CloudFailure::class.java) { load(endpoint) }.issue)
+        }
+        assertThrows(CloudFailure::class.java) { CloudAccount.fromLocal(nested.localJson().put("provider", "S3")) }
+    }
+
     @Test fun oldProfileKeepsScopeAndCustomDestinationUntilExplicitBackup() {
         val account = CloudAccount(Provider.WEBDAV, "https://storage.example/dav/", "fixture", "test")
         val old = PhoneProfile(account, newPhoneBackupKey(), PhoneScope(false, false)).json()

@@ -38,12 +38,14 @@ internal fun retainedTranscriptAudio(
     exists: (String) -> Boolean,
     hasLocalRecord: (String, String) -> Boolean,
     findClip: (String) -> JSONObject? = { null },
+    playback: Boolean = false,
 ): Map<Int, RetainedUtterance> {
+    fun available(part: JSONObject) = part.canProcessAt(now, days) || playback && part.keptGroup() != null
     val clipId = clip.getString("id")
     val clipStart = clip.getLong("start")
-    if (transcript.getString("clipId") != clipId || AudioPolicy.expired(clipStart, now, days) ||
+    if (transcript.getString("clipId") != clipId || !available(clip) ||
         !exists(clipId) || !publishedAudioClip(clipForRecord(clip, transcript), listOf(transcript), hasLocalRecord)) return emptyMap()
-    val expiresAt = AudioPolicy.expiresAt(clipStart, days)
+    val ordinaryDeadline = if (clip.playbackOnly()) Long.MIN_VALUE else AudioPolicy.expiresAt(clipStart, days)
     val recordId = transcript.getString("recordId")
     val samples = clip.getInt("samples")
     val rows = transcript.getJSONArray("utterances").objects()
@@ -64,16 +66,18 @@ internal fun retainedTranscriptAudio(
             }
             if (overlapping.isNotEmpty()) return@forEachIndexed
             val tail = row.audioContinuation()
+            var deadline = if (playback) clip.playbackDeadline(days) else ordinaryDeadline
             if (tail != null) {
                 val next = findClip(tail.clipId) ?: return@forEachIndexed
-                if (!exists(tail.clipId) || AudioPolicy.expired(next.getLong("start"), now, days) ||
+                if (!exists(tail.clipId) || !available(next) ||
                     !validContinuation(clip, row, next) ||
                     next.getJSONArray("utterances").objects().any { it.getInt("start") < tail.samples }) {
                     return@forEachIndexed
                 }
+                if (playback) next.playbackDeadline(days)?.let { deadline = minOf(deadline ?: it, it) }
             }
             val audio = TranscriptAudio(recordId, clipId, index, range.first, range.last + 1, tail)
-            put(index, RetainedUtterance(audio, expiresAt, clip.isQuietReply()))
+            put(index, RetainedUtterance(audio, deadline, clip.isQuietReply(), ordinaryDeadline))
         }
     }
 }

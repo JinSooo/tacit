@@ -104,6 +104,50 @@ class PhoneBackupTest {
         assertEquals(PhoneScope.All, PhoneProfile.from(profile.json()).scope)
     }
 
+    @Test fun selectingADayReadsOnlyItsAudioKeepsRepeatedClipsAndNeverFallsBackToAnotherPoint() {
+        val store = Store()
+        val midnight = Instant.parse("2026-12-31T16:00:00Z").toEpochMilli()
+        val zone = ZoneId.of("Asia/Taipei")
+        val samples = speech.copyOf()
+        PhoneBackup(store, key).use { backup ->
+            val point = backup.save(scope, local(), { it.write(body) }, { listOf(
+                PhoneClip(midnight - 1) { ByteArray(400) { 32 } },
+                PhoneClip(midnight) { samples.copyOf() }, PhoneClip(midnight + 60_000) { samples.copyOf() },
+            ) }, {}, date)
+            val reads = mutableListOf<String>()
+            store.beforeRead = { reads.add(it) }
+            val days = backup.recordingDays(point, other, zone)
+            assertEquals(listOf("2027-01-01", "2026-12-31"), days.map { it.date.toString() })
+            assertEquals(listOf(2, 1), days.map { it.clips })
+            assertTrue(reads.none { "-pcm-" in it || "-text-" in it })
+            val missing = store.objects.keys.single { it.endsWith(days.last().ids.single()) }
+            store.objects.remove(missing)
+            val out = ByteArrayOutputStream()
+            backup.exportAudio(temp.root, point, other, days.first()) { out }
+            assertEquals(1, reads.count { "-pcm-" in it })
+            assertTrue(reads.none { "-text-" in it || it == missing })
+            ZipInputStream(out.toByteArray().inputStream()).use { zip ->
+                repeat(2) {
+                    assertTrue(zip.nextEntry.name.endsWith(".wav"))
+                    assertArrayEquals(samples, zip.readBytes().copyOfRange(44, 44 + samples.size))
+                }
+                assertNull(zip.nextEntry)
+            }
+            failed(CloudIssue.MISSING) {
+                backup.exportAudio(temp.root, point, other, days.last()) { error("Missing date exported") }
+            }
+            failed(CloudIssue.CHANGED) {
+                backup.exportAudio(temp.root, point, { "phone.new" }, days.first()) { error("Stale data exported") }
+            }
+            val different = backup.save(scope, local(), { it.write(body) }, {
+                listOf(PhoneClip(midnight) { samples.copyOf() })
+            }, {}, date + 1000)
+            failed(CloudIssue.CHANGED) {
+                backup.exportAudio(temp.root, different, other, days.first()) { error("Wrong date exported") }
+            }
+        }
+    }
+
     @Test fun identicalWebDavCatalogCanAcquireAStrongValidatorBeforePublication() {
         PhoneBackup(storage, key).use { backup ->
             val first = save(backup)
@@ -250,6 +294,69 @@ class PhoneBackupTest {
             assertFalse(stored.contains(body.copyOf(32).toString(Charsets.ISO_8859_1)))
         }
         assertTrue(temp.root.list().orEmpty().isEmpty())
+    }
+
+    @Test fun dryRunUsesRealTextReaderAndChecksEvenTheLastRecordingWithoutWriting() {
+        val rows = File("../../schema/fixtures/phone-export/records.jsonl").readLines()
+        val point = PhoneBackup(storage, key).use { client ->
+            client.save(PhoneScope.All, local(), { out ->
+                writePhoneArchive({ out }, {}, "android-fixture", true, ZoneId.of("UTC"), Instant.EPOCH,
+                    { rows.asSequence().map { PhoneExportRow(JSONObject(it), false, false, false) } }, cloudSnapshot = true)
+            }, { listOf(PhoneClip(date) { speech.copyOf() }, PhoneClip(date + 1000) { speech.reversedArray() }) }, {})
+        }
+        val written = storage.puts.size
+        PhoneBackup(storage, key).use { reader ->
+            val inspection = reader.inspectRecovery(temp.root, point, other)
+            assertEquals(rows.size, inspection.records)
+            assertEquals(2, inspection.point.clips)
+            assertTrue(temp.root.list().orEmpty().isEmpty())
+            val name = storage.puts.last { "-pcm-" in it }
+            val original = storage.objects.remove(name)!!
+            failed(CloudIssue.MISSING) { reader.inspectRecovery(temp.root, point, other) }
+            // Text is still independently recoverable after a missing audio block.
+            assertTrue(reader.restoreText(temp.root, point, other) { it.readBytes() }.isNotEmpty())
+            storage.objects[name] = original.copyOf().also { it[28] = (it[28].toInt() xor 1).toByte() }
+            failed(CloudIssue.INVALID) { reader.inspectRecovery(temp.root, point, other) }
+            storage.objects[name] = original
+            var count = 0
+            failed(CloudIssue.CHANGED) {
+                reader.inspectRecovery(temp.root, point) { if (++count < 4) local() else "phone.two" }
+            }
+        }
+        assertEquals(written, storage.puts.size)
+        assertTrue(storage.deletes.isEmpty())
+    }
+
+    @Test fun existingCloudPointWithVersionOneTextRemainsIndependentOfAFileBackup() {
+        val rows = File("../../schema/fixtures/phone-export/records.jsonl").readLines()
+        val point = PhoneBackup(storage, key).use { client ->
+            client.save(PhoneScope(false, false), local(), { out ->
+                writePhoneArchive({ out }, {}, "android-fixture", false, ZoneId.of("UTC"), Instant.EPOCH,
+                    { rows.asSequence().map { PhoneExportRow(JSONObject(it), false, false, false) } })
+            }, { error("Opened recordings") }, {})
+        }
+        val prior = storage.objects.mapValues { sha256(it.value).hexText() }
+        val output = ByteArrayOutputStream()
+        val document = PhoneBackupDocument(temp.root, local)
+        val fileKey = newPhoneBackupKey()
+        val target = PhoneDocumentTarget({ output }, { output.toByteArray().inputStream() }) { error("Discarded document") }
+        document.save(fileKey, target, local(), { it.write(body) }, { emptyList() }, {}, {})
+        failed(CloudIssue.INVALID) {
+            document.read(key, { output.toByteArray().inputStream() }, DocumentPart.PREVIEW, null) { _, _ ->
+                error("Cloud key opened a file")
+            }
+        }
+        PhoneBackup(storage, key).use { client ->
+            assertEquals(listOf(point), client.points())
+            val result = client.restoreText(temp.root, point, other) { input ->
+                readCloudPhoneArchive({ input }, temp.root, publish = { it() }) { archived ->
+                    assertEquals(top.jinso.tacit.data.PhoneArchiveState.NORMAL, archived.state)
+                    true
+                }
+            }
+            assertEquals(rows.size, result.imported)
+        }
+        assertEquals(prior, storage.objects.mapValues { sha256(it.value).hexText() })
     }
 
     @Test fun corruptedOrMissingObjectAndWrongKeyDoNotProducePartialOutput() {

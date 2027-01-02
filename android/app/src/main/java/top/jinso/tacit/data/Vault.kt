@@ -8,7 +8,17 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import net.zetetic.database.sqlcipher.SQLiteDatabase
+import top.jinso.tacit.backup.ArchiveAudit
+import top.jinso.tacit.backup.ArchiveGrant
+import top.jinso.tacit.backup.ArchiveSelection
+import top.jinso.tacit.backup.archiveAllowsHistory
+import top.jinso.tacit.backup.ArchiveState
+import top.jinso.tacit.backup.DriveArchivePlan
+import top.jinso.tacit.backup.DrivePlan
+import top.jinso.tacit.backup.DriveState
 import top.jinso.tacit.backup.PhoneIndexJournal
+import top.jinso.tacit.backup.PhoneLineCatalog
+import top.jinso.tacit.backup.SealedPhoneLines
 import top.jinso.tacit.audio.SegmentGate
 import top.jinso.tacit.audio.SegmentCleanupFence
 import top.jinso.tacit.audio.SegmentDeleteJournal
@@ -51,6 +61,7 @@ class Vault internal constructor(
     private val onTranscriptInvalidated: (String) -> Unit = {},
     private val onSendableChange: () -> Unit = {},
     private val onBackupDeletion: () -> Unit = {},
+    private val onArchiveInvalidated: (retry: Boolean) -> Unit = {},
 ) {
     private val storage: SQLiteDatabase
     private val db: SQLiteDatabase get() {
@@ -196,6 +207,10 @@ class Vault internal constructor(
     private var exportRevision = 0L
     private var backupConfigured = false
     internal val backupChanges = MutableStateFlow(0L)
+    internal val driveChanges = MutableStateFlow(0L)
+    internal val archiveChanges = MutableStateFlow(0L)
+    private val archives: DriveArchiveStore
+    private var archiveConfigured = false
     private val summaryTerms by lazy {
         SummaryTermsCache(
             active = { syncConnection().liveDestination()?.takeIf { summaryModel()?.optBoolean("enabled") == true } },
@@ -232,7 +247,18 @@ class Vault internal constructor(
         db.execSQL("CREATE INDEX IF NOT EXISTS corrections ON records(corrects)")
         db.execSQL("CREATE TABLE IF NOT EXISTS tombstones(hash TEXT PRIMARY KEY)")
         db.execSQL("CREATE TABLE IF NOT EXISTS phone_backup(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS phone_drive_backup(slot INTEGER PRIMARY KEY CHECK(slot=1), data TEXT NOT NULL)")
+        archives = DriveArchiveStore(storage)
         db.execSQL("CREATE TABLE IF NOT EXISTS phone_backup_pending(id TEXT PRIMARY KEY, receipt BLOB NOT NULL)")
+        // An interrupted upload never exposes its provisional locators, including after a restart.
+        db.execSQL("""CREATE TABLE IF NOT EXISTS phone_backup_lines(
+            root TEXT NOT NULL, pending INTEGER NOT NULL, point TEXT NOT NULL, data BLOB NOT NULL,
+            PRIMARY KEY(root,pending))""")
+        db.execSQL("DELETE FROM phone_backup_lines WHERE pending=1")
+        db.execSQL("""CREATE TRIGGER IF NOT EXISTS delete_backup_lines AFTER DELETE ON records
+            BEGIN DELETE FROM phone_backup_lines WHERE root=OLD.id; END""")
+        db.execSQL("""CREATE TRIGGER IF NOT EXISTS correct_backup_lines AFTER INSERT ON records WHEN NEW.corrects IS NOT NULL
+            BEGIN DELETE FROM phone_backup_lines WHERE root=NEW.corrects; END""")
         backupConfigured = db.rawQuery("SELECT 1 FROM phone_backup WHERE slot=1", emptyArray<String>()).use { it.moveToFirst() }
         val hasCaptureScope = db.rawQuery("PRAGMA table_info(records)", emptyArray<String>()).use { cursor ->
             val name = cursor.getColumnIndexOrThrow("name")
@@ -321,6 +347,8 @@ class Vault internal constructor(
             hub TEXT, device TEXT, role TEXT, seq INTEGER, pending TEXT, PRIMARY KEY(hub, device, role))""")
         segmentJournal = SegmentDeleteJournal(storage)
         restoreFence()
+        // A broken backup profile must never block the local recorder.
+        archiveConfigured = runCatching { driveArchive()?.plan?.enabled == true }.getOrDefault(false)
     }
 
     /** Old direct and mailbox deliveries could both apply the same request without
@@ -625,6 +653,7 @@ class Vault internal constructor(
             trackRecordAttempt(destination, id)
         }
         db.execSQL("INSERT INTO summary_exclusions VALUES(?)", arrayOf(id))
+        withdrawArchive()
         dirtyTextSync(id)
         deleteSummariesForRecord(id)
     }
@@ -956,6 +985,7 @@ class Vault internal constructor(
                 conversationAliases.write(memberScope, ParticipantAlias(participant, name, Ids.next(), private), local = true)
                 affected.forEach { (record, _) -> deleteSummariesForRecord(record.id) }
             }
+            if (private) withdrawArchive()
         }
         changes.value++
         if (nameChanged && syncConnection().liveDestination() != null) onSendableChange()
@@ -1169,6 +1199,7 @@ class Vault internal constructor(
         if (archiveState == PhoneArchiveState.SUMMARY_EXCLUDED || archiveState == PhoneArchiveState.CORRECTION_CONFLICT ||
             private && parent != null
         ) exportRevision++
+        if (private && parent != null || archiveState == PhoneArchiveState.SUMMARY_EXCLUDED) withdrawArchive()
         if (weChatImport) return id
         parent?.let(onTranscriptInvalidated)
         if (received == null) changes.value++
@@ -1266,10 +1297,12 @@ class Vault internal constructor(
     // A process can stop after committing a withdrawal but before WorkManager
     // persists its job. These phases already have tombstones and won't rewrite them.
     @Synchronized internal fun resumeBackupDeletions() {
-        if (!backupConfigured) return
+        if (!backupConfigured && !archiveConfigured) return
         val phase = segmentJournal.status()?.phase
-        if (hasPendingRemoteAudio() || phase == SegmentPhase.SWITCHED || phase == SegmentPhase.PURGING)
-            onBackupDeletion()
+        if (hasPendingRemoteAudio() || phase == SegmentPhase.SWITCHED || phase == SegmentPhase.PURGING) {
+            if (backupConfigured) onBackupDeletion()
+            withdrawArchive()
+        }
     }
 
     @Synchronized internal fun backupProfile(): JSONObject? =
@@ -1277,11 +1310,154 @@ class Vault internal constructor(
             if (it.moveToFirst()) JSONObject(it.getString(0)) else null
         }
 
-    @Synchronized internal fun saveBackupProfile(data: JSONObject?) {
-        if (data == null) db.execSQL("DELETE FROM phone_backup WHERE slot=1")
-        else db.execSQL("INSERT OR REPLACE INTO phone_backup VALUES(1,?)", arrayOf(data.toString()))
+    @Synchronized internal fun saveBackupProfile(data: JSONObject?, catalog: PhoneLineCatalog? = null) {
+        transaction {
+            if (data == null) db.execSQL("DELETE FROM phone_backup WHERE slot=1")
+            else db.execSQL("INSERT OR REPLACE INTO phone_backup VALUES(1,?)", arrayOf(data.toString()))
+            retainPhoneLines(data, catalog)
+        }
         backupConfigured = data != null
         backupChanges.value++
+    }
+
+    private fun retainPhoneLines(profile: JSONObject?, catalog: PhoneLineCatalog?) {
+        if (profile == null || !profile.has("lineCatalog") || !profile.optBoolean("audio")) {
+            db.execSQL("DELETE FROM phone_backup_lines")
+        } else if (catalog != null) {
+            check(catalog.digest == profile.getString("lineCatalog"))
+            // One exact reference per record. A later backup can omit locally expired sound, but
+            // never switch to an older version when its last confirmed point leaves the catalog.
+            db.execSQL("DELETE FROM phone_backup_lines WHERE point NOT IN (SELECT value FROM json_each(?))",
+                arrayOf(JSONArray(catalog.points).toString()))
+        }
+    }
+
+    @Synchronized internal fun discardStagedPhoneLines() {
+        db.execSQL("DELETE FROM phone_backup_lines WHERE pending=1")
+    }
+
+    @Synchronized internal fun stagePhoneLines(rows: List<SealedPhoneLines>) = transaction {
+        for (row in rows) db.execSQL("INSERT INTO phone_backup_lines(root,pending,point,data) VALUES(?,1,?,?)",
+            arrayOf(row.root, row.point, row.data))
+    }
+
+    // Restored rows are re-owned by this phone. They cannot prove possession of the original recording.
+    @Synchronized internal fun hasBackupLineSource(clip: String, root: String): Boolean {
+        val ref = audioSourceRef(clip)
+        return hasPlayableAudioTranscript(clip, root) && !isRecordDeleted(root) && !hasTombstone("${Sources.AUDIO}:$ref") &&
+            db.rawQuery("""SELECT body FROM records r WHERE id=? AND ref=? AND sensitivity='normal' AND
+                corrects IS NULL AND export_received IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM sync_records s WHERE s.id=r.id AND s.state='remote')""",
+                arrayOf(root, ref)).use { row ->
+                row.moveToFirst() && participantAliases(root, row.getString(0)).values.none { it.private }
+            }
+    }
+
+    @Synchronized internal fun backupLines(root: String): SealedPhoneLines? =
+        db.rawQuery("SELECT point,data FROM phone_backup_lines WHERE root=? AND pending=0", arrayOf(root)).use {
+            if (it.moveToFirst()) SealedPhoneLines(root, it.getString(0), it.getBlob(1)) else null
+        }
+
+    @Synchronized internal fun drivePlan(): DrivePlan? =
+        db.rawQuery("SELECT data FROM phone_drive_backup WHERE slot=1", emptyArray<String>()).use {
+            if (it.moveToFirst()) DrivePlan.read(JSONObject(it.getString(0))) else null
+        }
+
+    // The returned generation also lets the streaming writer check cancellation
+    // at every chunk without opening the database or re-reading either key.
+    @Synchronized internal fun replaceDrivePlan(expected: DrivePlan?, next: DrivePlan?): Long? {
+        val current = drivePlan()
+        if (current?.key != expected?.key || current?.target != expected?.target) return null
+        if (next == null) {
+            // Stop still applies if this same plan finished while the dialog was open.
+            transaction {
+                db.delete("phone_drive_backup", null, null)
+                archives.revoke(forget = true)
+            }
+            archiveChanged(false)
+        } else {
+            if (current != expected || current?.enabled == false) return null
+            if (current != null && (next.target != current.target || next.key != current.key)) return null
+            val connection = syncConnection() ?: return null
+            if (next.target != connection.driveTarget()) return null
+            transaction {
+                db.execSQL("INSERT OR REPLACE INTO phone_drive_backup VALUES(1,?)", arrayOf(next.localJson().toString()))
+                if (!next.enabled) {
+                    archives.revoke(forget = false)
+                    ComputerBackup.withdrawJoin(connection)
+                    writeSyncConnection(connection)
+                }
+            }
+            if (!next.enabled) {
+                archiveChanged(false)
+                syncChanges.value++
+            }
+        }
+        return ++driveChanges.value
+    }
+
+    private fun DrivePlan.archiveOwner() = hash(JSONArray().put(target.destination.hub)
+        .put(target.destination.device).put(target.slot).put(key).toString())
+
+    @Synchronized internal fun driveArchive(): ArchiveGrant? {
+        val connection = syncConnection()
+        val drive = drivePlan()?.takeIf { it.enabled && it.target == connection.driveTarget() } ?: return null
+        return ArchiveGrant(drive, archives.read(drive.archiveOwner()), ComputerBackup.read(connection)?.join?.archiveSession)
+    }
+
+    private fun archiveChanged(enabled: Boolean, revoke: Boolean = true): Long {
+        archiveConfigured = enabled
+        if (revoke) onArchiveInvalidated(false)
+        return ++archiveChanges.value
+    }
+
+    private fun withdrawArchive() {
+        if (!archiveConfigured) return
+        archives.withdraw()
+        archiveChanges.value++
+        onArchiveInvalidated(true)
+    }
+
+    // Unrelated daily attempts may finish concurrently. They do not change
+    // this key, role or target, and cannot overwrite the archive's outcome.
+    private fun currentArchive(expected: ArchiveGrant): ArchiveGrant? =
+        driveArchive()?.takeIf {
+            it.drive.target == expected.drive.target && it.drive.key == expected.drive.key && it.session == expected.session
+        }
+
+    @Synchronized internal fun replaceArchive(
+        expected: ArchiveGrant, next: DriveArchivePlan, generation: Long? = null,
+    ): Long? {
+        if (generation != null && generation != archiveChanges.value) return null
+        val current = currentArchive(expected) ?: return null
+        val stopping = next.state == ArchiveState.STOPPED
+        if (!stopping && (current.plan != expected.plan || current.session == null)) return null
+        val saved = if (stopping) current.plan.copy(state = ArchiveState.STOPPED) else next
+        archives.save(current.drive.archiveOwner(), saved)
+        return archiveChanged(saved.enabled, revoke = !saved.enabled)
+    }
+
+    @Synchronized internal fun archiveLine(root: String) = archives.line(accessible(root))
+    @Synchronized internal fun discardArchiveLines() = archives.discardStaged()
+    @Synchronized internal fun stageArchiveLines(rows: List<SealedPhoneLines>) = transaction { archives.stage(rows) }
+
+    @Synchronized internal fun hasArchiveLineSource(clip: String, root: String) =
+        hasBackupLineSource(clip, root) && root !in summaryExclusions(listOf(root))
+
+    @Synchronized internal fun completeDriveArchive(
+        expected: ArchiveGrant, generation: Long, epoch: String, snapshot: ExportSnapshot,
+        catalog: PhoneLineCatalog, receipt: String, at: Long, retained: Int?, revision: Long, audit: ArchiveAudit? = null,
+    ) {
+        verifyPhoneExport(snapshot)
+        if (generation != archiveChanges.value || !expected.plan.enabled ||
+            currentArchive(expected)?.plan != expected.plan || archiveEpoch() != epoch) throw PhoneArchiveChanged()
+        transaction {
+            archives.commit(catalog, receipt)
+            archives.observe(hash("archive-recovery/" + expected.drive.key),
+                ArchiveSelection(catalog.digest, epoch, revision, emptyList()))
+            archives.save(expected.drive.archiveOwner(), expected.plan.published(at, epoch, catalog, retained, audit))
+        }
+        archiveChanged(true)
     }
 
     // Receipts are local to the encrypted vault, including the very first attempt
@@ -1308,7 +1484,7 @@ class Vault internal constructor(
     // The receipt and success profile cross a crash boundary together. An expired
     // snapshot must not clear the receipt or resurrect a revoked last success time.
     @Synchronized internal fun completePhoneBackup(
-        epoch: String, snapshot: ExportSnapshot, profile: JSONObject, receipt: String,
+        epoch: String, snapshot: ExportSnapshot, profile: JSONObject, receipt: String, catalog: PhoneLineCatalog? = null,
     ) {
         // A privacy edit (e.g. excluding a conversation) changes the export revision
         // without adding a tombstone. Check both while holding the lock through commit.
@@ -1317,6 +1493,13 @@ class Vault internal constructor(
         transaction {
             check(db.delete("phone_backup_pending", "id=?", arrayOf(receipt)) == 1)
             db.execSQL("INSERT OR REPLACE INTO phone_backup VALUES(1,?)", arrayOf(profile.toString()))
+            retainPhoneLines(profile, catalog)
+            // An identical point can be published again with a new time. Only this
+            // publication's staged receipts may survive for that ID.
+            catalog?.points?.firstOrNull()?.let {
+                db.execSQL("DELETE FROM phone_backup_lines WHERE pending=0 AND point=?", arrayOf(it))
+            }
+            db.execSQL("UPDATE OR REPLACE phone_backup_lines SET pending=0 WHERE pending=1")
         }
         backupConfigured = true
         backupChanges.value++
@@ -1334,6 +1517,59 @@ class Vault internal constructor(
             }
         }
         return hash(prefs.device) + "." + java.util.Base64.getUrlEncoder().encodeToString(digest.digest())
+    }
+
+    // Keep the same device prefix as ordinary phone backups. Also fence
+    // changes which can make old *public* text unsafe to restore, including a
+    // private edit arriving from a computer and a summary withdrawal.
+    @Synchronized internal fun archiveEpoch(): String {
+        val epoch = backupEpoch()
+        val digest = MessageDigest.getInstance("SHA-256")
+        for (sql in listOf(
+            "SELECT 'private:' || id FROM records WHERE corrects IS NOT NULL AND sensitivity='private' ORDER BY id",
+            "SELECT 'private-alias:' || revision FROM conversation_participant_aliases WHERE private_scope=1 ORDER BY revision",
+            "SELECT 'excluded:' || id FROM summary_exclusions ORDER BY id",
+        )) db.rawQuery(sql, emptyArray<String>()).use { rows ->
+            while (rows.moveToNext()) digest.update((rows.getString(0) + "\n").toByteArray())
+        }
+        return epoch + "." + java.util.Base64.getUrlEncoder().encodeToString(digest.digest())
+    }
+
+    @Synchronized internal fun archiveRecoveryEpoch(key: String, selection: ArchiveSelection): String {
+        val local = archiveEpoch()
+        if (hasPendingRemoteAudio() || pendingActivityAudio().isNotEmpty() || pendingExplicitAudio() != null)
+            throw PhoneArchiveChanged()
+        val namespace = hash("archive-recovery/" + key)
+        val sameOwner = selection.epoch.substringBefore('.') == local.substringBefore('.')
+        val restored = !sameOwner && archives.matchesImport(namespace, importBinding(selection, local))
+        if (!restored && !archiveAllowsHistory(selection.epoch, local)) throw PhoneArchiveChanged()
+        if (sameOwner) {
+            drivePlan()?.takeIf { it.key == key }?.let { drive ->
+                if (archives.read(drive.archiveOwner()).digest != selection.digest) throw PhoneArchiveChanged()
+            }
+        }
+        archives.observe(namespace, selection)
+        return if (restored) selection.epoch else local
+    }
+
+    // A foreign private correction is restored as a restriction on its root,
+    // not as a copy of the remote correction. The two privacy sets legitimately
+    // differ. Pin just this authenticated selection and resulting local state.
+    private fun importBinding(selection: ArchiveSelection, local: String) =
+        hash("archive-import/" + selection.digest + "/" + selection.revision + "/" + selection.epoch + "/" + local)
+
+    @Synchronized internal fun restoreArchiveRecords(
+        key: String, selection: ArchiveSelection, restore: () -> PhoneImportResult,
+    ): PhoneImportResult = restoreCloudRecords {
+        archiveRecoveryEpoch(key, selection)
+        val before = archiveEpoch()
+        val result = restore()
+        val after = archiveEpoch()
+        if (before.substringBeforeLast('.') != after.substringBeforeLast('.')) throw PhoneArchiveChanged()
+        if (result.imported > 0 && before != after && before.substringBefore('.') != selection.epoch.substringBefore('.')) {
+            archives.rememberImport(hash("archive-recovery/" + key), importBinding(selection, after))
+        }
+        result
     }
 
     @Synchronized internal fun restoreCloudRecords(restore: () -> PhoneImportResult): PhoneImportResult {
@@ -2177,6 +2413,7 @@ class Vault internal constructor(
             }
             if (newlyHeld) {
                 changes.value++
+                withdrawArchive()
                 if (backupConfigured) onBackupDeletion()
             }
         }
@@ -2242,6 +2479,7 @@ class Vault internal constructor(
 
     private fun tombstone(key: String) {
         db.execSQL("INSERT OR IGNORE INTO tombstones(hash) VALUES(?)", arrayOf(hash(key)))
+        if (archiveConfigured && lastStatementChanged()) withdrawArchive()
         if (backupConfigured) onBackupDeletion()
     }
 
@@ -2295,12 +2533,17 @@ class Vault internal constructor(
         if (data != null && before != null) {
             if (!before.has("audio")) data.remove("audio")
             if (!before.has(PENDING_AUDIO_SEED)) data.remove(PENDING_AUDIO_SEED)
+            ComputerBackup.retainWithdrawal(before, data)
         }
         storeSyncConnection(before, data)
     }
 
     private fun storeSyncConnection(before: JSONObject?, data: JSONObject?, replaceContinuityKey: Boolean = false) {
         val changedDestination = data.resetSummaryPointLimitWhenPairingChanges(before)
+        val revokeDrive = before.driveTarget()?.let { it != data.driveTarget() } == true
+        // A computer can stop and restart while the phone is offline. The
+        // enrollment slot survives, but consent for the prior archive does not.
+        val offerChanged = ComputerBackup.read(before)?.join?.archiveSession != ComputerBackup.read(data)?.join?.archiveSession
         val oldRelay = before.textSyncBinding()
         val nextRelay = data.textSyncBinding()
         val changedTextRelay = changedDestination || oldRelay != nextRelay
@@ -2335,8 +2578,17 @@ class Vault internal constructor(
                     bindUnassignedRecords(it.hub)
                 }
             }
+            // Losing the offer must survive a restart, even if a later sync
+            // shows the same slot again. Preserve the old key for recovery.
+            if (revokeDrive) {
+                db.execSQL("UPDATE phone_drive_backup SET data=json_set(data,'$.state',?)",
+                    arrayOf(DriveState.RECONFIRM.name))
+            }
+            if (revokeDrive || offerChanged) archives.revoke(forget = false)
             writeSyncConnection(data)
         }
+        if (revokeDrive || offerChanged) archiveChanged(false)
+        if (revokeDrive) driveChanges.value++
         if (changedDestination) {
             lineConflictHeads.clear()
             operationDestination = data.liveDestination()
@@ -2858,6 +3110,7 @@ class Vault internal constructor(
                             AND NOT EXISTS (SELECT 1 FROM summary_exclusions e WHERE e.id=record_deliveries.id)""",
                             arrayOf(change.id, destination.hub))
                         db.execSQL("INSERT OR IGNORE INTO summary_exclusions VALUES(?)", arrayOf(change.id))
+                        if (archiveConfigured && lastStatementChanged()) withdrawArchive()
                         exportRevision++
                         dirtyTextSync(change.id)
                         deleteSummariesForRecord(change.id)
@@ -2906,6 +3159,7 @@ class Vault internal constructor(
         dirtyTextSync(root)
         deleteSummariesForRecord(root)
         if (record.getString("sensitivity") == "private") {
+            withdrawArchive()
             localActivities.removeFor(root)
             markTextWithdrawal(root)
         }

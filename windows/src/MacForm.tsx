@@ -26,7 +26,14 @@ function lines(items: Item[]) {
 
 export function MacForm(p: { initial: unknown }) {
   const form = signal(p.initial as Form);
-  const rows = computed(() => lines(form().rows));
+  // Backup forms supply a "progress" note while busy. Keep it visible even
+  // when the fields scroll, instead of showing an additional generic loader.
+  const progress = computed(() => {
+    if (!form().busy) return;
+    const note = form().rows.find(row => row.id === "progress");
+    return note?.type === "note" ? note : undefined;
+  });
+  const rows = computed(() => lines(form().rows.filter(item => item !== progress())));
   const sending = signal(false);
   const busy = () => form().busy || sending();
   function show(next: Form) {
@@ -108,8 +115,9 @@ export function MacForm(p: { initial: unknown }) {
           {(row) => <View>{line(row())}</View>}
         </Each>
       </Scroll>
+      {progress() ? <Hint>{progress()!.text}</Hint> : null}
       <Row gap={10}>
-        {form().busy ? <Loading /> : null}
+        {form().busy && !progress() ? <Loading /> : null}
         <Space />
         {commands(form().footer)}
       </Row>

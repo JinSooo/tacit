@@ -6,6 +6,8 @@ import { dirname, join } from "node:path";
 import { openBytes, sealBytes, unsealBytes } from "./backup-envelope.ts";
 import { isSafeWindowsChild } from "./file-operations.ts";
 import { openHistoryReadOnly } from "./db.ts";
+import { playbackProof } from "./archive-playback-proof.ts";
+import type { AudioReceipt } from "./linked-audio-proof.ts";
 import { openSecretStore, secretBackendOf } from "./secrets/index.ts";
 import { readDpapiAudioKey } from "./secrets/dpapi.ts";
 
@@ -121,10 +123,10 @@ export function desktopOriginals(directory: string): OriginalSource {
   };
 }
 
-type Original = { name: string; bytes: Buffer };
+type Original = { name: string; bytes: Buffer; time?: string };
 export type MediaScope = "include" | "exclude" | "audio" | "frames";
 export type MediaCounts = { recordings: number; frames: number; pending: number };
-export type MediaObject = { name: string; hash: string; size: number; tag?: string };
+export type MediaObject = { name: string; hash: string; size: number; tag?: string; time?: string };
 export type Originals = { version: 1; files: MediaObject[]; counts: MediaCounts };
 export const newOriginals = (): Originals => ({ version: 1, files: [], counts: { recordings: 0, frames: 0, pending: 0 } });
 
@@ -136,14 +138,41 @@ function document(bytes: Buffer, key: Buffer, name: string) {
 
 type Piece = { startFrame: number; count: number; generation: number; type: string; fileID?: string; ciphertext?: string };
 type CutBlock = { file: string; generation: number; timing: { input: number; ciphertext: string }; track: string; parts: Piece[] };
-type Manifest = { generation: number; blocks: Record<string, CutBlock>; timings: Record<string, { ciphertext: string }> };
+type CutInfo = { generation: number; pieces?: [string, string][]; kept?: boolean };
+// Removing a surviving piece does not advance the cut generation. Do
+// not copy a track until its authenticated references match the snapshot.
+export function liveCutPieces(db: ReturnType<typeof openHistoryReadOnly>) {
+  const parts = new Map<string, Map<string, string>>();
+  for (const { origin, root, ref } of db.prepare<[], { origin: string; root: string; ref: string }>(`
+    SELECT t.origin,f.new_id root,f.new_ref ref FROM cut_targets t
+      JOIN cut_fragments f ON f.op=t.op AND f.root=t.root
+      JOIN cut_roots r ON r.origin=t.origin AND r.owner=t.owner AND r.root=f.new_id
+      JOIN records a ON a.id=r.root AND a.source_ref=f.new_ref
+    ORDER BY f.new_id
+  `).iterate()) {
+    if (!parts.has(origin)) parts.set(origin, new Map());
+    parts.get(origin)!.set(root, ref);
+  }
+  return parts;
+}
+
+export function sameCutPieces(cut: CutInfo | null, pieces: Map<string, string> | undefined, deleted: Set<string>) {
+  return !!pieces && !!cut?.pieces && cut.pieces.length === pieces.size &&
+    new Set(cut.pieces.map(([root]) => root)).size === pieces.size &&
+    cut.pieces.every(([root, ref]) => pieces.get(root) === ref && !deleted.has(ref));
+}
+
+type Manifest = CutInfo & { blocks: Record<string, CutBlock>; timings: Record<string, { ciphertext: string }> };
+export type ArchiveSelection = (id: string, transcript: string | undefined, cut: CutInfo | null, end: number) => boolean;
 function cutBox(id: string, key: Buffer, purpose: string, bytes: Buffer) {
-  return JSON.parse(openBytes(bytes, key, "tacit/audio-cut/1/" + id + "/" + purpose).toString("utf8"));
+  const plain = openBytes(bytes, key, "tacit/audio-cut/1/" + id + "/" + purpose);
+  try { return JSON.parse(plain.toString("utf8")); }
+  finally { plain.fill(0); }
 }
 
 // Use the active, authenticated cut manifest. The original segment may still
 // exist during cleanup. It is never a fallback for a replaced recording.
-function cutManifest(dir: string, id: string, key: Buffer, win: boolean): Manifest | { generation: number; hashes: number[][] } | null | "pending" {
+function cutManifest(dir: string, id: string, key: Buffer, win: boolean): Manifest | (CutInfo & { hashes: number[][] }) | null | "pending" {
   const marker = join(dir, ".cut-state");
   if (exists(join(dir, ".cut-journal"))) return "pending";
   if (!exists(marker)) return exists(join(dir, ".cut-fence")) ? "pending" : null;
@@ -153,7 +182,8 @@ function cutManifest(dir: string, id: string, key: Buffer, win: boolean): Manife
     const state = document(bytes, key, ".cut-state");
     check(state.origin === id);
     return state.pending || (state.receipt && state.receipt[2] !== true) ? "pending" :
-      state.generation ? { generation: state.generation, hashes: state.hashes } : null;
+      state.generation ? { generation: state.generation, hashes: state.hashes, kept: !!state.kept_remainder,
+        pieces: state.fragments?.map((f: { record: string; reference: string }) => [f.record, f.reference]) } : null;
   }
   const state = cutBox(id, key, "state", bytes);
   if (state.removing || state.plan || state.candidate || (state.progress && state.progress.phase !== "cleaned")) return "pending";
@@ -166,7 +196,8 @@ function cutManifest(dir: string, id: string, key: Buffer, win: boolean): Manife
   check(digest(sealed) === expected);
   const manifest = cutBox(id, key, "manifest/" + generation, sealed);
   check(manifest.generation === generation && manifest.blocks && manifest.timings);
-  return manifest;
+  return { ...manifest, kept: !!state.keptRemainder,
+    pieces: state.playback?.map((f: { recordID: string; sourceRef: string }) => [f.recordID, f.sourceRef]) };
 }
 
 // A partially deleted Mac segment consists of retained 16 kHz float samples
@@ -203,7 +234,8 @@ function wave(dir: string, id: string, key: Buffer, name: string, block: CutBloc
 }
 
 type Segment = { file: string; track: string; t_start: string; t_end: string };
-type Session = { id: string; status: string; segments: Segment[]; t_start: string; t_end: string; removing_original_audio?: boolean };
+type Session = { id: string; status: string; segments: Segment[]; t_start: string; t_end: string; removing_original_audio?: boolean;
+  transcript_device?: string; saved_transcript_id?: string };
 
 // Mac audio.pack is only a local container. Keep backing up the same portable
 // AAC objects so a layout change neither re-uploads nor renames any originals.
@@ -229,11 +261,45 @@ function unpackAudio(bytes: Buffer, key: Buffer, meta: Session) {
   return found;
 }
 
-function* recordings(dataDir: string, key: () => Buffer, win: boolean, generations: Map<string, number>,
-  deleted: Set<string>, counts: MediaCounts): Generator<Original> {
-  const root = join(dataDir, "audio");
+type LinkedSource = {
+  root: string; device: string; receipts: Map<string, AudioReceipt>; expired?: Set<string>;
+  only?: { date: string; id: string };
+  rechecks: (() => void)[];
+};
+
+// Locate each recording once, without opening clips already archived. An
+// ambiguous local folder or receipt is never a basis for long-term storage.
+export function linkedRecordingLocations(root: string, proof: AudioReceipt[], includeExpired: boolean) {
+  const found = new Map<string, string | null>(), unique = new Set<string>();
   for (const date of entries(root).filter(name => day.test(name))) {
     for (const id of entries(join(root, date)).filter(name => ulid.test(name))) {
+      found.set(id, found.has(id) ? null : date);
+    }
+  }
+  for (const { id } of proof) {
+    if (unique.has(id)) found.set(id, null);
+    unique.add(id);
+  }
+  return proof.flatMap(receipt => {
+    const date = found.get(receipt.id);
+    return date || (includeExpired && date === undefined) ? [{ date, receipt }] : [];
+  });
+}
+
+function* recordings(dataDir: string, key: () => Buffer, win: boolean, generations: Map<string, number>,
+  deleted: Set<string>, counts: MediaCounts, linked?: LinkedSource, policy?: {
+    days: number; purge: number; archive?: ArchiveSelection; pieces?: ReturnType<typeof liveCutPieces>;
+  }, history?: ReturnType<typeof openHistoryReadOnly>): Generator<Original> {
+  const root = linked?.root ?? join(dataDir, "audio");
+  const only = linked?.only;
+  if (only) {
+    check(day.test(only.date) && ulid.test(only.id));
+    checked(root, true);
+    checked(join(root, only.date), true);
+  }
+  for (const date of only ? [only.date] : entries(root).filter(name => day.test(name))) {
+    for (const id of only ? [only.id] : entries(join(root, date)).filter(name => ulid.test(name))) {
+      if (linked?.expired?.has(id)) continue;
       const dir = join(root, date, id);
       checked(dir, true);
       const metaPath = join(dir, "meta.json");
@@ -244,6 +310,7 @@ function* recordings(dataDir: string, key: () => Buffer, win: boolean, generatio
         continue;
       }
       const original = file(metaPath, 4 * 1024 * 1024);
+      if (linked && !original.subarray(0, header.length).equals(header)) { counts.pending++; continue; }
       const meta: Session = document(original, key(), "meta.json");
       check(meta.id === id && meta.t_start.startsWith(date) && Array.isArray(meta.segments));
       if (meta.removing_original_audio) continue;
@@ -255,12 +322,65 @@ function* recordings(dataDir: string, key: () => Buffer, win: boolean, generatio
       const generation = generations.get(id) ?? 0;
       if (manifest === "pending" || (manifest?.generation ?? 0) < generation) { counts.pending++; continue; }
       if (deleted.has(id) && !manifest) continue;
+      if (!linked && !policy?.archive && (generation || manifest?.pieces) &&
+          !sameCutPieces(manifest, policy?.pieces?.get(id), deleted)) {
+        counts.pending++;
+        continue;
+      }
+      // A per-recording extension (also inherited by surviving cut pieces)
+      // is only for local playback. Never use its presence to extend upload
+      // authority. Long-term storage also excludes stale, not-yet-purged files.
+      const end = Date.parse(meta.t_end);
+      if (policy) {
+        const checkExpiry = policy.archive || manifest?.kept || exists(join(dir, "retention.enc"));
+        if (checkExpiry || policy.purge !== -Infinity) check(Number.isFinite(end));
+        if (end < policy.purge || (checkExpiry && policy.days && end < Date.now() - policy.days * 86_400_000)) continue;
+      }
       const packPath = join(dir, "audio.pack");
       const pack = !win && exists(packPath);
       check(!pack || !manifest);
+      if (policy?.archive) {
+        if (!policy.archive(id, meta.saved_transcript_id, manifest, end)) { counts.pending++; continue; }
+        if (!pack) {
+          const missing = meta.segments.filter(({ file }) => {
+            check(typeof file === "string" && segment.test(file));
+            return !(manifest && "blocks" in manifest && manifest.blocks[file]) && !exists(join(dir, file));
+          }).length;
+          if (missing) {
+            if (missing !== meta.segments.length) counts.pending++;
+            continue;
+          }
+        }
+      }
+      if (linked) {
+        // A retained directory or a matching time alone isn't a receipt. Only
+        // current, signed-in recordings with complete, uncut tracks qualify.
+        const ref = linked.receipts.get(id);
+        if (!ref || meta.status !== "done" || manifest || exists(join(dir, ".cut-fence")) ||
+            (win ? meta.transcript_device !== linked.device || ref.root !== id : meta.saved_transcript_id !== ref.root) ||
+            Date.parse(meta.t_start) !== ref.start || Date.parse(meta.t_end) !== ref.end ||
+            !meta.segments.length || (!pack && meta.segments.some(s => !segment.test(s.file) || !exists(join(dir, s.file))))) {
+          counts.pending++;
+          continue;
+        }
+        const files = [metaPath, ...(pack ? [packPath] : meta.segments.map(s => join(dir, s.file)))];
+        const previous = files.map(path => checked(path, false));
+        linked.rechecks.push(() => {
+          checked(root, true);
+          checked(join(root, date), true);
+          checked(dir, true);
+          check(initial === stamp() && !exists(join(dir, ".cut-journal")) && !exists(join(dir, ".cut-fence")));
+          for (const [i, path] of files.entries()) {
+            const stat = checked(path, false), old = previous[i]!;
+            check(stat.dev === old.dev && stat.ino === old.ino && stat.size === old.size &&
+              stat.mtimeMs === old.mtimeMs && stat.ctimeMs === old.ctimeMs);
+          }
+        });
+      }
       const packed = pack ? unpackAudio(file(packPath), key(), meta) : null;
       const prefix = "audio/" + date + "/" + id + "/";
       const clips: Segment[] = [];
+      const hashes: string[] = [];
       const seen = new Set<string>();
       for (const [i, part] of meta.segments.entries()) {
         const name = part.file;
@@ -282,6 +402,7 @@ function* recordings(dataDir: string, key: () => Buffer, win: boolean, generatio
             const hash = manifest.hashes[i];
             check(hash && Buffer.from(hash).toString("base64") === digest(encrypted));
           }
+          if (history && !manifest) hashes.push(digest(encrypted));
           bytes = openBytes(encrypted, key(), "");
           check(win ? bytes.toString("ascii", 0, 4) === "fLaC" : bytes[0] === 255 && (bytes[1]! & 0xf6) === 0xf0);
           ext = win ? ".flac" : ".aac";
@@ -292,18 +413,32 @@ function* recordings(dataDir: string, key: () => Buffer, win: boolean, generatio
       }
       // Publication may have removed the very last loose clip while enumerating.
       if (!win && exists(packPath) !== pack) throw originalsError("backup_file_changed");
+      if (linked || policy?.archive) check(clips.length === meta.segments.length);
       if (!clips.length) continue;
       if (clips.length < meta.segments.length) counts.pending++;
       // Only timing and track information, never recorder state, speaker profiles or work queues.
-      const info = { id, t_start: meta.t_start, t_end: meta.t_end, segments: clips };
-      yield { name: prefix + "meta.json", bytes: Buffer.from(JSON.stringify(info)) };
+      const playback = original.subarray(0, header.length).equals(header) && !manifest
+        ? playbackProof(history, meta, win, hashes, name => cutBox(id, key(), "timing/" + name,
+            packed ? packed.get(name + ".timing")! : file(join(dir, name + ".timing"), 16 * 1024)), root => {
+            const lines = file(join(dir, ".cut-lines"), 4 * 1024 * 1024);
+            if (!win) return cutBox(id, key(), "locators/" + root, lines);
+            check(lines.subarray(0, header.length).equals(header));
+            return document(lines, key(), ".cut-lines");
+          }) : undefined;
+      const info = { id, t_start: meta.t_start, t_end: meta.t_end, segments: clips, playback };
+      // Keep the recording clock in the encrypted index. A picker must not
+      // have to download every session's metadata just to show its start.
+      const time = meta.t_start.slice(11, 19);
+      yield { name: prefix + "meta.json", bytes: Buffer.from(JSON.stringify(info)),
+        ...(/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(time) ? { time } : {}) };
       check(original.equals(file(metaPath)) && initial === stamp() && !exists(join(dir, ".cut-journal")));
       counts.recordings++;
     }
   }
 }
 
-function* originals(dataDir: string, snapshot: string, key: string, source: OriginalSource, counts: MediaCounts, scope: MediaScope) {
+function* originals(dataDir: string, snapshot: string, key: string, source: OriginalSource, counts: MediaCounts, scope: MediaScope,
+  archive?: ArchiveSelection) {
   const db = openHistoryReadOnly(snapshot, key);
   let audioKey: Buffer | undefined;
   const audio = () => audioKey ??= source.audioKey();
@@ -319,7 +454,14 @@ function* originals(dataDir: string, snapshot: string, key: string, source: Orig
       for (const row of db.prepare<[], { ref: string }>("SELECT source_ref AS ref FROM tombstones WHERE source_ref IS NOT NULL").all()) {
         deleted.add(row.ref);
       }
-      yield* recordings(dataDir, audio, source.windows, generations, deleted, counts);
+      const settings = db.prepare<[string], { v: string }>("SELECT v FROM audio_settings WHERE k=?");
+      const days = JSON.parse(settings.get("retention_days")?.v ?? "7");
+      const cleared = settings.get("purge_before");
+      const purge = cleared ? Date.parse(JSON.parse(cleared.v)) : -Infinity;
+      check(Number.isInteger(days) && days >= 0 && days <= 365 && !Number.isNaN(purge));
+      const pieces = !archive && generations.size ? liveCutPieces(db) : undefined;
+      yield* recordings(dataDir, audio, source.windows, generations, deleted, counts, undefined,
+        { days, purge, archive, pieces }, archive ? db : undefined);
     }
     if (scope !== "include" && scope !== "frames") return;
     const root = join(dataDir, "visual-frames");
@@ -344,7 +486,7 @@ function* originals(dataDir: string, snapshot: string, key: string, source: Orig
       yield { name: "visual-frames/" + name, bytes };
       counts.frames++;
     }
-    if (counts.frames) yield { name: "visual-frames/times.json", bytes: Buffer.from(JSON.stringify(dates)) };
+    if (counts.frames && !archive) yield { name: "visual-frames/times.json", bytes: Buffer.from(JSON.stringify(dates)) };
   } finally {
     audioKey?.fill(0);
     db.close();
@@ -364,20 +506,38 @@ export function estimateOriginals(dataDir: string, snapshot: string, key: string
   for (const input of originals(dataDir, snapshot, key, source, index.counts, scope)) {
     try {
       check(input.bytes.length > 0 && input.bytes.length <= maxFile);
-      index.files.push({ name: input.name, hash: objectID(key, store, input), size: input.bytes.length + 28 });
+      index.files.push({ name: input.name, hash: objectID(key, store, input), size: input.bytes.length + 28, time: input.time });
     } finally { input.bytes.fill(0); }
   }
   return index;
 }
 
 export function* archiveOriginals(dataDir: string, snapshot: string, key: string, store: string,
-  index: Originals, scope: MediaScope, source = desktopOriginals(dataDir)) {
-  for (const input of originals(dataDir, snapshot, key, source, index.counts, scope)) {
+  index: Originals, scope: MediaScope, source = desktopOriginals(dataDir), archive?: ArchiveSelection) {
+  yield* encryptedInputs(originals(dataDir, snapshot, key, source, index.counts, scope, archive), key, store, index);
+}
+
+export function archiveFrameTimes(dates: Record<string, string>, key: string, store: string, index: Originals) {
+  return encryptedInputs([{ name: "visual-frames/times.json", bytes: Buffer.from(JSON.stringify(dates)) }], key, store, index);
+}
+
+export function linkedRecordings(root: string, device: string, proof: AudioReceipt[], audio: Buffer, windows: boolean,
+  key: string, store: string, index: Originals, date?: string, expired?: Set<string>) {
+  const receipts = new Map(proof.map(entry => [entry.id, entry]));
+  const rechecks: (() => void)[] = [];
+  if (date !== undefined) check(proof.length === 1);
+  const only = date === undefined ? undefined : { date, id: proof[0]!.id };
+  const inputs = recordings(root, () => audio, windows, new Map(), new Set(), index.counts, { root, receipts, device, rechecks, only, expired });
+  return { blocks: encryptedInputs(inputs, key, store, index), check: () => rechecks.forEach(recheck => recheck()) };
+}
+
+function* encryptedInputs(inputs: Iterable<Original>, key: string, store: string, index: Originals) {
+  for (const input of inputs) {
     try {
       check(input.bytes.length > 0 && input.bytes.length <= maxFile);
       const hash = objectID(key, store, input);
       const bytes = sealBytes(input.bytes, key, "media/" + store, hash);
-      const item: MediaObject = { name: input.name, hash, size: bytes.length };
+      const item: MediaObject = { name: input.name, hash, size: bytes.length, time: input.time };
       index.files.push(item);
       input.bytes.fill(0);
       yield { item, bytes };

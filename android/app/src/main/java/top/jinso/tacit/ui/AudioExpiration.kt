@@ -41,6 +41,7 @@ internal fun audioExpirations(
     }
     for ((day, rows) in byDay) for (row in rows) {
         val info = row.untranscribedInfo ?: continue
+        if (info.kept) continue
         consider(info.firstCapture, row.untranscribedStart ?: row.start, day, row.conversationId, info.important)
     }
     if (unprocessed != null) consider(unprocessed, unprocessed, null, null, true)

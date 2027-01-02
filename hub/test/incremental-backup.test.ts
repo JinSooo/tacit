@@ -204,7 +204,7 @@ test.skipIf(bindDenied)("a new incremental point verifies and restores screen te
   } finally { temp.close(); }
 }, 90_000);
 
-test.skipIf(bindDenied)("incremental desktop changeover reuses encrypted blocks and starts serving the chosen versions", async () => {
+test.skipIf(bindDenied)("incremental desktop changeover reuses encrypted blocks and refuses a point before a deletion", async () => {
   const temp = temporary();
   try {
     const source = machine(temp.base, "source", sourceKey);
@@ -292,13 +292,15 @@ test.skipIf(bindDenied)("incremental desktop changeover reuses encrypted blocks 
       expect(latest.run("verify", ["--bundle", store, "--point", points[0].id, "--format", "sealed", "--key-stdin"], source.root))
         .toMatchObject({ database: { records: 3 }, key_verified: true });
       expect(latest.run("restore-local", latestArgs, source.root).database.records).toBe(3);
-      expect(older.run("restore-local", older.restore(store, points[1].id, "database"), sourceKey).database.records).toBe(2);
+      const clean = readFileSync(older.file);
+      const stale = older.command("restore-local", older.restore(store, points[1].id, "database"), sourceKey);
+      expect(stale.stderr).toContain("backup_revocation_unverified");
+      expect(readFileSync(older.file).equals(clean)).toBe(true);
       expect(readFileSync(join(latest.directory, "token")).equals(token)).toBe(true);
       expect(readFileSync(join(latest.directory, "secrets.enc")).equals(secrets)).toBe(true);
       expect(verifyDbKey(latest.file, sourceKey)).toBe(false);
       expect(existsSync(join(latest.directory, "original-recording.wav"))).toBe(false);
       await readThroughService(latest, newer.title, "Asia/Kolkata");
-      await readThroughService(older, deleted.title, "Asia/Kolkata");
       const reopened = new HubDB(latest.file, targetKey);
       try {
         expect(reopened.get(deleted.id)).toBeNull();

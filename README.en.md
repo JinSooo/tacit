@@ -1,4 +1,4 @@
-<!-- source: README.md @ 76c30289c74021b5fac84d04bad1d1dabcb8731b -->
+<!-- source: README.md @ 1fe8be567f4e4f924d42094fe64064bcd763dc65 -->
 
 <p align="center">
   <picture>
@@ -48,6 +48,8 @@ Open the recording and read two lines further. The guest explains what a wrong n
 Tacit is free and open source. No account is required. You can record, search and read your history without a model for summaries.
 
 **Moving to a new computer?** Choose **Restore from backup…** before you start recording or pair a device. Tacit can only restore into an empty database.
+
+**Using your own cloud drive?** Sync a dedicated folder with a drive app such as Google Drive, or upload one encrypted file to a service such as Baidu Netdisk. For audio from a phone or linked computer, [confirm on each device and save its key separately](docs/privacy-and-data.md#what-can-i-recover-if-only-one-device-has-backups-on). Each sends its own encrypted file to the main computer’s drive folder.
 
 | Download | First steps |
 | --- | --- |

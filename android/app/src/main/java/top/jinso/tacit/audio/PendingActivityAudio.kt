@@ -73,6 +73,7 @@ private class CapturedAudioStore(private val disk: AudioStore, private val allow
         return disk.conversations().filter { it.getString("id") in visible }
     }
     override fun exists(id: String) = id in allowed && disk.exists(id)
+    override fun retainedForPlayback(id: String) = id in allowed && disk.retainedForPlayback(id)
     override val deletingClips get() = disk.deletingClips
     override fun hasStoredPcm(id: String) = id in allowed && disk.hasStoredPcm(id)
     override fun pcm(id: String): FloatArray {
@@ -127,8 +128,8 @@ private class CapturedAudioStore(private val disk: AudioStore, private val allow
 internal class LocalRecordings(val store: AudioStore, retention: () -> Int) {
     val ledger = AudioLedger(store)
     val queries = AudioQueries(store, ledger, retention)
-    fun previewClips(days: Int): List<JSONObject> {
+    fun previewClips(days: Int, conversation: Boolean = false): List<JSONObject> {
         val now = System.currentTimeMillis()
-        return store.clips().filterNot { AudioPolicy.expired(it.getLong("start"), now, days) }
+        return store.clips().filter { it.canProcessAt(now, days) || conversation && it.keptGroup() != null }
     }
 }

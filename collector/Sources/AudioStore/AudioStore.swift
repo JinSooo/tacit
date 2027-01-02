@@ -279,14 +279,14 @@ public final class AudioStore {
   }
   /// 采集端定期盘点全部对话。逐个解密上千份 meta.json 是空闲时的主要 CPU 开销（2026-11-18 实测），
   /// 采集端的原子写入会换 inode。变更时间也能发现保留了修改时间的原地改写。
-  struct FileStamp: Equatable {
+  struct FileStamp: Equatable, Encodable {
     let device: dev_t
     let inode: ino_t
     let size: off_t
     let modified: FileTime
     let changed: FileTime
   }
-  struct FileTime: Equatable {
+  struct FileTime: Equatable, Encodable {
     let seconds: Int
     let nanoseconds: Int
     init(_ time: timespec) { seconds = time.tv_sec; nanoseconds = time.tv_nsec }
@@ -525,6 +525,7 @@ public final class AudioStore {
     var awaitingSampleCheck = false
     for meta in try conversations(readOnly: true) where meta.status == .done && meta.manually_recovered != true {
       let dir = try directory(for: meta)
+      guard canReclaimOriginal(meta) else { continue }
       guard let metadata = try ReclaimableFile.read(dir.appendingPathComponent("meta.json")) else { continue }
       // Verify the metadata associated with that exact file. It may have changed during inventory.
       guard try readMetadata(at: dir, readOnly: true) == meta else { continue }
@@ -575,6 +576,8 @@ public final class AudioStore {
       guard try ReclaimableFile.read(metadataURL) == item.metadata,
             try ReclaimableFile.read(item.directory.appendingPathComponent("speakers.json")) == item.speakers else { continue }
       var meta = try readMetadata(at: item.directory, readOnly: true)
+      // A keep can be confirmed after the space estimate was displayed.
+      guard canReclaimOriginal(meta) else { continue }
       if let recordID = item.legacyRecordID, legacyRecords[id] == recordID { meta.recordSavedTranscript(recordID) }
       guard meta.id == id, meta.status == .done, meta.saved_transcript_id != nil,
             try Self.canRemoveSavedAudio(meta, hasSpeakerMapping: hasSpeakerMapping(meta), pendingSamples: pendingSamples)
@@ -639,6 +642,7 @@ public final class AudioStore {
     let fragments = Set(deleting.filter { $0.hasPrefix("cut-") && AudioPolicy.validID(String($0.dropFirst(4))) })
     var deleted: [String] = []
     defer { recordRelistenRemoval(Set(deleted)) }
+    var processingError: Error?
     var blocked = Set<String>(), purgeComplete = true
     func deferRecording(_ dir: URL) {
       guard blocked.insert(dir.lastPathComponent).inserted, let purgeBefore, purgeComplete else { return }
@@ -676,17 +680,30 @@ public final class AudioStore {
         }
         continue
       }
-      if originals.contains(meta.id) || whole[meta.id] != nil || AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays,
-        purgeBefore: purgeBefore, preservingPending: preservingPending) {
+      let explicit = originals.contains(meta.id) || whole[meta.id] != nil ||
+        AudioPolicy.shouldDelete(meta, now: now, retentionDays: 0, purgeBefore: purgeBefore)
+      if explicit || AudioPolicy.shouldDelete(meta, now: now, retentionDays: retentionDays, preservingPending: preservingPending) {
         let disk = try disk(for: meta)
         try disk.locked(exclusive: true) {
           guard let current = try? disk.journal(), current.progress == nil, current.removing == nil else {
             deferRecording(disk.directory); return
           }
+          if !explicit {
+            // An unreadable receipt is not permission to remove the only copy.
+            let kept = try? keptOriginal(meta, on: disk)
+            if kept != false {
+              if kept == nil { deferRecording(disk.directory) }
+              // A damaged cache must not block other explicit deletions.
+              do { try expireProcessingData(meta, on: disk) }
+              catch { processingError = processingError ?? error }
+              return
+            }
+          }
           try fm.removeItem(at: disk.directory); deleted.append(meta.id)
         }
       }
     }
+    if let processingError { throw processingError }
     for (id, refs) in whole where !deleted.contains(id) { held.formUnion(refs) }
     // 哪段录音都不再带着的 cut- 引用，声音已随整段录音删掉；有录音读不了或正在切时不能这样断定。
     let gone = (blocked.isEmpty ? fragments.subtracting(held) : Set(whole.filter { deleted.contains($0.key) }.values.joined()))

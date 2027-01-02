@@ -1,5 +1,6 @@
 import { batch, computed, signal, View } from "nsh";
-import { api, type BackupPoint, type BackupRecovery, type CloudBackup, type HistoryBackupKeyFormat } from "../api";
+import { api, type BackupPoint, type BackupRecording, type BackupRecovery, type CloudBackup, type HistoryBackupKeyFormat } from "../api";
+import { formatBytes } from "../i18n";
 import { formatDateTimeSeconds } from "../dates";
 import { noteDiagnosticButton } from "../report/diagnostic";
 import { lang, present, ready, status, t as l } from "../session";
@@ -9,6 +10,26 @@ import { action } from "../useResource";
 import { backupErrorText } from "./backupError";
 import { BackupRecoveryResult } from "./BackupRecoveryResult";
 import { CloudBackupDialog } from "./CloudBackupDialog";
+
+type LocalBundle = { path: string; kind: "folder" | "file" };
+
+function localBackupNotice(file: boolean, recordingsOnly: boolean, verifyOnly: boolean) {
+  const verification = recordingsOnly
+    ? l("验证会读取全部录音，从网盘下载可能产生流量费。",
+        "Verification reads all recordings. Cloud drive downloads may incur data charges.")
+    : l("验证会读取全部录音和截图，网盘同步可能产生流量费。",
+        "Verification reads all recordings and screenshots. Data charges may apply.");
+  if (verifyOnly) return verification;
+  const selection = recordingsOnly
+    ? l("可直接选择一段录音。网盘可能下载整个文件。",
+        "You can choose one recording directly. Your cloud drive may download the whole file.")
+    : file
+      ? l("可直接选择一段录音，Tacit 会核对删除记录。网盘可能下载整个文件。",
+          "Tacit checks for deletions when you choose a recording. Your cloud drive may download the whole file.")
+      : l("可直接选择一段录音，Tacit 可能下载完整文字库来核对删除记录。",
+          "You can choose one recording without verifying the backup. Tacit may download the full text library to check for deletions.");
+  return verification + "\n" + selection;
+}
 
 function validateRecovery(result: BackupRecovery) {
   if (result.key_verified !== true) throw "backup_key_invalid";
@@ -36,18 +57,33 @@ export function RestoreBackupDialog(p: {
   initial?: () => Promise<void>;
 }) {
   const verifyOnly = p.verifyOnly;
-  const folder = signal<string>(),
+  const bundle = signal<LocalBundle>(),
     cloud = signal<CloudBackup>(),
     points = signal<BackupPoint[]>([]),
     selected = signal(0);
   const point = computed(() => points()[selected()]);
+  const audioOnly = () => point()?.id === "recordings";
   const format = signal<HistoryBackupKeyFormat>("database"),
     secret = signal("");
-  const busy = signal<"list" | "restore" | "finish" | "extract" | "verify">(),
+  const busy = signal<"list" | "restore" | "finish" | "extract" | "verify" | "recordings">(),
     verification = signal<BackupRecovery>(),
     extracted = signal<string>();
   const failure = signal(""),
-    restored = signal<number>();
+    restored = signal<number>(),
+    withdrawalNotice = signal<string>();
+  const recordings = signal<BackupRecording[]>([]), day = signal(""), recording = signal("");
+  const byDay = computed(() => recordings().filter(row => row.day === day()));
+  const days = computed(() => [...new Set(recordings().map(row => row.day))]);
+  const choosing = () => recordings().length > 0;
+  function selectDay(value: string) {
+    day.set(value);
+    recording.set(recordings().find(row => row.day === value)?.token ?? "");
+  }
+  function clearChoices() {
+    recordings.set([]);
+    day.set("");
+    recording.set("");
+  }
   const finished = () => restored() !== undefined;
   const waiting = () => !!p.initial && !ready() && !finished();
   const disabled = () => !!busy() || finished();
@@ -59,6 +95,7 @@ export function RestoreBackupDialog(p: {
       : undefined;
   };
   function changeKey(value: string) {
+    clearChoices();
     secret.set(value.replace(/[\r\n]+/g, " "));
     verification.set(undefined);
     failure.set("");
@@ -69,9 +106,9 @@ export function RestoreBackupDialog(p: {
     changeKey("");
     extracted.set(undefined);
   }
-  function source(items: BackupPoint[], path?: string, config?: CloudBackup) {
+  function source(items: BackupPoint[], local?: LocalBundle, config?: CloudBackup) {
     batch(() => {
-      folder.set(path);
+      bundle.set(local);
       cloud.set(config);
       points.set(items);
       select(0);
@@ -97,40 +134,63 @@ export function RestoreBackupDialog(p: {
     try {
       await fn();
     } catch (error) {
-      failure.set(backupErrorText(error, lang()));
+      failure.set(backupErrorText(error, lang(), bundle()?.kind));
     } finally {
       busy.set(undefined);
     }
   }
-  function choose() {
+  function choose(kind: LocalBundle["kind"]) {
     void run("list", async () => {
-      const path = await api.pickBackupDestination();
+      const path = await (kind === "file" ? api.pickBackupFile() : api.pickBackupDestination());
       if (!path) return;
-      source([], path);
+      const local = { path, kind };
+      source([], local);
       const saved = await api.listBackupPoints(path);
-      source(saved, path);
+      if (!saved.length && kind === "file") throw "backup_bundle_invalid";
+      source(saved, local);
       if (!saved.length) failure.set(l("这个文件夹里还没有恢复点。", "This folder has no restore points yet."));
     });
   }
-  const invalid = () => disabled() || waiting() || (!folder() && !cloud()) || !point() || !secret().trim();
-  function submit(task: "restore" | "verify" | "extract") {
-    if (invalid() || (task === "verify") !== !!verifyOnly || (task === "extract" && !point()?.id)) return;
-    const request = { folder: folder(), cloud: cloud(), point: point()!.id, format: format(), secret: secret().trim() };
+  const invalid = () => disabled() || waiting() || (!bundle() && !cloud()) || !point() || !secret().trim();
+  function submit(task: "restore" | "verify" | "extract" | "recordings") {
+    if (invalid() || (audioOnly() && task === "restore") || (verifyOnly && task !== "verify") || (choosing() && task !== "extract") ||
+        ((task === "extract" || task === "recordings") && !point()?.id)) return;
+    const request = { folder: bundle()?.path, cloud: cloud(), point: point()!.id, format: format(), secret: secret().trim() };
     void run(task, async () => {
-      if (task === "extract") {
+      verification.set(undefined);
+      if (task === "recordings") {
+        extracted.set(undefined);
+        const items = await api.listBackupRecordings(request);
+        if (!items.length) {
+          failure.set(l("这个恢复点没有可另存的录音。", "There are no recordings to save in this backup."));
+          return;
+        }
+        batch(() => {
+          recordings.set(items);
+          selectDay(items[0].day);
+        });
+      } else if (task === "extract") {
+        const token = choosing() ? recording() : undefined;
+        if (choosing() && (!token || !byDay().some(row => row.token === token))) throw "backup_selection_changed";
         extracted.set(undefined);
         const output = await api.pickBackupDestination();
         if (!output) return;
         changeKey("");
-        extracted.set((await api.extractBackupMedia({ ...request, output })).folder);
+        extracted.set((await api.extractBackupMedia({ ...request, output, recording: token })).folder);
       } else if (task === "verify") {
-        changeKey("");
-        verification.set(validateRecovery(await api.verifyBackupRecovery(request)));
+        extracted.set(undefined);
+        if (verifyOnly) changeKey("");
+        // In the restore dialog the same masked input is still in use. Any
+        // change clears the preview, and restore rechecks the selected source.
+        const result = validateRecovery(await api.verifyBackupRecovery(request));
+        if (!!result.recordings_only !== audioOnly()) throw "backup_bundle_invalid";
+        verification.set(result);
       } else {
         changeKey("");
         const result = await api.restoreLocalBackup(request);
         batch(() => {
           restored.set(result.database.records);
+          withdrawalNotice.set(result.warning || result.database.warning);
           cloud.set(undefined);
         });
       }
@@ -143,7 +203,7 @@ export function RestoreBackupDialog(p: {
     });
   }
   const progress = () =>
-    busy() === "verify"
+    busy() === "recordings" ? l("正在核验录音清单…", "Checking the recording list…") : busy() === "verify"
       ? l("正在验证备份…", "Verifying backup…")
       : busy() === "extract"
         ? l("正在另存素材…", "Saving media…")
@@ -153,8 +213,29 @@ export function RestoreBackupDialog(p: {
             ? l("正在恢复…", "Restoring…")
             : l("正在准备…", "Preparing…");
   const pick = l("选择备份文件夹…", "Choose backup folder…"),
+    pickFile = l("选择 .tacit-backup 文件…", "Choose .tacit-backup file…"),
     start = l("开始记录", "Start recording");
   const title = verifyOnly ? l("验证备份", "Verify backup") : l("从备份恢复", "Restore from backup");
+  function instructions() {
+    if (!point()) {
+      const location = l("使用网盘客户端时，请从同步目录选择 Tacit Backups 文件夹或 .tacit-backup 文件。",
+        "In your synced folder, choose Tacit Backups or a .tacit-backup file.");
+      return location + (verifyOnly ? l("验证不会改动现有记录。", " Verification leaves your records unchanged.") : "");
+    }
+    if (choosing()) return l("旧备份可能包含后来删除的录音片段。", "Older backups may contain audio you deleted later.");
+    if (audioOnly()) return l(
+      "这份文件只含录音。请粘贴录音电脑的恢复密钥。旧文件可能含后来删除的片段，另存的音频未加密。",
+      "This file only contains recordings. Paste the key saved on the recording computer. It may include audio deleted later. Exported audio is unencrypted.",
+    );
+    if (verifyOnly) return l(
+      "粘贴单独保存的完整密钥备份，试着在临时库恢复文字，不会改动现有记录。",
+      "Paste the full key backup you saved separately. Tacit tests text recovery in a temporary library without changing your records.",
+    );
+    return l(
+      "请粘贴旧电脑的完整密钥备份。文字只能恢复到空库，可能包含备份后删除的记录。录音和截图可另存为未加密文件。",
+      "Paste the full key backup from your old computer. Restoring text requires an empty library and may bring back records deleted later. You can save recordings and screenshots separately as unencrypted files.",
+    );
+  }
   return (
     <>
       {welcome() ? <WelcomeSurface /> : null}
@@ -178,7 +259,8 @@ export function RestoreBackupDialog(p: {
                 onPress={(event) =>
                   popup(
                     [
-                      { label: pick, onSelect: choose },
+                      { label: pick, onSelect: () => choose("folder") },
+                      { label: pickFile, onSelect: () => choose("file") },
                       { label: l("我的云存储（S3 / WebDAV）…", "My cloud storage (S3 / WebDAV)…"), onSelect: connect },
                     ],
                     event,
@@ -209,17 +291,27 @@ export function RestoreBackupDialog(p: {
                 />
               )}
               <Space />
-              {!verifyOnly && !finished() && point()?.id ? (
+              {choosing() ? (
+                <Button label={l("返回", "Back")} id="cancel-recording" disabled={!!busy()} onPress={clearChoices} />
+              ) : !verifyOnly && !finished() && point()?.id ? (
                 <Button
-                  label={l("另存录音和截图…", "Save media as…")}
+                  label={audioOnly() ? l("另存全部录音…", "Save all recordings…") : l("另存全部录音和截图…", "Save all media…")}
                   id="extract-media"
                   disabled={invalid()}
                   onPress={() => submit("extract")}
                 />
               ) : null}
-              {!finished() ? (
+              {choosing() ? (
                 <Button
-                  label={verifyOnly ? l("验证", "Verify") : l("恢复", "Restore")}
+                  label={l("另存所选录音…", "Save selected recording…")}
+                  id="extract-recording"
+                  disabled={invalid() || !recording()}
+                  kind="primary"
+                  onPress={() => submit("extract")}
+                />
+              ) : !finished() && (verifyOnly || !audioOnly()) ? (
+                <Button
+                  label={verifyOnly ? l("验证", "Verify") : l("恢复文字", "Restore text")}
                   id="perform-restore"
                   disabled={invalid()}
                   kind="primary"
@@ -259,29 +351,15 @@ export function RestoreBackupDialog(p: {
                 />
               </Row>
             ) : null}
-            <Hint>
-              {verifyOnly
-                ? l(
-                    "粘贴单独保存的完整密钥备份，试着在临时库恢复文字，不会改动现有记录。",
-                    "Paste the full key backup you saved separately. Tacit tests text recovery in a temporary library without changing your records.",
-                  )
-                : l(
-                    "请粘贴旧电脑的完整密钥备份。文字只能恢复到空库，可能包含备份后删除的记录。录音和截图可另存为未加密文件。",
-                    "Paste the full key backup from your old computer. Restoring text requires an empty library and may bring back records deleted later. You can save recordings and screenshots separately as unencrypted files.",
-                  )}
-            </Hint>
-            <Setting
-              title={
-                cloud()
-                  ? cloud()?.provider === "s3"
-                    ? "S3"
-                    : "WebDAV"
-                  : (folder() ?? l("备份文件夹", "Backup folder"))
-              }
-            >
+            <Hint>{instructions()}</Hint>
+            <Row wrap>
+              <Button id="restore-folder" label={pick} disabled={disabled()} onPress={() => choose("folder")} />
+              <Button id="restore-file" label={pickFile} disabled={disabled()} onPress={() => choose("file")} />
               <Button id="restore-cloud" label="S3 / WebDAV…" disabled={disabled()} onPress={connect} />
-              <Button id="restore-folder" label={pick} disabled={disabled()} onPress={choose} />
-            </Setting>
+            </Row>
+            {bundle() || cloud() ? (
+              <Label>{bundle()?.path ?? (cloud()?.provider === "s3" ? "S3" : "WebDAV")}</Label>
+            ) : null}
             {point() ? (
               <>
                 <Setting title={l("恢复点", "Restore point")}>
@@ -308,7 +386,7 @@ export function RestoreBackupDialog(p: {
                       changeKey("");
                     }}
                     items={[
-                      { value: "database", title: l("数据库密钥", "Database key") },
+                      { value: "database", title: audioOnly() ? l("录音恢复密钥", "Recording recovery key") : l("数据库密钥", "Database key") },
                       ...(point()?.sealed ? [{ value: "sealed", title: l("根密钥", "Master key") }] : []),
                     ]}
                   />
@@ -321,27 +399,71 @@ export function RestoreBackupDialog(p: {
                   disabled={disabled()}
                   change={changeKey}
                 />
+                {!busy() && !verifyOnly && point()?.id && cloud() ? (
+                  <Hint>{l("选择或另存录音时会核对删除记录，可能需要下载完整文字库。",
+                    "Selecting or saving audio may download all text to check for deletions.")}</Hint>
+                ) : null}
+                {!verifyOnly && !choosing() ? (
+                  <Row wrap>
+                    <Button
+                      id="preview-recovery"
+                      label={l("验证备份", "Verify backup")}
+                      disabled={invalid()}
+                      onPress={() => submit("verify")}
+                    />
+                    {point()?.id ? <Button
+                      id="list-recordings"
+                      label={l("选择一段录音…", "Choose a recording…")}
+                      disabled={invalid()}
+                      onPress={() => submit("recordings")}
+                    /> : null}
+                  </Row>
+                ) : null}
+                {choosing() ? (
+                  <>
+                    <Setting title={l("录音日期", "Recording date")}>
+                      <Choose
+                        label={l("录音日期", "Recording date")}
+                        id="recording-day"
+                        value={day()}
+                        disabled={disabled()}
+                        change={selectDay}
+                        items={days().map(d => ({ value: d, title: d }))}
+                      />
+                    </Setting>
+                    <Setting title={l("录音", "Recording")}>
+                      <Choose
+                        label={l("录音", "Recording")}
+                        id="recording-time"
+                        value={recording()}
+                        disabled={disabled()}
+                        change={recording.set}
+                        items={byDay().map((r, index) => ({
+                          value: r.token,
+                          title: (r.time || l("录音 ", "Recording ") + (index + 1)) + " · " + formatBytes(r.bytes, lang()),
+                        }))}
+                      />
+                    </Setting>
+                    <Hint>{l("所选录音将另存为未加密的音频文件，请选择安全的位置。",
+                      "Choose a private location for the unencrypted audio files.")}</Hint>
+                  </>
+                ) : null}
               </>
             ) : null}
-            {verifyOnly && cloud() && !verification() ? (
+            {!busy() && !choosing() && cloud() && !verification() ? (
               <Hint>
                 {l(
-                  "点「验证」会下载这份备份的完整文字库、清单和删除记录，可能产生流量费。不会下载录音和截图。",
-                  "Verify downloads the full text library, index and deletion log for this backup. Data charges may apply. Media files stay in cloud storage.",
+                  "验证会下载这份备份的完整文字库、清单和删除记录，可能产生流量费。不会下载录音和截图。",
+                  "Verification downloads the full text library, index and deletion log. Data charges may apply. Media files stay in cloud storage.",
                 )}
               </Hint>
             ) : null}
-            {verifyOnly && folder() && point()?.id && !verification() ? (
-              <Hint>
-                {l(
-                  "验证会逐个读取备份中的录音和截图。若文件夹由网盘同步，下载文件可能产生流量费。",
-                  "Verification reads every backed-up recording and screenshot. A synced folder may download files and incur data charges.",
-                )}
-              </Hint>
+            {!busy() && !choosing() && bundle() && point()?.id && !verification() ? (
+              <Hint>{localBackupNotice(bundle()?.kind === "file", audioOnly(), !!verifyOnly)}</Hint>
             ) : null}
             {verification() ? <BackupRecoveryResult lang={lang()} result={verification()!} /> : null}
             {extracted() ? (
-              <Label>{l(`录音和截图已另存到 ${extracted()}`, `Media saved to ${extracted()}`)}</Label>
+              <Label>{l(`已另存到 ${extracted()}`, `Saved to ${extracted()}`)}</Label>
             ) : null}
             {waiting() && !busy() && !hubFailure() ? (
               <Hint>{l("正在准备后台…", "Preparing the background service…")}</Hint>
@@ -355,6 +477,7 @@ export function RestoreBackupDialog(p: {
             )}
           </Label>
         )}
+        {finished() && withdrawalNotice() ? <Hint danger>{withdrawalNotice()}</Hint> : null}
         {busy() ? <Hint>{progress()}</Hint> : null}
         {failure() ? <Hint danger>{failure()}</Hint> : null}
       </Modal>

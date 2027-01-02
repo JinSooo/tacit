@@ -108,7 +108,7 @@ extension MacReader {
   func backend(_ args: Object) async throws -> Any {
     guard let binding, binding == store.api.currentBinding else { throw NSHFailure.changed }
     let input = try MacReaderRequest(args, binding: binding, device: store.device)
-    if input.parts.starts(with: ["settings", "mcp"]),
+    if input.parts.starts(with: ["settings", "mcp"]) || input.parts.first == "saved-passages",
        !store.canManageBackend || WindowVisibility.sessionLocked { throw NSHFailure.denied }
     if input.parts.first == "media", store.mediaBinding != binding { throw NSHFailure.denied }
     if input.parts.first == "diagnostic-cases",
@@ -156,7 +156,9 @@ extension MacReader {
          let receipt = try JSONSerialization.jsonObject(with: data) as? Object,
          receipt["accepted"] as? Int == 1 || receipt["duplicates"] as? Int == 1 {
         store.didAddNote()
-      } else if input.method == "DELETE" && ["records", "days", "media"].contains(input.parts[0])
+      } else if input.method == "POST", input.path == "/v1/saved-passages/note" {
+        store.didAddNote()
+      } else if input.method == "DELETE" && ["records", "days", "media", "saved-passages"].contains(input.parts[0])
                   || input.path == "/v1/privacy/forget" {
         store.revision += 1
       } else if input.method != "GET", ["pending", "projects", "threads", "facts", "days", "records", "conversations"].contains(input.parts[0]) {

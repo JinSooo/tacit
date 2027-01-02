@@ -33,7 +33,8 @@ struct MacReaderRequest: Sendable {
     let generation = query.removeValue(forKey: "backend_generation")
     let watch = parts.starts(with: ["settings", "devices"]) && parts.count >= 3
       && (parts[2] == "watch" || parts[2].hasPrefix("watch-"))
-    let localOnly = watch || parts.first == "media"
+    let driveAccess = parts.starts(with: ["settings", "devices"]) && parts.count == 4 && parts.last == "backup"
+    let localOnly = driveAccess || watch || parts.first == "media" || parts.first == "saved-passages"
       || parts.starts(with: ["settings", "mcp"])
     let pinned = localOnly || ["quote-marks", "privacy", "diagnostic-cases"].contains(parts[0])
       || parts.starts(with: ["audio", "cut"]) || parts[0] == "days" && method != "GET"
@@ -114,6 +115,7 @@ struct MacReaderRequest: Sendable {
     case "POST privacy/forget/preview": return Op("privacy.forget.preview")
     case "POST privacy/forget": return Op("privacy.forget")
     case "GET quote-marks": return remote("quote-marks.list", fields("q", "from", "to", "source", "cursor"))
+    case "GET saved-passages", "GET saved-passages/status", "POST saved-passages", "POST saved-passages/note": return nil
     case "GET quote-marks/selection": return remote("quote-marks.selection", fields("record_id", "version_id", "start", "end"))
     case "PUT quote-marks/selection": return remote("quote-marks.set")
     case "GET audio/settings": return Op("audio.settings.get")
@@ -174,6 +176,9 @@ struct MacReaderRequest: Sendable {
       args["ids"] = .array([.string(id)])
       return Op("delete", args)
     case ("GET", "quote-marks", 2, _): return remote("quote-marks.get", ["id": .string(id)])
+    case ("GET", "saved-passages", 2, _), ("DELETE", "saved-passages", 2, _):
+      guard ImportedMedia.validID(id) else { throw NSHFailure.invalid }
+      return nil
     case ("PATCH", "conversations", 3, "participant-alias"): return Op("conversation.alias.set")
     case ("POST", "pending", 2, _): return identified("pending.resolve", id)
     case ("POST", "facts", 3, "detach"): return identified("facts.detach", id)
@@ -191,6 +196,7 @@ struct MacReaderRequest: Sendable {
     case ("PUT", "settings", 3, _) where id == "agents": return nil
     case ("DELETE", "settings", 4, _) where id == "mcp" && p[2] == "keys": return nil
     case ("DELETE", "settings", 3, _) where id == "devices": return isWatch ? nil : identified("devices.remove", p[2])
+    case ("PUT", "settings", 4, "backup") where id == "devices" && !isWatch: return nil
     case ("PUT", "settings", 4, "name") where id == "devices": return isWatch ? nil : identified("devices.rename", p[2])
     case ("PUT", "settings", 4, "role") where id == "devices" && !isWatch: return identified("devices.role.update", p[2])
     case ("POST", "settings", 4, "ack") where id == "security-events": return identified("settings.security-events.ack", p[2])

@@ -97,6 +97,7 @@ internal fun segmentIndexChange(
         if (roots.isNotEmpty()) {
             retained.removeAll(removed.toSet())
             clip.put("utterances", JSONArray(retained)).put("segmentSplit", true)
+            if (retained.isEmpty() && !clip.has("previousAudio")) clip.keepOriginal(null)
             clips += clip
         }
     }

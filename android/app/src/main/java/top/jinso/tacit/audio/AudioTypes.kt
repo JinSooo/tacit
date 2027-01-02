@@ -57,6 +57,8 @@ data class UntranscribedInfo(
     /** Oldest first. Stays on this phone: no record, no upload, nothing an AI tool or the search can read. */
     val ownWords: List<OwnWords> = emptyList(),
     val hasQuietReplies: Boolean = false,
+    val kept: Boolean = false,
+    val playbackOnly: Boolean = false,
 ) {
     // A failed part needs an action even if a different part is running.
     enum class State { PREVIEW_ONLY, WAITING, NO_WORDS, QUEUED, RETRYING, TRANSCRIBING, FAILED }

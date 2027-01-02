@@ -8,16 +8,22 @@ export function retentionCount(text: string) {
   return /^\d+$/.test(text) && keep >= backupRetention.minKeep && keep <= backupRetention.maxKeep ? keep : undefined;
 }
 
+export function matchesRetention(preview: BackupSpace) {
+  return retentionCount(String(preview.keep)) === preview.keep &&
+    Number.isSafeInteger(preview.points) &&
+    preview.points > 0 &&
+    (preview.extra_archive_point === undefined || typeof preview.extra_archive_point === "boolean") &&
+    preview.removable_points >= 0 &&
+    preview.removable_points === Math.max(0, preview.points - preview.keep) - (preview.extra_archive_point ? 1 : 0);
+}
+
 export function cleanupPlan(keepText: string, preview?: BackupSpace) {
   const keep = retentionCount(keepText);
   return keep !== undefined &&
     preview?.keep === keep &&
-    Number.isSafeInteger(preview.points) &&
-    preview.points > 0 &&
-    preview.removable_points === Math.max(0, preview.points - keep) &&
+    matchesRetention(preview) &&
     Number.isSafeInteger(preview.reclaimable_bytes) &&
-    preview.reclaimable_bytes >= 0 &&
-    (preview.removable_points > 0 || preview.reclaimable_bytes > 0) &&
+    preview.reclaimable_bytes > 0 &&
     preview.plan &&
     /^[0-9a-f]{64}$/.test(preview.plan)
     ? preview.plan

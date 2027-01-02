@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="interview_start">Start interview</string>
+    <string name="interview_daily_retention">This phone’s usual audio retention applies (%1$s).</string>
+    <string name="interview_end">End interview</string>
+    <string name="interview_listen_or_release">Play untranscribed parts or use daily retention</string>
+    <string name="interview_listen">Untranscribed interview audio</string>
+    <string name="interview_recording">Recording interview</string>
+    <string name="interview_notification">Daily recording continues after the interview.</string>
+    <string name="interview_start_message">Ask everyone for permission first. The interview ends after %1$d minutes or if recording is interrupted. Daily recording continues afterwards.</string>
+    <string name="interview_keep_this">Keep this audio indefinitely on this phone</string>
+    <string name="interview_keep_hint">Kept audio uses phone storage. Transcription, voice recognition and backup settings stay the same.</string>
+    <string name="interview_unavailable">Wait for daily recording to resume before starting an interview.</string>
+    <string name="interview_using_policy">Daily retention applies</string>
+    <string name="interview_keeping">Audio will be kept on this phone</string>
+    <string name="interview_future">Keep future interviews I start</string>
+    <string name="interview_future_question">Keep future interview audio indefinitely?</string>
+    <string name="interview_future_detail">Only applies when you tap Start interview on this phone. You can change it for each interview. Daily recordings, calls, meetings and existing recordings keep their deadlines. Turning this off leaves previously kept audio in place.</string>
+    <string name="interview_future_confirm">Agree and turn on</string>
+    <string name="recording_kept_list">Audio kept on this phone</string>
+    <string name="recording_keep_this">Keep just this recording</string>
+    <string name="recording_keep_question">Keep this recording indefinitely on this phone?</string>
+    <string name="recording_kept">Audio kept on this phone</string>
+    <string name="recording_manage">Audio kept · Manage</string>
+    <string name="recording_keep_detail">This recording will skip automatic expiry and Free up space. You can still delete it. Transcription, voice recognition and backup settings stay the same.</string>
+    <string name="recording_keep_confirm">Keep indefinitely</string>
+    <string name="recording_restore_policy">Use daily retention</string>
+    <string name="recording_restore_question">Stop keeping this audio indefinitely?</string>
+    <string name="recording_restore_detail">Apply “%1$s” from the time of recording. Saved transcripts will remain.</string>
+    <string name="recording_restore_expired">Restoring “%1$s” immediately deletes expired audio and parts with no detected speech from this phone. This cannot be undone. Untranscribed content will be lost. Saved transcripts will remain.</string>
+    <string name="recording_restore_delete">Restore and delete</string>
+    <string name="recording_restore_done">Daily retention restored</string>
+    <string name="recording_retention_changed">The recording or deadline changed. Please review it again.</string>
+    <string name="recording_retention_playback">Playback on this phone only</string>
+</resources>

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="interview_start">开始访谈</string>
+    <string name="interview_end">结束访谈</string>
+    <string name="interview_listen_or_release">回听未转写部分或恢复日常期限</string>
+    <string name="interview_listen">未转写的访谈原声</string>
+    <string name="interview_recording">正在录访谈</string>
+    <string name="interview_notification">结束访谈后继续日常录音。</string>
+    <string name="interview_start_message">请先征得在场者同意。最多录 %1$d 分钟，中断即结束。结束后恢复日常录音。</string>
+    <string name="interview_keep_this">长期保留这次原声</string>
+    <string name="interview_keep_hint">原声会占用本机空间。转写、认声和备份设置不变。</string>
+    <string name="interview_daily_retention">按本机录音设置保留原声（%1$s）。</string>
+    <string name="interview_unavailable">麦克风暂不可用，请在日常录音正常时开始访谈。</string>
+    <string name="interview_using_policy">原声按日常期限保留</string>
+    <string name="interview_keeping">这次原声将在本机长期保留</string>
+    <string name="interview_future">长期保留今后主动录的访谈</string>
+    <string name="interview_future_question">长期保留今后访谈的原声？</string>
+    <string name="interview_future_detail">只影响以后在这部手机上点「开始访谈」录下的原声。每次开始前都能改。日常录音、通话、会议和已有录音的期限不变。关闭后，已保留的原声仍在。</string>
+    <string name="interview_future_confirm">同意并开启</string>
+    <string name="recording_kept_list">本机长期保留的原声</string>
+    <string name="recording_keep_this">只保留这次原声</string>
+    <string name="recording_keep_question">在本机长期保留这次原声？</string>
+    <string name="recording_kept">原声已在本机长期保留</string>
+    <string name="recording_manage">原声已长期保留 · 管理</string>
+    <string name="recording_keep_detail">到期和清理空间时都会跳过这次原声。仍可手动删除。转写、认声和备份设置不变。</string>
+    <string name="recording_keep_confirm">长期保留</string>
+    <string name="recording_restore_policy">恢复日常期限</string>
+    <string name="recording_restore_question">取消长期保留？</string>
+    <string name="recording_restore_detail">从录音时起按「%1$s」保留。已保存的转写文字会保留。</string>
+    <string name="recording_restore_expired">恢复「%1$s」后，已过期或未检测到人声的部分会立即从本机删除，无法撤销。未转写的内容会丢失，已保存的转写文字会保留。</string>
+    <string name="recording_restore_delete">恢复期限并删除</string>
+    <string name="recording_restore_done">已恢复日常保留期限</string>
+    <string name="recording_retention_changed">录音或保留期有变化，请稍后重新确认。</string>
+    <string name="recording_retention_playback">仅供本机回听</string>
+</resources>

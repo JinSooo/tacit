@@ -605,6 +605,7 @@ internal fun rememberSampleToggle(audio: AudioController, notify: (String) -> Un
             GroupNote(strings.text(R.string.timeline_audio_cleanup_wait), Modifier.padding(top = 16.dp))
         }
     }
+    InterviewRetentionSettings(audio, app.prefs, !actionsBlocked && !retryPending, notify)
     if (storage?.let { it.canRestore || restoration.phase != RestorePhase.NORMAL } == true) {
         RecordingFormatSettings(restoration, actionsBlocked,
             restore = { work { audio.packing.restore() } },

@@ -7,7 +7,8 @@ import shared from "../../schema/fixtures/desktop-search-groups.json";
 import { SearchPage } from "../src/search/SearchPage";
 import { testHost } from "./fixture";
 const fallback = fixture(new URLSearchParams({ lang: "zh", mock: "timeline" }));
-const status = signal(""),
+// Reserve the diagnostic row before the day reply so only the real filters affect layout assertions.
+const status = signal("day-reads=0"),
   queries = signal<string[]>([]),
   adjacent = signal(0),
   tries = signal(0);

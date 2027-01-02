@@ -9,6 +9,8 @@ import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.CaptureStateObserver
 import top.jinso.tacit.audio.EncryptedAudioStore
 import top.jinso.tacit.audio.SegmentDeleteAudio
+import top.jinso.tacit.backup.DriveBackupWorker
+import top.jinso.tacit.backup.DriveArchiveWorker
 import top.jinso.tacit.backup.PhoneBackupWorker
 import top.jinso.tacit.data.Preferences
 import top.jinso.tacit.data.RecentOperationRecorder
@@ -28,8 +30,9 @@ internal fun openPhoneLibrary(
     context: Context, prefs: Preferences, store: EncryptedAudioStore, lock: Any,
     onTranscriptInvalidated: (String) -> Unit = {}, onSendableChange: () -> Unit = {},
     onBackupDeletion: () -> Unit = {},
+    onArchiveInvalidated: (Boolean) -> Unit = {},
 ): PhoneLibrary {
-    val vault = Vault(context, prefs, onTranscriptInvalidated, onSendableChange, onBackupDeletion)
+    val vault = Vault(context, prefs, onTranscriptInvalidated, onSendableChange, onBackupDeletion, onArchiveInvalidated)
     try {
         vault.resumeBackupDeletions()
         val connection = vault.syncConnection()
@@ -71,10 +74,16 @@ class TacitApp : Application() {
         return synchronized(audio.lock) {
             opened ?: openPhoneLibrary(this, prefs, audio.store, audio.lock,
                 AudioRuntime::invalidateTranscript, ::onSendableChange,
-                onBackupDeletion = { PhoneBackupWorker.afterDeletion(this) }).also {
+                onBackupDeletion = { PhoneBackupWorker.afterDeletion(this) },
+                onArchiveInvalidated = { retry ->
+                    audio.playback.stopArchiveLine()
+                    if (retry) runCatching { DriveArchiveWorker.afterWithdrawal(this) }
+                }).also {
                 opened = it
                 // KEEP also repairs an interrupted first backup without rescheduling an existing job.
                 runCatching { if (it.vault.hasBackupProfile()) PhoneBackupWorker.schedule(this) }
+                runCatching { if (it.vault.drivePlan()?.enabled == true) DriveBackupWorker.schedule(this) }
+                runCatching { DriveArchiveWorker.ifDue(this, it.vault) }
             }
         }
     }

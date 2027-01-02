@@ -1,4 +1,4 @@
-import type { HubDB } from "./db.ts";
+import type { HubDB, StoredRecord } from "./db.ts";
 import { DistillStore } from "./distill/store.ts";
 import { localDateString } from "./local-date.ts";
 import { deviceID, object } from "./devices/envelope.ts";
@@ -57,6 +57,20 @@ type Registration = {
   root: string; owner: string; origin: string; generation: number; epoch: string;
   start_us: number; end_us: number; lines: string; manifest: string | null; tracks: string | null;
 };
+// A quotation uses the same boundaries as registration, including the
+// sample-precise last block of an original closed on a whole second.
+export function checkRegisteredLine(record: StoredRecord, r: Pick<Registration,
+  "start_us" | "end_us" | "generation" | "epoch" | "tracks">, line: Span) {
+  const span: Span = [r.start_us, r.end_us], epoch = BigInt(r.epoch);
+  check(r.tracks && valid(span) && valid(line) && contains(span, line) &&
+    absolute(record.t_start) === epoch + BigInt(r.start_us));
+  // Windows fragments retain their original clocks outside this root.
+  const clockSpan: Span = r.generation > 0 ? [0, Number.MAX_SAFE_INTEGER] : span;
+  const tracks = recordingTracks(JSON.parse(r.tracks), clockSpan);
+  check(recordingEndMatches(record, epoch, r.end_us, tracks, r.generation));
+  checkCoverage(tracks, [{ span: line }]);
+}
+
 const registrations = `SELECT r.*,o.epoch,o.generation,t.manifest,t.tracks FROM cut_roots r
   JOIN cut_origins o USING(owner,origin) LEFT JOIN cut_tracks t USING(root)`;
 

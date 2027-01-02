@@ -1,0 +1,104 @@
+[
+  {
+    "label": "off",
+    "profile": null,
+    "wire": {
+      "version": 1,
+      "mode": "off"
+    },
+    "reply": {
+      "target": "off"
+    }
+  },
+  {
+    "label": "text",
+    "profile": {
+      "last": 1798761600000,
+      "audio": false,
+      "clips": 0
+    },
+    "wire": {
+      "version": 1,
+      "mode": "text",
+      "last": "2027-01-01T00:00:00.000Z"
+    },
+    "reply": {
+      "target": "folder",
+      "last": "2027-01-01T00:00:00.000Z",
+      "records": 3
+    }
+  },
+  {
+    "label": "audio",
+    "profile": {
+      "last": 1798761600234,
+      "audio": true,
+      "clips": 4
+    },
+    "wire": {
+      "version": 1,
+      "mode": "audio",
+      "last": "2027-01-01T00:00:00.234Z",
+      "has_audio": true
+    },
+    "reply": {
+      "target": "drive",
+      "last": "2027-01-01T00:00:00.234Z",
+      "records": 0
+    }
+  },
+  {
+    "label": "empty",
+    "profile": {
+      "last": 1798761600000,
+      "audio": true,
+      "clips": 0
+    },
+    "wire": {
+      "version": 1,
+      "mode": "audio",
+      "last": "2027-01-01T00:00:00.000Z",
+      "has_audio": false
+    },
+    "reply": {
+      "target": "cloud",
+      "last": "2027-01-01T00:00:00.000Z",
+      "records": 1
+    }
+  },
+  {
+    "label": "withdrawn",
+    "profile": {
+      "last": 0,
+      "audio": true,
+      "clips": 0,
+      "issue": "CHANGED"
+    },
+    "wire": {
+      "version": 1,
+      "mode": "audio",
+      "problem": true
+    },
+    "reply": {
+      "target": "cloud",
+      "problem": true
+    }
+  },
+  {
+    "label": "invalid",
+    "profile": {
+      "last": -1,
+      "audio": true,
+      "clips": 0
+    },
+    "wire": {
+      "version": 1,
+      "mode": "unknown"
+    },
+    "reply": {
+      "target": "drive",
+      "last": "yesterday"
+    },
+    "invalid": true
+  }
+]

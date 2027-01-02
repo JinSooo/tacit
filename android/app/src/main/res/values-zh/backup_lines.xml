@@ -1,0 +1,14 @@
+<resources>
+    <string name="backup_line_listen">从备份回听</string>
+    <string name="backup_line_cancel">正在取回 · 取消</string>
+    <string name="backup_line_retry">重试回听</string>
+    <string name="backup_line_offline">暂时连不上备份，转写仍可阅读。</string>
+    <string name="backup_line_access">无法访问备份，请检查存储账号的权限。</string>
+    <string name="backup_line_changed">原文、备份或读取权限已变化，这次没有播放。</string>
+    <string name="backup_line_missing">备份里已找不到这句原声。</string>
+    <string name="backup_line_invalid">无法核验这句原声，已停止回听。</string>
+    <string name="backup_line_legacy">旧备份可按天另存录音，没有逐句位置。</string>
+    <string name="backup_line_scope">本机原声不在时，能核对位置的句子会显示「从备份回听」。回听不另存录音。</string>
+    <string name="checked_recording_file">%1$s 读回了所选文件里的录音。尚未核实两处独立备份，请保留原声。</string>
+    <string name="checked_recording_cloud">%1$s 从云端读回了这份备份里的录音。只核对了一处，请保留原声。</string>
+</resources>

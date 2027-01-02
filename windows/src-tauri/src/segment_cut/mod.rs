@@ -1,6 +1,7 @@
 mod files;
 mod runtime;
 mod state;
+pub(crate) use state::{release_remainder, remainder_proof};
 
 pub(crate) use files::JOURNAL;
 #[cfg(all(test, windows))]

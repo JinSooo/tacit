@@ -21,17 +21,29 @@ extension IncrementalBackup {
     let usedBytes: Int64
     let estimatedBytes: Int64?
     let removablePoints: Int
+    let extraArchivePoint: Bool?
     let reclaimableBytes: Int64
     let plan: String?
     let limitBytes: Int64?
     let monthlyUploadBytes: Int64?
     let warning: Warning?
 
+    private var matchesRetention: Bool {
+      BackupSpaceInspection.validKeep.contains(keep) && points > 0 && removablePoints >= 0 &&
+        removablePoints == max(0, points - keep) - (extraArchivePoint == true ? 1 : 0)
+    }
+
     var cleanupPlan: String? {
-      guard BackupSpaceInspection.validKeep.contains(keep), points > 0,
-            removablePoints == max(0, points - keep), reclaimableBytes > 0, let plan,
+      guard matchesRetention, reclaimableBytes > 0, let plan,
             plan.wholeMatch(of: #/[0-9a-f]{64}/#) != nil else { return nil }
       return plan
+    }
+
+    var archiveNotice: String? {
+      guard extraArchivePoint == true, matchesRetention else { return nil }
+      let total = IncrementalBackup.pointCount(keep + 1)
+      return L10n.text(zh: "共保留 \(total)，其中 1 份用于恢复长期档案。",
+                       en: "Keeping \(total), including one needed to restore the archive.")
     }
   }
 
@@ -229,9 +241,10 @@ struct BackupSpaceRows: View {
       VStack(alignment: .leading, spacing: 16) {
         Text(L10n.text(zh: "清理旧备份？", en: "Remove old backups?"))
           .font(.system(size: TextSize.title, weight: .semibold))
+        if let notice = confirmed.space.archiveNotice { Text(notice) }
         Text(cleanupSummary(confirmed.space))
-        Text(L10n.text(zh: "此操作无法撤销。只保存在旧备份中的文字、录音和截图将永久丢失。",
-                       en: "This can’t be undone. Text, recordings and screenshots saved only in older backups will be lost."))
+        Text(L10n.text(zh: "此操作无法撤销。只保存在待删除备份中的文字、录音和截图将永久丢失。",
+                       en: "This can’t be undone. Text, recordings and screenshots found only in the backups being deleted will be lost."))
           .foregroundStyle(Palette.muted).fixedSize(horizontal: false, vertical: true)
         HStack {
           Spacer()
@@ -256,6 +269,7 @@ struct BackupSpaceRows: View {
         SettingsMessage(text: IncrementalBackup.estimateScopeNote, warning: false).font(.system(size: TextSize.caption))
       }
       if let note = space.warning { warning(note) }
+      if let notice = space.archiveNotice { SettingsMessage(text: notice, warning: false) }
       if space.removablePoints == 0 && space.reclaimableBytes == 0 {
         SettingsMessage(text: L10n.text(zh: "没有可清理的旧备份", en: "No old backups to remove"), warning: false)
       } else if inspection.canDelete {

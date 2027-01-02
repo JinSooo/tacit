@@ -1,4 +1,6 @@
 import { hasLineCorrection } from "../conversation-line-correction.ts";
+import type { DriveInbox } from "../drive-inbox.ts";
+import { acceptPhoneReport, type LibraryReport, type PhoneBackupReport } from "../backup-coverage.ts";
 import { DirectPulls } from "./direct-pulls.ts";
 import { WatchPairing, watchAddresses } from "./watch-pairing.ts";
 import { WatchInbox } from "./watch-inbox.ts";
@@ -12,6 +14,7 @@ import { hostname, networkInterfaces } from "node:os";
 import { AgentReads } from "../agent.ts";
 import { agentOperation } from "../agent-device.ts";
 import { AudioStore } from "../audio.ts";
+import { linkedAudioProof } from "../linked-audio-proof.ts";
 import { conversationRelistenMembers, conversationsIn, saveSummary, selfSummarizingDevices, setSelfSummarizing, storedSummary, SUMMARY_MAX_POINTS } from "../conversations.ts";
 import { relistenCapability, relistenMembersOp, relistenSetOp, setConversationRelisten } from "../conversation-relisten.ts";
 import { ingestLocalAudio } from "../record-sources.ts";
@@ -121,6 +124,8 @@ export interface DeviceDeps {
   alwaysListen?: boolean;
   /** status.get 设备操作回调，提供与 GET /v1/status 一致的状态快照。 */
   getStatus?: (role: DeviceRole) => object;
+  backupReport?: () => LibraryReport | undefined;
+  driveInbox?: DriveInbox;
 }
 
 export class DeviceService {
@@ -137,6 +142,9 @@ export class DeviceService {
   private identity?: Promise<Identity | null>;
   private creatingIdentity?: Promise<Identity>;
   private stopped = false;
+  // This describes the most recent direct observation in this process. A
+  // restart, permission revision, disconnect or missing report means unknown.
+  private readonly phoneBackups = new Map<string, { revision: number; report: PhoneBackupReport }>();
   private readonly phoneVersions = new Map<string, boolean>();
   private restartAfterRelayReply?: () => void;
   private viewerStatus?: (sourceDevice: string) => ReturnType<typeof hubStatus>;
@@ -225,6 +233,10 @@ export class DeviceService {
   }
 
   private devicePermissionsChanged() {
+    this.deps.driveInbox?.invalidate(id => deviceAccess(this.sql, id));
+    for (const [device, phone] of this.phoneBackups) {
+      if (deviceAccess(this.sql, device)?.role_revision !== phone.revision) this.phoneBackups.delete(device);
+    }
     this.watchInbox.sweep();
     this.reconcile();
     this.reconcileProjectionEvents();
@@ -261,6 +273,7 @@ export class DeviceService {
     this.stopped = true;
     this.watchPairing.stop();
     this.watchInbox.stop();
+    this.deps.driveInbox?.stop();
     this.directPulls.stop();
     clearTimeout(this.expiry);
     clearTimeout(this.retry);
@@ -456,15 +469,28 @@ export class DeviceService {
           this.reconcile();
         });
       }
+      const report = !actor?.fromRelay && !this.hub.frozen ? this.deps.backupReport?.() : undefined;
+      const main = this.sql.prepare<[], { id: string }>(
+        "SELECT id FROM devices WHERE platform IN ('mac','windows') AND local_only=1 ORDER BY paired_at DESC, id DESC LIMIT 1",
+      ).get()?.id;
       return json(ok({
         hub_id: this.boundHubID() ?? null,
         lan: { open: this.open, port: this.lanPort, addrs: this.addresses },
         pairing: invite ? { expires_at: new Date(invite.expires).toISOString(), role: invite.role } : null,
-        current_device_id: actor?.device ?? this.sql.prepare<[], { id: string }>(
-          "SELECT id FROM devices WHERE platform IN ('mac','windows') AND local_only=1 ORDER BY paired_at DESC, id DESC LIMIT 1",
-        ).get()?.id ?? null,
-        devices: deviceList(this.hub, !actor?.remote).filter(d => d.platform !== "watch" || (!!loopbackEndpoint && !actor)).map(d =>
-          this.phoneVersions.get(d.id) === false ? { ...d, update_required: true } : d),
+        current_device_id: actor?.device ?? main ?? null,
+        library_backup: report?.status,
+        devices: deviceList(this.hub, !actor?.remote).filter(d => d.platform !== "watch" || (!!loopbackEndpoint && !actor)).map(d => {
+          const phone = !actor?.fromRelay && d.platform === "android" ? this.phoneBackups.get(d.id) : undefined;
+          const canGrant = !!loopbackEndpoint && !actor && report?.status.target === "drive";
+          const access = phone || canGrant ? deviceAccess(this.sql, d.id) : undefined;
+          return {
+            ...d, ...(this.phoneVersions.get(d.id) === false ? { update_required: true } : {}),
+            ...(main === d.id ? { main_computer: true } : {}),
+            backup_records: report?.counts?.get(d.id),
+            phone_backup: phone && phone.revision === access?.role_revision ? phone.report : undefined,
+            drive_backup: canGrant ? this.deps.driveInbox?.describe(d.id, access) : undefined,
+          };
+        }),
       }));
     }
     if (method === "POST" && path === root + "/local-windows") {
@@ -528,6 +554,16 @@ export class DeviceService {
     const [id, suffix, extra] = path.slice(root.length + 1).split("/");
     if (!id || !deviceID.test(id) || extra !== undefined) return null;
     if (id.startsWith("watch-") && (actor || !loopbackEndpoint || this.deps.alwaysListen)) return json(fail(403, devicePermissionDenied));
+    if (method === "PUT" && suffix === "backup") {
+      if (actor || !loopbackEndpoint || !this.deps.driveInbox || this.hub.frozen) return json(fail(403, devicePermissionDenied));
+      const input = readJSON ? object(await readJSON()) : null;
+      try {
+        return json(ok(this.deps.driveInbox.configure(id, deviceAccess(this.sql, id), input)));
+      } catch (error) {
+        if (error instanceof WireError) return json(fail(error.status, error.message));
+        throw error;
+      }
+    }
     if (method === "PUT" && suffix === "name") {
       const input = readJSON && object(await readJSON());
       if (!input || Object.keys(input).length !== 1) throw new InputError("设备名称无效");
@@ -1280,6 +1316,34 @@ export class DeviceService {
     const permission = operationAccess(role, op, !!access.manage_shared && body.shared_revision === access.role_revision);
     if (permission === "deny" || (op === "settings.copy" && local_only)) return this.denied(device, op);
     if (permission === "unknown") return fail(400, "设备操作无效");
+    if (op === "backup.transfer") {
+      if (fromRelay || this.hub.frozen || !this.deps.driveInbox) return this.denied(device, op);
+      const result = this.deps.driveInbox.transfer(device, access, body, this.clock(),
+        through => linkedAudioProof(this.sql, device, access.platform, this.audio.explicitCleanup(device),
+          this.clock(), this.audio.settings().retention_days, through));
+      if (typeof result === "function") return async () => {
+        // The nonce is already claimed. Recheck the live pairing, slot and
+        // recording proof after reading the prefix, before accepting any bytes.
+        try {
+          await result();
+          if (this.stopped || this.boundHubID() !== hubID) throw unpaired();
+          return receiptTransaction(this.sql, () => {
+            const retry = this.dispatch(device, op, body, fromRelay, hubID, requestBytes, local);
+            return typeof retry === "function" ? fail(409, "备份位置或文件已变化，请重新确认") : retry;
+          });
+        } catch (error) {
+          if (error instanceof WireError) return fail(error.status, error.message);
+          throw error;
+        }
+      };
+      // A linked viewer cannot list devices. Give it just the library receipt
+      // for its own text, even when no recording upload is authorized.
+      if (body.action === "status" && access.platform !== "android") {
+        const snapshot = this.deps.backupReport?.();
+        if (snapshot) return ok({ ...result, library_backup: { ...snapshot.status, records: snapshot.counts?.get(device) } });
+      }
+      return ok(result);
+    }
     if (op === "shared.write") {
       return ok(writeShared(this.hub, device, body, this.clock(), ids => this.deleteRecords(device, ids, false, false)));
     }
@@ -1405,6 +1469,8 @@ export class DeviceService {
         if (access.platform !== "android") return this.denied(device, op);
         return ok(removeDevice(this.sql, device, { actor: device, now: this.clock() }));
       case "relay": return ok({ relay: this.relay.config(device), role,
+        ...(access.platform === "android" && role === "view" && !fromRelay && !this.hub.frozen && this.deps.backupReport
+          ? { backup_status: 1 } : {}),
         ...(access.manage_shared ? { shared_revision: access.role_revision } : {}) });
       case "conversation.alias.set":
         return setParticipantAlias(this.hub, body, { device, platform: access.platform, admin: role === "admin", relay: fromRelay });
@@ -1433,7 +1499,20 @@ export class DeviceService {
           }).immediate();
         }
         const aliases = access.platform === "android" && body.participant_aliases === 1;
+        let library;
+        if (access.platform === "android" && !fromRelay && !this.hub.frozen && this.deps.backupReport) {
+          const report = acceptPhoneReport(body.phone_backup, this.clock());
+          if (role === "view" && report) {
+            this.phoneBackups.set(device, { revision: access.role_revision, report });
+            // Only a viewer may learn the last writer status and its own
+            // record count. Never expose another device's counts or the path.
+            const snapshot = this.deps.backupReport();
+            const join = snapshot?.status.target === "drive" ? this.deps.driveInbox?.describe(device, access, true)?.join : undefined;
+            if (snapshot) library = { ...snapshot.status, records: snapshot.counts?.get(device), ...(join ? { join } : {}) };
+          } else this.phoneBackups.delete(device);
+        }
         return ok({ ...this.hub.deviceChanges(device, cursor, includeExclusions, aliases), language: readGeneral(this.hub).language,
+          ...(library ? { library_backup: library } : {}),
           ...(aliases ? { participant_aliases: 1 } : {}),
           ...(access.platform === "android" && !this.hub.frozen && body.conversation_relisten === 1 ? relistenCapability : {}) });
       }

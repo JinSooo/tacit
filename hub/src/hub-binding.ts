@@ -48,6 +48,10 @@ export function readBindingFile(file: string): string | null {
  * remote+committed/switching_back（generation > 0）。preparing 仍走本机。
  */
 export function readHubBinding(dataDir: string, requireLocal = false): { generation: number; remote: RemoteHubBinding | null } {
+  return binding(dataDir, requireLocal);
+}
+
+function binding(dataDir: string, requireLocal: boolean, committed = false): { generation: number; remote: RemoteHubBinding | null } {
   const text = readBindingFile(join(dataDir, "hub-binding.json"));
   if (text === null) return { generation: 0, remote: null };
   const invalid = () => new Error("后台绑定格式无效");
@@ -66,6 +70,22 @@ export function readHubBinding(dataDir: string, requireLocal = false): { generat
   const id = key && base32(createHash("sha256").update(key).digest().subarray(0, 16));
   if (!remote || !id || remote.hub_id !== id || remote.dir !== `remote-${id}`) throw invalid();
   if (row.phase === "preparing") return { generation, remote: null };
-  if (generation === 0) throw invalid();
+  if (generation === 0 || (committed && row.phase !== "committed")) throw invalid();
   return { generation, remote: { hub_id: id, hub_pk: remote.hub_pk as string, dir: remote.dir } };
+}
+
+// The linked writer is never allowed to fall back to this computer's local library.
+export function linkedRecordingDirectory(dataDir: string, identity: { generation: number; hub_id: string; device_id: string }, windows: boolean) {
+  const { generation, remote } = binding(dataDir, false, true);
+  const invalid = () => new Error("backup_selection_changed");
+  if (!remote || generation !== identity.generation || remote.hub_id !== identity.hub_id) throw invalid();
+  const directory = join(dataDir, remote.dir);
+  if (process.platform === "win32" && !isSafeWindowsChild(dataDir, directory)) throw invalid();
+  const link = object(JSON.parse(readBindingFile(join(directory, "collector-link.json")) ?? "null"));
+  if (!link || link.device_id !== identity.device_id || link.hub_id !== remote.hub_id || link.hub_pk !== remote.hub_pk ||
+      (windows ? link.frozen === true || !["admin", "view"].includes(String(link.role ?? "admin")) : link.mode !== "remote")) throw invalid();
+  const generationDir = join(directory, "audio-generation-" + generation);
+  const entry = lstatSync(generationDir, { throwIfNoEntry: false });
+  if (entry && (!entry.isDirectory() || (process.platform === "win32" && !isSafeWindowsChild(directory, generationDir)))) throw invalid();
+  return windows ? generationDir : join(generationDir, "audio");
 }

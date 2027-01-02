@@ -1,0 +1,51 @@
+[
+  {
+    "name": "legacy within deadline",
+    "kept": false,
+    "expired": false,
+    "manualDelete": false,
+    "remove": false
+  },
+  {
+    "name": "legacy deadline unchanged",
+    "kept": false,
+    "expired": true,
+    "manualDelete": false,
+    "remove": true
+  },
+  {
+    "name": "confirmed keep survives expiry",
+    "kept": true,
+    "expired": true,
+    "manualDelete": false,
+    "remove": false
+  },
+  {
+    "name": "confirmed keep before expiry",
+    "kept": true,
+    "expired": false,
+    "manualDelete": false,
+    "remove": false
+  },
+  {
+    "name": "explicit deletion overrides keep",
+    "kept": true,
+    "expired": false,
+    "manualDelete": true,
+    "remove": true
+  },
+  {
+    "name": "explicit deletion after deadline",
+    "kept": true,
+    "expired": true,
+    "manualDelete": true,
+    "remove": true
+  },
+  {
+    "name": "explicit deletion before deadline",
+    "kept": false,
+    "expired": false,
+    "manualDelete": true,
+    "remove": true
+  }
+]

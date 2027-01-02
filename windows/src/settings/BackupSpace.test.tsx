@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import fixture from "../../../schema/fixtures/backup-providers.json";
 import cleanup from "../../../schema/fixtures/backup-cleanup.json";
+import retained from "../../../schema/fixtures/backup-archive-space.json";
 import type { BackupSpace, CloudBackup } from "../api";
 import { backupPresets, buildCloudBackup, emptyBackupFields, type BackupPreset } from "./backupProviders";
 import { backupRetention, cleanupPlan, cleanupReceipt, retentionCount } from "./backupCleanup";
@@ -16,6 +17,7 @@ test("provider presets and retention agree with the shared fixture", () => {
     b2: { region },
     infinicloud: { endpoint: "https://example.infini-cloud.net/dav/my-backup" },
     jianguoyun: { endpoint: "https://dav.jianguoyun.com/dav/folder" },
+    pan123: { endpoint: "https://webdav.123pan.cn/webdav/backup" },
   };
   for (const preset of fixture.presets) {
     const id = preset.id as keyof typeof urls;
@@ -30,7 +32,7 @@ test("provider presets and retention agree with the shared fixture", () => {
     expect(target.provider).toBe(preset.provider);
     expect(target.region).toBe(preset.region.replace("{region}", region));
     expect(target.endpoint).toBe(
-      id === "infinicloud" || id === "jianguoyun"
+      id === "infinicloud" || id === "jianguoyun" || id === "pan123"
         ? urls[id].endpoint + "/"
         : preset.endpoint.replace("{account}", account).replace("{region}", region),
     );
@@ -50,6 +52,30 @@ test("provider presets and retention agree with the shared fixture", () => {
     bucket: "",
     region: "",
   });
+});
+
+test("123 Cloud Drive accepts only the WebDAV root and its subfolders on the HTTPS service", () => {
+  const fields = { ...emptyBackupFields("pan123"), username: "fixture", password: "synthetic" };
+  const root = "https://webdav.123pan.cn/webdav/";
+  const build = (endpoint: string) => buildCloudBackup("pan123", { ...fields, endpoint });
+  expect(fields.endpoint).toBe(root);
+  expect(build(root)).toMatchObject({ provider: "webdav", endpoint: root });
+  expect(build(root.slice(0, -1))).toMatchObject({ endpoint: root });
+  expect(build("https://WEBDAV.123PAN.CN:443/webdav/备份/my files")).toMatchObject({
+    endpoint: root + encodeURIComponent("备份") + "/my%20files/",
+  });
+  for (const address of [
+    "http://webdav.123pan.cn/webdav/",
+    "https://webdav.123pan.cn:444/webdav/",
+    "https://webdav.123pan.cn.example/webdav/",
+    "https://webdav.123pan.cn@example.com/webdav/",
+    "https://example.com@webdav.123pan.cn/webdav/",
+    "https://%77ebdav.123pan.cn/webdav/",
+    "https://webdav.123pan.cn/webdav-other/",
+    "https://webdav.123pan.cn/other/../webdav/",
+    root + "a/../b", root + "%2e%2e/", root + "a%2Fb/", root + "a%5Cb/", root + "%00",
+    root + "bad%", root + "a?query", root + "a#fragment",
+  ]) expect(build(address), address).toBe("endpoint");
 });
 
 test("preview must be complete, consistent and tied to the exact retention count", () => {
@@ -83,6 +109,19 @@ test("preview must be complete, consistent and tied to the exact retention count
   ])
     expect(cleanupPlan("3", { ...preview, ...patch })).toBeUndefined();
   expect(cleanupPlan("3", { ...preview, points: 3, removable_points: 0 })).toBe(token);
+});
+
+test("one extra archived point must be explicitly accounted for outside the recent backups", () => {
+  const keep = String(retained.keep);
+  expect(cleanupPlan(keep, retained)).toBe(retained.plan);
+  expect(cleanupPlan("2", retained)).toBeUndefined();
+  expect(cleanupPlan(keep, { ...retained, extra_archive_point: false })).toBeUndefined();
+  expect(cleanupPlan(keep, { ...retained, reclaimable_bytes: 0 })).toBeUndefined();
+  expect(cleanupPlan(keep, { ...retained, removable_points: 3 })).toBeUndefined();
+  expect(cleanupPlan(keep, { ...retained, removable_points: 1 })).toBeUndefined();
+  expect(cleanupPlan(keep, { ...retained, points: 1, removable_points: 0 })).toBeUndefined();
+  expect(cleanupPlan(keep, { ...retained, points: 2, removable_points: 0, reclaimable_bytes: 0 })).toBeUndefined();
+  expect(cleanupPlan(keep, { ...retained, points: 2, removable_points: 0 })).toBe(retained.plan);
 });
 
 test("cleanup reports only confirmed progress, even when retrying leftover files", () => {

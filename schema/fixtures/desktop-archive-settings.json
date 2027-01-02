@@ -1,0 +1,46 @@
+{
+  "status": {
+    "command": "settings_archive_status",
+    "action": "archive-status",
+    "reply": {
+      "enabled": false, "eligible": true, "target": "drive",
+      "plan": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "recordings": 0, "frames": 0
+    }
+  },
+  "enable": {
+    "command": "settings_archive_enable",
+    "action": "archive-enable",
+    "reply": {
+      "enabled": true, "eligible": true, "target": "drive",
+      "plan": "bcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789a",
+      "recordings": 0, "frames": 0
+    }
+  },
+  "check": {
+    "command": "settings_archive_check",
+    "action": "archive-check",
+    "reply": {
+      "enabled": true, "eligible": true, "target": "drive",
+      "plan": "bcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789a",
+      "recordings": 3, "frames": 1, "saved_at": "2026-11-13T07:15:00.000Z",
+      "checked": 2, "total": 7, "checked_at": "2026-11-13T07:17:15.000Z"
+    }
+  },
+  "disable": {
+    "command": "settings_archive_disable",
+    "action": "archive-disable",
+    "reply": {
+      "enabled": false, "eligible": true, "target": "drive",
+      "plan": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      "recordings": 3, "frames": 1, "saved_at": "2026-11-13T07:15:00.000Z"
+    }
+  },
+  "invalidPlans": [
+    "", "ab", "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345ABCDEFGHIJKLMNOPQRSTUVWXYZ012345",
+    "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde0f",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg"
+  ]
+}

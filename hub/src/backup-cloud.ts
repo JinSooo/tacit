@@ -1,5 +1,6 @@
 import { AwsClient } from "aws4fetch";
 import { createHash } from "node:crypto";
+import { WebDavRetry, WebDavTransient } from "./backup-cloud-retry.ts";
 import { unsafeCleanup } from "./backup-space.ts";
 
 /** Private, user-selected storage. The only object names come from the backup writer. */
@@ -8,7 +9,7 @@ export type CloudTarget = {
   bucket?: string; region?: string;
 };
 type CloudError = "backup_cloud_config" | "backup_cloud_access" | "backup_cloud_quota" |
-  "backup_cloud_network" | "backup_file_changed" | "backup_file_missing" | "backup_bundle_invalid";
+  "backup_cloud_network" | "backup_cloud_rate_limited" | "backup_file_changed" | "backup_file_missing" | "backup_bundle_invalid";
 export const cloudError = (code: CloudError) => Object.assign(new Error(code), { code });
 
 export function cloudTarget(input: unknown): CloudTarget {
@@ -35,6 +36,14 @@ export function cloudTarget(input: unknown): CloudTarget {
 const root = "tacit-backups/";
 export const ledgerObject = "deletions.enc";
 type CloudObject = { bytes: Buffer; tag: string | null; version: string | null };
+type Method = "GET" | "HEAD" | "PUT" | "MKCOL" | "PROPFIND" | "DELETE";
+type Transfer = {
+  body?: Buffer;
+  headers?: Record<string, string>;
+  query?: URLSearchParams;
+  beforeSend?: () => (() => void) | undefined;
+  recheck?: () => Promise<void>;
+};
 const invalid = () => cloudError("backup_bundle_invalid");
 function httpError(status: number) {
   if (status === 401 || status === 403) return cloudError("backup_cloud_access");
@@ -44,6 +53,7 @@ function httpError(status: number) {
   return cloudError("backup_cloud_network");
 }
 const rejected = (status: number) => (status >= 400 && status < 500 && status !== 408) || status === 507;
+const temporaryDavStatus = (status: number) => [408, 429, 500, 502, 503, 504].includes(status);
 
 async function limited(response: Response, limit: number) {
   const parts: Buffer[] = [];
@@ -66,13 +76,14 @@ function strongTag(res: Response) {
 
 // A missing optional property alongside a successful propstat is normal.
 // A failed member or collection (notably a 507 listing cap) is not.
-function checkDavResponse(body: string) {
+function checkDavResponse(body: string, retryAfter: string | null) {
   let missing = false, found = false;
   const check = (part: string, property: boolean) => {
     const statuses = part.matchAll(/<(?:[\w.-]+:)?status\b[^>]*>\s*HTTP\/\d+(?:\.\d+)?\s+(\d{3})(?:\s[^<]*)?<\/(?:[\w.-]+:)?status\s*>/gi);
     let checked = 0;
     for (const [, value] of statuses) {
       const code = Number(value);
+      if (temporaryDavStatus(code)) throw new WebDavTransient(code, retryAfter);
       if (property && code === 404) missing = true;
       else if (code < 200 || code >= 300) throw httpError(code);
       else if (property) found = true;
@@ -95,7 +106,11 @@ export type PendingDelete = { tag?: string | null; version?: string; earlier: st
 
 export class CloudStorage {
   uploaded = 0;
+  // An archive can be stopped during signing, rate-limit backoff or a
+  // previous block. Deletion watermarks still need to reach the target.
+  beforePublish?: () => void;
   private readonly s3?: AwsClient;
+  private readonly dav?: WebDavRetry;
   private readonly authorization?: string;
   private readonly base: URL;
   private deletes = new Map<string, PendingDelete>();
@@ -146,23 +161,55 @@ export class CloudStorage {
       }
       this.s3 = new AwsClient({ service: "s3", region: target.region, accessKeyId: target.username, secretAccessKey: target.password });
     } else {
+      this.dav = new WebDavRetry();
       this.authorization = "Basic " + Buffer.from(target.username + ":" + target.password).toString("base64");
     }
   }
 
-  private async request(method: "GET" | "HEAD" | "PUT" | "MKCOL" | "PROPFIND" | "DELETE", name: string,
-    body?: Buffer, headers: Record<string, string> = {}, query?: URLSearchParams) {
+  private request(method: Method, name: string, options: Transfer = {}) {
+    return this.transfer(method, name, options, res => res);
+  }
+
+  private async transfer<T>(method: Method, name: string, { body, headers = {}, query, beforeSend, recheck }: Transfer,
+    receive: (response: Response) => T | Promise<T>): Promise<T> {
     const url = new URL(query && !name ? "" : root + name, this.base);
     if (query) url.search = query.toString();
     if (this.authorization) headers.Authorization = this.authorization;
-    try {
-      // Sign the exact destination, including the listing query. Do not send
-      // credentials to a redirect target, even on the same host.
-      if (this.s3) headers["x-amz-content-sha256"] = createHash("sha256").update(body ?? "").digest("hex");
-      const init: RequestInit = { method, headers, body: body && new Uint8Array(body) };
-      const request = this.s3 ? await this.s3.sign(url, init) : new Request(url, init);
-      return await fetch(request, { redirect: "manual", signal: AbortSignal.timeout(60_000) });
-    } catch { throw cloudError("backup_cloud_network"); }
+    const read = method === "GET" || method === "HEAD" || method === "PROPFIND";
+    const send = async (signal?: AbortSignal) => {
+      // Register receipts only after the shared cooldown, before sending bytes.
+      const refused = beforeSend?.();
+      let res: Response, request: Request;
+      try {
+        // Sign the exact destination, including the listing query. Do not send
+        // credentials to a redirect target, even on the same host.
+        if (this.s3) headers["x-amz-content-sha256"] = createHash("sha256").update(body ?? "").digest("hex");
+        const init: RequestInit = { method, headers, body: body && new Uint8Array(body) };
+        request = this.s3 ? await this.s3.sign(url, init) : new Request(url, init);
+      } catch { throw cloudError("backup_cloud_network"); }
+      if (method === "PUT" && (name.startsWith("blocks/") || name.startsWith("points/"))) {
+        try { this.beforePublish?.(); }
+        catch (error) { refused?.(); throw error; }
+      }
+      try {
+        // Bun can silently replay a request if a pooled socket closes after
+        // delivery. Keep WebDAV writes single-shot and reads inside our budget.
+        res = await fetch(request, { redirect: "manual", signal: signal ?? AbortSignal.timeout(60_000),
+          ...(this.dav ? { keepalive: false } : {}) });
+      } catch {
+        if (this.dav) throw new WebDavTransient();
+        throw cloudError("backup_cloud_network");
+      }
+      // A 429 explicitly refused the write. Timeouts, gateway errors and
+      // missing acknowledgements cannot rule out a late commit.
+      if (this.dav && temporaryDavStatus(res.status)) {
+        if (res.status === 429) refused?.();
+        await res.body?.cancel().catch(() => {});
+        throw new WebDavTransient(res.status, res.headers.get("Retry-After"));
+      }
+      return receive(res);
+    };
+    return this.dav ? this.dav.run(read, send, recheck) : send();
   }
 
   async prepare() {
@@ -180,16 +227,25 @@ export class CloudStorage {
   }
 
   async read(name: string, limit: number, optional = false): Promise<CloudObject | null> {
-    const res = await this.request("GET", name);
-    if (res.status === 200) return {
-      bytes: await limited(res, limit), tag: strongTag(res), version: res.headers.get("x-amz-version-id"),
-    };
-    await res.body?.cancel();
-    if (res.status === 404) {
-      if (optional) return null;
-      throw cloudError("backup_file_missing");
+    return this.transfer("GET", name, {}, async res => {
+      if (res.status === 200) return {
+        bytes: await this.download(res, limit), tag: strongTag(res), version: res.headers.get("x-amz-version-id"),
+      };
+      await res.body?.cancel();
+      if (res.status === 404) {
+        if (optional) return null;
+        throw cloudError("backup_file_missing");
+      }
+      throw httpError(res.status);
+    });
+  }
+
+  private async download(res: Response, limit: number) {
+    try { return await limited(res, limit); }
+    catch (error) {
+      if (!this.dav || (error as { code?: string })?.code === "backup_bundle_invalid") throw error;
+      throw new WebDavTransient();
     }
-    throw httpError(res.status);
   }
 
   async put(name: string, bytes: Buffer, condition: boolean | string = false,
@@ -197,8 +253,16 @@ export class CloudStorage {
     const headers: Record<string, string> = {};
     if (condition === true) headers["If-None-Match"] = "*";
     else if (condition) headers["If-Match"] = condition;
-    let settled = beforeWrite?.(bytes, !!condition);
-    let res = await this.request("PUT", name, bytes, headers);
+    let settled: (() => void) | undefined;
+    // A weak validator cannot enforce If-Match. After waiting, don't replace
+    // a deletion ledger that has changed since the caller authenticated it.
+    const recheck = !condition && name === ledgerObject && priorLedger ? async () => {
+      const current = await this.read(name, priorLedger.bytes.length, true);
+      if (current?.tag !== priorLedger.tag || current.version !== priorLedger.version ||
+          !current.bytes.equals(priorLedger.bytes)) throw cloudError("backup_file_changed");
+    } : undefined;
+    let res = await this.request("PUT", name, { body: bytes, headers, recheck,
+      beforeSend: () => settled = beforeWrite?.(bytes, !!condition) });
     await res.body?.cancel();
     // B2 can explicitly reject both conditional headers. A conflict or a
     // lost response must never turn a conditional write into an overwrite.
@@ -218,7 +282,7 @@ export class CloudStorage {
       }
       settled = beforeWrite?.(bytes, false);
       if (condition !== true && !settled) throw cloudError("backup_file_changed");
-      res = await this.request("PUT", name, bytes);
+      res = await this.request("PUT", name, { body: bytes });
       await res.body?.cancel();
     }
     if (![200, 201, 204].includes(res.status)) {
@@ -281,7 +345,8 @@ export class CloudStorage {
     await check?.();
     const hash = name.startsWith("blocks/") ? name.slice(7) : undefined;
     const pending = hash ? this.deletes.get(hash) : undefined;
-    if (hash) {
+    const beforeSend = () => {
+      if (!hash) return;
       if (pending?.legacy || this.legacyAliases.has(hash)) throw unsafeCleanup();
       // An unguarded DELETE cannot safely be repeated. A version-addressed
       // B2 retry must still target exactly the original version.
@@ -290,8 +355,15 @@ export class CloudStorage {
       const earlier = new Set(pending?.earlier);
       if (pending?.tag) earlier.add(pending.tag);
       this.recordDelete(hash, { tag: query ? null : current.tag, version: query ? current.version! : undefined, earlier: [...earlier] });
-    }
-    const res = await this.request("DELETE", name, undefined, current.tag && !query ? { "If-Match": current.tag } : {}, query);
+      return () => this.recordDelete(hash, pending);
+    };
+    const recheck = async () => {
+      const next = await this.read(name, size);
+      if (!next || next.tag !== current.tag || !next.bytes.equals(current.bytes) || !matches(next.bytes)) throw cloudError("backup_file_changed");
+      await check?.();
+    };
+    const res = await this.request("DELETE", name, { headers: current.tag && !query ? { "If-Match": current.tag } : {},
+      query, beforeSend, recheck });
     await res.body?.cancel();
     if (res.status !== 200 && res.status !== 204) {
       if (hash && rejected(res.status)) this.recordDelete(hash, pending);
@@ -310,7 +382,7 @@ export class CloudStorage {
       const query = new URLSearchParams({ "list-type": "2", prefix });
       const seen = new Set<string>();
       for (;;) {
-        const res = await this.request("GET", "", undefined, {}, query);
+        const res = await this.request("GET", "", { query });
         if (res.status !== 200) {
           await res.body?.cancel();
           throw httpError(res.status);
@@ -332,12 +404,16 @@ export class CloudStorage {
         query.set("continuation-token", token);
       }
     }
-    const res = await this.request("PROPFIND", "points/", undefined, { Depth: "1" });
+    return this.transfer("PROPFIND", "points/", { headers: { Depth: "1" } }, res => this.davPoints(res, prefix));
+  }
+
+  private async davPoints(res: Response, prefix: string) {
     if (res.status !== 207) {
       await res.body?.cancel();
       throw httpError(res.status);
     }
-    const xml = (await limited(res, 32 * 1024 * 1024)).toString("utf8");
+    const xml = (await this.download(res, 32 * 1024 * 1024)).toString("utf8");
+    const retryAfter = res.headers.get("Retry-After");
     // Only consume the ASCII leaf names. Never dereference or join server-provided URLs.
     if (!/<\/(?:[\w.-]+:)?multistatus\s*>/i.test(xml)) throw invalid();
     const names = [];
@@ -348,7 +424,7 @@ export class CloudStorage {
       // have their own nested href, which is not a directory member.
       const href = /^\s*<(?:[\w.-]+:)?href\b[^>]*>([^<]+)<\/(?:[\w.-]+:)?href\s*>/i.exec(response[1]!)?.[1]?.trim();
       if (!href || ++seen > 100_001) throw invalid();
-      checkDavResponse(response[1]!);
+      checkDavResponse(response[1]!, retryAfter);
       if (href.endsWith("/" + prefix) || href.endsWith("/" + prefix.slice(0, -1))) continue;
       const leaf = href.split("/").pop()!;
       if (!leaf) throw invalid();

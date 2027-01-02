@@ -1,10 +1,11 @@
 import type { RecordV1 } from "../../packages/record/index.ts";
+import { screenTextRetentionMs } from "../../packages/record/desktop-sources.ts";
 import type { HubDB } from "./db.ts";
 import { tryWriteWithoutWaiting } from "./db-busy.ts";
 import { recordTextHash } from "./record-catalog.ts";
 import { SCREEN_SOURCES, sourceList } from "./record-sources.ts";
 
-export const screenTextRetentionMs = 48 * 60 * 60_000;
+export { screenTextRetentionMs };
 const intervalMs = 15 * 60_000;
 const batchSize = 20;
 const batchBudgetMs = 100; // Leave time for the index writes and the commit.

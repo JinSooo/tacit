@@ -55,8 +55,17 @@ pub(super) fn is_manual(body: &Option<Value>) -> bool {
     body.as_ref().and_then(|value| value["source"].as_str()).is_some_and(|source| source.starts_with("manual."))
 }
 
+fn device_backup_access(path: &str) -> bool {
+    path.starts_with("/v1/settings/devices/") && path.ends_with("/backup")
+}
+
 fn mcp_access(path: &str) -> bool {
     path == "/v1/settings/mcp" || path.starts_with("/v1/settings/mcp/")
+}
+
+fn owner_only(path: &str) -> bool {
+    mcp_access(path) || device_backup_access(path) || path.starts_with("/v1/media/")
+        || path == "/v1/saved-passages" || path.starts_with("/v1/saved-passages/")
 }
 
 fn take_expected_generation(
@@ -76,7 +85,7 @@ fn take_expected_generation(
     if let Some(fields) = body.as_mut().and_then(Value::as_object_mut) {
         fields.remove("backend_generation");
     }
-    if generation.is_some() || bound_read || recent_deletion || quote_marks || diagnostic_case || segment_write || audio_cut || mcp_access(path) {
+    if generation.is_some() || bound_read || recent_deletion || quote_marks || diagnostic_case || segment_write || audio_cut || owner_only(path) {
         generation.and_then(|value| value.parse::<u64>().ok()).map(Some).ok_or("background_unavailable")
     } else {
         Ok(None)
@@ -98,7 +107,7 @@ pub(crate) async fn request(
     if let Some(generation) = take_expected_generation(&method, path, &mut query, &mut body)? {
         let binding = state.remote.live_read_binding().await
             .filter(|&(current, _)| current == generation).ok_or("background_unavailable")?;
-        if binding.1 && mcp_access(path) {
+        if binding.1 && owner_only(path) {
             return Err("background_unavailable".into());
         }
         let reply = if binding.1 {
@@ -757,6 +766,11 @@ mod tests {
             (Method::DELETE, "/v1/days/2026-11-24/segments/fixture"),
             (Method::POST, "/v1/days/2026-11-24/segments/fixture/exclude"),
             (Method::POST, "/v1/audio/cut/commit"),
+            (Method::GET, "/v1/saved-passages"),
+            (Method::GET, "/v1/saved-passages/status"),
+            (Method::POST, "/v1/saved-passages/note"),
+            (Method::DELETE, "/v1/saved-passages/01J00000000000000000000001"),
+            (Method::PUT, "/v1/settings/devices/android-example/backup"),
             (Method::GET, "/v1/settings/mcp"),
             (Method::POST, "/v1/settings/mcp/keys"),
             (Method::POST, "/v1/settings/mcp/retry"),

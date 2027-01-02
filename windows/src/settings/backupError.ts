@@ -1,9 +1,23 @@
 import type { Lang } from "../i18n";
+import { maintenanceErrorText } from "../maintenanceErrors";
 import { settingsWords } from "../words";
 
-export function backupErrorText(code: unknown, lang: Lang): string {
+export function backupErrorText(code: unknown, lang: Lang, source?: "drive" | "folder" | "file"): string {
   const { l } = settingsWords(lang);
-  switch (code instanceof Error ? code.message : code) {
+  const reason = code instanceof Error ? code.message : code;
+  if (source === "drive" && reason === "backup_file_changed") return l(
+    "备份期间有文件变动，请等同步完成后重试。",
+    "Files changed during backup. Wait for syncing to finish and try again.",
+  );
+  switch (reason) {
+    case "backup_revocation_unverified":
+      return l(
+        "这份备份无法核对后来删除、转为私密或撤下的内容。请使用最新备份和密钥。",
+        "Changes to deleted, private or withdrawn items could not be checked. Use your latest backup and key.",
+      );
+    case "backup_output_invalid":
+    case "backup_bundle_exists":
+      return maintenanceErrorText(reason, lang);
     case "backup_media_missing":
       return l(
         "这个恢复点没有录音或截图，请选择其他恢复点。",
@@ -25,6 +39,8 @@ export function backupErrorText(code: unknown, lang: Lang): string {
       return l("云存储空间或上传额度不足。", "Storage or upload quota exceeded.");
     case "backup_cloud_network":
       return l("云存储连接中断，请重试。", "Storage connection interrupted. Try again.");
+    case "backup_cloud_rate_limited":
+      return l("网盘暂时限制了请求次数，请稍后重试。", "The storage provider is limiting requests. Try again later.");
     case "backup_not_configured":
       return l("请先设置备份位置。", "Set a backup destination first.");
     case "backup_selection_changed":
@@ -38,8 +54,8 @@ export function backupErrorText(code: unknown, lang: Lang): string {
       );
     case "backup_cut_unverified":
       return l(
-        "无法核对已删除的片段。请选择最新备份，并粘贴首次删除片段后重新复制的完整密钥备份。",
-        "Cannot verify deleted segments. Choose the latest restore point and paste the full key backup copied after your first deletion.",
+        "无法核对已删除的片段。请选择最新备份，并粘贴最近一次删除片段后复制的完整密钥备份。",
+        "Cannot verify deleted segments. Choose the latest backup and paste the full key backup copied after your most recent deletion.",
       );
     case "backup_key_invalid":
       return l(
@@ -52,6 +68,14 @@ export function backupErrorText(code: unknown, lang: Lang): string {
         "This computer already has history, deletions, or paired devices. Restore into an empty local library.",
       );
     case "backup_destination_unavailable":
+      if (source === "file") return l(
+        "请确认备份文件已下载到本机，且所选位置可用。",
+        "Make sure the backup file is downloaded and the selected location is available.",
+      );
+      if (source === "drive") return l(
+        "备份位置不可用。请确认文件夹可离线使用，并允许写入。",
+        "The backup folder is unavailable. Make sure it’s available offline and writable.",
+      );
       return l(
         "备份位置不可用。请重新连接硬盘，或选择另一个文件夹。",
         "The backup location is unavailable. Reconnect the drive or choose another folder.",
@@ -68,6 +92,10 @@ export function backupErrorText(code: unknown, lang: Lang): string {
     case "backup_file_missing":
     case "backup_bundle_invalid":
     case "backup_database_invalid":
+      if (source === "file") return l(
+        "备份文件不完整或已损坏。请重新下载，或选择其他备份文件。",
+        "The backup file is incomplete or damaged. Download it again or choose another backup file.",
+      );
       return l(
         "备份中有文件缺失或损坏。可以另选一个恢复点。",
         "The backup has missing or damaged files. You can choose another restore point.",

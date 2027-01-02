@@ -83,6 +83,26 @@ class DailyAudioSheetDeviceTest {
         assertEquals("late", request?.conversationId)
     }
 
+    @Test fun aKeptRecordingAfterItsDeadlineOffersPlaybackAndDeletionWithoutTranscriptionOrRetry() {
+        val item = AudioConversation("interview", start, start + 2_000, listOf("block"), emptyList(),
+            hasUntranscribedClips = true, untranscribedAudioAvailable = true, untranscribedClipIds = listOf("block"),
+            untranscribedInfo = UntranscribedInfo(start, 0, State.PREVIEW_ONLY, kept = true, playbackOnly = true))
+        var plays = 0
+        render {
+            UntranscribedAudioSheet(audioConversationRows(listOf(item), emptyMap()),
+                MyVoiceOverview(emptyList(), false, null), true, false, null, emptyMap(), null,
+                onTogglePlay = { plays++ }, onTranscribe = { fail() }, onRetry = { fail() },
+                onDelete = { fail() }, onDismiss = {})
+        }
+        compose.onNodeWithText(strings.text(R.string.recording_retention_playback)).assertIsDisplayed()
+        compose.onNodeWithText(strings.text(R.string.transcribe_this_clip)).assertDoesNotExist()
+        compose.onNodeWithText(strings.text(R.string.retry)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(strings.text(R.string.preview_play)).performClick()
+        assertEquals(1, plays)
+        compose.onNodeWithText(strings.text(R.string.delete)).assertIsDisplayed().performClick()
+        compose.onNodeWithText(deleteQuestion(2_000)).assertIsDisplayed()
+    }
+
     @Test fun aDisabledAudioSourceKeepsPlaybackAndCannotQueueConsentOnReopening() {
         val row = AudioConversation("quiet", start, start + 450, listOf("quiet"), emptyList(),
             hasUntranscribedClips = true, untranscribedAudioAvailable = true, untranscribedClipIds = listOf("quiet"),

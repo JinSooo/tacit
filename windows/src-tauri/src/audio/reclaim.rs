@@ -226,6 +226,7 @@ fn candidates(
     for meta in store.conversations()?.conversations {
         if store.cut_fenced(&meta) || meta.status != AudioStatus::Done
             || meta.manually_recovered == Some(true)
+            || !matches!(store.kept_original(&meta, None), Ok(false))
             || meta
                 .transcript_device
                 .as_ref()
@@ -350,6 +351,57 @@ mod tests {
             "id": meta.id, "source_ref": meta.id, "source": "windows.audio", "device": device,
             "t_start": meta.t_start, "t_end": meta.t_end, "body": body
         })
+    }
+
+    #[test]
+    fn retention_cache_failure_still_allows_an_unrelated_explicit_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), [3; 32]).unwrap();
+        let saved = clip(&store, 1, AudioStatus::Done, Some(LOCAL));
+        let other = clip(&store, 2, AudioStatus::Closed, Some(LOCAL));
+        for segment in &saved.segments {
+            let data = crate::audio::codec::encode(&vec![0.2; 64000]).unwrap();
+            store.write_segment(&saved, &segment.file, &data).unwrap();
+        }
+        crate::audio::retention::keep_fixture(&store, &saved, LOCAL);
+        let invalid = store.directory(&saved).unwrap().join("speakers.json");
+        fs::create_dir(&invalid).unwrap();
+        let pending = crate::audio::store::TRANSCRIPT;
+        store.write_private(&saved, pending, b"synthetic").unwrap();
+        let now = START + 2.0 * 86_400.0;
+        let policy = crate::audio::sync::Retention::keep(1);
+        assert!(store.cleanup(now, &policy, None, &[other.id.clone()]).is_err());
+        assert!(invalid.is_dir());
+        assert!(store.read_private(&saved, pending).unwrap().is_none());
+        assert!(!store.directory(&other).unwrap().exists());
+        assert!(store.kept_original(&saved, Some(LOCAL)).unwrap());
+        assert_eq!(store.cleanup(now, &policy, None, &[saved.id.clone()]).unwrap(), [saved.id]);
+    }
+
+    #[test]
+    fn retention_protects_only_the_chosen_recording_even_with_a_stale_space_estimate() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = AudioStore::with_key(dir.path(), [3; 32]).unwrap();
+        let devices = [LOCAL.to_owned()];
+        let none = HashMap::new();
+        let saved = clip(&store, 1, AudioStatus::Done, Some(LOCAL));
+        let other = clip(&store, 2, AudioStatus::Done, Some(LOCAL));
+        for recording in [&saved, &other] {
+            for segment in &recording.segments {
+                let data = crate::audio::codec::encode(&vec![0.2; 64000]).unwrap();
+                store.write_segment(recording, &segment.file, &data).unwrap();
+            }
+        }
+        let estimate = || candidates(&store, &devices).unwrap().space(&devices, &none, None);
+        let before = estimate();
+        let selected = before.file_tokens.into_iter().collect();
+        crate::audio::retention::keep_fixture(&store, &saved, LOCAL);
+        assert_eq!(estimate().bytes, before.bytes / 2);
+        let report = reclaim_selected(&store, &devices, &none, None, &selected, |p| fs::remove_file(p)).unwrap();
+        assert_eq!(report.freed_bytes, before.bytes / 2);
+        assert!(saved.segments.iter().all(|s| store.has_segment(&saved, &s.file)));
+        assert!(!other.segments.iter().any(|s| store.has_segment(&other, &s.file)));
+        assert_eq!(estimate().bytes, 0);
     }
 
     #[test]

@@ -1,6 +1,10 @@
+#[cfg(any(windows, test))]
+pub(crate) mod archive;
+
 use super::codec::SAMPLE_RATE;
 use super::logic::{parse_time, valid_id, AudioMetadata, AudioSegment, AudioStatus, Track};
 use super::recovery::allowed_by_policy;
+use super::retention::{not_deleted, Change, Status};
 use super::store::AudioStore;
 use crate::transcribe::worker::{parse_sync, HttpHub, Hub, Sync};
 use chrono::{DateTime, NaiveTime, TimeZone};
@@ -23,6 +27,35 @@ impl Range {
         // Bound a single IPC response; a whole conversation can play several ranges.
         (from.is_finite() && to.is_finite() && (0.0..=900.0).contains(&(to - from)) && from < to)
             .then_some((from, to))
+    }
+}
+
+#[derive(Deserialize, PartialEq)]
+struct PassageCue {
+    from_us: i64,
+    to_us: i64,
+}
+
+#[derive(Deserialize, PartialEq)]
+struct Passage {
+    id: String,
+    record_id: String,
+    version_id: String,
+    current_version_id: String,
+    note_id: String,
+    cue: PassageCue,
+}
+
+impl Passage {
+    fn range(&self) -> Option<Range> {
+        if self.version_id != self.current_version_id
+            || !valid_id(&self.note_id) || !valid_id(&self.record_id) || !valid_id(&self.version_id)
+            || self.cue.from_us < -9_007_199_254_740_991 || self.cue.to_us > 9_007_199_254_740_991
+        {
+            return None;
+        }
+        let range = Range { from: self.cue.from_us as f64 / 1000.0, to: self.cue.to_us as f64 / 1000.0 };
+        range.seconds().map(|_| range)
     }
 }
 
@@ -51,6 +84,16 @@ struct Recording {
     meta: AudioMetadata,
     masks: Vec<f64>,
     bounds: Option<[i64; 2]>,
+    kept_device: Option<String>,
+}
+
+struct PlaybackClip<'a> {
+    segment: &'a AudioSegment,
+    origin: f64,
+    start: f64,
+    end: f64,
+    // Only precise replay needs to decode a candidate before deciding coverage.
+    samples: Option<Arc<Vec<f32>>>,
 }
 
 impl Recording {
@@ -101,62 +144,112 @@ impl Recording {
             (meta, None)
         };
         if store.cut_fenced(&meta) { return Err("busy".into()); }
-        Ok((meta.removing_original_audio != Some(true) && allowed_by_policy(policy, &meta)
+        let expired = !allowed_by_policy(policy, &meta);
+        Ok((meta.removing_original_audio != Some(true) && not_deleted(policy, &meta)
             && !policy.delete_conversations.iter().any(|id| id == reference)
             && meta.status == AudioStatus::Done
-            && meta.transcript_device.as_deref().is_none_or(|owner| owner == device))
-        .then_some(Self { meta, masks, bounds }))
+            && meta.transcript_device.as_deref().is_none_or(|owner| owner == device)
+            && (!expired || store.kept_original(&meta, Some(device)).unwrap_or(false)))
+        .then_some(Self { meta, masks, bounds, kept_device: expired.then(|| device.into()) }))
     }
 
-    fn clips(&self, range: Range) -> Option<(f64, f64, Vec<(&AudioSegment, f64, f64, f64)>)> {
+    fn clips(&self, range: Range, exact: Option<&AudioStore>) -> Option<(f64, f64, Vec<PlaybackClip<'_>>)> {
         let (from, to) = range.seconds()?;
         let start = parse_time(&self.meta.t_start)?;
-        let end = self.meta.t_end.as_deref().and_then(parse_time)?;
-        let end = self.meta.segments.iter().filter_map(AudioSegment::coverage_end).fold(end, f64::max);
-        let (start, end) = self.bounds.map_or((start, end), |[from, to]| (from as f64 / 1e6, to as f64 / 1e6));
-        // Transcript clocks can lose fractional seconds at the start or end.
-        if from < start - 0.001 || to > end + 0.001 {
-            return None;
-        }
-        let (from, to) = (from.max(start), to.min(end));
-        let clips: Vec<_> = self.meta.segments.iter().flat_map(|clip| {
-            let (Some(start), Some(end)) = (clip.sample_start(), clip.coverage_end()) else { return Vec::new() };
-            if start >= to || from >= end {
-                return Vec::new();
+        let mut end = self.meta.t_end.as_deref().and_then(parse_time)?;
+        let mut clips = Vec::new();
+        for segment in &self.meta.segments {
+            let (Some(origin), Some(estimate)) = (segment.sample_start(), segment.coverage_end()) else { continue };
+            end = end.max(estimate);
+            if origin >= to || estimate + 0.001 <= from { continue; }
+            // Registration uses the original sample clock. The corresponding
+            // millisecond metadata truncates up to 16 frames, including on
+            // non-final blocks. Reuse the same authenticated decode for mixing.
+            let (finish, samples) = match (exact, segment.sample_start_us) {
+                (Some(store), Some(us)) => {
+                    let samples = store.read_segment(&self.meta, &segment.file).ok()?;
+                    let count = i64::try_from(samples.len()).ok()?;
+                    let duration = count.checked_mul(125)?.checked_add(1)? / 2;
+                    let last = us.checked_add(duration)? as f64 / 1e6;
+                    if (last - estimate).abs() > 0.0011 { return None; }
+                    (last, Some(Arc::new(samples)))
+                }
+                (Some(_), None) => return None,
+                _ => (estimate, None),
+            };
+            end = end.max(finish);
+            if from >= finish { continue; }
+            let intervals = if segment.track == Track::Mic { vec![(origin, finish)] }
+                else { self.meta.meeting_intervals(origin, finish) };
+            for (a, b) in intervals {
+                if a < to && from < b {
+                    clips.push(PlaybackClip { segment, origin, start: a, end: b, samples: samples.clone() });
+                }
             }
-            let intervals = if clip.track == Track::Mic { vec![(start, end)] } else { self.meta.meeting_intervals(start, end) };
-            intervals.into_iter().filter(|&(a, b)| a < to && from < b).map(|(a, b)| (clip, start, a, b)).collect()
-        }).collect();
+        }
+        let (start, end) = self.bounds.map_or((start, end), |[from, to]| (from as f64 / 1e6, to as f64 / 1e6));
+        // Only ordinary transcript clocks may be clipped to fit.
+        let tolerance = if exact.is_some() { 0.000001 } else { 0.001 };
+        if from < start - tolerance || to > end + tolerance { return None; }
+        let (from, to) = (from.max(start), to.min(end));
+        clips.retain(|c| c.start < to && from < c.end);
         // Whole chunks are checked, on both tracks of a meeting: a secret may be heard in either.
         let hidden = self.masks.iter().any(|clock| {
-            (from..to).contains(clock) || clips.iter().any(|(_, _, a, b)| clock < b && clock + 1.0 > *a)
+            (from..to).contains(clock) || clips.iter().any(|c| clock < &c.end && clock + 1.0 > c.start)
         });
-        (!hidden && clips.iter().any(|(_, _, a, _)| *a < from + 1.0)).then_some((from, to, clips))
+        if hidden || !clips.iter().any(|c| c.start < from + 1.0) { return None; }
+        if exact.is_some() {
+            clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            let mut reached = from;
+            for c in &clips {
+                if c.start - reached > tolerance { return None; }
+                reached = reached.max(c.end);
+            }
+            if to - reached > tolerance { return None; }
+        }
+        Some((from, to, clips))
     }
 
     fn playable(&self, store: &AudioStore, range: Range) -> bool {
-        self.clips(range).is_some_and(|(_, _, clips)| clips.iter().all(|(clip, _, _, _)| store.has_segment(&self.meta, &clip.file)))
+        self.clips(range, None).is_some_and(|(_, _, clips)| clips.iter().all(|c| store.has_segment(&self.meta, &c.segment.file)))
+    }
+
+    fn covers_passage(&self, store: &AudioStore, range: Range) -> bool {
+        self.clips(range, Some(store)).is_some()
     }
 
     fn wav(&self, store: &AudioStore, range: Range) -> Option<Vec<u8>> {
-        let (from, to, clips) = self.clips(range)?;
+        self.mix(store, range, false)
+    }
+
+    fn mix(&self, store: &AudioStore, range: Range, exact: bool) -> Option<Vec<u8>> {
+        let (from, to, clips) = self.clips(range, exact.then_some(store))?;
         let frames = |seconds: f64| (seconds * SAMPLE_RATE as f64).round() as usize;
         let mut mixed = vec![0.0; frames(to - from)];
         let mut audible = false;
-        for (clip, origin, start, end) in clips {
-            let samples = store.read_segment(&self.meta, &clip.file).ok()?;
+        for PlaybackClip { segment, origin, start, end, samples } in clips {
+            let samples = match samples {
+                Some(decoded) => decoded,
+                None => Arc::new(store.read_segment(&self.meta, &segment.file).ok()?),
+            };
             let overlap = from.max(start);
             let (destination, first) = (frames(overlap - from), frames(overlap - origin));
-            let count = frames(to.min(end) - overlap)
+            let expected = if exact { frames(to.min(end) - from).saturating_sub(destination) }
+                else { frames(to.min(end) - overlap) };
+            let count = expected
                 .min(samples.len().saturating_sub(first))
                 .min(mixed.len().saturating_sub(destination));
+            if exact && count != expected { return None; }
+            if count == 0 { continue; }
             audible |= count > 0;
             for (output, input) in mixed[destination..destination + count].iter_mut().zip(&samples[first..first + count]) {
                 *output += *input;
             }
         }
         // Deleted or changed while it was read.
-        (audible && !store.cut_fenced(&self.meta) && store.read_metadata(&store.directory(&self.meta).ok()?).ok().as_ref() == Some(&self.meta))
+        (audible && !store.cut_fenced(&self.meta)
+            && self.kept_device.as_deref().is_none_or(|device| store.kept_original(&self.meta, Some(device)).unwrap_or(false))
+            && store.read_metadata(&store.directory(&self.meta).ok()?).ok().as_ref() == Some(&self.meta))
             .then(|| crate::transcribe::logic::wav(&mixed))
     }
 }
@@ -218,6 +311,44 @@ async fn owner(state: &crate::AppState) -> bool {
     !session.is_frozen().await && session.is_direct().await && session.role().await == "admin"
 }
 
+/// Owner action from the visible reader. The target is a single live root,
+/// never a time window or the collection of recordings in a conversation.
+pub(crate) async fn recording_retention(
+    state: tauri::State<'_, Arc<crate::AppState>>,
+    id: String,
+    revision: String,
+    change: Option<Change>,
+    visible: impl Fn() -> bool,
+) -> Result<Option<Status>, String> {
+    let error = "retention_unavailable";
+    if !valid_id(&id) || !valid_id(&revision) || !visible() || !owner(&state).await { return Err(error.into()); }
+    let (guard, route) = state.remote.audio_cleanup_route().await?;
+    drop(guard);
+    let device = route.device.clone().ok_or(error)?;
+    let root = live_record(state.clone(), &id).await?;
+    let current = root["corrections"].as_array().and_then(|rows| rows.last()).unwrap_or(&root);
+    if root["source"] != "windows.audio" || root["device"] != device
+        || !current["body"].as_str().is_some_and(|text| !text.trim().is_empty())
+    {
+        return Err(error.into());
+    }
+    let policy = policy(&state, &device).await?;
+    let (_guard, current) = state.remote.audio_cleanup_route().await?;
+    if current != route || !owner(&state).await || !visible() { return Err(error.into()); }
+    let directory = state.paths.data_dir.clone();
+    let transcribe = Arc::clone(&state.audio.transcribe);
+    tokio::task::spawn_blocking(move || {
+        let _lease = if change.is_some() {
+            Some(transcribe.try_acquire_cleanup(Some(&directory)).ok_or("busy")?)
+        } else { None };
+        let store = AudioStore::open_existing(&directory).map_err(|_| error)?.ok_or(error)?;
+        let Some(recording) = Recording::open(&store, &root, &revision, &device, &policy)? else {
+            return if change.is_some() { Err(error.into()) } else { Ok(None) };
+        };
+        store.recording_retention(&recording.meta, &device, &policy, change).map_err(|_| error.into())
+    }).await.map_err(|_| error)?
+}
+
 /// Opens the recording behind a transcript and hands it to `use_recording`, unless this computer does not have it.
 async fn read<T: Send + 'static>(
     state: tauri::State<'_, Arc<crate::AppState>>,
@@ -237,11 +368,14 @@ async fn read<T: Send + 'static>(
     if current != route {
         return Err(error.into());
     }
+    let may_use_kept = owner(&state).await;
     let directory = state.paths.data_dir.clone();
     tokio::task::spawn_blocking(move || {
         let store = AudioStore::open_existing(&directory).map_err(|_| error)?;
         let Some(store) = store else { return Ok(None) };
-        Ok(Recording::open(&store, &root, &revision, &device, &policy)?.map(|recording| use_recording(&store, recording)))
+        Ok(Recording::open(&store, &root, &revision, &device, &policy)?
+            .filter(|recording| recording.kept_device.is_none() || may_use_kept)
+            .map(|recording| use_recording(&store, recording)))
     })
     .await
     .map_err(|_| error)?
@@ -283,6 +417,43 @@ pub(crate) async fn conversation_audio_range(
         return Err(error.into());
     }
     wav.flatten().ok_or_else(|| error.into())
+}
+
+/// The window sends a link id. Resolve the immutable range here and recheck
+/// the link after reading audio: unlinking a note doesn't change its source.
+pub(crate) async fn passage_audio(
+    state: tauri::State<'_, Arc<crate::AppState>>,
+    id: String,
+    generation: u64,
+    playing: bool,
+) -> Result<Option<Vec<u8>>, String> {
+    let error = "playback_unavailable";
+    if !valid_id(&id) || state.remote.live_read_binding().await != Some((generation, false)) {
+        return Err(error.into());
+    }
+    let get = |path: String| {
+        let state = state.clone();
+        async move {
+            let pin = std::collections::BTreeMap::from([("backend_generation".into(), generation.to_string())]);
+            let result = crate::hub_api::request(&state, reqwest::Method::GET, &path, Some(pin), None).await?;
+            (result.status == 200).then_some(result.body).ok_or_else(|| "playback_unavailable".to_string())
+        }
+    };
+    let path = format!("/v1/saved-passages/{id}");
+    let link: Passage = serde_json::from_value(get(path.clone()).await?).map_err(|_| error)?;
+    let range = link.range().filter(|_| link.id == id).ok_or(error)?;
+    let record = format!("/v1/records/{}", link.record_id);
+    let root = get(record.clone()).await?;
+    let audio = read(state.clone(), root.clone(), link.version_id.clone(), move |store, recording| {
+        if playing { recording.mix(store, range, true) }
+        else { recording.covers_passage(store, range).then(Vec::new) }
+    }).await?.flatten();
+    if audio.is_some() && (get(record).await? != root ||
+        serde_json::from_value::<Passage>(get(path).await?).map_err(|_| error)? != link)
+    {
+        return Err(error.into());
+    }
+    Ok(audio)
 }
 
 #[cfg(test)]
@@ -336,6 +507,129 @@ mod tests {
         }
     }
 
+    use super::super::{retention::{keep_fixture, RECEIPT}, sync::Retention};
+
+    #[test]
+    fn shared_retention_cases_survive_reopen_and_deletion_wins() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Case { name: String, kept: bool, expired: bool, manual_delete: bool, remove: bool }
+        let cases: Vec<Case> = serde_json::from_str(include_str!("../../../../schema/fixtures/recording-retention.json")).unwrap();
+        let at = 1_760_000_000.0;
+        for case in cases {
+            let (dir, store, meta, _) = sample(at);
+            let path = store.directory(&meta).unwrap();
+            if case.kept {
+                keep_fixture(&store, &meta, DEVICE);
+                let receipt = std::fs::read(path.join(RECEIPT)).unwrap();
+                assert!(receipt.starts_with(b"RAAE1"));
+                assert!(!receipt.windows(DEVICE.len()).any(|bytes| bytes == DEVICE.as_bytes()));
+            }
+            drop(store);
+            let store = AudioStore::with_key(dir.path(), [4; 32]).unwrap();
+            let now = at + if case.expired { 8.0 * 86400.0 } else { 60.0 };
+            let deleting = if case.manual_delete { vec![meta.id.clone()] } else { Vec::new() };
+            let removed = store.cleanup(now, &Retention::keep(7), None, &deleting).unwrap();
+            assert_eq!(removed.contains(&meta.id), case.remove, "{}", case.name);
+            assert_eq!(path.exists(), !case.remove, "{}", case.name);
+            if !case.remove {
+                assert_eq!(store.kept_original(&meta, Some(DEVICE)).unwrap(), case.kept);
+                assert!(!store.read_segment(&meta, &meta.segments[0].file).unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn retained_expired_audio_has_no_processing_exception_and_cancel_invalidates_active_reads() {
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as f64 - 172_800.0;
+        let (_dir, store, mut meta, mut root) = sample(at);
+        let range = Range { from: at * 1000.0, to: (at + 1.0) * 1000.0 };
+        let policy = keep(1);
+        assert!(store.recording_retention(&meta, DEVICE, &policy, None).unwrap().is_none());
+        let before = store.recording_retention(&meta, DEVICE, &keep(3), None).unwrap().unwrap();
+        let change = Change { version: before.version, keep: true };
+        assert!(store.recording_retention(&meta, DEVICE, &policy, Some(change)).is_err());
+        keep_fixture(&store, &meta, DEVICE);
+        meta.owner_pending = Some(true);
+        meta.cut_registration_pending = Some(true);
+        store.update_metadata(&meta).unwrap();
+        for file in ["speakers.json", "pending-transcript.enc", "meeting-progress.enc", "retry.json"] {
+            store.write_private(&meta, file, b"synthetic").unwrap();
+        }
+        let now = at + 172_800.0;
+        assert!(store.cleanup(now, &Retention::keep(1), None, &[]).unwrap().is_empty());
+        meta = store.read_metadata(&store.directory(&meta).unwrap()).unwrap();
+        assert_eq!((meta.owner_pending, meta.cut_registration_pending), (None, None));
+        for file in ["speakers.json", "pending-transcript.enc", "meeting-progress.enc", "retry.json"] {
+            assert!(store.read_private(&meta, file).unwrap().is_none());
+        }
+        assert!(!allowed_by_policy(&policy, &meta));
+        assert!(Recording::open(&store, &root, "obsolete", DEVICE, &policy).unwrap().is_none());
+        let reader = Recording::open(&store, &root, ID, DEVICE, &policy).unwrap().unwrap();
+        assert!(reader.wav(&store, range).is_some());
+        assert!(Recording::open(&store, &root, ID, "other", &policy).unwrap().is_none());
+        let mut purge = keep(1);
+        purge.purge_before = Some(now);
+        assert!(Recording::open(&store, &root, ID, DEVICE, &purge).unwrap().is_none());
+        let mut delete = keep(1);
+        delete.delete_conversations.push(meta.id.clone());
+        assert!(Recording::open(&store, &root, ID, DEVICE, &delete).unwrap().is_none());
+        let start = DateTime::parse_from_rfc3339(&meta.t_start).unwrap();
+        root["body"] = json!(format!("[{}] 我：[已脱敏:secret]", start.format("%H:%M:%S")));
+        assert!(Recording::open(&store, &root, ID, DEVICE, &policy).unwrap().unwrap().wav(&store, range).is_none());
+        let state = store.recording_retention(&meta, DEVICE, &policy, None).unwrap().unwrap();
+        let change = Change { version: state.version, keep: false };
+        assert!(store.recording_retention(&meta, DEVICE, &policy, Some(change)).unwrap().is_none());
+        assert!(reader.wav(&store, range).is_none());
+        assert_eq!(store.cleanup(now, &Retention::keep(1), None, &[]).unwrap(), [meta.id]);
+    }
+
+    #[test]
+    fn retention_binds_to_the_current_files_not_only_their_names_or_times() {
+        let at = 1_760_000_000.0;
+        let (_dir, store, meta, _) = sample(at);
+        let initial = store.recording_retention(&meta, DEVICE, &keep(0), None).unwrap().unwrap();
+        let replace = || store.write_segment(&meta, &meta.segments[0].file, &codec::encode(&vec![0.3; 16000]).unwrap()).unwrap();
+        replace();
+        let stale = Change { version: initial.version, keep: true };
+        assert!(store.recording_retention(&meta, DEVICE, &keep(0), Some(stale)).is_err());
+        let kept = keep_fixture(&store, &meta, DEVICE);
+        assert!(!store.kept_original(&meta, Some("other")).unwrap());
+        let cancel = || Change { version: kept.version.clone(), keep: false };
+        let released = store.recording_retention(&meta, DEVICE, &keep(0), Some(cancel())).unwrap().unwrap();
+        assert!(!released.kept);
+        keep_fixture(&store, &meta, DEVICE);
+        assert!(store.recording_retention(&meta, DEVICE, &keep(0), Some(cancel())).is_err());
+        replace();
+        assert!(!store.kept_original(&meta, Some(DEVICE)).unwrap());
+        assert_eq!(store.cleanup(at + 172_800.0, &Retention::keep(1), None, &[]).unwrap(), [meta.id]);
+    }
+
+    #[test]
+    fn missing_or_damaged_audio_never_gets_a_grant_and_purge_ignores_a_broken_receipt() {
+        let at = 1_760_000_000.0;
+        let (_dir, store, mut meta, _) = sample(at);
+        let path = store.directory(&meta).unwrap();
+        meta.segments.push(AudioSegment::new("sys-0001.enc".into(), Track::Sys, at, at + 1.0, -8.0));
+        store.write_metadata(&meta).unwrap();
+        assert!(store.recording_retention(&meta, DEVICE, &keep(0), None).is_err());
+        store.write_segment(&meta, "sys-0001.enc", b"invalid").unwrap();
+        let initial = store.recording_retention(&meta, DEVICE, &keep(0), None).unwrap().unwrap();
+        let change = Change { version: initial.version, keep: true };
+        assert!(store.recording_retention(&meta, DEVICE, &keep(0), Some(change)).is_err());
+        assert!(!path.join(RECEIPT).exists());
+        store.write_segment(&meta, "sys-0001.enc", &codec::encode(&vec![0.3; 16000]).unwrap()).unwrap();
+        keep_fixture(&store, &meta, DEVICE);
+        std::fs::write(path.join(RECEIPT), b"bad").unwrap();
+        store.write_private(&meta, "speakers.json", b"synthetic").unwrap();
+        let now = at + 172_800.0;
+        assert!(store.recording_retention(&meta, DEVICE, &keep(0), None).is_err());
+        assert!(store.cleanup(now, &Retention::keep(1), None, &[]).unwrap().is_empty());
+        assert!(store.read_private(&meta, "speakers.json").unwrap().is_none());
+        assert_eq!(store.cleanup(now, &Retention::keep(0), Some(now), &[]).unwrap(), [meta.id]);
+        assert!(!path.exists());
+    }
+
     #[test]
     fn partially_reclaimed_recording_is_unavailable_even_with_playable_pcm() {
         let (_dir, store, mut meta, root) = sample(1_800_000_000.0);
@@ -343,6 +637,56 @@ mod tests {
         meta.removing_original_audio = Some(true);
         store.update_metadata(&meta).unwrap();
         assert!(Recording::open(&store, &root, ID, DEVICE, &keep(0)).unwrap().is_none());
+    }
+
+    #[test]
+    fn saved_passages_keep_subsecond_offsets_and_require_verified_coverage() {
+        let at = 1_800_000_000.0;
+        let (_dir, store, _, root) = sample(at);
+        let recording = Recording::open(&store, &root, ID, DEVICE, &keep(0)).unwrap().unwrap();
+        let mut item: Passage = serde_json::from_value(json!({
+            "id":ID, "note_id":ID, "record_id":ID, "version_id":ID, "current_version_id":ID,
+            "cue":{"from_us":1_800_000_000_499_000_i64, "to_us":1_800_000_000_501_000_i64}
+        })).unwrap();
+        let range = item.range().unwrap();
+        assert!(recording.covers_passage(&store, range));
+        assert_eq!(recording.mix(&store, range, true).unwrap().len(), 44 + 32 * 2);
+        let meta = &recording.meta;
+        store.write_segment(meta, &meta.segments[0].file, &codec::encode(&vec![0.2; 8_000]).unwrap()).unwrap();
+        assert!(recording.mix(&store, range, true).is_none());
+        // The requested start can also lie beyond the decoded samples.
+        store.write_segment(meta, &meta.segments[0].file, &codec::encode(&vec![0.2; 4_000]).unwrap()).unwrap();
+        assert!(recording.mix(&store, range, true).is_none());
+        assert!(recording.wav(&store, range).is_none());
+        item.cue.to_us += 1_000_000;
+        assert!(!recording.covers_passage(&store, item.range().unwrap()));
+        item.current_version_id = "old".to_string();
+        assert!(item.range().is_none());
+    }
+
+    #[test]
+    fn a_registered_passage_keeps_the_last_half_millisecond_of_a_nonfinal_block() {
+        let at = 1_800_000_000.0;
+        let (_dir, store, mut meta, mut root) = sample(at);
+        let first = at + 0.0005;
+        meta.segments[0] = AudioSegment::new("mic-000000.enc".into(), Track::Mic, first, first + 2.0, -10.0);
+        meta.segments.push(AudioSegment::new("mic-000001.enc".into(), Track::Mic, at + 3.0, at + 4.0, -10.0));
+        meta.t_end = Some(iso(at + 4.0));
+        root["t_end"] = json!(meta.t_end);
+        store.update_metadata(&meta).unwrap();
+        let file = &meta.segments[0].file;
+        let mut samples = vec![0.25; 32_000];
+        samples[31_999] = -0.5;
+        store.write_segment(&meta, file, &codec::encode(&samples).unwrap()).unwrap();
+        let recording = Recording::open(&store, &root, ID, DEVICE, &keep(0)).unwrap().unwrap();
+        let range = Range { from: first * 1000.0, to: (first + 2.0) * 1000.0 };
+        assert!(recording.covers_passage(&store, range));
+        let pcm = recording.mix(&store, range, true).unwrap();
+        assert_eq!(pcm.len(), 44 + 2 * samples.len());
+        assert!(i16::from_le_bytes(pcm[pcm.len()-2..].try_into().unwrap()) < 0);
+        store.write_segment(&meta, file, &codec::encode(&samples[..31_999]).unwrap()).unwrap();
+        assert!(!recording.covers_passage(&store, range));
+        assert!(recording.mix(&store, range, true).is_none());
     }
 
     #[test]
@@ -427,6 +771,6 @@ mod tests {
             start.second()
         ));
         let redacted = Recording::open(&store, &root, ID, DEVICE, &keep(0)).unwrap().unwrap();
-        assert!(redacted.clips(range).is_none());
+        assert!(redacted.clips(range, None).is_none());
     }
 }

@@ -1,4 +1,5 @@
 import { api, RequestError } from "../api";
+import { passages, type PassagePage } from "../record/passages";
 import type { RecordPage, TimelinePage } from "../backendTypes";
 import { localDayBounds, shiftDay, toDayKey } from "../dates";
 import { activityKey, groupTimelineDays, type LocatedItem } from "../localTimeline";
@@ -148,6 +149,18 @@ export function searchGroups(result?: SearchResults) {
     byDay.set(date, group);
   }
   return [...byDay].sort(([a], [b]) => b.localeCompare(a));
+}
+
+export async function excerptPage(q: string, filter: SearchFilter, scope: number, signal: AbortSignal, cursor?: string): Promise<PassagePage> {
+  do {
+    const page = await passages.list({ q, ...bounds(filter) }, scope, cursor);
+    signal.throwIfAborted();
+    const rows = await projectMembers(page.passages, filter.project, item => item.record_id, signal);
+    const next = page.next_cursor === cursor ? null : page.next_cursor;
+    if (rows.length || !next) return { passages: rows, next_cursor: next };
+    cursor = next;
+  } while (cursor);
+  return { passages: [], next_cursor: null };
 }
 
 export async function markPage(q: string, filter: SearchFilter, generation: number, signal: AbortSignal, cursor?: string): Promise<{

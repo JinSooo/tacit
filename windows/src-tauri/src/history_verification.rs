@@ -46,6 +46,8 @@ pub(crate) struct PickText {
     confirm: Option<String>,
     note: Option<String>,
     option: Option<String>,
+    #[serde(skip)]
+    backup_file: bool,
 }
 
 #[derive(Serialize)]
@@ -76,6 +78,15 @@ pub(crate) async fn settings_pick_history_backup(window: Window) -> Result<Optio
 
 pub(crate) async fn settings_pick_backup_destination(window: Window) -> Result<Option<String>, &'static str> {
     Ok(pick(window, true, PickText::default()).await?.map(|picked| picked.path))
+}
+
+pub(crate) async fn settings_pick_backup_file(window: Window) -> Result<Option<String>, &'static str> {
+    let text = PickText { backup_file: true, ..Default::default() };
+    let Some(picked) = pick(window, false, text).await? else { return Ok(None) };
+    if !Path::new(&picked.path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("tacit-backup")) {
+        return Err("backup_bundle_invalid");
+    }
+    Ok(Some(picked.path))
 }
 
 const INITIAL_HISTORY_MARKER: &str = ".initial-history-choice";
@@ -178,6 +189,66 @@ pub(crate) async fn settings_incremental_backup_status(
     backup_command(&state.paths, "status", &[], None).await
 }
 
+fn valid_backup_plan(plan: &str) -> bool {
+    plan.len() == 64 && plan.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn archive_request(command: &str, plan: Option<&str>) -> Result<&'static str, &'static str> {
+    match (command, plan) {
+        ("settings_archive_status", None) => Ok("archive-status"),
+        ("settings_archive_enable", Some(id)) if valid_backup_plan(id) => Ok("archive-enable"),
+        ("settings_archive_disable", Some(id)) if valid_backup_plan(id) => Ok("archive-disable"),
+        ("settings_archive_check", Some(id)) if valid_backup_plan(id) => Ok("archive-check"),
+        _ => Err("backup_plan_changed"),
+    }
+}
+
+// Only the public receipt goes to NSH, never a storage profile or credentials.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct ArchiveStatus {
+    enabled: bool,
+    eligible: bool,
+    target: String,
+    plan: String,
+    recordings: u64,
+    frames: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checked: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    issue: Option<String>,
+}
+
+pub(crate) async fn settings_archive(
+    state: State<'_, Arc<AppState>>,
+    command: &str,
+    generation: u64,
+    plan: Option<String>,
+) -> Result<Option<ArchiveStatus>, &'static str> {
+    let action = archive_request(command, plan.as_deref())?;
+    let state = state.inner().clone();
+    // The switch lock must outlive the reader if it closes during a read-back.
+    tauri::async_runtime::spawn(async move {
+        let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+        if state.remote.live_read_binding().await != Some((generation, false)) {
+            return Err("backup_selection_changed");
+        }
+        let result = if let Some(plan) = plan {
+            backup_command(&state.paths, action, &["--plan", &plan], None).await
+        } else {
+            backup_command(&state.paths, action, &[], None).await
+        }?;
+        serde_json::from_value(result).map_err(|_| "backup_failed")
+    })
+    .await
+    .map_err(|_| "backup_failed")?
+}
+
 const BACKUP_KEEP_RANGE: std::ops::RangeInclusive<u32> = 1..=100_000;
 
 pub(crate) async fn settings_estimate_backup(
@@ -199,9 +270,7 @@ pub(crate) async fn settings_backup_space(
 }
 
 fn valid_cleanup_plan(keep: u32, plan: &str) -> bool {
-    BACKUP_KEEP_RANGE.contains(&keep)
-        && plan.len() == 64
-        && plan.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    BACKUP_KEEP_RANGE.contains(&keep) && valid_backup_plan(plan)
 }
 
 pub(crate) async fn settings_prune_backup(
@@ -254,14 +323,35 @@ pub(crate) async fn settings_disconnect_cloud_backup(
     backup_command(&state.paths, "disconnect-cloud", &[], None).await
 }
 
-fn backup_save_args(parent: Option<&str>, cloud: bool, expand: bool) -> Vec<&str> {
-    // Retrying an existing backup uses the same selection as the scheduler.
-    match (parent, cloud) {
-        (_, true) => vec!["--media", "include", "--cloud-stdin"],
-        (Some(path), false) => vec!["--media", "include", "--output", path],
-        (None, false) if expand => vec!["--media", "include"],
-        (None, false) => vec![],
+pub(crate) async fn settings_disconnect_drive_backup(
+    state: State<'_, Arc<AppState>>,
+) -> Result<serde_json::Value, &'static str> {
+    let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+    backup_command(&state.paths, "disconnect-drive", &[], None).await
+}
+
+pub(crate) async fn settings_pack_backup(
+    state: State<'_, Arc<AppState>>,
+    parent: String,
+) -> Result<serde_json::Value, &'static str> {
+    let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+    let folder = Path::new(&parent);
+    if !folder.is_absolute() || !folder.is_dir() {
+        return Err("backup_output_invalid");
     }
+    backup_command(&state.paths, "pack", &["--output", &parent], None).await
+}
+
+fn backup_save_args(parent: Option<&str>, cloud: bool, expand: bool, drive: bool) -> Result<Vec<&str>, &'static str> {
+    // Retrying an existing backup uses the same selection as the scheduler.
+    Ok(match (parent, cloud, drive) {
+        (Some(path), false, true) if !expand && !path.is_empty() => vec!["--media", "include", "--output", path, "--drive"],
+        (_, _, true) => return Err("backup_output_invalid"),
+        (_, true, false) => vec!["--media", "include", "--cloud-stdin"],
+        (Some(path), false, false) => vec!["--media", "include", "--output", path],
+        (None, false, false) if expand => vec!["--media", "include"],
+        (None, false, false) => vec![],
+    })
 }
 
 pub(crate) async fn settings_save_incremental_backup(
@@ -269,6 +359,7 @@ pub(crate) async fn settings_save_incremental_backup(
     parent: Option<String>,
     cloud: Option<CloudBackup>,
     expand: Option<String>,
+    drive: bool,
 ) -> Result<serde_json::Value, &'static str> {
     let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
     if let Some(id) = &expand {
@@ -276,7 +367,7 @@ pub(crate) async fn settings_save_incremental_backup(
             return Err("backup_selection_changed");
         }
     }
-    let args = backup_save_args(parent.as_deref(), cloud.is_some(), expand.is_some());
+    let args = backup_save_args(parent.as_deref(), cloud.is_some(), expand.is_some(), drive)?;
     let input = cloud.map(|target| target.input(None)).transpose()?;
     backup_command_for_selection(&state.paths, "save", &args, input, expand.as_deref()).await
 }
@@ -300,6 +391,7 @@ pub(crate) struct RestoreRequest {
     cloud: Option<CloudBackup>,
     point: Option<String>,
     output: Option<String>,
+    recording: Option<String>,
     format: BackupKeyFormat,
     secret: String,
 }
@@ -308,7 +400,8 @@ impl RestoreRequest {
     // Only the media export path may take an output directory. Neither the
     // recovery key nor the cloud account belongs in the process arguments.
     fn command_input(&mut self) -> Result<(Vec<&str>, Vec<u8>), &'static str> {
-        if self.output.is_some() || (self.cloud.is_some() && (self.folder.is_some() || self.point.is_none())) {
+        if self.output.is_some() || self.recording.is_some() ||
+            (self.cloud.is_some() && (self.folder.is_some() || self.point.is_none())) {
             return Err("backup_bundle_invalid");
         }
         let kind = match self.format {
@@ -339,6 +432,16 @@ impl RestoreRequest {
     }
 }
 
+pub(crate) async fn settings_list_backup_recordings(
+    state: State<'_, Arc<AppState>>,
+    mut request: RestoreRequest,
+) -> Result<serde_json::Value, &'static str> {
+    let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
+    if request.point.is_none() { return Err("backup_bundle_invalid"); }
+    let (args, input) = request.command_input()?;
+    backup_command(&state.paths, "recordings", &args, Some(input)).await
+}
+
 pub(crate) async fn settings_verify_backup_recovery(
     state: State<'_, Arc<AppState>>,
     mut request: RestoreRequest,
@@ -357,10 +460,18 @@ pub(crate) async fn settings_restore_local_backup(
     tauri::async_runtime::spawn(async move {
         let _local = state.remote.local_maintenance_guard().await.map_err(|_| "backup_source_unsafe")?;
         let output = request.output.take();
+        let recording = request.recording.take();
+        if let Some(id) = recording.as_ref() {
+            if output.is_none() || request.point.is_none() || id.len() != 64 ||
+                !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+                return Err("backup_bundle_invalid");
+            }
+        }
         let (mut args, mut secret) = request.command_input()?;
         // Media extraction writes only to a new folder. Leave capture and the library running.
         if let Some(output) = output.as_deref() {
             args.extend(["--output", output]);
+            if let Some(id) = recording.as_deref() { args.extend(["--recording", id]); }
             return backup_command(&state.paths, "export-media", &args, Some(secret)).await;
         }
         let _workers = state.remote.settle_local_workers().await.map_err(|_| "backup_source_unsafe")?;
@@ -425,13 +536,15 @@ async fn backup_command_for_selection(
     if !result.status.success() {
         let stderr = String::from_utf8_lossy(&result.stderr);
         for code in [
-            "backup_target_not_empty", "backup_key_invalid", "backup_database_in_use",
+            "backup_target_not_empty", "backup_key_invalid", "backup_database_in_use", "backup_revocation_unverified",
             "backup_destination_unavailable", "backup_destination_other_library",
+            "backup_output_invalid", "backup_bundle_exists",
             "backup_source_sidecar", "backup_file_changed", "backup_file_missing",
             "backup_bundle_invalid", "backup_database_invalid", "backup_target_is_source",
             "backup_not_configured", "backup_source_unsafe", "backup_cut_unverified",
             "backup_media_missing", "backup_media_unavailable",
             "backup_cloud_config", "backup_cloud_access", "backup_cloud_quota", "backup_cloud_network",
+            "backup_cloud_rate_limited",
             "backup_plan_changed", "backup_selection_changed", "backup_cleanup_unsafe",
         ] {
             if stderr.contains(code) { return Err(code); }
@@ -537,6 +650,13 @@ fn show_picker(owner: usize, directory: bool, text: &PickText) -> Result<Option<
                     | FOS_NOCHANGEDIR,
             )
             .map_err(|_| "unavailable")?;
+        if text.backup_file {
+            use windows::{core::w, Win32::UI::Shell::Common::COMDLG_FILTERSPEC};
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                pszName: w!("Tacit (*.tacit-backup)"),
+                pszSpec: w!("*.tacit-backup"),
+            }]).map_err(|_| "unavailable")?;
+        }
         let extras: IFileDialogCustomize = dialog.cast().map_err(|_| "unavailable")?;
         if let Some(confirm) = &text.confirm {
             let _ = dialog.SetOkButtonLabel(&HSTRING::from(confirm));
@@ -622,13 +742,24 @@ mod tests {
             cloud: None,
             point: Some("chosen".into()),
             output: Some("unexpected".into()),
+            recording: None,
             format: BackupKeyFormat::Database,
             secret: "fixture".into(),
         };
         assert_eq!(request.command_input().unwrap_err(), "backup_bundle_invalid");
         request.output = None;
+        request.recording = Some("a".repeat(64));
+        assert_eq!(request.command_input().unwrap_err(), "backup_bundle_invalid");
+        request.recording = None;
         let (args, input) = request.command_input().unwrap();
         assert_eq!(args, ["--format", "database", "--key-stdin", "--bundle", r"C:\Example\Backup", "--point", "chosen"]);
+        assert_eq!(input, b"fixture");
+        assert!(request.secret.is_empty());
+        let file = r"C:\Example\Cloud Drive\sample.tacit-backup";
+        request.folder = Some(file.into());
+        request.secret = "fixture".into();
+        let (args, input) = request.command_input().unwrap();
+        assert_eq!(args, ["--format", "database", "--key-stdin", "--bundle", file, "--point", "chosen"]);
         assert_eq!(input, b"fixture");
         assert!(request.secret.is_empty());
         let mut targets: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../schema/fixtures/cloud-backup.json")).unwrap();
@@ -648,11 +779,42 @@ mod tests {
 
     #[test]
     fn only_new_destinations_and_confirmed_expansions_include_all_media() {
-        assert!(backup_save_args(None, false, false).is_empty());
-        assert_eq!(backup_save_args(None, false, true), ["--media", "include"]);
-        assert_eq!(backup_save_args(None, true, false), ["--media", "include", "--cloud-stdin"]);
+        assert!(backup_save_args(None, false, false, false).unwrap().is_empty());
+        assert_eq!(backup_save_args(None, false, true, false).unwrap(), ["--media", "include"]);
+        assert_eq!(backup_save_args(None, true, false, false).unwrap(), ["--media", "include", "--cloud-stdin"]);
         let parent = r"C:\Example\Backup";
-        assert_eq!(backup_save_args(Some(parent), false, false), ["--media", "include", "--output", parent]);
+        assert_eq!(backup_save_args(Some(parent), false, false, false).unwrap(), ["--media", "include", "--output", parent]);
+        assert_eq!(backup_save_args(Some(parent), false, false, true).unwrap(),
+            ["--media", "include", "--output", parent, "--drive"]);
+        assert!(backup_save_args(None, false, false, true).is_err());
+        assert!(backup_save_args(Some(parent), true, false, true).is_err());
+        assert!(backup_save_args(Some(parent), false, true, true).is_err());
+    }
+
+    #[test]
+    fn archive_commands_require_the_displayed_plan_except_for_status() {
+        let fixture: serde_json::Value = serde_json::from_str(
+            include_str!("../../../schema/fixtures/desktop-archive-settings.json"),
+        ).unwrap();
+        let mut plan = None;
+        for step in ["status", "enable", "check", "disable"] {
+            let command = fixture[step]["command"].as_str().unwrap();
+            assert_eq!(archive_request(command, plan).unwrap(), fixture[step]["action"].as_str().unwrap());
+            if step != "status" {
+                assert!(archive_request(command, None).is_err());
+            }
+            for invalid in fixture["invalidPlans"].as_array().unwrap() {
+                assert!(archive_request(command, invalid.as_str()).is_err());
+            }
+            plan = fixture[step]["reply"]["plan"].as_str();
+            assert!(valid_backup_plan(plan.unwrap()));
+            let mut raw = fixture[step]["reply"].clone();
+            raw["unexpected"] = "must not cross the bridge".into();
+            let receipt: ArchiveStatus = serde_json::from_value(raw).unwrap();
+            assert_eq!(serde_json::to_value(receipt).unwrap(), fixture[step]["reply"]);
+        }
+        assert!(archive_request("settings_archive_status", plan).is_err());
+        assert!(archive_request("settings_archive_prune", plan).is_err());
     }
 
     #[test]

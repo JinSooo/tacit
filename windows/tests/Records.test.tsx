@@ -9,9 +9,12 @@ test("changing the selected record removes its old content and private records o
   await a.waitUntil(() => !!a.menu());
   expect(a.menu()!.some((item) => item.label === "选一句原话")).toBe(false);
   await a.closeMenu();
+  // AppKit clears the menu model before it stops consuming clicks on the window.
+  await a.wait(320);
   await a.waitUntil(() => !a.menu());
   expect(a.texts().join("")).not.toContain("木棉");
   await a.press("id:first");
+  await a.waitFor("试验记录甲");
   await a.waitFor("id:record-more");
   expect(a.texts().join("")).not.toContain("私人笔记");
   await a.press("id:marked");

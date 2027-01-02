@@ -22,7 +22,7 @@ import { Menu, type MenuItem } from "nsh/desktop";
 import { icons, logos } from "#artwork";
 import { api } from "../api";
 import { palette as c } from "../appearance";
-import { dismiss, lang, positions, rememberOffset, present, t } from "../session";
+import { dismiss, lang, locked, positions, rememberOffset, present, t, withdrawal } from "../session";
 import { action } from "../useResource";
 import { requestErrorMessage } from "../words";
 import { columnWidth, pageEnd, pageInset, pageTop } from "./layout";
@@ -173,7 +173,22 @@ export function Tool(p: Omit<ButtonProps, "iconOnly"> & { icon: Glyph }) {
 }
 export type Items = readonly (MenuItem | false | null | undefined)[];
 export function popup(items: Items, e?: Pick<PressEvent, "pagePosition">) {
-  void Menu.popup(items, e?.pagePosition).catch(() => {});
+  if (locked()) return;
+  // A native menu can outlive its view. Unlocking must not re-enable the
+  // callbacks of a menu opened before a lock, withdrawal or backend switch.
+  const opened = withdrawal();
+  const guard = (entry: Items[number]): Items[number] => {
+    if (!entry || "type" in entry) return entry;
+    const { onSelect, submenu } = entry;
+    return {
+      ...entry,
+      ...(submenu && { submenu: submenu.map(guard) }),
+      ...(onSelect && { onSelect: () => {
+        if (!locked() && withdrawal() === opened) onSelect();
+      } }),
+    };
+  };
+  void Menu.popup(items.map(guard), e?.pagePosition).catch(() => {});
 }
 export function More(p: {
   items: () => Items;

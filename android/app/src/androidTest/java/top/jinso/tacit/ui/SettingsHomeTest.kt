@@ -14,6 +14,7 @@ import org.junit.Rule
 import org.junit.Test
 import top.jinso.tacit.BuildConfig
 import top.jinso.tacit.R
+import top.jinso.tacit.audio.Interview
 import top.jinso.tacit.data.AppUpdate
 import top.jinso.tacit.data.Appearance
 import top.jinso.tacit.data.DisplayMode
@@ -38,6 +39,53 @@ class SettingsHomeTest {
             }
         }
         compose.waitForIdle()
+    }
+
+    @Test fun interviewNeedsAnExplicitStartAndThePerTakeChoiceLeavesTheFutureDefaultAlone() {
+        var future = false
+        var active by mutableStateOf<Interview?>(null)
+        val starts = mutableListOf<Boolean>()
+        val stops = mutableListOf<String>()
+        lateinit var usual: String
+        show {
+            usual = uiStrings().text(R.string.interview_daily_retention, uiFormat().retentionLabel(7))
+            InterviewRecordingRow(active, { future }, start = { keep ->
+                starts += keep
+                active = Interview("take-${starts.size}", 1L, 2000L, keep)
+                true
+            }, end = { id -> stops += id; active = null }, notify = { fail(it) }, days = 7)
+        }
+        fun startDialog() = compose.onNodeWithText(strings.text(R.string.interview_start)).assertIsDisplayed().performClick()
+        fun toggle() = compose.onNodeWithText(strings.text(R.string.interview_keep_this))
+        fun confirm() = compose.onNode(hasText(strings.text(R.string.interview_start)) and hasClickAction() and
+            hasAnyAncestor(isDialog())).performClick()
+        fun stop() = compose.onNodeWithText(strings.text(R.string.interview_end)).assertIsDisplayed().performClick()
+        startDialog()
+        compose.onNodeWithText(usual).assertIsDisplayed()
+        toggle().assertIsOff().performClick()
+        compose.onNodeWithText(usual).assertDoesNotExist()
+        compose.onNodeWithText(strings.text(R.string.interview_keep_hint)).assertIsDisplayed()
+        compose.onNodeWithText(strings.text(R.string.cancel)).performClick()
+        compose.runOnIdle { assertTrue(starts.isEmpty()) }
+        startDialog()
+        toggle().assertIsOff().performClick()
+        confirm()
+        compose.onNodeWithText(strings.text(R.string.interview_keeping)).assertIsDisplayed()
+        stop()
+        compose.runOnIdle { future = true }
+        startDialog()
+        toggle().assertIsOn().performClick()
+        confirm()
+        compose.onNodeWithText(usual).assertIsDisplayed()
+        stop()
+        startDialog()
+        toggle().assertIsOn()
+        confirm()
+        stop()
+        compose.runOnIdle {
+            assertEquals(listOf(true, false, true), starts)
+            assertEquals(listOf("take-1", "take-2", "take-3"), stops)
+        }
     }
 
     @Test fun theSameRowsOpenBeforeDuringAndAfterSetup() {

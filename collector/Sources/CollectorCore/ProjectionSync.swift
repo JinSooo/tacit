@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 // MARK: - 内存原文 LRU 缓存（6.9.6：上限 50 MiB 或 200 条、闲置 10 分钟过期、不落盘）
 
@@ -649,6 +650,32 @@ public actor ProjectionSync {
   private var activePulls = 0
   private var issuedPulls: UInt64 = 0
   private var lastSuccessfulPull: UInt64 = 0
+  // A desktop can keep its local history after a role reset. Only a new
+  // authenticated pull started after that reset may authorize new transfers.
+  private let recordingRevokedThrough = OSAllocatedUnfairLock(initialState: UInt64(0))
+  package var recordingBackupSession: (session: RemoteDeviceSession, allowed: @Sendable () -> Bool)? {
+    let revoked = recordingRevokedThrough, receipt = lastSuccessfulPull
+    guard let deviceSession, revoked.withLock({ $0 < receipt }), (try? validateCacheWrite()) != nil else { return nil }
+    return (deviceSession, { revoked.withLock { $0 < receipt } })
+  }
+
+  // A cold start without the main computer must not trap the owner in an
+  // active schedule. This handle supplies only the local identity. It cannot
+  // create a sender, copy a key, or opt a device in.
+  package var pendingRecordingControl: (route: HubBinding.Route, device: String, check: @Sendable () throws -> Void)? {
+    guard lastSuccessfulPull == 0, let deviceSession, (try? validateCacheWrite()) != nil,
+          recordingRevokedThrough.withLock({ $0 == 0 }) else { return nil }
+    let revoked = recordingRevokedThrough
+    return (deviceSession.route, deviceSession.link.device_id, {
+      guard revoked.withLock({ $0 == 0 }) else { throw HubBinding.Failure.changed }
+      try deviceSession.validateRecordingBackup()
+    })
+  }
+
+  private func revokeRecordingBackup() {
+    recordingRevokedThrough.withLock { [issuedPulls] in $0 = issuedPulls }
+  }
+
   private var syncTextTask: Task<Void, Never>?
   private var sleepWakeTask: Task<Void, Never>?
   private var sleepContinuation: CheckedContinuation<Void, Never>?
@@ -810,6 +837,7 @@ public actor ProjectionSync {
         writeGuard = page.writeGuard == true
 
         if page.reset {
+          if reply.downgraded { revokeRecordingBackup() }
           if reply.downgraded, pendingRecords == nil {
             try await wipeAll(reason: .roleDowngraded)
             throw DeviceClientError.operationError(op: "projection.pull", status: 403, message: nil)
@@ -1040,6 +1068,7 @@ public actor ProjectionSync {
       return .pulledFromHint(nil)
 
     case .reset(let epoch):
+      revokeRecordingBackup()
       projectionReadGeneration &+= 1
       try await wipeForReset(newEpoch: epoch)
       let pulled = try await pullToLatest()
@@ -1098,6 +1127,7 @@ public actor ProjectionSync {
   }
 
   public func stop() {
+    revokeRecordingBackup()
     syncTextTask?.cancel()
     syncTextTask = nil
     loopTask?.cancel()

@@ -29,6 +29,8 @@ use tokio::sync::{watch, Mutex, Notify, RwLock};
 
 #[path = "history_import.rs"]
 mod history_import;
+#[path = "linked_recordings.rs"]
+mod linked_recordings;
 use history_import::{import_pause, load_import_state, save_import_pause, save_import_state, HistoryImportSnapshot, HistoryImportState, HistoryIssue, backup_files};
 
 /// Present while a return has no library to go back to. The local backend creates a new one to prove that it can write;
@@ -146,6 +148,7 @@ pub struct RemoteCoordinator {
     session: RwLock<Option<Arc<DeviceSession>>>,
     projection: RwLock<Option<Arc<ProjectionCache>>>,
     bg_shutdown: Mutex<Option<watch::Sender<bool>>>,
+    linked_recordings: Mutex<watch::Sender<()>>,
     import_state: RwLock<Option<HistoryImportState>>,
     import_running: Arc<AtomicBool>,
     awaiting_pairing: AtomicBool,
@@ -191,6 +194,7 @@ impl RemoteCoordinator {
             session: RwLock::new(None),
             projection: RwLock::new(None),
             bg_shutdown: Mutex::new(None),
+            linked_recordings: Mutex::new(watch::Sender::new(())),
             import_state: RwLock::new(None),
             import_running: Arc::new(AtomicBool::new(false)),
             awaiting_pairing: AtomicBool::new(false),
@@ -281,6 +285,7 @@ impl RemoteCoordinator {
         }
         let _lock = self.switch_lock.lock().await;
         self.switching.store(true, Ordering::SeqCst);
+        self.cancel_linked_recordings().await;
         self.notify_change().await;
         let result = operation.await;
         self.switching.store(false, Ordering::SeqCst);
@@ -459,6 +464,7 @@ impl RemoteCoordinator {
         if let Some(session) = self.session.write().await.take() {
             session.retire().await;
         }
+        self.cancel_linked_recordings().await;
         if let Some(projection) = self.projection.write().await.take() {
             projection.retire(shutting_down).await;
         }
@@ -545,6 +551,8 @@ impl RemoteCoordinator {
         tokio::spawn(async move {
             sync_session.run_sync_text(sync_shutdown).await;
         });
+
+        tokio::spawn(Arc::clone(self).run_linked_recordings(Arc::clone(&session), rx.clone()));
 
         // 3. Resumable history import loop (runs only if unfinished import state exists).
         let coord = Arc::clone(self);

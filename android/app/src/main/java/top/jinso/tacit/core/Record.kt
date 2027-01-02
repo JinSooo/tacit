@@ -28,6 +28,7 @@ data class HistoryRecord(
     val extra: Map<String, Any> = emptyMap(),
 )
 object Ids {
+    internal val androidDevice = Regex("android-[a-z2-7]{8}")
     private val random = SecureRandom()
     private const val alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
     private var last = -1L

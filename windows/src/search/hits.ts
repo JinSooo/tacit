@@ -1,6 +1,7 @@
 import type { Project } from "../backendTypes";
 import { activityKey, type LocatedItem } from "../localTimeline";
 import type { QuoteMark } from "./quoteMarks";
+import type { SavedPassage } from "../record/passages";
 import { searchGroups, type SearchResults } from "./results";
 import type { SearchRecord } from "./snippet";
 
@@ -9,6 +10,7 @@ export type Hit =
   | { key: string; kind: "item"; item: LocatedItem; date: string; project?: string; candidateProject?: string }
   | { key: string; kind: "record"; record: SearchRecord; excerpt: boolean }
   | { key: string; kind: "disclosure"; item: string; count: number; expanded: boolean }
+  | { key: string; kind: "saved"; saved: SavedPassage }
   | { key: string; kind: "mark"; mark: QuoteMark };
 
 // Keyboard navigation and the virtual list must see the same sequence, even

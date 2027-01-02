@@ -1,5 +1,8 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.data.ComputerBackup
+import top.jinso.tacit.data.DriveTarget
+import top.jinso.tacit.data.driveTarget
 import top.jinso.tacit.data.sharedGrant
 import top.jinso.tacit.data.SharedGrant
 import top.jinso.tacit.core.optionalString
@@ -41,6 +44,10 @@ import top.jinso.tacit.audio.AudioPoll
 import top.jinso.tacit.audio.AudioRuntime
 import top.jinso.tacit.audio.PENDING_AUDIO_SEED
 import top.jinso.tacit.audio.PHONE_RELISTEN_ENABLED
+import top.jinso.tacit.backup.DriveBackupWorker
+import top.jinso.tacit.backup.DriveFailure
+import top.jinso.tacit.backup.DriveState
+import top.jinso.tacit.backup.DriveTransfer
 import top.jinso.tacit.data.Keys
 import top.jinso.tacit.data.RecordChange
 import top.jinso.tacit.data.Vault
@@ -60,6 +67,7 @@ internal data class MacStatus(
     val name: String?, val manual: String, val removed: Boolean, val lastSync: Long,
     val pending: Int, val rejected: Map<String, Int>, val error: SyncError?,
     val relayDisabled: Boolean = false, val relayConfigured: Boolean = false,
+    val computerBackup: ComputerBackup? = null, val driveTarget: DriveTarget? = null,
 )
 
 internal data class SettingsCopyPeer(val destination: SyncDestination, val syncError: String?)
@@ -140,7 +148,19 @@ internal class SyncCoordinator(
             if (data == null) emptyMap() else vault.rejectedReasons(includeReasons),
             data?.optionalString("error")?.let { stored ->
                 restoreSyncError(stored, AppLocale.strings(app, AppLang.ZH))
-            }, data?.optBoolean("relayDisabled") == true, data?.optJSONObject("relay") != null)
+            }, data?.optBoolean("relayDisabled") == true, data?.optJSONObject("relay") != null,
+            ComputerBackup.read(data), data.driveTarget())
+    }
+
+    // Never enter the sync mutex, its discovery backoff, or a mailbox
+    // fallback. Keep one paired client for the whole upload, including abort.
+    suspend fun driveTransfer(expected: DriveTarget): DriveTransfer {
+        val data = vault.syncConnection()?.takeIf { it.driveTarget() == expected }
+            ?: throw DriveFailure(DriveState.RECONFIRM)
+        val origin = MacDiscovery(app).find(expected.destination.hub, data.optionalString("last"),
+            data.getJSONArray("addresses").strings(), data.optionalString("manual"), networkBudget(),
+            cancellableProbes = true)
+        return DriveTransfer(expected.slot, deviceClient(data, origin)::send)
     }
 
     suspend fun pair(uri: String, address: String, onRelayWaiting: suspend () -> Unit = {}): SyncDestination = withContext(Dispatchers.IO) {
@@ -435,7 +455,7 @@ internal class SyncCoordinator(
                 if (origin == null) return@withLock null
                 val client = deviceClient(data, origin, networkBudget())
                 pollSegments(data, client::send, storage.getOrThrow())
-                return@withLock refreshDirectTimeline(client, refreshRelay(data, client, journal), data, origin)
+                return@withLock refreshDirectTimeline(client, refreshRelay(data, client, journal).role, data, origin)
             }
             fun exchange(mailbox: RelayMailbox) = RelayExchange(protocol, journal, mailbox,
                 { delivery, reply -> applyRelayReceipt(data, delivery, reply) },
@@ -506,7 +526,7 @@ internal class SyncCoordinator(
                 }, device)
                 journal.finishRound()
                 val wasViewer = segmentViewer(data)
-                val role = refreshRelay(data, client, journal)
+                val (role, backupStatus) = refreshRelay(data, client, journal)
                 if (!wasViewer && role == "view") pollSegments(data, client::send, recorderReady)
                 if (foregroundRecovery) {
                     directSyncRecovered(data, origin, vault::saveSyncConnection)
@@ -522,7 +542,17 @@ internal class SyncCoordinator(
                 }
                 publishAfterRound = { publishOperations(data, destination, protocol, origin, null) }
                 data.put("last", origin)
-                val capabilities = pullFromMac(recorderReady, destination, client::send)
+                // Keep this on the direct route; delayed mailbox receipts
+                // must never refresh the last observed backup status.
+                val phoneReport = if (backupStatus) phoneBackupReport(vault::backupProfile) else null
+                val capabilities = pullFromMac(recorderReady, destination, { op, body ->
+                    if (op == "sync" && phoneReport != null) body.put("phone_backup", phoneReport)
+                    client.send(op, body).also { reply ->
+                        if (op == "sync" && backupStatus) {
+                            ComputerBackup.observe(data, reply.optJSONObject("library_backup"), System.currentTimeMillis())
+                        }
+                    }
+                })
                 sendDirect(destination, client, journal)
                 if (recorderReady) registerSegments(data, client::send)
                 if (capabilities.aliases) sendParticipantAliases(destination, client::send)
@@ -563,6 +593,9 @@ internal class SyncCoordinator(
             data.clearSyncFailure()
             vault.saveSyncConnection(data)
             syncObservations.result(destination, syncObservation(null))
+            if (origin != null && data.driveTarget() != null) {
+                runCatching { DriveBackupWorker.afterDirect(app, vault) }
+            }
         } catch (error: CancellationException) {
             throw error
         } catch (_: DeviceRemoved) {
@@ -626,7 +659,7 @@ internal class SyncCoordinator(
                 if (origin != null) {
                     val client = deviceClient(data, origin, budget)
                     pollSegments(data, client::send)
-                    refreshDirectTimeline(client, refreshRelay(data, client, journal), data, origin)
+                    refreshDirectTimeline(client, refreshRelay(data, client, journal).role, data, origin)
                 } else if (journal.disabled) {
                     timeline.clear()
                 } else {
@@ -1242,7 +1275,7 @@ internal class SyncCoordinator(
         // Until the one-time upgrade has saved them, keep the old cached settings it reads.
         val upgraded = runCatching { audio.requireInitialized() }.isSuccess
         data.put("removed", true)
-        for (key in listOf("private", "shared_revision", "relay", "relayDisabled", "relayRetired", "relayJournal", "relayRoundAt", "relayTimeline", "textSyncSince", "textSyncSpace", "textSyncEpoch", "textSyncGeneration", "textSyncGrant", "textSyncRetryAt", "error")) {
+        for (key in listOf("private", "shared_revision", "computerBackup", "relay", "relayDisabled", "relayRetired", "relayJournal", "relayRoundAt", "relayTimeline", "textSyncSince", "textSyncSpace", "textSyncEpoch", "textSyncGeneration", "textSyncGrant", "textSyncRetryAt", "error")) {
             data.remove(key)
         }
         if (upgraded) data.remove("audio")
@@ -1260,12 +1293,14 @@ internal class SyncCoordinator(
         vault.saveSyncConnection(data)
     }
 
-    private fun refreshRelay(data: JSONObject, client: DeviceClient, journal: RelayJournal): String? {
+    private data class DirectAccess(val role: String?, val backupStatus: Boolean)
+
+    private fun refreshRelay(data: JSONObject, client: DeviceClient, journal: RelayJournal): DirectAccess {
         val reply = try { client.send("relay") } catch (error: DeviceStatus) {
             if (error.status in setOf(400, 404)) {
                 timeline.role(null)
                 if (RelayTimeline.directRole(data, JSONObject())) vault.saveSyncConnection(data)
-                return null // Older Mac.
+                return DirectAccess(null, false) // Older Mac.
             }
             throw error
         }
@@ -1275,7 +1310,7 @@ internal class SyncCoordinator(
         val active = journal.active
         if (active == null) timeline.role(role)
         else relayTimeline(data, active).role(role)
-        return role
+        return DirectAccess(role, ComputerBackup.supportedBy(reply))
     }
 
     private fun prepareAudioDeletes(destination: SyncDestination, deletes: List<RecordChange.Delete>): Set<String> {

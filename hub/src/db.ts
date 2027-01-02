@@ -34,6 +34,8 @@ import { learnForwardedChatLinks, weChatCopies, windowChatNames } from "./wechat
 import { isForwardImport } from "./chat.ts";
 import { ensureSummarySearch } from "./summary-search.ts";
 import { ensureQuoteMarks, withdrawPrivateQuoteMarks } from "./quote-marks.ts";
+import { ensureSavedPassages, withdrawPrivatePassages } from "./saved-passages.ts";
+import { ensureBackupRevocations } from "./backup-revocations.ts";
 import { correctionFamily, ensureRecordCatalog, newestCorrection, privateLineage, publicRecord, recordRoot, recordTextHash } from "./record-catalog.ts";
 import { ensureAgentAuditSchema, registerAgentAudit, retainFrozenAuditVersions, stopAgentAudit } from "./agent-audit.ts";
 import { relaySchema } from "./devices/relay-store.ts";
@@ -355,6 +357,8 @@ export class HubDB {
         ensureRecordCatalog(this.db);
         this.db.exec(mediaSchema);
         ensureQuoteMarks(this.db);
+        ensureSavedPassages(this.db);
+        ensureBackupRevocations(this.db);
         ensureChatAliasState(this.db);
         if (!this.db.prepare("SELECT 1 FROM wechat_chat_link_runs WHERE name='forwarded-chat-links'").get()) {
           learnForwardedChatLinks(this);
@@ -984,8 +988,11 @@ export class HubDB {
       for (const scope of aliasScopes) pruneParticipantAliases(this, scope);
       const hasQuoteMarks = !this.frozen || !!this.db.prepare(
         "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='quote_marks'").get();
+      const hasPassages = !this.frozen || !!this.db.prepare(
+        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='saved_passages'").get();
       for (const id of corrected) {
         if (hasQuoteMarks) withdrawPrivateQuoteMarks(this.db, id);
+        if (hasPassages) withdrawPrivatePassages(this.db, id);
         const remaining = privateRoots.has(id) ? this.effective(id) : null;
         if (remaining && remaining.sensitivity !== "private") this.withdrawHistoryPrivacy(id, remaining);
         else store.correctRecord(id);

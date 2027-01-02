@@ -76,7 +76,7 @@ class CloudStorageTest {
                     val valid = when {
                         path.startsWith("/sample-library/") || path.startsWith("/b2-sample/") -> auth.startsWith("AWS4-HMAC-SHA256 Credential=fixture-user/") &&
                             "x-amz-date" in headers
-                        path.startsWith("/dav/files/") -> auth == basic
+                        path.startsWith("/dav/files/") || path.startsWith("/webdav/fictional/") -> auth == basic
                         else -> false
                     }
                     if (method == "HEAD" && path.startsWith("/b2-sample/") && path.endsWith("-index"))
@@ -127,8 +127,14 @@ class CloudStorageTest {
         }
         try {
             val b2 = BackupPreset.B2.account("", "us-west-004", "b2-sample", "fixture-user", "test")
-            for (account in accounts + b2) {
+            val pan = BackupPreset.PAN123.account("fictional", "", "", "fixture-user", accounts.first().password)
+            for (account in accounts + b2 + pan) {
                 val remote = HttpPhoneStorage(account) { url ->
+                    if (account === pan) {
+                        assertEquals("https", url.protocol)
+                        assertEquals("webdav.123pan.cn", url.host)
+                        assertTrue(url.path.startsWith("/webdav/fictional/"))
+                    }
                     URL("http://127.0.0.1:" + server.localPort + url.file).openConnection(Proxy.NO_PROXY) as HttpURLConnection
                 }
                 val key = newPhoneBackupKey()
@@ -193,6 +199,8 @@ class CloudStorageTest {
                 assertEquals(count, requests.get())
                 assertEquals(CloudIssue.ADDRESS, assertThrows(CloudFailure::class.java) { remote.read("redirect", 10) }.issue)
                 assertEquals(count + 1, requests.get())
+                assertEquals(CloudIssue.ADDRESS, assertThrows(CloudFailure::class.java) { remote.put("redirect", text) }.issue)
+                assertEquals(count + 2, requests.get())
                 assertEquals(CloudIssue.FULL, assertThrows(CloudFailure::class.java) { remote.put("full", text) }.issue)
                 if (account === b2) assertEquals(CloudIssue.UNSUPPORTED, assertThrows(CloudFailure::class.java) {
                     remote.put("other", text, create = true)
@@ -201,7 +209,7 @@ class CloudStorageTest {
                 assertEquals(CloudIssue.CHANGED, assertThrows(CloudFailure::class.java) { remote.put("example-index", text, create = true) }.issue)
                 assertEquals(CloudIssue.INVALID, assertThrows(CloudFailure::class.java) { remote.read("example-index", text.size - 1) }.issue)
             }
-            assertEquals(3, audioHeads.get())
+            assertEquals(accounts.size + 2, audioHeads.get())
         } finally { server.close(); worker.join(5000) }
     }
 }

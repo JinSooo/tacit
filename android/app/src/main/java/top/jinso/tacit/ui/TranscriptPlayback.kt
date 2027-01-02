@@ -29,26 +29,65 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.jinso.tacit.R
+import top.jinso.tacit.TacitApp
 import top.jinso.tacit.audio.AudioController
 import top.jinso.tacit.audio.RetainedUtterance
 import top.jinso.tacit.audio.TranscriptAudio
 import top.jinso.tacit.audio.TranscriptDetail
+import top.jinso.tacit.backup.CloudIssue
+import top.jinso.tacit.backup.PhoneBackupService
+import top.jinso.tacit.backup.PhoneLine
+import top.jinso.tacit.backup.cloudIssue
+import top.jinso.tacit.core.HistoryRecord
 import top.jinso.tacit.core.TranscriptLine
 import top.jinso.tacit.core.TranscriptTurn
 import top.jinso.tacit.core.transcriptClockPrefix
+import top.jinso.tacit.core.transcriptLine
+import top.jinso.tacit.ui.components.Caption
+
+internal fun ConversationParagraph.backupLines(
+    choices: Map<String, Map<Int, PhoneLine>>, transcripts: Map<String, ConversationTranscript>,
+): Map<Int, PhoneLine> = buildMap {
+    for ((index, sentence) in sentences.withIndex()) {
+        val source = sentence.source ?: continue
+        val transcript = transcripts[source.recordId] ?: continue
+        val target = choices[source.recordId]?.get(source.lineIndex) ?: continue
+        if (target.audio.recordId != transcript.record.id || target.line != source.lineIndex ||
+            source.recordId != source.revisionId || transcript.corrected || transcript.sensitive ||
+            transcript.alias(source.lineIndex)?.private == true) continue
+        val original = transcript.lines.getOrNull(source.lineIndex) ?: continue
+        if (transcriptLine(original).text == sentence.line.text) put(index, target)
+    }
+}
 
 internal class TranscriptPlayer(
     val playing: String?,
     val now: Long,
     val toggle: (TranscriptAudio) -> Unit,
     val stop: () -> Unit,
+    val backups: Map<String, Map<Int, PhoneLine>> = emptyMap(),
+    val fetching: String? = null,
+    val problem: Pair<String, Int>? = null,
+    val toggleBackup: (PhoneLine) -> Unit = {},
 ) {
     fun available(utterance: RetainedUtterance): Boolean = utterance.expiresAt?.let { now < it } != false
+}
+
+internal fun CloudIssue.lineProblem() = when (this) {
+    CloudIssue.OFFLINE -> R.string.backup_line_offline
+    CloudIssue.ACCESS, CloudIssue.ADDRESS -> R.string.backup_line_access
+    CloudIssue.CHANGED, CloudIssue.AUDIO_CLEANUP -> R.string.backup_line_changed
+    CloudIssue.MISSING -> R.string.backup_line_missing
+    CloudIssue.INVALID -> R.string.backup_line_invalid
+    CloudIssue.LIMITED -> R.string.cloud_limited
+    else -> R.string.transcript_audio_unavailable
 }
 
 @Composable
@@ -56,6 +95,8 @@ internal fun rememberTranscriptPlayer(
     audio: AudioController,
     details: List<TranscriptDetail>,
     notify: (String) -> Unit,
+    app: TacitApp,
+    records: List<HistoryRecord>,
 ): TranscriptPlayer {
     val owner = remember { Any() }
     val lifecycle = (LocalActivity.current as? LifecycleOwner)?.lifecycle
@@ -63,13 +104,34 @@ internal fun rememberTranscriptPlayer(
     val playing by audio.playingSpeaker.collectAsState()
     val scope = rememberCoroutineScope()
     val unavailable = uiStrings().text(R.string.transcript_audio_unavailable)
+    val service = remember(app) { PhoneBackupService(app) }
+    val generation by app.vault.backupChanges.collectAsState()
+    val archiveGeneration by app.vault.archiveChanges.collectAsState()
+    val changes by app.vault.changes.collectAsState()
+    val choices by produceState<Map<String, Map<Int, PhoneLine>>>(emptyMap(), records, generation, archiveGeneration, changes) {
+        value = emptyMap()
+        value = try { service.lineChoices(records) }
+        catch (cancel: CancellationException) { throw cancel }
+        catch (_: Exception) { emptyMap() }
+    }
     var action by remember { mutableIntStateOf(0) }
+    var download by remember { mutableStateOf<Job?>(null) }
+    var fetching by remember { mutableStateOf<String?>(null) }
+    var problem by remember(records, generation, archiveGeneration) { mutableStateOf<Pair<String, Int>?>(null) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    fun cancelDownload() {
+        download?.cancel()
+        download = null
+        fetching = null
+        problem = null
+    }
     val stop = {
         action++
+        cancelDownload()
         audio.stopTranscriptPlayback(owner)
     }
-    DisposableEffect(lifecycle, active) {
+    fun ready() = active && lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true
+    DisposableEffect(lifecycle, active, records) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> now = System.currentTimeMillis()
@@ -94,7 +156,8 @@ internal fun rememberTranscriptPlayer(
         }
     }
     return TranscriptPlayer(playing, now, toggle = { target ->
-        if (active && lifecycle?.currentState?.isAtLeast(Lifecycle.State.RESUMED) == true) {
+        if (ready()) {
+            cancelDownload()
             val ticket = ++action
             val playback = audio.playTranscript(target, owner)
             scope.launch {
@@ -102,7 +165,32 @@ internal fun rememberTranscriptPlayer(
                 if (failed && action == ticket) notify(unavailable)
             }
         }
-    }, stop = stop)
+    }, stop = stop, backups = choices, fetching = fetching, problem = problem, toggleBackup = { target ->
+        if (ready()) {
+            val stopping = playing == target.key || fetching == target.key
+            stop()
+            if (!stopping) {
+                val ticket = action
+                fetching = target.key
+                download = scope.launch {
+                    try { service.playLine(target, owner) }
+                    catch (cancel: CancellationException) { throw cancel }
+                    catch (failure: Exception) {
+                        if (action == ticket) {
+                            val issue = failure.cloudIssue()
+                            problem = target.key to when {
+                                target.fromArchive && issue == CloudIssue.ACCESS -> R.string.archive_access
+                                target.fromArchive && issue == CloudIssue.OFFLINE -> R.string.archive_line_offline
+                                else -> issue.lineProblem()
+                            }
+                        }
+                    } finally {
+                        if (action == ticket) fetching = null
+                    }
+                }
+            }
+        }
+    })
 }
 
 /** A synced clock is a wall time in the original transcript, not an offset from the record start. */
@@ -135,15 +223,20 @@ internal fun ReadOnlyConversation(paragraphs: List<ConversationParagraph>, trunc
     ReadableParagraphs(paragraphs, emptyMap(), null, truncated)
 
 @Composable
-internal fun TranscriptReading(detail: TranscriptDetail, player: TranscriptPlayer?) {
-    val paragraphs = remember(detail) { detail.paragraphs() }
-    ReadableParagraphs(paragraphs, if (player == null) emptyMap() else detail.audio.filterValues(player::available), player)
+internal fun TranscriptReading(detail: TranscriptDetail, player: TranscriptPlayer?, record: HistoryRecord? = null) {
+    val source = remember(record) { record?.let { ConversationTranscript(it, it) } }
+    val paragraphs = remember(detail, source) {
+        if (source == null) detail.paragraphs()
+        else readableConversation(listOf(source), mapOf(source.record.id to detail))
+    }
+    ReadableParagraphs(paragraphs, if (player == null) emptyMap() else detail.audio.filterValues(player::available), player,
+        backupSource = source)
 }
 
 @Composable
 private fun ReadableParagraphs(
     paragraphs: List<ConversationParagraph>, audio: Map<Int, RetainedUtterance>, player: TranscriptPlayer?,
-    truncated: Boolean = false,
+    truncated: Boolean = false, backupSource: ConversationTranscript? = null,
 ) {
     val format = uiFormat()
     SelectionContainer {
@@ -158,6 +251,8 @@ private fun ReadableParagraphs(
                         sentences.mapIndexedNotNull { line, sentence ->
                             sentence.source?.lineIndex?.let(audio::get)?.let { line to it }
                         }.toMap(), player, text = words + AnnotatedString(suffix),
+                        backup = if (backupSource == null || player == null) emptyMap()
+                            else paragraph.backupLines(player.backups, mapOf(backupSource.record.id to backupSource)),
                         clock = { line -> sentences[line].let { sentence ->
                             sentence.spokenAt?.let { format.clock(it, seconds = true) } ?: sentence.clock?.let(format::transcriptClock)
                         } },
@@ -180,23 +275,29 @@ internal fun TranscriptTurnReading(
     onLocated: (() -> Unit)? = null,
     speakerAction: (@Composable () -> Unit)? = null,
     namedSpeaker: Boolean = false,
+    backup: Map<Int, PhoneLine> = emptyMap(),
 ) {
     val source = turn.sourceLines
-    val single = source.singleOrNull()?.let(audio::get)
+    val remote = backup - audio.keys
+    val cloud = source.singleOrNull()?.let(remote::get)
+    val single = source.singleOrNull()?.let(audio::get)?.audio ?: cloud?.audio
     // Unlabelled lines may already include their literal clock. Keep their text and search offsets intact.
     val firstClock = if (turn.line.speaker.isEmpty() && transcriptClockPrefix.containsMatchIn(turn.line.text)) null
         else clock(source.first())
     if (single != null && player != null) {
-        TranscriptAudioLine(text, firstClock, single.audio, player, turn.line.speaker, namedSpeaker, matches, onLocated)
+        TranscriptAudioLine(text, firstClock, single, player, turn.line.speaker, namedSpeaker, matches, onLocated, cloud)
         return
     }
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val canExpand = source.size > 1 && player != null && source.any(audio::containsKey)
+    val canExpand = source.size > 1 && player != null && source.any { it in audio || it in remote }
     val label = if (canExpand) uiStrings().text(if (expanded) R.string.transcript_hide_lines else R.string.transcript_show_lines) else null
     val toggle = if (label == null) Modifier else Modifier.heightIn(min = 48.dp).disclosureState(expanded).clickable(
         LocalContentActive.current, label, Role.Button,
     ) {
-        if (expanded && player != null && source.any { audio[it]?.audio?.key == player.playing }) player.stop()
+        if (expanded && player != null && source.any { line ->
+            val key = audio[line]?.audio?.key ?: remote[line]?.key
+            key != null && (key == player.playing || key == player.fetching)
+        }) player.stop()
         expanded = !expanded
     }
     Column {
@@ -218,8 +319,10 @@ internal fun TranscriptTurnReading(
                 Column(Modifier.padding(start = 12.dp, top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     for (index in source) {
                         val line = lines[index].text
-                        val target = audio[index]
-                        if (target != null) TranscriptAudioLine(AnnotatedString(line), clock(index), target.audio, player)
+                        val fromBackup = remote[index]
+                        val target = audio[index]?.audio ?: fromBackup?.audio
+                        if (target != null) TranscriptAudioLine(AnnotatedString(line), clock(index), target, player,
+                            backup = fromBackup)
                         else Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             TranscriptByline("", clock(index))
                             TranscriptWords(line)
@@ -272,12 +375,22 @@ private fun TranscriptByline(
 private fun TranscriptAudioLine(
     text: AnnotatedString, clock: String?, target: TranscriptAudio, player: TranscriptPlayer,
     speaker: String = "", named: Boolean = false, matches: List<IntRange> = emptyList(),
-    onLocated: (() -> Unit)? = null,
+    onLocated: (() -> Unit)? = null, backup: PhoneLine? = null,
 ) {
-    val playing = player.playing == target.key
+    val key = backup?.key ?: target.key
+    val loading = player.fetching == key
+    val playing = !loading && player.playing == key
+    val failure = player.problem?.takeIf { it.first == key }?.second
     val mark = feedbackProgress(playing, Motion.quick(), "playingLine")
     val paper = tacitColors.accentContainer
-    val label = uiStrings().text(if (playing) R.string.transcript_stop_audio else R.string.transcript_play_audio)
+    val label = uiStrings().text(when {
+        loading -> R.string.backup_line_cancel
+        playing -> R.string.transcript_stop_audio
+        failure != null -> R.string.backup_line_retry
+        backup?.fromArchive == true -> R.string.archive_line_listen
+        backup != null -> R.string.backup_line_listen
+        else -> R.string.transcript_play_audio
+    })
     Column(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).drawBehind {
             if (mark.value > 0f) {
@@ -286,13 +399,20 @@ private fun TranscriptAudioLine(
                     cornerRadius = CornerRadius(10.dp.toPx()), alpha = mark.value)
             }
         }.clickable(LocalContentActive.current, label, Role.Button) {
-            player.toggle(target)
+            if (backup == null) player.toggle(target) else player.toggleBackup(backup)
         },
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        TranscriptByline(speaker, clock, named, playing)
+        if (backup == null) TranscriptByline(speaker, clock, named, playing)
+        else TranscriptByline(speaker, clock, named) {
+            Text(label, style = MaterialTheme.typography.bodySmall, color = tacitColors.accent, fontWeight = FontWeight.Medium)
+        }
         // No changes to the annotated text, spelling links or search offsets while the player advances.
         TranscriptWords(text, matches = matches, onLocated = onLocated)
+        if (failure != null) DisableSelection {
+            Caption(uiStrings().text(failure), color = if (failure == R.string.backup_line_offline || failure == R.string.archive_line_offline)
+                tacitColors.muted else tacitColors.attention)
+        }
     }
 }
 

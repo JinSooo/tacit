@@ -8,7 +8,6 @@ import java.time.Instant
 import java.util.Base64
 
 internal const val MAX_ENVELOPE = 8 * 1024 * 1024
-internal val deviceIdPattern = Regex("android-[a-z2-7]{8}")
 internal val hubIdPattern = Regex("[a-z2-7]{26}")
 internal fun ByteArray.base64url(): String = Base64.getUrlEncoder().withoutPadding().encodeToString(this)
 internal fun String.decode64(size: Int? = null): ByteArray = Base64.getUrlDecoder().decode(this).also {

@@ -1,0 +1,64 @@
+<resources>
+    <string name="archive_line_listen">Play from archive</string>
+    <string name="archive_line_offline">Main computer unavailable. Reconnect directly and retry.</string>
+    <string name="archive_access">Turn on long-term storage on your main computer, allow this phone, then reconnect directly.</string>
+    <string name="archive_title">Long-term storage</string>
+    <string name="archive_offer">Off on this phone. After recordings expire locally, connect to your main computer to replay archived lines.</string>
+    <string name="archive_stopped">Stopped. Archived files remain and daily backups continue.</string>
+    <string name="archive_scope">Text and unexpired recordings, including private content, are encrypted with this phone’s drive backup key.</string>
+    <string name="archive_schedule">Save now and daily over a direct connection. Local retention stays the same. Archived items do not expire automatically.</string>
+    <string name="archive_location">Tacit Backups/Devices/%1$s</string>
+    <string name="archive_recover_note">On a new phone, download this entire folder and choose “Restore from archive folder”.</string>
+    <string name="archive_withdrawal">The next update withdraws deleted or newly private records and blocks unverifiable recordings. Offline copies may still contain them.</string>
+    <string name="archive_enable">Turn on for this phone</string>
+    <string name="archive_update">Save now</string>
+    <string name="archive_stop">Stop long-term storage</string>
+    <string name="archive_stop_body">This phone will stop saving and playing archived recordings. Existing files remain and daily backups continue.</string>
+    <string name="archive_stop_all">Daily backups and long-term storage will stop. Save the key before it is removed from this phone. Files stay on your drive.</string>
+    <string name="archive_busy">Writing and checking the archive folder on your main computer…</string>
+    <string name="archive_last">Written to your main computer’s folder at %1$s. Check uploads in your drive app.</string>
+    <string name="archive_changed">The records or folder changed. Check them before retrying this archive.</string>
+    <string name="archive_damaged">An archive file is missing or damaged. Check the folder on your main computer.</string>
+    <string name="archive_audit_problem">An older file could not be verified. Keep your originals and check the folder on your main computer.</string>
+    <string name="archive_recheck">Save and recheck</string>
+    <plurals name="archive_audited">
+        <item quantity="one">Spot check passed for %1$s file from an earlier backup on your main computer.</item>
+        <item quantity="other">Spot check passed for %1$s files from an earlier backup on your main computer.</item>
+    </plurals>
+    <string name="archive_restore">Restore from archive folder</string>
+    <string name="archive_carried">The last withdrawal kept %1$s after verifying their backups without local audio. Previously downloaded copies stay unchanged.</string>
+    <string name="archive_key">Original phone’s drive backup key</string>
+    <string name="archive_folder_hint">Download the latest archive in full and unzip it if needed. Under Tacit Backups/Devices, choose the folder starting with Phone- and ending in .archive.</string>
+    <string name="archive_open">Choose archive folder…</string>
+    <string name="archive_offline">Only this folder and withdrawals known to this phone can be checked. Unsynced deletions or privacy changes may be missing.</string>
+    <string name="archive_pick">Choose an archive date</string>
+    <string name="archive_audio_only">Only dates with recordings</string>
+    <string name="archive_audio_count">All months · %2$s of %1$s archives</string>
+    <string name="archive_with_audio">With recordings</string>
+    <string name="archive_show_all">Show all</string>
+    <string name="archive_select">Select</string>
+    <string name="archive_latest">Latest · %1$s</string>
+    <string name="archive_text_only">Text only</string>
+    <string name="archive_return_latest">Select the latest archive</string>
+    <plurals name="archive_clips">
+        <item quantity="one">%1$s audio clip · Unverified</item>
+        <item quantity="other">%1$s audio clips · Unverified</item>
+    </plurals>
+    <string name="archive_months">Back to months</string>
+    <plurals name="archive_entries">
+        <item quantity="one">%1$s archive</item>
+        <item quantity="other">%1$s archives</item>
+    </plurals>
+    <string name="archive_pick_hint">Dates show when archives were written. Choose the latest for recent text or an earlier date for older recordings.</string>
+    <string name="archive_check">Verify text and recordings</string>
+    <string name="archive_audio_day">Only complete days are listed, in this phone’s time zone. Recordings are saved as an unencrypted ZIP file.</string>
+    <string name="archive_no_lines">Line positions stay on the original phone. You can save recordings by date.</string>
+    <string name="archive_text_bad">The text is incomplete and cannot be restored.</string>
+    <string name="archive_text_checked">Verified %1$s.</string>
+    <string name="archive_audio_checked">Verified %1$s, recorded %2$s.</string>
+    <string name="archive_range">%1$s to %2$s</string>
+    <string name="archive_bad_day">Days excluded due to missing or damaged recordings — %1$d.</string>
+    <string name="archive_bad_folder">The key does not match or the archive is incomplete. Choose the latest complete folder.</string>
+    <string name="archive_restricted">The folder version or deletion history does not match. Recovery stopped for safety.</string>
+    <string name="archive_other_output">Choose a new file outside the archive folder.</string>
+</resources>

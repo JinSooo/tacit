@@ -1,7 +1,7 @@
 import { computed, View, type JSX } from "nsh";
 import { AGENT_TOOLS } from "../../../packages/record/agent-tools";
 import { pairingExpired } from "../captureStatus";
-import { content, lang, settingsLayers, status, subpage, t, withdrawal, type Route } from "../session";
+import { content, lang, remote, settingsLayers, status, subpage, t, withdrawal, type Route } from "../session";
 import { columnWidth, pageTop, pageInset } from "../ui/layout";
 import { Group, Hint, Page, Setting } from "../ui/Controls";
 import { foreground } from "../useResource";
@@ -40,7 +40,7 @@ const panels: Record<Panel, (p: { update?: boolean }) => JSX.Element> = {
 };
 type Definition = { title: (id?: string) => string; Page: (p: { id?: string }) => JSX.Element; remote?: boolean };
 const pages: Record<Subpage["page"], Definition> = {
-  backup: { title: () => t("自动备份", "Automatic backup"), Page: BackupPage },
+  backup: { title: () => remote() ? t("备份与取回", "Backup and recovery") : t("自动备份", "Automatic backup"), Page: BackupPage },
   spaceCleanup: { title: () => t("清理本机空间", "Free up space on this computer"), Page: SpaceCleanup },
   source: { title: (id) => sourceTitle(id, lang(), status()), Page: SourcePage },
   screenSources: { title: () => t("屏幕和网页", "Screen and web"), Page: ScreenSources },

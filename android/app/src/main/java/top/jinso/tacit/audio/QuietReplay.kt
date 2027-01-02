@@ -30,6 +30,8 @@ internal class QuietClip(source: JSONObject, val range: IntRange) {
         .apply {
             put("captureRun", source.getString("captureRun"))
             if (source.has("cutFirst")) put("cutFirst", source.getLong("cutFirst") + range.first)
+            // The split moves exactly this portion of a chosen take to its own file.
+            source.keptGroup()?.let { keepOriginal(it) }
             source.optString(CAPTURE_DURING_ERASURE).takeIf(String::isNotEmpty)?.let { put(CAPTURE_DURING_ERASURE, it) }
         }
 }

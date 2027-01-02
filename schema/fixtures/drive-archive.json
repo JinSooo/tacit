@@ -1,0 +1,24 @@
+{
+  "slot": "01234567-89ab-4cde-8fab-0123456789ab",
+  "file": "Phone-01234567.tacit-phone",
+  "archive": "Phone-01234567.archive",
+  "computer": "Computer-01234567.archive",
+  "chunkBytes": 524288,
+  "limit": 16777244,
+  "names": {
+    "catalog": "tacit-phone-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-index",
+    "pcm": "tacit-phone-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-pcm-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "point": "tacit-phone-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-point-cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "lines": "tacit-phone-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-lines-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "computer": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee.tacit-backup"
+  },
+  "deny": [
+    "../index",
+    "tacit-phone-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-../index",
+    "tacit-phone-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-index.part",
+    "tacit-phone-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-index\n",
+    "tacit-phone-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-index:alt",
+    "phone.txt",
+    "tacit-phone-v1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-text-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+  ]
+}

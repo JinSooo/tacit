@@ -5,6 +5,7 @@ export const backupPresets = {
   b2: { provider: "s3", endpoint: "https://s3.{region}.backblazeb2.com", region: "{region}", storageBytes: 10_000_000_000, monthlyUploadBytes: 0 },
   infinicloud: { provider: "webdav", endpoint: "", region: "", storageBytes: 20_000_000_000, monthlyUploadBytes: 0 },
   jianguoyun: { provider: "webdav", endpoint: "https://dav.jianguoyun.com/dav/", region: "", storageBytes: 0, monthlyUploadBytes: 1_000_000_000 },
+  pan123: { provider: "webdav", endpoint: "https://webdav.123pan.cn/webdav/", region: "", storageBytes: 0, monthlyUploadBytes: 0 },
   s3: { provider: "s3", endpoint: "", region: "us-east-1", storageBytes: 0, monthlyUploadBytes: 0 },
   webdav: { provider: "webdav", endpoint: "", region: "", storageBytes: 0, monthlyUploadBytes: 0 },
 } as const;
@@ -25,6 +26,21 @@ type InvalidField = "account" | "region" | "endpoint" | "bucket" | "credentials"
 
 function valid(value: string, max: number) {
   return !!value.trim() && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
+}
+
+function pan123Folder(endpoint: string) {
+  // Inspect the original authority and segments before URL normalization can hide them.
+  const [host, root, ...folders] = endpoint.slice("https://".length).split("/");
+  if (!/^webdav\.123pan\.cn(?::443)?$/i.test(host) || root !== "webdav") return false;
+  if (folders.at(-1) === "") folders.pop();
+  try {
+    return folders.every((folder) => {
+      const name = decodeURIComponent(folder);
+      return valid(name, 2048) && name !== "." && name !== ".." && !/[\\/]/.test(name);
+    });
+  } catch {
+    return false;
+  }
 }
 
 export function buildCloudBackup(preset: BackupPreset, fields: BackupFields): CloudBackup | InvalidField {
@@ -52,6 +68,7 @@ export function buildCloudBackup(preset: BackupPreset, fields: BackupFields): Cl
       !(url.protocol === "https:" || (custom && loopback && url.protocol === "http:"))) return "endpoint";
   if (preset === "jianguoyun" && (url.origin !== new URL(template).origin ||
       !(url.pathname === "/dav" || url.pathname.startsWith("/dav/")))) return "endpoint";
+  if (preset === "pan123" && (url.origin !== new URL(template).origin || !pan123Folder(endpoint))) return "endpoint";
   if (preset === "infinicloud" && (url.port || url.pathname === "/" ||
       !/^[a-z0-9-]+\.(teracloud\.jp|infini-cloud\.net)$/.test(url.hostname))) return "endpoint";
 

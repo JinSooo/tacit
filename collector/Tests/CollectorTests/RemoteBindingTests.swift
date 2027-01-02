@@ -795,6 +795,75 @@ func captureSaveStatusDistinguishesRequestFailureFromRejectedRecords(status: Int
   #expect(try HubBinding.read(from: dir).phase == .local)
 }
 
+private let recordingFixtureBun = ProcessInfo.processInfo.environment["TACIT_TEST_BUN"] ??
+  FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".bun/bin/bun").path
+
+@Test(.enabled(if: FileManager.default.isExecutableFile(atPath: recordingFixtureBun)))
+@MainActor func linkedRecordingBunBridgeUsesTheCurrentViewerAndReturnsOnlyTheResult() async throws {
+  let dir = try syntheticDirectory()
+  defer { try? FileManager.default.removeItem(at: dir) }
+  let hub = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey()
+  let remote = try identity(hub)
+  _ = try writeRemote(dir, remote)
+  let binding = try commit(dir, remote)
+  let state = TestState()
+  try state.keys.create(RemoteDeviceLink.Keys.account(.mac, hubID: remote.hub_id), mac.rawRepresentation)
+  let gate = RemoteSwitchWriteGate()
+  let access = RemoteDeviceAccess(dataDirectory: dir, keys: state.keys, writeGate: gate)
+  let direct = FakeTransport { sealed in
+    let payload = try request(sealed, hub: hub, client: mac.publicKey)
+    switch payload["op"]?.stringValue {
+    case "projection.pull":
+      return try reply(sealed, hub: hub, client: mac.publicKey, body: [
+        "epoch": .int(1), "cursor": .int(0), "changes": .array([]), "more": .bool(false),
+        "reset": .bool(false), "server_time": .string(DeviceProtocol.formatRFC3339(Date())),
+      ])
+    case "projection.ack":
+      return try reply(sealed, hub: hub, client: mac.publicKey, body: ["ok": .bool(true)])
+    case "backup.transfer":
+      #expect(payload["body"] == .object(["action": .string("status")]))
+      state.note("transfer")
+      if state.trace.count == 1 {
+        return try reply(sealed, hub: hub, client: mac.publicKey, body: ["next": .int(4)], status: 409)
+      }
+      return try reply(sealed, hub: hub, client: mac.publicKey, body: [
+        "available": .bool(false),
+        "library_backup": .object(["target": .string("drive"), "records": .int(8),
+          "last": .string("2026-12-28T10:00:00.000Z"), "path": .string("not shared")]),
+      ])
+    default:
+      throw DeviceClientError.transportError("Offline fixture")
+    }
+  }
+  let api = HubAPI(base: { localAddress }, token: { nil })
+  let source = AdaptiveViewerDataSource(http: HTTPViewerDataSource(api: api), dataDir: dir,
+                                        originProvider: { localAddress }, cacheKeyProvider: InMemoryProjectionCacheKeyProvider(),
+                                        remoteAccess: access, remoteTransport: { _ in direct })
+  defer { source.stop() }
+  #expect(await source.activateIfLinked())
+  let sync = try #require(source.activeSync)
+  try await waitFor { await sync.recordingBackupSession != nil }
+
+  // Production CLI, real Swift paired envelope, fictional peer. This empty
+  // installation has no local recording profile, so status never reads a key.
+  let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../..").standardizedFileURL
+  let config = Config(dataDir: dir, repo: repo.path, bun: recordingFixtureBun)
+  let service = LinkedRecordingBackup(config: config, gate: gate) { try await LinkedRecordingTarget.current(in: source) }
+  let command = try LinkedRecordingRequest(["generation": binding.generation, "action": "status"], on: binding.route)
+  let data = try await service.perform(command) { _ in false }
+  let result = try JSONDecoder().decode([String: DeviceJSON].self, from: data)
+  #expect(result == ["available": .bool(false), "enabled": .bool(false), "issue": .string("changed")])
+  let next = try await service.perform(command) { _ in false }
+  let snapshot = try JSONDecoder().decode([String: DeviceJSON].self, from: next)
+  #expect(snapshot["library_backup"] == .object(["target": .string("drive"), "records": .int(8),
+                                                 "last": .string("2026-12-28T10:00:00.000Z")]))
+  #expect(state.trace == ["transfer", "transfer"])
+  let target = try await LinkedRecordingTarget.current(in: source)
+  access.freeze(binding.route)
+  #expect(throws: RemoteDeviceAccess.Failure.frozen) { try target.check() }
+}
+
 @Test @MainActor func remoteViewerKeepsCacheOnBusiness403AndRecoversAfter401() async throws {
   let dir = try syntheticDirectory()
   defer { try? FileManager.default.removeItem(at: dir) }

@@ -97,6 +97,9 @@ struct CutHead: Codable, Equatable {
 
 struct CutJournal: Codable {
   var playback: [SegmentPlaybackReference] = []
+  // An existing local choice follows only the surviving, authenticated
+  // pieces. It has no effect while the original is live or a cut is pending.
+  var keptRemainder: KeptRemainder?
   var active: CutHead?
   var plan: SegmentCutPlan?
   var progress: SegmentProgress?
@@ -342,6 +345,10 @@ extension AudioStore {
         // restored. Decline before publishing a journal that blocks playback.
         try reserve(affected, input, on: disk)
       }
+      if state.active == nil {
+        // A lost or damaged receipt must never block an explicit erasure.
+        state.keptRemainder = try? keepAfterCut(meta, on: disk)
+      }
       state.plan = plan
       state.progress = SegmentProgress(hub: plan.hub, opID: plan.opID, originID: plan.originID,
                                        oldGeneration: plan.oldGeneration, newGeneration: plan.newGeneration, phase: .staging)
@@ -475,7 +482,8 @@ extension AudioStore {
     let retained = Set(active.blocks.values.flatMap { $0.parts.compactMap { $0.fileID?.uuidString } })
     for item in try manager.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
       let name = item.lastPathComponent
-      if name == "speakers.json" || name == "meeting-progress.enc" || name == ".cut-lines" || (name.hasPrefix("retry-") && name.hasSuffix(".json")) {
+      if name == disk.retentionURL.lastPathComponent || name == "speakers.json" || name == "meeting-progress.enc" ||
+          name == ".cut-lines" || (name.hasPrefix("retry-") && name.hasSuffix(".json")) {
         try disk.remove(item)
       } else if name.hasPrefix(".cut-"), let generation = Int(name.dropFirst(5)), generation < active.generation {
         let folder = try disk.folder(generation)

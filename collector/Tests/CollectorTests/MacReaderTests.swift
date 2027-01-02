@@ -115,6 +115,17 @@ import Testing
       #expect(throws: NSHFailure.denied) { try request(path, method, on: paired, query: pin) }
       #expect(try request(path, method, on: current, query: pin).operation() == nil)
     }
+    let grant = "/v1/settings/devices/android-example/backup"
+    for (method, suffix) in [("GET", ""), ("GET", "/status"), ("POST", ""), ("POST", "/note"),
+                             ("GET", "/01J00000000000000000000001"), ("DELETE", "/01J00000000000000000000001")] {
+      let path = "/v1/saved-passages" + suffix
+      #expect(throws: NSHFailure.changed) { try request(path, method, on: current) }
+      #expect(throws: NSHFailure.denied) { try request(path, method, on: paired, query: pin) }
+      #expect(try request(path, method, on: current, query: pin).operation() == nil)
+    }
+    #expect(throws: NSHFailure.changed) { try request(grant, "PUT", on: current) }
+    #expect(throws: NSHFailure.denied) { try request(grant, "PUT", on: paired, query: pin) }
+    #expect(try request(grant, "PUT", on: current, query: pin).operation() == nil)
     for path in ["/v1/media/01JF2P1WA9MF7JD8E9G9C8K1WH", "/v1/settings/devices/watch"] {
       #expect(throws: NSHFailure.changed) { try request(path, on: current) }
       #expect(throws: NSHFailure.denied) { try request(path, on: paired, query: pin) }
@@ -313,7 +324,7 @@ import Testing
 
   @Test func backupScopeFollowsTheCurrentSettingAndShowsPartialMediaInThePreviousPoint() throws {
     let sample = #"""
-      {"path":"Garden","selection_id":"local-garden","media_scope":"audio","requires_cut_key":true,
+      {"path":"Garden","drive":true,"selection_id":"local-garden","media_scope":"audio","requires_cut_key":true,
        "last":{"created_at":"2026-12-31T12:12:00Z","records":17,"media":{"recordings":5,"frames":0,"pending":2}}}
       """#
     let decoder = JSONDecoder()
@@ -322,6 +333,7 @@ import Testing
     let input = try decoder.decode(IncrementalBackup.Status.self, from: Data(sample.utf8))
     let state = MacReaderBackup.snapshot(input)
     #expect(JSONSerialization.isValidJSONObject(state))
+    #expect(state["drive"] as? Bool == true)
     #expect(state["media_scope"] as? String == "audio")
     #expect(state["selection_id"] as? String == "local-garden")
     #expect(state["requires_cut_key"] as? Bool == true)
@@ -374,5 +386,44 @@ import Testing
     #expect(VisualOptions(defaults).days == 17)
     reader.stop()
     await #expect(throws: NSHFailure.changed) { try await reader.perform("mac_transcription_key", ["preset": "not-current"]) }
+  }
+
+  @Test func linkedRecordingStatusIsBoundToThisReaderAndCannotOpenLocalBackupActions() async throws {
+    let f = try LinkedRecordingBackupTests.Fixture("""
+    assert action == 'status'
+    emit(dict(result=result))
+    """)
+    defer { f.remove() }
+    let suite = "test.tacit.linked-reader.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let app = AppDelegate(config: f.config, settings: defaults)
+    app.linkedRecordings = LinkedRecordingBackup(config: f.config, gate: f.gate) { f.target() }
+    let api = HubAPI(base: { URL(string: "http://fixture.invalid")! }, token: { nil },
+                     deviceAction: { _, _, _, _ in throw CancellationError() }, hubRoute: { f.route })
+    let reader = MacReader(store: ViewerStore(api: api, device: "synthetic", controls: app, preferences: defaults))
+    _ = NSApplication.shared
+    _ = reader.start()
+    defer { reader.stop(); withExtendedLifetime(app) {} }
+    let command = "settings_linked_recordings"
+    let result = try await reader.perform(command, ["generation": f.route.generation, "action": "status"])
+    let data = try #require(result as? Data)
+    let value = try JSONDecoder().decode([String: DeviceJSON].self, from: data)
+    #expect(value == ["available": .bool(true), "enabled": .bool(false)])
+    await #expect(throws: NSHFailure.changed) {
+      _ = try await reader.perform(command, ["generation": f.route.generation - 1, "action": "enable", "slot": f.slot])
+    }
+    await #expect(throws: NSHFailure.denied) {
+      _ = try await reader.perform("mac_backup_sheet", ["sheet": "restore"])
+    }
+    #expect(reader.store.systemSheet == nil)
+    // The device may still be linked when a lock or deletion withdraws this page.
+    app.linkedRecordings = LinkedRecordingBackup(config: f.config, gate: f.gate) { [weak reader] in
+      await reader?.withdraw()
+      return f.target()
+    }
+    await #expect(throws: NSHFailure.changed) {
+      _ = try await reader.perform(command, ["generation": f.route.generation, "action": "status"])
+    }
   }
 }

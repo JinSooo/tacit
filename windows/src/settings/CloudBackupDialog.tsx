@@ -34,6 +34,7 @@ export function CloudBackupDialog(p: {
     b2: "Backblaze B2",
     infinicloud: "InfiniCLOUD",
     jianguoyun: l("坚果云", "Jianguoyun"),
+    pan123: l("123 云盘", "123 Cloud Drive"),
     s3: l("自定义 S3", "Custom S3"),
     webdav: l("自定义 WebDAV", "Custom WebDAV"),
   };
@@ -82,9 +83,14 @@ export function CloudBackupDialog(p: {
                   "请输入坚果云的 WebDAV 地址或其子文件夹地址。",
                   "Enter the Jianguoyun WebDAV URL or a folder under it.",
                 )
-              : preset === "infinicloud"
-                ? l("请输入完整的个人 InfiniCLOUD WebDAV 地址。", "Enter your full personal InfiniCLOUD WebDAV URL.")
-                : errorText("backup_cloud_config", lang),
+              : preset === "pan123"
+                ? l(
+                    "请输入 123 云盘的 WebDAV 地址或其子文件夹地址。",
+                    "Enter the 123 Cloud Drive WebDAV URL or a folder under it.",
+                  )
+                : preset === "infinicloud"
+                  ? l("请输入完整的个人 InfiniCLOUD WebDAV 地址。", "Enter your full personal InfiniCLOUD WebDAV URL.")
+                  : errorText("backup_cloud_config", lang),
           bucket: l("请输入有效的 S3 存储桶名称。", "Enter a valid S3 bucket name."),
           credentials: l("请检查账号和密码或访问密钥。", "Check the username and password or access keys."),
         }[target],
@@ -146,6 +152,14 @@ export function CloudBackupDialog(p: {
         : null}
       {field("username", s3() ? "Access Key ID" : l("用户名", "Username"))}
       {field("password", s3() ? "Secret Access Key" : l("应用密码", "App password"))}
+      {service() === "pan123" ? (
+        <Hint>
+          {l(
+            "请先在 123 云盘开通 WebDAV 读写权益，并使用应用密码。",
+            "Enable WebDAV read and write access in 123 Cloud Drive and use an app password.",
+          )}
+        </Hint>
+      ) : null}
       {!restoring ? (
         <Each of={[service()]} key={(v) => v}>
           {(id) => {

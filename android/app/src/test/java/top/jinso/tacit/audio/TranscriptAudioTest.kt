@@ -76,6 +76,16 @@ class TranscriptAudioTest {
         assertTrue(details(now).audio.isEmpty())
     }
 
+    @Test fun translatedAndLegacyRedactionsDoNotOfferReplay() {
+        val (_, body) = publish("masked",
+            utterance(0, 2000, "alice", "只剩这一段 [REDACTED:phrase]"),
+            utterance(4000, 2000, "alice", "还有 [已脱敏]"),
+            utterance(8000, 2000, "alice", "这句可以听。"))
+        val detail = ledger.renderDetails(mapOf("masked" to body), retentionDays = 7, now = now,
+            hasPlayableRecord = { _, _ -> true }).getValue("masked")
+        assertEquals(setOf(2), detail.audio.keys)
+    }
+
     @Test fun speakerNamesCannotMovePlaybackToTheNextTextLine() {
         val (clip, body) = publish("original",
             utterance(200, 100, "alice", "Blue notebook"),

@@ -3,6 +3,8 @@ package top.jinso.tacit.sync
 import top.jinso.tacit.audio.Voiceprint
 import top.jinso.tacit.audio.voiceprint
 
+import top.jinso.tacit.core.Ids
+import top.jinso.tacit.core.requireLong
 import top.jinso.tacit.core.optionalString
 import top.jinso.tacit.core.TranscriptLineConflict
 import top.jinso.tacit.data.RECORD_TOO_LARGE
@@ -21,11 +23,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import org.bouncycastle.crypto.AsymmetricCipherKeyPair
 
-internal fun JSONObject.integer(key: String): Long = when (val value = get(key)) {
-    is Int -> value.toLong()
-    is Long -> value
-    else -> error("Expected integer: $key")
-}
+internal fun JSONObject.integer(key: String): Long = requireLong(key)
 
 internal fun JSONArray.strings(): List<String> = (0 until length()).map { get(it) as String }
 
@@ -165,6 +163,9 @@ internal class DeviceClient(
         }
         if (request.json.size > MAX_ENVELOPE) throw EnvelopeTooLarge()
         val reply = post(request.json)
+        // A drive denial retires a user's enrollment. A proxy or captive
+        // portal must not be able to do that with an unsigned HTTP error.
+        if (op == "backup.transfer" && reply.status != 200) throw IOException("Unconfirmed device response")
         if (reply.status == 401 && device != null) {
             removed = true
             throw DeviceRemoved()
@@ -268,7 +269,7 @@ internal fun pairBody(invite: Invitation, keys: AsymmetricCipherKeyPair, phoneNa
 
 internal fun pairedDevice(invite: Invitation, response: JSONObject): PairedDevice {
     require(response.getString("hub_id") == invite.hubId)
-    val id = response.getString("device_id").also { require(deviceIdPattern.matches(it)) }
+    val id = response.getString("device_id").also { require(Ids.androidDevice.matches(it)) }
     val seed = (response.opt("initial_voiceprint") as? JSONObject)?.let { runCatching { it.voiceprint() }.getOrNull() }
     return PairedDevice(id, response.optJSONObject("relay")?.let(RelayConfig::parse), seed, response.optionalString("role"))
 }

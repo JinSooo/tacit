@@ -133,8 +133,8 @@ internal fun UntranscribedAudioSheet(
                     val isPlaying = playingKey == conversationPlaybackKey(scene.conversationId)
                     val manualStatus = statuses[scene.conversationId]
                     val playable = scene.untranscribedAudioAvailable
-                    val canConfirm = playable && scene.untranscribedClipIds.isNotEmpty()
                     val info = scene.untranscribedInfo
+                    val canConfirm = playable && info?.playbackOnly != true && scene.untranscribedClipIds.isNotEmpty()
                     val empty = info?.state == State.NO_WORDS || scene.callWithoutText
                     val running = active == scene.conversationId || manualStatus == ManualTranscriptionStatus.RUNNING
                     val failed = !running && scene.transcribePending &&
@@ -246,6 +246,7 @@ internal fun UntranscribedAudioSheet(
                             ) {
                                 Box(Modifier.weight(1f)) {
                                     when {
+                                        info?.playbackOnly == true -> Caption(strings.text(R.string.recording_retention_playback))
                                         failed -> Column(
                                             verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {

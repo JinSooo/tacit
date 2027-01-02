@@ -5,7 +5,7 @@ import { ulid } from "../../packages/record/index.ts";
 import type { HubDB } from "./db.ts";
 import { InputError } from "./input-error.ts";
 import { saveLineRoles, saveLines, type LineRole } from "./conversations.ts";
-import { AUDIO_SOURCES, audioEquivalentDevices, audioIdentity, DESKTOP_AUDIO_SOURCES, sourceList } from "./record-sources.ts";
+import { AUDIO_SOURCES, audioEquivalentDevices, audioIdentity, DESKTOP_AUDIO_SOURCES, localAudioInstallation, sourceList } from "./record-sources.ts";
 
 export const MATCH_THRESHOLD = 0.5;
 export const DEFAULT_ME_THRESHOLD = 0.49;
@@ -102,15 +102,35 @@ export class AudioStore {
   updateSettings(value: unknown) {
     const b = object(value);
     if (!Number.isInteger(b.retention_days) || Number(b.retention_days) < 0 || Number(b.retention_days) > 365) throw new InputError("retention_days 必须是 0–365 的整数（0 表示不自动清除）");
-    if (this.settings().retention_days !== b.retention_days) {
-      this.set("retention_days", b.retention_days);
-      receiptWritten(this.sql);
-    }
+    const days = Number(b.retention_days);
+    const changed = this.sql.transaction(() => {
+      const old = this.settings().retention_days;
+      if (days === old) return false;
+      if (old > 0 && (!days || days > old)) {
+        // Extending local retention cannot recreate already expired audio.
+        // Remember only captures that already qualified under the old policy.
+        // This never authorizes deletion, a new upload, or a read on its own.
+        const installation = localAudioInstallation(this.hub);
+        if (installation) this.sql.prepare(`INSERT OR IGNORE INTO local_audio_past_retention(record_id)
+          SELECT c.record_id FROM local_audio_capture c JOIN records r ON c.record_id=r.id
+          WHERE c.installation=? AND r.source IN ('mac.audio','windows.audio') AND r.sensitivity='normal'
+            AND julianday(r.t_end) < julianday(?)`).run(installation, new Date(Date.now() - old * 86_400_000).toISOString());
+      }
+      this.set("retention_days", days);
+      return true;
+    }).immediate();
+    if (changed) receiptWritten(this.sql);
     return this.settings();
   }
   purge() {
     const purge_before = new Date().toISOString();
-    this.set("purge_before", purge_before);
+    this.sql.transaction(() => {
+      this.set("purge_before", purge_before);
+      this.sql.prepare("DELETE FROM local_audio_past_retention").run();
+      // Unlike local expiry this is an explicit withdrawal. Invalidate an
+      // in-flight archive read and schedule a new point in the same commit.
+      this.sql.prepare("INSERT INTO backup_revocations(seq) VALUES(NULL)").run();
+    })();
     receiptWritten(this.sql);
     return { purge_before };
   }

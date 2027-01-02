@@ -188,7 +188,7 @@ internal fun SettingsPage(
                         }
                         SettingsRoutes.SUMMARY -> SummarySettings(app, notify, summary, ::retrySummary)
                         SettingsRoutes.RETENTION -> AudioStorageSettings(app, notify)
-                        SettingsRoutes.CLOUD_BACKUP -> PhoneCloudSettings(app, notify)
+                        SettingsRoutes.CLOUD_BACKUP -> PhoneCloudSettings(app, notify, mac)
                         SettingsRoutes.PHONE_ARCHIVE -> PhoneArchiveSettings(app, notify)
                         SettingsRoutes.FREE_SPACE -> FreeSpaceSettings(app, resumed, notify)
                         SettingsRoutes.BACKGROUND -> SettingsSection {
@@ -340,6 +340,12 @@ private fun SettingsHome(
                         app.recentOperations.record(DiagnosticButton.CAPTURE_PAUSE)
                     } else start()
                 }, trailing = { RecordingSwitch(on) })
+            if (capture.recording) {
+                GroupDivider(afterIcon = true)
+                val interview by audio.interview.collectAsState()
+                InterviewRecordingRow(interview, { app.prefs.keepFutureInterviews },
+                    audio::startInterview, audio::endInterview, notify, retention)
+            }
             GroupDivider(afterIcon = true)
             CallTrialSettings(notify)
         }

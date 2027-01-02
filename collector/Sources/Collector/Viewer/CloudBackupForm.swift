@@ -55,7 +55,7 @@ extension IncrementalBackup {
   }
 
   enum CloudPreset: String, CaseIterable {
-    case r2, b2, infinicloud, jianguoyun, s3, webdav
+    case r2, b2, infinicloud, jianguoyun, pan123, s3, webdav
 
     var title: String {
       switch self {
@@ -63,6 +63,7 @@ extension IncrementalBackup {
       case .b2: "Backblaze B2"
       case .infinicloud: "InfiniCLOUD"
       case .jianguoyun: L10n.text(zh: "坚果云", en: "Nutstore")
+      case .pan123: L10n.text(zh: "123 云盘", en: "123 Cloud Drive")
       case .s3: L10n.text(zh: "自定义 S3", en: "Custom S3")
       case .webdav: L10n.text(zh: "自定义 WebDAV", en: "Custom WebDAV")
       }
@@ -71,11 +72,17 @@ extension IncrementalBackup {
     var provider: Cloud.Provider {
       switch self {
       case .r2, .b2, .s3: .s3
-      case .infinicloud, .jianguoyun, .webdav: .webdav
+      case .infinicloud, .jianguoyun, .pan123, .webdav: .webdav
       }
     }
 
-    var defaultEndpoint: String { self == .jianguoyun ? "https://dav.jianguoyun.com/dav/" : "" }
+    var defaultEndpoint: String {
+      switch self {
+      case .jianguoyun: "https://dav.jianguoyun.com/dav/"
+      case .pan123: "https://webdav.123pan.cn/webdav/"
+      default: ""
+      }
+    }
     var defaultRegion: String {
       switch self {
       case .r2: "auto"
@@ -126,17 +133,23 @@ extension IncrementalBackup {
       case .b2:
         guard signingRegion.wholeMatch(of: #/[a-z]{2}(?:-[a-z]+)+-[0-9]{3}/#) != nil else { return nil }
         address = "https://s3.\(signingRegion).backblazeb2.com"
-      case .jianguoyun, .infinicloud, .webdav, .s3: break
+      case .jianguoyun, .pan123, .infinicloud, .webdav, .s3: break
       }
       if preset != .s3 && preset != .webdav, URLComponents(string: address)?.scheme?.lowercased() != "https" {
         return nil
       }
-      if preset == .jianguoyun || preset == .infinicloud {
+      if preset == .jianguoyun || preset == .infinicloud || preset == .pan123 {
         guard let url = URLComponents(string: address), let host = url.host?.lowercased(),
               url.port == nil || url.port == 443, !url.path.isEmpty, url.path != "/",
               !url.path.split(separator: "/").contains(where: { $0 == ".." || $0 == "." }) else { return nil }
         if preset == .jianguoyun {
           guard host == "dav.jianguoyun.com", url.path == "/dav" || url.path.hasPrefix("/dav/") else { return nil }
+        } else if preset == .pan123 {
+          guard host == "webdav.123pan.cn", url.percentEncodedHost?.lowercased() == host,
+                url.path == "/webdav" || url.path.hasPrefix("/webdav/"),
+                !url.path.contains("\\"), !url.path.contains("%"), !url.path.contains("//"),
+                !url.percentEncodedPath.lowercased().contains("%2f"),
+                !url.path.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127 }) else { return nil }
         } else {
           guard host.wholeMatch(of: #/[a-z0-9-]+\.(teracloud\.jp|infini-cloud\.net)/#) != nil else { return nil }
         }
@@ -191,7 +204,7 @@ struct CloudBackupForm: View {
       form.field(id + "region", L10n.text(zh: "区域", en: "Region"), text: $draft.region)
     case .infinicloud:
       form.field(id + "endpoint", L10n.text(zh: "完整 WebDAV 地址", en: "Full WebDAV URL"), text: $draft.endpoint)
-    case .jianguoyun, .webdav:
+    case .jianguoyun, .pan123, .webdav:
       form.field(id + "endpoint", L10n.text(zh: "文件夹地址", en: "Folder URL"), text: $draft.endpoint, prompt: "https://example.com/dav/")
     }
     if preset.provider == .s3 {
@@ -201,6 +214,10 @@ struct CloudBackupForm: View {
     } else {
       form.field(id + "username", L10n.text(zh: "用户名", en: "Username"), text: $draft.username)
       form.field(id + "password", L10n.text(zh: "应用密码", en: "App password"), text: $draft.password, secure: true)
+    }
+    if preset == .pan123 {
+      form.note("access", L10n.text(zh: "请使用 123 云盘的 WebDAV 应用密码，备份需要文件夹读写权限。",
+                                    en: "Use a 123 Cloud Drive WebDAV app password. Backups require read and write access to the folder."))
     }
     if !restoring {
       let storage = preset.storageBytes, upload = preset.monthlyUploadBytes

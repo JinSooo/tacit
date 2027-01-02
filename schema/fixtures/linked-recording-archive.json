@@ -1,0 +1,23 @@
+{
+  "enable": {
+    "action": "archive-enable",
+    "archive_session": "f748cf23034958cf9047b7267768df6480835e8f491c454891e63752f2d5d89c",
+    "slot": "01234567-89ab-4cde-8fab-0123456789ab"
+  },
+  "disable": {
+    "action": "archive-disable"
+  },
+  "result": {
+    "available": true,
+    "enabled": true,
+    "archive_session": "f748cf23034958cf9047b7267768df6480835e8f491c454891e63752f2d5d89c",
+    "slot": "01234567-89ab-4cde-8fab-0123456789ab",
+    "archive_available": true,
+    "archive_enabled": true,
+    "archive_last": "2027-01-02T12:00:00.000Z",
+    "archive_count": 2
+  },
+  "operations": {
+    "direct": ["archive-read", "archive-begin", "archive-chunk", "archive-finish", "archive-abort"]
+  }
+}

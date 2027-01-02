@@ -1,5 +1,6 @@
 package top.jinso.tacit.sync
 
+import top.jinso.tacit.data.ComputerBackup
 import top.jinso.tacit.core.optionalString
 import org.json.JSONObject
 
@@ -146,7 +147,10 @@ internal class RelayTimeline(
     fun role(role: String?) {
         val current = if (timeline.role(role)) "view" else "collect"
         connection.put("role", current)
-        if (current != "view") connection.remove("shared_revision")
+        if (current != "view") {
+            connection.remove("shared_revision")
+            ComputerBackup.clear(connection)
+        }
         val time = now()
         if (state.optString("role") == current && time - state.optLong("roleAt") < TIMELINE_RECHECK) return
         state.put("role", current).put("roleAt", time)
@@ -183,7 +187,8 @@ internal class RelayTimeline(
             val role = reply.optionalString("role")
             val changed = connection.optionalString("role") != role
             if (role != null) connection.put("role", role)
-            return connection.applySharedAccess(reply) || retired || changed
+            val cleared = !ComputerBackup.supportedBy(reply) && ComputerBackup.clear(connection)
+            return connection.applySharedAccess(reply) || retired || changed || cleared
         }
 
         /** The next round starts cold; keep the non-projection journal and role request intact. */

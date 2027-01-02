@@ -114,7 +114,7 @@ impl Output {
 }
 
 impl Session {
-    fn current(&self) -> bool {
+    pub(crate) fn current(&self) -> bool {
         self.output
             .current
             .lock()

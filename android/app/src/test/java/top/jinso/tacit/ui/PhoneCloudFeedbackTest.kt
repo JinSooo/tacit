@@ -13,6 +13,26 @@ import top.jinso.tacit.i18n.TestStrings
 class PhoneCloudFeedbackTest {
     private val account = CloudAccount(Provider.WEBDAV, "https://storage.example/dav/", "fixture", "test")
 
+    @Test fun fileFailuresDoNotReportCloudSuccessOrHideUndiscardedOutput() {
+        val failedRead = FileAction.INSPECT.failure(SecurityException())
+        val failedWrite = FileAction.SAVE.failure(CloudFailure(CloudIssue.OUTPUT))
+        assertEquals(R.string.phone_file_input, failedRead)
+        assertEquals(R.string.phone_file_output, failedWrite)
+        assertEquals(R.string.cloud_invalid, FileAction.RESTORE_TEXT.failure(CloudFailure(CloudIssue.INVALID)))
+        val changed = CloudFailure(CloudIssue.CHANGED)
+        changed.addSuppressed(java.io.IOException()) // A close failure alone does not mean discard failed.
+        assertEquals(R.string.cloud_changed, FileAction.SAVE_AUDIO.failure(changed))
+        changed.addSuppressed(IncompleteDocument())
+        assertEquals(R.string.phone_archive_cleanup_failed, FileAction.SAVE_AUDIO.failure(changed))
+        for (lang in listOf(AppLang.EN, AppLang.ZH)) {
+            val strings = TestStrings(lang)
+            assertTrue(strings.text(R.string.cloud_pan123_access).contains("WebDAV"))
+            assertTrue(strings.text(R.string.phone_file_open).contains(".tacit-phone"))
+            assertTrue(strings.text(failedWrite) != strings.text(R.string.phone_file_saved))
+            assertTrue(strings.text(failedRead) != strings.text(R.string.cloud_success))
+        }
+    }
+
     @Test fun countsInCloudCleanupAndRestoreMatchTheSelectedQuantity() {
         val en = TestStrings(AppLang.EN)
         val zh = TestStrings(AppLang.ZH)

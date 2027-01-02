@@ -252,7 +252,8 @@ struct ConversationTranscript: Sendable {
   /// A marker without a usable clock prevents locating its original sound safely.
   static func redactedClocks(in record: HistoryRecord, body: String) -> [Date]? {
     var clocks: [Date] = []
-    for line in (body as NSString).components(separatedBy: "\n") where RecordRedaction.screenMarkerCount(line) > 0 {
+    for line in (body as NSString).components(separatedBy: "\n")
+      where line.contains("[已脱敏") || line.range(of: "[redacted", options: .caseInsensitive) != nil {
       guard let spoken = utterance(line, recordStart: record.tStart, start: record.start), spoken.timed else { return nil }
       clocks.append(spoken.time)
     }

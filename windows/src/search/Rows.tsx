@@ -1,6 +1,7 @@
 import { computed, Text, View } from "nsh";
 import { durationText, recordDuration, RecordBadges } from "../ActivityRecords";
 import { palette as c } from "../appearance";
+import { formatDateTime } from "../dates";
 import { DateHeading } from "../ui/DateHeading";
 import { isDesktopWindow, recordTitle, sessionOrigin } from "../day/model";
 import { formatTime, type Lang } from "../i18n";
@@ -34,6 +35,8 @@ export function matchLabel(hit: Hit): string {
       return hit.record.snippet?.map((part) => part.text).join("") || searchHeading(hit.record, lang());
     case "mark":
       return hit.mark.text || hit.mark.title || searchSourceName(hit.mark.source, lang());
+    case "saved":
+      return t("摘录", "Excerpt") + " · " + hit.saved.text;
     case "disclosure":
       return disclosureTitle(hit);
   }
@@ -84,6 +87,26 @@ export function SearchRow(p: {
               onPress={p.open}
             />
           </Row>
+        );
+      case "saved":
+        return (
+          <View
+            testID={"excerpt-" + hit.saved.id}
+            accessibilityLabel={matchLabel(hit)}
+            accessibilityState={{ selected: p.selected }}
+            role="button" focusable onPress={p.open}
+            style={{ padding: 10, gap: 6, borderRadius: 7 }}
+            hoverStyle={{ backgroundColor: c().hover }}
+          >
+            <Prose lines={3}><MatchText text={hit.saved.text} query={search().query} snippet /></Prose>
+            <Row>
+              <Icon name="quotes" size={16} color={c().accent} />
+              <Label tone="muted" size={13} flex={1} lines={1}>
+                {t("摘录", "Excerpt") + " · " + searchSourceName(hit.saved.source, lang())}
+              </Label>
+              <Hint>{formatDateTime(hit.saved.t_start, lang())}</Hint>
+            </Row>
+          </View>
         );
       case "mark":
         return (

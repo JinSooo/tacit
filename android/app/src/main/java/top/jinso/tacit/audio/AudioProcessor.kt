@@ -75,6 +75,10 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
     private val retentionDays: () -> Int = { 0 },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
+    // A long-running drain can cross the normal deadline before the next scheduled prune.
+    private fun processingOpen(clip: JSONObject) = !clip.playbackOnly() &&
+        (clip.keptGroup() == null || !AudioPolicy.expired(clip.getLong("start"), clock(), retentionDays()))
+
     /** publish must return the existing record ID on a duplicate clipId; null means rejected/tombstoned. */
     fun drain(
         allowed: () -> Boolean,
@@ -89,7 +93,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         val clips = synchronized(lock) {
             ledger.prepare()
             store.clips().filter { clip ->
-                if (!microphoneClip(clip) || !store.exists(clip.audioClipId())) return@filter false
+                if (!microphoneClip(clip) || !processingOpen(clip) || !store.exists(clip.audioClipId())) return@filter false
                 // A completed single-line cut leaves only a silent block. It has no neighbouring owners.
                 if (clip.isQuietReply() && clip.optBoolean("segmentSplit") && clip.getBoolean("analyzed") &&
                     clip.getJSONArray("utterances").length() == 0) {
@@ -149,7 +153,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         // Persist one new recording between clips without restarting analysis or starving ASR.
         pendingWrites?.saveOne()
         synchronized(lock) {
-            if (!store.exists(clip.audioClipId())) return
+            if (!processingOpen(clip) || !store.exists(clip.audioClipId())) return
             val now = clock()
             clip.moveAudioStage(if (clip.getBoolean("analyzed")) AudioStage.TRANSCRIPTION else AudioStage.ANALYSIS, now)
             clip.put(AUDIO_LAST_ATTEMPT, now)
@@ -175,7 +179,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
 
     private fun readPcm(clip: JSONObject, decoded: FloatArray? = null): FloatArray? = synchronized(lock) {
         val id = clip.audioClipId()
-        if (!store.exists(id)) return@synchronized null
+        if (!processingOpen(clip) || !store.exists(id)) return@synchronized null
         (decoded ?: store.pcm(id)).also {
             if (it.size != clip.getInt("samples")) {
                 it.fill(0f)
@@ -284,7 +288,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             return
         }
         synchronized(lock) {
-            if (!allowed() || !store.exists(id)) journal { audioInterrupted(id) }
+            if (!allowed() || !processingOpen(clip) || !store.exists(id)) journal { audioInterrupted(id) }
             else saveAnalysis(clip, analysis.voices, ledger, quiet = quiet)
         }
     }
@@ -384,7 +388,8 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             val across = if (moved > 0) checkNotNull(successor) else null
             synchronized(lock) {
                 val next = owner.outgoing?.let { byId.getValue(it.clipId) }
-                if (!allowed() || !store.exists(owner.id) || next?.let { !store.exists(it.audioClipId()) } == true ||
+                if (!allowed() || !processingOpen(owner.clip) || !store.exists(owner.id) ||
+                    next?.let { !processingOpen(it) || !store.exists(it.audioClipId()) } == true ||
                     across != null && (pendingWrites?.hasQueuedDeletion == true || !store.exists(across.id) ||
                         store.clip(owner.id) !== owner.clip || store.clip(across.id) !== across.clip ||
                         !owner.clip.canShareQuietBoundary(across.clip))) {
@@ -480,7 +485,11 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         incoming: JSONObject? = null, keepIfEmpty: Boolean = false, quiet: List<IntRange> = emptyList(),
         quietNext: JSONObject? = null) {
         val id = clip.audioClipId()
-        val retainSource = spans.isNotEmpty() || incoming != null || keepIfEmpty
+        val ordinary = spans.isNotEmpty() || incoming != null || keepIfEmpty
+        val retainSource = ordinary || clip.keptGroup() != null
+        // Without this explicit choice an empty block would be discarded now. Keep it local,
+        // never as an extra source for backup, model work or voice matching.
+        if (!ordinary && retainSource) clip.put(PLAYBACK_ONLY, true)
         if (!retainSource && quiet.isEmpty()) {
             store.discard(id)
             journal { audioFinished(id, AudioOperationResult.SKIPPED) }
@@ -527,7 +536,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         // Later eligible clips can spend minutes behind the first one. Charge that to the queue,
         // not to waiting for a voice or for the user to answer a prompt.
         val readyAt = clock()
-        val batch = synchronized(lock) { ledger.TranscriptionBatch(voiceprint) }
+        val batch = synchronized(lock) { ledger.TranscriptionBatch(voiceprint, processingOpen = ::processingOpen) }
         val waiting = if (batch.voice != null) AudioStage.PRESENCE else synchronized(lock) {
             val candidates = store.speakers().filterNot { it.optBoolean("ignored") }.filter {
                 it.optString("name").isNotEmpty() || AudioPolicy.candidate(
@@ -539,7 +548,9 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
             if (playable) AudioStage.CONFIRMATION else AudioStage.VOICE_SAMPLE
         }
         fun tail(clip: JSONObject, utterance: JSONObject): AudioContinuation? =
-            retainedContinuation(clip, utterance, byId, store::exists)
+            retainedContinuation(clip, utterance, byId) { id ->
+                byId[id]?.let(::processingOpen) == true && store.exists(id)
+            }
         fun eligible(clip: JSONObject): Boolean {
             val conv = clip.optString("conversation")
             if (conv.isNotEmpty() && skipConversation(conv)) return false
@@ -594,7 +605,8 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
                     (!(includeLead || item.optBoolean("selectedLead")) || ledger.isClipConfirmed(item))
                 val texts = try {
                     if (prepared) null else transcribeClip(clip, utterances, includeLead,
-                        { if (clip.isQuietReply() || includeLead) synchronized(lock) { stillEligible(clip) } else allowed() },
+                        { if (clip.isQuietReply() || includeLead || clip.keptGroup() != null)
+                            synchronized(lock) { stillEligible(clip) } else allowed() },
                         { convId.isNotEmpty() && skipConversation(convId) }, { tail(clip, it) })
                 } catch (error: Exception) {
                     recordFailure(clip, ledger, error)
@@ -633,7 +645,7 @@ internal class AudioProcessor(private val store: AudioStore, private val lock: A
         for (clip in clips.asReversed()) {
             try {
                 draftOwnWords(clip, batch, {
-                    allowed() && store.exists(clip.audioClipId()) && !skipConversation(clip.optString("conversation"))
+                    allowed() && processingOpen(clip) && store.exists(clip.audioClipId()) && !skipConversation(clip.optString("conversation"))
                 }, { retainedTail(clip, it) })
             } catch (error: Exception) {
                 // A full disk or an interrupted recognizer would stop the next one too. A damaged file only costs itself.

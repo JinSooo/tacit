@@ -61,6 +61,8 @@ import { sharePreview } from "./shareText";
 import { RecordContext } from "./RecordContext";
 import { RecordCorrectionEditor } from "./RecordCorrectionEditor";
 import { liveItems } from "./RecordLiveActions";
+import { canSavePassage } from "./PassageActions";
+import { SavedPassages } from "./SavedPassages";
 import { MarkedText, SessionBody, type Locate } from "./SessionBody";
 import { rawCopy } from "./transcript";
 import { VisualPreview } from "./VisualPreview";
@@ -84,13 +86,14 @@ export function RecordInspector(p: { page: RecordRoute; beside?: boolean; remove
   const w = recordWords(lang()),
     conflict = signal(false);
   const allowed = () =>
-    (!p.page.mark && !evidence(p.page)) ||
-    (canQuote() && visible() && (!p.page.mark || p.page.mark.generation === generation()) && route() === content());
+    (!p.page.saved && !p.page.mark && !evidence(p.page)) ||
+    (canQuote() && visible() && (!p.page.mark || p.page.mark.generation === generation()) &&
+      (!p.page.saved || (canSavePassage() && p.page.saved.generation === generation())) && route() === content());
   const data = read((signal) => loadContents(p.page, signal, p.beside), {
     enabled: allowed,
     key: () => JSON.stringify([generation(), p.page]),
     revision,
-    interval: p.page.mark || evidence(p.page) ? 30000 : undefined,
+    interval: p.page.mark || p.page.saved || evidence(p.page) ? 30000 : undefined,
     equal: sameSnapshot,
   });
   const current = computed(() => (allowed() && !data.error() ? data.value() : undefined));
@@ -111,7 +114,7 @@ export function RecordInspector(p: { page: RecordRoute; beside?: boolean; remove
         <Failure
           error={data.error()}
           fallback={
-            p.page.mark
+            p.page.saved ? t("已撤下这句话，或暂时无法核对。", "The passage was withdrawn or could not be verified.") : p.page.mark
               ? t("重点原话已撤下，或暂时无法核对。", "The marked quote was withdrawn or could not be verified.")
               : undefined
           }
@@ -145,7 +148,7 @@ function RecordContents(p: {
   removed: () => void;
   stale: () => void;
 }) {
-  const { record, mark, chat } = p.contents,
+  const { record, mark, chat, saved } = p.contents,
     w = recordWords(lang()),
     scope = generation();
   const current = record.corrections?.at(-1) ?? record,
@@ -201,10 +204,11 @@ function RecordContents(p: {
     ...others.value(),
     ...(record.source_ref ? { [record.id]: record.source_ref } : {}),
   }));
-  const versionID = mark?.version_id ?? page.passage?.version;
+  const versionID = saved?.version_id ?? mark?.version_id ?? page.passage?.version;
   const version = [record, ...(record.corrections ?? [])].find((r) => r.id === versionID);
-  const range = mark
-    ? { start: mark.start, end: mark.end }
+  const anchor = saved ?? mark;
+  const range = anchor
+    ? (version?.context?.extra?.body_expired_at ? undefined : { start: anchor.start, end: anchor.end })
     : version && page.passage
       ? passageRange(page.passage, version.body ?? "")
       : undefined;
@@ -212,11 +216,12 @@ function RecordContents(p: {
   const original = signal(version === record && !!range);
   const quote = {
     record,
-    preferred: version?.id ?? (page.id === record.id ? current.id : page.id),
-    initialRange: range,
+    preferred: current.id,
+    initialRange: version === current ? range : undefined,
     project,
   };
-  const text = () => (detail()?.records.length ? rawCopy(detail()!) : (current.body ?? record.title ?? ""));
+  const text = computed(() => current.context?.extra?.body_expired_at ? "" :
+    detail()?.records.length ? rawCopy(detail()!) : current.body ?? record.title ?? "");
   const source = chartSource(record.source, lang());
   const title = computed(() => {
     const label =
@@ -292,6 +297,11 @@ function RecordContents(p: {
           }
         >
           <Label>{correction ? w.deleteCorrectionExplanation : w.recordDeletionExplanation}</Label>
+          {!correction && audio ? (
+            <Hint>{t("引用这段转写的链接会一并移除，另写的笔记仍会保留。", "Links to this transcript will be removed. Your own notes will remain.")}</Hint>
+          ) : !correction && isDesktopWindow(record.source) ? (
+            <Hint>{t("从这条记录另存的摘录也会删除。", "Excerpts saved from this record will also be deleted.")}</Hint>
+          ) : null}
           <Failure error={job.error()} />
         </Modal>
       );
@@ -351,6 +361,9 @@ function RecordContents(p: {
     detail()?.records.some(
       (row) => row.id === record.id && (row.revision_id ?? row.id) === version.id && row.body === version.body,
     );
+  // A previous transcript does not share row offsets with the current
+  // conversation list. Open its own selectable text at the saved range.
+  const previousTranscript = () => audio && !!version && !!range && version !== current;
   function History() {
     return (
       <Stack>
@@ -396,7 +409,8 @@ function RecordContents(p: {
           </Label>
           {!record.sync_copy ? (
             <Row gap={2}>
-              <Copy iconOnly={p.beside} value={text()} label={detail() ? w.copyTranscript : w.copy} />
+              {text().trim() ? <Copy id="copy-record" iconOnly={p.beside} value={text()}
+                label={previousTranscript() ? t("复制当前转写", "Copy current transcript") : detail() ? w.copyTranscript : w.copy} /> : null}
               {editable() && mediaEnabled() ? (
                 <Tool id="media-attach" label={t("关联文件…","Attach files…")} icon="link"
                   onPress={() => void chooseMedia(record.id)} />
@@ -431,6 +445,10 @@ function RecordContents(p: {
         </Row>
       </View>
       {record.sync_copy ? <Hint>{t("Tacit Sync 转写 · 只读", "Tacit Sync transcript · Read-only")}</Hint> : null}
+      {version && version !== current && corrected ? (
+        <Hint>{(saved ? t("引用的是早期版本。", "This link points to an earlier version. ") :
+          t("匹配的是早期版本。", "This match is from an earlier version. ")) + w.correctedAt(current.t_start)}</Hint>
+      ) : null}
       {threadID() ? (
         <Row wrap style={{ marginLeft: -6 }}>
           <Button
@@ -449,7 +467,19 @@ function RecordContents(p: {
           />
         </Row>
       ) : null}
-      {detail() ? (
+      {previousTranscript() ? (
+        <>
+          <Row wrap>
+            <Label tone="muted" bold>{version === record ? w.raw : w.correctedAt(version!.t_start)}</Label>
+            <Button id="current-conversation" kind="link" label={t("查看当前谈话", "Show current conversation")}
+              onPress={() => push({ page: "record", id: record.id })} />
+          </Row>
+          <Scroll testID="record-body" style={{ flex: 1 }} contentStyle={{ paddingBottom: 44 }}
+            ref={ref => (scroll = ref)} onScroll={event => { if (event.offset.y > 1) moved = true; }}>
+            <View selectable><MarkedText body={version!.body} hit={range} locate={locate} /></View>
+          </Scroll>
+        </>
+      ) : detail() ? (
         <ConversationView
           detail={detail()!}
           record={record}
@@ -459,7 +489,7 @@ function RecordContents(p: {
           participantLine={
             page.passage?.line === undefined ? undefined : { version: page.passage.version, line: page.passage.line }
           }
-          hit={!mark && version && range && matching() ? { version: version.id, range } : undefined}
+          hit={!mark && version && range && matching() ? { version: version.id, range, original: !!saved } : undefined}
           header={() => (
             <Stack>
               {!project && !record.sync_copy && mediaEnabled() ? <RelatedMedia id={record.id} conversation={detail()?.record_ids} removed={p.removed} /> : null}
@@ -473,11 +503,11 @@ function RecordContents(p: {
       ) : (
         <Scroll
           testID="record-body"
-          contentOffset={{ y: page.passage || page.mark ? 0 : (positions.get("record/" + record.id) ?? 0) }}
+          contentOffset={{ y: page.passage || page.mark || page.saved ? 0 : (positions.get("record/" + record.id) ?? 0) }}
           ref={(ref) => (scroll = ref)}
           onScroll={(e) => {
             if (e.offset.y > 1) moved = true;
-            if (!page.passage && !page.mark) rememberOffset("record/" + record.id, e.offset.y);
+            if (!page.passage && !page.mark && !page.saved) rememberOffset("record/" + record.id, e.offset.y);
           }}
           style={{ flex: 1 }}
           contentStyle={{ gap: 16, paddingBottom: 44 }}
@@ -500,6 +530,9 @@ function RecordContents(p: {
               <MarkedText body={hit ? reader.body : readingText(reader, lang())} hit={hit} locate={locate} />
             )}
           </View>
+          {!project && allowed() && canSavePassage() && (record.source === "manual.note" || isDesktopWindow(record.source)) ? (
+            <SavedPassages record={record} focused={saved?.id} removed={p.removed} />
+          ) : null}
           <History />
         </Scroll>
       )}

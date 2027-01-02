@@ -252,7 +252,11 @@ internal fun ConversationDetail(
     )
     val context = LocalContext.current
     val details = remember(reading) { reading?.details?.values?.toList().orEmpty() }
-    val player = rememberTranscriptPlayer(audio, details, notify)
+    val originals = remember(transcripts) {
+        transcripts.orEmpty().filter { !it.corrected && !it.sensitive && it.record.source == Sources.AUDIO }
+            .map { it.record }
+    }
+    val player = rememberTranscriptPlayer(audio, details, notify, app, originals)
     // Copying and sharing wait for the current revision of both the records and the audio ledger.
     val currentContent = content?.takeIf { it.vaultVersion == changes }
     val currentReading = rendered?.takeIf { currentContent != null && it.transcripts == currentContent.transcripts && it.audioVersion == audioChanges }
@@ -306,7 +310,9 @@ internal fun ConversationDetail(
         if (!edits.active || transcripts.isNullOrEmpty()) {
             val roots = currentReading?.transcripts.orEmpty().mapNotNullTo(linkedSetOf()) { item ->
                 item.record.id.takeIf { id -> item.revision.id == id &&
-                    currentReading?.details?.get(id)?.audio?.values?.any(player::available) == true }
+                    currentReading?.details?.get(id)?.audio?.values?.any { line ->
+                        player.available(line) && line.processingExpiresAt?.let { System.currentTimeMillis() < it } != false
+                    } == true }
             }
             RefineRecordingBar(app, audio, roots, player.stop, notify, onBack) {
                 var copied by remember { mutableStateOf(false) }
@@ -344,6 +350,10 @@ internal fun ConversationDetail(
                         current.vaultVersion == changes, app.prefs.editHints, scope, mixed, onCut, onRefresh = { refresh++ },
                         onExclude = { excluding = it }, find = find,
                         relatedMedia = {
+                            if (active && !mixed && !hasPrivate && current.vaultVersion == changes && !edits.active) {
+                                RecordingRetentionAction(audio, current.transcripts.mapTo(linkedSetOf()) { it.record.id },
+                                    audioChanges, changes, notify)
+                            }
                             if (onOpenMedia != null && current.vaultVersion == changes && !edits.active) {
                                 RelatedMediaLinks(app, current.transcripts.map { it.record.id }, hasPrivate, onOpenMedia, currentReading)
                             }
@@ -815,6 +825,7 @@ internal fun ConversationReading(
                         }) {
                             TranscriptTurnReading(TranscriptTurn(paragraph.line, paragraph.sentences.indices.toList()),
                                 paragraph.sentences.map { it.line }, audio, player, text = display, matches = matches, onLocated = locate,
+                                backup = if (!currentVersion) emptyMap() else paragraph.backupLines(player.backups, content.sourceTranscripts),
                                 clock = { line ->
                                     val sentence = paragraph.sentences[line]
                                     sentence.spokenAt?.let { format.clock(it, seconds = true) } ?: sentence.clock?.let(format::transcriptClock)

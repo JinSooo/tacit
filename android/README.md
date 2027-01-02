@@ -29,6 +29,16 @@ Licenses for bundled components and models, including libFLAC, `sherpa-onnx`, ON
 
 Pairing doesn’t copy the original audio to your computer. The phone keeps its own audio retention setting. If it adopts a voiceprint from the computer at first pairing, that copy stays on your phone. **Disconnect** removes the shared timeline and keeps your local audio, transcripts, voice data and settings.
 
+## Back up to your own drive
+
+**Daily via the main computer.** Choose a synced drive folder on the main computer and allow the phone under **Automatic backup › Other devices**. Connect directly, join under **Settings › Cloud backup** on the phone, save its separate key and confirm. Each successful update replaces the previous file. Delivery waits if the computer is off. [Restore the latest phone file from the drive](../docs/privacy-and-data.md#what-can-i-recover-if-only-one-device-has-backups-on) without the original computer.
+
+**A single copy.** In **Settings › Cloud backup**, choose **Save encrypted backup file**. Copy this file’s recovery key to a password manager, then choose where to save the `.tacit-phone` file. If Google Drive, Baidu Netdisk or Aliyun Drive appears in the Android file picker, you can choose it directly. Otherwise save locally and upload it yourself. Tacit reads back the saved file to verify it. Check upload completion in your drive app.
+
+The file includes phone text and retained audio, including private conversations. It won’t update automatically or reflect later deletions. Remove outdated files from your storage yourself. To restore, choose **Restore from file**, paste that file’s key and select the latest phone backup. A new phone can’t check later deletions on the original phone. Tacit skips existing and locally deleted records. Eligible text can sync to a paired computer. You can save recordings separately as an **unencrypted ZIP of WAV files**.
+
+For automatic backups to **123 Cloud Drive**, enable WebDAV with read/write access, then choose **Back up to your storage › 123 Cloud Drive** and enter the WebDAV credentials. Use an existing subfolder or leave it blank. Keep the automatic backup key separately and use **Restore from cloud** with the same location.
+
 ## Local recording format
 
 When using Fast, you can remove an installed Precise model in **Settings › Free up space**. Tacit asks before downloading about 1.88 GB when you next need Precise. It removes a temporary download after a single conversation and keeps the model offline if you select Precise as the default.

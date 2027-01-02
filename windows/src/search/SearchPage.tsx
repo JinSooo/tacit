@@ -40,12 +40,14 @@ import {
 import { Button, Failure, Field, Hint, Icon, Label, Loading, Row, Stack, Tip, Tool } from "../ui/Controls";
 import { palette as c } from "../appearance";
 import { columnWidth, pageEnd, pageInset, pageTop, rowEdge } from "../ui/layout";
-import { action, read } from "../useResource";
+import { action, read, sameSnapshot, visible } from "../useResource";
+import { passages, type PassagePage } from "../record/passages";
+import { canSavePassage } from "../record/PassageActions";
 import { AskAnswer, askHistory, type AskTurn } from "./AskAnswer";
 import type { AskEvidence, AskScope } from "./askTypes";
 import { Filters } from "./Filters";
 import { knownQuoteMarks, rememberQuoteMarks, type MarkPage } from "./quoteMarks";
-import { bounds, independentFailure, markPage, searchBatch, type SearchFilter, type SearchResults } from "./results";
+import { bounds, excerptPage, independentFailure, markPage, searchBatch, type SearchFilter, type SearchResults } from "./results";
 import { matchLabel, SearchRow } from "./Rows";
 import { hits, type Hit } from "./hits";
 import { beingDeleted } from "../timeline/SegmentActions";
@@ -53,8 +55,9 @@ import { searchWords } from "./words";
 
 export function SearchPage(p: { projects: Project[] }) {
   const l = searchWords(lang()),
-    selected = signal(-1),
-    loading = signal(false),
+    selectedHit = signal<string>(),
+    selectedRecent = signal(-1),
+    searchBusy = signal(false),
     asking = signal(false);
   const composing = signal(false),
     query = computed(() => search().query.trim()),
@@ -65,6 +68,10 @@ export function SearchPage(p: { projects: Project[] }) {
     ...(search().from && search().to ? { days: { first: search().from, last: search().to } } : {}),
   }));
   const marked = () => search().marked;
+  const excerpts = () => search().excerpts;
+  const savedState = read(() => passages.status(generation()), {
+    enabled: canSavePassage, key: () => String(generation()), revision, interval: 30_000, equal: sameSnapshot,
+  });
   const probing = read(async () => (await api.listQuoteMarks({ q: "" }, generation())).marks.length > 0, {
     key: () => String(generation()),
     enabled: canQuote,
@@ -81,14 +88,43 @@ export function SearchPage(p: { projects: Project[] }) {
     time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   }));
   const identity = computed(() =>
-    JSON.stringify([query(), filter(), marked(), generation(), revision(), lang(), canQuote(), offline()]),
+    JSON.stringify([query(), filter(), marked(), excerpts(), generation(), revision(), lang(), canQuote(), offline()]),
   );
-  const active = () => !!query() || !!Object.keys(filter()).length || marked();
+  const active = () => !!query() || !!Object.keys(filter()).length || marked() || excerpts();
+  // Only fetch selected words for a local search. They are never passed to Ask,
+  // saved in a search bookmark or requested over a paired-device connection.
+  const sample = read((signal) => excerptPage(query(), filter(), generation(), signal), {
+    key: identity, interval: 30_000, equal: sameSnapshot,
+    enabled: () => visible() && canSavePassage() && !marked() && !excerpts() && !!query() && query() === typed() &&
+      !!savedState.value()?.excerpts && !savedState.error(),
+  });
   const resultKey = signal<string>(),
     result = signal<SearchResults>(),
     marks = signal<MarkPage>(),
-    problem = signal<unknown>(),
+    searchError = signal<unknown>(),
     moreProblem = signal<unknown>();
+  // A paired owner can withdraw just one source without changing this
+  // computer's revision or the boolean "has excerpts". Re-read all visible
+  // pages as one snapshot on focus and on the same cadence as ordinary hits.
+  const savedResults = read(async signal => {
+    const key = identity(), requested = searchPosition(key).depth;
+    const text = query(), scope = filter(), owner = generation();
+    const rows = new Map<string, PassagePage["passages"][number]>();
+    let depth = 0, cursor: string | null = null;
+    do {
+      const page: PassagePage = await excerptPage(text, scope, owner, signal, cursor ?? undefined);
+      for (const item of page.passages) rows.set(item.id, item);
+      cursor = page.next_cursor;
+      depth++;
+    } while (cursor && depth < requested);
+    return { key, depth, passages: [...rows.values()], next_cursor: cursor };
+  }, {
+    key: identity, interval: 30_000, equal: sameSnapshot,
+    enabled: () => excerpts() && ready() && visible() && canSavePassage() && typed() === query(),
+  });
+  const savedPage = () => !savedResults.error() && savedResults.value()?.key === identity() ? savedResults.value() : undefined;
+  const loading = () => excerpts() ? savedResults.busy() : searchBusy();
+  const problem = () => excerpts() ? savedResults.error() : searchError();
   const expansion = computed(() =>
     searchExpansion()?.key === identity()
       ? searchExpansion()!
@@ -100,15 +136,25 @@ export function SearchPage(p: { projects: Project[] }) {
     // The list can update before the effect below clears the previous results.
     // Never remount old rows (and restart their project reads) for a new query.
     if (resultKey() !== identity()) return [];
-    return marked()
-      ? (marks()?.marks ?? []).map((mark) => ({ key: "m" + mark.id, kind: "mark", mark }))
-      : hits(result(), p.projects, expansion().matches).filter(
-          (r) => r.kind !== "item" || !beingDeleted(r.item, r.item.canonicalDate),
-        );
+    if (marked()) return (marks()?.marks ?? []).map((mark) => ({ key: "m" + mark.id, kind: "mark", mark }));
+    const matches = canSavePassage() && (excerpts() || !sample.error())
+      ? (excerpts() ? savedPage()?.passages : sample.value()?.passages.slice(0, 3)) : undefined;
+    const saved: Hit[] = (matches ?? []).map((item) => ({ key: "s" + item.id, kind: "saved", saved: item }));
+    if (excerpts()) return saved;
+    return [...saved, ...hits(result(), p.projects, expansion().matches).filter(
+      (r) => r.kind !== "item" || !beingDeleted(r.item, r.item.canonicalDate),
+    )];
+  });
+  // Results arrive independently. A withdrawn excerpt must not hand its
+  // keyboard action to the row now at that index, or to Ask on an empty page.
+  const selected = computed(() => {
+    if (!active()) return selectedRecent();
+    const key = selectedHit();
+    return key ? hitsShown().findIndex(row => row.key === key) : -1;
   });
   const current = computed(() => (answers()?.key === identity() ? (answers()?.turns ?? []) : []));
   const askingAllowed = () =>
-    !composing() && !filter().project && ready() && !asking() && !overlays().length && !offline();
+    !excerpts() && !composing() && !filter().project && ready() && !asking() && !overlays().length && !offline();
   const finished = () =>
     !!result() &&
     !result()?.offline &&
@@ -116,7 +162,10 @@ export function SearchPage(p: { projects: Project[] }) {
     !result()?.activityCursor &&
     !result()?.recordCursor;
   const armed = () =>
-    !marked() &&
+    !selectedHit() && !marked() &&
+    (!canSavePassage() || (!!savedState.value() && !savedState.busy() && !savedState.error() &&
+      !savedState.value()?.pending && (!savedState.value()?.excerpts || !!sample.value()))) &&
+    !sample.busy() && !sample.error() &&
     !loading() &&
     !problem() &&
     !moreProblem() &&
@@ -125,7 +174,7 @@ export function SearchPage(p: { projects: Project[] }) {
     !current().length &&
     askingAllowed();
   const available = () =>
-    marked()
+    excerpts() ? !!savedPage()?.next_cursor : marked()
       ? !!marks()?.next_cursor
       : !!(result()?.missing.length || result()?.activityCursor || result()?.recordCursor);
   let input: InputRef | undefined,
@@ -168,6 +217,7 @@ export function SearchPage(p: { projects: Project[] }) {
   let previous = identity(),
     place = searchPosition(previous),
     loaded = 0;
+  selectedHit.set(place.selected);
   function cancel() {
     question?.abort();
     question = undefined;
@@ -176,7 +226,7 @@ export function SearchPage(p: { projects: Project[] }) {
     answers.set(done.length ? { key: identity(), turns: done } : undefined);
   }
   cleanup(() => {
-    if (loaded && identity() === previous) place.selected = hitsShown()[selected()]?.key;
+    if (identity() === previous && active()) place.selected = selectedHit();
     dayRequest.abort();
     adjacent.clear();
     request?.abort();
@@ -199,7 +249,8 @@ export function SearchPage(p: { projects: Project[] }) {
         batch(() => {
           answers.set(undefined);
           asking.set(false);
-          selected.set(-1);
+          selectedHit.set(undefined);
+          selectedRecent.set(-1);
           searchExpansion.set(undefined);
         });
       });
@@ -224,14 +275,19 @@ export function SearchPage(p: { projects: Project[] }) {
   });
   async function load(more = false) {
     if (more && (loading() || !available())) return;
+    if (excerpts()) {
+      if (more) place.depth = loaded + 1;
+      savedResults.reload();
+      return;
+    }
     request?.abort();
     const req = (request = new AbortController()),
       signal = req.signal,
       key = identity();
     const live = () => !signal.aborted && key === identity();
     batch(() => {
-      loading.set(true);
-      problem.set(undefined);
+      searchBusy.set(true);
+      searchError.set(undefined);
       moreProblem.set(undefined);
     });
     if (!more) loaded = 0;
@@ -265,8 +321,6 @@ export function SearchPage(p: { projects: Project[] }) {
       } while (loaded < requested && available() && !result()?.missing.length);
       if (!result()?.missing.length) place.depth = loaded;
       if (!more) {
-        const i = hitsShown().findIndex((hit) => hit.key === place.selected);
-        selected.set(i);
         requestAnimationFrame(() => {
           if (live()) list?.scrollToOffset({ offset: restore, animated: false });
         });
@@ -276,12 +330,12 @@ export function SearchPage(p: { projects: Project[] }) {
       if (loaded && independentFailure(error)) moreProblem.set(error);
       else
         batch(() => {
-          problem.set(error);
+          searchError.set(error);
           result.set(undefined);
           marks.set(undefined);
         });
     } finally {
-      if (live()) loading.set(false);
+      if (live()) searchBusy.set(false);
     }
   }
   effect(() => {
@@ -294,15 +348,32 @@ export function SearchPage(p: { projects: Project[] }) {
         resultKey.set(key);
         result.set(undefined);
         marks.set(undefined);
-        problem.set(undefined);
+        searchError.set(undefined);
         moreProblem.set(undefined);
-        loading.set(false);
+        searchBusy.set(false);
       });
-      if (online && submitted === query() && active()) void load();
+      if (online && submitted === query() && active() && !excerpts()) void load();
     });
   });
   effect(() => {
-    if (!hitsShown().length || !query()) return;
+    if (!excerpts()) return;
+    const page = savedPage();
+    if (!page) {
+      // A hidden window drops plaintext but keeps the depth and identifiers.
+      // Locking the session clears the bookmark itself in discard().
+      loaded = 0;
+      return;
+    }
+    if (!loaded) {
+      const restore = place.offset;
+      requestAnimationFrame(() => {
+        if (page.key === identity() && visible()) list?.scrollToOffset({ offset: restore, animated: false });
+      });
+    }
+    loaded = place.depth = page.depth;
+  });
+  effect(() => {
+    if (excerpts() || !hitsShown().length || !query()) return;
     const value = query(),
       timer = setTimeout(() => rememberSearch(value), 2000);
     return () => clearTimeout(timer);
@@ -313,7 +384,7 @@ export function SearchPage(p: { projects: Project[] }) {
     batch(() => {
       edit(value);
       typed.set(value);
-      selected.set(-1);
+      selectedRecent.set(-1);
     });
   };
   const clear = () => {
@@ -331,7 +402,7 @@ export function SearchPage(p: { projects: Project[] }) {
       else next.add(hit.key);
       searchExpansion.set({ ...expansion(), matches: next });
       const focus = hit.expanded ? hitsShown().findIndex((row) => row.key === hit.key) : index - 1;
-      selected.set(keyboard ? focus : -1);
+      selectedHit.set(keyboard ? hitsShown()[focus]?.key : undefined);
       if (focus >= 0) requestAnimationFrame(() => list?.scrollToIndex({ index: focus, viewPosition: 0.5 }));
       return;
     }
@@ -343,6 +414,10 @@ export function SearchPage(p: { projects: Project[] }) {
         segment: hit.item.id,
         segmentStart: hit.item.t_start,
       });
+    if (hit.kind === "saved") {
+      if (canSavePassage()) push({ page: "record", id: hit.saved.record_id, saved: { id: hit.saved.id, generation: generation() } });
+      return;
+    }
     if (hit.kind === "mark") {
       if (canQuote())
         push({ page: "record", id: hit.mark.record_id, mark: { id: hit.mark.id, generation: generation() } });
@@ -435,15 +510,15 @@ export function SearchPage(p: { projects: Project[] }) {
   }
   function move(step: number) {
     if (!active()) {
-      selected.update((i) => Math.max(-1, Math.min(i + step, recentSearches().length - 1)));
+      selectedRecent.update((i) => Math.max(-1, Math.min(i + step, recentSearches().length - 1)));
       return;
     }
     const rows = hitsShown();
     let next = selected() + step;
     while (rows[next]?.kind === "date") next += step;
-    if (next < 0) selected.set(-1);
+    if (next < 0) selectedHit.set(undefined);
     if (!rows[next]) return;
-    selected.set(next);
+    selectedHit.set(rows[next].key);
     announce(matchLabel(rows[next]));
     list?.scrollToIndex({ index: next, viewPosition: 0.5 });
   }
@@ -455,7 +530,8 @@ export function SearchPage(p: { projects: Project[] }) {
         down: () => move(1),
         up: () => move(-1),
         escape: () => {
-          if (selected() >= 0) selected.set(-1);
+          if (selectedHit()) selectedHit.set(undefined);
+          else if (selectedRecent() >= 0) selectedRecent.set(-1);
           else clear();
         },
         "mod+enter": () => {
@@ -495,6 +571,15 @@ export function SearchPage(p: { projects: Project[] }) {
             <Button label={l.clearHistory} tip={l.clearRecent} kind="link" onPress={() => recentSearches.set([])} />
           </Row>
         ) : null}
+        {savedState.value()?.pending && !savedState.error() && (excerpts() || !active()) ? (
+          <Hint>{t("无法核对部分摘录或引用是否已撤下，这份记录库已将它们隐藏。请用原电脑另存的完整密钥验证最新备份。",
+            "This library hides some excerpts and links because withdrawals could not be checked. Verify the latest backup with the full key backup from the original computer.")}</Hint>
+        ) : null}
+        {!excerpts() && (sample.value()?.passages.length ?? 0) > 3 ? (
+          <Row><Button kind="link" label={t("查看全部匹配的摘录", "Show all matching excerpts")}
+            onPress={() => search.update(value => ({ ...value, excerpts: true, marked: false }))} /></Row>
+        ) : null}
+        <Failure error={sample.error()} fallback={t("部分摘录暂时无法核对。", "Some excerpts couldn’t be checked.")} retry={sample.reload} />
         <Failure error={problem()} fallback={marked() ? l.marksUnavailable : undefined} retry={reload} />
         <Failure error={opening.error()} />
         {active() && !ready() ? (
@@ -520,10 +605,10 @@ export function SearchPage(p: { projects: Project[] }) {
           </Row>
         ) : null}
         {active() && ready() && !problem() && !hitsShown().length && !result()?.offline && !result()?.missing.length ? (
-          loading() || typed() !== query() ? (
+          loading() || sample.busy() || typed() !== query() ? (
             <Loading />
           ) : !current().length ? (
-            <Hint>{marked() ? l.marksEmpty : l.empty}</Hint>
+            <Hint>{excerpts() ? t("没有匹配的摘录", "No matching excerpts") : marked() ? l.marksEmpty : l.empty}</Hint>
           ) : null
         ) : null}
       </Stack>
@@ -535,6 +620,7 @@ export function SearchPage(p: { projects: Project[] }) {
     <Filters
       projects={p.projects}
       hasMarks={canQuote() && (probing.value() ?? knownQuoteMarks(generation()))}
+      hasExcerpts={canSavePassage() && !savedState.error() && !!savedState.value()?.excerpts}
       findings={result()?.records.map((r) => r.source) ?? []}
     />
   );
@@ -587,7 +673,7 @@ export function SearchPage(p: { projects: Project[] }) {
           </View>
           <View style={{ gap: 8 }}>
             {!onMac() ? filters() : null}
-            {query() && !current().length ? (
+            {query() && !excerpts() && !current().length ? (
               <View
                 testID="ask"
                 role="button"
@@ -632,7 +718,7 @@ export function SearchPage(p: { projects: Project[] }) {
           estimatedItemSize={86}
           style={{ flex: 1 }}
           onScroll={(e) => {
-            if (loaded && !loading()) place.offset = e.offset.y;
+            if (loaded && !loading() && (!excerpts() || savedPage())) place.offset = e.offset.y;
           }}
           header={() => <View style={{ paddingHorizontal: rowEdge }}>{top()}</View>}
           footer={() => (

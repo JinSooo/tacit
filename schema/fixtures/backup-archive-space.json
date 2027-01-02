@@ -1,0 +1,13 @@
+{
+  "points": 4,
+  "keep": 1,
+  "removable_points": 2,
+  "extra_archive_point": true,
+  "used_bytes": 500000000,
+  "estimated_bytes": 2500000,
+  "reclaimable_bytes": 125000000,
+  "plan": "0af70af70af70af70af70af70af70af70af70af70af70af70af70af70af70af7",
+  "limit_bytes": null,
+  "monthly_upload_bytes": null,
+  "warning": null
+}

@@ -32,14 +32,16 @@ import Observation
     cutHold = SegmentCutWithdrawal.shared.hold(.playback, roots: Set(records.map(\.id)),
                                                origins: Set(records.compactMap(\.sourceRef))) { [weak self] in self?.stop() }
     let api = store.api
+    guard let coordinator = store.recordingRecovery as? AudioCoordinator else { return }
     func checkBinding() throws {
       try Task.checkCancellation()
       guard api.currentBinding == route else { throw CancellationError() }
     }
     func loadAudio(part: Int? = nil) async throws -> ConversationAudio.Result {
       try checkBinding()
-      let days = try await api.retentionDays()
-      let result = try await source.read(transcript, records: records, retentionDays: days, part: part)
+      let policy = try await coordinator.recoveryPolicy(on: route)
+      let result = try await source.read(transcript, records: records, policy: policy,
+                                         allowKept: store.canUseKeptRecording(on: route), part: part)
       try checkBinding()
       return result
     }

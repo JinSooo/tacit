@@ -5,9 +5,11 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { openHistoryReadOnly } from "./db.ts";
+import { openExistingHistory, openHistoryReadOnly } from "./db.ts";
 import { hasOpenJournal, replaceFile, removeFile, syncDirectory } from "./file-operations.ts";
-import { withCutRestore, type CutRestore, type RestoreNotice } from "./segment-cut-ledger-mirror.ts";
+import { cutRestoreBlocked, withCutRestore, type CutRestore, type Publication, type RestoreNotice, type RestoreSource } from "./segment-cut-ledger-mirror.ts";
+import { cutRecovery, recoveryRevocations } from "./backup-cut-keys.ts";
+import { reviewRevocations, restoreWarning, type RevocationMirror, type RevocationSnapshot } from "./backup-revocations.ts";
 import { dataDirOf, hubModeOf, isValidTimeZone, resolveTimezone } from "./hub-json.ts";
 import { parseHistoryBackupKey, readHistoryBackupDbKey } from "./keys.ts";
 import { openSecretStore } from "./secrets/index.ts";
@@ -237,7 +239,16 @@ export function createBackup(dataDir: string, output: string, key = readSecretFi
     if (!sourceUnchanged(source.file, source.before)) throw backupError("backup_file_changed");
     verifyBackupInternal(temp, key, "database", true);
     syncDirectory(temp);
-    replaceFile(temp, resolve(output));
+    // The full integrity check can take minutes. Keep a rollback-journal
+    // read lock only across the final unchanged check and atomic rename.
+    const guard = openHistoryReadOnly(source.file, key);
+    try {
+      guard.transaction(() => {
+        guard.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get();
+        if (!sourceUnchanged(source.file, source.before)) throw backupError("backup_file_changed");
+        replaceFile(temp, resolve(output));
+      })();
+    } finally { guard.close(); }
     syncDirectory(dirname(resolve(output)));
     return manifest;
   } catch (error) {
@@ -293,6 +304,30 @@ export function resolveBackupDbKey(root: string, key: string, format: "database"
 const holds = (root: string, path: string) => process.platform === "win32"
   ? windowsPathContains(root, path) : path === root || path.startsWith(root + sep);
 
+/** Every desktop publication works on a private copy. Check the original
+ * generation before cut reconciliation, hold the live writer reservation
+ * through publication and re-read the independent mirror at the commit point. */
+export function withBackupRestore<T>(source: RestoreSource & {
+  secret: string; mirror?: RevocationMirror;
+}, options: CutRestore, publish: (ready: Publication & { snapshot: RevocationSnapshot; quarantined: boolean }) => T): T {
+  const { file, key, secret, mirror } = source;
+  const anchor = recoveryRevocations(secret, key);
+  let review: ReturnType<typeof reviewRevocations>;
+  return withCutRestore({ ...source, review(live, sameKey) {
+    const sql = openExistingHistory(file, key, false);
+    try { review = reviewRevocations(sql, mirror, anchor, live, sameKey); }
+    finally { sql.close(); }
+  } }, options, ready => publish({ ...ready,
+    snapshot: review.snapshot,
+    quarantined: review.quarantined,
+    warning: restoreWarning(review.verified, review.pending, ready.warning),
+    recheck() {
+      ready.recheck();
+      review.recheck();
+    },
+  }));
+}
+
 export function restoreBackup(bundle: string, target: string, key: string, format: "database" | "sealed" = "database",
   options: CutRestore = { liveDir: process.env.RA_DATA_DIR }): BackupManifest & RestoreNotice {
   const source = resolve(bundle), destination = resolve(target);
@@ -336,9 +371,11 @@ export function restoreBackup(bundle: string, target: string, key: string, forma
         throw backupError("backup_file_changed");
       }
       const dbKey = resolveBackupDbKey(destination, key, format);
-      return withCutRestore({ file, key: dbKey, original, directory: dirname(source), keyDir: destination }, options,
-        ({ recheck, warning, reconciled }) => {
-          if (reconciled) {
+      const recovery = cutRecovery(key, dbKey, file);
+      return withBackupRestore({ file, key: dbKey, original, directory: dirname(source), keyDir: destination, secret: key },
+        { keys: recovery?.keys, ...options }, ({ recheck, warning, reconciled, quarantined }) => {
+          if (recovery === null && !reconciled) throw Object.assign(new Error(cutRestoreBlocked), { code: cutRestoreBlocked });
+          if (reconciled || quarantined) {
             verified.manifest.database = inspectDatabase(file, dbKey);
             Object.assign(verified.manifest.files.find(f => f.path === "history.db")!, fileHash(file));
             writeFileSync(pending, JSON.stringify(verified.manifest, null, 2) + "\n");
@@ -381,10 +418,12 @@ export async function readStdinSecret(limit = 4096): Promise<string> {
 
 function usage(): string {
   return "用法：backup create --data-dir <目录> --output <备份目录> | backup verify --bundle <备份目录> [--data-dir <目录>] [--format database|sealed] [--key-stdin] | backup restore --bundle <备份目录> --data-dir <新目录> [--format database|sealed] --key-stdin"
-    + "\nbackup save --data-dir <数据目录> [--output <已有文件夹>] | backup status --data-dir <数据目录>"
-    + "\nbackup points --bundle <备份目录> | backup verify --bundle <备份目录> --point <恢复点> [--format database|sealed] --key-stdin"
-    + "\nbackup verify-recovery --data-dir <本机数据目录> [--format database|sealed] (--bundle <备份目录> [--point <恢复点>] --key-stdin | --cloud-stdin --point <恢复点>)"
-    + "\nbackup restore-local --bundle <备份目录> --data-dir <本机数据目录> [--point <恢复点>] [--format database|sealed] --key-stdin";
+    + "\nbackup save --data-dir <数据目录> [--output <已有文件夹> [--drive --media include]] | backup pack --data-dir <数据目录> --output <已有文件夹> | backup disconnect-drive --data-dir <数据目录> | backup status --data-dir <数据目录>"
+    + "\nbackup points --bundle <备份目录或文件> | backup verify --bundle <备份目录或文件> --point <恢复点> [--format database|sealed] --key-stdin"
+    + "\nbackup verify-recovery --data-dir <本机数据目录> [--format database|sealed] (--bundle <备份目录或文件> [--point <恢复点>] --key-stdin | --cloud-stdin --point <恢复点>)"
+    + "\nbackup recordings --data-dir <本机数据目录> --point <恢复点> [--format database|sealed] (--bundle <备份目录或文件> --key-stdin | --cloud-stdin)"
+    + "\nbackup export-media --data-dir <本机数据目录> --point <恢复点> --output <已有文件夹> [--recording <选择码>] [--format database|sealed] (--bundle <备份目录或文件> --key-stdin | --cloud-stdin)"
+    + "\nbackup restore-local --bundle <备份目录或文件> --data-dir <本机数据目录> [--point <恢复点>] [--format database|sealed] --key-stdin";
 }
 
 export async function runBackupCLI(argv: string[]): Promise<void> {

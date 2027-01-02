@@ -2,7 +2,7 @@ import { computed, signal } from "nsh";
 import { api } from "../api";
 import type { Project } from "../backendTypes";
 import { shiftDay, toDayKey } from "../dates";
-import { lang, ready, search, status } from "../session";
+import { lang, ready, search, status, t } from "../session";
 import { searchSourceName } from "../sources";
 import { DateButton } from "../timeline/Calendar";
 import { Button, Choose, Hint, Label, Row } from "../ui/Controls";
@@ -10,7 +10,7 @@ import { read } from "../useResource";
 import { dayBounds } from "./results";
 import { searchWords } from "./words";
 
-export function Filters(p: { projects: Project[]; hasMarks: boolean; findings: string[] }) {
+export function Filters(p: { projects: Project[]; hasMarks: boolean; hasExcerpts: boolean; findings: string[] }) {
   const today = toDayKey(),
     yesterday = shiftDay(today, -1),
     l = searchWords(lang());
@@ -96,16 +96,21 @@ export function Filters(p: { projects: Project[]; hasMarks: boolean; findings: s
           selected={search().marked}
           label={l.marks}
           icon="bookmark-simple"
-          onPress={() => set({ marked: !search().marked })}
+          onPress={() => set({ marked: !search().marked, excerpts: false })}
         />
       ) : null}
-      {search().source || search().project || search().from || search().marked ? (
+      {p.hasExcerpts || search().excerpts ? (
+        <Button id="excerpts-only" kind="quiet" selected={search().excerpts}
+          label={t("摘录", "Excerpts")} icon="quotes"
+          onPress={() => set({ excerpts: !search().excerpts, marked: false })} />
+      ) : null}
+      {search().source || search().project || search().from || search().marked || search().excerpts ? (
         <Button
           kind="link"
           label={l.clearFilters}
           onPress={() => {
             custom.set(false);
-            set({ from: "", to: "", project: "", source: "", marked: false });
+            set({ from: "", to: "", project: "", source: "", marked: false, excerpts: false });
           }}
         />
       ) : null}

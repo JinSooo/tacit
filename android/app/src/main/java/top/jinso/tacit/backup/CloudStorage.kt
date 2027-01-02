@@ -48,6 +48,10 @@ internal class CloudAccount(
         cloudCheck(valid(endpoint, 2048) && uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.rawUserInfo == null &&
             uri.rawQuery == null && uri.rawFragment == null && uri.port in -1..65535 && uri.port != 0 &&
             uri.normalize() == uri && valid(user, 512) && valid(password, 2048), CloudIssue.ADDRESS)
+        if (preset == BackupPreset.PAN123) {
+            cloudCheck(provider == Provider.WEBDAV, CloudIssue.ADDRESS)
+            checkPan123Base(uri)
+        }
         if (provider == Provider.WEBDAV) {
             cloudCheck(':' !in user, CloudIssue.ADDRESS)
             return URI(uri.toASCIIString().trimEnd('/') + "/")
@@ -58,12 +62,17 @@ internal class CloudAccount(
     }
 
     fun localJson(): JSONObject = JSONObject().put("provider", provider.name).put("endpoint", endpoint)
-        .put("user", user).put("password", password).put("bucket", bucket).put("region", region).put("preset", preset.name)
+        .put("user", user).put("password", password).put("bucket", bucket).put("region", region)
+        // Older versions call valueOf on preset. They can still use this WebDAV account.
+        .put("preset", if (preset == BackupPreset.PAN123) Provider.WEBDAV.name else preset.name)
+        .apply { if (preset == BackupPreset.PAN123) put("webdavPreset", "pan123") }
 
     companion object {
         fun fromLocal(data: JSONObject) = CloudAccount(Provider.valueOf(data.getString("provider")), data.getString("endpoint"),
             data.getString("user"), data.getString("password"), data.getString("bucket"), data.getString("region"),
-            BackupPreset.valueOf(data.optString("preset", data.getString("provider"))))
+            if (data.optString("webdavPreset") == "pan123") BackupPreset.PAN123
+            else BackupPreset.valueOf(data.optString("preset", data.getString("provider"))))
+            .also { if (it.preset == BackupPreset.PAN123) it.base() }
     }
 }
 

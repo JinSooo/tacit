@@ -31,6 +31,14 @@
       "region": "",
       "storageBytes": 0,
       "monthlyUploadBytes": 1000000000
+    },
+    {
+      "id": "pan123",
+      "provider": "webdav",
+      "endpoint": "https://webdav.123pan.cn/webdav/",
+      "region": "",
+      "storageBytes": 0,
+      "monthlyUploadBytes": 0
     }
   ],
   "retention": {

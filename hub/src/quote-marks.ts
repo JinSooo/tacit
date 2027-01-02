@@ -75,6 +75,31 @@ function cursor(value: unknown): [number, string] | null {
 
 const fold = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
+/** Saved selections use the same date boundaries, term matching and stable cursor as marks. */
+export function quoteFilter(fields: Fields) {
+  const terms = filter(fields.q, "q", 4096).split(/\s+/u).map(fold).filter(Boolean);
+  const source = filter(fields.source, "source", 96);
+  const from = dateBound(fields, "from"), to = dateBound(fields, "to");
+  if (from !== null && to !== null && from > to) throw new InputError("日期范围无效");
+  const before = cursor(fields.cursor);
+  return {
+    where: `${from !== null ? "AND root.t_start_ms>=?" : ""}
+      ${to !== null ? "AND root.t_start_ms<=?" : ""}
+      ${source ? "AND root.source=?" : ""}
+      ${before ? "AND (root.t_start_ms,m.id)<(?,?)" : ""}`,
+    params: [...(from === null ? [] : [from]), ...(to === null ? [] : [to]), ...(source ? [source] : []), ...(before ?? [])],
+    matches(text: string) {
+      if (!terms.length) return true;
+      const normalized = fold(text);
+      return terms.every(term => normalized.includes(term));
+    },
+  };
+}
+
+export function quoteCursor(row: { t_start_ms: number; id: string }) {
+  return Buffer.from(JSON.stringify([row.t_start_ms, row.id])).toString("base64url");
+}
+
 export class QuoteMarks {
   constructor(private readonly hub: HubDB) {}
 
@@ -108,30 +133,17 @@ export class QuoteMarks {
   }
 
   list(fields: Fields) {
-    const terms = filter(fields.q, "q", 4096).split(/\s+/u).map(fold).filter(Boolean);
-    const source = filter(fields.source, "source", 96);
-    const from = dateBound(fields, "from"), to = dateBound(fields, "to");
-    if (from !== null && to !== null && from > to) throw new InputError("日期范围无效");
-    const before = cursor(fields.cursor);
-    const rows = this.hub.db.prepare<unknown[], MarkedRow>(`${visibleMarks}
-      ${from !== null ? "AND root.t_start_ms>=?" : ""}
-      ${to !== null ? "AND root.t_start_ms<=?" : ""}
-      ${source ? "AND root.source=?" : ""}
-      ${before ? "AND (root.t_start_ms,m.id)<(?,?)" : ""}
-      ORDER BY root.t_start_ms DESC,m.id DESC`).iterate(
-        ...(from === null ? [] : [from]), ...(to === null ? [] : [to]), ...(source ? [source] : []), ...(before ?? []),
-      );
+    const filter = quoteFilter(fields);
+    const rows = this.hub.db.prepare<unknown[], MarkedRow>(`${visibleMarks} ${filter.where}
+      ORDER BY root.t_start_ms DESC,m.id DESC`).iterate(...filter.params);
     const marks: ReturnType<typeof present>[] = [];
     let next_cursor: string | null = null;
     let last: MarkedRow | undefined;
     for (const row of rows) {
       const mark = present(row);
-      if (terms.length > 0) {
-        const normalized = fold(mark.text);
-        if (!terms.every(term => normalized.includes(term))) continue;
-      }
+      if (!filter.matches(mark.text)) continue;
       if (marks.length === 20 && last) {
-        next_cursor = Buffer.from(JSON.stringify([last.t_start_ms, last.id])).toString("base64url");
+        next_cursor = quoteCursor(last);
         break;
       }
       marks.push(mark);

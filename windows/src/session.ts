@@ -39,7 +39,7 @@ export type Route =
   | Primary
   | { page: "settings"; panel: Panel; sub?: Subpage; update?: boolean }
   | { page: "task"; id: string; facts?: boolean; anchor?: DecisionAnchor }
-  | { page: "record"; id: string; passage?: PassageFocus; mark?: QuoteMarkLink; project?: string; origin?: string }
+  | { page: "record"; id: string; passage?: PassageFocus; mark?: QuoteMarkLink; saved?: { id: string; generation: number }; project?: string; origin?: string }
   | { page: "week"; day: string }
   | { page: "pending" }
   | { page: "recentDeletion"; generation: number }
@@ -164,7 +164,7 @@ export function projectPosition(id: string) {
   return place;
 }
 
-const blankSearch = { query: "", source: "", from: "", to: "", project: "", marked: false };
+const blankSearch = { query: "", source: "", from: "", to: "", project: "", marked: false, excerpts: false };
 export const search = signal(blankSearch);
 // One in-memory position, for the current search only. Keep identifiers and
 // pagination depth, never old pages, snippets or answers, in this bookmark.
@@ -195,7 +195,7 @@ export function openSearchResult(value: TimelineFocus) {
 type Overlay = { render: () => JSX.Element; allowed?: () => boolean };
 export const overlays = signal<Overlay[]>([]);
 export function present(render: () => JSX.Element, allowed?: () => boolean) {
-  if (allowed && !allowed()) return;
+  if (locked() || (allowed && !allowed())) return;
   overlays.update((list) => [...list, { render, allowed }]);
 }
 export function dismiss() {

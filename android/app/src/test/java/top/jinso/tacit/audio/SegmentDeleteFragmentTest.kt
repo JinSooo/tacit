@@ -34,7 +34,8 @@ class SegmentDeleteFragmentTest {
     private fun row(range: IntRange, text: String) = JSONObject().put("speaker", "v").put("text", text)
         .put("start", range.first).put("length", range.last + 1 - range.first)
 
-    private fun split(dir: File, outgoing: Boolean = false, incoming: Boolean = false): EncryptedAudioStore {
+    private fun split(dir: File, outgoing: Boolean = false, incoming: Boolean = false,
+        keepBeforeCut: Boolean = false): EncryptedAudioStore {
         val store = jvmAudioStore(dir, key)
         store.addConversation(JSONObject().put("id", "scene").put("labels", JSONObject().put("v", 1)))
         fun publish(clipId: String, start: Long, pcm: ShortArray, record: String, rows: List<JSONObject>,
@@ -54,6 +55,11 @@ class SegmentDeleteFragmentTest {
         publish(id, 2000, samples, root, listOf(row(first, "纸船"), row(middle, "灯笼"), tail),
             previous.takeIf { incoming })
         if (outgoing) publish(next, 2120, following, "neighbor", listOf(row(2 * unit until 3 * unit, "树叶")), id)
+        if (keepBeforeCut) {
+            val choice = requireNotNull(store.reviewRecording(setOf(root), 7, 3000L) { _, _ -> true })
+            assertTrue(store.changeRecordingRetention(choice, 7, { _, _ -> true }) { 3000L })
+            store.prune(7, 10L * 86_400_000L)
+        }
         val blocks = listOf(SegmentDeleteBlock(id, 0, samples.size, File(dir, "$id.pcm.enc").cutDigest())) +
             if (outgoing) listOf(SegmentDeleteBlock(next, samples.size.toLong(), following.size,
                 File(dir, "$next.pcm.enc").cutDigest())) else emptyList()
@@ -71,6 +77,31 @@ class SegmentDeleteFragmentTest {
         assertArrayEquals(samples.decoded().silence(middle), store.pcm(id), 0f)
         assertFalse(store.indexText().contains("灯笼"))
         return store
+    }
+
+    @Test fun cuttingKeptAudioAfterExpiryErasesTheChosenSamplesAndKeepsOnlyTheRemainingLinesPlayable() {
+        val dir = temp.newFolder()
+        split(dir, keepBeforeCut = true)
+        val reopened = jvmAudioStore(dir, key)
+        reopened.prune(7, 12L * 86_400_000L)
+        val selection = reopened.keptRecordings(7).single()
+        assertEquals(setOf(left, right), selection.roots)
+        assertNull(reopened.transcript(root))
+        val ledger = AudioLedger(reopened)
+        val details = ledger.renderDetails(mapOf(left to "对方：纸船", right to "对方：风车"),
+            retentionDays = 7, now = 12L * 86_400_000L, hasPlayableRecord = { _, _ -> true })
+        for ((record, range) in listOf(left to first, right to last)) {
+            val line = details.getValue(record).audio.values.single()
+            assertNotNull(ledger.playableUtterance(line.audio, 7) { _, _ -> true })
+            assertNull(ledger.retainedUtterance(line.audio, 0) { _, _ -> true })
+            assertEquals(range, line.audio.startSample until line.audio.endSample)
+        }
+        assertArrayEquals(samples.decoded().silence(middle), reopened.pcm(id), 0f)
+        // A retired source reference does not own the fragments. Delete their new roots.
+        reopened.deleteRecord(left)
+        assertArrayEquals(samples.decoded().silence(middle).silence(first), reopened.pcm(id), 0f)
+        reopened.deleteRecord(right)
+        assertFalse(jvmAudioStore(dir, key).hasStoredPcm(id))
     }
 
     private fun replay(store: EncryptedAudioStore, record: String, text: String): FloatArray {

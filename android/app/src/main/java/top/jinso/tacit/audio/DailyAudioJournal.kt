@@ -24,6 +24,7 @@ internal data class DailyBlock(
     val start: Long, val run: String, val firstFrame: Long, val session: String, val scope: String?,
     val id: String = UUID.randomUUID().toString(), val captureStamp: String? = null,
     val reviewQuietReplies: Boolean = true,
+    val keepInterview: Boolean = false,
 )
 
 /**
@@ -68,6 +69,7 @@ internal class DailyAudioJournal(
         val header = if (offset == 0) JSONObject().put("start", block.start).put("run", block.run)
             .put("frame", block.firstFrame).put("session", block.session).put("scope", block.scope)
             .put(CAPTURE_DURING_ERASURE, block.captureStamp).apply { if (block.reviewQuietReplies) put(REVIEW_QUIET, true) }
+            .apply { if (block.keepInterview) put("keepInterview", true) }
             .toString().encodeToByteArray() else null
         val bytes = ByteBuffer.allocate(pcm.size * 2 + if (header == null) 0 else 4 + header.size)
             .order(ByteOrder.LITTLE_ENDIAN)
@@ -401,7 +403,8 @@ internal class DailyAudioJournal(
                         val header = JSONObject(String(plain, 4, length, Charsets.UTF_8))
                         block = DailyBlock(header.getLong("start"), header.getString("run"), header.getLong("frame"),
                             header.getString("session"), header.optString("scope").ifEmpty { null }, id,
-                            header.optString(CAPTURE_DURING_ERASURE).ifEmpty { null }, header.optBoolean(REVIEW_QUIET))
+                            header.optString(CAPTURE_DURING_ERASURE).ifEmpty { null }, header.optBoolean(REVIEW_QUIET),
+                            header.opt("keepInterview") == true)
                         part.position(4 + length)
                     }
                     val length = part.remaining()

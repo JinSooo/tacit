@@ -17,7 +17,10 @@ export function General(p: { update?: boolean }) {
   return (
     <>
       <Group rows>
-        {!remote() ? <BackupLink /> : null}
+        {remote() ? (
+          <Link icon="arrow-clockwise" title={t("备份与取回", "Backup and recovery")}
+            to={{ page: "backup" }} value={t("连接主电脑", "Linked computer")} />
+        ) : <BackupLink />}
         <Link icon="tray" title={t("清理本机空间", "Free up space on this computer")} to={{ page: "spaceCleanup" }} />
       </Group>
       <Group rows>
@@ -51,7 +54,7 @@ function BackupLink() {
       title={t("自动备份", "Automatic backup")}
       to={{ page: "backup" }}
       value={status()}
-      detail={backup.value()?.error ? backupErrorText(backup.value()?.error, lang()) : undefined}
+      detail={backup.value()?.error ? backupErrorText(backup.value()?.error, lang(), backup.value()?.drive ? "drive" : undefined) : undefined}
       attention={!!backup.value()?.error}
     />
   );

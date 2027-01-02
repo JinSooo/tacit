@@ -134,6 +134,8 @@ pub struct DeviceSession {
     direct_probe: Mutex<Option<Instant>>,
     projection_hook: RwLock<Option<ProjectionCallback>>,
     pub(super) event_route_changed: Notify,
+    // A second observer must not consume the event stream's route notification.
+    direct_connections: watch::Sender<()>,
     relay_wake: Notify,
     sync_wake: Notify,
     sync_cache: OnceLock<Arc<ProjectionCache>>,
@@ -199,6 +201,7 @@ impl DeviceSession {
             direct_probe: Mutex::new(None),
             projection_hook: RwLock::new(None),
             event_route_changed: Notify::new(),
+            direct_connections: watch::Sender::new(()),
             relay_wake: Notify::new(),
             sync_wake: Notify::new(),
             sync_cache: OnceLock::new(),
@@ -311,6 +314,10 @@ impl DeviceSession {
         matches!(self.inner.read().await.channel, SessionChannel::Direct { .. })
     }
 
+    pub(super) fn direct_connections(&self) -> watch::Receiver<()> {
+        self.direct_connections.subscribe()
+    }
+
     pub async fn is_frozen(&self) -> bool {
         self.inner.read().await.link.frozen
     }
@@ -322,6 +329,9 @@ impl DeviceSession {
     fn set_channel(&self, inner: &mut SessionInner, channel: SessionChannel) {
         if inner.channel != channel {
             inner.channel = channel;
+            if matches!(inner.channel, SessionChannel::Direct { .. }) {
+                self.direct_connections.send_replace(());
+            }
             self.event_route_changed.notify_one();
         }
     }

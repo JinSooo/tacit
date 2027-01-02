@@ -1408,3 +1408,174 @@ private actor ModelTestTransport: DeviceTransport {
   #expect(try f.journal().deliveries.allSatisfy { $0.nonce != short.nonce })
   await #expect(throws: RemoteDeviceSession.Failure.self) { _ = try await batch.value }
 }
+
+@Test func linkedRecordingTransferStaysDirectAndPreservesAuthenticatedConflicts() async throws {
+  let origin = URL(string: "https://hub.invalid")!
+  let f = try RelayFixture(addresses: [origin])
+  defer { f.remove() }
+  let body: [String: DeviceJSON] = [
+    "action": .string("chunk"), "offset": .int(12), "data": .string(String(repeating: "X", count: 700_000))
+  ]
+  let reply: [String: DeviceJSON] = ["next": .int(24), "reason": .string("offset")]
+  let direct = OSAllocatedUnfairLock(initialState: true)
+  let session = try f.session { url in
+    guard direct.withLock({ $0 }) else { throw RemoteDeviceSession.Failure.unavailable }
+    #expect(url == origin)
+    return RelayTestDirect { request in
+      let data = try DeviceEnvelope.openRequestEnvelope(request.envelope, recipientPrivateKey: f.hub,
+                                                        senderPublicKey: f.device.publicKey)
+      let decoded = try JSONDecoder().decode([String: DeviceJSON].self, from: data)
+      #expect(decoded["op"] == .string("backup.transfer"))
+      #expect(decoded["body"]?.objectValue == body)
+      return DeviceTransportResponse(statusCode: 200, body: try f.wire(
+        ["status": .int(409), "body": .object(reply)], id: request.nonce))
+    }
+  }
+  let client = try await session.recordingBackupClient(validateViewer: {})
+  #expect(try await session.hasDirectRecordingBackupRoute())
+  let response = try await client.send(op: "backup.transfer", body: body)
+  #expect(response.status == 409 && response.body == reply)
+  direct.withLock { $0 = false }
+  await session.networkChanged()
+  #expect(try await !session.hasDirectRecordingBackupRoute())
+  await #expect(throws: RemoteDeviceSession.Failure.unavailable) {
+    _ = try await client.send(op: "backup.transfer", body: body)
+  }
+  // The paired relay works, but even the journal must remain untouched.
+  #expect(!RemoteDeviceSession.hasJournal(in: f.directory, for: f.route))
+  await session.runPump()
+  #expect(await f.firstBox.sent.isEmpty)
+  #expect(await f.secondBox.sent.isEmpty)
+}
+
+@Test(arguments: [401, 403])
+func linkedRecordingTransferHonorsPermissionFailure(status: Int) async throws {
+  let f = try RelayFixture(addresses: [URL(string: "https://hub.invalid")!])
+  defer { f.remove() }
+  let session = try f.session { _ in
+    RelayTestDirect { request in
+      DeviceTransportResponse(statusCode: 200, body: try f.wire(
+        ["status": .int(Int64(status)), "body": .object([:])], id: request.nonce))
+    }
+  }
+  let client = try await session.recordingBackupClient(validateViewer: {})
+  let expected: DeviceClientError = status == 401 ? .deviceRemoved(message: nil)
+    : .operationError(op: "backup.transfer", status: 403, message: nil)
+  await #expect(throws: expected) {
+    _ = try await client.send(op: "backup.transfer", body: ["action": .string("status")])
+  }
+  if status == 401 {
+    #expect(throws: RemoteDeviceAccess.Failure.frozen) { try f.access.validate(f.route) }
+  } else {
+    // A denied backup may not freeze ordinary capture.
+    try f.access.validate(f.route)
+  }
+  #expect(!RemoteDeviceSession.hasJournal(in: f.directory, for: f.route))
+}
+
+@Test func linkedRecordingTransferRejectsSwitchAndReplacedCredentialsBeforeSending() async throws {
+  let gate = RemoteSwitchWriteGate()
+  let f = try RelayFixture(addresses: [URL(string: "https://hub.invalid")!], writeGate: gate)
+  defer { f.remove() }
+  let session = try f.session { _ in
+    Issue.record("A stale transfer must not probe or send")
+    throw RemoteDeviceSession.Failure.unavailable
+  }
+  let client = try await session.recordingBackupClient(validateViewer: {})
+  let body: [String: DeviceJSON] = ["action": .string("begin")]
+  gate.setPaused(true)
+  await #expect(throws: HubBinding.Failure.changed) { _ = try await client.send(op: "backup.transfer", body: body) }
+  gate.setPaused(false)
+  gate.setReturning(true)
+  #expect(throws: HubBinding.Failure.changed) { try session.validateRecordingBackup() }
+  gate.setReturning(false)
+  let binding = try HubBinding.read(from: f.directory)
+  let returning = HubBinding(generation: binding.generation, target: .remote, phase: .switching_back, remote: binding.remote)
+  try returning.write(to: f.directory, replacing: binding)
+  #expect(returning.route == binding.route)
+  await #expect(throws: HubBinding.Failure.changed) { _ = try await client.send(op: "backup.transfer", body: body) }
+  try binding.write(to: f.directory, replacing: returning)
+  let identity = try #require(binding.remote)
+  let replacement = try RemoteDeviceLink(identity: identity, deviceID: "mac-bbbb2345", addresses: f.link.addresses)
+  try BindingFile.write(JSONEncoder().encode(replacement), named: LocalDeviceLink.File.collector.rawValue,
+                        in: f.directory.appendingPathComponent(identity.dir))
+  await #expect(throws: HubBinding.Failure.changed) { _ = try await client.send(op: "backup.transfer", body: body) }
+  #expect(!RemoteDeviceSession.hasJournal(in: f.directory, for: f.route))
+}
+
+@Test(arguments: [false, true])
+func linkedRecordingSessionRequiresCurrentViewerPermission(desktopReset: Bool) async throws {
+  let f = try RelayFixture(addresses: [URL(string: "https://hub.invalid")!])
+  defer { f.remove() }
+  let allowed = OSAllocatedUnfairLock(initialState: true)
+  let session = try f.session { _ in
+    RelayTestDirect { request in
+      var body: [String: DeviceJSON]
+      let revoked = !allowed.withLock { $0 }
+      switch request.operation {
+      case "projection.pull":
+        body = ["epoch": .int(1), "cursor": .int(0), "changes": .array([]), "more": .bool(false),
+                "reset": .bool(false), "server_time": .string(DeviceProtocol.formatRFC3339(f.state.now))]
+        if desktopReset && revoked {
+          body["kind"] = .string("projection.reset")
+          body["reset"] = .bool(true)
+        }
+      case "projection.ack": body = ["ok": .bool(true)]
+      default: return DeviceTransportResponse(statusCode: 503)
+      }
+      let status: Int64 = revoked && !desktopReset ? 403 : 200
+      return DeviceTransportResponse(statusCode: 200, body: try f.wire(
+        ["status": .int(status), "body": .object(body)], id: request.nonce))
+    }
+  }
+  let client = try await session.clientInBackground()
+  let cache = try ProjectionCache(dataDirectory: f.directory, keyProvider: InMemoryProjectionCacheKeyProvider())
+  let sync = ProjectionSync(client: client, cache: cache, deviceSession: session,
+                            pendingRecords: { [] }, retireOnAccessLoss: true)
+  #expect(await sync.recordingBackupSession == nil)
+  let local = try #require(await sync.pendingRecordingControl)
+  try local.check()
+  _ = try await sync.pullToLatest()
+  #expect(await sync.pendingRecordingControl == nil)
+  let grant = try #require(await sync.recordingBackupSession)
+  #expect(grant.session === session && grant.allowed())
+  allowed.withLock { $0 = false }
+  await #expect(throws: DeviceClientError.self) { _ = try await sync.pullToLatest() }
+  #expect(await sync.recordingBackupSession == nil)
+  #expect(await sync.pendingRecordingControl == nil)
+  #expect(throws: (any Error).self) { try local.check() }
+  #expect(!grant.allowed())
+  if desktopReset {
+    allowed.withLock { $0 = true }
+    _ = try await sync.pullToLatest()
+    #expect(await sync.recordingBackupSession?.session === session)
+    #expect(!grant.allowed())
+  }
+}
+
+@Test func linkedRecordingTransferRechecksViewerAfterSelectingTheRoute() async throws {
+  let f = try RelayFixture(addresses: [URL(string: "https://hub.invalid")!])
+  defer { f.remove() }
+  let allowed = OSAllocatedUnfairLock(initialState: true)
+  let session = try f.session { _ in
+    allowed.withLock { $0 = false }
+    return RelayTestDirect { _ in
+      Issue.record("A revoked viewer sent a backup request")
+      throw RemoteDeviceSession.Failure.unavailable
+    }
+  }
+  let client = try await session.recordingBackupClient {
+    guard allowed.withLock({ $0 }) else { throw HubBinding.Failure.changed }
+  }
+  let normal = try await session.clientInBackground()
+  let body: [String: DeviceJSON] = ["action": .string("status")]
+  await #expect(throws: RemoteDeviceSession.Failure.unavailable) {
+    _ = try await normal.send(op: "backup.transfer", body: body)
+  }
+  await #expect(throws: RemoteDeviceSession.Failure.unavailable) {
+    _ = try await client.send(op: "status.get", body: body)
+  }
+  #expect(allowed.withLock { $0 })
+  await #expect(throws: HubBinding.Failure.changed) { _ = try await client.send(op: "backup.transfer", body: body) }
+  #expect(!RemoteDeviceSession.hasJournal(in: f.directory, for: f.route))
+}

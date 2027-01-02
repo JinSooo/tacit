@@ -71,12 +71,12 @@ To check an existing backup, open **Settings › Data & Maintenance › Database
 
 ## Daily backups and moving to a new computer
 
-1. On the old computer, open **Settings › General › Automatic backup**. Choose a local folder or **S3 / WebDAV**. The first backup encrypts and saves text, recordings and screenshots. Later backups reuse existing blocks. While running, the Hub checks every 15 minutes and creates a restore point when the last successful backup is at least a day old. You can also start a backup before moving.
-2. Store the full **key backup** separately in a password manager. **Copy it again after you first delete a conversation segment** so it includes the material needed to verify deletions. Paste the entire backup when restoring.
+1. On the old computer, open **Settings › General › Automatic backup**. Choose a local folder, **Cloud drive…** or **S3 / WebDAV**. The first backup encrypts and saves text, recordings and screenshots. Later backups reuse existing blocks. While running, the Hub checks every 15 minutes and creates a restore point when the last successful backup is at least a day old. You can also start a backup before moving.
+2. Store the full **key backup** separately in a password manager. **Copy it again after the first segment deletion and before moving computers.** The latest copy helps Tacit check deletions, privacy changes and withdrawn links. Paste the entire key backup when restoring.
 3. Before moving, choose **Verify…** under **Automatic backup** on your old computer. Select a backup location and restore point, paste the full key backup you saved separately and choose **Verify**. Tacit restores text in a temporary library without changing your records. Review the record count, date range and segment deletion status. If you can’t confirm later deletions, make a fresh backup on the old computer and verify the latest point.
-4. On the new computer, choose **Restore from backup** at first launch or open **Settings › General › Automatic backup › Restore…** while the local library is empty. Choose the original folder or enter the same cloud account and location. Select a date and enter the old computer’s key backup. Tacit verifies the restore point and protects the restored history with the new computer’s key. Pair your other devices again.
+4. On the new computer, choose **Restore from backup** at first launch or open **Settings › General › Automatic backup › Restore…** while the local library is empty. Choose the original folder or enter the same cloud account and location. Select a date, paste the old computer’s full key backup and choose **Restore text**. Tacit verifies the restore point and protects the restored history with the new computer’s key. Pair your other devices again.
 
-For a local backup, Tacit checks each listed recording and screenshot file. For cloud storage, Tacit first lists restore points. Choosing **Verify** downloads the selected point’s entire text library, index and deletion log. Data charges may apply. Cloud verification checks only the media index and can’t confirm the integrity of the recordings and screenshots. Check for any recordings that were only partially backed up.
+When you choose a **folder or file**, verification reads every listed recording and screenshot. This can trigger downloads in a synced folder. With a direct **S3 or WebDAV** connection, verification downloads the selected point’s entire text library, index and deletion log. It checks only the media index and can’t confirm the integrity of the recordings and screenshots. Downloads may incur data charges. Check for any recordings that were only partially backed up.
 
 ### What automatic backups include
 
@@ -84,9 +84,80 @@ New desktop backups include text (including private records), completed recordin
 
 **Older setups may back up text alone or leave out recordings or screenshots.** Check **Settings › General › Automatic backup** before clearing local files. **Back up now** and daily backups keep the current scope. To include missing media, choose **Add recordings**, **Add screenshots** or **Add recordings and screenshots** and confirm. Choosing a new destination starts a backup with all three types.
 
-After a backup, check the counts for records, recordings and screenshots. If recordings are included, those still in progress or being edited are retried on the next backup. A phone transcript already saved in the desktop library is included. Back up phone-only audio separately on Android. Voice identification clips, credentials, device pairing keys, downloaded models and caches are excluded.
+After a backup, check the counts for records, recordings and screenshots. If recordings are included, those still in progress or being edited are retried on the next backup. A phone transcript already saved in the desktop library is included. For phone audio, join the drive backup from Android or set up an independent phone backup. Voice identification clips, credentials, device pairing keys, downloaded models and caches are excluded.
 
-To retrieve media, choose **Restore from backup**, select a restore point and paste your complete key backup. Choose **Save media as…** and select a private folder. Tacit creates a new folder with **unencrypted** audio and images, plus timing information. You can do this even with an existing history. Text restoration is separate and does not import these files into the recorder. After a segment deletion, use the latest verified point. Deletions may take time to reach an offline backup. Keep older copies and any media you already extracted secure.
+To save all media, choose **Restore from backup**, select a restore point and paste your complete key backup. Choose **Save all media…** and select a private folder. Tacit creates a new folder with **unencrypted** audio and images, plus timing information. You can do this even with an existing history. Text restoration is separate and does not import these files into the recorder. After a segment deletion, use the latest verified point. Deletions may take time to reach an offline backup. Keep older copies and any media you already extracted secure.
+
+**For a single recording**, go straight to **Choose a recording…**, pick a date and time, then select **Save selected recording…**. You can skip **Verify backup** and leave your text library untouched. Older backups may show a number instead of a time. The new folder contains only the **unencrypted** audio files for that recording and their timing information. Choose a private folder.
+
+When retrieving audio from the main computer’s backup, listing and saving recordings each check for deletions. This may download the full text library. Tacit reads only the selected recording’s media and skips other recordings and screenshots. You can try this with an online-only backup in your drive app. The app may fetch extra files or download an entire `.tacit-backup` file. If files are unavailable, check that syncing has finished and download the complete folder or file before retrying.
+
+### Back up to Google Drive, Baidu Netdisk, OneDrive or Aliyun Drive
+
+On a computer running a local Hub, open **Settings › General › Automatic backup**. Choose **Cloud drive…**. If your Mac shows **Choose location…**, open that menu first. Tacit encrypts the backup locally. Your drive app handles sign-in and uploads. The provider can see file names, sizes and times.
+
+- **Daily backups**. Choose **Choose synced folder…** and select a dedicated folder available offline. Write to it from one computer only. Daily backups switch to this folder after the first successful save. Later saves write only new or changed blocks. Check your drive app to confirm the entire `Tacit Backups` folder has uploaded. Stopping backups keeps existing files.
+- **A single copy**. If you have no synced folder, choose **Save encrypted file…** and upload the resulting `.tacit-backup` file yourself. Your automatic backup settings stay the same.
+
+If you use **Google Drive** or **OneDrive**, keep the backup folder available offline. It will use space on this computer. If space is tight, save one encrypted file to an external disk and upload it from there. On **Baidu Netdisk** for Windows, first check whether your account supports automatic folder backup. If the option is unavailable on your device, or you use **Aliyun Drive** without a synced folder, upload the encrypted file manually.
+
+After a conversation segment is deleted, Tacit also checks for a missing deletion update on the next scheduled check of a synced folder. If the folder was offline, reconnect it and confirm that a new restore point has uploaded before you switch computers.
+
+Both options keep local originals. Store your **full key backup** separately in a password manager. A single file stays as it was when you saved it. **After deleting a record or segment, making a record private or removing an excerpt or link, save a new file and copy the full key backup again.** An old file and its matching old key can still restore content you withdrew later. Manage your drive’s version history and trash separately.
+
+Before moving, download the full folder or single file. Choose **Verify…** and check the latest restore point. On the new computer, choose **Restore from backup** and select the downloaded folder or file. Text requires an empty library. You can save recordings and screenshots separately. Deleting a file in a synced folder can also delete the copy on your drive.
+
+### What can I recover if only one device has backups on?
+
+**Keeping a recording protects it from expiry on that device only.** To prepare for a lost device, back up the device that made the recording. Check the date and recording in the matching restore screen and try retrieving one. Reading a file back verifies one copy at that time. Two folders on the same drive account may share deletions.
+
+**Match each file to its key.** A backup on the main computer includes text already saved there when the backup ran. Phone text still waiting to sync, phone audio and recordings made on another computer are excluded. A phone backup alone leaves out the computer’s library. Check **Automatic backup › Other devices** on the main computer for text counts by device at the last backup. Older versions may have no report.
+
+To share one drive, choose a synced folder on the main computer. Pairing and upgrades do not enroll other devices.
+
+1. On the main computer, open **Settings › General › Automatic backup › Other devices** and choose **Allow to join…** for the device.
+2. On Android, open **Settings › Cloud backup** and join the main computer’s drive backup. On a linked computer, open **Settings › General › Backup and recovery** and choose **Copy recording key**. Save each device’s key and file name together in a password manager, away from the files. Confirm that you saved the key to start.
+3. The device encrypts the file locally and tries to send it directly on setup and daily thereafter. If the main computer is off or only reachable through the relay, delivery waits for a direct connection. The main computer receives the encrypted file and never receives its recovery key. **Check the drive app to confirm the upload finished.** Independent backups keep running.
+
+When the main computer receives a device backup or saves a single encrypted file, Tacit finishes writing it in its own directory before moving it to the destination on the same volume. On a different volume, the drive app may sync a temporary encrypted file before writing finishes. Cancelling a transfer leaves the previous complete backup in place. Use the files listed below for recovery and ignore files ending in `.part`.
+
+If the original main computer breaks, download the files from the drive and recover them separately.
+
+| What you need | Download | On the new device |
+| --- | --- | --- |
+| Main library and included local media | The entire `Tacit Backups` folder | On Mac or Windows, open **Restore from backup** and paste the main computer’s full key backup. When moving computers, choose **Verify backup** before restoring text to an empty library. You can save media separately. |
+| Local phone text and recordings within the usual retention period, including private records | `Tacit Backups/Devices/Phone-….tacit-phone` | On Android, open **Settings › Cloud backup › Restore from file**. Use that phone file’s key, then restore text or save audio by date. |
+| Complete, confirmed, uncut recordings made during this pairing, including private audio | `Tacit Backups/Devices/Computer-….tacit-backup` | On Mac or Windows, open **Restore from backup**, verify with the recording key and save audio by date. This file has no text library. |
+
+Each successful daily backup from a phone or linked computer replaces the previous file for that grant. With daily backups alone, export recordings you want to keep before clearing local audio. Exported media is unencrypted. Stopping delivery or reception leaves existing drive files in place. Stopping daily drive backups on Android removes the key from that phone. Reconfirm after changing the main computer, pairing or drive. Old files, drive versions and trash may still contain material deleted later. Pairing a restored phone sends eligible older text to the new computer too.
+
+### Replay recordings after local expiry
+
+**Keeping a recording protects the local copy from expiry. Long-term storage encrypts eligible media at your backup destination.** Long-term storage starts off on every device. Pairing, text sync and daily backups leave it off. Archives can contain private records. Save each device’s key and matching folder name together in a password manager, separate from the files.
+
+1. **On the main computer**, open **Settings › General › Automatic backup** and include text, recordings and screenshots. Choose **Turn on…** under **Long-term storage**. Local folders, synced drive folders, S3 and WebDAV are supported. Choose **Back up now** or wait for the next successful backup. Tacit reuses encrypted files and keeps earlier recordings and screenshots it can still verify. It does not pull expired recordings from older backups when you first opt in.
+2. **On each other device**, first join the main computer’s daily drive backup as described above. Turn on **Long-term storage** separately in **Settings › Cloud backup** on Android or **Backup and recovery** on a linked computer. Each device uses its own recovery key and sends encrypted data only over a direct connection. Daily files still update as usual. Each archive has a separate folder.
+3. **For everyday playback**, Tacit uses local audio first. On the original device, choose **Play from archive** when local audio is gone and the line can be verified. In a computer’s local library you can choose a line from a merged paragraph. Android needs a direct connection to the original main computer. You can cancel or retry. Local text remains readable offline. Export a linked computer’s standalone recordings as described below.
+
+Extending the local retention period on a computer keeps existing archive playback available. Tacit remembers the IDs of local recordings already past the old deadline in its encrypted library. This does not bring back deleted recordings or extend what another computer can upload. For a large archive, use a current version of Tacit on the new computer. Older versions may be unable to read its complete index.
+
+Before moving devices, confirm the upload in your drive app and download the latest complete copy. Spot checks cover only the files read during that check. A readable synced folder may still be waiting for upload. Try retrieving a recording on a different device before clearing local audio.
+
+| Original device | What to keep | How to recover |
+| --- | --- | --- |
+| Main computer | All of `Tacit Backups` or the original S3 / WebDAV location | Verify a restore point with the original full key backup. Restore text to an empty library and export audio or screenshots separately. |
+| Android | The entire `Tacit Backups/Devices/Phone-….archive` folder | In **Settings › Cloud backup › Restore from archive folder**, enter the original phone’s drive backup key. Choose the folder and an archive date. Verify before restoring text or saving audio by day. Older recordings may be in an earlier restore point. |
+| Linked computer | Individual `.tacit-backup` files in `Tacit Backups/Devices/Computer-….archive` | On Mac or Windows, choose **Restore from backup**, open a file and export with the recording key from the original computer. These files contain no text library. |
+
+**If you find text but no old audio on a new phone**, tap **Choose an archive date**. Long lists are grouped by month. If some archives contain only text, select **Only dates with recordings**. The list shows when each archive was written. Verify it to see the actual recording dates. Select the latest archive again to restore the most recent text.
+
+New encrypted Android backups carry privacy restrictions forward even if a correction came from another device. An older backup may lack that information. On a replacement phone, open the same archive with its original key to retrieve recordings after restoring text. A later deletion or privacy change can block access to older copies.
+
+**If verification fails**, keep the local originals. If you expect to be offline past the recording retention period, consider turning off automatic removal temporarily. Check that the folder has finished syncing, is complete and is still accessible. Damage to an older file can also pause new backups on the main computer. After fixing the problem, choose **Back up now**. On Android, choose **Save and recheck** if a warning mentions earlier files.
+
+**Stopping long-term storage stops archive playback. Existing copies remain and daily backups continue.** Turning it off on the main computer also stops other devices from adding to that archive. They must confirm again when you turn it back on. Restoring on a new device does not transfer write access or line positions.
+
+Local retention still applies, even to recordings that have yet to reach a backup. Deletions, cuts and withdrawals restrict retrieval. The phone applies withdrawals on its next connection. Audio it cannot verify may no longer be available in the new archive. An offline copy can only reflect changes known to that copy and the device. Manage downloads, standalone recordings, version history and trash separately.
 
 ### Use your own cloud storage
 
@@ -109,18 +180,33 @@ On Mac, Windows and Android, choose the same provider and location when backing 
 | [Backblaze B2](https://www.backblaze.com/cloud-storage/transaction-pricing) | Bucket region, bucket name, key ID and application key | First 10 GB of storage |
 | [InfiniCLOUD](https://infini-cloud.net/en/pricing.html) | Personal WebDAV URL, connection ID and app password | 20 GB of storage. Check the [website sign-in requirement](https://infini-cloud.net/en/support_account_nonactive.html). |
 | [Nutstore](https://help.jianguoyun.com/?p=29) | Existing WebDAV folder, username and app password | 1 GB of uploads per month. Downloads and [requests](https://help.jianguoyun.com/?p=2064) are limited separately. |
+| [123 Cloud Drive](https://www.123pan.com/faq/?problem=all) | Enable read/write WebDAV. Enter the WebDAV credentials and optionally an existing subfolder. | Check your account for access, transfer and storage limits. |
 
 Estimate the first backup locally before enabling it. For an existing backup, check space to see how much this library uses and how much the next backup may add. Tacit counts shared data once. Check the provider’s account page for your actual allowance, other files and any charges. Warnings do not stop uploads.
+
+Even a short note can change several blocks in the encrypted text library. An increase in backup size does not mean the same recordings were uploaded again.
+
+**Why might an extra backup be kept?** After you stop long-term storage, the most recent backup may no longer include the archive. Tacit keeps the last backup needed to restore it. For example, if there are four backups and you keep the latest one, the preview may offer to remove two. The fourth is kept for the archive. This cleanup leaves the separate archives of phones and linked computers alone.
+
+After stopping long-term storage, select a current backup that includes the type of media you need. Tacit uses its history to check which older recordings and screenshots you can still save. A deletion can make an older point unavailable even if you deleted an unrelated note. Keep the entire backup folder and its key. A missing media page can prevent media recovery while the text is still recoverable.
 
 To remove older backups, choose how many recent backups to keep. The default is three each time and the minimum is one. Preview the count and estimated savings before confirming. **Text, recordings and screenshots available only in removed backups will be lost.** This never deletes your local originals. Tacit needs delete access at the destination and may need to download backup data for verification. Keep the original device online until cleanup finishes. If interrupted, preview again on the original device to find leftover files. If the latest backup cannot be verified, make a new backup to a location with enough space before trying again. Provider version history, trash and incomplete uploads may still use storage. There is no automatic cleanup.
 
 ### Back up and restore an Android phone
 
+**Replay a line on the original phone.** When local audio is missing and the line’s position can be verified, use **Play from backup** for direct S3 or WebDAV backups, or **Play from archive** for long-term storage through the main computer. Tacit retrieves just the encrypted audio blocks covering the line, checks them and plays the audio without saving another recording. Cancel at any time or retry from that line after reconnecting. On a new phone, with a single drive file or with an older backup that lacks line positions, use the matching recovery key and export recordings by day.
+
+**Save to your drive or phone**. In **Settings › Cloud backup**, choose **Save encrypted backup file**. Store that file’s unique recovery key separately in a password manager. Choose a drive listed in the system picker, or save to your phone and upload the file yourself. Tacit reads the file back to verify it. Check upload status in the drive app. The file includes private text and recordings within the usual retention period. It leaves automatic backups unchanged.
+
+Choose **Restore from file**, paste the matching key and select the latest `.tacit-phone` file. Phone and desktop files and keys are not interchangeable. A new phone cannot check for deletions made on the original phone after the backup. Older files may still include deleted records. Eligible text syncs to paired computers. A separately exported audio ZIP is unencrypted.
+
+**Daily automatic backups**
+
 Open **Settings › Cloud backup › Back up to your storage**. Choose an existing S3 bucket or WebDAV folder over HTTPS. The phone connects directly, even with the computer off. This is optional and separate from desktop backup and Tacit Sync.
 
 1. Backups include text and unexpired recordings saved on this phone, including private records and audio from private conversations. Copies from other devices, voiceprints, pairing details, credentials and models stay out of the backup.
 2. Copy the **phone recovery key** to a password manager, separate from your storage account. Each setup has its own key. The desktop key cannot decrypt phone backups. Choose **Enable and back up** and keep this page open for the first backup. After it succeeds, Android schedules daily backups when connected. Mobile data and provider charges may apply.
-3. On the destination phone, choose **Restore from cloud**, enter the original storage details and phone recovery key, and select a date. **Restore text** adds missing records and skips records deleted on this phone. Eligible text syncs to paired computers. **Save recordings as…** writes an **unencrypted ZIP** of WAV files. Store it privately. Files are saved outside the recorder and do not reappear in timeline playback.
+3. On the destination phone, choose **Restore from cloud**, enter the original storage details and phone recovery key, and select a date. **Restore text** adds missing records and skips records deleted on this phone. Eligible text syncs to paired computers. **Save recordings as…** writes an **unencrypted ZIP** of WAV files. Choose a date in the phone’s local time to fetch just those cloud recordings. A single phone file still needs a full read. Store it privately. Files are saved outside the recorder and do not reappear in timeline playback.
 
 If audio cleanup is still pending, retry it from today’s timeline. If you started the deletion on a computer, sync the phone with that computer again. The phone pauses new backups that could include the affected recordings. Other text can still sync. Clearing audio alone leaves transcripts and existing restore points in place.
 
@@ -130,13 +216,13 @@ If the first backup is interrupted, open **Restore from cloud** on the original 
 
 Starting with Android 0.31.0, Tacit uses encrypted text format v2 for cloud backups. After restore, passages marked to stay out of summaries can still be read in the original and remain excluded from summaries. When an edit conflicts with another version, the rejected edit and any later edits based on it remain drafts. Tacit won’t send those drafts or restored private text to a paired computer. The regular export format stays the same. The new app can read older backups, but it cannot recover state those backups never saved. Older apps cannot read v2. Before switching phones, update both phones to 0.31.0 or later and make a new backup on the original phone.
 
-Stopping backups or clearing local storage leaves old cloud objects in place. Stopping removes the saved connection and key from the phone. When record or segment deletions reach storage, earlier restore points are blocked. An offline phone can delay that update. Let the original phone complete a new backup before switching devices. Keep all objects with the same `tacit-phone-v1-` prefix together.
+Stopping backups or clearing local storage leaves old cloud objects in place. Stopping removes the saved connection, key and line positions from the phone. Playback by line stops for that backup. With the saved key you can still restore text or export audio by day. When record or segment deletions reach storage, earlier restore points are blocked. An offline phone can delay that update. Let the original phone complete a new backup before switching devices. Keep all objects with the same `tacit-phone-v1-` prefix together.
 
 If a deletion disables the previous restore point and the new backup fails, Tacit reports that no backup is currently available to restore. Resolve any storage space or network problems, then back up again on the original phone.
 
 ### Restore original recordings on another Windows computer
 
-An older 64-character Windows master key restores text. It cannot unlock recordings on its own. If you still have access to the original Windows account, copy the key backup again after your first recording. Check that the first line says “含录音密钥” (includes the recording key) and save the entire backup in a password manager. These instructions apply to the original device folder. Legacy full bundles and text-only backups omit audio. Use **Save media as…** for a backup that includes recordings.
+An older 64-character Windows master key restores text. It cannot unlock recordings on its own. If you still have access to the original Windows account, copy the key backup again after your first recording. Check that the first line says “含录音密钥” (includes the recording key) and save the entire backup in a password manager. These instructions apply to the original device folder. Legacy full bundles and text-only backups omit audio. Use **Save all media…** for a backup that includes recordings.
 
 To restore the local library and recordings together, quit Tacit on both computers. Keep the originals. Copy the data folder including `history.db`, `secrets.enc` and `audio` into an empty directory on the new computer. Move `master-key.dpapi` and `audio-key.dpapi` out of the copy for safekeeping. Set `RA_DATA_DIR` to the copy. Copy the entire second line from your password manager and run `Get-Clipboard -Raw | bun hub/src/cli.ts keys import-master-key` in PowerShell at the source repository root. This passes the key through standard input. Start Tacit with this directory once the import succeeds. Import stops if a different key already exists.
 
@@ -191,12 +277,18 @@ Tacit also excludes private records from Ask evidence, summaries, daily overview
 
 ### Free up space on this device
 
+**Keep a particular recording.** Before the audio expires, choose **Keep this recording** on the Mac or Windows computer that recorded it, or **Keep just this recording** on Android. If a conversation spans several recordings, check the start and end times. Only the selected recording is kept, and it can include more than the lines on screen. Expiry and space cleanup skip it. After a segment deletion, the remaining parts stay protected. Stopping protection returns all remaining parts to their original deadline. Audio already past that deadline may be removed immediately. You can still delete the recording or clear all original audio.
+
+**Record an interview on Android.** With daily recording on, tap **Start interview**. Get everyone's permission and choose whether to **Keep this audio indefinitely on this phone**. Switching recording modes may cause a short gap. Interviews end after 60 minutes or on interruption. If you separately enable **Keep future interviews I start**, you can still change the choice each time. Turning it off leaves previous choices intact. Daily recordings, calls, meetings and existing recordings keep their usual deadlines. The default is still seven days.
+
+Keeping audio for local playback uses space. It does not extend transcription, speaker recognition or backup coverage. Back up and verify an independent copy within your usual retention period.
+
 On Mac, open **Settings › General › Free up space on this Mac**. On Windows, open **Settings › General › Free up space on this computer**. On Android, open **Settings › Free up space**. Expand the storage total to see the files in Tacit’s data directory by category, including models in use, history, recordings and imported files. Imported images, audio and videos appear separately from recordings and aren't removed when you clear recordings. The app itself and backups stored elsewhere are excluded. When present, **Recordings made while connected to another computer** appear separately. They count toward storage on this device and are excluded from its automatic backups. The cleanup section lists the estimated space you can free for each item.
 
 - You can clear the viewing cache and download it again the next time this device syncs.
 - You can remove an unused optional transcription model separately. The selected installation and models in use stay on the device. After an interrupted removal, you can review and remove a verified leftover copy even if you have reinstalled that model. Recordings and transcripts stay intact.
 - On Mac and Windows, Tacit checks for temporary files left by interrupted model downloads and compression. It can remove those files automatically after an hour of inactivity. This leaves installed models intact. Removing an installed model yourself means you will need to download it again to use it.
-- To delete original audio from this device, review the size and confirm separately. Only recordings with saved transcripts are eligible. You can still read the transcripts. Tacit keeps recordings in progress and audio awaiting transcription or a retry. You can no longer play or transcribe deleted audio on this device.
+- To delete original audio from this device, review the size and confirm separately. Only recordings with saved transcripts are eligible. You can still read the transcripts. Tacit skips recordings in progress, audio awaiting transcription or a retry, and recordings you chose to keep. Removed files can no longer provide playback or transcription. An independent backup may still offer recovery.
 
 Checking storage and removing models do not upload audio or screenshots or change retention periods. Freeing space on a device leaves existing independent backups intact.
 
@@ -237,6 +329,12 @@ If the phone sends that transcript to a new Hub, the exclusion travels with it. 
 ### Mark a passage you want to find again
 
 Select text in a public original on Mac or Windows and mark the passage. Open it from Search to read the selected version, including after a later correction changes the wording. The mark refers to that version and selection. Making the original private or deleting it removes the mark. Removing a mark keeps the original.
+
+**Keep a sentence from your screen.** Screen text and its marks still expire after 48 hours. On a computer using its local library, choose **Select a quote › Save excerpt** and review the selection and source. Find it later by keyword or in **Search › Excerpts**. Only the confirmed words and their source are saved. This does not keep the entire screen text or a screenshot. Deleting the excerpt keeps the original. Deleting the original or making it private also removes the excerpt.
+
+**Add a later decision to a conversation.** Select a passage in the transcript and choose **Quote in a note**. Your writing and the reference appear separately. After a correction, you can locate the quoted version, switch to the current transcript or copy the words with their source. Replay is available only when Tacit can verify the recording and line timing. Removing the reference, deleting the source or making it private keeps your own note.
+
+Excerpts and note links stay in the local library and its encrypted backups. They are unavailable to paired devices and AI tools. Text you type in a note follows the usual note settings. When moving computers, use the latest complete backup and your separately saved full key backup. Tacit blocks a restore point known to predate a deletion or withdrawal. An old file and its matching old key cannot rule out later deletions. Tacit hides excerpts and links if it lacks evidence to check them. Keep offline copies and prior exports secure.
 
 ### Run log retention
 

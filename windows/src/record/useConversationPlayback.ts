@@ -1,7 +1,8 @@
 import { cleanup, effect, signal } from "nsh";
 import { holdCutOwner } from "../segment-delete/withdrawal";
 import { invoke } from "../bridge";
-import type { AudioVersions } from "./playable";
+import { archivedKey, type ArchivedLine, type AudioVersions } from "./playable";
+import { generation } from "../session";
 import { api } from "../api";
 import { playAudio } from "../playAudio";
 import { visible } from "../useResource";
@@ -17,8 +18,10 @@ export function useConversationPlayback(
   roots: string[],
   origins: string[],
   local?: AudioVersions,
+  canArchive: () => boolean = () => false,
 ) {
-  const playing = signal<{ key: number; time?: number }>();
+  const playing = signal<{ key: number; time?: number; archive?: string }>();
+  const retry = signal<string>();
   let stream: ReturnType<typeof playAudio> | undefined;
   let sequence = 0;
   function stop() {
@@ -31,16 +34,26 @@ export function useConversationPlayback(
   cleanup(holdCutOwner(roots, origins, stop, true));
   cleanup(stop);
   effect(() => {
-    if (!active() || !visible()) stop();
+    if (!active() || !visible() || (playing()?.archive && !canArchive())) stop();
   });
 
-  async function play(key: number, parts: AudioRange[]) {
+  async function play(key: number, parts: AudioRange[], selection?: ArchivedLine) {
     stopCurrent?.();
-    if (!active() || !visible()) return;
+    if (!active() || !visible() || (selection && !canArchive())) return;
     stopCurrent = stop;
     const run = ++sequence;
-    playing.set({ key });
+    const archive = selection && archivedKey(selection);
+    retry.set(undefined);
+    playing.set({ key, archive });
     try {
+      if (selection) {
+        stream = playAudio(
+          playback => invoke<boolean>("archive_audio_play", { generation: generation(), selection, playback }),
+          ({ ms }) => { if (sequence === run) playing.set({ key, time: ms, archive }); },
+        );
+        await stream.finished;
+        return;
+      }
       if (local && parts[0]) {
         const from = parts[0].from;
         stream = playAudio(
@@ -60,10 +73,13 @@ export function useConversationPlayback(
         if (!(await stream.finished) || run !== sequence) return;
       }
     } catch {
-      if (run === sequence) failed(key);
+      if (run === sequence) {
+        if (archive) retry.set(archive);
+        else failed(key);
+      }
     } finally {
       if (run === sequence) stop();
     }
   }
-  return { playing, play, stop };
+  return { playing, play, stop, retry };
 }

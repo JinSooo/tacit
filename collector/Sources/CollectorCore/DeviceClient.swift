@@ -844,6 +844,9 @@ public actor DeviceClient {
       }
       throw DeviceClientError.deviceRemoved(message: payload.errorMessage)
     }
+    // The local backup CLI interprets authenticated conflicts and retry
+    // responses itself. Permission failures still end the transfer here.
+    if op == "backup.transfer", payload.status != 403 { return try decode(data) }
     // A sentence conflict carries a current revision and text the editor needs to keep its draft open.
     if op == "records.create", payload.status == 409, payload.body["current_revision_id"] != nil {
       return try decode(data)

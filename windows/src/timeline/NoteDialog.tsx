@@ -3,7 +3,9 @@ import { palette as c } from "../appearance";
 import { toDayKey } from "../dates";
 import { DateButton } from "./Calendar";
 import { api } from "../api";
-import { changeDay, back, canManage, changed, lang, t } from "../session";
+import { changeDay, back, canManage, changed, generation, lang, push, t } from "../session";
+import { passages, type SelectionSource } from "../record/passages";
+import { canSavePassage, previewSelection } from "../record/PassageActions";
 import { Button, Failure, Field, Footer, Hint, Label, Modal, Row } from "../ui/Controls";
 import { action } from "../useResource";
 import { words } from "../words";
@@ -84,8 +86,11 @@ export function Moment(p: {
   );
 }
 
-export function NoteDialog(p: { day: string }) {
+export function NoteDialog(p: { day: string; reference?: { selection: SelectionSource; scope: number } }) {
   const l = timelineWords(lang());
+  const reference = p.reference;
+  const source = reference && previewSelection(reference.selection, reference.scope);
+  const linked = signal(!!reference);
   const draft = signal<NoteDraft>({
     title: "",
     text: "",
@@ -101,18 +106,28 @@ export function NoteDialog(p: { day: string }) {
     draft.update((value) => ({ ...value, ...patch }));
   }
   const allowed = () =>
-    canManage() && !composing() && !job.busy() && !!noteTitle(draft().title) && !tooLong() && !problem();
+    canManage() && !composing() && !job.busy() && !!noteTitle(draft().title) && !tooLong() && !problem() &&
+    (!reference || (generation() === reference.scope && canSavePassage() && (!linked() || !!source?.verified())));
   function save() {
     if (!allowed() || noteTimeProblem(draft())) return;
     // Reuse the ID if the first write succeeded and only the receipt was lost.
     void job.run(
-      () => {
+      async () => {
         if (sent?.draft !== draft()) sent = { draft: draft(), record: noteRecord(draft()) };
-        return api.addNote(sent.record);
+        if (linked() && reference) {
+          await passages.writeNote(reference.selection, sent.record, reference.scope);
+        } else {
+          await api.addNote(sent.record);
+        }
       },
       () => {
-        changeDay(draft().start.day);
-        back();
+        if (reference && sent) {
+          if (generation() !== reference.scope || !canSavePassage()) return;
+          push({ page: "record", id: sent.record.id });
+        } else {
+          changeDay(draft().start.day);
+          back();
+        }
         changed();
       },
     );
@@ -121,7 +136,7 @@ export function NoteDialog(p: { day: string }) {
     <Modal
       id="note"
       width={520}
-      title={t("补写一条记录", "Add a note")}
+      title={linked() ? t("引用并补写", "Quote in a note") : t("补写一条记录", "Add a note")}
       busy={job.busy()}
       close={back}
       footer={
@@ -130,6 +145,15 @@ export function NoteDialog(p: { day: string }) {
         </Footer>
       }
     >
+      {linked() && source ? (
+        <View style={{ gap: 6 }}>
+          {source.preview()}
+          <Row wrap>
+            <Hint>{t("原声保留期限不变。移除引用仍会保留你写的内容。", "Audio retention stays the same. Removing the link keeps your note.")}</Hint>
+            <Button id="detach-quote" kind="quiet" label={t("移除引用", "Remove link")} disabled={job.busy()} onPress={() => linked.set(false)} />
+          </Row>
+        </View>
+      ) : null}
       <View
         style={{
           borderWidth: 1,
@@ -168,7 +192,8 @@ export function NoteDialog(p: { day: string }) {
         />
       </View>
       {tooLong() ? <Hint danger>{l.noteTooLong}</Hint> : null}
-      <Moment label={l.noteStart} value={draft().start} change={(start) => change({ start })} busy={job.busy()} />
+      <Moment label={linked() ? t("补写时间", "Note time") : l.noteStart}
+        value={draft().start} change={(start) => change({ start })} busy={job.busy()} />
       <If when={draft().end}>
         <Moment
           from={draft().start.day}

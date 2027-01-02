@@ -33,8 +33,8 @@ export function KeyBackup() {
       <Setting
         title={remote() ? t("这台电脑的密钥备份", "Key backup on this computer") : t("密钥备份", "Key backup")}
         detail={t(
-          "把完整密钥存进密码管理器，换电脑时用来打开备份。首次录音或首次删除谈话片段后，请重新复制。",
-          "Save the full key backup in a password manager. Copy it again after your first recording and after your first segment deletion.",
+          "把完整密钥备份存进密码管理器。首次录音或首次删除谈话片段后，以及换机前，请重新复制。",
+          "Save the full key backup in a password manager. Copy it again after your first recording, after your first segment deletion and before moving computers.",
         )}
       >
         <Button

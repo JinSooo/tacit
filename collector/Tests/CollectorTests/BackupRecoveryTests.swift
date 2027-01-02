@@ -43,6 +43,8 @@ private let recoveryFixture = URL(fileURLWithPath: #filePath).deletingLastPathCo
     #expect(local.pendingSummary == "1 recording wasn’t fully backed up.")
     #expect(cloud.textSummary.contains("1 record in a temporary library"))
     #expect(cloud.mediaSummary.contains("not downloaded or verified"))
+    #expect(cloud.recoveryScope?.contains("Cloud index") == true)
+    #expect(local.recoveryScope?.contains("independently verified backups") == true)
     #expect(cloud.pendingSummary == nil)
     #expect(legacy.textSummary.contains("0 records"))
     #expect(legacy.deletionSummary.contains("Can’t confirm"))
@@ -53,6 +55,10 @@ private let recoveryFixture = URL(fileURLWithPath: #filePath).deletingLastPathCo
     #expect(local.deletionSummary.contains("已核对"))
     #expect(cloud.deletionSummary.contains("没有已同步"))
     #expect(cloud.mediaSummary.contains("未下载或验证"))
+    #expect(cloud.recoveryScope?.contains("云端清单") == true)
+    #expect(local.recoveryScope?.contains("所选文件夹") == true)
+    #expect(local.recoveryScope?.contains("两处独立备份") == true)
+    #expect(legacy.recoveryScope == nil && damaged.recoveryScope == nil)
     #expect(cloud.mediaSummary.contains("1 段录音、0 张截图"))
     #expect(legacy.mediaSummary.contains("不含录音或截图"))
     #expect(damaged.mediaSummary.contains("未通过验证"))
@@ -96,9 +102,19 @@ private let recoveryFixture = URL(fileURLWithPath: #filePath).deletingLastPathCo
   let point = IncrementalBackup.Point(id: "chosen", createdAt: .now, sealed: true)
   let legacy = IncrementalBackup.Point(id: nil, createdAt: .now, sealed: false)
   AppLanguage.$scopedLanguage.withValue(.zh) {
-    #expect(local.verificationNotice(for: point)?.contains("网盘同步") == true)
-    #expect(local.verificationNotice(for: legacy) == nil)
-    #expect(cloud.verificationNotice(for: point)?.contains("不会下载录音和截图") == true)
+    let verify = local.verificationNotice(for: point, verifyOnly: true)
+    #expect(verify?.contains("网盘同步") == true && verify?.contains("选择一段录音") == false)
+    let restore = local.verificationNotice(for: point, verifyOnly: false)
+    #expect(restore?.contains("直接选择一段录音") == true && restore?.contains("下载完整文字库来核对删除记录") == true)
+    let file = IncrementalBackup.Source.folder(URL(fileURLWithPath: "/fixture.tacit-backup", isDirectory: false))
+    #expect(file.verificationNotice(for: point, verifyOnly: false)?.contains("下载整个文件") == true)
+    #expect(file.verificationNotice(for: point, verifyOnly: true)?.contains("选择一段录音") == false)
+    let audio = IncrementalBackup.Point(id: "recordings", createdAt: .now, sealed: false)
+    let sound = file.verificationNotice(for: audio, verifyOnly: false)
+    #expect(sound?.contains("全部录音") == true && sound?.contains("截图") == false && sound?.contains("文字库") == false)
+    #expect(sound?.contains("下载整个文件") == true)
+    #expect(local.verificationNotice(for: legacy, verifyOnly: true) == nil)
+    #expect(cloud.verificationNotice(for: point, verifyOnly: true)?.contains("不会下载录音和截图") == true)
   }
   let result = try await IncrementalBackup.verifyRecovery(config: config, source: local, point: point, format: .database, key: "fixture-key")
   #expect(result.mediaCheck == .verified && result.deletions == .matched)
@@ -126,7 +142,8 @@ private let recoveryFixture = URL(fileURLWithPath: #filePath).deletingLastPathCo
   let active = root.appendingPathComponent("active"), source = root.appendingPathComponent("offline")
   let master = String(repeating: "34", count: 32) // Synthetic sealed store created by history-verification.ts.
   for arguments in [["hub/test/fixtures/history-verification.ts", root.path],
-                    ["hub/src/cli.ts", "backup", "save", "--data-dir", source.path, "--output", folder.path]] {
+                    ["hub/src/cli.ts", "backup", "save", "--data-dir", source.path, "--output", folder.path],
+                    ["hub/src/cli.ts", "backup", "pack", "--data-dir", source.path, "--output", folder.path]] {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: bun)
     process.currentDirectoryURL = repository
@@ -150,6 +167,25 @@ private let recoveryFixture = URL(fileURLWithPath: #filePath).deletingLastPathCo
   #expect(result.database.first == ISO8601DateFormatter().date(from: "2026-10-03T03:00:00Z"))
   #expect(result.database.last == ISO8601DateFormatter().date(from: "2026-10-05T03:00:00Z"))
   #expect(result.deletions == .unknown && result.mediaCheck == .none)
+  let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+  let packed = try #require(files.first { $0.pathExtension == "tacit-backup" })
+  let portable: [IncrementalBackup.Point] = try await IncrementalBackup.command(
+    config: config, action: "points", arguments: ["--bundle", packed.path])
+  let selected = try #require(portable.first)
+  let checked = try await IncrementalBackup.verifyRecovery(
+    config: config, source: .folder(packed), point: selected, format: .sealed, key: master)
+  #expect(checked.keyVerified && checked.database.records == result.database.records)
+  #expect(checked.mediaCheck == .none && checked.deletions == .unknown)
+  // Unlike read-only history verification, media access consults a live
+  // library's key. Exercise the first-launch case in an empty isolated home.
+  let destination = root.appendingPathComponent("empty")
+  try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+  let firstLaunch = Config(dataDir: destination, repo: repository.path, bun: bun)
+  let recordings: [IncrementalBackup.Recording] = try await IncrementalBackup.command(
+    config: firstLaunch, action: "recordings",
+    arguments: ["--bundle", packed.path, "--point", try #require(selected.id), "--format", "sealed", "--key-stdin"],
+    secret: master)
+  #expect(recordings.isEmpty)
   do {
     _ = try await IncrementalBackup.verifyRecovery(config: config, source: .folder(folder), point: point,
                                                    format: .sealed, key: String(repeating: "13", count: 32))

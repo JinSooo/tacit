@@ -50,13 +50,17 @@ export class BackupInventory {
   readonly points: IndexedPoint[] = [];
   readonly retained = new Map<string, BlockRef>();
   readonly expired = new Map<string, number>();
+  // If archiving stopped, ordinary snapshots no longer include the archive.
+  // Protect its last complete point without retaining every intervening day.
+  pinned?: IndexedPoint;
   used = 0;
   reclaimable = 0;
 
   constructor(readonly keep: number) {}
 
-  addPoint(index: IndexedPoint, refs: Iterable<[string, BlockRef]>) {
-    const keep = this.points.length < this.keep;
+  addPoint(index: IndexedPoint, refs: Iterable<[string, BlockRef]>, archive = false) {
+    if (archive && !this.pinned) this.pinned = index;
+    const keep = this.points.length < this.keep || index === this.pinned;
     this.points.push(index);
     this.used += index.size;
     if (!keep) this.reclaimable += index.size;
@@ -65,6 +69,11 @@ export class BackupInventory {
       const size = prior?.size ?? this.expired.get(hash);
       if (size !== undefined) {
         if (size !== block.size || (prior && prior.media?.name !== block.media?.name)) throw unsafeCleanup();
+        if (!prior && keep) {
+          this.expired.delete(hash);
+          this.reclaimable -= size;
+          this.retained.set(hash, block);
+        }
         continue;
       }
       this.used += block.size;

@@ -3,6 +3,146 @@ import media from "../../schema/fixtures/backup-media.json";
 import scopes from "../../schema/fixtures/backup-scopes.json";
 import recovery from "../../schema/fixtures/backup-recovery.json";
 const size = { platform: "windows", width: 1060, height: 860 } as const;
+const archive = "D:/Fiction/Cloud Drive/Example.tacit-backup";
+
+test("a synced folder is opt-in, reused on demand and stopped without deleting files", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.press("full");
+  await a.press("off");
+  await a.waitFor("id:estimate-backup");
+  await a.press("cancel pick");
+  await a.press("id:backup-drive");
+  const dialog = a.texts().join("");
+  for (const text of [
+    "Google Drive", "百度网盘", "OneDrive", "阿里云盘", "每日增量备份", "离线可用",
+    "镜像占用本机空间", "私密记录", "连接其他电脑时的录音不在其中", "当前密钥备份",
+  ]) expect(dialog).toContain(text);
+  expect(dialog).not.toContain("更换自动备份位置");
+  await a.press("id:drive-folder");
+  await a.waitFor("cancelled");
+  expect(a.layout("id:drive-dialog")).not.toBeNull();
+  expect(a.layout("id:backup-now")).toBeNull();
+  await a.press("id:drive-folder");
+  await a.waitFor("drive D:/Fiction/Cloud Drive");
+  await a.waitFor("id:backup-disconnect-drive");
+  await a.waitFor("id:backup-devices");
+  expect(a.texts().join("")).toContain("上次电脑备份含 12 条文字");
+  expect(a.layout("id:drive-dialog")).toBeNull();
+  expect(a.layout("id:backup-disconnect")).toBeNull();
+  expect(a.texts().join("")).toContain("停止后保留已有文件。请在网盘客户端查看同步状态");
+  expect(a.texts().join("")).not.toContain("已上传");
+  await a.press("id:backup-now");
+  await a.waitFor("reused drive");
+  await a.press("id:backup-disconnect-drive");
+  await a.waitFor("stopped drive");
+  await a.waitFor("id:estimate-backup");
+  await a.waitFor("id:backup-devices");
+  const stopped = a.texts().join("");
+  expect(stopped).toContain("主电脑未开启自动备份");
+  expect(stopped).not.toContain("上次电脑备份含 12 条文字");
+  expect(stopped).toContain("不在自动备份中");
+  expect(a.layout("id:backup-now")).toBeNull();
+});
+
+test("only the main computer can allow a device to write, after confirmation, and stop without removing its file", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:backup-now");
+  expect(a.layout("id:drive-access-phone")).toBeNull();
+  await a.press("id:backup-drive");
+  await a.press("id:drive-folder");
+  await a.waitFor("id:drive-access-phone");
+  await a.press("id:drive-access-phone");
+  await a.waitFor("id:confirm");
+  expect(a.texts().join("")).toContain("每次成功后替换上次的手机文件");
+  await a.keyboard.press("Escape");
+  expect(a.texts().join("")).not.toContain("phone allowed");
+  await a.press("id:drive-access-phone");
+  await a.press("id:confirm");
+  await a.waitFor("phone allowed");
+  await a.waitFor("停止接收…");
+  expect(a.texts().join("")).toContain("Tacit Backups/Devices/Phone-01234567.tacit-phone");
+  await a.press("id:drive-access-phone");
+  expect(a.texts().join("")).toContain("已有备份保留");
+  await a.press("id:confirm");
+  await a.waitFor("phone stopped");
+  await a.waitFor("允许加入…");
+  expect(a.texts().join("")).not.toContain("Phone-01234567");
+});
+
+test("a failed first drive backup leaves the previous location in use until the next successful switch", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:backup-now");
+  await a.press("fail pick");
+  await a.press("id:backup-drive");
+  expect(a.texts().join("")).toContain("更换自动备份位置");
+  await a.press("id:drive-folder");
+  await a.waitFor("备份位置不可用。请确认文件夹可离线使用，并允许写入。");
+  await a.keyboard.press("Escape");
+  expect(a.layout("id:backup-disconnect-drive")).toBeNull();
+  expect(a.texts().join("")).toContain("D:/Fiction");
+  await a.press("id:backup-now");
+  await a.waitFor("kept scope");
+  await a.press("id:backup-drive");
+  await a.press("id:drive-folder");
+  await a.waitFor("id:backup-disconnect-drive");
+  await a.press("id:backup-folder");
+  await a.waitFor("local D:/Fiction/Local");
+  expect(a.layout("id:backup-disconnect-drive")).toBeNull();
+  expect(a.texts().join("")).not.toContain("备份位置不可用");
+});
+
+test("packing an encrypted file handles cancellation and failure without replacing a text-only cloud backup", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.press("full");
+  await a.press("exclude");
+  await a.waitFor("id:backup-disconnect");
+  await a.press("cancel pick");
+  await a.press("id:backup-drive");
+  await a.press("id:drive-pack");
+  await a.waitFor("cancelled");
+  expect(a.texts().join("")).not.toContain("已保存加密文件");
+  await a.keyboard.press("Escape");
+  await a.press("fail pick");
+  await a.press("id:backup-drive");
+  expect(a.texts().join("")).toContain("自行上传 .tacit-backup 文件，不影响自动备份");
+  await a.press("id:drive-pack");
+  await a.waitFor("保存位置不可用，请选择一个已有且可写的文件夹。");
+  await a.press("id:drive-pack");
+  await a.waitFor(archive);
+  const result = a.texts().join("");
+  expect(result).toContain("请自行上传到网盘");
+  expect(result).toContain("42 MB");
+  expect(result).toContain("有 1 段录音未备份完整，请保留原录音");
+  expect(result).toContain("当前密钥备份");
+  expect(result).not.toContain("已上传");
+  await a.keyboard.press("Escape");
+  await a.press("id:backup-now");
+  await a.waitFor("kept scope");
+  expect(a.texts().join("")).toContain("仅备份文字");
+  expect(a.layout("id:backup-disconnect")).not.toBeNull();
+  expect(a.layout("id:backup-disconnect-drive")).toBeNull();
+});
+
+test("the two drive actions are visible in English at the smallest reader size", async () => {
+  const a = await open("./Backups.tsx", { ...size, width: 1080, height: 640, colorScheme: "dark" });
+  await a.waitFor("id:backup-now");
+  await a.press("English");
+  await a.waitFor("Copy");
+  await a.waitFor("id:backup-drive");
+  await a.press("id:backup-drive");
+  await a.waitFor("Save encrypted file…");
+  expect(a.texts().join("")).toContain("Check sync status in your drive app.");
+  for (const id of ["drive-folder", "drive-pack"]) {
+    const frame = a.layout("id:" + id)!;
+    expect(frame.clipped).toBe(false);
+    expect(frame.y + frame.height).toBeLessThan(640);
+  }
+  await a.press("id:drive-pack");
+  await a.waitFor(archive);
+  expect(a.texts().join("")).toContain("1 record, 42 MB.");
+  expect(a.texts().join("")).toContain("1 recording is incomplete.");
+});
+
 for (const item of scopes) test("existing backup keeps " + item.argument + " until explicit consent", async () => {
   const a = await open("./Backups.tsx", size);
   await a.waitFor("id:backup-now");
@@ -42,6 +182,27 @@ test("an expired confirmation never expands a different backup on the same host"
   await a.waitFor("备份位置或范围已有变化，请重新核对。");
   expect(a.texts().join("")).toContain("仅备份文字");
   expect(a.texts().includes("expanded")).toBe(false);
+});
+test("the preview and confirmation distinguish the last archive from the most recent backup", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:manage-space");
+  await a.press("id:manage-space");
+  await a.clear("id:backup-keep");
+  await a.type("id:backup-keep", "1");
+  await a.press("id:check-space");
+  await a.waitFor("id:start-prune");
+  const protectedPoint = "共保留 2 份备份，其中 1 份用于恢复长期档案。";
+  expect(a.texts().join("")).toContain(protectedPoint);
+  expect(a.texts().join("")).toContain("将删除 2 份旧备份");
+  await a.press("id:start-prune");
+  await a.waitFor("id:confirm-prune");
+  expect(a.texts().join("")).toContain(protectedPoint);
+  await a.press("取消");
+  expect(a.texts()).not.toContain("archive retained");
+  await a.press("id:start-prune");
+  await a.press("id:confirm-prune");
+  await a.waitFor("archive retained");
+  expect(a.texts().join("")).toContain("已删除 2 份备份，共清理 125 MB 的备份文件。");
 });
 test("backup cleanup invalidates stale previews and confirms the current plan exactly once", async () => {
   const a = await open("./Backups.tsx", size);
@@ -96,6 +257,166 @@ test("provider switches discard credentials and estimates, no clipboard reads", 
   await a.press("id:cloud-submit");
   await a.waitFor("请输入 32 位十六进制 Cloudflare 账号 ID。");
 });
+test("123 Cloud Drive explains access and rejects another host before listing restore points", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:verify-backup");
+  await a.press("id:verify-backup");
+  await a.press("id:restore-cloud");
+  await a.press("id:cloud-service");
+  await a.press("123 云盘");
+  expect(a.texts().join("")).toContain("WebDAV 读写权益，并使用应用密码");
+  expect(a.value("id:cloud-endpoint")).toBe("https://webdav.123pan.cn/webdav/");
+  await a.type("id:cloud-username", "fiction");
+  await a.type("id:cloud-password", "sample");
+  await a.clear("id:cloud-endpoint");
+  await a.type("id:cloud-endpoint", "https://webdav.123pan.cn.example/webdav/");
+  await a.press("id:cloud-submit");
+  await a.waitFor("请输入 123 云盘的 WebDAV 地址或其子文件夹地址。");
+  await a.clear("id:cloud-endpoint");
+  await a.type("id:cloud-endpoint", "https://webdav.123pan.cn/webdav/");
+  await a.press("id:cloud-submit");
+  await a.waitFor("listed 123");
+  await a.waitFor("id:restore-key");
+});
+
+test("cancelling the file picker preserves a folder, selecting a file replaces its point and key", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:verify-backup");
+  await a.press("cancel pick");
+  await a.press("id:verify-backup");
+  await a.press("id:restore-folder");
+  await a.waitFor("id:restore-key");
+  expect(a.texts().join("")).toContain("全部录音和截图");
+  expect(a.texts().join("")).not.toContain("直接选择一段录音");
+  await a.type("id:restore-key", "old");
+  await a.press("id:restore-file");
+  await a.waitFor("cancelled");
+  expect(a.value("id:restore-key")).toBe("old");
+  await a.press("id:restore-file");
+  await a.waitFor(archive);
+  expect(a.value("id:restore-key")).toBe("");
+  await a.type("id:restore-key", "fiction");
+  await a.press("id:perform-restore");
+  await a.waitFor("verified archive sealed");
+  expect(a.value("id:restore-key")).toBe("");
+  expect(a.texts().join("")).toContain("已逐个验证清单中的文件");
+  expect(a.texts().join("")).toContain("所选文件，涉及 1 天的录音");
+  expect(a.texts().join("")).toContain("尚未核实两处独立备份");
+});
+
+test("a recording is selected by date and time and changing the recovery key drops the choice", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:restore-backup");
+  await a.press("id:restore-backup");
+  await a.press("id:restore-folder");
+  await a.waitFor("listed folder");
+  expect(a.texts().join("")).toContain("下载完整文字库来核对删除记录");
+  expect(a.texts().join("")).not.toContain("下载整个文件");
+  await a.press("id:restore-file");
+  await a.waitFor("listed file");
+  expect(a.texts().join("")).toContain("直接选择一段录音");
+  expect(a.texts().join("")).toContain("下载整个文件");
+  expect(a.texts().join("")).toContain("另存全部录音和截图…");
+  expect(a.texts().join("")).toContain("恢复文字");
+  await a.type("id:restore-key", "fiction");
+  await a.press("id:list-recordings");
+  await a.waitFor("id:recording-day");
+  expect(a.layout("id:perform-restore")).toBeNull();
+  expect(a.layout("id:extract-media")).toBeNull();
+  await a.press("id:recording-day");
+  await a.press("2026-11-01");
+  expect(a.texts().join("")).toContain("录音 1");
+  await a.type("id:restore-key", "another-key");
+  await a.waitFor("id:list-recordings");
+  expect(a.layout("id:extract-recording")).toBeNull();
+  await a.press("id:list-recordings");
+  await a.waitFor("id:recording-time");
+  await a.press("id:recording-time");
+  const other = a.texts().find(v => v.includes("09:10:00"));
+  if (!other) throw Error("missing recording");
+  await a.press(other);
+  await a.press("id:extract-recording");
+  await a.waitFor("single clip");
+  expect(a.value("id:restore-key")).toBe("");
+  expect(a.layout("id:extract-recording")).toBeNull();
+  await a.type("id:restore-key", "no-audio");
+  await a.press("id:list-recordings");
+  await a.waitFor("这个恢复点没有可另存的录音。");
+  expect(a.layout("id:extract-media")).not.toBeNull();
+});
+
+test("a damaged file cannot restore a previous point and a valid file can export and restore separately", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:restore-backup");
+  await a.press("fail pick");
+  await a.press("id:restore-backup");
+  await a.press("id:restore-folder");
+  await a.waitFor("id:restore-key");
+  await a.type("id:restore-key", "old");
+  await a.press("id:restore-file");
+  await a.waitFor("备份文件不完整或已损坏。请重新下载，或选择其他备份文件。");
+  expect(a.layout("id:restore-key")).toBeNull();
+  expect(a.layout("id:extract-media")).toBeNull();
+  await a.press("id:restore-file");
+  await a.waitFor("listed file");
+  await a.type("id:restore-key", "fiction");
+  await a.press("id:extract-media");
+  await a.waitFor("extracted file");
+  expect(a.value("id:restore-key")).toBe("");
+  await a.type("id:restore-key", "fiction");
+  await a.press("id:perform-restore");
+  await a.waitFor("restored file");
+  await a.waitFor("已恢复 15 条记录。");
+});
+
+test("first start offers an encrypted file and stays at welcome on cancel", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.press("cancel pick");
+  await a.press("welcome");
+  await a.waitFor("id:choose-initial");
+  for (const result of ["cancelled", "listed file"]) {
+    await a.press("id:choose-initial");
+    await a.waitUntil(() => !!a.menu());
+    expect(a.menu()!.map((item) => item.label)).toContain("选择备份文件夹…");
+    await a.chooseMenuItem("选择 .tacit-backup 文件…");
+    await a.waitFor(result);
+  }
+  await a.waitFor("id:restore-key");
+  await a.type("id:restore-key", "fiction");
+  await a.press("id:perform-restore");
+  await a.waitFor("restored file");
+  await a.press("id:first-finish");
+  await a.waitFor("started");
+});
+
+test("previewing before restoring shows the selected backup's sources and clears them on a key change", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.waitFor("id:restore-backup");
+  await a.press("id:restore-backup");
+  await a.press("id:restore-file");
+  await a.waitFor("id:restore-key");
+  await a.type("id:restore-key", "stale");
+  await a.press("id:preview-recovery");
+  await a.waitFor("这份备份无法核对后来删除、转为私密或撤下的内容。请使用最新备份和密钥。");
+  await a.clear("id:restore-key");
+  await a.type("id:restore-key", "mixed");
+  await a.press("id:preview-recovery");
+  await a.waitFor("verified archive sealed");
+  const preview = a.texts().join("");
+  expect(preview).toContain("Mac 1,000 条");
+  expect(preview).toContain("Windows 200 条");
+  expect(preview).toContain("32 条");
+  expect(preview).toContain("这份备份无法核对摘录。");
+  expect(preview).toContain("手机和其他电脑的原声");
+  expect(preview).not.toContain("restored file");
+  await a.type("id:restore-key", "different");
+  expect(a.texts().join("")).not.toContain("这份备份无法核对摘录。");
+  expect(a.texts().join("")).not.toContain("Mac 1,000 条");
+  await a.press("id:perform-restore");
+  await a.waitFor("已恢复 15 条记录。");
+  expect(a.texts().join("")).toContain("待核对的摘录已隐藏。");
+});
+
 test("local recovery checks the selected point, clears the masked field and reports damage", async () => {
   const a = await open("./Backups.tsx", size);
   await a.waitFor("id:verify-backup");
@@ -112,6 +433,7 @@ test("local recovery checks the selected point, clears the masked field and repo
   );
   expect(a.texts().join("")).toContain(`有 ${verified.media.pending} 段录音未完整备份。`);
   expect(a.texts().join("")).toContain("已核对谈话片段的删除记录");
+  expect(a.texts().join("")).toContain("所选文件夹，涉及 1 天的录音");
   expect(a.texts().join("")).toContain("已逐个验证清单中的文件");
   await a.press("id:restore-point");
   const older = a.texts().find((v) => v.includes("2026") && v.includes("2月20"));
@@ -145,6 +467,7 @@ test("cloud verification lists before downloading and reports index only", async
   await a.press("id:perform-restore");
   await a.waitFor("verified p2 sealed");
   expect(a.texts().join("")).toContain("未下载或验证素材文件");
+  expect(a.texts().join("")).toContain("云端清单，涉及 1 天的录音");
 });
 test("export media cannot restore text and restoring requires a new key", async () => {
   const a = await open("./Backups.tsx", size);
@@ -187,4 +510,35 @@ test("first start requires an explicit choice", async () => {
   expect(a.texts()).not.toContain("started");
   await a.press("id:first-start");
   await a.waitFor("started");
+});
+
+test("a recording-only file offers a separate key and date picker, never a library restore", async () => {
+  const a = await open("./Backups.tsx", size);
+  await a.press("audio only");
+  await a.waitFor("id:restore-backup");
+  await a.press("id:restore-backup");
+  await a.press("id:restore-file");
+  await a.waitFor("id:restore-key");
+  expect(a.layout("id:perform-restore")).toBeNull();
+  expect(a.texts().join("")).toContain("录音恢复密钥");
+  expect(a.texts().join("")).toContain("后来删除的片段");
+  expect(a.texts().join("")).toContain("读取全部录音");
+  expect(a.texts().join("")).not.toContain("下载完整文字库");
+  expect(a.texts().join("")).toContain("下载整个文件");
+  await a.type("id:restore-key", "fiction");
+  await a.press("id:preview-recovery");
+  await a.waitFor("录音恢复密钥可用。这份文件不含文字记录。");
+  expect(a.texts().join("")).not.toContain("已在临时库恢复");
+  await a.press("id:list-recordings");
+  await a.waitFor("id:recording-day");
+  expect(a.layout("id:perform-restore")).toBeNull();
+  await a.press("id:recording-time");
+  const clip = a.texts().find(v => v.includes("09:10:00"));
+  if (!clip) throw Error("missing recording");
+  await a.press(clip);
+  await a.press("id:extract-recording");
+  await a.waitFor("single audio-only clip");
+  expect(a.value("id:restore-key")).toBe("");
+  expect(a.layout("id:extract-recording")).toBeNull();
+  expect(a.layout("id:perform-restore")).toBeNull();
 });

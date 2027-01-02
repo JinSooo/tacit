@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ulid } from "../../packages/record/index.ts";
 import { createBackup, restoreBackup } from "../src/backup.ts";
+import { cutBackupSuffix } from "../src/backup-cut-keys.ts";
+import { seal, unseal } from "../src/backup-envelope.ts";
+import { revocations } from "../src/backup-revocations.ts";
 import { HubDB } from "../src/db.ts";
 import { exportHistory } from "../src/history-export.ts";
 import { reconcileHistory } from "../src/history-reconcile.ts";
@@ -77,6 +80,7 @@ for (const kind of ["full","incremental","frozen"] as const) {
           for (const id of [x.ids.m,x.ids.a,x.ids.c]) expect(!!reopened.stored(id)).toBe(!cut);
           expect(reopened.stored(x.ids.n)?.body).toBe(x.db.stored(x.ids.n)?.body);
           if (cut) {
+            expect(revocations(reopened.db)).toEqual(revocations(x.sql));
             const retained = x.sql.prepare<[],{new_id:string}>("SELECT new_id FROM cut_fragments").all();
             expect(retained).toHaveLength(4);
             for (const {new_id} of retained) expect(reopened.stored(new_id)?.body).toBe(x.db.stored(new_id)?.body);
@@ -86,7 +90,9 @@ for (const kind of ["full","incremental","frozen"] as const) {
       };
       save();
       expect(existsSync(mirror)).toBe(false);
-      expect(attempt().warning).toBe("无法确认备份之后是否删除过对话片段");
+      const firstWarning = attempt().warning;
+      expect(firstWarning).toContain("无法确认备份之后是否删除过对话片段");
+      if (kind === "full") expect(firstWarning).toContain("改为私密");
       checkResult(false);
       if (kind === "full") expect(readFileSync(file!)).toEqual(readFileSync(join(full,"history.db")));
       if (kind === "frozen") expect(readFileSync(file!).equals(original!)).toBe(true);
@@ -111,7 +117,13 @@ for (const kind of ["full","incremental","frozen"] as const) {
       if (kind === "frozen") expect(x.sql.prepare("SELECT 1 FROM cut_history WHERE session_id=?").get(session)).toBeUndefined();
       writeFileSync(mirror,proof);
       save();
-      expect(attempt().warning).toBeUndefined();
+      const warning = attempt().warning;
+      if (kind === "full") {
+        // The cut mirror proves only cuts. There is no ordinary-deletion
+        // authority in a standalone v1 bundle on the new computer.
+        expect(warning).toContain("改为私密");
+        expect(warning).not.toContain("对话片段");
+      } else expect(warning).toBeUndefined();
       checkResult(true);
       blocked({keys:{...x.hooks.keys,read:()=>undefined}});
       writeFileSync(mirror,JSON.stringify({...signed,seq:2}));
@@ -134,6 +146,42 @@ for (const kind of ["full","incremental","frozen"] as const) {
     });
   }, 30000);
 }
+
+test("quarantining an unverified link never counts as replaying a later authenticated cut", () => {
+  isolated((x, base) => {
+    const bundle = join(base, "before"), target = join(base, "restore");
+    const id = ulid();
+    x.sql.prepare("INSERT INTO saved_passages(id,record_id,version_id,note_id,start,end) VALUES(?,?,?,?,0,1)")
+      .run(id, x.ids.m, x.ids.c, x.ids.n);
+    const before = revocations(x.sql);
+    createBackup(x.dir, bundle, x.secret);
+    x.commit();
+    expect(x.sql.prepare("SELECT id FROM saved_passages").get()).toBeUndefined();
+    expect(revocations(x.sql)).toEqual(before);
+    const store = openSecretStore({ dataDir: x.dir });
+    for (const [version, key] of x.keys) store.create("cut-fingerprint-" + version, key.toString("hex"));
+    store.create("cut-plan", x.hooks.planKey.toString("hex"));
+    // A genuine previous-format key proves the cut but says nothing about
+    // the separately saved link. Quarantining it also changes the staged DB.
+    const label = "TACIT_CUT_V1_SECRET=", purpose = "cut-key-backup/v1";
+    const material = unseal(cutBackupSuffix(x.dir, store).split(label)[1]!, x.secret, purpose, label) as Record<string, unknown>;
+    delete material.revocations;
+    const key = "security add-generic-password -U -s tacit -a db-key -w '" + x.secret + "' # " + label +
+      seal(material, x.secret, purpose, label);
+    expect(() => restoreBackup(bundle, target, key, "database", {})).toThrow("backup_cut_unverified");
+    expect(existsSync(join(target, "history.db"))).toBe(false);
+    expect(() => restoreDesktopBackup(bundle, target, undefined, key, "database", { liveDir: undefined })).toThrow("backup_cut_unverified");
+    expect(existsSync(join(target, "history.db"))).toBe(false);
+    const direct = join(base, "replayed");
+    restoreBackup(bundle, direct, key, "database", { liveDir: x.dir, keys: x.hooks.keys });
+    const restored = new HubDB(join(direct, "history.db"), x.secret);
+    try {
+      expect(restored.db.prepare("SELECT 1 FROM saved_passages").get()).toBeUndefined();
+      expect(restored.db.prepare("SELECT 1 FROM withdrawn_passages WHERE id=?").get(id)).toBeDefined();
+      expect(revocations(restored.db)).toEqual(revocations(x.sql));
+    } finally { restored.close(); }
+  });
+}, 25_000);
 
 test("SegmentDeleteSync failed mirror writes persist a pending sequence and retry on scheduled backup", () => {
   isolated((x,base) => {

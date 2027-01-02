@@ -133,13 +133,17 @@ internal fun RecordDetail(
     val transcript = if (isPhoneAudio && versions?.first != null && latest == null) {
         val audio = remember(app) { AudioController(app) }
         val audioChanges by audio.changes.collectAsState()
-        val loaded by produceState(TranscriptDetail(record.body), record.id, changes, audioChanges) {
+        val loaded by produceState<TranscriptDetail?>(null, record.id, changes, audioChanges) {
             value = withContext(Dispatchers.IO) {
                 runCatching { audio.transcriptDetails(mapOf(record.id to record.body)).get().getValue(record.id) }
                     .getOrDefault(TranscriptDetail(record.body))
             }
         }
-        loaded to rememberTranscriptPlayer(audio, listOf(loaded), notify)
+        // Keep showing text while the local ledger loads. An unresolved local
+        // lookup must not briefly present a network action instead of local playback.
+        val detail = loaded ?: TranscriptDetail(record.body)
+        detail to rememberTranscriptPlayer(audio, listOf(detail), notify, app,
+            if (loaded == null) emptyList() else listOf(record))
     } else null
     val relistened = transcript?.first?.takeIf { it.relisten.isNotEmpty() }
     val body = if (relistened != null) readableTranscript(relistened.body, relistened.relisten)
@@ -192,7 +196,7 @@ internal fun RecordDetail(
                         ReadingText(transcriptWithClocks(AnnotatedString(format.transcriptTimes(record.body))))
                     }
                     body.isBlank() -> Caption(strings.text(R.string.record_no_content))
-                    reading != null -> TranscriptReading(reading, transcript?.second)
+                    reading != null -> TranscriptReading(reading, transcript?.second, record.takeIf { transcript != null })
                     else -> ReadingBody(body)
                 }
             }

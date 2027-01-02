@@ -1,12 +1,48 @@
 import Foundation
 import Testing
 @testable import Collector
+@testable import CollectorCore
 
 private let token = String(repeating: "a1", count: 32)
 
 private func space(keep: Int = 3, removable: Int = 2, plan: String? = token) -> IncrementalBackup.Space {
-  .init(points: 5, keep: keep, usedBytes: 5_000, estimatedBytes: 1_000, removablePoints: removable,
+  .init(points: 5, keep: keep, usedBytes: 5_000, estimatedBytes: 1_000, removablePoints: removable, extraArchivePoint: nil,
         reclaimableBytes: 1_200, plan: plan, limitBytes: nil, monthlyUploadBytes: nil, warning: nil)
+}
+
+@MainActor @Test func backupSpacePreservesAnOlderArchiveOnlyWhenTheInventoryRequiresIt() throws {
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/backup-archive-space.json").standardizedFileURL
+  let decoder = JSONDecoder()
+  decoder.keyDecodingStrategy = .convertFromSnakeCase
+  let data = try Data(contentsOf: file)
+  let checked = try decoder.decode(IncrementalBackup.Space.self, from: data)
+  #expect(checked.extraArchivePoint == true)
+  AppLanguage.$scopedLanguage.withValue(.zh) {
+    #expect(checked.archiveNotice == "共保留 2 份备份，其中 1 份用于恢复长期档案。")
+  }
+  #expect(checked.cleanupPlan != nil && checked.cleanupPlan == checked.plan)
+  #expect(space().archiveNotice == nil)
+  let original = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+  #expect(NSDictionary(dictionary: MacReaderBackup.spaceSnapshot(checked)).isEqual(to: original))
+  for patch in [["extra_archive_point": false], ["removable_points": 3], ["removable_points": 1],
+                ["points": 1, "removable_points": 0]] as [[String: Any]] {
+    let changed = try JSONSerialization.data(withJSONObject: original.merging(patch) { _, new in new })
+    let unsafe = try decoder.decode(IncrementalBackup.Space.self, from: changed)
+    #expect(unsafe.cleanupPlan == nil)
+    #expect(unsafe.archiveNotice == nil)
+    #expect(MacReaderBackup.spaceSnapshot(unsafe)["plan"] is NSNull)
+  }
+  var model = BackupSpaceInspection()
+  model.keepText = String(checked.keep)
+  let pending = model.startCheck()
+  let request = try #require(pending)
+  let accepted = model.finishCheck(request, result: checked)
+  #expect(accepted && model.canDelete)
+  model.askToDelete()
+  let confirmation = try #require(model.confirmation)
+  let authorized = model.startCleanup(confirmation)
+  #expect(authorized?.keep == checked.keep && authorized?.plan == checked.plan)
 }
 
 @Test func backupSpaceRequiresFreshPreviewAndSeparateConfirmation() throws {
@@ -142,5 +178,37 @@ private func space(keep: Int = 3, removable: Int = 2, plan: String? = token) -> 
     Issue.record("The fixture should reject a changed plan.")
   } catch let error as IncrementalBackup.Failure {
     #expect(error.code == "backup_plan_changed")
+  }
+}
+
+@Test func backupSpaceReportsOnlyConfirmedCleanupProgress() throws {
+  let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .appendingPathComponent("../../../schema/fixtures/backup-cleanup.json").standardizedFileURL
+  let decoder = JSONDecoder()
+  decoder.keyDecodingStrategy = .convertFromSnakeCase
+  let cases = try decoder.decode([String: IncrementalBackup.Pruned].self, from: Data(contentsOf: file))
+  let partial = try #require(cases["partial"])
+  let unconfirmed = try #require(cases["unconfirmed"])
+  let interrupted = try #require(cases["partial_leftovers"])
+  let leftovers = try #require(cases["leftovers"])
+  let complete = try #require(cases["complete"])
+  AppLanguage.$scopedLanguage.withValue(.zh) {
+    #expect(partial.message.contains("已删除 2 份备份"))
+    #expect(partial.message.contains(IncrementalBackup.byteCount(partial.removedBytes)))
+    #expect(partial.message.contains("请重新检查备份空间"))
+    #expect(unconfirmed.message == "清理未完成，请重新检查备份空间。")
+    #expect(interrupted.message.contains("剩余文件") && interrupted.message.contains("清理未完成"))
+    #expect(!leftovers.message.contains("清理未完成"))
+    #expect(complete.message.contains("已删除 1 份备份"))
+  }
+  AppLanguage.$scopedLanguage.withValue(.en) {
+    #expect(partial.message.contains("Removed 2 backups"))
+    #expect(unconfirmed.message == "Cleanup was interrupted. Check backup space again.")
+    #expect(interrupted.message.contains(IncrementalBackup.byteCount(interrupted.removedBytes)))
+    #expect(interrupted.message.contains("leftover files") && interrupted.message.contains("Check backup space again"))
+    #expect(!interrupted.message.contains("0 backups"))
+    #expect(leftovers.message.hasSuffix("of leftover files."))
+    #expect(complete.message.hasPrefix("Removed 1 backup "))
+    #expect(!complete.message.contains("interrupted"))
   }
 }

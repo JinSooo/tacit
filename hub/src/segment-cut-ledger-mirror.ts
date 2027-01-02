@@ -5,6 +5,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { replaceFile, syncDirectory } from "./file-operations.ts";
+import { seal, unseal } from "./backup-envelope.ts";
+import { replayingVerifiedCuts } from "./backup-revocations.ts";
 import { check } from "./segment-cut-range.ts";
 import { HubDB, openHistoryReadOnly } from "./db.ts";
 import { projectionWithdrawal } from "./devices/projection-store.ts";
@@ -53,20 +55,33 @@ export function encodeCutMirror(head: Watermark, key: string, prior: Watermark |
 }
 
 export function readCutMirror(directory: string, key: string): Watermark | null {
+  return loadCutMirror(directory, key)?.head ?? null;
+}
+
+const drivePrefix = "tacit-drive-v1\n";
+
+function loadCutMirror(directory: string, key: string): { head: Watermark; encrypted: boolean } | null {
   const path = join(directory, cutMirrorFile);
   if (!lstatSync(path, { throwIfNoEntry: false })) return null;
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   let raw: string;
   try {
     const stat = fstatSync(fd);
-    check(stat.isFile() && stat.size <= 64 * 1024 * 1024, "invalid_mirror");
+    check(stat.isFile() && stat.size <= 96 * 1024 * 1024, "invalid_mirror");
     raw = readFileSync(fd, "utf8");
   } finally { closeSync(fd); }
+  const encrypted = raw.startsWith(drivePrefix);
+  if (encrypted) {
+    const value = unseal(raw.slice(drivePrefix.length), key, "drive-ledger", cutMirrorFile);
+    check(typeof value === "string", "invalid_mirror");
+    raw = value;
+  }
+  check(Buffer.byteLength(raw) <= 64 * 1024 * 1024, "invalid_mirror");
   const { hub, seq, ops, versions, mac } = JSON.parse(raw);
   const head = { hub, seq, ops, versions };
   check(typeof mac === "string" && /^[a-f0-9]{64}$/.test(mac) &&
     timingSafeEqual(Buffer.from(mac, "hex"), authenticate(head, key)), "invalid_mirror");
-  return head;
+  return { head, encrypted };
 }
 
 /** Call inside the deletion transaction. The post-commit writer clears it only after directory sync. */
@@ -80,25 +95,36 @@ export function acknowledgeCutMirror(db: SQL, seq: number) {
   db.prepare("DELETE FROM distill_state WHERE k=? AND CAST(v AS INTEGER)<=?").run(pending, seq);
 }
 
+/** Write before activating a sync folder. Do not acknowledge another destination's pending deletion. */
+export function writeCutMirror(directory: string, head: Watermark, backupKey: string, encrypted: boolean) {
+  check(lstatSync(directory).isDirectory());
+  const prior = loadCutMirror(directory, backupKey);
+  const encoded = encodeCutMirror(head, backupKey, prior?.head ?? null);
+  // A previously synced folder may be reselected through the local picker.
+  // Its client can still be uploading even when Tacit no longer tracks it.
+  const protect = encrypted || prior?.encrypted;
+  const contents = protect ? drivePrefix + seal(encoded, backupKey, "drive-ledger", cutMirrorFile) : encoded;
+  const path = join(directory, cutMirrorFile), temp = path + "." + randomUUID() + ".tmp";
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    try { writeFileSync(fd, contents); fsyncSync(fd); }
+    finally { closeSync(fd); }
+    replaceFile(temp, path);
+  } finally { rmSync(temp, { force: true }); }
+  syncDirectory(directory);
+  if (protect) check(JSON.stringify(readCutMirror(directory, backupKey)) === JSON.stringify(head), "invalid_mirror");
+}
+
 /** Use the verified backup store directory, or null while disconnected. Never use a sealed master key. */
-export function mirrorCutLedger(db: SQL, directory: string | null, backupKey: string): number | null {
+export function mirrorCutLedger(db: SQL, directory: string | null, backupKey: string, encrypted = false): number | null {
   check(!db.inTransaction, "outer_transaction");
   return db.transaction(() => {
     const head = committedCuts(db);
     if (!head) return 0;
 
     try {
-      check(directory && lstatSync(directory).isDirectory());
-      const prior = readCutMirror(directory, backupKey);
-      const encoded = encodeCutMirror(head, backupKey, prior);
-      const path = join(directory, cutMirrorFile), temp = path + "." + randomUUID() + ".tmp";
-      const fd = openSync(temp, "wx", 0o600);
-      try {
-        try { writeFileSync(fd, encoded); fsyncSync(fd); }
-        finally { closeSync(fd); }
-        replaceFile(temp, path);
-      } finally { rmSync(temp, { force: true }); }
-      syncDirectory(directory);
+      check(directory);
+      writeCutMirror(directory, head, backupKey, encrypted);
     } catch {
       // Commit the pending sequence even when the volume disappeared mid-write.
       markCutMirrorPending(db, head.seq);
@@ -251,6 +277,7 @@ export function reconcileFile(file: string, secret: string, authority: Authority
     const saved = committedCuts(stage.db), current = committedCuts(sql);
     check(!saved || (current && saved.ops.every((op,i) => current.ops[i] === op) &&
       saved.versions.every(v => current.versions.includes(v))), "stale_head");
+    replayingVerifiedCuts(stage.db);
     reconcile(stage,authority,source?.session);
     check(stage.db.pragma("integrity_check(1)", { simple: true }) === "ok", "incomplete_ledger");
   } finally { stage.close(); }
@@ -300,7 +327,7 @@ function restoreKeys(hub: string, directory: string): CutKeys {
   };
 }
 
-function liveLibrary(directory: string | undefined, file: string, source?: string) {
+function liveLibrary(directory: string | undefined, file: string, key: string, source?: string) {
   if (!directory) return;
   const path = join(directory, "history.db");
   const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -312,7 +339,7 @@ function liveLibrary(directory: string | undefined, file: string, source?: strin
   if (readHubBinding(directory).remote) return;
   const secret = openSecretStore({ dataDir: directory }).read("db-key");
   check(secret, "key_unavailable");
-  return new HubDB(path, secret, { fileMustExist: true, frozen: true });
+  return { library: new HubDB(path, secret, { fileMustExist: true, frozen: true }), sameKey: secret === key };
 }
 
 function frozenSession(live: HubDB, file: string, key: string, history: CutRestore["history"]): Frozen {
@@ -338,14 +365,16 @@ function verifyMirrored(file: string, key: string, keys: CutKeys) {
   } finally { stage.close(); }
 }
 
-type RestoreSource = {
+export type RestoreSource = {
   file: string; key: string; directory: string;
   /** Omit for a portable check. Only the supplied recovery material can verify the ledger. */
   keyDir?: string;
   original?: string; frozen?: boolean;
+  /** Runs under the same writer reservation, before a replay changes the staged database. */
+  review?: (live: SQL | undefined, sameKey: boolean) => void;
 };
 type Checked = { file: string; recheck: () => void; reconciled?: boolean; warning?: string; mirror?: Watermark };
-type Publication = Checked & {
+export type Publication = Checked & {
   /** Windows cannot replace a file that is still open. A caller that holds exclusive history access
    * ends the reservation here, after its last recheck and right before replacing the live library. */
   releaseLive: () => void;
@@ -356,7 +385,8 @@ type Publication = Checked & {
 export function withCutRestore<T>(source: RestoreSource, options: CutRestore,
   publish: (ready: Publication) => T): T {
   const { file, key, directory, keyDir, frozen } = source;
-  const live = trusted(() => liveLibrary(options.liveDir, file, source.original));
+  const localLibrary = trusted(() => liveLibrary(options.liveDir, file, key, source.original));
+  const live = localLibrary?.library;
   const releaseLive = () => {
     if (live?.db.inTransaction) live.db.exec("ROLLBACK");
     live?.close();
@@ -364,6 +394,7 @@ export function withCutRestore<T>(source: RestoreSource, options: CutRestore,
   let scratch: string | undefined;
   try {
     const run = () => {
+      source.review?.(live?.db, localLibrary?.sameKey ?? false);
       const ready = trusted<Checked & { history?: Frozen }>(() => {
         const db = openHistoryReadOnly(file, key);
         let saved, hub;

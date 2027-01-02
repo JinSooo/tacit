@@ -1240,6 +1240,15 @@ final class AudioCoordinator: @unchecked Sendable {
     }
   }
 
+  func recordingRetention(for record: HistoryRecord, on route: HubBinding.Route, policy: RecoveryPolicy,
+                           change: (version: String, keep: Bool)?) throws -> RecordingRetention? {
+    if change != nil { try writeGate?.begin() }
+    defer { if change != nil { writeGate?.end() } }
+    guard !isShuttingDown, try config.hubRoute() == route else { throw RecordingRecoveryError.unavailable }
+    return try ConversationAudioSource(config: config, route: route)
+      .retention(for: record, policy: policy, change: change)
+  }
+
   func withVoiceStore<T>(on route: HubBinding.Route, writing: Bool = false,
                          perform: (Set<String>, AudioStore?) throws -> T) throws -> T {
     if writing { try writeGate?.begin() }

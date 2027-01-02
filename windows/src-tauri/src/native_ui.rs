@@ -151,6 +151,8 @@ fn create(window: &Window) -> Result<(), String> {
         let player = commands.clone();
         let playback = match name.as_str() {
             "conversation_audio_range"
+            | "passage_audio_play"
+            | "archive_audio_play"
             | "audio_recovery_play"
             | "voice_sample_play"
             | "voice_example_play"

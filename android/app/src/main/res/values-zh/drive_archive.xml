@@ -1,0 +1,61 @@
+<resources>
+    <string name="archive_line_listen">从档案回听</string>
+    <string name="archive_line_offline">暂时连不上主电脑，直连后可重试。</string>
+    <string name="archive_access">请先在主电脑开启长期保存，允许这部手机加入，再直连更新。</string>
+    <string name="archive_title">长期保存</string>
+    <string name="archive_offer">这部手机尚未开启。录音到期后，可直连主电脑回听已归档的原句。</string>
+    <string name="archive_stopped">已停止。已有档案保留，日常备份继续。</string>
+    <string name="archive_scope">加密保存手机文字和保留期内的录音，含私密内容。沿用这部手机的网盘备份密钥。</string>
+    <string name="archive_schedule">开启时保存一次，以后每天直连时补存。本机保留天数不变，档案不会自动清理。</string>
+    <string name="archive_location">Tacit Backups/Devices/%1$s</string>
+    <string name="archive_recover_note">换机时下载上面的整个文件夹，选择“从档案文件夹恢复”。</string>
+    <string name="archive_withdrawal">删除或改为私密后，下次保存会撤下旧版本。无法核对的录音会停用，离线副本可能仍有原件。</string>
+    <string name="archive_carried">上次处理撤回时，重新核对并保留了手机上已清理的 %1$s。已下载的旧副本不会随之更新。</string>
+    <string name="archive_enable">为这部手机开启长期保存</string>
+    <string name="archive_update">立即保存</string>
+    <string name="archive_stop">停止长期保存</string>
+    <string name="archive_stop_body">这部手机将停止写入档案，也无法再从档案回听。已有文件保留，日常备份继续。</string>
+    <string name="archive_stop_all">日常备份和长期保存都会停止，网盘文件保留。手机将移除恢复密钥，请先另存。</string>
+    <string name="archive_busy">正在写入并核对主电脑上的档案…</string>
+    <string name="archive_last">%1$s 已写入主电脑文件夹。上传进度请在网盘客户端确认。</string>
+    <string name="archive_changed">记录或文件夹已变化，本次保存已暂停。请核对后重试。</string>
+    <string name="archive_damaged">档案缺少文件或已损坏，请先检查主电脑上的文件夹。</string>
+    <string name="archive_audit_problem">有旧文件未能核验。请保留原件，检查主电脑上的档案文件夹。</string>
+    <string name="archive_recheck">立即保存并复查</string>
+    <plurals name="archive_audited">
+        <item quantity="other">已从主电脑抽查旧档案，%1$s 个文件均可读回。</item>
+    </plurals>
+    <string name="archive_restore">从档案文件夹恢复</string>
+    <string name="archive_key">原手机的网盘备份恢复密钥</string>
+    <string name="archive_folder_hint">请先完整下载最新档案，必要时解压。在 Tacit Backups/Devices 下选择以 Phone- 开头、.archive 结尾的文件夹。</string>
+    <string name="archive_open">选择档案文件夹…</string>
+    <string name="archive_offline">恢复时只能核对这份档案和本机已知的删除记录。尚未同步的删除和隐私更改可能不会生效。</string>
+    <string name="archive_pick">选择归档日期</string>
+    <string name="archive_audio_only">只看有录音的归档</string>
+    <string name="archive_audio_count">全部月份 · %1$s 次中有 %2$s 次</string>
+    <string name="archive_with_audio">有录音的归档</string>
+    <string name="archive_show_all">显示全部</string>
+    <string name="archive_select">选择</string>
+    <string name="archive_latest">最新 · %1$s</string>
+    <string name="archive_text_only">仅文字</string>
+    <string name="archive_return_latest">选回最新归档</string>
+    <plurals name="archive_clips">
+        <item quantity="other">%1$s 个录音片段 · 待核验</item>
+    </plurals>
+    <string name="archive_months">返回月份</string>
+    <plurals name="archive_entries">
+        <item quantity="other">%1$s 次归档</item>
+    </plurals>
+    <string name="archive_pick_hint">按写入时间列出归档。恢复文字优先选最新一次，找旧录音可以选更早的日期。</string>
+    <string name="archive_check">核验这次归档的文字和录音</string>
+    <string name="archive_audio_day">按这部手机的本地日期列出核验完整的录音，另存为未加密的 ZIP 文件。</string>
+    <string name="archive_no_lines">换机恢复不含原手机的逐句位置，录音可按日期另存。</string>
+    <string name="archive_text_bad">文字不完整，无法恢复文字。</string>
+    <string name="archive_text_checked">已核验 %1$s。</string>
+    <string name="archive_audio_checked">已核验 %1$s，录音日期为 %2$s。</string>
+    <string name="archive_range">%1$s 至 %2$s</string>
+    <string name="archive_bad_day">有 %1$d 天的录音缺失或损坏，已排除这些日期。</string>
+    <string name="archive_bad_folder">密钥不符或档案不完整。请核对密钥，并选择最新的完整文件夹。</string>
+    <string name="archive_restricted">目录版本或本机删除记录不匹配，无法安全恢复。</string>
+    <string name="archive_other_output">请在档案文件夹外选择一个新文件。</string>
+</resources>

@@ -1,0 +1,14 @@
+<resources>
+    <string name="backup_line_listen">Play from backup</string>
+    <string name="backup_line_cancel">Retrieving · Cancel</string>
+    <string name="backup_line_retry">Retry playback</string>
+    <string name="backup_line_offline">Cannot reach the backup right now. The transcript is still available.</string>
+    <string name="backup_line_access">Cannot access the backup. Check your storage account permissions.</string>
+    <string name="backup_line_changed">The transcript, backup or access changed. Playback was canceled.</string>
+    <string name="backup_line_missing">The audio for this line is missing from the backup.</string>
+    <string name="backup_line_invalid">The audio could not be verified. Playback was canceled.</string>
+    <string name="backup_line_legacy">Older backups let you export recordings by day but have no line positions.</string>
+    <string name="backup_line_scope">If local audio is gone, lines with a verified position on this phone show “Play from backup”. Playback saves no recording.</string>
+    <string name="checked_recording_file">Read the recordings in the selected file on %1$s. Keep the originals until you have two independently verified backups.</string>
+    <string name="checked_recording_cloud">Read the recordings in this cloud backup on %1$s. Only one location was checked. Keep the originals.</string>
+</resources>

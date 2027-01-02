@@ -5,7 +5,7 @@ import { lang, t as l } from "../session";
 import { Button, Field, Footer, Hint, Label, Modal, Setting } from "../ui/Controls";
 import { action } from "../useResource";
 import { backupErrorText } from "./backupError";
-import { backupRetention, cleanupPlan, cleanupReceipt, retentionCount } from "./backupCleanup";
+import { backupRetention, cleanupPlan, cleanupReceipt, matchesRetention, retentionCount } from "./backupCleanup";
 
 const size = (bytes: number) => formatBytes(bytes, lang());
 const count = (value: number) => value.toLocaleString(lang() === "zh" ? "zh-CN" : "en");
@@ -70,6 +70,17 @@ function impact(preview: Space) {
       );
 }
 
+function ArchiveNotice(p: { space: Space }) {
+  if (!p.space.extra_archive_point || !matchesRetention(p.space)) return null;
+  const total = count(p.space.keep + 1);
+  return (
+    <Hint>{l(
+      `共保留 ${total} 份备份，其中 1 份用于恢复长期档案。`,
+      `Keeping ${total} backups, including one needed to restore the archive.`,
+    )}</Hint>
+  );
+}
+
 function Preview(p: { space: Space; safe: boolean }) {
   const preview = p.space;
   return (
@@ -131,6 +142,7 @@ function Preview(p: { space: Space; safe: boolean }) {
             ? l("没有可以清理的旧备份。", "There are no older backups to remove.")
             : backupErrorText("backup_cleanup_unsafe", lang())}
       </Label>
+      <ArchiveNotice space={preview} />
     </>
   );
 }
@@ -253,6 +265,7 @@ export function BackupSpace(p: { path: string; current: () => boolean }) {
                 </Footer>
               }
             >
+              <ArchiveNotice space={preview()!} />
               <Label>{impact(preview()!)}</Label>
               {preview()?.removable_points !== 0 ? (
                 <Hint danger>
