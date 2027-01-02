@@ -71,7 +71,7 @@ The update scripts download the installer and its `.sha256` or `.sig` file from 
 | Mac | `site/src/latest.json` supplies `mac.version` and the `mac.url` release page. Download buttons link straight to `Tacit-<version>.dmg` on that release. `site/src/appcast.json` supplies the in-app update feed `appcast.xml` and must name the same version. |
 | Windows | `site/src/latest.json` supplies `windows.version` and the `windows.url` release page. Download buttons link straight to `Tacit-<version>-setup.exe` on that release. `site/src/windows-update.json` supplies the signed in-app updater manifest and must name the same version. |
 | Android | The page and the phone use `android.version` and `android.apk` in `site/src/latest.json`. The packaging script checks the APK version against `android/app/build.gradle.kts`. |
-| Docker | The image is built from the Mac release tag. The site displays `mac.version` from `site/src/latest.json`. |
+| Docker | The Mac release tag builds the image. Once the image is available, set the default version in `hub/compose.yaml` to match `mac.version` in `site/src/latest.json`. |
 
 After publishing the package, run the platform’s update script and then `bun site/build.ts`. Both languages use the versions in the published feed. Preparing a new build leaves the current download links intact.
 

@@ -1,4 +1,4 @@
-<!-- source: docs/installation.md @ 48cf7f1d2dc2fdf8f724b6f5b92d8939a84bea97 -->
+<!-- source: docs/installation.md @ b535174a990189296dccdbcbc91bb10e86ebe507 -->
 
 [English](../installation.md) | 简体中文
 
@@ -73,7 +73,7 @@ Mac、Android 和 Windows 各自发版、各有自己的版本号，哪端有改
 | Mac | `site/src/latest.json` 提供 `mac.version` 和 Release 页面地址 `mac.url`，下载按钮直接指向这个 Release 上的 `Tacit-<版本号>.dmg`。`site/src/appcast.json` 生成应用内更新读的 `appcast.xml`，版本号必须相同。 |
 | Windows | `site/src/latest.json` 提供 `windows.version` 和 Release 页面地址 `windows.url`，下载按钮直接指向这个 Release 上的 `Tacit-<版本号>-setup.exe`。`site/src/windows-update.json` 提供应用内更新读的签名清单，版本号必须相同。 |
 | Android | 下载页和手机共用 `site/src/latest.json` 的 `android.version` 和 `android.apk`。打包时先核对 APK 内的版本和 `android/app/build.gradle.kts` 是否一致。 |
-| Docker | 镜像由 Mac 发布标签触发构建。官网显示 `site/src/latest.json` 的 `mac.version`。 |
+| Docker | Mac 发布标签会触发镜像构建。确认镜像可用后，把 `hub/compose.yaml` 中的默认版本更新为 `site/src/latest.json` 的 `mac.version`。 |
 
 上传安装包后，先运行对应平台的更新脚本，再运行 `bun site/build.ts`。中英文页面都使用已发布的版本，准备下一版时原有下载链接仍可用。
 

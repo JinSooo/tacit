@@ -1,4 +1,4 @@
-<!-- source: docs/server-deployment.md @ 4f6d5e05aa01ded9c39d472b48d92c434e4dd3a0 -->
+<!-- source: docs/server-deployment.md @ ad1fbb4095c31dd17c4129b2579c7c5f3c2c6b63 -->
 
 [English](../server-deployment.md) | 简体中文
 
@@ -63,8 +63,8 @@ docker cp tacit-hub:/run/secrets/tacit/master.key /mnt/offline/tacit-master.key
 找一台能访问镜像仓库、CPU 架构与服务器相同的可信电脑。把下面的版本号换成快速部署显示的版本，选择尚不存在的输出文件。
 
 ```sh
-docker pull ghcr.io/jinsooo/tacit-hub:1.2.0
-docker image save -o tacit-hub.tar ghcr.io/jinsooo/tacit-hub:1.2.0
+docker pull ghcr.io/jinsooo/tacit-hub:1.3.0
+docker image save -o tacit-hub.tar ghcr.io/jinsooo/tacit-hub:1.3.0
 ```
 
 把 `tacit-hub.tar` 传到服务器，执行 `docker image load -i tacit-hub.tar` 后再运行原部署命令。这里传的只有程序镜像，记录和根密钥仍保留在原来的卷中。
@@ -94,10 +94,10 @@ docker image save -o tacit-hub.tar ghcr.io/jinsooo/tacit-hub:1.2.0
 
 ### 2. 获取镜像并启动容器
 
-服务端随 Mac 版发布。下例固定在 1.2.0，其他版本请先核对发布说明。
+服务端随 Mac 版发布。下例固定在 1.3.0，其他版本请先核对发布说明。
 
 ```bash
-image=ghcr.io/jinsooo/tacit-hub:1.2.0
+image=ghcr.io/jinsooo/tacit-hub:1.3.0
 docker pull "$image" && docker tag "$image" tacit-hub:local
 ```
 

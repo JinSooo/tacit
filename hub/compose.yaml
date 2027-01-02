@@ -1,7 +1,7 @@
 # For a new installation. Keep the key and history volumes and back them up separately.
 name: tacit-server
 x-tacit: &tacit
-  image: ghcr.io/jinsooo/tacit-hub:${TACIT_VERSION:-1.2.0}
+  image: ghcr.io/jinsooo/tacit-hub:${TACIT_VERSION:-1.3.0}
   read_only: true
   cap_drop: [ALL]
   security_opt: ["no-new-privileges:true"]
