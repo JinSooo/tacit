@@ -25,6 +25,16 @@ test("官网 latest.json 与应用内更新的 appcast 指向同一个已发布�
   expect(mac.url).toBe(`https://github.com/JinSooo/tacit/releases/tag/mac-v${mac.version}`);
 });
 
+test("Compose 初始化和启动都默认使用官网已发布的 Mac 版服务端镜像", () => {
+  const { mac } = JSON.parse(read("site/src/latest.json")) as { mac: { version: string } };
+  const { services } = Bun.YAML.parse(read("hub/compose.yaml")) as {
+    services: Record<"prepare" | "hub", { image: string }>;
+  };
+  const image = `ghcr.io/jinsooo/tacit-hub:\${TACIT_VERSION:-${mac.version}}`;
+  expect(services.prepare.image).toBe(image);
+  expect(services.hub.image).toBe(image);
+});
+
 // 手机读同一份 latest.json 的 android 条目，安装包上传后由 scripts/publish-android-update.ts 一起改。
 test("官网 latest.json 的 Android 条目指向已发布版本，且不比正在发的版本新", () => {
   const version = /\bversionName\s*=\s*"([^"]+)"/.exec(read("android/app/build.gradle.kts"))?.[1]!;

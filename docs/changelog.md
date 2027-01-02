@@ -14,6 +14,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Mac
 
+### 1.3.0 (2027-01-02)
+
+- **Get a name suggestion from a familiar voice.** With the speaker’s consent, select **Remember this voice on this computer** when naming them. Next time you name a speaker, Tacit can suggest a match for you to confirm. Entering a name alone doesn’t save a voiceprint.
+- **Review saved voices.** In **Settings › Privacy › Saved voices**, rename or forget a sample, or play it while the audio is available. Voiceprints are encrypted on this computer and excluded from sync and backups. They remain available for matching after the audio expires, until you forget them or delete the source record.
+- **Keep the original in view.** Even at large text sizes, you can scroll a long daily overview without moving the entries below. The toolbar groups the date and navigation buttons together and uses Liquid Glass on supported Macs.
+- **Look up records from another computer.** Open **Settings › AI › MCP server URL** on the computer that holds your records. Connect an AI tool on another device over Tailscale or SSH. It gets read-only access to non-private records. You can revoke its key at any time.
+- **Host your own server.** Enter your private IP address and time zone in [Quick setup](https://tacit.jinso.top/en/docs/server-deployment/#deploy) to copy a command or download a Docker Compose file. The terminal shows a pairing invitation after the first successful setup.
+
 ### 1.2.0 (2027-01-01)
 
 - Drag photos, audio or video into the Mac window, or choose **Import** in your local library. Search for words on a whiteboard or a phrase you heard, then click a timestamp to play the matching part of a recording or video.
@@ -394,6 +402,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 
 ## Android
 
+### 1.3.0 (2027-01-02)
+
+- **Pick up where you left off.** Open a conversation and go back to the timeline. The same entry stays in place, even if you jumped to it with the time ruler.
+- **Open the timeline one day at a time.** Tacit loads the text for the selected day first, so there’s less to read into memory before the first entries appear.
+- **Find a line in a long conversation.** Tap **Previous match** or **Next match** to move between results. Go past the last match to return to the first.
+- **Remember a familiar voice.** Press and hold a speaker’s words and choose **Who is this…**. With their consent, select **Remember this voice on this phone**. Next time, Tacit can suggest a name for you to confirm. Entering a name alone doesn’t save a voiceprint.
+- **Review saved voices.** In **Settings › Saved voices**, rename or forget a sample, or play it while the audio is available. Voiceprints are encrypted on this phone and excluded from sync and backups. They remain available for matching after the audio expires, until you forget them or delete the source record.
+
 ### 1.2.0 (2027-01-01)
 
 - Share images, audio and video to Tacit from your gallery, voice recorder or file manager, or pick files in Tacit. Search for text on screen or a phrase you heard, then tap a timestamp to play the matching part.
@@ -675,6 +691,14 @@ This page lists changes in released versions of Tacit. Dates are in UTC.
 [Release details on GitHub](https://github.com/JinSooo/tacit/releases/tag/android-v0.8.0)
 
 ## Windows
+
+### 1.3.0 (2027-01-02)
+
+- **Play clips back to back.** Fixed a crash that could occur when you started a second audio preview on Windows.
+- **Get a name suggestion from a familiar voice.** With the speaker’s consent, select **Remember this voice on this computer** when naming them. Next time you name a speaker, Tacit can suggest a match for you to confirm. Entering a name alone doesn’t save a voiceprint.
+- **Review saved voices.** In **Settings › Privacy › Saved voices**, rename or forget a sample, or play it while the audio is available. Voiceprints are encrypted on this computer and excluded from sync and backups. They remain available for matching after the audio expires, until you forget them or delete the source record.
+- **Keep the original in view.** You can scroll a long overview separately at larger text sizes. The sidebar, date controls and source icons follow the Mac layout. Window controls stay in the top right.
+- **Look up records from another computer.** Open **Settings › AI › MCP server URL** on the computer that holds your records. Connect an AI tool on another device over Tailscale or SSH. It gets read-only access to non-private records. You can revoke its key at any time.
 
 ### 1.2.0 (2027-01-01)
 

@@ -61,8 +61,8 @@ docker cp tacit-hub:/run/secrets/tacit/master.key /mnt/offline/tacit-master.key
 On a trusted computer with the same CPU architecture as the server and access to the registry, substitute the image version shown in Quick setup. Choose a new output file.
 
 ```sh
-docker pull ghcr.io/jinsooo/tacit-hub:1.2.0
-docker image save -o tacit-hub.tar ghcr.io/jinsooo/tacit-hub:1.2.0
+docker pull ghcr.io/jinsooo/tacit-hub:1.3.0
+docker image save -o tacit-hub.tar ghcr.io/jinsooo/tacit-hub:1.3.0
 ```
 
 Copy `tacit-hub.tar` to the server, run `docker image load -i tacit-hub.tar`, then use the same setup command. This transfers only the application image. Keep your data and master key in their original volumes.
@@ -92,10 +92,10 @@ Keep the master key outside the data directory. The service never creates or rep
 
 ### 2. Get the image and start the container
 
-Server images ship with Mac releases. This example pins 1.2.0. Check release notes before using another version.
+Server images ship with Mac releases. This example pins 1.3.0. Check release notes before using another version.
 
 ```bash
-image=ghcr.io/jinsooo/tacit-hub:1.2.0
+image=ghcr.io/jinsooo/tacit-hub:1.3.0
 docker pull "$image" && docker tag "$image" tacit-hub:local
 ```
 
