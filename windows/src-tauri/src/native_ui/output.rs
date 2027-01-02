@@ -12,11 +12,39 @@ use windows::{
     Storage::Streams::{DataWriter, InMemoryRandomAccessStream},
     Win32::{
         Foundation::E_FAIL,
-        System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+        System::{
+            Com::{CoDecrementMTAUsage, CoIncrementMTAUsage, CO_MTA_USAGE_COOKIE},
+            WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED},
+        },
     },
 };
 
 const FAILED: &str = "playback_unavailable";
+
+// windows-rs caches agile DataWriter and MediaSource factories across calls.
+// Tearing down the last MTA worker between streams leaves those factories
+// unusable on the next worker, even when the reader window has been recreated.
+// This lease holds no player, stream, audio device or recording data.
+enum MediaRuntime {
+    Idle,
+    Active(CO_MTA_USAGE_COOKIE),
+    Closed,
+}
+
+// SAFETY: the MTA usage cookie is opaque. CoDecrementMTAUsage explicitly
+// permits release from a different thread. The mutex serializes ownership.
+unsafe impl Send for MediaRuntime {}
+
+static MEDIA_RUNTIME: Mutex<MediaRuntime> = Mutex::new(MediaRuntime::Idle);
+
+pub(crate) fn shutdown() {
+    let previous = std::mem::replace(&mut *MEDIA_RUNTIME.lock().unwrap(), MediaRuntime::Closed);
+    if let MediaRuntime::Active(cookie) = previous {
+        // SAFETY: release once during app exit, before process teardown.
+        // A worker still closing its stream has its own RoInitialize below.
+        let _ = unsafe { CoDecrementMTAUsage(cookie) };
+    }
+}
 
 enum Command {
     Pause,
@@ -107,10 +135,7 @@ impl Session {
         }
         tokio::task::spawn_blocking(move || {
             let _device = device;
-            // SAFETY: this blocking worker owns its WinRT apartment until
-            // all of the media objects below have been closed and dropped.
-            unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| FAILED)?;
-            let _apartment = Apartment;
+            let _apartment = Apartment::enter().map_err(|_| FAILED)?;
             let result = self.render(&bytes, &mime, progress);
             if self.current() {
                 result.map_err(|_| FAILED.to_string())
@@ -217,6 +242,26 @@ impl Drop for Session {
     }
 }
 struct Apartment;
+impl Apartment {
+    fn enter() -> WinResult<Self> {
+        // SAFETY: the blocking worker owns this initialization until all
+        // media objects have dropped, including on the early returns below.
+        unsafe { RoInitialize(RO_INIT_MULTITHREADED) }?;
+        let apartment = Self;
+        let mut runtime = MEDIA_RUNTIME.lock().unwrap();
+        match *runtime {
+            MediaRuntime::Idle => {
+                // SAFETY: first use, on an initialized MTA worker. Only
+                // shutdown can consume the resulting cookie.
+                *runtime = MediaRuntime::Active(unsafe { CoIncrementMTAUsage() }?);
+            }
+            MediaRuntime::Active(_) => {}
+            MediaRuntime::Closed => return Err(Error::from(E_FAIL)),
+        }
+        Ok(apartment)
+    }
+}
+
 impl Drop for Apartment {
     fn drop(&mut self) {
         // SAFETY: paired on this thread with a successful RoInitialize.
@@ -227,6 +272,25 @@ impl Drop for Apartment {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn consecutive_workers_can_create_audio_streams_without_a_device() {
+        // Releasing one thread's last apartment used to crash inside the
+        // second CreateDataWriter, before a MediaPlayer was even needed.
+        for _ in 0..3 {
+            std::thread::spawn(|| {
+                let _apartment = Apartment::enter().unwrap();
+                let stream = InMemoryRandomAccessStream::new().unwrap();
+                let writer = DataWriter::CreateDataWriter(&stream).unwrap();
+                writer.WriteBytes(&[0; 16]).unwrap();
+                assert_eq!(writer.StoreAsync().unwrap().get().unwrap(), 16);
+                writer.DetachStream().unwrap();
+                stream.Close().unwrap();
+            })
+            .join()
+            .unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn stopped_or_superseded_reads_cannot_open_an_output() {
         let out = Output::default();

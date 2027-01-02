@@ -719,6 +719,8 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if matches!(event, RunEvent::Exit) {
+            #[cfg(windows)]
+            native_ui::output::shutdown();
             if let Some(state) = app_handle.try_state::<Arc<AppState>>() {
                 state.ocr_models.shutdown();
             }
